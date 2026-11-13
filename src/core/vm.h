@@ -57,12 +57,20 @@ struct Frame {
     size_t next_parm = 0;
 };
 
+// One entry of the PushState/PopState stack (UE3 FStateFrame::FPushedState,
+// minus the Node pointer: our script frames are separate from StateFrame).
+struct PushedState {
+    State* state = nullptr;
+    int32_t code_offset = -1;
+};
+
 // Script-visible state of an object: current state and its code position.
 struct StateFrame {
     State* state = nullptr;
     int32_t code_offset = -1;     // position in state->script, -1 when idle
     uint16_t latent_action = 0;
     float latent_time = 0.f;      // Sleep() remaining time
+    std::vector<PushedState> stack;
 };
 
 struct VmStats {
@@ -101,6 +109,10 @@ public:
     // State support used by GotoState / IsInState natives.
     StateFrame& state_of(Object* o);
     void goto_state(Object* self, Name state, Name label, bool force_events, bool keep_stack);
+    // Core.Object.PushState / PopState: the pushed-state stack of the object,
+    // with the PausedState/PushedState and PoppedState/ContinuedState events.
+    void push_state(Object* self, Name state, Name label);
+    void pop_state(Object* self, bool pop_all);
 
     const VmStats& stats() const { return stats_; }
     const std::set<std::string>& missing_natives() const { return missing_; }

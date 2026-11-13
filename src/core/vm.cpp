@@ -286,6 +286,89 @@ void Vm::goto_state(Object* self, Name state_name, Name label, bool force_events
     (void)keep_stack;
 }
 
+namespace {
+
+State* find_state(Object* self, Name state_name) {
+    if (!self) return nullptr;
+    for (Class* c = self->cls; c; c = c->super_class())
+        for (Field* fl = c->children; fl; fl = fl->next)
+            if (fl->kind == ObjKind::State && fl->name == state_name) return static_cast<State*>(fl);
+    return nullptr;
+}
+
+// Code offset of `label` in the state's label table, -1 when absent.
+int32_t state_label_code(State* s, Name label) {
+    if (!s || s->label_table_offset == 0xFFFF || s->script.empty()) return -1;
+    for (int32_t at = s->label_table_offset; at + 12 <= int32_t(s->script.size()); at += 12) {
+        Name n = mem_name(s->script.data() + at);
+        if (n.none()) break;
+        if (n == label) return int32_t(mem_u32(s->script.data() + at + 8));
+    }
+    return -1;
+}
+
+}  // namespace
+
+// Fires a no-argument state event on self; missing events are not an error.
+static void fire_state_event(Vm& vm, Object* self, const char* name) {
+    Function* fn = vm.find_function(self, names().make(name));
+    if (!fn) return;
+    std::vector<uint8_t> parms(size_t(std::max(fn->props_size, 16)), 0);
+    vm.call(self, fn, parms.data());
+    for (Property* p : fn->own_props) prop_destroy(p, parms.data() + p->offset);
+}
+
+void Vm::push_state(Object* self, Name state_name, Name label) {
+    if (!self) return;
+    StateFrame& sf = state_of(self);
+    State* target = find_state(self, state_name);
+    if (!target) {
+        log_.push_back(self->path() + ": PushState to unknown state " + names().str(state_name));
+        return;
+    }
+    for (const PushedState& e : sf.stack)
+        if (e.state == target) {
+            log_.push_back(self->path() + ": attempt to push state " + names().str(state_name) +
+                           " that is already on the state stack");
+            return;
+        }
+    if (sf.state == target) {
+        log_.push_back(self->path() + ": attempt to push state " + names().str(state_name) +
+                       " that is already on the state stack");
+        return;
+    }
+    fire_state_event(*this, self, "PausedState");
+    sf.stack.push_back({sf.state, sf.code_offset});
+    sf.state = target;
+    sf.code_offset = -1;
+    sf.latent_action = 0;
+    sf.latent_time = 0.f;
+    fire_state_event(*this, self, "PushedState");
+    sf.code_offset = state_label_code(target, label.none() ? names().make("Begin") : label);
+}
+
+void Vm::pop_state(Object* self, bool pop_all) {
+    if (!self) return;
+    StateFrame& sf = state_of(self);
+    if (!sf.state || sf.stack.empty()) {
+        log_.push_back(self->path() + ": PopState without a valid state stack");
+        return;
+    }
+    size_t popped = 0;
+    while (!sf.stack.empty() && (pop_all || popped == 0)) {
+        fire_state_event(*this, self, "PoppedState");
+        if (sf.stack.empty()) break;
+        PushedState top = sf.stack.back();
+        sf.stack.pop_back();
+        sf.state = top.state;
+        sf.code_offset = top.code_offset;
+        sf.latent_action = 0;
+        sf.latent_time = 0.f;
+        ++popped;
+        fire_state_event(*this, self, "ContinuedState");
+    }
+}
+
 // --- calls ------------------------------------------------------------------
 void Vm::call(Object* self, Function* fn, uint8_t* parms) {
     if (!fn) fail(nullptr, "call: null function");

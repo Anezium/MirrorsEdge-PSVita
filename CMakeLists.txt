@@ -75,7 +75,7 @@ else()
 
   enable_testing()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp
-    tests/unit/test_props.cpp tests/unit/test_vm.cpp)
+    tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp)
   target_link_libraries(amr_unit_tests amr_core)
   add_test(NAME unit COMMAND amr_unit_tests)
 endif()

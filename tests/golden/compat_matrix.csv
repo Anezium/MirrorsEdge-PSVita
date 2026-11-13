@@ -46,8 +46,8 @@ Core.Object.Multiply_FloatVector,Core,Core/Src/UnCorSc.cpp,SUB_822EB838,4381,152
 Engine.Actor.SetLocation,Engine,Engine/Inc/EngineClasses.h,SUB_82588838,1249677,151,PARTIAL_MATCH,missing,P0,-,low
 Core.Object.GetStateName,Core,Core/Src/UnCorSc.cpp,SUB_822F5478,623898,149,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.IsA,Core,Core/Src/UnCorSc.cpp,SUB_822F5768,624993,149,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.GetFuncName,Core,Core/Src/UnCorSc.cpp,SUB_822F5530,623710,139,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.NotEqual_InterfaceInterface,Core,Core/Src/UnCorSc.cpp,SUB_822F3060,4707,139,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.GetFuncName,Core,Core/Src/UnCorSc.cpp,SUB_822F5530,623710,139,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.NotEqual_InterfaceInterface,Core,Core/Src/UnCorSc.cpp,SUB_822F3060,4707,139,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Engine.Actor.SetPhysics,Engine,Engine/Inc/EngineClasses.h,SUB_82672A28,2998,129,PARTIAL_MATCH,missing,P0,-,low
 Core.Object.NotEqual_NameName,Core,Core/Src/UnCorSc.cpp,SUB_822F2E00,3995,124,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Engine.ParticleSystemComponent.SetTemplate,Engine,Engine/Inc/EngineParticleClasses.h,SUB_824FF660,463776,116,PARTIAL_MATCH,missing,P0,-,low
@@ -80,11 +80,11 @@ Core.Object.ComplementEqual_StrStr,Core,Core/Src/UnCorSc.cpp,SUB_822F1758,179786
 Core.Object.FMax,Core,Core/Src/UnCorSc.cpp,SUB_822E9F30,3816,45,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Mid,Core,Core/Src/UnCorSc.cpp,SUB_822F2070,205074,42,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Subtract_PreVector,Core,Core/Src/UnCorSc.cpp,SUB_822EB6B0,2891,42,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.VSize2D,Core,Core/Src/UnCorSc.cpp,SUB_822EC830,2275,42,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.VSize2D,Core,Core/Src/UnCorSc.cpp,SUB_822EC830,2275,42,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Lerp,Core,Core/Src/UnCorSc.cpp,SUB_822EA0E8,4705,40,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Rand,Core,Core/Src/UnCorSc.cpp,SUB_822E8318,181895,35,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.GetAxes,Core,Core/Src/UnCorSc.cpp,SUB_822EE178,16543,34,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.NormalizeRotAxis,Core,Core/Src/UnCorSc.cpp,SUB_822EEEE8,2219,33,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.NormalizeRotAxis,Core,Core/Src/UnCorSc.cpp,SUB_822EEEE8,2219,33,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.AddAdd_PreInt,Core,Core/Src/UnCorSc.cpp,SUB_822E8048,3443,32,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.FMin,Core,Core/Src/UnCorSc.cpp,SUB_822E9E78,3816,31,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.IsZero,Core,Core/Src/UnCorSc.cpp,SUB_822ED520,2751,29,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
@@ -99,7 +99,7 @@ Core.Object.And_IntInt,Core,Core/Src/UnCorSc.cpp,SUB_822E7A60,3271,22,PARTIAL_MA
 Core.Object.AtEqual_StrStr,Core,Core/Src/UnCorSc.cpp,SUB_822F1978,207630,22,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Right,Core,Core/Src/UnCorSc.cpp,SUB_822F2268,203017,22,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Sqrt,Core,Core/Src/UnCorSc.cpp,SUB_822E9B10,317285,22,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.PathName,Core,Core/Src/UnCorSc.cpp,SUB_822F5858,298856,21,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.PathName,Core,Core/Src/UnCorSc.cpp,SUB_822F5858,298856,21,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.SubtractEqual_IntInt,Core,Core/Src/UnCorSc.cpp,SUB_822E7F60,4530,21,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Min,Core,Core/Src/UnCorSc.cpp,SUB_822E83B0,3574,20,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.EqualEqual_VectorVector,Core,Core/Src/UnCorSc.cpp,SUB_822EBF00,3876,19,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
@@ -108,18 +108,18 @@ Core.Object.Add_RotatorRotator,Core,Core/Src/UnCorSc.cpp,SUB_822EDDE8,3483,17,PA
 Core.Object.Divide_VectorFloat,Core,Core/Src/UnCorSc.cpp,SUB_822EB9E0,318615,17,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.NotEqual_VectorVector,Core,Core/Src/UnCorSc.cpp,SUB_822EBFC0,3876,17,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Subtract_RotatorRotator,Core,Core/Src/UnCorSc.cpp,SUB_822EDEA0,3482,17,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.DynamicLoadObject,Core,Core/Src/UnCorSc.cpp,SUB_822F4CE8,4143477,16,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.DynamicLoadObject,Core,Core/Src/UnCorSc.cpp,SUB_822F4CE8,4143477,16,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.GreaterGreater_VectorRotator,Core,Core/Src/UnCorSc.cpp,SUB_822EBDC0,12590,16,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.VLerp,Core,Core/Src/UnCorSc.cpp,SUB_822ECAE8,5754,16,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.VLerp,Core,Core/Src/UnCorSc.cpp,SUB_822ECAE8,5754,16,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.ConcatEqual_StrStr,Core,Core/Src/UnCorSc.cpp,SUB_822F1858,204926,15,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.MultiplyMultiply_FloatFloat,Core,Core/Src/UnCorSc.cpp,SUB_822E8728,14844,15,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Caps,Core,Core/Src/UnCorSc.cpp,SUB_822F2340,203605,13,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Cross_VectorVector,Core,Core/Src/UnCorSc.cpp,SUB_822EC130,4543,12,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Or_IntInt,Core,Core/Src/UnCorSc.cpp,SUB_822E7BA0,3270,12,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.SaveConfig,Core,Core/Src/UnCorSc.cpp,SUB_822F4748,1812691,12,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.ScriptTrace,Core,Core/Src/UnCorSc.cpp,SUB_822F4508,255,12,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.Normalize,Core,Core/Src/UnCorSc.cpp,SUB_822EE728,3929,11,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.PopState,Core,Core/Src/UnCorSc.cpp,SUB_822F4458,484740,11,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.SaveConfig,Core,Core/Src/UnCorSc.cpp,SUB_822F4748,1812691,12,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.ScriptTrace,Core,Core/Src/UnCorSc.cpp,SUB_822F4508,255,12,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.Normalize,Core,Core/Src/UnCorSc.cpp,SUB_822EE728,3929,11,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.PopState,Core,Core/Src/UnCorSc.cpp,SUB_822F4458,484740,11,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Repl,Core,Core/Src/UnCorSc.cpp,SUB_822F2598,253638,11,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Sin,Core,Core/Src/UnCorSc.cpp,SUB_822E95C8,6722,11,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Subtract_PreInt,Core,Core/Src/UnCorSc.cpp,SUB_822E7198,1978,11,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
@@ -129,57 +129,57 @@ Core.Object.DivideEqual_FloatFloat,Core,Core/Src/UnCorSc.cpp,SUB_822E9218,318815
 Core.Object.LessLess_IntInt,Core,Core/Src/UnCorSc.cpp,SUB_822E75B8,3305,10,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Cos,Core,Core/Src/UnCorSc.cpp,SUB_822E96F0,6666,9,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Disable,Core,Core/Src/UnCorSc.cpp,SUB_822F4648,390660,8,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.PushState,Core,Core/Src/UnCorSc.cpp,SUB_822F4188,734831,8,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.PushState,Core,Core/Src/UnCorSc.cpp,SUB_822F4188,734831,8,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.MultiplyEqual_IntFloat,Core,Core/Src/UnCorSc.cpp,SUB_822E7C40,5307,7,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.AddAdd_Byte,Core,Core/Src/UnCorSc.cpp,SUB_822E6F00,3492,6,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Enable,Core,Core/Src/UnCorSc.cpp,SUB_822F4518,391411,6,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.MultiplyEqual_ByteFloat,Core,Core/Src/UnCorSc.cpp,SUB_822E6998,5311,6,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Square,Core,Core/Src/UnCorSc.cpp,SUB_822E9BD0,2325,6,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.AddEqual_RotatorRotator,Core,Core/Src/UnCorSc.cpp,SUB_822EDF58,5075,5,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.Localize,Core,Core/Src/UnCorSc.cpp,SUB_822F32C0,715119,5,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.RLerp,Core,Core/Src/UnCorSc.cpp,SUB_822EE7C0,10767,5,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.Localize,Core,Core/Src/UnCorSc.cpp,SUB_822F32C0,715119,5,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.RLerp,Core,Core/Src/UnCorSc.cpp,SUB_822EE7C0,10767,5,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.SubtractSubtract_PreInt,Core,Core/Src/UnCorSc.cpp,SUB_822E80F8,3445,5,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.RInterpTo,Core,Core/Src/UnCorSc.cpp,SUB_822EED68,20903,4,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.RInterpTo,Core,Core/Src/UnCorSc.cpp,SUB_822EED68,20903,4,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.SubtractEqual_VectorVector,Core,Core/Src/UnCorSc.cpp,SUB_822EC690,5417,4,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.ToHex,Core,Core/Src/UnCorSc.cpp,SUB_822E8608,357051,4,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.ToHex,Core,Core/Src/UnCorSc.cpp,SUB_822E8608,357051,4,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.VRand,Core,Core/Src/UnCorSc.cpp,SUB_822ECF80,183703,4,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.XorXor_BoolBool,Core,Core/Src/UnCorSc.cpp,SUB_822E66D0,4370,4,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.Acos,Core,Core/Src/UnCorSc.cpp,SUB_822E9780,7936,3,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.EqualEqual_InterfaceInterface,Core,Core/Src/UnCorSc.cpp,SUB_822F2F78,4707,3,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.FInterpTo,Core,Core/Src/UnCorSc.cpp,SUB_822EA478,7776,3,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.GetEnum,Core,Core/Src/UnCorSc.cpp,SUB_822F4BD8,5165,3,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.Acos,Core,Core/Src/UnCorSc.cpp,SUB_822E9780,7936,3,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.EqualEqual_InterfaceInterface,Core,Core/Src/UnCorSc.cpp,SUB_822F2F78,4707,3,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.FInterpTo,Core,Core/Src/UnCorSc.cpp,SUB_822EA478,7776,3,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.GetEnum,Core,Core/Src/UnCorSc.cpp,SUB_822F4BD8,5165,3,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.GreaterGreater_IntInt,Core,Core/Src/UnCorSc.cpp,SUB_822E7658,3470,3,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.ParseStringIntoArray,Core,Core/Src/UnCorSc.cpp,SUB_822F2B80,250246,3,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.ParseStringIntoArray,Core,Core/Src/UnCorSc.cpp,SUB_822F2B80,250246,3,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.SubtractEqual_ByteByte,Core,Core/Src/UnCorSc.cpp,SUB_822E6CA0,4583,3,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.SubtractEqual_StrStr,Core,Core/Src/UnCorSc.cpp,SUB_822F1AA8,228407,3,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.TransformVectorByRotation,Core,Core/Src/UnCorSc.cpp,SUB_822F59A0,59612,3,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.DumpStateStack,Core,Core/Src/UnCorSc.cpp,SUB_822F4508,255,2,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.FCubicInterp,Core,Core/Src/UnCorSc.cpp,SUB_822EA1D0,7918,2,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.FInterpEaseInOut,Core,Core/Src/UnCorSc.cpp,SUB_822EA360,20208,2,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.IsPendingKill,Core,Core/Src/UnCorSc.cpp,SUB_822F5958,1104,2,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.IsUTracing,Core,Core/Src/UnCorSc.cpp,SUB_822F5710,315224,2,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.TransformVectorByRotation,Core,Core/Src/UnCorSc.cpp,SUB_822F59A0,59612,3,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.DumpStateStack,Core,Core/Src/UnCorSc.cpp,SUB_822F4508,255,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.FCubicInterp,Core,Core/Src/UnCorSc.cpp,SUB_822EA1D0,7918,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.FInterpEaseInOut,Core,Core/Src/UnCorSc.cpp,SUB_822EA360,20208,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.IsPendingKill,Core,Core/Src/UnCorSc.cpp,SUB_822F5958,1104,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.IsUTracing,Core,Core/Src/UnCorSc.cpp,SUB_822F5710,315224,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Multiply_RotatorFloat,Core,Core/Src/UnCorSc.cpp,SUB_822ED750,5550,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.QuatToRotator,Core,Core/Src/UnCorSc.cpp,SUB_822F0500,28376,2,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.QuatToRotator,Core,Core/Src/UnCorSc.cpp,SUB_822F0500,28376,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.RotRand,Core,Core/Src/UnCorSc.cpp,SUB_822ED190,183028,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Tan,Core,Core/Src/UnCorSc.cpp,SUB_822E9818,6148,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.VSizeSq2D,Core,Core/Src/UnCorSc.cpp,SUB_822EC948,2207,2,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.VSizeSq2D,Core,Core/Src/UnCorSc.cpp,SUB_822EC948,2207,2,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Asc,Core,Core/Src/UnCorSc.cpp,SUB_822F24F8,174803,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.Atan2,Core,Core/Src/UnCorSc.cpp,SUB_822E9938,9258,1,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.Atan2,Core,Core/Src/UnCorSc.cpp,SUB_822E9938,9258,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.ComplementEqual_FloatFloat,Core,Core/Src/UnCorSc.cpp,SUB_822E9050,4217,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Complement_PreInt,Core,Core/Src/UnCorSc.cpp,SUB_822E7070,1956,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.DivideEqual_VectorFloat,Core,Core/Src/UnCorSc.cpp,SUB_822EC438,319627,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.EqualEqual_RotatorRotator,Core,Core/Src/UnCorSc.cpp,SUB_822ED5D0,3710,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.FindObject,Core,Core/Src/UnCorSc.cpp,SUB_822F51E8,4128042,1,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.FindObject,Core,Core/Src/UnCorSc.cpp,SUB_822F51E8,4128042,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.Locs,Core,Core/Src/UnCorSc.cpp,SUB_822F23E0,203507,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.MakeRotationMatrix,Core,Core/Src/UnCorSc.cpp,SUB_822EF8E0,8347,1,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.MakeRotationTranslationMatrix,Core,Core/Src/UnCorSc.cpp,SUB_822EF830,9331,1,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.MakeRotationMatrix,Core,Core/Src/UnCorSc.cpp,SUB_822EF8E0,8347,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.MakeRotationTranslationMatrix,Core,Core/Src/UnCorSc.cpp,SUB_822EF830,9331,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Object.MirrorVectorByNormal,Core,Core/Src/UnCorSc.cpp,SUB_822ED2C0,7427,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
-Core.Object.Multiply_MatrixMatrix,Core,Core/Src/UnCorSc.cpp,SUB_822EF218,12822,1,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.PointDistToLine,Core,Core/Src/UnCorSc.cpp,SUB_822EA8E0,13462,1,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.QuatRotateVector,Core,Core/Src/UnCorSc.cpp,SUB_822EFF10,7591,1,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.SetUTracing,Core,Core/Src/UnCorSc.cpp,SUB_822F5680,316364,1,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.StaticSaveConfig,Core,Core/Src/UnCorSc.cpp,SUB_822F4758,1813281,1,PARTIAL_MATCH,missing,P0,-,low
-Core.Object.TransformVector,Core,Core/Src/UnCorSc.cpp,SUB_822EF3A8,5932,1,PARTIAL_MATCH,missing,P0,-,low
+Core.Object.Multiply_MatrixMatrix,Core,Core/Src/UnCorSc.cpp,SUB_822EF218,12822,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.PointDistToLine,Core,Core/Src/UnCorSc.cpp,SUB_822EA8E0,13462,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.QuatRotateVector,Core,Core/Src/UnCorSc.cpp,SUB_822EFF10,7591,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.SetUTracing,Core,Core/Src/UnCorSc.cpp,SUB_822F5680,316364,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.StaticSaveConfig,Core,Core/Src/UnCorSc.cpp,SUB_822F4758,1813281,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
+Core.Object.TransformVector,Core,Core/Src/UnCorSc.cpp,SUB_822EF3A8,5932,1,PARTIAL_MATCH,implemented,P0,unit (synthetic),medium
 Core.Commandlet.Main,Core,-,SUB_82581440,174635,0,NOT_FOUND,missing,P0,-,low
 Core.DistributionFloat.GetFloatValue,Core,Core/Inc/CoreClasses.h,SUB_822DCEE8,3289,0,PARTIAL_MATCH,missing,P0,-,low
 Core.DistributionVector.GetVectorValue,Core,Core/Inc/CoreClasses.h,SUB_822DCDF0,4942,0,PARTIAL_MATCH,missing,P0,-,low

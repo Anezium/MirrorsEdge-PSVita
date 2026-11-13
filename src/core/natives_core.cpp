@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #include "ue_math.h"
 #include "vm.h"
@@ -518,10 +519,14 @@ NATIVE(GotoState) {
 }
 NATIVE(IsInState) {
     Name n = vm.get_name(f);
-    vm.get_bool(f);  // bTestStateStack: no pushed states yet
+    bool test_stack = vm.get_bool(f);
     vm.finish(f);
+    StateFrame& sf = vm.state_of(self);
+    if (test_stack)
+        for (const PushedState& e : sf.stack)
+            if (e.state && e.state->name == n) { R_BOOL(true); return; }
     bool in = false;
-    for (Struct* s = vm.state_of(self).state; s && !in; s = s->super) in = s->name == n;
+    for (Struct* s = sf.state; s && !in; s = s->super) in = s->name == n;
     R_BOOL(in);
 }
 NATIVE(GetStateName) {
@@ -550,6 +555,429 @@ NATIVE(WarnInternal) {
     std::string s = vm.get_str(f);
     vm.finish(f);
     vm.log().push_back("ScriptWarning: " + s);
+}
+
+// ---- additional Core.Object natives referenced by the game -----------------
+// Behaviour read from the game's recompiled bodies (SUB_* in
+// docs/CORE_NATIVES.md); partial natives log every use.
+
+// 4x4 row-major matrix, UE3 FMatrix: rows 0..2 are the axes, row 3 the
+// translation (M[r][c] at m[r*4+c]).
+struct Mat4 { float m[4][4]; };
+
+void mat_from_rot(Mat4& out, Rot3 rot, Vec3 translation) {
+    float X[3], Y[3], Z[3];
+    rot_axes(rot.pitch, rot.yaw, rot.roll, X, Y, Z);
+    for (int i = 0; i < 3; ++i) {
+        out.m[0][i] = X[i];
+        out.m[1][i] = Y[i];
+        out.m[2][i] = Z[i];
+    }
+    out.m[0][3] = out.m[1][3] = out.m[2][3] = 0.f;
+    out.m[3][0] = translation.x;
+    out.m[3][1] = translation.y;
+    out.m[3][2] = translation.z;
+    out.m[3][3] = 1.f;
+}
+
+void mat_from_quat(Mat4& out, Quat4 q) {
+    const float x = q.x, y = q.y, z = q.z, w = q.w;
+    out.m[0][0] = 1.f - 2.f * (y * y + z * z);
+    out.m[0][1] = 2.f * (x * y + w * z);
+    out.m[0][2] = 2.f * (x * z - w * y);
+    out.m[0][3] = 0.f;
+    out.m[1][0] = 2.f * (x * y - w * z);
+    out.m[1][1] = 1.f - 2.f * (x * x + z * z);
+    out.m[1][2] = 2.f * (y * z + w * x);
+    out.m[1][3] = 0.f;
+    out.m[2][0] = 2.f * (x * z + w * y);
+    out.m[2][1] = 2.f * (y * z - w * x);
+    out.m[2][2] = 1.f - 2.f * (x * x + y * y);
+    out.m[2][3] = 0.f;
+    out.m[3][0] = out.m[3][1] = out.m[3][2] = 0.f;
+    out.m[3][3] = 1.f;
+}
+
+float dot3(const float* a, const float* b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+// FRotator::GetNormalized(): each axis wrapped into [-32768, 32767].
+Rot3 normalize_rot(Rot3 r) {
+    auto wrap = [](int32_t v) {
+        int32_t w = v & 0xFFFF;
+        return w > 32767 ? w - 65536 : w;
+    };
+    return {wrap(r.pitch), wrap(r.yaw), wrap(r.roll)};
+}
+
+Mat4 get_mat(Vm& vm, Frame& f) { Mat4 m{}; vm.get_struct(f, &m, sizeof m); return m; }
+Quat4 get_quat(Vm& vm, Frame& f) { Quat4 q{}; vm.get_struct(f, &q, sizeof q); return q; }
+
+NATIVE(VSize2D) {
+    Vec3 a = get_vec(vm, f);
+    vm.finish(f);
+    R_FLOAT(std::sqrt(a.x * a.x + a.y * a.y));
+}
+NATIVE(VSizeSq2D) {
+    Vec3 a = get_vec(vm, f);
+    vm.finish(f);
+    R_FLOAT(a.x * a.x + a.y * a.y);
+}
+NATIVE(Acos) {
+    float a = vm.get_float(f);
+    vm.finish(f);
+    R_FLOAT(std::acos(a < -1.f ? -1.f : (a > 1.f ? 1.f : a)));
+}
+NATIVE(Atan2) {
+    float a = vm.get_float(f), b = vm.get_float(f);
+    vm.finish(f);
+    R_FLOAT(std::atan2(a, b));
+}
+NATIVE(Normalize) {
+    Rot3 a = get_rot(vm, f);
+    vm.finish(f);
+    R_ROT(normalize_rot(a));
+}
+NATIVE(NormalizeRotAxis) {
+    int32_t a = vm.get_int(f);
+    vm.finish(f);
+    int32_t w = a & 0xFFFF;
+    R_INT(w > 32767 ? w - 65536 : w);
+}
+NATIVE(VLerp) {
+    Vec3 a = get_vec(vm, f), b = get_vec(vm, f);
+    float t = vm.get_float(f);
+    vm.finish(f);
+    R_VEC(a + (b - a) * t);
+}
+NATIVE(RLerp) {
+    Rot3 a = get_rot(vm, f), b = get_rot(vm, f);
+    float alpha = vm.get_float(f);
+    bool shortest = vm.get_bool(f);
+    vm.finish(f);
+    Rot3 d{b.pitch - a.pitch, b.yaw - a.yaw, b.roll - a.roll};
+    if (shortest) d = normalize_rot(d);
+    Rot3 o{a.pitch + ue_trunc(float(d.pitch) * alpha), a.yaw + ue_trunc(float(d.yaw) * alpha),
+           a.roll + ue_trunc(float(d.roll) * alpha)};
+    R_ROT(o);
+}
+NATIVE(FInterpTo) {
+    float current = vm.get_float(f), target = vm.get_float(f);
+    float dt = vm.get_float(f), speed = vm.get_float(f);
+    vm.finish(f);
+    if (dt == 0.f) { R_FLOAT(current); return; }
+    const float dist = target - current;
+    if (double(dist) * double(dist) < 1e-8) { R_FLOAT(target); return; }
+    float alpha = dt * speed;
+    if (alpha < 0.f) alpha = 0.f;
+    if (alpha >= 1.f) alpha = 1.f;
+    R_FLOAT(current + alpha * dist);
+}
+NATIVE(FInterpEaseInOut) {
+    float a = vm.get_float(f), b = vm.get_float(f);
+    float alpha = vm.get_float(f), exp = vm.get_float(f);
+    vm.finish(f);
+    float blend;
+    if (alpha < 0.5f) blend = 0.5f * std::pow(2.f * alpha, exp);
+    else blend = 1.f - 0.5f * std::pow(2.f * (1.f - alpha), exp);
+    R_FLOAT(a + (b - a) * blend);
+}
+NATIVE(FCubicInterp) {
+    float p0 = vm.get_float(f), t0 = vm.get_float(f), p1 = vm.get_float(f);
+    float t1 = vm.get_float(f), a = vm.get_float(f);
+    vm.finish(f);
+    const float a2 = a * a, a3 = a2 * a;
+    R_FLOAT((2.f * a3 - 3.f * a2 + 1.f) * p0 + (a3 - 2.f * a2 + a) * t0 +
+            (-2.f * a3 + 3.f * a2) * p1 + (a3 - a2) * t1);
+}
+NATIVE(RInterpTo) {
+    Rot3 current = get_rot(vm, f), target = get_rot(vm, f);
+    float dt = vm.get_float(f), speed = vm.get_float(f);
+    bool constant = vm.get_bool(f);
+    vm.finish(f);
+    if (dt == 0.f) { R_ROT(current); return; }
+    if (current.pitch == target.pitch && current.yaw == target.yaw && current.roll == target.roll) {
+        R_ROT(current);
+        return;
+    }
+    if (!(speed > 0.f)) { R_ROT(target); return; }
+    const float alpha = dt * speed;
+    Rot3 d = normalize_rot(Rot3{target.pitch - current.pitch, target.yaw - current.yaw,
+                                target.roll - current.roll});
+    if (!constant) {
+        float t = alpha < 0.f ? 0.f : (alpha < 1.f ? alpha : 1.f);
+        int32_t dp = ue_trunc(float(d.pitch) * t);
+        int32_t dy = ue_trunc(float(d.yaw) * t);
+        int32_t dr = ue_trunc(float(d.roll) * t);
+        if (((dp & 0xFFFF) | (dy & 0xFFFF) | (dr & 0xFFFF)) == 0) { R_ROT(target); return; }
+        R_ROT(normalize_rot(Rot3{current.pitch + dp, current.yaw + dy, current.roll + dr}));
+        return;
+    }
+    const int32_t step = ue_trunc(alpha);
+    const int32_t lo = -step;
+    auto clamp_axis = [&](int32_t v) {
+        if (v < lo) return lo;
+        if (v >= step) return step;
+        return v;
+    };
+    R_ROT(normalize_rot(Rot3{current.pitch + clamp_axis(d.pitch),
+                             current.yaw + clamp_axis(d.yaw),
+                             current.roll + clamp_axis(d.roll)}));
+}
+NATIVE(QuatToRotator) {
+    Quat4 q = get_quat(vm, f);
+    vm.finish(f);
+    Mat4 m;
+    mat_from_quat(m, q);
+    const float k = 65536.f / (2.f * 3.1415926535897932f);
+    int32_t pitch = ue_round(std::atan2(m.m[0][2], std::sqrt(m.m[0][0] * m.m[0][0] +
+                                                               m.m[0][1] * m.m[0][1])) * k);
+    int32_t yaw = ue_round(std::atan2(m.m[0][1], m.m[0][0]) * k);
+    Mat4 base;
+    mat_from_rot(base, Rot3{pitch, yaw, 0}, Vec3{0, 0, 0});
+    int32_t roll = ue_round(std::atan2(dot3(base.m[1], m.m[2]), dot3(base.m[1], m.m[1])) * k);
+    R_ROT((Rot3{pitch, yaw, roll}));
+}
+NATIVE(QuatRotateVector) {
+    Quat4 q = get_quat(vm, f);
+    Vec3 v = get_vec(vm, f);
+    vm.finish(f);
+    // Assumes a unit quaternion, as the engine's FQuat::RotateVector does.
+    float qv[3] = {q.x, q.y, q.z};
+    float vv[3] = {v.x, v.y, v.z};
+    float cross[3] = {q.y * v.z - q.z * v.y, q.z * v.x - q.x * v.z, q.x * v.y - q.y * v.x};
+    float scale = q.w * q.w - dot3(qv, qv);
+    float along = dot3(qv, vv);
+    R_VEC((Vec3{scale * vv[0] + 2.f * along * qv[0] + 2.f * q.w * cross[0],
+                scale * vv[1] + 2.f * along * qv[1] + 2.f * q.w * cross[1],
+                scale * vv[2] + 2.f * along * qv[2] + 2.f * q.w * cross[2]}));
+}
+NATIVE(MakeRotationMatrix) {
+    Rot3 rot = get_rot(vm, f);
+    vm.finish(f);
+    Mat4 m;
+    mat_from_rot(m, rot, Vec3{0, 0, 0});
+    if (r) std::memcpy(r, &m, sizeof m);
+}
+NATIVE(MakeRotationTranslationMatrix) {
+    Vec3 translation = get_vec(vm, f);
+    Rot3 rot = get_rot(vm, f);
+    vm.finish(f);
+    Mat4 m;
+    mat_from_rot(m, rot, translation);
+    if (r) std::memcpy(r, &m, sizeof m);
+}
+NATIVE(Multiply_MatrixMatrix) {
+    Mat4 a = get_mat(vm, f), b = get_mat(vm, f);
+    vm.finish(f);
+    Mat4 o{};
+    for (int i = 0; i < 4; ++i)
+        for (int j = 0; j < 4; ++j) {
+            float s = 0.f;
+            for (int k = 0; k < 4; ++k) s += a.m[i][k] * b.m[k][j];
+            o.m[i][j] = s;
+        }
+    if (r) std::memcpy(r, &o, sizeof o);
+}
+NATIVE(TransformVector) {
+    Mat4 tm = get_mat(vm, f);
+    Vec3 a = get_vec(vm, f);
+    vm.finish(f);
+    R_VEC((Vec3{a.x * tm.m[0][0] + a.y * tm.m[1][0] + a.z * tm.m[2][0] + tm.m[3][0],
+                a.x * tm.m[0][1] + a.y * tm.m[1][1] + a.z * tm.m[2][1] + tm.m[3][1],
+                a.x * tm.m[0][2] + a.y * tm.m[1][2] + a.z * tm.m[2][2] + tm.m[3][2]}));
+}
+NATIVE(TransformVectorByRotation) {
+    Rot3 rot = get_rot(vm, f);
+    Vec3 a = get_vec(vm, f);
+    bool inverse = vm.get_bool(f);
+    vm.finish(f);
+    Mat4 m;
+    mat_from_rot(m, rot, Vec3{0, 0, 0});
+    if (inverse)
+        R_VEC((Vec3{a.x * m.m[0][0] + a.y * m.m[0][1] + a.z * m.m[0][2],
+                    a.x * m.m[1][0] + a.y * m.m[1][1] + a.z * m.m[1][2],
+                    a.x * m.m[2][0] + a.y * m.m[2][1] + a.z * m.m[2][2]}));
+    else
+        R_VEC((Vec3{a.x * m.m[0][0] + a.y * m.m[1][0] + a.z * m.m[2][0],
+                    a.x * m.m[0][1] + a.y * m.m[1][1] + a.z * m.m[2][1],
+                    a.x * m.m[0][2] + a.y * m.m[1][2] + a.z * m.m[2][2]}));
+}
+NATIVE(PointDistToLine) {
+    Vec3 point = get_vec(vm, f);
+    Vec3 line = get_vec(vm, f);
+    Vec3 origin = get_vec(vm, f);
+    Vec3 tmp{};
+    Vec3* closest = reinterpret_cast<Vec3*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp)));
+    vm.finish(f);
+    Vec3 d = point - origin;
+    float len2 = dot(line, line);
+    Vec3 dir{0, 0, 0};
+    if (len2 == 1.f) dir = line;
+    else if (len2 >= 1e-8f) dir = line * (1.f / std::sqrt(len2));
+    float t = dot(d, dir);
+    Vec3 c = origin + dir * t;
+    *closest = c;
+    R_FLOAT(std::sqrt(dot(point - c, point - c)));
+}
+NATIVE(GetFuncName) {
+    vm.finish(f);
+    Name n = f.node ? f.node->name : Name{};
+    if (r) put_name(r, n);
+}
+NATIVE(PathName) {
+    Object* o = vm.get_object(f);
+    vm.finish(f);
+    R_STR(o ? o->path() : std::string("None"));
+}
+NATIVE(GetEnum) {
+    Object* e = vm.get_object(f);
+    int32_t i = vm.get_int(f);
+    vm.finish(f);
+    Name n;
+    if (e && e->kind == ObjKind::Enum) {
+        const auto& values = static_cast<Enum*>(e)->values;
+        if (i >= 0 && i < int32_t(values.size())) n = values[size_t(i)];
+    }
+    if (r) put_name(r, n);
+}
+NATIVE(ToHex) {
+    int32_t a = vm.get_int(f);
+    vm.finish(f);
+    char buf[16];
+    std::snprintf(buf, sizeof buf, "%08X", uint32_t(a));
+    R_STR(std::string(buf));
+}
+NATIVE(ParseStringIntoArray) {
+    std::string base = vm.get_str(f);
+    ScriptArray tmp{};
+    Property* prop = nullptr;
+    auto* out = reinterpret_cast<ScriptArray*>(vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp), &prop));
+    std::string delim = vm.get_str(f);
+    bool cull = vm.get_bool(f);
+    vm.finish(f);
+    if (delim.empty()) delim = " ";
+    std::vector<std::string> parts;
+    size_t pos = 0;
+    for (size_t at = base.find(delim); at != std::string::npos; at = base.find(delim, pos)) {
+        parts.push_back(base.substr(pos, at - pos));
+        pos = at + delim.size();
+    }
+    parts.push_back(base.substr(pos));
+    if (cull)
+        while (!parts.empty() && parts.back().empty()) parts.pop_back();
+    Property* inner = prop ? prop_inner(prop) : nullptr;
+    const int32_t es = inner ? prop_element_stride(inner) : int32_t(sizeof(ScriptArray));
+    if (out) {
+        if (inner)
+            for (int32_t i = 0; i < out->num; ++i)
+                prop_destroy_elem(inner, static_cast<uint8_t*>(out->data) + size_t(i) * size_t(es));
+        out->num = 0;
+        array_resize(*out, int32_t(parts.size()), es);
+        for (size_t i = 0; i < parts.size() && int32_t(i) < out->num; ++i)
+            str_set(*reinterpret_cast<ScriptArray*>(static_cast<uint8_t*>(out->data) + i * size_t(es)),
+                    parts[i]);
+    }
+}
+NATIVE(DynamicLoadObject) {
+    std::string name = vm.get_str(f);
+    Object* want = vm.get_object(f);
+    bool may_fail = vm.get_bool(f);
+    vm.finish(f);
+    Object* o = vm.linker().find(name);
+    if (o && want && want->kind == ObjKind::Class && !o->is_a(static_cast<Class*>(want))) o = nullptr;
+    vm.log().push_back("DynamicLoadObject(" + name + (may_fail ? ", MayFail" : "") + ") -> " +
+                       (o ? o->path() : std::string("None")) +
+                       (o ? "" : " (on-demand package loading is not implemented)"));
+    if (r) put_object(r, o);
+}
+NATIVE(FindObject) {
+    std::string name = vm.get_str(f);
+    Object* want = vm.get_object(f);
+    vm.finish(f);
+    Object* o = vm.linker().find(name);
+    if (o && want && want->kind == ObjKind::Class && !o->is_a(static_cast<Class*>(want))) o = nullptr;
+    vm.log().push_back("FindObject(" + name + ") -> " + (o ? o->path() : std::string("None")));
+    if (r) put_object(r, o);
+}
+NATIVE(Localize) {
+    std::string section = vm.get_str(f), key = vm.get_str(f), package = vm.get_str(f);
+    vm.finish(f);
+    vm.log().push_back("Localize(" + package + "." + section + "." + key +
+                       "): no .int resource store, returning a placeholder");
+    R_STR("<?int?" + section + "." + key + "?>");
+}
+NATIVE(SaveConfig) {
+    vm.finish(f);
+    vm.log().push_back("SaveConfig(" + (self ? self->path() : std::string("None")) +
+                       "): INI persistence is not implemented");
+}
+NATIVE(StaticSaveConfig) {
+    vm.finish(f);
+    vm.log().push_back("StaticSaveConfig(" +
+                       (self && self->cls ? self->cls->path() : std::string("None")) +
+                       "): INI persistence is not implemented");
+}
+NATIVE(ScriptTrace) {
+    vm.finish(f);
+    vm.log().push_back("ScriptTrace(" + (self ? self->path() : std::string("None")) +
+                       "): script stack traces are not available");
+}
+NATIVE(IsPendingKill) {
+    vm.finish(f);
+    constexpr uint64_t kRFPendingKill = 0x0000000002000000ull;
+    R_BOOL(self && (self->flags & kRFPendingKill) != 0);
+}
+NATIVE(IsUTracing) {
+    vm.finish(f);
+    vm.log().push_back("IsUTracing: UTracing is disabled in this build");
+    R_BOOL(false);
+}
+NATIVE(SetUTracing) {
+    vm.get_bool(f);
+    vm.finish(f);
+    vm.log().push_back("SetUTracing: UTracing is disabled in this build");
+}
+namespace {
+bool same_interface(const ScriptInterface& a, const ScriptInterface& b) {
+    if (a.object != b.object) return false;
+    if (a.object) return true;
+    return a.iface == b.iface;
+}
+}  // namespace
+NATIVE(EqualEqual_InterfaceInterface) {
+    ScriptInterface a{}, b{};
+    vm.get_struct(f, &a, sizeof a);
+    vm.get_struct(f, &b, sizeof b);
+    vm.finish(f);
+    R_BOOL(same_interface(a, b));
+}
+NATIVE(NotEqual_InterfaceInterface) {
+    ScriptInterface a{}, b{};
+    vm.get_struct(f, &a, sizeof a);
+    vm.get_struct(f, &b, sizeof b);
+    vm.finish(f);
+    R_BOOL(!same_interface(a, b));
+}
+NATIVE(PushState) {
+    Name state = vm.get_name(f);
+    Name label = vm.get_name(f);
+    vm.finish(f);
+    vm.push_state(self, state, label);
+}
+NATIVE(PopState) {
+    bool all = vm.get_bool(f);
+    vm.finish(f);
+    vm.pop_state(self, all);
+}
+NATIVE(DumpStateStack) {
+    vm.finish(f);
+    StateFrame& sf = vm.state_of(self);
+    std::string out = "DumpStateStack(" + (self ? self->path() : std::string("None")) +
+                      ") current state: " + (sf.state ? names().str(sf.state->name) : "None");
+    for (size_t i = 0; i < sf.stack.size(); ++i)
+        out += "\n  " + std::to_string(i) + " - " +
+               (sf.stack[i].state ? names().str(sf.stack[i].state->name) : "None");
+    vm.log().push_back(out);
 }
 
 }  // namespace
@@ -601,6 +1029,15 @@ void Vm::register_core_natives(const std::string& owner) {
         E(EqualEqual_ObjectObject), E(NotEqual_ObjectObject), E(EqualEqual_NameName),
         E(NotEqual_NameName), E(IsA), E(ClassIsChildOf), E(GotoState), E(IsInState),
         E(GetStateName), E(Enable), E(Disable), E(LogInternal), E(WarnInternal),
+        E(VSize2D), E(VSizeSq2D), E(Acos), E(Atan2), E(Normalize), E(NormalizeRotAxis),
+        E(VLerp), E(RLerp), E(FInterpTo), E(FInterpEaseInOut), E(FCubicInterp), E(RInterpTo),
+        E(QuatToRotator), E(QuatRotateVector), E(MakeRotationMatrix),
+        E(MakeRotationTranslationMatrix), E(Multiply_MatrixMatrix), E(TransformVector),
+        E(TransformVectorByRotation), E(PointDistToLine), E(GetFuncName), E(PathName),
+        E(GetEnum), E(ToHex), E(ParseStringIntoArray), E(DynamicLoadObject), E(FindObject),
+        E(Localize), E(SaveConfig), E(StaticSaveConfig), E(ScriptTrace), E(IsPendingKill),
+        E(IsUTracing), E(SetUTracing), E(EqualEqual_InterfaceInterface),
+        E(NotEqual_InterfaceInterface), E(PushState), E(PopState), E(DumpStateStack),
 #undef E
     };
     for (const auto& e : table) {

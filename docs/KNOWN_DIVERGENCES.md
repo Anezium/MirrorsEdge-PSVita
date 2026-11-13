@@ -44,5 +44,19 @@ something different from the original, with the reason and how it could be check
 | Array element on a None context | Writes nothing, as UE3 | Same | `vm_none_context_skips_exact_expression` |
 | Script stack | 1 MiB arena, recursion limit 250 | Native stack | Raise if real script needs more |
 | `Enable` / `Disable` | Logged, probe masks not applied yet | Filters events per state | Needed once engine events are dispatched |
-| `IsInState(bTestStateStack)` | Ignores the pushed-state stack | Walks `StateStack` | `PushState` is not implemented yet |
+| `IsInState(bTestStateStack)` | Walks the current state chain, then the `PushState` stack by exact state name | Same (StateNode chain plus StateStack) | `nc_push_pop_state` |
+| `PushState` / `PopState` | Keeps the state stack and restores the state plus its code offset; no per-state locals, latent action or probe masks | Full `FStateFrame::FPushedState` (State, Node, Code) and locals | `nc_push_pop_state`; revisit when a state declares its own variables |
+| `Localize` | Returns `<?int?Section.Key?>` and logs every call | Reads the package's `.int` localization resource | `nc_localize` |
+| `DynamicLoadObject` | Looks the path up in already-loaded packages, applies the class check, logs; never loads on demand | Can load any package/object by name at runtime | `nc_dynamic_load_object`; only the linked packages are searched |
+| `FindObject` | Exact dotted-path lookup plus class check | `StaticFindObject` searches outers and global names | `nc_find_object`; misses are logged |
+| `SaveConfig` / `StaticSaveConfig` | Logged, nothing is written | Writes config properties to the INI files | `nc_disabled_engine_natives_log` |
+| `ScriptTrace` | Logs that no trace exists (the game's body is a no-op token bump) | Dumps the script call stack | `nc_disabled_engine_natives_log` |
+| `IsUTracing` / `SetUTracing` | Always false / no-op, with a log line | Same in the shipped non-tracing build (verified body) | `nc_disabled_engine_natives_log` |
+| `FInterpTo` near-zero test | `d*d < 1e-8` as a double | Constant at `0x8206…+792` was not readable from the recompiled code | Only affects targets closer than ~1e-4; `nc_finterp_to` avoids it |
+| `PointDistToLine` degenerate line | Length below `1e-4` normalizes to zero | Compares the squared length against a float constant at pool offset 592 | `nc_point_dist_to_line`; only near-zero lines differ |
+| `QuatToRotator`, `Acos`, `Atan2` | Host `std::atan2`, `std::acos` | Xenon polynomial/libm routines | Last-bit differences; unit tests use tolerances |
+| `IsPendingKill` flag | Tests bit `0x02000000` | UE3 `RF_PendingKill` in the 64-bit object flags | No package in the smoke set sets it |
+| `Normalize` | Wraps the rotator axes into [-32768,32767] | `FRotator::GetNormalized` (same) | `nc_normalize`; this is not vector normalization |
+| `ParseStringIntoArray` | Empty delimiter means one space; `bCullEmpty` drops trailing empties only | 2013 `FString::ParseIntoArray` drops every empty token; the game's body drops trailing ones only | `nc_parse_string_into_array` follows the game's body |
+| `EqualEqual_InterfaceInterface` | Compares `Object` pointers; `Interface` only when both Objects are None | Same (verified body) | `nc_interface_compare` |
 | Native-only engine classes (`StaticMesh`, `Level`, `Model`, ...) | Placeholder objects, no storage; script access raises | Native C++ classes | 41 imports and 326 instances affected |
