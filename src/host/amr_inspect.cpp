@@ -2,6 +2,7 @@
 // runtime understood. Usage:
 //   amr_inspect <dir> <Pkg>...                  link and print stats + errors
 //   amr_inspect <dir> <Pkg>... --disasm <path>  also list one struct's bytecode
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -21,9 +22,13 @@ int main(int argc, char** argv) {
     std::string dir = argv[1];
     std::vector<std::string> pkgs, disasm;
     size_t max_errors = 40;
+    bool list_natives = false;
+    bool tokens = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--disasm") && i + 1 < argc) disasm.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) max_errors = std::stoul(argv[++i]);
+        else if (!std::strcmp(argv[i], "--list-natives")) list_natives = true;
+        else if (!std::strcmp(argv[i], "--tokens")) tokens = true;
         else pkgs.push_back(argv[i]);
     }
     auto t0 = std::chrono::steady_clock::now();
@@ -61,6 +66,46 @@ int main(int argc, char** argv) {
     }
     if (lk.errors().size() > max_errors)
         std::printf("  ... %zu more\n", lk.errors().size() - max_errors);
+    if (tokens) {
+        // Static histogram of tokens and primitive cast kinds over all bytecode.
+        uint64_t hist[256] = {}, casts[256] = {};
+        for (Object* o : lk.objects()) {
+            if (!o || (o->kind != ObjKind::Function && o->kind != ObjKind::State &&
+                       o->kind != ObjKind::Class && o->kind != ObjKind::ScriptStruct))
+                continue;
+            auto* st = static_cast<Struct*>(o);
+            if (st->script.empty()) continue;
+            ScriptVisitor v;
+            v.on_token = [&](int32_t at, uint8_t t) {
+                ++hist[t < 0x60 ? t : (t < 0x70 ? 0x60 : 0x70)];
+                if (t == EX_PrimitiveCast) ++casts[st->script[size_t(at) + 1]];
+            };
+            walk_script(st->script, v, nullptr);
+        }
+        for (int t = 0; t < 0x71; ++t)
+            if (hist[t]) std::printf("tok %02X %-22s %8llu\n", t, tok_name(uint8_t(t)), (unsigned long long)hist[t]);
+        for (int c = 0; c < 256; ++c)
+            if (casts[c]) std::printf("cast %02X %8llu\n", c, (unsigned long long)casts[c]);
+    }
+    if (list_natives) {
+        std::vector<std::pair<int, Function*>> v(lk.natives_by_index().begin(), lk.natives_by_index().end());
+        std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.first < b.first; });
+        for (auto& kv : v) {
+            Function* fn = kv.second;
+            std::string sig;
+            for (Property* pr : fn->own_props) {
+                if (!(pr->prop_flags & CPF_Parm)) continue;
+                if (!sig.empty()) sig += ", ";
+                if (pr->prop_flags & CPF_ReturnParm) sig += "ret:";
+                else if (pr->prop_flags & CPF_OutParm) sig += "out ";
+                if (pr->prop_flags & CPF_OptionalParm) sig += "opt ";
+                sig += prop_kind_name(pr->pk);
+                if (pr->pk == PropKind::Struct && pr->ref) sig += "<" + names().str(pr->ref->name) + ">";
+            }
+            std::printf("%4d %-40s flags %08X prec %d (%s)\n", kv.first, fn->path().c_str(),
+                        fn->func_flags, fn->oper_precedence, sig.c_str());
+        }
+    }
     for (const auto& path : disasm) {
         Object* o = lk.find(path);
         if (!o || (o->kind != ObjKind::Function && o->kind != ObjKind::State &&

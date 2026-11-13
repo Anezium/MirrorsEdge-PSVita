@@ -1,0 +1,185 @@
+// UnrealScript interpreter over the memory-layout bytecode (script.h).
+//
+// Behaviour follows UE3's script VM as observed in the game's bytecode:
+// expressions write their value into a caller-supplied result buffer with
+// assignment semantics; variable expressions also publish their address
+// (prop_addr/prop) so assignments, out parameters and natives taking
+// references can write through it; native functions read their own
+// parameters from the caller's code stream; optional parameter defaults are
+// EX_DefaultParmValue tokens at the start of the callee, run during the call
+// setup; a function returns by evaluating its EX_Return expression straight
+// into the caller's result.
+//
+// Unimplemented tokens and natives raise VmError: nothing is silently stubbed.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "linker.h"
+#include "props.h"
+#include "script.h"
+
+namespace amr {
+
+class Vm;
+struct Frame;
+
+using NativeFn = void (*)(Vm& vm, Frame& caller, Object* self, uint8_t* result);
+
+struct VmError {
+    std::string message;
+};
+
+struct OutParm {
+    Property* prop = nullptr;
+    uint8_t* addr = nullptr;
+    OutParm* next = nullptr;
+};
+
+struct Frame {
+    Struct* node = nullptr;       // function or state whose code runs
+    Object* object = nullptr;     // self
+    const uint8_t* code = nullptr;
+    int32_t ip = 0;               // offset into code
+    int32_t code_size = 0;
+    uint8_t* locals = nullptr;
+    Frame* prev = nullptr;
+    OutParm* out_parms = nullptr;
+    // Native called from an event (no caller code): parameters are read from
+    // `locals` in declaration order.
+    bool parm_buffer = false;
+    size_t next_parm = 0;
+};
+
+// Script-visible state of an object: current state and its code position.
+struct StateFrame {
+    State* state = nullptr;
+    int32_t code_offset = -1;     // position in state->script, -1 when idle
+    uint16_t latent_action = 0;
+    float latent_time = 0.f;      // Sleep() remaining time
+};
+
+struct VmStats {
+    uint64_t steps = 0;
+    uint64_t calls = 0;
+    uint64_t native_calls = 0;
+    int max_depth = 0;
+};
+
+class Vm {
+public:
+    explicit Vm(Linker& lk);
+
+    Linker& linker() { return lk_; }
+
+    // Registers a native by function path ("Core.Object.Add_IntInt"). The
+    // function must exist and be FUNC_Native. Returns false if not found.
+    bool register_native(const std::string& path, NativeFn fn);
+    // natives_core.cpp. `owner` is the class path holding the natives
+    // ("Core.Object" in the game; tests use a synthetic class).
+    void register_core_natives(const std::string& owner = "Core.Object");
+    size_t native_count() const { return by_func_.size(); }
+    NativeFn native_of(const Function* fn) const;
+
+    // ProcessEvent equivalent: calls `fn` on `self` with a parameter buffer of
+    // fn->props_size bytes laid out by the linker. The return value (if any)
+    // is left at parms + return_prop->offset. Throws VmError.
+    void call(Object* self, Function* fn, uint8_t* parms);
+    // Finds the function by name on self (state first, then class chain).
+    Function* find_function(Object* self, Name name, bool global_only = false) const;
+
+    // Object creation for EX_New and tests: allocates property storage and
+    // copies the class defaults.
+    Object* new_object(Class* cls, Object* outer, Name name);
+
+    // State support used by GotoState / IsInState natives.
+    StateFrame& state_of(Object* o);
+    void goto_state(Object* self, Name state, Name label, bool force_events, bool keep_stack);
+
+    const VmStats& stats() const { return stats_; }
+    const std::set<std::string>& missing_natives() const { return missing_; }
+    std::vector<std::string>& log() { return log_; }
+
+    // --- Interface used by natives (the P_GET family) ---
+    void step(Frame& f, Object* ctx, uint8_t* result);
+    int32_t get_int(Frame& f);
+    float get_float(Frame& f);
+    bool get_bool(Frame& f);
+    uint8_t get_byte(Frame& f);
+    Name get_name(Frame& f);
+    Object* get_object(Frame& f);
+    std::string get_str(Frame& f);
+    void get_struct(Frame& f, void* out, size_t size);   // POD structs (Vector, Rotator...)
+    // Reference parameter: evaluates into `temp` and returns the variable's
+    // address when the expression is a variable, else `temp`.
+    uint8_t* get_ref(Frame& f, uint8_t* temp, Property** prop_out = nullptr);
+    // Optional parameter: true if the caller passed a value.
+    bool last_parm_given() const { return !skipped_optional_; }
+    void finish(Frame& f);  // P_FINISH: consumes EX_EndFunctionParms
+    // Iterator natives (foreach): reads the loop end offset and runs the loop
+    // body once per successful `advance()`.
+    void iterate(Frame& f, const std::function<bool()>& advance);
+    uint16_t read_u16(Frame& f);
+    [[noreturn]] void fail(const Frame* f, const std::string& msg);
+    void warn(const Frame& f, const std::string& msg);
+
+    // Address/property of the last variable expression (GPropAddr/GProperty).
+    uint8_t* prop_addr = nullptr;
+    Property* prop = nullptr;
+    Object* prop_object = nullptr;
+
+    double now = 0.0;  // game time in seconds, advanced by the host loop
+
+private:
+    void call_function(Frame& caller, Object* self, Function* fn, uint8_t* result);
+    void call_native(Frame& caller, Object* self, Function* fn, uint8_t* result);
+    void process_internal(Frame& f, uint8_t* result);
+    uint8_t* alloc_locals(int32_t size);
+    void free_locals(uint8_t* p, int32_t size);
+    Object* obj_at(Frame& f);
+    Name name_at(Frame& f);
+    Property* prop_at(Frame& f);
+    void primitive_cast(Frame& f, Object* ctx, uint8_t kind, uint8_t* result);
+    void dyn_array_op(Frame& f, Object* ctx, uint8_t tok, uint8_t* result);
+    void zero_result(Property* p, uint8_t kind, uint8_t* result);
+
+    Linker& lk_;
+    std::unordered_map<const Function*, NativeFn> by_func_;
+    std::vector<NativeFn> by_index_;
+    std::unordered_map<const Object*, StateFrame> states_;
+    std::vector<std::unique_ptr<Object>> created_;
+    std::vector<uint8_t> stack_;
+    size_t stack_top_ = 0;
+    int depth_ = 0;
+    bool skipped_optional_ = false;
+    // Assignment to a dynamic array's Length (EX_DynArrayLength as l-value).
+    ScriptArray* length_target_ = nullptr;
+    Property* length_inner_ = nullptr;
+    VmStats stats_;
+    std::set<std::string> missing_;
+    std::vector<std::string> log_;
+};
+
+void core_natives_seed(uint32_t seed);  // deterministic Rand/FRand for tests
+
+// Helpers for natives.
+struct Vec3 { float x, y, z; };
+struct Rot3 { int32_t pitch, yaw, roll; };
+
+inline void put_int(uint8_t* r, int32_t v) { std::memcpy(r, &v, 4); }
+inline void put_float(uint8_t* r, float v) { std::memcpy(r, &v, 4); }
+inline void put_bool(uint8_t* r, bool v) { uint32_t b = v ? 1u : 0u; std::memcpy(r, &b, 4); }
+inline void put_byte(uint8_t* r, uint8_t v) { *r = v; }
+inline void put_name(uint8_t* r, Name n) { std::memcpy(r, &n, sizeof n); }
+inline void put_object(uint8_t* r, Object* o) { std::memcpy(r, &o, sizeof o); }
+inline void put_str(uint8_t* r, const std::string& s) { str_set(*reinterpret_cast<ScriptArray*>(r), s); }
+inline void put_vec(uint8_t* r, Vec3 v) { std::memcpy(r, &v, sizeof v); }
+inline void put_rot(uint8_t* r, Rot3 v) { std::memcpy(r, &v, sizeof v); }
+
+}  // namespace amr

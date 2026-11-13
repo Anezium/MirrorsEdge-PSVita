@@ -1,2 +1,456 @@
-// Tests for the VM.
+// VM tests on a synthetic package whose bytecode is assembled by hand in the
+// shapes the UE3 compiler emits. Jump targets are memory-layout offsets, so
+// the assembler tracks the memory size (object refs are 8 bytes in memory,
+// 4 on disk).
+#include <cstring>
+#include <string>
+
+#include "core/linker.h"
+#include "core/vm.h"
+#include "pkg_builder.h"
 #include "test.h"
+
+using namespace amr;
+using namespace amrtest;
+
+namespace {
+
+struct Asm {
+    PkgBuilder& b;
+    Bytes code;
+    int32_t mem = 0;
+    explicit Asm(PkgBuilder& pb) : b(pb) {}
+    Asm& t(uint8_t v) { code.u8(v); mem += 1; return *this; }
+    Asm& obj(int32_t idx) { code.i32(idx); mem += 8; return *this; }
+    Asm& name(const std::string& n) { b.put_name(code, n); mem += 8; return *this; }
+    Asm& u16(uint16_t v) { code.u16(v); mem += 2; return *this; }
+    Asm& i32(int32_t v) { code.i32(v); mem += 4; return *this; }
+    size_t hole() { size_t at = code.size(); u16(0); return at; }
+    void patch(size_t at, int32_t v) { code.b[at] = uint8_t(v >> 8); code.b[at + 1] = uint8_t(v); }
+    Asm& str(const std::string& s) {
+        t(EX_StringConst);
+        for (char c : s) t(uint8_t(c));
+        return t(0);
+    }
+    Asm& local(int32_t p) { return t(EX_LocalVariable).obj(p); }
+    Asm& inst(int32_t p) { return t(EX_InstanceVariable).obj(p); }
+    Asm& byte_int(uint8_t v) { return t(EX_IntConstByte).t(v); }
+};
+
+struct Fixture {
+    PkgBuilder b;
+    int32_t core, cls_class, fn_class, state_class, intp, strp, boolp, namep, arrp;
+    int32_t object;  // TCore.Object
+
+    Fixture() {
+        core = b.import("Core", "Package", 0, "Core");
+        fn_class = b.import("Core", "Class", core, "Function");
+        state_class = b.import("Core", "Class", core, "State");
+        intp = b.import("Core", "Class", core, "IntProperty");
+        strp = b.import("Core", "Class", core, "StrProperty");
+        boolp = b.import("Core", "Class", core, "BoolProperty");
+        namep = b.import("Core", "Class", core, "NameProperty");
+        arrp = b.import("Core", "Class", core, "ArrayProperty");
+        object = b.add_export(0, 0, 0, "Object");
+    }
+
+    // Property body: NetIndex, None, SuperField, Next, ArrayDim, flags, [refs]
+    void prop_body(int32_t p, int32_t next, uint64_t flags, int32_t ref = 0, bool has_ref = false) {
+        Bytes& c = b.body(p);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(next).i32(1).u64(flags);
+        if (has_ref) c.i32(ref);
+    }
+    // Function body with optional bytecode.
+    void func_body(int32_t fn, int32_t children, Asm* code, uint32_t flags, uint16_t inative = 0,
+                   int32_t next = 0) {
+        Bytes& c = b.body(fn);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(next).i32(children);
+        if (code) {
+            c.i32(code->mem).i32(int32_t(code->code.size())).raw(code->code);
+        } else {
+            c.i32(0).i32(0);
+        }
+        c.u16(inative).u8(0).u32(flags);
+    }
+    // Native operator with params of the given property classes.
+    int32_t native(const std::string& name, uint16_t idx, std::vector<std::pair<int32_t, uint64_t>> parms,
+                   int32_t outer, int32_t next = 0) {
+        int32_t fn = b.add_export(fn_class, 0, outer, name);
+        std::vector<int32_t> ps;
+        for (size_t i = 0; i < parms.size(); ++i)
+            ps.push_back(b.add_export(parms[i].first, 0, fn, "P" + std::to_string(i)));
+        for (size_t i = 0; i < parms.size(); ++i)
+            prop_body(ps[i], i + 1 < parms.size() ? ps[i + 1] : 0, parms[i].second);
+        func_body(fn, ps.empty() ? 0 : ps[0], nullptr, FUNC_Native | FUNC_Final | FUNC_Operator, idx, next);
+        return fn;
+    }
+    void class_body(int32_t cls, int32_t super, int32_t children) {
+        Bytes& c = b.body(cls);
+        c.i32(0).i32(super).i32(0).i32(children).i32(0).i32(0);
+        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(0);
+        c.u32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(0);
+    }
+};
+
+constexpr uint64_t PARM = CPF_Parm, OUT = CPF_Parm | CPF_OutParm, RET = CPF_Parm | CPF_OutParm | CPF_ReturnParm;
+
+struct World {
+    Linker lk;
+    Vm vm{lk};
+    Class* thing = nullptr;
+    Object* self = nullptr;
+    explicit World(std::vector<uint8_t> bytes) {
+        lk.add_package(Package::load("TCore", std::move(bytes), nullptr));
+        lk.link();
+        for (const auto& e : lk.errors())
+            if (e.find("unresolved import") == std::string::npos) std::printf("    linker: %s\n", e.c_str());
+        vm.register_core_natives("TCore.Object");
+        thing = lk.find_class("TCore.Thing");
+        if (thing) self = vm.new_object(thing, nullptr, names().make("Thing0"));
+    }
+    Function* fn(const char* n) { return thing ? lk.find_function(thing, names().make(n)) : nullptr; }
+    // Calls a script function with int/string params given as a filler.
+    template <class Fill>
+    std::vector<uint8_t> call(const char* n, Fill fill) {
+        Function* f = fn(n);
+        std::vector<uint8_t> parms(size_t(f ? std::max(f->props_size, 16) : 16), 0);
+        if (!f) { std::printf("    no function %s\n", n); return parms; }
+        fill(f, parms.data());
+        try {
+            vm.call(self, f, parms.data());
+        } catch (const VmError& e) {
+            std::printf("    VmError: %s\n", e.message.c_str());
+            ++g_failures;
+        }
+        return parms;
+    }
+};
+
+int32_t ret_int(World& w, const char* fn, const std::vector<uint8_t>& p) {
+    Function* f = w.fn(fn);
+    if (!f || !f->return_prop) return INT32_MIN;
+    int32_t v;
+    std::memcpy(&v, p.data() + f->return_prop->offset, 4);
+    return v;
+}
+
+// Builds the TCore package with Object (natives) and Thing (script).
+std::vector<uint8_t> build_world() {
+    Fixture x;
+    PkgBuilder& b = x.b;
+    const int32_t thing = b.add_export(0, x.object, 0, "Thing");
+
+    // Natives on TCore.Object (indices from the game's Core).
+    int32_t n_add = x.native("Add_IntInt", 146, {{x.intp, PARM}, {x.intp, PARM}, {x.intp, RET}}, x.object);
+    int32_t n_less = x.native("Less_IntInt", 150, {{x.intp, PARM}, {x.intp, PARM}, {x.boolp, RET}}, x.object, n_add);
+    int32_t n_and = x.native("AndAnd_BoolBool", 130, {{x.boolp, PARM}, {x.boolp, PARM}, {x.boolp, RET}}, x.object, n_less);
+    int32_t n_cat = x.native("Concat_StrStr", 112, {{x.strp, PARM}, {x.strp, PARM}, {x.strp, RET}}, x.object, n_and);
+    int32_t n_inc = x.native("AddAdd_PreInt", 163, {{x.intp, OUT}, {x.intp, RET}}, x.object, n_cat);
+    int32_t n_goto = x.native("GotoState", 113,
+                              {{x.namep, PARM | CPF_OptionalParm}, {x.namep, PARM | CPF_OptionalParm},
+                               {x.boolp, PARM | CPF_OptionalParm}, {x.boolp, PARM | CPF_OptionalParm}},
+                              x.object, n_inc);
+    x.class_body(x.object, 0, n_goto);
+
+    // Thing's instance variables.
+    const int32_t counter = b.add_export(x.intp, 0, thing, "Counter");
+    const int32_t items = b.add_export(x.arrp, 0, thing, "Items");
+    const int32_t items_inner = b.add_export(x.intp, 0, items, "Items");
+
+    // ---- AddOne(int A): return A + 1;
+    int32_t f_addone = b.add_export(x.fn_class, 0, thing, "AddOne");
+    int32_t a_A = b.add_export(x.intp, 0, f_addone, "A");
+    int32_t a_R = b.add_export(x.intp, 0, f_addone, "ReturnValue");
+    {
+        Asm s(b);
+        s.t(EX_Return).t(146).local(a_A).t(EX_IntOne).t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(a_A, a_R, PARM);
+        x.prop_body(a_R, 0, RET);
+        x.func_body(f_addone, a_A, &s, FUNC_Defined, 0, 0);
+    }
+
+    // ---- SumTo(int N): I=0; T=0; while (I < N) { T = T + I; ++I; } return T;
+    int32_t f_sum = b.add_export(x.fn_class, 0, thing, "SumTo");
+    int32_t s_N = b.add_export(x.intp, 0, f_sum, "N");
+    int32_t s_R = b.add_export(x.intp, 0, f_sum, "ReturnValue");
+    int32_t s_I = b.add_export(x.intp, 0, f_sum, "I");
+    int32_t s_T = b.add_export(x.intp, 0, f_sum, "T");
+    {
+        Asm s(b);
+        s.t(EX_Let).local(s_I).t(EX_IntZero);
+        s.t(EX_Let).local(s_T).t(EX_IntZero);
+        int32_t loop = s.mem;
+        s.t(EX_JumpIfNot);
+        size_t exit_hole = s.hole();
+        s.t(150).local(s_I).local(s_N).t(EX_EndFunctionParms);
+        s.t(EX_Let).local(s_T).t(146).local(s_T).local(s_I).t(EX_EndFunctionParms);
+        s.t(163).local(s_I).t(EX_EndFunctionParms);
+        s.t(EX_Jump).u16(uint16_t(loop));
+        s.patch(exit_hole, s.mem);
+        s.t(EX_Return).local(s_T);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(s_N, s_R, PARM);
+        x.prop_body(s_R, s_I, RET);
+        x.prop_body(s_I, s_T, 0);
+        x.prop_body(s_T, 0, 0);
+        x.func_body(f_sum, s_N, &s, FUNC_Defined, 0, f_addone);
+    }
+
+    // ---- Greet(string Who, optional string Suffix = "!"): return "Hi " $ Who $ Suffix;
+    int32_t f_greet = b.add_export(x.fn_class, 0, thing, "Greet");
+    int32_t g_who = b.add_export(x.strp, 0, f_greet, "Who");
+    int32_t g_suf = b.add_export(x.strp, 0, f_greet, "Suffix");
+    int32_t g_R = b.add_export(x.strp, 0, f_greet, "ReturnValue");
+    {
+        Asm s(b);
+        s.t(EX_DefaultParmValue);
+        size_t skip = s.hole();
+        int32_t from = s.mem;
+        s.str("!").t(EX_EndParmValue);
+        s.patch(skip, s.mem - from);
+        s.t(EX_Return).t(112).t(112).str("Hi ").local(g_who).t(EX_EndFunctionParms)
+            .local(g_suf).t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(g_who, g_suf, PARM);
+        x.prop_body(g_suf, g_R, PARM | CPF_OptionalParm);
+        x.prop_body(g_R, 0, RET);
+        x.func_body(f_greet, g_who, &s, FUNC_Defined | FUNC_HasOptionalParms, 0, f_sum);
+    }
+
+    // ---- CallGreet(): return Greet("Bob");   CallGreet2(): return Greet("Bob", "?");
+    int32_t f_cg = b.add_export(x.fn_class, 0, thing, "CallGreet");
+    int32_t cg_R = b.add_export(x.strp, 0, f_cg, "ReturnValue");
+    {
+        Asm s(b);
+        s.t(EX_Return).t(EX_VirtualFunction).name("Greet").str("Bob").t(EX_EmptyParmValue)
+            .t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(cg_R, 0, RET);
+        x.func_body(f_cg, cg_R, &s, FUNC_Defined, 0, f_greet);
+    }
+    int32_t f_cg2 = b.add_export(x.fn_class, 0, thing, "CallGreet2");
+    int32_t cg2_R = b.add_export(x.strp, 0, f_cg2, "ReturnValue");
+    {
+        Asm s(b);
+        s.t(EX_Return).t(EX_VirtualFunction).name("Greet").str("Bob").str("?").t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(cg2_R, 0, RET);
+        x.func_body(f_cg2, cg2_R, &s, FUNC_Defined, 0, f_cg);
+    }
+
+    // ---- ShortCircuit(): return False && Boom();  (Boom does not exist)
+    int32_t f_sc = b.add_export(x.fn_class, 0, thing, "ShortCircuit");
+    int32_t sc_R = b.add_export(x.boolp, 0, f_sc, "ReturnValue");
+    {
+        Asm s(b);
+        s.t(EX_Return).t(130).t(EX_False).t(EX_Skip);
+        size_t w = s.hole();
+        int32_t from = s.mem;
+        s.t(EX_VirtualFunction).name("Boom").t(EX_EndFunctionParms);
+        s.t(EX_EndFunctionParms);
+        s.patch(w, s.mem - from);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(sc_R, 0, RET);
+        x.func_body(f_sc, sc_R, &s, FUNC_Defined, 0, f_cg2);
+    }
+
+    // ---- Bump(out int X) { ++X; }   CallBump(): V = 5; Bump(V); return V;
+    int32_t f_bump = b.add_export(x.fn_class, 0, thing, "Bump");
+    int32_t b_X = b.add_export(x.intp, 0, f_bump, "X");
+    {
+        Asm s(b);
+        s.t(163).t(EX_LocalOutVariable).obj(b_X).t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(b_X, 0, OUT);
+        x.func_body(f_bump, b_X, &s, FUNC_Defined | FUNC_HasOutParms, 0, f_sc);
+    }
+    int32_t f_cb = b.add_export(x.fn_class, 0, thing, "CallBump");
+    int32_t cb_R = b.add_export(x.intp, 0, f_cb, "ReturnValue");
+    int32_t cb_V = b.add_export(x.intp, 0, f_cb, "V");
+    {
+        Asm s(b);
+        s.t(EX_Let).local(cb_V).byte_int(5);
+        s.t(EX_VirtualFunction).name("Bump").local(cb_V).t(EX_EndFunctionParms);
+        s.t(EX_Return).local(cb_V);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(cb_R, cb_V, RET);
+        x.prop_body(cb_V, 0, 0);
+        x.func_body(f_cb, cb_R, &s, FUNC_Defined, 0, f_bump);
+    }
+
+    // ---- FillItems(): Items.Length = 3; Items[1] = 7; return Items.Length + Items[1];
+    int32_t f_fill = b.add_export(x.fn_class, 0, thing, "FillItems");
+    int32_t fi_R = b.add_export(x.intp, 0, f_fill, "ReturnValue");
+    {
+        Asm s(b);
+        s.t(EX_Let).t(EX_DynArrayLength).inst(items).byte_int(3);
+        s.t(EX_Let).t(EX_DynArrayElement).t(EX_IntOne).inst(items).byte_int(7);
+        s.t(EX_Return).t(146).t(EX_DynArrayLength).inst(items)
+            .t(EX_DynArrayElement).t(EX_IntOne).inst(items).t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(fi_R, 0, RET);
+        x.func_body(f_fill, fi_R, &s, FUNC_Defined, 0, f_cb);
+    }
+
+    // ---- SumItems(): foreach Items(E) T = T + E; return T;
+    int32_t f_si = b.add_export(x.fn_class, 0, thing, "SumItems");
+    int32_t si_R = b.add_export(x.intp, 0, f_si, "ReturnValue");
+    int32_t si_E = b.add_export(x.intp, 0, f_si, "E");
+    int32_t si_T = b.add_export(x.intp, 0, f_si, "T");
+    {
+        Asm s(b);
+        s.t(EX_DynArrayIterator).inst(items).local(si_E).t(0).t(EX_Nothing);
+        size_t end = s.hole();
+        s.t(EX_Let).local(si_T).t(146).local(si_T).local(si_E).t(EX_EndFunctionParms);
+        s.t(EX_IteratorNext);
+        s.patch(end, s.mem);
+        s.t(EX_IteratorPop);
+        s.t(EX_Return).local(si_T);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(si_R, si_E, RET);
+        x.prop_body(si_E, si_T, 0);
+        x.prop_body(si_T, 0, 0);
+        x.func_body(f_si, si_R, &s, FUNC_Defined, 0, f_fill);
+    }
+
+    // ---- state Waiting { event BeginState(name Prev) { Counter = 42; } }
+    //      Enter(): GotoState('Waiting'); return Counter;
+    int32_t st = b.add_export(x.state_class, 0, thing, "Waiting");
+    int32_t f_bs = b.add_export(x.fn_class, 0, st, "BeginState");
+    int32_t bs_P = b.add_export(x.namep, 0, f_bs, "PreviousStateName");
+    {
+        Asm s(b);
+        s.t(EX_Let).inst(counter).byte_int(42);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(bs_P, 0, PARM);
+        x.func_body(f_bs, bs_P, &s, FUNC_Defined | FUNC_Event, 0, 0);
+        Bytes& c = b.body(st);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(f_si).i32(f_bs).i32(0).i32(0);
+        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(1);
+        b.put_name(c, "BeginState");
+        c.i32(f_bs);
+    }
+    int32_t f_enter = b.add_export(x.fn_class, 0, thing, "Enter");
+    int32_t en_R = b.add_export(x.intp, 0, f_enter, "ReturnValue");
+    {
+        Asm s(b);
+        s.t(113).t(EX_NameConst).name("Waiting").t(EX_EmptyParmValue).t(EX_EmptyParmValue)
+            .t(EX_EmptyParmValue).t(EX_EndFunctionParms);
+        s.t(EX_Return).inst(counter);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(en_R, 0, RET);
+        x.func_body(f_enter, en_R, &s, FUNC_Defined, 0, st);
+    }
+
+    x.prop_body(counter, items, 0);
+    x.prop_body(items, f_enter, 0, items_inner, true);
+    x.prop_body(items_inner, 0, 0);
+    x.class_body(thing, x.object, counter);
+    return b.build();
+}
+
+auto no_args = [](Function*, uint8_t*) {};
+
+}  // namespace
+
+TEST(vm_world_links) {
+    World w(build_world());
+    CHECK(w.thing != nullptr);
+    CHECK(w.self != nullptr);
+    CHECK_EQ(w.lk.stats().fields_failed, 0);
+    CHECK_EQ(w.lk.stats().scripts_failed, 0);
+    CHECK_EQ(w.vm.native_count(), size_t(6));
+}
+
+TEST(vm_add_one) {
+    World w(build_world());
+    auto p = w.call("AddOne", [](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, 41); });
+    CHECK_EQ(ret_int(w, "AddOne", p), 42);
+}
+
+TEST(vm_loop_and_jumps) {
+    World w(build_world());
+    auto p = w.call("SumTo", [](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, 10); });
+    CHECK_EQ(ret_int(w, "SumTo", p), 45);
+    auto q = w.call("SumTo", [](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, 0); });
+    CHECK_EQ(ret_int(w, "SumTo", q), 0);
+}
+
+TEST(vm_optional_parameter_default) {
+    World w(build_world());
+    auto p = w.call("CallGreet", no_args);
+    Function* f = w.fn("CallGreet");
+    if (f && f->return_prop) {
+        auto* s = reinterpret_cast<ScriptArray*>(p.data() + f->return_prop->offset);
+        CHECK(str_get(*s) == "Hi Bob!");
+        array_free(*s);
+    }
+    auto q = w.call("CallGreet2", no_args);
+    f = w.fn("CallGreet2");
+    if (f && f->return_prop) {
+        auto* s = reinterpret_cast<ScriptArray*>(q.data() + f->return_prop->offset);
+        CHECK(str_get(*s) == "Hi Bob?");
+        array_free(*s);
+    }
+}
+
+TEST(vm_short_circuit_and) {
+    World w(build_world());
+    auto p = w.call("ShortCircuit", no_args);
+    CHECK_EQ(ret_int(w, "ShortCircuit", p), 0);
+}
+
+TEST(vm_out_parameter) {
+    World w(build_world());
+    auto p = w.call("CallBump", no_args);
+    CHECK_EQ(ret_int(w, "CallBump", p), 6);
+}
+
+TEST(vm_dynamic_array_length_and_element) {
+    World w(build_world());
+    auto p = w.call("FillItems", no_args);
+    CHECK_EQ(ret_int(w, "FillItems", p), 10);
+    auto q = w.call("SumItems", no_args);
+    CHECK_EQ(ret_int(w, "SumItems", q), 7);
+}
+
+TEST(vm_goto_state_runs_begin_state) {
+    World w(build_world());
+    auto p = w.call("Enter", no_args);
+    CHECK_EQ(ret_int(w, "Enter", p), 42);
+    State* s = w.vm.state_of(w.self).state;
+    CHECK(s && names().str(s->name) == "Waiting");
+}
+
+TEST(vm_missing_function_raises) {
+    World w(build_world());
+    // Calling Boom through a virtual call must raise, not continue silently.
+    Function* f = w.fn("ShortCircuit");
+    CHECK(f != nullptr);
+    bool raised = false;
+    try {
+        Frame fr;
+        fr.object = w.self;
+        uint8_t code[] = {EX_VirtualFunction, 0, 0, 0, 0, 0, 0, 0, 0, EX_EndFunctionParms};
+        Name boom = names().make("Boom");
+        std::memcpy(code + 1, &boom, 8);
+        fr.code = code;
+        fr.code_size = sizeof code;
+        uint8_t r[16] = {};
+        w.vm.step(fr, w.self, r);
+    } catch (const VmError& e) {
+        raised = e.message.find("Boom") != std::string::npos;
+    }
+    CHECK(raised);
+}

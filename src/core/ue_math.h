@@ -1,0 +1,60 @@
+// Engine math whose exact numeric behaviour the game's script observes.
+// Reimplemented from the documented behaviour of UE3's math library:
+// rotator units are 65536 per turn; FRotator -> FVector goes through a
+// 16384-entry sine table indexed with (angle >> 2); FVector -> FRotator rounds
+// atan2 * 65535 / 2pi. appRound's exact rounding on Xenon is not verified
+// (see docs/KNOWN_DIVERGENCES.md).
+#pragma once
+
+#include <cmath>
+#include <cstdint>
+
+namespace amr {
+
+struct UeMath {
+    static constexpr int kAngles = 16384;
+    float sin_tab[kAngles];
+    UeMath() {
+        for (int i = 0; i < kAngles; ++i)
+            sin_tab[i] = std::sin(float(i) * 2.f * 3.1415926535897932f / float(kAngles));
+    }
+    float sin_u(int32_t a) const { return sin_tab[(a >> 2) & (kAngles - 1)]; }
+    float cos_u(int32_t a) const { return sin_tab[((a + 16384) >> 2) & (kAngles - 1)]; }
+    static const UeMath& get() {
+        static UeMath m;
+        return m;
+    }
+};
+
+inline int32_t ue_round(float f) { return int32_t(std::floor(f + 0.5f)); }
+inline int32_t ue_trunc(float f) { return int32_t(f); }
+
+// FRotator::Vector(): first axis of the rotation matrix.
+inline void rot_to_vector(int32_t pitch, int32_t yaw, float out[3]) {
+    const UeMath& m = UeMath::get();
+    float cp = m.cos_u(pitch), sp = m.sin_u(pitch), cy = m.cos_u(yaw), sy = m.sin_u(yaw);
+    out[0] = cp * cy;
+    out[1] = cp * sy;
+    out[2] = sp;
+}
+
+// FVector::Rotation().
+inline void vector_to_rot(const float v[3], int32_t out[3]) {
+    const float k = 65535.f / (2.f * 3.1415926535897932f);
+    out[0] = ue_round(std::atan2(v[2], std::sqrt(v[0] * v[0] + v[1] * v[1])) * k);
+    out[1] = ue_round(std::atan2(v[1], v[0]) * k);
+    out[2] = 0;
+}
+
+// FRotationMatrix axes (X forward, Y right, Z up) for GetAxes/GetUnAxes and
+// vector-by-rotator transforms.
+inline void rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], float y[3], float z[3]) {
+    const UeMath& m = UeMath::get();
+    float sr = m.sin_u(roll), sp = m.sin_u(pitch), sy = m.sin_u(yaw);
+    float cr = m.cos_u(roll), cp = m.cos_u(pitch), cy = m.cos_u(yaw);
+    x[0] = cp * cy;             x[1] = cp * sy;             x[2] = sp;
+    y[0] = sr * sp * cy - cr * sy; y[1] = sr * sp * sy + cr * cy; y[2] = -sr * cp;
+    z[0] = -(cr * sp * cy + sr * sy); z[1] = cy * sr - cr * sp * sy; z[2] = cr * cp;
+}
+
+}  // namespace amr
