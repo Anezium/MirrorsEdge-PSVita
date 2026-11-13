@@ -6,8 +6,8 @@ come from an Apple M5; console results from the user's PS Vita (192.168.1.23).
 | Milestone | Status | Evidence |
 |---|---|---|
 | M0 runtime builds and starts on the Vita | **passed on hardware** (2026-11-13) | below |
-| M1 package loading and valid objects | **partly**: script field graph complete and exact on host and console; property values (CDOs, level objects) in progress | below |
-| M2 UnrealScript and native dispatch | **in progress**: VM and the 156 indexed Core natives written, unit tests written, not yet run | below |
+| M1 package loading and valid objects | **passed on host** (console: loading and linking only) | below |
+| M2 UnrealScript and native dispatch | **in progress, running real script on host**: all 194 referenced Core natives, 28 Engine actor natives, world, timers, states, latent actions; first level begins play and ticks with no script error | below |
 | M3 scene with a controllable camera | not started | |
 | M4 animated character with movement and collision | not started | |
 | M5 first interactive sequence (Kismet, Matinee) | not started | |
@@ -56,6 +56,23 @@ Chapter1_L1_P Chapter1_L1_Doctor_Ins`: 86,903 exports, 3,056 imports, 0 unresolv
 objects synthesized, 56,018 fields parsed and 0 failed, 10,866 / 10,866 bytecode bodies whose
 memory-layout size equals the stored ScriptBytecodeSize. Unit tests (synthetic packages, no game
 data): `build/host/amr_unit_tests`.
+
+## M1 and M2 on the host (2026-11-13, commit `1fa22b4`)
+
+- Objects: 30,160 instantiated from 295,555 tagged properties, 0 parse failures
+  (`amr_instances`); config and localized values from `Coalesced_INT.bin` applied to class
+  defaults (`amr_config`: 110 files, 4,360 keys, 0 import failures).
+- Script: `amr_run` calls 4,609 candidate functions of the game with 3 input sets each:
+  8,954 calls succeed, deterministic across runs; the rest fail on natives not written yet
+  (audio, animation, player, Scaleform, Kismet), ranked in `docs/SCRIPT_SMOKE.md`.
+- World: `amr_world` adopts the 90 actors of `Chapter1_L1_P` and `Chapter1_L1_Doctor_Ins`, routes
+  BeginPlay (3 more actors are spawned by script), then runs 900 ticks at 30 Hz with 0 script
+  errors, 112 script steps and 0.024 ms per tick on the M5 (not a Vita figure).
+- Unit tests: 70 cases (synthetic packages, plus 5 that use the real packages when present).
+
+Not done for M2: no GameInfo, PlayerController or Pawn yet (`WorldInfo.Game` is None), config
+is applied to class defaults only (level objects were created before it), Kismet sequences do
+not run, no collision or physics. The VM has not run on the console yet.
 
 ## Measurements that size the remaining work
 
