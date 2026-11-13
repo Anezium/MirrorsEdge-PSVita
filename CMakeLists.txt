@@ -36,11 +36,31 @@ if(NOT MSVC)
 endif()
 
 if(AMR_VITA)
+  # M0 only needs the package reader, the linker and the bytecode transcoder.
+  # The other core files are still being written, and vm.cpp does not compile
+  # with arm-vita-eabi-g++ yet, so the subset gets its own library and amr_core
+  # stays out of the default Vita build (nothing here links it).
+  add_library(amr_core_vita STATIC
+    src/core/package.cpp
+    src/core/linker.cpp
+    src/core/script.cpp
+  )
+  target_include_directories(amr_core_vita PUBLIC src)
+  target_compile_options(amr_core_vita PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  set_target_properties(amr_core PROPERTIES EXCLUDE_FROM_ALL TRUE)
+
   include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
   add_executable(amr_vita src/vita/main.cpp)
-  target_link_libraries(amr_vita amr_core
+  target_link_libraries(amr_vita amr_core_vita
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
-    SceAppMgr_stub SceIofilemgr_stub SceLibKernel_stub m)
+    SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub m)
+  # ATTRIBUTE2=12 is the community convention for the extended-memory budget
+  # (365 MiB instead of 256 MiB); the SDK headers do not document the field.
+  # Written to the cache so CMake 3.16 and newer both pass it to mksfoex.
+  if(NOT VITA_MKSFOEX_FLAGS MATCHES "ATTRIBUTE2=")
+    set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12"
+        CACHE STRING "vita-mksfoex flags" FORCE)
+  endif()
   vita_create_self(eboot.bin amr_vita UNSAFE)
   vita_create_vpk(amr_vita.vpk AMRV00001 eboot.bin VERSION 01.00 NAME "AMR runtime probe")
 else()
