@@ -25,6 +25,7 @@ set(AMR_CORE_SOURCES
   src/core/script.cpp
   src/core/props.cpp
   src/core/instance.cpp
+  src/core/config.cpp
   src/core/vm.cpp
   src/core/natives_core.cpp
   src/core/world.cpp
@@ -75,10 +76,13 @@ else()
   target_link_libraries(amr_instances amr_core)
   add_executable(amr_run src/host/amr_run.cpp)
   target_link_libraries(amr_run amr_core)
+  add_executable(amr_config src/host/amr_config.cpp)
+  target_link_libraries(amr_config amr_core)
 
   enable_testing()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp
-    tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp)
+    tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
+    tests/unit/test_config.cpp)
   target_link_libraries(amr_unit_tests amr_core)
   add_test(NAME unit COMMAND amr_unit_tests)
 endif()
