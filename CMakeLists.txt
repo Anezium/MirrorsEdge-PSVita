@@ -27,6 +27,7 @@ set(AMR_CORE_SOURCES
   src/core/instance.cpp
   src/core/vm.cpp
   src/core/natives_core.cpp
+  src/core/world.cpp
 )
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES})
@@ -68,6 +69,8 @@ else()
   target_link_libraries(amr_inspect amr_core)
   add_executable(amr_natives src/host/amr_natives.cpp)
   target_link_libraries(amr_natives amr_core)
+  add_executable(amr_world src/host/amr_world.cpp)
+  target_link_libraries(amr_world amr_core)
   add_executable(amr_instances src/host/amr_instances.cpp)
   target_link_libraries(amr_instances amr_core)
   add_executable(amr_run src/host/amr_run.cpp)

@@ -28,6 +28,7 @@
 namespace amr {
 
 class Vm;
+class World;
 struct Frame;
 
 using NativeFn = void (*)(Vm& vm, Frame& caller, Object* self, uint8_t* result);
@@ -158,6 +159,7 @@ public:
     Object* prop_object = nullptr;
 
     double now = 0.0;  // game time in seconds, advanced by the host loop
+    World* world = nullptr;  // set by World's constructor; engine natives need it
 
 private:
     void call_function(Frame& caller, Object* self, Function* fn, uint8_t* result);

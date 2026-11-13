@@ -1,0 +1,100 @@
+// The engine world: live actors, WorldInfo, game time, the per-tick update
+// and actor lifetime (spawn, destroy). Behaviour follows UE3's UWorld/AActor
+// as observed (docs/KNOWN_DIVERGENCES.md lists what is still missing:
+// collision, physics, components, networking roles).
+#pragma once
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include "vm.h"
+
+namespace amr {
+
+class World {
+public:
+    World(Linker& lk, Vm& vm);
+
+    // Adopts the instantiated actors of the given level packages (export
+    // order) and picks WorldInfo from the first package that has one (the
+    // persistent level). Sets each actor's WorldInfo property.
+    bool adopt_levels(const std::vector<std::string>& packages, std::string* err);
+    // ULevel::RouteBeginPlay, reduced: PreBeginPlay on every actor, then
+    // PostBeginPlay + SetInitialState (AActor::PostBeginPlay).
+    void begin_play();
+    // One frame: WorldInfo time, then for every live actor in list order
+    // TickAuthoritative: Tick event, state code, timers, LifeSpan.
+    void tick(float dt);
+
+    // UWorld::SpawnActor (no collision checks yet). Returns nullptr and sets
+    // *why on refusal.
+    Object* spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
+                  Object* actor_template, std::string* why);
+    // UWorld::DestroyActor. Returns false for bStatic/bNoDelete actors.
+    bool destroy(Object* actor);
+    bool is_live(const Object* actor) const;
+
+    // AActor timers, stored in the actor's script-visible Timers array.
+    void set_timer(Object* actor, float rate, bool loop, Name func, Object* obj);
+    void clear_timer(Object* actor, Name func, Object* obj);
+    void clear_all_timers(Object* actor, Object* obj);
+    void pause_timer(Object* actor, bool pause, Name func, Object* obj);
+    bool is_timer_active(Object* actor, Name func, Object* obj);
+    float timer_count(Object* actor, Name func, Object* obj);  // -1 when not set
+    float timer_rate(Object* actor, Name func, Object* obj);   // 0 when not set
+
+    // Natives of this file: timers, Spawn, Destroy, Sleep, WorldInfo access.
+    void register_natives();
+
+    const std::vector<Object*>& actors() const { return actors_; }
+    Object* world_info() const { return world_info_; }
+    double time() const { return time_; }
+    Class* actor_class() const { return actor_class_; }
+
+    // Script errors raised while running events are logged and counted
+    // instead of stopping the world.
+    const std::map<std::string, int>& event_errors() const { return event_errors_; }
+
+    // Property access by name on actors (cached per name).
+    Property* prop(const char* name);
+    bool get_bool(Object* o, const char* name);
+    void set_bool(Object* o, const char* name, bool v);
+    float get_float(Object* o, const char* name);
+    void set_float(Object* o, const char* name, float v);
+    Object* get_object(Object* o, const char* name);
+    void set_object(Object* o, const char* name, Object* v);
+    Name get_name(Object* o, const char* name);
+    void set_name(Object* o, const char* name, Name v);
+    Vec3 get_vec(Object* o, const char* name);
+    void set_vec(Object* o, const char* name, const Vec3& v);
+    Rot3 get_rot(Object* o, const char* name);
+    void set_rot(Object* o, const char* name, const Rot3& v);
+
+    // Calls an event by name on an object with up to one argument already
+    // written by `fill` into the parameter buffer; missing events are not an
+    // error, script errors are logged.
+    bool event(Object* o, const char* name, void (*fill)(Function*, uint8_t*, const void*) = nullptr,
+               const void* arg = nullptr);
+
+private:
+    void update_timers(Object* actor, float dt);
+    void set_world_time(float dt);
+    uint8_t* field(Object* o, const char* name, PropKind kind);
+
+    Linker& lk_;
+    Vm& vm_;
+    Class* actor_class_ = nullptr;
+    Object* world_info_ = nullptr;
+    std::vector<Object*> actors_;
+    std::map<std::string, Property*> props_;
+    std::map<std::string, int> event_errors_;
+    double time_ = 0.0;
+    bool begun_play_ = false;
+    // TimerData layout, read from the packages.
+    Struct* timer_struct_ = nullptr;
+    Property *t_loop_ = nullptr, *t_paused_ = nullptr, *t_func_ = nullptr, *t_rate_ = nullptr,
+             *t_count_ = nullptr, *t_dilation_ = nullptr, *t_obj_ = nullptr;
+};
+
+}  // namespace amr

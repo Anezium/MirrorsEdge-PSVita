@@ -1,0 +1,561 @@
+#include "world.h"
+
+#include <algorithm>
+#include <cstring>
+
+namespace amr {
+
+World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
+    actor_class_ = lk.find_class("Engine.Actor");
+    vm.world = this;
+    Object* ts = lk.find("Engine.Actor.TimerData", "ScriptStruct");
+    if (ts && ts->kind == ObjKind::ScriptStruct) {
+        timer_struct_ = static_cast<Struct*>(ts);
+        auto f = [&](const char* n) { return timer_struct_->find_prop(names().make(n)); };
+        t_loop_ = f("bLoop");
+        t_paused_ = f("bPaused");
+        t_func_ = f("FuncName");
+        t_rate_ = f("Rate");
+        t_count_ = f("Count");
+        t_dilation_ = f("TimerTimeDilation");
+        t_obj_ = f("TimerObj");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Property helpers
+// ---------------------------------------------------------------------------
+Property* World::prop(const char* name) {
+    auto it = props_.find(name);
+    if (it != props_.end()) return it->second;
+    Property* p = actor_class_ ? actor_class_->find_prop(names().make(name)) : nullptr;
+    props_[name] = p;
+    return p;
+}
+
+uint8_t* World::field(Object* o, const char* name, PropKind kind) {
+    Property* p = prop(name);
+    if (!o || !o->props || !p || p->pk != kind) return nullptr;
+    return o->props + p->offset;
+}
+
+bool World::get_bool(Object* o, const char* n) {
+    uint8_t* a = field(o, n, PropKind::Bool);
+    return a && bool_get(prop(n), a);
+}
+void World::set_bool(Object* o, const char* n, bool v) {
+    if (uint8_t* a = field(o, n, PropKind::Bool)) bool_set(prop(n), a, v);
+}
+float World::get_float(Object* o, const char* n) {
+    float v = 0;
+    if (uint8_t* a = field(o, n, PropKind::Float)) std::memcpy(&v, a, 4);
+    return v;
+}
+void World::set_float(Object* o, const char* n, float v) {
+    if (uint8_t* a = field(o, n, PropKind::Float)) std::memcpy(a, &v, 4);
+}
+Object* World::get_object(Object* o, const char* n) {
+    Object* v = nullptr;
+    if (uint8_t* a = field(o, n, PropKind::Object)) std::memcpy(&v, a, sizeof v);
+    return v;
+}
+void World::set_object(Object* o, const char* n, Object* v) {
+    if (uint8_t* a = field(o, n, PropKind::Object)) std::memcpy(a, &v, sizeof v);
+}
+Name World::get_name(Object* o, const char* n) {
+    Name v;
+    if (uint8_t* a = field(o, n, PropKind::Name)) std::memcpy(&v, a, sizeof v);
+    return v;
+}
+void World::set_name(Object* o, const char* n, Name v) {
+    if (uint8_t* a = field(o, n, PropKind::Name)) std::memcpy(a, &v, sizeof v);
+}
+Vec3 World::get_vec(Object* o, const char* n) {
+    Vec3 v{};
+    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(&v, a, sizeof v);
+    return v;
+}
+void World::set_vec(Object* o, const char* n, const Vec3& v) {
+    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(a, &v, sizeof v);
+}
+Rot3 World::get_rot(Object* o, const char* n) {
+    Rot3 v{};
+    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(&v, a, sizeof v);
+    return v;
+}
+void World::set_rot(Object* o, const char* n, const Rot3& v) {
+    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(a, &v, sizeof v);
+}
+
+bool World::event(Object* o, const char* name, void (*fill)(Function*, uint8_t*, const void*),
+                  const void* arg) {
+    if (!o) return false;
+    Function* fn = vm_.find_function(o, names().make(name));
+    if (!fn) return false;
+    std::vector<uint8_t> parms(size_t(std::max(fn->props_size, 16)), 0);
+    if (fill) fill(fn, parms.data(), arg);
+    bool ok = true;
+    try {
+        vm_.call(o, fn, parms.data());
+    } catch (const VmError& e) {
+        ok = false;
+        std::string key = std::string(name) + ": " + e.message.substr(0, e.message.find(" in "));
+        ++event_errors_[key];
+    }
+    for (Property* p : fn->own_props) prop_destroy(p, parms.data() + p->offset);
+    return ok;
+}
+
+static void fill_first_float(Function* fn, uint8_t* parms, const void* arg) {
+    for (Property* p : fn->own_props)
+        if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Float) {
+            std::memcpy(parms + p->offset, arg, 4);
+            return;
+        }
+}
+static void fill_first_object(Function* fn, uint8_t* parms, const void* arg) {
+    for (Property* p : fn->own_props)
+        if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object) {
+            std::memcpy(parms + p->offset, arg, sizeof(Object*));
+            return;
+        }
+}
+
+// ---------------------------------------------------------------------------
+// Level and lifetime
+// ---------------------------------------------------------------------------
+bool World::adopt_levels(const std::vector<std::string>& packages, std::string* err) {
+    if (!actor_class_) {
+        if (err) *err = "Engine.Actor not loaded";
+        return false;
+    }
+    Class* wi_class = lk_.find_class("Engine.WorldInfo");
+    for (const std::string& pkg : packages) {
+        for (Object* o : lk_.objects()) {
+            if (!o || o->kind != ObjKind::Object || !o->props || !o->package) continue;
+            if (o->package->name() != pkg || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+            if (!o->is_a(actor_class_)) continue;
+            if (!world_info_ && wi_class && o->is_a(wi_class)) world_info_ = o;
+            actors_.push_back(o);
+        }
+    }
+    if (!world_info_) {
+        if (err) *err = "no WorldInfo in the level packages";
+        return false;
+    }
+    for (Object* a : actors_) set_object(a, "WorldInfo", world_info_);
+    return true;
+}
+
+void World::begin_play() {
+    std::vector<Object*> list = actors_;
+    for (Object* a : list)
+        if (is_live(a)) event(a, "PreBeginPlay");
+    for (Object* a : list) {
+        if (!is_live(a)) continue;
+        event(a, "PostBeginPlay");
+        if (is_live(a)) event(a, "SetInitialState");
+    }
+    begun_play_ = true;
+}
+
+bool World::is_live(const Object* a) const {
+    if (!a || !a->props) return false;
+    Property* p = const_cast<World*>(this)->prop("bDeleteMe");
+    return !(p && bool_get(p, a->props + p->offset));
+}
+
+Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
+                     Object* tmpl, std::string* why) {
+    auto refuse = [&](const char* m) -> Object* {
+        if (why) *why = m;
+        return nullptr;
+    };
+    if (!cls || cls->kind != ObjKind::Class) return refuse("no class");
+    bool is_actor = false;
+    for (Class* c = cls; c; c = c->super_class()) is_actor |= c == actor_class_;
+    if (!is_actor) return refuse("not an actor class");
+    if (cls->class_flags & 0x00000001u) return refuse("abstract class");  // CLASS_Abstract
+    Object* defaults = cls->cdo;
+    if (!defaults || !defaults->props) return refuse("class has no defaults");
+    if (begun_play_ && (get_bool(defaults, "bStatic") || get_bool(defaults, "bNoDelete")))
+        return refuse("class is bStatic or bNoDelete");
+    if (tmpl && tmpl->cls != cls) return refuse("template class does not match");
+
+    Object* a = vm_.new_object(cls, world_info_ ? world_info_->outer : nullptr, Name{});
+    if (tmpl && tmpl->props) {
+        for (Property* p : cls->all_props) prop_copy(p, a->props + p->offset, tmpl->props + p->offset);
+        a->archetype = tmpl;
+    }
+    if (get_name(a, "Tag").none()) set_name(a, "Tag", tag.none() ? cls->name : tag);
+    if (!tag.none()) set_name(a, "Tag", tag);
+    set_float(a, "CreationTime", float(time_));
+    set_object(a, "WorldInfo", world_info_);
+    set_vec(a, "Location", loc);
+    set_rot(a, "Rotation", rot);
+    actors_.push_back(a);
+    if (owner) {
+        set_object(a, "Owner", owner);
+        event(owner, "GainedChild", fill_first_object, &a);
+    }
+    if (begun_play_) {
+        event(a, "PreBeginPlay");
+        if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
+        event(a, "PostBeginPlay");
+        if (!is_live(a)) return refuse("destroyed in PostBeginPlay");
+        event(a, "SetInitialState");
+    }
+    return a;
+}
+
+bool World::destroy(Object* a) {
+    if (!a || !a->props) return false;
+    if (!is_live(a)) return true;
+    if (get_bool(a, "bStatic") || get_bool(a, "bNoDelete")) return false;
+    event(a, "Destroyed");
+    if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
+    set_bool(a, "bDeleteMe", true);
+    clear_all_timers(a, nullptr);
+    actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Tick
+// ---------------------------------------------------------------------------
+void World::set_world_time(float dt) {
+    time_ += dt;
+    if (!world_info_) return;
+    set_float(world_info_, "TimeSeconds", float(time_));
+    set_float(world_info_, "RealTimeSeconds", float(time_));
+    set_float(world_info_, "DeltaSeconds", dt);
+}
+
+void World::tick(float dt) {
+    set_world_time(dt);
+    std::vector<Object*> list = actors_;
+    for (Object* a : list) {
+        if (!is_live(a)) continue;
+        if (!get_bool(a, "bTickIsDisabled")) event(a, "Tick", fill_first_float, &dt);
+        if (!is_live(a)) continue;
+        try {
+            vm_.process_state(a, dt);
+        } catch (const VmError& e) {
+            ++event_errors_["state code: " + e.message.substr(0, e.message.find(" in "))];
+            vm_.state_of(a).code_offset = -1;
+        }
+        if (!is_live(a)) continue;
+        update_timers(a, dt);
+        if (!is_live(a)) continue;
+        float life = get_float(a, "LifeSpan");
+        if (life != 0.f) {
+            life -= dt;
+            set_float(a, "LifeSpan", life);
+            if (life <= 0.0001f) destroy(a);
+        }
+    }
+}
+
+// AActor::UpdateTimers.
+void World::update_timers(Object* actor, float dt) {
+    Property* tp = prop("Timers");
+    if (!tp || !timer_struct_ || !actor->props) return;
+    auto* arr = reinterpret_cast<ScriptArray*>(actor->props + tp->offset);
+    const int32_t es = tp->ref ? static_cast<Property*>(tp->ref)->elem_size : 0;
+    if (arr->num == 0 || es == 0) return;
+    auto el = [&](int32_t i) { return static_cast<uint8_t*>(arr->data) + i * es; };
+    auto getf = [](uint8_t* e, Property* p) { float v; std::memcpy(&v, e + p->offset, 4); return v; };
+    auto setf = [](uint8_t* e, Property* p, float v) { std::memcpy(e + p->offset, &v, 4); };
+    auto remove_at = [&](int32_t i) {
+        std::memmove(el(i), el(i + 1), size_t((arr->num - i - 1) * es));
+        array_resize(*arr, arr->num - 1, es);
+    };
+    for (int32_t i = 0; i < arr->num; ++i)
+        if (!bool_get(t_paused_, el(i) + t_paused_->offset))
+            setf(el(i), t_count_, getf(el(i), t_count_) + dt * getf(el(i), t_dilation_));
+    for (int32_t i = 0; i < arr->num && is_live(actor); ++i) {
+        Object* obj;
+        std::memcpy(&obj, el(i) + t_obj_->offset, sizeof obj);
+        const float rate = getf(el(i), t_rate_);
+        const float count = getf(el(i), t_count_);
+        if (rate == 0.f || !obj) {
+            remove_at(i--);
+            continue;
+        }
+        if (!(rate < count)) continue;
+        const bool loop = bool_get(t_loop_, el(i) + t_loop_->offset);
+        int32_t calls = loop ? int32_t(count / rate) : 1;
+        Name func;
+        std::memcpy(&func, el(i) + t_func_->offset, sizeof func);
+        Function* fn = vm_.find_function(obj, func);
+        bool remove = !fn || !loop;
+        if (!fn) ++event_errors_["timer function not found: " + names().str(func)];
+        if (!remove) setf(el(i), t_count_, count - float(calls) * rate);
+        if (fn) {
+            while (calls-- > 0) {
+                std::vector<uint8_t> parms(size_t(std::max(fn->props_size, 16)), 0);
+                try {
+                    vm_.call(obj, fn, parms.data());
+                } catch (const VmError& e) {
+                    ++event_errors_["timer " + names().str(func) + ": " +
+                                    e.message.substr(0, e.message.find(" in "))];
+                }
+                if (!is_live(actor)) return;
+                if (i >= arr->num) break;  // the callee shrank the array
+                if (getf(el(i), t_rate_) == 0.f) { remove = true; break; }
+                if (getf(el(i), t_count_) == 0.f) remove = false;  // re-armed by SetTimer
+            }
+        }
+        if (remove && i < arr->num) remove_at(i--);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Timers API (AActor::SetTimer and friends)
+// ---------------------------------------------------------------------------
+void World::set_timer(Object* actor, float rate, bool loop, Name func, Object* obj) {
+    Property* tp = prop("Timers");
+    if (!tp || !timer_struct_ || !actor || !actor->props) return;
+    if (get_bool(actor, "bStatic")) {
+        ++event_errors_["SetTimer on a bStatic actor"];
+        return;
+    }
+    if (!obj) obj = actor;
+    auto* arr = reinterpret_cast<ScriptArray*>(actor->props + tp->offset);
+    const int32_t es = static_cast<Property*>(tp->ref)->elem_size;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + i * es;
+        Name n;
+        Object* o;
+        std::memcpy(&n, e + t_func_->offset, sizeof n);
+        std::memcpy(&o, e + t_obj_->offset, sizeof o);
+        if (n == func && o == obj) {
+            float zero = 0.f;
+            if (rate == 0.f) {
+                std::memcpy(e + t_rate_->offset, &zero, 4);
+            } else {
+                bool_set(t_loop_, e + t_loop_->offset, loop);
+                std::memcpy(e + t_rate_->offset, &rate, 4);
+                std::memcpy(e + t_count_->offset, &zero, 4);
+            }
+            bool_set(t_paused_, e + t_paused_->offset, false);
+            return;
+        }
+    }
+    array_resize(*arr, arr->num + 1, es);
+    uint8_t* e = static_cast<uint8_t*>(arr->data) + (arr->num - 1) * es;
+    std::memset(e, 0, size_t(es));
+    float one = 1.f;
+    std::memcpy(e + t_obj_->offset, &obj, sizeof obj);
+    std::memcpy(e + t_func_->offset, &func, sizeof func);
+    bool_set(t_loop_, e + t_loop_->offset, loop);
+    std::memcpy(e + t_rate_->offset, &rate, 4);
+    std::memcpy(e + t_dilation_->offset, &one, 4);
+}
+
+template <class F>
+static void for_matching(World& w, Property* tp, Object* actor, Name func, bool any_func, Object* obj,
+                         Property* t_func, Property* t_obj, F fn) {
+    if (!tp || !actor || !actor->props) return;
+    if (!obj) obj = actor;
+    auto* arr = reinterpret_cast<ScriptArray*>(actor->props + tp->offset);
+    const int32_t es = static_cast<Property*>(tp->ref)->elem_size;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + i * es;
+        Name n;
+        Object* o;
+        std::memcpy(&n, e + t_func->offset, sizeof n);
+        std::memcpy(&o, e + t_obj->offset, sizeof o);
+        if ((any_func || n == func) && o == obj && fn(e)) return;
+    }
+    (void)w;
+}
+
+void World::clear_timer(Object* actor, Name func, Object* obj) {
+    float zero = 0.f;
+    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+        std::memcpy(e + t_rate_->offset, &zero, 4);
+        return false;
+    });
+}
+void World::clear_all_timers(Object* actor, Object* obj) {
+    float zero = 0.f;
+    for_matching(*this, prop("Timers"), actor, Name{}, true, obj, t_func_, t_obj_, [&](uint8_t* e) {
+        std::memcpy(e + t_rate_->offset, &zero, 4);
+        return false;
+    });
+}
+void World::pause_timer(Object* actor, bool pause, Name func, Object* obj) {
+    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+        bool_set(t_paused_, e + t_paused_->offset, pause);
+        return false;
+    });
+}
+bool World::is_timer_active(Object* actor, Name func, Object* obj) {
+    bool active = false;
+    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+        float r;
+        std::memcpy(&r, e + t_rate_->offset, 4);
+        active = r > 0.f;  // a cleared timer (rate 0) waits for removal
+        return true;
+    });
+    return active;
+}
+float World::timer_count(Object* actor, Name func, Object* obj) {
+    float c = -1.f;
+    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+        std::memcpy(&c, e + t_count_->offset, 4);
+        return true;
+    });
+    return c;
+}
+float World::timer_rate(Object* actor, Name func, Object* obj) {
+    float r = 0.f;
+    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+        std::memcpy(&r, e + t_rate_->offset, 4);
+        return true;
+    });
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// Natives
+// ---------------------------------------------------------------------------
+namespace {
+
+World& W(Vm& vm, Frame& f) {
+    if (!vm.world) vm.fail(&f, "engine native called without a World");
+    return *vm.world;
+}
+
+// P_GET_NAME_OPTX(inTimerFunc, NAME_Timer) and P_GET_OBJECT_OPTX(inObj, NULL).
+void timer_args(Vm& vm, Frame& f, Name* func, Object** obj) {
+    static const Name kTimer = names().make("Timer");
+    *func = vm.get_name(f);
+    if (!vm.last_parm_given()) *func = kTimer;
+    *obj = vm.get_object(f);
+}
+
+void n_SetTimer(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float rate = vm.get_float(f);
+    bool loop = vm.get_bool(f);
+    Name func;
+    Object* obj;
+    timer_args(vm, f, &func, &obj);
+    vm.finish(f);
+    W(vm, f).set_timer(self, rate, loop, func, obj);
+}
+void n_ClearTimer(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Name func;
+    Object* obj;
+    timer_args(vm, f, &func, &obj);
+    vm.finish(f);
+    W(vm, f).clear_timer(self, func, obj);
+}
+void n_ClearAllTimers(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* obj = vm.get_object(f);
+    vm.finish(f);
+    W(vm, f).clear_all_timers(self, obj);
+}
+void n_PauseTimer(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    bool pause = vm.get_bool(f);
+    Name func;
+    Object* obj;
+    timer_args(vm, f, &func, &obj);
+    vm.finish(f);
+    W(vm, f).pause_timer(self, pause, func, obj);
+}
+void n_IsTimerActive(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name func;
+    Object* obj;
+    timer_args(vm, f, &func, &obj);
+    vm.finish(f);
+    if (r) put_bool(r, W(vm, f).is_timer_active(self, func, obj));
+}
+void n_GetTimerCount(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name func;
+    Object* obj;
+    timer_args(vm, f, &func, &obj);
+    vm.finish(f);
+    if (r) put_float(r, W(vm, f).timer_count(self, func, obj));
+}
+void n_GetTimerRate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name func;
+    Object* obj;
+    timer_args(vm, f, &func, &obj);
+    vm.finish(f);
+    if (r) put_float(r, W(vm, f).timer_rate(self, func, obj));
+}
+
+// Spawn(class, opt Owner, opt Tag, opt Location = self.Location,
+//       opt Rotation = self.Rotation, opt ActorTemplate, opt bNoCollisionFail)
+void n_Spawn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    World& w = W(vm, f);
+    Object* cls = vm.get_object(f);
+    Object* owner = vm.get_object(f);
+    Name tag = vm.get_name(f);
+    Vec3 loc{};
+    vm.get_struct(f, &loc, sizeof loc);
+    if (!vm.last_parm_given()) loc = w.get_vec(self, "Location");
+    Rot3 rot{};
+    vm.get_struct(f, &rot, sizeof rot);
+    if (!vm.last_parm_given()) rot = w.get_rot(self, "Rotation");
+    Object* tmpl = vm.get_object(f);
+    vm.get_bool(f);  // bNoCollisionFail: no collision checks yet
+    vm.finish(f);
+    std::string why;
+    Object* a = (cls && cls->kind == ObjKind::Class)
+                    ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why)
+                    : nullptr;
+    if (!a) vm.log().push_back("Spawn " + (cls ? cls->path() : std::string("None")) + " failed: " + why);
+    if (r) put_object(r, a);
+}
+
+void n_Destroy(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    bool ok = W(vm, f).destroy(self);
+    if (r) put_bool(r, ok);
+}
+
+// Sleep(float Seconds): latent; done when the remaining time drops under
+// half a frame (execPollSleep).
+void n_Sleep(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float seconds = vm.get_float(f);
+    vm.finish(f);
+    float left = seconds;
+    vm.state_of(self).latent = [left](float dt) mutable {
+        left -= dt;
+        return left < 0.5f * dt;
+    };
+}
+
+void n_GetWorldInfo(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_object(r, W(vm, f).world_info());
+}
+
+}  // namespace
+
+void World::register_natives() {
+    struct E { const char* path; NativeFn fn; };
+    static const E table[] = {
+        {"Engine.Actor.SetTimer", n_SetTimer},
+        {"Engine.Actor.ClearTimer", n_ClearTimer},
+        {"Engine.Actor.ClearAllTimers", n_ClearAllTimers},
+        {"Engine.Actor.PauseTimer", n_PauseTimer},
+        {"Engine.Actor.IsTimerActive", n_IsTimerActive},
+        {"Engine.Actor.GetTimerCount", n_GetTimerCount},
+        {"Engine.Actor.GetTimerRate", n_GetTimerRate},
+        {"Engine.Actor.Spawn", n_Spawn},
+        {"Engine.Actor.Destroy", n_Destroy},
+        {"Engine.Actor.Sleep", n_Sleep},
+        {"Engine.Engine.GetCurrentWorldInfo", n_GetWorldInfo},
+        {"Engine.UIScene.GetWorldInfo", n_GetWorldInfo},
+        {"Engine.SequenceObject.GetWorldInfo", n_GetWorldInfo},
+        {"Engine.WorldInfo.GetWorldInfo", n_GetWorldInfo},
+    };
+    for (const E& e : table)
+        if (!vm_.register_native(e.path, e.fn)) vm_.log().push_back(std::string("world native not found: ") + e.path);
+}
+
+}  // namespace amr

@@ -197,13 +197,13 @@ struct Fixture {
     void build_natives();
 };
 
-struct World {
+struct TestWorld {
     Fixture x;
     Linker lk;
     Vm vm{lk};
     Class* thing = nullptr;
     Object* self = nullptr;
-    World() {
+    TestWorld() {
         lk.add_package(Package::load("NCore", x.b.build(), nullptr));
         lk.link();
         vm.register_core_natives("NCore.Object");
@@ -217,7 +217,7 @@ struct Inv {
     std::vector<uint8_t> buf;
 };
 
-Inv make(World& w, const char* name) {
+Inv make(TestWorld& w, const char* name) {
     Inv c;
     c.fn = w.thing ? w.lk.find_function(w.thing, names().make(name)) : nullptr;
     if (!c.fn) {
@@ -230,7 +230,7 @@ Inv make(World& w, const char* name) {
     return c;
 }
 
-void run(World& w, Inv& c) {
+void run(TestWorld& w, Inv& c) {
     try {
         w.vm.call(w.self, c.fn, c.buf.data());
     } catch (const VmError& e) {
@@ -274,7 +274,7 @@ Vec3 get_vec(Inv& c) { Vec3 v; std::memcpy(&v, ret(c), sizeof v); return v; }
 Rot3 get_rot(Inv& c) { Rot3 v; std::memcpy(&v, ret(c), sizeof v); return v; }
 void get_mat(Inv& c, float* out) { std::memcpy(out, ret(c), 64); }
 
-bool log_has(World& w, const std::string& text) {
+bool log_has(TestWorld& w, const std::string& text) {
     for (const auto& l : w.vm.log())
         if (l.find(text) != std::string::npos) return true;
     return false;
@@ -282,7 +282,7 @@ bool log_has(World& w, const std::string& text) {
 
 bool near(float a, float b, float tol = 1e-4f) { return std::fabs(a - b) <= tol; }
 
-int32_t counter_of(World& w) {
+int32_t counter_of(TestWorld& w) {
     Property* p = w.thing->find_prop(names().make("Counter"));
     int32_t v = -1;
     if (p && w.self->props) std::memcpy(&v, w.self->props + p->offset, 4);
@@ -384,12 +384,12 @@ void Fixture::build_natives() {
     class_body(object, 0, 0);
 }
 
-const State* current_state(World& w) { return w.vm.state_of(w.self).state; }
+const State* current_state(TestWorld& w) { return w.vm.state_of(w.self).state; }
 
 }  // namespace
 
 TEST(nc_world_links) {
-    World w;
+    TestWorld w;
     CHECK(w.thing != nullptr);
     CHECK(w.self != nullptr);
     CHECK_EQ(w.lk.stats().fields_failed, 0);
@@ -398,7 +398,7 @@ TEST(nc_world_links) {
 }
 
 TEST(nc_vsize2d) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "VSize2D");
     set_vec(c, 0, {3.f, 4.f, 99.f});
     run(w, c);
@@ -410,7 +410,7 @@ TEST(nc_vsize2d) {
 }
 
 TEST(nc_vsizesq2d) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "VSizeSq2D");
     set_vec(c, 0, {3.f, 4.f, 99.f});
     run(w, c);
@@ -418,7 +418,7 @@ TEST(nc_vsizesq2d) {
 }
 
 TEST(nc_acos) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "Acos");
     set_f(c, 0, 0.f);
     run(w, c);
@@ -434,7 +434,7 @@ TEST(nc_acos) {
 }
 
 TEST(nc_atan2) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "Atan2");
     set_f(c, 0, 1.f);
     set_f(c, 1, 1.f);
@@ -448,7 +448,7 @@ TEST(nc_atan2) {
 }
 
 TEST(nc_normalize) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "Normalize");
     set_rot(c, 0, {40000, -40000, 70000});
     run(w, c);
@@ -459,7 +459,7 @@ TEST(nc_normalize) {
 }
 
 TEST(nc_normalize_rot_axis) {
-    World w;
+    TestWorld w;
     int32_t cases[4][2] = {{40000, -25536}, {-40000, 25536}, {32767, 32767}, {32768, -32768}};
     for (auto& k : cases) {
         Inv c = make(w, "NormalizeRotAxis");
@@ -470,7 +470,7 @@ TEST(nc_normalize_rot_axis) {
 }
 
 TEST(nc_vlerp) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "VLerp");
     set_vec(c, 0, {0.f, 10.f, 20.f});
     set_vec(c, 1, {10.f, 20.f, 30.f});
@@ -483,7 +483,7 @@ TEST(nc_vlerp) {
 }
 
 TEST(nc_rlerp) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "RLerp");
     set_rot(c, 0, {0, 0, 0});
     set_rot(c, 1, {3, 200, 300});
@@ -505,7 +505,7 @@ TEST(nc_rlerp) {
 }
 
 TEST(nc_finterp_to) {
-    World w;
+    TestWorld w;
     auto value = [&](float cur, float target, float dt, float speed) {
         Inv c = make(w, "FInterpTo");
         set_f(c, 0, cur);
@@ -522,7 +522,7 @@ TEST(nc_finterp_to) {
 }
 
 TEST(nc_finterp_ease_in_out) {
-    World w;
+    TestWorld w;
     auto value = [&](float a, float b, float alpha, float exp) {
         Inv c = make(w, "FInterpEaseInOut");
         set_f(c, 0, a);
@@ -538,7 +538,7 @@ TEST(nc_finterp_ease_in_out) {
 }
 
 TEST(nc_fcubic_interp) {
-    World w;
+    TestWorld w;
     auto value = [&](float a) {
         Inv c = make(w, "FCubicInterp");
         set_f(c, 0, 2.f);
@@ -555,7 +555,7 @@ TEST(nc_fcubic_interp) {
 }
 
 TEST(nc_rinterp_to) {
-    World w;
+    TestWorld w;
     auto value = [&](int32_t cur, int32_t target, float dt, float speed, bool constant) {
         Inv c = make(w, "RInterpTo");
         set_rot(c, 0, {cur, 0, 0});
@@ -580,7 +580,7 @@ TEST(nc_rinterp_to) {
 }
 
 TEST(nc_quat_to_rotator) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "QuatToRotator");
     set_quat(c, 0, {0.f, 0.f, 0.f, 1.f});
     run(w, c);
@@ -598,7 +598,7 @@ TEST(nc_quat_to_rotator) {
 }
 
 TEST(nc_quat_rotate_vector) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "QuatRotateVector");
     set_quat(c, 0, {0.f, 0.f, 0.f, 1.f});
     set_vec(c, 1, {1.f, 2.f, 3.f});
@@ -618,7 +618,7 @@ TEST(nc_quat_rotate_vector) {
 }
 
 TEST(nc_make_rotation_matrix) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "MakeRotationMatrix");
     set_rot(c, 0, {0, 16384, 0});
     run(w, c);
@@ -629,7 +629,7 @@ TEST(nc_make_rotation_matrix) {
 }
 
 TEST(nc_make_rotation_translation_matrix) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "MakeRotationTranslationMatrix");
     set_vec(c, 0, {1.f, 2.f, 3.f});
     set_rot(c, 1, {0, 0, 0});
@@ -646,7 +646,7 @@ TEST(nc_make_rotation_translation_matrix) {
 }
 
 TEST(nc_multiply_matrix_matrix) {
-    World w;
+    TestWorld w;
     const float yaw90[16] = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     Inv c = make(w, "Multiply_MatrixMatrix");
     set_mat(c, 0, yaw90);
@@ -659,7 +659,7 @@ TEST(nc_multiply_matrix_matrix) {
 }
 
 TEST(nc_transform_vector) {
-    World w;
+    TestWorld w;
     // Rotation yaw 90 with translation (10,0,0).
     const float m[16] = {0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 10, 0, 0, 1};
     Inv c = make(w, "TransformVector");
@@ -673,7 +673,7 @@ TEST(nc_transform_vector) {
 }
 
 TEST(nc_transform_vector_by_rotation) {
-    World w;
+    TestWorld w;
     for (int inv = 0; inv < 2; ++inv) {
         Inv c = make(w, "TransformVectorByRotation");
         set_rot(c, 0, {0, 16384, 0});
@@ -688,7 +688,7 @@ TEST(nc_transform_vector_by_rotation) {
 }
 
 TEST(nc_point_dist_to_line) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "PointDistToLine");
     set_vec(c, 0, {1.f, 1.f, 0.f});
     set_vec(c, 1, {1.f, 0.f, 0.f});
@@ -712,7 +712,7 @@ TEST(nc_point_dist_to_line) {
 }
 
 TEST(nc_get_func_name) {
-    World w;
+    TestWorld w;
     // Called directly the caller frame is the native itself.
     Inv c = make(w, "GetFuncName");
     run(w, c);
@@ -735,7 +735,7 @@ TEST(nc_get_func_name) {
 }
 
 TEST(nc_path_name) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "PathName");
     set_obj(c, 0, w.self);
     run(w, c);
@@ -748,7 +748,7 @@ TEST(nc_path_name) {
 }
 
 TEST(nc_get_enum) {
-    World w;
+    TestWorld w;
     Enum* e = w.lk.find("NCore.EA") && w.lk.find("NCore.EA")->kind == ObjKind::Enum
                   ? static_cast<Enum*>(w.lk.find("NCore.EA")) : nullptr;
     CHECK(e != nullptr);
@@ -770,7 +770,7 @@ TEST(nc_get_enum) {
 }
 
 TEST(nc_to_hex) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "ToHex");
     set_i(c, 0, 0x1a2b);
     run(w, c);
@@ -782,7 +782,7 @@ TEST(nc_to_hex) {
 }
 
 TEST(nc_parse_string_into_array) {
-    World w;
+    TestWorld w;
     auto parse = [&](const char* base, const char* delim, bool cull) {
         Inv c = make(w, "ParseStringIntoArray");
         set_s(c, 0, base);
@@ -819,7 +819,7 @@ TEST(nc_parse_string_into_array) {
 }
 
 TEST(nc_dynamic_load_object) {
-    World w;
+    TestWorld w;
     Class* fn_cls = w.lk.find("Core.Function") && w.lk.find("Core.Function")->kind == ObjKind::Class
                         ? static_cast<Class*>(w.lk.find("Core.Function")) : nullptr;
     CHECK(fn_cls != nullptr);
@@ -850,7 +850,7 @@ TEST(nc_dynamic_load_object) {
 }
 
 TEST(nc_find_object) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "FindObject");
     set_s(c, 0, "NCore.Thing");
     set_obj(c, 1, nullptr);
@@ -866,7 +866,7 @@ TEST(nc_find_object) {
 }
 
 TEST(nc_localize) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "Localize");
     set_s(c, 0, "Section");
     set_s(c, 1, "Key");
@@ -877,7 +877,7 @@ TEST(nc_localize) {
 }
 
 TEST(nc_disabled_engine_natives_log) {
-    World w;
+    TestWorld w;
     for (const char* name : {"SaveConfig", "StaticSaveConfig", "ScriptTrace", "SetUTracing",
                              "IsUTracing"}) {
         Inv c = make(w, name);
@@ -893,7 +893,7 @@ TEST(nc_disabled_engine_natives_log) {
 }
 
 TEST(nc_is_pending_kill) {
-    World w;
+    TestWorld w;
     Inv c = make(w, "IsPendingKill");
     run(w, c);
     CHECK(!get_b(c));
@@ -905,7 +905,7 @@ TEST(nc_is_pending_kill) {
 }
 
 TEST(nc_interface_compare) {
-    World w;
+    TestWorld w;
     Object* a = w.self;
     Object* b = w.thing;
     int dummy1 = 1, dummy2 = 2;
@@ -929,7 +929,7 @@ TEST(nc_interface_compare) {
 }
 
 TEST(nc_push_pop_state) {
-    World w;
+    TestWorld w;
     w.vm.goto_state(w.self, names().make("First"), Name{}, false, false);
     CHECK(current_state(w) != nullptr);
     // PushState('Second'): First.PausedState then Second.PushedState.

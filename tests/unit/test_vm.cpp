@@ -102,12 +102,12 @@ struct Fixture {
 
 constexpr uint64_t PARM = CPF_Parm, OUT = CPF_Parm | CPF_OutParm, RET = CPF_Parm | CPF_OutParm | CPF_ReturnParm;
 
-struct World {
+struct TestWorld {
     Linker lk;
     Vm vm{lk};
     Class* thing = nullptr;
     Object* self = nullptr;
-    explicit World(std::vector<uint8_t> bytes) {
+    explicit TestWorld(std::vector<uint8_t> bytes) {
         lk.add_package(Package::load("TCore", std::move(bytes), nullptr));
         lk.link();
         for (const auto& e : lk.errors())
@@ -134,7 +134,7 @@ struct World {
     }
 };
 
-int32_t ret_int(World& w, const char* fn, const std::vector<uint8_t>& p) {
+int32_t ret_int(TestWorld& w, const char* fn, const std::vector<uint8_t>& p) {
     Function* f = w.fn(fn);
     if (!f || !f->return_prop) return INT32_MIN;
     int32_t v;
@@ -405,7 +405,7 @@ auto no_args = [](Function*, uint8_t*) {};
 }  // namespace
 
 TEST(vm_world_links) {
-    World w(build_world());
+    TestWorld w(build_world());
     CHECK(w.thing != nullptr);
     CHECK(w.self != nullptr);
     CHECK_EQ(w.lk.stats().fields_failed, 0);
@@ -414,13 +414,13 @@ TEST(vm_world_links) {
 }
 
 TEST(vm_add_one) {
-    World w(build_world());
+    TestWorld w(build_world());
     auto p = w.call("AddOne", [](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, 41); });
     CHECK_EQ(ret_int(w, "AddOne", p), 42);
 }
 
 TEST(vm_loop_and_jumps) {
-    World w(build_world());
+    TestWorld w(build_world());
     auto p = w.call("SumTo", [](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, 10); });
     CHECK_EQ(ret_int(w, "SumTo", p), 45);
     auto q = w.call("SumTo", [](Function* f, uint8_t* b) { put_int(b + f->own_props[0]->offset, 0); });
@@ -428,7 +428,7 @@ TEST(vm_loop_and_jumps) {
 }
 
 TEST(vm_optional_parameter_default) {
-    World w(build_world());
+    TestWorld w(build_world());
     auto p = w.call("CallGreet", no_args);
     Function* f = w.fn("CallGreet");
     if (f && f->return_prop) {
@@ -446,19 +446,19 @@ TEST(vm_optional_parameter_default) {
 }
 
 TEST(vm_short_circuit_and) {
-    World w(build_world());
+    TestWorld w(build_world());
     auto p = w.call("ShortCircuit", no_args);
     CHECK_EQ(ret_int(w, "ShortCircuit", p), 0);
 }
 
 TEST(vm_out_parameter) {
-    World w(build_world());
+    TestWorld w(build_world());
     auto p = w.call("CallBump", no_args);
     CHECK_EQ(ret_int(w, "CallBump", p), 6);
 }
 
 TEST(vm_dynamic_array_length_and_element) {
-    World w(build_world());
+    TestWorld w(build_world());
     auto p = w.call("FillItems", no_args);
     CHECK_EQ(ret_int(w, "FillItems", p), 10);
     auto q = w.call("SumItems", no_args);
@@ -466,7 +466,7 @@ TEST(vm_dynamic_array_length_and_element) {
 }
 
 TEST(vm_goto_state_runs_begin_state) {
-    World w(build_world());
+    TestWorld w(build_world());
     auto p = w.call("Enter", no_args);
     CHECK_EQ(ret_int(w, "Enter", p), 42);
     State* s = w.vm.state_of(w.self).state;
@@ -474,7 +474,7 @@ TEST(vm_goto_state_runs_begin_state) {
 }
 
 TEST(vm_none_context_skips_exact_expression) {
-    World w(build_world());
+    TestWorld w(build_world());
     auto p = w.call("NullContext", no_args);
     CHECK_EQ(ret_int(w, "NullContext", p), 7);
     bool warned = false;
@@ -483,7 +483,7 @@ TEST(vm_none_context_skips_exact_expression) {
 }
 
 TEST(vm_auto_state_code_with_latent_action) {
-    World w(build_world());
+    TestWorld w(build_world());
     CHECK(w.vm.register_native("TCore.Thing.LatentWait", [](Vm& vm, Frame& f, Object* self, uint8_t*) {
         vm.finish(f);
         int polls = 0;
@@ -515,7 +515,7 @@ TEST(vm_auto_state_code_with_latent_action) {
 }
 
 TEST(vm_missing_function_raises) {
-    World w(build_world());
+    TestWorld w(build_world());
     // Calling Boom through a virtual call must raise, not continue silently.
     Function* f = w.fn("ShortCircuit");
     CHECK(f != nullptr);
