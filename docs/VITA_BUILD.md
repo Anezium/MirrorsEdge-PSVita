@@ -73,3 +73,17 @@ logged and the remaining packages continue; if none load, linking is skipped.
 The heap reservation, extended-memory attribute, `ux0:data` I/O, timings, log
 flushing, START polling, `sceKernelExitProcess`, VPK install and launch were
 not exercised on a console. No rendering or script execution is implemented.
+
+## Functional check in Vita3K
+
+`tools/vita3k_run.py build/vita/amr_vita.vpk` installs the VPK into an isolated Vita3K copy
+(`../amr-vita3k`: `app/Vita3K.app` 0.2.1 with its `portable/` firmware storage, restored from the
+P.T. archive), hard-links the packages into its `ux0:data/amr`, creates `ux0:data/amr/autoexit`
+so the probe exits after logging, and copies the log to `../amr-data/vita3k-runs/<time>/`.
+The whole cycle takes about 14 s. Vita3K writes a guest file to the host only when the guest
+closes it, which is why the probe needs the autoexit file there. Timings and memory figures from
+Vita3K do not measure a PS Vita: use it to check boot, file paths and logic, then confirm on the
+console.
+
+First run (2026-11-13): same results as the console (7 packages, 56,018 fields, 10,866 exact
+bytecode bodies, 0 errors).

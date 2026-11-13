@@ -36,6 +36,10 @@ namespace {
 
 constexpr const char* kLogPath = "ux0:data/amr/amr.log";
 constexpr const char* kListPath = "ux0:data/amr/packages.txt";
+// When this file exists the probe exits after logging instead of waiting for
+// START. Used by tools/vita3k_run.py: Vita3K only writes a log file to the
+// host once the guest closes it.
+constexpr const char* kAutoExitPath = "ux0:data/amr/autoexit";
 constexpr const char* kPackageDir = "ux0:data/amr/packages/";
 constexpr size_t kMaxErrorsShown = 20;
 
@@ -59,6 +63,10 @@ void log_line(const char* fmt, ...) {
     std::fwrite(buf, 1, len, g_log);
     std::fputc('\n', g_log);
     std::fflush(g_log);
+    // Mirror to stdout: Vita3K copies TTY output into its own log as it happens.
+    std::fwrite(buf, 1, len, stdout);
+    std::fputc('\n', stdout);
+    std::fflush(stdout);
 }
 
 // sceKernelGetFreeMemorySize reports the kernel memblock counters, which is
@@ -119,6 +127,11 @@ long long file_size(const std::string& path) {
 }
 
 void wait_for_start() {
+    SceIoStat st{};
+    if (sceIoGetstat(kAutoExitPath, &st) >= 0) {
+        log_line("autoexit file present, exiting without START");
+        return;
+    }
     log_line("waiting for START");
     sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
     SceCtrlData pad{};
