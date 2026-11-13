@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/instance.h"
+#include "core/natives_engine.h"
 #include "core/world.h"
 
 using namespace amr;
@@ -56,6 +57,7 @@ int main(int argc, char** argv) {
     vm.register_core_natives();
     World world(lk, vm);
     world.register_natives();
+    register_engine_actor_natives(vm, world);
     std::string err;
     if (!world.adopt_levels(levels, &err)) {
         std::fprintf(stderr, "adopt_levels: %s\n", err.c_str());

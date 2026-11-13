@@ -38,9 +38,11 @@
 
 #include "core/instance.h"
 #include "core/linker.h"
+#include "core/natives_engine.h"
 #include "core/props.h"
 #include "core/script.h"
 #include "core/vm.h"
+#include "core/world.h"
 
 using namespace amr;
 
@@ -138,6 +140,7 @@ struct Setup {
     Linker lk;
     InstanceStats inst;
     std::unique_ptr<Vm> vm;
+    std::unique_ptr<World> world;
 };
 
 // --- values ------------------------------------------------------------------
@@ -454,6 +457,12 @@ struct Runner {
         s.vm = std::make_unique<Vm>(s.lk);
         s.vm->register_core_natives();
         core_natives_seed(1);
+        // The engine world and its natives: transforms, ownership and the
+        // actor iterators the candidates reach. World's own natives (Spawn,
+        // Destroy, timers, GetWorldInfo) stay unregistered here so this tool
+        // keeps measuring the script natives alone.
+        s.world = std::make_unique<World>(s.lk, *s.vm);
+        register_engine_actor_natives(*s.vm, *s.world);
         return true;
     }
 
