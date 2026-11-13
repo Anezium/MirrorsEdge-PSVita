@@ -40,6 +40,8 @@ something different from the original, with the reason and how it could be check
 | `Rand`, `FRand`, `VRand`, `RotRand` | Deterministic LCG, seedable | CRT `rand()` | Values differ by design; distributions are uniform |
 | `appRound` | `floor(x + 0.5)` | SSE `cvtss2si(2x + 0.5) >> 1` on PC; Xenon form not read yet | Compare in the recompiled `Round` native |
 | Float/vector to string | `%.4f` and `%.2f,%.2f,%.2f` (build 10897 formats) | Not yet confirmed for 6759 | Trace `CST_FloatToString` on the Mac build |
+| None context skip | Skips the exact sub-expression by parsing it | Jumps by the compiler's stored skip | The stored skip differs from the sub-expression size in 421 of 22,174 contexts (1.9%) (`amr_inspect --tokens`), sometimes by hundreds of bytes; following it desynchronises the stream |
+| Array element on a None context | Writes nothing, as UE3 | Same | `vm_none_context_skips_exact_expression` |
 | Script stack | 1 MiB arena, recursion limit 250 | Native stack | Raise if real script needs more |
 | `Enable` / `Disable` | Logged, probe masks not applied yet | Filters events per state | Needed once engine events are dispatched |
 | `IsInState(bTestStateStack)` | Ignores the pushed-state stack | Walks `StateStack` | `PushState` is not implemented yet |

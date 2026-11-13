@@ -353,8 +353,25 @@ std::vector<uint8_t> build_world() {
         x.func_body(f_enter, en_R, &s, FUNC_Defined, 0, st);
     }
 
+    // ---- NullContext(): V = None.AddOne(1) + 0; return 7;
+    //      The context's stored skip is wrong on purpose (the game has such
+    //      skips); the VM must skip the exact sub-expression.
+    int32_t f_nc = b.add_export(x.fn_class, 0, thing, "NullContext");
+    int32_t nc_R = b.add_export(x.intp, 0, f_nc, "ReturnValue");
+    int32_t nc_V = b.add_export(x.intp, 0, f_nc, "V");
+    {
+        Asm s(b);
+        s.t(EX_Let).local(nc_V).t(EX_Context).t(EX_NoObject).u16(3).obj(a_R).t(0);
+        s.t(EX_VirtualFunction).name("AddOne").t(EX_IntOne).t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_IntConstByte).t(7);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(nc_R, nc_V, RET);
+        x.prop_body(nc_V, 0, 0);
+        x.func_body(f_nc, nc_R, &s, FUNC_Defined, 0, f_enter);
+    }
+
     x.prop_body(counter, items, 0);
-    x.prop_body(items, f_enter, 0, items_inner, true);
+    x.prop_body(items, f_nc, 0, items_inner, true);
     x.prop_body(items_inner, 0, 0);
     x.class_body(thing, x.object, counter);
     return b.build();
@@ -431,6 +448,15 @@ TEST(vm_goto_state_runs_begin_state) {
     CHECK_EQ(ret_int(w, "Enter", p), 42);
     State* s = w.vm.state_of(w.self).state;
     CHECK(s && names().str(s->name) == "Waiting");
+}
+
+TEST(vm_none_context_skips_exact_expression) {
+    World w(build_world());
+    auto p = w.call("NullContext", no_args);
+    CHECK_EQ(ret_int(w, "NullContext", p), 7);
+    bool warned = false;
+    for (const auto& l : w.vm.log()) warned |= l.find("Accessed None") != std::string::npos;
+    CHECK(warned);
 }
 
 TEST(vm_missing_function_raises) {

@@ -118,13 +118,16 @@ int expr(S& s, int depth = 0) {
     case EX_DelegateFunction: s.u8(); s.ptr(); s.name(); parms(); break;
     case EX_NativeParm: s.ptr(); break;
     case EX_ClassContext:
-    case EX_Context:
+    case EX_Context: {
         expr(s, depth + 1);
-        s.u16();
+        uint16_t skip = s.u16();
         s.ptr();
         s.u8();
-        expr(s, depth + 1);
+        int32_t start = s.pos();
+        int sub = expr(s, depth + 1);
+        s.context(at, skip, start, s.pos(), uint8_t(sub));
         break;
+    }
     case EX_DynArrayIterator:
         expr(s, depth + 1);
         expr(s, depth + 1);
@@ -262,10 +265,12 @@ struct Transcoder {
     void native(int32_t, int) {}
     void func_ref(int32_t, uint32_t) {}
     void virtual_call(int32_t, Name) {}
+    void context(int32_t, uint16_t, int32_t, int32_t, uint8_t) {}
 };
 
 struct MemWalker {
-    const std::vector<uint8_t>& code;
+    const uint8_t* code;
+    size_t size;
     const ScriptVisitor& v;
     size_t p = 0;
     std::string err;
@@ -278,7 +283,7 @@ struct MemWalker {
     }
     int32_t pos() const { return int32_t(p); }
     bool need(size_t n) {
-        if (!good || p + n > code.size()) { fail("read past end of bytecode"); return false; }
+        if (!good || p + n > size) { fail("read past end of bytecode"); return false; }
         return true;
     }
     uint8_t u8() { return need(1) ? code[p++] : 0; }
@@ -297,6 +302,9 @@ struct MemWalker {
     void native(int32_t at, int i) { if (v.on_native) v.on_native(at, i); }
     void func_ref(int32_t at, uint32_t id) { if (v.on_function_ref) v.on_function_ref(at, id); }
     void virtual_call(int32_t at, Name n) { if (v.on_virtual_call) v.on_virtual_call(at, n); }
+    void context(int32_t at, uint16_t k, int32_t a, int32_t b, uint8_t t) {
+        if (v.on_context) v.on_context(at, k, a, b, t);
+    }
 };
 
 }  // namespace
@@ -317,10 +325,17 @@ bool transcode_script(const Package& pkg, const Linker& lk, Reader& r, int32_t d
 }
 
 bool walk_script(const std::vector<uint8_t>& code, const ScriptVisitor& v, std::string* err) {
-    MemWalker w{code, v, 0, {}, true};
+    MemWalker w{code.data(), code.size(), v, 0, {}, true};
     while (w.ok() && w.p < code.size()) expr(w);
     if (!w.ok() && err) *err = w.err;
     return w.ok();
+}
+
+int32_t script_expr_end(const uint8_t* code, int32_t size, int32_t at) {
+    static const ScriptVisitor none;
+    MemWalker w{code, size_t(size), none, size_t(at), {}, true};
+    expr(w);
+    return w.ok() ? int32_t(w.p) : -1;
 }
 
 std::string disassemble(const Linker& lk, const Struct* s) {

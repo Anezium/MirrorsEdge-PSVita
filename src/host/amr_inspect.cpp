@@ -3,6 +3,8 @@
 //   amr_inspect <dir> <Pkg>...                  link and print stats + errors
 //   amr_inspect <dir> <Pkg>... --disasm <path>  also list one struct's bytecode
 #include <algorithm>
+#include <array>
+#include <map>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -69,6 +71,8 @@ int main(int argc, char** argv) {
     if (tokens) {
         // Static histogram of tokens and primitive cast kinds over all bytecode.
         uint64_t hist[256] = {}, casts[256] = {};
+        std::map<int, std::array<uint64_t, 3>> ctx_hist;
+        std::map<int, uint64_t> ctx_diff;
         for (Object* o : lk.objects()) {
             if (!o || (o->kind != ObjKind::Function && o->kind != ObjKind::State &&
                        o->kind != ObjKind::Class && o->kind != ObjKind::ScriptStruct))
@@ -80,8 +84,20 @@ int main(int argc, char** argv) {
                 ++hist[t < 0x60 ? t : (t < 0x70 ? 0x60 : 0x70)];
                 if (t == EX_PrimitiveCast) ++casts[st->script[size_t(at) + 1]];
             };
+            v.on_context = [&](int32_t, uint16_t skip, int32_t a, int32_t b, uint8_t sub) {
+                int32_t size = b - a;
+                int bucket = skip == size ? 0 : skip == size - 1 ? 1 : 2;
+                ++ctx_hist[sub][bucket];
+                if (skip != size) ++ctx_diff[int(skip) - size];
+            };
             walk_script(st->script, v, nullptr);
         }
+        for (auto& kv : ctx_diff)
+            std::printf("context skip-size %+d: %llu\n", kv.first, (unsigned long long)kv.second);
+        for (auto& kv : ctx_hist)
+            std::printf("context sub %02X %-20s skip==size %6llu  skip==size-1 %6llu  other %6llu\n", kv.first,
+                        tok_name(kv.first), (unsigned long long)kv.second[0],
+                        (unsigned long long)kv.second[1], (unsigned long long)kv.second[2]);
         for (int t = 0; t < 0x71; ++t)
             if (hist[t]) std::printf("tok %02X %-22s %8llu\n", t, tok_name(uint8_t(t)), (unsigned long long)hist[t]);
         for (int c = 0; c < 256; ++c)

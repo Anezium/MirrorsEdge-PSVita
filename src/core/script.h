@@ -136,8 +136,14 @@ struct ScriptVisitor {
     std::function<void(int32_t, int)> on_native;
     std::function<void(int32_t, uint32_t)> on_function_ref;  // EX_FinalFunction target id
     std::function<void(int32_t, Name)> on_virtual_call;       // EX_VirtualFunction/Global name
+    // EX_Context/EX_ClassContext: stored skip and the memory range of the
+    // context's sub-expression [start, end).
+    std::function<void(int32_t at, uint16_t skip, int32_t start, int32_t end, uint8_t sub)> on_context;
 };
 bool walk_script(const std::vector<uint8_t>& code, const ScriptVisitor& v, std::string* err);
+// Offset just past the one expression that starts at `at`, or -1 if it does
+// not parse. Used to skip an expression without running it.
+int32_t script_expr_end(const uint8_t* code, int32_t size, int32_t at);
 
 // Human-readable listing of a struct's bytecode (one token per line).
 std::string disassemble(const Linker& lk, const Struct* s);

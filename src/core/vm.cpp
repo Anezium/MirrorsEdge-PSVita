@@ -369,10 +369,18 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
         return;
     }
     if (!(fn->func_flags & FUNC_Defined) || fn->script.empty()) {
-        // Declared but no body: skip the parameters, zero the result.
-        Temp scratch(nullptr, 1024);
-        while (caller.ip < caller.code_size && caller.code[caller.ip] != EX_EndFunctionParms)
-            step(caller, caller.object, scratch.data());
+        // Declared but no body: evaluate and discard each argument in a fresh
+        // buffer typed by the callee's parameter, zero the result.
+        size_t pi = 0;
+        while (caller.ip < caller.code_size && caller.code[caller.ip] != EX_EndFunctionParms) {
+            Property* p = nullptr;
+            while (pi < fn->own_props.size() && !p) {
+                Property* c = fn->own_props[pi++];
+                if ((c->prop_flags & CPF_Parm) && !(c->prop_flags & CPF_ReturnParm)) p = c;
+            }
+            Temp arg(p, p ? p->size() : 1024);
+            step(caller, caller.object, arg.data());
+        }
         ++caller.ip;
         if (result && fn->return_prop) zero_result(fn->return_prop, 0, result);
         return;
@@ -481,6 +489,7 @@ void Vm::process_internal(Frame& f, uint8_t* result) {
             return;
         }
         if (t == EX_EndOfScript) return;
+        if (t == EX_EndFunctionParms) fail(&f, "stray EX_EndFunctionParms at statement level");
         step(f, f.object, scratch);
     }
 }
@@ -804,10 +813,15 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             step(f, t == EX_ClassContext ? static_cast<Class*>(nc)->cdo : nc, result);
         } else {
             warn(f, std::string("Accessed None") + (prop ? " '" + names().str(prop->name) + "'" : ""));
-            uint16_t skip = read_u16(f);
+            read_u16(f);  // stored skip: not reliable in this game's bytecode, see below
             Object* field = obj_at(f);
             uint8_t kind = f.code[f.ip++];
-            f.ip += skip;
+            // The compiler's skip disagrees with the sub-expression size in 421 of
+            // 22,174 contexts of the game (docs/KNOWN_DIVERGENCES.md), so skip the
+            // exact expression by parsing it.
+            int32_t end = script_expr_end(f.code, f.code_size, f.ip);
+            if (end < 0) fail(&f, "cannot skip the expression of a None context");
+            f.ip = end;
             prop_addr = nullptr;
             prop = nullptr;
             prop_object = nullptr;
@@ -839,9 +853,8 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             }
             prop_addr += idx * prop->elem_size;
             if (result) prop_copy_elem(prop, result, prop_addr);
-        } else if (result) {
-            fail(&f, "array element of a missing variable");
         }
+        // No variable (None context already warned): UE3 writes nothing.
         return;
     }
     case EX_DynArrayElement: {
@@ -850,10 +863,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         prop = nullptr;
         prop_addr = nullptr;
         step(f, ctx, nullptr);
-        if (!prop || !prop_addr) {
-            if (result) fail(&f, "dynamic array element of a missing variable");
-            return;
-        }
+        if (!prop || !prop_addr) return;  // None context already warned; UE3 writes nothing
         if (prop->pk != PropKind::Array || !prop->ref) fail(&f, "dynamic array element on a non-array");
         auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
         auto* inner = static_cast<Property*>(prop->ref);
@@ -1167,6 +1177,7 @@ void Vm::iterate(Frame& f, const std::function<bool()>& advance) {
         }
         uint8_t b;
         while ((b = f.code[f.ip]) != EX_IteratorPop && b != EX_IteratorNext) {
+            if (b == EX_EndFunctionParms) fail(&f, "stray EX_EndFunctionParms in an iterator body");
             std::memset(scratch, 0, sizeof scratch);
             step(f, f.object, scratch);
             if (f.ip >= f.code_size) fail(&f, "iterator body ran off the code");

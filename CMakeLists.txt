@@ -70,6 +70,8 @@ else()
   target_link_libraries(amr_natives amr_core)
   add_executable(amr_instances src/host/amr_instances.cpp)
   target_link_libraries(amr_instances amr_core)
+  add_executable(amr_run src/host/amr_run.cpp)
+  target_link_libraries(amr_run amr_core)
 
   enable_testing()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp
