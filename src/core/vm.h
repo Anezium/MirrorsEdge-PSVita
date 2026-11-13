@@ -61,15 +61,19 @@ struct Frame {
 // minus the Node pointer: our script frames are separate from StateFrame).
 struct PushedState {
     State* state = nullptr;
+    State* node = nullptr;
     int32_t code_offset = -1;
 };
 
 // Script-visible state of an object: current state and its code position.
 struct StateFrame {
-    State* state = nullptr;
-    int32_t code_offset = -1;     // position in state->script, -1 when idle
-    uint16_t latent_action = 0;
-    float latent_time = 0.f;      // Sleep() remaining time
+    State* state = nullptr;       // current state (nullptr: the class itself)
+    State* node = nullptr;        // state whose script holds the code position (a super state for inherited labels)
+    int32_t code_offset = -1;     // position in node->script, -1 when no state code runs
+    uint32_t epoch = 0;           // bumped by every state or label change
+    // Latent action (Sleep, FinishAnim, MoveTo...): polled each tick with the
+    // frame time, returns true when it has finished.
+    std::function<bool(float)> latent;
     std::vector<PushedState> stack;
 };
 
@@ -109,6 +113,13 @@ public:
     // State support used by GotoState / IsInState natives.
     StateFrame& state_of(Object* o);
     void goto_state(Object* self, Name state, Name label, bool force_events, bool keep_stack);
+    enum class GotoResult { Success, NotFound, Preempted };
+    GotoResult goto_state_core(Object* self, Name state, bool force_events, bool keep_stack);
+    bool goto_label(Object* self, Name label);
+    // Runs the object's state code for one tick (AActor::ProcessState).
+    void process_state(Object* self, float dt);
+    // Frame of the state code being run by process_state (latent natives attach to it).
+    Frame* state_frame() const { return state_frame_; }
     // Core.Object.PushState / PopState: the pushed-state stack of the object,
     // with the PausedState/PushedState and PoppedState/ContinuedState events.
     void push_state(Object* self, Name state, Name label);
@@ -170,6 +181,7 @@ private:
     size_t stack_top_ = 0;
     int depth_ = 0;
     bool skipped_optional_ = false;
+    Frame* state_frame_ = nullptr;
     // Assignment to a dynamic array's Length (EX_DynArrayLength as l-value).
     ScriptArray* length_target_ = nullptr;
     Property* length_inner_ = nullptr;

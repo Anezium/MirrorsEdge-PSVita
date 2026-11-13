@@ -42,9 +42,10 @@ something different from the original, with the reason and how it could be check
 | Float/vector to string | `%.4f` and `%.2f,%.2f,%.2f` (build 10897 formats) | Not yet confirmed for 6759 | Trace `CST_FloatToString` on the Mac build |
 | None context skip | Skips the exact sub-expression by parsing it | Jumps by the compiler's stored skip | The stored skip differs from the sub-expression size in 421 of 22,174 contexts (1.9%) (`amr_inspect --tokens`), sometimes by hundreds of bytes; following it desynchronises the stream |
 | Array element on a None context | Writes nothing, as UE3 | Same | `vm_none_context_skips_exact_expression` |
+| State code locals | None: the game has no `EX_StateVariable`, state code runs with an empty locals block | UE3 keeps per-state locals | Raise if a token appears |
+| Latent actions | A per-object poll callback, called once per tick before state code | `GNatives[LatentAction]` poll natives | `vm_auto_state_code_with_latent_action` |
 | Script stack | 1 MiB arena, recursion limit 250 | Native stack | Raise if real script needs more |
 | `Enable` / `Disable` | Logged, probe masks not applied yet | Filters events per state | Needed once engine events are dispatched |
-| `IsInState(bTestStateStack)` | Walks the current state chain, then the `PushState` stack by exact state name | Same (StateNode chain plus StateStack) | `nc_push_pop_state` |
 | `PushState` / `PopState` | Keeps the state stack and restores the state plus its code offset; no per-state locals, latent action or probe masks | Full `FStateFrame::FPushedState` (State, Node, Code) and locals | `nc_push_pop_state`; revisit when a state declares its own variables |
 | `Localize` | Returns `<?int?Section.Key?>` and logs every call | Reads the package's `.int` localization resource | `nc_localize` |
 | `DynamicLoadObject` | Looks the path up in already-loaded packages, applies the class check, logs; never loads on demand | Can load any package/object by name at runtime | `nc_dynamic_load_object`; only the linked packages are searched |

@@ -510,7 +510,12 @@ NATIVE(ClassIsChildOf) {
     R_BOOL(is);
 }
 NATIVE(GotoState) {
+    // P_GET_NAME_OPTX(S, CurrentStateName): an omitted state means the current one.
     Name state = vm.get_name(f);
+    if (!vm.last_parm_given()) {
+        State* cur = vm.state_of(self).state;
+        state = cur ? cur->name : Name{};
+    }
     Name label = vm.get_name(f);
     bool force = vm.get_bool(f);
     bool keep = vm.get_bool(f);

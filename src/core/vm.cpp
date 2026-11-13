@@ -235,57 +235,6 @@ Function* Vm::find_function(Object* self, Name name, bool global_only) const {
     return lk_.find_function(self->cls, name);
 }
 
-void Vm::goto_state(Object* self, Name state_name, Name label, bool force_events, bool keep_stack) {
-    StateFrame& sf = state_of(self);
-    State* target = nullptr;
-    if (!state_name.none()) {
-        for (Class* c = self->cls; c && !target; c = c->super_class())
-            for (Field* fl = c->children; fl; fl = fl->next)
-                if (fl->kind == ObjKind::State && fl->name == state_name) {
-                    target = static_cast<State*>(fl);
-                    break;
-                }
-        if (!target) {
-            log_.push_back(self->path() + ": GotoState to unknown state " + names().str(state_name));
-            return;
-        }
-    }
-    State* old = sf.state;
-    auto fire = [&](const char* ev, Name arg) {
-        Function* fn = find_function(self, names().make(ev));
-        if (!fn) return;
-        std::vector<uint8_t> parms(size_t(std::max(fn->props_size, 16)), 0);
-        for (Property* p : fn->own_props)
-            if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Name) {
-                std::memcpy(parms.data() + p->offset, &arg, 8);
-                break;
-            }
-        call(self, fn, parms.data());
-        for (Property* p : fn->own_props) prop_destroy(p, parms.data() + p->offset);
-    };
-    if (old != target || force_events) {
-        if (old) fire("EndState", target ? target->name : Name{});
-    }
-    sf.state = target;
-    sf.code_offset = -1;
-    sf.latent_action = 0;
-    if (target && target->label_table_offset != 0xFFFF && !target->script.empty()) {
-        const uint8_t* lt = target->script.data() + target->label_table_offset;
-        Name want = label.none() ? names().make("Begin") : label;
-        for (int32_t at = target->label_table_offset; at + 12 <= int32_t(target->script.size()); at += 12) {
-            Name n = mem_name(target->script.data() + at);
-            if (n.none()) break;
-            if (n == want) {
-                sf.code_offset = int32_t(mem_u32(target->script.data() + at + 8));
-                break;
-            }
-        }
-        (void)lt;
-    }
-    if (target && (old != target || force_events)) fire("BeginState", old ? old->name : Name{});
-    (void)keep_stack;
-}
-
 namespace {
 
 State* find_state(Object* self, Name state_name) {
@@ -296,8 +245,17 @@ State* find_state(Object* self, Name state_name) {
     return nullptr;
 }
 
-// Code offset of `label` in the state's label table, -1 when absent.
-int32_t state_label_code(State* s, Name label) {
+// The class's auto state (STATE_Auto), searched through the class chain.
+State* find_auto_state(Object* self) {
+    for (Class* c = self->cls; c; c = c->super_class())
+        for (Field* fl = c->children; fl; fl = fl->next)
+            if (fl->kind == ObjKind::State && (static_cast<State*>(fl)->state_flags & STATE_Auto))
+                return static_cast<State*>(fl);
+    return nullptr;
+}
+
+// Code offset of `label` in one state's label table, -1 when absent.
+int32_t state_label_code(const State* s, Name label) {
     if (!s || s->label_table_offset == 0xFFFF || s->script.empty()) return -1;
     for (int32_t at = s->label_table_offset; at + 12 <= int32_t(s->script.size()); at += 12) {
         Name n = mem_name(s->script.data() + at);
@@ -309,13 +267,90 @@ int32_t state_label_code(State* s, Name label) {
 
 }  // namespace
 
-// Fires a no-argument state event on self; missing events are not an error.
-static void fire_state_event(Vm& vm, Object* self, const char* name) {
+// Fires a state event; the first Name parameter, if any, receives `arg`.
+static void fire_state_event(Vm& vm, Object* self, const char* name, Name arg = Name{}) {
     Function* fn = vm.find_function(self, names().make(name));
     if (!fn) return;
     std::vector<uint8_t> parms(size_t(std::max(fn->props_size, 16)), 0);
+    for (Property* p : fn->own_props)
+        if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Name) {
+            std::memcpy(parms.data() + p->offset, &arg, 8);
+            break;
+        }
     vm.call(self, fn, parms.data());
     for (Property* p : fn->own_props) prop_destroy(p, parms.data() + p->offset);
+}
+
+bool Vm::goto_label(Object* self, Name label) {
+    StateFrame& sf = state_of(self);
+    sf.latent = nullptr;
+    if (label.none()) return false;
+    for (Struct* s = sf.state; s && s->kind == ObjKind::State; s = s->super) {
+        int32_t at = state_label_code(static_cast<State*>(s), label);
+        if (at >= 0) {
+            sf.node = static_cast<State*>(s);
+            sf.code_offset = at;
+            ++sf.epoch;
+            return true;
+        }
+    }
+    return false;
+}
+
+// UObject::GotoState: Auto resolution, EndState/BeginState with preemption,
+// and the pushed-state stack unless bKeepStack.
+Vm::GotoResult Vm::goto_state_core(Object* self, Name new_state, bool force_events, bool keep_stack) {
+    StateFrame& sf = state_of(self);
+    static const Name kAuto = names().make("Auto");
+    State* node = nullptr;
+    if (new_state != kAuto) {
+        node = find_state(self, new_state);
+    } else if (!(self->cls->state_flags & STATE_Auto)) {
+        node = find_auto_state(self);
+    }
+    if (!node) new_state = Name{};
+    else if (new_state == kAuto) new_state = node->name;
+    const Name old_name = sf.state ? sf.state->name : Name{};
+
+    if (!keep_stack) {
+        if (sf.state && !sf.stack.empty()) pop_state(self, true);
+        else sf.stack.clear();
+    }
+    if (force_events || (!old_name.none() && new_state != old_name)) {
+        const uint32_t e = sf.epoch;
+        fire_state_event(*this, self, "EndState", new_state);
+        if (sf.epoch != e) return GotoResult::Preempted;
+    }
+    sf.latent = nullptr;
+    sf.state = node;
+    sf.node = node;
+    sf.code_offset = -1;
+    ++sf.epoch;
+    if (force_events || (!new_state.none() && new_state != old_name)) {
+        const uint32_t e = sf.epoch;
+        fire_state_event(*this, self, "BeginState", old_name);
+        if (sf.epoch != e) return GotoResult::Preempted;
+    }
+    return new_state.none() ? GotoResult::NotFound : GotoResult::Success;
+}
+
+// execGotoState: only changes state when the name differs (or events are
+// forced), then jumps to the label, Begin by default.
+void Vm::goto_state(Object* self, Name state_name, Name label, bool force_events, bool keep_stack) {
+    if (!self) return;
+    StateFrame& sf = state_of(self);
+    const Name current = sf.state ? sf.state->name : Name{};
+    GotoResult r = GotoResult::Success;
+    if (state_name != current || force_events) r = goto_state_core(self, state_name, force_events, keep_stack);
+    static const Name kBegin = names().make("Begin");
+    static const Name kAuto = names().make("Auto");
+    if (r == GotoResult::Success) {
+        if (!goto_label(self, label.none() ? kBegin : label) && !label.none())
+            log_.push_back(self->path() + ": GotoState " + names().str(state_name) + " " +
+                           names().str(label) + ": label not found");
+    } else if (r == GotoResult::NotFound && !state_name.none() && state_name != kAuto) {
+        log_.push_back(self->path() + ": GotoState " + names().str(state_name) + ": state not found");
+    }
 }
 
 void Vm::push_state(Object* self, Name state_name, Name label) {
@@ -326,25 +361,23 @@ void Vm::push_state(Object* self, Name state_name, Name label) {
         log_.push_back(self->path() + ": PushState to unknown state " + names().str(state_name));
         return;
     }
-    for (const PushedState& e : sf.stack)
-        if (e.state == target) {
-            log_.push_back(self->path() + ": attempt to push state " + names().str(state_name) +
-                           " that is already on the state stack");
-            return;
-        }
-    if (sf.state == target) {
+    bool already = sf.state == target;
+    for (const PushedState& e : sf.stack) already |= e.state == target;
+    if (already) {
         log_.push_back(self->path() + ": attempt to push state " + names().str(state_name) +
                        " that is already on the state stack");
         return;
     }
     fire_state_event(*this, self, "PausedState");
-    sf.stack.push_back({sf.state, sf.code_offset});
+    sf.stack.push_back({sf.state, sf.node, sf.code_offset});
     sf.state = target;
+    sf.node = target;
     sf.code_offset = -1;
-    sf.latent_action = 0;
-    sf.latent_time = 0.f;
+    sf.latent = nullptr;
+    ++sf.epoch;
     fire_state_event(*this, self, "PushedState");
-    sf.code_offset = state_label_code(target, label.none() ? names().make("Begin") : label);
+    static const Name kBegin = names().make("Begin");
+    goto_label(self, label.none() ? kBegin : label);
 }
 
 void Vm::pop_state(Object* self, bool pop_all) {
@@ -361,12 +394,59 @@ void Vm::pop_state(Object* self, bool pop_all) {
         PushedState top = sf.stack.back();
         sf.stack.pop_back();
         sf.state = top.state;
+        sf.node = top.node;
         sf.code_offset = top.code_offset;
-        sf.latent_action = 0;
-        sf.latent_time = 0.f;
+        sf.latent = nullptr;
+        ++sf.epoch;
         ++popped;
         fire_state_event(*this, self, "ContinuedState");
     }
+}
+
+// AActor::ProcessState: poll the latent action, then run state code until a
+// new latent action, Stop, the end of the code, or a state/label change (at
+// most 4 re-syncs per call, as UE3).
+void Vm::process_state(Object* self, float dt) {
+    auto it = states_.find(self);
+    if (it == states_.end()) return;
+    StateFrame& sf = it->second;
+    if (!sf.node || sf.code_offset < 0) return;
+    if (sf.latent) {
+        if (!sf.latent(dt)) return;
+        sf.latent = nullptr;
+    }
+    int resyncs = 0;
+    uint8_t scratch[1024];
+    for (int guard = 0; guard < 1000000; ++guard) {
+        if (sf.latent || !sf.node || sf.code_offset < 0) return;
+        Frame f;
+        f.node = sf.node;
+        f.object = self;
+        f.code = sf.node->script.data();
+        f.code_size = int32_t(sf.node->script.size());
+        f.ip = sf.code_offset;
+        f.locals = scratch;  // no state locals in this game (no EX_StateVariable)
+        if (f.ip >= f.code_size) { sf.code_offset = -1; return; }
+        const uint8_t t = f.code[f.ip];
+        if (t == EX_EndOfScript || t == EX_Return) { sf.code_offset = -1; return; }
+        const uint32_t e = sf.epoch;
+        std::memset(scratch, 0, sizeof scratch);
+        Frame* saved = state_frame_;
+        state_frame_ = &f;
+        try {
+            step(f, self, scratch);
+        } catch (...) {
+            state_frame_ = saved;
+            throw;
+        }
+        state_frame_ = saved;
+        if (sf.epoch != e) {
+            if (++resyncs > 4) return;
+            continue;
+        }
+        sf.code_offset = f.ip >= f.code_size ? -1 : f.ip;
+    }
+    fail(nullptr, "state code did not yield: " + self->path());
 }
 
 // --- calls ------------------------------------------------------------------
@@ -1215,10 +1295,8 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     case EX_GotoLabel: {
         Name label;
         step(f, ctx, reinterpret_cast<uint8_t*>(&label));
-        StateFrame& sf = state_of(ctx);
-        if (!sf.state) fail(&f, "goto label outside a state");
-        goto_state(ctx, sf.state->name, label, false, true);
-        f.ip = f.code_size;
+        if (!goto_label(ctx, label)) warn(f, "goto label " + names().str(label) + " not found");
+        f.ip = f.code_size;  // process_state resumes at the new label
         return;
     }
     case EX_LabelTable:

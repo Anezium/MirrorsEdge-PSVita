@@ -370,10 +370,33 @@ std::vector<uint8_t> build_world() {
         x.func_body(f_nc, nc_R, &s, FUNC_Defined, 0, f_enter);
     }
 
+    // ---- auto state Busy { Begin: Counter += 1; LatentWait(); Counter += 10; Stop; }
+    //      LatentWait is a latent native registered by the test.
+    int32_t n_wait = b.add_export(x.fn_class, 0, thing, "LatentWait");
+    x.func_body(n_wait, 0, nullptr, FUNC_Native | FUNC_Final | FUNC_Latent, 0, counter);
+    int32_t busy = b.add_export(x.state_class, 0, thing, "Busy");
+    {
+        Asm s(b);
+        s.t(EX_Let).inst(counter).t(146).inst(counter).t(EX_IntOne).t(EX_EndFunctionParms);
+        s.t(EX_FinalFunction).obj(n_wait).t(EX_EndFunctionParms);
+        s.t(EX_Let).inst(counter).t(146).inst(counter).byte_int(10).t(EX_EndFunctionParms);
+        s.t(EX_Stop);
+        while ((s.mem + 1) % 4 != 0) s.t(EX_Nothing);  // label entries are 4-aligned
+        s.t(EX_LabelTable);
+        const int32_t table = s.mem;
+        s.name("Begin").i32(0).name("None").i32(0xFFFF);
+        Bytes& c = b.body(busy);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(n_wait).i32(0);  // SuperField, Next, Children
+        c.i32(s.mem).i32(int32_t(s.code.size())).raw(s.code);
+        c.u64(0).u64(0).u16(uint16_t(table)).u32(STATE_Auto).i32(0);
+    }
+
     x.prop_body(counter, items, 0);
     x.prop_body(items, f_nc, 0, items_inner, true);
     x.prop_body(items_inner, 0, 0);
-    x.class_body(thing, x.object, counter);
+    x.class_body(thing, x.object, busy);
     return b.build();
 }
 
@@ -457,6 +480,38 @@ TEST(vm_none_context_skips_exact_expression) {
     bool warned = false;
     for (const auto& l : w.vm.log()) warned |= l.find("Accessed None") != std::string::npos;
     CHECK(warned);
+}
+
+TEST(vm_auto_state_code_with_latent_action) {
+    World w(build_world());
+    CHECK(w.vm.register_native("TCore.Thing.LatentWait", [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        vm.finish(f);
+        int polls = 0;
+        vm.state_of(self).latent = [polls](float) mutable { return ++polls >= 2; };
+    }));
+    Property* counter = w.thing ? w.thing->find_prop(names().make("Counter")) : nullptr;
+    CHECK(counter != nullptr);
+    if (!counter) return;
+    auto value = [&] { int32_t v; std::memcpy(&v, w.self->props + counter->offset, 4); return v; };
+    try {
+        w.vm.goto_state(w.self, names().make("Auto"), Name{}, false, false);
+        StateFrame& sf = w.vm.state_of(w.self);
+        CHECK(sf.state && names().str(sf.state->name) == "Busy");
+        CHECK_EQ(sf.code_offset, 0);
+        w.vm.process_state(w.self, 0.1f);  // Counter += 1, then LatentWait starts
+        CHECK_EQ(value(), 1);
+        CHECK(bool(sf.latent));
+        w.vm.process_state(w.self, 0.1f);  // first poll: still waiting
+        CHECK_EQ(value(), 1);
+        w.vm.process_state(w.self, 0.1f);  // second poll ends it; Counter += 10; Stop
+        CHECK_EQ(value(), 11);
+        CHECK_EQ(sf.code_offset, -1);
+        w.vm.process_state(w.self, 0.1f);  // stopped: nothing runs
+        CHECK_EQ(value(), 11);
+    } catch (const VmError& e) {
+        std::printf("    VmError: %s\n", e.message.c_str());
+        ++g_failures;
+    }
 }
 
 TEST(vm_missing_function_raises) {
