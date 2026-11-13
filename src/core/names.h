@@ -1,0 +1,60 @@
+// Global name table. UE3 compares names case-insensitively, so interning keys
+// on the lower-case spelling and keeps the first spelling seen for display.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace amr {
+
+struct Name {
+    uint32_t index = 0;   // 0 is always "None"
+    int32_t number = 0;   // UE3 instance suffix: 0 = none, n = "_<n-1>"
+    bool operator==(const Name& o) const { return index == o.index && number == o.number; }
+    bool operator!=(const Name& o) const { return !(*this == o); }
+    bool none() const { return index == 0 && number == 0; }
+};
+
+class NameTable {
+public:
+    NameTable() { intern("None"); }
+    uint32_t intern(const std::string& s) {
+        std::string k = lower(s);
+        auto it = map_.find(k);
+        if (it != map_.end()) return it->second;
+        uint32_t id = uint32_t(text_.size());
+        text_.push_back(s);
+        map_.emplace(std::move(k), id);
+        return id;
+    }
+    Name make(const std::string& s, int32_t number = 0) { return Name{intern(s), number}; }
+    // Returns index or UINT32_MAX when the name was never interned.
+    uint32_t find(const std::string& s) const {
+        auto it = map_.find(lower(s));
+        return it == map_.end() ? UINT32_MAX : it->second;
+    }
+    const std::string& text(uint32_t index) const { return text_[index]; }
+    std::string str(const Name& n) const {
+        if (n.index >= text_.size()) return "<bad-name>";
+        if (n.number == 0) return text_[n.index];
+        return text_[n.index] + "_" + std::to_string(n.number - 1);
+    }
+    size_t size() const { return text_.size(); }
+
+    static std::string lower(const std::string& s) {
+        std::string r(s);
+        for (char& c : r)
+            if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+        return r;
+    }
+
+private:
+    std::vector<std::string> text_;
+    std::unordered_map<std::string, uint32_t> map_;
+};
+
+NameTable& names();  // process-wide table
+
+}  // namespace amr

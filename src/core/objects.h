@@ -1,0 +1,195 @@
+// Runtime object model. This is the runtime's own layout, not UE3's C++
+// classes: script semantics only need names, outers, classes, the field graph
+// and property storage. Natives are reimplemented against this model.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "names.h"
+
+namespace amr {
+
+class Package;
+struct Class;
+struct Property;
+struct StateFrame;
+
+enum class ObjKind : uint8_t {
+    Object,
+    Package,
+    Class,
+    ScriptStruct,
+    State,
+    Function,
+    Enum,
+    Const,
+    Property,
+};
+
+enum class PropKind : uint8_t {
+    None,
+    Byte,
+    Int,
+    Bool,
+    Float,
+    Object,
+    Class,
+    Component,
+    Name,
+    Str,
+    Struct,
+    Array,
+    Map,
+    Delegate,
+    Interface,
+};
+
+const char* prop_kind_name(PropKind k);
+
+struct Object {
+    ObjKind kind = ObjKind::Object;
+    Name name;
+    Object* outer = nullptr;
+    Class* cls = nullptr;          // class of this object (UClass of an instance)
+    Package* package = nullptr;    // package the export lives in (null if synthesized)
+    int32_t export_index = -1;     // index into package->exports(), -1 if synthesized
+    uint32_t id = 0;               // index in the linker's object table
+    uint64_t flags = 0;            // EObjectFlags
+    Object* archetype = nullptr;
+    uint8_t* props = nullptr;      // property storage for instances, CDOs and archetypes
+    StateFrame* state = nullptr;   // script state, created on demand
+    bool parsed = false;
+
+    std::string path() const;  // "Package.Outer.Name"
+    bool is_a(const Class* c) const;
+    virtual ~Object() = default;
+};
+
+struct Field : Object {
+    Field* next = nullptr;
+};
+
+struct Struct : Field {
+    Struct* super = nullptr;           // SuperField (stored in UField before v756)
+    Field* children = nullptr;
+    int32_t script_size_mem = 0;       // ScriptBytecodeSize (in-memory layout)
+    int32_t script_size_disk = 0;      // ScriptStorageSize (on-disk layout)
+    std::vector<uint8_t> script;       // bytecode in the runtime's memory layout
+    // Layout, computed by Linker::link_struct.
+    int32_t props_size = 0;
+    int32_t min_align = 1;
+    bool linked = false;
+    std::vector<Property*> own_props;  // this struct's own properties, declaration order
+    std::vector<Property*> all_props;  // super chain first, then own
+    Property* find_prop(Name n) const;
+};
+
+struct ScriptStruct : Struct {
+    uint32_t struct_flags = 0;
+    int32_t defaults_offset = -1;      // tagged defaults inside the export body
+    std::vector<uint8_t> defaults;     // instantiated default value (props_size bytes)
+};
+
+struct Function : Struct {
+    uint16_t inative = 0;
+    uint8_t oper_precedence = 0;
+    uint32_t func_flags = 0;
+    uint16_t rep_offset = 0;
+    // Derived at link time.
+    int32_t num_parms = 0;
+    int32_t parms_size = 0;
+    Property* return_prop = nullptr;
+    Name friendly;  // = name; operators keep their symbol in the name
+};
+
+struct State : Struct {
+    uint64_t probe_mask = 0;
+    uint64_t ignore_mask = 0;          // present before v691
+    uint16_t label_table_offset = 0;
+    uint32_t state_flags = 0;
+    std::vector<std::pair<Name, Object*>> func_map;
+    std::unordered_map<uint64_t, Function*> funcs;  // own functions by name key
+};
+
+struct Class : State {
+    uint32_t class_flags = 0;
+    Object* within = nullptr;
+    Name config_name;
+    Name dll_bind_name;
+    Object* cdo = nullptr;  // ClassDefaultObject
+    std::vector<std::pair<Name, Object*>> component_defaults;
+    std::vector<std::pair<Object*, Object*>> interfaces;
+    bool intrinsic = false;  // synthesized: Core's native-only classes (Class, Function, ...)
+    Class* super_class() const { return static_cast<Class*>(super); }
+};
+
+struct Enum : Field {
+    std::vector<Name> values;
+};
+
+struct Const : Field {
+    std::string value;
+};
+
+struct Property : Field {
+    PropKind pk = PropKind::None;
+    int32_t array_dim = 1;
+    uint64_t prop_flags = 0;
+    uint16_t rep_offset = 0;
+    Object* ref = nullptr;   // Enum (byte), PropertyClass, Struct, Inner, Function (delegate), Key (map)
+    Object* ref2 = nullptr;  // MetaClass, SourceDelegate, Value (map)
+    // Layout.
+    int32_t offset = 0;
+    int32_t elem_size = 0;
+    uint32_t bool_mask = 0;
+    int32_t size() const { return elem_size * array_dim; }
+};
+
+inline uint64_t name_key(Name n) { return (uint64_t(uint32_t(n.number)) << 32) | n.index; }
+
+// Function flags (EFunctionFlags).
+constexpr uint32_t FUNC_Final = 0x00000001;
+constexpr uint32_t FUNC_Defined = 0x00000002;
+constexpr uint32_t FUNC_Iterator = 0x00000004;
+constexpr uint32_t FUNC_Latent = 0x00000008;
+constexpr uint32_t FUNC_PreOperator = 0x00000010;
+constexpr uint32_t FUNC_Singular = 0x00000020;
+constexpr uint32_t FUNC_Net = 0x00000040;
+constexpr uint32_t FUNC_Simulated = 0x00000100;
+constexpr uint32_t FUNC_Exec = 0x00000200;
+constexpr uint32_t FUNC_Native = 0x00000400;
+constexpr uint32_t FUNC_Event = 0x00000800;
+constexpr uint32_t FUNC_Operator = 0x00001000;
+constexpr uint32_t FUNC_Static = 0x00002000;
+constexpr uint32_t FUNC_HasOptionalParms = 0x00004000;
+constexpr uint32_t FUNC_Const = 0x00008000;
+constexpr uint32_t FUNC_Delegate = 0x00100000;
+constexpr uint32_t FUNC_HasOutParms = 0x00400000;
+constexpr uint32_t FUNC_HasDefaults = 0x00800000;
+
+// Property flags (EPropertyFlags), low bits used by the VM.
+constexpr uint64_t CPF_Edit = 0x0000000000000001ull;
+constexpr uint64_t CPF_Const = 0x0000000000000002ull;
+constexpr uint64_t CPF_OptionalParm = 0x0000000000000010ull;
+constexpr uint64_t CPF_Net = 0x0000000000000020ull;
+constexpr uint64_t CPF_Parm = 0x0000000000000080ull;
+constexpr uint64_t CPF_OutParm = 0x0000000000000100ull;
+constexpr uint64_t CPF_SkipParm = 0x0000000000000200ull;
+constexpr uint64_t CPF_ReturnParm = 0x0000000000000400ull;
+constexpr uint64_t CPF_CoerceParm = 0x0000000000000800ull;
+constexpr uint64_t CPF_Native = 0x0000000000001000ull;
+constexpr uint64_t CPF_Transient = 0x0000000000002000ull;
+constexpr uint64_t CPF_Config = 0x0000000000004000ull;
+constexpr uint64_t CPF_Localized = 0x0000000000008000ull;
+constexpr uint64_t CPF_Component = 0x0000000000080000ull;
+constexpr uint64_t CPF_NeedCtorLink = 0x0000000000400000ull;
+
+// State flags.
+constexpr uint32_t STATE_Editable = 0x00000001;
+constexpr uint32_t STATE_Auto = 0x00000002;
+constexpr uint32_t STATE_Simulated = 0x00000004;
+
+}  // namespace amr

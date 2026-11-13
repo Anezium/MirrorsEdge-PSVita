@@ -1,0 +1,50 @@
+cmake_minimum_required(VERSION 3.16)
+
+# Host build (tests and tools):   cmake -S . -B build/host && cmake --build build/host
+# Vita build:                     cmake -S . -B build/vita -DAMR_VITA=ON  (needs VITASDK)
+option(AMR_VITA "Build the PS Vita app with VitaSDK" OFF)
+
+if(AMR_VITA)
+  if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+    if(DEFINED ENV{VITASDK})
+      set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain")
+    else()
+      message(FATAL_ERROR "VITASDK is not set")
+    endif()
+  endif()
+endif()
+
+project(amr_vita C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(AMR_CORE_SOURCES
+  src/core/package.cpp
+  src/core/linker.cpp
+  src/core/script.cpp
+)
+
+add_library(amr_core STATIC ${AMR_CORE_SOURCES})
+target_include_directories(amr_core PUBLIC src)
+if(NOT MSVC)
+  target_compile_options(amr_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
+
+if(AMR_VITA)
+  include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+  add_executable(amr_vita src/vita/main.cpp)
+  target_link_libraries(amr_vita amr_core
+    SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
+    SceAppMgr_stub SceIofilemgr_stub SceLibKernel_stub m)
+  vita_create_self(eboot.bin amr_vita UNSAFE)
+  vita_create_vpk(amr_vita.vpk AMRV00001 eboot.bin VERSION 01.00 NAME "AMR runtime probe")
+else()
+  add_executable(amr_inspect src/host/amr_inspect.cpp)
+  target_link_libraries(amr_inspect amr_core)
+
+  enable_testing()
+  add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp)
+  target_link_libraries(amr_unit_tests amr_core)
+  add_test(NAME unit COMMAND amr_unit_tests)
+endif()
