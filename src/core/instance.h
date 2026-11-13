@@ -1,3 +1,68 @@
-// Tagged property parsing and object instantiation (CDOs, struct defaults,
-// archetypes, level objects).
+// Tagged property parsing and object instantiation: gives every instance, class
+// default object, archetype and ScriptStruct default real property values from
+// the packages' tagged property blocks (props.h storage).
 #pragma once
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "linker.h"
+#include "package.h"
+
+namespace amr {
+
+struct InstanceStats {
+    // Instances that received property storage.
+    int objects = 0;
+    int cdos = 0;
+    int archetypes = 0;
+    int struct_defaults = 0;  // ScriptStructs whose default value was parsed
+    // Instances deliberately left without storage.
+    int skipped_class = 0;  // class intrinsic, synthesized or not linked
+    int skipped_other = 0;  // not a plain instance, or no export body
+
+    // Tagged property blocks.
+    int tags_parsed = 0;  // tags matched a property and consumed their Size
+    int tags_failed = 0;
+    int size_mismatch = 0;      // value did not consume exactly Size bytes
+    int type_mismatch = 0;      // tag type differs from the property's kind
+    int unknown_props = 0;      // name not found on the class
+    int bad_array_index = 0;    // ArrayIndex outside the property's ArrayDim
+    int unsupported_props = 0;  // Map and other kinds without a value parser
+    int enum_value_missing = 0; // Byte tag naming a value the Enum does not have
+    int subobject_preludes = 0; // tagged list started after a subobject template record
+    int64_t native_bytes = 0;   // bytes after the terminating None tag
+    int failures = 0;
+
+    struct PackageStats {
+        int objects = 0;
+        int tags = 0;
+        int failures = 0;
+        int64_t native_bytes = 0;
+    };
+    std::map<std::string, PackageStats> packages;
+    std::map<std::string, int> unknown;   // "Class.Property" -> count
+    std::map<std::string, int> mismatch;  // "Class.Property" -> count
+    std::map<std::string, int> type_mismatch_pairs;  // "TagType vs PropertyKind" -> count
+    std::vector<std::string> errors;      // first 200 unexpected values, for the report
+
+    void count_unknown(const std::string& key);
+    void count_mismatch(const std::string& key);
+};
+
+// Parses one tagged property list into `value`, whose layout is `cls`. Reads
+// until the terminating None tag and leaves the reader just after it. Values are
+// matched by name against cls->find_prop() and assigned (owned memory already in
+// `value` is released). Returns the number of tags applied, or -1 when the tag
+// stream could not be read up to its terminating None.
+int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
+                            InstanceStats* st);
+
+// Builds every instance's property buffer: class default objects super-first,
+// ScriptStruct defaults, archetypes, then level objects. Returns false when a
+// hard failure was counted in *st.
+bool instantiate_all(Linker& lk, InstanceStats* st);
+
+}  // namespace amr

@@ -1,2 +1,607 @@
-// Tests for props.h and instance.h.
+// Tests for props.h (value storage) and instance.h (tagged property parsing,
+// instantiation, CDO inheritance). Every package here is synthetic.
+#include <cstddef>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "core/instance.h"
+#include "core/linker.h"
+#include "core/props.h"
+#include "pkg_builder.h"
 #include "test.h"
+
+using namespace amr;
+using namespace amrtest;
+
+namespace {
+
+int32_t read_int(const uint8_t* p) {
+    int32_t v = 0;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+float read_float(const uint8_t* p) {
+    float v = 0;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+void write_int(uint8_t* p, int32_t v) { std::memcpy(p, &v, 4); }
+void write_float(uint8_t* p, float v) { std::memcpy(p, &v, 4); }
+
+Property make_prop(const char* name, PropKind kind, int32_t elem, int32_t offset,
+                   uint32_t mask = 0) {
+    Property p;
+    p.kind = ObjKind::Property;
+    p.name = names().make(name);
+    p.pk = kind;
+    p.elem_size = elem;
+    p.array_dim = 1;
+    p.offset = offset;
+    p.bool_mask = mask;
+    return p;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Value storage.
+// ---------------------------------------------------------------------------
+TEST(props_string_set_get_copy) {
+    ScriptArray a{};
+    str_set(a, "hello");
+    CHECK_EQ(a.num, 6);  // the terminator counts
+    CHECK(a.data != nullptr);
+    CHECK(str_get(a) == "hello");
+    CHECK(static_cast<char*>(a.data)[5] == '\0');
+    // Replacing with a longer and then a shorter value keeps the value right.
+    str_set(a, std::string(200, 'x'));
+    CHECK_EQ(a.num, 201);
+    CHECK_EQ(str_get(a).size(), size_t(200));
+    str_set(a, "hi");
+    CHECK_EQ(a.num, 3);
+    CHECK(str_get(a) == "hi");
+    str_set(a, "");
+    CHECK_EQ(a.num, 0);
+    CHECK(a.data == nullptr);
+    array_free(a);
+}
+
+TEST(props_string_copy_and_self_assignment) {
+    const int32_t es = int32_t(sizeof(ScriptArray));
+    Property p = make_prop("S", PropKind::Str, es, 0);
+    alignas(ScriptArray) uint8_t src[sizeof(ScriptArray)] = {};
+    alignas(ScriptArray) uint8_t dst[sizeof(ScriptArray)] = {};
+    str_set(*reinterpret_cast<ScriptArray*>(src), "alpha");
+    str_set(*reinterpret_cast<ScriptArray*>(dst), "a much longer value already here");
+    prop_copy(&p, dst, src);
+    CHECK(str_get(*reinterpret_cast<ScriptArray*>(dst)) == "alpha");
+    CHECK(reinterpret_cast<ScriptArray*>(dst)->data !=
+          reinterpret_cast<ScriptArray*>(src)->data);  // deep copy
+    // Self-assignment must not free the value it is about to copy.
+    prop_copy(&p, dst, dst);
+    CHECK(str_get(*reinterpret_cast<ScriptArray*>(dst)) == "alpha");
+    prop_copy_elem(&p, dst, dst);
+    CHECK(str_get(*reinterpret_cast<ScriptArray*>(dst)) == "alpha");
+    // Assigning an empty string clears the destination.
+    str_set(*reinterpret_cast<ScriptArray*>(src), "");
+    prop_copy(&p, dst, src);
+    CHECK(reinterpret_cast<ScriptArray*>(dst)->num == 0);
+    prop_destroy(&p, src);
+    prop_destroy(&p, dst);
+}
+
+TEST(props_array_copy) {
+    Property inner = make_prop("N", PropKind::Int, 4, 0);
+    Property arr = make_prop("A", PropKind::Array, int32_t(sizeof(ScriptArray)), 0);
+    arr.ref = &inner;
+    alignas(ScriptArray) uint8_t src[sizeof(ScriptArray)] = {};
+    alignas(ScriptArray) uint8_t dst[sizeof(ScriptArray)] = {};
+    ScriptArray& s = *reinterpret_cast<ScriptArray*>(src);
+    ScriptArray& d = *reinterpret_cast<ScriptArray*>(dst);
+    array_resize(s, 3, 4);
+    for (int32_t i = 0; i < 3; ++i) write_int(static_cast<uint8_t*>(s.data) + i * 4, i * 10);
+    array_resize(d, 2, 4);
+    write_int(static_cast<uint8_t*>(d.data), 99);
+    prop_copy(&arr, dst, src);
+    CHECK_EQ(d.num, 3);
+    CHECK_EQ(read_int(static_cast<uint8_t*>(d.data) + 0), 0);
+    CHECK_EQ(read_int(static_cast<uint8_t*>(d.data) + 4), 10);
+    CHECK_EQ(read_int(static_cast<uint8_t*>(d.data) + 8), 20);
+    // Copying again replaces the contents and frees the old storage of the
+    // destination (no growth, the value shrinks).
+    array_resize(s, 1, 4);
+    prop_copy(&arr, dst, src);
+    CHECK_EQ(d.num, 1);
+    CHECK_EQ(read_int(static_cast<uint8_t*>(d.data)), 0);
+    // Self-assignment keeps the elements.
+    prop_copy(&arr, dst, dst);
+    CHECK_EQ(d.num, 1);
+    prop_destroy(&arr, src);
+    prop_destroy(&arr, dst);
+    CHECK_EQ(s.num, 0);
+    CHECK_EQ(d.num, 0);
+}
+
+TEST(props_struct_copy) {
+    struct Pair {
+        float f;
+        ScriptArray a;
+    };
+    Struct s;
+    s.kind = ObjKind::ScriptStruct;
+    s.name = names().make("Pair");
+    Property f = make_prop("f", PropKind::Float, 4, int32_t(offsetof(Pair, f)));
+    Property a = make_prop("a", PropKind::Str, int32_t(sizeof(ScriptArray)),
+                           int32_t(offsetof(Pair, a)));
+    s.all_props = {&f, &a};
+    s.props_size = int32_t(sizeof(Pair));
+
+    alignas(16) uint8_t src[sizeof(Pair)] = {};
+    alignas(16) uint8_t dst[sizeof(Pair)] = {};
+    write_float(src + offsetof(Pair, f), 1.5f);
+    str_set(*reinterpret_cast<ScriptArray*>(src + offsetof(Pair, a)), "struct text");
+    str_set(*reinterpret_cast<ScriptArray*>(dst + offsetof(Pair, a)), "old");
+    struct_copy(&s, dst, src);
+    CHECK_NEAR(read_float(dst + offsetof(Pair, f)), 1.5, 1e-6);
+    CHECK(str_get(*reinterpret_cast<ScriptArray*>(dst + offsetof(Pair, a))) == "struct text");
+    CHECK(struct_identical(&s, dst, src));
+    // Self-assignment and destruction.
+    struct_copy(&s, dst, dst);
+    CHECK(struct_identical(&s, dst, src));
+    struct_destroy(&s, dst);
+    CHECK(reinterpret_cast<ScriptArray*>(dst + offsetof(Pair, a))->num == 0);
+    struct_destroy(&s, src);
+}
+
+TEST(props_bool_packing) {
+    Property a = make_prop("bA", PropKind::Bool, 4, 0, 0x1u);
+    Property b = make_prop("bB", PropKind::Bool, 4, 0, 0x2u);
+    alignas(4) uint8_t buf[4] = {};
+    CHECK(!bool_get(&a, buf));
+    bool_set(&a, buf, true);
+    CHECK(bool_get(&a, buf));
+    CHECK(!bool_get(&b, buf));
+    bool_set(&b, buf, true);
+    CHECK(bool_get(&a, buf));
+    CHECK(bool_get(&b, buf));
+    CHECK_EQ(read_int(buf), 3);
+    bool_set(&a, buf, false);
+    CHECK(!bool_get(&a, buf));
+    CHECK(bool_get(&b, buf));
+    CHECK_EQ(read_int(buf), 2);
+    // Copies only touch their own bit.
+    alignas(4) uint8_t src[4] = {};
+    bool_set(&b, buf, false);
+    bool_set(&a, buf, true);  // buf: a set, b clear
+    CHECK_EQ(read_int(buf), 1);
+    prop_copy(&b, buf, src);  // b stays clear, a must stay set
+    CHECK(!bool_get(&b, buf));
+    CHECK(bool_get(&a, buf));
+    CHECK_EQ(read_int(buf), 1);
+    bool_set(&b, src, true);  // src: b set, a clear
+    prop_copy(&b, buf, src);
+    CHECK(bool_get(&b, buf));
+    CHECK(bool_get(&a, buf));
+    CHECK_EQ(read_int(buf), 3);
+}
+
+// ---------------------------------------------------------------------------
+// Tagged property parsing: synthetic package with one class and one instance.
+// ---------------------------------------------------------------------------
+namespace {
+
+// Builds a package with class Thing (one property of every interesting kind),
+// struct types BinStruct (Immutable) and TagStruct (tagged), and an instance.
+class TaggedPackage {
+public:
+    PkgBuilder b;
+    int32_t core, class_cls, struct_cls, enum_cls;
+    int32_t intp, floatp, namep, strp, boolp, bytep, structp, arrp;
+
+    TaggedPackage() {
+        core = b.import("Core", "Package", 0, "Core");
+        class_cls = b.import("Core", "Class", core, "Class");
+        struct_cls = b.import("Core", "Class", core, "ScriptStruct");
+        enum_cls = b.import("Core", "Class", core, "Enum");
+        intp = b.import("Core", "Class", core, "IntProperty");
+        floatp = b.import("Core", "Class", core, "FloatProperty");
+        namep = b.import("Core", "Class", core, "NameProperty");
+        strp = b.import("Core", "Class", core, "StrProperty");
+        boolp = b.import("Core", "Class", core, "BoolProperty");
+        bytep = b.import("Core", "Class", core, "ByteProperty");
+        structp = b.import("Core", "Class", core, "StructProperty");
+        arrp = b.import("Core", "Class", core, "ArrayProperty");
+    }
+
+    static void patch(Bytes& c, size_t at, int32_t v) {
+        c.b[at] = uint8_t(v >> 24);
+        c.b[at + 1] = uint8_t(v >> 16);
+        c.b[at + 2] = uint8_t(v >> 8);
+        c.b[at + 3] = uint8_t(v);
+    }
+
+    // A property field: NetIndex, empty property list, SuperField, Next,
+    // ArrayDim, property flags, then its type reference.
+    void prop_field(int32_t p, int32_t next, uint64_t flags, int32_t ref = 0) {
+        Bytes& c = b.body(p);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(next).i32(1).u64(flags);
+        if (ref) c.i32(ref);
+    }
+
+    void class_body(int32_t cls, int32_t super, int32_t children, int32_t cdo) {
+        Bytes& c = b.body(cls);
+        c.i32(0).i32(super).i32(0).i32(children).i32(0).i32(0);
+        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(0);
+        c.u32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(cdo);
+    }
+
+    void struct_body(int32_t s, int32_t super, int32_t children, uint32_t flags,
+                     const Bytes* defaults = nullptr) {
+        Bytes& c = b.body(s);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(super).i32(0).i32(children);
+        c.i32(0).i32(0);
+        c.u32(flags);
+        if (defaults) c.raw(*defaults);
+    }
+
+    void enum_body(int32_t e, const std::vector<std::string>& values) {
+        Bytes& c = b.body(e);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0).i32(int32_t(values.size()));
+        for (const auto& v : values) b.put_name(c, v);
+    }
+
+    // Tag header without a type-specific extra field.
+    void tag_head(Bytes& c, const std::string& name, const std::string& type, int32_t size,
+                  int32_t index = 0) {
+        b.put_name(c, name);
+        b.put_name(c, type);
+        c.i32(size).i32(index);
+    }
+
+    void tag_bool(Bytes& c, const std::string& name, bool value) {
+        tag_head(c, name, "BoolProperty", 0);
+        c.u8(value ? 1u : 0u);
+    }
+
+    void tag_byte_enum(Bytes& c, const std::string& name, const std::string& enum_name,
+                       const std::string& value) {
+        tag_head(c, name, "ByteProperty", 8);
+        b.put_name(c, enum_name);
+        b.put_name(c, value);
+    }
+
+    // Tag whose value bytes are written by `fill`; Size is patched afterwards.
+    template <class Fill>
+    void tag_with(Bytes& c, const std::string& name, const std::string& type, int32_t index,
+                  Fill fill) {
+        tag_head(c, name, type, 0, index);
+        const size_t at = c.size() - 8;
+        const size_t start = c.size();
+        fill();
+        patch(c, at, int32_t(c.size() - start));
+    }
+
+    template <class Fill>
+    void tag_struct_with(Bytes& c, const std::string& name, const std::string& struct_name,
+                         Fill fill) {
+        tag_head(c, name, "StructProperty", 0);
+        const size_t at = c.size() - 8;
+        b.put_name(c, struct_name);
+        const size_t start = c.size();
+        fill();
+        patch(c, at, int32_t(c.size() - start));
+    }
+
+    // Instance body: NetIndex, tagged list, terminating None.
+    void object_body(int32_t e, const Bytes& tags) {
+        Bytes& c = b.body(e);
+        c.i32(0);
+        c.raw(tags);
+        b.put_name(c, "None");
+    }
+};
+
+int32_t int_at(Object* o, const char* prop) {
+    Property* p = o->cls->find_prop(names().make(prop));
+    return p && o->props ? read_int(o->props + p->offset) : INT32_MIN;
+}
+float float_at(Object* o, const char* prop) {
+    Property* p = o->cls->find_prop(names().make(prop));
+    return p && o->props ? read_float(o->props + p->offset) : -1e30f;
+}
+ScriptArray* array_at(Object* o, const char* prop) {
+    Property* p = o->cls->find_prop(names().make(prop));
+    return p && o->props ? reinterpret_cast<ScriptArray*>(o->props + p->offset) : nullptr;
+}
+
+}  // namespace
+
+TEST(instance_parses_tagged_block) {
+    TaggedPackage t;
+    PkgBuilder& b = t.b;
+    const int32_t mode_enum = b.add_export(t.enum_cls, 0, 0, "EMode");
+    t.enum_body(mode_enum, {"ModeA", "ModeB", "ModeC"});
+
+    // BinStruct: Immutable, so its value is a flat binary run.
+    const int32_t bin = b.add_export(t.struct_cls, 0, 0, "BinStruct");
+    const int32_t bin_a = b.add_export(t.intp, 0, bin, "Amount");
+    const int32_t bin_b = b.add_export(t.boolp, 0, bin, "bFlag");
+
+    // TagStruct: a normal tagged struct with defaults Ratio = 0.5.
+    const int32_t tag_struct = b.add_export(t.struct_cls, 0, 0, "TagStruct");
+    const int32_t tag_ratio = b.add_export(t.floatp, 0, tag_struct, "Ratio");
+    const int32_t tag_text = b.add_export(t.strp, 0, tag_struct, "Text");
+
+    const int32_t thing = b.add_export(0, 0, 0, "Thing");
+    const int32_t p_count = b.add_export(t.intp, 0, thing, "Count");
+    const int32_t p_speed = b.add_export(t.floatp, 0, thing, "Speed");
+    const int32_t p_label = b.add_export(t.namep, 0, thing, "Label");
+    const int32_t p_title = b.add_export(t.strp, 0, thing, "Title");
+    const int32_t p_ready = b.add_export(t.boolp, 0, thing, "bReady");
+    const int32_t p_mode = b.add_export(t.bytep, 0, thing, "Mode");
+    const int32_t p_nums = b.add_export(t.arrp, 0, thing, "Nums");
+    const int32_t p_nums_inner = b.add_export(t.intp, 0, p_nums, "Nums");
+    const int32_t p_bin = b.add_export(t.structp, 0, thing, "Bin");
+    const int32_t p_tagged = b.add_export(t.structp, 0, thing, "Tagged");
+    const int32_t inst = b.add_export(thing, 0, 0, "Thing0");
+
+    // Fields of the two struct types (bodies need the outer only for naming).
+    {
+        Bytes& c = b.body(bin_a);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(bin_b).i32(1).u64(0x1);
+        Bytes& d = b.body(bin_b);
+        d.i32(0);
+        b.put_name(d, "None");
+        d.i32(0).i32(0).i32(1).u64(0x1);
+        t.struct_body(bin, 0, bin_a, 0x20u);
+    }
+    {
+        Bytes& c = b.body(tag_ratio);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(tag_text).i32(1).u64(0x1);
+        Bytes& d = b.body(tag_text);
+        d.i32(0);
+        b.put_name(d, "None");
+        d.i32(0).i32(0).i32(1).u64(0x1);
+        Bytes defaults;
+        t.tag_with(defaults, "Ratio", "FloatProperty", 0, [&] { defaults.f32(0.5f); });
+        t.struct_body(tag_struct, 0, tag_ratio, 0u, &defaults);
+    }
+    // Class property chain.
+    t.prop_field(p_count, p_speed, 0x1);
+    t.prop_field(p_speed, p_label, 0x1);
+    t.prop_field(p_label, p_title, 0x1);
+    t.prop_field(p_title, p_ready, 0x1);
+    t.prop_field(p_ready, p_mode, 0x1);
+    t.prop_field(p_mode, p_nums, 0x1, mode_enum);
+    t.prop_field(p_nums, p_bin, 0x1, p_nums_inner);
+    t.prop_field(p_nums_inner, 0, 0x0);
+    t.prop_field(p_bin, p_tagged, 0x1, bin);
+    t.prop_field(p_tagged, 0, 0x1, tag_struct);
+    t.class_body(thing, 0, p_count, 0);
+
+    // The instance's tagged property list.
+    Bytes tags;
+    t.tag_with(tags, "Count", "IntProperty", 0, [&] { tags.i32(7); });
+    t.tag_with(tags, "Speed", "FloatProperty", 0, [&] { tags.f32(2.5f); });
+    t.tag_with(tags, "Label", "NameProperty", 0, [&] { b.put_name(tags, "Bravo"); });
+    t.tag_with(tags, "Title", "StrProperty", 0, [&] { tags.str("hello"); });
+    t.tag_bool(tags, "bReady", true);
+    t.tag_byte_enum(tags, "Mode", "EMode", "ModeB");
+    t.tag_with(tags, "Nums", "ArrayProperty", 0, [&] {
+        tags.i32(3).i32(10).i32(20).i32(30);
+    });
+    t.tag_struct_with(tags, "Bin", "BinStruct", [&] {
+        tags.i32(42).u8(1);  // Amount, bFlag (binary form)
+    });
+    t.tag_struct_with(tags, "Tagged", "TagStruct", [&] {
+        t.tag_with(tags, "Ratio", "FloatProperty", 0, [&] { tags.f32(1.25f); });
+        t.tag_with(tags, "Text", "StrProperty", 0, [&] { tags.str("ok"); });
+        b.put_name(tags, "None");
+    });
+    t.object_body(inst, tags);
+
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    lk.link();
+    for (const auto& e : lk.errors()) std::printf("    linker: %s\n", e.c_str());
+    CHECK_EQ(lk.stats().fields_failed, 0);
+
+    InstanceStats st;
+    instantiate_all(lk, &st);
+    Object* o = lk.find("T.Thing0");
+    CHECK(o != nullptr);
+    CHECK(o && o->props != nullptr);
+    if (!o || !o->props) return;
+    CHECK_EQ(st.objects, 1);
+    CHECK_EQ(st.unknown_props, 0);
+    CHECK_EQ(st.size_mismatch, 0);
+    CHECK_EQ(st.tags_parsed, 12);  // 9 on the object, 2 in TagStruct, 1 struct default
+    CHECK_EQ(int_at(o, "Count"), 7);
+    CHECK_NEAR(float_at(o, "Speed"), 2.5, 1e-6);
+    Property* label = o->cls->find_prop(names().make("Label"));
+    Name label_value;
+    std::memcpy(&label_value, o->props + label->offset, sizeof label_value);
+    CHECK(names().str(label_value) == "Bravo");
+    Property* title = o->cls->find_prop(names().make("Title"));
+    CHECK(str_get(*reinterpret_cast<ScriptArray*>(o->props + title->offset)) == "hello");
+    Property* ready = o->cls->find_prop(names().make("bReady"));
+    CHECK(bool_get(ready, o->props + ready->offset));
+    Property* mode = o->cls->find_prop(names().make("Mode"));
+    CHECK_EQ(int(*(o->props + mode->offset)), 1);  // ModeB
+    ScriptArray* nums = array_at(o, "Nums");
+    CHECK(nums && nums->num == 3);
+    if (nums && nums->data) {
+        const uint8_t* d = static_cast<const uint8_t*>(nums->data);
+        CHECK_EQ(read_int(d), 10);
+        CHECK_EQ(read_int(d + 4), 20);
+        CHECK_EQ(read_int(d + 8), 30);
+    }
+    // BinStruct: binary value.
+    Property* binp = o->cls->find_prop(names().make("Bin"));
+    Struct* bins = prop_struct_type(binp);
+    CHECK(bins != nullptr);
+    if (bins) {
+        Property* amount = bins->find_prop(names().make("Amount"));
+        Property* flag = bins->find_prop(names().make("bFlag"));
+        CHECK_EQ(read_int(o->props + binp->offset + amount->offset), 42);
+        CHECK(bool_get(flag, o->props + binp->offset + flag->offset));
+    }
+    // TagStruct: tagged value, with its own defaults for members it omits.
+    Property* taggedp = o->cls->find_prop(names().make("Tagged"));
+    Struct* tags_s = prop_struct_type(taggedp);
+    CHECK(tags_s != nullptr);
+    if (tags_s) {
+        Property* ratio = tags_s->find_prop(names().make("Ratio"));
+        Property* text = tags_s->find_prop(names().make("Text"));
+        CHECK_NEAR(read_float(o->props + taggedp->offset + ratio->offset), 1.25, 1e-6);
+        CHECK(str_get(*reinterpret_cast<ScriptArray*>(o->props + taggedp->offset + text->offset)) ==
+              "ok");
+    }
+    struct_destroy(o->cls, o->props);
+}
+
+TEST(instance_skips_size_mismatch) {
+    TaggedPackage t;
+    PkgBuilder& b = t.b;
+    const int32_t thing = b.add_export(0, 0, 0, "Thing");
+    const int32_t p_count = b.add_export(t.intp, 0, thing, "Count");
+    const int32_t p_more = b.add_export(t.intp, 0, thing, "More");
+    const int32_t inst = b.add_export(thing, 0, 0, "Thing0");
+    t.prop_field(p_count, p_more, 0x1);
+    t.prop_field(p_more, 0, 0x1);
+    t.class_body(thing, 0, p_count, 0);
+
+    Bytes tags;
+    // A Count tag that claims 8 bytes: the value is read, then skipped.
+    t.tag_head(tags, "Count", "IntProperty", 8);
+    tags.i32(5).i32(0);
+    t.tag_with(tags, "More", "IntProperty", 0, [&] { tags.i32(9); });
+    t.object_body(inst, tags);
+
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    lk.link();
+    InstanceStats st;
+    instantiate_all(lk, &st);
+    Object* o = lk.find("T.Thing0");
+    CHECK(o && o->props != nullptr);
+    CHECK_EQ(st.size_mismatch, 1);
+    CHECK_EQ(st.tags_failed, 1);
+    CHECK_EQ(st.tags_parsed, 1);
+    CHECK(st.mismatch.count("Thing.Count") == 1);
+    if (o && o->props) {
+        CHECK_EQ(int_at(o, "Count"), 5);
+        CHECK_EQ(int_at(o, "More"), 9);  // the stream stayed aligned
+        struct_destroy(o->cls, o->props);
+    }
+}
+
+TEST(instance_cdo_inherits_super_values) {
+    TaggedPackage t;
+    PkgBuilder& b = t.b;
+    const int32_t parent = b.add_export(0, 0, 0, "Parent");
+    const int32_t pp_a = b.add_export(t.intp, 0, parent, "A");
+    const int32_t pp_b = b.add_export(t.intp, 0, parent, "B");
+    const int32_t parent_cdo = b.add_export(parent, 0, 0, "Default__Parent", 0x200ull);
+    const int32_t child = b.add_export(0, parent, 0, "Child");
+    const int32_t cp_c = b.add_export(t.intp, 0, child, "C");
+    const int32_t child_cdo = b.add_export(child, 0, 0, "Default__Child", 0x200ull);
+    const int32_t inst = b.add_export(child, 0, 0, "Child0");
+
+    t.prop_field(pp_a, pp_b, 0x1);
+    t.prop_field(pp_b, 0, 0x1);
+    t.class_body(parent, 0, pp_a, parent_cdo);
+    t.prop_field(cp_c, 0, 0x1);
+    t.class_body(child, parent, cp_c, child_cdo);
+
+    Bytes parent_tags;
+    t.tag_with(parent_tags, "A", "IntProperty", 0, [&] { parent_tags.i32(1); });
+    t.tag_with(parent_tags, "B", "IntProperty", 0, [&] { parent_tags.i32(2); });
+    t.object_body(parent_cdo, parent_tags);
+
+    Bytes child_tags;
+    t.tag_with(child_tags, "C", "IntProperty", 0, [&] { child_tags.i32(3); });
+    t.object_body(child_cdo, child_tags);
+
+    t.object_body(inst, Bytes{});  // nothing of its own
+
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    lk.link();
+    InstanceStats st;
+    instantiate_all(lk, &st);
+    Object* cdo = lk.find("T.Default__Child");
+    Object* o = lk.find("T.Child0");
+    CHECK(cdo && cdo->props != nullptr);
+    if (cdo && cdo->props) {
+        CHECK_EQ(int_at(cdo, "A"), 1);  // kept from the parent CDO
+        CHECK_EQ(int_at(cdo, "B"), 2);
+        CHECK_EQ(int_at(cdo, "C"), 3);
+    }
+    CHECK(o && o->props != nullptr);
+    if (o && o->props) {
+        CHECK_EQ(int_at(o, "A"), 1);
+        CHECK_EQ(int_at(o, "B"), 2);
+        CHECK_EQ(int_at(o, "C"), 3);
+        struct_destroy(o->cls, o->props);
+    }
+    CHECK_EQ(st.cdos, 2);
+}
+
+TEST(instance_fills_struct_defaults_without_archetype) {
+    TaggedPackage t;
+    PkgBuilder& b = t.b;
+    // A struct with a defaulted float and a defaulted binary struct member.
+    const int32_t s = b.add_export(t.struct_cls, 0, 0, "DefaultsStruct");
+    const int32_t f = b.add_export(t.floatp, 0, s, "Ratio");
+    const int32_t kind = b.add_export(0, 0, 0, "Kind");  // class without a CDO
+    const int32_t sp = b.add_export(t.structp, 0, kind, "Inner");
+    const int32_t inst = b.add_export(kind, 0, 0, "Kind0");
+
+    Bytes& fc = b.body(f);
+    fc.i32(0);
+    b.put_name(fc, "None");
+    fc.i32(0).i32(0).i32(1).u64(0x1);
+    Bytes defaults;
+    t.tag_with(defaults, "Ratio", "FloatProperty", 0, [&] { defaults.f32(0.25f); });
+    t.struct_body(s, 0, f, 0u, &defaults);
+
+    t.prop_field(sp, 0, 0x1, s);
+    t.class_body(kind, 0, sp, 0);
+    t.object_body(inst, Bytes{});
+
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    lk.link();
+    InstanceStats st;
+    instantiate_all(lk, &st);
+    CHECK_EQ(st.struct_defaults, 1);
+    Object* o = lk.find("T.Kind0");
+    CHECK(o && o->props != nullptr);
+    if (!o || !o->props) return;
+    Property* p = o->cls->find_prop(names().make("Inner"));
+    CHECK(p != nullptr);
+    Struct* inner = p ? prop_struct_type(p) : nullptr;
+    CHECK(inner != nullptr);
+    if (inner) {
+        Property* ratio = inner->find_prop(names().make("Ratio"));
+        CHECK(ratio != nullptr);
+        if (ratio) CHECK_NEAR(read_float(o->props + p->offset + ratio->offset), 0.25, 1e-6);
+    }
+    struct_destroy(o->cls, o->props);
+}

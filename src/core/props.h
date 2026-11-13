@@ -32,6 +32,14 @@ struct ScriptInterface {
     void* iface = nullptr;
 };
 
+// Layout helpers. element_stride() is the property's elem_size, with a layout
+// fallback for property objects that were never linked (hand-built tests);
+// it returns 0 when the property can hold no value. Element stride, struct type
+// of a StructProperty and element property of an ArrayProperty respectively.
+int32_t prop_element_stride(const Property* p);
+Struct* prop_struct_type(const Property* p);
+Property* prop_inner(const Property* p);
+
 // One element (element_index < array_dim) or the whole property.
 void prop_destroy(const Property* p, uint8_t* value);                 // all elements
 void prop_copy(const Property* p, uint8_t* dst, const uint8_t* src);  // all elements, deep

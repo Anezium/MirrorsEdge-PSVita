@@ -1,1 +1,647 @@
+// Tagged property parsing and object instantiation (instance.h).
+//
+// The on-disk shapes handled here were checked against the game's package
+// version 690 exports:
+//   - an instance body is: [state frame][NetIndex][template record] tagged
+//     property list, then native data that this parser records but never
+//     interprets;
+//   - a tag is FName Name, FName Type, i32 Size, i32 ArrayIndex, plus the
+//     StructProperty/ByteProperty type name or the BoolProperty value byte;
+//   - struct values are a nested tagged list, or a flat binary run of the
+//     struct's properties when the struct is Immutable(WhenCooked).
 #include "instance.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "props.h"
+
+namespace amr {
+
+namespace {
+
+constexpr int kMaxDepth = 40;
+
+// EStructFlags.
+constexpr uint32_t kStructImmutable = 0x00000020u;
+constexpr uint32_t kStructImmutableWhenCooked = 0x00000080u;
+// The export's 64-bit object flags hold two 32-bit sets in the game's packages.
+// RF_ClassDefaultObject and RF_ArchetypeObject sit in the low half (bits 9 and
+// 10), which is also where the objects that Class::cdo points at are marked;
+// RF_HasStack (package.h) sits in the high half and is used as given.
+constexpr uint64_t kClassDefaultObjectFlag = 0x0000000000000200ull;
+constexpr uint64_t kArchetypeObjectFlag = 0x0000000000000400ull;
+// Binary (Immutable) struct values carry every property of the struct: the
+// game writes CPF_Transient and CPF_Native properties too (checked on
+// Engine.CoverSlot, whose Transient floats and array are present).
+constexpr uint64_t kBinarySkip = 0ull;
+
+struct Ctx {
+    Linker& lk;
+    Package& pkg;
+    InstanceStats* st;
+    InstanceStats::PackageStats* ps;
+};
+
+std::string prop_key(const Struct* cls, Name n) {
+    return (cls ? names().str(cls->name) : std::string("?")) + "." + names().str(n);
+}
+
+void record_error(InstanceStats* st, const std::string& msg) {
+    if (st && st->errors.size() < 200) st->errors.push_back(msg);
+}
+
+ScriptStruct* as_script_struct(Struct* s) {
+    return s && s->kind == ObjKind::ScriptStruct ? static_cast<ScriptStruct*>(s) : nullptr;
+}
+
+void fill_struct_members(Struct* s, uint8_t* buf);
+
+// Puts a struct value into its type's default state: owned memory released,
+// struct members initialised from their own ScriptStruct defaults.
+void struct_reset(Struct* s, uint8_t* dst) {
+    if (!s || !dst) return;
+    struct_destroy(s, dst);
+    ScriptStruct* ss = as_script_struct(s);
+    if (ss && s->props_size > 0 && int32_t(ss->defaults.size()) >= s->props_size) {
+        struct_copy(s, dst, ss->defaults.data());
+        return;
+    }
+    fill_struct_members(s, dst);
+}
+
+void fill_struct_members(Struct* s, uint8_t* buf) {
+    if (!s || !buf) return;
+    for (Property* p : s->all_props) {
+        if (!p || p->pk != PropKind::Struct) continue;
+        Struct* sub = prop_struct_type(p);
+        ScriptStruct* ss = as_script_struct(sub);
+        if (!ss || ss->defaults.empty()) continue;
+        const int32_t es = prop_element_stride(p);
+        if (es <= 0) continue;
+        for (int32_t i = 0; i < std::max(p->array_dim, 1); ++i)
+            struct_copy(ss, buf + p->offset + size_t(i) * size_t(es), ss->defaults.data());
+    }
+}
+
+// One value of property `pr` at `dst`. tag_size is the enclosing tag's Size for
+// the top-level value and -1 for values nested in an array or a binary struct.
+bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32_t tag_size) {
+    if (!pr || !dst || depth > kMaxDepth) return false;
+    switch (pr->pk) {
+    case PropKind::Byte: {
+        // An Enum byte is written as the name of the value (FName), also inside
+        // arrays and binary structs; a top-level tag whose Size says one byte
+        // carries the raw value instead.
+        const bool has_enum = pr->ref && pr->ref->kind == ObjKind::Enum;
+        if (!has_enum || tag_size == 1) {
+            *dst = r.u8();
+            return r.ok();
+        }
+        Name n = c.pkg.read_name(r);
+        uint8_t v = 0;
+        bool found = false;
+        auto* en = static_cast<Enum*>(pr->ref);
+        for (size_t i = 0; i < en->values.size(); ++i)
+            if (en->values[i] == n) {
+                v = uint8_t(i);
+                found = true;
+                break;
+            }
+        if (!found && !n.none()) {
+            // NAME_None is how the writer encodes a byte that does not name one
+            // of the Enum's values; keep 0 and only report real misses.
+            ++c.st->enum_value_missing;
+            record_error(c.st, "enum value " + names().str(n) + " missing on " + en->path());
+        }
+        *dst = v;
+        return r.ok();
+    }
+    case PropKind::Int: {
+        int32_t v = r.i32();
+        std::memcpy(dst, &v, 4);
+        return r.ok();
+    }
+    case PropKind::Float: {
+        float v = r.f32();
+        std::memcpy(dst, &v, 4);
+        return r.ok();
+    }
+    case PropKind::Name: {
+        Name n = c.pkg.read_name(r);
+        std::memcpy(dst, &n, sizeof n);
+        return r.ok();
+    }
+    case PropKind::Object:
+    case PropKind::Class:
+    case PropKind::Component: {
+        Object* o = c.lk.resolve(&c.pkg, r.i32());
+        std::memcpy(dst, &o, sizeof o);
+        return r.ok();
+    }
+    case PropKind::Interface: {
+        ScriptInterface si;
+        si.object = c.lk.resolve(&c.pkg, r.i32());
+        si.iface = nullptr;
+        std::memcpy(dst, &si, sizeof si);
+        return r.ok();
+    }
+    case PropKind::Delegate: {
+        ScriptDelegate d;
+        d.object = c.lk.resolve(&c.pkg, r.i32());
+        d.function = c.pkg.read_name(r);
+        std::memcpy(dst, &d, sizeof d);
+        return r.ok();
+    }
+    case PropKind::Bool:
+        // Only reached for a bool inside an array or a binary struct, where the
+        // value is one byte.
+        bool_set(pr, dst, r.u8() != 0);
+        return r.ok();
+    case PropKind::Str: {
+        std::string s = r.fstring();
+        if (!r.ok()) return false;
+        str_set(*reinterpret_cast<ScriptArray*>(dst), s);
+        return true;
+    }
+    case PropKind::Array: {
+        Property* inner = prop_inner(pr);
+        if (!inner) return false;
+        const int32_t es = prop_element_stride(inner);
+        if (es <= 0) return false;
+        ScriptArray* a = reinterpret_cast<ScriptArray*>(dst);
+        int32_t n = r.i32();
+        if (!r.ok()) return false;
+        if (n < 0 || (n > 0 && size_t(n) > r.remaining())) return false;
+        for (int32_t i = 0; i < a->num; ++i)
+            prop_destroy_elem(inner, static_cast<uint8_t*>(a->data) + size_t(i) * size_t(es));
+        array_free(*a);
+        array_resize(*a, n, es);
+        for (int32_t i = 0; i < a->num; ++i) {
+            uint8_t* e = static_cast<uint8_t*>(a->data) + size_t(i) * size_t(es);
+            if (inner->pk == PropKind::Struct) {
+                if (Struct* ss = prop_struct_type(inner)) struct_reset(ss, e);
+            }
+            if (!parse_value(c, inner, r, e, depth + 1, -1)) return false;
+        }
+        return true;
+    }
+    case PropKind::Struct: {
+        Struct* ss = prop_struct_type(pr);
+        if (!ss) return false;
+        struct_reset(ss, dst);
+        ScriptStruct* script = as_script_struct(ss);
+        const bool binary =
+            script && (script->struct_flags & (kStructImmutable | kStructImmutableWhenCooked)) != 0;
+        if (binary) {
+            for (Property* sp : ss->all_props) {
+                if (!sp) continue;
+                if (sp->prop_flags & kBinarySkip) continue;
+                const int32_t es = prop_element_stride(sp);
+                if (es <= 0) continue;
+                for (int32_t i = 0; i < std::max(sp->array_dim, 1); ++i)
+                    if (!parse_value(c, sp, r, dst + sp->offset + size_t(i) * size_t(es),
+                                     depth + 1, -1))
+                        return false;
+            }
+            return r.ok();
+        }
+        const int tags = parse_tagged_properties(c.lk, c.pkg, r, ss, dst, c.st);
+        return tags >= 0;
+    }
+    default:
+        return false;
+    }
+}
+
+}  // namespace
+
+void InstanceStats::count_unknown(const std::string& key) {
+    auto it = unknown.find(key);
+    if (it != unknown.end()) {
+        ++it->second;
+        return;
+    }
+    if (unknown.size() < 4000) unknown.emplace(key, 1);
+}
+
+void InstanceStats::count_mismatch(const std::string& key) {
+    auto it = mismatch.find(key);
+    if (it != mismatch.end()) {
+        ++it->second;
+        return;
+    }
+    if (mismatch.size() < 4000) mismatch.emplace(key, 1);
+}
+
+namespace {
+
+// Folds one trial parse into the report.
+void merge_stats(InstanceStats& dst, const InstanceStats& src) {
+    dst.tags_parsed += src.tags_parsed;
+    dst.tags_failed += src.tags_failed;
+    dst.size_mismatch += src.size_mismatch;
+    dst.type_mismatch += src.type_mismatch;
+    dst.unknown_props += src.unknown_props;
+    dst.bad_array_index += src.bad_array_index;
+    dst.unsupported_props += src.unsupported_props;
+    dst.enum_value_missing += src.enum_value_missing;
+    dst.failures += src.failures;
+    for (const auto& kv : src.packages) dst.packages[kv.first].tags += kv.second.tags;
+    for (const auto& kv : src.unknown) {
+        int& n = dst.unknown[kv.first];
+        n += kv.second;
+        if (dst.unknown.size() > 4000) dst.unknown.erase(kv.first);
+    }
+    for (const auto& kv : src.type_mismatch_pairs) dst.type_mismatch_pairs[kv.first] += kv.second;
+    for (const auto& kv : src.mismatch) {
+        int& n = dst.mismatch[kv.first];
+        n += kv.second;
+        if (dst.mismatch.size() > 4000) dst.mismatch.erase(kv.first);
+    }
+    for (const auto& e : src.errors)
+        if (dst.errors.size() < 200) dst.errors.push_back(e);
+}
+
+}  // namespace
+
+int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
+                            InstanceStats* st) {
+    InstanceStats local;
+    InstanceStats* s = st ? st : &local;
+    Ctx c{lk, pkg, s, &s->packages[pkg.name()]};
+    int applied = 0;
+    for (;;) {
+        if (!r.ok()) return -1;
+        Name tag_name = pkg.read_name(r);
+        if (!r.ok()) return -1;
+        if (tag_name.none()) break;
+        Name tag_type = pkg.read_name(r);
+        int32_t size = r.i32();
+        int32_t array_index = r.i32();
+        uint8_t bool_value = 0;
+        static const Name kStruct = names().make("StructProperty");
+        static const Name kBool = names().make("BoolProperty");
+        static const Name kByte = names().make("ByteProperty");
+        if (tag_type == kStruct) {
+            pkg.read_name(r);  // StructName: the property's ref already names the type
+        } else if (tag_type == kBool) {
+            bool_value = r.u8();
+        } else if (tag_type == kByte) {
+            pkg.read_name(r);  // EnumName
+        }
+        if (!r.ok()) return -1;
+        const std::string key = prop_key(cls, tag_name);
+        if (size < 0) {
+            record_error(s, key + ": negative tag size");
+            r.fail();
+            return -1;
+        }
+        const size_t start = r.pos();
+        if (size_t(size) > r.remaining()) {
+            ++s->size_mismatch;
+            s->count_mismatch(key);
+            record_error(s, key + ": tag size " + std::to_string(size) + " past the body end");
+            r.fail();
+            return -1;
+        }
+        Reader vr(r.here(), size_t(size), true);
+        Property* pr = value && cls ? cls->find_prop(tag_name) : nullptr;
+        bool parsed = false;
+        bool skipped = false;
+        if (!pr) {
+            ++s->unknown_props;
+            if (s->unknown.find(key) == s->unknown.end())
+                record_error(s, key + ": not a property of " + (cls ? names().str(cls->name) : "?"));
+            s->count_unknown(key);
+            skipped = true;
+        } else {
+            const int32_t dim = std::max(pr->array_dim, 1);
+            const int32_t es = prop_element_stride(pr);
+            if (array_index < 0 || array_index >= dim) {
+                ++s->bad_array_index;
+                s->count_unknown(key);
+                record_error(s, key + ": ArrayIndex " + std::to_string(array_index) + " of " +
+                                     std::to_string(dim));
+                skipped = true;
+            } else if (es <= 0 || pr->pk == PropKind::Map) {
+                ++s->unsupported_props;
+                skipped = true;
+            } else {
+                Name expected = names().make(prop_kind_name(pr->pk));
+                if (tag_type.index != expected.index) {
+                    ++s->type_mismatch;
+                    // Object-ish properties are written with the base type name
+                    // (Class/Component/Interface as ObjectProperty); everything
+                    // else is worth a diagnostic.
+                    const bool object_ish =
+                        tag_type.index == names().make("ObjectProperty").index &&
+                        (pr->pk == PropKind::Class || pr->pk == PropKind::Component ||
+                         pr->pk == PropKind::Interface);
+                    const std::string pair =
+                        names().str(tag_type) + " vs " + prop_kind_name(pr->pk);
+                    auto it = s->type_mismatch_pairs.find(pair);
+                    if (it != s->type_mismatch_pairs.end()) ++it->second;
+                    else if (s->type_mismatch_pairs.size() < 200)
+                        s->type_mismatch_pairs.emplace(pair, 1);
+                    if (!object_ish)
+                        record_error(s, key + ": tag type " + names().str(tag_type) + ", property " +
+                                             prop_kind_name(pr->pk));
+                }
+                uint8_t* dst = value + pr->offset + size_t(array_index) * size_t(es);
+                if (pr->pk == PropKind::Bool) {
+                    bool_set(pr, dst, bool_value != 0);
+                    parsed = true;
+                } else {
+                    parsed = parse_value(c, pr, vr, dst, 0, size);
+                }
+            }
+        }
+        if (parsed && vr.pos() == size_t(size)) {
+            ++applied;
+            ++s->tags_parsed;
+            ++c.ps->tags;
+        } else if (!skipped) {
+            ++s->tags_failed;
+            ++s->size_mismatch;
+            if (s->mismatch.find(key) == s->mismatch.end())
+                record_error(s, key + ": value used " + std::to_string(vr.pos()) + " of " +
+                                     std::to_string(size) + " bytes");
+            s->count_mismatch(key);
+        }
+        r.seek(start + size_t(size));
+        if (!r.ok()) return -1;
+    }
+    return applied;
+}
+
+// ---------------------------------------------------------------------------
+// Instantiation.
+// ---------------------------------------------------------------------------
+namespace {
+
+class Instancer {
+public:
+    Instancer(Linker& lk, InstanceStats* st) : lk_(lk), st_(st) {}
+    void defaults_for(ScriptStruct* ss) { build_defaults(ss, 0); }
+    bool ensure(Object* o, int depth);
+
+private:
+    bool build(Object* o, int depth);
+    bool build_defaults(ScriptStruct* ss, int depth);
+    bool parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
+    // Restores an instance buffer to the value it starts from.
+    void reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
+    // Locates the tagged list and parses it. `after` is the body position the
+    // list follows; returns the parse result and the absolute end position.
+    bool parse_list(Object* o, size_t after, uint8_t* buf, const Struct* src_cls, const uint8_t* src,
+                    InstanceStats* out, size_t* ended);
+    void copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst, const uint8_t* src);
+
+    Linker& lk_;
+    InstanceStats* st_;
+    std::unordered_map<Object*, int> state_;  // 1 = in progress, 2 = done
+    std::unordered_set<ScriptStruct*> done_defaults_;
+    std::unordered_set<ScriptStruct*> visiting_;
+};
+
+bool Instancer::build_defaults(ScriptStruct* ss, int depth) {
+    if (!ss) return false;
+    if (done_defaults_.count(ss)) return true;
+    if (depth > kMaxDepth || !visiting_.insert(ss).second) {
+        record_error(st_, ss->path() + ": ScriptStruct default recursion");
+        return false;
+    }
+    const int32_t size = std::max(ss->props_size, 0);
+    std::vector<uint8_t> buf(size_t(size > 0 ? size : 0), 0);
+    uint8_t dummy = 0;
+    uint8_t* dst = size > 0 ? buf.data() : &dummy;
+    if (ScriptStruct* sup = as_script_struct(ss->super)) {
+        if (build_defaults(sup, depth + 1) && !sup->defaults.empty() && size > 0) {
+            const size_t n = std::min(size_t(size), sup->defaults.size());
+            std::memcpy(dst, sup->defaults.data(), n);
+        }
+    }
+    fill_struct_members(ss, dst);
+    if (ss->defaults_offset >= 0 && ss->package && ss->export_index >= 0) {
+        Reader r = ss->package->export_reader(size_t(ss->export_index));
+        if (size_t(ss->defaults_offset) <= r.size()) {
+            r.seek(size_t(ss->defaults_offset));
+            if (!r.ok() || parse_tagged_properties(lk_, *ss->package, r, ss, dst, st_) < 0)
+                record_error(st_, ss->path() + ": defaults did not parse");
+        }
+    }
+    ss->defaults = std::move(buf);
+    visiting_.erase(ss);
+    done_defaults_.insert(ss);
+    ++st_->struct_defaults;
+    return true;
+}
+
+void Instancer::copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst,
+                          const uint8_t* src) {
+    if (!src_cls || !dst_cls || !dst || !src) return;
+    const int32_t limit = dst_cls->props_size;
+    for (Property* p : src_cls->all_props) {
+        if (!p || p->offset < 0) continue;
+        const int32_t es = prop_element_stride(p);
+        if (es <= 0) continue;
+        const int64_t need = int64_t(p->offset) + int64_t(es) * std::max(p->array_dim, 1);
+        if (need > limit) continue;
+        prop_copy(p, dst + p->offset, src + p->offset);
+    }
+}
+
+bool Instancer::ensure(Object* o, int depth) {
+    if (!o || o->kind != ObjKind::Object) return false;
+    auto it = state_.find(o);
+    if (it != state_.end()) {
+        if (it->second == 2) return o->props != nullptr;
+        return false;  // already being built: an archetype cycle
+    }
+    state_[o] = 1;
+    const bool ok = build(o, depth);
+    state_[o] = 2;
+    return ok && o->props != nullptr;
+}
+
+bool Instancer::build(Object* o, int depth) {
+    Class* cls = o->cls;
+    if (!cls || !cls->linked || cls->intrinsic) {
+        ++st_->skipped_class;
+        return false;
+    }
+    if (!o->package || o->export_index < 0 || o->synthesized) {
+        ++st_->skipped_other;
+        return false;
+    }
+    if (depth > kMaxDepth) {
+        ++st_->failures;
+        record_error(st_, o->path() + ": instantiation recursion");
+        return false;
+    }
+    const int32_t size = std::max(cls->props_size, 0);
+    uint8_t* buf = static_cast<uint8_t*>(std::calloc(1, size_t(size > 0 ? size : 1)));
+    if (!buf) {
+        ++st_->failures;
+        record_error(st_, o->path() + ": out of memory for property storage");
+        return false;
+    }
+
+    const bool is_cdo = (o->flags & kClassDefaultObjectFlag) != 0;
+    const Struct* src_cls = nullptr;
+    const uint8_t* src = nullptr;
+    if (is_cdo) {
+        Class* sup = cls->super_class();
+        Object* base = sup ? sup->cdo : nullptr;
+        if (base && base != o && ensure(base, depth + 1) && base->props) {
+            src_cls = base->cls;
+            src = base->props;
+        }
+    }
+    if (!src && o->archetype && o->archetype != o && ensure(o->archetype, depth + 1) &&
+        o->archetype->props) {
+        src_cls = o->archetype->cls;
+        src = o->archetype->props;
+    }
+    if (!src && cls->cdo && cls->cdo != o && ensure(cls->cdo, depth + 1) && cls->cdo->props) {
+        src_cls = cls->cdo->cls;
+        src = cls->cdo->props;
+    }
+    reset_value(cls, buf, src_cls, src);
+
+    o->props = buf;
+    if (!parse_body(o, buf, src_cls, src)) return false;
+    if (is_cdo || cls->cdo == o) ++st_->cdos;
+    if (o->flags & kArchetypeObjectFlag) ++st_->archetypes;
+    return true;
+}
+
+void Instancer::reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, const uint8_t* src) {
+    struct_destroy(cls, buf);
+    if (src) copy_from(src_cls, cls, buf, src);
+    else fill_struct_members(cls, buf);
+}
+
+bool Instancer::parse_list(Object* o, size_t after, uint8_t* buf, const Struct* src_cls,
+                           const uint8_t* src, InstanceStats* out, size_t* ended) {
+    auto parse_at = [&](size_t off, InstanceStats* s, size_t* end) -> int {
+        Reader t = o->package->export_reader(size_t(o->export_index));
+        if (after + off > t.size()) return -1;
+        t.seek(after + off);
+        reset_value(o->cls, buf, src_cls, src);
+        *s = InstanceStats();
+        const int tags = parse_tagged_properties(lk_, *o->package, t, o->cls, buf, s);
+        *end = t.pos();
+        return tags;
+    };
+    auto clean = [](const InstanceStats& s, int tags) {
+        return tags >= 0 && s.unknown_props == 0 && s.size_mismatch == 0 &&
+               s.bad_array_index == 0 && s.unsupported_props == 0 && s.tags_failed == 0;
+    };
+    // Evidence that a tag list starts here: it opens with a property of the class.
+    auto opens_on_property = [&](size_t off) {
+        Reader t = o->package->export_reader(size_t(o->export_index));
+        if (after + off + 8 > t.size()) return false;
+        t.seek(after + off);
+        const Name n = o->package->read_name(t);
+        return t.ok() && !n.none() && o->cls->find_prop(n) != nullptr;
+    };
+    // The plain layout: NetIndex, then the tagged list.
+    int tags = parse_at(0, out, ended);
+    if (clean(*out, tags)) return true;
+    // Components of class default objects and level subobjects carry a small
+    // template record (a name index plus a counter) between NetIndex and the
+    // list; in the game's packages the record is 4, 8, 12 or 16 bytes long.
+    // Take the shortest offset whose list opens on a property and parses
+    // without an unknown name or a length mismatch.
+    if (o->outer && o->outer->export_index >= 0) {
+        for (size_t off : {size_t(4), size_t(8), size_t(12), size_t(16)}) {
+            if (!opens_on_property(off)) continue;
+            InstanceStats s;
+            size_t end = 0;
+            const int n = parse_at(off, &s, &end);
+            if (!clean(s, n)) continue;
+            *out = s;
+            *ended = end;
+            ++st_->subobject_preludes;
+            return true;
+        }
+    }
+    // Nothing parsed cleanly: keep the plain layout so the report names it.
+    parse_at(0, out, ended);
+    return false;
+}
+
+bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const uint8_t* src) {
+    Reader r = o->package->export_reader(size_t(o->export_index));
+    InstanceStats::PackageStats& ps = st_->packages[o->package->name()];
+    bool header_ok = true;
+    if (o->flags & RF_HasStack) {
+        const int32_t node = r.i32();  // Node
+        r.i32();                       // StateNode
+        r.u64();                       // ProbeMask
+        r.u16();                       // LatentAction
+        const int32_t n = r.i32();
+        if (!r.ok() || n < 0 || n > 4096) {
+            header_ok = false;
+        } else {
+            r.skip(size_t(n) * 12);  // StateStack: State, Node, Offset
+            if (node != 0) r.i32();  // Offset
+        }
+    }
+    r.i32();  // NetIndex
+    if (!r.ok()) header_ok = false;
+    if (!header_ok) {
+        ++st_->failures;
+        ++ps.failures;
+        record_error(st_, o->path() + ": bad instance body header");
+        return false;
+    }
+    InstanceStats parsed;
+    size_t end = r.pos();
+    parse_list(o, r.pos(), buf, src_cls, src, &parsed, &end);
+    merge_stats(*st_, parsed);
+    const int64_t native = int64_t(r.size()) - int64_t(end);
+    if (native > 0) {
+        st_->native_bytes += native;
+        ps.native_bytes += native;
+    }
+    ++st_->objects;
+    ++ps.objects;
+    return true;
+}
+
+}  // namespace
+
+bool instantiate_all(Linker& lk, InstanceStats* st) {
+    InstanceStats local;
+    InstanceStats* s = st ? st : &local;
+    Instancer inst(lk, s);
+    // ScriptStruct defaults first: they are the initial value of every
+    // struct-typed property.
+    for (Object* o : lk.objects()) {
+        if (!o || o->kind != ObjKind::ScriptStruct) continue;
+        auto* ss = static_cast<ScriptStruct*>(o);
+        if (!ss->linked || ss->synthesized) continue;
+        inst.defaults_for(ss);
+    }
+    // Class default objects, including ones nothing references.
+    for (Object* o : lk.objects()) {
+        if (!o || o->kind != ObjKind::Class) continue;
+        auto* c = static_cast<Class*>(o);
+        if (c->cdo && c->cdo->kind == ObjKind::Object) inst.ensure(c->cdo, 0);
+    }
+    // Archetypes and level objects (each pulls in the archetype it inherits from).
+    for (Object* o : lk.objects()) {
+        if (!o || o->kind != ObjKind::Object) continue;
+        inst.ensure(o, 0);
+    }
+    return s->failures == 0;
+}
+
+}  // namespace amr

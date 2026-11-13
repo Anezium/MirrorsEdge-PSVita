@@ -1,2 +1,357 @@
-// Implementation of props.h (value copy/destroy/compare, strings, arrays).
+// Implementation of props.h: value copy, destruction, comparison, strings and
+// dynamic-array storage for the runtime's own property layout (props.h).
+//
+// Every value operation works on a host-layout buffer whose bytes were laid out
+// by Linker::link_struct: the property's `offset` picks the element, `elem_size`
+// is the stride and `bool_mask` selects a bit inside a shared uint32 word.
+// Copy operations are assignments into an already-valid destination: owned
+// storage in dst is released first, and dst == src is a no-op.
 #include "props.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+
+namespace amr {
+
+namespace {
+
+constexpr int32_t P = int32_t(sizeof(void*));
+
+inline int32_t align_up(int32_t v, int32_t a) { return (v + a - 1) / a * a; }
+
+}  // namespace
+
+// Stride of one element. The linker fills elem_size for every property it lays
+// out; the fallbacks below only matter for properties built by hand (tests, and
+// inner properties that were never linked).
+int32_t prop_element_stride(const Property* p) {
+    if (p->elem_size > 0) return p->elem_size;
+    switch (p->pk) {
+    case PropKind::Byte: return 1;
+    case PropKind::Int:
+    case PropKind::Float:
+    case PropKind::Bool: return 4;
+    case PropKind::Name: return 8;
+    case PropKind::Object:
+    case PropKind::Class:
+    case PropKind::Component:
+    case PropKind::Map: return P;
+    case PropKind::Interface: return 2 * P;
+    case PropKind::Str:
+    case PropKind::Array: return P + 8;
+    case PropKind::Delegate: return align_up(P + 8, P);
+    case PropKind::Struct:
+        if (p->ref && p->ref->kind == ObjKind::ScriptStruct)
+            return static_cast<const Struct*>(p->ref)->props_size;
+        return 0;
+    default: return 0;
+    }
+}
+
+namespace {
+
+inline ScriptArray* as_array(uint8_t* v) { return reinterpret_cast<ScriptArray*>(v); }
+inline const ScriptArray* as_array(const uint8_t* v) {
+    return reinterpret_cast<const ScriptArray*>(v);
+}
+inline const ScriptDelegate* as_delegate(const uint8_t* v) {
+    return reinterpret_cast<const ScriptDelegate*>(v);
+}
+inline const ScriptInterface* as_interface(const uint8_t* v) {
+    return reinterpret_cast<const ScriptInterface*>(v);
+}
+
+void destroy_elem(const Property* p, uint8_t* v);
+
+}  // namespace
+
+// Struct type of a StructProperty, or null when the reference is missing.
+Struct* prop_struct_type(const Property* p) {
+    if (!p || !p->ref || p->ref->kind != ObjKind::ScriptStruct) return nullptr;
+    return static_cast<Struct*>(p->ref);
+}
+
+// Property object holding an ArrayProperty's elements.
+Property* prop_inner(const Property* p) {
+    if (!p || !p->ref || p->ref->kind != ObjKind::Property) return nullptr;
+    return static_cast<Property*>(p->ref);
+}
+
+// ---------------------------------------------------------------------------
+// Strings and dynamic arrays.
+// ---------------------------------------------------------------------------
+std::string str_get(const ScriptArray& a) {
+    if (!a.data || a.num <= 0) return std::string();
+    const char* p = static_cast<const char*>(a.data);
+    size_t n = size_t(a.num);
+    while (n > 0 && p[n - 1] == '\0') --n;
+    return std::string(p, n);
+}
+
+void str_set(ScriptArray& a, const std::string& s) {
+    if (s.empty()) {
+        array_free(a);
+        return;
+    }
+    const int32_t want = int32_t(s.size()) + 1;
+    array_resize(a, want, 1);
+    if (a.num < want || !a.data) return;  // allocation failed; keep what we had
+    char* p = static_cast<char*>(a.data);
+    std::memcpy(p, s.data(), s.size());
+    p[s.size()] = '\0';
+}
+
+void array_free(ScriptArray& a) {
+    std::free(a.data);
+    a.data = nullptr;
+    a.num = 0;
+    a.max = 0;
+}
+
+void array_resize(ScriptArray& a, int32_t n, int32_t elem_size) {
+    if (n < 0) n = 0;
+    if (elem_size < 0) elem_size = 0;
+    const int32_t old = a.num;
+    if (n > 0 && elem_size == 0) {
+        // Opaque elements: the count is all that matters.
+        a.num = n;
+        a.max = std::max(a.max, n);
+        return;
+    }
+    if (n > a.max || (n > 0 && !a.data)) {
+        int32_t cap = a.max > 0 ? a.max : 4;
+        while (cap < n) {
+            if (cap > (INT32_MAX / 2)) {
+                cap = n;
+                break;
+            }
+            cap *= 2;
+        }
+        void* p = std::realloc(a.data, size_t(cap) * size_t(elem_size));
+        if (!p) {
+            // Out of memory: keep the old storage and drop the extra elements.
+            a.num = std::min(n, a.max);
+            return;
+        }
+        a.data = p;
+        if (cap > a.max) {
+            std::memset(static_cast<uint8_t*>(a.data) + size_t(a.max) * size_t(elem_size), 0,
+                        size_t(cap - a.max) * size_t(elem_size));
+        }
+        a.max = cap;
+    }
+    if (n > old && a.data)
+        std::memset(static_cast<uint8_t*>(a.data) + size_t(old) * size_t(elem_size), 0,
+                    size_t(n - old) * size_t(elem_size));
+    a.num = n;
+}
+
+// ---------------------------------------------------------------------------
+// Element destruction.
+// ---------------------------------------------------------------------------
+namespace {
+
+void array_destroy(const Property* p, ScriptArray& a) {
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    if (inner && a.data && es > 0)
+        for (int32_t i = 0; i < a.num; ++i)
+            destroy_elem(inner, static_cast<uint8_t*>(a.data) + size_t(i) * size_t(es));
+    array_free(a);
+}
+
+void destroy_elem(const Property* p, uint8_t* v) {
+    switch (p->pk) {
+    case PropKind::Str:
+        array_free(*as_array(v));
+        break;
+    case PropKind::Array:
+        array_destroy(p, *as_array(v));
+        break;
+    case PropKind::Struct:
+        if (Struct* s = prop_struct_type(p)) struct_destroy(s, v);
+        break;
+    default:
+        break;
+    }
+}
+
+}  // namespace
+
+void prop_destroy_elem(const Property* p, uint8_t* value) {
+    if (!p || !value) return;
+    destroy_elem(p, value);
+    const int32_t es = prop_element_stride(p);
+    if (es > 0) std::memset(value, 0, size_t(es));
+}
+
+void prop_destroy(const Property* p, uint8_t* value) {
+    if (!p || !value) return;
+    const int32_t es = prop_element_stride(p);
+    if (es <= 0) return;
+    const int32_t dim = std::max(p->array_dim, 1);
+    for (int32_t i = 0; i < dim; ++i) destroy_elem(p, value + size_t(i) * size_t(es));
+    std::memset(value, 0, size_t(es) * size_t(dim));
+}
+
+void struct_destroy(const Struct* s, uint8_t* value) {
+    if (!s || !value) return;
+    for (const Property* p : s->all_props) {
+        const int32_t es = prop_element_stride(p);
+        if (es <= 0) continue;
+        const int32_t dim = std::max(p->array_dim, 1);
+        for (int32_t i = 0; i < dim; ++i)
+            destroy_elem(p, value + p->offset + size_t(i) * size_t(es));
+    }
+    if (s->props_size > 0) std::memset(value, 0, size_t(s->props_size));
+}
+
+// ---------------------------------------------------------------------------
+// Copy.
+// ---------------------------------------------------------------------------
+namespace {
+
+void copy_elem(const Property* p, uint8_t* dst, const uint8_t* src) {
+    switch (p->pk) {
+    case PropKind::Byte:
+        *dst = *src;
+        break;
+    case PropKind::Int:
+    case PropKind::Float:
+    case PropKind::Name:
+    case PropKind::Object:
+    case PropKind::Class:
+    case PropKind::Component:
+    case PropKind::Map:
+        std::memcpy(dst, src, size_t(std::max(prop_element_stride(p), 1)));
+        break;
+    case PropKind::Bool: {
+        const uint32_t mask = p->bool_mask ? p->bool_mask : 1u;
+        uint32_t s = 0, d = 0;
+        std::memcpy(&s, src, 4);
+        std::memcpy(&d, dst, 4);
+        d = (d & ~mask) | (s & mask);
+        std::memcpy(dst, &d, 4);
+        break;
+    }
+    case PropKind::Interface:
+        std::memcpy(dst, src, 2 * P);
+        break;
+    case PropKind::Delegate:
+        std::memcpy(dst, src, sizeof(ScriptDelegate));
+        break;
+    case PropKind::Str: {
+        ScriptArray& d = *as_array(dst);
+        const ScriptArray& s = *as_array(src);
+        if (&d == &s) return;
+        std::string text = str_get(s);
+        str_set(d, text);
+        break;
+    }
+    case PropKind::Array: {
+        ScriptArray& d = *as_array(dst);
+        const ScriptArray& s = *as_array(src);
+        if (&d == &s) return;
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        if (!inner || es <= 0) {
+            array_destroy(p, d);
+            return;
+        }
+        if (d.data && d.data == s.data) return;  // the same storage: already equal
+        int32_t n = std::min(s.num, s.max);
+        if (n < 0 || (s.num > 0 && !s.data)) n = 0;
+        // Release the destination's elements that the copy does not overwrite.
+        const int32_t old = d.num;
+        for (int32_t i = n; i < old; ++i)
+            destroy_elem(inner, static_cast<uint8_t*>(d.data) + size_t(i) * size_t(es));
+        array_resize(d, n, es);
+        for (int32_t i = 0; i < n && i < d.num; ++i)
+            copy_elem(inner, static_cast<uint8_t*>(d.data) + size_t(i) * size_t(es),
+                      static_cast<const uint8_t*>(s.data) + size_t(i) * size_t(es));
+        break;
+    }
+    case PropKind::Struct: {
+        Struct* st = prop_struct_type(p);
+        if (st) struct_copy(st, dst, src);
+        break;
+    }
+    default:
+        break;
+    }
+}
+
+bool identical_elem(const Property* p, const uint8_t* a, const uint8_t* b) {
+    switch (p->pk) {
+    case PropKind::Bool:
+        return bool_get(p, a) == bool_get(p, b);
+    case PropKind::Str:
+        return str_get(*as_array(a)) == str_get(*as_array(b));
+    case PropKind::Array: {
+        const ScriptArray& x = *as_array(a);
+        const ScriptArray& y = *as_array(b);
+        if (x.num != y.num) return false;
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        if (!inner || es <= 0) return x.num == 0;
+        for (int32_t i = 0; i < x.num; ++i)
+            if (!identical_elem(inner, static_cast<const uint8_t*>(x.data) + size_t(i) * size_t(es),
+                                static_cast<const uint8_t*>(y.data) + size_t(i) * size_t(es)))
+                return false;
+        return true;
+    }
+    case PropKind::Struct: {
+        Struct* st = prop_struct_type(p);
+        return st ? struct_identical(st, a, b) : true;
+    }
+    case PropKind::Delegate:
+        return as_delegate(a)->object == as_delegate(b)->object &&
+               as_delegate(a)->function == as_delegate(b)->function;
+    case PropKind::Interface:
+        return as_interface(a)->object == as_interface(b)->object &&
+               as_interface(a)->iface == as_interface(b)->iface;
+    default: {
+        const int32_t es = prop_element_stride(p);
+        if (es <= 0) return true;
+        return std::memcmp(a, b, size_t(es)) == 0;
+    }
+    }
+}
+
+}  // namespace
+
+void prop_copy_elem(const Property* p, uint8_t* dst, const uint8_t* src) {
+    if (!p || !dst || !src || dst == src) return;
+    copy_elem(p, dst, src);
+}
+
+void prop_copy(const Property* p, uint8_t* dst, const uint8_t* src) {
+    if (!p || !dst || !src || dst == src) return;
+    const int32_t es = prop_element_stride(p);
+    if (es <= 0) return;
+    const int32_t dim = std::max(p->array_dim, 1);
+    for (int32_t i = 0; i < dim; ++i)
+        copy_elem(p, dst + size_t(i) * size_t(es), src + size_t(i) * size_t(es));
+}
+
+bool prop_identical_elem(const Property* p, const uint8_t* a, const uint8_t* b) {
+    if (!p || !a || !b) return a == b;
+    if (a == b) return true;
+    return identical_elem(p, a, b);
+}
+
+void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src) {
+    if (!s || !dst || !src || dst == src) return;
+    for (const Property* p : s->all_props) prop_copy(p, dst + p->offset, src + p->offset);
+}
+
+bool struct_identical(const Struct* s, const uint8_t* a, const uint8_t* b) {
+    if (!s) return true;
+    if (a == b) return true;
+    for (const Property* p : s->all_props)
+        if (!prop_identical_elem(p, a + p->offset, b + p->offset)) return false;
+    return true;
+}
+
+}  // namespace amr
