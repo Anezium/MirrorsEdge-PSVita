@@ -1,0 +1,68 @@
+// Property value storage. Layouts must match Linker::link_struct sizes:
+//   Str, Array : ScriptArray  (pointer + 2 x int32)
+//   Delegate   : ScriptDelegate (pointer + Name, padded to pointer alignment)
+//   Interface  : ScriptInterface (2 pointers)
+//   Object/Class/Component : Object*
+//   Name : Name, Int/Float : 4 bytes, Byte : 1 byte, Bool : uint32 bitfield + mask
+#pragma once
+
+#include <cstdint>
+#include <cstring>
+#include <string>
+
+#include "objects.h"
+
+namespace amr {
+
+struct ScriptArray {
+    void* data = nullptr;
+    int32_t num = 0;
+    int32_t max = 0;
+};
+// Strings are ScriptArrays of 8-bit chars. A non-empty string stores its
+// terminating '\0' and num counts it (UE3 FString convention); empty is num 0.
+
+struct ScriptDelegate {
+    Object* object = nullptr;
+    Name function;
+};
+
+struct ScriptInterface {
+    Object* object = nullptr;
+    void* iface = nullptr;
+};
+
+// One element (element_index < array_dim) or the whole property.
+void prop_destroy(const Property* p, uint8_t* value);                 // all elements
+void prop_copy(const Property* p, uint8_t* dst, const uint8_t* src);  // all elements, deep
+void prop_copy_elem(const Property* p, uint8_t* dst, const uint8_t* src);
+bool prop_identical_elem(const Property* p, const uint8_t* a, const uint8_t* b);
+void prop_destroy_elem(const Property* p, uint8_t* value);
+
+// Whole structs (all_props), value points at the struct's first byte.
+void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src);
+void struct_destroy(const Struct* s, uint8_t* value);
+bool struct_identical(const Struct* s, const uint8_t* a, const uint8_t* b);
+
+// Bool helpers. A Bool property's storage is a uint32 shared with its packed
+// neighbours; read and write through the mask.
+inline bool bool_get(const Property* p, const uint8_t* value) {
+    uint32_t v;
+    std::memcpy(&v, value, 4);
+    return (v & p->bool_mask) != 0;
+}
+inline void bool_set(const Property* p, uint8_t* value, bool b) {
+    uint32_t v;
+    std::memcpy(&v, value, 4);
+    v = b ? (v | p->bool_mask) : (v & ~p->bool_mask);
+    std::memcpy(value, &v, 4);
+}
+
+// Strings.
+std::string str_get(const ScriptArray& a);
+void str_set(ScriptArray& a, const std::string& s);
+void array_free(ScriptArray& a);  // frees storage only; callers destroy elements first
+// Resizes keeping the first min(old, n) elements; new bytes are zeroed.
+void array_resize(ScriptArray& a, int32_t n, int32_t elem_size);
+
+}  // namespace amr

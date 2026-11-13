@@ -23,6 +23,10 @@ set(AMR_CORE_SOURCES
   src/core/package.cpp
   src/core/linker.cpp
   src/core/script.cpp
+  src/core/props.cpp
+  src/core/instance.cpp
+  src/core/vm.cpp
+  src/core/natives_core.cpp
 )
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES})
@@ -42,9 +46,14 @@ if(AMR_VITA)
 else()
   add_executable(amr_inspect src/host/amr_inspect.cpp)
   target_link_libraries(amr_inspect amr_core)
+  add_executable(amr_natives src/host/amr_natives.cpp)
+  target_link_libraries(amr_natives amr_core)
+  add_executable(amr_instances src/host/amr_instances.cpp)
+  target_link_libraries(amr_instances amr_core)
 
   enable_testing()
-  add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp)
+  add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp
+    tests/unit/test_props.cpp tests/unit/test_vm.cpp)
   target_link_libraries(amr_unit_tests amr_core)
   add_test(NAME unit COMMAND amr_unit_tests)
 endif()

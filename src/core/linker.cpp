@@ -235,8 +235,12 @@ void Linker::resolve_imports() {
         Package* p = packages_[pi].get();
         auto& L = links_[pi];
         L.imports.assign(p->imports().size(), nullptr);
-        // Imports can reference later imports as outers; resolve by path.
+        // Imports can reference later imports as outers: iterate to a fixed point
+        // and report what is still unresolved on the last pass.
+        for (int pass = 0; pass < 8; ++pass) {
+        bool progress = false, last = pass == 7;
         for (size_t i = 0; i < p->imports().size(); ++i) {
+            if (L.imports[i]) continue;
             const ImportEntry& im = p->imports()[i];
             std::string path = p->path_of(-int32_t(i) - 1);
             Object* o = find(path, names().str(im.class_name).c_str());
@@ -255,11 +259,37 @@ void Linker::resolve_imports() {
                 }
             }
             if (!o) {
+                // Native-only engine objects (classes registered in C++, and the
+                // properties those classes declare natively): synthesize a
+                // placeholder under the resolved outer. Touching one at run
+                // time is reported by the VM.
+                Object* outer = im.outer < 0 ? L.imports[size_t(-im.outer - 1)] : nullptr;
+                if (outer) {
+                    PropKind pk;
+                    ObjKind k = kind_from_class_name(names().str(im.class_name), &pk);
+                    o = make_object(k, pk);
+                    o->name = im.name;
+                    o->outer = outer;
+                    o->synthesized = true;
+                    o->parsed = true;
+                    if (k == ObjKind::Class) {
+                        auto* c = static_cast<Class*>(o);
+                        c->intrinsic = true;
+                        c->linked = true;
+                    }
+                    by_path_[NameTable::lower(path)].push_back(o);
+                    ++stats_.imports_synthesized;
+                }
+            }
+            if (!o && last) {
                 ++stats_.imports_unresolved;
                 error(p->name() + ": unresolved import " + path + " (" +
                       names().str(im.class_name) + ")");
             }
+            if (o) progress = true;
             L.imports[i] = o;
+        }
+        if (!progress && !last) pass = 6;  // nothing changed: go straight to reporting
         }
         // Exports whose outer is an import.
         for (size_t e = 0; e < p->exports().size(); ++e) {
@@ -494,6 +524,56 @@ void Linker::parse_fields() {
 // ---------------------------------------------------------------------------
 static int32_t align_up(int32_t v, int32_t a) { return (v + a - 1) / a * a; }
 
+bool Linker::elem_layout(Property* pr, int depth, int32_t* es, int32_t* ea) {
+    const int32_t P = int32_t(sizeof(void*));
+    switch (pr->pk) {
+    case PropKind::Byte: *es = 1; *ea = 1; break;
+    case PropKind::Int:
+    case PropKind::Float:
+    case PropKind::Bool: *es = 4; *ea = 4; break;
+    case PropKind::Name: *es = 8; *ea = 4; break;
+    case PropKind::Object:
+    case PropKind::Class:
+    case PropKind::Component:
+    case PropKind::Map: *es = P; *ea = P; break;
+    case PropKind::Interface: *es = 2 * P; *ea = P; break;
+    case PropKind::Str:
+    case PropKind::Array: *es = P + 8; *ea = P; break;
+    case PropKind::Delegate: *es = align_up(P + 8, P); *ea = P; break;
+    case PropKind::Struct: {
+        auto* st = pr->ref && pr->ref->kind == ObjKind::ScriptStruct
+                       ? static_cast<Struct*>(pr->ref) : nullptr;
+        if (!st) { error(pr->path() + ": struct type missing"); return false; }
+        if (!link_struct(st, depth + 1)) return false;
+        *ea = st->min_align;
+        *es = align_up(st->props_size, *ea);
+        break;
+    }
+    default: error(pr->path() + ": unknown property kind"); return false;
+    }
+    return true;
+}
+
+// Array inner properties (and map keys/values) are not in any struct's child
+// list; give them an element layout at offset 0.
+void Linker::link_inner_props() {
+    for (Object* o : objects_) {
+        if (!o || o->kind != ObjKind::Property) continue;
+        auto* pr = static_cast<Property*>(o);
+        if (pr->pk != PropKind::Array && pr->pk != PropKind::Map) continue;
+        for (Object* in : {pr->ref, pr->pk == PropKind::Map ? pr->ref2 : nullptr}) {
+            if (!in || in->kind != ObjKind::Property) continue;
+            auto* ip = static_cast<Property*>(in);
+            if (ip->elem_size) continue;
+            int32_t es = 0, ea = 1;
+            if (!elem_layout(ip, 0, &es, &ea)) continue;
+            ip->offset = 0;
+            ip->elem_size = es;
+            if (ip->pk == PropKind::Bool) ip->bool_mask = 1;
+        }
+    }
+}
+
 bool Linker::link_struct(Struct* s, int depth) {
     if (s->linked) return true;
     if (depth > 64) { error(s->path() + ": layout recursion"); return false; }
@@ -504,38 +584,13 @@ bool Linker::link_struct(Struct* s, int depth) {
         align = s->super->min_align;
         s->all_props = s->super->all_props;
     }
-    const int32_t P = int32_t(sizeof(void*));
     Property* prev_bool = nullptr;
     int guard = 0;
     for (Field* f = s->children; f && guard < 100000; f = f->next, ++guard) {
         if (f->kind != ObjKind::Property) continue;
         auto* pr = static_cast<Property*>(f);
         int32_t es = 0, ea = 1;
-        switch (pr->pk) {
-        case PropKind::Byte: es = 1; ea = 1; break;
-        case PropKind::Int:
-        case PropKind::Float:
-        case PropKind::Bool: es = 4; ea = 4; break;
-        case PropKind::Name: es = 8; ea = 4; break;
-        case PropKind::Object:
-        case PropKind::Class:
-        case PropKind::Component:
-        case PropKind::Map: es = P; ea = P; break;
-        case PropKind::Interface: es = 2 * P; ea = P; break;
-        case PropKind::Str:
-        case PropKind::Array: es = P + 8; ea = P; break;
-        case PropKind::Delegate: es = align_up(P + 8, P); ea = P; break;
-        case PropKind::Struct: {
-            auto* st = pr->ref && pr->ref->kind == ObjKind::ScriptStruct
-                           ? static_cast<Struct*>(pr->ref) : nullptr;
-            if (!st) { error(pr->path() + ": struct type missing"); return false; }
-            if (!link_struct(st, depth + 1)) return false;
-            ea = st->min_align;
-            es = align_up(st->props_size, ea);
-            break;
-        }
-        default: error(pr->path() + ": unknown property kind"); return false;
-        }
+        if (!elem_layout(pr, depth, &es, &ea)) return false;
         const bool packable = pr->pk == PropKind::Bool && pr->array_dim == 1 &&
                               !(pr->prop_flags & CPF_Parm);
         if (packable && prev_bool && prev_bool->bool_mask != 0x80000000u) {
@@ -615,6 +670,7 @@ bool Linker::link() {
     resolve_classes();
     parse_fields();
     link_structs();
+    link_inner_props();
     build_function_tables();
     return true;
 }

@@ -46,7 +46,8 @@ int main(int argc, char** argv) {
     const LinkStats& st = lk.stats();
     std::printf("link: %.1f ms, %zu objects\n",
                 std::chrono::duration<double, std::milli>(t1 - t0).count(), lk.objects().size() - 1);
-    std::printf("exports %d imports %d unresolved %d\n", st.exports, st.imports, st.imports_unresolved);
+    std::printf("exports %d imports %d unresolved %d synthesized %d\n", st.exports, st.imports,
+                st.imports_unresolved, st.imports_synthesized);
     std::printf("fields parsed %d failed %d (classes %d states %d functions %d)\n",
                 st.fields_parsed, st.fields_failed, st.classes, st.states, st.functions);
     std::printf("bytecode: %d structs, %d exact, %d failed; %lld B disk -> %lld B memory\n",

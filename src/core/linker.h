@@ -18,6 +18,7 @@ struct LinkStats {
     int exports = 0;
     int imports = 0;
     int imports_unresolved = 0;
+    int imports_synthesized = 0;   // native-only engine objects given placeholders
     int fields_parsed = 0;
     int fields_failed = 0;         // body did not parse or did not end at SerialSize
     int functions = 0;
@@ -79,6 +80,8 @@ private:
     bool parse_field(Package* p, size_t export_index, Object* o);
     void link_structs();
     bool link_struct(Struct* s, int depth = 0);
+    bool elem_layout(Property* pr, int depth, int32_t* es, int32_t* ea);
+    void link_inner_props();
     void build_function_tables();
 
     std::vector<std::unique_ptr<Package>> packages_;

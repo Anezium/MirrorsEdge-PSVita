@@ -62,6 +62,7 @@ struct Object {
     uint8_t* props = nullptr;      // property storage for instances, CDOs and archetypes
     StateFrame* state = nullptr;   // script state, created on demand
     bool parsed = false;
+    bool synthesized = false;  // native-only object the packages import but never export
 
     std::string path() const;  // "Package.Outer.Name"
     bool is_a(const Class* c) const;
