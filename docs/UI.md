@@ -45,25 +45,25 @@ No Scaleform SDK code is used.
 Six assets, 399,902 B of GFX payload, all version 8 and ActionScript 2 (DoAction/
 DoInitAction; no DoABC). Sizes are the `RawData` byte arrays.
 
-| asset (`AliceGameUI.*`) | GFX B | frames | AS2 B | AS functions | shapes | text fields | sprites | fonts (vector+compacted) | textures | mip0 KiB | imports |
+| asset (`AliceGameUI.*`) | GFX B | frames | AS2 B | AS functions | shapes | text fields | sprites | fonts | textures | mip0 KiB | imports |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| `HUD.HUD` | 146,068 | 2 | 59,417 | 113 | 180 | 29 | 173 | 4 + 101 | 107 | 2,553.4 | uiShare, weapons, gfxfontlib |
-| `Memories.Memories` | 27,557 | 1 | 17,004 | 14 | 28 | 8 | 30 | 2 + 17 | 18 | 1,184.0 | uiShare, gfxfontlib |
-| `configuration.configuration` | 95,823 | 1 | 65,616 | 149 | 44 | 75 | 69 | 3 + 32 | 31 | 4,093.0 | uiShare, gfxfontlib |
-| `inGameMenu.inGameMenu` | 34,635 | 2 | 27,985 | 24 | 14 | 20 | 18 | 2 + 16 | 20 | 638.0 | configuration, memories, uiShare, weapons, gfxfontlib |
-| `uiShare.uiShare` | 57,637 | 1 | 17,942 | 33 | 80 | 18 | 111 | 1 + 80 | 78 | 1,353.0 | gfxfontlib |
-| `weapons.weapons` | 38,182 | 1 | 19,004 | 26 | 30 | 49 | 55 | 2 + 27 | 28 | 1,101.0 | uiShare, gfxfontlib |
-| **total** | **399,902** | 8 | **206,968** | **359** | **376** | **199** | **456** | **14 + 273** | **282** | **10,922.4** | |
+| `HUD.HUD` | 146,068 | 2 | 59,417 | 113 | 180 | 29 | 173 | 4 | 107 | 2,553.4 | uiShare, weapons, gfxfontlib |
+| `Memories.Memories` | 27,557 | 1 | 17,004 | 14 | 28 | 8 | 30 | 2 | 18 | 1,184.0 | uiShare, gfxfontlib |
+| `configuration.configuration` | 95,823 | 1 | 65,616 | 149 | 44 | 75 | 69 | 3 | 31 | 4,093.0 | uiShare, gfxfontlib |
+| `inGameMenu.inGameMenu` | 34,635 | 2 | 27,985 | 24 | 14 | 20 | 18 | 2 | 20 | 638.0 | configuration, memories, uiShare, weapons, gfxfontlib |
+| `uiShare.uiShare` | 57,637 | 1 | 17,942 | 33 | 80 | 18 | 111 | 1 | 78 | 1,353.0 | gfxfontlib |
+| `weapons.weapons` | 38,182 | 1 | 19,004 | 26 | 30 | 49 | 55 | 2 | 28 | 1,101.0 | uiShare, gfxfontlib |
+| **total** | **399,902** | 8 | **206,968** | **359** | **376** | **199** | **456** | **14** | **282** | **10,922.4** | |
 
 "frames" is the main timeline header count; the tag counts include every sprite
 timeline (HUD alone has 888 `ShowFrame` tags across 173 sprites). "text fields" is
 `DefineEditText`; the initial contents are localized HTML (`FlashUI_*` keys and
-`$SmallFont`/`$NormalFont`/`$ButtonFont`/`$ContentFont`). Fonts are vector
-`DefineFont3` records plus `GFxDefineCompactedFont` glyph data and `gfxfontlib`
-imports; the compacted glyph data is stripped by the exporter and is not in the GFX.
-There are no `DefineBits`/`DefineBitsJPEG`/`DefineBitsLossless` tags in any movie:
-the exporter stripped every bitmap, and the images are the 282 external Texture2D
-references below (plus five `GFxDefineExternalGradientImage` tags in the HUD).
+`$SmallFont`/`$NormalFont`/`$ButtonFont`/`$ContentFont`). Fonts are the 14 vector
+`DefineFont3` records plus the `gfxfontlib` imports; the exporter left no compacted
+font data. There are no `DefineBits`/`DefineBitsJPEG`/`DefineBitsLossless` tags in
+any movie: the exporter stripped every bitmap into external images. The images are
+the 282 external Texture2D references and 273 `DefineExternalImage2` tags (plus five
+`DefineExternalGradient` tags in the HUD).
 
 Texture references are the `References` arrays on each `GFxMovieInfo` (Texture2D
 objects). The mip0 figure uses 0.5 B/px for DXT1, 1 B/px for DXT5, 4 B/px for
@@ -324,7 +324,7 @@ font atlas). The same UnrealScript calls drive a widget state machine. No AS VM.
 ### (b) SWF/ActionScript subset player
 
 The payloads are GFX, not SWF: `GFX`/`CFX` magic, exporter tags 1000-1009,
-stripped external images/fonts. A player must first accept the GFX container, then
+stripped external images. The fonts are vector records, not embedded glyph textures. A player must first accept the GFX container, then
 implement AVM1, the display list, text layout, the tween/interval helpers and
 `ExternalInterface`/`fscommand`. The six movies contain 206,968 B of AS2 bytecode
 and 359 functions; the decompiled source is 9.8k lines, but the language and API

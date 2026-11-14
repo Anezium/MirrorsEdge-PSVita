@@ -311,13 +311,13 @@ const char* tag_name(int code) {
         case 1000: return "GFxExporterInfo";
         case 1001: return "GFxDefineExternalImage";
         case 1002: return "GFxFontTextureInfo";
-        case 1003: return "GFxDefineExternalGradientImage";
+        case 1003: return "GFxDefineExternalGradient";
         case 1004: return "GFxDefineGradientMap";
         case 1005: return "GFxDefineSubImage";
         case 1006: return "GFxDefineExternalSound";
         case 1007: return "GFxDefineExternalStreamSound";
         case 1008: return "GFxDefineExternalImage2";
-        case 1009: return "GFxDefineCompactedFont";
+        case 1009: return "GFxDefineExternalImage2";
         default: return "?";
     }
 }
@@ -347,7 +347,6 @@ struct SwfTags {
     int binary_data = 0;
     int metadata = 0;
     int external_images = 0;
-    int compacted_fonts = 0;
     int unknown = 0;
     uint64_t action_bytes = 0;
     uint64_t abc_bytes = 0;
@@ -393,8 +392,7 @@ void count_tag(int code, SwfTags* t) {
         case 87: t->binary_data++; break;
         case 77: t->metadata++; break;
         case 39: t->sprites++; break;
-        case 1001: case 1003: case 1005: case 1008: t->external_images++; break;
-        case 1009: t->compacted_fonts++; break;
+        case 1001: case 1003: case 1005: case 1008: case 1009: t->external_images++; break;
         default:
             if (code != 0 && code != 9 && code != 69 && code != 1000 && code != 1002 &&
                 code != 1004 && code != 1006 && code != 1007)
@@ -618,7 +616,6 @@ void parse_tag_stream(const uint8_t* d, size_t n, size_t p, SwfTags* t, int dept
             t->has_as2 = t->has_as2 || inner.has_as2;
             t->has_as3 = t->has_as3 || inner.has_as3;
             t->external_images += inner.external_images;
-            t->compacted_fonts += inner.compacted_fonts;
             t->as_functions.insert(t->as_functions.end(), inner.as_functions.begin(),
                                    inner.as_functions.end());
             t->as_strings.insert(t->as_strings.end(), inner.as_strings.begin(),
@@ -1034,9 +1031,7 @@ int main(int argc, char** argv) {
             for (auto& c : cmds) std::printf(" %s", c.c_str());
             std::printf("\n");
         }
-        if (t.compacted_fonts)
-            std::printf("    compacted fonts: %d (glyph data stripped by GFxExport)\n",
-                        t.compacted_fonts);
+
     }
 
     if (opt.extract && !opt.list_only) {
