@@ -239,6 +239,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     wait_ms.reserve(4096);
     frame_ms.reserve(4096);
 
+    // The live pad needs analog sampling: in the default digital mode the
+    // sticks read as centred (128) and only the buttons report.
+    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
     ScenarioOptions opt = options.scenario;
     if (!options.autopilot) {
         opt.route.clear();
