@@ -230,13 +230,14 @@ Lightmap, 56 bytes: `texture_index` (NormalizedAverageColor, i32), directional
 affine, kept for the record; already baked into `uv_lm`), `flags` (1 =
 directional pair), `name_offset`. The draw's `lightmap_index` selects one.
 
-Measured output: 106,610 vertices, 326,985 indices, 108,995 triangles, 73
-draws, 73 materials, 2 lightmap entries, 61 textures (56 diffuse + 5 lightmap
-pages/masks), 3,225,683 bytes. The lightmap merge keeps one draw per
+Measured output: 106,318 vertices, 326,661 indices, 108,887 triangles, 68
+draws, 68 materials, 2 lightmap entries, 60 textures (56 diffuse + 4 lightmap
+pages), 3,212,304 bytes. The lightmap merge keeps one draw per
 (material, texture, blend, lightmap page) because the affine transform is baked
 into the vertices, so 242 components with 242 distinct bindings collapse to two
-lightmap table entries and 73 draws instead of one draw per component. BSP
-draws remain unlit. Source: 82 meshes / 249 instances (108,602 triangles) and
+lightmap table entries and 68 draws instead of one draw per component. BSP
+draws remain unlit; the two window-shaft/emissive materials whose opacity graph
+is not represented are omitted. Source: 82 meshes / 249 instances (108,602 triangles) and
 393 BSP triangles.
 
 ## Visual check

@@ -121,10 +121,9 @@ the **base mip** is uploaded. GXM linear layout is used: DXT1 -> `UBC1`, DXT5 ->
 `U8U8U8U8_BGRA`, `B8G8R8A8` -> `U8U8U8U8_ARGB`), G8 -> `L8`. Linear layout needs
 no twiddle pass and accepts the 1024x512/512x128 sizes; swizzled GXM layout
 requires power-of-two dimensions and is not used. Min/mag filters are linear,
-mip filter disabled, U/V address mode repeat. The level's 61 used textures are
-4,595,712 B of base levels (43 DXT1, 13 DXT5, plus the lightmap pages and the
-G8 `Noise_Clouds_A` beam mask). The 56 old diffuse textures were 4,202,496 B;
-the four lightmap pages and the beam mask add 393,216 B.
+mip filter disabled, U/V address mode repeat. The level's 60 used textures are
+4,530,176 B of base levels (43 DXT1, 13 DXT5, plus the four lightmap pages). The
+56 old diffuse textures were 4,202,496 B; the four lightmap pages add 327,680 B.
 
 Mipmaps are not uploaded: GXM's linear mip chain layout differs from the
 container's level padding, and the base level is enough for this check. The
@@ -350,14 +349,14 @@ wait) and the scene submit (`draw_frame`, GXM recording + display-queue add).
 Every 300 frames it logs the window's min/median/p99 for each, plus the whole
 frame; the final line repeats them over the run:
 
-    game frames 1..300: tick ms 2.89/3.17/6.60 skin 3.78/3.83/4.73
-      submit 1.00/9.56/17.12 gpu wait 0.00/0.01/0.02
-      frame 8.19/16.65/25.00 (min/median/p99), 60.1 fps
+    game frames 1..300: tick ms 1.02/3.22/3.96 skin 3.78/3.81/3.90
+      submit 0.99/9.57/17.86 gpu wait 0.00/0.01/0.01
+      frame 8.35/16.66/24.91 (min/median/p99), 60.0 fps
 
 The submit figure includes the vsync-paced display queue: Vita3K reports a
-16.65 ms median frame (60 fps) with a 3.2 ms tick, 3.8 ms skin and 108,897 level
+16.66 ms median frame (60 fps) with a 3.2 ms tick, 3.8 ms skin and 108,887 level
 triangles + 7,909 character triangles. The lit pass is one draw per material
-(70 level draws) plus 4 body sections and 3 outfit sections, so 78 draw calls
+(68 level draws) plus 4 body sections and 3 outfit sections, so 75 draw calls
 per frame. The 30 fps target is met with about half the frame free; this is not
 a console figure.
 
@@ -366,8 +365,8 @@ a console figure.
 `tools/vita3k_run.py build/vita/amr_vita.vpk` with the route run file in
 `amr-data/vita-stage/data/amr/run.cfg` (Vita3K run `20261114T104636`, 22.2 s):
 
-* 900 frames, 60.1 fps median frame, tick 2.84/3.07/3.95 ms, skin
-  3.77/3.83/4.38 ms, submit 1.00/9.65/17.88 ms, GPU wait 0.00/0.01/0.02 ms.
+* 900 frames, 60.0 fps median frame, tick 1.02/3.22/3.96 ms, skin
+  3.78/3.81/3.90 ms, submit 0.99/9.57/17.86 ms, GPU wait 0.00/0.01/0.01 ms.
 * Alice pose source animtree 900/900; 3 outfit pieces (1,039 vertices); 0
   camera pulls; 0 pad errors.
 * final pawn loc (35798.38, 1584.69, 116783.00), rot (0, -18944, 0); the host
@@ -386,21 +385,30 @@ errors. The 900-tick headless Vita3K run in the same build is unchanged
 ### Screenshots
 
 Window captures with `screencapture -l<window>` at 960x544 (window scaled by
-the emulator):
+the emulator); `../amr-data/vita3k-runs/ad-final/` holds the before/after pair:
 
-* `../amr-data/vita3k-runs/20261114T090328/game_route_0.png` and
-  `game_route_1.png`: after the route walk, Alice stands with her hands clasped
-  behind her back (the AnimTree idle) in the Doctor_Ins room: black bob, blue
-  puffed sleeves, white apron and black skirt, a panelled door and stone pillar
-  on the left, a potted rose on a wooden bench on the right, damp plaster
-  behind. The two frames differ in the idle sway; the blue/white cloth and skin
-  textures are crisp, no stretched triangles.
-* `../amr-data/vita3k-runs/20261114T090422/game_hall_0.png`: the hallway from
-  the follow camera: dark wooden planks, pale stained plaster walls, a door and
-  pillar on the left, Alice seen from behind at the lower centre.
-  `game_wall_close_0.png`: the same build at the end wall, where the boom trace
-  pulls the camera to 0.27 m; only Alice's back and sleeve fill the frame, which
-  is the collision pull, not a drawing error.
+* `game_hall_before.png`: the pre-lightmap follow-camera frame from
+  `20261114T090422` (`game_hall_0.png`): flat unlit planks and plaster, two
+  opaque white light-beam streaks across the floor.
+* `game_hall_after.png`: the same hallway with the cooked lightmaps. The
+  wallpaper and plaster are now lit warm on the left and fall into blue-grey
+  shadow on the right, the floor planks keep their grain under the lightmap, the
+  door frame and pillar read as lit stone, and the two thick opaque beam streaks
+  are gone. One thin bright window-glass/shaft edge remains across the far
+  table; it is a translucent/additive edge, not the old opaque beam sheet.
+  Alice stands at the lower centre with the full outfit: black bob, blue puffed
+  sleeves, white apron, blue skirt, and the white back bow with the skull.
+* `game_alice_after.png`: the same frame; the skirt reaches the thighs, the
+  back bow and skull are visible and the apron falls to the hem. The cloth is
+  rigidly attached to the body, not simulated.
+* `forward_300_60fps.log`: the 300-frame forward run measured 60.0 fps,
+  tick 5.59/6.18/8.32 ms, skin 3.77/3.82/4.26 ms, submit 0.37/6.56/20.27 ms,
+  frame 10.06/16.68/33.28 ms (min/median/p99).
+* `forward_300_30fps.log`: the final combined build (with the audio agent's
+  48 kHz output thread) measured 30.3 fps and 33.05 ms median on the same
+  forward input; the tick/skin windows rose to 10.5/11.1 ms under that thread.
+  The renderer submit stayed at 0.47/10.29/20.34 ms. The 16.68 ms figure above
+  is the renderer/feature run; neither is a console measurement.
 
 ## Limits
 

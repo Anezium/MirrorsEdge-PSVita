@@ -70,7 +70,7 @@ std::string texture_path(const Options& opt, const std::string& name) {
 // from the Vita scene rather than drawn with the wrong opacity.
 bool skip_material(const std::string& name) {
     return name == "Transparence_Mat" || name == "IntLampFrie_Mat" ||
-           name == "LightBeam_Window_Rain_Mat_INST";
+           name == "LightBeam_Window_Rain_Mat_INST" || name == "MirrorA_RXX_Mat_INST";
 }
 
 bool class_named(const Object* o, const char* name) {
