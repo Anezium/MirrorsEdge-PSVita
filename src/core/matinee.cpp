@@ -638,9 +638,9 @@ void Matinee::activate(Object* op, int input) {
             trace("matinee pause " + label(op) + " (not playing)");
             return;
         }
-        play.paused = !play.paused;
-        set_bool(op, "bPaused", play.paused);
-        trace(std::string("matinee ") + (play.paused ? "pause " : "resume ") + label(op));
+        play.paused = true;
+        set_bool(op, "bPaused", true);
+        trace("matinee pause " + label(op) + " at " + std::to_string(play.position));
         return;
     case 4:  // Change Dir
         play.reverse = !play.reverse;

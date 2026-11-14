@@ -114,7 +114,8 @@ cooked fields and the evaluator above are the evidence):
    through the variable link whose desc is the group name, saves the actor
    transforms/visibility/physics and initialises the track instances. `Play`
    rewinds to 0 (or `ForceStartPosition` when `bForceStartPos`), `Reverse`
-   starts at `InterpLength`, `Stop` terminates, `Pause` toggles, `Change Dir`
+   starts at `InterpLength`, `Stop` terminates, `Pause` pauses (Play resumes),
+   `Change Dir`
    flips `bReversePlayback`; `BlendIn`/`BlendOut` change the blend weight.
 2. **Update(dt)**: when playing and not paused, `Position += dt * PlayRate *
    (+1|-1)`. At the end `bLooping` wraps the position (no output), otherwise
