@@ -5,6 +5,7 @@
 #include "streaming.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
@@ -58,7 +59,39 @@ struct ParmBuf {
         }
     }
 };
+
+// Class ancestry is immutable after linking, so an iterator's per-actor test
+// can be bound per (class, base) pair instead of walking the super chain once
+// per actor per scan. A destroyed linker frees its classes and a new one can
+// reuse those addresses with another layout, so the table never survives a
+// generation change.
+struct AncestryEntry {
+    const Class* cls = nullptr;
+    const Class* base = nullptr;
+    uint8_t result = 0;
+};
+AncestryEntry g_ancestry[512];
+uint64_t g_ancestry_generation = ~0ull;
 }  // namespace
+
+bool class_is_a(const Class* cls, const Class* base) {
+    if (!cls || !base) return false;
+    const uint64_t generation = linker_generation();
+    if (g_ancestry_generation != generation) {
+        for (AncestryEntry& e : g_ancestry) e = AncestryEntry{};
+        g_ancestry_generation = generation;
+    }
+    const uintptr_t key = ((uintptr_t(cls) >> 4) * 2654435761u) ^ (uintptr_t(base) >> 4);
+    AncestryEntry& e = g_ancestry[(key ^ (key >> 9)) & 511];
+    if (e.cls == cls && e.base == base) return e.result != 0;
+    bool result = false;
+    for (const Class* k = cls; k; k = k->super_class())
+        if (k == base) { result = true; break; }
+    e.cls = cls;
+    e.base = base;
+    e.result = result ? 1 : 0;
+    return result;
+}
 
 World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
     actor_class_ = lk.find_class("Engine.Actor");
@@ -251,6 +284,15 @@ static void fill_first_object(Function* fn, uint8_t* parms, const void* arg) {
 // ---------------------------------------------------------------------------
 // Level and lifetime
 // ---------------------------------------------------------------------------
+const std::vector<Class*>& World::actor_classes() const {
+    if (actor_classes_.size() != actors_.size()) {
+        actor_classes_.resize(actors_.size());
+        for (size_t i = 0; i < actors_.size(); ++i)
+            actor_classes_[i] = actors_[i] ? actors_[i]->cls : nullptr;
+    }
+    return actor_classes_;
+}
+
 bool World::adopt_levels(const std::vector<std::string>& packages, std::string* err) {
     if (!actor_class_) {
         if (err) *err = "Engine.Actor not loaded";
@@ -264,6 +306,9 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             if (!o->is_a(actor_class_)) continue;
             if (!world_info_ && wi_class && o->is_a(wi_class)) world_info_ = o;
             actors_.push_back(o);
+            if (actor_classes_.capacity() < actors_.capacity())
+                actor_classes_.reserve(actors_.capacity());
+            actor_classes_.push_back(o->cls);
         }
     }
     if (!world_info_) {
@@ -311,6 +356,8 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         set_object(a, "WorldInfo", world_info_);
         if (std::find(actors_.begin(), actors_.end(), a) != actors_.end()) continue;
         actors_.push_back(a);
+        if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
+        actor_classes_.push_back(a->cls);
         ++added;
         if (begun_play_) {
             event(a, "PreBeginPlay");
@@ -381,6 +428,10 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_vec(a, "Location", loc);
     set_rot(a, "Rotation", rot);
     actors_.push_back(a);
+    // Grow with actors_ so a burst of spawns reallocates the class list no
+    // more often than the actor list it shadows.
+    if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
+    actor_classes_.push_back(a->cls);
     if (owner) {
         set_object(a, "Owner", owner);
         event(owner, "GainedChild", fill_first_object, &a);
@@ -406,6 +457,10 @@ bool World::destroy(Object* a) {
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     set_bool(a, "bDeleteMe", true);
     clear_all_timers(a, nullptr);
+    // actors_ never holds an object twice, so one slot leaves both lists.
+    const size_t at = size_t(std::find(actors_.begin(), actors_.end(), a) - actors_.begin());
+    if (at < actors_.size() && actor_classes_.size() == actors_.size())
+        actor_classes_.erase(actor_classes_.begin() + std::ptrdiff_t(at));
     actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
     return true;
 }

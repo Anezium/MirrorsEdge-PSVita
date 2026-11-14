@@ -571,12 +571,20 @@ void actor_iterator(Vm& vm, Frame& f, const char* native, bool dynamic_only) {
     Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
     if (iface) log_once(vm, native, "interface filtering is not implemented; only BaseClass is checked");
     const std::vector<Object*>& list = w.actors();
+    const std::vector<Class*>& classes = w.actor_classes();
+    // The class filter is pure, so testing it first is unobservable; it keeps
+    // the scan on the compact class array and reads an actor's property block
+    // only for the actors that can be yielded.
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
         while (next < list.size()) {
-            Object* a = list[next++];
+            const size_t i = next++;
+            if (base) {
+                const Class* c = i < classes.size() ? classes[i] : (list[i] ? list[i]->cls : nullptr);
+                if (!class_is_a(c, base)) continue;
+            }
+            Object* a = list[i];
             if (!a || !w.is_live(a)) continue;
-            if (base && !a->is_a(base)) continue;
             if (dynamic_only && w.get_bool(a, "bStatic")) continue;
             std::memcpy(out, &a, sizeof a);
             return true;

@@ -154,3 +154,33 @@ the world geometry trace (about 2.7 us). A further cut needs a spatial index
 over actors whose entries are invalidated by every property write that moves,
 resizes or re-flags an actor; nothing cheaper is sound, because every value the
 filter reads can be written by script between two traces of the same tick.
+
+## Actor iterators: a class array in front of the actor list
+
+The player tick is 2,980 of the 3,618 script steps of the 900-tick route
+(82%), and the largest block inside it that is not script itself is the actor
+iterators: `DynamicActors` three times and `AllActors` once per tick, each
+scanning all 550 live actors. On the console profile of ee0dbed they cost
+0.198 ms and 0.243 ms per call (0.84 ms of the 3.91 ms player tick) while
+yielding nothing and two actors respectively.
+
+`World::actor_classes()` is a compact array of each actor's class, parallel to
+`actors()` and maintained at every push, adopt and destroy; it is rebuilt from
+`actors()` if the two ever disagree. The iterators test the class array first
+and touch an actor's property block only for the actors that can be yielded.
+The class test itself is bound per `(class, base)` pair in a 512-entry
+direct-mapped table (`class_is_a` in `src/core/world.cpp`): a class and its
+ancestry are immutable after linking, so the answer is a property of the two
+pointers, and the table is dropped when `linker_generation()` changes, like the
+collision bindings.
+
+The class filter is pure, so testing it before the liveness and `bStatic`
+reads cannot change the result or the order: the loop still yields in
+`actors()` order. On the route the actor property blocks read by the four scans
+fall from 1,980,588 to 1,920 (2,200 per tick to 2.1), and the ancestry walks
+from 1,980,588 to 48,900 table fills (54 per tick, warm). Script steps, VM
+calls, native calls and frames are unchanged (3,618, 333, 525 and 214 per
+tick), and the 900 raw bit rows and both run CSVs are identical. Host
+`DynamicActors` exclusive time falls from 2.2 to 1.4 us per call; the console
+gain is a projection from the removed per-visit property and class-chain
+reads, not a measurement.

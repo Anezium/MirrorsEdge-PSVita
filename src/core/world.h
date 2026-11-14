@@ -16,6 +16,12 @@ namespace amr {
 
 class LocalPlayer;
 
+// True when `cls` is `base` or derives from it, with the walk bound per
+// (class, base) pair. Classes are immutable after linking, so the answer is a
+// property of the two pointers; the binding is dropped when the linker
+// generation changes.
+bool class_is_a(const Class* cls, const Class* base);
+
 class World {
 public:
     World(Linker& lk, Vm& vm);
@@ -62,6 +68,11 @@ public:
     LocalPlayer* local_player() const { return local_player_; }
 
     const std::vector<Object*>& actors() const { return actors_; }
+    // The class of each actor, parallel to actors(). The actor iterators test
+    // this compact array before touching an actor, so a scan of the level does
+    // not read every actor's property block. Rebuilt from actors() if the two
+    // ever disagree; classes never change, so that only costs one pass.
+    const std::vector<Class*>& actor_classes() const;
     Object* world_info() const { return world_info_; }
     double time() const { return time_; }
     int frame() const { return frame_; }
@@ -126,6 +137,7 @@ private:
     Object* game_engine_ = nullptr;
     LocalPlayer* local_player_ = nullptr;
     std::vector<Object*> actors_;
+    mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step
     // Property lookups by literal name: the map is keyed by the caller's
     // pointer and re-checks the text, like NameTable's literal memo, so every
     // per-actor lookup costs a hash and a strcmp instead of a lower-case
