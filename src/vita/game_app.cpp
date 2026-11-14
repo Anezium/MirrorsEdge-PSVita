@@ -124,6 +124,13 @@ Percentiles percentiles(std::vector<double> values, size_t begin, size_t end) {
     return p;
 }
 
+struct OutfitState {
+    AliceMesh mesh;
+    std::vector<int> attach;  // outfit bone -> nearest body bone
+    std::vector<AliceDrawVertex> vertices;
+    bool ok = false;
+};
+
 struct AliceState {
     AliceMesh mesh;
     AliceAnim idle;
@@ -141,8 +148,58 @@ struct AliceState {
     std::vector<Mat4> palette;
     std::vector<AliceDrawVertex> fallback_vertices;
     std::vector<SkelVertex> tree_vertices;
+    std::vector<BoneXform> body_pose;
+    std::vector<OutfitState> outfits;
     int switches = 0;
 };
+
+// Each outfit mesh is authored in the body's bind space. Its own bones do not
+// share names with the body skeleton, so every outfit bone is rigidly bound to
+// the nearest body bone in the bind pose; the body's live pose then drives it.
+void outfit_attach(const AliceMesh& body, OutfitState* outfit) {
+    outfit->attach.assign(outfit->mesh.bones.size(), -1);
+    if (body.bind_world.empty() || outfit->mesh.bind_world.empty()) return;
+    for (size_t i = 0; i < outfit->mesh.bones.size(); ++i) {
+        const Vec3 p = outfit->mesh.bind_world[i].pos;
+        int best = -1;
+        float best_d2 = 1e30f;
+        for (size_t j = 0; j < body.bones.size(); ++j) {
+            const Vec3 q = body.bind_world[j].pos;
+            const float dx = p.x - q.x, dy = p.y - q.y, dz = p.z - q.z;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best_d2) {
+                best_d2 = d2;
+                best = int(j);
+            }
+        }
+        outfit->attach[i] = best;
+    }
+}
+
+void skin_outfit(const AliceMesh& body, const std::vector<BoneXform>& body_pose,
+                 const Mat4& world, OutfitState* outfit) {
+    if (!outfit->ok) return;
+    outfit->vertices.resize(outfit->mesh.vertices.size());
+    if (body_pose.size() != body.bind_world.size()) {
+        // No live pose: draw the outfit's bind pose at the actor transform.
+        std::vector<Mat4> bind_palette(outfit->mesh.bones.size(), world);
+        alice_skin_vertices(outfit->mesh, bind_palette, &outfit->vertices);
+        return;
+    }
+    std::vector<Mat4> palette(outfit->mesh.bones.size());
+    for (size_t i = 0; i < outfit->mesh.bones.size(); ++i) {
+        const int j = outfit->attach[i];
+        if (j < 0 || size_t(j) >= body_pose.size()) {
+            palette[i] = world;
+            continue;
+        }
+        const Mat4 delta = mat4_mul(mat4_from_xform(body_pose[size_t(j)]),
+                                    mat4_rigid_inverse(mat4_from_xform(body.bind_world[size_t(j)])));
+        palette[i] = mat4_mul(world, delta);
+    }
+    alice_skin_vertices(outfit->mesh, palette, &outfit->vertices);
+}
+
 
 }  // namespace
 
@@ -199,6 +256,35 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                  static_cast<unsigned long long>(alice.mesh.textures.size()));
     }
     if (alice.have_mesh) {
+        // Outfit: skirt, bow and ribbon are separate cloth meshes authored in
+        // the body bind space. They are skinned with the body's live pose.
+        const char* kOutfits[] = {"alice_skirt.vsk", "alice_bow.vsk", "alice_ribbon.vsk"};
+        std::vector<AliceMesh> outfit_meshes;
+        for (const char* file : kOutfits) {
+            OutfitState outfit;
+            const std::string path = options.alice_dir + "/" + file;
+            if (!load_alice_mesh(path, &outfit.mesh, &why)) {
+                log_line(log, "game: outfit %s: %s", file, why.c_str());
+                continue;
+            }
+            outfit.ok = true;
+            outfit_attach(alice.mesh, &outfit);
+            alice.outfits.push_back(std::move(outfit));
+            outfit_meshes.push_back(alice.outfits.back().mesh);
+        }
+        if (!outfit_meshes.empty()) {
+            if (!renderer.upload_character_parts(outfit_meshes, options.alice_texture_dir, log)) {
+                log_line(log, "game: outfit upload failed: %s", renderer.error());
+            } else {
+                size_t verts = 0, tris = 0;
+                for (const AliceMesh& m : outfit_meshes) {
+                    verts += m.vertices.size();
+                    tris += m.indices.size() / 3;
+                }
+                log_line(log, "game alice outfit: %u pieces, %u vertices, %u triangles",
+                         unsigned(outfit_meshes.size()), unsigned(verts), unsigned(tris));
+            }
+        }
         if (load_alice_anim(options.alice_dir + "/alice_idle.van", &alice.idle, &why))
             alice.have_idle = true;
         else
@@ -344,6 +430,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             camera.znear = 16.0f;
             camera.zfar = 20000.0f;
             camera_ready = true;
+            if (AudioRuntime* audio = audio_instance())
+                audio->set_listener(Vec3{camera.x, camera.y, camera.z}, camera.yaw, camera.pitch);
         }
 
         // Pose: the live AnimTree first, the .van fallback otherwise. Both
@@ -428,6 +516,24 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     for (size_t i = 0; i < count && i < alice.fallback_vertices.size(); ++i)
                         out_verts[i] = alice.fallback_vertices[i];
                     ++out->pose_van_frames;
+                }
+            }
+
+            // Outfits: the body's component-space pose drives the skirt, bow
+            // and ribbon. If the tree is unavailable the bind pose is used.
+            if (!alice.outfits.empty()) {
+                std::vector<BoneXform> body_pose;
+                const bool have_pose =
+                    alice.tree && alice.tree->component_bones(&body_pose);
+                for (size_t part = 0; part < alice.outfits.size(); ++part) {
+                    OutfitState& outfit = alice.outfits[part];
+                    skin_outfit(alice.mesh, have_pose ? body_pose : std::vector<BoneXform>(),
+                                world_matrix, &outfit);
+                    AliceDrawVertex* dst = renderer.character_part_vertices(part);
+                    if (!dst) continue;
+                    const size_t n = std::min(outfit.vertices.size(),
+                                              renderer.character_part_capacity(part));
+                    for (size_t i = 0; i < n; ++i) dst[i] = outfit.vertices[i];
                 }
             }
         }
