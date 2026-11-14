@@ -12,6 +12,7 @@
 #include <set>
 #include <tuple>
 
+#include "matinee.h"
 #include "props.h"
 #include "streaming.h"
 #include "world.h"
@@ -211,7 +212,10 @@ Kismet* g_kismet = nullptr;
 
 }  // namespace
 
-Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) { bind(); }
+Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
+    bind();
+    matinee_ = std::make_unique<Matinee>(lk_, vm_, world_, *this);
+}
 Kismet::~Kismet() {
     if (g_kismet == this) g_kismet = nullptr;
 }
@@ -225,6 +229,7 @@ void Kismet::bind() {
     seq_var_object_class_ = lk_.find_class("Engine.SeqVar_Object");
     seq_action_class_ = lk_.find_class("Engine.SequenceAction");
     latent_class_ = lk_.find_class("Engine.SeqAct_Latent");
+    interp_class_ = lk_.find_class("Engine.SeqAct_Interp");
 
     Struct* op = seq_op_class_;
     n_.ol_links = prop_of(op, "OutputLinks");
@@ -568,6 +573,46 @@ bool Kismet::activate_input(Object* op, int input_index) {
     if (op->cls->find_prop(names().make("bEnabled")) && !get_bool(op, "bEnabled")) return false;
     if (!sequence_of(op)) return false;
 
+    // SeqAct_Interp: the Play/Reverse/Stop/Pause/ChangeDir inputs act on the
+    // running Matinee immediately; they are not queued like other latent ops.
+    if (interp_class_ && op->is_a(interp_class_)) {
+        Object* seq = sequence_of(op);
+        populate_variables(op);
+        set_bool(op, "bActive", true);
+        if (Property* ac = op->cls->find_prop(names().make("ActivateCount")))
+            if (ac->pk == PropKind::Int) {
+                int32_t v = 0;
+                std::memcpy(&v, op->props + ac->offset, 4);
+                v += 1;
+                std::memcpy(op->props + ac->offset, &v, 4);
+            }
+        ++activations_;
+        trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+        if (!matinee_) return false;
+        if (!matinee_->has_data(op)) {
+            stop(op, "SeqAct_Interp has no InterpData; the outputs fire at once");
+            log_once("matinee-nodata",
+                     "Kismet Matinee: a SeqAct_Interp has no InterpData; its outputs fire at once");
+            for (int i = 0; i < 4; ++i) fire_output(op, i);
+            set_bool(op, "bActive", false);
+            return true;
+        }
+        matinee_->activate(op, input_index);
+        if (matinee_->wants_update(op) && seq) {
+            bool listed = false;
+            for (const ActiveOp& a : active_ops_[seq])
+                if (a.op == op) listed = true;
+            if (!listed) {
+                ActiveOp a;
+                a.op = op;
+                a.input = input_index;
+                a.activated_frame = frame_;
+                active_ops_[seq].push_back(a);
+            }
+        }
+        return true;
+    }
+
     // Already running latent op: queue the input for after the current run.
     Object* seq = sequence_of(op);
     if (seq) {
@@ -708,8 +753,7 @@ void Kismet::run_native_activated(Object* op) {
             if (!name.empty()) streaming->request(name, get_bool(op, "bMakeVisibleAfterLoad"));
             set_bool(op, "bStatusIsOk", false);
         }
-    } else if (cls == "Engine.SeqAct_Delay" ||
-               cls == "Engine.SeqAct_WaitForLevelsVisible" || cls == "Engine.SeqAct_Interp") {
+    } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_WaitForLevelsVisible") {
         // The action starts on activation; the wait or countdown runs in Update.
     } else if (cls == "AliceGame.SeqAct_Chapterpoint") {
         stop(op, "chapter point manager does not load a chapter");
@@ -822,14 +866,12 @@ void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produ
             }
         }
     } else if (cls == "Engine.SeqAct_Interp") {
-        stop(op, "Matinee playback is not simulated; the interp completes at once");
-        log_once("Engine.SeqAct_Interp",
-                 "Kismet Matinee: playback is not simulated; the interp completes at once and its "
-                 "outputs fire");
-        for (int i = 0; i < 4; ++i) {
-            if (fire_output(op, i)) *produced_output = true;
+        if (!matinee_) {
+            *finished = true;
+            return;
         }
-        *finished = true;
+        const bool done = matinee_->update(op, dt);
+        *finished = done;
     } else if (cls == "Engine.SeqAct_CameraFade") {
         *finished = true;
     } else if (cls == "AliceGame.SeqAct_Chapterpoint") {
@@ -951,6 +993,7 @@ void Kismet::tick(float dt) {
 
 void Kismet::deactivate(Object* op) {
     if (!op) return;
+    if (matinee_ && interp_class_ && op->is_a(interp_class_)) matinee_->detach(op);
     set_bool(op, "bActive", false);
     if (script_override(op, "Deactivated")) call_event(op, "Deactivated");
 }
@@ -1337,6 +1380,7 @@ std::vector<Object*> Kismet::linked_ops(Object* op, Class* want, bool recurse) {
 
 void Kismet::abort_for(Object* actor) {
     if (!actor) return;
+    if (matinee_) matinee_->abort_for(actor);
     for (auto& kv : active_ops_) {
         for (size_t i = 0; i < kv.second.size();) {
             Object* op = kv.second[i].op;
@@ -1570,22 +1614,21 @@ void n_InterpSetPosition(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool jump = vm.get_bool(f);
     if (!vm.last_parm_given()) jump = false;
     vm.finish(f);
-    (void)pos;
-    (void)jump;
-    (void)self;
-    K(vm, f).note("interp-position", "Kismet Matinee: playback is not simulated; SetPosition is dropped");
-    if (r) put_bool(r, false);
+    Kismet& k = K(vm, f);
+    if (k.matinee()) k.matinee()->set_position(self, pos, jump);
+    if (r) put_bool(r, true);
 }
 void n_InterpStop(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    K(vm, f).note("interp-stop", "Kismet Matinee: playback is not simulated; Stop deactivates the op");
+    Kismet& k = K(vm, f);
+    if (k.matinee()) k.matinee()->stop_input(self);
     set_bool(self, "bActive", false);
 }
-void n_InterpAddPlayer(Vm& vm, Frame& f, Object*, uint8_t*) {
-    vm.get_object(f);
+void n_InterpAddPlayer(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* pc = vm.get_object(f);
     vm.finish(f);
-    K(vm, f).note("interp-director",
-                  "Kismet Matinee: director tracks need a camera system; AddPlayerToDirectorTracks is dropped");
+    Kismet& k = K(vm, f);
+    if (k.matinee()) k.matinee()->add_player_to_director_tracks(self, pc);
 }
 
 void n_UpdatePlayersList(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -1719,6 +1762,11 @@ void kismet_print_summary() {
     g_kismet->print_summary();
 }
 
+std::string kismet_matinee_report() {
+    if (!g_kismet || !g_kismet->matinee()) return std::string();
+    return g_kismet->matinee()->summary_line();
+}
+
 void Kismet::print_summary() const {
     if (trace_on_) {
         std::printf("kismet trace (%zu lines, frame 0 = level start):\n", trace_lines_.size());
@@ -1742,6 +1790,7 @@ void Kismet::print_summary() const {
     if (rows.empty()) std::printf("  none\n");
     for (const auto& r : rows)
         std::printf("  %5d  %-42s %s\n", std::get<0>(r), std::get<1>(r).c_str(), std::get<2>(r).c_str());
+    if (matinee_) matinee_->print_summary();
     for (const std::string& l : log_) std::printf("  | %s\n", l.c_str());
 }
 

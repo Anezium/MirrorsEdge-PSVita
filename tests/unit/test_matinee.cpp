@@ -1,0 +1,704 @@
+// Matinee unit tests: curve point modes, a movement track that moves an actor,
+// float property tracks, event tracks, completion/reverse/loop/stop, plus one
+// real-level case over the cooked Cin_114 camera Matinee.
+//
+// Without the user's unpacked packages every case prints SKIP and passes.
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/instance.h"
+#include "core/kismet.h"
+#include "core/linker.h"
+#include "core/matinee.h"
+#include "core/package.h"
+#include "core/props.h"
+#include "core/vm.h"
+#include "core/world.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+const char* kDataDir = "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
+
+bool data_available() {
+    std::FILE* f = std::fopen((std::string(kDataDir) + "/Engine.upk").c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
+bool skip_if_no_data() {
+    if (data_available()) return false;
+    std::printf("    SKIP: %s is not present\n", kDataDir);
+    return true;
+}
+
+bool load_and_link(const std::vector<std::string>& names, Linker* lk, InstanceStats* inst) {
+    for (const std::string& n : names) {
+        std::string err;
+        auto p = Package::load_file(std::string(kDataDir) + "/" + n + ".upk", &err);
+        if (!p) return false;
+        lk->add_package(std::move(p));
+    }
+    lk->link();
+    instantiate_all(*lk, inst);
+    return true;
+}
+
+struct Builder {
+    Linker& lk;
+    Vm& vm;
+    Object* make(const char* cls, Object* outer, const char* name) {
+        Class* c = lk.find_class(cls);
+        return c ? vm.new_object(c, outer, names().make(name)) : nullptr;
+    }
+    static Property* prop(Object* o, const char* n) {
+        return o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
+    }
+    static void set_float(Object* o, const char* n, float v) {
+        Property* p = prop(o, n);
+        if (p && p->pk == PropKind::Float) std::memcpy(o->props + p->offset, &v, 4);
+    }
+    static void set_byte(Object* o, const char* n, uint8_t v) {
+        Property* p = prop(o, n);
+        if (p && p->pk == PropKind::Byte) o->props[p->offset] = v;
+    }
+    static void set_bool(Object* o, const char* n, bool v) {
+        Property* p = prop(o, n);
+        if (p && p->pk == PropKind::Bool) bool_set(p, o->props + p->offset, v);
+    }
+    static void set_name(Object* o, const char* n, const char* v) {
+        Property* p = prop(o, n);
+        if (p && p->pk == PropKind::Name) {
+            Name name = names().make(v);
+            std::memcpy(o->props + p->offset, &name, sizeof name);
+        }
+    }
+    static void add_object(Object* o, const char* n, Object* v) {
+        Property* p = prop(o, n);
+        if (!p || p->pk != PropKind::Array) return;
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* a = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+        const int32_t at = a->num;
+        array_resize(*a, at + 1, es);
+        std::memcpy(static_cast<uint8_t*>(a->data) + size_t(at) * size_t(es), &v, sizeof v);
+    }
+    static void output(Object* op, int index, const char* desc, Object* target,
+                       bool disabled = false) {
+        Property* p = prop(op, "OutputLinks");
+        if (!p) return;
+        Property* inner = prop_inner(p);
+        Struct* s = prop_struct_type(inner);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        if (index >= arr->num) array_resize(*arr, index + 1, es);
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
+        Property* dp = s ? s->find_prop(names().make("LinkDesc")) : nullptr;
+        if (dp) str_set(*reinterpret_cast<ScriptArray*>(e + dp->offset), desc);
+        Property* dis = s ? s->find_prop(names().make("bDisabled")) : nullptr;
+        if (dis) bool_set(dis, e + dis->offset, disabled);
+        Property* lp = s ? s->find_prop(names().make("Links")) : nullptr;
+        if (!lp || !target) return;
+        Property* li = prop_inner(lp);
+        Struct* ls = prop_struct_type(li);
+        const int32_t les = li ? prop_element_stride(li) : 0;
+        auto* links = reinterpret_cast<ScriptArray*>(e + lp->offset);
+        array_resize(*links, 1, les);
+        uint8_t* le = static_cast<uint8_t*>(links->data);
+        Property* op_p = ls ? ls->find_prop(names().make("LinkedOp")) : nullptr;
+        Property* idx_p = ls ? ls->find_prop(names().make("InputLinkIdx")) : nullptr;
+        if (op_p) std::memcpy(le + op_p->offset, &target, sizeof(Object*));
+        if (idx_p) {
+            int32_t zero = 0;
+            std::memcpy(le + idx_p->offset, &zero, 4);
+        }
+    }
+    static void input(Object* op, int index, const char* desc) {
+        Property* p = prop(op, "InputLinks");
+        if (!p) return;
+        Property* inner = prop_inner(p);
+        Struct* s = prop_struct_type(inner);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        if (index >= arr->num) array_resize(*arr, index + 1, es);
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
+        Property* dp = s ? s->find_prop(names().make("LinkDesc")) : nullptr;
+        if (dp) str_set(*reinterpret_cast<ScriptArray*>(e + dp->offset), desc);
+    }
+    static void variable(Object* op, int index, const char* desc, Object* var) {
+        Property* p = prop(op, "VariableLinks");
+        if (!p) return;
+        Property* inner = prop_inner(p);
+        Struct* s = prop_struct_type(inner);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        if (index >= arr->num) array_resize(*arr, index + 1, es);
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
+        Property* dp = s ? s->find_prop(names().make("LinkDesc")) : nullptr;
+        if (dp) str_set(*reinterpret_cast<ScriptArray*>(e + dp->offset), desc);
+        Property* lp = s ? s->find_prop(names().make("LinkedVariables")) : nullptr;
+        if (!lp) return;
+        Property* li = prop_inner(lp);
+        const int32_t les = li ? prop_element_stride(li) : 0;
+        auto* links = reinterpret_cast<ScriptArray*>(e + lp->offset);
+        array_resize(*links, 1, les);
+        std::memcpy(static_cast<uint8_t*>(links->data), &var, sizeof var);
+    }
+
+    struct Point {
+        float t = 0.f;
+        float v[3] = {0, 0, 0};
+        float arrive[3] = {0, 0, 0};
+        float leave[3] = {0, 0, 0};
+        uint8_t mode = 0;
+    };
+    static void vector_curve(Object* owner, const char* prop_name,
+                             const std::vector<Point>& points) {
+        Property* sp = prop(owner, prop_name);
+        if (!sp || sp->pk != PropKind::Struct) return;
+        Struct* cs = prop_struct_type(sp);
+        uint8_t* base = owner->props + sp->offset;
+        Property* ap = cs ? cs->find_prop(names().make("Points")) : nullptr;
+        Property* inner = ap ? prop_inner(ap) : nullptr;
+        Struct* ps = inner ? prop_struct_type(inner) : nullptr;
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        if (!ap || !ps || es <= 0) return;
+        auto* arr = reinterpret_cast<ScriptArray*>(base + ap->offset);
+        array_resize(*arr, int32_t(points.size()), es);
+        Property* in = ps->find_prop(names().make("InVal"));
+        Property* out = ps->find_prop(names().make("OutVal"));
+        Property* arrive = ps->find_prop(names().make("ArriveTangent"));
+        Property* leave = ps->find_prop(names().make("LeaveTangent"));
+        Property* mode = ps->find_prop(names().make("InterpMode"));
+        Struct* os = out ? prop_struct_type(out) : nullptr;
+        Property* ox = os ? os->find_prop(names().make("X")) : nullptr;
+        Property* oy = os ? os->find_prop(names().make("Y")) : nullptr;
+        Property* oz = os ? os->find_prop(names().make("Z")) : nullptr;
+        for (size_t i = 0; i < points.size(); ++i) {
+            uint8_t* e = static_cast<uint8_t*>(arr->data) + i * size_t(es);
+            if (in) std::memcpy(e + in->offset, &points[i].t, 4);
+            if (out && ox) std::memcpy(e + out->offset + ox->offset, &points[i].v[0], 4);
+            if (out && oy) std::memcpy(e + out->offset + oy->offset, &points[i].v[1], 4);
+            if (out && oz) std::memcpy(e + out->offset + oz->offset, &points[i].v[2], 4);
+            if (arrive && ox) std::memcpy(e + arrive->offset + ox->offset, &points[i].arrive[0], 4);
+            if (arrive && oy) std::memcpy(e + arrive->offset + oy->offset, &points[i].arrive[1], 4);
+            if (arrive && oz) std::memcpy(e + arrive->offset + oz->offset, &points[i].arrive[2], 4);
+            if (leave && ox) std::memcpy(e + leave->offset + ox->offset, &points[i].leave[0], 4);
+            if (leave && oy) std::memcpy(e + leave->offset + oy->offset, &points[i].leave[1], 4);
+            if (leave && oz) std::memcpy(e + leave->offset + oz->offset, &points[i].leave[2], 4);
+            if (mode) e[mode->offset] = points[i].mode;
+        }
+    }
+    static void float_curve(Object* owner, const char* prop_name,
+                            const std::vector<std::pair<float, float>>& keys,
+                            uint8_t point_mode = 0) {
+        Property* sp = prop(owner, prop_name);
+        if (!sp || sp->pk != PropKind::Struct) return;
+        Struct* cs = prop_struct_type(sp);
+        uint8_t* base = owner->props + sp->offset;
+        Property* ap = cs ? cs->find_prop(names().make("Points")) : nullptr;
+        Property* inner = ap ? prop_inner(ap) : nullptr;
+        Struct* ps = inner ? prop_struct_type(inner) : nullptr;
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        if (!ap || !ps || es <= 0) return;
+        auto* arr = reinterpret_cast<ScriptArray*>(base + ap->offset);
+        array_resize(*arr, int32_t(keys.size()), es);
+        Property* in = ps->find_prop(names().make("InVal"));
+        Property* out = ps->find_prop(names().make("OutVal"));
+        Property* mode = ps->find_prop(names().make("InterpMode"));
+        for (size_t i = 0; i < keys.size(); ++i) {
+            uint8_t* e = static_cast<uint8_t*>(arr->data) + i * size_t(es);
+            if (in) std::memcpy(e + in->offset, &keys[i].first, 4);
+            if (out) std::memcpy(e + out->offset, &keys[i].second, 4);
+            if (mode) e[mode->offset] = point_mode;
+        }
+    }
+    static void event_key(Object* track, float time, const char* name) {
+        Property* p = prop(track, "EventTrack");
+        if (!p) return;
+        Property* inner = prop_inner(p);
+        Struct* s = prop_struct_type(inner);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(track->props + p->offset);
+        const int32_t at = arr->num;
+        array_resize(*arr, at + 1, es);
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(at) * size_t(es);
+        Property* tp = s->find_prop(names().make("Time"));
+        Property* np = s->find_prop(names().make("EventName"));
+        if (tp) std::memcpy(e + tp->offset, &time, 4);
+        if (np) {
+            Name n = names().make(name);
+            std::memcpy(e + np->offset, &n, sizeof n);
+        }
+    }
+};
+
+struct Fixture {
+    Linker lk;
+    InstanceStats inst;
+    std::unique_ptr<Vm> vm;
+    std::unique_ptr<World> world;
+    std::unique_ptr<Kismet> kismet;
+    bool ok = false;
+
+    bool load(const std::vector<std::string>& packages) {
+        if (!data_available()) return false;
+        if (!load_and_link(packages, &lk, &inst)) return false;
+        vm = std::make_unique<Vm>(lk);
+        vm->register_core_natives();
+        world = std::make_unique<World>(lk, *vm);
+        world->register_natives();
+        kismet = std::make_unique<Kismet>(lk, *vm, *world);
+        kismet->register_natives();
+        ok = true;
+        return true;
+    }
+    Builder builder() { return Builder{lk, *vm}; }
+    Matinee* matinee() { return kismet ? kismet->matinee() : nullptr; }
+};
+
+const std::vector<std::string> kEnginePackages = {"Core", "Engine"};
+
+// A sequence with one SeqAct_Interp and one SetBool reached by an output.
+struct Rig {
+    Object* seq = nullptr;
+    Object* interp = nullptr;
+    Object* data = nullptr;
+    Object* group = nullptr;
+    Object* track = nullptr;
+    Object* value = nullptr;
+    Object* after_completed = nullptr;
+    Object* after_reversed = nullptr;
+};
+
+Rig make_rig(Fixture& f, const char* group_name, bool looping = false) {
+    Builder b = f.builder();
+    Rig r;
+    r.seq = b.make("Engine.Sequence", nullptr, "MatineeSequence");
+    r.interp = b.make("Engine.SeqAct_Interp", r.seq, "Interp");
+    r.data = b.make("Engine.InterpData", r.seq, "Data");
+    r.group = b.make("Engine.InterpGroup", r.data, "Group");
+    r.track = b.make("Engine.InterpTrackMove", r.group, "Move");
+    r.value = b.make("Engine.SeqVar_Bool", r.seq, "BoolVar");
+    r.after_completed = b.make("Engine.SeqAct_SetBool", r.seq, "AfterCompleted");
+    r.after_reversed = b.make("Engine.SeqAct_SetBool", r.seq, "AfterReversed");
+    if (!r.seq || !r.interp || !r.data || !r.group || !r.track || !r.value ||
+        !r.after_completed || !r.after_reversed)
+        return r;
+    Builder::add_object(r.seq, "SequenceObjects", r.interp);
+    Builder::add_object(r.seq, "SequenceObjects", r.value);
+    Builder::add_object(r.seq, "SequenceObjects", r.after_completed);
+    Builder::add_object(r.seq, "SequenceObjects", r.after_reversed);
+    Builder::add_object(r.data, "InterpGroups", r.group);
+    Builder::add_object(r.group, "InterpTracks", r.track);
+    Builder::set_name(r.group, "GroupName", group_name);
+    Builder::set_float(r.data, "InterpLength", 1.f);
+    Builder::set_bool(r.interp, "bLooping", looping);
+    Builder::set_float(r.interp, "PlayRate", 1.f);
+    Builder::output(r.interp, 0, "Completed", r.after_completed);
+    Builder::output(r.interp, 1, "Reversed", r.after_reversed);
+    Builder::set_bool(r.after_completed, "DefaultValue", true);
+    Builder::set_bool(r.after_reversed, "DefaultValue", true);
+    Builder::variable(r.after_completed, 0, "Target", r.value);
+    Builder::variable(r.after_reversed, 1, "Target", r.value);
+    Builder::variable(r.interp, 0, "Data", r.data);
+    return r;
+}
+
+void bind_actor(Fixture& f, Rig& r, Object* actor) {
+    Builder::variable(r.interp, 1, "Actor", actor);
+}
+
+bool near(float a, float b, float eps = 1e-3f) { return std::fabs(a - b) <= eps; }
+
+int32_t get_int(Object* o, const char* n) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
+    int32_t v = 0;
+    if (p && p->pk == PropKind::Int) std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+uint8_t get_byte(Object* o, const char* n) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
+    return p && p->pk == PropKind::Byte ? o->props[p->offset] : 0;
+}
+
+float get_float(Object* o, const char* n) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
+    float v = 0;
+    if (p && p->pk == PropKind::Float) std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+bool get_bool(Object* o, const char* n) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
+    return p && p->pk == PropKind::Bool && bool_get(p, o->props + p->offset);
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Curve point modes
+// ---------------------------------------------------------------------------
+TEST(matinee_curve_linear_constant_and_range) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Object* track = b.make("Engine.InterpTrackMove", nullptr, "CurveTrack");
+    CHECK(track != nullptr);
+    if (!track) return;
+    std::vector<Builder::Point> pts(3);
+    pts[0].t = 0.f; pts[0].v[0] = 0; pts[0].v[1] = 0; pts[0].v[2] = 0; pts[0].mode = 0;
+    pts[1].t = 1.f; pts[1].v[0] = 10; pts[1].v[1] = 20; pts[1].v[2] = 30; pts[1].mode = 0;
+    pts[2].t = 2.f; pts[2].v[0] = 10; pts[2].v[1] = 20; pts[2].v[2] = 30; pts[2].mode = 2;
+    Builder::vector_curve(track, "PosTrack", pts);
+    Matinee* m = f.matinee();
+    CHECK(m != nullptr);
+    if (!m) return;
+    Vec3 v = m->eval_vector_curve(track, "PosTrack", 0.5f);
+    CHECK(near(v.x, 5.f) && near(v.y, 10.f) && near(v.z, 15.f));
+    v = m->eval_vector_curve(track, "PosTrack", 1.5f);
+    CHECK(near(v.x, 10.f) && near(v.y, 20.f) && near(v.z, 30.f));
+    v = m->eval_vector_curve(track, "PosTrack", -1.f);
+    CHECK(near(v.x, 0.f) && near(v.y, 0.f) && near(v.z, 0.f));
+    v = m->eval_vector_curve(track, "PosTrack", 3.f);
+    CHECK(near(v.x, 10.f) && near(v.y, 20.f) && near(v.z, 30.f));
+}
+
+TEST(matinee_curve_cubic_uses_stored_tangents) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Object* track = b.make("Engine.InterpTrackMove", nullptr, "CubicTrack");
+    CHECK(track != nullptr);
+    if (!track) return;
+    std::vector<Builder::Point> pts(2);
+    pts[0].t = 0.f; pts[0].v[0] = 0.f; pts[0].leave[0] = 1.f; pts[0].mode = 3;
+    pts[1].t = 1.f; pts[1].v[0] = 1.f; pts[1].arrive[0] = 0.f; pts[1].mode = 3;
+    Builder::vector_curve(track, "PosTrack", pts);
+    Matinee* m = f.matinee();
+    CHECK(m != nullptr);
+    if (!m) return;
+    // Hermite: .5*P0 + .125*T0 + .5*P1 - .125*T1 = .625.
+    CHECK(near(m->eval_vector_curve(track, "PosTrack", 0.5f).x, 0.625f));
+    // Clamped auto mode uses the cooked (zero) tangents: smoothstep at .5.
+    pts[0].mode = 5;
+    pts[1].mode = 5;
+    pts[0].leave[0] = 0.f;
+    pts[1].arrive[0] = 0.f;
+    Builder::vector_curve(track, "PosTrack", pts);
+    CHECK(near(m->eval_vector_curve(track, "PosTrack", 0.5f).x, 0.5f));
+    CHECK(near(m->eval_vector_curve(track, "PosTrack", 0.25f).x, 0.15625f));
+}
+
+// ---------------------------------------------------------------------------
+// Movement track, completion and restore
+// ---------------------------------------------------------------------------
+TEST(matinee_move_track_moves_actor_and_completes) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    CHECK(r.interp && r.track && r.after_completed);
+    if (!r.interp || !r.track || !r.after_completed) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "MovedActor");
+    CHECK(actor != nullptr);
+    if (!actor) return;
+    f.world->set_vec(actor, "Location", Vec3{100.f, 0.f, 0.f});
+    f.world->set_byte(actor, "Physics", 2);
+    bind_actor(f, r, actor);
+    std::vector<Builder::Point> pos(2);
+    pos[0].t = 0.f; pos[0].v[0] = 100.f; pos[0].mode = 0;
+    pos[1].t = 1.f; pos[1].v[0] = 110.f; pos[1].mode = 0;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    std::vector<Builder::Point> rot(2);
+    rot[0].t = 0.f; rot[0].v[2] = 0.f; rot[0].mode = 0;
+    rot[1].t = 1.f; rot[1].v[2] = 90.f; rot[1].mode = 0;  // yaw in degrees
+    Builder::vector_curve(r.track, "EulerTrack", rot);
+
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    for (int i = 0; i < 5; ++i) f.kismet->tick(0.1f);
+    Vec3 loc = f.world->get_vec(actor, "Location");
+    CHECK(near(loc.x, 105.f, 0.05f));
+    CHECK(near(loc.y, 0.f));
+    CHECK(near(loc.z, 0.f));
+    Rot3 rot3 = f.world->get_rot(actor, "Rotation");
+    CHECK(std::abs(rot3.yaw - 8192) <= 200);  // 45 degrees
+    for (int i = 0; i < 6; ++i) f.kismet->tick(0.1f);
+    CHECK(get_int(r.value, "bValue") != 0);  // Completed reaches SetBool
+    CHECK(near(f.world->get_vec(actor, "Location").x, 110.f, 0.05f));
+    CHECK(get_byte(actor, "Physics") == 2);  // saved physics restored
+    CHECK(get_float(r.interp, "Position") >= 0.99f);
+}
+
+TEST(matinee_float_property_track) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    CHECK(r.interp && r.track);
+    if (!r.interp || !r.track) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "ScaledActor");
+    CHECK(actor != nullptr);
+    if (!actor) return;
+    bind_actor(f, r, actor);
+    Object* prop_track = b.make("Engine.InterpTrackFloatProp", r.group, "ScaleTrack");
+    CHECK(prop_track != nullptr);
+    if (!prop_track) return;
+    Builder::set_name(prop_track, "PropertyName", "DrawScale");
+    Builder::float_curve(prop_track, "FloatTrack", {{0.f, 1.f}, {1.f, 3.f}});
+    // Replace the move track with the property track (make_rig added one).
+    Property* tp = Builder::prop(r.group, "InterpTracks");
+    auto* arr = reinterpret_cast<ScriptArray*>(r.group->props + tp->offset);
+    array_resize(*arr, 1, prop_element_stride(prop_inner(tp)));
+    std::memcpy(arr->data, &prop_track, sizeof prop_track);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    for (int i = 0; i < 5; ++i) f.kismet->tick(0.1f);
+    CHECK(near(get_float(actor, "DrawScale"), 2.f, 0.01f));
+    for (int i = 0; i < 5; ++i) f.kismet->tick(0.1f);
+    CHECK(near(get_float(actor, "DrawScale"), 3.f, 0.01f));
+}
+
+TEST(matinee_event_track_fires_remote_event) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    CHECK(r.interp && r.track);
+    if (!r.interp || !r.track) return;
+    Object* event = b.make("Engine.SeqEvent_RemoteEvent", r.seq, "MatineeEvent");
+    Object* after = b.make("Engine.SeqAct_SetBool", r.seq, "AfterEvent");
+    Object* value = b.make("Engine.SeqVar_Bool", r.seq, "EventBool");
+    CHECK(event && after && value);
+    if (!event || !after || !value) return;
+    Builder::set_name(event, "EventName", "MatineeTestEvent");
+    Builder::set_bool(after, "DefaultValue", true);
+    Builder::output(event, 0, "Out", after);
+    Builder::variable(after, 0, "Target", value);
+    Builder::add_object(r.seq, "SequenceObjects", event);
+    Builder::add_object(r.seq, "SequenceObjects", after);
+    Builder::add_object(r.seq, "SequenceObjects", value);
+    Object* ev_track = b.make("Engine.InterpTrackEvent", r.group, "EventTrack");
+    CHECK(ev_track != nullptr);
+    if (!ev_track) return;
+    Builder::event_key(ev_track, 0.25f, "MatineeTestEvent");
+    Builder::set_bool(ev_track, "bFireEventsWhenForwards", true);
+    Property* tp = Builder::prop(r.group, "InterpTracks");
+    auto* arr = reinterpret_cast<ScriptArray*>(r.group->props + tp->offset);
+    array_resize(*arr, 1, prop_element_stride(prop_inner(tp)));
+    std::memcpy(arr->data, &ev_track, sizeof ev_track);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    for (int i = 0; i < 3; ++i) f.kismet->tick(0.1f);
+    CHECK(get_int(value, "bValue") == 0);
+    for (int i = 0; i < 3; ++i) f.kismet->tick(0.1f);
+    CHECK(get_int(value, "bValue") == 1);
+    CHECK(f.matinee()->matinee_events() >= 1);
+}
+
+// ---------------------------------------------------------------------------
+// Looping, reverse, pause, stop
+// ---------------------------------------------------------------------------
+TEST(matinee_looping_wraps_without_completion) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor", true);
+    CHECK(r.interp && r.track);
+    if (!r.interp || !r.track) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "LoopActor");
+    CHECK(actor != nullptr);
+    if (!actor) return;
+    bind_actor(f, r, actor);
+    std::vector<Builder::Point> pos(2);
+    pos[0].t = 0.f; pos[0].v[0] = 0.f; pos[0].mode = 0;
+    pos[1].t = 1.f; pos[1].v[0] = 10.f; pos[1].mode = 0;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    for (int i = 0; i < 15; ++i) f.kismet->tick(0.1f);
+    CHECK(get_bool(r.interp, "bIsPlaying"));
+    CHECK(get_int(r.value, "bValue") == 0);
+    CHECK(near(f.world->get_vec(actor, "Location").x, 5.f, 0.2f));
+    CHECK(get_float(r.interp, "Position") < 1.f);
+}
+
+TEST(matinee_reverse_fires_reversed) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    CHECK(r.interp && r.track && r.after_reversed);
+    if (!r.interp || !r.track || !r.after_reversed) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "ReverseActor");
+    CHECK(actor != nullptr);
+    if (!actor) return;
+    bind_actor(f, r, actor);
+    std::vector<Builder::Point> pos(2);
+    pos[0].t = 0.f; pos[0].v[0] = 0.f; pos[0].mode = 0;
+    pos[1].t = 1.f; pos[1].v[0] = 10.f; pos[1].mode = 0;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 1));
+    CHECK(near(get_float(r.interp, "Position"), 1.f));
+    for (int i = 0; i < 11; ++i) f.kismet->tick(0.1f);
+    CHECK(!get_bool(r.interp, "bIsPlaying"));
+    CHECK(get_int(r.value, "bValue") != 0);
+    CHECK(near(get_float(r.interp, "Position"), 0.f));
+    CHECK(near(f.world->get_vec(actor, "Location").x, 0.f, 0.05f));
+}
+
+TEST(matinee_pause_and_change_direction) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    CHECK(r.interp && r.track);
+    if (!r.interp || !r.track) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "PauseActor");
+    CHECK(actor != nullptr);
+    if (!actor) return;
+    bind_actor(f, r, actor);
+    std::vector<Builder::Point> pos(2);
+    pos[0].t = 0.f; pos[0].v[0] = 0.f; pos[0].mode = 0;
+    pos[1].t = 1.f; pos[1].v[0] = 10.f; pos[1].mode = 0;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    for (int i = 0; i < 3; ++i) f.kismet->tick(0.1f);
+    float before = get_float(r.interp, "Position");
+    CHECK(before > 0.f);
+    CHECK(f.kismet->activate_input(r.interp, 3));  // Pause
+    for (int i = 0; i < 3; ++i) f.kismet->tick(0.1f);
+    CHECK(near(get_float(r.interp, "Position"), before));
+    CHECK(f.kismet->activate_input(r.interp, 0));  // Play resumes, no rewind flag
+    for (int i = 0; i < 2; ++i) f.kismet->tick(0.1f);
+    CHECK(get_float(r.interp, "Position") > before);
+    float resume = get_float(r.interp, "Position");
+    CHECK(f.kismet->activate_input(r.interp, 4));  // Change Dir
+    f.kismet->tick(0.1f);
+    CHECK(get_float(r.interp, "Position") < resume);
+}
+
+TEST(matinee_stop_restores_the_saved_transform) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    CHECK(r.interp && r.track);
+    if (!r.interp || !r.track) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "StopActor");
+    CHECK(actor != nullptr);
+    if (!actor) return;
+    f.world->set_vec(actor, "Location", Vec3{7.f, 8.f, 9.f});
+    f.world->set_rot(actor, "Rotation", Rot3{10, 20, 30});
+    bind_actor(f, r, actor);
+    std::vector<Builder::Point> pos(2);
+    pos[0].t = 0.f; pos[0].v[0] = 0.f; pos[0].mode = 0;
+    pos[1].t = 1.f; pos[1].v[0] = 100.f; pos[1].mode = 0;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    for (int i = 0; i < 3; ++i) f.kismet->tick(0.1f);
+    CHECK(f.world->get_vec(actor, "Location").x > 7.f);
+    CHECK(f.kismet->activate_input(r.interp, 2));  // Stop
+    Vec3 loc = f.world->get_vec(actor, "Location");
+    Rot3 rot = f.world->get_rot(actor, "Rotation");
+    CHECK(near(loc.x, 7.f) && near(loc.y, 8.f) && near(loc.z, 9.f));
+    CHECK(rot.pitch == 10 && rot.yaw == 20 && rot.roll == 30);
+    CHECK(!get_bool(r.interp, "bIsPlaying"));
+}
+
+// ---------------------------------------------------------------------------
+// A real Matinee: the Cin_114 opening camera move
+// ---------------------------------------------------------------------------
+TEST(matinee_real_cinematic_camera_track) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load({"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame",
+                 "Chapter1_L1_Cin_114"}))
+        return;
+    Object* interp = f.lk.find(
+        "Chapter1_L1_Cin_114.TheWorld.PersistentLevel.Main_Sequence.SeqAct_Interp_0");
+    Object* camera = f.lk.find("Chapter1_L1_Cin_114.TheWorld.PersistentLevel.CameraActor_0");
+    CHECK(interp != nullptr);
+    CHECK(camera != nullptr);
+    if (!interp || !camera) return;
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(
+        f.lk.find("Chapter1_L1_Cin_114.TheWorld.PersistentLevel.Main_Sequence"), &err));
+    CHECK(f.kismet->activate_input(interp, 0));
+    f.kismet->tick(0.f);
+    Vec3 loc = f.world->get_vec(camera, "Location");
+    CHECK(near(loc.x, 36766.72f, 0.2f));
+    CHECK(near(loc.y, 2029.60f, 0.2f));
+    CHECK(near(loc.z, 116804.89f, 0.2f));
+    Rot3 rot = f.world->get_rot(camera, "Rotation");
+    CHECK(std::abs(rot.yaw - 13758) < 200);  // 75.5 degrees
+    f.kismet->tick(27.f);
+    loc = f.world->get_vec(camera, "Location");
+    CHECK(near(loc.x, 36760.19f, 0.5f));
+    CHECK(near(loc.y, 1881.81f, 0.5f));
+    CHECK(near(loc.z, 116812.89f, 0.5f));
+    CHECK(get_bool(interp, "bIsPlaying"));
+    CHECK(f.matinee()->playing() >= 1);
+}
+
+// A real non-looping Matinee: the LSP_Road walker's 15.67 s move. Its Completed
+// output starts the looping idle (SeqAct_Interp_9), the chain the level uses.
+TEST(matinee_real_nonlooping_completion_starts_the_next_interp) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load({"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame",
+                 "Chapter1_L1_LSP_Road"}))
+        return;
+    Object* seq = f.lk.find("Chapter1_L1_LSP_Road.TheWorld.PersistentLevel.Main_Sequence");
+    Object* mover = f.lk.find(
+        "Chapter1_L1_LSP_Road.TheWorld.PersistentLevel.Main_Sequence.SeqAct_Interp_1");
+    Object* idle = f.lk.find(
+        "Chapter1_L1_LSP_Road.TheWorld.PersistentLevel.Main_Sequence.SeqAct_Interp_9");
+    Object* actor =
+        f.lk.find("Chapter1_L1_LSP_Road.TheWorld.PersistentLevel.SkeletalMeshActorMAT_0");
+    CHECK(seq && mover && idle && actor);
+    if (!seq || !mover || !idle || !actor) return;
+    const Vec3 before = f.world->get_vec(actor, "Location");
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(seq, &err));
+    CHECK(f.kismet->activate_input(mover, 0));
+    for (int i = 0; i < 17; ++i) f.kismet->tick(1.f);
+    CHECK(!get_bool(mover, "bIsPlaying"));
+    CHECK(near(get_float(mover, "Position"), 15.67f, 0.01f));
+    CHECK(f.matinee()->completions() >= 1);
+    const Vec3 after = f.world->get_vec(actor, "Location");
+    const float moved = std::sqrt((after.x - before.x) * (after.x - before.x) +
+                                  (after.y - before.y) * (after.y - before.y) +
+                                  (after.z - before.z) * (after.z - before.z));
+    CHECK(moved > 100.f);
+    CHECK(get_int(idle, "ActivateCount") == 1);
+    CHECK(get_bool(idle, "bIsPlaying"));
+}

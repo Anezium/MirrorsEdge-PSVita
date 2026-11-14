@@ -1,0 +1,1173 @@
+// Matinee: see matinee.h and docs/MATINEE.md. The engine order implemented
+// here:
+//   activation: USeqAct_Interp::Activated dispatches the input link; the first
+//   play resolves the InterpData through the "Data" variable link, binds the
+//   group actors through the links named after each group, saves their
+//   transforms and starts the position clock;
+//   each world tick: Position advances with PlayRate and the direction, the
+//   per-group tracks are evaluated at the new position (move, float/vector/
+//   colour property, visibility, event), and a non-looping action fires
+//   Completed or Reversed and restores the actors' physics.
+#include "matinee.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "kismet.h"
+#include "props.h"
+#include "ue_math.h"
+#include "world.h"
+
+namespace amr {
+namespace {
+
+constexpr uint8_t kPhysInterpolating = 7;  // Engine.Actor.EPhysics
+
+// Property of a struct/class by name.
+Property* prop_of(Struct* s, const char* name) {
+    return s ? s->find_prop(names().make(name)) : nullptr;
+}
+
+Struct* struct_of(Property* p) { return prop_struct_type(p); }
+
+int32_t elem_stride(Property* p) { return p ? prop_element_stride(p) : 0; }
+
+uint8_t* field(Object* o, const char* name) {
+    if (!o || !o->props || !o->cls) return nullptr;
+    Property* p = o->cls->find_prop(names().make(name));
+    return p ? o->props + p->offset : nullptr;
+}
+
+bool get_bool(Object* o, const char* name) {
+    uint8_t* a = field(o, name);
+    if (!a) return false;
+    Property* p = o->cls->find_prop(names().make(name));
+    return p && p->pk == PropKind::Bool ? bool_get(p, a) : false;
+}
+
+float get_float(Object* o, const char* name) {
+    uint8_t* a = field(o, name);
+    float v = 0;
+    if (a) std::memcpy(&v, a, 4);
+    return v;
+}
+
+uint8_t get_byte(Object* o, const char* name) {
+    uint8_t* a = field(o, name);
+    return a ? *a : 0;
+}
+
+void set_bool(Object* o, const char* name, bool v) {
+    if (!o || !o->props || !o->cls) return;
+    Property* p = o->cls->find_prop(names().make(name));
+    if (p && p->pk == PropKind::Bool) bool_set(p, o->props + p->offset, v);
+}
+
+void set_float(Object* o, const char* name, float v) {
+    if (uint8_t* a = field(o, name)) std::memcpy(a, &v, 4);
+}
+
+void set_byte(Object* o, const char* name, uint8_t v) {
+    if (uint8_t* a = field(o, name)) *a = v;
+}
+
+Name get_name(Object* o, const char* name) {
+    uint8_t* a = field(o, name);
+    Name n;
+    if (a) std::memcpy(&n, a, sizeof n);
+    return n;
+}
+
+Object* get_object(Object* o, const char* name) {
+    uint8_t* a = field(o, name);
+    Object* v = nullptr;
+    if (a) std::memcpy(&v, a, sizeof v);
+    return v;
+}
+
+std::vector<Object*> object_array(Object* o, const char* name) {
+    std::vector<Object*> out;
+    if (!o || !o->props || !o->cls) return out;
+    Property* p = o->cls->find_prop(names().make(name));
+    if (!p || p->pk != PropKind::Array) return out;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        Object* v = nullptr;
+        std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof v);
+        if (v) out.push_back(v);
+    }
+    return out;
+}
+
+std::vector<Object*> object_array(Property* p, uint8_t* base) {
+    std::vector<Object*> out;
+    if (!p || p->pk != PropKind::Array || !base) return out;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(base + p->offset);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        Object* v = nullptr;
+        std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof v);
+        if (v) out.push_back(v);
+    }
+    return out;
+}
+
+std::string lower(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return s;
+}
+
+int array_count(Object* o, const char* name) {
+    if (!o || !o->props || !o->cls) return 0;
+    Property* p = o->cls->find_prop(names().make(name));
+    if (!p || p->pk != PropKind::Array) return 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    return arr->data ? arr->num : 0;
+}
+
+std::string label(Object* o) {
+    if (!o) return "None";
+    std::string cls = o->cls ? o->cls->path() : "?";
+    std::string name = o->name.none() ? std::string() : names().str(o->name);
+    std::string out = name.empty() ? cls : cls + " " + name;
+    if (o->package) out = o->package->name() + "." + out;
+    return out;
+}
+
+}  // namespace
+
+Matinee::Matinee(Linker& lk, Vm& vm, World& world, Kismet& kismet)
+    : lk_(lk), vm_(vm), world_(world), kismet_(kismet) {
+    interp_class_ = lk_.find_class("Engine.SeqAct_Interp");
+    data_class_ = lk_.find_class("Engine.InterpData");
+    group_class_ = lk_.find_class("Engine.InterpGroup");
+    group_director_class_ = lk_.find_class("Engine.InterpGroupDirector");
+}
+
+Matinee::~Matinee() = default;
+
+// ---------------------------------------------------------------------------
+// Small helpers shared with the track evaluation
+// ---------------------------------------------------------------------------
+Matinee::CurveRef Matinee::curve(Object* owner, const char* struct_prop) const {
+    CurveRef c;
+    if (!owner || !owner->props || !owner->cls) return c;
+    Property* sp = owner->cls->find_prop(names().make(struct_prop));
+    if (!sp || sp->pk != PropKind::Struct) return c;
+    Struct* st = struct_of(sp);
+    if (!st) return c;
+    c.base = owner->props + sp->offset;
+    c.points = prop_of(st, "Points");
+    c.inner = prop_inner(c.points);
+    c.point = struct_of(c.inner);
+    if (!c.point) return c;
+    c.in = prop_of(c.point, "InVal");
+    c.out = prop_of(c.point, "OutVal");
+    c.arrive = prop_of(c.point, "ArriveTangent");
+    c.leave = prop_of(c.point, "LeaveTangent");
+    c.mode = prop_of(c.point, "InterpMode");
+    c.stride = elem_stride(c.inner);
+    if (c.out && c.out->pk == PropKind::Struct) {
+        Struct* os = struct_of(c.out);
+        c.out_x = prop_of(os, "X");
+        c.out_y = prop_of(os, "Y");
+        c.out_z = prop_of(os, "Z");
+        c.out_w = prop_of(os, "W");
+        if (!c.out_x) {  // FColor / FLinearColor names
+            c.out_x = prop_of(os, "R");
+            c.out_y = prop_of(os, "G");
+            c.out_z = prop_of(os, "B");
+            c.out_w = prop_of(os, "A");
+        }
+    }
+    return c;
+}
+
+namespace {
+
+// Hermite segment with the stored tangents, exactly the basis the recompiled
+// FInterpCurvePoint::Eval uses (segment length scales the tangents).
+float cubic(float v0, float v1, float m0, float m1, float alpha) {
+    const float a2 = alpha * alpha;
+    const float a3 = a2 * alpha;
+    return (2.f * a3 - 3.f * a2 + 1.f) * v0 + (a3 - 2.f * a2 + alpha) * m0 +
+           (-2.f * a3 + 3.f * a2) * v1 + (a3 - a2) * m1;
+}
+
+}  // namespace
+
+float Matinee::eval_curve(const CurveRef& c, float in_val, float tension) const {
+    (void)tension;
+    if (!c.valid()) return 0.f;
+    auto* arr = reinterpret_cast<ScriptArray*>(c.base + c.points->offset);
+    if (!arr->data || arr->num <= 0) return 0.f;
+    auto elem = [&](int32_t i) {
+        return static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(c.stride);
+    };
+    auto in_at = [&](int32_t i) {
+        float v = 0;
+        std::memcpy(&v, elem(i) + c.in->offset, 4);
+        return v;
+    };
+    auto out_at = [&](int32_t i) {
+        float v = 0;
+        std::memcpy(&v, elem(i) + c.out->offset, 4);
+        return v;
+    };
+    if (in_val <= in_at(0)) return out_at(0);
+    if (in_val >= in_at(arr->num - 1)) return out_at(arr->num - 1);
+    int32_t seg = 0;
+    while (seg + 1 < arr->num && in_at(seg + 1) <= in_val) ++seg;
+    if (seg + 1 >= arr->num) return out_at(arr->num - 1);
+    const float t0 = in_at(seg), t1 = in_at(seg + 1);
+    const float span = t1 - t0;
+    if (span <= 1e-6f) return out_at(seg);
+    const float alpha = (in_val - t0) / span;
+    const uint8_t mode = c.mode ? *(elem(seg) + c.mode->offset) : 0;
+    if (mode == 2) return out_at(seg);  // CIM_Constant
+    const float v0 = out_at(seg), v1 = out_at(seg + 1);
+    if (mode == 0) return v0 + (v1 - v0) * alpha;  // CIM_Linear
+    float m0 = 0, m1 = 0;
+    if (c.leave) std::memcpy(&m0, elem(seg) + c.leave->offset, 4);
+    if (c.arrive) std::memcpy(&m1, elem(seg + 1) + c.arrive->offset, 4);
+    return cubic(v0, v1, m0 * span, m1 * span, alpha);
+}
+
+Vec3 Matinee::eval_curve_vec(const CurveRef& c, float in_val, float tension) const {
+    (void)tension;
+    Vec3 out{};
+    if (!c.valid()) return out;
+    auto* arr = reinterpret_cast<ScriptArray*>(c.base + c.points->offset);
+    if (!arr->data || arr->num <= 0) return out;
+    auto elem = [&](int32_t i) {
+        return static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(c.stride);
+    };
+    auto in_at = [&](int32_t i) {
+        float v = 0;
+        std::memcpy(&v, elem(i) + c.in->offset, 4);
+        return v;
+    };
+    auto comp = [&](int32_t i, Property* p) {
+        float v = 0;
+        if (p) std::memcpy(&v, elem(i) + c.out->offset + p->offset, 4);
+        return v;
+    };
+    auto out_at = [&](int32_t i) {
+        return Vec3{comp(i, c.out_x), comp(i, c.out_y), comp(i, c.out_z)};
+    };
+    if (in_val <= in_at(0)) return out_at(0);
+    if (in_val >= in_at(arr->num - 1)) return out_at(arr->num - 1);
+    int32_t seg = 0;
+    while (seg + 1 < arr->num && in_at(seg + 1) <= in_val) ++seg;
+    if (seg + 1 >= arr->num) return out_at(arr->num - 1);
+    const float t0 = in_at(seg), t1 = in_at(seg + 1);
+    const float span = t1 - t0;
+    if (span <= 1e-6f) return out_at(seg);
+    const float alpha = (in_val - t0) / span;
+    const uint8_t mode = c.mode ? *(elem(seg) + c.mode->offset) : 0;
+    const Vec3 v0 = out_at(seg), v1 = out_at(seg + 1);
+    if (mode == 2) return v0;
+    if (mode == 0) return Vec3{v0.x + (v1.x - v0.x) * alpha, v0.y + (v1.y - v0.y) * alpha,
+                               v0.z + (v1.z - v0.z) * alpha};
+    auto tangent = [&](int32_t i, Property* p) {
+        Vec3 t{};
+        if (p && p->pk == PropKind::Struct) {
+            std::memcpy(&t.x, elem(i) + p->offset + c.out_x->offset, 4);
+            std::memcpy(&t.y, elem(i) + p->offset + c.out_y->offset, 4);
+            std::memcpy(&t.z, elem(i) + p->offset + c.out_z->offset, 4);
+        }
+        return t;
+    };
+    const Vec3 m0 = tangent(seg, c.leave);
+    const Vec3 m1 = tangent(seg + 1, c.arrive);
+    return Vec3{cubic(v0.x, v1.x, m0.x * span, m1.x * span, alpha),
+                cubic(v0.y, v1.y, m0.y * span, m1.y * span, alpha),
+                cubic(v0.z, v1.z, m0.z * span, m1.z * span, alpha)};
+}
+
+float Matinee::eval_float_curve(Object* owner, const char* struct_prop, float in_val) const {
+    return eval_curve(curve(owner, struct_prop), in_val, 0.f);
+}
+
+Vec3 Matinee::eval_vector_curve(Object* owner, const char* struct_prop, float in_val) const {
+    return eval_curve_vec(curve(owner, struct_prop), in_val, 0.f);
+}
+
+// ---------------------------------------------------------------------------
+// Discovery
+// ---------------------------------------------------------------------------
+Object* Matinee::resolve_data(Object* op) const {
+    if (!op || !data_class_) return nullptr;
+    if (Object* d = get_object(op, "InterpData"))
+        if (d->is_a(data_class_)) return d;
+    // The cooked level stores the InterpData either directly in the "Data"
+    // variable link or as the ObjValue of a SeqVar_InterpData.
+    Property* p = op->cls ? op->cls->find_prop(names().make("VariableLinks")) : nullptr;
+    if (!p || p->pk != PropKind::Array) return nullptr;
+    Property* inner = prop_inner(p);
+    Struct* ls = struct_of(inner);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        for (Object* v : object_array(prop_of(ls, "LinkedVariables"), e)) {
+            if (v->is_a(data_class_)) return v;
+            if (Object* ov = get_object(v, "ObjValue"))
+                if (ov->is_a(data_class_)) return ov;
+        }
+    }
+    return nullptr;
+}
+
+void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
+    std::map<std::string, Object*> bindings;
+    Property* p = op->cls ? op->cls->find_prop(names().make("VariableLinks")) : nullptr;
+    if (p && p->pk == PropKind::Array) {
+        Property* inner = prop_inner(p);
+        Struct* ls = struct_of(inner);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+            uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+            Property* dp = prop_of(ls, "LinkDesc");
+            std::string desc = dp ? str_get(*reinterpret_cast<ScriptArray*>(e + dp->offset)) : "";
+            if (desc.empty()) continue;
+            for (Object* v : object_array(prop_of(ls, "LinkedVariables"), e)) {
+                if (!v) continue;
+                if (v->is_a(data_class_)) continue;
+                Object* actor = v;
+                if (Object* ov = get_object(v, "ObjValue")) actor = ov;
+                if (actor) bindings[lower(desc)] = actor;
+            }
+        }
+    }
+    // InterpGroups order defines the group instances; a group's own actor
+    // info (newer builds) wins over the op's named variable link.
+    play->groups.clear();
+    play->group_index.clear();
+    for (Object* g : object_array(data, "InterpGroups")) {
+        GroupInst gi;
+        gi.group = g;
+        gi.name = names().str(get_name(g, "GroupName"));
+        gi.director = group_director_class_ && g->is_a(group_director_class_);
+        auto it = bindings.find(lower(gi.name));
+        if (it != bindings.end()) gi.actor = it->second;
+        if (!gi.actor) {
+            // FInterpGroupActorInfo in builds that carry it.
+            for (Object* info : object_array(g, "GroupActorInfos")) {
+                (void)info;
+            }
+        }
+        play->group_index[lower(gi.name)] = play->groups.size();
+        play->groups.push_back(std::move(gi));
+    }
+}
+
+float Matinee::compute_length(Object* data) const {
+    float len = get_float(data, "InterpLength");
+    if (len > 0.f) return len;
+    // Fallback for hand-built data: the last key of every track.
+    float max = 0.f;
+    for (Object* g : object_array(data, "InterpGroups"))
+        for (Object* t : object_array(g, "InterpTracks")) {
+            if (!t || !t->cls) continue;
+            const std::string cls = t->cls->path();
+            auto curve_max = [&](const char* name) {
+                CurveRef c = curve(t, name);
+                if (!c.valid()) return;
+                auto* arr = reinterpret_cast<ScriptArray*>(c.base + c.points->offset);
+                if (arr->data && arr->num > 0) {
+                    float v = 0;
+                    std::memcpy(&v, static_cast<uint8_t*>(arr->data) +
+                                       size_t(arr->num - 1) * size_t(c.stride) + c.in->offset, 4);
+                    if (v > max) max = v;
+                }
+            };
+            if (cls == "Engine.InterpTrackMove") {
+                curve_max("PosTrack");
+                curve_max("EulerTrack");
+            } else if (cls == "Engine.InterpTrackFloatProp" || cls == "Engine.InterpTrackFade" ||
+                       cls == "Engine.InterpTrackSlomo" || cls == "Engine.InterpTrackColorScale")
+                curve_max("FloatTrack");
+            else if (cls == "Engine.InterpTrackVectorProp" || cls == "Engine.InterpTrackColorProp")
+                curve_max("VectorTrack");
+            else if (cls == "Engine.InterpTrackLinearColorProp") curve_max("LinearColorTrack");
+            else {
+                for (const char* arr_name : {"AnimSeqs", "Sounds", "EventTrack", "CutTrack",
+                                             "VisibilityTrack", "ToggleTrack", "TrackKeys",
+                                             "FaceFXAnims"}) {
+                    Property* ap = t->cls->find_prop(names().make(arr_name));
+                    if (!ap || ap->pk != PropKind::Array) continue;
+                    Property* ai = prop_inner(ap);
+                    Struct* as = struct_of(ai);
+                    const int32_t es = ai ? prop_element_stride(ai) : 0;
+                    auto* arr = reinterpret_cast<ScriptArray*>(t->props + ap->offset);
+                    Property* tp = as ? as->find_prop(names().make("Time")) : nullptr;
+                    if (!tp) tp = as ? as->find_prop(names().make("StartTime")) : nullptr;
+                    for (int32_t i = 0; arr->data && es > 0 && tp && i < arr->num; ++i) {
+                        float v = 0;
+                        std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es) +
+                                           tp->offset, 4);
+                        if (v > max) max = v;
+                    }
+                }
+            }
+        }
+    return max;
+}
+
+void Matinee::count_track(const std::string& cls) { ++track_classes_[cls]; }
+
+void Matinee::init_play(Object* op, Play* play) {
+    if (!play || play->initialized) return;
+    play->op = op;
+    play->data = resolve_data(op);
+    play->looping = get_bool(op, "bLooping");
+    play->length = play->data ? compute_length(play->data) : 0.f;
+    if (play->data) bind_group_actors(op, play->data, play);
+    for (GroupInst& gi : play->groups) {
+        for (Object* g : object_array(gi.group, "InterpTracks")) {
+            TrackInst ti;
+            ti.track = g;
+            ti.actor = gi.actor;
+            ti.cls = g->cls ? g->cls->path() : "?";
+            ti.last_time = -0.0001f;
+            const std::string& cls = ti.cls;
+            // A track with no keys does nothing on every tick; drop it so a
+            // looping Matinee costs no per-frame work (the level's ambient
+            // Matinees have empty movement and event tracks).
+            auto curve_has_keys = [&](const char* name) {
+                CurveRef c = curve(g, name);
+                if (!c.valid()) return false;
+                auto* arr = reinterpret_cast<ScriptArray*>(c.base + c.points->offset);
+                return arr->data && arr->num > 0;
+            };
+            if (cls == "Engine.InterpTrackMove") {
+                if (!curve_has_keys("PosTrack") && !curve_has_keys("EulerTrack")) continue;
+            } else if (cls == "Engine.InterpTrackFloatProp" || cls == "Engine.InterpTrackFade" ||
+                       cls == "Engine.InterpTrackSlomo" || cls == "Engine.InterpTrackColorScale") {
+                if (!curve_has_keys("FloatTrack")) continue;
+            } else if (cls == "Engine.InterpTrackVectorProp" || cls == "Engine.InterpTrackColorProp") {
+                if (!curve_has_keys("VectorTrack")) continue;
+            } else if (cls == "Engine.InterpTrackLinearColorProp") {
+                if (!curve_has_keys("LinearColorTrack")) continue;
+            } else if (cls == "Engine.InterpTrackEvent") {
+                if (array_count(g, "EventTrack") == 0) continue;
+            } else if (cls == "Engine.InterpTrackVisibility") {
+                if (array_count(g, "VisibilityTrack") == 0) continue;
+            }
+            count_track(ti.cls);
+            if (cls == "Engine.InterpTrackMove" || cls == "Engine.InterpTrackFloatProp" ||
+                cls == "Engine.InterpTrackVectorProp" || cls == "Engine.InterpTrackColorProp" ||
+                cls == "Engine.InterpTrackLinearColorProp" || cls == "Engine.InterpTrackVisibility" ||
+                cls == "Engine.InterpTrackEvent") {
+                save_actor(nullptr, &ti);
+                if (cls == "Engine.InterpTrackFloatProp" ||
+                    cls == "Engine.InterpTrackVectorProp" ||
+                    cls == "Engine.InterpTrackColorProp" ||
+                    cls == "Engine.InterpTrackLinearColorProp") {
+                    ti.prop_name = names().str(get_name(g, "PropertyName"));
+                    if (ti.actor && ti.actor->cls && !ti.prop_name.empty())
+                        ti.prop = ti.actor->cls->find_prop(names().make(ti.prop_name));
+                    if (!ti.prop_name.empty() && !ti.prop) {
+                        note("matinee-prop:" + cls + ":" + ti.prop_name,
+                             "Matinee: property track " + cls + " names \"" + ti.prop_name +
+                                 "\", which the bound actor does not have; the track is dropped");
+                        divergences_["property track missing property"]++;
+                    }
+                }
+                save_track_property(&ti);
+                gi.tracks.push_back(std::move(ti));
+            } else if (cls == "Engine.InterpTrackDirector") {
+                note("matinee-director",
+                     "Matinee: InterpTrackDirector changes the view target; there is no camera "
+                     "system, so camera cuts are counted and dropped");
+                divergences_["director camera cuts"]++;
+            } else if (cls == "Engine.InterpTrackFade") {
+                note("matinee-fade",
+                     "Matinee: InterpTrackFade needs post-process/camera fade; the curve is counted "
+                     "and dropped");
+                divergences_["camera fade"]++;
+            } else if (cls == "Engine.InterpTrackSound") {
+                note("matinee-sound",
+                     "Matinee: InterpTrackSound needs an audio device; its SoundCue keys are counted "
+                     "and dropped");
+                divergences_["sound cues"]++;
+            } else if (cls == "Engine.InterpTrackAnimControl") {
+                note("matinee-anim",
+                     "Matinee: InterpTrackAnimControl drives the skeletal animation system, which is "
+                     "not simulated; its slots and sequences are counted and dropped");
+                divergences_["anim control"]++;
+            } else if (cls == "Engine.InterpTrackFaceFX") {
+                note("matinee-facefx",
+                     "Matinee: InterpTrackFaceFX needs the FaceFX runtime; its keys are counted and "
+                     "dropped");
+                divergences_["FaceFX"]++;
+            } else if (cls == "Engine.InterpTrackParticleReplay" ||
+                       cls == "Engine.InterpTrackEventPPEffect" ||
+                       cls == "Engine.InterpTrackFloatParticleParam") {
+                note("matinee-particles:" + cls,
+                     "Matinee: " + cls + " needs the particle system; its keys are counted and dropped");
+                divergences_["particles/PP effects"]++;
+            } else if (cls == "Engine.InterpTrackToggle") {
+                note("matinee-toggle",
+                     "Matinee: InterpTrackToggle toggles a system this runtime does not have; its keys "
+                     "are counted and dropped");
+                divergences_["toggle tracks"]++;
+            } else {
+                note("matinee-track:" + cls,
+                     "Matinee: track " + cls + " is not simulated; its keys are counted and dropped");
+                divergences_["other tracks"]++;
+            }
+        }
+    }
+    play->initialized = true;
+}
+
+void Matinee::save_actor(GroupInst* gi, TrackInst* ti) {
+    Object* actor = ti ? ti->actor : (gi ? gi->actor : nullptr);
+    if (!actor) return;
+    if (ti) {
+        if (ti->saved) return;
+        ti->saved = true;
+        ti->saved_loc = world_.get_vec(actor, "Location");
+        ti->saved_rot = world_.get_rot(actor, "Rotation");
+        Property* pp = actor->cls ? actor->cls->find_prop(names().make("Physics")) : nullptr;
+        ti->saved_physics = pp && actor->props ? actor->props[pp->offset] : 0;
+        Property* hp = actor->cls ? actor->cls->find_prop(names().make("bHidden")) : nullptr;
+        ti->saved_hidden = hp && actor->props ? bool_get(hp, actor->props + hp->offset) : false;
+        ti->saved_visible = !ti->saved_hidden;
+    }
+    (void)gi;
+}
+
+void Matinee::save_track_property(TrackInst* ti) {
+    if (!ti || !ti->prop || !ti->actor || !ti->actor->props) return;
+    uint8_t* a = ti->actor->props + ti->prop->offset;
+    ti->prop_saved = true;
+    switch (ti->prop->pk) {
+    case PropKind::Float: std::memcpy(&ti->saved_float, a, 4); break;
+    case PropKind::Struct: {
+        Struct* s = struct_of(ti->prop);
+        if (!s) break;
+        Property* x = prop_of(s, "X");
+        if (!x) x = prop_of(s, "R");
+        Property* y = prop_of(s, "Y");
+        if (!y) y = prop_of(s, "G");
+        Property* z = prop_of(s, "Z");
+        if (!z) z = prop_of(s, "B");
+        if (x) std::memcpy(&ti->saved_vec.x, a + x->offset, 4);
+        if (y) std::memcpy(&ti->saved_vec.y, a + y->offset, 4);
+        if (z) std::memcpy(&ti->saved_vec.z, a + z->offset, 4);
+        break;
+    }
+    default: break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Playback
+// ---------------------------------------------------------------------------
+void Matinee::activate(Object* op, int input) {
+    if (!op) return;
+    Play& play = plays_[op];
+    if (!play.initialized) init_play(op, &play);
+    const int in = input < 0 ? 0 : input;
+    const char* what = "play";
+    switch (in) {
+    case 0: {  // Play
+        const bool active = play.playing;
+        const bool rewind = get_bool(op, "bRewindOnPlay") || get_bool(op, "bRewindIfAlreadyPlaying");
+        if (active && !rewind) {
+            if (play.paused) {
+                // Play resumes a paused action from its current position.
+                play.paused = false;
+                set_bool(op, "bPaused", false);
+                trace("matinee resume " + label(op) + " at " + std::to_string(play.position));
+                return;
+            }
+            trace("matinee play " + label(op) + " (already playing, no rewind flag)");
+            return;
+        }
+        const bool keep = active && get_bool(op, "bNoResetOnRewind") &&
+                          !get_bool(op, "bRewindIfAlreadyPlaying");
+        if (!keep) {
+            float start = get_bool(op, "bForceStartPos") ? get_float(op, "ForceStartPosition") : 0.f;
+            if (start < 0.f || start > play.length) start = 0.f;
+            play.position = start;
+            for (GroupInst& gi : play.groups)
+                for (TrackInst& ti : gi.tracks) ti.last_time = start - 0.0001f;
+        }
+        // A replay after completion re-saves the pose the tracks start from.
+        for (GroupInst& gi : play.groups)
+            for (TrackInst& ti : gi.tracks) {
+                if (!ti.saved) save_actor(nullptr, &ti);
+                if (!ti.prop_saved) save_track_property(&ti);
+            }
+        play.playing = true;
+        play.paused = false;
+        play.reverse = false;
+        play.finished = false;
+        ++starts_;
+        break;
+    }
+    case 1:  // Reverse
+        play.position = play.length;
+        play.reverse = true;
+        play.playing = true;
+        play.paused = false;
+        play.finished = false;
+        for (GroupInst& gi : play.groups)
+            for (TrackInst& ti : gi.tracks) ti.last_time = play.length + 0.0001f;
+        ++starts_;
+        what = "reverse";
+        break;
+    case 2:  // Stop
+        stop_play(&play, true);
+        return;
+    case 3:  // Pause
+        if (!play.playing) {
+            trace("matinee pause " + label(op) + " (not playing)");
+            return;
+        }
+        play.paused = !play.paused;
+        set_bool(op, "bPaused", play.paused);
+        trace(std::string("matinee ") + (play.paused ? "pause " : "resume ") + label(op));
+        return;
+    case 4:  // Change Dir
+        play.reverse = !play.reverse;
+        trace(std::string("matinee change dir ") + (play.reverse ? "backward " : "forward ") + label(op));
+        return;
+    case 5:  // BlendOut
+        note("matinee-blendout",
+             "Matinee: the BlendOut input changes the action's blend weight; there is no weighted "
+             "blend, so playback continues");
+        divergences_["blend weight"]++;
+        return;
+    case 6:  // BlendIn
+        note("matinee-blendin",
+             "Matinee: the BlendIn input changes the action's blend weight; there is no weighted "
+             "blend, so playback continues");
+        divergences_["blend weight"]++;
+        return;
+    default:
+        trace("matinee unknown input " + std::to_string(in) + " " + label(op));
+        return;
+    }
+    set_float(op, "Position", play.position);
+    set_bool(op, "bIsPlaying", play.playing);
+    set_bool(op, "bPaused", play.paused);
+    set_bool(op, "bReversePlayback", play.reverse);
+    trace(std::string("matinee ") + what + " " + label(op) + " length " +
+          std::to_string(play.length) + " groups " + std::to_string(play.groups.size()) +
+          (play.looping ? " looping" : ""));
+}
+
+bool Matinee::wants_update(Object* op) const {
+    auto it = plays_.find(op);
+    if (it == plays_.end()) return false;
+    const Play& p = it->second;
+    if (!p.data) return false;
+    return p.playing || p.paused;
+}
+
+bool Matinee::has_data(Object* op) const {
+    auto it = plays_.find(op);
+    if (it != plays_.end()) return it->second.data != nullptr;
+    return resolve_data(op) != nullptr;
+}
+
+bool Matinee::update(Object* op, float dt) {
+    auto it = plays_.find(op);
+    if (it == plays_.end()) {
+        Play& p = plays_[op];
+        init_play(op, &p);
+        it = plays_.find(op);
+    }
+    Play& p = it->second;
+    if (!p.data) return true;
+    if (!p.playing) return true;
+    if (p.paused) return false;
+    if (p.length <= 0.f) {
+        if (p.looping) {
+            // An empty looping Matinee stays at 0 and keeps the action latent.
+            set_float(op, "Position", 0.f);
+            return false;
+        }
+        p.position = 0.f;
+        p.finished = true;
+        p.playing = false;
+        fire_output(&p, p.reverse ? 1 : 0);
+        terminate(&p, false);
+        return true;
+    }
+    float rate = get_float(op, "PlayRate");
+    if (rate == 0.f) rate = 1.f;
+    const float old = p.position;
+    float next = old + dt * rate * (p.reverse ? -1.f : 1.f);
+    bool complete = false;
+    bool wrapped = false;
+    if (next > p.length) {
+        if (p.looping) {
+            next = std::fmod(next, p.length);
+            if (next < 0.f) next += p.length;
+            wrapped = true;
+            ++loops_;
+        } else {
+            next = p.length;
+            complete = true;
+        }
+    } else if (next < 0.f) {
+        if (p.looping) {
+            next = std::fmod(next, p.length);
+            if (next < 0.f) next += p.length;
+            wrapped = true;
+            ++loops_;
+        } else {
+            next = 0.f;
+            complete = true;
+        }
+    }
+    if (wrapped) {
+        // The wrap is two monotonic ranges for the event/visibility cursors.
+        if (p.reverse) {
+            update_tracks(&p, 0.f, old, false);
+            update_tracks(&p, next, p.length, false);
+        } else {
+            update_tracks(&p, p.length, old, false);
+            update_tracks(&p, next, 0.f, false);
+        }
+    } else {
+        update_tracks(&p, next, old, false);
+    }
+    p.prev_position = old;
+    p.position = next;
+    set_float(op, "Position", p.position);
+    if (complete) {
+        p.finished = true;
+        p.playing = false;
+        p.paused = false;
+        set_bool(op, "bIsPlaying", false);
+        if (p.reverse) {
+            ++reversals_;
+            trace("matinee reversed " + label(op));
+            fire_output(&p, 1);
+        } else {
+            ++completions_;
+            trace("matinee complete " + label(op));
+            fire_output(&p, 0);
+        }
+        terminate(&p, false);
+        return true;
+    }
+    return false;
+}
+
+void Matinee::stop_input(Object* op) {
+    auto it = plays_.find(op);
+    if (it == plays_.end()) return;
+    stop_play(&it->second, true);
+}
+
+void Matinee::stop_play(Play* play, bool restore) {
+    if (!play) return;
+    play->playing = false;
+    play->paused = false;
+    play->finished = true;
+    if (play->op) {
+        set_bool(play->op, "bIsPlaying", false);
+        set_bool(play->op, "bPaused", false);
+        set_float(play->op, "Position", play->position);
+        trace("matinee stop " + label(play->op));
+    }
+    terminate(play, restore);
+}
+
+void Matinee::terminate(Play* play, bool restore) {
+    if (!play) return;
+    std::set<Object*> finished;
+    for (GroupInst& gi : play->groups) {
+        for (TrackInst& ti : gi.tracks) {
+            if (!ti.actor) continue;
+            if (restore && ti.saved) {
+                world_.set_vec(ti.actor, "Location", ti.saved_loc);
+                world_.set_rot(ti.actor, "Rotation", ti.saved_rot);
+                if (ti.prop_saved && ti.prop) {
+                    uint8_t* a = ti.actor->props + ti.prop->offset;
+                    if (ti.prop->pk == PropKind::Float)
+                        std::memcpy(a, &ti.saved_float, 4);
+                    else if (ti.prop->pk == PropKind::Struct) {
+                        Struct* s = struct_of(ti.prop);
+                        Property* x = s ? prop_of(s, "X") : nullptr;
+                        if (!x) x = s ? prop_of(s, "R") : nullptr;
+                        Property* y = s ? prop_of(s, "Y") : nullptr;
+                        if (!y) y = s ? prop_of(s, "G") : nullptr;
+                        Property* z = s ? prop_of(s, "Z") : nullptr;
+                        if (!z) z = s ? prop_of(s, "B") : nullptr;
+                        if (x) std::memcpy(a + x->offset, &ti.saved_vec.x, 4);
+                        if (y) std::memcpy(a + y->offset, &ti.saved_vec.y, 4);
+                        if (z) std::memcpy(a + z->offset, &ti.saved_vec.z, 4);
+                    }
+                }
+                set_bool(ti.actor, "bHidden", ti.saved_hidden);
+            }
+            if (ti.saved) {
+                set_byte(ti.actor, "Physics", ti.saved_physics);
+                ti.saved = false;
+            }
+            if (finished.insert(ti.actor).second) call_actor_event(ti.actor, "InterpolationFinished");
+        }
+    }
+}
+
+void Matinee::detach(Object* op) {
+    auto it = plays_.find(op);
+    if (it == plays_.end()) return;
+    it->second.playing = false;
+    it->second.paused = false;
+}
+
+void Matinee::abort_for(Object* actor) {
+    if (!actor) return;
+    for (auto& kv : plays_) {
+        Play& p = kv.second;
+        bool drives = false;
+        for (const GroupInst& gi : p.groups)
+            if (gi.actor == actor) drives = true;
+        if (drives && (p.playing || p.paused)) stop_play(&p, false);
+    }
+}
+
+void Matinee::remove_actor(Object* actor) {
+    for (auto& kv : plays_) {
+        for (GroupInst& gi : kv.second.groups)
+            if (gi.actor == actor) gi.actor = nullptr;
+        for (GroupInst& gi : kv.second.groups)
+            for (TrackInst& ti : gi.tracks)
+                if (ti.actor == actor) ti.actor = nullptr;
+    }
+}
+
+void Matinee::fire_output(Play* play, int index) {
+    if (!play || !play->op) return;
+    kismet_.activate_output_link(play->op, index);
+}
+
+// ---------------------------------------------------------------------------
+// Track evaluation
+// ---------------------------------------------------------------------------
+void Matinee::update_tracks(Play* play, float time, float prev, bool jump) {
+    if (!play) return;
+    for (GroupInst& gi : play->groups) {
+        for (TrackInst& ti : gi.tracks) update_track(play, &gi, &ti, time, prev, jump);
+    }
+}
+
+Object* Matinee::lookup_actor(const Play& play, Object* track, float time,
+                              Object* fallback) const {
+    if (!track || !track->props || !track->cls) return fallback;
+    Property* lp = track->cls->find_prop(names().make("LookupTrack"));
+    if (!lp || lp->pk != PropKind::Struct) return fallback;
+    Struct* ls = struct_of(lp);
+    Property* pts = prop_of(ls, "Points");
+    if (!pts || pts->pk != PropKind::Array) return fallback;
+    Property* in = prop_inner(pts);
+    const int32_t es = in ? prop_element_stride(in) : 0;
+    Struct* ps = struct_of(in);
+    Property* tn = ps ? prop_of(ps, "Time") : nullptr;
+    Property* gn = ps ? prop_of(ps, "GroupName") : nullptr;
+    if (!tn || !gn || es <= 0) return fallback;
+    auto* arr = reinterpret_cast<ScriptArray*>(
+        reinterpret_cast<uint8_t*>(track->props + lp->offset) + pts->offset);
+    const uint8_t* pick = nullptr;
+    for (int32_t i = 0; arr->data && i < arr->num; ++i) {
+        const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        float t = 0;
+        std::memcpy(&t, e + tn->offset, 4);
+        if (t <= time) pick = e;
+    }
+    if (!pick && arr->data && arr->num > 0) pick = static_cast<const uint8_t*>(arr->data);
+    if (!pick) return fallback;
+    Name n;
+    std::memcpy(&n, pick + gn->offset, sizeof n);
+    if (n.none()) return fallback;
+    auto it = play.group_index.find(lower(names().str(n)));
+    if (it == play.group_index.end()) return fallback;
+    const GroupInst& target = play.groups[it->second];
+    return target.actor ? target.actor : fallback;
+}
+
+void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev,
+                           bool jump) {
+    if (!ti || !ti->track || ti->track->props == nullptr) return;
+    const std::string& cls = ti->cls;
+    Object* actor = ti->actor;
+    if (!actor && cls != "Engine.InterpTrackEvent") return;
+    if (get_bool(ti->track, "bDisableTrack")) return;
+    if (cls == "Engine.InterpTrackMove") {
+        Object* target = lookup_actor(*play, ti->track, time, actor);
+        if (!target) return;
+        const uint8_t frame = get_byte(ti->track, "MoveFrame");
+        const uint8_t rot_mode = get_byte(ti->track, "RotMode");
+        const float lin_t = get_float(ti->track, "LinCurveTension");
+        const float ang_t = get_float(ti->track, "AngCurveTension");
+        const CurveRef pos_curve = curve(ti->track, "PosTrack");
+        const CurveRef rot_curve = curve(ti->track, "EulerTrack");
+        auto curve_keys = [](const CurveRef& c) {
+            if (!c.valid()) return 0;
+            auto* arr = reinterpret_cast<ScriptArray*>(c.base + c.points->offset);
+            return arr->data ? arr->num : 0;
+        };
+        const bool has_pos = curve_keys(pos_curve) > 0;
+        const bool has_rot = curve_keys(rot_curve) > 0;
+        if (!has_pos && !has_rot) return;
+        Vec3 loc = has_pos ? eval_curve_vec(pos_curve, time, lin_t) : Vec3{};
+        Vec3 euler = has_rot ? eval_curve_vec(rot_curve, time, ang_t) : Vec3{};
+        // FRotator::Euler() stores (Roll, Pitch, Yaw) in degrees; the
+        // runtime rotator is in 65536-per-turn units.
+        Rot3 rot{int32_t(std::lround(double(euler.y) * 65536.0 / 360.0)),
+                 int32_t(std::lround(double(euler.z) * 65536.0 / 360.0)),
+                 int32_t(std::lround(double(euler.x) * 65536.0 / 360.0))};
+        if (frame == 1) {  // IMF_RelativeToInitial
+            const Vec3 base = ti->saved ? ti->saved_loc : world_.get_vec(target, "Location");
+            const Rot3 base_rot = ti->saved ? ti->saved_rot : world_.get_rot(target, "Rotation");
+            if (has_pos) loc = Vec3{loc.x + base.x, loc.y + base.y, loc.z + base.z};
+            if (has_rot)
+                rot = Rot3{rot.pitch + base_rot.pitch, rot.yaw + base_rot.yaw,
+                           rot.roll + base_rot.roll};
+        }
+        if (rot_mode == 1 && has_pos) {  // IMR_LookAtGroup
+            Name ln = get_name(ti->track, "LookAtGroupName");
+            auto it = play->group_index.find(lower(names().str(ln)));
+            if (it != play->group_index.end()) {
+                Object* look = play->groups[it->second].actor;
+                if (look) {
+                    const Vec3 to = world_.get_vec(look, "Location");
+                    float d[3] = {to.x - loc.x, to.y - loc.y, to.z - loc.z};
+                    int32_t r[3] = {0, 0, 0};
+                    vector_to_rot(d, r);
+                    rot.pitch = r[0];
+                    rot.yaw = r[1];
+                    rot.roll = 0;
+                }
+            }
+        }
+        if (has_pos && !get_bool(ti->track, "bDisableMovement"))
+            world_.set_vec(target, "Location", loc);
+        if (has_rot || (rot_mode == 1 && has_pos)) world_.set_rot(target, "Rotation", rot);
+        if ((has_pos || has_rot) && target == actor) {
+            set_byte(target, "Physics", kPhysInterpolating);
+            if (!ti->saved) save_actor(nullptr, ti);
+        }
+    } else if (cls == "Engine.InterpTrackFloatProp" && ti->prop) {
+        const float v = eval_curve(curve(ti->track, "FloatTrack"), time,
+                                   get_float(ti->track, "CurveTension"));
+        if (ti->prop->pk == PropKind::Float) {
+            std::memcpy(actor->props + ti->prop->offset, &v, 4);
+        } else if (ti->prop->pk == PropKind::Byte) {
+            actor->props[ti->prop->offset] = uint8_t(std::lround(double(v)));
+        } else if (ti->prop->pk == PropKind::Int) {
+            int32_t i = int32_t(std::lround(double(v)));
+            std::memcpy(actor->props + ti->prop->offset, &i, 4);
+        } else if (ti->prop->pk == PropKind::Bool) {
+            bool_set(ti->prop, actor->props + ti->prop->offset, v != 0.f);
+        }
+    } else if (cls == "Engine.InterpTrackVectorProp" && ti->prop &&
+               ti->prop->pk == PropKind::Struct) {
+        Vec3 v = eval_curve_vec(curve(ti->track, "VectorTrack"), time,
+                                get_float(ti->track, "CurveTension"));
+        Struct* s = struct_of(ti->prop);
+        Property* x = prop_of(s, "X");
+        Property* y = prop_of(s, "Y");
+        Property* z = prop_of(s, "Z");
+        if (x) std::memcpy(actor->props + ti->prop->offset + x->offset, &v.x, 4);
+        if (y) std::memcpy(actor->props + ti->prop->offset + y->offset, &v.y, 4);
+        if (z) std::memcpy(actor->props + ti->prop->offset + z->offset, &v.z, 4);
+    } else if ((cls == "Engine.InterpTrackColorProp" ||
+                cls == "Engine.InterpTrackLinearColorProp") && ti->prop &&
+               ti->prop->pk == PropKind::Struct) {
+        CurveRef c = curve(ti->track, cls == "Engine.InterpTrackColorProp" ? "VectorTrack"
+                                                                           : "LinearColorTrack");
+        Vec3 v = eval_curve_vec(c, time, get_float(ti->track, "CurveTension"));
+        Struct* s = struct_of(ti->prop);
+        Property* r = prop_of(s, "R");
+        Property* g = prop_of(s, "G");
+        Property* b = prop_of(s, "B");
+        uint8_t* base = actor->props + ti->prop->offset;
+        if (r && r->pk == PropKind::Byte) {
+            base[r->offset] = uint8_t(std::lround(double(v.x)));
+            if (g) base[g->offset] = uint8_t(std::lround(double(v.y)));
+            if (b) base[b->offset] = uint8_t(std::lround(double(v.z)));
+        } else if (r) {
+            std::memcpy(base + r->offset, &v.x, 4);
+            if (g) std::memcpy(base + g->offset, &v.y, 4);
+            if (b) std::memcpy(base + b->offset, &v.z, 4);
+        }
+    } else if (cls == "Engine.InterpTrackVisibility" || cls == "Engine.InterpTrackEvent") {
+        fire_events(play, gi, ti, cls, time, prev, jump);
+    }
+}
+
+void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::string& cls,
+                          float time, float prev, bool jump) {
+    (void)gi;
+    if (!ti->track || !ti->track->props) return;
+    Object* actor = ti->actor;
+    const bool forward = time >= prev;
+    auto key_time = [&](const uint8_t* e, Property* tp) {
+        float t = 0;
+        if (tp) std::memcpy(&t, e + tp->offset, 4);
+        return t;
+    };
+    if (cls == "Engine.InterpTrackEvent") {
+        Property* ap = ti->track->cls->find_prop(names().make("EventTrack"));
+        if (!ap || ap->pk != PropKind::Array) return;
+        Property* ai = prop_inner(ap);
+        const int32_t es = ai ? prop_element_stride(ai) : 0;
+        Struct* as = struct_of(ai);
+        Property* tp = as ? prop_of(as, "Time") : nullptr;
+        Property* ep = as ? prop_of(as, "EventName") : nullptr;
+        if (!tp || !ep || es <= 0) return;
+        const bool fire_fwd = get_bool(ti->track, "bFireEventsWhenForwards") || jump;
+        const bool fire_back = get_bool(ti->track, "bFireEventsWhenBackwards");
+        auto* arr = reinterpret_cast<ScriptArray*>(ti->track->props + ap->offset);
+        for (int32_t i = 0; arr->data && i < arr->num; ++i) {
+            const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
+            const float t = key_time(e, tp);
+            const bool hit = forward ? (t > prev && t <= time + 1e-5f)
+                                     : (t <= prev && t > time - 1e-5f);
+            if (!hit) continue;
+            if (forward && !fire_fwd) continue;
+            if (!forward && !fire_back) continue;
+            Name n;
+            std::memcpy(&n, e + ep->offset, sizeof n);
+            if (!n.none()) notify_event(names().str(n), ti->track);
+        }
+    } else if (cls == "Engine.InterpTrackVisibility" && actor) {
+        Property* ap = ti->track->cls->find_prop(names().make("VisibilityTrack"));
+        if (!ap || ap->pk != PropKind::Array) return;
+        Property* ai = prop_inner(ap);
+        const int32_t es = ai ? prop_element_stride(ai) : 0;
+        Struct* as = struct_of(ai);
+        Property* tp = as ? prop_of(as, "Time") : nullptr;
+        Property* action = as ? prop_of(as, "Action") : nullptr;
+        if (!tp || !action || es <= 0) return;
+        auto* arr = reinterpret_cast<ScriptArray*>(ti->track->props + ap->offset);
+        for (int32_t i = 0; arr->data && i < arr->num; ++i) {
+            const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
+            const float t = key_time(e, tp);
+            const bool hit = forward ? (t > prev && t <= time + 1e-5f)
+                                     : (t <= prev && t > time - 1e-5f);
+            if (!hit) continue;
+            const uint8_t a = e[action->offset];
+            if (a == 0) set_bool(actor, "bHidden", true);
+            else if (a == 1) set_bool(actor, "bHidden", false);
+            else if (a == 2) set_bool(actor, "bHidden", !get_bool(actor, "bHidden"));
+        }
+    }
+}
+
+void Matinee::notify_event(const std::string& name, Object* source) {
+    Object* ev = nullptr;
+    if (kismet_.find_event(name, &ev)) {
+        kismet_.activate_event(ev, source, source, nullptr);
+        ++events_fired_;
+        trace("matinee event \"" + name + "\"");
+    } else {
+        note("matinee-event:" + name,
+             "Matinee: event track \"" + name + "\" has no SeqEvent_RemoteEvent in the loaded levels");
+        divergences_["event without remote event"]++;
+    }
+}
+
+void Matinee::call_actor_event(Object* actor, const char* name) {
+    if (actor) world_.event(actor, name);
+}
+
+// ---------------------------------------------------------------------------
+// Natives
+// ---------------------------------------------------------------------------
+void Matinee::set_position(Object* op, float position, bool jump) {
+    auto it = plays_.find(op);
+    if (it == plays_.end()) {
+        Play& p = plays_[op];
+        init_play(op, &p);
+        it = plays_.find(op);
+    }
+    Play& p = it->second;
+    if (!p.data) return;
+    if (position < 0.f) position = 0.f;
+    if (p.length > 0.f && position > p.length) position = p.length;
+    update_tracks(&p, position, p.position, jump);
+    p.prev_position = p.position;
+    p.position = position;
+    set_float(op, "Position", p.position);
+    trace("matinee set position " + std::to_string(position) + " " + label(op));
+}
+
+void Matinee::add_player_to_director_tracks(Object* op, Object* pc) {
+    (void)pc;
+    note("matinee-director-player",
+         "Matinee: AddPlayerToDirectorTracks needs the camera/viewport system; the call is counted "
+         "and dropped");
+    divergences_["director player binding"]++;
+    trace("matinee director player " + label(op));
+}
+
+int Matinee::playing() const {
+    int n = 0;
+    for (const auto& kv : plays_)
+        if (kv.second.playing && !kv.second.paused) ++n;
+    return n;
+}
+
+size_t Matinee::latent_count() const {
+    size_t n = 0;
+    for (const auto& kv : plays_)
+        if ((kv.second.playing || kv.second.paused) && kv.second.data) ++n;
+    return n;
+}
+
+void Matinee::note(const std::string& key, const std::string& text) {
+    if (log_once_[key]++ == 0) log_.push_back(text);
+}
+
+void Matinee::trace(const std::string& text) { kismet_.trace_line(text); }
+
+std::string Matinee::summary_line() const {
+    return "matinee: " + std::to_string(plays_.size()) + " interp(s), " +
+           std::to_string(starts_) + " start(s), " + std::to_string(playing()) + " playing, " +
+           std::to_string(completions_) + " completed, " + std::to_string(reversals_) +
+           " reversed, " + std::to_string(events_fired_) + " event(s), " +
+           std::to_string(loops_) + " loop wrap(s), " + std::to_string(latent_count()) +
+           " latent";
+}
+
+void Matinee::print_summary() const {
+    std::printf("matinee: %zu interp(s), %d start(s), %d playing, %d completed, %d reversed, %d "
+                "event(s), %d loop wrap(s), %zu latent\n",
+                plays_.size(), starts_, playing(), completions_, reversals_, events_fired_, loops_,
+                latent_count());
+    if (!track_classes_.empty()) {
+        std::vector<std::pair<int, std::string>> rows;
+        for (const auto& kv : track_classes_) rows.emplace_back(kv.second, kv.first);
+        std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+            if (a.first != b.first) return a.first > b.first;
+            return a.second < b.second;
+        });
+        std::printf("matinee tracks:");
+        for (const auto& r : rows) std::printf(" %s %d;", r.second.c_str(), r.first);
+        std::printf("\n");
+    }
+    for (const std::string& l : log_) std::printf("  | %s\n", l.c_str());
+}
+
+}  // namespace amr

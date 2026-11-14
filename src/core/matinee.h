@@ -1,0 +1,181 @@
+// Matinee: the SeqAct_Interp actions and the InterpData tracks they play.
+// Behaviour follows UE3's USeqAct_Interp / UInterpData / UInterpGroup /
+// UInterpTrack* as the game's cooked classes expose them (docs/MATINEE.md
+// records the evidence, the supported tracks and the divergences).
+#pragma once
+
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "vm.h"
+
+namespace amr {
+
+class Kismet;
+class World;
+
+class Matinee {
+public:
+    Matinee(Linker& lk, Vm& vm, World& world, Kismet& kismet);
+    ~Matinee();
+
+    // Kismet activation hook. `input` is the SeqAct_Interp input link index:
+    // 0 Play, 1 Reverse, 2 Stop, 3 Pause, 4 Change Dir, 5 BlendOut, 6 BlendIn.
+    void activate(Object* op, int input);
+    // One world tick. Returns true when the action has completed or stopped
+    // (the completion output, if any, has been fired before returning).
+    bool update(Object* op, float dt);
+    // True while the action is in a state that should stay on the sequence's
+    // latent list (playing or paused).
+    bool wants_update(Object* op) const;
+    // Kismet removed the op from its latent list (FinishSequence, abort).
+    void detach(Object* op);
+    void abort_for(Object* actor);
+    void remove_actor(Object* actor);
+
+    // Engine.SeqAct_Interp natives.
+    void set_position(Object* op, float position, bool jump);
+    void stop_input(Object* op);
+    void add_player_to_director_tracks(Object* op, Object* pc);
+
+    // A missing InterpData drops the action; the caller logs and completes it.
+    bool has_data(Object* op) const;
+
+    // Curve evaluation over the real InterpCurve structs. Public for the unit
+    // tests (docs/MATINEE.md describes the point modes).
+    float eval_float_curve(Object* owner, const char* struct_prop, float in_val) const;
+    Vec3 eval_vector_curve(Object* owner, const char* struct_prop, float in_val) const;
+
+    // Inventory/report counters.
+    size_t tracked() const { return plays_.size(); }
+    int starts() const { return starts_; }
+    int completions() const { return completions_; }
+    int reversals() const { return reversals_; }
+    int matinee_events() const { return events_fired_; }
+    int playing() const;
+    size_t latent_count() const;
+    void print_summary() const;
+    // One line for the host and Vita logs (no %zu; newlib prints it literally).
+    std::string summary_line() const;
+    const std::map<std::string, int>& track_classes() const { return track_classes_; }
+    const std::vector<std::string>& log() const { return log_; }
+
+private:
+    struct CurveRef {
+        uint8_t* base = nullptr;      // first byte of the InterpCurve struct
+        Property* points = nullptr;   // ArrayProperty of InterpCurvePoint*
+        Property* inner = nullptr;    // element property
+        Struct* point = nullptr;      // element struct
+        Property* in = nullptr;
+        Property* out = nullptr;
+        Property* arrive = nullptr;
+        Property* leave = nullptr;
+        Property* mode = nullptr;
+        Property* out_x = nullptr;
+        Property* out_y = nullptr;
+        Property* out_z = nullptr;
+        Property* out_w = nullptr;
+        int32_t stride = 0;
+        bool valid() const { return points && point && in && out && stride > 0; }
+    };
+
+    struct TrackInst {
+        Object* track = nullptr;
+        Object* actor = nullptr;
+        std::string cls;
+        std::string prop_name;
+        Property* prop = nullptr;
+        // Saved actor state (restored on Stop; physics always restored).
+        bool saved = false;
+        Vec3 saved_loc{};
+        Rot3 saved_rot{};
+        uint8_t saved_physics = 0;
+        bool saved_hidden = false;
+        bool saved_visible = false;
+        // Per-track property backup.
+        bool prop_saved = false;
+        float saved_float = 0.f;
+        Vec3 saved_vec{};
+        // Cursor for event/visibility/toggle keys.
+        float last_time = 0.f;
+    };
+
+    struct GroupInst {
+        Object* group = nullptr;
+        std::string name;
+        bool director = false;
+        Object* actor = nullptr;
+        std::vector<TrackInst> tracks;
+    };
+
+    struct Play {
+        Object* op = nullptr;
+        Object* data = nullptr;
+        float length = 0.f;
+        float position = 0.f;
+        float prev_position = 0.f;
+        bool playing = false;
+        bool paused = false;
+        bool reverse = false;
+        bool looping = false;
+        bool initialized = false;
+        bool finished = false;
+        std::vector<GroupInst> groups;
+        std::map<std::string, size_t> group_index;
+    };
+
+    // Data, groups and track discovery.
+    Object* resolve_data(Object* op) const;
+    void bind_group_actors(Object* op, Object* data, Play* play) const;
+    void init_play(Object* op, Play* play);
+    float compute_length(Object* data) const;
+    void save_actor(GroupInst* gi, TrackInst* ti);
+    void save_track_property(TrackInst* ti);
+
+    // Playback.
+    void stop_play(Play* play, bool restore);
+    void terminate(Play* play, bool restore);
+    void fire_output(Play* play, int index);
+    void update_tracks(Play* play, float time, float prev, bool jump);
+    void update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump);
+    void fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::string& track_cls,
+                     float time, float prev, bool jump);
+    void notify_event(const std::string& name, Object* source);
+
+    // Track helpers.
+    CurveRef curve(Object* owner, const char* struct_prop) const;
+    float eval_curve(const CurveRef& c, float in_val, float tension) const;
+    Vec3 eval_curve_vec(const CurveRef& c, float in_val, float tension) const;
+    Object* lookup_actor(const Play& play, Object* track, float time, Object* fallback) const;
+    void set_actor_transform(Object* actor, const Vec3& loc, const Rot3& rot);
+    void call_actor_event(Object* actor, const char* name);
+
+    void note(const std::string& key, const std::string& text);
+    void trace(const std::string& text);
+    void count_track(const std::string& cls);
+
+    Linker& lk_;
+    Vm& vm_;
+    World& world_;
+    Kismet& kismet_;
+
+    Class* interp_class_ = nullptr;
+    Class* data_class_ = nullptr;
+    Class* group_class_ = nullptr;
+    Class* group_director_class_ = nullptr;
+
+    std::map<Object*, Play> plays_;
+    std::map<std::string, int> log_once_;
+    std::map<std::string, int> divergences_;
+    std::map<std::string, int> track_classes_;
+    std::vector<std::string> log_;
+    int starts_ = 0;
+    int completions_ = 0;
+    int reversals_ = 0;
+    int events_fired_ = 0;
+    int loops_ = 0;
+};
+
+}  // namespace amr

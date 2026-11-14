@@ -5,6 +5,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -14,6 +15,7 @@
 namespace amr {
 
 class World;
+class Matinee;
 
 class Kismet {
 public:
@@ -64,6 +66,10 @@ public:
     void abort_for(Object* actor);
     void update_players_list(Object* var);
     Object* root_sequence() const { return roots_.empty() ? nullptr : roots_.front(); }
+    Matinee* matinee() const { return matinee_.get(); }
+    // One trace line (Matinee and the Kismet hooks share the --kismet-trace
+    // buffer; the frame prefix is added by trace()).
+    void trace_line(const std::string& text) { trace(text); }
 
     const std::vector<Object*>& sequences() const { return sequences_; }
     const std::vector<Object*>& events() const { return events_; }
@@ -160,8 +166,10 @@ private:
     Class* seq_var_object_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
     Class* latent_class_ = nullptr;
+    Class* interp_class_ = nullptr;
 
     OpNames n_;
+    std::unique_ptr<Matinee> matinee_;
 
     std::vector<Object*> sequences_;
     std::vector<Object*> roots_;
@@ -194,5 +202,7 @@ void kismet_level_start();
 // Called at the end of World::tick (one call line).
 void kismet_tick(float dt);
 void kismet_print_summary();
+// One-line Matinee counts for the shared scenario log (host and Vita).
+std::string kismet_matinee_report();
 
 }  // namespace amr
