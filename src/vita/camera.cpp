@@ -61,6 +61,29 @@ void camera_move(Camera* camera, float forward, float strafe, float up, float dt
     camera->z += (fz * forward + up) * step;
 }
 
+Vec3 camera_offset_position(const Vec3& pivot, float yaw, float pitch, float back, float right,
+                            float up) {
+    const float cp = std::cos(pitch);
+    const float sp = std::sin(pitch);
+    const float cy = std::cos(yaw);
+    const float sy = std::sin(yaw);
+    const float fx = cy * cp, fy = sy * cp, fz = sp;
+    const float rx = -sy, ry = cy;
+    const float ux = fy * 0.0f - fz * ry;  // cross(forward, right), right has z = 0
+    const float uy = fz * rx - fx * 0.0f;
+    const float uz = fx * ry - fy * rx;
+    return Vec3{pivot.x - fx * back + rx * right + ux * up,
+                pivot.y - fy * back + ry * right + uy * up,
+                pivot.z - fz * back + uz * up};
+}
+
+float camera_vertical_fov(float horizontal_degrees, float aspect) {
+    const float kPi = 3.14159265358979323846f;
+    if (!(aspect > 0.0f)) return 60.0f * kPi / 180.0f;
+    const float half_h = horizontal_degrees * 0.5f * kPi / 180.0f;
+    return 2.0f * std::atan(std::tan(half_h) / aspect);
+}
+
 void camera_view_projection(const Camera& camera, float aspect, float out[16]) {
     const float cp = std::cos(camera.pitch);
     const float sp = std::sin(camera.pitch);

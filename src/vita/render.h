@@ -17,6 +17,7 @@
 #include <psp2/gxm.h>
 #include <psp2/kernel/sysmem.h>
 
+#include "vita/alice_file.h"
 #include "vita/camera.h"
 #include "vita/scene_file.h"
 
@@ -46,6 +47,18 @@ public:
 
     bool init(int width, int height, LogFn log);
     bool upload_scene(const SceneData& scene, const std::string& texture_dir, LogFn log);
+    // Uploads Alice's index buffer, material sections and the three .vtex
+    // textures, and allocates the dynamic vertex buffer the game loop skins
+    // into every frame. `texture_dir` holds "<name>.vtex" files.
+    bool upload_character(const AliceMesh& mesh, const std::string& texture_dir, LogFn log);
+    // The GXM-visible 4,757 x 24 B vertex buffer to write the skinned vertices
+    // into (AliceDrawVertex layout). Null before upload_character.
+    AliceDrawVertex* character_vertices();
+    size_t character_vertex_capacity() const { return character_vertex_count_; }
+    void set_character_visible(bool visible) { character_visible_ = visible; }
+    // Waits for the previous frame's display and GPU before the caller times
+    // its own submit; draw_frame then skips its own wait this frame.
+    void wait_previous_frame();
     void draw_frame(const Camera& camera, const char* overlay_text);
     void shutdown();
 
@@ -138,6 +151,20 @@ private:
     std::vector<SceneMaterial> scene_materials_;
     SceGxmTexture white_texture_{};
     void* white_data_ = nullptr;
+
+    // Alice: a static index buffer, a per-frame CPU-skinned vertex buffer and
+    // the three material textures in their own CDRAM block.
+    MemBlock character_mem_;
+    MemBlock character_tex_mem_;
+    void* character_vertex_base_ = nullptr;
+    uint16_t* character_index_base_ = nullptr;
+    size_t character_vertex_count_ = 0;
+    std::vector<AliceSection> character_sections_;
+    std::vector<AliceMaterial> character_materials_;
+    std::vector<Texture> character_textures_;
+    std::vector<int> character_material_texture_;
+    bool character_visible_ = false;
+    bool waited_previous_frame_ = false;
 
     MemBlock ui_mem_;
     SceGxmTexture font_texture_{};

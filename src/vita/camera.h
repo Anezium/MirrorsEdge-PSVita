@@ -10,6 +10,8 @@
 //    maps it to the depth surface.
 #pragma once
 
+#include "core/vm.h"
+
 namespace amr {
 namespace vita {
 
@@ -40,6 +42,17 @@ void camera_move(Camera* camera, float forward, float strafe, float up, float dt
 
 // Row-major 4x4 world * view * projection for a viewport aspect ratio.
 void camera_view_projection(const Camera& camera, float aspect, float out[16]);
+
+// Third-person follow helpers (game mode). The view basis is the camera's, but
+// `back`, `right`, `up` are applied in camera space: the camera sits `back`
+// behind the pivot, `right` to its right and `up` above it, and looks along the
+// same yaw/pitch. Offsets come from the pawn's camera preset (ViewOffset).
+Vec3 camera_offset_position(const Vec3& pivot, float yaw, float pitch, float back, float right,
+                            float up);
+
+// The game's DefaultFOV is horizontal; GXM's projection takes a vertical FOV.
+// Returns the vertical angle in radians for a viewport aspect ratio.
+float camera_vertical_fov(float horizontal_degrees, float aspect);
 
 }  // namespace vita
 }  // namespace amr
