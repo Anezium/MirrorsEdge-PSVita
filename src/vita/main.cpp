@@ -202,6 +202,9 @@ void log_perf_report() {
              static_cast<unsigned long long>(amr::perf::alloc_calls),
              static_cast<unsigned long long>(amr::perf::alloc_bytes),
              static_cast<unsigned long long>(amr::perf::now_calls));
+    log_line("perf world allocations %llu calls %llu bytes (world ticks only, mix excluded)",
+             static_cast<unsigned long long>(amr::perf::tick_alloc_calls),
+             static_cast<unsigned long long>(amr::perf::tick_alloc_bytes));
     std::vector<const amr::perf::NativeRow*> sorted;
     for (const amr::perf::NativeRow& r : amr::perf::natives) sorted.push_back(&r);
     std::sort(sorted.begin(), sorted.end(), [](const amr::perf::NativeRow* a,

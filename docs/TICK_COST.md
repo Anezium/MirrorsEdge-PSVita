@@ -1,0 +1,66 @@
+# Tick-cost investigation
+
+`amr_tick_cost_probe` is a host-only executable (macOS/Linux) over the same
+`Scenario` as `amr_world`. It counts C++ `new` calls and requested bytes only
+between each frame's begin/end hooks. This includes `World::tick`, audio tick
+(silent by default), and Scenario's timing-vector bookkeeping. It does not
+interpose `malloc`, `calloc`, aligned `new`, or the platform allocator itself.
+It leaves input/route work before the begin hook and startup outside the count.
+
+```
+cmake -S . -B build/tick-cost -DCMAKE_BUILD_TYPE=Release
+cmake --build build/tick-cost --target amr_tick_cost_probe
+build/tick-cost/amr_tick_cost_probe /absolute/packages --ticks 900 \
+  --route chapter1_progress
+build/tick-cost/amr_tick_cost_probe /absolute/packages --ticks 900 \
+  --route chapter1_progress --stacks
+build/tick-cost/amr_tick_cost_probe /absolute/packages --ticks 900 \
+  --route chapter1_progress --profile
+```
+
+`--level` (repeatable), `--start`, and `--coalesced` match the Scenario options.
+The default audio options register the runtime without loading audio assets;
+use `amr_world` for measurements with audio. The probe suppresses Scenario text
+and reports tick percentiles, script steps and allocation counts. Each run must
+be a separate process because several native subsystems have process lifetime.
+
+`--stacks` records bounded allocation stacks in a fixed table and prints its 25
+largest entries. A nonzero `dropped` means the table saturated. Stack unwinding
+is deliberately expensive: never use that run's timings as performance proof.
+Symbols depend on the host executable's symbol visibility. The `bytes` number
+is allocation traffic, not live heap or an arena-size requirement.
+
+`--profile` activates the existing category/native clocks only during ticks.
+Its timing overhead is substantial; use it for call/work counts and broad
+attribution, never as a substitute for an uninstrumented timing pair. Counts
+of cache misses that reach `find_prop` can vary with ASLR and address-based
+cache collisions. Script steps and helper entry counts are better controls.
+
+On Vita, `profile 1` additionally reports:
+
+- `actor trace`: inclusive time in the actor pass, separate from `trace body`
+  (geometry), with native argument evaluation outside both scopes.
+- `trace candidate`: exact actors visited by the single-hit actor Trace loop.
+- `actor shape`: all calls to the shared actor-shape reader.
+- `perf world allocations`: C++ allocations inside `World::tick`, excluding
+  startup and `audio_tick`. Existing `perf allocations` remains lifetime total.
+
+These are opt-in software counters, not retired instructions, cache misses or
+PMU cycles. A9 PMU user access requires privileged enablement; the user VitaSDK
+API does not establish it. No unconditional CP15 probe is installed.
+
+The collision optimization binds immutable class property pointers and ancestry
+tests. A small direct-mapped front cache avoids most pointer-map divisions on
+ARM. It always checks the complete class pointer and uses an owning map on a
+miss. Reset clears all three cache layers. Missing fields are cached too.
+Values are never cached: flags, component pointers, locations and primitive
+sizes remain live between queries. Actor order, query eligibility, volume-shape
+caching, trace ties and collision arithmetic retain their previous semantics.
+
+For A9 analysis, cross-build with the real VitaSDK and inspect `.obj` files
+using `arm-vita-eabi-objdump -drC` / `arm-vita-eabi-nm -S -C`. Static code size
+and load/call sites are direct evidence about generated code; they do not
+measure executed instructions, cache misses or the console's timing. In
+particular Cortex-A9 is an out-of-order core, despite the older performance
+document's in-order description. The newlib/libstdc++ ABI also differs from
+the host's libc++; a host allocation count cannot be assumed equal on Vita.

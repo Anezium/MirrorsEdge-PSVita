@@ -41,6 +41,9 @@ namespace perf {
     X(PhysWalk, "walk/fall")       \
     X(Rotate, "desired rotation")  \
     X(TraceBody, "trace body")     \
+    X(ActorTrace, "actor trace")   \
+    X(TraceCandidate, "trace candidate") \
+    X(ActorShape, "actor shape")   \
     X(Load, "package load")        \
     X(Link, "link")                \
     X(Instantiate, "instantiate")  \
@@ -68,6 +71,9 @@ inline bool on = false;
 inline Row rows[kCategoryCount];
 inline uint64_t alloc_calls = 0;
 inline uint64_t alloc_bytes = 0;
+// Tick-only C++ allocations; lifetime alloc_* also includes startup and mixing.
+inline uint64_t tick_alloc_calls = 0;
+inline uint64_t tick_alloc_bytes = 0;
 inline uint64_t now_calls = 0;  // clock reads, to price the instrumentation itself
 
 inline uint64_t now_us() {
@@ -87,9 +93,18 @@ inline void add_us(Category c, uint64_t us) {
 struct Zone {
     Category c;
     uint64_t t0;
-    explicit Zone(Category cat) : c(cat), t0(on ? now_us() : 0) {}
+    uint64_t a0, b0;
+    explicit Zone(Category cat) : c(cat), t0(on ? now_us() : 0),
+        a0(on && cat == kTick ? alloc_calls : 0),
+        b0(on && cat == kTick ? alloc_bytes : 0) {}
     ~Zone() {
-        if (on) add_us(c, now_us() - t0);
+        if (on) {
+            add_us(c, now_us() - t0);
+            if (c == kTick) {
+                tick_alloc_calls += alloc_calls - a0;
+                tick_alloc_bytes += alloc_bytes - b0;
+            }
+        }
     }
 };
 
@@ -133,6 +148,7 @@ inline void reset() {
     native_slot.clear();
     native_stack.clear();
     alloc_calls = alloc_bytes = now_calls = 0;
+    tick_alloc_calls = tick_alloc_bytes = 0;
 }
 
 // Times one script-function or native call and records its self time (nested

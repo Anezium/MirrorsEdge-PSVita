@@ -575,3 +575,42 @@ TEST(actor_blocking_sweep_stops_the_pawn_move) {
     CHECK(!actor_blocking_sweep(*f.world, pawn, Vec3{0.f, 0.f, 78.f}, Vec3{400.f, 0.f, 78.f},
                                 34.f, 78.f, &hit));
 }
+
+TEST(actor_collision_bound_fields_observe_live_mutations) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.by_name("ThePawn");
+    Object* blocker = f.by_name("blocker");
+    CHECK(pawn && blocker);
+    if (!pawn || !blocker) return;
+    Object* cylinder = f.component(blocker, 34.f, 78.f);
+    put_vec(blocker, "Location", Vec3{200.f, 0.f, 78.f});
+    put_bool(blocker, "bCollideActors", true);
+    put_bool(blocker, "bBlockActors", true);
+    CollisionHit h;
+    auto trace = [&](bool blocking) {
+        return actor_trace(*f.world, pawn, Vec3{0.f, 0.f, 78.f},
+                           Vec3{400.f, 0.f, 78.f}, Vec3{}, blocking, &h);
+    };
+    CHECK(trace(true)); // Warm class/field bindings before any mutation.
+    put_bool(blocker, "bCollideActors", false);
+    CHECK(!trace(false));
+    put_bool(blocker, "bCollideActors", true);
+    put_bool(blocker, "bBlockActors", false);
+    CHECK(!trace(true));
+    CHECK(trace(false));
+    put_float(cylinder, "CollisionRadius", 60.f);
+    CHECK(trace(false));
+    CHECK_NEAR(h.time, 140. / 400., 1e-5);
+    put_vec(blocker, "Location", Vec3{300.f, 0.f, 78.f});
+    CHECK(trace(false));
+    CHECK_NEAR(h.time, 240. / 400., 1e-5);
+    f.component(blocker, 10.f, 78.f); // Replace the component after binding.
+    CHECK(trace(false));
+    CHECK_NEAR(h.time, 290. / 400., 1e-5);
+    actor_collision_reset();
+    actor_collision_bind(f.lk);
+    CHECK(trace(false));
+    CHECK_NEAR(h.time, 290. / 400., 1e-5);
+}
