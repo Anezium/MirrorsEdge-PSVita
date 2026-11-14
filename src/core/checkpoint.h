@@ -1,0 +1,83 @@
+// The chapter 1 checkpoint: the engine state a new game restores after the
+// intro. The real game saves an AliceGame.AliceCheckpoint object
+// (`CheckpointLocation`, `LevelRecords`, `ActorRecords`, `KismetData`) through
+// the native `AliceGameEngine.SaveCheckpoint` path; on the title menu's
+// Continue, `AliceGameInfo.LoadLastCheckpointFromTitleMenu` and the engine's
+// `LoadCheckpoint` apply the actor records and the per-level streaming flags.
+//
+// The measured record is in docs/GROUND_TRUTH.md; the raw file is
+// ../amr-data/ground-truth/run2/userdata/.../Alice2Checkpoint.sav. This file
+// holds the subset the runtime needs: where the checkpoint stands and which
+// streaming levels are loaded/visible. It is data, not a heuristic: the save
+// stores bShouldBeLoaded/bShouldBeVisible for all 34 streaming levels, and the
+// 15 true entries are listed below.
+//
+// The checkpoint action in the cooked script is a thin caller:
+// AliceGame.SeqAct_Checkpoint.Activated calls WorldInfo.Game.SaveCheckpoint or
+// LoadCheckpoint; the native side does the teleport (the action's
+// TeleportTargetPlayer/ShouldTeleport fields select a target). The saved actor
+// record for AlicePlayerController_1 is exactly the PathNode_9 location.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "vm.h"
+
+namespace amr {
+
+struct Object;
+class Streaming;
+class World;
+
+struct CheckpointLevel {
+    const char* package;
+    bool load;
+    bool visible;
+};
+
+struct ChapterCheckpoint {
+    const char* map;         // the persistent level the record belongs to
+    const char* start_node;  // the navigation point the saved player stands on
+    Vec3 location;           // the saved player position (record + capsule offset)
+    int32_t yaw;             // the saved controller yaw
+    float capsule_offset;    // player centre above the node (28 units)
+    std::vector<CheckpointLevel> levels;  // the true streaming flags
+};
+
+// The chapter 1 record from Alice2Checkpoint.sav (see docs/GROUND_TRUTH.md).
+const ChapterCheckpoint& chapter1_checkpoint();
+
+// The state the scenario keeps between the pre-frame setup and the pawn spawn.
+struct CheckpointStart {
+    bool prepared = false;
+    std::string map;
+    std::string node_name;
+    Object* node = nullptr;
+    Vec3 node_location{0.f, 0.f, 0.f};
+    Rot3 node_rotation{0, 0, 0};
+    Vec3 location{0.f, 0.f, 0.f};  // saved player position
+    int32_t yaw = 0;
+};
+
+// Finds the checkpoint's start node in the adopted persistent level. False when
+// the map is not the chapter 1 map or the node is missing; *why says which.
+bool checkpoint_find(World& world, const ChapterCheckpoint& record, CheckpointStart* out,
+                     std::string* why);
+
+// Applies the checkpoint before the first frame: sets the streamer's start view
+// to the saved position (plus the pawn eye height) and requests every level the
+// save marks loaded/visible. `streaming` must be initialized and the checkpoint
+// start node must exist. The requests are not counted as Kismet requests.
+bool checkpoint_begin(World& world, Streaming& streaming, CheckpointStart* out, std::string* why);
+
+// The teleport the native LoadCheckpoint performs for the player: saved
+// location and rotation, zero velocity. The floor snap is left to the normal
+// pawn placement pass.
+bool checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* pawn,
+                           std::string* why);
+
+// The accepted --start / run.cfg values.
+bool checkpoint_start_mode(const std::string& start);
+
+}  // namespace amr

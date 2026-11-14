@@ -13,8 +13,9 @@ the behaviour (class fields, Kismet inputs, volume geometry).
 
 `WorldInfo_4` (the `Chapter1_L1_P` persistent level) holds 34 `Engine.LevelStreamingKismet`
 objects. Every one has `bShouldBeLoaded=false` and `bShouldBeVisible=false` in
-the cooked package: the starting state comes from volumes or Kismet, not from
-per-level flags. The class has no `bInitiallyLoaded`/`bInitiallyVisible` fields
+the cooked package: the starting state comes from volumes, Kismet or the
+checkpoint save (see "The chapter 1 checkpoint set" below), not from per-level
+flags. The class has no `bInitiallyLoaded`/`bInitiallyVisible` fields
 in this build.
 
 | Package | Streaming object | Volumes | Actors | First request |
@@ -22,7 +23,7 @@ in this build.
 | `Chapter1_L1_Minge_World` | `LevelStreamingKismet_11` | `_2` | 12 | volume `_2` |
 | `Chapter1_L1_Cin_114` | `LevelStreamingKismet_16` | `_14` | 16 | volume `_14` |
 | `Chapter1_L1_Doctor_Ext` | `LevelStreamingKismet_3` | `_3` | 3 | volume `_3` |
-| `Chapter1_L1_Doctor_Office` | `LevelStreamingKismet_15` | `_13` | 7 | volume `_13` |
+| `Chapter1_L1_Doctor_Office` | `LevelStreamingKismet_15` | `_13` | 7 | none at this checkpoint (save flags 0/0) |
 | `Chapter1_L1_LSP_DocUp` | `LevelStreamingKismet_20` | `_18`,`_19` | 20 | volume `_18` |
 | `Chapter1_L1_Doctor_Ins` | `LevelStreamingKismet_4` | `_4` | 56 | map load (initial) |
 | `Chapter1_L1_LSP_DocLow` | `LevelStreamingKismet_21` | `_16` | 10 | volume `_16` |
@@ -33,7 +34,7 @@ in this build.
 | `Chapter1_L1_LSP_Market` | `LevelStreamingKismet_23` | `_21` | 63 | volume `_21` |
 | `Chapter1_L1_Minge_02` | `LevelStreamingKismet_5` | `_6` | 23 | volume `_6` |
 | `Chapter1_L1_Minge_03` | `LevelStreamingKismet_6` | `_7` | - | never in 900 frames |
-| `Chapter1_L1_LSP_Pubs` | `LevelStreamingKismet_24` | `_22` | - | never |
+| `Chapter1_L1_LSP_Pubs` | `LevelStreamingKismet_24` | `_22` | 50 | checkpoint flags (f56) |
 | `Chapter1_L1_Minge_04` | `LevelStreamingKismet_7` | `_9` | - | never |
 | `Chapter1_L1_Minge_04_S` | `LevelStreamingKismet_27` | `_9` | - | never |
 | `Chapter1_L1_Minge_05` | `LevelStreamingKismet_8` | `_8` | - | never |
@@ -54,9 +55,10 @@ and `StreamingUsage` is 1 (`SVB_LoadingAndVisibility` from the game's
 `EStreamingVolumeUsage`) for all 24; `bDisabled=false`. The convex element's
 `FacePlaneData` is the half-space set used below (6 planes for a box, 8/14 for
 the two shaped volumes). Thirteen volumes contain the `PlayerStart` point
-`(36633, 2159, 116785.54)` and therefore request their levels at map load.
-`Volume_4` (the office) contains `Chapter1_L1_Doctor_Ins`, which the scenario
-already adopts as an initial level.
+`(36633, 2159, 116785.54)` and therefore request their levels at map load;
+twelve contain the checkpoint view at `PathNode_9` (all of those except
+`Volume_13`, the office). `LSP_Pubs`'s `Volume_22` contains neither point, so
+its load comes from the checkpoint's saved flag, not coverage.
 
 Sizes of the packages the run reads (uncompressed, `amr_unpack.py` output) and
 the actors they contribute:
@@ -66,7 +68,7 @@ the actors they contribute:
 | Chapter1_L1_Minge_World | 2,791,187 | 12 |
 | Chapter1_L1_Cin_114 | 3,186,896 | 16 |
 | Chapter1_L1_Doctor_Ext | 2,840,019 | 3 |
-| Chapter1_L1_Doctor_Office | 6,996,750 | 7 |
+| Chapter1_L1_Doctor_Office | 6,996,750 | 7 (not at this checkpoint) |
 | Chapter1_L1_LSP_DocUp | 2,521,474 | 20 |
 | Chapter1_L1_LSP_DocLow | 1,652,168 | 10 |
 | Chapter1_L1_Doctor_Ins2 | 13,061,788 | 55 |
@@ -75,12 +77,60 @@ the actors they contribute:
 | Chapter1_L1_Minge_01 | 17,263,775 | 49 |
 | Chapter1_L1_LSP_Market | 13,224,575 | 63 |
 | Chapter1_L1_Minge_02 | 17,917,698 | 23 |
+| Chapter1_L1_LSP_Pubs | 18,175,462 | 50 |
 | Chapter1_L1_Sound_01 | 3,687,391 | 85 |
 | Chapter1_L1_Music_01 | 2,924,837 | 2 |
-| **new in the first 900 frames** | **93,229,063** | **405** |
+| **streamed at the checkpoint** | **104,407,775** | **448** |
 
 `Chapter1_L1_Doctor_Ins` (12,036,821 B, 56 actors) is adopted with the map:
 its actors are already in the world before frame 0.
+
+## The chapter 1 checkpoint set (measured)
+
+The chapter start is a checkpoint restore, not a volume pass from `PlayerStart_0`.
+The game's `AliceGame.AliceCheckpoint` object (cooked class fields
+`CheckpointLocation`, `LevelRecords`, `ActorRecords`, `KismetData`) is saved by
+`AliceGameEngine.SaveCheckpoint` and applied by
+`AliceGameInfo.LoadLastCheckpointFromTitleMenu` + `AliceGameEngine.LoadCheckpoint`;
+`AliceGame.SeqAct_Checkpoint.Activated` is the script-side caller (it chooses
+`SaveCheckpoint`/`LoadCheckpoint`, and the action has
+`TeleportTargetPlayer`/`ShouldTeleport`). The run 2 save
+(`../amr-data/ground-truth/run2/userdata/.../Alice2Checkpoint.sav`, big-endian
+UE3 archive, header 49/0xF20F) contains:
+
+- the checkpoint record with the map `Chapter1_L1_P`, the saved player point
+  **(35915.6484, 1735.9916, 116781.9922)** and the actor record
+  `Chapter1_L1_P...AlicePlayerController_1` at
+  `(35914.898, 1736.097, 116753.992)` rotation `(0, -32768, 0)`, which is exactly
+  the live `PathNode_9` (persistent level, `(35914.898, 1736.097, 116753.992)`,
+  yaw -32768). The saved player point is the node plus the 28-unit capsule floor
+  offset (116753.992 + 28 = 116781.992). The node's cylinder is 50 units, so the
+  28 is the checkpoint's own player offset, not the node brush.
+- a 34-entry streaming table: one `bShouldBeLoaded`/`bShouldBeVisible` pair per
+  `WorldInfo.StreamingLevels` entry. Fifteen entries are `1/1`:
+  Minge_World, Cin_114, Doctor_Ext, LSP_DocUp, Doctor_Ins, LSP_DocLow,
+  Doctor_Ins2, Doctor_S, LSP_Road, Minge_01, LSP_Market, Minge_02, **LSP_Pubs**,
+  Sound_01, Music_01. `Doctor_Office` and `Minge_03` are `0/0`; the other 17
+  (four Minge_0x, LSP_Alley, Alley_01, three Cin, three Roof and the seven
+  `_PhysX` packages) are `0/0` too.
+
+This table is the measured game's set: `run3/files.log` opens exactly those 15
+levels (minus the map-adopted Doctor_Ins, which is one of the 15) in
+`StreamingLevels` order and never opens `Doctor_Office`. The `Lighting.xxx`
+open at 2358 ms is not a level: every level package imports the shared
+`Lighting` texture package (19 packages carry one exact `Lighting` import), the
+renderer's texture streamer requests it, and this cooked set has only
+`Lighting.tfc`, so the engine's `NtCreateFile` fails with `0xc000000f`
+(`STATUS_NO_SUCH_FILE`). It never becomes a `ULevelStreaming` or a `ULevel`.
+
+Why `LSP_Pubs` is in the set even though its only volume (`LevelStreamingVolume_22`)
+does not contain the checkpoint view: the save's per-level flag is the source of
+the request on a Continue. Volume coverage at the checkpoint point is 12 volumes
+(Doctor_Ins2, Cin_114, LSP_DocLow, LSP_DocUp, Minge_World, LSP_Road,
+LSP_Market, Doctor_S, Doctor_Ext, Doctor_Ins, Minge_01, Minge_02); at
+`PlayerStart` it is 13 (the same list plus `Doctor_Office`'s `Volume_13`).
+`Volume_22` (`LSP_Pubs`) contains neither point. So `Pubs` cannot come from
+volume coverage, and the game's own save flag is decisive.
 
 ## Package lifetime and memory
 
@@ -99,8 +149,10 @@ lifetime now follows the readers:
    the cooked tails.
 3. The scenario then calls `Streaming::release_package_bytes()` (Vita and
    `--release-packages`): bodies and files are freed for every linked package.
-   A level that loads later (Sound_01/Music_01 at frame 2) frees its bodies on
-   adoption and closes the file at once.
+   In the checkpoint start the streamed levels are linked in step 1 and their
+   actors are adopted later from the object graph, so the release does not
+   change the load order; a level adopted later never reads its package bytes
+   again.
 
 What stays resident is the object graph and property storage (the actors and
 their script values), the transcoded bytecode, the interned names, the path
@@ -148,38 +200,71 @@ move together.
    instantiates its exports. The level's actors are adopted through
    `World::adopt_streamed_level`; if this happens before `World::begin_play`
    they take part in the normal BeginPlay pass, otherwise each is routed
-   through PreBeginPlay/PostBeginPlay/SetInitialState immediately. The
-   starting volume loads happen before the scenario builds collision: the
-   trace world holds every loaded level (899,376 triangles), the movement world
-   keeps the startup set (113,764), as `docs/COLLISION.md` describes. No
-   per-level collision rebuild happens.
-3. **Volume coverage.** `Streaming::tick` reads the view location, tests the
+   through PreBeginPlay/PostBeginPlay/SetInitialState immediately.
+3. **Checkpoint start.** `src/core/checkpoint.{h,cpp}` holds the measured
+   chapter 1 record (map, `PathNode_9`, the saved position and yaw, and the 15
+   saved streaming flags). With `--start checkpoint` (the default) the scenario
+   calls `checkpoint_begin` before `Streaming::level_start`: it sets the
+   streamer's start view to the saved position (plus the pawn eye height) and
+   requests the saved levels with `Streaming::request(..., count=false)`.
+   `Streaming::set_deferred(true)` then makes `level_start` link every requested
+   package (so the collision build sees it) while the actors are adopted on the
+   queue schedule. `--start playerstart` keeps the old map start: the view is
+   `PlayerStart`, the 13 covering volumes request their levels, everything loads
+   on frame 0, and `Doctor_Office` is included.
+4. **Volume coverage.** `Streaming::tick` reads the view location, tests the
    local point against the baked convex half-spaces of every enabled volume,
    and applies `StreamingUsage` (0/1/3/4 request a load, 1/2 request
-   visibility). The world's `PlayerStart` is the view at map load; afterwards
-   the local player's `PlayerCamera.CameraCache.POV.Location`.
-4. **Kismet.** `SeqAct_MultiLevelStreaming`, `SeqAct_LevelStreaming` and
+   visibility). Before the local player exists the view is the checkpoint start
+   view (checkpoint mode) or `PlayerStart` (playerstart mode); afterwards the
+   local player's `PlayerCamera.CameraCache.POV.Location`.
+5. **Load timing.** `StreamingQueue` keeps one package in flight and services
+   the queue FIFO in `StreamingLevels` order. A request occupies
+   `1 + ceil(package_bytes / 4 MiB)` frames at 30 Hz
+   (`stream_load_frames`); the first job waits `kFirstStreamDelayFrames` (15
+   frames, the measured 490 ms between the persistent package and the first
+   sublevel). Completion adopts the level, applies its visibility and emits the
+   `stream fN ...` line. No wall clock is read.
+6. **Kismet.** `SeqAct_MultiLevelStreaming`, `SeqAct_LevelStreaming` and
    `SeqAct_WaitForLevelsVisible` are latent; they complete when their levels
    are loaded/visible and then fire `Finished`. A failed load logs once and
-   completes the action so the sequence cannot hang.
-5. **New sequences.** `Kismet::add_level_package` registers the sequences and
-   events of a level loaded after `Initialize` and fires its
+   completes the action so the sequence cannot hang. Sound_01/Music_01 are
+   already requested by the checkpoint flags and sit in the queue; the start
+   action's request at f1 does not duplicate them.
+7. **New sequences.** `Kismet::add_level_package` registers the sequences and
+   events of a level adopted after `Initialize` and fires its
    `SeqEvent_LevelLoaded` output 0. At map load the packages are already in the
    package scan, so `Kismet::level_start` covers them.
 
 Divergences (also in `docs/KNOWN_DIVERGENCES.md`):
 
-- **Synchronous load.** The host and the Vita load the whole package on the
-  request frame instead of the engine's async package streamer; there is no
-  `bShouldBlockOnLoad` difference and no loading-screen state. This is the
-  intended temporary host behaviour.
+- **Package bytes are read at the request frame in checkpoint mode.** The
+  collision build needs the streamed levels' cooked geometry before frame 0,
+  so `level_start` links all requested packages then; only the actors, the
+  visibility and the `stream` events follow the frame rule. In `playerstart`
+  mode the whole load is still synchronous on the request frame. No
+  `bShouldBlockOnLoad` difference and no loading-screen state is modelled.
+- **Doctor_Ins is map-adopted.** The game opens it at 691 ms in
+  `StreamingLevels` order; this runtime adopts it with the persistent level
+  (the `level actors 90` / movement-world set the whole collision design uses).
+  The other 14 saved levels follow the measured order, and its `stream f0` line
+  is the one ordering difference in the host log.
+- **BeginPlay is staged.** Because the streamed actors are not in the world at
+  `World::begin_play`, `BeginPlay on 100 actors` covers the persistent level and
+  Doctor_Ins; each streamed level's actors get their own
+  PreBeginPlay/PostBeginPlay/SetInitialState pass on their adoption frame
+  (`World::adopt_streamed_level`). The game routes the same events when
+  `ULevel::RouteBeginPlay` adds the sublevel.
+- **Lighting is not requested.** The renderer's shared `Lighting` texture
+  package is not a streaming level; this runtime has no texture streamer, so it
+  never opens the (missing) file. See the checkpoint section above.
 - **No unload.** The first 900 frames never need it. Leaving a volume hides a
   level (`bShouldBeVisible`/`bIsVisible` false), but the level's objects and
   actors stay resident; only the package bytes are released (see "Package
-  lifetime" below). `bIsRequestingUnloadAndRemoval` is never set.
+  lifetime" above). `bIsRequestingUnloadAndRemoval` is never set.
 - **Volume geometry** is the cooked convex element, not the BSP brush; the
   convex hull matches the boxes and wedges in this level (the point tests agree
-  with the 13 expected volumes).
+  with the 13 volumes at `PlayerStart` and 12 at the checkpoint).
 - **Component natives.** The streamed sublevels reach `Engine.SkeletalMeshComponent`,
   `Engine.Terrain` and `AliceGame.ContextActor` BeginPlay paths that the
   startup packages did not. `SaveAnimSets`, `SetSkeletalMesh`,
@@ -188,33 +273,36 @@ Divergences (also in `docs/KNOWN_DIVERGENCES.md`):
   registered in `streaming.cpp`: they consume their parameters, store the
   script-visible fields they can, and log once; there is no renderer, skeleton,
   terrain or audio device.
-- **Actor BeginPlay count.** `BeginPlay on N actors` becomes 424 instead of
-  100: the starting volumes add 324 actors before the pass (the two remaining
-  packages, Sound_01/Music_01, add 87 more at frame 2).
 
 ## Host result (900 frames)
 
-    ./build/host-n/amr_world ../amr-data/packages --ticks 900
+    ./build/host-ah/amr_world ../amr-data/packages --ticks 900
 
-- 34 streaming levels, 24 volumes, 13 covering the start, 14 packages loaded
-  (0 failed), 405 actors added; 440 live after startup, 527 after frame 2.
-- `stream f0 ...` lines for the 13 volume levels; `Chapter1_L1_Sound_01` and
-  `Chapter1_L1_Music_01` load at f2, become visible at f3; the Kismet action
-  finishes at f3 and its `Finished` output fires at f4 (no linked op).
+- 34 streaming levels, 24 volumes (13 covering `PlayerStart`, 12 covering the
+  checkpoint), 14 packages loaded (0 failed), 448 actors added; 116 live after
+  startup, 570 after frame 60.
+- The checkpoint's 15 saved flags are applied before the first frame. The
+  streamed order is the measured one: Minge_World f15, Cin_114 f17, Doctor_Ext
+  f19, LSP_DocUp f21, LSP_DocLow f23, Doctor_Ins2 f28, Doctor_S f30, LSP_Road
+  f33, Minge_01 f39, LSP_Market f44, Minge_02 f50, LSP_Pubs f56, Sound_01 f58,
+  Music_01 f60. `Doctor_Ins` is the map-adopted level (`stream f0`).
+  `Doctor_Office` never loads. The start action
+  (`Chapterpoints.SeqAct_MultiLevelStreaming_6`) finishes at f60 and its
+  `Finished` output fires at f61 (no linked op).
 - 0 script error groups. The only new runtime notes are the component natives
   above (one line per class) and `ContextActor`'s own guarded `Accessed None`.
-- With `--input forward:30-150` the pawn leaves the `Cin_114` volume at
-  frame 69; that level hides but stays loaded (30 events; 29 with no input).
-- The streamed actors and the collision trace world match a run that names all
-  16 level packages up front (`--level` x16): 527 actors, 899,376 trace
-  triangles, 0 script errors. The pawn walks on the startup-level collision
-  subset (113,764 triangles) by the collision owner's design, so its final
-  point `(36470.95, 1512.07, 116782.99)` is the streaming run's, not the
-  fully-preloaded run's.
-- 26,623,085 B read of the 93,229,063 B streamed packages (79,556,915 B of
-  export bodies opened); 10,664 objects and 166,576 tags parsed.
-- Steps per tick 3,808 against 3,166-3,192 before level streaming; the
-  difference is the sublevel actors' ticks and their BeginPlay/state code.
+- With `--input forward:30-150` the pawn walks west from the checkpoint and
+  stops against the hallway wall at `(35832.86, 1584.69, 116783.00)`; the saved
+  visibility flags keep the checkpoint levels visible (no hide events).
+- The streamed actors join over f15-f60; the collision trace world already
+  holds every preloaded level (859,143 triangles, 34.74 MB), the movement world
+  keeps the startup set (113,764 triangles), as `docs/COLLISION.md` describes.
+  The 40,233-triangle difference from the `--start playerstart` run is
+  `Doctor_Office` (not in this checkpoint) and `LSP_Pubs` (in it).
+- 25,848,344 B read of the 104,407,775 B checkpoint-set packages (91,563,439 B
+  of export bodies opened); 11,185 objects and 170,753 tags parsed.
+- Steps per tick 3,899 against 3,784 in the `--start playerstart` run; the
+  difference is the checkpoint set's actors and their BeginPlay/state code.
 
 ## Vita result
 

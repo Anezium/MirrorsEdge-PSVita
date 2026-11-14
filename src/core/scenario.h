@@ -47,6 +47,9 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
 //     input forward:30-150
 //     every 30        (optional: print the pawn every N frames)
 //     dt 0.0333333    (optional: seconds per tick)
+//     start checkpoint (optional: checkpoint = the chapter 1 checkpoint at
+//                       PathNode_9, the default; playerstart = the map's
+//                       literal PlayerStart, the pre-checkpoint state)
 //
 // keys and values are separated by spaces or '='. Unknown keys are an error so
 // a typo cannot silently fall back to the default.
@@ -58,6 +61,7 @@ struct RunConfig {
     // Optional named route preset ("chapter1_first_event"); it sets the start
     // point and its own inputs, which replace the default walking range.
     std::string route;
+    std::string start = "checkpoint";
 };
 
 bool parse_run_config(const std::string& text, RunConfig* out, std::string* why);
@@ -105,6 +109,10 @@ struct ScenarioOptions {
     // walks west through the Doctor_Ins hallway trigger and lets its
     // SeqEvent_Touch fire; the route adds its own input ranges.
     std::string route;
+    // Chapter start. "checkpoint" (the default) restores the chapter 1
+    // checkpoint at PathNode_9 through src/core/checkpoint.cpp; "playerstart"
+    // keeps the map's literal PlayerStart spawn and the old eager streaming.
+    std::string start = "checkpoint";
     // Per-frame callbacks for an interactive run (the Vita game mode). Empty
     // keeps the host loop: the same scripted input written before every tick,
     // ticks at options.dt, no drawing.

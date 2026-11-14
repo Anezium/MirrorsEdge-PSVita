@@ -30,9 +30,12 @@ storybook movie plays (`C1_111.bik`), the in-engine orphanage cutscene plays in 
 (the camera is there; the player pawn is not), then the checkpoint restores the pawn at
 `PathNode_9` and control starts. `PlayerStart_0` is the map's literal start point but is used only
 before that handoff; the room is sealed by design and the shipped game never asks the player to
-walk out of it. Our default `amr_world` run (spawn at `PlayerStart_0`) is therefore the
-pre-cinematic state, not the playable chapter start; `--route chapter1_first_event` matches the
-real post-checkpoint position.
+walk out of it. Our scenario used to spawn at `PlayerStart_0` (the pre-cinematic state); since
+this comparison it defaults to `--start checkpoint`, which applies the measured `PathNode_9`
+record and the checkpoint's saved streaming flags through `src/core/checkpoint.{h,cpp}`
+(`--start playerstart` keeps the old spawn). The route `chapter1_first_event` no longer
+teleports: it starts from the restored checkpoint and only keeps its tuned initial yaw for the
+walk.
 
 Measured timeline of a NEW GAME (run 2; boot 42-90 s, menus at 92-140 s):
 
@@ -86,30 +89,48 @@ Raw: `our-runtime/route.txt` (1800 ticks, `--route chapter1_first_event`),
 The real game at the chapter checkpoint (run 3 CONTINUE, `files.log`; the same map is loaded by
 NEW GAME behind the movie):
 
-| delta | package | in our runtime |
+| delta | package | in our runtime (checkpoint start) |
 |---:|---|---|
 | 0 ms | Chapter1_L1_P (persistent) | loaded at map start |
-| 490 | Chapter1_L1_Minge_World | f0 |
-| 557 | Chapter1_L1_Cin_114 | f0 |
-| 610 | Chapter1_L1_Doctor_Ext | f0 |
-| 652 | Chapter1_L1_LSP_DocUp | f0 |
-| 691 | Chapter1_L1_Doctor_Ins | f0 |
-| 831 | Chapter1_L1_LSP_DocLow | f0 |
-| 853 | Chapter1_L1_Doctor_Ins2 | f0 |
-| 976 | Chapter1_L1_Doctor_S | f0 |
-| 984 | Chapter1_L1_LSP_Road | f0 |
-| 1059 | Chapter1_L1_Minge_01 | f0 |
-| 1258 | Chapter1_L1_LSP_Market | f0 |
-| 1417 | Chapter1_L1_Minge_02 | f0 |
-| 1580 | Chapter1_L1_LSP_Pubs | **never** |
-| 2021 | Chapter1_L1_Sound_01 | f2 |
-| 2074 | Chapter1_L1_Music_01 | f2 |
-| 2358 | Lighting | **never** |
+| 490 | Chapter1_L1_Minge_World | f15 |
+| 557 | Chapter1_L1_Cin_114 | f17 |
+| 610 | Chapter1_L1_Doctor_Ext | f19 |
+| 652 | Chapter1_L1_LSP_DocUp | f21 |
+| 691 | Chapter1_L1_Doctor_Ins | f0 (map-adopted; see note) |
+| 831 | Chapter1_L1_LSP_DocLow | f23 |
+| 853 | Chapter1_L1_Doctor_Ins2 | f28 |
+| 976 | Chapter1_L1_Doctor_S | f30 |
+| 984 | Chapter1_L1_LSP_Road | f33 |
+| 1059 | Chapter1_L1_Minge_01 | f39 |
+| 1258 | Chapter1_L1_LSP_Market | f44 |
+| 1417 | Chapter1_L1_Minge_02 | f50 |
+| 1580 | Chapter1_L1_LSP_Pubs | f56 |
+| 2021 | Chapter1_L1_Sound_01 | f58 |
+| 2074 | Chapter1_L1_Music_01 | f60 |
+| 2358 | Lighting | not a streaming level; renderer texture request (see below) |
 
-Extra on our side: `Chapter1_L1_Doctor_Office` is loaded and made visible at f0 (the real game
-does not open it at this checkpoint). Our runtime also makes every loaded sublevel visible at f0
-(`stream f0 ... visible 1`), while the game loads them over 0-2.4 s and drives visibility from
-the volumes/Kismet separately.
+The checkpoint's saved flags (the 34-entry table in the save; 15 true) are the set the game
+restores: the 15 rows above minus the map-adopted `Doctor_Ins` are exactly the 14
+`Chapter1_L1_*` packages the game opens, and `Doctor_Office` is `0/0` in the same table. The
+runtime applies those flags before the first frame and queues the packages in `StreamingLevels`
+order; one package is in flight and a package of `bytes` occupies
+`1 + ceil(bytes / 4 MiB)` frames, with the first job delayed 15 frames for the measured 490 ms
+(`docs/STREAMING.md`). The observed host order is exact; the frame timings are within about ten
+frames of the game's wall times (f15-f60 = 0.50-2.00 s against 0.49-2.07 s).
+
+`Doctor_Ins` is different: this runtime adopts it with the persistent map because the pawn's
+walking collision is the startup set (the design in `docs/COLLISION.md`), so its log line is
+`stream f0` while the game opens it at 691 ms. The other 14 streamed levels keep the game's order.
+
+`Chapter1_L1_LSP_Pubs` is in the set because the save marks it loaded/visible, not because a
+volume covers the start: its only volume (`LevelStreamingVolume_22`) contains neither
+`PlayerStart` nor the checkpoint, while `Volume_13` (`Doctor_Office`) contains `PlayerStart`
+only. That is also why the old `--start playerstart` run opened `Doctor_Office` and not `Pubs`.
+
+`Lighting` is not a sublevel: every level package imports the shared `Lighting` texture package
+(19 packages carry the exact import), the renderer requests it at 2358 ms, and the cooked set has
+only `Lighting.tfc`; the engine's own open fails with `0xc000000f` (`STATUS_NO_SUCH_FILE`). Our
+runtime has no texture streamer, so it does not make that request.
 
 ## 4. Kismet and Matinee in the first 60 s
 
@@ -132,13 +153,14 @@ not captured on the Mac, so this row is a method gap, not a proven divergence.
 
 ## 5. Player state
 
-| Sample | real game | our runtime route |
+| Sample | real game | our runtime (default checkpoint start) |
 |---|---|---|
-| chapter start | `(35915.65, 1735.99, 116781.99)` (checkpoint save) | `(35914.90, 1736.10, 116783.00)` |
-| after 1 s idle | not sampled numerically (pawn in hallway, screenshots) | `(35798.38, 1584.69, 116783.00)` after the 40-frame route walk |
+| chapter start | `(35915.65, 1735.99, 116781.99)` (checkpoint save) | saved `(35915.65, 1735.99, 116781.99)`, floor snap `(35915.65, 1735.99, 116783.00)` |
+| after 1 s idle | not sampled numerically (pawn in hallway, screenshots) | static at the floor snap (no input) |
 | after 60 s idle | static (no input; screenshots t424/t440/t460/t480) | static from f30 to f1800 |
 | physics | not exposed | `PHYS_Walking` (1), floor normal (0,0,1) |
-| rotation | not exposed | yaw -30000 -> -19335 -> -18944 |
+| rotation | not exposed | yaw -32768 -> -18944 at 1 s, then static |
+| route walk | holding W leaves the opposite doorway | `--route chapter1_first_event`: `(35799.21, 1584.69, 116783.00)` after 40 frames (old run: `(35798.38, ...)`; the start is the checkpoint's x/y now) |
 
 The Mac numeric pose trace is missing because the pawn moves through the engine movement path
 (`AActor::MoveSmooth`/`AutonomousPhysics`), not through the `AActor::SetLocation` core that was
@@ -150,10 +172,10 @@ objects, which is stronger evidence for the start question than a sampled pose w
 
 | # | Divergence | Likely cause | File that should change |
 |---:|---|---|---|
-| 1 | Default chapter start is `PlayerStart_0` (sealed room); the real game starts at `PathNode_9` | Our scenario spawns the pawn at the map's literal PlayerStart; the game's checkpoint handoff is not modelled as the default | `src/core/scenario.cpp` (default route/scenario), `src/core/player.cpp` |
+| 1 | **Fixed (default chapter start).** The default is now the chapter 1 checkpoint at `PathNode_9`: the saved `(35915.65, 1735.99, 116781.99)`, yaw -32768, floor snap `(..., 116783.00)`; `--start playerstart` keeps the old sealed-room spawn. `--route chapter1_first_event` no longer teleports, it only keeps its tuned yaw. | The save records the player at the live `PathNode_9` (`AlicePlayerController_1` actor record) and the scenario now applies that before frame 0 instead of spawning at the map's literal `PlayerStart_0` | `src/core/checkpoint.{h,cpp}` (new), `src/core/scenario.*` (`--start`, default), `src/host/amr_world.cpp`, `src/vita/main.cpp` |
 | 2 | No storybook movie and no orphanage cutscene; control starts at t0 | No Bink movie path and the Cin_114 interp is not activated by our runtime | `src/core/scenario.cpp`, `src/core/matinee.cpp`, UI/movie layer |
-| 3 | `LSP_Pubs` and `Lighting` never load; `Doctor_Office` loads but should not | Volume coverage test and package inventory differ from the game's streaming set | `src/core/streaming.cpp` (`StreamingState`, volumes, `Lighting`) |
-| 4 | All sublevels load and become visible at f0; the game staggers loads over 2.4 s | Our volume test requests everything at once and makes all loaded levels visible immediately | `src/core/streaming.cpp` |
+| 3 | **Fixed (streaming set).** `LSP_Pubs` loads at f56 and `Doctor_Office` no longer loads. `Lighting` is not a streaming level: every level package imports the shared `Lighting` texture package (19 packages), the renderer requests it at 2358 ms, and the cooked set has only `Lighting.tfc`, so the game's own open fails with `0xc000000f`; this runtime has no texture streamer and does not request it | The checkpoint save stores `bShouldBeLoaded`/`bShouldBeVisible` for all 34 levels (15 true; `Doctor_Office` and `Minge_03` false). The start view is the checkpoint, so `Volume_13` (Office) is not covered; `Pubs`' `Volume_22` contains neither point, so its request comes from the saved flag | `src/core/checkpoint.cpp`, `src/core/streaming.cpp` |
+| 4 | **Fixed (load order).** The 14 streamed levels are queued in `StreamingLevels` order, one package in flight: f15, f17, f19, f21, f23, f28, f30, f33, f39, f44, f50, f56, f58, f60 against the game's 490-2074 ms. `Doctor_Ins` is the one difference (our `f0` map adoption vs the game's 691 ms) | `StreamingQueue` services one package at a time; `stream_load_frames` is `1 + ceil(package_bytes / 4 MiB)` frames and the first job waits 15 frames for the measured 490 ms | `src/core/streaming.*`, `docs/STREAMING.md` |
 | 5 | Touch fires at level frame 0; the game's first 60 s of control has no `CheckActivate` fire | Frame origin differs (no cinematic) and the touch check path is not captured on the Mac | `src/core/kismet.cpp`, `src/core/scenario.cpp` |
 | 6 | 35 ambient Matinees play from f1; the game's cutscene is a movie and its Matinee activation was not captured | Hook limit on the Mac; our runtime plays the LevelLoaded interps it can | `src/core/matinee.cpp` (keep), movie layer for the cutscene |
 | 7 | Mac pawn pose trace absent; no numeric 60 s pose from the game | Movement bypasses the hooked setter; FName/object name table only partially recovered | `mac-run/alice-mac/src/ground_truth.cpp` (hook `MoveSmooth`/`AutonomousPhysics`), name-table resolver |

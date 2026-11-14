@@ -351,6 +351,15 @@ std::vector<StreamingState::Action> StreamingState::update() {
     return actions;
 }
 
+bool StreamingState::sync_visibility(size_t index) {
+    if (index >= levels_.size()) return false;
+    Level& l = levels_[index];
+    const bool want_visible = l.initial || l.kismet_visible || l.volume_visible;
+    if (!l.loaded || want_visible == l.visible) return false;
+    l.visible = want_visible;
+    return true;
+}
+
 void StreamingState::loaded(size_t index) {
     if (index >= levels_.size()) return;
     levels_[index].loaded = true;
@@ -400,6 +409,39 @@ bool StreamingState::any_failed(const std::vector<std::string>& names) const {
 const StreamingState::Level* StreamingState::find(const std::string& name) const {
     auto it = by_name_.find(name);
     return it == by_name_.end() ? nullptr : &levels_[it->second];
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic load timing (streaming.h)
+// ---------------------------------------------------------------------------
+int stream_load_frames(uint64_t package_bytes) {
+    const uint64_t chunks = (package_bytes + kStreamBytesPerFrame - 1) / kStreamBytesPerFrame;
+    const uint64_t frames = 1 + chunks;
+    return frames > 0x7fffffff ? 0x7fffffff : int(frames);
+}
+
+void StreamingQueue::reset() {
+    jobs_.clear();
+    active_ = kNone;
+    frames_left_ = 0;
+}
+
+void StreamingQueue::push(size_t index, int frames) {
+    if (frames < 1) frames = 1;
+    jobs_.push_back(Job{index, frames});
+}
+
+size_t StreamingQueue::tick() {
+    if (active_ == kNone) {
+        if (jobs_.empty()) return kNone;
+        active_ = jobs_.front().index;
+        frames_left_ = jobs_.front().frames;
+        jobs_.pop_front();
+    }
+    if (--frames_left_ > 0) return kNone;
+    const size_t done = active_;
+    active_ = kNone;
+    return done;
 }
 
 // ---------------------------------------------------------------------------
@@ -778,8 +820,11 @@ Vec3 Streaming::view_location() const {
                                 world_.get_float(pawn, "EyeHeight")};
         }
     }
+    if (has_start_view_) return start_view_;
     // Before the local player exists (map load), the engine starts from the
-    // PlayerStart; that point decides the starting LevelStreamingVolumes.
+    // PlayerStart; that point decides the starting LevelStreamingVolumes. The
+    // checkpoint start replaces it with the saved player view before the first
+    // streaming pass (set_start_view).
     Object* fallback = nullptr;
     for (Object* a : world_.actors()) {
         if (!a || !a->cls) continue;
@@ -796,22 +841,67 @@ Vec3 Streaming::view_location() const {
     return view_;
 }
 
+void Streaming::apply_volume_coverage() {
+    const Vec3 view = view_location();
+    state_.clear_volume_requests();
+    for (const Volume& v : volumes_) {
+        if (!v.enabled || !point_in_volume(v, view)) continue;
+        const bool load = v.usage == 0 || v.usage == 1 || v.usage == 2 || v.usage == 3 || v.usage == 4;
+        const bool visible = v.usage == 1 || v.usage == 2;
+        for (const std::string& name : v.levels) state_.volume_request(name, load, visible);
+    }
+}
+
 void Streaming::level_start() {
     if (level_started_) return;
     level_started_ = true;
     frame_ = 0;
-    // First pass loads the starting volumes; the second applies their
-    // visibility before BeginPlay. The scenario builds the collision world
-    // between this and start_game, so no rebuild happens per level.
-    tick(0);
-    tick(0);
+    if (!deferred_) {
+        // First pass loads the starting volumes; the second applies their
+        // visibility before BeginPlay. The scenario builds the collision world
+        // between this and start_game, so no rebuild happens per level.
+        tick(0);
+        tick(0);
+        return;
+    }
+    // Checkpoint start: link the package of every level the checkpoint flags
+    // and the starting volumes request now, so the collision build sees their
+    // cooked geometry, but queue the actor adoption on the game's load order.
+    apply_volume_coverage();
+    for (size_t i = 0; i < state_.size(); ++i) {
+        const StreamingState::Level& l = state_.levels()[i];
+        if (l.initial || l.loaded || !state_.wants_loaded(l.name)) continue;
+        preload_level(i);
+    }
+    const std::vector<StreamingState::Action> actions = state_.update();
+    bool first = true;
+    for (const StreamingState::Action& a : actions) {
+        if (a.kind != StreamingState::ActionKind::kLoad) continue;
+        const StreamingState::Level& l = state_.levels()[a.index];
+        auto it = preloaded_.find(l.name);
+        if (it == preloaded_.end()) continue;
+        uint64_t bytes = 0;
+        if (!it->second.objects.empty()) {
+            if (Object* o = it->second.objects.front(); o && o->package)
+                bytes = o->package->file_size();
+        }
+        // The measured 490 ms between the persistent package open and the
+        // first sublevel: only the first queued job carries that delay.
+        queue_.push(a.index, first ? kFirstStreamDelayFrames : stream_load_frames(bytes));
+        first = false;
+    }
+    for (size_t i = 0; i < state_.size(); ++i) write_flags(i);
 }
 
 std::vector<std::string> Streaming::loaded_levels() const {
     std::vector<std::string> out = startup_levels_;
     for (const StreamingState::Level& l : state_.levels()) {
-        if (!l.loaded) continue;
-        if (std::find(out.begin(), out.end(), l.package) == out.end()) out.push_back(l.package);
+        if (l.loaded && std::find(out.begin(), out.end(), l.package) == out.end())
+            out.push_back(l.package);
+    }
+    // Deferred mode: the collision build runs before the scheduled adoption.
+    for (const auto& kv : preloaded_) {
+        if (std::find(out.begin(), out.end(), kv.first) == out.end()) out.push_back(kv.first);
     }
     return out;
 }
@@ -821,23 +911,38 @@ void Streaming::set_view_location(const Vec3& loc) {
     view_override_ = true;
 }
 
+void Streaming::set_start_view(const Vec3& loc) {
+    start_view_ = loc;
+    has_start_view_ = true;
+}
+
 void Streaming::tick(int frame) {
     if (!initialized_) return;
     frame_ = frame;
-    const Vec3 view = view_location();
-    state_.clear_volume_requests();
-    for (const Volume& v : volumes_) {
-        if (!v.enabled || !point_in_volume(v, view)) continue;
-        const bool load = v.usage == 0 || v.usage == 1 || v.usage == 2 || v.usage == 3 || v.usage == 4;
-        const bool visible = v.usage == 1 || v.usage == 2;
-        for (const std::string& name : v.levels) state_.volume_request(name, load, visible);
-    }
-    std::vector<StreamingState::Action> actions = state_.update();
+    apply_volume_coverage();
+    const std::vector<StreamingState::Action> actions = state_.update();
     for (const StreamingState::Action& a : actions) {
-        if (a.kind == StreamingState::ActionKind::kLoad)
-            load_level(a.index);
-        else
+        if (a.kind == StreamingState::ActionKind::kLoad) {
+            if (!deferred_) {
+                load_level(a.index);
+                continue;
+            }
+            const StreamingState::Level& l = state_.levels()[a.index];
+            if (!preloaded_.count(l.name) && !preload_level(a.index)) continue;
+            uint64_t bytes = 0;
+            auto it = preloaded_.find(l.name);
+            if (it != preloaded_.end() && !it->second.objects.empty()) {
+                if (Object* o = it->second.objects.front(); o && o->package)
+                    bytes = o->package->file_size();
+            }
+            queue_.push(a.index, stream_load_frames(bytes));
+        } else {
             apply_visibility(a.index, a.kind == StreamingState::ActionKind::kShow);
+        }
+    }
+    if (deferred_) {
+        const size_t done = queue_.tick();
+        if (done != StreamingQueue::kNone) finish_load(done);
     }
     for (size_t i = 0; i < state_.size(); ++i) write_flags(i);
 }
@@ -864,6 +969,88 @@ void Streaming::apply_visibility(size_t index, bool visible) {
         write_flags(index);
     }
     emit(frame_, index, true, visible);
+}
+
+bool Streaming::preload_level(size_t index) {
+    const StreamingState::Level l = state_.levels()[index];
+    auto have = preloaded_.find(l.name);
+    if (have != preloaded_.end()) return true;
+    std::string err;
+    if (!loader_) {
+        state_.failed(index);
+        ++stats_.failed;
+        note("streaming: no package loader for " + l.package);
+        emit(frame_, index, false, false);
+        return false;
+    }
+    std::unique_ptr<Package> pkg = loader_(l.package, &err);
+    if (!pkg) {
+        state_.failed(index);
+        ++stats_.failed;
+        note("streaming: " + l.package + ": " + err);
+        emit(frame_, index, false, false);
+        return false;
+    }
+    std::vector<Object*> objects;
+    std::string link_err;
+    Package* pkg_ptr = pkg.get();
+    if (!lk_.link_package(std::move(pkg), &objects, &link_err)) {
+        state_.failed(index);
+        ++stats_.failed;
+        note("streaming: link " + l.package + ": " + link_err);
+        emit(frame_, index, false, false);
+        return false;
+    }
+    StreamInstancer inst(lk_, &stats_);
+    for (Object* o : objects)
+        if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
+    if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
+
+    Preload pre;
+    pre.objects = objects;
+    for (Object* o : objects) {
+        if (!o) continue;
+        if (!pre.level && o->cls && o->cls->path() == "Engine.Level") pre.level = o;
+        if (o->kind != ObjKind::Object || !o->props || !o->cls) continue;
+        if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
+        if (world_.actor_class() && o->is_a(world_.actor_class())) {
+            pre.actors.push_back(o);
+            if (!pre.level && o->outer && o->outer->cls && o->outer->cls->path() == "Engine.Level")
+                pre.level = o->outer;
+        }
+    }
+    preloaded_[l.name] = std::move(pre);
+    return true;
+}
+
+bool Streaming::adopt_preloaded(size_t index) {
+    const StreamingState::Level l = state_.levels()[index];
+    auto it = preloaded_.find(l.name);
+    if (it == preloaded_.end() || it->second.adopted) return false;
+    Preload& pre = it->second;
+    const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
+    stats_.actors_added += int(added);
+    if (Kismet* k = kismet_instance()) k->add_level_package(l.package, pre.objects);
+    objects_[l.name].level = pre.level;
+    pre.adopted = true;
+    state_.loaded(index);
+    ++stats_.loaded;
+    return true;
+}
+
+void Streaming::finish_load(size_t index) {
+    if (!adopt_preloaded(index)) return;
+    const StreamingState::Level& l = state_.levels()[index];
+    state_.sync_visibility(index);
+    write_flags(index);
+    emit(frame_, index, true, state_.is_visible(l.name));
+    if (release_after_load_) {
+        auto it = preloaded_.find(l.name);
+        if (it != preloaded_.end() && !it->second.objects.empty()) {
+            if (Object* o = it->second.objects.front(); o && o->package)
+                o->package->release_bytes();
+        }
+    }
 }
 
 void Streaming::load_level(size_t index) {

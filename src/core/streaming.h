@@ -20,6 +20,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -34,6 +35,42 @@ namespace amr {
 
 class World;
 class Package;
+
+// Deterministic load timing for the async package streamer. The real game
+// services one sublevel at a time and opens the next package when the previous
+// one is in; on the measured chapter 1 trace the opens span 0.49-1.58 s for
+// 0.03-11.3 MB of compressed .xxx (about 20-45 MB/s), with a single loader.
+// The runtime reads the decompressed .upk, so the rule is defined on that file
+// size: a request occupies 1 + ceil(bytes / 4 MiB) frames at 30 Hz. The first
+// sublevel additionally waits kFirstStreamDelayFrames, the measured 490 ms
+// between the persistent package and Minge_World. No wall clock is involved.
+constexpr uint64_t kStreamBytesPerFrame = 4ull * 1024ull * 1024ull;
+constexpr int kFirstStreamDelayFrames = 15;
+int stream_load_frames(uint64_t package_bytes);
+
+// One package in flight. `push` queues a level with the frame count its load
+// takes; `tick` advances one frame and returns the level that completed, or
+// kNone. The queue is FIFO, so the caller's push order is the load order.
+class StreamingQueue {
+public:
+    static constexpr size_t kNone = size_t(-1);
+    void reset();
+    void push(size_t index, int frames);
+    size_t tick();
+    bool busy() const { return active_ != kNone || !jobs_.empty(); }
+    size_t size() const { return jobs_.size() + (active_ == kNone ? 0 : 1); }
+    int frames_left() const { return frames_left_; }
+    size_t active() const { return active_; }
+
+private:
+    struct Job {
+        size_t index;
+        int frames;
+    };
+    std::deque<Job> jobs_;
+    size_t active_ = kNone;
+    int frames_left_ = 0;
+};
 
 // The pure state machine, without packages or objects. Unit tests drive it.
 class StreamingState {
@@ -73,6 +110,10 @@ public:
     std::vector<Action> update();
     void loaded(size_t index);
     void failed(size_t index);
+    // Applies the current desired visibility to one level without producing a
+    // kLoad action; used when a deferred load completes between update passes.
+    // Returns true when the visible flag changed.
+    bool sync_visibility(size_t index);
 
     bool is_loaded(const std::string& name) const;
     bool is_visible(const std::string& name) const;
@@ -141,15 +182,28 @@ public:
     bool initialize(const std::vector<std::string>& startup_levels, std::string* err);
 
     // Frame 0 before World::begin_play routes BeginPlay: applies the starting
-    // volume coverage and loads what it requests.
+    // volume coverage and loads what it requests. With deferred timing the
+    // requested packages are linked now (the collision build reads them before
+    // their actors are adopted) and the actor adoption/visibility events follow
+    // the StreamingQueue rule.
     void level_start();
     // The packages loaded by level_start plus the startup level packages; the
-    // scenario builds the collision world from this list once.
+    // scenario builds the collision world from this list once. In deferred
+    // mode the preloaded packages are included before their adoption frame:
+    // their cooked geometry is already in the linker.
     std::vector<std::string> loaded_levels() const;
     // One frame before the actor ticks: volume coverage from the view location,
     // pending loads, visibility transitions and the streaming-level flags.
     void tick(int frame);
     void set_view_location(const Vec3& loc);
+    // The view the streamer uses before the local player exists (the checkpoint
+    // restore point); once the pawn/camera exists its POV wins.
+    void set_start_view(const Vec3& loc);
+    // Checkpoint start: packages are linked at level_start for the collision
+    // build but their actors join the world on the StreamingQueue schedule.
+    // False keeps the old synchronous load-on-request path.
+    void set_deferred(bool on) { deferred_ = on; }
+    bool deferred() const { return deferred_; }
     // Kismet entries.
     bool request(const std::string& name, bool visible, bool count = true);
     bool release_request(const std::string& name);
@@ -192,9 +246,23 @@ private:
         Object* level = nullptr;      // Engine.Level once loaded
     };
 
+    // The exports of a package linked before its actors are adopted (deferred
+    // checkpoint start). The collision build reads the package bytes while the
+    // level is still not in the world.
+    struct Preload {
+        Object* level = nullptr;
+        std::vector<Object*> actors;
+        std::vector<Object*> objects;
+        bool adopted = false;
+    };
+
     void bind();
     bool read_levels(const std::set<std::string>& startup, std::string* err);
     void read_volumes();
+    void apply_volume_coverage();
+    bool preload_level(size_t index);
+    bool adopt_preloaded(size_t index);
+    void finish_load(size_t index);
     void load_level(size_t index);
     void apply_visibility(size_t index, bool visible);
     void write_flags(size_t index);
@@ -212,12 +280,17 @@ private:
     bool release_after_load_ = false;
     bool initialized_ = false;
     bool level_started_ = false;
+    bool deferred_ = false;
     int frame_ = 0;
     Vec3 view_{0.f, 0.f, 0.f};
     bool view_override_ = false;
+    Vec3 start_view_{0.f, 0.f, 0.f};
+    bool has_start_view_ = false;
 
     StreamingState state_;
+    StreamingQueue queue_;
     std::map<std::string, LevelObject> objects_;
+    std::map<std::string, Preload> preloaded_;
     std::map<std::string, std::string> package_of_;
     std::vector<std::string> startup_levels_;
     std::set<std::string> startup_packages_;

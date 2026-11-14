@@ -1,0 +1,141 @@
+// The chapter 1 checkpoint record (checkpoint.h). The measured values and the
+// save-file evidence are in docs/GROUND_TRUTH.md; this file is deliberately
+// free of engine calls except the small World/Streaming accessors.
+#include "checkpoint.h"
+
+#include <cmath>
+
+#include "names.h"
+#include "streaming.h"
+#include "world.h"
+
+namespace amr {
+namespace {
+
+// The pawn's EyeHeight (AliceGame.Default__AlicePawn, cooked): the streaming
+// volumes are tested at the camera POV, which is the pawn's eye.
+constexpr float kPawnEyeHeight = 54.f;
+
+bool same_map(const World& world, const char* map) {
+    Object* wi = world.world_info();
+    if (!wi) return false;
+    const std::string path = wi->path();
+    const std::string prefix = std::string(map) + ".";
+    return path.compare(0, prefix.size(), prefix) == 0;
+}
+
+Object* find_actor(World& world, const std::string& name) {
+    for (Object* a : world.actors()) {
+        if (!a || !a->props || a->name.none()) continue;
+        if (names().str(a->name) == name) return a;
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+const ChapterCheckpoint& chapter1_checkpoint() {
+    // Alice2Checkpoint.sav, run2: header 49/0xF20F; the checkpoint record's
+    // CheckpointLocation and the saved AlicePlayerController_1 record; the 34
+    // streaming-level flags (15 true). Doctor_Office and Minge_03 are false.
+    static const ChapterCheckpoint record = {
+        "Chapter1_L1_P",
+        "PathNode_9",
+        Vec3{35915.6484f, 1735.9916f, 116781.9922f},
+        -32768,
+        28.f,
+        {
+            {"Chapter1_L1_Minge_World", true, true},
+            {"Chapter1_L1_Cin_114", true, true},
+            {"Chapter1_L1_Doctor_Ext", true, true},
+            {"Chapter1_L1_LSP_DocUp", true, true},
+            {"Chapter1_L1_Doctor_Ins", true, true},
+            {"Chapter1_L1_LSP_DocLow", true, true},
+            {"Chapter1_L1_Doctor_Ins2", true, true},
+            {"Chapter1_L1_Doctor_S", true, true},
+            {"Chapter1_L1_LSP_Road", true, true},
+            {"Chapter1_L1_Minge_01", true, true},
+            {"Chapter1_L1_LSP_Market", true, true},
+            {"Chapter1_L1_Minge_02", true, true},
+            {"Chapter1_L1_LSP_Pubs", true, true},
+            {"Chapter1_L1_Sound_01", true, true},
+            {"Chapter1_L1_Music_01", true, true},
+        },
+    };
+    return record;
+}
+
+bool checkpoint_start_mode(const std::string& start) {
+    return start == "checkpoint" || start == "playerstart";
+}
+
+bool checkpoint_find(World& world, const ChapterCheckpoint& record, CheckpointStart* out,
+                     std::string* why) {
+    if (!out) {
+        if (why) *why = "no output record";
+        return false;
+    }
+    if (!same_map(world, record.map)) {
+        if (why) *why = std::string("map is not ") + record.map;
+        return false;
+    }
+    Object* node = find_actor(world, record.start_node);
+    if (!node) {
+        if (why) *why = std::string(record.start_node) + " is not in the world";
+        return false;
+    }
+    const Vec3 loc = world.get_vec(node, "Location");
+    const Rot3 rot = world.get_rot(node, "Rotation");
+    // The saved player point is the node plus the capsule's floor offset; the
+    // x/y difference measured in the save is below one unit.
+    const float dx = loc.x - record.location.x;
+    const float dy = loc.y - record.location.y;
+    const float dz = loc.z + record.capsule_offset - record.location.z;
+    if (std::fabs(dx) > 5.f || std::fabs(dy) > 5.f || std::fabs(dz) > 1.5f) {
+        if (why) *why = std::string(record.start_node) + " is not at the checkpoint";
+        return false;
+    }
+    out->prepared = false;
+    out->map = record.map;
+    out->node_name = record.start_node;
+    out->node = node;
+    out->node_location = loc;
+    out->node_rotation = rot;
+    out->location = record.location;
+    out->yaw = record.yaw;
+    return true;
+}
+
+bool checkpoint_begin(World& world, Streaming& streaming, CheckpointStart* out, std::string* why) {
+    const ChapterCheckpoint& record = chapter1_checkpoint();
+    if (!checkpoint_find(world, record, out, why)) return false;
+    // The engine's checkpoint restore leaves the player at the saved point; the
+    // streaming volumes are tested there, not at the map's PlayerStart. Until
+    // the local player exists the streamer uses this view (Streaming::set_start_view).
+    streaming.set_start_view(Vec3{record.location.x, record.location.y,
+                                  record.location.z + kPawnEyeHeight});
+    for (const CheckpointLevel& l : record.levels)
+        if (l.load) streaming.request(l.package, l.visible, false);
+    streaming.set_deferred(true);
+    out->prepared = true;
+    return true;
+}
+
+bool checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* pawn,
+                           std::string* why) {
+    if (!start.prepared) {
+        if (why) *why = "checkpoint was not prepared";
+        return false;
+    }
+    if (!pawn || !pawn->props) {
+        if (why) *why = "no pawn";
+        return false;
+    }
+    world.set_vec(pawn, "Location", start.location);
+    world.set_rot(pawn, "Rotation", Rot3{0, start.yaw, 0});
+    world.set_vec(pawn, "Velocity", Vec3{0.f, 0.f, 0.f});
+    world.set_vec(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
+    return true;
+}
+
+}  // namespace amr
