@@ -7,6 +7,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "vm.h"
@@ -125,7 +126,35 @@ private:
     Object* game_engine_ = nullptr;
     LocalPlayer* local_player_ = nullptr;
     std::vector<Object*> actors_;
-    std::map<std::string, Property*> props_;
+    // Property lookups by literal name: the map is keyed by the caller's
+    // pointer and re-checks the text, like NameTable's literal memo, so every
+    // per-actor lookup costs a hash and a strcmp instead of a lower-case
+    // conversion and a scan of the class's properties.
+    struct PropMemo {
+        std::string text;
+        Property* prop = nullptr;
+    };
+    std::unordered_map<const char*, PropMemo> props_;
+    // (class, literal name) -> property for prop_of: the engine-side callers
+    // read the same few names on thousands of objects per tick, so this saves
+    // the name interning and the per-class lookup behind it. Text is compared
+    // on a hit, so a reused buffer address cannot return the wrong property.
+    struct PropOfEntry {
+        const Class* cls = nullptr;
+        const char* name = nullptr;
+        std::string text;
+        Property* prop = nullptr;
+    };
+    std::vector<PropOfEntry> prop_of_cache_ = std::vector<PropOfEntry>(256);
+    std::vector<Object*> tick_list_;  // per-tick actor snapshot, kept for reuse
+    std::unordered_map<const Class*, bool> is_pawn_;  // per-class Pawn test
+    // The Engine.Actor properties the tick loop and lifetime checks read.
+    Property* delete_me_ = nullptr;
+    Property* tick_disabled_ = nullptr;
+    Property* life_span_ = nullptr;
+    Property* timers_prop_ = nullptr;
+    Property* static_prop_ = nullptr;
+    Property* no_delete_prop_ = nullptr;
     std::map<std::string, int> event_errors_;
     std::set<std::string> notes_;
     double time_ = 0.0;

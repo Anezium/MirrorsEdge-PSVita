@@ -37,10 +37,44 @@ void set_level_world_info(Class* actor_class, Object* level, Object* world_info)
 
 }  // namespace
 
+namespace {
+// Parameter block of one host-driven call: events take a float, an object or
+// a name, so the block stays on the stack; a large one falls back to a heap
+// buffer. Each call owns its frame, so a nested event cannot move a running
+// callee's parameters.
+struct ParmBuf {
+    uint8_t small[256];
+    std::vector<uint8_t> heap;
+    uint8_t* data = small;
+    explicit ParmBuf(int32_t bytes) {
+        const size_t need = size_t(std::max(bytes, 16));
+        if (need <= sizeof small) {
+            std::memset(small, 0, need);
+        } else {
+            heap.assign(need, 0);
+            data = heap.data();
+        }
+    }
+};
+}  // namespace
+
 World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
     actor_class_ = lk.find_class("Engine.Actor");
     pawn_class_ = lk.find_class("Engine.Pawn");
     vm.world = this;
+    // The properties the every-actor paths read, resolved once: the class
+    // layout never changes after linking. The kind check keeps the fast paths
+    // below equivalent to get_bool/get_float (which reject a different kind).
+    auto pick = [&](const char* n, PropKind k) {
+        Property* p = prop(n);
+        return p && p->pk == k ? p : nullptr;
+    };
+    delete_me_ = pick("bDeleteMe", PropKind::Bool);
+    tick_disabled_ = pick("bTickIsDisabled", PropKind::Bool);
+    life_span_ = pick("LifeSpan", PropKind::Float);
+    timers_prop_ = prop("Timers");
+    static_prop_ = pick("bStatic", PropKind::Bool);
+    no_delete_prop_ = pick("bNoDelete", PropKind::Bool);
     Object* ts = lk.find("Engine.Actor.TimerData", "ScriptStruct");
     if (ts && ts->kind == ObjKind::ScriptStruct) {
         timer_struct_ = static_cast<Struct*>(ts);
@@ -60,9 +94,9 @@ World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
 // ---------------------------------------------------------------------------
 Property* World::prop(const char* name) {
     auto it = props_.find(name);
-    if (it != props_.end()) return it->second;
+    if (it != props_.end() && it->second.text == name) return it->second.prop;
     Property* p = actor_class_ ? actor_class_->find_prop(names().make(name)) : nullptr;
-    props_[name] = p;
+    props_[name] = PropMemo{name, p};
     return p;
 }
 
@@ -78,17 +112,28 @@ uint8_t* World::field(Object* o, const char* name, PropKind kind) {
 // chain puts a property at the same offset on every class that inherits it.
 Property* World::prop_of(Object* o, const char* name) {
     if (!o || !o->cls) return nullptr;
-    return o->cls->find_prop(names().make(name));
+    const size_t slot = (size_t(reinterpret_cast<uintptr_t>(o->cls) >> 4) ^
+                         (size_t(reinterpret_cast<uintptr_t>(name) >> 3) * 2654435761u)) &
+                        (prop_of_cache_.size() - 1);
+    PropOfEntry& e = prop_of_cache_[slot];
+    if (e.cls == o->cls && e.name == name && e.text == name) return e.prop;
+    Property* p = o->cls->find_prop(names().make(name));
+    e.cls = o->cls;
+    e.name = name;
+    e.text = name;
+    e.prop = p;
+    return p;
 }
 
 bool World::get_bool(Object* o, const char* n) {
     Property* p = prop_of(o, n);
-    uint8_t* a = field(o, n, PropKind::Bool);
-    return a && bool_get(p, a);
+    if (!o || !o->props || !p || p->pk != PropKind::Bool) return false;
+    return bool_get(p, o->props + p->offset);
 }
 void World::set_bool(Object* o, const char* n, bool v) {
     Property* p = prop_of(o, n);
-    if (uint8_t* a = field(o, n, PropKind::Bool)) bool_set(p, a, v);
+    if (!o || !o->props || !p || p->pk != PropKind::Bool) return;
+    bool_set(p, o->props + p->offset, v);
 }
 uint8_t World::get_byte(Object* o, const char* n) {
     uint8_t* a = field(o, n, PropKind::Byte);
@@ -143,17 +188,18 @@ bool World::event(Object* o, const char* name, void (*fill)(Function*, uint8_t*,
     if (!o) return false;
     Function* fn = vm_.find_function(o, names().make(name));
     if (!fn) return false;
-    std::vector<uint8_t> parms(size_t(std::max(fn->props_size, 16)), 0);
-    if (fill) fill(fn, parms.data(), arg);
+    ParmBuf parms(fn->props_size);
+    if (fill) fill(fn, parms.data, arg);
     bool ok = true;
     try {
-        vm_.call(o, fn, parms.data());
+        vm_.call(o, fn, parms.data);
     } catch (const VmError& e) {
         ok = false;
         std::string key = std::string(name) + ": " + e.message.substr(0, e.message.find(" in "));
         ++event_errors_[key];
     }
-    for (Property* p : fn->own_props) prop_destroy(p, parms.data() + p->offset);
+    for (Property* p : fn->own_props)
+        if (prop_owns_memory(p)) prop_destroy(p, parms.data + p->offset);
     return ok;
 }
 
@@ -163,18 +209,19 @@ bool World::event_parms(Object* o, const char* name,
     if (!o) return false;
     Function* fn = vm_.find_function(o, names().make(name));
     if (!fn) return false;
-    std::vector<uint8_t> parms(size_t(std::max(fn->props_size, 16)), 0);
-    if (fill) fill(fn, parms.data());
+    ParmBuf parms(fn->props_size);
+    if (fill) fill(fn, parms.data);
     bool ok = true;
     try {
-        vm_.call(o, fn, parms.data());
+        vm_.call(o, fn, parms.data);
     } catch (const VmError& e) {
         ok = false;
         std::string key = std::string(name) + ": " + e.message.substr(0, e.message.find(" in "));
         ++event_errors_[key];
     }
-    if (ok && read) read(fn, parms.data());
-    for (Property* p : fn->own_props) prop_destroy(p, parms.data() + p->offset);
+    if (ok && read) read(fn, parms.data);
+    for (Property* p : fn->own_props)
+        if (prop_owns_memory(p)) prop_destroy(p, parms.data + p->offset);
     return ok;
 }
 
@@ -273,8 +320,7 @@ void World::note_once(const std::string& text) {
 
 bool World::is_live(const Object* a) const {
     if (!a || !a->props) return false;
-    Property* p = const_cast<World*>(this)->prop("bDeleteMe");
-    return !(p && bool_get(p, a->props + p->offset));
+    return !(delete_me_ && bool_get(delete_me_, a->props + delete_me_->offset));
 }
 
 Object* World::game_engine() {
@@ -344,7 +390,10 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
 bool World::destroy(Object* a) {
     if (!a || !a->props) return false;
     if (!is_live(a)) return true;
-    if (get_bool(a, "bStatic") || get_bool(a, "bNoDelete")) return false;
+    auto flag = [&](Property* p) {
+        return p && bool_get(p, a->props + p->offset);
+    };
+    if (flag(static_prop_) || flag(no_delete_prop_)) return false;
     event(a, "Destroyed");
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     set_bool(a, "bDeleteMe", true);
@@ -370,15 +419,28 @@ void World::tick(float dt) {
     // requested last frame is loaded and its actors join the world here.
     streaming_tick(frame_);
     set_world_time(dt);
-    std::vector<Object*> list = actors_;
-    for (Object* a : list) {
+    // One snapshot per frame, as before; the buffer is reused so a tick does
+    // not allocate it again.
+    tick_list_ = actors_;
+    for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
-        const bool ticking = !get_bool(a, "bTickIsDisabled");
+        const bool ticking = !(tick_disabled_ && a->props &&
+                               bool_get(tick_disabled_, a->props + tick_disabled_->offset));
         if (ticking) event(a, "Tick", fill_first_float, &dt);
         if (!is_live(a)) continue;
         // APawn's Tick override runs the pawn physics after the script Tick
         // event and before the state code, as AActor::TickAuthoritative does.
-        if (ticking && pawn_class_ && a->is_a(pawn_class_)) tick_pawn(*this, a, dt);
+        if (ticking && pawn_class_) {
+            auto it = is_pawn_.find(a->cls);
+            bool pawn;
+            if (it == is_pawn_.end()) {
+                pawn = a->is_a(pawn_class_);
+                is_pawn_.emplace(a->cls, pawn);
+            } else {
+                pawn = it->second;
+            }
+            if (pawn) tick_pawn(*this, a, dt);
+        }
         if (!is_live(a)) continue;
         try {
             vm_.process_state(a, dt);
@@ -389,10 +451,11 @@ void World::tick(float dt) {
         if (!is_live(a)) continue;
         update_timers(a, dt);
         if (!is_live(a)) continue;
-        float life = get_float(a, "LifeSpan");
+        float life = 0.f;
+        if (life_span_ && a->props) std::memcpy(&life, a->props + life_span_->offset, 4);
         if (life != 0.f) {
             life -= dt;
-            set_float(a, "LifeSpan", life);
+            std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
     }
@@ -406,7 +469,7 @@ void World::tick(float dt) {
 
 // AActor::UpdateTimers.
 void World::update_timers(Object* actor, float dt) {
-    Property* tp = prop("Timers");
+    Property* tp = timers_prop_;
     if (!tp || !timer_struct_ || !actor->props) return;
     auto* arr = reinterpret_cast<ScriptArray*>(actor->props + tp->offset);
     const int32_t es = tp->ref ? static_cast<Property*>(tp->ref)->elem_size : 0;
@@ -441,9 +504,9 @@ void World::update_timers(Object* actor, float dt) {
         if (!remove) setf(el(i), t_count_, count - float(calls) * rate);
         if (fn) {
             while (calls-- > 0) {
-                std::vector<uint8_t> parms(size_t(std::max(fn->props_size, 16)), 0);
+                ParmBuf parms(fn->props_size);
                 try {
-                    vm_.call(obj, fn, parms.data());
+                    vm_.call(obj, fn, parms.data);
                 } catch (const VmError& e) {
                     ++event_errors_["timer " + names().str(func) + ": " +
                                     e.message.substr(0, e.message.find(" in "))];
@@ -462,7 +525,7 @@ void World::update_timers(Object* actor, float dt) {
 // Timers API (AActor::SetTimer and friends)
 // ---------------------------------------------------------------------------
 void World::set_timer(Object* actor, float rate, bool loop, Name func, Object* obj) {
-    Property* tp = prop("Timers");
+    Property* tp = timers_prop_;
     if (!tp || !timer_struct_ || !actor || !actor->props) return;
     if (get_bool(actor, "bStatic")) {
         ++event_errors_["SetTimer on a bStatic actor"];
@@ -521,27 +584,27 @@ static void for_matching(World& w, Property* tp, Object* actor, Name func, bool 
 
 void World::clear_timer(Object* actor, Name func, Object* obj) {
     float zero = 0.f;
-    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+    for_matching(*this, timers_prop_, actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
         std::memcpy(e + t_rate_->offset, &zero, 4);
         return false;
     });
 }
 void World::clear_all_timers(Object* actor, Object* obj) {
     float zero = 0.f;
-    for_matching(*this, prop("Timers"), actor, Name{}, true, obj, t_func_, t_obj_, [&](uint8_t* e) {
+    for_matching(*this, timers_prop_, actor, Name{}, true, obj, t_func_, t_obj_, [&](uint8_t* e) {
         std::memcpy(e + t_rate_->offset, &zero, 4);
         return false;
     });
 }
 void World::pause_timer(Object* actor, bool pause, Name func, Object* obj) {
-    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+    for_matching(*this, timers_prop_, actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
         bool_set(t_paused_, e + t_paused_->offset, pause);
         return false;
     });
 }
 bool World::is_timer_active(Object* actor, Name func, Object* obj) {
     bool active = false;
-    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+    for_matching(*this, timers_prop_, actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
         float r;
         std::memcpy(&r, e + t_rate_->offset, 4);
         active = r > 0.f;  // a cleared timer (rate 0) waits for removal
@@ -551,7 +614,7 @@ bool World::is_timer_active(Object* actor, Name func, Object* obj) {
 }
 float World::timer_count(Object* actor, Name func, Object* obj) {
     float c = -1.f;
-    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+    for_matching(*this, timers_prop_, actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
         std::memcpy(&c, e + t_count_->offset, 4);
         return true;
     });
@@ -559,7 +622,7 @@ float World::timer_count(Object* actor, Name func, Object* obj) {
 }
 float World::timer_rate(Object* actor, Name func, Object* obj) {
     float r = 0.f;
-    for_matching(*this, prop("Timers"), actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
+    for_matching(*this, timers_prop_, actor, func, false, obj, t_func_, t_obj_, [&](uint8_t* e) {
         std::memcpy(&r, e + t_rate_->offset, 4);
         return true;
     });
