@@ -1258,7 +1258,7 @@ bool read_vita_texture(const std::string& path, TextureData* tex, std::string* e
     const uint16_t version = get_u16(&d[4]);
     const uint16_t name_len = get_u16(&d[14]);
     const uint16_t mip_count = get_u16(&d[12]);
-    if (version != 1 || mip_count == 0 || mip_count > 64 ||
+    if (version != 1 || mip_count == 0 || mip_count > 64 || d[6] < 1 || d[6] > 6 ||
         24 + size_t(name_len) + size_t(mip_count) * 16 > d.size()) {
         if (error) *error = "bad VTX1 fields";
         return false;
@@ -1278,7 +1278,7 @@ bool read_vita_texture(const std::string& path, TextureData* tex, std::string* e
         const uint32_t size = get_u32(e + 4);
         m.width = get_u16(e + 8);
         m.height = get_u16(e + 10);
-        if (off > d.size() || size > d.size() || off + size > d.size() ||
+        if (off > d.size() || size > d.size() || size_t(off) + size > d.size() ||
             m.width <= 0 || m.height <= 0) {
             if (error) *error = "bad VTX1 mip entry";
             return false;
