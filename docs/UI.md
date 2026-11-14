@@ -411,7 +411,8 @@ contract values above. It logs nothing per call and draws nothing.
 
 `src/core/scenario.cpp` registers it after the engine and animation natives (one
 line), so `amr_world` and `amr_ui` use it. `amr_world ../amr-data/packages --ticks
-900`: 527 actors, 0 script error groups, 3784 steps/tick, 0.543 ms/tick (host).
+900`: 527 actors, 0 script error groups, 3784 steps/tick, 0.188 ms/tick (host);
+`--route chapter1_first_event` is 3808 steps/tick, 0.187 ms/tick.
 
 `amr_ui --route default` / `--route chapter1_first_event`: 906 GFx calls, two
 movies, 0 script errors; the counters are in the table above.
