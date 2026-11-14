@@ -71,6 +71,11 @@ struct ExportEntry {
 // One open package file, read at explicit offsets. stdio is enough on both
 // targets: the host libc and the Vita's newlib on top of SceIofilemgr both
 // implement fopen/fseek/fread on the paths the app uses.
+// Console I/O totals: the bytes actually read from the card (a readahead
+// window can read more than the served bytes) and the number of reads.
+uint64_t package_disk_bytes();
+uint64_t package_disk_reads();
+
 class PackageFile {
 public:
     static std::unique_ptr<PackageFile> open(const std::string& path, std::string* error);
@@ -79,16 +84,28 @@ public:
     PackageFile& operator=(const PackageFile&) = delete;
 
     uint64_t size() const { return size_; }
-    // Bytes handed to fread so far, including a read that came up short.
+    // Bytes handed to the caller so far, including a read that came up short.
     uint64_t bytes_read() const { return read_; }
+    // Bytes actually read from the card (a readahead window reads ahead of the
+    // served bytes, so the console's I/O total is visible separately).
+    uint64_t bytes_disk() const { return disk_; }
     // Reads exactly n bytes at offset into dst. False on a short read.
     bool read(uint64_t offset, void* dst, size_t n);
 
 private:
     PackageFile() = default;
+    bool fill(uint64_t offset, size_t n);
     std::FILE* file_ = nullptr;
     uint64_t size_ = 0;
     uint64_t read_ = 0;
+    uint64_t disk_ = 0;
+    // Readahead window. The streamed loader asks for many small, mostly
+    // increasing export bodies; one card read per fread is far slower than a
+    // sequential 64 KiB read. Served bytes count in read_, the disk bytes in
+    // disk_, so the run's counters keep their meaning.
+    std::vector<uint8_t> window_;
+    uint64_t window_off_ = 0;
+    size_t window_len_ = 0;
 };
 
 class Package {

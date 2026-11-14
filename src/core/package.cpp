@@ -1,5 +1,7 @@
 #include "package.h"
 
+#include "perf.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
@@ -83,15 +85,64 @@ PackageFile::~PackageFile() {
     if (file_) std::fclose(file_);
 }
 
-bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
-    if (n == 0) return true;
-    if (!file_ || offset > size_ || n > size_ - offset) return false;
+namespace {
+constexpr size_t kReadWindow = 64 * 1024;
+constexpr size_t kReadBlock = 4 * 1024;
+uint64_t g_disk_bytes = 0;
+uint64_t g_disk_reads = 0;
+}  // namespace
+
+uint64_t package_disk_bytes() { return g_disk_bytes; }
+uint64_t package_disk_reads() { return g_disk_reads; }
+
+// Reads one window starting at `offset` into the buffer. False on a short read.
+bool PackageFile::fill(uint64_t offset, size_t n) {
+    window_.resize(kReadWindow);
     // The game's packages are far below 2 GiB, so long holds the offset on the
     // Vita as well (32-bit long, no large-file offsets needed).
-    if (std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
-    const size_t got = std::fread(dst, 1, n, file_);
-    read_ += uint64_t(got);
+    if (std::fseek(file_, long(offset), SEEK_SET) != 0) {
+        window_len_ = 0;
+        return false;
+    }
+    const size_t got = std::fread(window_.data(), 1, n, file_);
+    disk_ += uint64_t(got);
+    g_disk_bytes += uint64_t(got);
+    ++g_disk_reads;
+    window_off_ = offset;
+    window_len_ = got;
     return got == n;
+}
+
+bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
+    if (n == 0) return true;
+    perf::Zone zone(perf::kIo);
+    if (!file_ || offset > size_ || n > size_ - offset) return false;
+    if (n > kReadWindow) {
+        // A whole-file or otherwise large read: no benefit in a window.
+        window_len_ = 0;
+        if (std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
+        const size_t got = std::fread(dst, 1, n, file_);
+        read_ += uint64_t(got);
+        disk_ += uint64_t(got);
+        return got == n;
+    }
+    if (n <= window_len_ && offset >= window_off_ && offset + n <= window_off_ + window_len_) {
+        std::memcpy(dst, window_.data() + size_t(offset - window_off_), n);
+        read_ += n;
+        return true;
+    }
+    // A forward read continues a body: pull a whole window, the next 256-byte
+    // step is free. A jump (another package or another export area) reads one
+    // card block, so a scattered access pattern does not pay 64 KiB each time.
+    const bool forward =
+        offset >= window_off_ && offset <= window_off_ + window_len_ + kReadBlock;
+    // At least the caller's n, which can be up to kReadWindow after a jump.
+    const size_t pull = std::max(forward ? kReadWindow : kReadBlock, n);
+    const size_t want = size_t(std::min<uint64_t>(pull, size_ - offset));
+    if (!fill(offset, want)) return false;
+    std::memcpy(dst, window_.data(), n);
+    read_ += n;
+    return true;
 }
 
 std::unique_ptr<Package> Package::load(const std::string& name, std::vector<uint8_t> bytes,
