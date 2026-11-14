@@ -352,8 +352,7 @@ everything else + 1,374,240 B of tick-time growth = 99,586,488 B, under the
 120 MB target. The trace world (899,376 triangles) is 40,048,524 B
 instead of 127,653,568 B and the movement world 5,090,504 B instead of
 16,016,304 B on the 32-bit build. The exact design reached the target, so the
-quantised-BVH proposal in `REPORT-Q.md` was not needed; `REPORT-U.md` gives its
-measured effect separately.
+quantised-BVH proposal in `REPORT-Q.md` was not needed.
 
 ## Not tested
 
