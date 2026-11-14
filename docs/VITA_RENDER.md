@@ -23,7 +23,7 @@ runner's functional check); without it the loop runs until START is pressed.
 
     scene ux0:data/amr/Chapter1_L1.vsc: 106610 vertices 326985 indices
       66 draws 66 materials 56 textures; baked yes, Z-up yes
-    scene bounds (33174 1149 116442)..(37045 2745 117248), load 5.9 ms
+    scene bounds (33174 1149 116442)..(37045 2745 117248), load 8.0 ms
     render: textures 56 loaded, 4202496 B base levels, 4456448 B arena
     render: scene upload vertices 2558640 B, indices 653970 B, draws 66,
       triangles 108995
@@ -170,9 +170,8 @@ come from `amr.log`:
 
 ## Visual check
 
-Vita3K run `20261114-scene` (screenshot
-`../amr-data/vita3k-runs/20261114-scene/final_0.png`, window capture, real
-build before the last overlay probe): the
+Vita3K run `20261114-scene` (window captures
+`../amr-data/vita3k-runs/20261114-scene/start_0.png` and `moved_0.png`): the
 camera stands at PlayerStart_0 looking down the orphanage hallway. The floor is
 wide dark wooden planks with visible plank seams, lit flat by the unlit shader.
 On the left a panelled door with a carved frame and a stone pillar; the near
@@ -183,6 +182,18 @@ the lower right; they are the unresolved light-beam/unknown-material geometry
 (the scene converter draws those sections with the default material), not a
 z-buffer error. The scene ends at the open side of the loaded two-package
 hallway, as in the scene preview.
+
+Camera check: holding W (the left stick's forward axis in the isolated Vita3K
+config) for 2 s moved the camera 16 m forward; `moved_0.png` shows the camera
+outside the hallway, looking at the end of the box, which also shows where the
+streamed next room would attach. The log's per-frame positions show y falling
+from 2,159 to below 1,000 over the same interval.
+
+Headless check in the same build: `run.cfg` without `mode`, 900 ticks, 3,808
+steps per tick, 0 script errors, pawn final location (36470.95, 1512.07,
+116782.99), rotation (0, -18944, 0); the Vita3K log matches the previous
+Vita build's figures. The host `amr_world`/`amr_run` baselines and 174 unit
+cases pass.
 
 ## Limits
 
