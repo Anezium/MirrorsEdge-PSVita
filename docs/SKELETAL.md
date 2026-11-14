@@ -42,8 +42,11 @@ UE units and note the axis order. Alice's bind pose faces +Y, so the preview's
 
 ### AnimSet inventory
 
-All three sets carry the same 104 track names in skeleton order (verified
-against the mesh; 104/104 match). Sequence counts and sizes:
+All three sets carry the same 104 bone names as the mesh. The small-Alice set
+orders them exactly like the mesh (104/104 positional); the adult movement and
+combat sets order the 34 face bones differently (70/104 positional, 104/104 by
+name), so the converter and the Vita writer map tracks by name. Sequence counts
+and sizes:
 
 | AnimSet | Sequences | Additive | Compressed stream | Decoded keys |
 |---|---:|---:|---:|---:|

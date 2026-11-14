@@ -728,11 +728,22 @@ bool write_vita_anim(const SkelMesh& mesh, const AnimSet& set, const AnimSequenc
     put_u32(&out, 0);          // name offset, patched after the tracks
     put_u32(&out, 0);          // name bytes, patched
     while (out.size() < 48) out.push_back(0);
-    // Tracks are indexed by AnimSet track order, which is the mesh bone order.
+    // Track order is the AnimSet's bone list; map each track to the mesh
+    // skeleton by name. The adult movement/combat sets order the 34 face bones
+    // differently from the mesh, so using the track index directly would drive
+    // the wrong face bones.
+    std::unordered_map<std::string, int> bone_by_name;
+    for (size_t b = 0; b < mesh.bones.size(); ++b) bone_by_name.emplace(mesh.bones[b].name, int(b));
     for (size_t i = 0; i < sequence.tracks.size(); ++i) {
         const AnimTrack& t = sequence.tracks[i];
+        int bone_index = -1;
+        if (i < set.bone_names.size()) {
+            auto it = bone_by_name.find(set.bone_names[i]);
+            if (it != bone_by_name.end()) bone_index = it->second;
+        }
+        if (bone_index < 0) continue;
         const QuantisedTrack q = quantise_track(t);
-        const int16_t bone = int16_t(i < set.bone_names.size() ? i : 0xFFFF);
+        const int16_t bone = int16_t(bone_index);
         put_i16(&out, bone);
         uint16_t flags = 0;
         if (!q.pos.empty()) flags |= 1;
@@ -1088,6 +1099,16 @@ int main(int argc, char** argv) {
         for (const AnimSequence& q : s.sequences)
             if (q.name == "AliceW_Idle" || q.name == "AliceW_Run") set = &s;
     if (set) {
+        int positional = 0, by_name = 0;
+        std::unordered_map<std::string, int> mesh_bones;
+        for (size_t b = 0; b < mesh.bones.size(); ++b) mesh_bones.emplace(mesh.bones[b].name, int(b));
+        for (size_t i = 0; i < set->bone_names.size(); ++i) {
+            if (i < mesh.bones.size() && set->bone_names[i] == mesh.bones[i].name) ++positional;
+            if (mesh_bones.count(set->bone_names[i])) ++by_name;
+        }
+        std::printf("track-to-bone: %s, %d of %zu names match the mesh order, %d by name; "
+                    "the Vita file maps by name\n",
+                    set->name.c_str(), positional, set->bone_names.size(), by_name);
         auto add = [&](const AnimSequence& seq, const std::string& label, float time) {
             NamedPose p;
             p.label = label;
