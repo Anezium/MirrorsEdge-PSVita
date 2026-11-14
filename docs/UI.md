@@ -71,9 +71,9 @@ its configuration/memories pages add the remaining 5.8 MiB. No texture is shared
 between the assets: the exporter copies them into each package.
 
 `GFxUI.GFxMovie` declares 49 natives; the whole `GFxUI` package declares 126
-functions that our runtime now registers. `docs/SCRIPT_SMOKE.md` ranked
-`GFxMovie.ActionScriptVoid` first among missing natives (178 failed calls); that is
-the script-side call surface, not a renderer.
+native functions that our runtime now registers. `docs/SCRIPT_SMOKE.md` ranks
+`GFxMovie.ActionScriptVoid` as the top GFx native (178 failed calls); that is the
+script-side call surface, not a renderer.
 
 ## Which classes use the assets
 
@@ -201,7 +201,7 @@ One frame, 149 functions, 3.4k lines, 75 text fields, 4.0 MiB of textures. Video
 (resolution, gamma, anti-aliasing, post-process, motion blur, stereo 3D, dynamic
 shadows), audio (music/voice/effect volume), controls (key binds, invert Y, mouse
 speed, lock-on type), PhysX level, subtitles and reset/defaults. 51 `PlaySound`
-calls and about 40 get/set `ExternalInterface` callbacks. It is a page of the pause
+calls and 45 other get/set `ExternalInterface` callbacks. It is a page of the pause
 menu, not a first-level overlay.
 
 ### Memories (`AliceGameUI.Memories.Memories`)
