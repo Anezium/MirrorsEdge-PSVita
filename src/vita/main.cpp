@@ -515,6 +515,7 @@ int main() {
         game_opt.scenario.ticks = run.ticks;
         game_opt.scenario.dt = run.dt;
         game_opt.scenario.every = run.every;
+        game_opt.scenario.bit_dump = run.bit_dump;
         game_opt.scenario.max_errors = 40;
         game_opt.scenario.stream_packages = true;
         game_opt.scenario.release_packages = true;
