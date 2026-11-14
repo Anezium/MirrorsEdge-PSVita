@@ -155,14 +155,17 @@ value is logged and the built-in defaults are used:
     ticks 900
     input forward:30-150
     every 30
-    dt 0.0333333
+    dt 1/30
 
 | key | meaning | default |
 | --- | --- | --- |
 | `ticks` | frames to run | 900 |
-| `input` | host `--input` grammar: `axis:first-last[:value]`, comma separated; frame ranges are inclusive | `forward:30-150` |
+| `input` | host `--input` grammar: `axis:first-last[:value]`, comma separated; frame ranges are inclusive; `none` means no input (the host run without `--input`) | `forward:30-150` |
 | `every` | print the pawn pose every N frames (0 = final only) | 0 |
-| `dt` | seconds per tick | 1/30 |
+| `dt` | seconds per tick; a fraction such as `1/30` is evaluated in float and is the exact host default (a decimal `0.0333333` is 9 ulp smaller and breaks bit identity) | 1/30 |
+| `bitdump` | 1 prints the pawn/controller float bits every frame (the host/Vita diff dump) | 0 |
+| `route` | `chapter1_first_event` or `chapter1_progress` | none |
+| `start` | `checkpoint` or `playerstart` | `checkpoint` |
 
 The axis names follow the cooked `Engine.PlayerInput` bindings: `forward` and
 `back` are `aBaseY`, `strafe` `aStrafe`, `turn` the gamepad look axis `aTurn`,
@@ -170,6 +173,69 @@ The axis names follow the cooked `Engine.PlayerInput` bindings: `forward` and
 `aMouseX`/`aMouseY`. A temporary 120-tick file (`ticks 120`, `input
 forward:10-40,turn:20-60`) changed the run to the host's 120-tick result on the
 next Vita3K start, with no rebuild.
+
+## Determinism: host and Vita produce the same float bits
+
+Every run compares the host and the Vita as raw float bits, not printed
+decimals. `AMR_BITDUMP=1` on the host and `bitdump 1` in `run.cfg` on the Vita
+print one line per frame:
+
+    bits f1 loc 470c4ba6 44d8ffbb 47e41780 vel 00000000 ... \
+         rot 0 33072 0 ctrl 0 32406 0 stop 0 dx ... dist 42e76f8f
+
+Location, velocity, acceleration, controller/pawn rotation and the route's
+distance to the current waypoint are all hex. `tools/diff_host_vita.py
+--require-bits host.log amr.log` compares them pairwise and exits 1 on any
+difference; it also checks that every deterministic host line appears in the
+Vita log in order. Timing, heap, package-read byte counts, the 32/64-bit `MB`
+values and the newlib `%zu` bug are normalized (they are platform or load-policy
+numbers, not simulation state).
+
+**What broke before.** `run.cfg` carried `dt 0.0333333`. That decimal parses to
+`0x3d088880`, while the host default `1/30` is `0x3d088889`: 9 ulp. The first
+difference is frame 2's velocity (9 ulp); the first location bit differs at
+frame 175; the `chapter1_progress` stop 15 printed `35011.53` on the host and
+`35011.54` on the Vita. No FMA or libm difference was needed to explain it. The
+run file now uses `dt 1/30` (a fraction is evaluated in float) and the parser
+also accepts a plain decimal; the staged default is `dt 1/30`.
+
+**What is enforced now.**
+* `CMakeLists.txt`: every `amr_core` source builds with `-ffp-contract=off` on
+  both compilers. Host clang contracts by default (`-ffp-contract=on`) and GCC
+  for ARM defaults to `fast`, which can make the same expression round
+  differently in the movement, collision and Kismet math.
+* `src/core/detmath.{h,cpp}`: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,
+  `atan2`, `exp`, `log`, `pow` and `fmod` are fixed double-precision
+  polynomial implementations with one final float rounding and no libm call;
+  `sqrt` stays the IEEE-correctly-rounded hardware root. The sine table in
+  `ue_math.h` and the script math natives use the same functions.
+* `detmath::configure_fp()` runs at the start of every scenario: FPCR (host
+  arm64) and FPSCR (Vita) get FZ=0, DN=0 and round-to-nearest, so denormals
+  survive identically.
+* `-DAMR_DET_BASELINE=ON` rebuilds the pre-determinism baseline for timing
+  only (libm and the compiler's default contraction); never use it for a
+  compared run.
+
+Proof (2026-11-14, `build/host-aj` and `build/vita`, Vita3K run folders under
+`../amr-data/vita3k-runs-aj/20261114T1159*`, logs kept in
+`../amr-data/aj-proof-20261114T115815/`):
+
+| run | host bit frames | Vita bit frames | host lines compared | result |
+| --- | ---: | ---: | ---: | --- |
+| default (`input none`) | 900 | 900 | 938 | identical |
+| `--input forward:30-150` | 900 | 900 | 939 | identical |
+| `--route chapter1_first_event` | 900 | 900 | 958 | identical |
+| `--route chapter1_progress` | 900 | 900 | 990 | identical |
+
+Each `diff-*.txt` says `identical: ... 900 bit frames`. Counts also match: the
+progress run keeps 16/16 stops, 6 touch firings, 31 event activations, 66 op
+activations and ends at `(34985.15, 1453.82, 116783.00)` on both.
+
+Host cost of the deterministic path, `chapter1_progress` over 900 ticks, ten
+alternating runs on an idle M5: baseline build 0.298 ms/tick median (min
+0.296), current build 0.305 ms/tick median (min 0.302), i.e. +0.007 ms/tick
+(+2.3%, 268 ms -> 275 ms for the run). The 16,384-entry sine table is built once
+at startup.
 
 ## Run in Vita3K
 
@@ -286,7 +352,7 @@ START; scene mode uses it to stop after 300 frames):
     # a: headless default (input defaults to forward:30-150)
     ticks 900
     every 30
-    dt 0.0333333
+    dt 1/30
 
 b adds `input forward:30-150`; c adds `route chapter1_first_event`; d adds `mode scene`;
 e adds `mode game`, `autopilot 1` and the route.
