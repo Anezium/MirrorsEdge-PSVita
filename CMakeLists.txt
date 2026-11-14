@@ -35,11 +35,14 @@ set(AMR_CORE_SOURCES
   src/core/collision.cpp
   src/core/world.cpp
   src/core/kismet.cpp
+  src/core/matinee.cpp
   src/core/streaming.cpp
   src/core/scenario.cpp
   src/core/texture.cpp
   src/core/mesh.cpp
   src/core/material.cpp
+  src/core/skelmesh.cpp
+  src/core/anim.cpp
 )
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES})
@@ -87,6 +90,8 @@ else()
   target_link_libraries(amr_textures amr_core)
   add_executable(amr_meshes src/host/amr_meshes.cpp)
   target_link_libraries(amr_meshes amr_core)
+  add_executable(amr_skel src/host/amr_skel.cpp)
+  target_link_libraries(amr_skel amr_core)
 
   enable_testing()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp
@@ -94,7 +99,9 @@ else()
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
     tests/unit/test_streaming.cpp
-    tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp)
+    tests/unit/test_matinee.cpp
+    tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
+    tests/unit/test_anim.cpp)
   target_link_libraries(amr_unit_tests amr_core)
   add_test(NAME unit COMMAND amr_unit_tests)
 endif()

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <new>
@@ -79,6 +80,71 @@ int stop(ScenarioHost& host, ScenarioStats* st, int code, const std::string& tex
     st->error = text;
     host.error(text);
     return code;
+}
+
+// Resident-byte report behind ScenarioOptions::memory_report. Every number comes
+// from a container's capacity or an allocation the runtime made (Package::memory,
+// Linker::memory_report, CollisionStats::bytes); the residual against the
+// platform heap sample is reported as "other" instead of being guessed away.
+std::vector<std::string> memory_report_lines(Linker& lk, const char* when,
+                                             const HeapSample& heap) {
+    std::vector<std::string> out;
+    const MemoryReport r = lk.memory_report();
+    CollisionWorld* trace_world = collision_world();
+    CollisionWorld* move_world = movement_collision();
+    const uint64_t collision_trace = trace_world ? trace_world->stats().bytes : 0;
+    const uint64_t collision_move =
+        move_world && move_world != trace_world ? move_world->stats().bytes : 0;
+    const uint64_t collision = collision_trace + collision_move;
+    const uint64_t accounted = r.accounted() + collision;
+    out.push_back(format("memory %s: heap used %llu B, accounted %llu B, other %llu B", when,
+                         static_cast<unsigned long long>(heap.used),
+                         static_cast<unsigned long long>(accounted),
+                         static_cast<unsigned long long>(
+                             heap.used > accounted ? heap.used - accounted : 0)));
+    out.push_back(format("  packages: images %llu B, tables %llu B, bodies %llu B, scratch %llu B",
+                         static_cast<unsigned long long>(r.package_images),
+                         static_cast<unsigned long long>(r.package_tables),
+                         static_cast<unsigned long long>(r.package_bodies),
+                         static_cast<unsigned long long>(r.package_scratch)));
+    out.push_back(format("  objects: %llu (%llu B structs, %llu B slots)",
+                         static_cast<unsigned long long>(r.object_count),
+                         static_cast<unsigned long long>(r.object_structs),
+                         static_cast<unsigned long long>(r.object_slots)));
+    out.push_back(format("  property values: %llu buffers, %llu B; strings/arrays %llu B",
+                         static_cast<unsigned long long>(r.property_buffers),
+                         static_cast<unsigned long long>(r.property_values),
+                         static_cast<unsigned long long>(r.value_storage)));
+    out.push_back(format("  script bytecode %llu B, struct defaults %llu B, field arrays %llu B",
+                         static_cast<unsigned long long>(r.script_bytes),
+                         static_cast<unsigned long long>(r.struct_defaults),
+                         static_cast<unsigned long long>(r.field_arrays)));
+    out.push_back(format("  path index: %llu entries, text %llu B, slots %llu B; names interned "
+                         "%llu (%llu B)",
+                         static_cast<unsigned long long>(r.path_entries),
+                         static_cast<unsigned long long>(r.path_text),
+                         static_cast<unsigned long long>(r.path_slots),
+                         static_cast<unsigned long long>(r.names),
+                         static_cast<unsigned long long>(r.name_table)));
+    out.push_back(format("  collision geometry: trace %llu B, movement %llu B",
+                         static_cast<unsigned long long>(collision_trace),
+                         static_cast<unsigned long long>(collision_move)));
+    for (const MemoryReport::Row& row : r.rows) {
+        out.push_back(format("  pkg %s: objects %llu/%llu B, props %llu B (values %llu B), tables "
+                             "%llu B, bodies %llu B, scratch %llu B, bytecode %llu B, defaults "
+                             "%llu B",
+                             row.package.c_str(),
+                             static_cast<unsigned long long>(row.object_count),
+                             static_cast<unsigned long long>(row.objects),
+                             static_cast<unsigned long long>(row.props),
+                             static_cast<unsigned long long>(row.values),
+                             static_cast<unsigned long long>(row.tables),
+                             static_cast<unsigned long long>(row.bodies),
+                             static_cast<unsigned long long>(row.scratch),
+                             static_cast<unsigned long long>(row.scripts),
+                             static_cast<unsigned long long>(row.defaults)));
+    }
+    return out;
 }
 
 int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
@@ -208,6 +274,15 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 p->release_bytes();
         host.phase_done("release", host.now_ms() - t_rel, host.heap());
     }
+    if (opt.release_packages) {
+        // Collision is the only later reader of export bytes. Drop the cached
+        // prefixes now and let that pass re-read each body it needs into the
+        // parser's single scratch buffer; the file stays open until the build
+        // finishes (release_package_bytes() closes it after).
+        const double t_rel = host.now_ms();
+        for (const auto& p : lk.packages()) p->release_bodies();
+        host.phase_done("release_bodies", host.now_ms() - t_rel, host.heap());
+    }
 
     // World and natives.
     Vm vm(lk);
@@ -265,6 +340,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     else
         host.log("collision: none (" + collision_error + "); pawns stay on the walking plane");
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());
+    // The collision world is the last reader of the cooked native tails. From
+    // here the script, Kismet and the world use their own copies, so the
+    // package bodies (the level packages kept them for this build) and files
+    // go away; levels that load later release themselves on adoption.
+    if (opt.release_packages && streaming) streaming->release_package_bytes();
 
     // Game startup: the local player exists between Login and PostLogin.
     const double t0 = host.now_ms();
@@ -273,6 +353,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const double t1 = host.now_ms();
     host.phase_done("startup", t1 - t0, host.heap());
     st->steps_begin_play = vm.stats().steps;
+    if (opt.memory_report)
+        st->memory_after_startup = memory_report_lines(lk, "after startup", host.heap());
 
     // Initial placement: the pawn spawns at PlayerStart, a little above the
     // floor. Snap it onto the walkable floor (CollisionHeight above it) so the
@@ -366,6 +448,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     st->tick_total_ms = host.now_ms() - t_ticks;
     host.phase_done("ticks", st->tick_total_ms, host.heap());
     st->steps_ticks = vm.stats().steps - st->steps_begin_play;
+    if (opt.memory_report) st->memory_end = memory_report_lines(lk, "at end", host.heap());
 
     // The collision worlds the run used: traces see every level the streaming
     // hook loaded, the pawn walks on the startup set (plus the streamed floor
@@ -465,6 +548,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     st->runtime_notes = world.notes().size();
     host.log(format("runtime notes %llu", static_cast<unsigned long long>(world.notes().size())));
     for (const std::string& n : world.notes()) host.log("  | " + n);
+    {
+        const std::string matinee_report = kismet_matinee_report();
+        if (!matinee_report.empty()) host.log(matinee_report);
+    }
     if (opt.kismet_trace) kismet_print_summary();
     st->vm_log_lines = vm.log().size();
     host.log(format("vm log lines %llu", static_cast<unsigned long long>(vm.log().size())));
