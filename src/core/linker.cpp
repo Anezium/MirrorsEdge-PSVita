@@ -118,7 +118,12 @@ Property* Struct::find_prop(Name n) const {
 }
 
 Linker::Linker() { objects_.push_back(nullptr); }  // id 0 = None
-Linker::~Linker() = default;
+namespace {
+uint64_t g_linker_generation = 0;
+}
+uint64_t linker_generation() { return g_linker_generation; }
+
+Linker::~Linker() { ++g_linker_generation; }
 
 // ---------------------------------------------------------------------------
 // PathIndex

@@ -59,7 +59,22 @@ const CollisionClass* g_last_access = nullptr;
 struct ClassEntry { Class* cls = nullptr; const CollisionClass* access = nullptr; };
 ClassEntry g_class_cache[128];
 
+uint64_t g_collision_generation = 0;
+
+void clear_collision_classes() {
+    g_last_class = nullptr;
+    g_last_access = nullptr;
+    for (ClassEntry& e : g_class_cache) e = ClassEntry{};
+    g_collision_classes.clear();
+}
+
 const CollisionClass& collision_class(Class* cls) {
+    // A destroyed linker frees its classes; a new one can reuse those
+    // addresses with another layout, so its bindings must not survive.
+    if (g_collision_generation != linker_generation()) {
+        clear_collision_classes();
+        g_collision_generation = linker_generation();
+    }
     if (cls == g_last_class && g_last_access) return *g_last_access;
     const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
     ClassEntry& entry = g_class_cache[((key >> 4) ^ (key >> 12)) & 127];
@@ -521,10 +536,7 @@ bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
 }
 
 void actor_collision_reset() {
-    g_last_class = nullptr;
-    g_last_access = nullptr;
-    for (ClassEntry& e : g_class_cache) e = ClassEntry{};
-    g_collision_classes.clear();
+    clear_collision_classes();
     g_touching.clear();
     g_volumes.clear();
     g_volume_shapes.clear();

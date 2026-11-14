@@ -121,6 +121,11 @@ struct MemoryReport {
     }
 };
 
+// Bumped whenever a Linker is destroyed. Caches keyed by Class*/Property*
+// pointers compare it so that a later linker reusing freed addresses can never
+// hit a binding made for a different class layout.
+uint64_t linker_generation();
+
 class Linker {
 public:
     Linker();
