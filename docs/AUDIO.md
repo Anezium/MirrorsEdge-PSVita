@@ -1,0 +1,376 @@
+# Audio (the first level)
+
+The first level is `Chapter1_L1_P` and 28 streamed level packages (27 sublevels
+plus the localized dialogue packages; `docs/STREAMING.md`). The Xbox 360 cook
+stores every wave as XMA2. `src/core/audio_data.{h,cpp}` reads the cooked
+headers and builds the cue graph, `src/host/amr_audio.cpp` decodes every wave
+with FFmpeg and writes the Vita set to `../amr-data/vita-audio/`. Nothing in
+this file is a guess at the source data: every number below is measured by
+`amr_audio --list`, `amr_audio --decode` or `amr_audio --convert`.
+
+## Inventory
+
+Packages inspected: `Core Engine GameFramework IpDrv GFxUI Kynapse AliceGame`
+plus every `Chapter1_L1_*.upk` unpacked by `tools/amr_unpack.py`. That is 39
+level packages (28 level packages + 11 `_LOC_INT` dialogue packages) and 46
+linked packages in total. The 12 sublevels that had no package in
+`../amr-data/packages` and the 11 `_LOC_INT` packages were unpacked from
+`../mac-run/game/AliceGame/CookedXenon` for this measurement.
+
+| Item | Measured |
+|---|---:|
+| `SoundNodeWave` objects | 976 |
+| Waves with XMA2 payload | 976 (100%) |
+| Decoded without error | 976 (100%) |
+| `SoundCue` objects | 355 |
+| Cue graph nodes (all classes) | 1,486 |
+| Cue graph edges to a missing object | 0 |
+| Cues with an empty graph (`FirstNode=None`) | 1 |
+| Largest cue graph | 29 nodes |
+| `AmbientSound` actors | 66 |
+| Ambient actors with a per-actor cue | 7 |
+| Kismet audio actions | 142 |
+| XMA2 payload on disk | 17,743,872 B |
+| Tagged `RawPCMDataSize` | 156,828,282 B |
+| Decoded PCM | 49,116,928 frames / 156,796,928 B |
+| Total duration | 1,491.73 s |
+| Sample-rate / channel layouts | 22,050 Hz mono 777; 22,050 Hz stereo 25; 22,050 Hz 4-channel 5; 44,100 Hz mono 130; 44,100 Hz stereo 37; 44,100 Hz 4-channel 2 |
+
+Waves per package (base package -> wave count; `_LOC_INT` rows are dialogue):
+
+| Package | Waves | Package | Waves |
+|---|---:|---|---:|
+| Chapter1_L1_P | 0 | Chapter1_L1_Minge_03 | 61 |
+| Chapter1_L1_Doctor_Ins | 18 | Chapter1_L1_Minge_04 | 56 |
+| Chapter1_L1_Doctor_Ins2 | 18 | Chapter1_L1_Minge_04_S | 0 |
+| Chapter1_L1_Doctor_Ext | 31 | Chapter1_L1_Minge_05 | 56 |
+| Chapter1_L1_Doctor_Office | 13 | Chapter1_L1_Roof_01 | 74 |
+| Chapter1_L1_Doctor_S | 0 | Chapter1_L1_Roof_01_S | 0 |
+| Chapter1_L1_Cin_114 | 20 | Chapter1_L1_Roof_02 | 25 |
+| Chapter1_L1_Cin_115 | 33 | Chapter1_L1_Minge_World | 26 |
+| Chapter1_L1_Cin_117 | 80 | Chapter1_L1_Sound_01 | 76 |
+| Chapter1_L1_LSP_Alley | 4 | Chapter1_L1_Music_01 | 5 |
+| Chapter1_L1_LSP_DocLow | 0 | 11 `_LOC_INT` packages | 110 |
+| Chapter1_L1_LSP_DocUp | 0 | | |
+| Chapter1_L1_LSP_Market | 47 | | |
+| Chapter1_L1_LSP_Pubs | 15 | | |
+| Chapter1_L1_LSP_Road | 22 | | |
+| Chapter1_L1_Alley_01 | 56 | | |
+| Chapter1_L1_Minge_01 | 74 | | |
+| Chapter1_L1_Minge_02 | 56 | | |
+
+`SoundNodeWave` carries `Duration`, `NumChannels`, `SampleRate`,
+`RawPCMDataSize`, `bLoopingSound`, `Volume`, `Pitch`, `CompressionQuality`,
+`SpokenText`, `Subtitles`/`LocalizedSubtitles` and the five cooked bulk fields
+`RawData`, `RawPCMData`, `CompressedPCData`, `CompressedXbox360Data`,
+`CompressedPS3Data`. The Xbox 360 data is in `CompressedXbox360Data`; the
+tagged bulk structs are zero because the data is baked into the native tail.
+Dialogue has `SpokenText` and/or subtitle records; 108 cues use the
+`ActVO`/`CinematicDialog*` sound classes.
+
+### The cooked wave tail
+
+Every wave body is `[state frame][NetIndex][tagged property list][native
+tail]`. The native tail is, in the first-level cook:
+
+```
++0    48 B   cooked FUntypedBulkData record (zeroes and the bulk offsets)
++48   12 B   FXmaInfoHeader from the XBox 360 cooker: WaveFormatLength 52,
+             SeekTableSize 0, CompressedDataSize
++60   52 B   XMA2WAVEFORMATEX, big-endian
++112  N  B   XMA2 bitstream
++N+112 16 B  trailer (not consumed)
+```
+
+`FXmaInfoHeader` and `XMA2WAVEFORMATEX` are the structures UE Viewer's
+`SaveXMASound` writes for the same cook. The format tag is `0x0166`, channels
+are 1, 2 or 4, and `BytesPerBlock` is 2048. `PlayLength` matches the decoded
+sample count rounded to the XMA block boundary. The `nSamplesPerSec` field in
+the 52-byte block differs from the tagged `SampleRate` by up to 13 Hz (for
+example 22,063 against 22,050); the tagged value is what the cooker's
+`WAVEFORMATEX` was built from and is the one the converter uses. The 16 bytes
+after the compressed data are skipped. The tool treats any other format
+length, a non-XMA2 tag, or a payload that runs past the tail as a failure with
+a reason; none occurred.
+
+## Cue graph
+
+`SoundCue.FirstNode` names the graph root; `SoundNode.ChildNodes` names the
+children. Every object is a `SoundNode` subclass and the wave leaves are
+`SoundNodeWave` objects (a cue can contain the same wave object in several
+branches; 976 waves produce 991 wave nodes).
+
+Node classes in the first level:
+
+| Class | Nodes | Semantics found in the data |
+|---|---:|---|
+| `SoundNodeWave` | 991 | Leaf: plays the XMA2 wave. `Volume`, `Pitch`, `bLoopingSound`, `Duration`, sample rate and channels are the wave's tagged values. |
+| `SoundNodeAttenuation` | 238 | `bAttenuate`, `bSpatialize`, `dBAttenuationAtMax`, `DistanceAlgorithm`, `DistanceModel`, `RadiusMin`, `RadiusMax`, `ReverseMinVolume`, `LPFRadiusMin`, `LPFRadiusMax`; the `MinRadius`/`MaxRadius`/`LPF*Radius` raw distributions are empty in this cook, so the scalar radius fields are the payload. `bSpatialize=false` on the 2D loops. |
+| `SoundNodeRandom` | 127 | `Weights` (one per child), `bRandomizeWithoutReplacement`, `HasBeenUsed`, `NumRandomUsed`; picks one child. |
+| `SoundNodeModulator` | 118 | `PitchMin`/`PitchMax`, `VolumeMin`/`VolumeMax`; the continuous modulation distributions are empty at this level. |
+| `SoundNodeLooping` | 11 | `bLoopIndefinitely`, `LoopCountMin`/`LoopCountMax`, `LoopCount` distribution; the ambient loops use `bLoopIndefinitely=true` with the cooked 1,000,000 sentinel. |
+| `SoundNodeMixer` | 1 | `InputVolume` array; mixes all children. |
+| `SoundNodeConcatenator` | 0 | Class exists in `Engine`, not used by this level. |
+| `SoundNodeDelay` | 0 | Class exists in `Engine`, not used by this level. |
+| `SoundNodeWaveParam` | 0 | Class exists in `Engine`, not used by this level. |
+| `SoundNodeDistanceCrossFade` | 0 | Class exists in `Engine`, not used by this level. |
+| `SoundNodeAmbient` / `AmbientNonLoop` | 0 | Class exists in `Engine`, not used by this level; the level's ambience is `SoundNodeAttenuation` + `SoundNodeLooping` + `SoundNodeWave`. |
+
+Cue-level fields: `SoundClass`, `SoundGroup`, `VolumeMultiplier`,
+`PitchMultiplier`, `Duration`, `MaxConcurrentPlayCount`,
+`MaxAudibleDistance`, `bOverrideAttenuation`, the FaceFX group/anim names and
+`FirstNode`. The tree the tool writes to `audio-cues.txt` is the runtime's
+input model.
+
+One cue has no graph: `Chapter1_L1_Sound_01.SFX_London_Common.
+london_small_fireplace_wider_Cue` (`SoundClass=Ambient`, `FirstNode=None`). It
+is placed on `AmbientSound_2` but produces no sound; the fireplace may be
+driven by an actor that is not in the cooked packages.
+
+### SoundClass names
+
+Cue `SoundClass` values and cue counts:
+
+| Name | Cues | Name | Cues |
+|---|---:|---|---:|
+| `ActVO` | 78 | `FoleySteps` | 84 |
+| `Ambient` | 45 | `GameMusic` | 10 |
+| `Ambient_ND` | 6 | `Stinger` | 4 |
+| `CinematicDialog` | 3 | `Weapon` | 13 |
+| `CinematicDialog_Dry` | 27 | `npc` | 14 |
+| `CinematicFX` | 71 | | |
+
+No `SoundClass` asset is exported by the level or `AliceGame`; the CDO of
+`Engine.SoundClass` is the only object of that class. `SeqAct_SetSoundMode`
+points at `SoundClassesAndModes.Default`, whose package is not in the cooked
+set (the object is an unresolved import). The runtime therefore has to carry a
+small name -> volume table and start every class at 1.0; the engine's
+`SoundClassesAndModes` asset cannot be read from these packages.
+
+### What the first 900 frames request
+
+`amr_world --ticks 900` and `--route chapter1_first_event` were run with
+`--kismet-trace`; the trace files are the source of these counts.
+
+| Request | 900 frames | Route |
+|---|---:|---:|
+| `Engine.Actor.PlaySound` native calls | 0 | 0 |
+| `Engine.AudioComponent.Play` native calls | 0 | 0 |
+| Kismet `SeqAct_PlaySound` activations | 1 | 1 |
+| Kismet `SeqAct_PlayMusicTrack` activations | 0 | 0 |
+| Kismet `SeqAct_Speak` activations | 0 | 0 |
+| Kismet `SeqAct_SetSoundMode` activations | 1 | 1 |
+| Ambient actors auto-playing a cue | 7 (game behaviour) | 7 |
+
+The single `SeqAct_PlaySound` is
+`Chapter1_L1_Sound_01 ... Main_Sequence.SeqAct_PlaySound_0` at frame 3. Its
+`PlaySound` is `SFX_London_L1.sfx_london_l1_architects01_Cue`,
+`VolumeMultiplier=0.8`, `PitchMultiplier=1`; the cue is an
+`Ambient`/`Random(2)` of `sfx_london_l1_architects01` and
+`sfx_london_l1_architects02`. The `SeqAct_SetSoundMode` at frame 2 targets
+`SoundClassesAndModes.Default`.
+
+The zero native counts are real, not a sampling accident: neither
+`Engine.Actor.PlaySound` nor `Engine.AudioComponent.Play` is registered in
+`src/core/natives_engine.cpp`, and no script in the 900-tick run reaches them.
+The Kismet action is activated and logged as "not simulated", then completes
+at once; the ambient actors' `PostBeginPlay` path never creates an
+`AudioComponent`. A future audio runtime has to turn these three data-side
+sources into voices:
+
+1. the 1 activated `SeqAct_PlaySound`;
+2. the 7 `AmbientSound` actors with an `AudioComponent` subobject and a
+   non-`None` `SoundCue` (`AmbientSound_2`, `_3`, `_5`, `_12`, `_18`, `_19`,
+   `_29` in `Chapter1_L1_Sound_01`; the six audible ones are the rooftop,
+   factory01, factory03, tractor01, general01 and alley01 loops);
+3. on levels outside the 900-frame window, the other 142 Kismet actions
+   (119 `SeqAct_PlaySound`, including 14 `SeqAct_Speak`; 8
+   `SeqAct_PlayMusicTrack`; 1 `SeqAct_SetSoundMode`).
+
+Two of the eight music actions have `TheSoundCue=None`: they are the
+fade/stop entries for the current track (1 s fade in, 1 s fade out,
+`bAutoPlay=false`). The other six name `Bumby_Opening`, `Pris_Rooftop`,
+`Mystery_AMB_1_LOOP_PnoCello`, `Statement05`,
+`Main_Theme_B_Piano_Cello_END` and `Mystery_AMB_4_INTRO` in
+`Chapter1_L1_Music_01`/`Cin_114`.
+
+## Decoding (host only)
+
+Decoder: FFmpeg 9.0.2, `xma2` decoder, LGPL-2.1-or-later build (`ffmpeg
+-version` printed by `amr_audio`). It is an installed command-line tool; the
+repository contains no FFmpeg or other GPL/LGPL source. The tool builds a
+minimal RIFF/WAVE around each cooked `XMA2WAVEFORMATEX` and bitstream, runs
+`ffmpeg -f s16le`, and reads the PCM back.
+
+Measured on all 976 waves:
+
+| Check | Result |
+|---|---|
+| decode failures | 0 |
+| frames decoded | 49,116,928 (1,491.73 s) |
+| duration against tagged `Duration` | 0 mismatches (tolerance 2,048 frames, two XMA blocks) |
+| mean RMS / min / max | 1,451.0 / 115.1 / 13,891.5 |
+| silent waves (RMS < 0.5) | 0 |
+| full-scale samples | 1,666 of 49,116,928 (0.0034%), in 51 waves |
+| clipping introduced by the converter | 0 (IMA clamps to int16; Vorbis music decodes to peak 30,310 with no full-scale samples) |
+
+The 1,666 full-scale samples are in the source. They are concentrated in
+loud Cin_115/Cin_117 effects and a few VO lines; a 976-wave batch that never
+needs to run on the console. The host cannot listen, so the objective checks
+are the duration match, non-zero RMS, the peak distribution and the per-wave
+round trip of the chosen Vita encoder (the converter re-decodes every IMA file
+and every Vorbis file it writes).
+
+## Vita formats and budget
+
+The Vita has hardware decoders for ATRAC9 (`SceAudiodec` type `AT9` /
+`SceAtrac`), MP3 and AAC; the VitaSDK exposes only the decoder stubs and no
+encoder. Sony's `at9tool` is not installed and is not part of the public SDK,
+so ATRAC9 cannot be produced from this host. MP3 is possible but adds encoder
+delay and padding, which the short SFX and the looped ambience do not want.
+Vorbis has a CPU decoder (`libvorbisidec`/Tremor and `libvorbis` are in the
+VitaSDK); IMA ADPCM has no hardware decoder but costs a few operations per
+sample.
+
+All sizes below are encoded file bytes measured by `amr_audio --convert` on
+the 976 waves; PCM is the decoded s16 size.
+
+| Category | Waves | PCM | IMA ADPCM | Vorbis (q4) | Recommended | Chosen size |
+|---|---:|---:|---:|---:|---|---:|
+| short SFX | 740 | 47,518,464 B | 12,159,680 B | 7,726,406 B | IMA | 12,159,680 B |
+| ambience loops | 118 | 34,221,056 B | 8,702,980 B | 3,583,644 B | IMA | 8,702,980 B |
+| dialogue | 108 | 24,883,968 B | 6,330,220 B | 4,329,553 B | IMA | 6,330,220 B |
+| music | 10 | 50,173,440 B | 12,741,560 B | 3,643,597 B | Vorbis | 3,643,597 B |
+| **total** | **976** | **156,796,928 B** | **39,934,440 B** | **19,283,200 B** | hybrid | **30,836,477 B** |
+
+Reasons:
+
+- **Short SFX: IMA ADPCM, 4:1.** A footstep is 0.1-0.5 s; codec delay and a
+  Vorbis setup per voice cost more CPU than the bytes save. 12.16 MB for all
+  740 one-shots fits the budget.
+- **Ambience loops: IMA ADPCM, 4:1.** The six audible loops are 1-14 s and
+  play continuously; IMA's fixed 512-sample blocks make the loop seam
+  predictable and the decoder is cheap. Vorbis would save 5.1 MB but the
+  runtime would run a decoder for every simultaneous zone.
+- **Dialogue: IMA ADPCM, 4:1.** 108 lines, 411 s; lines are sequential, so
+  the 2.0 MB saved by Vorbis is not worth an extra decoder on the voice path.
+- **Music: Vorbis q4.** The ten music cues are 284 s of stereo 44.1 kHz beds;
+  Vorbis is 3.64 MB against 12.74 MB for IMA and 50.17 MB for PCM. A single
+  Vorbis decoder is a good trade for the largest single saving. The encoder is
+  FFmpeg's built-in Vorbis encoder (stereo only; the ten music waves are
+  already stereo). The decoder is `libvorbisidec` on the Vita.
+- **ATRAC9: not usable.** The Vita decoder is hardware, but no encoder is
+  available; the same is true of the rest of the official Sony codec set.
+
+The chosen container is 19.7% of the PCM size, 30,836,477 B (~29.4 MiB), in
+`../amr-data/vita-audio/`:
+
+```
+audio-manifest.txt   one tab-separated line per wave:
+                     package, object, codec, rate, channels, frames, bytes,
+                     file, category, loop_begin, loop_length, volume, pitch
+audio-cues.txt       355 cue trees with node class and node parameters
+audio-requests.txt   the placeable ambience and every Kismet audio action
+files/wNNNN.ima      IMA ADPCM: channel-major blocks of 512 sample frames;
+                     4-byte header (int16 predictor, step index, 0) + 256
+                     nibble bytes, 260 B per channel block
+files/wNNNN.ogg      Vorbis, 44.1 kHz stereo
+```
+
+The manifest is written by `src/core/audio_data.cpp`; the files are not in
+git (game data stays under `../amr-data/`).
+
+## The mixer the runtime needs
+
+The manifest is enough for a first mixer with no engine changes:
+
+- **Output.** `sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, 1024, 48000,
+  SCE_AUDIO_OUT_MODE_STEREO)` with two buffers; mix in int16 stereo at 48 kHz
+  in a worker thread. Linear-resample 22.05/44.1 kHz sources into the 48 kHz
+  ring; at most one resample state per active voice.
+- **Voices.** 32 hardware-independent voices is enough for this level (the
+  seven ambience cues plus a few one-shots). A voice is one wave instance
+  with: cue pointer, current node path, sample cursor, loop points, volume,
+  pitch/rate, 2D or 3D flag, start/stop state. Priorities come from
+  `SoundCue.MaxConcurrentPlayCount` (16 on this level) and the caller's
+  ordering; steal the quietest/farthest when full.
+- **Cue evaluation.** Walk `FirstNode` once per play to a leaf:
+  `SoundNodeRandom` picks a child by `Weights` (without replacement uses
+  `HasBeenUsed`/`NumRandomUsed` per cue instance), `SoundNodeModulator` draws
+  a pitch/volume in `[min,max]` per play, `SoundNodeMixer` starts all
+  children, `SoundNodeConcatenator` starts them in order, `SoundNodeLooping`
+  repeats the child, `SoundNodeDelay` waits `DelayMin..DelayMax` and
+  `SoundNodeAttenuation` supplies the distance/LPF/2D flags. The wave leaf
+  uses `SoundNodeWave.Volume`/`Pitch`, then the cue's `VolumeMultiplier`/
+  `PitchMultiplier`, then the `PlaySound` action's `VolumeMultiplier`/
+  `PitchMultiplier`.
+- **3D attenuation.** Listener = `PlayerCamera.CameraCache.POV.Location`;
+  source = actor `Location` + the optional `SoundLocation`. With
+  `bSpatialize=false` play 2D. Otherwise use `DistanceModel` (`0` linear in
+  the first level), `RadiusMin`/`RadiusMax`, then `dBAttenuationAtMax`
+  (-60 dB), and the LPF radii for a one-pole low-pass on the far side. The
+  material curves (`MinRadius`/`MaxRadius` distributions) are empty here, so
+  the scalar fields are the whole attenuation.
+- **SoundClass volumes.** A name table for the 11 values above, each starting
+  at 1.0; `SoundClass=ActVO`/`CinematicDialog*` route to the voice bus,
+  `GameMusic` to the music bus, `Ambient*` to the ambience bus. The
+  `SoundClassesAndModes.Default` asset is absent, so `SeqAct_SetSoundMode`
+  can only flip the table once that asset is found or the values are copied
+  into the runtime.
+- **Streaming.** Keep all IMA SFX/dialogue in memory (18.5 MB of encoded
+  data); stream the 10 Vorbis music files from the memory stick through a
+  48 kHz ring and decode one bar ahead. Ambience loops stay resident with
+  IMA (8.7 MB).
+- **Subtitles.** `SoundNodeWave.SpokenText` and `Subtitles`/
+  `LocalizedSubtitles` are present in the cook; the dialogue set is 108 cues,
+  411 s. The runtime should emit them through the HUD/Scaleform path when it
+  exists; the audio mixer does not need to block on it.
+- **Dialogue and music requests.** Kismet `SeqAct_Speak` (14 actions),
+  `SeqAct_PlaySound` (119) and `SeqAct_PlayMusicTrack` (8) all resolve to a
+  `SoundCue` through the fields the tool already reads. Matinee
+  `InterpTrackSound` and `AnimNotify_Sound` are the two remaining data
+  sources; the 35 first-frame Matinees in this level have no sound track,
+  and the pawn's AnimSets are not evaluated yet, so neither fires in the
+  900-frame run.
+
+## What the runtime should implement next
+
+1. `src/core/audio.{h,cpp}`: the mixer above (voices, resampler, cue
+   evaluator, SoundClass table) and a loader for `audio-manifest.txt` /
+   `audio-cues.txt`; its unit tests can use the same synthetic IMA and XMA
+   buffers as `tests/unit/test_audio.cpp`.
+2. `src/vita/audio_out.cpp`: `SceAudio` output port, worker thread, and the
+   IMA decoder; `libvorbisidec` for music, streamed from `ux0:data/amr/vita-audio/`.
+3. `src/core/natives_audio.cpp` (or the owner of the engine natives): register
+   `Engine.Actor.PlaySound` (`SUB_826AB870`), `CreateAudioComponent`
+   (`SUB_8258B910`), `Engine.AudioComponent.Play` (`SUB_824A3E00`), `Stop`
+   (`SUB_824A3E10`), `IsPlaying` (`SUB_824A3E20`), `FadeIn` (`SUB_824A4028`),
+   `FadeOut` (`SUB_824A40D8`), `AdjustVolume` (`SUB_824A4188`),
+   `SetWaveParameter` (`SUB_824A3F08`), `Engine.AudioDevice.SetSoundMode`
+   (`SUB_82534BD8`) and `Engine.SoundCue.GetCueDuration` (`SUB_825799E8`).
+   The current `Engine.AudioComponent.Stop` no-op in `streaming.cpp` is the
+   placeholder to replace.
+4. Wire Kismet: `SeqAct_PlaySound` (including `SeqAct_Speak` as a subclass),
+   `SeqAct_PlayMusicTrack` (fade in/out, `bAutoPlay`, `TheSoundCue=None` as
+   stop) and `SeqAct_SetSoundMode`; then `AmbientSound`'s `PostBeginPlay`
+   auto-play and `AudioComponent` creation, and Matinee `InterpTrackSound`
+   plus `AnimNotify_Sound` once their owners exist.
+5. Measure on hardware: 32 voices at 48 kHz, the 7 ambience loops and the
+   one-shot cue; check the IMA loop seam, the 4-channel waves (5 at 22.05 kHz,
+   2 at 44.1 kHz) and the music decoder CPU. The host numbers are only a
+   budget; the Vita3K runs are the first cross-check.
+
+## Limits of this inventory
+
+- The 110 dialogue waves are in the 11 `_LOC_INT` packages. Only the INT
+  locale is unpacked; the DEU/ESN/FRA/ITA/JPN packages are not part of this
+  set.
+- `SoundClassesAndModes.Default` (the `SeqAct_SetSoundMode` target) is not in
+  the cooked packages; no sound-class volume asset is read.
+- The one `FirstNode=None` cue is silent by data; the fireplace actor's sound
+  may be attached elsewhere in the original.
+- Two music actions have no cue (fade/stop); they are actions, not tracks.
+- No sound track is active in the 35 first-frame Matinees, and no
+  `AnimNotify_Sound` runs because the animation tree is not evaluated yet.
+- Clipping is measured on the decoded PCM; the host cannot listen. 51 waves
+  contain full-scale source samples; none was added by the conversion.
