@@ -6,6 +6,7 @@
 #include "kismet.h"
 
 #include <algorithm>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -198,6 +199,33 @@ std::vector<std::string> name_list(Object* op, const char* prop_name) {
     return out;
 }
 
+std::string format_string(const char* fmt, ...) {
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n < 0) return {};
+    return std::string(buf, size_t(n) < sizeof buf ? size_t(n) : sizeof buf - 1);
+}
+
+std::vector<int> int_array(Object* o, const char* name) {
+    std::vector<int> out;
+    if (!o || !o->props || !o->cls) return out;
+    Property* p = o->cls->find_prop(names().make(name));
+    if (!p || p->pk != PropKind::Array) return out;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    if (!inner || inner->pk != PropKind::Int || es <= 0 || !arr->data) return out;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        int32_t v = 0;
+        std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), 4);
+        out.push_back(v);
+    }
+    return out;
+}
+
 std::string op_label(Object* op) {
     if (!op) return "None";
     std::string cls = op->cls ? op->cls->path() : "?";
@@ -345,9 +373,41 @@ void Kismet::register_event(Object* ev) {
     world_.event(ev, "RegisterEvent");
     set_bool(ev, "bRegistered", true);
     const std::string cls = ev->cls ? ev->cls->path() : "";
-    if (touch_class_ && ev->is_a(touch_class_)) {
-        Object* originator = get_object(ev, "Originator");
-        if (originator) touch_events_[originator].push_back(ev);
+    Object* originator = get_object(ev, "Originator");
+    if (originator) {
+        if (touch_class_ && ev->is_a(touch_class_)) {
+            // The actor touch pass calls the touch check itself (CheckTouchActivate
+            // with its player-only/proximity rules); the event is not put in the
+            // actor's GeneratedEvents so the script Trigger.Touch path cannot
+            // fire it a second time.
+            touch_events_[originator].push_back(ev);
+        } else {
+            // Every other event is found by the actor's own TriggerEventClass
+            // -> FindEventsOfClass -> ActivateEventClass path, which iterates
+            // the originator's GeneratedEvents array.
+            Property* p = originator->cls ? originator->cls->find_prop(names().make("GeneratedEvents"))
+                                          : nullptr;
+            if (p && p->pk == PropKind::Array && originator->props) {
+                Property* inner = prop_inner(p);
+                const int32_t es = inner ? prop_element_stride(inner) : 0;
+                auto* arr = reinterpret_cast<ScriptArray*>(originator->props + p->offset);
+                if (inner && inner->pk == PropKind::Object && es > 0) {
+                    bool present = false;
+                    for (int32_t i = 0; arr->data && i < arr->num; ++i) {
+                        Object* e = nullptr;
+                        std::memcpy(&e, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es),
+                                    sizeof e);
+                        present |= (e == ev);
+                    }
+                    if (!present) {
+                        const int32_t at = arr->num;
+                        array_resize(*arr, at + 1, es);
+                        std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(at) * size_t(es),
+                                    &ev, sizeof ev);
+                    }
+                }
+            }
+        }
     }
     if (cls == "Engine.SeqEvent_RemoteEvent") {
         Name en = get_name(ev, "EventName");
@@ -364,6 +424,7 @@ void Kismet::init_sequence(Object* seq) {
         if (obj->is_a(seq_event_class_)) {
             register_event(obj);
         } else if (obj->is_a(seq_class_)) {
+            if (!objects_of_.count(obj)) collect_objects(obj);
             init_sequence(obj);
         }
     }
@@ -398,6 +459,17 @@ bool Kismet::adopt_sequence(Object* seq, std::string* err) {
     sequences_.push_back(seq);
     roots_.push_back(seq);
     collect_objects(seq);
+    // Hand-built roots: the nested sequences are not in the level package scan,
+    // so collect them here or their objects never reach the per-tick loop.
+    for (size_t at = 0; at < sequences_.size(); ++at) {
+        Object* s = sequences_[at];
+        for (Object* obj : objects_of_[s])
+            if (obj && obj->is_a(seq_class_) &&
+                std::find(sequences_.begin(), sequences_.end(), obj) == sequences_.end()) {
+                collect_objects(obj);
+                sequences_.push_back(obj);
+            }
+    }
     init_sequence(seq);
     initialized_ = true;
     return true;
@@ -561,6 +633,31 @@ bool Kismet::activate_sequence(Object* seq) {
     return true;
 }
 
+int Kismet::player_use(Object* pawn, Object* instigator) {
+    if (!pawn || !pawn->props || !pawn->cls) return 0;
+    Object* ctx = nullptr;
+    if (Property* cp = pawn->cls->find_prop(names().make("CurrentContextActor")))
+        std::memcpy(&ctx, pawn->props + cp->offset, sizeof ctx);
+    if (!ctx) return 0;
+    int fired = 0;
+    for (Object* ev : events_) {
+        if (!ev || !ev->props || !ev->cls) continue;
+        if (ev->cls->path() != "AliceGame.SeqEvent_ContextActionActivated" &&
+            ev->cls->path() != "Engine.SeqEvent_Used")
+            continue;
+        if (get_object(ev, "Originator") != ctx) continue;
+        if (activate_event(ev, ctx, instigator ? instigator : pawn, nullptr, false)) ++fired;
+    }
+    if (fired) {
+        set_bool(pawn, "bIsDoingContextAction", false);
+        set_bool(ctx, "bContextActionStarted", false);
+        // EndContextAction clears the pawn's context actor after the event.
+        if (Property* cp = pawn->cls->find_prop(names().make("CurrentContextActor")))
+            std::memset(pawn->props + cp->offset, 0, sizeof(Object*));
+    }
+    return fired;
+}
+
 bool Kismet::activate_input(Object* op, int input_index) {
     if (!op || !op->props) return false;
     if (op->is_a(seq_event_class_)) return false;
@@ -592,6 +689,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
                 std::memcpy(op->props + ac->offset, &v, 4);
             }
         ++activations_;
+        ++op_class_counts_[op->cls ? op->cls->path() : "?"];
         trace("f" + std::to_string(frame_) + " activate " + op_label(op));
         if (!matinee_) return false;
         if (!matinee_->has_data(op)) {
@@ -646,9 +744,10 @@ bool Kismet::activate_input(Object* op, int input_index) {
             std::memcpy(op->props + ac->offset, &v, 4);
         }
     ++activations_;
+    ++op_class_counts_[op->cls ? op->cls->path() : "?"];
     trace("f" + std::to_string(frame_) + " activate " + op_label(op));
     if (script_override(op, "Activated")) call_event(op, "Activated");
-    else run_native_activated(op);
+    else run_native_activated(op, input_index);
 
     const bool is_latent = latent(op) || get_bool(op, "bLatentExecution");
     if (is_latent) {
@@ -671,10 +770,39 @@ bool Kismet::activate_input(Object* op, int input_index) {
     return true;
 }
 
-void Kismet::run_native_activated(Object* op) {
+void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
     const std::string cls = op->cls->path();
     auto targets = [&]() { return var_objects(op, "Targets"); };
+    auto play_sound = [&]() {
+        // USeqAct_PlaySound (and its AliceGame.SeqAct_Speak subclass): the
+        // action starts the cue, fires Out at once and stays latent for the
+        // cooked cue duration, then fires Finished. The cue's Duration field is
+        // the audio data's length (docs/AUDIO.md); without a cue the action
+        // completes at once.
+        Object* cue = get_object(op, "PlaySound");
+        float duration = get_float(op, "SoundDuration");
+        if (duration <= 0.f) {
+            if (cue) duration = get_float(cue, "Duration");
+            else {
+                duration = 0.f;
+                stop(op, "no SoundCue; Out and Finished fire at once");
+                log_once("kismet-nosound:" + op->path(),
+                         "Kismet sound action has no SoundCue; Out and Finished fire at once");
+            }
+        }
+        duration += get_float(op, "ExtraDelay");
+        if (duration < 0.f) duration = 0.f;
+        if (uint8_t* a = field(op, "SoundDuration")) std::memcpy(a, &duration, 4);
+        set_bool(op, "bStopped", false);
+        const std::string cue_name = cue && !cue->name.none() ? names().str(cue->name) : "None";
+        log_once("kismet-sound:" + cue_name,
+                 "Kismet sound: " + cue_name + format_string(" (%.3f s); the action waits the "
+                 "cooked cue duration, no subtitles are rendered (docs/AUDIO.md)", double(duration)));
+        trace("f" + std::to_string(frame_) + " sound " + op_label(op) + " cue " + cue_name +
+              format_string(" %.3f s", double(duration)));
+        fire_output(op, 0);
+    };
     if (cls == "Engine.SeqAct_ActivateRemoteEvent") {
         Name en = get_name(op, "EventName");
         Object* ev = nullptr;
@@ -758,6 +886,50 @@ void Kismet::run_native_activated(Object* op) {
             if (!name.empty()) streaming->request(name, get_bool(op, "bMakeVisibleAfterLoad"));
             set_bool(op, "bStatusIsOk", false);
         }
+    } else if (cls == "Engine.SeqAct_SetSoundMode") {
+        stop(op, "the SoundClassesAndModes asset is absent; the sound mode is unchanged");
+        log_once("Engine.SeqAct_SetSoundMode",
+                 "Kismet SetSoundMode: the SoundClassesAndModes asset is not in the cook; the sound "
+                 "mode is unchanged (docs/AUDIO.md)");
+    } else if (cls == "Engine.SeqAct_Switch") {
+        // USeqAct_Switch: Indices, when cooked, names the outputs to fire;
+        // otherwise Index selects one output and advances by IncrementAmount.
+        // The cooked switches in this level carry Indices (one entry each), so
+        // the runtime must not auto-fire every output.
+        set_bool(op, "bAutoActivateOutputLinks", false);
+        const std::vector<int> indices = int_array(op, "Indices");
+        const int link_count = get_int(op, "LinkCount");
+        if (!indices.empty()) {
+            for (int idx : indices)
+                if (idx >= 0 && (link_count <= 0 || idx < link_count)) fire_output(op, idx);
+        } else {
+            int idx = get_int(op, "Index");
+            if (idx >= 0 && (link_count <= 0 || idx < link_count)) fire_output(op, idx);
+            int inc = get_int(op, "IncrementAmount");
+            if (inc == 0) inc = 1;
+            idx += inc;
+            if (get_bool(op, "bLooping") && link_count > 0) idx %= link_count;
+            if (uint8_t* a = field(op, "Index")) std::memcpy(a, &idx, 4);
+        }
+    } else if (cls == "Engine.SeqAct_SetBlockRigidBody") {
+        // USeqAct_SetBlockRigidBody: input 0 enables, input 1 disables (the
+        // cooked class has two input links and a Targets variable link). The
+        // runtime writes the actors' BlockRigidBody flag; there is no physics
+        // body to update (docs/KNOWN_DIVERGENCES.md).
+        bool enable = input_index == 0;
+        if (Property* p = op->cls->find_prop(names().make("bNewBlockRigidBody")))
+            if (p->pk == PropKind::Bool) enable = bool_get(p, op->props + p->offset);
+        for (Object* t : targets()) {
+            if (!t || !t->props || !t->cls) continue;
+            if (Property* p = t->cls->find_prop(names().make("BlockRigidBody")))
+                if (p->pk == PropKind::Bool) bool_set(p, t->props + p->offset, enable);
+        }
+        stop(op, "no physics body exists to block; BlockRigidBody is written");
+        log_once("Engine.SeqAct_SetBlockRigidBody",
+                 "Kismet SetBlockRigidBody: BlockRigidBody is written; no physics body exists to "
+                 "update");
+    } else if (cls == "Engine.SeqAct_PlaySound" || cls == "AliceGame.SeqAct_Speak") {
+        play_sound();
     } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_WaitForLevelsVisible") {
         // The action starts on activation; the wait or countdown runs in Update.
     } else if (cls == "AliceGame.SeqAct_Chapterpoint") {
@@ -870,6 +1042,20 @@ void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produ
                 *finished = true;
             }
         }
+    } else if (cls == "Engine.SeqAct_PlaySound" || cls == "AliceGame.SeqAct_Speak") {
+        if (get_bool(op, "bStopped")) {
+            fire_output(op, 2);
+            *produced_output = true;
+            *finished = true;
+            return;
+        }
+        float left = get_float(op, "SoundDuration") - dt;
+        if (uint8_t* a = field(op, "SoundDuration")) std::memcpy(a, &left, 4);
+        if (left <= 0.f) {
+            fire_output(op, 1);
+            *produced_output = true;
+            *finished = true;
+        }
     } else if (cls == "Engine.SeqAct_Interp") {
         if (!matinee_) {
             *finished = true;
@@ -900,6 +1086,10 @@ void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produ
 
 bool Kismet::script_override(Object* op, const char* func) const {
     if (!op) return false;
+    // The sound-mode manager asset is not in the cook (docs/AUDIO.md); the
+    // cooked Activated would call into that missing object. The native branch
+    // logs it and fires Out.
+    if (op->cls && op->cls->path() == "Engine.SeqAct_SetSoundMode") return false;
     Function* fn = const_cast<Vm&>(vm_).find_function(op, names().make(func));
     if (!fn) return false;
     return fn->outer && fn->outer != seq_op_class_ && fn->outer != seq_event_class_ &&
@@ -1012,6 +1202,9 @@ bool Kismet::activate_event(Object* ev, Object* originator, Object* instigator,
     if (!ev->is_a(seq_event_class_)) return false;
     const bool registered = get_bool(ev, "bRegistered");
     if (!registered) return false;
+    if (ev->cls && ev->cls->path() == "Engine.SeqEvent_Used" &&
+        !used_check(ev, originator, instigator, true))
+        return false;
     if (Property* bEnable = ev->cls->find_prop(names().make("bEnabled")))
         if (bEnable->pk == PropKind::Bool && !bool_get(bEnable, ev->props + bEnable->offset)) return false;
     const int max_trigger = get_int(ev, "MaxTriggerCount");
@@ -1035,6 +1228,11 @@ bool Kismet::activate_event(Object* ev, Object* originator, Object* instigator,
         std::memcpy(t, &v, 4);
     }
     ++event_activations_;
+    ++event_class_counts_[ev->cls ? ev->cls->path() : "?"];
+    // An event fired on a nested sequence must make that sequence (and its
+    // parents) active or the next update would not move its output impulses.
+    for (Object* seq = sequence_of(ev); seq; seq = get_object(seq, "ParentSequence"))
+        if (!get_bool(seq, "bActive")) set_bool(seq, "bActive", true);
 
     Property* op = ev->cls->find_prop(names().make("OutputLinks"));
     int count = 0;
@@ -1125,6 +1323,77 @@ bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, boo
     const std::vector<int> indices = {begin ? 0 : 1};
     const bool fired = activate_event(ev, activator, instigator, &indices, test);
     if (fired && !test) ++touch_activations_;
+    return fired;
+}
+
+// USeqEvent_Used::CheckActivate: the player-only flag and class arrays are the
+// touch ones; InteractDistance comes from the originator (or the pawn) and
+// bAimToInteract requires the originator to be in front of the instigator.
+bool Kismet::used_check(Object* ev, Object* originator, Object* instigator, bool test) {
+    if (!ev || !ev->props || !ev->cls || ev->cls->path() != "Engine.SeqEvent_Used") return false;
+    auto class_list = [&](const char* prop_name, std::vector<Object*>* out) {
+        Property* p = ev->cls->find_prop(names().make(prop_name));
+        if (!p || p->pk != PropKind::Array) return;
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(ev->props + p->offset);
+        for (int32_t i = 0; arr->data && inner && es > 0 && i < arr->num; ++i) {
+            Object* cls = nullptr;
+            std::memcpy(&cls, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof cls);
+            if (cls) out->push_back(cls);
+        }
+    };
+    if (get_bool(ev, "bPlayerOnly")) {
+        Class* controller_class = lk_.find_class("Engine.Controller");
+        Object* controller = instigator ? get_object(instigator, "Controller") : nullptr;
+        if (!controller && instigator && controller_class && instigator->is_a(controller_class))
+            controller = instigator;
+        if (!controller || !get_object(controller, "Player")) {
+            trace("f" + std::to_string(frame_) + " used " + op_label(ev) +
+                  " rejected: instigator is not a player pawn");
+            return false;
+        }
+    }
+    std::vector<Object*> proximity;
+    class_list("ClassProximityTypes", &proximity);
+    if (!proximity.empty()) {
+        bool match = false;
+        for (Object* cls : proximity)
+            if (instigator && cls->kind == ObjKind::Class && instigator->is_a(static_cast<Class*>(cls)))
+                match = true;
+        if (!match) return false;
+    }
+    std::vector<Object*> ignored;
+    class_list("IgnoredClassProximityTypes", &ignored);
+    for (Object* cls : ignored)
+        if (instigator && cls->kind == ObjKind::Class && instigator->is_a(static_cast<Class*>(cls)))
+            return false;
+    if (originator && instigator) {
+        const Vec3 o = world_.get_vec(originator, "Location");
+        const Vec3 i = world_.get_vec(instigator, "Location");
+        const float dx = o.x - i.x, dy = o.y - i.y, dz = o.z - i.z;
+        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const float interact = get_float(ev, "InteractDistance");
+        if (interact > 0.f && distance > interact) {
+            trace("f" + std::to_string(frame_) + " used " + op_label(ev) + " rejected: distance " +
+                  format_string("%.1f > %.1f", double(distance), double(interact)));
+            return false;
+        }
+        if (get_bool(ev, "bAimToInteract")) {
+            const Rot3 r = world_.get_rot(instigator, "Rotation");
+            const double yaw = double(r.yaw) * (6.28318530718 / 65536.0);
+            const float fx = float(std::cos(yaw)), fy = float(std::sin(yaw));
+            if (dx * fx + dy * fy < 0.f) {
+                trace("f" + std::to_string(frame_) + " used " + op_label(ev) +
+                      " rejected: originator is behind the instigator");
+                return false;
+            }
+        }
+    }
+    if (test) return true;
+    const std::vector<int> indices = {0};
+    const bool fired = activate_event(ev, originator, instigator, &indices, false);
+    if (fired) ++touch_activations_;
     return fired;
 }
 
@@ -1624,32 +1893,61 @@ void n_PublishLinkedVariableValues(Vm& vm, Frame& f, Object* self, uint8_t*) {
     K(vm, f).publish_variables(self);
 }
 
+// AActor::FindEventsOfClass (script): the engine walks the actor's
+// GeneratedEvents array; the cooked script filter returns nothing for the
+// instance arrays this runtime builds, so the native answers from the Kismet
+// event registry with the same conditions (class, enabled, trigger count,
+// originator).
+void n_FindEventsOfClass(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* cls_obj = vm.get_object(f);
+    uint8_t temp[sizeof(ScriptArray)] = {0};
+    Property* out_prop = nullptr;
+    ScriptArray* arr = nullptr;
+    bool have = out_array(vm, f, temp, &out_prop, &arr);
+    bool include_disabled = vm.get_bool(f);
+    if (!vm.last_parm_given()) include_disabled = false;
+    vm.finish(f);
+    Kismet& k = K(vm, f);
+    Class* want = cls_obj && cls_obj->kind == ObjKind::Class ? static_cast<Class*>(cls_obj) : nullptr;
+    std::vector<Object*> found;
+    for (Object* ev : k.events()) {
+        if (!ev || !ev->props || !ev->cls) continue;
+        if (self && get_object(ev, "Originator") != self) continue;
+        if (want && !ev->is_a(want)) continue;
+        if (!include_disabled && !get_bool(ev, "bEnabled")) continue;
+        const int max = get_int(ev, "MaxTriggerCount");
+        if (max > 0 && get_int(ev, "TriggerCount") >= max) continue;
+        found.push_back(ev);
+    }
+    if (have) fill_object_array(arr, out_prop, found);
+    if (r) put_bool(r, !found.empty());
+}
+
 void n_CheckActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* originator = vm.get_object(f);
     Object* instigator = vm.get_object(f);
     bool test = vm.get_bool(f);
     if (!vm.last_parm_given()) test = false;
-    uint8_t temp[sizeof(ScriptArray)] = {0};
-    Property* arr_prop = nullptr;
-    ScriptArray* arr = nullptr;
-    bool have_indices = false;
-    uint8_t* addr = vm.get_ref(f, temp, &arr_prop);
-    have_indices = vm.last_parm_given();
-    (void)addr;
-    bool push = vm.get_bool(f);
-    if (!vm.last_parm_given()) push = false;
-    vm.finish(f);
     std::vector<int> indices;
-    if (have_indices && arr_prop && arr_prop->pk == PropKind::Array && arr) {
-        Property* inner = prop_inner(arr_prop);
-        const int32_t es = inner ? prop_element_stride(inner) : 0;
-        for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
-            int32_t v = 0;
-            std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), 4);
-            indices.push_back(v);
+    bool have_indices = false;
+    if (f.code && f.ip < f.code_size && f.code[f.ip] != EX_EndFunctionParms) {
+        uint8_t temp[sizeof(ScriptArray)] = {0};
+        Property* arr_prop = nullptr;
+        ScriptArray* arr = nullptr;
+        uint8_t* addr = vm.get_ref(f, temp, &arr_prop);
+        have_indices = vm.last_parm_given();
+        (void)addr;
+        if (have_indices && arr_prop && arr_prop->pk == PropKind::Array && arr) {
+            Property* inner = prop_inner(arr_prop);
+            const int32_t es = inner ? prop_element_stride(inner) : 0;
+            for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+                int32_t v = 0;
+                std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), 4);
+                indices.push_back(v);
+            }
         }
     }
-    (void)push;
+    vm.finish(f);
     bool ok = K(vm, f).activate_event(self, originator, instigator, have_indices ? &indices : nullptr, test);
     if (r) put_bool(r, ok);
 }
@@ -1797,6 +2095,7 @@ void Kismet::register_natives() {
         {"Engine.SequenceOp.LinkedVariables", n_LinkedVariables},
         {"Engine.SequenceOp.PopulateLinkedVariableValues", n_PopulateLinkedVariableValues},
         {"Engine.SequenceOp.PublishLinkedVariableValues", n_PublishLinkedVariableValues},
+        {"Engine.Actor.FindEventsOfClass", n_FindEventsOfClass},
         {"Engine.SequenceEvent.CheckActivate", n_CheckActivate},
         {"Engine.SeqEvent_Touch.CheckTouchActivate", n_CheckTouchActivate},
         {"Engine.SeqEvent_Touch.CheckUnTouchActivate", n_CheckUnTouchActivate},
@@ -1809,6 +2108,16 @@ void Kismet::register_natives() {
     };
     for (const E& e : table)
         if (!vm_.register_native(e.path, e.fn)) log_.push_back(std::string("kismet native not found: ") + e.path);
+    // FindEventsOfClass has a script body in this cook but its filter returns
+    // nothing for the instance GeneratedEvents this runtime builds. The engine
+    // function is the C++ event scan, so the registered native replaces the
+    // script body (as the audio shim does for SeqAct_PlaySound.Activated).
+    if (Object* o = lk_.find("Engine.Actor.FindEventsOfClass", "Function")) {
+        Function* fn = static_cast<Function*>(o);
+        fn->func_flags |= FUNC_Native;
+        if (Class* actor = lk_.find_class("Engine.Actor"))
+            actor->funcs[name_key(fn->name)] = fn;
+    }
 }
 
 // ---------------------------------------------------------------------------

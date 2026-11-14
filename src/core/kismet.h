@@ -59,10 +59,18 @@ public:
     // counters, then fires "Touched" (0) or "UnTouched" (1).
     bool touch_check(Object* event, Object* originator, Object* instigator, bool begin,
                      bool test = false);
+    // SeqEvent_Used: bPlayerOnly, the proximity class arrays, InteractDistance
+    // and the bAimToInteract facing test, then the "Used" output (0).
+    bool used_check(Object* event, Object* originator, Object* instigator, bool test = false);
     // The engine's touch notification: every registered SeqEvent_Touch whose
     // Originator is `originator` is checked against `instigator`.
     void notify_touch(Object* originator, Object* instigator, bool begin);
     bool activate_input(Object* op, int input_index);
+    // The player context button's engine step: the pawn's CurrentContextActor
+    // end-of-action fires its SeqEvent_ContextActionActivated events. Used by
+    // the route when the cooked ContextActor.StartContextAction returns early;
+    // returns the number of events fired.
+    int player_use(Object* pawn, Object* instigator);
     bool activate_output_link(Object* op, int output_index);
     bool activate_named_output_link(Object* op, const std::string& link_desc);
     bool find_event(const std::string& event_name, Object** out);
@@ -91,6 +99,9 @@ public:
     // the touch path, for the route report host and Vita both print.
     int touch_activations() const { return touch_activations_; }
     std::vector<std::string> touch_trace() const;
+    // Events and ops that fired, by class path, for the route report.
+    const std::map<std::string, int>& event_class_counts() const { return event_class_counts_; }
+    const std::map<std::string, int>& op_class_counts() const { return op_class_counts_; }
 
 private:
     struct StructRefs {
@@ -139,7 +150,7 @@ private:
     bool fire_output(Object* op, int index);
     void process_impulses(Object* seq);
     bool activate_sequence(Object* seq);
-    void run_native_activated(Object* op);
+    void run_native_activated(Object* op, int input_index);
     void run_native_update(Object* op, float dt, bool* finished, bool* produced_output);
     void deactivate(Object* op);
 
@@ -202,6 +213,8 @@ private:
     int activations_ = 0;
     int event_activations_ = 0;
     int touch_activations_ = 0;
+    std::map<std::string, int> event_class_counts_;
+    std::map<std::string, int> op_class_counts_;
     std::vector<std::pair<int, std::string>> trace_lines_;
     std::vector<std::string> log_;
 };
