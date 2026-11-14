@@ -1392,4 +1392,35 @@ bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_
     return true;
 }
 
+bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]) {
+    const InstanceTransform t = actor_transform(actor);
+    std::memcpy(matrix, t.m, sizeof t.m);
+    scale[0] = t.scale.x;
+    scale[1] = t.scale.y;
+    scale[2] = t.scale.z;
+    return actor != nullptr;
+}
+
+size_t collision_collection_matrices(Object* collection_actor, std::vector<float>* matrices) {
+    if (!collection_actor || !collection_actor->package || collection_actor->export_index < 0)
+        return 0;
+    ScriptArray* comps = prop_array(collection_actor, "StaticMeshComponents");
+    if (!comps || !comps->data || comps->num <= 0) return 0;
+    BodyTags tags;
+    if (!parse_body_tags(*collection_actor->package, size_t(collection_actor->export_index),
+                         collection_actor, &tags))
+        return 0;
+    const size_t available = tags.end <= tags.size ? tags.size - tags.end : 0;
+    if (available < size_t(comps->num) * 64) return 0;
+    const size_t count = size_t(comps->num);
+    if (matrices) {
+        matrices->reserve(matrices->size() + count * 16);
+        for (size_t i = 0; i < count; ++i) {
+            for (int k = 0; k < 16; ++k)
+                matrices->push_back(bef32(tags.data + tags.end + i * 64 + size_t(k) * 4));
+        }
+    }
+    return count;
+}
+
 }  // namespace amr

@@ -185,4 +185,16 @@ private:
 void collision_rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], float y[3],
                         float z[3]);
 
+// Actor transform used for placed components (DrawScale * DrawScale3D *
+// rotation, translation in matrix[12..14]). `scale` receives the DrawScale
+// product; both are identity when the actor is null. Returns false only for a
+// null actor, in which case the outputs are identity.
+bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]);
+
+// Cooked FMatrix array of a StaticMeshCollectionActor: one row-major 4x4 per
+// component, translation in M[12..14], after the tagged body. Appends 16
+// floats per matrix to `matrices` and returns the matrix count (0 when the
+// export has no cooked tail or no components). Level packages must be whole.
+size_t collision_collection_matrices(Object* collection_actor, std::vector<float>* matrices);
+
 }  // namespace amr
