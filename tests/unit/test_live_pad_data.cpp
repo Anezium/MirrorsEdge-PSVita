@@ -7,6 +7,7 @@
 #include "core/package.h"
 #include "core/animtree.h"
 #include "core/props.h"
+#include "core/movement.h"
 #include "test.h"
 #include <cstdlib>
 #include <cstring>
@@ -109,11 +110,66 @@ int live_proof() {
         stats.ticks_done,start.x-previous.x,moving,raw_max,root_reset,min_boom,camera_hidden,stats.script_error_groups);
     return amrtest::g_failures ? 1 : 0;
 }
+int wall_turn_proof() {
+    PadHost host;
+    ScenarioOptions opt;
+    const char* data = std::getenv("AMR_PACKAGE_DIR");
+    opt.package_dir = data ? data : "../amr-data/packages";
+    opt.live_pad = true;
+    opt.ticks = 380;
+    const Vec3 stuck{34869.38f, 2355.25f, 116782.99f};
+    Vec3 last{};
+    opt.frames.begin = [&](const ScenarioFrame& f, float* dt) {
+        *dt = .02f;
+        if (f.frame == 200) {
+            f.world->set_vec(f.game->pawn, "Location", stuck);
+            f.world->set_rot(f.game->pawn, "Rotation", Rot3{0,-21579,0});
+            f.world->set_rot(f.game->player_controller, "Rotation", Rot3{0,0,0});
+            for (const Vec3 delta : {Vec3{-10,0,0}, Vec3{0,-10,0}, Vec3{10,0,0}}) {
+                SweepHit hit;
+                const bool blocked = movement_collision()->sweep_cylinder(stuck,
+                    Vec3{stuck.x+delta.x,stuck.y+delta.y,stuck.z},34,78,&hit);
+                std::printf("    stuck probe delta %.0f %.0f hit %d source %s tri %d actor %s comp %s t %.6f normal %.3f %.3f %.3f\n",
+                    delta.x,delta.y,int(blocked),collision_source_name(hit.source),hit.triangle,
+                    hit.actor ? hit.actor->path().c_str() : "None",
+                    hit.component ? hit.component->path().c_str() : "None",
+                    hit.time,hit.normal.x,hit.normal.y,hit.normal.z);
+                if (delta.x > 0) CHECK(!blocked);
+                else CHECK(blocked);
+            }
+        }
+        PadSample pad; pad.dt = *dt;
+        pad.ly = f.frame >= 200 && f.frame < 300 ? 0 : 128; // camera faces east; turn out of the recorded corner
+        f.player->apply_pad(pad);
+        return true;
+    };
+    opt.frames.end = [&](const ScenarioFrame& f, double) {
+        last = f.world->get_vec(f.game->pawn, "Location");
+        return true;
+    };
+    ScenarioStats stats;
+    CHECK_EQ(run_scenario(host, opt, &stats), 0);
+    CHECK_EQ(stats.script_error_groups, size_t(0));
+    const float dx=last.x-stuck.x,dy=last.y-stuck.y;
+    std::printf("    stopped east escape: %.2f uu (%.2f %.2f)\n", std::sqrt(dx*dx+dy*dy),dx,dy);
+    CHECK(std::sqrt(dx*dx+dy*dy) > 50.f);
+    return amrtest::g_failures ? 1 : 0;
+}
+
 }
 TEST(live_pad_cooked_camera_and_in_place_locomotion_required_data) {
     std::fflush(stdout);
     pid_t child = fork(); CHECK(child >= 0); if (child < 0) return;
     if (!child) { int rc = live_proof(); std::fflush(stdout); _exit(rc); }
+    int result = 0;
+    CHECK_EQ(waitpid(child, &result, 0), child); CHECK(WIFEXITED(result));
+    if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result), 0);
+}
+
+TEST(live_pad_stationary_fast_turn_escapes_recorded_corner_required_data) {
+    std::fflush(stdout);
+    pid_t child = fork(); CHECK(child >= 0); if (child < 0) return;
+    if (!child) { int rc = wall_turn_proof(); std::fflush(stdout); _exit(rc); }
     int result = 0;
     CHECK_EQ(waitpid(child, &result, 0), child); CHECK(WIFEXITED(result));
     if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result), 0);

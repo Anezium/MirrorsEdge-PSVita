@@ -345,6 +345,13 @@ std::string disassemble(const Linker& lk, const Struct* s) {
     v.on_token = [&](int32_t at, uint8_t t) {
         std::snprintf(buf, sizeof buf, "%5d  %02X %s\n", at, t, tok_name(t));
         out += buf;
+        if ((t <= EX_StateVariable || t == EX_LocalOutVariable || t == EX_StructMember) &&
+            size_t(at + 5) <= s->script.size()) {
+            uint32_t id = 0;
+            std::memcpy(&id, s->script.data() + at + 1, 4);
+            Object* o = lk.object(id);
+            out += "         property " + (o ? o->path() : std::string("None")) + "\n";
+        }
     };
     v.on_native = [&](int32_t, int idx) {
         auto it = lk.natives_by_index().find(idx);

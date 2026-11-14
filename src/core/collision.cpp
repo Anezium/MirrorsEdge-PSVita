@@ -1177,12 +1177,18 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
                     Vec3* hit_normal) {
     float t0 = 0.0f, t1 = max_time;
     Vec3 cut = normal;
+    float nearest_distance = 1e30f;
+    Vec3 nearest_normal = normal;
     auto support = [&](const Vec3& n) {
         return std::fabs(extent.x * n.x) + std::fabs(extent.y * n.y) + std::fabs(extent.z * n.z);
     };
     auto clip = [&](const Vec3& n, float d) {
         const float denom = dot(n, dir);
         const float dist = d - dot(n, start);
+        if (dist < nearest_distance) {
+            nearest_distance = dist;
+            nearest_normal = n;
+        }
         if (std::fabs(denom) < 1e-9f) return dist >= -1e-6f;
         const float tt = dist / denom;
         if (denom < 0.0f) {
@@ -1220,6 +1226,16 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
     if (!clip(v3(0, 0, 1), bmax.z + extent.z)) return false;
     if (!clip(v3(0, 0, -1), -bmin.z + extent.z)) return false;
     if (t0 > t1 || t1 < 0.0f || t0 > max_time) return false;
+    if (t0 == 0.f) {
+        // An initial overlap has no entering plane. Its triangle normal can
+        // oppose an escape through an edge of the expanded triangle. Use the
+        // nearest Minkowski boundary, and allow motion out of that boundary.
+        const float exit_speed = dot(nearest_normal, dir);
+        if (exit_speed > 0.f) return false;
+        // Tangency to an edge is not an exit: the move may still enter the
+        // face at a corner. Retain the face normal in that case.
+        if (exit_speed < 0.f) cut = nearest_normal;
+    }
     *t = std::max(t0, 0.0f);
     *hit_normal = length(cut) > 0.5f ? cut : normal;
     return true;

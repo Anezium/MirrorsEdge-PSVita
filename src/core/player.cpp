@@ -2,6 +2,7 @@
 #include "player.h"
 
 #include <cstring>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -9,6 +10,7 @@
 #include "linker.h"
 #include "props.h"
 #include "world.h"
+#include "detmath.h"
 
 namespace amr {
 namespace {
@@ -224,7 +226,41 @@ void LocalPlayer::tick(float dt) {
     if (!live_pad_) sync_camera();
     ++ticks_;
     world_.event(controller_, "PlayerTick", fill_dt, &dt);
-    if (live_pad_) world_.event(camera_, "UpdateCamera", fill_dt, &dt);
+    if (live_pad_) {
+        // UpdateAccel deliberately cancels translation for a stationary fast
+        // turn. The native turn/root-rotation pass is not otherwise simulated;
+        // UpdateDeltaRotation cannot turn either, since it receives zero accel.
+        // Supply only the in-place yaw, leaving script movement and collision
+        // in charge of translation. Keep the fixed-step route path untouched.
+        Object* pawn = get_object_on(controller_, "Pawn");
+        const Vec3 input = world_.get_vec(input_, "InputVector");
+        const Vec3 velocity = world_.get_vec(pawn, "Velocity");
+        const Vec3 accel = world_.get_vec(pawn, "Acceleration");
+        const float angle = get_float_on(controller_, "AngleBetweenInputAndPlayer");
+        const float threshold = get_float_on(pawn, "AngleToFastTurn");
+        if (pawn && world_.get_byte(pawn, "Physics") == 1 &&
+            !world_.get_bool(controller_, "bTargetingModeActive") &&
+            !world_.get_bool(controller_, "bIsHoldingPOIButton") &&
+            !world_.get_bool(controller_, "bCinematicMode") &&
+            !world_.get_bool(pawn, "bIsTurning") && !world_.get_bool(pawn, "bIsBraking") &&
+            !world_.get_bool(pawn, "bAutoSnappingToLedge") &&
+            velocity.x == 0.f && velocity.y == 0.f &&
+            accel.x == 0.f && accel.y == 0.f &&
+            input.x * input.x + input.y * input.y > 1.f &&
+            threshold > 0.f && std::fabs(angle) > threshold) {
+            Rot3 rot = world_.get_rot(pawn, "Rotation");
+            const int want = int(detmath::atan2(input.y, input.x) * (65536.f / 6.283185307179586f));
+            int delta = (want - rot.yaw) & 65535;
+            if (delta > 32767) delta -= 65536;
+            const int step = int(std::fabs(float(world_.get_rot(pawn, "RotationRate").yaw)) * dt);
+            if (step > 0) {
+                world_.note_once("live pad: stationary fast-turn yaw uses RotationRate; native turn animation/root rotation is not simulated");
+                rot.yaw += std::max(-step, std::min(step, delta));
+                world_.set_rot(pawn, "Rotation", rot);
+            }
+        }
+        world_.event(camera_, "UpdateCamera", fill_dt, &dt);
+    }
 }
 
 float pad_binding_axis(int value, bool invert, float deadzone, float speed) {
@@ -324,7 +360,21 @@ std::string LocalPlayer::pad_diagnostic(int frame, const PadSample& s) const {
         double(get_float_on(input_, "RawJoyLookRight")),double(get_float_on(input_, "RawJoyLookUp")),
         double(pov.location.x),double(pov.location.y),double(pov.location.z),
         pov.rotation.pitch,pov.rotation.yaw,pov.rotation.roll,double(pov.fov));
-    return line;
+    std::string result = line;
+    Object* pawn = get_object_on(controller_, "Pawn");
+    for (auto* o : {controller_, pawn}) {
+        for (const char* name : {"bIsHoldingPOIButton", "AngleToFastTurn", "bIsTurning", "bIsBraking", "bTurningWhileRunning", "bAutoSnappingToLedge", "AngleBetweenInputAndPlayer", "AngleThresholdToCancelAccel"}) {
+            Property* p = prop_on(o, name);
+            if (!p) continue;
+            result += " " + std::string(name) + "=" + (p->pk == PropKind::Bool ?
+                std::to_string(bool_get(p, o->props + p->offset)) : std::to_string(get_float_on(o, name)));
+        }
+    }
+    Vec3 input = world_.get_vec(input_, "InputVector");
+    char extra[160];
+    std::snprintf(extra, sizeof extra, " input=(%.3f %.3f %.3f)", double(input.x), double(input.y), double(input.z));
+    result += extra;
+    return result;
 }
 
 }  // namespace amr

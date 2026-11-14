@@ -94,3 +94,21 @@ The preserved autopilot render camera is not evidence for the live script-camera
 path. The autopilot bit comparator covers pawn/controller/route fields only,
 not rendered vertices or the complete VM. Host motion and camera assertions do
 not replace an attended hardware usability check.
+
+## Stationary fast-turn recovery (BL)
+
+The attended pad transcript from 2026-11-14 reproduces a second locomotion
+problem: after a wall stop, cooked `PlayerWalking.UpdateAccel` sets its out
+acceleration to zero when the input/facing angle exceeds `AngleToFastTurn`
+(0.1 radians) at zero planar speed. `UpdateDeltaRotation` receives that zero
+acceleration and cannot rotate the pawn. The native turn/root-rotation pass is
+absent. Live pad mode now supplies an in-place yaw towards the script's already
+projected `InputVector`, bounded by cooked `RotationRate`, only for this stopped
+fast-turn gate. Translation still comes from the next cooked PlayerMove and
+normal collision; this does not move the pawn out of geometry or change input.
+Targeting, cinematic, POI, ledge snapping and active turn/brake flags exclude
+this fallback. Turn animation timing/root rotation remains an approximation,
+reported once at runtime. Fixed-step public input and routes retain their old
+turn path. The required-data corner fixture checks movement from the attended
+wall position, separately from a full transcript replay whose trajectory changes
+as soon as previously suppressed stationary turns become possible.

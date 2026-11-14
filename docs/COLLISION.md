@@ -430,3 +430,17 @@ name against the shared linker (instead of requiring the whole loaded-package
 order), attach/detach its geometry with streaming, and query the active BVHs in
 the old global order. Cross-file nearest-hit/tie behaviour and all 900 bit rows
 would need fresh proof. This is not achieved by loading the existing W1 file.
+
+## Initial overlap normals (BL)
+
+For a nonzero-extent sweep beginning inside an expanded triangle, there is no
+entering plane. The former fallback used the original triangle normal, which
+could oppose an escape through an edge of the Minkowski volume. The sweep now
+tracks the closest clipping boundary, reports that boundary's normal for an
+inward move and permits a move out of it. Positive-time hits keep
+their existing entering normal. The synthetic edge-overlap test covers the
+face/edge disagreement. At the attended stop, BlockingVolume_11 blocks west and
+south; overlapping edge contacts on StaticMeshActor_210_SMC formerly also
+blocked east. The live corner fixture checks east is clear and actual script
+input escapes after the stationary fast-turn gate is resolved. No collision
+owner is disabled, no shape is shrunk, and no pawn location rescue is used.

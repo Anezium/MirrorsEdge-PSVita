@@ -248,3 +248,22 @@ TEST(collision_live_actor_and_component_enable_flags) {
     actor_flags = 4;
     CHECK(ray().actor == &actor);
 }
+
+TEST(collision_initial_edge_overlap_uses_minkowski_exit_normal) {
+    CollisionGeometry g;
+    // Face normal -Y, but the box overlaps through the triangle's left edge.
+    g.add_triangle(Vec3{0,0,-10}, Vec3{10,0,-10}, Vec3{0,0,10});
+    g.finalize();
+    const Vec3 start{-.9f,0,0}, extent{1,1,1};
+    auto escape = g.line_trace(start, Vec3{-2,.1f,0}, extent, nullptr,-2,true);
+    CHECK(!escape.hit); // leaving the expanded edge despite facing into -Y
+    auto inward = g.line_trace(start, Vec3{.2f,.1f,0}, extent, nullptr,-2,true);
+    CHECK(inward.hit);
+    CHECK_EQ(inward.time, 0.f);
+    CHECK_NEAR(inward.normal.x, -1.f, 1e-6f);
+    CHECK_NEAR(inward.normal.y, 0.f, 1e-6f);
+    // Staying tangent to the edge must not authorize entering the face.
+    auto tangent = g.line_trace(start, Vec3{-.9f,.1f,0}, extent, nullptr,-2,true);
+    CHECK(tangent.hit);
+    CHECK_NEAR(tangent.normal.y, -1.f, 1e-6f);
+}
