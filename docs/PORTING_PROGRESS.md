@@ -104,7 +104,7 @@ Console against host `amr_world` and Vita3K on the same commit (a/b values):
 | VM / native calls | - | 659,669 / 446,672 | 659,669 / 446,672 |
 | pawn final location | (36470.95, 1512.07, 116782.99) | same | same |
 
-The route run also matches exactly: pawn (35798.38, 1584.69, 116783.00), 3,427,807 VM steps,
+The route run also matches exactly: pawn (35798.38, 1584.69, 116783.00), 3,427,807 tick steps,
 Kismet 1 touch / 22 events / 43 ops. Only the console's package body reads differ, by
 1,850,946 B.
 
