@@ -571,6 +571,7 @@ void Kismet::process_impulses(Object* seq) {
         if (!get_bool(seq, "bActive") && !get_bool(parent, "bActive")) return;
     for (Object* op : objects_of_[seq]) {
         if (!op || !op->props) continue;
+        if (perf::on) perf::bump(perf::kKismetScan);
         Property* p = op->cls->find_prop(names().make("OutputLinks"));
         if (!p || p->pk != PropKind::Array) continue;
         auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
@@ -1131,6 +1132,8 @@ bool Kismet::call_update(Object* op, float dt, bool* returned_true) {
 // ---------------------------------------------------------------------------
 void Kismet::tick(float dt) {
     if (!initialized_) return;
+    const uint64_t find0 = perf::rows[perf::kFindProp].calls;
+    const uint64_t name0 = perf::rows[perf::kNameMake].calls;
     ++frame_;
     for (Object* seq : sequences_) {
         if (!seq->props) continue;
@@ -1190,6 +1193,10 @@ void Kismet::tick(float dt) {
             (void)produced;
             ++i;
         }
+    }
+    if (perf::on) {
+        perf::rows[perf::kKismetFind].calls += perf::rows[perf::kFindProp].calls - find0;
+        perf::rows[perf::kKismetName].calls += perf::rows[perf::kNameMake].calls - name0;
     }
 }
 

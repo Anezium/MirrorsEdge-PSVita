@@ -7,6 +7,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "perf.h"
+
 namespace amr {
 
 struct Name {
@@ -41,8 +43,14 @@ public:
         literal_memo_[s] = Memo{id, s};
         return id;
     }
-    Name make(const std::string& s, int32_t number = 0) { return Name{intern(s), number}; }
-    Name make(const char* s, int32_t number = 0) { return Name{intern(s), number}; }
+    Name make(const std::string& s, int32_t number = 0) {
+        if (perf::on) perf::bump(perf::kNameMake);
+        return Name{intern(s), number};
+    }
+    Name make(const char* s, int32_t number = 0) {
+        if (perf::on) perf::bump(perf::kNameMake);
+        return Name{intern(s), number};
+    }
     // Returns index or UINT32_MAX when the name was never interned.
     uint32_t find(const std::string& s) const {
         auto it = map_.find(lower(s));

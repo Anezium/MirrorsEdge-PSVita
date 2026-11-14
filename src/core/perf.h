@@ -36,6 +36,13 @@ namespace perf {
     X(FindFunction, "find_function") \
     X(FindProp, "find_prop")       \
     X(PropOf, "prop_of")           \
+    X(NameMake, "name make")       \
+    X(KismetScan, "kismet scan")   \
+    X(KismetFind, "kismet find_prop") \
+    X(KismetName, "kismet name")   \
+    X(MatineeTrack, "matinee track") \
+    X(MatineeFind, "matinee find_prop") \
+    X(MatineeName, "matinee name") \
     X(Collision, "collision query") \
     X(MoveFloor, "move floor")     \
     X(MoveSlide, "move slide")     \

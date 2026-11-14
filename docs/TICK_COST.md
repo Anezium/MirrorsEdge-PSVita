@@ -73,6 +73,18 @@ Values are never cached: flags, component pointers, locations and primitive
 sizes remain live between queries. Actor order, query eligibility, volume-shape
 caching, trace ties and collision arithmetic retain their previous semantics.
 
+The same report carries deterministic attribution counters for the two other
+per-tick name users. `name make` counts every `names().make`, which is the
+interned-name step inside each property lookup. `kismet scan` counts the
+sequence objects the per-tick impulse pass visits; `kismet find_prop` and
+`kismet name` are the work done inside `Kismet::tick`, which includes the
+Matinee update; `matinee find_prop`, `matinee name` and `matinee track` count
+that inner share and the evaluated tracks. Kismet's numbers are therefore a
+superset of Matinee's. They are counts only (no clock is read) and stay
+identical between two runs of the same build because no address-based cache
+sits in the path; `find_prop` in total is not as stable, because `World`'s
+address-hashed `prop_of` memo changes how many misses reach it under ASLR.
+
 For A9 analysis, cross-build with the real VitaSDK and inspect `.obj` files
 using `arm-vita-eabi-objdump -drC` / `arm-vita-eabi-nm -S -C`. Static code size
 and load/call sites are direct evidence about generated code; they do not

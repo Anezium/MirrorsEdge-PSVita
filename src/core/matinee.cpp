@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "kismet.h"
+#include "perf.h"
 #include "props.h"
 #include "ue_math.h"
 #include "world.h"
@@ -125,6 +126,24 @@ std::string lower(std::string s) {
         if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
     return s;
 }
+
+// Attributes the global find_prop/name-make counters to the Matinee update
+// calls they happen inside. Counters only; a no-op unless profiling is on.
+struct CountScope {
+    uint64_t find0 = 0, name0 = 0;
+    bool active = false;
+    CountScope() {
+        if (!perf::on) return;
+        active = true;
+        find0 = perf::rows[perf::kFindProp].calls;
+        name0 = perf::rows[perf::kNameMake].calls;
+    }
+    ~CountScope() {
+        if (!active) return;
+        perf::rows[perf::kMatineeFind].calls += perf::rows[perf::kFindProp].calls - find0;
+        perf::rows[perf::kMatineeName].calls += perf::rows[perf::kNameMake].calls - name0;
+    }
+};
 
 int array_count(Object* o, const char* name) {
     if (!o || !o->props || !o->cls) return 0;
@@ -686,6 +705,7 @@ bool Matinee::has_data(Object* op) const {
 }
 
 bool Matinee::update(Object* op, float dt) {
+    const CountScope scope;
     auto it = plays_.find(op);
     if (it == plays_.end()) {
         Play& p = plays_[op];
@@ -910,6 +930,7 @@ Object* Matinee::lookup_actor(const Play& play, Object* track, float time,
 void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev,
                            bool jump, bool include_prev) {
     if (!ti || !ti->track || ti->track->props == nullptr) return;
+    if (perf::on) perf::bump(perf::kMatineeTrack);
     const std::string& cls = ti->cls;
     Object* actor = ti->actor;
     if (!actor && cls != "Engine.InterpTrackEvent") return;
