@@ -239,6 +239,13 @@ void print_inventory(const AudioInventory& inv, const Options& o) {
     std::printf("layouts:");
     for (const auto& [k, v] : layout) std::printf(" %s=%d", k.c_str(), v);
     std::printf("\n");
+    int spoken = 0, subtitled = 0;
+    for (const AudioWaveInfo& w : inv.waves) {
+        if (!w.spoken_text.empty()) ++spoken;
+        if (w.subtitle_count > 0) ++subtitled;
+    }
+    std::printf("dialogue fields: %d waves with SpokenText, %d with subtitle records\n",
+                spoken, subtitled);
     std::printf("waves per package:\n");
     for (const auto& [k, v] : inv.waves_per_package) std::printf("  %-30s %4d\n", k.c_str(), v);
     std::printf("cues per package:\n");
@@ -651,7 +658,8 @@ int main(int argc, char** argv) {
         }
     }
     // Remove only the tool's own temporary files, never a directory tree.
-    std::filesystem::remove(tmpdir + "/w0.wav", ec);
+    for (const auto& e : std::filesystem::directory_iterator(tmpdir, ec))
+        if (e.is_regular_file()) std::filesystem::remove(e.path(), ec);
     std::filesystem::remove(tmpdir, ec);
     return failed.empty() ? 0 : 3;
 }
