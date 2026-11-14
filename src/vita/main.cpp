@@ -498,6 +498,7 @@ int main() {
                                run_autopilot != "off" && run_autopilot != "no";
         amr::vita::GameAppOptions game_opt;
         game_opt.autopilot = autopilot;
+        game_opt.pace_autopilot = run_autopilot == "paced";
         game_opt.autoexit = file_present(kAutoExitPath);
         game_opt.scenario.package_dir = kPackageDir;
         game_opt.scenario.packages = names;
@@ -520,7 +521,7 @@ int main() {
         game_opt.scenario.continue_on_package_error = true;
         game_opt.scenario.memory_report = platform.file_exists("ux0:data/amr/memory");
         log_line("game mode: autopilot %s, ticks %d, dt %.6f, input %s, route %s, start %s",
-                 autopilot ? "yes" : "no", run.ticks, double(run.dt), run.input.c_str(),
+                 game_opt.pace_autopilot ? "paced" : autopilot ? "yes" : "no", run.ticks, double(run.dt), run.input.c_str(),
                  run.route.c_str(), run.start.c_str());
         amr::vita::GameAppStats game_stats;
         int game_rc = 1;

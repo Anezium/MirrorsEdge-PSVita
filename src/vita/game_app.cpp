@@ -9,6 +9,7 @@
 
 #include <psp2/ctrl.h>
 #include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
 
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
@@ -212,6 +213,12 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     *st = GameAppStats{};
 
     // Level.
+    if (options.pace_autopilot &&
+        (!std::isfinite(options.scenario.dt) || options.scenario.dt <= 0.f ||
+         options.scenario.dt > 1.f)) {
+        log_line(log, "game: paced replay requires a finite dt in (0, 1] seconds");
+        return 1;
+    }
     SceneData scene;
     std::string why;
     const unsigned long long load_start = now_us();
@@ -322,9 +329,18 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     bool camera_ready = false;
     float first_fov_horizontal = kDefaultFovHorizontal;
     float simulation_dt = opt.dt;
+    unsigned long long replay_epoch_us = 0;
 
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
         if (frame.frame >= frame_cap) return false;
+        if (options.autopilot && options.pace_autopilot) {
+            if (frame.frame == 0) replay_epoch_us = now_us();
+            const auto target = replay_epoch_us + static_cast<unsigned long long>(
+                double(frame.frame) * double(options.scenario.dt) * 1.0e6);
+            const auto before = now_us();
+            if (target > before)
+                sceKernelDelayThread(static_cast<unsigned int>(target - before));
+        }
         const unsigned long long now = now_us();
         if (options.autopilot) {
             *dt = options.scenario.dt;
@@ -619,7 +635,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     opt.frames.end = end;
     log_line(log, "game mode: %s, ticks %d, dt %.6f, autopilot %s, scene %s, alice %s",
              options.autopilot ? "fixed-step autopilot" : "live pad + frame time", opt.ticks,
-             double(opt.dt), options.autopilot ? "yes" : "no", options.scene_path.c_str(),
+             double(opt.dt), options.pace_autopilot ? "paced" : options.autopilot ? "yes" : "no", options.scene_path.c_str(),
              alice.have_mesh ? "yes" : "no");
 
     const unsigned long long run_start = now_us();

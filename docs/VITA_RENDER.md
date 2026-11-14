@@ -30,6 +30,14 @@ packages, link or run the world; it reads the scene and texture files and
 renders. A `autoexit` marker makes it run 300 frames and exit (the Vita3K
 runner's functional check); without it the loop runs until START is pressed.
 
+`autopilot paced` keeps the same fixed simulation step and public-input replay,
+and sleeps before each tick until its absolute wall-clock deadline. The epoch
+starts at frame zero after loading. This mode allows audio queue checks against
+the device clock; late frames continue immediately. It requires finite dt in
+(0, 1] seconds. Existing `autopilot 1` remains unrestricted by presentation
+pacing. Frame work-cost counters exclude the pacing sleep; interpret them with
+wall duration and the logged pacing mode. Hardware pacing acceptance is pending.
+
     scene ux0:data/amr/Chapter1_L1.vsc: 106610 vertices 326985 indices
       68 draws 68 materials 60 textures; baked yes, Z-up yes
     scene bounds (33174 1149 116442)..(37045 2745 117248), load 8.0 ms

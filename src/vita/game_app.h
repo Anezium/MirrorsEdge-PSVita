@@ -25,6 +25,8 @@ struct GameAppOptions {
     // Read the pad and tick with the frame time (false), or replay the
     // scenario's input schedule at ScenarioOptions::dt (true).
     bool autopilot = false;
+    // Keep fixed-step replay aligned to wall time for audio/device checks.
+    bool pace_autopilot = false;
     bool autoexit = false;
     // 0 = ScenarioOptions::ticks; otherwise cap the frame count (the Vita3K
     // functional check uses the run file's ticks).
