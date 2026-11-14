@@ -26,10 +26,11 @@ the actor-collision tick existed) the same changes measured 0.307 -> 0.106 ms/ti
 new engine-side collision code performs many more property lookups per tick, which the caches
 below remove, so the same code saves more on the current tree.
 
-No behaviour changed: the three `amr_world` outputs above, `amr_run`'s golden CSV (9,385 rows,
-`tests/golden/script_smoke.csv`) and the 190 unit cases are identical before and after, apart
-from the timing lines. Verified by diffing the before/after binaries built from one frozen
-snapshot.
+No behaviour changed: the three `amr_world` outputs above, the `amr_run` CSV (9,385 rows) and
+the 190 unit cases are identical before and after, apart from the timing lines. Verified by
+diffing the before/after binaries built from one frozen snapshot. The tracked
+`tests/golden/script_smoke.csv` is older than other agents' native work and already differed
+before this change; `REPORT-V.md` has the detail.
 
 ## Method
 
