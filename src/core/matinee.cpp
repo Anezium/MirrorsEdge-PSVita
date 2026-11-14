@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "kismet.h"
@@ -58,19 +59,10 @@ float get_float(Object* o, const char* name) {
     return v;
 }
 
-uint8_t get_byte(Object* o, const char* name) {
-    uint8_t* a = field(o, name);
-    return a ? *a : 0;
-}
-
 void set_bool(Object* o, const char* name, bool v) {
     if (!o || !o->props || !o->cls) return;
     Property* p = o->cls->find_prop(names().make(name));
     if (p && p->pk == PropKind::Bool) bool_set(p, o->props + p->offset, v);
-}
-
-void set_float(Object* o, const char* name, float v) {
-    if (uint8_t* a = field(o, name)) std::memcpy(a, &v, 4);
 }
 
 void set_byte(Object* o, const char* name, uint8_t v) {
@@ -121,6 +113,106 @@ std::vector<Object*> object_array(Property* p, uint8_t* base) {
     return out;
 }
 
+// The action fields the per-tick playback reads by name. The class layout is
+// immutable after linking; every value (position, rate, flags) stays live.
+enum MOpField { MoPlayRate, MoPosition, MoBIsPlaying, MoBPaused, MoBReversePlayback,
+                MoFieldCount };
+struct MOpFields {
+    Property* fields[MoFieldCount]{};
+};
+std::unordered_map<Class*, MOpFields> g_matinee_classes;
+Class* g_matinee_last_class = nullptr;
+const MOpFields* g_matinee_last_fields = nullptr;
+struct MOpEntry {
+    Class* cls = nullptr;
+    const MOpFields* fields = nullptr;
+};
+MOpEntry g_matinee_cache[16];
+
+const MOpFields& matinee_class(Class* cls) {
+    if (cls == g_matinee_last_class && g_matinee_last_fields) return *g_matinee_last_fields;
+    const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
+    MOpEntry& entry = g_matinee_cache[((key >> 4) ^ (key >> 12)) & 15];
+    if (entry.cls == cls && entry.fields) {
+        g_matinee_last_class = cls;
+        g_matinee_last_fields = entry.fields;
+        return *g_matinee_last_fields;
+    }
+    auto it = g_matinee_classes.find(cls);
+    if (it == g_matinee_classes.end()) {
+        static const char* const field_names[MoFieldCount] = {
+            "PlayRate", "Position", "bIsPlaying", "bPaused", "bReversePlayback"
+        };
+        MOpFields fields;
+        for (int i = 0; i < MoFieldCount; ++i)
+            fields.fields[i] = cls->find_prop(names().make(field_names[i]));
+        it = g_matinee_classes.emplace(cls, fields).first;
+    }
+    g_matinee_last_class = cls;
+    g_matinee_last_fields = &it->second;  // unordered_map references survive rehash.
+    entry = MOpEntry{cls, g_matinee_last_fields};
+    return *g_matinee_last_fields;
+}
+
+void matinee_fields_reset() {
+    g_matinee_last_class = nullptr;
+    g_matinee_last_fields = nullptr;
+    for (MOpEntry& e : g_matinee_cache) e = MOpEntry{};
+    g_matinee_classes.clear();
+}
+
+Property* mprop(Object* o, MOpField field) {
+    return o && o->cls ? matinee_class(o->cls).fields[field] : nullptr;
+}
+float mget_float(Object* o, MOpField field) {
+    Property* p = mprop(o, field);
+    float v = 0;
+    if (p && o->props) std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+void mset_bool(Object* o, MOpField field, bool v) {
+    Property* p = mprop(o, field);
+    if (p && p->pk == PropKind::Bool && o->props) bool_set(p, o->props + p->offset, v);
+}
+void mset_float(Object* o, MOpField field, float v) {
+    Property* p = mprop(o, field);
+    if (p && o->props) std::memcpy(o->props + p->offset, &v, 4);
+}
+
+// Bound track metadata readers: the Property* comes from TrackMeta, the value
+// is read from the instance on every call.
+uint8_t byte_at(Object* o, Property* p) { return p && o->props ? o->props[p->offset] : 0; }
+float float_at(Object* o, Property* p) {
+    float v = 0;
+    if (p && o->props) std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+bool bool_at(Object* o, Property* p) {
+    return p && o->props && p->pk == PropKind::Bool ? bool_get(p, o->props + p->offset) : false;
+}
+Name name_at(Object* o, Property* p) {
+    Name n;
+    if (p && o->props) std::memcpy(&n, o->props + p->offset, sizeof n);
+    return n;
+}
+
+// Track classes the per-tick evaluator dispatches on, resolved once per track.
+enum TrackKind : uint8_t {
+    TrackOther, TrackMove, TrackFloatProp, TrackVectorProp, TrackColorProp,
+    TrackLinearColorProp, TrackVisibility, TrackEvent
+};
+
+uint8_t track_kind(const std::string& cls) {
+    if (cls == "Engine.InterpTrackMove") return TrackMove;
+    if (cls == "Engine.InterpTrackFloatProp") return TrackFloatProp;
+    if (cls == "Engine.InterpTrackVectorProp") return TrackVectorProp;
+    if (cls == "Engine.InterpTrackColorProp") return TrackColorProp;
+    if (cls == "Engine.InterpTrackLinearColorProp") return TrackLinearColorProp;
+    if (cls == "Engine.InterpTrackVisibility") return TrackVisibility;
+    if (cls == "Engine.InterpTrackEvent") return TrackEvent;
+    return TrackOther;
+}
+
 std::string lower(std::string s) {
     for (char& c : s)
         if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
@@ -166,6 +258,7 @@ std::string label(Object* o) {
 
 Matinee::Matinee(Linker& lk, Vm& vm, World& world, Kismet& kismet)
     : lk_(lk), vm_(vm), world_(world), kismet_(kismet) {
+    matinee_fields_reset();
     interp_class_ = lk_.find_class("Engine.SeqAct_Interp");
     data_class_ = lk_.find_class("Engine.InterpData");
     group_class_ = lk_.find_class("Engine.InterpGroup");
@@ -461,6 +554,7 @@ void Matinee::init_play(Object* op, Play* play) {
             ti.track = g;
             ti.actor = gi.actor;
             ti.cls = g->cls ? g->cls->path() : "?";
+            ti.kind = track_kind(ti.cls);
             const std::string& cls = ti.cls;
             // A track with no keys does nothing on every tick; drop it so a
             // looping Matinee costs no per-frame work (the level's ambient
@@ -506,6 +600,7 @@ void Matinee::init_play(Object* op, Play* play) {
                     }
                 }
                 save_track_property(&ti);
+                bind_track_meta(&ti);
                 gi.tracks.push_back(std::move(ti));
             } else if (cls == "Engine.InterpTrackDirector") {
                 note("matinee-director",
@@ -567,6 +662,97 @@ void Matinee::save_actor(GroupInst* gi, TrackInst* ti) {
         ti->saved_hidden = hp && actor->props ? bool_get(hp, actor->props + hp->offset) : false;
     }
     (void)gi;
+}
+
+// Binds the immutable metadata a track evaluation resolves by name. Values
+// (flags, tensions, the curve and key array contents) are still read live in
+// update_track and fire_events, so anything script can change is observed.
+void Matinee::bind_track_meta(TrackInst* ti) const {
+    if (!ti || !ti->track || !ti->track->cls || !ti->track->props) return;
+    Object* t = ti->track;
+    TrackMeta& m = ti->meta;
+    auto prop = [&](const char* name) { return t->cls->find_prop(names().make(name)); };
+    m.disable = prop("bDisableTrack");
+    if (ti->actor && ti->actor->cls) {
+        m.actor_hidden = ti->actor->cls->find_prop(names().make("bHidden"));
+        m.actor_physics = ti->actor->cls->find_prop(names().make("Physics"));
+    }
+    switch (ti->kind) {
+    case TrackMove: {
+        m.pos = curve(t, "PosTrack");
+        m.euler = curve(t, "EulerTrack");
+        m.move_frame = prop("MoveFrame");
+        m.rot_mode = prop("RotMode");
+        m.lin_tension = prop("LinCurveTension");
+        m.ang_tension = prop("AngCurveTension");
+        m.look_at_group = prop("LookAtGroupName");
+        m.no_move = prop("bDisableMovement");
+        m.lookup = prop("LookupTrack");
+        if (m.lookup && m.lookup->pk == PropKind::Struct) {
+            Struct* ls = struct_of(m.lookup);
+            m.lookup_points = prop_of(ls, "Points");
+            if (m.lookup_points && m.lookup_points->pk == PropKind::Array) {
+                Property* in = prop_inner(m.lookup_points);
+                m.lookup_stride = in ? prop_element_stride(in) : 0;
+                Struct* ps = struct_of(in);
+                m.lookup_time = ps ? prop_of(ps, "Time") : nullptr;
+                m.lookup_group = ps ? prop_of(ps, "GroupName") : nullptr;
+            }
+        }
+        break;
+    }
+    case TrackFloatProp:
+        m.pos = curve(t, "FloatTrack");
+        m.curve_tension = prop("CurveTension");
+        break;
+    case TrackVectorProp:
+    case TrackColorProp:
+    case TrackLinearColorProp: {
+        m.pos = curve(t, ti->kind == TrackColorProp     ? "VectorTrack"
+                         : ti->kind == TrackVectorProp  ? "VectorTrack"
+                                                        : "LinearColorTrack");
+        m.curve_tension = prop("CurveTension");
+        if (ti->prop && ti->prop->pk == PropKind::Struct) {
+            Struct* ds = struct_of(ti->prop);
+            if (ti->kind == TrackColorProp || ti->kind == TrackLinearColorProp) {
+                m.dest_x = prop_of(ds, "R");
+                m.dest_y = prop_of(ds, "G");
+                m.dest_z = prop_of(ds, "B");
+            } else {
+                m.dest_x = prop_of(ds, "X");
+                m.dest_y = prop_of(ds, "Y");
+                m.dest_z = prop_of(ds, "Z");
+            }
+        }
+        break;
+    }
+    case TrackEvent: {
+        m.keys = prop("EventTrack");
+        if (m.keys && m.keys->pk == PropKind::Array) {
+            Property* in = prop_inner(m.keys);
+            m.key_stride = in ? prop_element_stride(in) : 0;
+            Struct* ks = struct_of(in);
+            m.key_time = ks ? prop_of(ks, "Time") : nullptr;
+            m.key_name = ks ? prop_of(ks, "EventName") : nullptr;
+        }
+        m.fire_fwd = prop("bFireEventsWhenForwards");
+        m.fire_back = prop("bFireEventsWhenBackwards");
+        break;
+    }
+    case TrackVisibility: {
+        m.keys = prop("VisibilityTrack");
+        if (m.keys && m.keys->pk == PropKind::Array) {
+            Property* in = prop_inner(m.keys);
+            m.key_stride = in ? prop_element_stride(in) : 0;
+            Struct* ks = struct_of(in);
+            m.key_time = ks ? prop_of(ks, "Time") : nullptr;
+            m.key_action = ks ? prop_of(ks, "Action") : nullptr;
+        }
+        break;
+    }
+    default:
+        break;
+    }
 }
 
 void Matinee::save_track_property(TrackInst* ti) {
@@ -681,10 +867,10 @@ void Matinee::activate(Object* op, int input) {
         trace("matinee unknown input " + std::to_string(in) + " " + label(op));
         return;
     }
-    set_float(op, "Position", play.position);
-    set_bool(op, "bIsPlaying", play.playing);
-    set_bool(op, "bPaused", play.paused);
-    set_bool(op, "bReversePlayback", play.reverse);
+    mset_float(op, MoPosition, play.position);
+    mset_bool(op, MoBIsPlaying, play.playing);
+    mset_bool(op, MoBPaused, play.paused);
+    mset_bool(op, MoBReversePlayback, play.reverse);
     trace(std::string("matinee ") + what + " " + label(op) + " length " +
           std::to_string(play.length) + " groups " + std::to_string(play.groups.size()) +
           (play.looping ? " looping" : ""));
@@ -719,7 +905,7 @@ bool Matinee::update(Object* op, float dt) {
     if (p.length <= 0.f) {
         if (p.looping) {
             // An empty looping Matinee stays at 0 and keeps the action latent.
-            set_float(op, "Position", 0.f);
+            mset_float(op, MoPosition, 0.f);
             return false;
         }
         p.position = 0.f;
@@ -729,7 +915,7 @@ bool Matinee::update(Object* op, float dt) {
         terminate(&p, false);
         return true;
     }
-    float rate = get_float(op, "PlayRate");
+    float rate = mget_float(op, MoPlayRate);
     if (rate == 0.f) rate = 1.f;
     const float old = p.position;
     float next = old + dt * rate * (p.reverse ? -1.f : 1.f);
@@ -771,12 +957,12 @@ bool Matinee::update(Object* op, float dt) {
     if (wrapped || next != old) p.include_initial_position = false;
     p.prev_position = old;
     p.position = next;
-    set_float(op, "Position", p.position);
+    mset_float(op, MoPosition, p.position);
     if (complete) {
         p.finished = true;
         p.playing = false;
         p.paused = false;
-        set_bool(op, "bIsPlaying", false);
+        mset_bool(op, MoBIsPlaying, false);
         if (p.reverse) {
             ++reversals_;
             trace("matinee reversed " + label(op));
@@ -805,9 +991,9 @@ void Matinee::stop_play(Play* play, bool restore) {
     play->finished = true;
     play->include_initial_position = false;
     if (play->op) {
-        set_bool(play->op, "bIsPlaying", false);
-        set_bool(play->op, "bPaused", false);
-        set_float(play->op, "Position", play->position);
+        mset_bool(play->op, MoBIsPlaying, false);
+        mset_bool(play->op, MoBPaused, false);
+        mset_float(play->op, MoPosition, play->position);
         trace("matinee stop " + label(play->op));
     }
     terminate(play, restore);
@@ -893,33 +1079,27 @@ void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool 
     }
 }
 
-Object* Matinee::lookup_actor(const Play& play, Object* track, float time,
+Object* Matinee::lookup_actor(const Play& play, const TrackInst& ti, float time,
                               Object* fallback) const {
-    if (!track || !track->props || !track->cls) return fallback;
-    Property* lp = track->cls->find_prop(names().make("LookupTrack"));
-    if (!lp || lp->pk != PropKind::Struct) return fallback;
-    Struct* ls = struct_of(lp);
-    Property* pts = prop_of(ls, "Points");
-    if (!pts || pts->pk != PropKind::Array) return fallback;
-    Property* in = prop_inner(pts);
-    const int32_t es = in ? prop_element_stride(in) : 0;
-    Struct* ps = struct_of(in);
-    Property* tn = ps ? prop_of(ps, "Time") : nullptr;
-    Property* gn = ps ? prop_of(ps, "GroupName") : nullptr;
-    if (!tn || !gn || es <= 0) return fallback;
+    const TrackMeta& m = ti.meta;
+    Object* track = ti.track;
+    if (!track || !track->props || !m.lookup || !m.lookup_points || !m.lookup_time ||
+        !m.lookup_group || m.lookup_stride <= 0)
+        return fallback;
     auto* arr = reinterpret_cast<ScriptArray*>(
-        reinterpret_cast<uint8_t*>(track->props + lp->offset) + pts->offset);
+        reinterpret_cast<uint8_t*>(track->props + m.lookup->offset) + m.lookup_points->offset);
     const uint8_t* pick = nullptr;
     for (int32_t i = 0; arr->data && i < arr->num; ++i) {
-        const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        const uint8_t* e =
+            static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(m.lookup_stride);
         float t = 0;
-        std::memcpy(&t, e + tn->offset, 4);
+        std::memcpy(&t, e + m.lookup_time->offset, 4);
         if (t <= time) pick = e;
     }
     if (!pick && arr->data && arr->num > 0) pick = static_cast<const uint8_t*>(arr->data);
     if (!pick) return fallback;
     Name n;
-    std::memcpy(&n, pick + gn->offset, sizeof n);
+    std::memcpy(&n, pick + m.lookup_group->offset, sizeof n);
     if (n.none()) return fallback;
     auto it = play.group_by_name.find(name_key(n));
     if (it == play.group_by_name.end() || it->second < 0) return fallback;
@@ -931,19 +1111,20 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                            bool jump, bool include_prev) {
     if (!ti || !ti->track || ti->track->props == nullptr) return;
     if (perf::on) perf::bump(perf::kMatineeTrack);
-    const std::string& cls = ti->cls;
+    const TrackMeta& m = ti->meta;
     Object* actor = ti->actor;
-    if (!actor && cls != "Engine.InterpTrackEvent") return;
-    if (get_bool(ti->track, "bDisableTrack")) return;
-    if (cls == "Engine.InterpTrackMove") {
-        Object* target = lookup_actor(*play, ti->track, time, actor);
+    if (!actor && ti->kind != TrackEvent) return;
+    if (bool_at(ti->track, m.disable)) return;
+    switch (ti->kind) {
+    case TrackMove: {
+        Object* target = lookup_actor(*play, *ti, time, actor);
         if (!target) return;
-        const uint8_t frame = get_byte(ti->track, "MoveFrame");
-        const uint8_t rot_mode = get_byte(ti->track, "RotMode");
-        const float lin_t = get_float(ti->track, "LinCurveTension");
-        const float ang_t = get_float(ti->track, "AngCurveTension");
-        const CurveRef pos_curve = curve(ti->track, "PosTrack");
-        const CurveRef rot_curve = curve(ti->track, "EulerTrack");
+        const uint8_t frame = byte_at(ti->track, m.move_frame);
+        const uint8_t rot_mode = byte_at(ti->track, m.rot_mode);
+        const float lin_t = float_at(ti->track, m.lin_tension);
+        const float ang_t = float_at(ti->track, m.ang_tension);
+        const CurveRef& pos_curve = m.pos;
+        const CurveRef& rot_curve = m.euler;
         auto curve_keys = [](const CurveRef& c) {
             if (!c.valid()) return 0;
             auto* arr = reinterpret_cast<ScriptArray*>(c.base + c.points->offset);
@@ -976,7 +1157,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                            rot.roll + base_rot.roll};
         }
         if (rot_mode == 1 && has_pos) {  // IMR_LookAtGroup
-            Name ln = get_name(ti->track, "LookAtGroupName");
+            Name ln = name_at(ti->track, m.look_at_group);
             auto it = play->group_by_name.find(name_key(ln));
             if (it != play->group_by_name.end() && it->second >= 0) {
                 Object* look = play->groups[size_t(it->second)].actor;
@@ -991,66 +1172,74 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
                 }
             }
         }
-        if (has_pos && !get_bool(ti->track, "bDisableMovement"))
-            world_.set_vec(target, "Location", loc);
+        if (has_pos && !bool_at(ti->track, m.no_move)) world_.set_vec(target, "Location", loc);
         if (has_rot || (rot_mode == 1 && has_pos)) world_.set_rot(target, "Rotation", rot);
         if ((has_pos || has_rot) && target == actor) {
-            set_byte(target, "Physics", kPhysInterpolating);
+            if (m.actor_physics && target->props)
+                target->props[m.actor_physics->offset] = kPhysInterpolating;
             if (!ti->saved) save_actor(nullptr, ti);
         }
-    } else if (cls == "Engine.InterpTrackFloatProp" && ti->prop) {
-        const float v = eval_curve(curve(ti->track, "FloatTrack"), time,
-                                   get_float(ti->track, "CurveTension"));
-        if (ti->prop->pk == PropKind::Float) {
-            std::memcpy(actor->props + ti->prop->offset, &v, 4);
-        } else if (ti->prop->pk == PropKind::Byte) {
-            actor->props[ti->prop->offset] = uint8_t(std::lround(double(v)));
-        } else if (ti->prop->pk == PropKind::Int) {
-            int32_t i = int32_t(std::lround(double(v)));
-            std::memcpy(actor->props + ti->prop->offset, &i, 4);
-        } else if (ti->prop->pk == PropKind::Bool) {
-            bool_set(ti->prop, actor->props + ti->prop->offset, v != 0.f);
+        break;
+    }
+    case TrackFloatProp:
+        if (ti->prop) {
+            const float v = eval_curve(m.pos, time, float_at(ti->track, m.curve_tension));
+            if (ti->prop->pk == PropKind::Float) {
+                std::memcpy(actor->props + ti->prop->offset, &v, 4);
+            } else if (ti->prop->pk == PropKind::Byte) {
+                actor->props[ti->prop->offset] = uint8_t(std::lround(double(v)));
+            } else if (ti->prop->pk == PropKind::Int) {
+                int32_t i = int32_t(std::lround(double(v)));
+                std::memcpy(actor->props + ti->prop->offset, &i, 4);
+            } else if (ti->prop->pk == PropKind::Bool) {
+                bool_set(ti->prop, actor->props + ti->prop->offset, v != 0.f);
+            }
         }
-    } else if (cls == "Engine.InterpTrackVectorProp" && ti->prop &&
-               ti->prop->pk == PropKind::Struct) {
-        Vec3 v = eval_curve_vec(curve(ti->track, "VectorTrack"), time,
-                                get_float(ti->track, "CurveTension"));
-        Struct* s = struct_of(ti->prop);
-        Property* x = prop_of(s, "X");
-        Property* y = prop_of(s, "Y");
-        Property* z = prop_of(s, "Z");
-        if (x) std::memcpy(actor->props + ti->prop->offset + x->offset, &v.x, 4);
-        if (y) std::memcpy(actor->props + ti->prop->offset + y->offset, &v.y, 4);
-        if (z) std::memcpy(actor->props + ti->prop->offset + z->offset, &v.z, 4);
-    } else if ((cls == "Engine.InterpTrackColorProp" ||
-                cls == "Engine.InterpTrackLinearColorProp") && ti->prop &&
-               ti->prop->pk == PropKind::Struct) {
-        CurveRef c = curve(ti->track, cls == "Engine.InterpTrackColorProp" ? "VectorTrack"
-                                                                           : "LinearColorTrack");
-        Vec3 v = eval_curve_vec(c, time, get_float(ti->track, "CurveTension"));
-        Struct* s = struct_of(ti->prop);
-        Property* r = prop_of(s, "R");
-        Property* g = prop_of(s, "G");
-        Property* b = prop_of(s, "B");
-        uint8_t* base = actor->props + ti->prop->offset;
-        if (r && r->pk == PropKind::Byte) {
-            base[r->offset] = uint8_t(std::lround(double(v.x)));
-            if (g) base[g->offset] = uint8_t(std::lround(double(v.y)));
-            if (b) base[b->offset] = uint8_t(std::lround(double(v.z)));
-        } else if (r) {
-            std::memcpy(base + r->offset, &v.x, 4);
-            if (g) std::memcpy(base + g->offset, &v.y, 4);
-            if (b) std::memcpy(base + b->offset, &v.z, 4);
+        break;
+    case TrackVectorProp:
+        if (ti->prop && ti->prop->pk == PropKind::Struct) {
+            Vec3 v = eval_curve_vec(m.pos, time, float_at(ti->track, m.curve_tension));
+            Property* x = m.dest_x;
+            Property* y = m.dest_y;
+            Property* z = m.dest_z;
+            if (x) std::memcpy(actor->props + ti->prop->offset + x->offset, &v.x, 4);
+            if (y) std::memcpy(actor->props + ti->prop->offset + y->offset, &v.y, 4);
+            if (z) std::memcpy(actor->props + ti->prop->offset + z->offset, &v.z, 4);
         }
-    } else if (cls == "Engine.InterpTrackVisibility" || cls == "Engine.InterpTrackEvent") {
-        fire_events(play, gi, ti, cls, time, prev, jump, include_prev);
+        break;
+    case TrackColorProp:
+    case TrackLinearColorProp:
+        if (ti->prop && ti->prop->pk == PropKind::Struct) {
+            Vec3 v = eval_curve_vec(m.pos, time, float_at(ti->track, m.curve_tension));
+            Property* r = m.dest_x;
+            Property* g = m.dest_y;
+            Property* b = m.dest_z;
+            uint8_t* base = actor->props + ti->prop->offset;
+            if (r && r->pk == PropKind::Byte) {
+                base[r->offset] = uint8_t(std::lround(double(v.x)));
+                if (g) base[g->offset] = uint8_t(std::lround(double(v.y)));
+                if (b) base[b->offset] = uint8_t(std::lround(double(v.z)));
+            } else if (r) {
+                std::memcpy(base + r->offset, &v.x, 4);
+                if (g) std::memcpy(base + g->offset, &v.y, 4);
+                if (b) std::memcpy(base + b->offset, &v.z, 4);
+            }
+        }
+        break;
+    case TrackVisibility:
+    case TrackEvent:
+        fire_events(play, gi, ti, time, prev, jump, include_prev);
+        break;
+    default:
+        break;
     }
 }
 
-void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::string& cls,
-                          float time, float prev, bool jump, bool include_prev) {
+void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev,
+                          bool jump, bool include_prev) {
     (void)gi;
     if (!ti->track || !ti->track->props) return;
+    const TrackMeta& m = ti->meta;
     Object* actor = ti->actor;
     const bool forward = time >= prev;
     auto key_time = [&](const uint8_t* e, Property* tp) {
@@ -1058,50 +1247,44 @@ void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::s
         if (tp) std::memcpy(&t, e + tp->offset, 4);
         return t;
     };
-    if (cls == "Engine.InterpTrackEvent") {
-        Property* ap = ti->track->cls->find_prop(names().make("EventTrack"));
-        if (!ap || ap->pk != PropKind::Array) return;
-        Property* ai = prop_inner(ap);
-        const int32_t es = ai ? prop_element_stride(ai) : 0;
-        Struct* as = struct_of(ai);
-        Property* tp = as ? prop_of(as, "Time") : nullptr;
-        Property* ep = as ? prop_of(as, "EventName") : nullptr;
-        if (!tp || !ep || es <= 0) return;
-        const bool fire_fwd = get_bool(ti->track, "bFireEventsWhenForwards") || jump;
-        const bool fire_back = get_bool(ti->track, "bFireEventsWhenBackwards");
-        auto* arr = reinterpret_cast<ScriptArray*>(ti->track->props + ap->offset);
+    if (ti->kind == TrackEvent) {
+        if (!m.keys || !m.key_time || !m.key_name || m.key_stride <= 0) return;
+        const bool fire_fwd = bool_at(ti->track, m.fire_fwd) || jump;
+        const bool fire_back = bool_at(ti->track, m.fire_back);
+        auto* arr = reinterpret_cast<ScriptArray*>(ti->track->props + m.keys->offset);
         for (int32_t i = 0; arr->data && i < arr->num; ++i) {
-            const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
-            const float t = key_time(e, tp);
+            const uint8_t* e =
+                static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(m.key_stride);
+            const float t = key_time(e, m.key_time);
             const bool hit = forward ? ((t > prev || (include_prev && t == prev)) && t <= time)
                                      : ((t < prev || (include_prev && t == prev)) && t >= time);
             if (!hit) continue;
             if (forward && !fire_fwd) continue;
             if (!forward && !fire_back) continue;
             Name n;
-            std::memcpy(&n, e + ep->offset, sizeof n);
+            std::memcpy(&n, e + m.key_name->offset, sizeof n);
             if (!n.none()) notify_event(play, names().str(n));
         }
-    } else if (cls == "Engine.InterpTrackVisibility" && actor) {
-        Property* ap = ti->track->cls->find_prop(names().make("VisibilityTrack"));
-        if (!ap || ap->pk != PropKind::Array) return;
-        Property* ai = prop_inner(ap);
-        const int32_t es = ai ? prop_element_stride(ai) : 0;
-        Struct* as = struct_of(ai);
-        Property* tp = as ? prop_of(as, "Time") : nullptr;
-        Property* action = as ? prop_of(as, "Action") : nullptr;
-        if (!tp || !action || es <= 0) return;
-        auto* arr = reinterpret_cast<ScriptArray*>(ti->track->props + ap->offset);
+    } else if (ti->kind == TrackVisibility && actor) {
+        if (!m.keys || !m.key_time || !m.key_action || m.key_stride <= 0) return;
+        auto* arr = reinterpret_cast<ScriptArray*>(ti->track->props + m.keys->offset);
         for (int32_t i = 0; arr->data && i < arr->num; ++i) {
-            const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
-            const float t = key_time(e, tp);
+            const uint8_t* e =
+                static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(m.key_stride);
+            const float t = key_time(e, m.key_time);
             const bool hit = forward ? ((t > prev || (include_prev && t == prev)) && t <= time)
                                      : ((t < prev || (include_prev && t == prev)) && t >= time);
             if (!hit) continue;
-            const uint8_t a = e[action->offset];
-            if (a == 0) set_bool(actor, "bHidden", true);
-            else if (a == 1) set_bool(actor, "bHidden", false);
-            else if (a == 2) set_bool(actor, "bHidden", !get_bool(actor, "bHidden"));
+            const uint8_t a = e[m.key_action->offset];
+            if (a == 0) {
+                if (m.actor_hidden) bool_set(m.actor_hidden, actor->props + m.actor_hidden->offset, true);
+            } else if (a == 1) {
+                if (m.actor_hidden) bool_set(m.actor_hidden, actor->props + m.actor_hidden->offset, false);
+            } else if (a == 2) {
+                if (m.actor_hidden)
+                    bool_set(m.actor_hidden, actor->props + m.actor_hidden->offset,
+                             !bool_get(m.actor_hidden, actor->props + m.actor_hidden->offset));
+            }
         }
     }
 }
@@ -1140,7 +1323,7 @@ void Matinee::set_position(Object* op, float position, bool jump) {
     p.include_initial_position = false;
     p.prev_position = p.position;
     p.position = position;
-    set_float(op, "Position", p.position);
+    mset_float(op, MoPosition, p.position);
     trace("matinee set position " + std::to_string(position) + " " + label(op));
 }
 

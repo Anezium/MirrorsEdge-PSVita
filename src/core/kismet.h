@@ -112,6 +112,7 @@ private:
         Struct* out_link = nullptr;
         Property *ol_links = nullptr, *ol_desc = nullptr, *ol_impulse = nullptr, *ol_disabled = nullptr,
                  *ol_delay = nullptr;
+        Property* out_links_list = nullptr;  // the "Links" array inside an output link
         Struct* out_input = nullptr;
         Property *oi_op = nullptr, *oi_input = nullptr;
         Struct* in_link = nullptr;
@@ -191,6 +192,10 @@ private:
     Class* latent_class_ = nullptr;
     Class* interp_class_ = nullptr;
     Class* touch_class_ = nullptr;
+    // The per-tick latent loop tests these two exact classes without building
+    // a path string (an exact class test, not an ancestry test).
+    Class* delay_class_ = nullptr;
+    Class* checkpoint_class_ = nullptr;
 
     OpNames n_;
     std::unique_ptr<Matinee> matinee_;

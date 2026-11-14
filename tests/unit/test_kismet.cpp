@@ -227,6 +227,12 @@ struct Builder {
         if (p && p->pk == PropKind::Int) std::memcpy(&v, o->props + p->offset, 4);
         return v;
     }
+    static float get_float(Object* o, const char* n) {
+        Property* p = prop(o, n);
+        float v = 0;
+        if (p && p->pk == PropKind::Float) std::memcpy(&v, o->props + p->offset, 4);
+        return v;
+    }
 };
 
 struct Fixture {
@@ -344,6 +350,64 @@ TEST(kismet_latent_delay_fires_finished_then_links) {
     k.tick(0.06f);   // delay finishes, Finished impulse set
     CHECK(Builder::get_int(value, "bValue") == 0);
     k.tick(0.033f);  // Finished reaches the action
+    CHECK(Builder::get_int(value, "bValue") != 0);
+}
+
+// The bound property pointers must not freeze values: a script write between
+// two ticks has to be seen by the next update.
+TEST(kismet_bound_fields_read_values_changed_between_ticks) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "MutateSequence");
+    Object* event = b.make("Engine.SeqEvent_RemoteEvent", seq, "Event");
+    Object* delay = b.make("Engine.SeqAct_Delay", seq, "Delay");
+    Object* action = b.make("Engine.SeqAct_SetBool", seq, "After");
+    Object* value = b.make("Engine.SeqVar_Bool", seq, "BoolVar");
+    CHECK(seq && event && delay && action && value);
+    if (!seq || !event || !delay || !action || !value) return;
+
+    Builder::add_object(seq, "SequenceObjects", event);
+    Builder::add_object(seq, "SequenceObjects", delay);
+    Builder::add_object(seq, "SequenceObjects", action);
+    Builder::add_object(seq, "SequenceObjects", value);
+    Builder::set_name(event, "EventName", "MutateEvent");
+    Builder::set_float(delay, "Duration", 5.f);
+    Builder::input(delay, 0, "Start");
+    Builder::output(event, 0, "Out", {{delay, 0}});
+    Builder::output(delay, 0, "Finished", {{action, 0}});
+    Builder::input(action, 0, "In");
+    Builder::set_bool(action, "DefaultValue", true);
+    Builder::variable(action, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {value}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    CHECK(k.adopt_sequence(seq, &err));
+    CHECK(k.activate_event(event, nullptr, nullptr));
+    k.tick(0.033f);  // the event impulse activates the delay
+    k.tick(0.1f);    // first delay update: RemainingTime 5 -> 4.9
+    const float left = Builder::get_float(delay, "RemainingTime");
+    CHECK(left > 4.f && left < 5.f);
+    CHECK(Builder::get_int(value, "bValue") == 0);
+    // Script-equivalent write to the bound countdown between two ticks.
+    Builder::set_float(delay, "RemainingTime", 0.05f);
+    k.tick(0.1f);  // read live: the delay finishes now and queues Finished
+    CHECK(Builder::get_int(value, "bValue") == 0);
+    k.tick(0.033f);  // Finished reaches the action
+    CHECK(Builder::get_int(value, "bValue") != 0);
+    // The action's bound DefaultValue is read when it is activated, not cached
+    // at bind time: the same output with a false value writes false.
+    Builder::set_int(value, "bValue", 0);
+    Builder::set_bool(action, "DefaultValue", false);
+    CHECK(k.activate_output_link(delay, 0));
+    k.tick(0.033f);
+    CHECK(Builder::get_int(value, "bValue") == 0);
+    Builder::set_bool(action, "DefaultValue", true);
+    CHECK(k.activate_output_link(delay, 0));
+    k.tick(0.033f);
     CHECK(Builder::get_int(value, "bValue") != 0);
 }
 

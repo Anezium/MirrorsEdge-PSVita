@@ -503,6 +503,61 @@ TEST(matinee_float_property_track) {
     CHECK(near(get_float(actor, "DrawScale"), 3.f, 0.01f));
 }
 
+// The bound curve metadata must not freeze the keys: a script write to a key
+// value, or to the bound bDisableTrack flag, has to change the next tick.
+TEST(matinee_bound_track_reads_values_changed_between_ticks) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    CHECK(r.interp && r.track);
+    if (!r.interp || !r.track) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "MutatedActor");
+    CHECK(actor != nullptr);
+    if (!actor) return;
+    bind_actor(f, r, actor);
+    Object* prop_track = b.make("Engine.InterpTrackFloatProp", r.group, "ScaleTrack");
+    CHECK(prop_track != nullptr);
+    if (!prop_track) return;
+    Builder::set_name(prop_track, "PropertyName", "DrawScale");
+    Builder::float_curve(prop_track, "FloatTrack", {{0.f, 1.f}, {1.f, 3.f}});
+    Property* tp = Builder::prop(r.group, "InterpTracks");
+    auto* arr = reinterpret_cast<ScriptArray*>(r.group->props + tp->offset);
+    array_resize(*arr, 1, prop_element_stride(prop_inner(tp)));
+    std::memcpy(arr->data, &prop_track, sizeof prop_track);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    for (int i = 0; i < 5; ++i) f.kismet->tick(0.1f);  // position 0.5
+    CHECK(near(get_float(actor, "DrawScale"), 2.f, 0.01f));
+
+    // Script-equivalent write to the second key's OutVal between ticks; the
+    // bound Point/OutVal metadata must still read the live value.
+    Property* sp = Builder::prop(prop_track, "FloatTrack");
+    Struct* cs = prop_struct_type(sp);
+    Property* ap = cs ? cs->find_prop(names().make("Points")) : nullptr;
+    Property* inner = ap ? prop_inner(ap) : nullptr;
+    Struct* ps = inner ? prop_struct_type(inner) : nullptr;
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    Property* out = ps ? ps->find_prop(names().make("OutVal")) : nullptr;
+    CHECK(sp && ap && out && es > 0);
+    if (!sp || !ap || !out || es <= 0) return;
+    auto* points = reinterpret_cast<ScriptArray*>(prop_track->props + sp->offset + ap->offset);
+    const float five = 5.f;
+    std::memcpy(static_cast<uint8_t*>(points->data) + size_t(es) + out->offset, &five, 4);
+    for (int i = 0; i < 2; ++i) f.kismet->tick(0.1f);  // position 0.7
+    CHECK(near(get_float(actor, "DrawScale"), 3.8f, 0.02f));
+
+    // Script-equivalent bDisableTrack write between ticks: the track stops.
+    Builder::set_bool(prop_track, "bDisableTrack", true);
+    for (int i = 0; i < 2; ++i) f.kismet->tick(0.1f);  // position 0.9, track skipped
+    CHECK(near(get_float(actor, "DrawScale"), 3.8f, 0.02f));
+    Builder::set_bool(prop_track, "bDisableTrack", false);
+    for (int i = 0; i < 2; ++i) f.kismet->tick(0.1f);  // position 1.0
+    CHECK(near(get_float(actor, "DrawScale"), 5.f, 0.02f));
+}
+
 TEST(matinee_event_track_fires_own_named_output) {
     if (skip_if_no_data()) return;
     Fixture f;

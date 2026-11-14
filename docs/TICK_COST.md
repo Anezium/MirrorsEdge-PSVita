@@ -85,6 +85,21 @@ identical between two runs of the same build because no address-based cache
 sits in the path; `find_prop` in total is not as stable, because `World`'s
 address-hashed `prop_of` memo changes how many misses reach it under ASLR.
 
+Kismet and Matinee use the same binding. `Kismet` binds the property pointers
+its per-tick impulse scan and action dispatcher need once per class (a
+front-cached class table, cleared with the bindings when a new Kismet is
+built), and `Matinee` binds a play's action state fields per class and each
+track's curve/key metadata (curve point fields, strides, `LookupTrack`,
+property-track destinations) once per Play in `init_play`. On the 900-tick L1
+route this takes `find_prop` from 3,402,517 to 502,377 and `names().make` from
+3,899,384 to 999,244; Kismet's own share falls from 2,906,177 to 7,458 and
+Matinee's from 2,093,772 to 2. Script steps are unchanged (3,655,343). No
+value is bound: link arrays, variable contents, flags, counts, curve keys,
+tensions and positions are read from the instance on every use, and a unit
+test changes a countdown, a curve key and a track flag between two ticks.
+The dispatcher also keys on an immutable per-class kind instead of building
+`path()` strings per action per tick.
+
 For A9 analysis, cross-build with the real VitaSDK and inspect `.obj` files
 using `arm-vita-eabi-objdump -drC` / `arm-vita-eabi-nm -S -C`. Static code size
 and load/call sites are direct evidence about generated code; they do not

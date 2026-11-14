@@ -81,12 +81,49 @@ private:
         bool valid() const { return points && point && in && out && stride > 0; }
     };
 
+    // Everything a track evaluation resolves by name, bound once per track.
+    // Only immutable layout is stored here: the curve point arrays, key arrays
+    // and the flag/value properties are read live on every tick.
+    struct TrackMeta {
+        CurveRef pos;             // PosTrack, FloatTrack, VectorTrack, LinearColorTrack
+        CurveRef euler;           // EulerTrack (InterpTrackMove)
+        Property* disable = nullptr;       // bDisableTrack
+        // InterpTrackMove
+        Property* move_frame = nullptr;
+        Property* rot_mode = nullptr;
+        Property* lin_tension = nullptr;
+        Property* ang_tension = nullptr;
+        Property* look_at_group = nullptr;  // LookAtGroupName
+        Property* no_move = nullptr;        // bDisableMovement
+        Property* lookup = nullptr;         // LookupTrack (struct)
+        Property* lookup_points = nullptr;  // LookupTrack.Points (array)
+        Property* lookup_time = nullptr;    // point Time
+        Property* lookup_group = nullptr;   // point GroupName
+        int32_t lookup_stride = 0;
+        // Property tracks (the destination actor property's components).
+        Property* curve_tension = nullptr;
+        Property* dest_x = nullptr, *dest_y = nullptr, *dest_z = nullptr;
+        // Event and visibility key arrays.
+        Property* keys = nullptr;           // EventTrack / VisibilityTrack
+        Property* key_time = nullptr;
+        Property* key_name = nullptr;       // EventName
+        Property* key_action = nullptr;     // Action
+        int32_t key_stride = 0;
+        Property* fire_fwd = nullptr;
+        Property* fire_back = nullptr;
+        // Properties of the actor the track was bound to.
+        Property* actor_hidden = nullptr;
+        Property* actor_physics = nullptr;
+    };
+
     struct TrackInst {
         Object* track = nullptr;
         Object* actor = nullptr;
         std::string cls;
         std::string prop_name;
         Property* prop = nullptr;
+        uint8_t kind = 0;  // track kind, resolved once from cls
+        TrackMeta meta;    // immutable track metadata, bound in init_play
         // Saved actor state (restored on Stop; physics always restored).
         bool saved = false;
         Vec3 saved_loc{};
@@ -144,15 +181,17 @@ private:
     void update_tracks(Play* play, float time, float prev, bool jump, bool include_prev = false);
     void update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
                       bool include_prev);
-    void fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::string& track_cls,
-                     float time, float prev, bool jump, bool include_prev);
+    void fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
+                     bool include_prev);
     void notify_event(Play* play, const std::string& name);
 
     // Track helpers.
     CurveRef curve(Object* owner, const char* struct_prop) const;
+    // Binds a track's metadata once (init_play); values stay live.
+    void bind_track_meta(TrackInst* ti) const;
     float eval_curve(const CurveRef& c, float in_val, float tension) const;
     Vec3 eval_curve_vec(const CurveRef& c, float in_val, float tension) const;
-    Object* lookup_actor(const Play& play, Object* track, float time, Object* fallback) const;
+    Object* lookup_actor(const Play& play, const TrackInst& ti, float time, Object* fallback) const;
     void set_actor_transform(Object* actor, const Vec3& loc, const Rot3& rot);
     void call_actor_event(Object* actor, const char* name);
 
