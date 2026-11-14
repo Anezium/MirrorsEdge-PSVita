@@ -938,6 +938,9 @@ void log_trace_gap(Vm& vm, const char* native) {
 // Host-only record of Engine.Actor.Trace calls, for proving that a change to
 // the trace path keeps every input and output bit. AMR_TRACE_RECORD names the
 // file; when it is unset or empty, nothing is written and nothing is built.
+// It is compiled out on the Vita: the eboot's segment layout has no room for
+// the stdio and string code, and the console cannot read a host path anyway.
+#ifndef __vita__
 struct TraceRecord {
     FILE* file = nullptr;
     TraceRecord() {
@@ -968,6 +971,7 @@ void put_hex(FILE* out, const void* data, size_t size) {
     const uint8_t* bytes = static_cast<const uint8_t*>(data);
     for (size_t i = 0; i < size; ++i) std::fprintf(out, "%02x", bytes[i]);
 }
+#endif  // !__vita__
 
 
 void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -1028,6 +1032,9 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (found) fill_trace_hit(info, info_prop, hit);
     log_trace_gap(vm, "Engine.Actor.Trace");
     if (r) put_object(r, hit_actor);
+#ifdef __vita__
+    (void)from_actor;  // only the host record below reads it
+#else
     if (trace_record().on()) {
         // Host-only bit record of one call: inputs, caller and the bytes the
         // native wrote. Off unless AMR_TRACE_RECORD names a file.
@@ -1057,6 +1064,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (info) put_hex(out, info, info_n);
         std::fprintf(out, " ret=%s\n", actor_path.c_str());
     }
+#endif
 }
 
 // AActor::FastTrace (SUB_826A7C40, native 548): true when the trace is clear.
