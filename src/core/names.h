@@ -29,7 +29,20 @@ public:
         map_.emplace(std::move(k), id);
         return id;
     }
+    // Same, for the string literals that dominate the per-tick lookups (the
+    // engine's property and event names). The memo is keyed by the pointer and
+    // re-checks the text, so it is correct for any buffer a caller passes;
+    // a hit costs a pointer hash and one strcmp instead of lower-casing and
+    // hashing the string. Single-threaded runtime, like the table itself.
+    uint32_t intern(const char* s) {
+        auto it = literal_memo_.find(s);
+        if (it != literal_memo_.end() && it->second.text == s) return it->second.index;
+        const uint32_t id = intern(std::string(s));
+        literal_memo_[s] = Memo{id, s};
+        return id;
+    }
     Name make(const std::string& s, int32_t number = 0) { return Name{intern(s), number}; }
+    Name make(const char* s, int32_t number = 0) { return Name{intern(s), number}; }
     // Returns index or UINT32_MAX when the name was never interned.
     uint32_t find(const std::string& s) const {
         auto it = map_.find(lower(s));
@@ -72,8 +85,13 @@ public:
     }
 
 private:
+    struct Memo {
+        uint32_t index = 0;
+        std::string text;
+    };
     std::vector<std::string> text_;
     std::unordered_map<std::string, uint32_t> map_;
+    std::unordered_map<const char*, Memo> literal_memo_;
 };
 
 NameTable& names();  // process-wide table

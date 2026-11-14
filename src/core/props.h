@@ -47,6 +47,13 @@ void prop_copy_elem(const Property* p, uint8_t* dst, const uint8_t* src);
 bool prop_identical_elem(const Property* p, const uint8_t* a, const uint8_t* b);
 void prop_destroy_elem(const Property* p, uint8_t* value);
 
+// True when a value of this property kind can own heap memory and therefore
+// needs the full destroy walk; scalar kinds only need zeroing, which the next
+// owner of the storage does anyway.
+inline bool prop_owns_memory(const Property* p) {
+    return p && (p->pk == PropKind::Str || p->pk == PropKind::Array || p->pk == PropKind::Struct);
+}
+
 // Whole structs (all_props), value points at the struct's first byte.
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src);
 void struct_destroy(const Struct* s, uint8_t* value);

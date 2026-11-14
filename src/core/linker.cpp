@@ -10,6 +10,15 @@
 
 namespace amr {
 
+namespace {
+// Property lookups are cached per (struct, name) in find_prop below. Struct
+// objects live as long as their linker, but a process can run more than one
+// linker in sequence (the unit tests do); bumping this generation on every
+// Linker construction keeps a recycled Struct address from hitting an entry
+// that belongs to the previous table.
+uint64_t g_prop_cache_generation = 0;
+}  // namespace
+
 const char* prop_kind_name(PropKind k) {
     switch (k) {
     case PropKind::Byte: return "ByteProperty";
@@ -60,13 +69,48 @@ bool Object::is_a(const Class* c) const {
 }
 
 Property* Struct::find_prop(Name n) const {
+    // Name lookups from the engine side (events, natives, Matinee, Kismet)
+    // repeat a handful of names over structs with hundreds of inherited
+    // properties; the linear scan below is then the hottest host-side lookup.
+    // Cache the answer per (struct, name) once the struct is linked. Layouts
+    // are immutable after linking, so an entry can never go stale; a miss is
+    // cached too (a null Property*).
+    if (all_props.size() > 16) {
+        struct Key {
+            const Struct* owner;
+            uint64_t name;
+            uint64_t generation;
+            bool operator==(const Key& o) const {
+                return owner == o.owner && name == o.name && generation == o.generation;
+            }
+        };
+        struct Hash {
+            size_t operator()(const Key& k) const {
+                return size_t(reinterpret_cast<uintptr_t>(k.owner) >> 4) ^ size_t(k.name) ^
+                       size_t(k.generation);
+            }
+        };
+        static std::unordered_map<Key, Property*, Hash> cache;
+        const Key k{this, name_key(n), g_prop_cache_generation};
+        auto it = cache.find(k);
+        if (it != cache.end()) return it->second;
+        Property* found = nullptr;
+        for (const Struct* s = this; s && !found; s = s->super)
+            for (Property* p : s->own_props)
+                if (p->name == n) { found = p; break; }
+        cache.emplace(k, found);
+        return found;
+    }
     for (const Struct* s = this; s; s = s->super)
         for (Property* p : s->own_props)
             if (p->name == n) return p;
     return nullptr;
 }
 
-Linker::Linker() { objects_.push_back(nullptr); }  // id 0 = None
+Linker::Linker() {
+    ++g_prop_cache_generation;
+    objects_.push_back(nullptr);
+}  // id 0 = None
 Linker::~Linker() = default;
 
 // ---------------------------------------------------------------------------

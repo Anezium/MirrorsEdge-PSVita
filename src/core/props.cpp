@@ -330,6 +330,22 @@ void prop_copy(const Property* p, uint8_t* dst, const uint8_t* src) {
     if (!p || !dst || !src || dst == src) return;
     const int32_t es = prop_element_stride(p);
     if (es <= 0) return;
+    if (p->array_dim <= 1) {
+        switch (p->pk) {
+        case PropKind::Byte:
+        case PropKind::Int:
+        case PropKind::Float:
+        case PropKind::Name:
+        case PropKind::Object:
+        case PropKind::Class:
+        case PropKind::Component:
+        case PropKind::Map:
+            std::memcpy(dst, src, size_t(es));
+            return;
+        default:
+            break;
+        }
+    }
     const int32_t dim = std::max(p->array_dim, 1);
     for (int32_t i = 0; i < dim; ++i)
         copy_elem(p, dst + size_t(i) * size_t(es), src + size_t(i) * size_t(es));
