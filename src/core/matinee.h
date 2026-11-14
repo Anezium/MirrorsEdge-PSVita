@@ -121,6 +121,10 @@ private:
         bool finished = false;
         std::vector<GroupInst> groups;
         std::map<std::string, size_t> group_index;
+        // Name-key index of the same groups: lookup_actor resolves a track's
+        // GroupName every tick, and building a lower-case std::string for the
+        // map above was a heap allocation per call.
+        std::unordered_map<uint64_t, int32_t> group_by_name;
     };
 
     // Data, groups and track discovery.

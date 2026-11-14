@@ -354,6 +354,7 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
     // info (newer builds) wins over the op's named variable link.
     play->groups.clear();
     play->group_index.clear();
+    play->group_by_name.clear();
     for (Object* g : object_array(data, "InterpGroups")) {
         GroupInst gi;
         gi.group = g;
@@ -368,6 +369,7 @@ void Matinee::bind_group_actors(Object* op, Object* data, Play* play) const {
             }
         }
         play->group_index[lower(gi.name)] = play->groups.size();
+        play->group_by_name[name_key(names().make(gi.name))] = int32_t(play->groups.size());
         play->groups.push_back(std::move(gi));
     }
 }
@@ -895,9 +897,9 @@ Object* Matinee::lookup_actor(const Play& play, Object* track, float time,
     Name n;
     std::memcpy(&n, pick + gn->offset, sizeof n);
     if (n.none()) return fallback;
-    auto it = play.group_index.find(lower(names().str(n)));
-    if (it == play.group_index.end()) return fallback;
-    const GroupInst& target = play.groups[it->second];
+    auto it = play.group_by_name.find(name_key(n));
+    if (it == play.group_by_name.end() || it->second < 0) return fallback;
+    const GroupInst& target = play.groups[size_t(it->second)];
     return target.actor ? target.actor : fallback;
 }
 
@@ -950,9 +952,9 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         }
         if (rot_mode == 1 && has_pos) {  // IMR_LookAtGroup
             Name ln = get_name(ti->track, "LookAtGroupName");
-            auto it = play->group_index.find(lower(names().str(ln)));
-            if (it != play->group_index.end()) {
-                Object* look = play->groups[it->second].actor;
+            auto it = play->group_by_name.find(name_key(ln));
+            if (it != play->group_by_name.end() && it->second >= 0) {
+                Object* look = play->groups[size_t(it->second)].actor;
                 if (look) {
                     const Vec3 to = world_.get_vec(look, "Location");
                     float d[3] = {to.x - loc.x, to.y - loc.y, to.z - loc.z};
