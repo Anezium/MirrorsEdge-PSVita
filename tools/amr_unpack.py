@@ -76,17 +76,24 @@ def decode_chunk(d, coff, dec, tmp, window):
     out = bytearray()
     bin_, bout = os.path.join(tmp, "b.in"), os.path.join(tmp, "b.out")
     for c, u in blocks:
-        with open(bin_, "wb") as f:
-            f.write(d[p:p + c])
-        r = subprocess.run([dec, bin_, bout, str(window), str(u)],
-                           capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError("LZX block failed: %s" % r.stderr.strip())
-        with open(bout, "rb") as f:
-            blob = f.read()
-        if len(blob) != u:
-            raise RuntimeError("LZX block size %d != %d" % (len(blob), u))
-        out += blob
+        if c == u:
+            # UE3 stores a block verbatim when LZX cannot shrink it. Such a
+            # block has no 2-byte sub-block framing, so feeding it to the LZX
+            # decoder reads a zero-length first sub-block and fails with a
+            # read error (Chapter1_W1_VoT_06b chunk 10, last 35 bytes).
+            out += d[p:p + c]
+        else:
+            with open(bin_, "wb") as f:
+                f.write(d[p:p + c])
+            r = subprocess.run([dec, bin_, bout, str(window), str(u)],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise RuntimeError("LZX block failed: %s" % r.stderr.strip())
+            with open(bout, "rb") as f:
+                blob = f.read()
+            if len(blob) != u:
+                raise RuntimeError("LZX block size %d != %d", len(blob), u)
+            out += blob
         p += c
     if len(out) != usize:
         raise RuntimeError("chunk size %d != %d" % (len(out), usize))
