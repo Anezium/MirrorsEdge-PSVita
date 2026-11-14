@@ -308,9 +308,8 @@ bool is_volume(Object* o) { return has_class(o, g_volume_class); }
 // the world trace/sweep, not by the actor pass.
 bool in_world_geometry(Object* o) {
     if (!o) return true;
-    if (o->cls && o->cls->find_prop(names().make("bWorldGeometry"))) {
-        Property* p = o->cls->find_prop(names().make("bWorldGeometry"));
-        if (p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset))
+    if (Property* p = o->cls ? o->cls->find_prop(names().make("bWorldGeometry")) : nullptr) {
+        if (p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset))
             return true;
     }
     Object* comp = object_prop(o, "CollisionComponent");
@@ -647,10 +646,26 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
 
 bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
                  const Vec3& extent, bool only_blocking, CollisionHit* hit) {
-    const std::vector<CollisionHit> hits = actor_trace_hits(w, self, start, end, extent, only_blocking);
-    if (hits.empty()) return false;
-    if (hit) *hit = hits.front();
-    return true;
+    // One pass for the earliest hit: the sorted vector this replaced allocated
+    // per call and did not change which hit a trace reports.
+    bool found = false;
+    CollisionHit best;
+    for (Object* other : w.actors()) {
+        if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
+        if (!w.get_bool(other, "bCollideActors")) continue;
+        if (only_blocking && !w.get_bool(other, "bBlockActors")) continue;
+        if (in_world_geometry(other)) continue;
+        const ActorShape os = actor_shape(w, other);
+        if (!os.valid()) continue;
+        CollisionHit h;
+        if (!shape_sweep(os, start, end, extent, &h)) continue;
+        if (found && !(h.time < best.time)) continue;
+        h.actor = other;
+        best = h;
+        found = true;
+    }
+    if (found && hit) *hit = best;
+    return found;
 }
 
 }  // namespace amr
