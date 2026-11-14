@@ -13,6 +13,8 @@
 
 #include "perf.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string>
@@ -933,6 +935,41 @@ void log_trace_gap(Vm& vm, const char* native) {
         log_once(vm, native, "no collision world is installed; every trace misses");
 }
 
+// Host-only record of Engine.Actor.Trace calls, for proving that a change to
+// the trace path keeps every input and output bit. AMR_TRACE_RECORD names the
+// file; when it is unset or empty, nothing is written and nothing is built.
+struct TraceRecord {
+    FILE* file = nullptr;
+    TraceRecord() {
+        const char* path = std::getenv("AMR_TRACE_RECORD");
+        if (path && *path) file = std::fopen(path, "w");
+    }
+    bool on() const { return file != nullptr; }
+};
+
+TraceRecord& trace_record() {
+    static TraceRecord record;
+    return record;
+}
+
+std::string hex_bits(float v) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, sizeof bits);
+    char text[9];
+    std::snprintf(text, sizeof text, "%08x", bits);
+    return text;
+}
+
+std::string hex_vec(const Vec3& v) {
+    return hex_bits(v.x) + "," + hex_bits(v.y) + "," + hex_bits(v.z);
+}
+
+void put_hex(FILE* out, const void* data, size_t size) {
+    const uint8_t* bytes = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < size; ++i) std::fprintf(out, "%02x", bytes[i]);
+}
+
+
 void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t loc_tmp[16] = {0}, norm_tmp[16] = {0};
     Property* loc_prop = nullptr;
@@ -943,9 +980,11 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &end, sizeof end);
     Vec3 start{};
     vm.get_struct(f, &start, sizeof start);
-    if (!vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
+    const bool start_given = vm.last_parm_given();
+    if (!start_given) start = W(vm, f).get_vec(self, "Location");
     bool trace_actors = vm.get_bool(f);
-    if (!vm.last_parm_given()) trace_actors = false;
+    const bool actors_given = vm.last_parm_given();
+    if (!actors_given) trace_actors = false;
     Vec3 extent{};
     vm.get_struct(f, &extent, sizeof extent);
     uint8_t info_tmp[64] = {0};
@@ -958,6 +997,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
     CollisionHit hit;
     bool found;
+    bool from_actor = false;
     {
         perf::Zone z(perf::kTraceBody);
         found = trace_geometry(&hit, start, end, extent);
@@ -968,6 +1008,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             (!found || actor_hit.time <= hit.time)) {
             hit = actor_hit;
             found = true;
+            from_actor = true;
         }
     }
     Object* hit_actor = nullptr;
@@ -987,6 +1028,35 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (found) fill_trace_hit(info, info_prop, hit);
     log_trace_gap(vm, "Engine.Actor.Trace");
     if (r) put_object(r, hit_actor);
+    if (trace_record().on()) {
+        // Host-only bit record of one call: inputs, caller and the bytes the
+        // native wrote. Off unless AMR_TRACE_RECORD names a file.
+        FILE* out = trace_record().file;
+        const size_t loc_n = loc ? (loc_prop ? size_t(loc_prop->size()) : 12) : 0;
+        const size_t norm_n = norm ? (norm_prop ? size_t(norm_prop->size()) : 12) : 0;
+        const size_t info_n = info ? size_t(info_prop ? info_prop->size() : 0) : 0;
+        const std::string caller = f.object ? f.object->path() : "-";
+        const std::string function = f.node ? f.node->path() : "-";
+        const std::string actor_path = hit_actor ? hit_actor->path() : "None";
+        const std::string start_text = hex_vec(start);
+        const std::string end_text = hex_vec(end);
+        const std::string extent_text = hex_vec(extent);
+        const std::string time_text = hex_bits(hit.time);
+        std::fprintf(out, "%d %s | %s | in start=%s end=%s extent=%s actors=%d extra=%d"
+                          " given=%d%d loc=%zu norm=%zu info=%zu | out found=%d from_actors=%d"
+                          " actor=%s time=%s loc=",
+                     W(vm, f).frame(), caller.c_str(), function.c_str(), start_text.c_str(),
+                     end_text.c_str(), extent_text.c_str(), trace_actors ? 1 : 0, extra,
+                     start_given ? 1 : 0, actors_given ? 1 : 0, loc ? loc_n : 0, norm ? norm_n : 0,
+                     info ? info_n : 0, found ? 1 : 0, from_actor ? 1 : 0, actor_path.c_str(),
+                     time_text.c_str());
+        if (loc) put_hex(out, loc, loc_n);
+        std::fprintf(out, " norm=");
+        if (norm) put_hex(out, norm, norm_n);
+        std::fprintf(out, " info=");
+        if (info) put_hex(out, info, info_n);
+        std::fprintf(out, " ret=%s\n", actor_path.c_str());
+    }
 }
 
 // AActor::FastTrace (SUB_826A7C40, native 548): true when the trace is clear.
