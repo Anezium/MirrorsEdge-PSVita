@@ -21,6 +21,7 @@
 #include "kismet.h"
 #include "linker.h"
 #include "movement.h"
+#include "natives_gfx.h"
 #include "names.h"
 #include "natives_engine.h"
 #include "package.h"
@@ -320,6 +321,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_streaming(vm, world, loader, opt.release_packages);
     // After the engine and streaming natives so these definitions win.
     register_anim_natives(vm, world);
+    register_gfx_natives(vm);
     Streaming* streaming = streaming_instance();
     if (streaming) {
         streaming->set_event_sink([&host](const StreamingEvent& e) {
