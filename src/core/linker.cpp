@@ -5,34 +5,45 @@
 #include <cstring>
 #include <map>
 
+#include "perf.h"
 #include "props.h"
 #include "script.h"
 
 namespace amr {
 
 namespace {
-// Property lookups are cached per (struct, name) in find_prop below. Struct
-// objects live as long as their linker, but a process can run more than one
-// linker in sequence (the unit tests do); bumping this generation on every
-// Linker construction keeps a recycled Struct address from hitting an entry
-// that belongs to the previous table, and clearing the table at the same
-// point bounds the memory a long test process keeps.
-struct PropLookupKey {
-    const Struct* owner;
-    uint64_t name;
-    uint64_t generation;
-    bool operator==(const PropLookupKey& o) const {
-        return owner == o.owner && name == o.name && generation == o.generation;
+
+// Name key -> slot. The table is per Struct and built once at link time; no
+// global cache and no generation counter, so a new Linker cannot see a
+// previous table's entries.
+inline uint32_t prop_slot_hash(uint64_t key) {
+    key ^= key >> 33;
+    key *= 0xff51afd7ed558ccdull;
+    key ^= key >> 33;
+    return uint32_t(key);
+}
+
+void build_prop_index(Struct* s) {
+    if (s->all_props.size() <= 16) return;
+    size_t cap = 16;
+    while (cap < s->all_props.size() * 2) cap <<= 1;
+    s->prop_index.assign(cap, PropSlot{});
+    const size_t mask = cap - 1;
+    // Reverse order: a subclass property that shadows a superclass one is
+    // later in all_props and must win, as it did in the derived-first scan.
+    for (size_t i = s->all_props.size(); i-- > 0;) {
+        Property* p = s->all_props[i];
+        if (!p) continue;
+        const uint64_t key = name_key(p->name);
+        size_t slot = prop_slot_hash(key) & mask;
+        while (s->prop_index[slot].prop) {
+            if (s->prop_index[slot].key == key) break;
+            slot = (slot + 1) & mask;
+        }
+        if (!s->prop_index[slot].prop) s->prop_index[slot] = PropSlot{key, p};
     }
-};
-struct PropLookupHash {
-    size_t operator()(const PropLookupKey& k) const {
-        return size_t(reinterpret_cast<uintptr_t>(k.owner) >> 4) ^ size_t(k.name) ^
-               size_t(k.generation);
-    }
-};
-std::unordered_map<PropLookupKey, Property*, PropLookupHash> g_prop_cache;
-uint64_t g_prop_cache_generation = 0;
+}
+
 }  // namespace
 
 const char* prop_kind_name(PropKind k) {
@@ -85,22 +96,20 @@ bool Object::is_a(const Class* c) const {
 }
 
 Property* Struct::find_prop(Name n) const {
-    // Name lookups from the engine side (events, natives, Matinee, Kismet)
-    // repeat a handful of names over structs with hundreds of inherited
-    // properties; the linear scan below is then the hottest host-side lookup.
-    // Cache the answer per (struct, name) once the struct is linked. Layouts
-    // are immutable after linking, so an entry can never go stale; a miss is
-    // cached too (a null Property*).
-    if (all_props.size() > 16) {
-        const PropLookupKey k{this, name_key(n), g_prop_cache_generation};
-        auto it = g_prop_cache.find(k);
-        if (it != g_prop_cache.end()) return it->second;
-        Property* found = nullptr;
-        for (const Struct* s = this; s && !found; s = s->super)
-            for (Property* p : s->own_props)
-                if (p->name == n) { found = p; break; }
-        g_prop_cache.emplace(k, found);
-        return found;
+    if (perf::on) perf::bump(perf::kFindProp);
+    // Structs with more than 16 properties carry an open-addressed table built
+    // by build_prop_index at link time: two cache lines and one key compare in
+    // the common case, instead of a scan over the inherited property list.
+    if (!prop_index.empty()) {
+        const uint64_t key = name_key(n);
+        const size_t mask = prop_index.size() - 1;
+        size_t slot = prop_slot_hash(key) & mask;
+        for (;;) {
+            const PropSlot& e = prop_index[slot];
+            if (!e.prop) return nullptr;
+            if (e.key == key) return e.prop;
+            slot = (slot + 1) & mask;
+        }
     }
     for (const Struct* s = this; s; s = s->super)
         for (Property* p : s->own_props)
@@ -108,11 +117,7 @@ Property* Struct::find_prop(Name n) const {
     return nullptr;
 }
 
-Linker::Linker() {
-    ++g_prop_cache_generation;
-    g_prop_cache.clear();
-    objects_.push_back(nullptr);
-}  // id 0 = None
+Linker::Linker() { objects_.push_back(nullptr); }  // id 0 = None
 Linker::~Linker() = default;
 
 // ---------------------------------------------------------------------------
@@ -770,6 +775,7 @@ bool Linker::link_struct(Struct* s, int depth) {
     s->props_size = size;
     s->min_align = align;
     s->linked = true;
+    build_prop_index(s);
 
     if (s->kind == ObjKind::Function) {
         auto* fn = static_cast<Function*>(s);

@@ -73,6 +73,13 @@ struct Field : Object {
     Field* next = nullptr;
 };
 
+// One slot of Struct::prop_index: a property name key and its property.
+// Empty slots have prop == nullptr; the key is name_key() of the property.
+struct PropSlot {
+    uint64_t key = 0;
+    Property* prop = nullptr;
+};
+
 struct Struct : Field {
     Struct* super = nullptr;           // SuperField (stored in UField before v756)
     Field* children = nullptr;
@@ -85,6 +92,11 @@ struct Struct : Field {
     bool linked = false;
     std::vector<Property*> own_props;  // this struct's own properties, declaration order
     std::vector<Property*> all_props;  // super chain first, then own
+    // Open-addressed (name key -> property) table over all_props, built at
+    // link time for structs with more than 16 properties. The most derived
+    // declaration wins, as in the linear scan it replaces. Empty for small
+    // structs, which keep the scan.
+    std::vector<PropSlot> prop_index;
     Property* find_prop(Name n) const;
 };
 
