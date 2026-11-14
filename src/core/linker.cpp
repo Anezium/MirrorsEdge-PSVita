@@ -2,7 +2,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
+#include <map>
 
+#include "props.h"
 #include "script.h"
 
 namespace amr {
@@ -65,6 +68,114 @@ Property* Struct::find_prop(Name n) const {
 
 Linker::Linker() { objects_.push_back(nullptr); }  // id 0 = None
 Linker::~Linker() = default;
+
+// ---------------------------------------------------------------------------
+// PathIndex
+// ---------------------------------------------------------------------------
+namespace {
+
+uint64_t path_hash(const std::string& s) {
+    uint64_t h = 1469598103934665603ull;  // FNV-1a
+    for (char c : s) {
+        h ^= uint64_t(static_cast<unsigned char>(c));
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+}  // namespace
+
+PathIndex::~PathIndex() {
+    for (Entry& e : entries_) delete[] e.more;
+}
+
+PathIndex::Entry* PathIndex::find_entry(const std::string& path) {
+    return const_cast<Entry*>(static_cast<const PathIndex*>(this)->find_entry(path));
+}
+
+const PathIndex::Entry* PathIndex::find_entry(const std::string& path) const {
+    if (slots_.empty()) return nullptr;
+    const size_t mask = slots_.size() - 1;
+    const uint64_t h = path_hash(path);
+    for (size_t probe = 0; probe < slots_.size(); ++probe) {
+        const uint32_t v = slots_[(h + probe) & mask];
+        if (!v) return nullptr;
+        const Entry& e = entries_[v - 1];
+        if (std::strcmp(text_.data() + e.text, path.c_str()) == 0) return &e;
+    }
+    return nullptr;
+}
+
+void PathIndex::rehash(size_t capacity) {
+    // Power of two, at least twice the entries (0.5 load).
+    size_t cap = 1024;
+    while (cap < capacity) cap *= 2;
+    slots_.assign(cap, 0);
+    const size_t mask = cap - 1;
+    for (size_t i = 0; i < entries_.size(); ++i) {
+        const uint64_t h = path_hash(text_.data() + entries_[i].text);
+        size_t probe = 0;
+        while (slots_[(h + probe) & mask] != 0) ++probe;
+        slots_[(h + probe) & mask] = uint32_t(i + 1);
+    }
+}
+
+void PathIndex::add(const std::string& path, Object* object) {
+    if (Entry* e = find_entry(path)) {
+        if (e->count == 1) {
+            Object** more = new Object*[2];
+            more[0] = e->first;
+            more[1] = object;
+            e->first = nullptr;
+            e->more = more;
+            e->count = 2;
+        } else {
+            Object** more = new Object*[e->count + 1];
+            for (uint32_t i = 0; i < e->count; ++i) more[i] = e->more[i];
+            more[e->count] = object;
+            delete[] e->more;
+            e->more = more;
+            ++e->count;
+        }
+        return;
+    }
+    if (entries_.size() * 2 >= slots_.size()) rehash((entries_.size() + 1) * 2);
+    Entry e;
+    e.text = uint32_t(text_.size());
+    e.count = 1;
+    e.first = object;
+    text_.insert(text_.end(), path.begin(), path.end());
+    text_.push_back('\0');
+    entries_.push_back(e);
+    const size_t mask = slots_.size() - 1;
+    const uint64_t h = path_hash(path);
+    size_t probe = 0;
+    while (slots_[(h + probe) & mask] != 0) ++probe;
+    slots_[(h + probe) & mask] = uint32_t(entries_.size());
+}
+
+Object* const* PathIndex::lookup(const std::string& path, size_t* count) const {
+    const Entry* e = find_entry(path);
+    if (!e) return nullptr;
+    if (count) *count = e->count;
+    return e->count == 1 ? &e->first : e->more;
+}
+
+PathIndex::Memory PathIndex::memory() const {
+    Memory m;
+    m.text = text_.capacity();
+    m.entries = entries_.capacity() * sizeof(Entry);
+    m.slots = slots_.capacity() * sizeof(uint32_t);
+    m.duplicates = 0;
+    for (const Entry& e : entries_)
+        if (e.count > 1) m.duplicates += uint64_t(e.count) * sizeof(Object*);
+    return m;
+}
+
+void PathIndex::compact() {
+    text_.shrink_to_fit();
+    entries_.shrink_to_fit();
+}
 
 void Linker::error(const std::string& msg) {
     if (errors_.size() < 2000) errors_.push_back(msg);
@@ -180,21 +291,21 @@ void Linker::create_intrinsics() {
     Object* core_pkg = package_objects_[core];
     for (const char* n : intrinsic) {
         std::string path = std::string("core.") + NameTable::lower(n);
-        if (by_path_.count(path)) continue;
+        if (by_path_.contains(path)) continue;
         Class* c = static_cast<Class*>(make_object(ObjKind::Class, PropKind::None));
         c->name = names().make(n);
         c->outer = core_pkg;
         c->intrinsic = true;
         c->parsed = true;
         c->linked = true;
-        by_path_[path].push_back(c);
+        by_path_.add(path, c);
     }
 }
 
 void Linker::register_paths() {
-    for (auto& kv : package_objects_) by_path_[kv.first].push_back(kv.second);
+    for (auto& kv : package_objects_) by_path_.add(kv.first, kv.second);
     for (auto& L : links_)
-        for (Object* o : L.exports) by_path_[NameTable::lower(o->path())].push_back(o);
+        for (Object* o : L.exports) by_path_.add(NameTable::lower(o->path()), o);
 }
 
 static const char* kind_class_name(const Object* o) {
@@ -212,17 +323,19 @@ static const char* kind_class_name(const Object* o) {
 }
 
 Object* Linker::find(const std::string& path, const char* class_name) const {
-    auto it = by_path_.find(NameTable::lower(path));
-    if (it == by_path_.end()) return nullptr;
-    if (!class_name) return it->second.front();
-    for (Object* o : it->second) {
+    size_t count = 0;
+    Object* const* list = by_path_.lookup(NameTable::lower(path), &count);
+    if (!list || count == 0) return nullptr;
+    if (!class_name) return list[0];
+    for (size_t i = 0; i < count; ++i) {
+        Object* o = list[i];
         const char* k = kind_class_name(o);
         if (k ? NameTable::lower(k) == NameTable::lower(class_name)
               : (o->cls && NameTable::lower(names().str(o->cls->name)) ==
                                NameTable::lower(class_name)))
             return o;
     }
-    return it->second.front();
+    return list[0];
 }
 
 Class* Linker::find_class(const std::string& path) const {
@@ -252,7 +365,7 @@ void Linker::resolve_imports() {
                     Object* po = make_object(ObjKind::Package, PropKind::None);
                     po->name = im.name;
                     package_objects_[key] = po;
-                    by_path_[key].push_back(po);
+                    by_path_.add(key, po);
                     o = po;
                 } else {
                     o = pit->second;
@@ -277,7 +390,7 @@ void Linker::resolve_imports() {
                         c->intrinsic = true;
                         c->linked = true;
                     }
-                    by_path_[NameTable::lower(path)].push_back(o);
+                    by_path_.add(NameTable::lower(path), o);
                     ++stats_.imports_synthesized;
                 }
             }
@@ -633,6 +746,31 @@ void Linker::link_structs() {
             if (s->parsed && !s->linked) link_struct(s);
         }
     }
+    // The field vectors were grown by push_back while the graph was built;
+    // give the spare capacity back (own_props/all_props are read at runtime,
+    // so they keep their contents, just not the doubling slack).
+    for (Object* o : objects_) {
+        if (!o) continue;
+        if (o->kind == ObjKind::Class || o->kind == ObjKind::State ||
+            o->kind == ObjKind::ScriptStruct || o->kind == ObjKind::Function) {
+            auto* s = static_cast<Struct*>(o);
+            s->own_props.shrink_to_fit();
+            s->all_props.shrink_to_fit();
+            if (s->script.capacity() > s->script.size()) s->script.shrink_to_fit();
+            if (o->kind == ObjKind::Class || o->kind == ObjKind::State) {
+                auto* st = static_cast<State*>(o);
+                st->func_map.shrink_to_fit();
+                st->funcs.rehash(0);
+            }
+            if (o->kind == ObjKind::Class) {
+                auto* c = static_cast<Class*>(o);
+                c->component_defaults.shrink_to_fit();
+                c->interfaces.shrink_to_fit();
+            }
+        } else if (o->kind == ObjKind::Enum) {
+            static_cast<Enum*>(o)->values.shrink_to_fit();
+        }
+    }
 }
 
 void Linker::build_function_tables() {
@@ -672,7 +810,185 @@ bool Linker::link() {
     link_structs();
     link_inner_props();
     build_function_tables();
+    by_path_.compact();
     return true;
+}
+
+namespace {
+
+uint64_t object_struct_bytes(const Object* o) {
+    switch (o->kind) {
+    case ObjKind::Class: return sizeof(Class);
+    case ObjKind::ScriptStruct: return sizeof(ScriptStruct);
+    case ObjKind::State: return sizeof(State);
+    case ObjKind::Function: return sizeof(Function);
+    case ObjKind::Enum: return sizeof(Enum);
+    case ObjKind::Const: return sizeof(Const);
+    case ObjKind::Property: return sizeof(Property);
+    default: return sizeof(Object);
+    }
+}
+
+// Heap bytes of a std::string after the small-string buffer: libstdc++ keeps 15
+// characters inline, libc++ 22. The host (libc++) therefore reports a few bytes
+// less for the same text than the Vita build; the residual in the heap sample
+// covers the difference.
+uint64_t string_heap_bytes(const std::string& s) {
+    return s.capacity() >= 32 ? uint64_t(s.capacity()) + 1 : 0;
+}
+
+// Bytes held by the Str/Array payloads inside one property value. ScriptArray::max
+// is the allocated element capacity, so max * stride is the block array_resize()
+// handed to realloc. Str elements inside arrays and structs are walked too, so a
+// nested value cannot hide from the count. Depth is bounded like the parsers.
+uint64_t value_storage_bytes(const Property* p, const uint8_t* v, int depth) {
+    if (!p || !v || depth > 8) return 0;
+    switch (p->pk) {
+    case PropKind::Str: {
+        ScriptArray a;
+        std::memcpy(&a, v, sizeof a);
+        return a.data && a.max > 0 ? uint64_t(a.max) : 0;
+    }
+    case PropKind::Array: {
+        ScriptArray a;
+        std::memcpy(&a, v, sizeof a);
+        const Property* in = prop_inner(p);
+        if (!a.data || !in) return 0;
+        const int32_t stride = prop_element_stride(in);
+        uint64_t total = a.max > 0 && stride > 0 ? uint64_t(a.max) * uint64_t(stride) : 0;
+        if (in->pk == PropKind::Str || in->pk == PropKind::Struct) {
+            for (int32_t i = 0; i < a.num && stride > 0; ++i)
+                total += value_storage_bytes(in, static_cast<const uint8_t*>(a.data) +
+                                                     size_t(i) * size_t(stride), depth + 1);
+        }
+        return total;
+    }
+    case PropKind::Struct: {
+        const Struct* s = prop_struct_type(p);
+        if (!s) return 0;
+        uint64_t total = 0;
+        for (const Property* sub : s->all_props) {
+            if (!sub || sub->offset < 0) continue;
+            const int32_t stride = prop_element_stride(sub);
+            for (int32_t i = 0; i < std::max(sub->array_dim, 1) && stride > 0; ++i)
+                total += value_storage_bytes(sub, v + sub->offset + size_t(i) * size_t(stride),
+                                             depth + 1);
+        }
+        return total;
+    }
+    default:
+        return 0;
+    }
+}
+
+uint64_t value_storage_bytes_for(const Struct* cls, const uint8_t* value) {
+    if (!cls || !value) return 0;
+    uint64_t total = 0;
+    for (const Property* sub : cls->all_props) {
+        if (!sub || sub->offset < 0) continue;
+        const int32_t stride = prop_element_stride(sub);
+        for (int32_t i = 0; i < std::max(sub->array_dim, 1) && stride > 0; ++i)
+            total += value_storage_bytes(sub, value + sub->offset + size_t(i) * size_t(stride), 0);
+    }
+    return total;
+}
+
+}  // namespace
+
+MemoryReport Linker::memory_report() const {
+    MemoryReport r;
+    std::map<std::string, MemoryReport::Row> rows;
+    auto row = [&](const std::string& name) -> MemoryReport::Row& {
+        auto it = rows.find(name);
+        if (it != rows.end()) return it->second;
+        MemoryReport::Row fresh;
+        fresh.package = name;
+        return rows.emplace(name, fresh).first->second;
+    };
+
+    for (const auto& p : packages_) {
+        if (!p) continue;
+        const Package::Memory m = p->memory();
+        r.package_images += m.image;
+        r.package_tables += m.tables;
+        r.package_bodies += m.bodies;
+        r.package_scratch += m.scratch;
+        MemoryReport::Row& pr = row(p->name());
+        pr.tables += m.tables;
+        pr.bodies += m.bodies + m.body_slots;
+        pr.scratch += m.scratch;
+    }
+    const std::string runtime_name = "<runtime>";
+    for (const auto& up : owned_) {
+        const Object* o = up.get();
+        if (!o) continue;
+        const std::string pkg = o->package ? o->package->name() : runtime_name;
+        MemoryReport::Row& pr = row(pkg);
+        const uint64_t structure = object_struct_bytes(o);
+        r.object_structs += structure;
+        pr.objects += structure;
+        ++r.object_count;
+        ++pr.object_count;
+        if (o->props && o->cls) {
+            const uint64_t n = uint64_t(o->cls->props_size > 0 ? o->cls->props_size : 1);
+            r.property_values += n;
+            r.property_buffers++;
+            pr.props += n;
+            const uint64_t values = value_storage_bytes_for(o->cls, o->props);
+            r.value_storage += values;
+            pr.values += values;
+        }
+        if (o->kind == ObjKind::Class || o->kind == ObjKind::State ||
+            o->kind == ObjKind::ScriptStruct || o->kind == ObjKind::Function) {
+            const auto* s = static_cast<const Struct*>(o);
+            r.field_arrays += uint64_t(s->own_props.capacity()) * sizeof(Property*);
+            r.field_arrays += uint64_t(s->all_props.capacity()) * sizeof(Property*);
+            const uint64_t script = uint64_t(s->script.capacity());
+            r.script_bytes += script;
+            pr.scripts += script;
+        }
+        if (o->kind == ObjKind::ScriptStruct) {
+            const auto* ss = static_cast<const ScriptStruct*>(o);
+            const uint64_t defaults = uint64_t(ss->defaults.capacity());
+            r.struct_defaults += defaults;
+            pr.defaults += defaults;
+        }
+        if (o->kind == ObjKind::Class || o->kind == ObjKind::State) {
+            const auto* st = static_cast<const State*>(o);
+            r.field_arrays += uint64_t(st->func_map.capacity()) * sizeof(std::pair<Name, Object*>);
+            r.field_arrays += uint64_t(st->funcs.bucket_count()) * sizeof(void*);
+            r.field_arrays += uint64_t(st->funcs.size()) * 3 * sizeof(void*);
+        }
+        if (o->kind == ObjKind::Class) {
+            const auto* c = static_cast<const Class*>(o);
+            r.field_arrays +=
+                uint64_t(c->component_defaults.capacity()) * sizeof(std::pair<Name, Object*>);
+            r.field_arrays +=
+                uint64_t(c->interfaces.capacity()) * sizeof(std::pair<Object*, Object*>);
+        }
+        if (o->kind == ObjKind::Enum) {
+            const auto* en = static_cast<const Enum*>(o);
+            r.field_arrays += uint64_t(en->values.capacity()) * sizeof(Name);
+        }
+        if (o->kind == ObjKind::Const) {
+            const auto* cn = static_cast<const Const*>(o);
+            r.field_arrays += string_heap_bytes(cn->value);
+        }
+    }
+
+    r.object_slots = owned_.capacity() * sizeof(std::unique_ptr<Object>) +
+                     objects_.capacity() * sizeof(Object*);
+    {
+        const PathIndex::Memory m = by_path_.memory();
+        r.path_text = m.text;
+        r.path_slots = m.entries + m.slots + m.duplicates;
+        r.path_entries = by_path_.size();
+    }
+    r.names = names().size();
+    r.name_table = names().memory().total();
+
+    for (auto& kv : rows) r.rows.push_back(kv.second);
+    return r;
 }
 
 }  // namespace amr

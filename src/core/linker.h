@@ -14,6 +14,52 @@
 
 namespace amr {
 
+// Case-insensitive dotted-path to objects index. The linker's own table, not a
+// gameplay map: keys are pooled once in lower-case and the table is
+// open-addressed, so a path costs its text plus 20 bytes instead of a node, a
+// std::string and a vector per object. Most paths have exactly one object; the
+// duplicates (imports and synthesized placeholders) keep a small array.
+class PathIndex {
+public:
+    PathIndex() = default;
+    PathIndex(const PathIndex&) = delete;
+    PathIndex& operator=(const PathIndex&) = delete;
+    ~PathIndex();
+
+    void add(const std::string& path, Object* object);
+    bool contains(const std::string& path) const { return lookup(path, nullptr) != nullptr; }
+    // The candidates for `path`, nullptr when unknown. The list stays valid
+    // until the next add().
+    Object* const* lookup(const std::string& path, size_t* count) const;
+    size_t size() const { return entries_.size(); }
+    // Gives the backing stores back their spare capacity (after a burst of
+    // level packages has been indexed); the slot table keeps its load factor.
+    void compact();
+    struct Memory {
+        uint64_t text = 0;
+        uint64_t entries = 0;
+        uint64_t slots = 0;
+        uint64_t duplicates = 0;
+        uint64_t total() const { return text + entries + slots + duplicates; }
+    };
+    Memory memory() const;
+
+private:
+    struct Entry {
+        uint32_t text = 0;   // offset in text_
+        uint32_t count = 0;
+        Object* first = nullptr;
+        Object** more = nullptr;  // count > 1 only
+    };
+    Entry* find_entry(const std::string& path);
+    const Entry* find_entry(const std::string& path) const;
+    void rehash(size_t capacity);
+
+    std::vector<Entry> entries_;
+    std::vector<char> text_;
+    std::vector<uint32_t> slots_;  // entry index + 1, 0 = empty
+};
+
 struct LinkStats {
     int exports = 0;
     int imports = 0;
@@ -29,6 +75,50 @@ struct LinkStats {
     int scripts_failed = 0;
     int64_t script_bytes_disk = 0;
     int64_t script_bytes_mem = 0;
+};
+
+// Resident bytes of the linked object graph, measured from the containers that
+// hold them (capacity, not a guess). Names are interned in the process-wide
+// table, so only the per-package name map is counted here; `names` reports the
+// interned name count. Collision geometry is reported by its own module.
+struct MemoryReport {
+    struct Row {
+        std::string package;
+        uint64_t tables = 0;   // name/import/export maps
+        uint64_t bodies = 0;   // export body prefixes + arena
+        uint64_t scratch = 0;  // parser scratch buffer
+        uint64_t objects = 0;  // object structs
+        uint64_t props = 0;    // property value buffers
+        uint64_t values = 0;   // Str/Array payloads inside those buffers
+        uint64_t scripts = 0;  // bytecode vectors
+        uint64_t defaults = 0; // ScriptStruct default buffers
+        size_t object_count = 0;
+    };
+    uint64_t package_images = 0;
+    uint64_t package_tables = 0;
+    uint64_t package_bodies = 0;
+    uint64_t package_scratch = 0;
+    uint64_t object_structs = 0;
+    uint64_t object_slots = 0;
+    uint64_t property_values = 0;
+    uint64_t value_storage = 0;
+    uint64_t script_bytes = 0;
+    uint64_t struct_defaults = 0;
+    uint64_t field_arrays = 0;
+    uint64_t path_text = 0;
+    uint64_t path_slots = 0;
+    uint64_t name_table = 0;
+    size_t object_count = 0;
+    size_t property_buffers = 0;
+    size_t path_entries = 0;
+    size_t names = 0;
+    std::vector<Row> rows;
+    uint64_t accounted() const {
+        return package_images + package_tables + package_bodies + package_scratch +
+               object_structs + object_slots + property_values + value_storage +
+               script_bytes + struct_defaults + field_arrays + path_text + path_slots +
+               name_table;
+    }
 };
 
 class Linker {
@@ -53,6 +143,9 @@ public:
     const std::vector<std::unique_ptr<Package>>& packages() const { return packages_; }
     const std::vector<Object*>& objects() const { return objects_; }
     Object* object(uint32_t id) const { return id < objects_.size() ? objects_[id] : nullptr; }
+
+    // Resident bytes of the object graph and the packages it came from.
+    MemoryReport memory_report() const;
 
     // Resolves a package index of package p to a runtime object (nullptr for 0/unresolved).
     Object* resolve(const Package* p, int32_t index) const;
@@ -94,7 +187,7 @@ private:
     std::vector<PackageLinks> links_;
     std::vector<std::unique_ptr<Object>> owned_;
     std::vector<Object*> objects_;
-    std::unordered_map<std::string, std::vector<Object*>> by_path_;
+    PathIndex by_path_;
     std::unordered_map<std::string, Object*> package_objects_;
     std::unordered_map<int, Function*> natives_;
     LinkStats stats_;

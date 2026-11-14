@@ -432,7 +432,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         pkg_obj = make_object(ObjKind::Package, PropKind::None);
         pkg_obj->name = pkg->fname();
         package_objects_[key] = pkg_obj;
-        by_path_[key].push_back(pkg_obj);
+        by_path_.add(key, pkg_obj);
     }
 
     L.exports.resize(pkg->exports().size());
@@ -446,7 +446,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         o->package = pkg;
         o->export_index = int32_t(e);
         L.exports[e] = o;
-        by_path_[NameTable::lower(o->path())].push_back(o);
+        by_path_.add(NameTable::lower(o->path()), o);
         if (exports) exports->push_back(o);
         ++stats_.exports;
     }
@@ -485,7 +485,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
                     Object* po = make_object(ObjKind::Package, PropKind::None);
                     po->name = im.name;
                     package_objects_[k] = po;
-                    by_path_[k].push_back(po);
+                    by_path_.add(k, po);
                     o = po;
                 }
             }
@@ -504,7 +504,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
                         c->intrinsic = true;
                         c->linked = true;
                     }
-                    by_path_[NameTable::lower(path)].push_back(o);
+                    by_path_.add(NameTable::lower(path), o);
                     ++stats_.imports_synthesized;
                 }
             }
@@ -560,6 +560,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     }
     link_inner_props();
     build_function_tables();
+    by_path_.compact();
     return true;
 }
 
@@ -883,6 +884,7 @@ void Streaming::load_level(size_t index) {
     }
     std::vector<Object*> objects;
     std::string link_err;
+    Package* pkg_ptr = pkg.get();
     if (!lk_.link_package(std::move(pkg), &objects, &link_err)) {
         state_.failed(index);
         ++stats_.failed;
@@ -893,6 +895,9 @@ void Streaming::load_level(size_t index) {
     StreamInstancer inst(lk_, &stats_);
     for (Object* o : objects)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
+    // From here the collision build is the only later reader of this package's
+    // bytes; keep the file open but drop the per-export prefixes.
+    if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
 
     std::vector<Object*> actors;
     Object* level = nullptr;
@@ -919,6 +924,16 @@ void Streaming::load_level(size_t index) {
     ++stats_.loaded;
     write_flags(index);
     emit(frame_, index, true, state_.is_visible(l.name));
+    // The collision world is already built when a later level joins; its
+    // bodies are not needed after adoption, so a release-enabled run frees
+    // them here instead of holding the sublevel resident for the whole run.
+    if (release_after_load_ && pkg_ptr) pkg_ptr->release_bytes();
+}
+
+void Streaming::release_package_bytes() {
+    release_after_load_ = true;
+    for (const auto& p : lk_.packages())
+        if (p) p->release_bytes();
 }
 
 void Streaming::emit(int frame, size_t index, bool loaded, bool visible) {

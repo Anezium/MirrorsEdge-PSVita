@@ -126,6 +126,11 @@ public:
 
     void set_loader(Loader loader) { loader_ = std::move(loader); }
     void set_release_packages(bool on) { release_packages_ = on; }
+    // Frees the export bodies of every linked package and closes its file. The
+    // collision build is the last reader of the cooked native tails, so the
+    // scenario calls this right after it; levels that load later are released
+    // as soon as they are adopted.
+    void release_package_bytes();
     void set_event_sink(std::function<void(const StreamingEvent&)> sink) {
         sink_ = std::move(sink);
     }
@@ -204,6 +209,7 @@ private:
     World& world_;
     Loader loader_;
     bool release_packages_ = false;
+    bool release_after_load_ = false;
     bool initialized_ = false;
     bool level_started_ = false;
     int frame_ = 0;

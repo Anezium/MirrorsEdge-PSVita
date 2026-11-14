@@ -43,6 +43,27 @@ public:
     }
     size_t size() const { return text_.size(); }
 
+    // Resident bytes: the display spellings, the lower-case map keys and the
+    // map itself. Counters for the memory report, not a behaviour.
+    struct Memory {
+        uint64_t text = 0;    // std::string objects + their heap text
+        uint64_t keys = 0;    // lower-case key strings
+        uint64_t map = 0;     // map nodes and buckets
+        uint64_t total() const { return text + keys + map; }
+    };
+    Memory memory() const {
+        Memory m;
+        m.text = text_.capacity() * sizeof(std::string);
+        for (const std::string& s : text_)
+            if (s.capacity() >= 32) m.text += s.capacity() + 1;
+        for (const auto& kv : map_) {
+            if (kv.first.capacity() >= 32) m.keys += kv.first.capacity() + 1;
+            m.map += sizeof(std::pair<const std::string, uint32_t>) + sizeof(void*);
+        }
+        m.map += map_.bucket_count() * sizeof(void*);
+        return m;
+    }
+
     static std::string lower(const std::string& s) {
         std::string r(s);
         for (char& c : r)

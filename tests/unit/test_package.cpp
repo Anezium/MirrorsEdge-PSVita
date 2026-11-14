@@ -239,3 +239,87 @@ TEST(package_release_drops_streamed_bodies) {
     CHECK_EQ(after.size(), size_t(104));  // size is still the serial size
     CHECK_EQ(after.loaded(), size_t(0));  // but there is nothing to read
 }
+
+TEST(package_release_bodies_rereads_without_double_counting) {
+    const size_t tail = 64;
+    auto bytes = build_instance_package(tail);
+    TempPackage file("amr_stream_relb", bytes);
+    std::string err;
+    auto p = Package::load_file(file.path(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    Reader first = p->export_reader(2);
+    CHECK(first.ok());
+    CHECK(first.loaded() > 0);
+    std::vector<uint8_t> whole(first.data(), first.data() + first.loaded());
+    const uint64_t read_after_first = p->file_bytes_read();
+    p->release_bodies();
+    CHECK_EQ(p->body_bytes_loaded(2), size_t(0));
+    // The collision build's reader re-fetches the prefix into the one scratch
+    // buffer; the export was counted before, so the total does not grow.
+    Reader again = p->export_reader(2);
+    CHECK(again.ok());
+    CHECK(again.loaded() > 0);
+    CHECK(again.loaded() <= again.size());
+    CHECK(std::memcmp(again.data(), whole.data(), again.loaded()) == 0);
+    CHECK_EQ(p->file_bytes_read(), read_after_first);
+    // A body nobody read before is a first read, so it is counted.
+    const uint64_t before_field = p->file_bytes_read();
+    Reader field = p->export_reader(1);
+    CHECK(field.ok());
+    CHECK(p->file_bytes_read() > before_field);
+    // Closing the file keeps the total and makes later reads impossible.
+    const uint64_t total = p->file_bytes_read();
+    p->release_bytes();
+    CHECK_EQ(p->file_bytes_read(), total);
+    Reader gone = p->export_reader(2);
+    CHECK_EQ(gone.loaded(), size_t(0));
+}
+
+TEST(linker_path_index_keeps_duplicate_paths) {
+    PathIndex index;
+    Object a, b, c;
+    index.add("core.object.thing", &a);
+    index.add("core.object.other", &c);
+    CHECK_EQ(index.size(), size_t(2));
+    size_t n = 0;
+    CHECK(index.lookup("core.object.thing", &n) != nullptr);
+    CHECK_EQ(n, size_t(1));
+    index.add("core.object.thing", &b);
+    Object* const* list = index.lookup("core.object.thing", &n);
+    CHECK(list != nullptr);
+    CHECK_EQ(n, size_t(2));
+    if (list && n == 2) {
+        CHECK(list[0] == &a);
+        CHECK(list[1] == &b);
+    }
+    CHECK(!index.contains("core.object.missing"));
+    const PathIndex::Memory m = index.memory();
+    CHECK(m.text > 0);
+    CHECK(m.entries > 0);
+    CHECK(m.slots > 0);
+    CHECK(m.duplicates > 0);
+    index.compact();
+    CHECK(index.memory().total() > 0);
+    CHECK_EQ(index.lookup("core.object.other", &n) != nullptr, true);
+}
+
+TEST(linker_memory_report_counts_the_graph) {
+    auto bytes = build_addone_package();
+    TempPackage file("amr_mem_report", bytes);
+    std::string err;
+    Linker lk;
+    lk.add_package(Package::load_file(file.path(), Package::Mode::kStream, &err));
+    lk.link();
+    const MemoryReport r = lk.memory_report();
+    CHECK(r.object_count > 0);
+    CHECK(r.package_tables > 0);
+    CHECK(r.package_bodies > 0);
+    CHECK(r.path_entries > 0);
+    CHECK(r.names > 0);
+    CHECK(r.accounted() > r.name_table);
+    CHECK(!r.rows.empty());
+    uint64_t row_total = 0;
+    for (const MemoryReport::Row& row : r.rows) row_total += row.objects + row.props;
+    CHECK(row_total > 0);
+}

@@ -81,6 +81,9 @@ struct ScenarioOptions {
     bool kismet_trace = false;
     bool stream_packages = false;   // false -> Package::load_file's default mode
     bool release_packages = false;  // free export bodies and close files after instantiate
+    // Fill stats.memory_after_startup/memory_end with the resident-byte report
+    // (packages, objects, property values, bytecode, name/path tables, collision).
+    bool memory_report = false;
     // Keep loading after a package fails (the Vita app reports every failure);
     // the host probe stops at the first one.
     bool continue_on_package_error = false;
@@ -149,6 +152,11 @@ struct ScenarioStats {
     uint64_t stream_file_bytes = 0;
     uint64_t stream_bytes_read = 0;
     uint64_t stream_export_bytes = 0;
+
+    // Resident-byte report (ScenarioOptions::memory_report): one line per
+    // category and per package, taken after startup and at the end of the run.
+    std::vector<std::string> memory_after_startup;
+    std::vector<std::string> memory_end;
 
     int ticks_done = 0;
     std::vector<double> tick_ms;  // one entry per tick that ran

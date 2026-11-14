@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 
 namespace amr {
@@ -494,7 +495,9 @@ const Package::BodyRef& Package::body(size_t e) const {
     static const BodyRef kNone;
     if (e >= bodies_.size()) return kNone;
     BodyRef& ref = bodies_[e];
-    if (ref.data) return ref;
+    // A released body's ref points into the one shared scratch buffer, so it is
+    // not a cache: every call re-reads what this reader needs.
+    if (ref.data && !bodies_released_) return ref;
     const ExportEntry& ex = exports_[e];
     if (mode_ == Mode::kWhole) {
         // Only reachable through export_reader, which handles the image.
@@ -506,6 +509,7 @@ const Package::BodyRef& Package::body(size_t e) const {
     }
     scratch_.clear();
     const size_t want = size_t(ex.serial_size > 0 ? ex.serial_size : 0);
+    const uint64_t before = bodies_released_ ? file_->bytes_read() : 0;
     if (export_is_field(e) || !read_instance_prefix(e, &scratch_)) {
         // Whole body: a field (the linker parses all of it) or an instance
         // whose tag list the scan could not walk.
@@ -515,9 +519,25 @@ const Package::BodyRef& Package::body(size_t e) const {
             scratch_.clear();
         }
     }
+    if (bodies_released_ && e < reread_known_.size()) {
+        if (reread_known_[e]) {
+            // Already counted once: the release dropped the cache, the file read
+            // is a repeat, not a new byte of the run.
+            reread_bytes_ += file_->bytes_read() - before;
+        } else {
+            // The first post-release read of this export is the read the old
+            // cached path would have done; count it and discount any repeat.
+            reread_known_[e] = 1;
+        }
+    }
     static const uint8_t kEmpty = 0;
-    ref.data = scratch_.empty() ? &kEmpty : arena_store(scratch_.data(), scratch_.size());
     ref.size = uint32_t(scratch_.size());
+    if (bodies_released_) {
+        // No per-export arena any more: the one scratch buffer is the body.
+        ref.data = scratch_.empty() ? &kEmpty : scratch_.data();
+        return ref;
+    }
+    ref.data = scratch_.empty() ? &kEmpty : arena_store(scratch_.data(), scratch_.size());
     return ref;
 }
 
@@ -529,10 +549,12 @@ const uint8_t* Package::arena_store(const uint8_t* src, size_t n) const {
         std::memcpy(big.get(), src, n);
         const uint8_t* out = big.get();
         body_blocks_.push_back(std::move(big));
+        body_block_bytes_.push_back(uint32_t(n));
         return out;
     }
     if (body_blocks_.empty() || body_block_used_ + n > kBlock) {
         body_blocks_.push_back(std::unique_ptr<uint8_t[]>(new uint8_t[kBlock]));
+        body_block_bytes_.push_back(uint32_t(kBlock));
         body_block_used_ = 0;
     }
     uint8_t* block = body_blocks_.back().get();
@@ -610,16 +632,52 @@ size_t Package::export_body_bytes_used(size_t i) const {
 }
 
 uint64_t Package::file_bytes_read() const {
-    return file_ ? file_->bytes_read() : file_size_;
+    const uint64_t raw = file_ ? file_->bytes_read()
+                               : (released_ ? released_bytes_read_ : file_size_);
+    return raw > reread_bytes_ ? raw - reread_bytes_ : 0;
 }
 
 void Package::release_bytes() {
+    remember_bytes_read();
     std::vector<uint8_t>().swap(bytes_);
     std::vector<BodyRef>().swap(bodies_);
     body_blocks_.clear();
+    std::vector<uint32_t>().swap(body_block_bytes_);
     body_block_used_ = 0;
     std::vector<uint8_t>().swap(scratch_);
     file_.reset();
+    released_ = true;
+}
+
+void Package::release_bodies() {
+    body_blocks_.clear();
+    std::vector<uint32_t>().swap(body_block_bytes_);
+    body_block_used_ = 0;
+    bodies_released_ = true;
+    // An export read before the release had its bytes counted then; the
+    // collision pass re-reads that prefix only to serve a cached body it no
+    // longer holds, so the re-read is not counted a second time.
+    reread_known_.assign(exports_.size(), 0);
+    for (size_t i = 0; i < exports_.size() && i < reads_.size(); ++i)
+        if (reads_[i]) reread_known_[i] = 1;
+    if (bodies_.size() != exports_.size()) bodies_.assign(exports_.size(), BodyRef{});
+    for (BodyRef& ref : bodies_) ref = BodyRef{};
+}
+
+void Package::remember_bytes_read() {
+    if (file_) released_bytes_read_ = file_->bytes_read();
+    else if (!released_) released_bytes_read_ = file_size_;
+}
+
+Package::Memory Package::memory() const {
+    Memory m;
+    m.image = bytes_.capacity();
+    m.tables = names_.capacity() * sizeof(Name) + imports_.capacity() * sizeof(ImportEntry) +
+               exports_.capacity() * sizeof(ExportEntry);
+    for (uint32_t n : body_block_bytes_) m.bodies += n;
+    m.body_slots = bodies_.capacity() * sizeof(BodyRef) + body_blocks_.capacity() * sizeof(void*);
+    m.scratch = scratch_.capacity();
+    return m;
 }
 
 Name Package::read_name(Reader& r) const {

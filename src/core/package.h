@@ -124,11 +124,18 @@ public:
     // was not read, and reads past it fail instead of touching stale bytes.
     Reader export_reader(size_t export_index) const;
 
+    // Releases the cached export bodies but keeps the file open: a later
+    // export_reader (the collision build reads the cooked native tails) re-reads
+    // the body into the one parser scratch buffer instead of a per-export
+    // arena. Only one reader may be alive at a time after this call.
+    void release_bodies();
+
     // Releases the file image / cached bodies and closes the file. Only the
     // name, import and export maps and the linker's own copies (field graph,
     // transcoded bytecode, property values) remain, so this is safe once
     // linking and instantiation are done. Used on the Vita, where the nine
-    // packages would otherwise keep their images or bodies in the heap.
+    // packages would otherwise keep their images or bodies in the heap. The
+    // read accounting (file_bytes_read) keeps its value after the release.
     void release_bytes();
 
     // Read accounting for the loader. `export_bytes_read` is the serialised
@@ -154,6 +161,19 @@ public:
     uint64_t file_size() const { return file_size_; }
     uint64_t table_bytes_read() const { return table_bytes_; }
     const std::string& io_error() const { return io_error_; }
+
+    // Resident bytes this package holds, by storage: the whole image (kWhole),
+    // the name/import/export maps, the exported body prefixes and the one
+    // parser scratch buffer. Counters for the memory report.
+    struct Memory {
+        uint64_t image = 0;
+        uint64_t tables = 0;
+        uint64_t bodies = 0;
+        uint64_t body_slots = 0;
+        uint64_t scratch = 0;
+        uint64_t total() const { return image + tables + bodies + body_slots + scratch; }
+    };
+    Memory memory() const;
 
     // Reads n bytes at an absolute package-file offset. Works for both loaders:
     // from the resident image in kWhole mode, from the file in kStream mode.
@@ -184,6 +204,8 @@ private:
     const BodyRef& body(size_t export_index) const;
     // Copies n bytes into the body arena and returns their stable address.
     const uint8_t* arena_store(const uint8_t* src, size_t n) const;
+    // Keeps the fread total before release_bytes() drops the file handle.
+    void remember_bytes_read();
     // Reads the prefix of an instance body up to the end of its tagged
     // property list and returns false when it has to be read whole.
     bool read_instance_prefix(size_t export_index, std::vector<uint8_t>* bytes) const;
@@ -201,6 +223,10 @@ private:
     Mode mode_ = Mode::kWhole;
     uint64_t file_size_ = 0;
     uint64_t table_bytes_ = 0;
+    // Bytes handed to fread before release_bytes() closed the file. The read
+    // accounting stays readable after the bodies are gone.
+    uint64_t released_bytes_read_ = 0;
+    bool released_ = false;
     std::unique_ptr<PackageFile> file_;
     // Bodies read so far, one entry per export. The bytes live in large arena
     // blocks: the heap then sees a few hundred allocations instead of one per
@@ -209,6 +235,15 @@ private:
     mutable std::vector<std::unique_ptr<uint8_t[]>> body_blocks_;
     mutable size_t body_block_used_ = 0;
     mutable std::vector<uint8_t> scratch_;
+    // Capacity of each body block, parallel to body_blocks_.
+    mutable std::vector<uint32_t> body_block_bytes_;
+    // release_bodies(): later bodies are read into scratch_ only.
+    bool bodies_released_ = false;
+    // Bytes re-read by those later passes. They were already counted when the
+    // cache filled, so file_bytes_read() does not add them twice. Only exports
+    // that had been read before the release are discounted (reread_known_).
+    mutable uint64_t reread_bytes_ = 0;
+    mutable std::vector<uint8_t> reread_known_;
     // Per-export access counts and the reach of the parses into each body.
     mutable std::vector<uint8_t> reads_;
     mutable std::vector<ReaderTrace> traces_;
