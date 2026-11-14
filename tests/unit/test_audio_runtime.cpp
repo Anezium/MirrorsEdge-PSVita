@@ -703,3 +703,32 @@ TEST(audio_capture_reads_active_byte_algorithm_not_deprecated_model) {
     CHECK_EQ(captured.nodes[0].distance_algorithm,2);
     CHECK_EQ(captured.nodes[0].distance_model,2);
 }
+
+TEST(audio_component_2d_suppression_differs_from_nonspatial_node) {
+    AudioPlan located;
+    AudioLeaf leaf; leaf.spatial = false; leaf.attenuate = true;
+    located.leaves.push_back(leaf);
+    audio_plan_allow_spatialization(&located, true);
+    CHECK(!located.leaves[0].spatial);
+    CHECK(located.leaves[0].attenuate); // local 2D bed may still have a range
+    audio_plan_allow_spatialization(&located, false);
+    CHECK(!located.leaves[0].spatial);
+    CHECK(!located.leaves[0].attenuate); // no-target/component-level 2D request
+    auto pcm = block_constants({8000},1);
+    std::vector<uint8_t> encoded;
+    CHECK(ima_encode(pcm.data(),512,1,&encoded));
+    const auto asset = make_asset("P","2d",48000,1,512);
+    auto render = [&](bool component_allows_spatialization) {
+        AudioMixer mixer; mixer.add_asset(asset,encoded);
+        mixer.set_listener(Vec3{0,0,0},0,0);
+        auto l = leaf_for(asset); l.spatial = false; l.radius_min = 50; l.radius_max = 1500;
+        AudioPlan plan; plan.leaves.push_back(l);
+        audio_plan_allow_spatialization(&plan,component_allows_spatialization);
+        const Vec3 source{300000,0,0};
+        mixer.play(plan,"cue","Default",&source,1,1);
+        mixer.tick(0.005f);
+        return mixer.block()[0];
+    };
+    CHECK_EQ(render(true),0);  // non-panned, located sound remains out of range
+    CHECK(render(false)>5000); // explicit component-level 2D suppression is audible
+}

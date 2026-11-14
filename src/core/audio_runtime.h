@@ -96,6 +96,10 @@ private:
 bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, AudioRandom* rng,
                       std::vector<uint8_t>* used, AudioPlan* out, std::string* why);
 
+// Component-level 2D playback suppresses both attenuation and panning. A
+// SoundNode's bSpatialize=false alone only suppresses panning.
+void audio_plan_allow_spatialization(AudioPlan* plan, bool allow);
+
 // The mixer consumes AudioPlan leaves and produces stereo s16 at 48 kHz.
 class AudioMixer {
 public:
@@ -375,7 +379,7 @@ private:
     bool load_encoded(const AudioAsset& asset);
     uint32_t start_cue(Object* cue, Object* owner, Object* component, Object* op,
                        const Vec3* location, float volume, float pitch, bool spatial, bool ambient,
-                       const char* label);
+                       const char* label, Object* origin = nullptr);
     void scan_ambients();
     void make_listener();
     std::string cue_label(Object* cue) const;

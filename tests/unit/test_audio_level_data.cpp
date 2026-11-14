@@ -3,8 +3,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <sys/wait.h>
+#include <unistd.h>
 #include "core/audio_runtime.h"
 #include "core/package.h"
+#include "core/linker.h"
 #include "core/scenario.h"
 #include "test.h"
 using namespace amr;
@@ -39,6 +42,44 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
     audio.asset_dir = opt.package_dir + "/../vita-audio";
     audio.trace = audio.level_trace = audio.capture = true;
     audio_set_options(audio);
+    // A separate diagnostic activation of the actual cooked no-target action
+    // must remain audible even though its AmbientSound owner is far away.
+    // Fork before the scenario: subsystem owners outlive a scenario.
+    const pid_t diagnostic = fork();
+    CHECK(diagnostic >= 0);
+    if (diagnostic == 0) {
+        bool requested = false;
+        opt.frames.end = [&](const ScenarioFrame& frame, double) {
+            if (frame.frame != 60) return true;
+            for (Object* object : frame.linker->objects()) {
+                if (!object || object->path() !=
+                    "Chapter1_L1_Sound_01.TheWorld.PersistentLevel.Main_Sequence.SeqAct_PlaySound_65") continue;
+                audio_instance()->kismet_play_sound(object);
+                requested = true;
+                break;
+            }
+            return true;
+        };
+        ScenarioStats child_stats;
+        CHECK_EQ(run_scenario(host,opt,&child_stats),0);
+        CHECK(requested);
+        bool audible = false;
+        for (const auto& line : audio_instance()->trace_lines()) {
+            if (line.rfind("level voice ",0) != 0 || line.find(" id=8 ") == std::string::npos) continue;
+            CHECK_EQ(field(line,"attenuate"),0.0);
+            CHECK_EQ(field(line,"spatial"),0.0);
+            CHECK_EQ(field(line,"attenuation"),1.0);
+            CHECK_NEAR(field(line,"base"),1.05,1e-6);
+            audible = audible || field(line,"rms_l") > 100;
+        }
+        CHECK(audible);
+        _exit(amrtest::g_failures ? 1 : 0);
+    }
+    if (diagnostic > 0) {
+        int result = 0;
+        CHECK_EQ(waitpid(diagnostic,&result,0),diagnostic);
+        CHECK(WIFEXITED(result) && WEXITSTATUS(result) == 0);
+    }
     ScenarioStats stats;
     CHECK_EQ(run_scenario(host,opt,&stats),0);
     CHECK_EQ(stats.ticks_done,900);

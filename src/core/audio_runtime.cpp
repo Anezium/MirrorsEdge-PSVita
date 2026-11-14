@@ -357,6 +357,14 @@ bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, A
     return true;
 }
 
+void audio_plan_allow_spatialization(AudioPlan* plan, bool allow) {
+    if (!plan || allow) return;
+    for (auto& leaf : plan->leaves) {
+        leaf.spatial = false;
+        leaf.attenuate = false;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Mixer
 // ---------------------------------------------------------------------------
@@ -735,7 +743,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             double(v.volume), double(instances_.at(v.instance).volume),
             double(sound_class_volume(instances_.at(v.instance).sound_class)), double(v.base_gain),
             int(v.attenuate), int(v.spatial), double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
-            std::sqrt(dx*dx+dy*dy+dz*dz), double(distance_gain(v)), double(pan),
+            v.has_source ? std::sqrt(dx*dx+dy*dy+dz*dz) : 0.0, double(distance_gain(v)), double(pan),
             double(std::cos((pan+1)*float(kPi)*0.25f)), double(std::sin((pan+1)*float(kPi)*0.25f)),
             double(fade_min), double(fade_max), double(master_), static_cast<unsigned long long>(frames),
             std::sqrt(level_sum[0]/frames), std::sqrt(level_sum[1]/frames), level_peak[0], level_peak[1]);
@@ -1275,7 +1283,7 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
 
 uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, Object* op,
                                  const Vec3* location, float volume, float pitch, bool spatial,
-                                 bool ambient, const char* label) {
+                                 bool ambient, const char* label, Object* origin) {
     if (!ready_ || !cue || !mix_ ) return 0;
     CueEntry* entry = cue_entry(cue);
     if (!entry || !entry->captured) return 0;
@@ -1285,11 +1293,15 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
         const Vec3 source = location ? *location : Vec3{0,0,0};
         std::snprintf(line, sizeof line,
             "level placement cue=%s owner=%s component=%s source=%.9g,%.9g,%.9g "
-            "component_location=%.9g,%.9g,%.9g use_owner=%d allow_spatial=%d",
+            "component_location=%.9g,%.9g,%.9g use_owner=%d allow_spatial=%d origin=%s source_object=%s source_level=%s op=%s instigator=%s",
             cue_label(cue).c_str(), owner ? object_label(owner).c_str() : "none",
             component ? object_label(component).c_str() : "none", double(source.x),double(source.y),double(source.z),
             double(cp.x),double(cp.y),double(cp.z), int(obj_bool(component,"bUseOwnerLocation",true)),
-            int(obj_bool(component,"bAllowSpatialization",true)));
+            int(obj_bool(component,"bAllowSpatialization",true)), label,
+            owner ? object_label(owner).c_str() : "None",
+            owner && owner->outer ? object_label(owner->outer).c_str() : "None",
+            origin ? object_label(origin).c_str() : (op ? object_label(op).c_str() : "None"),
+            origin && obj_object(origin,"Instigator") ? object_label(obj_object(origin,"Instigator")).c_str() : "None");
         trace_line(line);
         std::snprintf(line, sizeof line, "level cue name=%s volume=%.9g pitch=%.9g instance=%.9g sound_class=%s class=%.9g",
             cue_label(cue).c_str(), double(entry->info.volume_multiplier), double(entry->info.pitch_multiplier),
@@ -1322,6 +1334,15 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
         }
         return 0;
     }
+    // Match the component gate in sub_824A8A38, not the node's bSpatialize:
+    // a 2D/no-target request and an explicitly suppressed component bypass
+    // distance evaluation; a non-panned but located node still attenuates.
+    const bool allow_spatialization = location && (!component || obj_bool(component, "bAllowSpatialization", true));
+    audio_plan_allow_spatialization(&plan, allow_spatialization);
+    if (options_.level_trace)
+        trace_line(std::string("level policy cue=") + cue_label(cue) + " allow_spatial=" +
+            (allow_spatialization ? "1" : "0") + " source_rule=" +
+            (!location ? "listener-relative" : (allow_spatialization ? "located" : "component-2d")));
     for (const AudioLeaf& leaf : plan.leaves) {
         auto it = assets_.find(leaf.asset_key);
         if (it != assets_.end() && !load_encoded(it->second)) {
@@ -1695,6 +1716,18 @@ void AudioRuntime::kismet_play_sound(Object* op) {
     float volume = obj_float(op, "VolumeMultiplier", 1.0f);
     const float pitch = obj_float(op, "PitchMultiplier", 1.0f);
     std::vector<Object*> targets = obj_objects(op, "Targets");
+    if (options_.level_trace) {
+        trace_line("level kismet op=" + object_label(op) + " cue=" + cue_label(cue) + " targets=" + std::to_string(targets.size()));
+        for (Object* target : targets) {
+            const Vec3 loc = target ? world_.get_vec(target,"Location") : Vec3{0,0,0};
+            char line[2048];
+            std::snprintf(line,sizeof line,"level target object=%s level=%s location=%.9g,%.9g,%.9g",
+                target ? object_label(target).c_str() : "None",
+                target && target->outer ? object_label(target->outer).c_str() : "None",
+                double(loc.x),double(loc.y),double(loc.z));
+            trace_line(line);
+        }
+    }
     Object* target = targets.empty() ? nullptr : targets.front();
     Vec3 loc{0, 0, 0};
     const Vec3* src = nullptr;
@@ -1709,7 +1742,7 @@ void AudioRuntime::kismet_play_sound(Object* op) {
     Class* latent = lk_.find_class("Engine.SeqAct_Latent");
     const bool own_finished = !(latent && op->is_a(latent));
     start_cue(cue, target, nullptr, own_finished ? op : nullptr, src, volume, pitch, src != nullptr,
-              false, "SeqAct_PlaySound");
+              false, "SeqAct_PlaySound", op);
 }
 
 void AudioRuntime::kismet_music(Object* op) {

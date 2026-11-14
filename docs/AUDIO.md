@@ -614,3 +614,38 @@ It writes source/IMA WAVs only under NEWDIR and reads STAGEDDIR. The seven
 active source comparisons are byte-identical when regenerated; their original
 PCM and decoded IMA RMS/peaks agree to normal codec error. No normalization,
 attenuation, volume filter or extra PCM scaling occurs in conversion.
+
+### Source provenance and the two meanings of “non-spatial”
+
+`--audio-levels` placement rows now record the entry point, actual source object,
+its level, input vector, Kismet action/Targets and instigator. For the checkpoint
+route, the violin is Market's SeqAct_PlaySound_0 targeting SkeletalMeshActorMAT_0;
+the other six voices auto-play from Sound_01 AmbientSound actors. Rooftop and
+General's remote vectors match their original cooked Location tags byte for
+byte; they were not introduced by a coordinate decoder or streaming offset.
+Alley is about 14,000 units away, not 305,000. No actual PortalVolume or
+PortalTeleporter instances are loaded on this route (only class defaults).
+
+The native SeqAct_PlaySound Activated method `sub_826CBA30` distinguishes an
+empty target list (client/view-target playback, suppress spatialization) from
+explicit targets. The cooked PlayerController.Kismet_ClientPlaySound body
+sets bAllowSpatialization=false for that suppression flag. AudioComponent.Play
+wrapper `sub_824A3E00` dispatches to `sub_824A2A80`; component evaluation
+`sub_824A3118` precedes attenuation-node evaluation `sub_824A8A38`. The latter
+skips attenuation AND pan when the component disallows spatialization. A node's
+bSpatialize=false alone still applies bAttenuate/radii. Wave parse
+`sub_824A8538` preserves that attenuated volume; it does not undo it for stereo.
+
+The runtime now applies this component-level gate to the resolved plan and
+marks no-target requests explicitly listener-relative. It preserves distance
+attenuation for located, non-panned cues. An explicit target in another loaded
+level uses that actor's world Location, without substituting the instigator or
+adding a package-coordinate offset. These rules do not make the naturally
+started parked AmbientSound beds global: their components allow spatialization.
+The real cooked General action SeqAct_PlaySound_65 has no Targets and is linked
+from audio_door_open/audio_cin_alley remote events. Neither activates it in this
+900-tick checkpoint replay. Explicitly invoking that action in a separately
+labelled diagnostic produces RMS -41.04/-41.68 dBFS and peaks -25.38/-24.72,
+with no gain change; it must not be represented as a natural-route result.
+Making those beds audible unconditionally would change their authored activation
+or attenuation semantics. Their expected checkpoint activation remains unresolved.
