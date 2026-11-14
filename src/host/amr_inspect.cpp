@@ -2,6 +2,8 @@
 // runtime understood. Usage:
 //   amr_inspect <dir> <Pkg>...                  link and print stats + errors
 //   amr_inspect <dir> <Pkg>... --disasm <path>  also list one struct's bytecode
+//   amr_inspect <dir> <Pkg>... --read-stats      instantiate, then list the
+//     export body bytes read and never read, per package and per export class
 #include <algorithm>
 #include <array>
 #include <map>
@@ -11,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "core/instance.h"
 #include "core/linker.h"
 #include "core/script.h"
 
@@ -26,13 +29,16 @@ int main(int argc, char** argv) {
     size_t max_errors = 40;
     bool list_natives = false;
     bool tokens = false;
+    bool read_stats = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--disasm") && i + 1 < argc) disasm.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) max_errors = std::stoul(argv[++i]);
         else if (!std::strcmp(argv[i], "--list-natives")) list_natives = true;
         else if (!std::strcmp(argv[i], "--tokens")) tokens = true;
+        else if (!std::strcmp(argv[i], "--read-stats")) read_stats = true;
         else pkgs.push_back(argv[i]);
     }
+    Package::set_read_stats(read_stats);
     auto t0 = std::chrono::steady_clock::now();
     Linker lk;
     for (const auto& name : pkgs) {
@@ -48,11 +54,15 @@ int main(int argc, char** argv) {
                     p->name_map().size(), p->imports().size(), p->exports().size());
         lk.add_package(std::move(p));
     }
+    auto t_load = std::chrono::steady_clock::now();
     lk.link();
     auto t1 = std::chrono::steady_clock::now();
     const LinkStats& st = lk.stats();
-    std::printf("link: %.1f ms, %zu objects\n",
-                std::chrono::duration<double, std::milli>(t1 - t0).count(), lk.objects().size() - 1);
+    std::printf("load: %.1f ms (%s), link: %.1f ms, %zu objects\n",
+                std::chrono::duration<double, std::milli>(t_load - t0).count(),
+                Package::mode_name(Package::default_mode()),
+                std::chrono::duration<double, std::milli>(t1 - t_load).count(),
+                lk.objects().size() - 1);
     std::printf("exports %d imports %d unresolved %d synthesized %d\n", st.exports, st.imports,
                 st.imports_unresolved, st.imports_synthesized);
     std::printf("fields parsed %d failed %d (classes %d states %d functions %d)\n",
@@ -130,6 +140,134 @@ int main(int argc, char** argv) {
             continue;
         }
         std::printf("== %s\n%s", o->path().c_str(), disassemble(lk, static_cast<Struct*>(o)).c_str());
+    }
+    if (read_stats) {
+        // Instantiating is what reads the instance bodies: the linker alone
+        // only parses the field bodies.
+        InstanceStats inst;
+        auto ti = std::chrono::steady_clock::now();
+        instantiate_all(lk, &inst);
+        auto ti_end = std::chrono::steady_clock::now();
+        std::printf("\ninstantiate: %.1f ms, %d objects (%d cdos, %d archetypes, %d struct "
+                    "defaults), %d tags, %d failures\n",
+                    std::chrono::duration<double, std::milli>(ti_end - ti).count(), inst.objects,
+                    inst.cdos, inst.archetypes, inst.struct_defaults, inst.tags_parsed,
+                    inst.failures);
+        // Per package and per export class: body bytes asked for, bytes the
+        // parsers reached (the prefix they need), and bytes never touched.
+        uint64_t tot_file = 0, tot_body = 0, tot_read = 0, tot_used = 0, tot_never = 0;
+        uint64_t tot_loaded = 0, tot_io = 0, tot_tables = 0;
+        std::printf("\n%-24s %10s %10s %10s %10s %10s %9s\n", "package", "exportB", "bodyB",
+                    "readB", "usedB", "neverB", "ioB");
+        for (const auto& up : lk.packages()) {
+            const Package& p = *up;
+            uint64_t loaded = 0;
+            for (size_t e = 0; e < p.exports().size(); ++e) loaded += p.body_bytes_loaded(e);
+            tot_file += p.file_size();
+            tot_body += p.export_bytes_total();
+            tot_read += p.export_bytes_read();
+            tot_used += p.export_body_bytes_used();
+            tot_never += p.export_bytes_total() - p.export_bytes_read();
+            tot_loaded += loaded;
+            tot_io += p.file_bytes_read();
+            tot_tables += p.table_bytes_read();
+            std::printf("%-24s %10llu %10llu %10llu %10llu %10llu %9llu\n", p.name().c_str(),
+                        (unsigned long long)p.export_bytes_total(), (unsigned long long)loaded,
+                        (unsigned long long)p.export_bytes_read(),
+                        (unsigned long long)p.export_body_bytes_used(),
+                        (unsigned long long)(p.export_bytes_total() - p.export_bytes_read()),
+                        (unsigned long long)p.file_bytes_read());
+        }
+        std::printf("%-24s %10llu %10llu %10llu %10llu %10llu %9llu\n", "total",
+                    (unsigned long long)tot_body, (unsigned long long)tot_loaded,
+                    (unsigned long long)tot_read, (unsigned long long)tot_used,
+                    (unsigned long long)tot_never, (unsigned long long)tot_io);
+        uint64_t opened = 0, all_exports = 0;
+        for (const auto& up : lk.packages()) {
+            opened += up->exports_read();
+            all_exports += up->exports().size();
+            if (!up->io_error().empty()) std::printf("  io error: %s\n", up->io_error().c_str());
+        }
+        std::printf("mode %s, package files %llu B on disk, tables read %llu B, "
+                    "exports opened %llu of %llu\n",
+                    Package::mode_name(Package::default_mode()), (unsigned long long)tot_file,
+                    (unsigned long long)tot_tables, (unsigned long long)opened,
+                    (unsigned long long)all_exports);
+
+        // A streamed body is cut at the end of its tag list. Any parse that
+        // asked for more is listed here: the prefix would be wrong for it.
+        size_t overruns = 0;
+        for (const auto& up : lk.packages()) {
+            const Package& p = *up;
+            for (size_t e = 0; e < p.exports().size(); ++e) {
+                if (!p.export_overrun(e)) continue;
+                if (overruns++ < 10)
+                    std::printf("  overrun %s.%s (%s) size %d loaded %zu\n", p.name().c_str(),
+                                names().str(p.exports()[e].name).c_str(),
+                                p.class_name_of_export(e).c_str(), p.exports()[e].serial_size,
+                                p.body_bytes_loaded(e));
+            }
+        }
+        std::printf("body overruns: %zu\n", overruns);
+
+        // Largest gaps between the prefix the loader kept and what the parsers
+        // asked for, to show where an instance body could not be trimmed.
+        struct Row {
+            std::string who;
+            uint64_t body = 0, waste = 0;
+        };
+        std::vector<Row> waste;
+        for (const auto& up : lk.packages()) {
+            const Package& p = *up;
+            for (size_t e = 0; e < p.exports().size(); ++e) {
+                const size_t loaded = p.body_bytes_loaded(e);
+                const size_t used = p.export_body_bytes_used(e);
+                if (loaded <= used) continue;
+                Row row{p.name() + "." + names().str(p.exports()[e].name) + " (" +
+                            p.class_name_of_export(e) + ")",
+                        uint64_t(std::max(p.exports()[e].serial_size, 0)),
+                        uint64_t(loaded - used)};
+                waste.push_back(row);
+            }
+        }
+        std::sort(waste.begin(), waste.end(),
+                  [](const Row& a, const Row& b) { return a.waste > b.waste; });
+        for (size_t i = 0; i < waste.size() && i < 10; ++i)
+            std::printf("  kept %8llu B more than parsed of %8llu: %s\n",
+                        (unsigned long long)waste[i].waste,
+                        (unsigned long long)waste[i].body, waste[i].who.c_str());
+
+        struct ClassRow {
+            uint64_t body = 0, read = 0, loaded = 0, used = 0;
+            int exports = 0, read_exports = 0;
+        };
+        std::map<std::string, ClassRow> rows;
+        for (const auto& up : lk.packages()) {
+            const Package& p = *up;
+            for (size_t e = 0; e < p.exports().size(); ++e) {
+                ClassRow& r = rows[p.class_name_of_export(e)];
+                const uint64_t sz = uint64_t(std::max(p.exports()[e].serial_size, 0));
+                r.body += sz;
+                r.loaded += p.body_bytes_loaded(e);
+                r.used += p.export_body_bytes_used(e);
+                ++r.exports;
+                if (p.export_read_count(e)) {
+                    r.read += sz;
+                    ++r.read_exports;
+                }
+            }
+        }
+        std::printf("\n%-28s %8s %10s %10s %10s %10s\n", "export class", "exports", "bodyB",
+                    "keptB", "usedB", "neverB");
+        std::vector<std::pair<std::string, ClassRow>> sorted(rows.begin(), rows.end());
+        std::sort(sorted.begin(), sorted.end(),
+                  [](const auto& a, const auto& b) { return a.second.loaded > b.second.loaded; });
+        for (const auto& kv : sorted)
+            std::printf("%-28s %8d %10llu %10llu %10llu %10llu\n", kv.first.c_str(),
+                        kv.second.exports, (unsigned long long)kv.second.body,
+                        (unsigned long long)kv.second.loaded,
+                        (unsigned long long)kv.second.used,
+                        (unsigned long long)(kv.second.body - kv.second.read));
     }
     return (st.fields_failed || st.scripts_failed) ? 3 : 0;
 }
