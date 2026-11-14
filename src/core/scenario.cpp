@@ -18,10 +18,12 @@
 #include "instance.h"
 #include "kismet.h"
 #include "linker.h"
+#include "movement.h"
 #include "natives_engine.h"
 #include "package.h"
 #include "player.h"
 #include "props.h"
+#include "streaming.h"
 #include "world.h"
 
 namespace amr {
@@ -68,7 +70,8 @@ std::string pose_line(World& world, Object* pawn, const char* label, int frame, 
                   "acc (%.2f, %.2f, %.2f) rot (%d, %d, %d) physics %u ground %.2f",
                   label, frame, double(time), loc.x, loc.y, loc.z, vel.x, vel.y, vel.z,
                   double(speed), acc.x, acc.y, acc.z, rot.pitch, rot.yaw, rot.roll,
-                  unsigned(world.get_byte(pawn, "Physics")), double(world.get_float(pawn, "GroundSpeed")));
+                  unsigned(world.get_byte(pawn, "Physics")), double(world.get_float(pawn, "GroundSpeed"))) +
+           movement_pose_suffix(pawn);
 }
 
 int stop(ScenarioHost& host, ScenarioStats* st, int code, const std::string& text) {
@@ -198,7 +201,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     if (opt.release_packages) {
         const double t_rel = host.now_ms();
-        for (const auto& p : lk.packages()) p->release_bytes();
+        // The level packages stay readable: the collision world reads their
+        // cooked native tails (BSP, UPolys, kDOP) after adoption.
+        for (const auto& p : lk.packages())
+            if (std::find(opt.levels.begin(), opt.levels.end(), p->name()) == opt.levels.end())
+                p->release_bytes();
         host.phase_done("release", host.now_ms() - t_rel, host.heap());
     }
 
@@ -219,6 +226,46 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                     static_cast<unsigned long long>(world.actors().size()),
                     world.world_info()->path().c_str()));
 
+    // Level streaming: the packages load on request through the same host
+    // loader and linker; the event sink prints every load/visibility change.
+    const std::string package_dir = opt.package_dir;
+    const bool stream_mode = opt.stream_packages;
+    Streaming::Loader loader = [&host, package_dir, stream_mode](const std::string& name,
+                                                                std::string* err) {
+        return host.load_package(package_dir + "/" + name + ".upk", stream_mode, err);
+    };
+    register_streaming(vm, world, loader, opt.release_packages);
+    Streaming* streaming = streaming_instance();
+    if (streaming) {
+        streaming->set_event_sink([&host](const StreamingEvent& e) {
+            host.log(format("stream f%d %s loaded %d visible %d actors %llu", e.frame,
+                            e.level.c_str(), e.loaded ? 1 : 0, e.visible ? 1 : 0,
+                            static_cast<unsigned long long>(e.actors)));
+        });
+        std::string stream_err;
+        if (!streaming->initialize(opt.levels, &stream_err))
+            host.log("streaming: " + stream_err);
+        // Load the starting volumes before the collision worlds are built, so
+        // the trace world already has the streamed sublevels' triangles; the
+        // movement world keeps the startup subset.
+        streaming_level_start();
+    }
+
+    // Level collision for the pawn physics and the Actor trace natives. Built
+    // after adoption and the starting volume loads, before BeginPlay. The
+    // startup level set is the pawn's walking world; the trace world also
+    // holds the streamed levels.
+    std::string collision_summary, collision_error;
+    const std::vector<std::string> collision_levels =
+        streaming ? streaming->loaded_levels() : opt.levels;
+    set_collision_startup_levels(opt.levels);
+    const double t_collision = host.now_ms();
+    if (install_level_collision(lk, collision_levels, &collision_summary, &collision_error))
+        host.log(collision_summary);
+    else
+        host.log("collision: none (" + collision_error + "); pawns stay on the walking plane");
+    host.phase_done("collision", host.now_ms() - t_collision, host.heap());
+
     // Game startup: the local player exists between Login and PostLogin.
     const double t0 = host.now_ms();
     LocalPlayer local_player(world, vm);
@@ -226,6 +273,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const double t1 = host.now_ms();
     host.phase_done("startup", t1 - t0, host.heap());
     st->steps_begin_play = vm.stats().steps;
+
+    // Initial placement: the pawn spawns at PlayerStart, a little above the
+    // floor. Snap it onto the walkable floor (CollisionHeight above it) so the
+    // run starts standing; later frames follow the floor and fall off edges.
+    if (game.pawn) place_pawn_on_floor(world, game.pawn);
 
     host.log(format("game class %s", game.game_class.c_str()));
     if (game.game)
@@ -315,6 +367,22 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     host.phase_done("ticks", st->tick_total_ms, host.heap());
     st->steps_ticks = vm.stats().steps - st->steps_begin_play;
 
+    // The collision worlds the run used: traces see every level the streaming
+    // hook loaded, the pawn walks on the startup set (plus the streamed floor
+    // once it leaves it).
+    if (CollisionWorld* trace_world = collision_world()) {
+        const CollisionStats& ts = trace_world->stats();
+        CollisionWorld* move_world = movement_collision();
+        const CollisionStats& ms = move_world ? move_world->stats() : ts;
+        host.log(format("collision worlds: traces %llu triangles (%.2f MB), movement %llu "
+                        "triangles (%.2f MB), %llu BVH nodes",
+                        static_cast<unsigned long long>(ts.triangles),
+                        double(ts.bytes) / (1024.0 * 1024.0),
+                        static_cast<unsigned long long>(ms.triangles),
+                        double(ms.bytes) / (1024.0 * 1024.0),
+                        static_cast<unsigned long long>(ts.bvh_nodes)));
+    }
+
     if (game.pawn) {
         host.log(pose_line(world, game.pawn, "final", opt.ticks, float(world.time())));
         st->have_pawn = true;
@@ -355,6 +423,32 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                     "%.3f s",
                     static_cast<unsigned long long>(world.actors().size()), in_state, running_code,
                     with_timers, world.time()));
+
+    if (streaming) {
+        streaming->refresh_read_stats();
+        const StreamingStats& ss = streaming->stats();
+        st->stream_levels = ss.levels;
+        st->stream_initial = ss.initial;
+        st->stream_loaded = ss.loaded;
+        st->stream_failed = ss.failed;
+        st->stream_requests = ss.requests;
+        st->stream_events = ss.events;
+        st->stream_actors_added = ss.actors_added;
+        st->stream_objects = ss.objects;
+        st->stream_tags_parsed = ss.tags_parsed;
+        st->stream_tags_failed = ss.tags_failed;
+        st->stream_file_bytes = ss.file_bytes;
+        st->stream_bytes_read = ss.bytes_read;
+        st->stream_export_bytes = ss.export_bytes;
+        host.log(format("streaming %d levels (%d initial), %d loaded, %d failed; %d requests, %d "
+                        "events, %d actors added, %d objects; %llu B read of %llu B in %llu B of "
+                        "export bodies; tags %d parsed %d failed",
+                        ss.levels, ss.initial, ss.loaded, ss.failed, ss.requests, ss.events,
+                        ss.actors_added, ss.objects, static_cast<unsigned long long>(ss.bytes_read),
+                        static_cast<unsigned long long>(ss.file_bytes),
+                        static_cast<unsigned long long>(ss.export_bytes), ss.tags_parsed,
+                        ss.tags_failed));
+    }
 
     std::vector<std::pair<int, std::string>> errs;
     for (const auto& kv : world.event_errors()) errs.emplace_back(kv.second, kv.first);

@@ -35,6 +35,7 @@ set(AMR_CORE_SOURCES
   src/core/collision.cpp
   src/core/world.cpp
   src/core/kismet.cpp
+  src/core/streaming.cpp
   src/core/scenario.cpp
   src/core/texture.cpp
 )
@@ -43,6 +44,9 @@ add_library(amr_core STATIC ${AMR_CORE_SOURCES})
 target_include_directories(amr_core PUBLIC src)
 if(NOT MSVC)
   target_compile_options(amr_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  # The collision parsers must drop the same degenerate triangles on the host
+  # and the Vita: no fused multiply-add contraction in the geometry math.
+  set_source_files_properties(src/core/collision.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 if(AMR_VITA)
@@ -85,6 +89,7 @@ else()
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
+    tests/unit/test_streaming.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp)
   target_link_libraries(amr_unit_tests amr_core)
   add_test(NAME unit COMMAND amr_unit_tests)
