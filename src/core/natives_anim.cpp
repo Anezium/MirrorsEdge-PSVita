@@ -1,0 +1,500 @@
+// AnimNode, AnimTree and SkeletalMeshComponent natives for the animation tree.
+// Registered after natives_engine.cpp so these definitions replace the logged
+// stubs (SetAnimTreeTemplate, AllAnimNodes, SetParentAnimComponent).
+#include <cstring>
+#include <string>
+
+#include "animtree.h"
+#include "linker.h"
+#include "props.h"
+#include "world.h"
+
+namespace amr {
+namespace {
+
+Property* prop(Object* o, const char* name) {
+    return o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+}
+Object* get_object(Object* o, const char* name) {
+    Property* p = prop(o, name);
+    Object* v = nullptr;
+    if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
+        std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+void set_object(Object* o, const char* name, Object* v) {
+    if (Property* p = prop(o, name))
+        if ((p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
+            std::memcpy(o->props + p->offset, &v, sizeof v);
+}
+AnimTreeRuntime* runtime(Vm& vm, Object* self) {
+    if (!vm.world) return nullptr;
+    return animtree_runtime_for_object(*vm.world, self);
+}
+void note_once(Vm& vm, const char* text) {
+    if (vm.world) vm.world->note_once(text);
+}
+
+// --- AnimNode / AnimNodeSequence -------------------------------------------
+void n_PlayAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    bool loop = vm.get_bool(f);
+    if (!vm.last_parm_given()) loop = true;
+    float rate = vm.get_float(f);
+    const bool rate_given = vm.last_parm_given();
+    float start = vm.get_float(f);
+    const bool start_given = vm.last_parm_given();
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self))
+        rt->play_anim(self, loop, rate, rate_given, start, start_given);
+}
+void n_ReplayAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->replay_anim(self);
+}
+void n_StopAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->stop_anim(self);
+}
+void n_SetAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Name seq = vm.get_name(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->set_anim(self, seq);
+}
+void n_SetPosition(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float t = vm.get_float(f);
+    bool fire = vm.get_bool(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->set_position(self, t, fire);
+}
+void n_GetAnimPlaybackLength(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_float(r, runtime(vm, self) ? runtime(vm, self)->playback_length(self) : 0.0f);
+}
+void n_GetNormalizedPosition(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_float(r, runtime(vm, self) ? runtime(vm, self)->normalized_position(self) : 0.0f);
+}
+void n_GetTimeLeft(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_float(r, runtime(vm, self) ? runtime(vm, self)->time_left(self) : 0.0f);
+}
+void n_GetGlobalPlayRate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_float(r, runtime(vm, self) ? runtime(vm, self)->global_play_rate(self) : 0.0f);
+}
+void n_SetRootBoneAxisOption(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    for (int i = 0; i < 3; ++i) vm.get_byte(f);
+    vm.finish(f);
+    (void)self;
+}
+void n_SetRootBoneRotationOption(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    for (int i = 0; i < 3; ++i) vm.get_byte(f);
+    vm.finish(f);
+    (void)self;
+}
+void n_FindAnimNode(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name n = vm.get_name(f);
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    if (r) put_object(r, rt ? rt->find_node(n) : nullptr);
+}
+
+// --- AnimNodeBlendList / AnimNodeSlot --------------------------------------
+void n_SetActiveChild(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    int index = vm.get_int(f);
+    float blend = vm.get_float(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->set_active_child(self, index, blend);
+}
+void n_PlayCustomAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name anim = vm.get_name(f);
+    float rate = vm.get_float(f);
+    float blend_in = vm.get_float(f);
+    if (!vm.last_parm_given()) blend_in = 0.0f;
+    float blend_out = vm.get_float(f);
+    if (!vm.last_parm_given()) blend_out = 0.0f;
+    bool looping = vm.get_bool(f);
+    if (!vm.last_parm_given()) looping = false;
+    bool override_anim = vm.get_bool(f);
+    if (!vm.last_parm_given()) override_anim = false;
+    float start = vm.get_float(f);
+    if (!vm.last_parm_given()) start = 0.0f;
+    vm.finish(f);
+    float ret = 0.0f;
+    if (AnimTreeRuntime* rt = runtime(vm, self))
+        ret = rt->play_custom_anim(self, anim, rate, blend_in, blend_out, looping, override_anim,
+                                   start);
+    if (r) put_float(r, ret);
+}
+void n_PlayCustomAnimByDuration(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name anim = vm.get_name(f);
+    float duration = vm.get_float(f);
+    for (int i = 0; i < 2; ++i) vm.get_float(f);  // BlendInTime, BlendOutTime
+    bool looping = vm.get_bool(f);
+    if (!vm.last_parm_given()) looping = false;
+    bool override_anim = vm.get_bool(f);
+    if (!vm.last_parm_given()) override_anim = false;
+    vm.finish(f);
+    bool ok = false;
+    if (AnimTreeRuntime* rt = runtime(vm, self)) {
+        float rate = duration > 0.0f ? 1.0f : 1.0f;
+        float length = rt->play_custom_anim(self, anim, rate, 0.0f, 0.0f, looping, override_anim, 0.0f);
+        if (length > 0.0f && duration > 0.0f)
+            rt->play_custom_anim(self, anim, length / duration, 0.0f, 0.0f, looping, true, 0.0f);
+        ok = true;
+    }
+    if (r) put_bool(r, ok);
+}
+void n_StopCustomAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float blend = vm.get_float(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->stop_custom_anim(self, blend);
+}
+void n_SetCustomAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Name anim = vm.get_name(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self))
+        if (Object* seq = rt->custom_sequence(self)) rt->set_anim(seq, anim);
+}
+void n_GetCustomAnimNodeSeq(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    if (r) put_object(r, rt ? rt->custom_sequence(self) : nullptr);
+}
+void n_GetPlayedAnimation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    if (r) put_name(r, rt ? rt->played_animation(self) : Name{});
+}
+void n_SetActorAnimEndNotification(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    bool status = vm.get_bool(f);
+    vm.finish(f);
+    // The slot's own bCauseActorAnimEnd flag.
+    if (Property* p = prop(self, "bCauseActorAnimEnd"))
+        if (p->pk == PropKind::Bool && self->props) bool_set(p, self->props + p->offset, status);
+}
+void n_AddToSynchGroup(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_name(f);
+    vm.finish(f);
+}
+
+// --- AnimNodeBlend ----------------------------------------------------------
+void n_SetBlendTarget(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float target = vm.get_float(f);
+    float blend = vm.get_float(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) {
+        int index = target >= 0.5f ? 1 : 0;
+        rt->set_active_child(self, index, blend);
+    }
+}
+
+// --- SkeletalMeshComponent --------------------------------------------------
+void n_AllAnimNodes(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    AnimTreeRuntime* rt = runtime(vm, self);
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        if (!rt) return false;
+        const std::vector<Object*>& nodes = rt->nodes();
+        while (next < nodes.size()) {
+            Object* node = nodes[next++];
+            if (!node) continue;
+            if (base && !node->is_a(base)) continue;
+            if (out) std::memcpy(out, &node, sizeof node);
+            return true;
+        }
+        return false;
+    });
+}
+void n_FindAnimNodeComp(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name n = vm.get_name(f);
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    if (r) put_object(r, rt ? rt->find_node(n) : nullptr);
+}
+void n_FindSkelControlComp(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name n = vm.get_name(f);
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    if (r) put_object(r, rt ? rt->find_skel_control(n) : nullptr);
+}
+void n_FindAnimSequence(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name n = vm.get_name(f);
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    if (r) put_object(r, rt ? rt->find_sequence(n) : nullptr);
+}
+void n_GetBoneLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name bone = vm.get_name(f);
+    int space = vm.get_int(f);
+    if (!vm.last_parm_given()) space = 0;
+    vm.finish(f);
+    Vec3 loc{0, 0, 0};
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->bone_transform(bone, space, &loc, nullptr);
+    if (r) put_vec(r, loc);
+}
+void n_GetBoneQuaternion(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name bone = vm.get_name(f);
+    int space = vm.get_int(f);
+    if (!vm.last_parm_given()) space = 0;
+    vm.finish(f);
+    Quat q;
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->bone_transform(bone, space, nullptr, &q);
+    if (r) std::memcpy(r, &q, sizeof q);
+}
+void n_GetBoneMatrix(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    int32_t index = vm.get_int(f);
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    std::vector<BoneXform> bones;
+    if (r) std::memset(r, 0, 64);
+    if (!rt || !rt->component_bones(&bones) || index < 0 || size_t(index) >= bones.size()) return;
+    const Mat4 m = mat4_from_xform(bones[size_t(index)]);
+    if (r) std::memcpy(r, m.m, sizeof m.m);
+}
+void n_GetBoneName(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    int32_t index = vm.get_int(f);
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    Name n;
+    if (rt && rt->mesh() && index >= 0 && size_t(index) < rt->mesh()->bones.size())
+        n = names().make(rt->mesh()->bones[size_t(index)].name);
+    if (r) put_name(r, n);
+}
+void n_MatchRefBone(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name bone = vm.get_name(f);
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    int index = -1;
+    if (rt && rt->mesh()) {
+        const std::string want = names().str(bone);
+        for (size_t i = 0; i < rt->mesh()->bones.size(); ++i)
+            if (rt->mesh()->bones[i].name == want) { index = int(i); break; }
+    }
+    if (r) put_int(r, index);
+}
+void n_GetSocketWorldLocationAndRotation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name socket = vm.get_name(f);
+    uint8_t loc_tmp[sizeof(Vec3)] = {0};
+    Property* loc_prop = nullptr;
+    uint8_t* loc = vm.get_ref(f, loc_tmp, &loc_prop);
+    uint8_t rot_tmp[sizeof(Rot3)] = {0};
+    Property* rot_prop = nullptr;
+    uint8_t* rot = vm.get_ref(f, rot_tmp, &rot_prop);
+    int space = vm.get_int(f);
+    if (!vm.last_parm_given()) space = 0;
+    vm.finish(f);
+    Vec3 l{0, 0, 0};
+    Rot3 rr{0, 0, 0};
+    bool ok = false;
+    if (AnimTreeRuntime* rt = runtime(vm, self)) ok = rt->socket_transform(socket, space, &l, &rr);
+    if (loc) std::memcpy(loc, &l, sizeof l);
+    if (rot) std::memcpy(rot, &rr, sizeof rr);
+    if (r) put_bool(r, ok);
+}
+void n_ForceSkelUpdate(Vm& vm, Frame& f, Object*, uint8_t*) { vm.finish(f); }
+void n_UpdateAnimations(Vm& vm, Frame& f, Object*, uint8_t*) { vm.finish(f); }
+
+// --- tree/control -----------------------------------------------------------
+void n_FindSkelControlTree(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name n = vm.get_name(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) {
+        if (r) put_object(r, rt->find_skel_control(n));
+    } else if (r) {
+        put_object(r, nullptr);
+    }
+}
+void n_FindMorphNode(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.get_name(f);
+    vm.finish(f);
+    if (r) put_object(r, nullptr);
+}
+void n_SetSkelControlActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    bool active = vm.get_bool(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->set_control_active(self, active);
+}
+void n_SetSkelControlStrength(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float strength = vm.get_float(f);
+    float blend = vm.get_float(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->set_control_strength(self, strength, blend);
+}
+void n_SetLookAtAlpha(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float alpha = vm.get_float(f);
+    float blend = vm.get_float(f);
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, self)) rt->set_control_strength(self, alpha, blend);
+}
+void n_SetTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 p{0, 0, 0};
+    vm.get_struct(f, &p, sizeof p);
+    vm.finish(f);
+    if (Property* q = prop(self, "TargetLocation"))
+        if (q->pk == PropKind::Struct && self->props) std::memcpy(self->props + q->offset, &p, sizeof p);
+}
+void n_InterpolateTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.get_float(f);
+    vm.finish(f);
+    if (Property* q = prop(self, "DesiredTargetLocation"))
+        if (q->pk == PropKind::Struct && self->props) {
+            Vec3 p = {0, 0, 0};
+            if (Property* t = prop(self, "TargetLocation"))
+                if (t->pk == PropKind::Struct) std::memcpy(&p, self->props + t->offset, sizeof p);
+            std::memcpy(self->props + q->offset, &p, sizeof p);
+        }
+}
+void n_CanLookAtPoint(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Vec3 p{0, 0, 0};
+    vm.get_struct(f, &p, sizeof p);
+    vm.get_bool(f);
+    vm.get_bool(f);
+    vm.get_bool(f);
+    vm.finish(f);
+    if (r) put_bool(r, true);
+}
+void n_MAT_SetSkelControlScale(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Name n = vm.get_name(f);
+    float scale = vm.get_float(f);
+    vm.finish(f);
+    if (!self) return;
+    // The pawn forwards to its Mesh's control of that name.
+    Object* comp = get_object(self, "Mesh");
+    if (!comp) comp = self;
+    if (AnimTreeRuntime* rt = runtime(vm, comp))
+        if (Object* control = rt->find_skel_control(n)) {
+            if (Property* p = prop(control, "BoneScale"))
+                if (p->pk == PropKind::Float && control->props)
+                    std::memcpy(control->props + p->offset, &scale, 4);
+        }
+}
+
+// --- component properties ---------------------------------------------------
+void n_SetAnimTreeTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* tmpl = vm.get_object(f);
+    vm.finish(f);
+    if (!self) return;
+    set_object(self, "AnimTreeTemplate", tmpl);
+    if (Property* p = prop(self, "bAnimTreeInitialised"))
+        if (p->pk == PropKind::Bool && self->props) bool_set(p, self->props + p->offset, false);
+    if (vm.world) animtree_reset_component(*vm.world, self);
+}
+void n_SetSkeletalMeshAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* mesh = vm.get_object(f);
+    vm.get_bool(f);
+    vm.get_bool(f);
+    vm.finish(f);
+    if (self) {
+        set_object(self, "SkeletalMesh", mesh);
+        if (vm.world) animtree_reset_component(*vm.world, self);
+    }
+    if (r) put_bool(r, true);
+}
+void n_SetParentAnimComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* parent = vm.get_object(f);
+    vm.finish(f);
+    if (self) set_object(self, "ParentAnimComponent", parent);
+}
+void n_SetFakeRootMotionPara(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float scale = vm.get_float(f);
+    float total = vm.get_float(f);
+    int precision = vm.get_int(f);
+    Vec3 rot{0, 0, 0};
+    vm.get_struct(f, &rot, sizeof rot);
+    vm.finish(f);
+    (void)scale;
+    (void)total;
+    (void)precision;
+    (void)rot;
+    (void)self;
+    note_once(vm, "animtree: SetFakeRootMotionPara stores nothing; the pawn's physics carries the "
+                  "actor and the pose keeps the baked Bip01 translation");
+}
+void n_ActiveFakeRootMotion(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, false);
+}
+void n_SetFOV(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float fov = vm.get_float(f);
+    vm.finish(f);
+    if (Property* p = prop(self, "FOV"))
+        if (p->pk == PropKind::Float && self->props) std::memcpy(self->props + p->offset, &fov, 4);
+}
+
+}  // namespace
+
+void register_anim_natives(Vm& vm, World& world) {
+    (void)world;
+    struct E { const char* path; NativeFn fn; };
+    static const E table[] = {
+        {"Engine.AnimNode.PlayAnim", n_PlayAnim},
+        {"Engine.AnimNodeBlendBase.PlayAnim", n_PlayAnim},
+        {"Engine.AnimNodeSequence.PlayAnim", n_PlayAnim},
+        {"Engine.AnimNode.ReplayAnim", n_ReplayAnim},
+        {"Engine.AnimNodeBlendBase.ReplayAnim", n_ReplayAnim},
+        {"Engine.AnimNodeSequence.ReplayAnim", n_ReplayAnim},
+        {"Engine.AnimNode.StopAnim", n_StopAnim},
+        {"Engine.AnimNodeBlendBase.StopAnim", n_StopAnim},
+        {"Engine.AnimNodeSequence.StopAnim", n_StopAnim},
+        {"Engine.AnimNodeSequence.SetAnim", n_SetAnim},
+        {"Engine.AnimNodeSequence.SetPosition", n_SetPosition},
+        {"Engine.AnimNodeSequence.GetAnimPlaybackLength", n_GetAnimPlaybackLength},
+        {"Engine.AnimNodeSequence.GetNormalizedPosition", n_GetNormalizedPosition},
+        {"Engine.AnimNodeSequence.GetTimeLeft", n_GetTimeLeft},
+        {"Engine.AnimNodeSequence.GetGlobalPlayRate", n_GetGlobalPlayRate},
+        {"Engine.AnimNodeSequence.SetRootBoneAxisOption", n_SetRootBoneAxisOption},
+        {"Engine.AnimNodeSequence.SetRootBoneRotationOption", n_SetRootBoneRotationOption},
+        {"Engine.AnimNode.FindAnimNode", n_FindAnimNode},
+        {"Engine.AnimNodeBlendList.SetActiveChild", n_SetActiveChild},
+        {"AliceGame.AliceGameAnimNode_BlendList.SetActiveChild", n_SetActiveChild},
+        {"Engine.AnimNodeBlend.SetBlendTarget", n_SetBlendTarget},
+        {"Engine.AnimNodeSlot.PlayCustomAnim", n_PlayCustomAnim},
+        {"Engine.AnimNodeSlot.PlayCustomAnimByDuration", n_PlayCustomAnimByDuration},
+        {"Engine.AnimNodeSlot.StopCustomAnim", n_StopCustomAnim},
+        {"Engine.AnimNodeSlot.SetCustomAnim", n_SetCustomAnim},
+        {"Engine.AnimNodeSlot.GetCustomAnimNodeSeq", n_GetCustomAnimNodeSeq},
+        {"Engine.AnimNodeSlot.GetPlayedAnimation", n_GetPlayedAnimation},
+        {"Engine.AnimNodeSlot.SetActorAnimEndNotification", n_SetActorAnimEndNotification},
+        {"Engine.AnimNodeSlot.AddToSynchGroup", n_AddToSynchGroup},
+        {"Engine.SkeletalMeshComponent.AllAnimNodes", n_AllAnimNodes},
+        {"Engine.SkeletalMeshComponent.FindAnimNode", n_FindAnimNodeComp},
+        {"Engine.SkeletalMeshComponent.FindSkelControl", n_FindSkelControlComp},
+        {"Engine.SkeletalMeshComponent.FindAnimSequence", n_FindAnimSequence},
+        {"Engine.SkeletalMeshComponent.GetBoneLocation", n_GetBoneLocation},
+        {"Engine.SkeletalMeshComponent.GetBoneQuaternion", n_GetBoneQuaternion},
+        {"Engine.SkeletalMeshComponent.GetBoneMatrix", n_GetBoneMatrix},
+        {"Engine.SkeletalMeshComponent.GetBoneName", n_GetBoneName},
+        {"Engine.SkeletalMeshComponent.MatchRefBone", n_MatchRefBone},
+        {"Engine.SkeletalMeshComponent.GetSocketWorldLocationAndRotation",
+         n_GetSocketWorldLocationAndRotation},
+        {"Engine.SkeletalMeshComponent.ForceSkelUpdate", n_ForceSkelUpdate},
+        {"Engine.SkeletalMeshComponent.UpdateAnimations", n_UpdateAnimations},
+        {"Engine.SkeletalMeshComponent.SetAnimTreeTemplate", n_SetAnimTreeTemplate},
+        {"Engine.SkeletalMeshComponent.SetSkeletalMesh", n_SetSkeletalMeshAnim},
+        {"Engine.SkeletalMeshComponent.SetParentAnimComponent", n_SetParentAnimComponent},
+        {"Engine.SkeletalMeshComponent.SetFakeRootMotionPara", n_SetFakeRootMotionPara},
+        {"Engine.SkeletalMeshComponent.ActiveFakeRootMotion", n_ActiveFakeRootMotion},
+        {"AliceGame.AliceSkeletalMeshComponent.SetFOV", n_SetFOV},
+        {"Engine.AnimTree.FindSkelControl", n_FindSkelControlTree},
+        {"Engine.AnimTree.FindMorphNode", n_FindMorphNode},
+        {"Engine.SkelControlBase.SetSkelControlActive", n_SetSkelControlActive},
+        {"Engine.SkelControlBase.SetSkelControlStrength", n_SetSkelControlStrength},
+        {"Engine.SkelControlLookAt.SetLookAtAlpha", n_SetLookAtAlpha},
+        {"Engine.SkelControlLookAt.SetTargetLocation", n_SetTargetLocation},
+        {"Engine.SkelControlLookAt.InterpolateTargetLocation", n_InterpolateTargetLocation},
+        {"Engine.SkelControlLookAt.CanLookAtPoint", n_CanLookAtPoint},
+        {"Engine.Pawn.MAT_SetSkelControlScale", n_MAT_SetSkelControlScale},
+        {"Engine.SkeletalMeshActorMAT.MAT_SetSkelControlScale", n_MAT_SetSkelControlScale},
+        {"AliceGame.AliceGamePawn.MAT_SetSkelControlScale", n_MAT_SetSkelControlScale},
+    };
+    for (const E& e : table) vm.register_native(e.path, e.fn);
+}
+
+}  // namespace amr

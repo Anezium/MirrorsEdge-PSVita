@@ -1,0 +1,182 @@
+// Animation tree: instantiates the component's AnimTreeTemplate, ticks it with
+// the world and evaluates the active sequences into a local bone pose.
+//
+// The tree classes are the game's own (AnimNodeSequence, AnimNodeBlendBase and
+// the AliceGame selectors: BlendByMovement, BlendByStance, BlendByAliceWeaponType,
+// BlendBySlot_Alice, IsShrunk, IsInLondon, ...). Behaviour follows the UE3
+// animation tick as observed in the recompiled game:
+//   * the component's Animations object is the tree root; PostInitAnimTree asks
+//     the owner to cache node handles;
+//   * TickAnimNodes walks the tree top-down: every blend node picks its target
+//     child and interpolates the child weights over its blend time, then a
+//     sequence node with a non-zero weight advances CurrentTime;
+//   * the pose pass blends the active sequences per bone (the tree's
+//     BlendPerBone node supplies a per-bone Child2 weight);
+//   * a non-looping sequence that reaches its length stops and reports
+//     OnAnimEnd to the owner when bCauseActorAnimEnd is set.
+// Selector inputs come from the pawn: BasicMovementState (EMovementState),
+// PawnStance (EBasePawnStance), bInLondon, bShrinkingModeActive,
+// bClockBombCountingDown and the current Weapon class.
+//
+// Skeleton controls (foot placement, look-at, hand placement, single-bone) are
+// a separate IK/procedural pass; they are reported once as a divergence.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "skelmesh.h"
+#include "vm.h"
+
+namespace amr {
+
+class Linker;
+class World;
+
+// --- pure state helpers (unit tested) --------------------------------------
+
+// Per-child blend weights of an AnimNodeBlendBase/BlendList. A target switch
+// starts a linear cross-fade from the current weights to the new target.
+struct AnimBlendState {
+    int child_count = 0;
+    int target = 0;
+    float blend_time = 0.0f;
+    float blend_left = 0.0f;
+    std::vector<float> weight;
+    std::vector<float> from;
+
+    void reset(int children, int active);
+    // Starts a blend to `index` over `seconds` (0 snaps).
+    void set_target(int index, float seconds);
+    void tick(float dt);
+    float weight_of(int index) const;
+    bool blending() const { return blend_left > 0.0f; }
+};
+
+// AnimNodeSequence playback position. Loop wraps the time; a non-looping
+// sequence clamps at the length and reports the end exactly once.
+struct AnimSequenceState {
+    float time = 0.0f;
+    float rate = 1.0f;
+    float length = 0.0f;
+    bool playing = false;
+    bool looping = true;
+
+    // Advances by dt * rate * global_rate. Returns true when a non-looping
+    // sequence reached its end during this tick.
+    bool tick(float dt, float global_rate);
+    void play(bool loop, float in_rate, float start_time);
+    void stop();
+    // Sets the position, wrapping (looping) or clamping (not looping).
+    void set_position(float t);
+};
+
+// One active sequence in a trace frame.
+struct AnimLeaf {
+    std::string sequence;
+    float weight = 0.0f;  // normalised over the leaves that contributed
+    float time = 0.0f;
+    float length = 0.0f;
+    bool looping = false;
+};
+
+struct AnimFrameTrace {
+    int frame = 0;
+    float time = 0.0f;
+    int movement_state = 0;
+    float speed = 0.0f;
+    Object* component = nullptr;
+    std::vector<AnimLeaf> leaves;
+    // Component-space skinned vertices; filled only when the observer asks for
+    // the pose (animtree_set_trace_options(..., want_pose=true, ...)).
+    std::vector<SkelVertex> vertices;
+};
+
+// Host-side observer, installed by amr_world --anim-trace. The core never
+// prints or writes files.
+using AnimFrameObserver = std::function<void(const AnimFrameTrace&)>;
+void animtree_set_frame_observer(AnimFrameObserver observer);
+bool animtree_has_frame_observer();
+// One line for the host/Vita log: integer milliseconds and per-mille weights so
+// the two platforms print identical traces.
+std::string animtree_trace_line(const AnimFrameTrace& trace);
+void animtree_set_trace_options(bool want_pose, int every);
+
+// Decodes the mesh and the sequences the tree references before a Vita run
+// releases the package bodies (scenario calls this before release_packages).
+void animtree_preload(Linker& lk);
+// One world frame: initialises the tree of every live Pawn's Mesh component and
+// ticks it. Called from World::tick.
+void animtree_world_tick(World& world, float dt);
+
+// Registers the AnimNode/AnimTree/SkeletalMeshComponent natives. Called after
+// the engine natives so these definitions win.
+void register_anim_natives(Vm& vm, World& world);
+
+// The tree of one component. Created on demand by animtree_runtime().
+class AnimTreeRuntime {
+public:
+    ~AnimTreeRuntime();
+    bool valid() const;
+    Object* component() const;
+    Object* owner() const;
+    const SkelMesh* mesh() const;
+    void tick(float dt);
+
+    const std::vector<Object*>& nodes() const;
+    Object* find_node(Name node_name) const;
+    Object* find_skel_control(Name control_name) const;
+    Object* find_sequence(Name sequence_name) const;
+
+    // AnimNodeSequence / AnimNode / AnimNodeBlendList / AnimNodeSlot natives.
+    bool play_anim(Object* node, bool loop, float rate, bool rate_given, float start,
+                   bool start_given);
+    bool replay_anim(Object* node);
+    bool stop_anim(Object* node);
+    bool set_anim(Object* node, Name sequence_name);
+    bool set_position(Object* node, float time, bool fire_notifies);
+    float playback_length(Object* node) const;
+    float normalized_position(Object* node) const;
+    float time_left(Object* node) const;
+    float global_play_rate(Object* node) const;
+    bool set_active_child(Object* node, int child_index, float blend_time);
+    float play_custom_anim(Object* node, Name anim_name, float rate, float blend_in,
+                           float blend_out, bool looping, bool override_anim, float start);
+    bool stop_custom_anim(Object* node, float blend_out);
+    Object* custom_sequence(Object* node) const;
+    Name played_animation(Object* node) const;
+    bool set_control_active(Object* control, bool active);
+    bool set_control_strength(Object* control, float strength, float blend_time);
+
+    // Pose queries.
+    bool component_bones(std::vector<BoneXform>* out);
+    bool bone_transform(Name bone_name, int space, Vec3* location, Quat* rotation) const;
+    bool socket_transform(Name socket_name, int space, Vec3* location, Rot3* rotation) const;
+    bool skinned_vertices(std::vector<SkelVertex>* out, Vec3* bounds_min, Vec3* bounds_max);
+
+    struct Impl;
+    Impl* impl() { return impl_; }
+    const Impl* impl() const { return impl_; }
+
+private:
+    friend AnimTreeRuntime* animtree_runtime(World& world, Object* component);
+    AnimTreeRuntime(World& world, Object* component);
+    Impl* impl_ = nullptr;
+};
+
+AnimTreeRuntime* animtree_runtime(World& world, Object* component);
+// The runtime owning `object`: its component, a node (through SkelComponent or
+// the registry), or a Pawn's Mesh.
+AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object);
+// Drops a component's tree instance (SetAnimTreeTemplate/SetSkeletalMesh).
+void animtree_reset_component(World& world, Object* component);
+const std::vector<Object*>& animtree_nodes(AnimTreeRuntime& tree);
+Object* animtree_find_node(AnimTreeRuntime& tree, Name node_name);
+Object* animtree_find_skel_control(AnimTreeRuntime& tree, Name control_name);
+Object* animtree_find_sequence(AnimTreeRuntime& tree, Name sequence_name);
+bool animtree_skinned_vertices(AnimTreeRuntime& tree, std::vector<SkelVertex>* out,
+                               Vec3* bounds_min, Vec3* bounds_max);
+
+}  // namespace amr

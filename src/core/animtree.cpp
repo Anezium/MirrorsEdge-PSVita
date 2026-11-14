@@ -1,0 +1,1794 @@
+// Animation tree runtime (animtree.h): component tree instances, node ticking,
+// blending and pose evaluation for the game's own AnimTree classes.
+#include "animtree.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "anim.h"
+#include "linker.h"
+#include "package.h"
+#include "props.h"
+#include "world.h"
+
+namespace amr {
+namespace {
+
+constexpr float kEpsilon = 1e-4f;
+constexpr float kPi = 3.1415926535897932f;
+
+// --- property access --------------------------------------------------------
+Property* prop(Object* o, const char* name) {
+    return o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+}
+bool get_bool(Object* o, const char* name, bool fallback = false) {
+    Property* p = prop(o, name);
+    if (!p || p->pk != PropKind::Bool || !o->props) return fallback;
+    return bool_get(p, o->props + p->offset);
+}
+void set_bool(Object* o, const char* name, bool v) {
+    if (Property* p = prop(o, name))
+        if (p->pk == PropKind::Bool && o->props) bool_set(p, o->props + p->offset, v);
+}
+float get_float(Object* o, const char* name, float fallback = 0.0f) {
+    Property* p = prop(o, name);
+    if (!p || p->pk != PropKind::Float || !o->props) return fallback;
+    float v;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+void set_float(Object* o, const char* name, float v) {
+    if (Property* p = prop(o, name))
+        if (p->pk == PropKind::Float && o->props) std::memcpy(o->props + p->offset, &v, 4);
+}
+uint8_t get_byte(Object* o, const char* name, uint8_t fallback = 0) {
+    Property* p = prop(o, name);
+    if (!p || p->pk != PropKind::Byte || !o->props) return fallback;
+    return *(o->props + p->offset);
+}
+Name get_name(Object* o, const char* name) {
+    Property* p = prop(o, name);
+    Name n;
+    if (p && p->pk == PropKind::Name && o->props) std::memcpy(&n, o->props + p->offset, sizeof n);
+    return n;
+}
+void set_name(Object* o, const char* name, Name n) {
+    if (Property* p = prop(o, name))
+        if (p->pk == PropKind::Name && o->props) std::memcpy(o->props + p->offset, &n, sizeof n);
+}
+Object* get_object(Object* o, const char* name) {
+    Property* p = prop(o, name);
+    Object* v = nullptr;
+    if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
+        std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+void set_object(Object* o, const char* name, Object* v) {
+    if (Property* p = prop(o, name))
+        if ((p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
+            std::memcpy(o->props + p->offset, &v, sizeof v);
+}
+Vec3 get_vec(Object* o, const char* name) {
+    Vec3 v{0, 0, 0};
+    Property* p = prop(o, name);
+    if (p && p->pk == PropKind::Struct && o->props) {
+        Struct* s = prop_struct_type(p);
+        if (!s || s->props_size >= int32_t(sizeof v)) std::memcpy(&v, o->props + p->offset, sizeof v);
+    }
+    return v;
+}
+ScriptArray* get_array(Object* o, const char* name) {
+    Property* p = prop(o, name);
+    if (!p || p->pk != PropKind::Array || !o->props) return nullptr;
+    return reinterpret_cast<ScriptArray*>(o->props + p->offset);
+}
+Object* array_object(const ScriptArray* a, int i) {
+    if (!a || i < 0 || i >= a->num || !a->data) return nullptr;
+    Object* o = nullptr;
+    std::memcpy(&o, static_cast<const uint8_t*>(a->data) + size_t(i) * sizeof(Object*), sizeof o);
+    return o;
+}
+std::vector<float> float_array(Object* o, const char* name) {
+    std::vector<float> out;
+    ScriptArray* a = get_array(o, name);
+    if (!a || !a->data) return out;
+    out.resize(size_t(std::max(0, a->num)));
+    if (a->num > 0) std::memcpy(out.data(), a->data, size_t(a->num) * sizeof(float));
+    return out;
+}
+
+Quat quat_from_rot(const Rot3& r) {
+    const UeMath& m = UeMath::get();
+    const float sr = m.sin_u(r.roll), sp = m.sin_u(r.pitch), sy = m.sin_u(r.yaw);
+    const float cr = m.cos_u(r.roll), cp = m.cos_u(r.pitch), cy = m.cos_u(r.yaw);
+    // FRotationMatrix columns: X forward, Y right, Z up.
+    const float m00 = cp * cy, m01 = sr * sp * cy - cr * sy, m02 = -(cr * sp * cy + sr * sy);
+    const float m10 = cp * sy, m11 = sr * sp * sy + cr * cy, m12 = cy * sr - cr * sp * sy;
+    const float m20 = sp, m21 = -sr * cp, m22 = cr * cp;
+    Quat q;
+    const float trace = m00 + m11 + m22;
+    if (trace > 0.0f) {
+        const float s = std::sqrt(trace + 1.0f) * 2.0f;
+        q.w = 0.25f * s;
+        q.x = (m21 - m12) / s;
+        q.y = (m02 - m20) / s;
+        q.z = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        q.w = (m21 - m12) / s;
+        q.x = 0.25f * s;
+        q.y = (m01 + m10) / s;
+        q.z = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        q.w = (m02 - m20) / s;
+        q.x = (m01 + m10) / s;
+        q.y = 0.25f * s;
+        q.z = (m12 + m21) / s;
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        q.w = (m10 - m01) / s;
+        q.x = (m02 + m20) / s;
+        q.y = (m12 + m21) / s;
+        q.z = 0.25f * s;
+    }
+    return quat_normalize(q);
+}
+
+Rot3 rot_from_quat(const Quat& q) {
+    const Quat n = quat_normalize(q);
+    const float x = n.x, y = n.y, z = n.z, w = n.w;
+    const float f0 = 1.0f - 2.0f * (y * y + z * z);
+    const float f1 = 2.0f * (x * y + z * w);
+    const float f2 = 2.0f * (x * z - y * w);
+    const float r2 = 2.0f * (y * z + x * w);
+    const float u2 = 1.0f - 2.0f * (x * x + y * y);
+    const float k = 65535.0f / (2.0f * kPi);
+    Rot3 r;
+    r.pitch = ue_round(std::asin(std::max(-1.0f, std::min(1.0f, f2))) * k);
+    r.yaw = ue_round(std::atan2(f1, f0) * k);
+    r.roll = ue_round(std::atan2(-r2, u2) * k);
+    return r;
+}
+
+// --- decoded sequence cache -------------------------------------------------
+struct SeqEntry {
+    AnimSequence seq;
+    std::vector<std::vector<int>> tracks_of_bone;  // mesh bone -> track indices
+    bool attempted = false;
+    bool ok = false;
+    std::string error;
+};
+
+struct MeshEntry {
+    SkelMesh mesh;
+    bool attempted = false;
+    bool ok = false;
+    std::map<std::string, int> bone_by_name;
+    std::string error;
+};
+
+struct AnimCache {
+    Linker* lk = nullptr;
+    std::map<Object*, MeshEntry> meshes;
+    std::map<Object*, SeqEntry> sequences;
+    std::map<Object*, std::vector<std::string>> set_bones;
+    std::map<Object*, Object*> seq_set;
+    bool preloaded = false;
+};
+
+AnimCache& cache() {
+    static AnimCache c;
+    return c;
+}
+
+AnimFrameObserver& frame_observer() {
+    static AnimFrameObserver observer;
+    return observer;
+}
+bool& trace_want_pose() {
+    static bool v = false;
+    return v;
+}
+int& trace_every() {
+    static int v = 10;
+    return v;
+}
+
+// --- tree collection --------------------------------------------------------
+Class* anim_node_class() {
+    static Class* c = nullptr;
+    if (!c && cache().lk) c = cache().lk->find_class("Engine.AnimNode");
+    return c;
+}
+bool is_anim_object(Object* o) {
+    if (!o || !o->cls) return false;
+    if (Class* base = anim_node_class())
+        if (o->is_a(base)) return true;
+    const std::string cn = names().str(o->cls->name);
+    return cn.compare(0, 4, "Skel") == 0;
+}
+
+void collect_nodes(Object* root, std::vector<Object*>* out) {
+    out->clear();
+    if (!root) return;
+    std::vector<Object*> stack{root};
+    std::set<Object*> seen;
+    while (!stack.empty()) {
+        Object* o = stack.back();
+        stack.pop_back();
+        if (!o || seen.count(o)) continue;
+        seen.insert(o);
+        out->push_back(o);
+        if (!o->props || !o->cls) continue;
+        auto enqueue = [&](Object* x) {
+            if (x && is_anim_object(x) && !seen.count(x)) stack.push_back(x);
+        };
+        for (Property* p : o->cls->all_props) {
+            if (!p) continue;
+            const uint8_t* v = o->props + p->offset;
+            if (p->pk == PropKind::Object || p->pk == PropKind::Component) {
+                Object* x = nullptr;
+                std::memcpy(&x, v, sizeof x);
+                enqueue(x);
+            } else if (p->pk == PropKind::Array) {
+                Property* inner = prop_inner(p);
+                auto* a = reinterpret_cast<const ScriptArray*>(v);
+                if (!inner || !a || !a->data) continue;
+                const int32_t stride = prop_element_stride(inner);
+                if (stride <= 0) continue;
+                if (inner->pk == PropKind::Object || inner->pk == PropKind::Component) {
+                    for (int32_t i = 0; i < a->num; ++i) {
+                        Object* x = nullptr;
+                        std::memcpy(&x,
+                                    static_cast<const uint8_t*>(a->data) + size_t(i) * size_t(stride),
+                                    sizeof x);
+                        enqueue(x);
+                    }
+                } else if (inner->pk == PropKind::Struct) {
+                    Struct* ss = prop_struct_type(inner);
+                    if (!ss) continue;
+                    for (int32_t i = 0; i < a->num; ++i) {
+                        const uint8_t* e =
+                            static_cast<const uint8_t*>(a->data) + size_t(i) * size_t(stride);
+                        for (Property* q : ss->all_props) {
+                            if (!q || (q->pk != PropKind::Object && q->pk != PropKind::Component))
+                                continue;
+                            Object* x = nullptr;
+                            std::memcpy(&x, e + q->offset, sizeof x);
+                            enqueue(x);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void read_children(Object* node, std::vector<Object*>* children, std::vector<float>* weights) {
+    children->clear();
+    weights->clear();
+    Property* p = prop(node, "Children");
+    if (!p || p->pk != PropKind::Array || !node->props) return;
+    Property* inner = prop_inner(p);
+    Struct* ss = prop_struct_type(inner);
+    auto* a = reinterpret_cast<ScriptArray*>(node->props + p->offset);
+    if (!ss || !a || !a->data) return;
+    const int32_t stride = prop_element_stride(inner);
+    if (stride <= 0) return;
+    Property* anim = ss->find_prop(names().make("Anim"));
+    Property* weight = ss->find_prop(names().make("Weight"));
+    for (int32_t i = 0; i < a->num; ++i) {
+        const uint8_t* e = static_cast<const uint8_t*>(a->data) + size_t(i) * size_t(stride);
+        Object* child = nullptr;
+        if (anim) std::memcpy(&child, e + anim->offset, sizeof child);
+        float w = 0.0f;
+        if (weight) std::memcpy(&w, e + weight->offset, 4);
+        children->push_back(child);
+        weights->push_back(w);
+    }
+}
+
+bool class_is(Object* o, const char* name) {
+    if (!o || !o->cls) return false;
+    const Name want = names().make(name);
+    for (const Class* c = o->cls; c; c = c->super_class())
+        if (c->name == want) return true;
+    return false;
+}
+bool class_name_has(Object* o, const char* part) {
+    if (!o || !o->cls) return false;
+    const std::string n = names().str(o->cls->name);
+    return n.find(part) != std::string::npos;
+}
+
+// --- mesh/sequence lookup ---------------------------------------------------
+bool ensure_mesh(Object* mesh_object, MeshEntry** out) {
+    AnimCache& c = cache();
+    auto it = c.meshes.find(mesh_object);
+    if (it == c.meshes.end()) {
+        MeshEntry e;
+        e.attempted = true;
+        if (c.lk && mesh_object) {
+            std::string err;
+            e.ok = load_skeletal_mesh(*c.lk, mesh_object, &e.mesh, &err);
+            e.error = err;
+            for (size_t i = 0; i < e.mesh.bones.size(); ++i)
+                e.bone_by_name.emplace(e.mesh.bones[i].name, int(i));
+        }
+        it = c.meshes.emplace(mesh_object, std::move(e)).first;
+    }
+    *out = &it->second;
+    return it->second.ok;
+}
+
+bool ensure_set_bones(Object* set, std::vector<std::string>** out) {
+    AnimCache& c = cache();
+    auto it = c.set_bones.find(set);
+    if (it == c.set_bones.end()) {
+        std::vector<std::string> bones;
+        ScriptArray* arr = get_array(set, "TrackBoneNames");
+        if (arr && arr->data)
+            for (int32_t i = 0; i < arr->num; ++i) {
+                Name n;
+                std::memcpy(&n, static_cast<uint8_t*>(arr->data) + size_t(i) * sizeof(Name),
+                            sizeof n);
+                bones.push_back(names().str(n));
+            }
+        it = c.set_bones.emplace(set, std::move(bones)).first;
+    }
+    *out = &it->second;
+    return true;
+}
+
+void build_seq_associations(Object* component) {
+    AnimCache& c = cache();
+    ScriptArray* sets = get_array(component, "AnimSets");
+    if (!sets || !sets->data) return;
+    for (int32_t i = 0; i < sets->num; ++i) {
+        Object* set = array_object(sets, i);
+        if (!set) continue;
+        ScriptArray* seqs = get_array(set, "Sequences");
+        if (!seqs || !seqs->data) continue;
+        for (int32_t k = 0; k < seqs->num; ++k) {
+            Object* seq = array_object(seqs, k);
+            if (seq) c.seq_set.emplace(seq, set);
+        }
+    }
+}
+
+bool ensure_sequence(Object* seq_object, Object* set_hint, MeshEntry* mesh, SeqEntry** out) {
+    AnimCache& c = cache();
+    auto it = c.sequences.find(seq_object);
+    if (it != c.sequences.end() && it->second.attempted) {
+        *out = &it->second;
+        return it->second.ok;
+    }
+    SeqEntry e;
+    e.attempted = true;
+    Object* set = set_hint;
+    if (!set) {
+        auto sit = c.seq_set.find(seq_object);
+        if (sit != c.seq_set.end()) set = sit->second;
+    }
+    if (c.lk && seq_object) {
+        std::string err;
+        e.ok = read_anim_sequence(*c.lk, seq_object, &e.seq, &err);
+        e.error = err;
+        if (e.ok && set && mesh) {
+            std::vector<std::string>* bones = nullptr;
+            ensure_set_bones(set, &bones);
+            e.tracks_of_bone.resize(mesh->mesh.bones.size());
+            for (size_t t = 0; t < bones->size() && t < e.seq.tracks.size(); ++t) {
+                auto bit = mesh->bone_by_name.find((*bones)[t]);
+                if (bit == mesh->bone_by_name.end()) continue;
+                e.tracks_of_bone[size_t(bit->second)].push_back(int(t));
+            }
+        }
+    }
+    it = c.sequences.emplace(seq_object, std::move(e)).first;
+    *out = &it->second;
+    return it->second.ok;
+}
+
+Object* find_sequence_object(Object* component, Name sequence_name) {
+    ScriptArray* sets = get_array(component, "AnimSets");
+    if (!sets || !sets->data) return nullptr;
+    for (int32_t i = 0; i < sets->num; ++i) {
+        Object* set = array_object(sets, i);
+        ScriptArray* seqs = get_array(set, "Sequences");
+        if (!seqs || !seqs->data) continue;
+        for (int32_t k = 0; k < seqs->num; ++k) {
+            Object* seq = array_object(seqs, k);
+            if (seq && get_name(seq, "SequenceName") == sequence_name) return seq;
+        }
+    }
+    return nullptr;
+}
+
+// --- node kinds -------------------------------------------------------------
+enum class Kind {
+    Tree,
+    Sequence,
+    Directional,
+    BlendList,
+    PerBone,
+    Additive,
+    ScaleRate,
+    Random,
+    Slot,
+    SkelControl,
+    Other,
+};
+
+Kind kind_of(Object* node) {
+    if (!node || !node->cls) return Kind::Other;
+    const std::string cn = names().str(node->cls->name);
+    if (cn == "AnimTree") return Kind::Tree;
+    if (cn.compare(0, 4, "Skel") == 0) return Kind::SkelControl;
+    if (class_name_has(node, "BlendAnimsByDir") ||
+        class_name_has(node, "AnimNodeSequenceBlendBase"))
+        return Kind::Directional;
+    if (class_name_has(node, "BlendPerBone") || class_name_has(node, "BlendTwo"))
+        return Kind::PerBone;
+    if (class_name_has(node, "AdditiveBlending")) return Kind::Additive;
+    if (class_name_has(node, "ScaleRateBySpeed")) return Kind::ScaleRate;
+    if (class_name_has(node, "Random")) return Kind::Random;
+    if (class_name_has(node, "AnimNodeSlot")) return Kind::Slot;
+    if (class_name_has(node, "BlendBy") || class_name_has(node, "AnimNodeBlendList") ||
+        cn.compare(0, 2, "Is") == 0)
+        return Kind::BlendList;
+    if (class_is(node, "Engine.AnimNodeSequence") || class_name_has(node, "Sequence"))
+        return Kind::Sequence;
+    if (class_is(node, "Engine.AnimTree")) return Kind::Tree;
+    return Kind::Other;
+}
+
+const char* movement_name(int state) {
+    static const char* names_by_state[] = {"Idle", "Walk", "Run", "Sprint",
+                                           "Rotate", "Brake", "CommLink", "Swim"};
+    if (state >= 0 && state < 8) return names_by_state[state];
+    return "?";
+}
+
+bool is_component_object(Object* o) {
+    return o && o->cls && (class_is(o, "Engine.SkeletalMeshComponent") ||
+                           class_name_has(o, "SkeletalMeshComponent"));
+}
+
+Object* find_owner(World& world, Object* component) {
+    Object* owner = get_object(component, "Owner");
+    if (owner) return owner;
+    for (Object* a : world.actors()) {
+        if (!world.is_live(a) || !a->props) continue;
+        if (get_object(a, "Mesh") == component) return a;
+    }
+    return nullptr;
+}
+
+// --- pose accumulation ------------------------------------------------------
+struct PoseAcc {
+    std::vector<Vec3> pos;
+    std::vector<Quat> rot;
+    std::vector<float> weight;
+    std::map<Object*, float> leaves;
+
+    void reset(size_t bones) {
+        pos.assign(bones, Vec3{0, 0, 0});
+        rot.assign(bones, Quat{});
+        weight.assign(bones, 0.0f);
+        leaves.clear();
+    }
+    void add_bone(size_t b, const Vec3& p, const Quat& q, float w) {
+        if (w <= 0.0f) return;
+        if (weight[b] <= 0.0f) {
+            pos[b] = Vec3{p.x * w, p.y * w, p.z * w};
+            rot[b] = Quat{q.x * w, q.y * w, q.z * w, q.w * w};
+        } else {
+            pos[b].x += p.x * w;
+            pos[b].y += p.y * w;
+            pos[b].z += p.z * w;
+            Quat qq = q;
+            const float dot = rot[b].x * qq.x + rot[b].y * qq.y + rot[b].z * qq.z +
+                              rot[b].w * qq.w;
+            if (dot < 0.0f) qq = Quat{-qq.x, -qq.y, -qq.z, -qq.w};
+            rot[b].x += qq.x * w;
+            rot[b].y += qq.y * w;
+            rot[b].z += qq.z * w;
+            rot[b].w += qq.w * w;
+        }
+        weight[b] += w;
+    }
+    BoneXform bone(size_t b, const BoneXform& fallback) const {
+        if (weight[b] <= 1e-6f) return fallback;
+        BoneXform x;
+        x.pos = Vec3{pos[b].x / weight[b], pos[b].y / weight[b], pos[b].z / weight[b]};
+        Quat q{rot[b].x, rot[b].y, rot[b].z, rot[b].w};
+        x.rot = quat_normalize(q);
+        return x;
+    }
+};
+
+}  // namespace
+
+// --- pure blend/sequence state ---------------------------------------------
+void AnimBlendState::reset(int children, int active) {
+    child_count = children;
+    weight.assign(size_t(std::max(0, children)), 0.0f);
+    from.assign(size_t(std::max(0, children)), 0.0f);
+    target = (active >= 0 && active < children) ? active : 0;
+    if (child_count > 0) weight[size_t(target)] = 1.0f;
+    blend_time = 0.0f;
+    blend_left = 0.0f;
+}
+
+void AnimBlendState::set_target(int index, float seconds) {
+    if (index < 0 || index >= child_count) return;
+    if (index == target) return;
+    from = weight;
+    target = index;
+    blend_time = seconds > 0.0f ? seconds : 0.0f;
+    blend_left = blend_time;
+    if (blend_time <= 0.0f) {
+        std::fill(weight.begin(), weight.end(), 0.0f);
+        weight[size_t(target)] = 1.0f;
+        blend_left = 0.0f;
+    }
+}
+
+void AnimBlendState::tick(float dt) {
+    if (blend_left <= 0.0f) return;
+    blend_left = std::max(0.0f, blend_left - dt);
+    const float alpha =
+        blend_time > 0.0f ? std::min(1.0f, 1.0f - blend_left / blend_time) : 1.0f;
+    for (int i = 0; i < child_count; ++i) {
+        const float desired = i == target ? 1.0f : 0.0f;
+        weight[size_t(i)] = from[size_t(i)] + (desired - from[size_t(i)]) * alpha;
+    }
+    if (blend_left <= 0.0f) weight[size_t(target)] = 1.0f;
+}
+
+float AnimBlendState::weight_of(int index) const {
+    if (index < 0 || index >= child_count) return 0.0f;
+    return weight[size_t(index)];
+}
+
+bool AnimSequenceState::tick(float dt, float global_rate) {
+    if (!playing || length <= 1e-6f || rate == 0.0f) return false;
+    time += dt * rate * global_rate;
+    if (looping) {
+        time = std::fmod(time, length);
+        if (time < 0.0f) time += length;
+        return false;
+    }
+    if (time >= length) {
+        time = length;
+        playing = false;
+        return true;
+    }
+    if (time <= 0.0f) {
+        time = 0.0f;
+        playing = false;
+        return true;
+    }
+    return false;
+}
+
+void AnimSequenceState::play(bool loop, float in_rate, float start_time) {
+    looping = loop;
+    if (in_rate != 0.0f) rate = in_rate;
+    time = std::max(0.0f, std::min(start_time, length));
+    playing = true;
+}
+
+void AnimSequenceState::stop() {
+    playing = false;
+    time = 0.0f;
+}
+
+void AnimSequenceState::set_position(float t) {
+    if (length <= 0.0f) {
+        time = 0.0f;
+        return;
+    }
+    if (looping) {
+        time = std::fmod(t, length);
+        if (time < 0.0f) time += length;
+    } else {
+        time = std::max(0.0f, std::min(t, length));
+    }
+}
+
+// --- runtime ----------------------------------------------------------------
+struct AnimTreeRuntime::Impl {
+    World* world = nullptr;
+    Object* component = nullptr;
+    Object* owner = nullptr;
+    Object* mesh_object = nullptr;
+    Object* tree_root = nullptr;
+    MeshEntry* mesh_entry = nullptr;
+    std::vector<Object*> nodes;
+    std::map<Object*, Kind> kinds;
+    std::map<Object*, std::vector<Object*>> children;
+    std::map<Object*, std::vector<float>> base_weights;
+    std::map<Object*, std::vector<float>> per_bone;
+    std::map<Object*, AnimBlendState> blends;
+    std::map<Object*, AnimSequenceState> seq_states;
+    std::map<Object*, Object*> node_sequences;
+    std::map<Object*, Name> node_sequence_name;
+    std::map<Object*, float> tick_weights;
+    std::map<Object*, float> last_weights;
+    std::set<Object*> blend_ticked;
+    std::map<Object*, Object*> slot_sequence;
+    std::map<Object*, bool> control_active;
+    std::map<Object*, float> control_strength;
+    std::vector<AnimLeaf> leaves;
+    std::vector<SkelVertex> skinned;
+    std::vector<BoneXform> local_pose;
+    bool skinned_valid = false;
+    bool init_done = false;
+    bool init_ok = false;
+    bool post_init = false;
+    bool notes_done = false;
+    int frame = 0;
+    int movement = 0;
+    float speed = 0.0f;
+    float global_rate = 1.0f;
+    float trace_time = 0.0f;
+    float tick_dt = 0.0f;
+};
+
+AnimTreeRuntime::AnimTreeRuntime(World& world, Object* component) : impl_(new Impl) {
+    impl_->world = &world;
+    impl_->component = component;
+}
+
+AnimTreeRuntime::~AnimTreeRuntime() { delete impl_; }
+
+Object* AnimTreeRuntime::component() const { return impl_->component; }
+Object* AnimTreeRuntime::owner() const { return impl_->owner; }
+const std::vector<Object*>& AnimTreeRuntime::nodes() const { return impl_->nodes; }
+
+namespace {
+
+int choose_child(AnimTreeRuntime::Impl* im, Object* node);
+
+bool init_runtime(AnimTreeRuntime::Impl* im) {
+    if (im->init_done) return im->init_ok;
+    im->init_done = true;
+    if (!im->component) return false;
+    im->mesh_object = get_object(im->component, "SkeletalMesh");
+    if (!im->mesh_object) return false;
+    if (!ensure_mesh(im->mesh_object, &im->mesh_entry)) {
+        im->world->note_once("animtree: skeletal mesh decode failed: " + im->mesh_entry->error);
+        return false;
+    }
+    im->tree_root = get_object(im->component, "AnimTreeTemplate");
+    if (!im->tree_root) {
+        im->world->note_once("animtree: component has no AnimTreeTemplate");
+        return false;
+    }
+    build_seq_associations(im->component);
+    collect_nodes(im->tree_root, &im->nodes);
+    for (Object* n : im->nodes) {
+        im->kinds[n] = kind_of(n);
+        std::vector<Object*> ch;
+        std::vector<float> w;
+        read_children(n, &ch, &w);
+        im->children[n] = ch;
+        im->base_weights[n] = w;
+        if (im->kinds[n] == Kind::PerBone) im->per_bone[n] = float_array(n, "Child2PerBoneWeight");
+        if (im->kinds[n] == Kind::SkelControl) {
+            im->control_strength[n] = get_float(n, "ControlStrength", 0.0f);
+            im->control_active[n] = false;
+        }
+        if (im->kinds[n] == Kind::Sequence || im->kinds[n] == Kind::Directional) {
+            AnimSequenceState st;
+            st.playing = get_bool(n, "bPlaying", false);
+            st.looping = get_bool(n, "bLooping", false);
+            st.rate = get_float(n, "Rate", 1.0f);
+            st.time = get_float(n, "CurrentTime", 0.0f);
+            im->seq_states[n] = st;
+            im->node_sequence_name[n] = get_name(n, "AnimSeqName");
+        }
+    }
+    // Blend states, in a stable order.
+    for (Object* n : im->nodes) {
+        Kind k = im->kinds[n];
+        size_t count = im->children[n].size();
+        if (count == 0) continue;
+        if (k != Kind::Tree && k != Kind::BlendList && k != Kind::PerBone && k != Kind::Additive &&
+            k != Kind::ScaleRate && k != Kind::Random && k != Kind::Slot)
+            continue;
+        AnimBlendState b;
+        std::vector<float> targets = float_array(n, "TargetWeight");
+        int active = 0;
+        if (targets.size() == count) {
+            active = int(std::max_element(targets.begin(), targets.end()) - targets.begin());
+        } else if (im->base_weights[n].size() == count) {
+            active = int(std::max_element(im->base_weights[n].begin(), im->base_weights[n].end()) -
+                         im->base_weights[n].begin());
+        }
+        b.reset(int(count), active);
+        if (targets.size() == count) {
+            for (size_t i = 0; i < count; ++i) b.weight[i] = targets[i];
+        } else if (im->base_weights[n].size() == count) {
+            for (size_t i = 0; i < count; ++i) b.weight[i] = im->base_weights[n][i];
+        }
+        float blend = get_float(n, "BlendTimes", get_float(n, "BlendTime", 0.2f));
+        if (blend < 0.0f) blend = 0.0f;
+        b.blend_time = blend;
+        im->blends[n] = b;
+        if (k == Kind::Random) {
+            // AliceAnimNodeRandom asks the game for a random idle variant. The
+            // baked active child (AliceW_Idle_Random_1) is a playing, looping
+            // sequence; child 0 is the stopped editor reference pose. The choice
+            // stays fixed so a world run is reproducible.
+            const int active = int(std::max_element(im->base_weights[n].begin(),
+                                                    im->base_weights[n].end()) -
+                                  im->base_weights[n].begin());
+            b.reset(int(count), active);
+            im->blends[n] = b;
+            // AnimNodeRandom starts its chosen child as a looping sequence;
+            // the cooked child may carry the editor's stopped/one-shot state.
+            if (active >= 0 && active < int(count)) {
+                Object* child = im->children[n][size_t(active)];
+                if (child && (im->kinds[child] == Kind::Sequence ||
+                              im->kinds[child] == Kind::Directional)) {
+                    set_bool(child, "bLooping", true);
+                    set_bool(child, "bPlaying", true);
+                }
+            }
+        }
+        if (k == Kind::Additive) {
+            const float w2 = std::max(0.0f, std::min(1.0f, get_float(n, "Child2Weight", 0.0f)));
+            im->blends[n].target = 0;
+            std::fill(im->blends[n].weight.begin(), im->blends[n].weight.end(), 0.0f);
+            im->blends[n].weight[0] = 1.0f - w2;
+            if (count > 1) im->blends[n].weight[1] = w2;
+        }
+    }
+    // Attach the instance to the component and its nodes.
+    if (!im->owner) im->owner = find_owner(*im->world, im->component);
+    if (im->owner) {
+        const Vec3 v = get_vec(im->owner, "Velocity");
+        im->speed = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        int m = int(get_byte(im->owner, "BasicMovementState", 0));
+        if (m == 0 && im->speed > 20.0f)
+            m = get_bool(im->owner, "bIsSprinting")
+                    ? 3
+                    : (get_bool(im->owner, "bIsWalking") ? 1 : 2);
+        im->movement = m;
+    }
+    // Selector nodes start on the child the pawn's state asks for; the cooked
+    // TargetWeight arrays are editor state (they have EyeStaff selected, for
+    // example) and would otherwise fade in a weapon the pawn does not hold.
+    for (Object* n : im->nodes) {
+        Kind k = im->kinds[n];
+        if (k != Kind::BlendList) continue;
+        auto bit = im->blends.find(n);
+        if (bit == im->blends.end()) continue;
+        const int idx = choose_child(im, n);
+        if (idx >= 0) {
+            bit->second.reset(int(bit->second.child_count), idx);
+            bit->second.blend_time = 0.0f;
+            bit->second.blend_left = 0.0f;
+        }
+    }
+    if (im->owner) set_object(im->component, "Owner", im->owner);
+    set_object(im->component, "Animations", im->tree_root);
+    set_object(im->component, "AnimTreeRootNode", im->tree_root);
+    set_bool(im->component, "bAnimTreeInitialised", true);
+    for (Object* n : im->nodes) set_object(n, "SkelComponent", im->component);
+    int controls = 0;
+    for (Object* n : im->nodes)
+        if (im->kinds[n] == Kind::SkelControl) ++controls;
+    if (controls > 0)
+        im->world->note_once("animtree: " + std::to_string(controls) +
+                             " skeleton controls (foot placement, look-at, hand placement, "
+                             "single-bone) need the IK/procedural pass; their rotations are not "
+                             "applied to the pose");
+    im->world->note_once("animtree: the baked Bip01 root translation is kept in the pose; the "
+                         "pawn's physics moves the actor and fake root motion is not applied");
+    im->init_ok = true;
+    return true;
+}
+
+void post_init_tree(AnimTreeRuntime::Impl* im) {
+    if (im->post_init) return;
+    if (!im->owner) return;
+    im->post_init = true;
+    Object* comp = im->component;
+    im->world->event_parms(
+        im->owner, "PostInitAnimTree",
+        [comp](Function* fn, uint8_t* parms) {
+            for (Property* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                if (p->pk == PropKind::Component || p->pk == PropKind::Object)
+                    std::memcpy(parms + p->offset, &comp, sizeof comp);
+            }
+        });
+}
+
+int weapon_type(Object* owner) {
+    Object* weapon = owner ? get_object(owner, "Weapon") : nullptr;
+    if (!weapon || !weapon->cls) return 0;
+    const std::string n = names().str(weapon->cls->name);
+    if (n.find("Vorpal") != std::string::npos) return 1;
+    if (n.find("HobbyHorse") != std::string::npos) return 2;
+    if (n.find("EyeStaff") != std::string::npos || n.find("EyePot") != std::string::npos) return 3;
+    if (n.find("Teapot") != std::string::npos) return 4;
+    return 0;
+}
+
+int choose_child(AnimTreeRuntime::Impl* im, Object* node) {
+    const int count = int(im->children[node].size());
+    if (count <= 0) return -1;
+    const std::string cn = node->cls ? names().str(node->cls->name) : std::string();
+    auto clamp = [&](int v) { return std::max(0, std::min(count - 1, v)); };
+    if (cn.find("BlendByMovement") != std::string::npos) {
+        int idx = clamp(im->movement);
+        // A child with no AnimNode is not a valid target.
+        for (int tries = 0; tries < count; ++tries) {
+            int c = clamp(idx);
+            if (im->children[node][size_t(c)]) return c;
+            idx = idx > 0 ? idx - 1 : 2;
+        }
+        return 0;
+    }
+    if (cn.find("BlendByAliceWeaponType") != std::string::npos)
+        return clamp(weapon_type(im->owner));
+    if (cn.find("BlendByStance") != std::string::npos)
+        return clamp(im->owner ? int(get_byte(im->owner, "PawnStance", 0)) : 0);
+    if (cn.find("IsClockBombCountingDown") != std::string::npos)
+        return get_bool(im->owner, "bClockBombCountingDown") ? 1 : 0;
+    if (cn.find("IsShieldBlocking") != std::string::npos)
+        return get_bool(im->owner, "bBlockingWithShield") ? 1 : 0;
+    if (cn.find("IsInLondon") != std::string::npos)
+        return get_bool(im->owner, "bInLondon") ? 1 : 0;
+    if (cn.find("IsShrunk") != std::string::npos)
+        return get_bool(im->owner, "bShrinkingModeActive") ? 1 : 0;
+    if (cn.find("IsTeapotCharging") != std::string::npos)
+        return get_bool(im->owner, "bDoingTeapotCannonFireSpecialMove") ? 1 : 0;
+    if (cn.find("BlendBySlide") != std::string::npos)
+        return (get_bool(im->owner, "bSlidingToTarget") || get_bool(im->owner, "bSlideJump")) ? 1 : 0;
+    if (cn.find("BlendByFloat") != std::string::npos) return 0;
+    return -1;  // selected by script (SetActiveChild)
+}
+
+void update_selectors(AnimTreeRuntime::Impl* im) {
+    for (Object* n : im->nodes) {
+        Kind k = im->kinds[n];
+        if (k != Kind::BlendList && k != Kind::Random && k != Kind::Slot) continue;
+        auto bit = im->blends.find(n);
+        if (bit == im->blends.end()) continue;
+        AnimBlendState& b = bit->second;
+        if (k == Kind::Random) continue;  // fixed first child
+        if (k == Kind::Slot) {
+            // A dynamic slot returns to its static child when its sequence
+            // ends or stops.
+            if (b.target > 0) {
+                Object* seq = im->children[n][size_t(b.target)];
+                auto st = im->seq_states.find(seq);
+                if (!seq || (st != im->seq_states.end() && !st->second.playing)) {
+                    float out = 0.2f;
+                    b.set_target(0, out);
+                }
+            }
+            continue;
+        }
+        int idx = choose_child(im, n);
+        if (idx < 0) continue;
+        float blend = get_float(n, "BlendTimes", get_float(n, "BlendTime", 0.2f));
+        b.set_target(idx, std::max(0.0f, blend));
+    }
+}
+
+void visit_weights(AnimTreeRuntime::Impl* im, Object* node, float weight, int depth) {
+    if (!node || weight <= kEpsilon || depth > 64) return;
+    auto wit = im->tick_weights.find(node);
+    if (wit != im->tick_weights.end() && wit->second >= weight - 1e-6f) return;
+    im->tick_weights[node] = weight;
+    im->last_weights[node] = std::max(im->last_weights[node], weight);
+    Kind k = im->kinds[node];
+    auto cit = im->children.find(node);
+    if (cit == im->children.end() || cit->second.empty()) return;
+    const std::vector<Object*>& ch = cit->second;
+    switch (k) {
+    case Kind::Tree: {
+        auto bit = im->blends.find(node);
+        for (size_t i = 0; i < ch.size(); ++i) {
+            float w = bit != im->blends.end() ? bit->second.weight_of(int(i)) : (i == 0 ? 1.0f : 0.0f);
+            visit_weights(im, ch[i], weight * w, depth + 1);
+        }
+        break;
+    }
+    case Kind::BlendList:
+    case Kind::Random:
+    case Kind::Slot: {
+        auto bit = im->blends.find(node);
+        if (bit == im->blends.end()) break;
+        if (im->blend_ticked.insert(node).second) bit->second.tick(im->tick_dt);
+        for (size_t i = 0; i < ch.size(); ++i)
+            visit_weights(im, ch[i], weight * bit->second.weight_of(int(i)), depth + 1);
+        break;
+    }
+    case Kind::PerBone:
+    case Kind::Additive:
+    case Kind::ScaleRate:
+        for (size_t i = 0; i < ch.size(); ++i) visit_weights(im, ch[i], weight, depth + 1);
+        break;
+    default:
+        for (size_t i = 0; i < ch.size(); ++i)
+            visit_weights(im, ch[i], weight * (i == 0 ? 1.0f : 0.0f), depth + 1);
+        break;
+    }
+}
+
+void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_object, float from,
+                       float to, float length, bool looping) {
+    ScriptArray* arr = get_array(seq_object, "Notifies");
+    if (!arr || !arr->data) return;
+    Property* p = prop(seq_object, "Notifies");
+    Property* inner = p ? prop_inner(p) : nullptr;
+    Struct* ev = inner ? prop_struct_type(inner) : nullptr;
+    if (!ev) return;
+    const int32_t stride = prop_element_stride(inner);
+    Property* time_prop = ev->find_prop(names().make("Time"));
+    Property* notify_prop = ev->find_prop(names().make("Notify"));
+    if (!time_prop || !notify_prop || stride <= 0) return;
+    auto fire = [&](float t) {
+        for (int32_t i = 0; i < arr->num; ++i) {
+            const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
+            float et = 0.0f;
+            std::memcpy(&et, e + time_prop->offset, 4);
+            if (!(et > t - 1e-6f && et <= t + 1e-6f)) continue;
+            Object* notify = nullptr;
+            std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
+            if (!notify) continue;
+            Object* owner = im->owner;
+            Object* self = node;
+            im->world->event_parms(
+                notify, "Notify",
+                [owner, self](Function* fn, uint8_t* parms) {
+                    for (Property* q : fn->own_props) {
+                        if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm)) continue;
+                        if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
+                        Object* v = names().str(q->name) == "Owner" ? owner : self;
+                        std::memcpy(parms + q->offset, &v, sizeof v);
+                    }
+                });
+        }
+    };
+    if (looping && to < from) {
+        for (int32_t i = 0; i < arr->num; ++i) {
+            const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
+            float et = 0.0f;
+            std::memcpy(&et, e + time_prop->offset, 4);
+            if (et > from - 1e-6f && et <= length + 1e-6f) {
+                Object* notify = nullptr;
+                std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
+                if (!notify) continue;
+                Object* owner = im->owner;
+                Object* self = node;
+                im->world->event_parms(
+                    notify, "Notify",
+                    [owner, self](Function* fn, uint8_t* parms) {
+                        for (Property* q : fn->own_props) {
+                            if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm))
+                                continue;
+                            if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
+                            Object* v = names().str(q->name) == "Owner" ? owner : self;
+                            std::memcpy(parms + q->offset, &v, sizeof v);
+                        }
+                    });
+            }
+        }
+        for (int32_t i = 0; i < arr->num; ++i) {
+            const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
+            float et = 0.0f;
+            std::memcpy(&et, e + time_prop->offset, 4);
+            if (et <= to + 1e-6f) {
+                Object* notify = nullptr;
+                std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
+                if (!notify) continue;
+                Object* owner = im->owner;
+                Object* self = node;
+                im->world->event_parms(
+                    notify, "Notify",
+                    [owner, self](Function* fn, uint8_t* parms) {
+                        for (Property* q : fn->own_props) {
+                            if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm))
+                                continue;
+                            if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
+                            Object* v = names().str(q->name) == "Owner" ? owner : self;
+                            std::memcpy(parms + q->offset, &v, sizeof v);
+                        }
+                    });
+            }
+        }
+        return;
+    }
+    for (int32_t i = 0; i < arr->num; ++i) {
+        const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
+        float et = 0.0f;
+        std::memcpy(&et, e + time_prop->offset, 4);
+        if (!(et > from - 1e-6f && et <= to + 1e-6f)) continue;
+        Object* notify = nullptr;
+        std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
+        if (!notify) continue;
+        Object* owner = im->owner;
+        Object* self = node;
+        im->world->event_parms(
+            notify, "Notify",
+            [owner, self](Function* fn, uint8_t* parms) {
+                for (Property* q : fn->own_props) {
+                    if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm)) continue;
+                    if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
+                    Object* v = names().str(q->name) == "Owner" ? owner : self;
+                    std::memcpy(parms + q->offset, &v, sizeof v);
+                }
+            });
+    }
+    (void)fire;
+}
+
+Object* sequence_for_node(AnimTreeRuntime::Impl* im, Object* node) {
+    Name current = get_name(node, "AnimSeqName");
+    auto nit = im->node_sequence_name.find(node);
+    auto oit = im->node_sequences.find(node);
+    if (oit != im->node_sequences.end() && nit != im->node_sequence_name.end() &&
+        nit->second == current && oit->second)
+        return oit->second;
+    Object* seq = find_sequence_object(im->component, current);
+    im->node_sequence_name[node] = current;
+    im->node_sequences[node] = seq;
+    return seq;
+}
+
+void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
+    for (auto& kv : im->seq_states) {
+        Object* node = kv.first;
+        AnimSequenceState& st = kv.second;
+        auto wit = im->tick_weights.find(node);
+        const float w = wit != im->tick_weights.end() ? wit->second : 0.0f;
+        st.playing = get_bool(node, "bPlaying", st.playing);
+        st.looping = get_bool(node, "bLooping", st.looping);
+        st.rate = get_float(node, "Rate", 1.0f);
+        if (w <= kEpsilon) continue;
+        Object* seq_object = sequence_for_node(im, node);
+        if (!seq_object) continue;
+        SeqEntry* entry = nullptr;
+        if (!ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry)) {
+            if (!im->notes_done)
+                im->world->note_once("animtree: sequence decode failed: " + entry->error);
+            continue;
+        }
+        st.length = entry->seq.length;
+        if (st.length <= 0.0f) continue;
+        const float old = st.time;
+        const bool ended = st.tick(dt, im->global_rate);
+        set_float(node, "CurrentTime", st.time);
+        if (st.playing || ended) {
+            // Notifies crossed this tick (including the wrapped range).
+            dispatch_notifies(im, node, seq_object, old, st.time, st.length, st.looping);
+        }
+        if (ended) {
+            set_bool(node, "bPlaying", false);
+            if (get_bool(node, "bCauseActorAnimEnd")) {
+                Object* owner = im->owner;
+                Object* self = node;
+                const float played = st.length;
+                im->world->event_parms(
+                    owner, "OnAnimEnd",
+                    [self, played](Function* fn, uint8_t* parms) {
+                        for (Property* q : fn->own_props) {
+                            if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm)) continue;
+                            const std::string n = names().str(q->name);
+                            if (q->pk == PropKind::Object || q->pk == PropKind::Component) {
+                                std::memcpy(parms + q->offset, &self, sizeof self);
+                            } else if (q->pk == PropKind::Float) {
+                                float v = n == "ExcessTime" ? 0.0f : played;
+                                std::memcpy(parms + q->offset, &v, 4);
+                            }
+                        }
+                    });
+            }
+        }
+    }
+    im->notes_done = true;
+}
+
+void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* acc, int depth) {
+    if (!node || weight <= kEpsilon || depth > 64) return;
+    Kind k = im->kinds[node];
+    auto cit = im->children.find(node);
+    const std::vector<Object*>* ch = cit != im->children.end() ? &cit->second : nullptr;
+    if (k == Kind::Sequence || k == Kind::Directional) {
+        Object* seq_object = sequence_for_node(im, node);
+        if (!seq_object) return;
+        auto sit = im->seq_states.find(node);
+        if (sit == im->seq_states.end()) return;
+        SeqEntry* entry = nullptr;
+        if (!ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry) || !entry->ok) return;
+        if (entry->tracks_of_bone.empty()) return;  // sequence from an unloaded AnimSet
+        const AnimSequenceState& st = sit->second;
+        const SkelMesh& mesh = im->mesh_entry->mesh;
+        BoneXform x;
+        for (size_t b = 0; b < mesh.bones.size(); ++b) {
+            x = mesh.bones[b].ref;
+            for (int t : entry->tracks_of_bone[b]) {
+                if (size_t(t) >= entry->seq.tracks.size()) continue;
+                sample_track(entry->seq.tracks[size_t(t)], st.time, st.length, st.looping, &x.pos,
+                             &x.rot);
+            }
+            acc->add_bone(b, x.pos, x.rot, weight);
+        }
+        acc->leaves[node] += weight;
+        return;
+    }
+    if (!ch || ch->empty()) return;
+    switch (k) {
+    case Kind::Tree:
+    case Kind::BlendList:
+    case Kind::Random:
+    case Kind::Slot: {
+        auto bit = im->blends.find(node);
+        if (bit == im->blends.end()) {
+            if (!(*ch)[0]) return;
+            eval_pose(im, (*ch)[0], weight, acc, depth + 1);
+            return;
+        }
+        for (size_t i = 0; i < ch->size(); ++i)
+            eval_pose(im, (*ch)[i], weight * bit->second.weight_of(int(i)), acc, depth + 1);
+        break;
+    }
+    case Kind::PerBone: {
+        if (ch->size() < 2) {
+            if (!(*ch)[0]) return;
+            eval_pose(im, (*ch)[0], weight, acc, depth + 1);
+            return;
+        }
+        PoseAcc a;
+        PoseAcc b;
+        a.reset(im->mesh_entry->mesh.bones.size());
+        b.reset(im->mesh_entry->mesh.bones.size());
+        eval_pose(im, (*ch)[0], 1.0f, &a, depth + 1);
+        eval_pose(im, (*ch)[1], 1.0f, &b, depth + 1);
+        const float child2 = std::max(0.0f, std::min(1.0f, get_float(node, "Child2Weight", 0.0f)));
+        auto pit = im->per_bone.find(node);
+        const SkelMesh& mesh = im->mesh_entry->mesh;
+        for (size_t bone = 0; bone < mesh.bones.size(); ++bone) {
+            float per = child2;
+            if (pit != im->per_bone.end() && bone < pit->second.size())
+                per = child2 * pit->second[bone];
+            BoneXform xa = a.bone(bone, mesh.bones[bone].ref);
+            BoneXform xb = b.bone(bone, mesh.bones[bone].ref);
+            BoneXform x;
+            x.pos = Vec3{xa.pos.x + (xb.pos.x - xa.pos.x) * per,
+                         xa.pos.y + (xb.pos.y - xa.pos.y) * per,
+                         xa.pos.z + (xb.pos.z - xa.pos.z) * per};
+            x.rot = quat_slerp(xa.rot, xb.rot, per);
+            acc->add_bone(bone, x.pos, x.rot, weight);
+        }
+        for (const auto& l : a.leaves) acc->leaves[l.first] += l.second * (1.0f - child2) * weight;
+        for (const auto& l : b.leaves) acc->leaves[l.first] += l.second * child2 * weight;
+        break;
+    }
+    case Kind::Additive: {
+        eval_pose(im, (*ch)[0], weight, acc, depth + 1);
+        if (ch->size() > 1) {
+            const float w2 = std::max(0.0f, std::min(1.0f, get_float(node, "Child2Weight", 0.0f)));
+            eval_pose(im, (*ch)[1], weight * w2, acc, depth + 1);
+        }
+        break;
+    }
+    case Kind::ScaleRate:
+    case Kind::Other:
+        if ((*ch)[0]) eval_pose(im, (*ch)[0], weight, acc, depth + 1);
+        break;
+    default:
+        break;
+    }
+}
+
+void build_pose(AnimTreeRuntime::Impl* im) {
+    const SkelMesh& mesh = im->mesh_entry->mesh;
+    PoseAcc acc;
+    acc.reset(mesh.bones.size());
+    if (im->tree_root) eval_pose(im, im->tree_root, 1.0f, &acc, 0);
+    im->local_pose.resize(mesh.bones.size());
+    for (size_t b = 0; b < mesh.bones.size(); ++b) im->local_pose[b] = acc.bone(b, mesh.bones[b].ref);
+    // Normalise the leaf weights for the trace.
+    im->leaves.clear();
+    float total = 0.0f;
+    for (const auto& kv : acc.leaves) total += kv.second;
+    for (const auto& kv : acc.leaves) {
+        if (!kv.first || kv.second <= 1e-6f) continue;
+        AnimLeaf leaf;
+        leaf.sequence = names().str(get_name(kv.first, "AnimSeqName"));
+        leaf.weight = total > 0.0f ? kv.second / total : 0.0f;
+        auto sit = im->seq_states.find(kv.first);
+        if (sit != im->seq_states.end()) {
+            leaf.time = sit->second.time;
+            leaf.length = sit->second.length;
+            leaf.looping = sit->second.looping;
+        }
+        im->leaves.push_back(std::move(leaf));
+    }
+    std::sort(im->leaves.begin(), im->leaves.end(),
+              [](const AnimLeaf& a, const AnimLeaf& b) { return a.weight > b.weight; });
+    im->skinned_valid = false;
+}
+
+void update_owner_state(AnimTreeRuntime::Impl* im) {
+    im->speed = 0.0f;
+    im->movement = 0;
+    im->global_rate = get_float(im->component, "GlobalAnimRateScale", 1.0f);
+    if (im->global_rate <= 0.0f) im->global_rate = 1.0f;
+    Object* owner = im->owner;
+    if (!owner) return;
+    const Vec3 v = get_vec(owner, "Velocity");
+    im->speed = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    int m = int(get_byte(owner, "BasicMovementState", 0));
+    // The player movement states write BasicMovementState, but the entry
+    // transitions of the orphanage run never reach SetPlayerBasicMovementState
+    // before the velocity changes. The native node then falls back to the
+    // pawn's flags: no bIsWalking means a full-speed move (Run); bIsSprinting
+    // is the fourth child.
+    if (m == 0 && im->speed > 20.0f)
+        m = get_bool(owner, "bIsSprinting") ? 3 : (get_bool(owner, "bIsWalking") ? 1 : 2);
+    else if (m >= 1 && m <= 3 && im->speed < 5.0f)
+        m = 0;
+    im->movement = m;
+}
+
+bool skin_pose(AnimTreeRuntime::Impl* im, std::vector<SkelVertex>* out, Vec3* bmin, Vec3* bmax) {
+    const SkelMesh& mesh = im->mesh_entry->mesh;
+    std::vector<BoneXform> world(mesh.bones.size());
+    for (size_t i = 0; i < mesh.bones.size(); ++i) {
+        const BoneXform& l = im->local_pose[i];
+        const int parent = mesh.bones[i].parent;
+        if (parent >= 0 && size_t(parent) < i)
+            world[i] = xform_mul(world[size_t(parent)], l);
+        else
+            world[i] = l;
+    }
+    std::vector<BoneXform> bind;
+    skel_bind_world(mesh, &bind);
+    std::vector<Mat4> skin;
+    skin.reserve(mesh.bones.size());
+    for (size_t i = 0; i < mesh.bones.size(); ++i)
+        skin.push_back(mat4_mul(mat4_from_xform(world[i]), mat4_rigid_inverse(mat4_from_xform(bind[i]))));
+    out->resize(mesh.vertices.size());
+    Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        SkelVertex& v = (*out)[i];
+        skin_vertex(mesh.vertices[i], skin, &v.pos, &v.normal);
+        v.u = mesh.vertices[i].u;
+        v.v = mesh.vertices[i].v;
+        lo.x = std::min(lo.x, v.pos.x); lo.y = std::min(lo.y, v.pos.y); lo.z = std::min(lo.z, v.pos.z);
+        hi.x = std::max(hi.x, v.pos.x); hi.y = std::max(hi.y, v.pos.y); hi.z = std::max(hi.z, v.pos.z);
+    }
+    if (bmin) *bmin = lo;
+    if (bmax) *bmax = hi;
+    return true;
+}
+
+bool compose_component_bones(AnimTreeRuntime::Impl* im, std::vector<BoneXform>* out) {
+    const SkelMesh& mesh = im->mesh_entry->mesh;
+    if (im->local_pose.size() != mesh.bones.size()) return false;
+    out->assign(mesh.bones.size(), BoneXform{});
+    for (size_t i = 0; i < mesh.bones.size(); ++i) {
+        const int parent = mesh.bones[i].parent;
+        if (parent >= 0 && size_t(parent) < i)
+            (*out)[i] = xform_mul((*out)[size_t(parent)], im->local_pose[i]);
+        else
+            (*out)[i] = im->local_pose[i];
+    }
+    return true;
+}
+
+bool find_bone(const SkelMesh& mesh, Name name, int* index) {
+    const std::string n = names().str(name);
+    for (size_t i = 0; i < mesh.bones.size(); ++i)
+        if (mesh.bones[i].name == n) {
+            *index = int(i);
+            return true;
+        }
+    return false;
+}
+
+}  // namespace
+
+bool AnimTreeRuntime::valid() const { return const_cast<AnimTreeRuntime*>(this)->impl_ && init_runtime(impl_); }
+
+const SkelMesh* AnimTreeRuntime::mesh() const {
+    if (!init_runtime(impl_)) return nullptr;
+    return &impl_->mesh_entry->mesh;
+}
+
+void AnimTreeRuntime::tick(float dt) {
+    if (!init_runtime(impl_)) return;
+    post_init_tree(impl_);
+    impl_->tick_dt = dt;
+    impl_->trace_time += dt;
+    ++impl_->frame;
+    update_owner_state(impl_);
+    impl_->tick_weights.clear();
+    impl_->blend_ticked.clear();
+    update_selectors(impl_);
+    if (impl_->tree_root) visit_weights(impl_, impl_->tree_root, 1.0f, 0);
+    advance_sequences(impl_, dt);
+    build_pose(impl_);
+    if (frame_observer()) {
+        const int every = trace_every();
+        if (every <= 0 || impl_->frame == 1 || impl_->frame % every == 0) {
+            AnimFrameTrace t;
+            t.frame = impl_->frame;
+            t.time = impl_->trace_time;
+            t.movement_state = impl_->movement;
+            t.speed = impl_->speed;
+            t.component = impl_->component;
+            t.leaves = impl_->leaves;
+            if (trace_want_pose()) {
+                Vec3 lo, hi;
+                skin_pose(impl_, &t.vertices, &lo, &hi);
+            }
+            frame_observer()(t);
+        }
+    }
+}
+
+Object* AnimTreeRuntime::find_node(Name node_name) const {
+    if (!init_runtime(impl_)) return nullptr;
+    for (Object* n : impl_->nodes)
+        if (get_name(n, "NodeName") == node_name) return n;
+    return nullptr;
+}
+
+Object* AnimTreeRuntime::find_skel_control(Name control_name) const {
+    if (!init_runtime(impl_)) return nullptr;
+    for (Object* n : impl_->nodes) {
+        if (impl_->kinds.at(n) != Kind::SkelControl) continue;
+        if (get_name(n, "ControlName") == control_name) return n;
+    }
+    return nullptr;
+}
+
+Object* AnimTreeRuntime::find_sequence(Name sequence_name) const {
+    return find_sequence_object(impl_->component, sequence_name);
+}
+
+namespace {
+
+AnimSequenceState* seq_state(AnimTreeRuntime::Impl* im, Object* node) {
+    auto it = im->seq_states.find(node);
+    if (it != im->seq_states.end()) return &it->second;
+    return nullptr;
+}
+
+void sync_sequence_length(AnimTreeRuntime::Impl* im, Object* node, AnimSequenceState* st) {
+    Object* seq_object = sequence_for_node(im, node);
+    if (!seq_object) {
+        st->length = 0.0f;
+        return;
+    }
+    SeqEntry* entry = nullptr;
+    if (ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry) && entry->ok)
+        st->length = entry->seq.length;
+}
+
+}  // namespace
+
+bool AnimTreeRuntime::play_anim(Object* node, bool loop, float rate, bool rate_given, float start,
+                                bool start_given) {
+    if (!init_runtime(impl_)) return false;
+    AnimSequenceState* st = seq_state(impl_, node);
+    if (!st) return false;
+    sync_sequence_length(impl_, node, st);
+    st->looping = loop;
+    if (rate_given && rate != 0.0f) st->rate = rate;
+    st->time = start_given ? std::max(0.0f, std::min(start, st->length)) : 0.0f;
+    st->playing = true;
+    set_bool(node, "bLooping", loop);
+    set_bool(node, "bPlaying", true);
+    set_float(node, "Rate", st->rate);
+    set_float(node, "CurrentTime", st->time);
+    return true;
+}
+
+bool AnimTreeRuntime::replay_anim(Object* node) {
+    return play_anim(node, true, 0.0f, false, 0.0f, false);
+}
+
+bool AnimTreeRuntime::stop_anim(Object* node) {
+    AnimSequenceState* st = seq_state(impl_, node);
+    if (!st) return false;
+    st->stop();
+    set_bool(node, "bPlaying", false);
+    set_float(node, "CurrentTime", 0.0f);
+    return true;
+}
+
+bool AnimTreeRuntime::set_anim(Object* node, Name sequence_name) {
+    if (!init_runtime(impl_)) return false;
+    AnimSequenceState* st = seq_state(impl_, node);
+    if (!st) return false;
+    set_name(node, "AnimSeqName", sequence_name);
+    impl_->node_sequence_name[node] = sequence_name;
+    impl_->node_sequences.erase(node);
+    Object* seq_object = find_sequence_object(impl_->component, sequence_name);
+    impl_->node_sequences[node] = seq_object;
+    st->time = 0.0f;
+    st->playing = true;
+    st->length = 0.0f;
+    sync_sequence_length(impl_, node, st);
+    set_bool(node, "bPlaying", true);
+    set_float(node, "CurrentTime", 0.0f);
+    return true;
+}
+
+bool AnimTreeRuntime::set_position(Object* node, float time, bool fire_notifies) {
+    if (!init_runtime(impl_)) return false;
+    AnimSequenceState* st = seq_state(impl_, node);
+    if (!st) return false;
+    sync_sequence_length(impl_, node, st);
+    const float old = st->time;
+    st->set_position(time);
+    set_float(node, "CurrentTime", st->time);
+    if (fire_notifies) {
+        Object* seq_object = sequence_for_node(impl_, node);
+        if (seq_object) dispatch_notifies(impl_, node, seq_object, old, st->time, st->length, st->looping);
+    }
+    return true;
+}
+
+float AnimTreeRuntime::playback_length(Object* node) const {
+    AnimSequenceState* st = seq_state(impl_, node);
+    if (!st) return 0.0f;
+    sync_sequence_length(impl_, node, st);
+    const float rate = st->rate != 0.0f ? std::fabs(st->rate) : 1.0f;
+    return st->length / rate;
+}
+
+float AnimTreeRuntime::normalized_position(Object* node) const {
+    AnimSequenceState* st = seq_state(impl_, node);
+    if (!st) return 0.0f;
+    sync_sequence_length(impl_, node, st);
+    return st->length > 0.0f ? st->time / st->length : 0.0f;
+}
+
+float AnimTreeRuntime::time_left(Object* node) const {
+    AnimSequenceState* st = seq_state(impl_, node);
+    if (!st) return 0.0f;
+    sync_sequence_length(impl_, node, st);
+    return std::max(0.0f, st->length - st->time);
+}
+
+float AnimTreeRuntime::global_play_rate(Object* node) const {
+    AnimSequenceState* st = seq_state(impl_, node);
+    if (!st) return 0.0f;
+    return st->rate * impl_->global_rate;
+}
+
+bool AnimTreeRuntime::set_active_child(Object* node, int child_index, float blend_time) {
+    if (!init_runtime(impl_)) return false;
+    auto it = impl_->blends.find(node);
+    if (it == impl_->blends.end()) return false;
+    it->second.set_target(child_index, blend_time);
+    return true;
+}
+
+float AnimTreeRuntime::play_custom_anim(Object* node, Name anim_name, float rate, float blend_in,
+                                        float blend_out, bool looping, bool override_anim,
+                                        float start) {
+    if (!init_runtime(impl_)) return 0.0f;
+    Object* seq_node = custom_sequence(node);
+    if (!seq_node) {
+        // Find a sequence child (the last child is the custom sequence in the
+        // standard AnimNodeSlot template).
+        auto cit = impl_->children.find(node);
+        if (cit != impl_->children.end())
+            for (Object* c : cit->second)
+                if (c && impl_->kinds[c] == Kind::Sequence) seq_node = c;
+    }
+    if (!seq_node) {
+        impl_->world->note_once("animtree: AnimNodeSlot has no sequence child; custom anim dropped");
+        return 0.0f;
+    }
+    impl_->slot_sequence[node] = seq_node;
+    AnimSequenceState* st = seq_state(impl_, seq_node);
+    if (!st) return 0.0f;
+    if (!override_anim && get_name(seq_node, "AnimSeqName") == anim_name && st->playing)
+        return playback_length(seq_node);
+    set_anim(seq_node, anim_name);
+    sync_sequence_length(impl_, seq_node, st);
+    st->looping = looping;
+    if (rate != 0.0f) st->rate = rate;
+    st->time = std::max(0.0f, std::min(start, st->length));
+    st->playing = true;
+    set_bool(seq_node, "bLooping", looping);
+    set_bool(seq_node, "bPlaying", true);
+    set_float(seq_node, "Rate", st->rate);
+    set_float(seq_node, "CurrentTime", st->time);
+    auto bit = impl_->blends.find(node);
+    if (bit != impl_->blends.end()) {
+        auto cit = impl_->children.find(node);
+        int index = 0;
+        if (cit != impl_->children.end())
+            for (size_t i = 0; i < cit->second.size(); ++i)
+                if (cit->second[i] == seq_node) index = int(i);
+        bit->second.set_target(index, blend_in);
+    }
+    return st->length / (st->rate != 0.0f ? std::fabs(st->rate) : 1.0f);
+}
+
+bool AnimTreeRuntime::stop_custom_anim(Object* node, float blend_out) {
+    if (!init_runtime(impl_)) return false;
+    Object* seq_node = custom_sequence(node);
+    if (seq_node) stop_anim(seq_node);
+    auto bit = impl_->blends.find(node);
+    if (bit != impl_->blends.end()) bit->second.set_target(0, blend_out);
+    return true;
+}
+
+Object* AnimTreeRuntime::custom_sequence(Object* node) const {
+    auto it = impl_->slot_sequence.find(node);
+    if (it != impl_->slot_sequence.end()) return it->second;
+    return nullptr;
+}
+
+Name AnimTreeRuntime::played_animation(Object* node) const {
+    Object* seq = custom_sequence(node);
+    return seq ? get_name(seq, "AnimSeqName") : Name{};
+}
+
+bool AnimTreeRuntime::set_control_active(Object* control, bool active) {
+    if (!init_runtime(impl_)) return false;
+    impl_->control_active[control] = active;
+    set_bool(control, "bSetStrengthFromAnimNode", active);
+    return true;
+}
+
+bool AnimTreeRuntime::set_control_strength(Object* control, float strength, float blend_time) {
+    if (!init_runtime(impl_)) return false;
+    strength = std::max(0.0f, std::min(1.0f, strength));
+    impl_->control_strength[control] = strength;
+    set_float(control, "ControlStrength", strength);
+    set_float(control, "StrengthTarget", strength);
+    set_float(control, "BlendTimeToGo", blend_time);
+    return true;
+}
+
+bool AnimTreeRuntime::component_bones(std::vector<BoneXform>* out) {
+    if (!init_runtime(impl_)) return false;
+    return compose_component_bones(impl_, out);
+}
+
+bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
+                                     Quat* rotation) const {
+    if (!init_runtime(impl_)) return false;
+    int index = -1;
+    if (!find_bone(impl_->mesh_entry->mesh, bone_name, &index)) return false;
+    std::vector<BoneXform> comp;
+    compose_component_bones(impl_, &comp);
+    BoneXform x = comp[size_t(index)];
+    if (space == 0 && impl_->owner) {
+        BoneXform actor;
+        actor.pos = get_vec(impl_->owner, "Location");
+        Rot3 r = Rot3{0, 0, 0};
+        Property* p = prop(impl_->owner, "Rotation");
+        if (p && p->pk == PropKind::Struct && impl_->owner->props)
+            std::memcpy(&r, impl_->owner->props + p->offset, sizeof r);
+        actor.rot = quat_from_rot(r);
+        x = xform_mul(actor, x);
+    } else if (space >= 2) {
+        x = impl_->local_pose[size_t(index)];
+    }
+    if (location) *location = x.pos;
+    if (rotation) *rotation = x.rot;
+    return true;
+}
+
+bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* location,
+                                       Rot3* rotation) const {
+    if (!init_runtime(impl_)) return false;
+    Object* mesh_object = impl_->mesh_object;
+    ScriptArray* arr = get_array(mesh_object, "Sockets");
+    Property* sp = prop(mesh_object, "Sockets");
+    Property* inner = sp ? prop_inner(sp) : nullptr;
+    Struct* ss = inner ? prop_struct_type(inner) : nullptr;
+    if (!arr || !ss) return false;
+    const int32_t stride = prop_element_stride(inner);
+    Property* name_p = ss->find_prop(names().make("SocketName"));
+    Property* bone_p = ss->find_prop(names().make("BoneName"));
+    Property* loc_p = ss->find_prop(names().make("RelativeLocation"));
+    Property* rot_p = ss->find_prop(names().make("RelativeRotation"));
+    if (!name_p || !bone_p || stride <= 0) return false;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
+        Name n;
+        std::memcpy(&n, e + name_p->offset, sizeof n);
+        if (n != socket_name) continue;
+        Name bone;
+        std::memcpy(&bone, e + bone_p->offset, sizeof bone);
+        int index = -1;
+        if (!find_bone(impl_->mesh_entry->mesh, bone, &index)) return false;
+        std::vector<BoneXform> comp;
+        compose_component_bones(impl_, &comp);
+        BoneXform rel;
+        if (loc_p) std::memcpy(&rel.pos, e + loc_p->offset, sizeof rel.pos);
+        Rot3 rr{0, 0, 0};
+        if (rot_p) std::memcpy(&rr, e + rot_p->offset, sizeof rr);
+        rel.rot = quat_from_rot(rr);
+        BoneXform x = xform_mul(comp[size_t(index)], rel);
+        if (space == 0 && impl_->owner) {
+            BoneXform actor;
+            actor.pos = get_vec(impl_->owner, "Location");
+            Rot3 r{0, 0, 0};
+            Property* p = prop(impl_->owner, "Rotation");
+            if (p && p->pk == PropKind::Struct && impl_->owner->props)
+                std::memcpy(&r, impl_->owner->props + p->offset, sizeof r);
+            actor.rot = quat_from_rot(r);
+            x = xform_mul(actor, x);
+        }
+        if (location) *location = x.pos;
+        if (rotation) *rotation = rot_from_quat(x.rot);
+        return true;
+    }
+    return false;
+}
+
+bool AnimTreeRuntime::skinned_vertices(std::vector<SkelVertex>* out, Vec3* bounds_min,
+                                       Vec3* bounds_max) {
+    if (!init_runtime(impl_)) return false;
+    if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) build_pose(impl_);
+    return skin_pose(impl_, out, bounds_min, bounds_max);
+}
+
+// --- registry and world hook ------------------------------------------------
+namespace {
+std::map<Object*, std::unique_ptr<AnimTreeRuntime>>& registry() {
+    static std::map<Object*, std::unique_ptr<AnimTreeRuntime>> r;
+    return r;
+}
+}  // namespace
+
+AnimTreeRuntime* animtree_runtime(World& world, Object* component) {
+    if (!component) return nullptr;
+    auto it = registry().find(component);
+    if (it != registry().end()) return it->second.get();
+    auto p = std::unique_ptr<AnimTreeRuntime>(new AnimTreeRuntime(world, component));
+    AnimTreeRuntime* raw = p.get();
+    registry().emplace(component, std::move(p));
+    return raw;
+}
+
+AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object) {
+    if (!object) return nullptr;
+    if (is_component_object(object)) return animtree_runtime(world, object);
+    if (Object* comp = get_object(object, "SkelComponent")) return animtree_runtime(world, comp);
+    for (auto& kv : registry())
+        for (Object* n : kv.second->nodes())
+            if (n == object) return kv.second.get();
+    if (class_is(object, "Engine.Pawn"))
+        if (Object* mesh = get_object(object, "Mesh")) return animtree_runtime(world, mesh);
+    return nullptr;
+}
+
+void animtree_reset_component(World&, Object* component) {
+    auto it = registry().find(component);
+    if (it != registry().end()) registry().erase(it);
+}
+
+const std::vector<Object*>& animtree_nodes(AnimTreeRuntime& tree) { return tree.nodes(); }
+Object* animtree_find_node(AnimTreeRuntime& tree, Name node_name) { return tree.find_node(node_name); }
+Object* animtree_find_skel_control(AnimTreeRuntime& tree, Name control_name) {
+    return tree.find_skel_control(control_name);
+}
+Object* animtree_find_sequence(AnimTreeRuntime& tree, Name sequence_name) {
+    return tree.find_sequence(sequence_name);
+}
+bool animtree_skinned_vertices(AnimTreeRuntime& tree, std::vector<SkelVertex>* out, Vec3* bmin,
+                               Vec3* bmax) {
+    return tree.skinned_vertices(out, bmin, bmax);
+}
+
+void animtree_set_frame_observer(AnimFrameObserver observer) {
+    frame_observer() = std::move(observer);
+}
+bool animtree_has_frame_observer() { return bool(frame_observer()); }
+std::string animtree_trace_line(const AnimFrameTrace& trace) {
+    char buf[512];
+    const int t_ms = int(trace.time * 1000.0f + 0.5f);
+    const int speed = int(trace.speed * 100.0f + 0.5f);
+    std::snprintf(buf, sizeof buf, "anim f%d t=%dms move=%s speed=%d.%02d leaves:", trace.frame,
+                  t_ms, movement_name(trace.movement_state), speed / 100, speed % 100);
+    std::string out = buf;
+    if (trace.leaves.empty()) out += " none";
+    for (const AnimLeaf& leaf : trace.leaves) {
+        const int w = int(leaf.weight * 1000.0f + 0.5f);
+        const int at = int(leaf.time * 1000.0f + 0.5f);
+        const int len = int(leaf.length * 1000.0f + 0.5f);
+        std::snprintf(buf, sizeof buf, " %s w=%dpm t=%d/%dms%s", leaf.sequence.c_str(), w, at, len,
+                      leaf.looping ? " loop" : "");
+        out += buf;
+    }
+    return out;
+}
+void animtree_set_trace_options(bool want_pose, int every) {
+    trace_want_pose() = want_pose;
+    trace_every() = every;
+}
+
+void animtree_preload(Linker& lk) {
+    AnimCache& c = cache();
+    if (c.preloaded) return;
+    c.preloaded = true;
+    c.lk = &lk;
+    Object* component = lk.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent");
+    if (!component) return;
+    build_seq_associations(component);
+    Object* mesh_object = get_object(component, "SkeletalMesh");
+    MeshEntry* mesh = nullptr;
+    if (mesh_object) ensure_mesh(mesh_object, &mesh);
+    Object* tree = get_object(component, "AnimTreeTemplate");
+    if (!tree) return;
+    std::vector<Object*> nodes;
+    collect_nodes(tree, &nodes);
+    std::set<Object*> seq_objects;
+    auto add_name = [&](Name n) {
+        if (n.none()) return;
+        if (Object* seq = find_sequence_object(component, n)) {
+            seq_objects.insert(seq);
+        }
+    };
+    for (Object* n : nodes) add_name(get_name(n, "AnimSeqName"));
+    for (const char* n : {"AliceW_Idle", "AliceW_Walk", "AliceW_Run", "AliceL_Idle", "AliceL_Walk",
+                          "AliceL_Run", "AliceW_Idle_Random_1", "AliceW_Idle_Random_2",
+                          "AliceW_Idle_Random_3", "AliceW_Idle_Random_4", "AliceW_Idle_Random_5",
+                          "AliceW_Idle_Random_6"})
+        add_name(names().make(n));
+    if (mesh) {
+        for (const auto& kv : c.seq_set) {
+            std::vector<std::string>* bones = nullptr;
+            ensure_set_bones(kv.second, &bones);
+        }
+        for (Object* seq : seq_objects) {
+            SeqEntry* entry = nullptr;
+            ensure_sequence(seq, nullptr, mesh, &entry);
+        }
+    }
+    if (!seq_objects.empty())
+        c.lk = &lk;  // keep the linker for on-demand decodes while it is resident
+}
+
+void animtree_world_tick(World& world, float dt) {
+    if (!cache().lk) return;
+    static Class* pawn_class = nullptr;
+    if (!pawn_class) pawn_class = cache().lk->find_class("Engine.Pawn");
+    std::set<Object*> seen;
+    for (Object* a : world.actors()) {
+        if (!world.is_live(a) || !a->props || !a->cls) continue;
+        if (pawn_class && !a->is_a(pawn_class)) continue;
+        // Only possessed pawns animate; the level also holds archetype
+        // previews with the same component path but no controller.
+        if (!get_object(a, "Controller")) continue;
+        Object* comp = get_object(a, "Mesh");
+        if (!comp || seen.count(comp)) continue;
+        if (!get_object(comp, "AnimTreeTemplate")) continue;
+        seen.insert(comp);
+        AnimTreeRuntime* rt = animtree_runtime(world, comp);
+        if (rt) rt->tick(dt);
+    }
+}
+
+}  // namespace amr
