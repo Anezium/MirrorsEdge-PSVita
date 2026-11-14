@@ -9,6 +9,7 @@
 //     --out DIR        container output        (../amr-data/vita-textures)
 //     --previews DIR   PNG output              (../amr-data/texture-previews)
 //     --cap N          largest kept dimension, 0 keeps every stored mip (512)
+//     --level PKG      level package to convert (repeatable; default L1 pair)
 //     --sample N       previews to write, 0 disables (20)
 //     --list           inventory only, write nothing
 //     --quiet          one summary line per texture is already the default;
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -34,6 +36,7 @@ struct Options {
     std::string tfc = "../mac-run/game/AliceGame/CookedXenon";
     std::string out = "../amr-data/vita-textures";
     std::string previews = "../amr-data/texture-previews";
+    std::vector<std::string> levels;  // empty -> the Chapter1_L1 pair
     int cap = 512;
     int sample = 20;
     bool list_only = false;
@@ -41,8 +44,7 @@ struct Options {
 };
 
 const char* kPackages[] = {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI",
-                           "Kynapse", "AliceGame", "Chapter1_L1_P",
-                           "Chapter1_L1_Doctor_Ins"};
+                           "Kynapse", "AliceGame"};
 
 const char* kPreviewNames[] = {
     "DirectionalMaxComponent0_2", "DirectionalMaxComponent0_25",
@@ -159,6 +161,7 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
         if (a == "--packages") opt.packages = next();
+        else if (a == "--level") opt.levels.push_back(next());
         else if (a == "--tfc") opt.tfc = next();
         else if (a == "--out") opt.out = next();
         else if (a == "--previews") opt.previews = next();
@@ -182,6 +185,17 @@ int main(int argc, char** argv) {
         }
         lk.add_package(std::move(p));
     }
+    if (opt.levels.empty()) opt.levels = {"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
+    std::set<std::string> level_set(opt.levels.begin(), opt.levels.end());
+    for (const std::string& name : opt.levels) {
+        std::string err;
+        auto p = Package::load_file(opt.packages + "/" + name + ".upk", &err);
+        if (!p) {
+            std::fprintf(stderr, "%s: %s\n", name.c_str(), err.c_str());
+            return 1;
+        }
+        lk.add_package(std::move(p));
+    }
     lk.link();
     InstanceStats inst;
     instantiate_all(lk, &inst);
@@ -189,9 +203,7 @@ int main(int argc, char** argv) {
     std::vector<Object*> textures;
     for (Object* o : lk.objects()) {
         if (!o || !o->package || !is_texture_object(o)) continue;
-        if (o->package->name() != "Chapter1_L1_P" &&
-            o->package->name() != "Chapter1_L1_Doctor_Ins")
-            continue;
+        if (!level_set.count(o->package->name())) continue;
         textures.push_back(o);
     }
     std::sort(textures.begin(), textures.end(), [](Object* a, Object* b) {

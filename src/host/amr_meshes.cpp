@@ -44,6 +44,9 @@ struct Options {
     std::string preview = "../amr-data/scene-preview";
     std::string textures = "../amr-data/vita-textures";
     std::string alice_textures = "../amr-data/vita-skel/textures";
+    std::vector<std::string> levels;  // empty -> the Chapter1_L1 pair
+    std::string scene_name = "Chapter1_L1";
+    std::string census;  // optional per-section CSV
     int views = 3;
     int width = 640;
     int height = 360;
@@ -278,6 +281,74 @@ void grow_bounds(Scene* scene, const Vec3& p) {
     scene->bmax.x = std::max(scene->bmax.x, p.x);
     scene->bmax.y = std::max(scene->bmax.y, p.y);
     scene->bmax.z = std::max(scene->bmax.z, p.z);
+}
+
+// --- census: one row per drawn section, before batching --------------------
+struct Box3 {
+    Vec3 min{1e30f, 1e30f, 1e30f};
+    Vec3 max{-1e30f, -1e30f, -1e30f};
+    bool empty() const { return min.x > max.x; }
+};
+
+void box_grow(Box3* b, const Vec3& p) {
+    b->min.x = std::min(b->min.x, p.x);
+    b->min.y = std::min(b->min.y, p.y);
+    b->min.z = std::min(b->min.z, p.z);
+    b->max.x = std::max(b->max.x, p.x);
+    b->max.y = std::max(b->max.y, p.y);
+    b->max.z = std::max(b->max.z, p.z);
+}
+
+Box3 mesh_section_bounds(const RenderMesh& mesh, const RenderSection& section,
+                         const float* matrix, const Vec3& scale) {
+    Box3 box;
+    const uint32_t first = section.first_index;
+    const uint32_t count =
+        std::min<uint32_t>(section.index_count, uint32_t(mesh.indices.size() - first));
+    for (uint32_t i = 0; i + 2 < count; i += 3)
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t vi = mesh.indices[first + i + k];
+            if (vi < mesh.vertices.size())
+                box_grow(&box, transform_point(matrix, scale, mesh.vertices[vi].pos));
+        }
+    return box;
+}
+
+Box3 bsp_draw_bounds(const BspMesh& mesh, const BspDraw& draw) {
+    Box3 box;
+    const uint32_t count =
+        std::min<uint32_t>(draw.index_count, uint32_t(mesh.indices.size() - draw.first_index));
+    for (uint32_t i = draw.first_index; i + 2 < draw.first_index + count; i += 3)
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t vi = mesh.indices[i + k];
+            if (vi < mesh.vertices.size()) box_grow(&box, mesh.vertices[vi].pos);
+        }
+    return box;
+}
+
+const char* blend_name(MaterialBlend blend) {
+    switch (blend) {
+        case MaterialBlend::Masked: return "masked";
+        case MaterialBlend::Translucent: return "translucent";
+        case MaterialBlend::Additive: return "additive";
+        case MaterialBlend::Modulate: return "modulate";
+        default: return "opaque";
+    }
+}
+
+void census_row(std::FILE* f, const char* level, const std::string& owner,
+                const std::string& component, const char* source, const MaterialInfo& info,
+                const std::string& texture, int32_t slot, const Box3& box, uint32_t tris,
+                float cull) {
+    if (!f) return;
+    std::fprintf(f,
+                 "%s,%s,%s,%s,%s,%s,%s,%d,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.1f\n",
+                 level, owner.c_str(), component.c_str(), source, info.name.c_str(),
+                 texture.c_str(), blend_name(info.blend), info.two_sided ? 1 : 0, tris,
+                 box.empty() ? 0.0 : double(box.min.x), box.empty() ? 0.0 : double(box.min.y),
+                 box.empty() ? 0.0 : double(box.min.z), box.empty() ? 0.0 : double(box.max.x),
+                 box.empty() ? 0.0 : double(box.max.y), box.empty() ? 0.0 : double(box.max.z),
+                 slot, double(cull));
 }
 
 struct SlotTable {
@@ -1027,13 +1098,18 @@ int main(int argc, char** argv) {
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-obj") opt.obj = false;
         else if (a == "--no-render") opt.render = false;
+        else if (a == "--level") opt.levels.push_back(next());
+        else if (a == "--scene-name") opt.scene_name = next();
+        else if (a == "--census") opt.census = next();
         else {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
         }
     }
 
-    const std::vector<std::string> levels = {"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
+    const std::vector<std::string> levels =
+        opt.levels.empty() ? std::vector<std::string>{"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"}
+                           : opt.levels;
     const auto t0 = std::chrono::steady_clock::now();
     Linker lk;
     int packages = 0;
@@ -1073,6 +1149,18 @@ int main(int argc, char** argv) {
     std::unordered_map<Object*, RenderMesh> mesh_cache;
     std::unordered_map<Object*, MaterialInfo> material_cache;
     std::unordered_set<Object*> materials_seen;
+    std::FILE* census = nullptr;
+    int census_rows = 0;
+    if (!opt.census.empty()) {
+        census = std::fopen(opt.census.c_str(), "wb");
+        if (!census) {
+            std::fprintf(stderr, "census: cannot write %s\n", opt.census.c_str());
+            return 1;
+        }
+        std::fprintf(census,
+                     "level,owner,component,source,material,texture,blend,two_sided,tris,"
+                     "minx,miny,minz,maxx,maxy,maxz,slot,cull\n");
+    }
 
     auto material_for = [&](Object* material) -> MaterialInfo {
         if (!material) return MaterialInfo();
@@ -1199,10 +1287,16 @@ int main(int argc, char** argv) {
                     stats.bsp_triangles_resolved += int(bd.index_count / 3);
                 }
                 Slot& slot = get_slot(&slots, &scene, info, texture, name, 1);
+                const Box3 box = bsp_draw_bounds(bsp, bd);
+                const uint32_t tris = bd.index_count / 3;
                 if (!add_bsp_draw(&slot, &scene, bsp, bd, 1)) {
                     ++stats.failures["bsp draw"];
                 } else {
                     ++stats.bsp_draws;
+                    census_row(census, o->package ? o->package->name().c_str() : "",
+                               o->path(), "bsp", "bsp", info, texture, slot.material_id, box,
+                               tris, 0.f);
+                    ++census_rows;
                 }
             }
             std::printf("bsp %s: %zu nodes, %zu surfaces, %zu triangles\n",
@@ -1266,11 +1360,22 @@ int main(int argc, char** argv) {
                                       info.name.empty() ? "mesh" : info.name, 0, lightmap);
                 const LightMapBinding* lightmap_entry =
                     lightmap >= 0 ? &component_lightmaps.at(comp) : nullptr;
+                const Box3 box = mesh_section_bounds(mesh, section, m, scale);
+                const uint32_t tris = std::min<uint32_t>(
+                                          section.index_count,
+                                          uint32_t(mesh.indices.size() - section.first_index)) /
+                                      3;
                 if (!add_mesh_section(&slot, &scene, mesh, section, m, scale, 0,
                                       lightmap_entry)) {
                     ++stats.failures["mesh section"];
                 } else {
                     ++stats.sections_drawn;
+                    float cull = prop_float(comp, "CullDistance", 0.f);
+                    if (cull <= 0.f) cull = prop_float(comp, "MaxDrawDistance", 0.f);
+                    census_row(census, comp->package ? comp->package->name().c_str() : "",
+                               o->path(), comp->path(), "mesh", info, texture,
+                               slot.material_id, box, tris, cull);
+                    ++census_rows;
                 }
             }
         }
@@ -1332,11 +1437,22 @@ int main(int argc, char** argv) {
                                   info.name.empty() ? "mesh" : info.name, 0, lightmap, binding);
             const LightMapBinding* lightmap_entry =
                 lightmap >= 0 ? &component_lightmaps.at(o) : nullptr;
+            const Box3 box = mesh_section_bounds(mesh, section, matrix, scale);
+            const uint32_t tris = std::min<uint32_t>(
+                                      section.index_count,
+                                      uint32_t(mesh.indices.size() - section.first_index)) /
+                                  3;
             if (!add_mesh_section(&slot, &scene, mesh, section, matrix, scale, 0,
                                   lightmap_entry)) {
                 ++stats.failures["mesh section"];
             } else {
                 ++stats.sections_drawn;
+                float cull = prop_float(o, "CullDistance", 0.f);
+                if (cull <= 0.f) cull = prop_float(o, "MaxDrawDistance", 0.f);
+                census_row(census, o->package ? o->package->name().c_str() : "",
+                           o->outer ? o->outer->path() : std::string(), o->path(), "mesh", info,
+                           texture, slot.material_id, box, tris, cull);
+                ++census_rows;
             }
         }
     }
@@ -1362,12 +1478,22 @@ int main(int argc, char** argv) {
 
     std::error_code ec;
     std::filesystem::create_directories(opt.scene, ec);
-    const std::string scene_path = opt.scene + "/Chapter1_L1.vsc";
+    const std::string scene_path = opt.scene + "/" + opt.scene_name + ".vsc";
     std::string err;
     if (!write_scene_file(&scene, scene_path, &err)) {
         std::fprintf(stderr, "scene: %s\n", err.c_str());
         return 1;
     }
+    if (census) {
+        std::fclose(census);
+        std::printf("census: %d section rows -> %s\n", census_rows, opt.census.c_str());
+    }
+    int cull_volumes = 0;
+    for (Object* o : lk.objects())
+        if (o && o->package && level_set.count(o->package->name()) &&
+            class_named(o, "CullDistanceVolume"))
+            ++cull_volumes;
+    std::printf("cull distance volumes in the level set: %d\n", cull_volumes);
 
     std::printf("\nscene: %zu vertices, %zu indices, %zu triangles, %zu draws, %zu materials, "
                 "%zu lightmaps, %zu textures, %zu bytes\n",
