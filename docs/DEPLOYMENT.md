@@ -1,0 +1,212 @@
+# Offline data staging and preflight
+
+This document covers the host-only pack that has to exist before an AMR Vita
+run can be treated as a data-complete test. It does not install anything and
+does not assert anything about the current remote tree. Receiver/app launch,
+deployment restore and any device action remain out of scope.
+
+The tool is `tools/amr_stage_pack.py`; `tools/stage_vita_data.sh` is the
+compatibility wrapper. Both create files only. Neither deletes, contacts a
+device or writes an automatic installer.
+
+## What the app actually reads
+
+| Vita path | Reader | Dependency shape |
+| --- | --- | --- |
+| `ux0:data/amr/packages.txt` | `src/vita/main.cpp` (`kListPath`) | one startup package name per line, no `.upk` |
+| `ux0:data/amr/packages/*.upk` | `PackageFile::open` through the scenario/streamer | UE3 v690, uncompressed, header tag `0x9E2A83C1` |
+| `ux0:data/amr/Coalesced_INT.bin` | `src/core/config.cpp` | Xbox 360 coalesced container, big-endian counts, FStrings |
+| `ux0:data/amr/run.cfg` | `src/core/scenario.cpp` | ticks/input/every/dt/start/mode |
+| `ux0:data/amr/Chapter1_L1.vsc` | `src/vita/scene_file.cpp` | VSC1 v3 with the bounded binding table |
+| `ux0:data/amr/vita-textures/*.vtex` | `src/vita/render.cpp` | VTX1 containers named by the scene texture table |
+| `ux0:data/amr/alice/alice.vsk` | `src/vita/alice_file.cpp` | VSK1 body mesh |
+| `ux0:data/amr/alice/alice_{idle,run}.van` | `src/vita/game_app.cpp` | VAN1 animations loaded at gameplay startup |
+| `ux0:data/amr/alice/alice_{skirt,bow,ribbon}.vsk` | `src/vita/game_app.cpp` | VSK1 outfit meshes |
+| `ux0:data/amr/alice/textures/*.vtex` | `src/vita/game_app.cpp` | VTX1 textures named by the VSK1 files |
+| `ux0:data/amr/vita-audio/audio-manifest.txt` + `files/*` | `src/core/audio_runtime.cpp` | tab-separated wave rows and their payloads |
+| `ux0:app/AMRV00001/shaders/*.gxp` | `src/vita/render.cpp` | five GXP programs; `ux0:data/amr/shaders` is only a fallback |
+
+The staged pack has two destinations because the app reads two roots:
+
+```
+<pack-root>/data/amr/...          -> ux0:data/amr/...
+<pack-root>/app/shaders/*.gxp     -> ux0:app/AMRV00001/shaders/*.gxp
+<pack-root>/manifest.json         host only
+<pack-root>/deployment-plan.json  host only, written after preflight passes
+```
+
+## Required inventory
+
+Packages, from the startup list in `src/vita/main.cpp`, the 15 checkpoint flags
+in `src/core/checkpoint.cpp`, and the `PlayerStart` path:
+
+* 9 startup packages: Core, Engine, GameFramework, IpDrv, GFxUI, Kynapse,
+  AliceGame, Chapter1_L1_P, Chapter1_L1_Doctor_Ins.
+* 14 additional checkpoint streamed packages, including
+  `Chapter1_L1_LSP_Pubs` (the checkpoint save loads it even though no volume
+  covers the checkpoint).
+* `Chapter1_L1_Doctor_Office` for the legacy `PlayerStart` start.
+
+That is 24 package files. They are the union, not every `.upk` in
+`../amr-data/packages`; `--all-packages` opts into the rest explicitly.
+
+Other required inputs, each read through the format the runtime uses:
+
+* the coalesced config from `../amr-data/Coalesced_INT.bin` (falling back to
+  the extracted Mac tree), and generated `packages.txt`/`run.cfg`;
+* `Chapter1_L1.vsc` VSC1 **version 3** with exactly one binding whose actor is
+  `Chapter1_L1_Doctor_Ins.TheWorld.PersistentLevel.InterpActor_0`, component
+  `...InterpActor_0.StaticMeshComponent_1`, level
+  `Chapter1_L1_Doctor_Ins.TheWorld.PersistentLevel`. A v1/v2 scene is readable
+  by the old renderer but has no runtime door binding, so it is not accepted;
+* every texture named in the scene's texture table (60 in the current
+  conversion, 47 DXT1 + 13 DXT5, 4,530,176 base-level bytes);
+* Alice body + idle/run animations + three outfit meshes, plus every texture
+  named by those VSK1 files (4 unique textures currently; the unreferenced
+  `Noise_Clouds_A.vtex` in the source folder is not copied just because it is
+  present);
+* every payload row in `audio-manifest.txt` (976 files / 30,836,477 B in the
+  current conversion), not the whole source directory;
+* the five GXP shaders `tex_v`, `tex_f`, `tex_lit_v`, `tex_lit_f`, `tex_vc_v`
+  for the app destination.
+
+`alice_walk.van`, `audio-cues.txt` and `audio-requests.txt` are diagnostic-only:
+the first-level game mode does not read them. If they are absent from the
+source, the pack records an explicit omission. Preflight rejects that omission
+unless `--allow-diagnostic-omissions` is passed, and the resulting status is
+`ready-with-diagnostic-omissions`, never plain `ready`.
+
+## Generating the inputs
+
+Data conversions are not owned by this tool. The existing converters write the
+paths above:
+
+```
+./build/host-ar/amr_meshes --packages ../amr-data/packages \
+    --scene ../amr-data/vita-scene-an --textures ../amr-data/vita-textures \
+    --alice-textures ../amr-data/vita-skel/textures --no-obj
+./build/host-ar/amr_textures --packages ../amr-data/packages \
+    --tfc ../mac-run/game/AliceGame/CookedXenon --out ../amr-data/vita-textures
+./build/host-ar/amr_skel --packages ../amr-data/packages \
+    --vita ../amr-data/vita-skel --textures ../amr-data/vita-textures
+./build/host-ar/amr_alice_assets --packages ../amr-data/packages \
+    --tfc ../mac-run/game/AliceGame/CookedXenon --skel ../amr-data/vita-skel
+./build/host-ar/amr_audio --packages ../amr-data/packages \
+    --out ../amr-data/vita-audio --convert --format auto
+```
+
+Package extraction uses `tools/amr_unpack.py` and the user's own cooked files;
+see `docs/SCENE.md`, `docs/SKELETAL.md`, `docs/AUDIO.md` and `docs/VITA_BUILD.md`
+for converter details. Game data stays under `../amr-data/` and is never
+committed.
+
+## Stage
+
+Default inputs are relative to this checkout. Explicit paths are accepted.
+
+```
+python3 tools/amr_stage_pack.py stage --out build/host-ar/pack
+python3 tools/amr_stage_pack.py verify --pack build/host-ar/pack
+```
+
+`stage` refuses a non-empty output directory (use a fresh one), copies the
+bounded set, writes `manifest.json`, and runs the same preflight in-process. It
+writes `deployment-plan.json` only when that preflight passes; a failed stage is
+never reported as ready.
+
+Compatibility wrapper:
+
+```
+tools/stage_vita_data.sh [destination] [tool options...]
+```
+
+The default destination is still `../amr-data/vita-stage/data/amr`, and a
+destination ending in `/data/amr` is treated as that data root, so existing
+default invocations keep the same `data/amr` layout while the tool adds the
+`app/shaders` destination beside it. A custom path that does not end in
+`/data/amr` is now a pack root, so its data lands under `<path>/data/amr`; this
+is the one migration difference from the old copy-only script. The old script
+copied every package; the new default stages the 24 identified packages (use
+`--all-packages` to restore the unbounded copy).
+
+## Manifest and preflight checks
+
+`manifest.json` contains:
+
+* source revision (`git` HEAD or explicit `--revision`), revision source and
+  tracked-worktree dirty state;
+* the configuration block (startup list, checkpoint/legacy level lists,
+  persistent map, required VSC version/binding, remote roots) and a SHA256
+  `config_id` over that block (excluding `config_id` itself);
+* an identity block: package version/licensee/engine/cooker, coalesced
+  file/section/key counts, scene version/counts/binding, texture formats and
+  base bytes, Alice mesh/animation identities, audio wave/payload counts and
+  codecs, shader stages;
+* one entry per staged file with pack-relative path, destination, role,
+  required/diagnostic flag, source label, size, SHA256 and format record;
+* `missing`, `omissions`, `stage_errors`, `pack_id` (over sorted entry
+  path+hash).
+
+`verify` recomputes every hash and parses the staged bytes; it does not trust
+the manifest's identity records. It fails on:
+
+* missing required packages (including `LSP_Pubs`), config/scene/textures,
+  Alice body/animations/outfits/textures, audio manifest/payloads or shaders;
+* malformed manifest JSON/schema, duplicate paths, invalid hashes, unknown
+  roles, undeclared files, or a plan that uploads the wrong set;
+* absolute, `..`, backslash, drive-letter or symlink-escaping paths;
+* a scene that is not VSC1 v3, has no binding, or whose actor/component/level
+  does not match the configured ids;
+* a scene texture table that differs from the staged `scene.texture` set or a
+  VSK texture reference without its `.vtex`;
+* an audio manifest row whose payload is missing or has a different size, a
+  duplicate wave id, or a payload path that escapes the audio directory;
+* a `packages.txt` startup list or `run.cfg` start mode that differs from the
+  configuration, or a package source id whose basename does not match the
+  staged package;
+* `--expect-source-revision`/`--expect-config-id` mismatches.
+
+The previous 2026-11-14 console data inventory cannot pass: its package set
+omitted `LSP_Pubs`, its `alice/` directory lacked the three outfit meshes, and
+there was no `vita-audio` directory. Preflight reports each as a required
+missing dependency before any readiness claim.
+
+## Deployment plan
+
+`deployment-plan.json` lists exactly the manifest files, their remote paths,
+sizes and hashes; eight required remote directories; six upload batches
+(packages, config/scene, textures, alice, audio, shaders); and twelve bounded
+readback samples. Its fixed fields are:
+
+```
+"remote_state": "unknown"
+"asserts_remote_state": false
+"device_actions": []
+"mkdir": {"assumed": false, "support": "unknown", ...}
+```
+
+The current FTP server's `MKD` support is unknown and is never assumed. The
+plan is not an installer.
+
+Exact later read-back checklist for the coordinator:
+
+1. `LIST` each of `ux0:/data/amr`, `packages`, `vita-textures`, `alice`,
+   `alice/textures`, `vita-audio`, `vita-audio/files` and
+   `ux0:/app/AMRV00001/shaders`. Create any missing directory only after
+   confirming `MKD` is accepted, then `LIST` it again.
+2. Upload exactly the plan files, in the six batches; delete and replace
+   nothing else.
+3. `LIST` each directory again and compare the remote names and sizes with the
+   plan totals. A listing alone is not a content check.
+4. `RETR` the twelve `readback_samples`, compute SHA256 locally and compare
+   with the plan. Record the listings, sample hashes, server and time.
+5. Keep the plan at `remote_state: unknown` until that receipt exists. A host
+   pack cannot declare the remote tree valid.
+
+## Scope and ownership
+
+Host-only: no console, FTP, companion, USB or emulator action is part of this
+tool, and this document makes no hardware claim. The app launch/receiver/
+restore path is separate. Existing `docs/VITA_BUILD.md` still describes the
+older copy-only stage script; this document supersedes its staging section for
+data completeness.
