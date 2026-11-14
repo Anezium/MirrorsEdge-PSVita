@@ -62,7 +62,8 @@ if(AMR_VITA)
   # properties, config, VM, natives and world, plus the M3 GXM scene renderer.
   include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
   add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp
-    src/vita/scene_file.cpp src/vita/camera.cpp)
+    src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
+    src/vita/game_app.cpp)
   target_link_libraries(amr_vita amr_core
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub m)
@@ -99,6 +100,10 @@ else()
   target_link_libraries(amr_meshes amr_core)
   add_executable(amr_skel src/host/amr_skel.cpp)
   target_link_libraries(amr_skel amr_core)
+  add_executable(amr_alice_assets src/vita/alice_assets.cpp src/vita/alice_file.cpp)
+  target_link_libraries(amr_alice_assets amr_core)
+  add_executable(amr_game_probe src/vita/game_camera_probe.cpp src/vita/camera.cpp)
+  target_link_libraries(amr_game_probe amr_core)
 
   enable_testing()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp
