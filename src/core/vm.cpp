@@ -17,14 +17,62 @@ constexpr size_t kStackBytes = 1u << 20;
 constexpr int32_t P = int32_t(sizeof(void*));
 
 // RAII temporary for a property value (zeroed, destroyed on scope exit).
+// Values up to 64 bytes (the common int/float/name/vector/rotator cases) stay
+// on the stack; only larger structs and strings touch the allocator.
 struct Temp {
     Property* p;
+    uint8_t small[64];
     std::vector<uint8_t> buf;
-    Temp(Property* prop, int32_t bytes) : p(prop), buf(size_t(std::max(bytes, 16)), 0) {}
-    ~Temp() {
-        if (p) prop_destroy(p, buf.data());
+    uint8_t* ptr = small;
+    Temp(Property* prop, int32_t bytes) : p(prop) {
+        const size_t need = size_t(std::max(bytes, 16));
+        if (need <= sizeof small) {
+            std::memset(small, 0, need);
+        } else {
+            buf.assign(need, 0);
+            ptr = buf.data();
+        }
     }
-    uint8_t* data() { return buf.data(); }
+    ~Temp() {
+        if (p) prop_destroy(p, ptr);
+    }
+    uint8_t* data() { return ptr; }
+};
+
+// A parameter block sized once; small blocks stay inline, as in World::event.
+struct SmallBuf {
+    uint8_t small[256];
+    std::vector<uint8_t> heap;
+    uint8_t* data = small;
+    explicit SmallBuf(int32_t bytes) {
+        const size_t need = size_t(std::max(bytes, 16));
+        if (need <= sizeof small) {
+            std::memset(small, 0, need);
+        } else {
+            heap.assign(need, 0);
+            data = heap.data();
+        }
+    }
+};
+
+// Out-parameter list for one call: the first 16 entries live in the frame,
+// only a function with more out parameters allocates.
+struct OutList {
+    OutParm small[16];
+    std::vector<OutParm> heap;
+    OutParm* data = small;
+    size_t n = 0;
+    explicit OutList(size_t capacity) {
+        if (capacity > 16) {
+            heap.resize(capacity);
+            data = heap.data();
+        }
+    }
+    void push(Property* p, uint8_t* addr) { data[n++] = OutParm{p, addr, nullptr}; }
+    OutParm* head() {
+        for (size_t i = 0; i + 1 < n; ++i) data[i].next = &data[i + 1];
+        return n ? data : nullptr;
+    }
 };
 
 struct StrTemp {
@@ -201,7 +249,24 @@ void Vm::finish(Frame& f) {
 }
 
 // --- object helpers -----------------------------------------------------------
-StateFrame& Vm::state_of(Object* o) { return states_[o]; }
+// The map keeps state only for objects that ever entered one; the one-entry
+// cache turns the repeated lookups of an actor's tick into a pointer compare.
+StateFrame* Vm::state_frame_of(const Object* o) const {
+    if (o == state_cache_obj_) return state_cache_frame_;
+    auto it = states_.find(o);
+    StateFrame* sf = it == states_.end() ? nullptr : &it->second;
+    state_cache_obj_ = o;
+    state_cache_frame_ = sf;
+    return sf;
+}
+
+StateFrame& Vm::state_of(Object* o) {
+    if (StateFrame* sf = state_frame_of(o)) return *sf;
+    auto r = states_.emplace(o, StateFrame{});
+    state_cache_obj_ = o;
+    state_cache_frame_ = &r.first->second;
+    return r.first->second;
+}
 
 Object* Vm::new_object(Class* cls, Object* outer, Name name) {
     if (!cls || !cls->linked || cls->intrinsic) fail(nullptr, "cannot instantiate class");
@@ -221,18 +286,27 @@ Object* Vm::new_object(Class* cls, Object* outer, Name name) {
 
 Function* Vm::find_function(Object* self, Name name, bool global_only) const {
     if (!self || !self->cls) return nullptr;
+    const State* state = nullptr;
     if (!global_only) {
-        auto it = states_.find(self);
-        if (it != states_.end() && it->second.state && it->second.state != self->cls) {
-            for (Struct* s = it->second.state; s; s = s->super) {
-                if (s->kind != ObjKind::State) break;
-                auto* st = static_cast<State*>(s);
-                auto f = st->funcs.find(name_key(name));
-                if (f != st->funcs.end()) return f->second;
-            }
-        }
+        const StateFrame* sf = state_frame_of(self);
+        if (sf && sf->state && sf->state != self->cls) state = sf->state;
     }
-    return lk_.find_function(self->cls, name);
+    const uint64_t key = name_key(name);
+    FunctionCache& e = function_cache_[size_t((reinterpret_cast<uintptr_t>(self->cls) >> 4) ^
+                                             (reinterpret_cast<uintptr_t>(state) >> 4) ^ key) &
+                                        (kFunctionCacheSize - 1)];
+    if (e.cls == self->cls && e.state == state && e.name == key) return e.fn;
+    Function* fn = nullptr;
+    for (const Struct* s = state; s && s->kind == ObjKind::State; s = s->super) {
+        auto f = static_cast<const State*>(s)->funcs.find(key);
+        if (f != static_cast<const State*>(s)->funcs.end()) { fn = f->second; break; }
+    }
+    if (!fn) fn = lk_.find_function(self->cls, name);
+    e.cls = self->cls;
+    e.state = state;
+    e.name = key;
+    e.fn = fn;
+    return fn;
 }
 
 namespace {
@@ -407,16 +481,15 @@ void Vm::pop_state(Object* self, bool pop_all) {
 // new latent action, Stop, the end of the code, or a state/label change (at
 // most 4 re-syncs per call, as UE3).
 void Vm::process_state(Object* self, float dt) {
-    auto it = states_.find(self);
-    if (it == states_.end()) return;
-    StateFrame& sf = it->second;
+    StateFrame* frame = state_frame_of(self);
+    if (!frame) return;
+    StateFrame& sf = *frame;
     if (!sf.node || sf.code_offset < 0) return;
     if (sf.latent) {
         if (!sf.latent(dt)) return;
         sf.latent = nullptr;
     }
     int resyncs = 0;
-    uint8_t scratch[1024];
     for (int guard = 0; guard < 1000000; ++guard) {
         if (sf.latent || !sf.node || sf.code_offset < 0) return;
         Frame f;
@@ -425,16 +498,15 @@ void Vm::process_state(Object* self, float dt) {
         f.code = sf.node->script.data();
         f.code_size = int32_t(sf.node->script.size());
         f.ip = sf.code_offset;
-        f.locals = scratch;  // no state locals in this game (no EX_StateVariable)
+        f.locals = state_scratch_;  // no state locals in this game (no EX_StateVariable)
         if (f.ip >= f.code_size) { sf.code_offset = -1; return; }
         const uint8_t t = f.code[f.ip];
         if (t == EX_EndOfScript || t == EX_Return) { sf.code_offset = -1; return; }
         const uint32_t e = sf.epoch;
-        std::memset(scratch, 0, sizeof scratch);
         Frame* saved = state_frame_;
         state_frame_ = &f;
         try {
-            step(f, self, scratch);
+            step(f, self, discard_);
         } catch (...) {
             state_frame_ = saved;
             throw;
@@ -463,12 +535,11 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
         f.node = fn;
         f.object = self;
         f.locals = parms;
-        std::vector<OutParm> nouts;
+        OutList nouts(fn->own_props.size());
         for (Property* p : fn->own_props)
             if ((p->prop_flags & CPF_Parm) && (p->prop_flags & CPF_OutParm) && !(p->prop_flags & CPF_ReturnParm))
-                nouts.push_back({p, parms + p->offset, nullptr});
-        for (size_t i = 0; i + 1 < nouts.size(); ++i) nouts[i].next = &nouts[i + 1];
-        f.out_parms = nouts.empty() ? nullptr : &nouts[0];
+                nouts.push(p, parms + p->offset);
+        f.out_parms = nouts.head();
         if (!fn->script.empty()) {
             // UE3 runs natives from ProcessEvent over their EX_NativeParm body.
             f.code = fn->script.data();
@@ -488,12 +559,11 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
     f.code_size = int32_t(fn->script.size());
     f.locals = parms;
     // Out parameters of an event write into the caller's buffer itself.
-    std::vector<OutParm> outs;
+    OutList outs(fn->own_props.size());
     for (Property* p : fn->own_props)
         if ((p->prop_flags & CPF_Parm) && (p->prop_flags & CPF_OutParm) && !(p->prop_flags & CPF_ReturnParm))
-            outs.push_back({p, parms + p->offset, nullptr});
-    for (size_t i = 0; i + 1 < outs.size(); ++i) outs[i].next = &outs[i + 1];
-    f.out_parms = outs.empty() ? nullptr : &outs[0];
+            outs.push(p, parms + p->offset);
+    f.out_parms = outs.head();
     // Optional parameters given by host code count as passed; skip their
     // default-value prologue.
     while (f.ip < f.code_size && f.code[f.ip] == EX_DefaultParmValue) {
@@ -556,8 +626,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
     nf.code_size = int32_t(fn->script.size());
     nf.locals = locals;
     nf.prev = &caller;
-    std::vector<OutParm> outs;
-    outs.reserve(fn->own_props.size());
+    OutList outs(fn->own_props.size());
     size_t pi = 0;
     auto next_parm = [&]() -> Property* {
         while (pi < fn->own_props.size()) {
@@ -581,7 +650,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
                 // GPropAddr may be null for skipped optional out parms: use the local slot.
                 cur = prop_addr ? prop_addr : locals + p->offset;
                 if (!prop_addr) prop_copy(p, locals + p->offset, t.data());
-                outs.push_back({p, cur, nullptr});
+                outs.push(p, cur);
             } else {
                 cur = locals + p->offset;
                 step(caller, caller.object, cur);
@@ -599,12 +668,11 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
         // Optional parameters not written at all in the call.
         for (p = next_parm(); p && (p->prop_flags & CPF_OptionalParm); p = next_parm()) {
             if (p->prop_flags & CPF_ReturnParm) break;
-            if (p->prop_flags & CPF_OutParm) outs.push_back({p, locals + p->offset, nullptr});
+            if (p->prop_flags & CPF_OutParm) outs.push(p, locals + p->offset);
             skipped_optional_ = true;
             step(nf, self, locals + p->offset);
         }
-        for (size_t i = 0; i + 1 < outs.size(); ++i) outs[i].next = &outs[i + 1];
-        nf.out_parms = outs.empty() ? nullptr : &outs[0];
+        nf.out_parms = outs.head();
         // Local structs with defaults.
         if (fn->func_flags & FUNC_HasDefaults) {
             for (Property* lp : fn->own_props) {
@@ -630,30 +698,30 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
     for (Property* lp : fn->own_props) {
         if ((lp->prop_flags & CPF_OutParm) && !(lp->prop_flags & CPF_OptionalParm)) continue;
         if (lp->prop_flags & CPF_ReturnParm) continue;
-        prop_destroy(lp, locals + lp->offset);
+        if (prop_owns_memory(lp)) prop_destroy(lp, locals + lp->offset);
     }
     free_locals(locals, fn->props_size);
     skipped_optional_ = false;
 }
 
 void Vm::process_internal(Frame& f, uint8_t* result) {
-    uint8_t scratch[1024];
-    std::memset(scratch, 0, sizeof scratch);
     while (f.ip < f.code_size) {
         uint8_t t = f.code[f.ip];
         if (t == EX_Return) {
             ++f.ip;
-            if (result) step(f, f.object, result);
-            else {
-                Temp r(static_cast<Function*>(f.node)->return_prop, 1024);
-                if (!r.p) r.buf.assign(1024, 0);
-                step(f, f.object, r.data());
+            if (result) {
+                step(f, f.object, result);
+            } else {
+                Property* rp = static_cast<Function*>(f.node)->return_prop;
+                std::memset(discard_, 0, rp ? size_t(rp->size()) : 16);
+                step(f, f.object, discard_);
+                if (rp) prop_destroy(rp, discard_);
             }
             return;
         }
         if (t == EX_EndOfScript) return;
         if (t == EX_EndFunctionParms) fail(&f, "stray EX_EndFunctionParms at statement level");
-        step(f, f.object, scratch);
+        step(f, f.object, discard_);
     }
 }
 
@@ -685,6 +753,31 @@ void Vm::zero_result(Property* p, uint8_t kind, uint8_t* result) {
     std::memset(result, 0, size_t(n));
 }
 
+namespace {
+// Copies a variable's value into an expression result. Scalars (the common
+// int, float, name and object reads) are a memcpy; only bool bitfields,
+// strings, arrays, structs and delegates need the full copy.
+inline void copy_var(const Property* p, uint8_t* dst, const uint8_t* src) {
+    if (p->array_dim <= 1) {
+        switch (p->pk) {
+        case PropKind::Byte:
+        case PropKind::Int:
+        case PropKind::Float:
+        case PropKind::Name:
+        case PropKind::Object:
+        case PropKind::Class:
+        case PropKind::Component:
+        case PropKind::Map:
+            std::memcpy(dst, src, size_t(p->elem_size));
+            return;
+        default:
+            break;
+        }
+    }
+    prop_copy(p, dst, src);
+}
+}  // namespace
+
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     if (f.ip >= f.code_size) fail(&f, "ran past the end of the code");
     ++stats_.steps;
@@ -714,7 +807,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         prop = p;
         prop_addr = f.locals + p->offset;
         prop_object = nullptr;
-        if (result) prop_copy(p, result, prop_addr);
+        if (result) copy_var(p, result, prop_addr);
         return;
     }
     case EX_InstanceVariable: {
@@ -723,7 +816,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         prop = p;
         prop_addr = ctx->props + p->offset;
         prop_object = ctx;
-        if (result) prop_copy(p, result, prop_addr);
+        if (result) copy_var(p, result, prop_addr);
         return;
     }
     case EX_DefaultVariable: {
@@ -736,7 +829,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         prop = p;
         prop_addr = d->props + p->offset;
         prop_object = nullptr;
-        if (result) prop_copy(p, result, prop_addr);
+        if (result) copy_var(p, result, prop_addr);
         return;
     }
     case EX_LocalOutVariable: {
@@ -746,7 +839,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         prop = p;
         prop_addr = o ? o->addr : f.locals + p->offset;
         prop_object = nullptr;
-        if (result) prop_copy(p, result, prop_addr);
+        if (result) copy_var(p, result, prop_addr);
         return;
     }
     case EX_StateVariable: fail(&f, "EX_StateVariable is not implemented");
@@ -1075,15 +1168,14 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         ++f.ip;  // struct will be modified (replication only)
         if (!st || st->kind != ObjKind::ScriptStruct) fail(&f, "struct member of a non-struct");
         auto* ss = static_cast<Struct*>(st);
-        std::vector<uint8_t> buffer;
-        if (copy) buffer.assign(size_t(std::max(ss->props_size, 16)), 0);
+        SmallBuf buffer(copy ? ss->props_size : 16);
         prop_addr = nullptr;
-        step(f, ctx, copy ? buffer.data() : nullptr);
+        step(f, ctx, copy ? buffer.data : nullptr);
         prop = member;
         if (prop_addr) prop_addr += member->offset;
         if (copy) {
-            if (result) prop_copy(member, result, buffer.data() + member->offset);
-            struct_destroy(ss, buffer.data());
+            if (result) prop_copy(member, result, buffer.data + member->offset);
+            struct_destroy(ss, buffer.data);
             prop_addr = nullptr;
         } else if (result) {
             if (prop_addr) prop_copy(member, result, prop_addr);
@@ -1189,12 +1281,12 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         Object* st = obj_at(f);
         if (!st || st->kind != ObjKind::ScriptStruct) fail(&f, "struct compare on a non-struct");
         auto* ss = static_cast<Struct*>(st);
-        std::vector<uint8_t> a(size_t(std::max(ss->props_size, 16)), 0), b(a.size(), 0);
-        step(f, ctx, a.data());
-        step(f, ctx, b.data());
-        bool eq = struct_identical(ss, a.data(), b.data());
-        struct_destroy(ss, a.data());
-        struct_destroy(ss, b.data());
+        SmallBuf a(ss->props_size), b(ss->props_size);
+        step(f, ctx, a.data);
+        step(f, ctx, b.data);
+        bool eq = struct_identical(ss, a.data, b.data);
+        struct_destroy(ss, a.data);
+        struct_destroy(ss, b.data);
         if (result) put_bool(result, t == EX_StructCmpEq ? eq : !eq);
         return;
     }
@@ -1327,28 +1419,6 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
 
 // PRE_ITERATOR / POST_ITERATOR: `advance` fills the loop variables and
 // returns false when the iteration is over.
-void Vm::iterate(Frame& f, const std::function<bool()>& advance) {
-    const uint16_t end = read_u16(f);
-    const int32_t start = f.ip;
-    uint8_t scratch[256];
-    for (;;) {
-        if (!advance()) {
-            f.ip = int32_t(end) + 1;  // past the closing EX_IteratorPop
-            return;
-        }
-        uint8_t b;
-        while ((b = f.code[f.ip]) != EX_IteratorPop && b != EX_IteratorNext) {
-            if (b == EX_EndFunctionParms) fail(&f, "stray EX_EndFunctionParms in an iterator body");
-            std::memset(scratch, 0, sizeof scratch);
-            step(f, f.object, scratch);
-            if (f.ip >= f.code_size) fail(&f, "iterator body ran off the code");
-        }
-        ++f.ip;
-        if (b == EX_IteratorNext) f.ip = start;
-        else return;  // break or return inside the loop
-    }
-}
-
 void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     prop = nullptr;
     prop_addr = nullptr;

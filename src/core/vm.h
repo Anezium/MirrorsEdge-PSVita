@@ -14,6 +14,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <set>
@@ -147,8 +148,31 @@ public:
     bool last_parm_given() const { return !skipped_optional_; }
     void finish(Frame& f);  // P_FINISH: consumes EX_EndFunctionParms
     // Iterator natives (foreach): reads the loop end offset and runs the loop
-    // body once per successful `advance()`.
-    void iterate(Frame& f, const std::function<bool()>& advance);
+    // body once per successful `advance()`. A template so a native's lambda is
+    // called directly instead of through a heap-allocated std::function.
+    template <typename Advance>
+    void iterate(Frame& f, Advance&& advance) {
+        const uint16_t end = read_u16(f);
+        const int32_t start = f.ip;
+        uint8_t scratch[256];
+        for (;;) {
+            if (!advance()) {
+                f.ip = int32_t(end) + 1;  // past the closing EX_IteratorPop
+                return;
+            }
+            uint8_t b;
+            while ((b = f.code[f.ip]) != EX_IteratorPop && b != EX_IteratorNext) {
+                if (b == EX_EndFunctionParms)
+                    fail(&f, "stray EX_EndFunctionParms in an iterator body");
+                std::memset(scratch, 0, sizeof scratch);
+                step(f, f.object, scratch);
+                if (f.ip >= f.code_size) fail(&f, "iterator body ran off the code");
+            }
+            ++f.ip;
+            if (b == EX_IteratorNext) f.ip = start;
+            else return;  // break or return inside the loop
+        }
+    }
     uint16_t read_u16(Frame& f);
     [[noreturn]] void fail(const Frame* f, const std::string& msg);
     void warn(const Frame& f, const std::string& msg);
@@ -162,6 +186,7 @@ public:
     World* world = nullptr;  // set by World's constructor; engine natives need it
 
 private:
+    StateFrame* state_frame_of(const Object* o) const;
     void call_function(Frame& caller, Object* self, Function* fn, uint8_t* result);
     void call_native(Frame& caller, Object* self, Function* fn, uint8_t* result);
     void process_internal(Frame& f, uint8_t* result);
@@ -177,13 +202,34 @@ private:
     Linker& lk_;
     std::unordered_map<const Function*, NativeFn> by_func_;
     std::vector<NativeFn> by_index_;
-    std::unordered_map<const Object*, StateFrame> states_;
+    mutable std::unordered_map<const Object*, StateFrame> states_;
     std::vector<std::unique_ptr<Object>> created_;
     std::vector<uint8_t> stack_;
     size_t stack_top_ = 0;
     int depth_ = 0;
     bool skipped_optional_ = false;
     Frame* state_frame_ = nullptr;
+    // One-entry cache for the state frame lookup; an actor's event, virtual
+    // calls and ProcessState arrive together, so they share the hash lookup.
+    mutable const Object* state_cache_obj_ = nullptr;
+    mutable StateFrame* state_cache_frame_ = nullptr;
+    // Result buffers for expressions whose value is discarded (statement
+    // level, EX_Return with no caller result, EX_EatReturnValue). The evaluator
+    // always writes the destination before anything reads it, so one buffer is
+    // enough and a call no longer zeroes a kilobyte. Values that own memory are
+    // still destroyed at the use site.
+    uint8_t discard_[1024] = {};
+    uint8_t state_scratch_[1024] = {};  // state code's frame locals/statements
+    // Direct-mapped cache of the (class, state, name) -> function resolution
+    // that every virtual and event call performs.
+    struct FunctionCache {
+        const Class* cls = nullptr;
+        const State* state = nullptr;
+        uint64_t name = 0;
+        Function* fn = nullptr;
+    };
+    static constexpr size_t kFunctionCacheSize = 1024;  // power of two
+    mutable FunctionCache function_cache_[kFunctionCacheSize];
     // Assignment to a dynamic array's Length (EX_DynArrayLength as l-value).
     ScriptArray* length_target_ = nullptr;
     Property* length_inner_ = nullptr;
