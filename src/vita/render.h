@@ -17,6 +17,7 @@
 #include <psp2/gxm.h>
 #include <psp2/kernel/sysmem.h>
 
+#include "core/texture.h"
 #include "vita/alice_file.h"
 #include "vita/camera.h"
 #include "vita/scene_file.h"
@@ -108,6 +109,11 @@ private:
     bool create_pipelines(LogFn log);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     bool build_ui(LogFn log);
+    // Picks the GXM layout for one base mip: compressed DXT mips are Morton
+    // swizzled (the console rejects linear DXT), G8/RGBA stay linear.
+    bool init_texture(const TextureMip& mip, uint8_t container_format,
+                      const uint8_t* src, size_t src_bytes, void* dst, size_t dst_size,
+                      Texture* out, const char* label, LogFn log);
     void draw_text(float x, float y, float scale, const char* text, float r, float g, float b);
     void set_identity_wvp();
     void set_ui_wvp();

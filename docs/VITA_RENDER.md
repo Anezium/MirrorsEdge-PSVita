@@ -116,14 +116,24 @@ the default block).
 ## Textures
 
 `.vtex` containers (docs/TEXTURES.md) are read by `read_vita_texture` and only
-the **base mip** is uploaded. GXM linear layout is used: DXT1 -> `UBC1`, DXT5 ->
-`UBC3`, RGBA8 -> the matching channel-order format (`A8R8G8B8` word ->
-`U8U8U8U8_BGRA`, `B8G8R8A8` -> `U8U8U8U8_ARGB`), G8 -> `L8`. Linear layout needs
-no twiddle pass and accepts the 1024x512/512x128 sizes; swizzled GXM layout
-requires power-of-two dimensions and is not used. Min/mag filters are linear,
-mip filter disabled, U/V address mode repeat. The level's 60 used textures are
-4,530,176 B of base levels (43 DXT1, 13 DXT5, plus the four lightmap pages). The
-56 old diffuse textures were 4,202,496 B; the four lightmap pages add 327,680 B.
+the **base mip** is uploaded. GXM linear layout is used for the G8/L8 mask;
+**compressed DXT base mips are uploaded with `sceGxmTextureInitSwizzled`**,
+because the console rejects `sceGxmTextureInitLinear` for DXT
+(`0x805B0009 SCE_GXM_ERROR_UNSUPPORTED`, seen on the first console runs while
+Vita3K accepted them). `src/core/gxm_swizzle.*` rearranges each DXT mip as
+Morton/Z-order 4x4 blocks (the same layout Vita3K's
+`resolve_z_order_compressed_image` and the GXT tools use); the host unit test
+`test_gxm_swizzle` covers the permutation, the 4x4 block order, rectangular
+512x128 and the round trip. Linear GXM layout has no twiddle pass and accepts
+the 1024x512/512x128 sizes; swizzled layout requires power-of-two dimensions,
+which every stored level satisfies. Min/mag filters are linear, mip filter
+disabled, U/V address mode repeat. The level's 60 used textures are 4,530,176 B
+of base levels (43 DXT1, 13 DXT5, plus the four lightmap pages). The 56 old
+diffuse textures were 4,202,496 B; the four lightmap pages add 327,680 B.
+
+This swizzled DXT path has not been run on the console yet (another agent holds
+it); Vita3K renders the swizzled uploads, but the hardware check is the next
+step because Vita3K accepted the old linear DXT uploads too.
 
 Mipmaps are not uploaded: GXM's linear mip chain layout differs from the
 container's level padding, and the base level is enough for this check. The

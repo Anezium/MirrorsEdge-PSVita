@@ -9,6 +9,7 @@
 #include <malloc.h>
 #include <psp2/display.h>
 
+#include "core/gxm_swizzle.h"
 #include "core/texture.h"
 
 namespace amr {
@@ -733,6 +734,74 @@ bool Renderer::create_pipelines(LogFn log) {
     return true;
 }
 
+bool Renderer::init_texture(const TextureMip& mip, uint8_t container_format,
+                            const uint8_t* src, size_t src_bytes, void* dst, size_t dst_size,
+                            Texture* out, const char* label, LogFn log) {
+    bool known = false;
+    const SceGxmTextureFormat format = vtex_format(container_format, &known);
+    if (!known) {
+        char line[192];
+        std::snprintf(line, sizeof line, "render: texture %s unsupported format %u", label,
+                      unsigned(container_format));
+        if (log) log(line);
+        return false;
+    }
+    const bool compressed = container_format >= 1 && container_format <= 3;
+    const uint32_t element_bytes = container_format == 1 ? 8u : 16u;
+    const uint32_t block_w = unsigned((mip.width + 3) / 4);
+    const uint32_t block_h = unsigned((mip.height + 3) / 4);
+    const bool can_swizzle = compressed && gxm_pot_size(block_w) && gxm_pot_size(block_h);
+    std::vector<uint8_t> swizzled;
+    const uint8_t* upload = src;
+    size_t upload_bytes = src_bytes;
+    int rc = 0;
+    if (can_swizzle) {
+        std::string error;
+        if (!gxm_swizzle_mip(src, src_bytes, block_w, block_h, element_bytes, &swizzled, &error)) {
+            char line[192];
+            std::snprintf(line, sizeof line, "render: texture %s swizzle failed: %s", label,
+                          error.c_str());
+            if (log) log(line);
+            return false;
+        }
+        upload = swizzled.data();
+        upload_bytes = swizzled.size();
+    }
+    if (upload_bytes > dst_size) {
+        char line[192];
+        std::snprintf(line, sizeof line, "render: texture %s is %zu B, arena slot %zu B", label,
+                      upload_bytes, dst_size);
+        if (log) log(line);
+        return false;
+    }
+    std::memcpy(dst, upload, upload_bytes);
+    if (can_swizzle) {
+        rc = sceGxmTextureInitSwizzled(&out->gxm, dst, format, unsigned(mip.width),
+                                       unsigned(mip.height), 1);
+        if (rc < 0) {
+            char line[192];
+            std::snprintf(line, sizeof line, "render: texture %s swizzled init failed 0x%08X",
+                          label, unsigned(rc));
+            if (log) log(line);
+            return false;
+        }
+    } else {
+        rc = sceGxmTextureInitLinear(&out->gxm, dst, format, unsigned(mip.width),
+                                     unsigned(mip.height), 1);
+        if (rc < 0) {
+            char line[192];
+            std::snprintf(line, sizeof line, "render: texture %s linear init failed 0x%08X",
+                          label, unsigned(rc));
+            if (log) log(line);
+            return false;
+        }
+    }
+    out->width = mip.width;
+    out->height = mip.height;
+    out->bytes = uint32_t(upload_bytes);
+    return true;
+}
+
 bool Renderer::build_textures(const SceneData& scene, const std::string& texture_dir,
                               LogFn log) {
     const char* log_prefix = "render: texture";
@@ -792,45 +861,17 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             if (log) log("render: texture arena exhausted");
             break;
         }
-        std::memcpy(cursor, mip.data.data(), headers[i].base_size);
-        bool known = false;
-        const SceGxmTextureFormat format = vtex_format(data.format == TextureFormat::Unknown
-                                                           ? headers[i].format
-                                                           : uint8_t(data.format),
-                                                       &known);
-        if (!known) {
-            char line[160];
-            std::snprintf(line, sizeof line, "render: texture %s unsupported format %u",
-                          names[i].c_str(), unsigned(data.format));
-            if (log) log(line);
-            continue;
-        }
         Texture tex;
-        int rc = sceGxmTextureInitLinear(&tex.gxm, cursor, format, unsigned(mip.width),
-                                         unsigned(mip.height), 1);
-        if (rc < 0) {
-            char line[160];
-            std::snprintf(line, sizeof line, "render: texture %s init failed 0x%08X",
-                          names[i].c_str(), unsigned(rc));
-            if (log) log(line);
+        const uint8_t container_format =
+            data.format == TextureFormat::Unknown ? headers[i].format : uint8_t(data.format);
+        if (!init_texture(mip, container_format, mip.data.data(), mip.data.size(), cursor,
+                          size_t(end - cursor), &tex, names[i].c_str(), log))
             continue;
-        }
         sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        // Lightmap atlases have padding between charts; linear sampling at a
-        // chart edge draws a pale line along the surface seam. The cooked UVs
-        // are already baked and the charts are point data.
-        if (names[i].find("NormalizedAverageColor") != std::string::npos ||
-            names[i].find("DirectionalMaxComponent") != std::string::npos) {
-            sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_POINT);
-            sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_POINT);
-        }
         sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
         sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
-        tex.width = mip.width;
-        tex.height = mip.height;
-        tex.bytes = headers[i].base_size;
         textures_.push_back(tex);
         slot_of_name[i] = int(textures_.size()) - 1;
         stats_.texture_bytes += tex.bytes;
@@ -1067,32 +1108,18 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
             continue;
         }
         if (size_t(headers[i].base_size) > size_t(end - cursor)) break;
-        std::memcpy(cursor, data.mips.front().data.data(), headers[i].base_size);
-        bool known = false;
-        const SceGxmTextureFormat format =
-            vtex_format(data.format == TextureFormat::Unknown ? headers[i].format
-                                                              : uint8_t(data.format),
-                        &known);
-        if (!known) continue;
         Texture tex;
-        int rc = sceGxmTextureInitLinear(&tex.gxm, cursor, format,
-                                         unsigned(data.mips.front().width),
-                                         unsigned(data.mips.front().height), 1);
-        if (rc < 0) {
-            char line[160];
-            std::snprintf(line, sizeof line, "render: alice texture %s init failed 0x%08X",
-                          names[i].c_str(), unsigned(rc));
-            if (log) log(line);
+        const uint8_t container_format =
+            data.format == TextureFormat::Unknown ? headers[i].format : uint8_t(data.format);
+        if (!init_texture(data.mips.front(), container_format, data.mips.front().data.data(),
+                          data.mips.front().data.size(), cursor, size_t(end - cursor), &tex,
+                          names[i].c_str(), log))
             continue;
-        }
         sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
         sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
-        tex.width = data.mips.front().width;
-        tex.height = data.mips.front().height;
-        tex.bytes = headers[i].base_size;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
         alice_tex_bytes += tex.bytes;
@@ -1179,26 +1206,18 @@ bool Renderer::upload_character_parts(const std::vector<AliceMesh>& meshes,
             data.mips.empty())
             continue;
         if (size_t(headers[i].base_size) > size_t(tend - tcur)) break;
-        std::memcpy(tcur, data.mips.front().data.data(), headers[i].base_size);
-        bool known = false;
-        const SceGxmTextureFormat format =
-            vtex_format(data.format == TextureFormat::Unknown ? headers[i].format
-                                                              : uint8_t(data.format),
-                        &known);
-        if (!known) continue;
         Texture tex;
-        int rc = sceGxmTextureInitLinear(&tex.gxm, tcur, format,
-                                         unsigned(data.mips.front().width),
-                                         unsigned(data.mips.front().height), 1);
-        if (rc < 0) continue;
+        const uint8_t container_format =
+            data.format == TextureFormat::Unknown ? headers[i].format : uint8_t(data.format);
+        if (!init_texture(data.mips.front(), container_format, data.mips.front().data.data(),
+                          data.mips.front().data.size(), tcur, size_t(tend - tcur), &tex,
+                          names[i].c_str(), log))
+            continue;
         sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
         sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
-        tex.width = data.mips.front().width;
-        tex.height = data.mips.front().height;
-        tex.bytes = headers[i].base_size;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
         tex_bytes += tex.bytes;
