@@ -29,14 +29,14 @@ renders. A `autoexit` marker makes it run 300 frames and exit (the Vita3K
 runner's functional check); without it the loop runs until START is pressed.
 
     scene ux0:data/amr/Chapter1_L1.vsc: 106610 vertices 326985 indices
-      66 draws 66 materials 56 textures; baked yes, Z-up yes
+      68 draws 68 materials 60 textures; baked yes, Z-up yes
     scene bounds (33174 1149 116442)..(37045 2745 117248), load 8.0 ms
     render: textures 56 loaded, 4202496 B base levels, 4456448 B arena
     render: scene upload vertices 2558640 B, indices 653970 B, draws 66,
       triangles 108995
-    render totals: 56 textures, vertex 2558640 B, index 653970 B,
-      cdram 8650752 B, user 10481664 B, shaders 1172 B, draws/frame 67,
-      triangles 108995
+    render totals: 60 textures, vertex 2551632 B, index 653322 B,
+      cdram 8650752 B, user 10481664 B, shaders 2088 B, draws/frame 75,
+      triangles 108887
     camera start (36633 2159 116786) yaw -104.06 deg pitch 0.00 deg
     scene frames 300 in 4.99 s, frame ms min 5.89 median 16.29 p99 24.96
       max 25.18, 60.1 fps
@@ -412,7 +412,7 @@ the emulator); `../amr-data/vita3k-runs/ad-final/` holds the before/after pair:
 
 ## Limits
 
-* Static mesh lightmaps are applied (242 of 249 components, 60 of 70 draws); the
+* Static mesh lightmaps are applied (242 of 249 components, 59 of 68 draws); the
   BSP stays unlit because its per-surface atlas rectangle is not recovered. The
   `DirectionalMaxComponent` channel is carried but not sampled; the pass uses
   the normalized light colour only. No fog.
