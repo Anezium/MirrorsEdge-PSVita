@@ -137,7 +137,8 @@ int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
-                     "[--input A:F-L[:V],...] [--every N] [--coalesced FILE]\n",
+                     "[--input A:F-L[:V],...] [--every N] [--coalesced FILE] "
+                     "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]\n",
                      argv[0]);
         return 2;
     }
@@ -193,12 +194,10 @@ int main(int argc, char** argv) {
         std::error_code ec;
         std::filesystem::create_directories(anim_trace_dir, ec);
         animtree_set_trace_options(true, 1);
-        animtree_set_frame_observer([anim_trace_dir, anim_every, pose_frames,
-                                     printed = 0](const AnimFrameTrace& t) mutable {
-            if (anim_every <= 0 || t.frame % anim_every == 0) {
+        animtree_set_frame_observer([anim_trace_dir, anim_every,
+                                     pose_frames](const AnimFrameTrace& t) {
+            if (anim_every <= 0 || t.frame % anim_every == 0)
                 std::printf("%s\n", animtree_trace_line(t).c_str());
-                ++printed;
-            }
             if (pose_frames.count(t.frame) && !t.vertices.empty()) {
                 char name[64];
                 std::snprintf(name, sizeof name, "/pose_f%03d.obj", t.frame);

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <set>
 #include <string>
@@ -50,6 +51,9 @@ struct Options {
     int height = 820;
     bool export_files = true;
     std::string mesh_path;
+    std::string obj_path;      // render one amr_world pose instead of the previews
+    std::string render_dir;
+    std::string render_name = "world";
 };
 
 bool file_exists(const std::string& path) {
@@ -902,6 +906,9 @@ int main(int argc, char** argv) {
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-export") opt.export_files = false;
         else if (a == "--mesh") opt.mesh_path = next();
+        else if (a == "--obj") opt.obj_path = next();
+        else if (a == "--render-dir") opt.render_dir = next();
+        else if (a == "--render-name") opt.render_name = next();
         else {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
@@ -1088,6 +1095,65 @@ int main(int argc, char** argv) {
                     mv.info.texture_name.empty() ? "no texture" : mv.info.texture_name.c_str(),
                     mv.info.rule.c_str(), material_blend_name(mv.info.blend));
         materials.push_back(std::move(mv));
+    }
+
+    // --obj: re-render one pose dumped by amr_world --anim-trace with the same
+    // materials, textures and rasteriser as the previews.
+    if (!opt.obj_path.empty()) {
+        std::ifstream in(opt.obj_path);
+        if (!in) {
+            std::fprintf(stderr, "cannot open %s\n", opt.obj_path.c_str());
+            return 1;
+        }
+        std::vector<SkelVertex> verts;
+        verts.resize(mesh.vertices.size());
+        size_t nv = 0, nt = 0, nn = 0;
+        std::string line;
+        while (std::getline(in, line)) {
+            if (line.size() > 2 && line[0] == 'v' && line[1] == ' ') {
+                if (nv >= verts.size()) continue;
+                float x = 0, y = 0, z = 0;
+                if (std::sscanf(line.c_str() + 2, "%f %f %f", &x, &y, &z) == 3) {
+                    verts[nv].pos = Vec3{x, y, z};
+                    ++nv;
+                }
+            } else if (line.size() > 3 && line[0] == 'v' && line[1] == 't') {
+                if (nt >= verts.size()) continue;
+                float u = 0, v = 0;
+                if (std::sscanf(line.c_str() + 3, "%f %f", &u, &v) == 2) {
+                    verts[nt].u = u;
+                    verts[nt].v = 1.0f - v;
+                    ++nt;
+                }
+            } else if (line.size() > 3 && line[0] == 'v' && line[1] == 'n') {
+                if (nn >= verts.size()) continue;
+                float x = 0, y = 0, z = 1;
+                if (std::sscanf(line.c_str() + 3, "%f %f %f", &x, &y, &z) == 3) {
+                    verts[nn].normal = Vec3{x, y, z};
+                    ++nn;
+                }
+            }
+        }
+        if (nv != mesh.vertices.size()) {
+            std::fprintf(stderr, "%s: %zu vertices, the mesh has %zu\n", opt.obj_path.c_str(), nv,
+                         mesh.vertices.size());
+            return 1;
+        }
+        Pose pose;
+        pose.name = opt.render_name;
+        pose.vertices = std::move(verts);
+        for (const SkelVertex& v : pose.vertices) pose.bounds.add(v.pos);
+        const std::string dir = opt.render_dir.empty() ? opt.preview : opt.render_dir;
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        render_pose(pose, mesh, materials, images, 1, dir + "/" + opt.render_name + "_front.png",
+                    opt.width, opt.height);
+        if (opt.views >= 2)
+            render_pose(pose, mesh, materials, images, 0, dir + "/" + opt.render_name + "_side.png",
+                        opt.width, opt.height);
+        std::printf("rendered %s (%zu vertices) to %s\n", opt.obj_path.c_str(), pose.vertices.size(),
+                    dir.c_str());
+        return 0;
     }
 
     // Poses to export and render.
