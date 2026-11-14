@@ -418,7 +418,7 @@ drawn by this runtime; they are listed under Limits.
 ### Measured world run
 
 `amr_world ../amr-data/packages --ticks 900 --input forward:30-150 --every 30`
-on host and Vita3K `20261114T085809` produce identical 31 `anim` lines:
+on host and Vita3K `20261114T090412` produce identical 31 `anim` lines:
 
 ```
 anim f1   move Idle  leaves AliceW_Idle_Random_1 w=1000pm t=1635/7367ms loop
@@ -431,7 +431,7 @@ anim f90  move Idle  leaves AliceW_Idle_Random_1 w=1000pm t=3701/7367ms loop
 and the 0.4 s cross-fade returns to Idle). Both: 3808 steps/tick, 0 script error
 groups, final pawn `(36470.95, 1512.07, 116782.99)`. Host tick 0.195 ms (900
 ticks, no pose export) and 0.466 ms when every frame is skinned for the preview;
-Vita3K 3.211 ms mean (min 2.830, median 3.025, p99 4.024, max 72.058), the same
+Vita3K 3.233 ms mean (min 2.832, median 3.038, p99 4.088, max 70.196), the same
 range as the 3.009 ms median before animation. Vita heap after startup
 105,375,496 B, at end 106,829,984 B (before this work: 98,212,248 / 68,082,824
 B), still under the 120 MB target.
