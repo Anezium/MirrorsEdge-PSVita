@@ -444,6 +444,15 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             camera.znear = 16.0f;
             camera.zfar = 20000.0f;
             camera_ready = true;
+            // Stable frame IDs make a timed capture comparable to host replay.
+            if (frame.frame == 0 || (frame.frame + 1) % 30 == 0) {
+                const Vec3 offset{camera.x - pivot.x, camera.y - pivot.y, camera.z - pivot.z};
+                log_line(log, "render pose f%d pawn (%.2f %.2f %.2f) camera (%.2f %.2f %.2f) "
+                         "yaw/pitch (%.6f %.6f) fovy %.6f near/far %.1f/%.1f boom %.2f",
+                         frame.frame, loc.x, loc.y, loc.z, camera.x, camera.y, camera.z,
+                         camera.yaw, camera.pitch, camera.fov_y, camera.znear, camera.zfar,
+                         std::sqrt(offset.x*offset.x + offset.y*offset.y + offset.z*offset.z));
+            }
             if (AudioRuntime* audio = audio_instance())
                 audio->set_listener(Vec3{camera.x, camera.y, camera.z}, camera.yaw, camera.pitch);
         }
@@ -567,9 +576,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 speed = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
             }
             std::snprintf(overlay, sizeof overlay,
-                          "FPS %.1f %.1fMS\nTICK %.1f SKIN %.1f SUBMIT %.1f WAIT %.1f\n"
+                          "F%d FPS %.1f %.1fMS\nTICK %.1f SKIN %.1f SUBMIT %.1f WAIT %.1f\n"
                           "POS %.0f %.0f %.0f SPEED %.0f\nPOSE %s DRAWS %d",
-                          frame_total > 0.0 ? 1000.0 / frame_total : 0.0, frame_total,
+                          frame.frame, frame_total > 0.0 ? 1000.0 / frame_total : 0.0, frame_total,
                           tick_ms_value, skin_ms.back(),
                           submit_ms.empty() ? 0.0 : submit_ms.back(),
                           wait_ms.empty() ? 0.0 : wait_ms.back(), camera.x, camera.y, camera.z,

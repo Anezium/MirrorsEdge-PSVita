@@ -9,7 +9,8 @@ float4 main(float2 vTexcoord : TEXCOORD0,
             uniform sampler2D tex,
             uniform sampler2D texLm,
             uniform float4 uTint,
-            uniform float4 uLmTint)
+            uniform float4 uLmTint,
+            uniform float uAlphaCutoff)
 {
     float4 c = tex2D(tex, vTexcoord) * uTint * vColor;
     float3 lm = tex2D(texLm, vLightmap).rgb * uLmTint.rgb;
@@ -17,6 +18,6 @@ float4 main(float2 vTexcoord : TEXCOORD0,
     // material's texture readable there, as the game's ambient term does.
     lm = max(lm, float3(0.12f, 0.12f, 0.12f));
     c.rgb *= lm;
-    if (c.a < 0.5f) discard;
+    if (c.a < uAlphaCutoff) discard;
     return c;
 }

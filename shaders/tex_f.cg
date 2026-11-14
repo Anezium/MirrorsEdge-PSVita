@@ -4,9 +4,10 @@
 float4 main(float2 vTexcoord : TEXCOORD0,
             float4 vColor : COLOR0,
             uniform sampler2D tex,
-            uniform float4 uTint)
+            uniform float4 uTint,
+            uniform float uAlphaCutoff)
 {
     float4 c = tex2D(tex, vTexcoord) * uTint * vColor;
-    if (c.a < 0.5f) discard;
+    if (c.a < uAlphaCutoff) discard;
     return c;
 }

@@ -536,10 +536,11 @@ bool Renderer::create_pipelines(LogFn log) {
         sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "aTexcoord");
     wvp_param_ = sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "wvp");
     tint_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "uTint");
+    alpha_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "uAlphaCutoff");
     texture_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "tex");
     if (texture_param_)
         texture_unit_ = sceGxmProgramParameterGetResourceIndex(texture_param_);
-    if (!pos || !uv || !wvp_param_ || !tint_param_ || !texture_param_) {
+    if (!pos || !uv || !wvp_param_ || !tint_param_ || !texture_param_ || !alpha_param_) {
         error_ = "shader parameter missing (aPosition/aTexcoord/wvp/uTint/tex)";
         if (log) log(error_.c_str());
         return false;
@@ -552,9 +553,11 @@ bool Renderer::create_pipelines(LogFn log) {
         sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "aLightmap");
     const SceGxmProgramParameter* lit_wvp =
         sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "wvp");
+    lit_wvp_param_ = lit_wvp;
     const SceGxmProgramParameter* lit_tint =
         sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "uTint");
     lit_tint_param_ = lit_tint;
+    lit_alpha_param_ = sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "uAlphaCutoff");
     lm_tint_param_ = sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "uLmTint");
     const SceGxmProgramParameter* lit_tex =
         sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "tex");
@@ -562,7 +565,7 @@ bool Renderer::create_pipelines(LogFn log) {
     if (lm_texture_param_)
         lm_texture_unit_ = sceGxmProgramParameterGetResourceIndex(lm_texture_param_);
     if (!lit_pos || !lit_uv || !lit_lm || !lit_wvp || !lit_tint || !lit_tex ||
-        !lm_tint_param_ || !lm_texture_param_) {
+        !lm_tint_param_ || !lm_texture_param_ || !lit_alpha_param_) {
         error_ = "lit shader parameter missing";
         if (log) log(error_.c_str());
         return false;
@@ -1028,6 +1031,11 @@ void Renderer::synchronize_scene(World& world, const StreamingState* streaming) 
 bool Renderer::upload_scene(const SceneData& scene, const std::string& texture_dir,
                             LogFn log) {
     log_ = log;
+    if (std::FILE* marker = std::fopen("ux0:data/amr/render-audit", "rb")) {
+        audit_enabled_ = true;
+        std::fclose(marker);
+    }
+    audit_frame_ = 0;
     scene_bindings_ = scene.bindings;
     scene_binding_states_.assign(scene.bindings.size(), SceneBindingState{});
     scene_draws_ = scene.draws;
@@ -1287,23 +1295,27 @@ void Renderer::wait_previous_frame() {
     waited_previous_frame_ = true;
 }
 
-void Renderer::set_vertex_matrix(const float m[16]) {
+void Renderer::set_vertex_matrix(const float m[16], bool lit) {
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
-    sceGxmSetUniformDataF(buffer, wvp_param_, 0, 16, m);
+    sceGxmSetUniformDataF(buffer, lit ? lit_wvp_param_ : wvp_param_, 0, 16, m);
 }
 
-void Renderer::set_fragment_tint(const float c[4]) {
+void Renderer::set_fragment_tint(const float c[4], bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     sceGxmSetUniformDataF(buffer, tint_param_, 0, 4, c);
+    const float cutoff = masked ? 0.5f : -1.0f;
+    sceGxmSetUniformDataF(buffer, alpha_param_, 0, 1, &cutoff);
 }
 
-void Renderer::set_fragment_tints(const float c[4], const float lm[4]) {
+void Renderer::set_fragment_tints(const float c[4], const float lm[4], bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     sceGxmSetUniformDataF(buffer, lit_tint_param_, 0, 4, c);
     sceGxmSetUniformDataF(buffer, lm_tint_param_, 0, 4, lm);
+    const float cutoff = masked ? 0.5f : -1.0f;
+    sceGxmSetUniformDataF(buffer, lit_alpha_param_, 0, 1, &cutoff);
 }
 
 void Renderer::set_identity_wvp() {
@@ -1314,10 +1326,10 @@ void Renderer::set_identity_wvp() {
 void Renderer::set_ui_wvp() {
     const float w = float(width_), h = float(height_);
     const float ortho[16] = {
-        2.0f / w, 0, 0, -1,
-        0, -2.0f / h, 0, 1,
+        2.0f / w, 0, 0, 0,
+        0, -2.0f / h, 0, 0,
         0, 0, 1, 0,
-        0, 0, 0, 1,
+        -1, 1, 0, 1,
     };
     set_vertex_matrix(ortho);
 }
@@ -1367,6 +1379,20 @@ void Renderer::draw_text(float x, float y, float scale, const char* text, float 
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     if (!context_ || !render_target_) return;
     draw_calls_ = 0;
+    // Keep geometry, culling, depth, shaders and camera unchanged. White samplers
+    // isolate lighting first, then diffuse/alpha, for a single bounded capture.
+    const unsigned audit_phase = audit_enabled_ && audit_frame_ >= 180 && audit_frame_ < 360
+        ? (audit_frame_ - 180) / 60 + 1 : 0;
+    const bool audit_no_lightmap = audit_phase == 1 || audit_phase == 2;
+    const bool audit_white_diffuse = audit_phase == 2;
+    if (audit_enabled_ && audit_frame_ % 60 == 0 && audit_frame_ <= 360 && log_) {
+        char line[128];
+        std::snprintf(line, sizeof line, "render audit frame %u mode %s", audit_frame_,
+                      audit_white_diffuse ? "white-diffuse-and-lightmap" :
+                      audit_no_lightmap ? "diffuse-only" : "normal");
+        log_(line);
+    }
+    ++audit_frame_;
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
 
@@ -1405,8 +1431,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         float m[16];
         if (d.binding_index >= 0) {
             scene_matrix_multiply(wvp, scene_binding_states_[size_t(d.binding_index)].delta, m);
-            set_vertex_matrix(m);
-        } else set_vertex_matrix(wvp);
+            set_vertex_matrix(m, true);
+        } else set_vertex_matrix(wvp, true);
     };
 
     // Opaque and masked, one draw per material. The lit fragment program
@@ -1437,15 +1463,16 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             const SceneLightmap& lm = scene_lightmaps_[size_t(draw.lightmap_index)];
             for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k] * 2.0f;
         }
+        if (audit_no_lightmap) lm_tint[0] = lm_tint[1] = lm_tint[2] = 1.0f;
         const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
                                slot >= 0 ? 1.0f : 0.10f, 1.0f};
         draw_matrix(draw);
-        set_fragment_tints(tint, lm_tint);
+        set_fragment_tints(tint, lm_tint, (flags & kMaterialMasked) != 0);
         sceGxmSetFragmentTexture(context_, texture_unit_,
-                                 slot >= 0 ? &textures_[size_t(slot)].gxm
+                                 !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm
                                            : &white_texture_);
         sceGxmSetFragmentTexture(context_, lm_texture_unit_,
-                                 lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
+                                 !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
                                               : &white_texture_);
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
@@ -1510,15 +1537,17 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             const SceneLightmap& lm = scene_lightmaps_[size_t(draw.lightmap_index)];
             for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k] * 2.0f;
         }
+        if (audit_no_lightmap) lm_tint[0] = lm_tint[1] = lm_tint[2] = 1.0f;
         const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
                                slot >= 0 ? 1.0f : 0.10f, 1.0f};
         const float additive_tint[4] = {0.12f, 0.12f, 0.12f, 1.0f};
         draw_matrix(draw);
-        set_fragment_tints((flags & kMaterialAdditive) ? additive_tint : tint, lm_tint);
+        set_fragment_tints((flags & kMaterialAdditive) ? additive_tint : tint, lm_tint,
+                           (flags & kMaterialMasked) != 0);
         sceGxmSetFragmentTexture(context_, texture_unit_,
-                                 slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_);
+                                 !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_);
         sceGxmSetFragmentTexture(context_, lm_texture_unit_,
-                                 lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
+                                 !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
                                               : &white_texture_);
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
@@ -1531,6 +1560,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
     // sections, drawn with the same unlit textured program as the level.
     if (character_visible_ && character_vertex_base_ && character_index_base_) {
+        // The level leaves the lit vertex program active. Character fragments
+        // are linked against tex_v, not tex_lit_v. Bind before reserving uniforms.
+        sceGxmSetVertexProgram(context_, vertex_program_);
         set_vertex_matrix(wvp);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
@@ -1550,9 +1582,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                     slot = character_material_texture_[size_t(section.material)];
                 const float tint[4] = {slot >= 0 ? 1.0f : 0.55f, slot >= 0 ? 1.0f : 0.55f,
                                        slot >= 0 ? 1.0f : 0.55f, 1.0f};
-                set_fragment_tint(tint);
                 sceGxmSetFragmentProgram(context_,
                                          translucent ? fragment_blend_ : fragment_opaque_);
+                set_fragment_tint(tint, (flags & kAliceMasked) != 0);
                 sceGxmSetFrontDepthWriteEnable(
                     context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                           : SCE_GXM_DEPTH_WRITE_ENABLED);
@@ -1585,9 +1617,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                     const float tint[4] = {slot >= 0 ? 1.0f : 0.55f,
                                            slot >= 0 ? 1.0f : 0.55f,
                                            slot >= 0 ? 1.0f : 0.55f, 1.0f};
-                    set_fragment_tint(tint);
                     sceGxmSetFragmentProgram(context_,
                                              translucent ? fragment_blend_ : fragment_opaque_);
+                    set_fragment_tint(tint, (flags & kAliceMasked) != 0);
                     sceGxmSetFrontDepthWriteEnable(
                         context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                               : SCE_GXM_DEPTH_WRITE_ENABLED);
@@ -1607,6 +1639,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
 
     // Debug overlay: no depth, no culling, point-sampled font atlas.
     if (overlay_text && overlay_text[0]) {
+        sceGxmSetVertexProgram(context_, vertex_program_);
         set_ui_wvp();
         sceGxmSetFragmentProgram(context_, fragment_opaque_);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);

@@ -462,3 +462,53 @@ AK/coordinator integration is required. The renderer, scene reader, portable
 binding and patched game_app translation units compile with VitaSDK. No console
 or emulator was used, and no claim of an end-to-end hardware door result is made.
 See SCENE.md for the exact identity, supported transform constraints and tests.
+
+## Checkpoint renderer differential audit
+
+The 2026-11-14 hardware image is **not** a match for the older PlayerStart
+hallway captures: its run file explicitly says `start checkpoint`, `dt 1/30`,
+`forward:30-150`; the older reference used PlayerStart and decimal dt. Host
+`amr_pose_replay` (external AQ target) reproduces the hardware final pawn
+(35832.86,1584.69,116783.00) and camera (35918.3,1728.2,116849.0), both with
+Pubs present and with `--omit-pubs`. That is pose evidence, not a GPU image match.
+The wall-close PlayerStart captures cannot establish whether checkpoint geometry
+is legitimately occluding the view. The `during-65` capture has no frame ID.
+
+Confirmed submission defects are corrected: Alice/outfit and overlay explicitly
+bind `tex_v` before reserving vertex uniforms; each vertex shader uses its own
+reflected WVP parameter; fragment programs are selected before tint reservation.
+The overlay orthographic translation now occupies the row-vector matrix's final
+row. The level's static and bound-draw transforms, depth/cull/projection settings,
+swizzled uploads, lightmap filtering and per-frame scene synchronization remain.
+
+Both fragment shaders now reflect `uAlphaCutoff`: 0.5 only for masked materials
+and font, -1 for opaque/translucent/additive/modulate draws. Opaque diffuse alpha
+is not an opacity mask. In the exact v3 fixture, opaque `IntSmallProps_DM` has
+252548/262144 texels below 0.5; the previous shader incorrectly discarded them.
+This is a concrete material defect, not proof that every black region in the
+hardware capture has that cause. The regenerated fragment programs must travel
+with the binary (456/568 bytes); stale shaders fail parameter validation.
+
+Run `python3 tools/run_render_trace.py --build build/host-aq` for actual
+submission-method command tracing against stub GXM sinks (VitaSDK headers,
+macOS clang). It checks program pairings, uniform ownership/order, sampler audit
+boundaries, material cutoff, static/blended/body/outfit draws, overlay absence of
+character state, row-vector ortho, and translated camera near/far endpoints.
+This is not GPU emulation. The optional `tools/aq-host-hooks.cmake` supplies
+`amr_scene_diagnose scene.vsc texture-dir` (per-draw layout/material and decoded
+alpha audit), and `amr_pose_replay packages [--omit-pubs] [--start checkpoint]`.
+See external `HOOK-AQ.patch`; shared CMake is not changed by AQ.
+
+For a coordinator-authorized hardware differential capture only, create an empty
+`ux0:data/amr/render-audit` marker. Renderer frames 0..179 use normal samplers,
+180..239 bind a white lightmap with unit tint, 240..299 additionally bind white
+diffuse, 300 onward return to normal. Shaders, alpha policy, culling, depth,
+geometry, camera and character are unchanged across these phases. No marker
+means normal rendering throughout. Frame IDs appear in the overlay; camera/pose
+is logged each 30 frames. A 360-frame checkpoint run with forward:30-150 settles
+before these phases; capture f200, f260 and f320 and verify identical pose fields.
+Differences isolate lightmap contribution then diffuse/alpha sampling; geometry
+still absent with white samplers points to occlusion/layout/culling/projection
+rather than missing texture payload. This diagnostic does not implement full
+UE3 materials or identify every blended diagonal edge. Preserve/remove the
+marker during coordinator restoration. No console was accessed for this change.

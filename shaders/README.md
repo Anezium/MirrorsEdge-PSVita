@@ -60,3 +60,12 @@ The fragment programs are patched into variants at start-up: blending disabled
 (opaque and masked), source-alpha blending (translucent), additive and
 modulate. The alpha test is inside the program, so masked materials cut out in
 every variant.
+
+## Material alpha contract (renderer audit)
+
+`uAlphaCutoff` is 0.5 for masked materials and the font, -1 for opaque and
+blended materials. Diffuse alpha can carry non-opacity data on opaque surfaces;
+it must not punch holes in those draws. Both fragment GXP files were regenerated
+with the existing firmware compiler in a private emulator copy; new sizes are
+456 (`tex_f`) and 568 (`tex_lit_f`) bytes. Deploy both together with the binary;
+a stale shader now fails parameter validation instead of silently running.

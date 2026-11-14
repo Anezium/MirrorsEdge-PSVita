@@ -118,9 +118,9 @@ private:
     void draw_text(float x, float y, float scale, const char* text, float r, float g, float b);
     void set_identity_wvp();
     void set_ui_wvp();
-    void set_vertex_matrix(const float m[16]);
-    void set_fragment_tint(const float c[4]);
-    void set_fragment_tints(const float c[4], const float lm[4]);
+    void set_vertex_matrix(const float m[16], bool lit = false);
+    void set_fragment_tint(const float c[4], bool masked = true);
+    void set_fragment_tints(const float c[4], const float lm[4], bool masked);
     void log_gxm(int rc, const char* what, LogFn log);
 
     int width_ = 0;
@@ -156,6 +156,9 @@ private:
     Program prog_tex_lit_f_;
     SceGxmVertexProgram* vertex_program_ = nullptr;
     SceGxmVertexProgram* vertex_program_lit_ = nullptr;
+    // Opt-in, fixed 360-frame differential capture; never enabled by default.
+    bool audit_enabled_ = false;
+    unsigned audit_frame_ = 0;
     SceGxmVertexProgram* vertex_program_lm_ = nullptr;
     SceGxmVertexProgram* vertex_program_vc_ = nullptr;
     SceGxmFragmentProgram* fragment_opaque_ = nullptr;
@@ -168,9 +171,12 @@ private:
     SceGxmFragmentProgram* fragment_lit_modulate_ = nullptr;
     SceGxmFragmentProgram* fragment_vc_ = nullptr;
     const SceGxmProgramParameter* wvp_param_ = nullptr;
+    const SceGxmProgramParameter* lit_wvp_param_ = nullptr;
     const SceGxmProgramParameter* tint_param_ = nullptr;
     const SceGxmProgramParameter* lit_tint_param_ = nullptr;
     const SceGxmProgramParameter* lm_tint_param_ = nullptr;
+    const SceGxmProgramParameter* alpha_param_ = nullptr;
+    const SceGxmProgramParameter* lit_alpha_param_ = nullptr;
     const SceGxmProgramParameter* texture_param_ = nullptr;
     const SceGxmProgramParameter* lm_texture_param_ = nullptr;
     unsigned int texture_unit_ = 0;

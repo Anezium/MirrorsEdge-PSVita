@@ -1,0 +1,142 @@
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#define private public
+#include "vita/render.h"
+#undef private
+using namespace amr;
+using namespace amr::vita;
+namespace {
+template<class T> T* token(int n) { return reinterpret_cast<T*>(uintptr_t(n)); }
+void check(bool b) { if (!b) { std::fprintf(stderr,"render command contract failed\n"); std::abort(); } }
+const SceGxmVertexProgram* vp;
+const SceGxmFragmentProgram* fp;
+float matrix[16];
+int draws, lit_draws, unlit_draws;
+bool vertex_reserved, fragment_reserved;
+const SceGxmTexture *samplers[2], *diffuse, *lightmap, *white;
+unsigned expected_phase;
+float alpha_cutoff;
+}
+extern "C" {
+void sceGxmSetVertexProgram(SceGxmContext*,const SceGxmVertexProgram* p) { vp=p; vertex_reserved=false; }
+void sceGxmSetFragmentProgram(SceGxmContext*,const SceGxmFragmentProgram* p) { fp=p; fragment_reserved=false; }
+int sceGxmReserveVertexDefaultUniformBuffer(SceGxmContext*,void** b) { *b=token<void>(1); vertex_reserved=true; return 0; }
+int sceGxmReserveFragmentDefaultUniformBuffer(SceGxmContext*,void** b) { *b=token<void>(2); fragment_reserved=true; return 0; }
+int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsigned n,const float* data) {
+    const uintptr_t id=reinterpret_cast<uintptr_t>(p);
+    if(b==token<void>(1)) {
+        check(vertex_reserved && id==(vp==token<SceGxmVertexProgram>(10)?30:31));
+        check(n==16); std::memcpy(matrix,data,sizeof matrix);
+    } else {
+        check(fragment_reserved);
+        const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
+        check(lit ? (id==33 || id==34 || id==36) : (id==32 || id==35));
+        if(id==35 || id==36) alpha_cutoff=*data;
+    }
+    return 0;
+}
+int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,unsigned) {
+    check(vertex_reserved && fragment_reserved);
+    const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
+    check(vp==token<SceGxmVertexProgram>(lit?11:10));
+    if (lit) {
+        check(samplers[0]==(expected_phase==2 ? white : diffuse));
+        check(samplers[1]==(expected_phase==1 || expected_phase==2 ? white : lightmap));
+    }
+    ++draws; if(lit) ++lit_draws; else ++unlit_draws; return 0;
+}
+int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const SceGxmValidRegion*,SceGxmSyncObject*,SceGxmSyncObject*,const SceGxmColorSurface*,const SceGxmDepthStencilSurface*) { return 0; }
+int sceGxmEndScene(SceGxmContext*,const SceGxmNotification*,const SceGxmNotification*) { return 0; }
+void sceGxmSetDefaultRegionClipAndViewport(SceGxmContext*,unsigned,unsigned) {}
+void sceGxmSetCullMode(SceGxmContext*,SceGxmCullMode) {}
+void sceGxmSetTwoSidedEnable(SceGxmContext*,SceGxmTwoSidedMode) {}
+void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc) {}
+void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode) {}
+int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { check(unit<2); samplers[unit]=t; return 0; }
+int sceGxmSetVertexStream(SceGxmContext*,unsigned,const void*) { return 0; }
+int sceGxmDisplayQueueAddEntry(SceGxmSyncObject*,SceGxmSyncObject*,const void*) { return 0; }
+int sceGxmDisplayQueueFinish() { return 0; }
+void sceGxmFinish(SceGxmContext*) {}
+}
+namespace amr {
+void scene_matrix_multiply(const float a[16],const float b[16],float out[16]) {
+    for(int c=0;c<4;++c) for(int r=0;r<4;++r) { out[c*4+r]=0; for(int k=0;k<4;++k) out[c*4+r]+=a[k*4+r]*b[c*4+k]; }
+}
+namespace vita {
+namespace {
+constexpr int kMaxUiQuads=512,kGlyphFirst=32,kGlyphLast=90,kAtlasCols=16,kAtlasW=128,kAtlasH=32,kVertexStride=24;
+constexpr float kSkyR=.12f,kSkyG=.14f,kSkyB=.10f;
+struct UiVertex { float x,y,z; uint16_t u,v; uint8_t a,b,c,d; uint16_t e,f; };
+struct DisplayData { void* address; };
+uint16_t half_bits(float) { return 0; } // Font UV content is outside this command contract.
+}
+#include "render_methods.inc"
+}}
+int main() {
+    // Leak this inert fixture deliberately: shutdown would free fake SDK handles.
+    auto& r=*new Renderer;
+    r.context_=token<SceGxmContext>(1); r.render_target_=token<SceGxmRenderTarget>(2);
+    r.width_=960; r.height_=544;
+    r.vertex_program_=token<SceGxmVertexProgram>(10); r.vertex_program_lit_=token<SceGxmVertexProgram>(11);
+    r.fragment_opaque_=token<SceGxmFragmentProgram>(20); r.fragment_lit_opaque_=token<SceGxmFragmentProgram>(21);
+    r.fragment_blend_=token<SceGxmFragmentProgram>(22); r.fragment_lit_blend_=token<SceGxmFragmentProgram>(23);
+    r.wvp_param_=token<SceGxmProgramParameter>(30); r.lit_wvp_param_=token<SceGxmProgramParameter>(31);
+    r.tint_param_=token<SceGxmProgramParameter>(32); r.lit_tint_param_=token<SceGxmProgramParameter>(33); r.lm_tint_param_=token<SceGxmProgramParameter>(34);
+    r.alpha_param_=token<SceGxmProgramParameter>(35); r.lit_alpha_param_=token<SceGxmProgramParameter>(36);
+    uint16_t indices[6]{}; SceneVertex vertices[3]{};
+    r.vertex_base_=vertices; r.index_base_=indices;
+    SceneDraw d; d.index_count=3; d.vertex_count=3; d.material_index=0;
+    r.scene_draws_={d,d}; r.scene_draws_[1].material_index=1;
+    r.scene_materials_.resize(2); r.scene_materials_[1].flags=kMaterialTranslucent;
+    r.draw_centroid_.resize(6);
+    r.texture_unit_=0; r.lm_texture_unit_=1;
+    r.textures_.resize(2); r.material_texture_={0,0}; r.lightmap_texture_={1}; r.scene_lightmaps_.resize(1);
+    r.scene_draws_[0].lightmap_index=r.scene_draws_[1].lightmap_index=0;
+    diffuse=&r.textures_[0].gxm; lightmap=&r.textures_[1].gxm; white=&r.white_texture_;
+    r.character_vertex_base_=vertices; r.character_index_base_=indices; r.character_visible_=true;
+    AliceSection section; section.index_count=3; section.material=0;
+    r.character_sections_={section}; r.character_materials_.resize(1);
+    Renderer::CharacterPart part; part.vertices=reinterpret_cast<AliceDrawVertex*>(vertices); part.indices=indices; part.sections={section}; part.materials.resize(1);
+    r.character_parts_={part};
+    unsigned char ui[512*4*24]{}; r.ui_vertices_[0]=ui; r.ui_vertices_[1]=ui; r.ui_indices_=indices;
+    Camera camera; camera_at_player_start(&camera);
+    r.draw_frame(camera,"A"); check(draws==6 && lit_draws==2 && unlit_draws==4);
+    // Row-vector ortho maps top-left and bottom-right exactly, with w=1.
+    check(std::fabs(matrix[12]+1)<1e-6 && std::fabs(matrix[13]-1)<1e-6);
+    check(std::fabs(960*matrix[0]+matrix[12]-1)<1e-6);
+    check(std::fabs(544*matrix[5]+matrix[13]+1)<1e-6 && matrix[15]==1);
+    r.character_visible_=false; draws=lit_draws=unlit_draws=0;
+    r.draw_frame(camera,"A"); check(draws==4 && lit_draws==2 && unlit_draws==2);
+    r.audit_enabled_=true;
+    for (unsigned frame : {179u,180u,239u,240u,299u,300u,359u,360u}) {
+        r.audit_frame_=frame;
+        expected_phase=frame>=180 && frame<360 ? (frame-180)/60+1 : 0;
+        r.draw_frame(camera,"A");
+    }
+    const float tint[4]={1,1,1,1};
+    sceGxmSetFragmentProgram(r.context_,r.fragment_lit_opaque_);
+    r.set_fragment_tints(tint,tint,false); check(alpha_cutoff<0 && !(0.f<alpha_cutoff));
+    r.set_fragment_tints(tint,tint,true); check(alpha_cutoff==.5f && .25f<alpha_cutoff);
+    sceGxmSetFragmentProgram(r.context_,r.fragment_opaque_);
+    r.set_fragment_tint(tint,false); check(alpha_cutoff<0);
+    r.set_fragment_tint(tint,true); check(alpha_cutoff==.5f);
+    // Projection endpoints and handedness, translated away from the origin.
+    float vp_matrix[16]; camera_view_projection(camera,960.f/544.f,vp_matrix);
+    auto project=[&](float distance) {
+        float xyz[3]={camera.x+std::cos(camera.yaw)*distance,
+                      camera.y+std::sin(camera.yaw)*distance,camera.z};
+        float clip[4];
+        for(int c=0;c<4;++c) clip[c]=xyz[0]*vp_matrix[c]+xyz[1]*vp_matrix[4+c]+xyz[2]*vp_matrix[8+c]+vp_matrix[12+c];
+        check(clip[3]>0 && std::fabs(clip[0]/clip[3])<.002f && std::fabs(clip[1]/clip[3])<.002f);
+        return clip[2]/clip[3];
+    };
+    check(std::fabs(project(camera.znear)+1)<.003f);
+    check(std::fabs(project(camera.zfar)-1)<.0001f);
+    std::puts("PASS audit sampler boundaries and camera near/far/translated center");
+    std::puts("PASS actual draw_frame: lit/static/blended, body/outfit, overlay, second-frame transitions and row-vector ortho");
+}
