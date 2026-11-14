@@ -152,7 +152,7 @@ emulator on the title, waits for the `autoexit file present` line and copies
 `amr.log` plus the emulator log to `../amr-data/vita3k-runs/<time>/`. A 900-tick
 cycle takes about 4 s of emulator time.
 
-Result (2026-11-14, run `20261114T052217`, scenario with input): the host and
+Result (2026-11-14, run `20261114T052433`, scenario with input): the host and
 Vita3K agree on every count and on the pawn trajectory:
 
 | item | host | Vita3K |
@@ -195,18 +195,18 @@ Phases and heap in Vita3K (not a Vita measurement; `mallinfo` bytes):
 
 | phase | ms | heap used after |
 | --- | ---: | ---: |
-| load (9 packages) | 89.3 | 10,146,344 |
-| link | 510.1 | 43,177,112 |
+| load (9 packages) | 101.6 | 10,146,344 |
+| link | 534.7 | 43,177,112 |
 | config load | 7.0 | 43,744,160 |
-| config apply | 64.3 | 46,431,112 |
-| instantiate | 1,432.5 | 68,117,384 |
+| config apply | 57.2 | 46,431,112 |
+| instantiate | 1,432.9 | 68,117,384 |
 | release bodies | 0.3 | 49,946,688 |
 | adopt | 1.6 | 51,020,816 |
-| startup | 37.4 | 51,141,120 |
-| ticks (900) | 752.4 | 51,900,928 |
+| startup | 38.3 | 51,141,120 |
+| ticks (900) | 773.7 | 51,900,928 |
 
-Tick times: min 0.796 ms, median 0.811 ms, p99 0.870 ms, max 13.488 ms
-(0.836 ms per tick mean). Heap at the end of the run 16,419,808 B; peak
+Tick times: min 0.798 ms, median 0.836 ms, p99 0.899 ms, max 14.482 ms
+(0.860 ms per tick mean). Heap at the end of the run 16,419,808 B; peak
 68,117,384 B at instantiate. `vm calls 220,296 native calls 429,927 max depth
 10`.
 
