@@ -443,6 +443,35 @@ TEST(matinee_move_track_moves_actor_and_completes) {
     CHECK(get_float(r.interp, "Position") >= 0.99f);
 }
 
+TEST(matinee_relative_move_uses_the_initial_frame) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    CHECK(r.interp && r.track);
+    if (!r.interp || !r.track) return;
+    Object* actor = b.make("Engine.InterpActor", nullptr, "RelativeActor");
+    CHECK(actor != nullptr);
+    if (!actor) return;
+    f.world->set_vec(actor, "Location", Vec3{100.f, 200.f, 300.f});
+    f.world->set_rot(actor, "Rotation", Rot3{0, 16384, 0});  // 90 degrees yaw
+    bind_actor(f, r, actor);
+    Builder::set_byte(r.track, "MoveFrame", 1);  // IMF_RelativeToInitial
+    std::vector<Builder::Point> pos(2);
+    pos[0].t = 0.f; pos[0].v[0] = 10.f; pos[0].mode = 0;
+    pos[1].t = 1.f; pos[1].v[0] = 10.f; pos[1].mode = 0;
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    std::string err;
+    CHECK(f.kismet->adopt_sequence(r.seq, &err));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(0.f);
+    const Vec3 loc = f.world->get_vec(actor, "Location");
+    CHECK(near(loc.x, 100.f, 0.5f));
+    CHECK(near(loc.y, 210.f, 0.5f));
+    CHECK(near(loc.z, 300.f, 0.5f));
+}
+
 TEST(matinee_float_property_track) {
     if (skip_if_no_data()) return;
     Fixture f;

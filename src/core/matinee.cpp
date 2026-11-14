@@ -939,7 +939,15 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
         if (frame == 1) {  // IMF_RelativeToInitial
             const Vec3 base = ti->saved ? ti->saved_loc : world_.get_vec(target, "Location");
             const Rot3 base_rot = ti->saved ? ti->saved_rot : world_.get_rot(target, "Rotation");
-            if (has_pos) loc = Vec3{loc.x + base.x, loc.y + base.y, loc.z + base.z};
+            if (has_pos) {
+                // The relative offset is expressed in the actor's initial
+                // frame: rotate it by the saved rotation before adding.
+                float ax[3], ay[3], az[3];
+                rot_axes(base_rot.pitch, base_rot.yaw, base_rot.roll, ax, ay, az);
+                loc = Vec3{base.x + ax[0] * loc.x + ay[0] * loc.y + az[0] * loc.z,
+                           base.y + ax[1] * loc.x + ay[1] * loc.y + az[1] * loc.z,
+                           base.z + ax[2] * loc.x + ay[2] * loc.y + az[2] * loc.z};
+            }
             if (has_rot)
                 rot = Rot3{rot.pitch + base_rot.pitch, rot.yaw + base_rot.yaw,
                            rot.roll + base_rot.roll};

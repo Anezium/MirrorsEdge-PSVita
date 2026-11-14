@@ -209,8 +209,9 @@ Vita3K run `20261114T073101` (`tools/vita3k_run.py`, 900 ticks, forward
 hundred bytes (35 `Play` records, no live track instances), not a measurable
 heap change.
 
-`tests/unit/test_matinee.cpp`: 11 cases (linear/constant/range, cubic and
+`tests/unit/test_matinee.cpp`: 12 cases (linear/constant/range, cubic and
 clamped tangents, synthetic move + completion, float property track, event
 track, looping wrap, reverse output, pause/change-dir, stop restore, real
 `Cin_114` camera keys, real `LSP_Road` 15.67 s non-looping move whose Completed
-output starts `SeqAct_Interp_9`). Full suite 161 cases, 0 failed.
+output starts `SeqAct_Interp_9`, relative frame with a rotated actor). Full
+suite 162 cases, 0 failed.
