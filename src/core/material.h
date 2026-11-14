@@ -49,6 +49,12 @@ struct MaterialInfo {
     Object* texture = nullptr;      // diffuse Texture2D when resolved
     std::string texture_name;       // export name, e.g. WallpaperA_DM
     bool two_sided = false;
+    // Tiling the cooked material applies to the texture coordinate that
+    // supplied the diffuse (`BasicTexCoord`/`BasicTexCoordV` for DiffuseMap,
+    // `TilingTexCoord`/`TilingTexCoordV` for TilingDiffuseMap). Mesh UV0 and
+    // the BSP world projection are the untransformed source coordinate; the
+    // converter multiplies them by this factor before baking the scene UV.
+    float uv_scale[2] = {1.0f, 1.0f};
     MaterialBlend blend = MaterialBlend::Opaque;
     bool unresolved = true;
     std::string rule;               // which parameter/sample supplied the texture

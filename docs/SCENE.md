@@ -104,9 +104,11 @@ model's `Points` and `Vectors` arrays. The observed fields are:
 | 52, 56 | 3 and 0 in all 68 surfaces (unread) |
 
 The texture coordinates are `U = dot(P - Points[base], Vectors[U]) / 128` and
-likewise V. The floors and walls confirm this: the vectors are unit axis
-directions or 1/4, 1/16-scaled variants, and dividing by 128 gives the usual
-Unreal 128-unit tile. Because some bases are deliberately the world origin,
+likewise V. The vectors are unit axis directions or 1/4, 1/16-scaled variants,
+so dividing by 128 gives a 128-unit tile for a unit vector. A surface whose
+material tiles its coordinate (see Materials) multiplies this result by that
+material factor before the UV is baked; the wallpaper's 1/16 vector combined
+with `BasicTexCoord=32` is 64 units per tile. Because some bases are deliberately the world origin,
 long surfaces can reach dozens of tiles; the converter subtracts an integer
 part per triangle (texture repeat makes it invisible) so the half-float UVs
 stay precise. 142 node fans become 393 triangles; `ModelComponent`s are empty.
@@ -136,6 +138,17 @@ adds two-sided for BSP surfaces. Additive and modulate are carried to the Vita
 so the window rain shafts are added rather than drawn as an opaque sheet; a
 material whose only colour texture is the G8 `Noise_Clouds_A` mask is treated as
 additive (its real opacity chain is not represented by the diffuse picker).
+
+The instance that supplies the diffuse also supplies its coordinate tiling:
+`BasicTexCoord`/`BasicTexCoordV` for `DiffuseMap`,
+`TilingTexCoord`/`TilingTexCoordV` for `TilingDiffuseMap` (defaults 1; the V
+value falls back to the U value). The converter multiplies the source UV0 by
+this factor for static-mesh sections and BSP surfaces alike. In this level only
+`Short_IntWallSet_A_Mat_INST` (32) and three curtain materials (2 or 3) are
+non-unit. Without it the wallpaper is one damask motif every 2048 units, which
+is the stretched, blurry wallpaper seen on hardware; with it the same surface
+tiles every 64 units. The factor is material state, not a brightness or art
+change, and it does not touch UV2, positions, normals or indices.
 
 Measured use: 286 of 294 placed mesh sections (97.3%), 115 of 142 BSP node
 draws (81.0%) and 315 of 393 BSP triangles (80.2%) resolve a texture that has a

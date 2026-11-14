@@ -52,6 +52,12 @@ struct Options {
     int height = 360;
     bool obj = true;
     bool render = true;
+    // Optional extra view: the camera of a hardware capture, in world units
+    // and degrees, so a host preview can be compared with a console frame.
+    bool camera = false;
+    float cam_eye[3] = {0, 0, 0};
+    float cam_yaw = 0, cam_pitch = 0, cam_hfov = 70;
+    std::string cam_name = "camera";
 };
 
 bool file_exists(const std::string& path) {
@@ -421,7 +427,8 @@ void flush_slot(Slot* slot, Scene* scene) {
 
 bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
                       const RenderSection& section, const float* matrix, const Vec3& scale,
-                      uint32_t source, const LightMapBinding* lightmap) {
+                      uint32_t source, const LightMapBinding* lightmap,
+                      const float uv_scale[2] = nullptr) {
     if (section.index_count < 3 || section.first_index >= mesh.indices.size()) return true;
     const uint32_t first = section.first_index;
     const uint32_t count = std::min<uint32_t>(section.index_count,
@@ -439,6 +446,12 @@ bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
             if (remap[vi] < 0) {
                 RenderVertex v = mesh.vertices[vi];
                 v.pos = transform_point(matrix, scale, v.pos);
+                // A cooked material graph tiles its diffuse coordinate; the
+                // mesh's UV0 is the untransformed source coordinate.
+                if (uv_scale) {
+                    v.u *= uv_scale[0];
+                    v.v *= uv_scale[1];
+                }
                 v.normal = transform_normal(matrix, v.normal);
                 v.tangent = transform_normal(matrix, v.tangent);
                 if (lightmap) {
@@ -459,7 +472,7 @@ bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
 }
 
 bool add_bsp_draw(Slot* slot, Scene* scene, const BspMesh& mesh, const BspDraw& draw,
-                  uint32_t source) {
+                  uint32_t source, const float uv_scale[2]) {
     if (draw.index_count < 3 || draw.first_index >= mesh.indices.size()) return true;
     const uint32_t count = std::min<uint32_t>(draw.index_count,
                                               uint32_t(mesh.indices.size() - draw.first_index));
@@ -471,7 +484,12 @@ bool add_bsp_draw(Slot* slot, Scene* scene, const BspMesh& mesh, const BspDraw& 
             if (vi >= mesh.vertices.size()) return false;
             if (remap[vi] < 0) {
                 remap[vi] = int32_t(slot->verts.size());
-                slot->verts.push_back(mesh.vertices[vi]);
+                RenderVertex v = mesh.vertices[vi];
+                // The cooked BSP vector is a world projection; the material's
+                // coordinate tiling is the missing factor (docs/SCENE.md).
+                v.u *= uv_scale[0];
+                v.v *= uv_scale[1];
+                slot->verts.push_back(v);
             }
             slot->idx.push_back(uint16_t(remap[vi]));
         }
@@ -1094,6 +1112,13 @@ int main(int argc, char** argv) {
         else if (a == "--textures") opt.textures = next();
         else if (a == "--alice-textures") opt.alice_textures = next();
         else if (a == "--views") opt.views = std::stoi(next());
+        else if (a == "--camera" && i + 6 < argc) {
+            for (int k = 0; k < 3; ++k) opt.cam_eye[k] = std::stof(next());
+            opt.cam_yaw = std::stof(next());
+            opt.cam_pitch = std::stof(next());
+            opt.cam_hfov = std::stof(next());
+            opt.camera = true;
+        } else if (a == "--camera-name") opt.cam_name = next();
         else if (a == "--width") opt.width = std::stoi(next());
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-obj") opt.obj = false;
@@ -1289,7 +1314,7 @@ int main(int argc, char** argv) {
                 Slot& slot = get_slot(&slots, &scene, info, texture, name, 1);
                 const Box3 box = bsp_draw_bounds(bsp, bd);
                 const uint32_t tris = bd.index_count / 3;
-                if (!add_bsp_draw(&slot, &scene, bsp, bd, 1)) {
+                if (!add_bsp_draw(&slot, &scene, bsp, bd, 1, info.uv_scale)) {
                     ++stats.failures["bsp draw"];
                 } else {
                     ++stats.bsp_draws;
@@ -1366,7 +1391,7 @@ int main(int argc, char** argv) {
                                           uint32_t(mesh.indices.size() - section.first_index)) /
                                       3;
                 if (!add_mesh_section(&slot, &scene, mesh, section, m, scale, 0,
-                                      lightmap_entry)) {
+                                      lightmap_entry, info.uv_scale)) {
                     ++stats.failures["mesh section"];
                 } else {
                     ++stats.sections_drawn;
@@ -1443,7 +1468,7 @@ int main(int argc, char** argv) {
                                       uint32_t(mesh.indices.size() - section.first_index)) /
                                   3;
             if (!add_mesh_section(&slot, &scene, mesh, section, matrix, scale, 0,
-                                  lightmap_entry)) {
+                                  lightmap_entry, info.uv_scale)) {
                 ++stats.failures["mesh section"];
             } else {
                 ++stats.sections_drawn;
@@ -1562,6 +1587,31 @@ int main(int argc, char** argv) {
     }
 
     if (opt.render) {
+        std::vector<Image> camera_images(scene.textures.size());
+        int camera_loaded = 0;
+        for (size_t t = 0; t < scene.textures.size(); ++t)
+            if (load_image(opt.textures, scene.textures[t], &camera_images[t])) ++camera_loaded;
+        if (opt.camera) {
+            const float yaw = opt.cam_yaw * 3.14159265358979f / 180.0f;
+            const float pitch = opt.cam_pitch * 3.14159265358979f / 180.0f;
+            const float cp = std::cos(pitch), sp = std::sin(pitch);
+            const float cy = std::cos(yaw), sy = std::sin(yaw);
+            Camera cam;
+            cam.eye = v3(opt.cam_eye[0], opt.cam_eye[1], opt.cam_eye[2]);
+            cam.fwd = v3(cy * cp, sy * cp, sp);
+            cam.right = v3(-sy, cy, 0);
+            cam.up = v3(cam.fwd.y * cam.right.z - cam.fwd.z * cam.right.y,
+                        cam.fwd.z * cam.right.x - cam.fwd.x * cam.right.z,
+                        cam.fwd.x * cam.right.y - cam.fwd.y * cam.right.x);
+            cam.width = opt.width;
+            cam.height = opt.height;
+            cam.focal = float(opt.width) * 0.5f /
+                        std::tan(opt.cam_hfov * 3.14159265358979f / 360.0f);
+            std::printf("camera textures: %d/%zu loaded\n", camera_loaded, scene.textures.size());
+            std::filesystem::create_directories(opt.preview, ec);
+            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png");
+            std::printf("view %s/%s.png\n", opt.preview.c_str(), opt.cam_name.c_str());
+        }
         Object* player_start = nullptr;
         for (Object* o : lk.objects()) {
             if (!o || !o->package || !level_set.count(o->package->name())) continue;

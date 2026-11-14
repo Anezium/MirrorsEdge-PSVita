@@ -3,6 +3,7 @@
 #include "core/material.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -137,6 +138,61 @@ std::vector<Candidate> material_candidates(Object* material) {
         out.push_back(c);
     }
     return out;
+}
+
+Object* parent_of(Object* material);
+
+// One scalar parameter value from an instance, walking the parent chain.
+bool scalar_parameter(Object* material, const char* name, float* out) {
+    const Name want = names().make(name);
+    for (Object* m = material; m; ) {
+        if (!m->props) break;
+        Property* p = find_prop(m, "ScalarParameterValues");
+        Property* inner = p ? prop_inner(p) : nullptr;
+        Struct* ss = inner ? prop_struct_type(inner) : nullptr;
+        const int32_t stride = inner ? prop_element_stride(inner) : 0;
+        if (p && p->pk == PropKind::Array && ss && stride > 0) {
+            ScriptArray* a = reinterpret_cast<ScriptArray*>(m->props + p->offset);
+            Property* np = nullptr;
+            Property* vp = nullptr;
+            for (Property* q : ss->all_props) {
+                if (q->name == names().make("ParameterName")) np = q;
+                else if (q->name == names().make("ParameterValue")) vp = q;
+            }
+            if (a && a->data && np && vp) {
+                for (int32_t i = 0; i < a->num; ++i) {
+                    const uint8_t* e = static_cast<const uint8_t*>(a->data) +
+                                       size_t(i) * size_t(stride);
+                    Name n;
+                    std::memcpy(&n, e + np->offset, sizeof n);
+                    if (n == want) {
+                        float v = 1.0f;
+                        std::memcpy(&v, e + vp->offset, sizeof v);
+                        if (std::isfinite(v) && v > 0.0f && v <= 4096.0f) {
+                            *out = v;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        m = parent_of(m);
+    }
+    return false;
+}
+
+// The cooked per-axis tiling for the coordinate set that supplied `parameter`.
+void apply_uv_scale(Object* instance, const std::string& parameter, MaterialInfo* info) {
+    const std::string low = lower(parameter);
+    const bool tiling = low.find("tiling") != std::string::npos;
+    float u = 1.0f, v = 1.0f;
+    const char* name_u = tiling ? "TilingTexCoord" : "BasicTexCoord";
+    const char* name_v = tiling ? "TilingTexCoordV" : "BasicTexCoordV";
+    if (!scalar_parameter(instance, name_u, &u)) u = 1.0f;
+    v = u;
+    scalar_parameter(instance, name_v, &v);
+    info->uv_scale[0] = u;
+    info->uv_scale[1] = v;
 }
 
 // Looks for a diffuse texture parameter on one material instance.
@@ -314,6 +370,7 @@ MaterialInfo resolve_material(Linker& lk, Object* material) {
                 info.texture_name = name_of(texture->name);
                 info.rule = "parameter " + parameter;
                 info.unresolved = false;
+                apply_uv_scale(current, parameter, &info);
                 return info;
             }
             current = parent_of(current);

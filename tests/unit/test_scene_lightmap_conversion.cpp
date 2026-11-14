@@ -113,9 +113,26 @@ TEST(scene_lightmap_cooked_components_end_to_end) {
     CHECK_EQ(converted.materials.size(),baseline.materials.size());
     CHECK_EQ(converted.lightmaps.size(),baseline.lightmaps.size());
     CHECK(converted.indices==baseline.indices); CHECK(converted.textures==baseline.textures);
-    for(size_t i=0;i<std::min(converted.vertices.size(),baseline.vertices.size());++i) {
-        const auto&a=converted.vertices[i];const auto&b=baseline.vertices[i];
-        CHECK(std::memcmp(&a,&b,20)==0); // position, diffuse UV and normals unchanged
+    Linker lk;
+    for(const char* n:kBasePackages) {auto p=Package::load_file(dir+"/"+n+".upk",&error);CHECK(p);if(!p)return;lk.add_package(std::move(p));}
+    for(const char* n:{"Chapter1_L1_P","Chapter1_L1_Doctor_Ins"}) {
+        auto p=Package::load_file(dir+"/"+n+".upk",&error);CHECK(p);if(!p)return;lk.add_package(std::move(p));
+    }
+    lk.link();CHECK(instantiate_all(lk,nullptr));
+    // The converter now applies the cooked material tiling to UV0, so a vertex
+    // is compared as baseline * material scale. Position and normals must stay
+    // bit-identical, and the scale comes from the same resolver the converter
+    // uses, not from a second copy of the material table.
+    std::unordered_map<std::string,std::array<float,2>> uv_scale;
+    for(Object* o:lk.objects()) {
+        if(!o||!o->cls)continue;
+        const std::string n=names().str(o->name);
+        if(uv_scale.count(n))continue;
+        if(class_named(o,"MaterialInstanceConstant")||class_named(o,"MaterialInstance")||
+           class_named(o,"Material")) {
+            MaterialInfo mi=resolve_material(lk,o);
+            uv_scale[n]={mi.uv_scale[0],mi.uv_scale[1]};
+        }
     }
     for(size_t i=0;i<std::min(converted.draws.size(),baseline.draws.size());++i) {
         const auto&a=converted.draws[i];const auto&b=baseline.draws[i];
@@ -123,13 +140,23 @@ TEST(scene_lightmap_cooked_components_end_to_end) {
             a.index_count==b.index_count && a.first_vertex==b.first_vertex &&
             a.vertex_count==b.vertex_count && a.material_index==b.material_index &&
             a.flags==b.flags && a.lightmap_index==b.lightmap_index);
+        float su=1,sv=1;
+        if(a.material_index>=0&&size_t(a.material_index)<converted.materials.size()) {
+            auto it=uv_scale.find(converted.materials[size_t(a.material_index)].name);
+            if(it!=uv_scale.end()){su=it->second[0];sv=it->second[1];}
+        }
+        for(uint32_t k=0;k<a.vertex_count;++k) {
+            const size_t vi=size_t(a.first_vertex)+k;
+            if(vi>=converted.vertices.size()||vi>=baseline.vertices.size())break;
+            const auto&va=converted.vertices[vi];const auto&vb=baseline.vertices[vi];
+            CHECK(std::memcmp(&va,&vb,12)==0);         // position unchanged
+            CHECK(std::memcmp(&va.nx,&vb.nx,4)==0);    // normal bytes unchanged
+            const double eu=double(half_to_float(vb.u))*double(su);
+            const double ev=double(half_to_float(vb.v))*double(sv);
+            CHECK_NEAR(double(half_to_float(va.u)),eu,1e-3+3e-3*std::fabs(eu));
+            CHECK_NEAR(double(half_to_float(va.v)),ev,1e-3+3e-3*std::fabs(ev));
+        }
     }
-    Linker lk;
-    for(const char* n:kBasePackages) {auto p=Package::load_file(dir+"/"+n+".upk",&error);CHECK(p);if(!p)return;lk.add_package(std::move(p));}
-    for(const char* n:{"Chapter1_L1_P","Chapter1_L1_Doctor_Ins"}) {
-        auto p=Package::load_file(dir+"/"+n+".upk",&error);CHECK(p);if(!p)return;lk.add_package(std::move(p));
-    }
-    lk.link();CHECK(instantiate_all(lk,nullptr));
     Object* collection=lk.find("Chapter1_L1_Doctor_Ins.TheWorld.PersistentLevel.StaticMeshCollectionActor_13");
     CHECK(collection);if(!collection)return;
     ScriptArray* components=prop_array(collection,"StaticMeshComponents");
