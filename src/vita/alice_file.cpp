@@ -1,0 +1,419 @@
+#include "vita/alice_file.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace amr {
+namespace vita {
+namespace {
+
+uint16_t rd16(const uint8_t* p) { return uint16_t(p[0] | (p[1] << 8)); }
+uint32_t rd32(const uint8_t* p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) |
+           (uint32_t(p[3]) << 24);
+}
+float rdf(const uint8_t* p) {
+    const uint32_t bits = rd32(p);
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof f);
+    return f;
+}
+int16_t rdi16(const uint8_t* p) { return int16_t(rd16(p)); }
+int32_t rdi32(const uint8_t* p) { return int32_t(rd32(p)); }
+
+bool read_all(const std::string& path, std::vector<uint8_t>* out, std::string* error) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        if (error) *error = "cannot open " + path;
+        return false;
+    }
+    if (std::fseek(f, 0, SEEK_END) != 0) {
+        std::fclose(f);
+        if (error) *error = "cannot seek " + path;
+        return false;
+    }
+    const long size = std::ftell(f);
+    if (size <= 0) {
+        std::fclose(f);
+        if (error) *error = "empty file " + path;
+        return false;
+    }
+    std::rewind(f);
+    out->assign(size_t(size), 0);
+    const size_t got = std::fread(out->data(), 1, out->size(), f);
+    std::fclose(f);
+    if (got != out->size()) {
+        if (error) *error = "short read " + path;
+        return false;
+    }
+    return true;
+}
+
+std::string cstring_at(const std::vector<uint8_t>& d, size_t offset, size_t end) {
+    if (offset >= end || end > d.size()) return std::string();
+    size_t e = offset;
+    while (e < end && d[e] != 0) ++e;
+    if (e == end) return std::string();
+    return std::string(reinterpret_cast<const char*>(d.data() + offset), e - offset);
+}
+
+}  // namespace
+
+bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error) {
+    *out = AliceMesh{};
+    std::vector<uint8_t> d;
+    if (!read_all(path, &d, error)) return false;
+    const size_t size = d.size();
+    if (size < 112 || std::memcmp(d.data(), "VSK1", 4) != 0) {
+        if (error) *error = "not a VSK1 file: " + path;
+        return false;
+    }
+    const uint16_t version = rd16(d.data() + 4);
+    const uint16_t header = rd16(d.data() + 6);
+    if (version != 1 || header < 92 || size_t(header) > size) {
+        if (error) *error = "unsupported VSK1 header " + path;
+        return false;
+    }
+    const uint32_t flags = rd32(d.data() + 8);
+    const uint32_t bone_count = rd32(d.data() + 12);
+    const uint32_t vertex_count = rd32(d.data() + 16);
+    const uint32_t index_count = rd32(d.data() + 20);
+    const uint32_t section_count = rd32(d.data() + 24);
+    const uint32_t material_count = rd32(d.data() + 28);
+    const uint32_t texture_count = rd32(d.data() + 32);
+    if ((flags & 1u) == 0 || bone_count == 0 || bone_count > 4096 ||
+        vertex_count == 0 || vertex_count > 200000 || index_count == 0 ||
+        index_count > 2000000 || section_count > 256 || material_count > 256 ||
+        texture_count > 256) {
+        if (error) *error = "implausible VSK1 counts in " + path;
+        return false;
+    }
+    out->bounds_min = Vec3{rdf(d.data() + 36), rdf(d.data() + 40), rdf(d.data() + 44)};
+    out->bounds_max = Vec3{rdf(d.data() + 48), rdf(d.data() + 52), rdf(d.data() + 56)};
+    const uint32_t off_bones = rd32(d.data() + 60);
+    const uint32_t off_vertices = rd32(d.data() + 64);
+    const uint32_t off_indices = rd32(d.data() + 68);
+    const uint32_t off_sections = rd32(d.data() + 72);
+    const uint32_t off_materials = rd32(d.data() + 76);
+    const uint32_t off_textures = rd32(d.data() + 80);
+    const uint32_t off_strings = rd32(d.data() + 84);
+    const uint32_t string_bytes = rd32(d.data() + 88);
+    const size_t strings_end = size_t(off_strings) + string_bytes;
+    // String table offsets are relative to the pool start.
+    auto pool_string = [&](uint32_t offset) {
+        return cstring_at(d, size_t(off_strings) + offset, strings_end);
+    };
+    if (strings_end > size ||
+        size_t(off_bones) + size_t(bone_count) * 84 > size ||
+        size_t(off_vertices) + size_t(vertex_count) * 28 > size ||
+        size_t(off_indices) + size_t(index_count) * 2 > size ||
+        size_t(off_sections) + size_t(section_count) * 16 > size ||
+        size_t(off_materials) + size_t(material_count) * 12 > size ||
+        size_t(off_textures) + size_t(texture_count) * 4 > size) {
+        if (error) *error = "VSK1 table out of bounds: " + path;
+        return false;
+    }
+    out->bones.resize(bone_count);
+    for (uint32_t i = 0; i < bone_count; ++i) {
+        const uint8_t* p = d.data() + off_bones + size_t(i) * 84;
+        AliceBone& b = out->bones[i];
+        b.name = pool_string(rd32(p));
+        const int16_t parent = rdi16(p + 4);
+        b.parent = parent == -1 ? -1 : int16_t(parent);
+        b.flags = rd16(p + 6);
+        b.ref.pos = Vec3{rdf(p + 8), rdf(p + 12), rdf(p + 16)};
+        b.ref.rot = Quat{rdf(p + 20), rdf(p + 24), rdf(p + 28), rdf(p + 32)};
+        b.ref.rot = quat_normalize(b.ref.rot);
+        if (b.parent >= int(i) || b.parent < -1) {
+            if (error) *error = "VSK1 bone parent order broken at " + std::to_string(i);
+            return false;
+        }
+        if (b.name == "Bip01") out->root_bone = int(i);
+    }
+    out->vertices.resize(vertex_count);
+    for (uint32_t i = 0; i < vertex_count; ++i) {
+        const uint8_t* p = d.data() + off_vertices + size_t(i) * 28;
+        AliceVertex& v = out->vertices[i];
+        v.pos = Vec3{rdf(p), rdf(p + 4), rdf(p + 8)};
+        const uint32_t packed = rd32(p + 12);
+        v.normal = Vec3{float(packed & 0xFFu) / 127.5f - 1.0f,
+                        float((packed >> 8) & 0xFFu) / 127.5f - 1.0f,
+                        float((packed >> 16) & 0xFFu) / 127.5f - 1.0f};
+        v.u = rd16(p + 16);
+        v.v = rd16(p + 18);
+        int total = 0;
+        for (int k = 0; k < 4; ++k) {
+            v.bone[k] = p[20 + k];
+            v.weight[k] = p[24 + k];
+            if (v.bone[k] >= bone_count && v.weight[k] != 0) {
+                if (error) *error = "VSK1 vertex bone out of range: " + path;
+                return false;
+            }
+            total += v.weight[k];
+        }
+        if (total != 0 && total != 255) {
+            if (error) *error = "VSK1 vertex weights do not sum to 255: " + path;
+            return false;
+        }
+    }
+    out->indices.resize(index_count);
+    for (uint32_t i = 0; i < index_count; ++i) {
+        const uint16_t index = rd16(d.data() + off_indices + size_t(i) * 2);
+        if (index >= vertex_count) {
+            if (error) *error = "VSK1 index out of range: " + path;
+            return false;
+        }
+        out->indices[i] = index;
+    }
+    out->sections.resize(section_count);
+    for (uint32_t i = 0; i < section_count; ++i) {
+        const uint8_t* p = d.data() + off_sections + size_t(i) * 16;
+        AliceSection& s = out->sections[i];
+        s.material = rdi32(p);
+        s.first_index = rd32(p + 4);
+        s.index_count = rd32(p + 8);
+        s.flags = rd32(p + 12);
+        if (s.material >= int(material_count) || s.first_index > index_count ||
+            s.index_count > index_count - s.first_index) {
+            if (error) *error = "VSK1 section out of range: " + path;
+            return false;
+        }
+    }
+    // The texture table is written before the materials' names are resolved;
+    // the material's first u32 is the same string offset the table holds.
+    out->textures.resize(texture_count);
+    for (uint32_t i = 0; i < texture_count; ++i) {
+        const uint32_t offset = rd32(d.data() + off_textures + size_t(i) * 4);
+        out->textures[i] = offset == 0xFFFFFFFFu ? std::string() : pool_string(offset);
+    }
+    out->materials.resize(material_count);
+    for (uint32_t i = 0; i < material_count; ++i) {
+        const uint8_t* p = d.data() + off_materials + size_t(i) * 12;
+        AliceMaterial& m = out->materials[i];
+        const uint32_t texture_offset = rd32(p);
+        const std::string texture_name =
+            texture_offset == 0xFFFFFFFFu ? std::string() : pool_string(texture_offset);
+        m.flags = rd32(p + 4);
+        m.name = pool_string(rd32(p + 8));
+        m.texture = -1;
+        for (uint32_t t = 0; t < texture_count; ++t)
+            if (out->textures[t] == texture_name) m.texture = int(t);
+        if (!texture_name.empty() && m.texture < 0) {
+            if (error) *error = "VSK1 material texture name not in the table: " + path;
+            return false;
+        }
+    }
+    // Bind-pose world transforms, parent before child. The inverse bind is
+    // recomputed from them: the file's 3x4 rows are row-major (translation in
+    // the fourth column) and do not map directly onto Mat4's column layout,
+    // and the bind pose is exact, so this is both simpler and safer.
+    out->bind_world.resize(bone_count);
+    for (uint32_t i = 0; i < bone_count; ++i) {
+        const AliceBone& b = out->bones[i];
+        out->bind_world[i] = b.parent < 0
+                                 ? b.ref
+                                 : xform_mul(out->bind_world[size_t(b.parent)], b.ref);
+    }
+    for (uint32_t i = 0; i < bone_count; ++i)
+        out->bones[i].inv_bind = mat4_rigid_inverse(mat4_from_xform(out->bind_world[i]));
+    out->file_bytes = size;
+    out->ok = true;
+    return true;
+}
+
+bool load_alice_anim(const std::string& path, AliceAnim* out, std::string* error) {
+    *out = AliceAnim{};
+    std::vector<uint8_t> d;
+    if (!read_all(path, &d, error)) return false;
+    const size_t size = d.size();
+    if (size < 48 || std::memcmp(d.data(), "VAN1", 4) != 0) {
+        if (error) *error = "not a VAN1 file: " + path;
+        return false;
+    }
+    const uint16_t version = rd16(d.data() + 4);
+    const uint16_t header = rd16(d.data() + 6);
+    const uint32_t track_count = rd32(d.data() + 8);
+    const uint32_t frame_count = rd32(d.data() + 12);
+    const float duration = rdf(d.data() + 16);
+    const float rate = rdf(d.data() + 20);
+    const uint32_t flags = rd32(d.data() + 24);
+    const uint32_t name_offset = rd32(d.data() + 28);
+    const uint32_t name_bytes = rd32(d.data() + 32);
+    if (version != 1 || header < 48 || size_t(header) > size ||
+        track_count == 0 || track_count > 4096 || frame_count == 0 ||
+        !(duration > 0.0f) || (flags & 1u) == 0 ||
+        size_t(name_offset) + name_bytes > size) {
+        if (error) *error = "unsupported VAN1 header " + path;
+        return false;
+    }
+    out->name = cstring_at(d, name_offset, size_t(name_offset) + name_bytes);
+    out->duration = duration;
+    out->rate = rate;
+    out->frames = frame_count;
+    size_t at = header;
+    out->tracks.resize(track_count);
+    for (uint32_t t = 0; t < track_count; ++t) {
+        if (at + 40 > size) {
+            if (error) *error = "VAN1 track record out of bounds: " + path;
+            return false;
+        }
+        const uint8_t* p = d.data() + at;
+        AliceTrack& track = out->tracks[t];
+        track.bone = rd16(p);
+        track.flags = rd16(p + 2);
+        track.frames = rd32(p + 4);
+        const uint32_t pos_keys = rd32(p + 8);
+        const uint32_t rot_keys = rd32(p + 12);
+        const Vec3 pmin{rdf(p + 16), rdf(p + 20), rdf(p + 24)};
+        const Vec3 prange{rdf(p + 28), rdf(p + 32), rdf(p + 36)};
+        at += 40;
+        if (track.bone >= 4096 || pos_keys > frame_count || rot_keys > frame_count ||
+            at + size_t(pos_keys) * 6 + size_t(rot_keys) * 8 > size) {
+            if (error) *error = "VAN1 key data out of bounds: " + path;
+            return false;
+        }
+        track.pos.resize(pos_keys);
+        for (uint32_t k = 0; k < pos_keys; ++k) {
+            const uint8_t* q = d.data() + at + size_t(k) * 6;
+            track.pos[k] = Vec3{pmin.x + (float(rdi16(q)) + 32768.0f) / 65535.0f * prange.x,
+                                pmin.y + (float(rdi16(q + 2)) + 32768.0f) / 65535.0f * prange.y,
+                                pmin.z + (float(rdi16(q + 4)) + 32768.0f) / 65535.0f * prange.z};
+        }
+        at += size_t(pos_keys) * 6;
+        track.rot.resize(rot_keys);
+        for (uint32_t k = 0; k < rot_keys; ++k) {
+            const uint8_t* q = d.data() + at + size_t(k) * 8;
+            Quat r{float(rdi16(q)) / 32767.0f, float(rdi16(q + 2)) / 32767.0f,
+                   float(rdi16(q + 4)) / 32767.0f, float(rdi16(q + 6)) / 32767.0f};
+            track.rot[k] = quat_normalize(r);
+        }
+        at += size_t(rot_keys) * 8;
+        out->key_count += size_t(pos_keys) + size_t(rot_keys);
+    }
+    out->file_bytes = size;
+    out->ok = true;
+    return true;
+}
+
+namespace {
+
+size_t key_index(size_t keys, float time, float duration, bool loop, float* frac) {
+    if (keys <= 1) {
+        *frac = 0.0f;
+        return 0;
+    }
+    if (duration <= 1e-9f) {
+        *frac = 0.0f;
+        return 0;
+    }
+    float u = time / duration * float(keys);
+    if (loop)
+        u -= std::floor(u / float(keys)) * float(keys);
+    else
+        u = std::max(0.0f, std::min(u, float(keys) - 1e-6f));
+    size_t k = size_t(std::floor(u));
+    if (k >= keys) k = keys - 1;
+    *frac = u - float(k);
+    return k;
+}
+
+}  // namespace
+
+void alice_pose(const AliceMesh& mesh, const AliceAnim& anim, float time, bool loop,
+                bool drop_root_motion, std::vector<BoneXform>* out) {
+    out->resize(mesh.bones.size());
+    for (size_t i = 0; i < mesh.bones.size(); ++i) (*out)[i] = mesh.bones[i].ref;
+    for (const AliceTrack& track : anim.tracks) {
+        if (track.bone >= out->size()) continue;
+        BoneXform& local = (*out)[track.bone];
+        float f = 0.0f;
+        if (!track.pos.empty()) {
+            const size_t k0 = key_index(track.pos.size(), time, anim.duration, loop, &f);
+            size_t k1 = k0 + 1;
+            if (k1 >= track.pos.size()) k1 = loop ? 0 : k0;
+            const Vec3 a = track.pos[k0];
+            const Vec3 b = track.pos[k1];
+            local.pos = Vec3{a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f,
+                             a.z + (b.z - a.z) * f};
+        }
+        if (!track.rot.empty()) {
+            const size_t k0 = key_index(track.rot.size(), time, anim.duration, loop, &f);
+            size_t k1 = k0 + 1;
+            if (k1 >= track.rot.size()) k1 = loop ? 0 : k0;
+            local.rot = quat_slerp(track.rot[k0], track.rot[k1], f);
+        }
+    }
+    if (drop_root_motion && mesh.root_bone >= 0 && size_t(mesh.root_bone) < out->size()) {
+        // The run/walk clips carry their forward travel in the root bone's local
+        // +Y translation (the mesh faces +Y). The pawn's world location already
+        // supplies the movement, so keep the bind value on that axis and the
+        // animated X/Z (lateral sway and vertical bob).
+        (*out)[size_t(mesh.root_bone)].pos.y = mesh.bones[size_t(mesh.root_bone)].ref.pos.y;
+    }
+}
+
+void alice_skin_palette(const AliceMesh& mesh, const std::vector<BoneXform>& pose,
+                        const Mat4& world, std::vector<Mat4>* out) {
+    const size_t bones = mesh.bones.size();
+    out->resize(bones);
+    std::vector<BoneXform> world_pose(bones);
+    for (size_t i = 0; i < bones && i < pose.size(); ++i) {
+        const int16_t parent = mesh.bones[i].parent;
+        world_pose[i] = parent < 0 ? pose[i] : xform_mul(world_pose[size_t(parent)], pose[i]);
+    }
+    for (size_t i = 0; i < bones; ++i) {
+        const Mat4 anim = mat4_from_xform(world_pose[i]);
+        (*out)[i] = mat4_mul(world, mat4_mul(anim, mesh.bones[i].inv_bind));
+    }
+}
+
+void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette,
+                         std::vector<AliceDrawVertex>* out) {
+    out->resize(mesh.vertices.size());
+    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const AliceVertex& v = mesh.vertices[i];
+        AliceDrawVertex& d = (*out)[i];
+        d.u = v.u;
+        d.v = v.v;
+        int total = 0;
+        for (int k = 0; k < 4; ++k) total += v.weight[k];
+        if (total <= 0) {
+            d.x = v.pos.x;
+            d.y = v.pos.y;
+            d.z = v.pos.z;
+            continue;
+        }
+        const float scale = total == 255 ? 1.0f : 255.0f / float(total);
+        float x = 0, y = 0, z = 0;
+        for (int k = 0; k < 4; ++k) {
+            const int w = v.weight[k];
+            if (!w || v.bone[k] >= palette.size()) continue;
+            const Mat4& m = palette[v.bone[k]];
+            const float f = float(w) * scale / 255.0f;
+            x += (m.m[0] * v.pos.x + m.m[4] * v.pos.y + m.m[8] * v.pos.z + m.m[12]) * f;
+            y += (m.m[1] * v.pos.x + m.m[5] * v.pos.y + m.m[9] * v.pos.z + m.m[13]) * f;
+            z += (m.m[2] * v.pos.x + m.m[6] * v.pos.y + m.m[10] * v.pos.z + m.m[14]) * f;
+        }
+        d.x = x;
+        d.y = y;
+        d.z = z;
+    }
+}
+
+Mat4 alice_actor_matrix(const Vec3& feet, int pawn_yaw) {
+    // UE rotator to radians; the mesh's bind pose faces +Y while the pawn's
+    // forward is +X, hence the -90 degree correction.
+    const float yaw = float(pawn_yaw) * 3.14159265358979323846f / 32768.0f -
+                      1.57079632679489661923f;
+    const float c = std::cos(yaw * 0.5f);
+    const float s = std::sin(yaw * 0.5f);
+    BoneXform xform;
+    xform.rot = Quat{0.0f, 0.0f, s, c};
+    xform.pos = feet;
+    return mat4_from_xform(xform);
+}
+
+}  // namespace vita
+}  // namespace amr
