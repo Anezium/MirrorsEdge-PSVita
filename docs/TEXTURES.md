@@ -100,10 +100,12 @@ stored bottom-right in the tile, so the x/y block offsets are shifted by the log
 and then each 16-bit word is byte-swapped for DXT, each 32-bit word for `A8R8G8B8`/`B8G8R8A8`
 (`swap_texture_words`). `G8` is unchanged.
 
-The scan is verified byte-for-byte against UE Viewer's DDS exports: 256x256 DXT1 from
-`WorldTextures.tfc`, 128x128 DXT5 from `WorldTextures.tfc`, 512x128 DXT1 lightmap from
-`Lighting.tfc`, 1024x1024 inline DXT1 lightmap, and a 512x512 DXT1 mip read from
-`WorldTextures.tfc` (all match the first stored DDS level exactly).
+The scan is verified byte-for-byte against UE Viewer's DDS exports: all 193 DDS files exported for
+this package (187 `Texture2D` plus 6 lightmaps) match the corresponding stored mip in the
+containers exactly. That covers TFC LZX, inline raw, DXT1, DXT5 and every lightmap. The only
+texture without a DDS is the G8 `IntLampFireMask` (UE Viewer wrote a TGA); its preview is a clean
+flame gradient. 256x256 DXT1 and 128x128 DXT5 from `WorldTextures.tfc`, 512x128 DXT1 from
+`Lighting.tfc` and 1024x1024 inline DXT1 were also compared individually.
 
 ## 5. Vita container
 
