@@ -258,7 +258,8 @@ void register_audio_natives(Vm& vm, World& world) {
         {"Engine.SoundCue.GetCueDuration", n_GetCueDuration},
     };
     for (const Entry& e : table) vm.register_native(e.path, e.fn);
-    install_kismet_shim(vm, world);
+    AudioRuntime* audio = audio_instance();
+    if (audio && audio->ready()) install_kismet_shim(vm, world);
 }
 
 void audio_poll_kismet() {

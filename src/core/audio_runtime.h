@@ -359,6 +359,7 @@ private:
         Vec3 location{0, 0, 0};
         bool use_location = false;
         uint32_t instance = 0;
+        bool ambient_checked = false;
         std::map<std::string, Object*> wave_parameters;
         float volume = 1.0f;
         float pitch = 1.0f;

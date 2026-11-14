@@ -443,8 +443,8 @@ The host records the same per-tick blocks to a WAV:
 
 Measured on the 900-tick run: 1,440,000 frames / 30.000 s, overall RMS
 0.0195, peak 0.155; every second is non-silent (RMS 0.0187..0.0200). Six
-ambience cues start at frame 1 and the fireplace cue is empty; no ambience
-finishes inside the run. A one-shot first-level cue played by the host
+ambience cues start at frame 57 (the frame `Chapter1_L1_Sound_01` becomes
+visible) and the fireplace cue is empty; no ambience finishes inside the run. A one-shot first-level cue played by the host
 diagnostic (`--audio-test FOLEY_Steps.sfx_fs_brick01_Cue`) starts at frame 30,
 ends at frame 34 and logs `callback ... output=OnAudioFinished`. The Kismet
 diagnostic (`--audio-request`) activates the level's
@@ -463,24 +463,33 @@ dedicated thread (priority `0x40`, 16 KiB stack, all user cores). One grain is
 faster than real time, so the producer drops the oldest queued frames and
 counts them as overruns instead of growing memory. The thread submits silence
 when the ring is empty and counts an underrun; the port is released and the
-counters logged at the end of the run.
+counters logged at the end of the run. The app reads the assets from
+`ux0:data/amr/vita-audio`; stage `../amr-data/vita-audio` there once (the
+35 MB set is game data and stays out of git).
 
-The headless Vita3K run `20261114T104450` (900 ticks) opened the port and
-pushed 1,439,998 frames; the thread played 291,967, with 2 underruns and
-1,137,791 overruns (the emulator's guest is much faster than real time). The
-mix took 2,647.50 ms, 2.942 ms per tick, and the encoded ambience resident was
+The headless Vita3K run `20261114T112818` (900 ticks) opened the port and
+pushed 1,439,998 frames; the thread played 280,127, with 1 underrun and
+1,149,631 overruns (the emulator's guest is much faster than real time). The
+mix took 2,263.51 ms, 2.515 ms per tick, and the encoded ambience resident was
 2,368,340 B. The seven `audio f...` lines are byte-identical to the host run
 (same cues, waves, volumes and frame numbers). These are emulator figures, not
 a PSP2 measurement.
 
+The `mode=game` run `20261114T112913` (120 autopilot frames, the follow camera
+feeding the listener) reports `game result ok`, the same seven trace lines and
+1.506 ms per tick of mixing; its `audio out` line shows the port opened and
+108,671 frames played. The runner reports "end marker not reached" because the
+game branch exits with `sceKernelExitProcess` before the headless
+`autoexit file present` line; the app log and the game result are complete.
+
 ### Heap and measured cost
 
-Host allocator, 900 ticks, `--memory`: the audio runtime adds 817,600 B after
+Host allocator, 900 ticks, `--memory`: the audio runtime adds 819,344 B after
 startup (the 976-row asset map, cue capture and component tables) and
-3,286,608 B at the end with the six ambience loops loaded (2,368,340 B of IMA
-plus the same metadata and the trace buffer). The host mix is 98.47 ms over
-900 ticks (0.109 ms per tick); the tick loop is 0.372 ms per tick with audio
-against 0.224 ms without, so the measured added cost is 0.148 ms per tick. The
+3,291,824 B at the end with the six ambience loops loaded (2,368,340 B of IMA
+plus the same metadata and the trace buffer). The host mix is 92.56 ms over
+900 ticks (0.103 ms per tick); the tick loop is 0.300 ms per tick with audio
+against 0.196 ms without, so the measured added cost is 0.104 ms per tick. The
 mixer is CPU-only: IMA decode is a few operations per sample, Vorbis runs only
 for music. No ATRAC9 decode or hardware codec path is used.
 
@@ -489,7 +498,7 @@ for music. No ATRAC9 decode or hardware codec path is used.
 `tests/unit/test_audio_runtime.cpp` adds nine cases: deterministic random,
 weighted no-repeat selection, modulator/random plan, mixer+concatenator
 offsets, looping+delay, a full IMA play to the instance finish event, fade and
-stop, WAV round trip, capture and instance volume. `amr_unit_tests` reports 212
+stop, WAV round trip, capture and instance volume. `amr_unit_tests` reports 216
 cases, 0 failed.
 
 ### The Matinee event-track regression (checked, not edited)

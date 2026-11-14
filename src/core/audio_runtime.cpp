@@ -319,9 +319,9 @@ struct PlanBuilder {
                     const double one = asset_seconds(*a) / std::max(0.01f, leaf.pitch);
                     const double total = leaf.loop_count == 0 ? 0.0 : one * leaf.loop_count;
                     plan->leaves.push_back(leaf);
-                    if (plan->duration >= 0.0)
+                    if (leaf.loop_count == 0) plan->duration = -1.0;
+                    else if (plan->duration >= 0.0)
                         plan->duration = std::max(plan->duration, at + total);
-                    if (leaf.loop_count == 0) plan->duration = 0.0;
                     end = at + total;
                 } else if (why && why->empty()) {
                     *why = "no converted asset for " + pkg + "." + obj;
@@ -350,6 +350,7 @@ bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, A
     PlanCtx ctx;
     PlanBuilder b{cue, lookup, rng, used, out, why, {}};
     b.build(cue.first_node, ctx, 0.0);
+    if (out->duration < 0.0) out->duration = 0.0;
     return true;
 }
 
@@ -1228,6 +1229,9 @@ void AudioRuntime::scan_ambients() {
         if (!auto_play) continue;
         Object* cue = obj_object(comp, "SoundCue");
         if (!cue) continue;
+        ComponentState& state = components_[comp];
+        if (state.ambient_checked) continue;
+        state.ambient_checked = true;
         Vec3 loc = world_.get_vec(actor, "Location");
         const float volume = obj_float(comp, "VolumeMultiplier", 1.0f);
         const uint32_t id = start_cue(cue, actor, comp, nullptr, &loc, volume, 1.0f, true, true,
@@ -1537,8 +1541,14 @@ void AudioRuntime::kismet_play_sound(Object* op) {
         loc = world_.get_vec(target, "Location");
         src = &loc;
     }
-    start_cue(cue, target, nullptr, op, src, volume, pitch, src != nullptr, false,
-              "SeqAct_PlaySound");
+    // The exact Engine.SeqAct_PlaySound instances are swapped by the shim to a
+    // class without SeqAct_Latent, so this runtime owns their Finished output.
+    // A subclass (AliceGame.SeqAct_Speak) keeps the shared Kismet wait and must
+    // still fire its own Finished; only the sound is started here.
+    Class* latent = lk_.find_class("Engine.SeqAct_Latent");
+    const bool own_finished = !(latent && op->is_a(latent));
+    start_cue(cue, target, nullptr, own_finished ? op : nullptr, src, volume, pitch, src != nullptr,
+              false, "SeqAct_PlaySound");
 }
 
 void AudioRuntime::kismet_music(Object* op) {

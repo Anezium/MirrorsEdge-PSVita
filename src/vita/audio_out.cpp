@@ -83,10 +83,11 @@ bool audio_out_open(int rate, void (*log)(const char*)) {
                                  SCE_AUDIO_OUT_MODE_STEREO);
     if (g_port < 0) {
         g_stats.open_error = g_port;
-        g_port = -1;
         char buf[128];
-        std::snprintf(buf, sizeof buf, "audio out: sceAudioOutOpenPort failed rc %d", g_port);
+        std::snprintf(buf, sizeof buf, "audio out: sceAudioOutOpenPort failed rc %d",
+                      g_stats.open_error);
         logf(buf);
+        g_port = -1;
         return false;
     }
     g_read.store(0);
