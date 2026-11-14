@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "core/audio_data.h"
+#include "core/audio_runtime.h"
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/package.h"
@@ -441,6 +442,58 @@ bool convert_wave(const Options& o, Package& pkg, const AudioWaveInfo& w, int in
 }  // namespace
 
 int main(int argc, char** argv) {
+    // Standalone checks that do not need the packages:
+    //   --wav-stats FILE   duration, RMS per second and peak of a mixed WAV
+    //   --vorbis-check FILE decode one Vorbis file through the runtime mixer
+    for (int i = 1; i + 1 < argc; ++i) {
+        if (!std::strcmp(argv[i], "--wav-stats")) {
+            AudioWavStats s;
+            std::string why;
+            if (!audio_wav_stats(argv[i + 1], &s, &why)) {
+                std::fprintf(stderr, "%s\n", why.c_str());
+                return 1;
+            }
+            std::printf("wav %s: %u frames, %d Hz, %d channels, %.3f s, rms %.4f, peak %.3f%s\n",
+                        argv[i + 1], s.frames, s.rate, s.channels, s.seconds, s.rms, s.peak,
+                        s.silent ? ", silent" : "");
+            for (size_t k = 0; k < s.rms_per_second.size(); ++k)
+                std::printf("  second %zu rms %.4f\n", k, s.rms_per_second[k]);
+            return 0;
+        }
+        if (!std::strcmp(argv[i], "--vorbis-check")) {
+            AudioMixer mixer;
+            AudioAsset a;
+            a.package = "check";
+            a.object = "vorbis";
+            a.codec = "vorbis";
+            a.file = argv[i + 1];
+            a.sample_rate = 44100;
+            a.channels = 2;
+            a.frames = 44100 * 5;
+            a.loop_length = a.frames;
+            mixer.add_asset(a);
+            AudioPlan plan;
+            AudioLeaf leaf;
+            leaf.asset_key = a.key();
+            plan.leaves.push_back(leaf);
+            const uint32_t id = mixer.play(plan, "vorbis-check", "GameMusic", nullptr, 1.0f, 1.0f);
+            if (!id) {
+                std::fprintf(stderr, "vorbis: play failed\n");
+                return 1;
+            }
+            double energy = 0;
+            uint64_t frames = 0;
+            for (int k = 0; k < 10; ++k) {
+                mixer.tick(0.1f);
+                for (int16_t v : mixer.block()) energy += double(v) * double(v);
+                frames += mixer.block_frames();
+            }
+            const double rms = frames ? std::sqrt(energy / double(frames * 2)) / 32768.0 : 0.0;
+            std::printf("vorbis %s: %llu frames mixed, rms %.4f\n", argv[i + 1],
+                        static_cast<unsigned long long>(frames), rms);
+            return rms > 0.0001 ? 0 : 1;
+        }
+    }
     Options o;
     for (int i = 1; i < argc; ++i) {
         const char* a = argv[i];

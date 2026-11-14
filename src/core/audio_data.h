@@ -123,6 +123,15 @@ struct AudioNodeInfo {
     std::string wave_parameter;
     int32_t cross_fade_inputs = 0;
     int wave_index = -1;  // index into AudioInventory::waves
+    // Live reference for the runtime (the converter leaves these empty): the
+    // wave object's package and path-without-package, plus the tagged wave
+    // fields the runtime needs without reading the cooked payload again.
+    std::string wave_package;
+    std::string wave_object;
+    float wave_volume = 1.0f;
+    float wave_pitch = 1.0f;
+    float wave_duration = 0.0f;
+    bool wave_looping = false;
 };
 
 // One SoundCue asset and the graph reachable from FirstNode.
@@ -222,6 +231,13 @@ bool audio_build_inventory(Linker& lk, const std::vector<std::string>& level_pac
 // job. Exposed separately so the converter can re-read a wave without a linker.
 bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWaveInfo* wave,
                              std::string* error);
+
+// Captures the live cue graph of `cue` after linking and instantiation, using
+// the same AudioCueInfo layout as the offline inventory. The wave leaves carry
+// `wave_package`/`wave_object` (plus volume, pitch, duration and the looping
+// flag) instead of an inventory index, so the runtime can resolve them against
+// audio-manifest.txt. Returns false when `cue` is not an Engine.SoundCue.
+bool audio_capture_cue(Object* cue, AudioCueInfo* out);
 
 // Locates the end of the tagged property list inside an instance body and
 // returns the offset of the cooked native tail. Handles the state frame of

@@ -1,0 +1,450 @@
+// Audio runtime: cue graph evaluation, voices, the software mixer and the
+// native surface the game's scripts call. The first level's 355 SoundCues are
+// read from the live linked objects (the same tagged fields the converter
+// reads), and the samples come from the converted files under
+// ../amr-data/vita-audio (audio-manifest.txt). The mixer is platform-neutral:
+// the host records its output to a WAV, the Vita app pushes it to
+// src/vita/audio_out.cpp.
+//
+// Determinism: every random choice (SoundNodeRandom, SoundNodeModulator,
+// SoundNodeDelay) uses the runtime's own integer generator, seeded once, so
+// the host and the ARM build produce the same decisions and the same
+// --audio-trace lines.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "audio_data.h"
+#include "vm.h"
+
+namespace amr {
+
+class Linker;
+class World;
+class Vm;
+struct Object;
+
+// One converted wave from audio-manifest.txt.
+struct AudioAsset {
+    std::string package;
+    std::string object;   // path inside the package
+    std::string codec;    // "ima" or "vorbis"
+    std::string file;     // path relative to the asset directory
+    std::string category;
+    int sample_rate = 0;
+    int channels = 0;
+    uint32_t frames = 0;
+    uint32_t bytes = 0;
+    uint32_t loop_begin = 0;
+    uint32_t loop_length = 0;
+    float volume = 1.0f;
+    float pitch = 1.0f;
+
+    std::string key() const { return package + "|" + object; }
+};
+
+// One resolved wave leaf of a cue graph.
+struct AudioLeaf {
+    std::string asset_key;
+    float volume = 1.0f;
+    float pitch = 1.0f;
+    double delay = 0.0;          // seconds after the instance starts
+    uint32_t loop_count = 1;     // 0 = indefinitely
+    bool spatial = true;
+    bool attenuate = true;
+    float radius_min = 1.0f;
+    float radius_max = 100000.0f;
+    float db_at_max = -60.0f;
+    int distance_model = 0;
+    float lpf_radius_min = 0.0f;
+    float lpf_radius_max = 0.0f;
+    bool looping() const { return loop_count == 0 || loop_count > 1; }
+};
+
+struct AudioPlan {
+    std::vector<AudioLeaf> leaves;
+    double duration = 0.0;  // longest leaf path, seconds; 0 = infinite/unknown
+};
+
+using AudioAssetLookup =
+    std::function<const AudioAsset*(const std::string& package, const std::string& object)>;
+
+// Small deterministic generator (splitmix64). Integer arithmetic only, so the
+// host and the Vita produce the same stream.
+class AudioRandom {
+public:
+    explicit AudioRandom(uint64_t seed = 0x9E3779B97F4A7C15ull) : state_(seed) {}
+    uint64_t next();
+    // [0,1) with 24 bits of mantissa.
+    float uniform();
+    float range(float lo, float hi);
+    int weighted(const std::vector<float>& weights, const std::vector<uint8_t>* used,
+                 std::vector<uint8_t>* next_used);
+
+private:
+    uint64_t state_;
+};
+
+// Builds the leaf plan of one cue. `used` is the per-cue state for
+// bRandomizeWithoutReplacement (null when not needed); `rng` is consumed in a
+// fixed node order. Returns false only for a malformed node graph.
+bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, AudioRandom* rng,
+                      std::vector<uint8_t>* used, AudioPlan* out, std::string* why);
+
+// The mixer consumes AudioPlan leaves and produces stereo s16 at 48 kHz.
+class AudioMixer {
+public:
+    struct Event {
+        enum class Kind { Start, Finish, Stop } kind = Kind::Start;
+        uint32_t instance = 0;
+        int leaf = -1;
+        std::string cue;
+        std::string wave;      // asset object path for the trace
+        float volume = 0.0f;   // base gain at the start, after cue/class volumes
+        double duration = 0.0; // leaf duration, seconds
+    };
+    struct Stats {
+        int instances_started = 0;
+        int instances_finished = 0;
+        int voices_started = 0;
+        int voices_finished = 0;
+        int voices_stopped = 0;
+        int voice_steals = 0;
+        int max_active = 0;
+        uint64_t frames = 0;
+        double mix_ms = 0.0;
+        size_t encoded_bytes = 0;
+        int assets_resident = 0;
+        int vorbis_streams = 0;
+    };
+
+    AudioMixer();
+    ~AudioMixer();
+
+    void set_output_rate(int rate) { rate_ = rate > 0 ? rate : 48000; }
+    int output_rate() const { return rate_; }
+    void set_max_voices(int n) { max_voices_ = n > 0 ? n : 32; }
+    void set_seed(uint64_t seed) { rng_ = AudioRandom(seed); }
+    void set_sound_class_volume(const std::string& name, float volume);
+    float sound_class_volume(const std::string& name) const;
+    void set_master_volume(float volume) { master_ = volume; }
+
+    // Adds an asset; `encoded` must stay with the mixer (it moves it).
+    void add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded = {});
+    bool has_asset(const std::string& key) const;
+    size_t encoded_bytes() const;
+
+    // Starts a plan at `source` (null = 2D). `cue` is the trace label.
+    uint32_t play(const AudioPlan& plan, const std::string& cue, const std::string& sound_class,
+                  const Vec3* source, float volume = 1.0f, float pitch = 1.0f);
+    bool playing(uint32_t instance) const;
+    void stop(uint32_t instance);
+    void fade(uint32_t instance, float duration, float target_volume);
+    void adjust_volume(uint32_t instance, float duration, float target_volume);
+    float instance_volume(uint32_t instance) const;
+
+    void set_listener(const Vec3& position, float yaw_radians, float pitch_radians);
+    void clear_listener();
+
+    // Renders the next dt worth of frames into `block()` (stereo interleaved).
+    void tick(float dt);
+    const std::vector<int16_t>& block() const { return block_; }
+    size_t block_frames() const { return block_frames_; }
+
+    void set_capture(bool on) { capture_ = on; }
+    const std::vector<int16_t>& captured() const { return captured_; }
+    void clear_capture();
+
+    const Stats& stats() const { return stats_; }
+    void set_event_sink(std::function<void(const Event&)> sink) { events_ = std::move(sink); }
+
+private:
+    struct Asset {
+        AudioAsset info;
+        std::vector<uint8_t> encoded;
+    };
+    struct VorbisState;
+    struct Voice {
+        uint32_t instance = 0;
+        int leaf = -1;
+        std::string asset_key;
+        const Asset* asset = nullptr;
+        int channels = 0;
+        uint32_t frames = 0;
+        bool is_ima = false;
+        float volume = 1.0f;
+        float pitch = 1.0f;
+        double delay = 0.0;
+        double cursor = 0.0;   // source sample frame, fractional
+        double step = 1.0;
+        uint32_t loop_begin = 0;
+        uint32_t loop_end = 0;
+        uint32_t loops_left = 1;  // 0 = infinite
+        bool started = false;
+        bool finished = false;
+        bool spatial = true;
+        bool attenuate = true;
+        float radius_min = 1, radius_max = 100000, db_at_max = -60;
+        int distance_model = 0;
+        Vec3 source{0, 0, 0};
+        bool has_source = false;
+        float fade_from = 1, fade_to = 1, fade_time = 0, fade_t = 0;
+        float base_gain = 1;
+        // IMA block cache: one 512-frame block decoded on demand.
+        uint32_t block_index = UINT32_MAX;
+        std::vector<int16_t> block;
+        VorbisState* vorbis = nullptr;
+        std::vector<float> vbuf;
+        double vstart = 0.0;   // absolute source frame at vbuf[0]
+        double vpos = 0.0;     // next source frame the decoder will return
+        size_t vbuf_frames = 0;
+        bool vorbis_eof = false;
+        uint64_t frames_played = 0;
+    };
+    struct Instance {
+        std::string cue;
+        std::string sound_class;
+        std::vector<Voice> voices;
+        bool finished = false;
+        float volume = 1.0f;
+        float pitch = 1.0f;
+    };
+
+    void render_voice(Voice& v, float* out_l, float* out_r, size_t frames);
+    float source_sample(const Voice& v, uint32_t frame, int channel) const;
+    bool ensure_block(Voice& v, uint32_t frame);
+    bool ensure_vorbis(Voice& v, double frame);
+    bool open_vorbis(Voice& v, const std::string& path);
+    void close_vorbis(Voice& v);
+    float distance_gain(const Voice& v) const;
+    float pan_of(const Voice& v) const;
+    void emit(const Event& e);
+    void finish_instance(uint32_t id);
+
+    int rate_ = 48000;
+    int max_voices_ = 32;
+    float master_ = 1.0f;
+    double sample_accum_ = 0.0;
+    uint64_t frame_counter_ = 0;
+    AudioRandom rng_;
+    std::map<std::string, Asset> assets_;
+    std::map<uint32_t, Instance> instances_;
+    uint32_t next_instance_ = 1;
+    std::map<std::string, float> class_volume_;
+    std::vector<int16_t> block_;
+    size_t block_frames_ = 0;
+    bool capture_ = false;
+    std::vector<int16_t> captured_;
+    Stats stats_;
+    std::function<void(const Event&)> events_;
+    std::vector<Event> pending_;
+    bool in_tick_ = false;
+    Vec3 listener_{0, 0, 0};
+    float listener_yaw_ = 0;
+    float listener_pitch_ = 0;
+    bool have_listener_ = false;
+};
+
+// ---------------------------------------------------------------------------
+// World-facing runtime
+// ---------------------------------------------------------------------------
+
+struct AudioRuntimeOptions {
+    std::string asset_dir;    // directory holding audio-manifest.txt
+    uint32_t seed = 0x51ED2701u;
+    int max_voices = 32;
+    bool trace = false;
+    bool mix = true;
+    // Host diagnostic: play this cue at this frame (empty = none).
+    std::string test_cue;
+    int test_frame = -1;
+    bool test_request = false;  // host: activate the first SeqAct_PlaySound at test_frame
+    bool capture = false;  // host: keep the mixed blocks for write_wav
+};
+
+struct AudioRuntimeStats {
+    int cues = 0;
+    int cue_nodes = 0;
+    int assets = 0;
+    int ambient_started = 0;
+    int requests = 0;
+    int finishes = 0;
+    int stops = 0;
+    int native_calls = 0;
+    uint64_t frames = 0;
+    double mix_ms = 0.0;
+    size_t encoded_bytes = 0;
+    int assets_resident = 0;
+    int vorbis_streams = 0;
+    int errors = 0;
+};
+
+class AudioRuntime {
+public:
+    AudioRuntime(Linker& lk, World& world, Vm& vm);
+    ~AudioRuntime();
+
+    bool initialize(const AudioRuntimeOptions& options, std::string* error);
+    bool ready() const { return ready_; }
+    const std::string& error() const { return error_; }
+
+    // Native surface.
+    Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
+                             bool* started);
+    Object* create_component(Object* actor, Object* cue, bool play, bool use_location,
+                             const Vec3* location);
+    void component_play(Object* component);
+    void component_stop(Object* component);
+    bool component_is_playing(Object* component);
+    void component_fade(Object* component, float duration, float target);
+    void component_adjust(Object* component, float duration, float target);
+    void set_wave_parameter(Object* component, Name name, Object* wave);
+    void set_sound_mode(const std::string& mode);
+    float cue_duration(Object* cue);
+
+    // Kismet audio actions: the SeqAct_* classes are engine C++ in the game, so
+    // the script bodies are empty; these entries reproduce their Activated
+    // behavior and keep the Finished output for the natural end of the sound.
+    void kismet_play_sound(Object* op);
+    void kismet_music(Object* op);
+    void kismet_sound_mode(Object* op);
+
+    void tick(float dt);
+    void set_listener(const Vec3& position, float yaw, float pitch);
+    void set_output_sink(std::function<void(const int16_t*, size_t)> sink) {
+        sink_ = std::move(sink);
+    }
+    void set_trace(bool on) { trace_ = on; }
+    const std::vector<std::string>& trace_lines() const { return trace_lines_; }
+    void clear_trace() { trace_lines_.clear(); }
+    const AudioRuntimeStats& stats() const { return stats_; }
+    const AudioMixer& mixer() const { return mixer_; }
+    Linker& linker() const { return lk_; }
+
+    // Diagnostics for the host run: play a named first-level cue once, a few
+    // frames after startup, and show the finish callback in the trace/WAV.
+    void set_test_cue(const std::string& name, int frame);
+    // Capture (host WAV): the mixed blocks of the run.
+    void set_capture(bool on);
+    bool write_wav(const std::string& path) const;
+
+    // Cue lookup by asset path (package-prefixed or bare), for diagnostics.
+    Object* find_cue(const std::string& name) const;
+
+private:
+    struct CueEntry {
+        AudioCueInfo info;
+        std::vector<uint8_t> random_used;
+        bool captured = false;
+    };
+    struct Binding {
+        uint32_t instance = 0;
+        Object* cue = nullptr;
+        Object* component = nullptr;
+        Object* op = nullptr;
+        Object* owner = nullptr;
+        std::string cue_label;
+        std::string sound_class;
+        bool spatial = false;
+        bool ambient = false;
+    };
+    struct ComponentState {
+        Object* cue = nullptr;
+        Object* owner = nullptr;
+        Vec3 location{0, 0, 0};
+        bool use_location = false;
+        uint32_t instance = 0;
+        std::map<std::string, Object*> wave_parameters;
+        float volume = 1.0f;
+        float pitch = 1.0f;
+    };
+
+    CueEntry* cue_entry(Object* cue);
+    const AudioAsset* lookup_asset(const std::string& package, const std::string& object) const;
+    bool load_encoded(const AudioAsset& asset);
+    uint32_t start_cue(Object* cue, Object* owner, Object* component, Object* op,
+                       const Vec3* location, float volume, float pitch, bool spatial, bool ambient,
+                       const char* label);
+    void scan_ambients();
+    void make_listener();
+    std::string cue_label(Object* cue) const;
+    std::string wave_name(const std::string& asset_key) const;
+    void trace_line(const std::string& line);
+    void on_mixer_event(const AudioMixer::Event& e);
+    void finish_binding(uint32_t instance);
+    void stop_binding(uint32_t instance, bool stopped);
+    void apply_action(Object* op, Object* cue, float volume, float pitch, bool spatial,
+                      const Vec3* location);
+
+    Linker& lk_;
+    World& world_;
+    Vm& vm_;
+    AudioRuntimeOptions options_;
+    AudioMixer mixer_;
+    bool ready_ = false;
+    bool trace_ = false;
+    bool mix_ = true;
+    std::string error_;
+    std::map<Object*, CueEntry> cues_;
+    std::map<Object*, ComponentState> components_;
+    std::map<uint32_t, Binding> bindings_;
+    std::map<std::string, AudioAsset> assets_;
+    std::set<std::string> loaded_assets_;
+    std::vector<std::string> trace_lines_;
+    AudioRuntimeStats stats_;
+    AudioRandom rng_{0x51ED2701u};
+    bool scanned_ambients_ = false;
+    size_t ambient_actor_count_ = 0;
+    int frame_ = 0;
+    std::function<void(const int16_t*, size_t)> sink_;
+    std::string test_cue_;
+    int test_frame_ = -1;
+    bool test_played_ = false;
+    bool test_request_ = false;
+    bool test_request_done_ = false;
+    bool capture_ = false;
+    Vec3 listener_{0, 0, 0};
+    float listener_yaw_ = 0;
+    float listener_pitch_ = 0;
+    bool have_listener_ = false;
+};
+
+// One registration call from the scenario: creates the runtime, registers the
+// natives and installs the Kismet audio entries. The per-frame hook is
+// audio_tick(dt).
+void register_audio_runtime(Vm& vm, World& world);  // audio_runtime.cpp
+void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
+void audio_poll_kismet();                           // natives_audio.cpp
+AudioRuntime* audio_instance();
+void audio_tick(float dt);
+void audio_set_options(const AudioRuntimeOptions& options);
+const AudioRuntimeOptions& audio_options();
+// Installs the platform output (Vita audio_out.cpp). Safe before the runtime
+// exists: the sink is applied when register_audio_runtime creates it.
+void audio_set_output_sink(std::function<void(const int16_t*, size_t)> sink);
+
+// Host helpers used by amr_world: trace and WAV output, WAV statistics.
+void audio_print_trace();
+bool audio_write_wav(const std::string& path);
+bool audio_write_wav_samples(const std::string& path, const int16_t* samples, size_t frames,
+                             int rate, int channels);
+bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int* rate,
+                    int* channels, std::string* error);
+struct AudioWavStats {
+    uint32_t frames = 0;
+    int rate = 0;
+    int channels = 0;
+    double seconds = 0;
+    double rms = 0;
+    std::vector<double> rms_per_second;
+    double peak = 0;
+    bool silent = true;
+};
+bool audio_wav_stats(const std::string& path, AudioWavStats* out, std::string* error);
+
+}  // namespace amr

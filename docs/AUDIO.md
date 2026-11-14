@@ -344,32 +344,181 @@ The manifest is enough for a first mixer with no engine changes:
   and the pawn's AnimSets are not evaluated yet, so neither fires in the
   900-frame run.
 
-## What the runtime should implement next
+## Runtime
 
-1. `src/core/audio.{h,cpp}`: the mixer above (voices, resampler, cue
-   evaluator, SoundClass table) and a loader for `audio-manifest.txt` /
-   `audio-cues.txt`; its unit tests can use the same synthetic IMA and XMA
-   buffers as `tests/unit/test_audio.cpp`.
-2. `src/vita/audio_out.cpp`: `SceAudio` output port, worker thread, and the
-   IMA decoder; `libvorbisidec` for music, streamed from `ux0:data/amr/vita-audio/`.
-3. `src/core/natives_audio.cpp` (or the owner of the engine natives): register
-   `Engine.Actor.PlaySound` (`SUB_826AB870`), `CreateAudioComponent`
-   (`SUB_8258B910`), `Engine.AudioComponent.Play` (`SUB_824A3E00`), `Stop`
-   (`SUB_824A3E10`), `IsPlaying` (`SUB_824A3E20`), `FadeIn` (`SUB_824A4028`),
-   `FadeOut` (`SUB_824A40D8`), `AdjustVolume` (`SUB_824A4188`),
-   `SetWaveParameter` (`SUB_824A3F08`), `Engine.AudioDevice.SetSoundMode`
-   (`SUB_82534BD8`) and `Engine.SoundCue.GetCueDuration` (`SUB_825799E8`).
-   The current `Engine.AudioComponent.Stop` no-op in `streaming.cpp` is the
-   placeholder to replace.
-4. Wire Kismet: `SeqAct_PlaySound` (including `SeqAct_Speak` as a subclass),
-   `SeqAct_PlayMusicTrack` (fade in/out, `bAutoPlay`, `TheSoundCue=None` as
-   stop) and `SeqAct_SetSoundMode`; then `AmbientSound`'s `PostBeginPlay`
-   auto-play and `AudioComponent` creation, and Matinee `InterpTrackSound`
-   plus `AnimNotify_Sound` once their owners exist.
-5. Measure on hardware: 32 voices at 48 kHz, the 7 ambience loops and the
-   one-shot cue; check the IMA loop seam, the 4-channel waves (5 at 22.05 kHz,
-   2 at 44.1 kHz) and the music decoder CPU. The host numbers are only a
-   budget; the Vita3K runs are the first cross-check.
+`src/core/audio_runtime.{h,cpp}` is the cue evaluator and mixer;
+`src/core/natives_audio.cpp` registers the engine natives and the Kismet audio
+actions; `src/vita/audio_out.{h,cpp}` is the Vita output. The host probe enables
+it with `--audio-trace` and records the mix with
+`--audio-wav ../amr-data/audio-out/world.wav`; `amr_audio --wav-stats FILE`
+prints the duration, peak and RMS per second.
+
+### Cue evaluation
+
+Every `Engine.SoundCue` object is captured on first use (the same tagged
+fields as the converter; no cooked XMA2 payload is read on the target). The
+plan walk follows the classes in this cook:
+
+| Node | Runtime behaviour |
+|---|---|
+| `SoundNodeRandom` | Weighted pick (uniform when every weight is 0); `bRandomizeWithoutReplacement` keeps a per-cue used mask and resets it when all children have played. |
+| `SoundNodeModulator` | One volume draw in `[VolumeMin,VolumeMax]` and one pitch draw in `[PitchMin,PitchMax]` per play. |
+| `SoundNodeMixer` | Starts every child together; `InputVolume[i]` multiplies the child's volume. |
+| `SoundNodeConcatenator` | Starts children in order; each child's start time is the sum of the previous leaves' durations (`InputVolume` applies). |
+| `SoundNodeLooping` | `bLoopIndefinitely` sets an infinite loop; otherwise `LoopCountMin/Max` is drawn and multiplied into the enclosing count. The loop seam is the manifest's `loop_begin`/`loop_length`. |
+| `SoundNodeDelay` | Uniform draw in `[DelayMin,DelayMax]` (seconds) before the subtree. |
+| `SoundNodeAttenuation` | Carries `bSpatialize`, `bAttenuate`, `RadiusMin/Max`, `dBAttenuationAtMax`, `DistanceModel` and the LPF radii into the leaf. |
+| `SoundNodeWave` | The converted asset named by `(package, path)` in `audio-manifest.txt`; `Volume`/`Pitch` multiply the cue's multipliers. |
+| `SoundNodeWaveParam`, `SoundNodeDistanceCrossFade` | No such node exists in the first level. WaveParam is silent until a parameter is set; DistanceCrossFade takes the first input. |
+
+The cue's `VolumeMultiplier`/`PitchMultiplier`, the caller's volume and the
+`SoundClass` table volume multiply at play. The class table starts at 1.0 for
+every name in this level; the `SoundClassesAndModes.Default` asset is not in
+the cook (already recorded above), so `SeqAct_SetSoundMode` logs its target and
+changes nothing. The listener is `PlayerCamera.CameraCache.POV`, with the
+pawn's eye (`Location + BaseEyeHeight`, controller yaw/pitch) as the fallback;
+game mode passes the follow camera explicitly. Distance gain uses the linear
+model (0) in the first level and falls back to dB interpolation (1) or a 1/d
+curve (2) for other values. Pan is the source direction against the listener's
+right vector at constant power. The LPF radii are carried but the one-pole
+filter is not applied; that is a divergence row.
+
+Every voice has sample rate, channels, cursor, loop points, volume, pitch,
+fade, source location and owner. The deterministic generator is a splitmix64
+stream seeded per run; the same play order therefore makes the same random,
+modulator and delay choices on the host and on the ARM build.
+
+### Natives and callbacks
+
+| Native | Behaviour |
+|---|---|
+| `Engine.Actor.PlaySound` | Starts a 3D instance at the actor (or `SoundLocation`); the return value is void in this cook. |
+| `Engine.Actor.CreateAudioComponent` | Creates an `Engine.AudioComponent` object, stores `SoundCue`, optional `ComponentLocation`, and plays when `bPlay`. |
+| `Engine.AudioComponent.Play/Stop/IsPlaying` | Start, immediate stop and query the instance attached to the component. |
+| `Engine.AudioComponent.FadeIn/FadeOut/AdjustVolume` | Linear fade/adjust over the given duration; a fade to 0 finishes the instance. |
+| `Engine.AudioComponent.SetWaveParameter/SetFloatParameter/ResetToDefaults` | Store the parameter (WaveParam has no node in this level). |
+| `Engine.AudioDevice.SetSoundMode` | Returns true and logs the mode; no class asset exists. |
+| `Engine.SoundCue.GetCueDuration` | The cue's tagged `Duration`, else the evaluated plan's length. |
+
+Natural end runs `OnAudioFinished` on the owning `AudioComponent` and, for a
+Kismet request, fires the action's **Finished** output. `Stop` fires
+**Stopped**. The engine bodies for `SeqAct_PlaySound` and the audio component
+are C++ in the game, not UnrealScript, so `SeqAct_PlaySound` would otherwise
+hit the shared Kismet "latent action needs a system" path and fire its outputs
+at activation. `natives_audio.cpp` gives the class an Activated entry and
+swaps the level's instances to a copy whose chain skips `SeqAct_Latent`, with
+`bAutoActivateOutputLinks=false`; Kismet then waits for the mixer and the
+Finished output fires at the natural end. This is runtime-side and does not
+touch `src/core/kismet.cpp`.
+
+`SeqAct_PlayMusicTrack` and `SeqAct_SetSoundMode` are non-latent; their
+activation count is polled once per tick (the two are cheap to poll; all
+others are not). `TheSoundCue=None` stops the active `GameMusic` beds.
+`AmbientSound` actors with `bAutoPlay` start their `AudioComponent.SoundCue`
+on the first tick after their level streams in, which is the engine's
+`UAmbientSound::PostBeginPlay`; they are stopped when the actor leaves or the
+run ends.
+
+### Mixer and files
+
+The mixer decodes IMA ADPCM on demand (one 512-frame block per voice, 260 B
+per channel) and Vorbis through the vendored public-domain `stb_vorbis`
+(`third_party/stb_vorbis.c`, wrapper `stb_vorbis_amr.c`). It linearly
+resamples to the output rate (48 kHz), downmixes 4-channel waves as front L/R
+plus 0.707 rear L/R, applies volume, fade, distance and constant-power pan,
+clamps to s16 and writes the block for the tick. Music is decoded from the
+file through `stb_vorbis_open_filename` and never loaded as PCM; only the
+decoder state and a 4096-frame buffer are resident. IMA files are loaded whole
+on demand: the six first-level ambience loops are 2,368,340 B of encoded data
+and stay resident while their actors play. No asset is evicted in this level
+(it would only start above 24 MB resident and never unpin a playing voice); a
+music bed is opened on play and closed at stop, and its file is read by the
+decoder as it plays.
+
+The host records the same per-tick blocks to a WAV:
+
+    ./build/host-af/amr_world ../amr-data/packages --ticks 900 \
+        --audio-trace --audio-wav ../amr-data/audio-out/world.wav
+    ./build/host-af/amr_audio --wav-stats ../amr-data/audio-out/world.wav
+
+Measured on the 900-tick run: 1,440,000 frames / 30.000 s, overall RMS
+0.0195, peak 0.155; every second is non-silent (RMS 0.0187..0.0200). Six
+ambience cues start at frame 1 and the fireplace cue is empty; no ambience
+finishes inside the run. A one-shot first-level cue played by the host
+diagnostic (`--audio-test FOLEY_Steps.sfx_fs_brick01_Cue`) starts at frame 30,
+ends at frame 34 and logs `callback ... output=OnAudioFinished`. The Kismet
+diagnostic (`--audio-request`) activates the level's
+`SeqAct_PlaySound_0` (the request the Matinee event is supposed to make): the
+architects cue starts at frame 30 and ends at frame 137 with
+`callback ... output=Finished`.
+
+### Vita output
+
+`src/vita/audio_out.cpp` opens
+`sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, 1024, 48000,
+SCE_AUDIO_OUT_MODE_STEREO)` and drains a 16,384-frame lock-free ring from a
+dedicated thread (priority `0x40`, 16 KiB stack, all user cores). One grain is
+1024 frames = 21.3 ms; the ring is 341 ms. The guest mixes 1600 frames per
+1/30 s tick, so normal play keeps the ring shallow. Vita3K runs the guest
+faster than real time, so the producer drops the oldest queued frames and
+counts them as overruns instead of growing memory. The thread submits silence
+when the ring is empty and counts an underrun; the port is released and the
+counters logged at the end of the run.
+
+The headless Vita3K run `20261114T104450` (900 ticks) opened the port and
+pushed 1,439,998 frames; the thread played 291,967, with 2 underruns and
+1,137,791 overruns (the emulator's guest is much faster than real time). The
+mix took 2,647.50 ms, 2.942 ms per tick, and the encoded ambience resident was
+2,368,340 B. The seven `audio f...` lines are byte-identical to the host run
+(same cues, waves, volumes and frame numbers). These are emulator figures, not
+a PSP2 measurement.
+
+### Heap and measured cost
+
+Host allocator, 900 ticks, `--memory`: the audio runtime adds 817,600 B after
+startup (the 976-row asset map, cue capture and component tables) and
+3,286,608 B at the end with the six ambience loops loaded (2,368,340 B of IMA
+plus the same metadata and the trace buffer). The host mix is 98.47 ms over
+900 ticks (0.109 ms per tick); the tick loop is 0.372 ms per tick with audio
+against 0.224 ms without, so the measured added cost is 0.148 ms per tick. The
+mixer is CPU-only: IMA decode is a few operations per sample, Vorbis runs only
+for music. No ATRAC9 decode or hardware codec path is used.
+
+### Unit tests
+
+`tests/unit/test_audio_runtime.cpp` adds nine cases: deterministic random,
+weighted no-repeat selection, modulator/random plan, mixer+concatenator
+offsets, looping+delay, a full IMA play to the instance finish event, fade and
+stop, WAV round trip, capture and instance volume. `amr_unit_tests` reports 212
+cases, 0 failed.
+
+### The Matinee event-track regression (checked, not edited)
+
+The 06:39 `build/host-n` log's single PlaySound request came from the
+`Sound_Violinist` remote event. The event is still in the data:
+`Chapter1_L1_LSP_Market...Main_Sequence.InterpData_21.InterpGroup_2.InterpTrackEvent_0`
+has one key, `Time=0.000`, `EventName=Sound_Violinist`; its output links to
+`SeqAct_PlaySound_0`, whose cue is
+`SFX_London_L1.sfx_london_l1_architects01_Cue`. The committed Matinee runtime
+(`197a87b`, 07:30, after the 06:39 build) starts every play at `Position=0`
+and `fire_events()` only fires a forward key when `t > prev`; a key exactly at
+0 is therefore never crossed on the first update or any later one. That is
+the regression against the 06:39 build, not a change after it. The fix belongs
+to the Matinee owner: treat the first update as a jump (or initialise the
+cursor just below 0 / use `t >= prev` when no update has run) so the frame-0
+key fires once; the audio side already receives the resulting
+`SeqAct_PlaySound` and plays it with the Finished callback. No `matinee.*`
+line was changed here.
+
+
+## Implementation status
+
+The runtime section above supersedes the earlier "what the runtime should
+implement next" list: the cue evaluator, natives, Kismet actions, ambient
+auto-play, mixer, WAV capture, Vita output and tests are in place. Matinee
+`InterpTrackSound` and `AnimNotify_Sound` are still outside this file's
+ownership; the audio runtime exposes `AudioRuntime::kismet_music` and
+`Actor.PlaySound` for whoever wires them.
 
 ## Limits of this inventory
 

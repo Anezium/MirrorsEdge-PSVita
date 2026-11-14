@@ -1,0 +1,1748 @@
+// Audio runtime: cue graph evaluation and the software mixer. See
+// audio_runtime.h for the contract.
+#include "audio_runtime.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <set>
+#include <utility>
+
+#include "instance.h"
+#include "kismet.h"
+#include "linker.h"
+#include "objects.h"
+#include "package.h"
+#include "player.h"
+#include "props.h"
+#include "world.h"
+#include "../third_party/stb_vorbis_amr.h"
+
+namespace amr {
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+
+uint32_t read_u32(const uint8_t* p) {
+    uint32_t v = 0;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+
+std::string trim_cr(const std::string& s) {
+    size_t e = s.size();
+    while (e > 0 && (s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
+    return s.substr(0, e);
+}
+
+double clampd(double v, double lo, double hi) { return v < lo ? lo : (v > hi ? hi : v); }
+float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+// Reads a property from an object's class chain. The runtime files only see
+// live objects, so these small helpers replace the converter's Package reads.
+Property* prop_of(Object* o, const char* name) {
+    if (!o || !o->cls) return nullptr;
+    return o->cls->find_prop(names().make(name));
+}
+float obj_float(Object* o, const char* name, float def) {
+    Property* p = prop_of(o, name);
+    if (!p || p->pk != PropKind::Float || !o->props) return def;
+    float v = def;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+int32_t obj_int(Object* o, const char* name, int32_t def) {
+    Property* p = prop_of(o, name);
+    if (!p || p->pk != PropKind::Int || !o->props) return def;
+    int32_t v = def;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+bool obj_bool(Object* o, const char* name, bool def) {
+    Property* p = prop_of(o, name);
+    if (!p || p->pk != PropKind::Bool || !o->props) return def;
+    return bool_get(p, o->props + p->offset);
+}
+Object* obj_object(Object* o, const char* name) {
+    Property* p = prop_of(o, name);
+    if (!p || !o->props) return nullptr;
+    if (p->pk != PropKind::Object && p->pk != PropKind::Component && p->pk != PropKind::Class)
+        return nullptr;
+    Object* v = nullptr;
+    std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+std::vector<Object*> obj_objects(Object* o, const char* name) {
+    std::vector<Object*> out;
+    Property* p = prop_of(o, name);
+    if (!p || p->pk != PropKind::Array || !o->props) return out;
+    auto* a = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    Property* inner = prop_inner(p);
+    if (!a->data || !inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component))
+        return out;
+    const int32_t stride = prop_element_stride(inner);
+    for (int32_t i = 0; stride > 0 && i < a->num; ++i) {
+        Object* v = nullptr;
+        std::memcpy(&v, static_cast<uint8_t*>(a->data) + size_t(i) * size_t(stride), sizeof v);
+        out.push_back(v);
+    }
+    return out;
+}
+std::vector<float> obj_floats(Object* o, const char* name) {
+    std::vector<float> out;
+    Property* p = prop_of(o, name);
+    if (!p || p->pk != PropKind::Array || !o->props) return out;
+    auto* a = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    Property* inner = prop_inner(p);
+    if (!a->data || !inner || inner->pk != PropKind::Float) return out;
+    const int32_t stride = prop_element_stride(inner);
+    for (int32_t i = 0; stride > 0 && i < a->num; ++i) {
+        float v = 0;
+        std::memcpy(&v, static_cast<uint8_t*>(a->data) + size_t(i) * size_t(stride), 4);
+        out.push_back(v);
+    }
+    return out;
+}
+
+double asset_seconds(const AudioAsset& a) {
+    return a.sample_rate > 0 ? double(a.frames) / double(a.sample_rate) : 0.0;
+}
+
+// one-pole low-pass would be applied here if the runtime mixed per sample; the
+// LPF radii are carried by the plan and documented as a divergence.
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Random
+// ---------------------------------------------------------------------------
+uint64_t AudioRandom::next() {
+    uint64_t z = (state_ += 0x9E3779B97F4A7C15ull);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    return z ^ (z >> 31);
+}
+
+float AudioRandom::uniform() {
+    // 24 bits, exactly representable in a float.
+    return float((next() >> 40) & 0xFFFFFFu) / float(1u << 24);
+}
+
+float AudioRandom::range(float lo, float hi) {
+    if (!(hi > lo)) return lo;
+    return lo + (hi - lo) * uniform();
+}
+
+int AudioRandom::weighted(const std::vector<float>& weights, const std::vector<uint8_t>* used,
+                          std::vector<uint8_t>* next_used) {
+    const int n = int(weights.size());
+    if (n <= 0) return -1;
+    bool all_used = true;
+    if (used && int(used->size()) == n) {
+        for (uint8_t v : *used)
+            if (!v) all_used = false;
+    } else {
+        all_used = false;
+    }
+    if (all_used && used && next_used) {
+        next_used->assign(size_t(n), 0);
+        used = next_used;
+    }
+    float sum = 0;
+    for (int i = 0; i < n; ++i) {
+        if (used && int(used->size()) == n && (*used)[size_t(i)]) continue;
+        sum += weights[size_t(i)] > 0 ? weights[size_t(i)] : 0;
+    }
+    int pick = -1;
+    if (sum > 0) {
+        float r = uniform() * sum;
+        for (int i = 0; i < n; ++i) {
+            if (used && int(used->size()) == n && (*used)[size_t(i)]) continue;
+            const float w = weights[size_t(i)] > 0 ? weights[size_t(i)] : 0;
+            if (r < w) {
+                pick = i;
+                break;
+            }
+            r -= w;
+        }
+        if (pick < 0)
+            for (int i = n - 1; i >= 0; --i)
+                if (!(used && int(used->size()) == n && (*used)[size_t(i)])) {
+                    pick = i;
+                    break;
+                }
+    } else {
+        // Every weight is zero: uniform among the eligible children.
+        int count = 0;
+        for (int i = 0; i < n; ++i)
+            if (!(used && int(used->size()) == n && (*used)[size_t(i)])) ++count;
+        if (count > 0) {
+            int k = int(uniform() * float(count));
+            if (k >= count) k = count - 1;
+            for (int i = 0; i < n; ++i) {
+                if (used && int(used->size()) == n && (*used)[size_t(i)]) continue;
+                if (k-- == 0) {
+                    pick = i;
+                    break;
+                }
+            }
+        }
+    }
+    if (pick >= 0 && used && next_used) {
+        if (int(next_used->size()) != n) next_used->assign(size_t(n), 0);
+        if (int(used->size()) == n) *next_used = *used;
+        (*next_used)[size_t(pick)] = 1;
+    }
+    return pick;
+}
+
+// ---------------------------------------------------------------------------
+// Cue plan
+// ---------------------------------------------------------------------------
+namespace {
+
+struct PlanCtx {
+    float volume = 1.0f;
+    float pitch = 1.0f;
+    bool spatial = true;
+    bool attenuate = true;
+    float radius_min = 1.0f;
+    float radius_max = 100000.0f;
+    float db_at_max = -60.0f;
+    int distance_model = 0;
+    float lpf_min = 0.0f;
+    float lpf_max = 0.0f;
+    uint32_t loop_count = 1;
+};
+
+struct PlanBuilder {
+    const AudioCueInfo& cue;
+    const AudioAssetLookup& lookup;
+    AudioRandom* rng;
+    std::vector<uint8_t>* used;
+    AudioPlan* plan;
+    std::string* why;
+    std::set<int> visiting;
+
+    // Returns the end time of the subtree relative to `at`.
+    double build(int index, PlanCtx ctx, double at) {
+        if (index < 0 || size_t(index) >= cue.nodes.size()) return at;
+        if (visiting.count(index)) return at;
+        visiting.insert(index);
+        const AudioNodeInfo& n = cue.nodes[size_t(index)];
+        auto children = [&]() { return n.children; };
+        const std::string cls = n.cls;
+        double end = at;
+        if (cls == "SoundNodeModulator") {
+            if (n.volume_max >= n.volume_min)
+                ctx.volume *= rng->range(n.volume_min, n.volume_max);
+            if (n.pitch_max >= n.pitch_min)
+                ctx.pitch *= rng->range(n.pitch_min, n.pitch_max);
+            if (!children().empty()) end = build(children().front(), ctx, at);
+        } else if (cls == "SoundNodeAttenuation") {
+            ctx.spatial = n.spatialize;
+            ctx.attenuate = n.attenuate;
+            ctx.radius_min = n.radius_min;
+            ctx.radius_max = n.radius_max > n.radius_min ? n.radius_max : n.radius_min + 1.0f;
+            ctx.db_at_max = n.db_attenuation_at_max;
+            ctx.distance_model = n.distance_model;
+            ctx.lpf_min = n.lpf_radius_min;
+            ctx.lpf_max = n.lpf_radius_max;
+            if (!children().empty()) end = build(children().front(), ctx, at);
+        } else if (cls == "SoundNodeLooping") {
+            PlanCtx loop = ctx;
+            if (n.loop_indefinitely) {
+                loop.loop_count = 0;
+            } else {
+                const float count = n.loop_count > 0 ? n.loop_count : 1.0f;
+                const uint32_t c = uint32_t(std::max(1.0, std::round(double(count))));
+                loop.loop_count = ctx.loop_count == 0 ? 0 : ctx.loop_count * c;
+            }
+            if (!children().empty()) end = build(children().front(), loop, at);
+        } else if (cls == "SoundNodeDelay") {
+            const double d = double(n.delay_max > n.delay_min
+                                        ? rng->range(n.delay_min, n.delay_max)
+                                        : n.delay_min);
+            if (!children().empty()) end = build(children().front(), ctx, at + std::max(0.0, d));
+            else end = at + std::max(0.0, d);
+        } else if (cls == "SoundNodeRandom") {
+            const int pick = rng->weighted(
+                n.weights, n.randomize_without_replacement ? used : nullptr,
+                n.randomize_without_replacement ? used : nullptr);
+            if (pick >= 0 && size_t(pick) < children().size())
+                end = build(children()[size_t(pick)], ctx, at);
+        } else if (cls == "SoundNodeMixer") {
+            for (size_t i = 0; i < children().size(); ++i) {
+                PlanCtx c = ctx;
+                if (i < n.input_volume.size()) c.volume *= n.input_volume[i];
+                const double e = build(children()[i], c, at);
+                end = std::max(end, e);
+            }
+        } else if (cls == "SoundNodeConcatenator") {
+            double cursor = at;
+            for (size_t i = 0; i < children().size(); ++i) {
+                PlanCtx c = ctx;
+                if (i < n.input_volume.size()) c.volume *= n.input_volume[i];
+                cursor = build(children()[i], c, cursor);
+            }
+            end = cursor;
+        } else if (cls == "SoundNodeDistanceCrossFade") {
+            // The first fade input is the nearest one; the level has none.
+            if (!children().empty()) end = build(children().front(), ctx, at);
+        } else if (cls == "SoundNodeWaveParam") {
+            // No wave parameter is set at play time; the node is silent.
+        } else if (cls == "SoundNodeWave" || cls == "SoundNodeAmbient" ||
+                   cls == "SoundNodeAmbientNonLoop") {
+            const std::string pkg = n.wave_package;
+            const std::string obj = n.wave_object;
+            if (!pkg.empty() && !obj.empty()) {
+                const AudioAsset* a = lookup ? lookup(pkg, obj) : nullptr;
+                if (a) {
+                    AudioLeaf leaf;
+                    leaf.asset_key = a->key();
+                    leaf.volume = std::max(0.0f, ctx.volume * n.wave_volume);
+                    leaf.pitch = std::max(0.01f, ctx.pitch * n.wave_pitch);
+                    leaf.delay = at;
+                    leaf.loop_count = ctx.loop_count;
+                    leaf.spatial = ctx.spatial;
+                    leaf.attenuate = ctx.attenuate;
+                    leaf.radius_min = ctx.radius_min;
+                    leaf.radius_max = ctx.radius_max;
+                    leaf.db_at_max = ctx.db_at_max;
+                    leaf.distance_model = ctx.distance_model;
+                    leaf.lpf_radius_min = ctx.lpf_min;
+                    leaf.lpf_radius_max = ctx.lpf_max;
+                    const double one = asset_seconds(*a) / std::max(0.01f, leaf.pitch);
+                    const double total = leaf.loop_count == 0 ? 0.0 : one * leaf.loop_count;
+                    plan->leaves.push_back(leaf);
+                    if (plan->duration >= 0.0)
+                        plan->duration = std::max(plan->duration, at + total);
+                    if (leaf.loop_count == 0) plan->duration = 0.0;
+                    end = at + total;
+                } else if (why && why->empty()) {
+                    *why = "no converted asset for " + pkg + "." + obj;
+                }
+            }
+        } else {
+            // Unknown node: pass through to its children so a new SoundNode
+            // subclass does not silence a cue.
+            for (int child : children()) end = std::max(end, build(child, ctx, at));
+        }
+        visiting.erase(index);
+        return end;
+    }
+};
+
+}  // namespace
+
+bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, AudioRandom* rng,
+                      std::vector<uint8_t>* used, AudioPlan* out, std::string* why) {
+    if (!out || !rng) return false;
+    *out = AudioPlan();
+    if (!cue.has_graph()) {
+        if (why) *why = "cue has no FirstNode";
+        return false;
+    }
+    PlanCtx ctx;
+    PlanBuilder b{cue, lookup, rng, used, out, why, {}};
+    b.build(cue.first_node, ctx, 0.0);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Mixer
+// ---------------------------------------------------------------------------
+struct AudioMixer::VorbisState {
+    AmrVorbis* v = nullptr;
+    int channels = 0;
+    int rate = 0;
+    std::string path;
+};
+
+AudioMixer::AudioMixer() { set_sound_class_volume("Default", 1.0f); }
+AudioMixer::~AudioMixer() = default;
+
+void AudioMixer::set_sound_class_volume(const std::string& name, float volume) {
+    class_volume_[name] = volume;
+}
+float AudioMixer::sound_class_volume(const std::string& name) const {
+    auto it = class_volume_.find(name);
+    if (it != class_volume_.end()) return it->second;
+    auto def = class_volume_.find("Default");
+    return def != class_volume_.end() ? def->second : 1.0f;
+}
+
+void AudioMixer::add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded) {
+    Asset a;
+    a.info = asset;
+    a.encoded = std::move(encoded);
+    auto old = assets_.find(asset.key());
+    if (old != assets_.end()) {
+        stats_.encoded_bytes -= old->second.encoded.size();
+        stats_.encoded_bytes += a.encoded.size();
+        old->second = std::move(a);
+    } else {
+        stats_.encoded_bytes += a.encoded.size();
+        assets_[asset.key()] = std::move(a);
+    }
+    stats_.assets_resident = int(assets_.size());
+}
+
+bool AudioMixer::has_asset(const std::string& key) const {
+    return assets_.find(key) != assets_.end();
+}
+
+size_t AudioMixer::encoded_bytes() const { return stats_.encoded_bytes; }
+
+void AudioMixer::emit(const Event& e) {
+    if (in_tick_) {
+        pending_.push_back(e);
+        return;
+    }
+    if (events_) events_(e);
+}
+
+float AudioMixer::distance_gain(const Voice& v) const {
+    if (!v.attenuate || !v.has_source || !have_listener_) return 1.0f;
+    const float dx = v.source.x - listener_.x;
+    const float dy = v.source.y - listener_.y;
+    const float dz = v.source.z - listener_.z;
+    const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (d <= v.radius_min) return 1.0f;
+    if (d >= v.radius_max) return std::pow(10.0f, v.db_at_max / 20.0f);
+    const float t = (d - v.radius_min) / (v.radius_max - v.radius_min);
+    const float min_gain = std::pow(10.0f, v.db_at_max / 20.0f);
+    if (v.distance_model == 1)  // logarithmic: interpolate in dB
+        return std::pow(10.0f, (v.db_at_max * t) / 20.0f);
+    if (v.distance_model == 2)  // inverse: 1/d falloff between the radii
+        return min_gain + (1.0f - min_gain) * (v.radius_min / (v.radius_min + d * t * 4.0f));
+    return 1.0f + (min_gain - 1.0f) * t;
+}
+
+float AudioMixer::pan_of(const Voice& v) const {
+    if (!v.spatial || !v.has_source || !have_listener_) return 0.0f;
+    const float dx = v.source.x - listener_.x;
+    const float dy = v.source.y - listener_.y;
+    const float right_x = std::sin(listener_yaw_ + float(kPi) * 0.5f);
+    const float right_y = -std::cos(listener_yaw_ + float(kPi) * 0.5f);
+    const float len = std::sqrt(dx * dx + dy * dy);
+    if (len < 1e-4f) return 0.0f;
+    const float dot = (dx * right_x + dy * right_y) / len;
+    return clampf(dot, -1.0f, 1.0f) * 0.8f;
+}
+
+bool AudioMixer::ensure_block(Voice& v, uint32_t frame) {
+    if (!v.asset || !v.is_ima) return false;
+    const uint32_t block = frame / uint32_t(ima_samples_per_block());
+    if (v.block_index == block && !v.block.empty()) return true;
+    const AudioAsset& a = v.asset->info;
+    const size_t stride = 260 * size_t(std::max(1, a.channels));
+    const size_t offset = size_t(block) * stride;
+    if (offset >= v.asset->encoded.size()) return false;
+    const size_t need = std::min(stride, v.asset->encoded.size() - offset);
+    const uint32_t first = block * uint32_t(ima_samples_per_block());
+    const size_t frames_left = a.frames > first ? size_t(a.frames - first) : 0;
+    const size_t frames = std::min<size_t>(ima_samples_per_block(), frames_left);
+    if (frames == 0) return false;
+    std::vector<int16_t> pcm;
+    if (!ima_decode(v.asset->encoded.data() + offset, need, a.channels, frames, &pcm))
+        return false;
+    v.block = std::move(pcm);
+    v.block_index = block;
+    return true;
+}
+
+float AudioMixer::source_sample(const Voice& v, uint32_t frame, int channel) const {
+    if (!v.asset) return 0.0f;
+    const AudioAsset& a = v.asset->info;
+    if (a.codec == "ima") {
+        if (v.block_index != frame / uint32_t(ima_samples_per_block()) || v.block.empty())
+            return 0.0f;
+        const size_t in_block = size_t(frame % uint32_t(ima_samples_per_block()));
+        const size_t idx = in_block * size_t(a.channels) + size_t(std::min(channel, a.channels - 1));
+        return idx < v.block.size() ? float(v.block[idx]) / 32768.0f : 0.0f;
+    }
+    // Vorbis samples are already interleaved floats in v.vbuf.
+    if (channel >= a.channels) channel = a.channels - 1;
+    if (a.channels <= 0) return 0.0f;
+    const double rel = double(frame) - v.vstart;
+    if (rel < 0.0 || rel >= double(v.vbuf_frames)) return 0.0f;
+    const size_t idx = size_t(rel) * size_t(a.channels) + size_t(channel);
+    return idx < v.vbuf.size() ? v.vbuf[idx] : 0.0f;
+}
+
+bool AudioMixer::ensure_vorbis(Voice& v, double frame) {
+    if (!v.vorbis) return false;
+    if (!v.asset) return false;
+    const int channels = std::max(1, v.channels);
+    if (frame >= v.vstart && frame < v.vstart + double(v.vbuf_frames)) return true;
+    // Refill from the decoder. The buffer is contiguous in source frames; the
+    // cursor only moves forward, so skipping one buffer is enough for a 4096
+    // frame block and a pitch of up to 4x.
+    while (v.vpos <= frame) {
+        const int got = amr_vorbis_read(v.vorbis->v, v.vbuf.data(),
+                                        int(v.vbuf.size() / size_t(channels)));
+        if (got <= 0) {
+            v.vorbis_eof = true;
+            return false;
+        }
+        v.vstart = v.vpos;
+        v.vbuf_frames = size_t(got);
+        v.vpos += double(got);
+        if (frame >= v.vstart && frame < v.vstart + double(v.vbuf_frames)) return true;
+    }
+    return false;
+}
+
+bool AudioMixer::open_vorbis(Voice& v, const std::string& path) {
+    auto* state = new VorbisState();
+    int channels = 0, rate = 0, error = 0;
+    state->v = amr_vorbis_open(path.c_str(), &channels, &rate, &error);
+    if (!state->v) {
+        delete state;
+        return false;
+    }
+    state->channels = channels;
+    state->rate = rate;
+    state->path = path;
+    v.vorbis = state;
+    v.vbuf.assign(4096 * size_t(std::max(1, channels)), 0.0f);
+    v.vstart = 0.0;
+    v.vpos = 0.0;
+    v.vbuf_frames = 0;
+    v.vorbis_eof = false;
+    ++stats_.vorbis_streams;
+    return true;
+}
+
+void AudioMixer::close_vorbis(Voice& v) {
+    if (!v.vorbis) return;
+    amr_vorbis_close(v.vorbis->v);
+    delete v.vorbis;
+    v.vorbis = nullptr;
+    if (stats_.vorbis_streams > 0) --stats_.vorbis_streams;
+}
+
+void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frames) {
+    if (v.finished) return;
+    if (!v.asset) {
+        v.finished = true;
+        return;
+    }
+    const AudioAsset& a = v.asset->info;
+    if (a.codec == "vorbis" && !v.vorbis) {
+        if (!open_vorbis(v, a.file)) {
+            v.finished = true;
+            return;
+        }
+    }
+    const float gain = v.base_gain * distance_gain(v);
+    const float pan = pan_of(v);
+    const float gl = gain * std::cos((pan + 1.0f) * float(kPi) * 0.25f);
+    const float gr = gain * std::sin((pan + 1.0f) * float(kPi) * 0.25f);
+    size_t start = 0;
+    if (v.delay > 0.0) {
+        if (v.delay >= double(frames) / double(rate_)) {
+            v.delay -= double(frames) / double(rate_);
+            return;
+        }
+        start = size_t(v.delay * double(rate_));
+        v.delay = 0.0;
+    }
+    const uint32_t frames_total = a.frames;
+    const uint32_t loop_end = v.loop_end > v.loop_begin ? v.loop_end : frames_total;
+    const uint32_t loop_len = loop_end > v.loop_begin ? loop_end - v.loop_begin : frames_total;
+    for (size_t i = start; i < frames; ++i) {
+        if (!v.started) {
+            v.started = true;
+            Event e;
+            e.kind = Event::Kind::Start;
+            e.instance = v.instance;
+            e.leaf = v.leaf;
+            e.cue = instances_[v.instance].cue;
+            e.wave = a.object;
+            e.volume = v.base_gain;
+            e.duration = asset_seconds(a);
+            emit(e);
+        }
+        if (a.codec == "ima") {
+            if (!ensure_block(v, uint32_t(v.cursor))) {
+                v.finished = true;
+                break;
+            }
+        } else if (v.vorbis) {
+            if (!ensure_vorbis(v, v.cursor)) {
+                v.finished = true;
+                break;
+            }
+        }
+        const uint32_t f0 = uint32_t(v.cursor);
+        const float frac = float(v.cursor - double(f0));
+        const int ch = std::max(1, a.channels);
+        auto s = [&](int c) {
+            if (a.codec == "vorbis") {
+                if (!ensure_vorbis(v, v.cursor + 1.0)) return source_sample(v, f0, c);
+                const float x = source_sample(v, f0, c);
+                const float y = source_sample(v, f0 + 1, c);
+                return x + (y - x) * frac;
+            }
+            const float x = source_sample(v, f0, c);
+            const float y = source_sample(v, f0 + 1, c);
+            return x + (y - x) * frac;
+        };
+        float l = s(0);
+        float r = ch >= 2 ? s(1) : l;
+        if (ch >= 4) {
+            l += 0.7071f * s(2);
+            r += 0.7071f * s(3);
+        }
+        float env = 1.0f;
+        if (v.fade_time > 0.0) {
+            v.fade_t += float(1.0 / double(rate_));
+            const float t = clampf(v.fade_t / v.fade_time, 0.0f, 1.0f);
+            env = v.fade_from + (v.fade_to - v.fade_from) * t;
+            if (v.fade_t >= v.fade_time) {
+                env = v.fade_to;
+                if (v.fade_to <= 0.0f) {
+                    v.finished = true;
+                    break;
+                }
+            }
+        }
+        out_l[i] += l * gl * env;
+        out_r[i] += r * gr * env;
+        v.cursor += v.step;
+        ++v.frames_played;
+        if (v.cursor >= double(loop_end)) {
+            if (v.loops_left == 0 || v.loops_left > 1) {
+                if (v.loops_left > 1) --v.loops_left;
+                v.cursor -= double(loop_len);
+                if (a.codec == "vorbis") {
+                    amr_vorbis_seek_start(v.vorbis->v);
+                    v.vstart = 0.0;
+                    v.vpos = 0.0;
+                    v.vbuf_frames = 0;
+                    v.vorbis_eof = false;
+                } else if (v.cursor < double(v.loop_begin)) {
+                    v.cursor = double(v.loop_begin);
+                }
+            } else {
+                v.finished = true;
+                break;
+            }
+        }
+        if (a.codec == "ima" && v.cursor < 0.0) v.cursor = 0.0;
+    }
+    if (v.finished) {
+        close_vorbis(v);
+        Event e;
+        e.kind = Event::Kind::Finish;
+        e.instance = v.instance;
+        e.leaf = v.leaf;
+        e.cue = instances_[v.instance].cue;
+        e.wave = a.object;
+        e.volume = v.base_gain;
+        e.duration = double(v.frames_played) / double(rate_);
+        emit(e);
+        ++stats_.voices_finished;
+    }
+}
+
+uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
+                          const std::string& sound_class, const Vec3* source, float volume,
+                          float pitch) {
+    Instance inst;
+    inst.cue = cue;
+    inst.sound_class = sound_class;
+    inst.volume = volume;
+    inst.pitch = pitch;
+    const float class_vol = sound_class_volume(sound_class);
+    for (size_t li = 0; li < plan.leaves.size(); ++li) {
+        const AudioLeaf& leaf = plan.leaves[li];
+        auto it = assets_.find(leaf.asset_key);
+        if (it == assets_.end()) continue;
+        const AudioAsset& a = it->second.info;
+        Voice v;
+        v.instance = next_instance_;
+        v.leaf = int(li);
+        v.asset_key = leaf.asset_key;
+        v.asset = &it->second;
+        v.channels = a.channels;
+        v.frames = a.frames;
+        v.is_ima = a.codec == "ima";
+        v.volume = leaf.volume;
+        v.pitch = leaf.pitch;
+        v.delay = leaf.delay;
+        v.spatial = leaf.spatial;
+        v.attenuate = leaf.attenuate;
+        v.radius_min = leaf.radius_min;
+        v.radius_max = leaf.radius_max;
+        v.db_at_max = leaf.db_at_max;
+        v.distance_model = leaf.distance_model;
+        if (source) {
+            v.source = *source;
+            v.has_source = true;
+        }
+        v.base_gain = std::max(0.0f, leaf.volume * volume * class_vol);
+        v.fade_from = 1.0f;
+        v.fade_to = 1.0f;
+        v.fade_time = 0.0f;
+        v.loop_begin = a.loop_begin < a.frames ? a.loop_begin : 0;
+        v.loop_end = a.loop_length > 0 ? std::min(a.frames, a.loop_begin + a.loop_length) : a.frames;
+        v.loops_left = leaf.loop_count;
+        v.step = (double(a.sample_rate) / double(rate_)) * double(std::max(0.01f, leaf.pitch * pitch));
+        if (a.codec == "vorbis") {
+            Asset& asset = assets_[leaf.asset_key];
+            if (asset.info.file.empty()) asset.info.file = a.file;
+        }
+        // The vorbis file path is stored in the Asset; the voice reads it by key.
+        inst.voices.push_back(std::move(v));
+    }
+    if (inst.voices.empty()) {
+        return 0;
+    }
+    // Voice budget: the first level needs 7 simultaneous ambience loops; a
+    // full pool steals the oldest instance rather than growing without bound.
+    while (instances_.size() >= size_t(max_voices_) && !instances_.empty()) {
+        stop(instances_.begin()->first);
+        ++stats_.voice_steals;
+    }
+    const uint32_t id = next_instance_++;
+    for (Voice& v : inst.voices) v.instance = id;
+    instances_[id] = std::move(inst);
+    ++stats_.instances_started;
+    return id;
+}
+
+bool AudioMixer::playing(uint32_t instance) const {
+    auto it = instances_.find(instance);
+    return it != instances_.end() && !it->second.finished;
+}
+
+float AudioMixer::instance_volume(uint32_t instance) const {
+    auto it = instances_.find(instance);
+    return it == instances_.end() ? 0.0f : it->second.volume;
+}
+
+void AudioMixer::stop(uint32_t instance) {
+    auto it = instances_.find(instance);
+    if (it == instances_.end()) return;
+    for (Voice& v : it->second.voices) {
+        if (!v.finished) {
+            v.finished = true;
+            close_vorbis(v);
+            ++stats_.voices_stopped;
+        }
+    }
+    Event e;
+    e.kind = Event::Kind::Stop;
+    e.instance = instance;
+    e.cue = it->second.cue;
+    emit(e);
+    instances_.erase(it);
+}
+
+void AudioMixer::fade(uint32_t instance, float duration, float target_volume) {
+    auto it = instances_.find(instance);
+    if (it == instances_.end()) return;
+    it->second.volume = target_volume;
+    for (Voice& v : it->second.voices) {
+        const float current = v.fade_time > 0
+                                  ? v.fade_from + (v.fade_to - v.fade_from) *
+                                                      clampf(v.fade_t / v.fade_time, 0, 1)
+                                  : 1.0f;
+        v.fade_from = current;
+        v.fade_to = target_volume;
+        v.fade_time = std::max(0.0f, duration);
+        v.fade_t = 0.0f;
+        if (duration <= 0.0f) {
+            v.fade_from = target_volume;
+            v.fade_to = target_volume;
+            v.fade_time = 0.0f;
+            if (target_volume <= 0.0f) v.finished = true;
+        }
+    }
+}
+
+void AudioMixer::adjust_volume(uint32_t instance, float duration, float target_volume) {
+    fade(instance, duration, target_volume);
+}
+
+void AudioMixer::set_listener(const Vec3& position, float yaw_radians, float pitch_radians) {
+    listener_ = position;
+    listener_yaw_ = yaw_radians;
+    listener_pitch_ = pitch_radians;
+    have_listener_ = true;
+}
+
+void AudioMixer::clear_listener() { have_listener_ = false; }
+
+void AudioMixer::tick(float dt) {
+    const auto t0 = std::chrono::steady_clock::now();
+    if (!(dt > 0.0f)) dt = 1.0f / 30.0f;
+    sample_accum_ += double(dt) * double(rate_);
+    uint32_t frames = uint32_t(sample_accum_);
+    sample_accum_ -= double(frames);
+    if (frames > uint32_t(rate_) * 10) frames = uint32_t(rate_) * 10;
+    block_.assign(size_t(frames) * 2, 0);
+    block_frames_ = frames;
+    in_tick_ = true;
+    pending_.clear();
+    std::vector<float> mix_l(frames, 0.0f), mix_r(frames, 0.0f);
+    std::vector<uint32_t> done;
+    for (auto& kv : instances_) {
+        Instance& inst = kv.second;
+        for (Voice& v : inst.voices) {
+            if (!v.finished) render_voice(v, mix_l.data(), mix_r.data(), frames);
+        }
+    }
+    for (auto& kv : instances_) {
+        Instance& inst = kv.second;
+        bool any = false;
+        for (Voice& v : inst.voices)
+            if (!v.finished) any = true;
+        if (!any) {
+            inst.finished = true;
+            done.push_back(kv.first);
+        }
+    }
+    for (uint32_t id : done) {
+        auto it = instances_.find(id);
+        if (it == instances_.end()) continue;
+        Event e;
+        e.kind = Event::Kind::Finish;
+        e.instance = id;
+        e.leaf = -1;
+        e.cue = it->second.cue;
+        emit(e);
+        ++stats_.instances_finished;
+        instances_.erase(it);
+    }
+    for (size_t i = 0; i < frames; ++i) {
+        float l = clampf(mix_l[i] * master_, -1.0f, 1.0f);
+        float r = clampf(mix_r[i] * master_, -1.0f, 1.0f);
+        block_[i * 2] = int16_t(std::lround(double(l) * 32767.0));
+        block_[i * 2 + 1] = int16_t(std::lround(double(r) * 32767.0));
+    }
+    if (capture_) captured_.insert(captured_.end(), block_.begin(), block_.end());
+    stats_.frames += frames;
+    in_tick_ = false;
+    if (events_)
+        for (const Event& e : pending_) events_(e);
+    pending_.clear();
+    int active = 0;
+    for (auto& kv : instances_)
+        for (const Voice& v : kv.second.voices)
+            if (!v.finished) ++active;
+    if (active > stats_.max_active) stats_.max_active = active;
+    ++frame_counter_;
+    const auto t1 = std::chrono::steady_clock::now();
+    stats_.mix_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+}
+
+void AudioMixer::clear_capture() { captured_.clear(); }
+
+// ---------------------------------------------------------------------------
+// World-facing runtime
+// ---------------------------------------------------------------------------
+namespace {
+
+std::string lower(std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+bool class_has(const Object* o, const char* name) {
+    if (!o || !o->cls) return false;
+    for (const Class* c = o->cls; c; c = c->super_class())
+        if (names().str(c->name) == name) return true;
+    return false;
+}
+
+std::string object_path(const Object* o) {
+    if (!o) return std::string();
+    std::string path = o->path();
+    if (o->package) {
+        const std::string pkg = o->package->name();
+        if (path.rfind(pkg + ".", 0) == 0) path = path.substr(pkg.size() + 1);
+    }
+    return path;
+}
+
+std::string object_label(const Object* o) {
+    if (!o) return std::string("None");
+    std::string pkg = o->package ? o->package->name() : std::string();
+    std::string path = object_path(o);
+    return pkg.empty() ? path : pkg + "." + path;
+}
+
+bool read_file(const std::string& path, std::vector<uint8_t>* out) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    if (std::fseek(f, 0, SEEK_END) != 0) {
+        std::fclose(f);
+        return false;
+    }
+    const long size = std::ftell(f);
+    if (size < 0) {
+        std::fclose(f);
+        return false;
+    }
+    std::fseek(f, 0, SEEK_SET);
+    out->resize(size_t(size));
+    const size_t got = size ? std::fread(out->data(), 1, size_t(size), f) : 0;
+    std::fclose(f);
+    if (got != size_t(size)) {
+        out->clear();
+        return false;
+    }
+    return true;
+}
+
+bool read_text(const std::string& path, std::string* out) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    out->clear();
+    char buf[4096];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out->append(buf, n);
+    std::fclose(f);
+    return true;
+}
+
+std::vector<std::string> split_tabs(const std::string& line) {
+    std::vector<std::string> out;
+    size_t at = 0;
+    for (;;) {
+        const size_t tab = line.find('\t', at);
+        out.push_back(line.substr(at, tab == std::string::npos ? std::string::npos : tab - at));
+        if (tab == std::string::npos) break;
+        at = tab + 1;
+    }
+    return out;
+}
+
+bool parse_u32(const std::string& s, uint32_t* v) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    const unsigned long x = std::strtoul(s.c_str(), &end, 10);
+    if (!end || *end != '\0') return false;
+    *v = uint32_t(x);
+    return true;
+}
+bool parse_i32(const std::string& s, int32_t* v) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    const long x = std::strtol(s.c_str(), &end, 10);
+    if (!end || *end != '\0') return false;
+    *v = int32_t(x);
+    return true;
+}
+bool parse_f32(const std::string& s, float* v) {
+    if (s.empty()) return false;
+    char* end = nullptr;
+    const double x = std::strtod(s.c_str(), &end);
+    if (!end || *end != '\0') return false;
+    *v = float(x);
+    return true;
+}
+
+}  // namespace
+
+AudioRuntime::AudioRuntime(Linker& lk, World& world, Vm& vm) : lk_(lk), world_(world), vm_(vm) {}
+
+AudioRuntime::~AudioRuntime() = default;
+
+bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* error) {
+    options_ = options;
+    trace_ = options.trace;
+    mix_ = options.mix;
+    mixer_.set_output_rate(48000);
+    mixer_.set_max_voices(options.max_voices);
+    mixer_.set_seed(options.seed);
+    mixer_.set_event_sink([this](const AudioMixer::Event& e) { on_mixer_event(e); });
+    if (options.asset_dir.empty()) {
+        error_ = "no audio asset directory";
+        if (error) *error = error_;
+        return false;
+    }
+    std::string text;
+    if (!read_text(options.asset_dir + "/audio-manifest.txt", &text)) {
+        error_ = "cannot read " + options.asset_dir + "/audio-manifest.txt";
+        if (error) *error = error_;
+        return false;
+    }
+    size_t at = 0;
+    int parsed = 0;
+    while (at <= text.size()) {
+        const size_t nl = text.find('\n', at);
+        std::string line = text.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        at = nl == std::string::npos ? text.size() + 1 : nl + 1;
+        line = trim_cr(line);
+        if (line.empty() || line[0] == '#') continue;
+        const std::vector<std::string> f = split_tabs(line);
+        if (f.size() < 14 || f[0] != "wave") continue;
+        AudioAsset a;
+        a.package = f[1];
+        a.object = f[2];
+        a.codec = f[3];
+        int32_t rate = 0, channels = 0;
+        parse_i32(f[4], &rate);
+        parse_i32(f[5], &channels);
+        parse_u32(f[6], &a.frames);
+        parse_u32(f[7], &a.bytes);
+        a.file = options.asset_dir + "/" + f[8];
+        a.category = f[9];
+        parse_u32(f[10], &a.loop_begin);
+        parse_u32(f[11], &a.loop_length);
+        parse_f32(f[12], &a.volume);
+        parse_f32(f[13], &a.pitch);
+        a.sample_rate = rate;
+        a.channels = channels;
+        if (a.codec != "ima" && a.codec != "vorbis") continue;
+        mixer_.add_asset(a);
+        assets_[a.key()] = a;
+        ++parsed;
+    }
+    stats_.assets = parsed;
+    stats_.encoded_bytes = mixer_.stats().encoded_bytes;
+    stats_.assets_resident = int(assets_.size());
+    ready_ = parsed > 0;
+    if (!options.test_cue.empty()) set_test_cue(options.test_cue, options.test_frame);
+    test_request_ = options.test_request;
+    if (test_request_) test_frame_ = options.test_frame;
+    if (options.capture) set_capture(true);
+    if (!ready_) {
+        error_ = "audio-manifest.txt has no wave rows";
+        if (error) *error = error_;
+    }
+    return ready_;
+}
+
+AudioRuntime::CueEntry* AudioRuntime::cue_entry(Object* cue) {
+    if (!cue) return nullptr;
+    auto it = cues_.find(cue);
+    if (it != cues_.end()) return &it->second;
+    CueEntry entry;
+    if (audio_capture_cue(cue, &entry.info)) {
+        entry.captured = true;
+        entry.random_used.assign(0, 0);
+        ++stats_.cues;
+        stats_.cue_nodes += int(entry.info.nodes.size());
+    }
+    auto res = cues_.emplace(cue, std::move(entry));
+    return &res.first->second;
+}
+
+const AudioAsset* AudioRuntime::lookup_asset(const std::string& package,
+                                             const std::string& object) const {
+    auto it = assets_.find(package + "|" + object);
+    return it == assets_.end() ? nullptr : &it->second;
+}
+
+std::string AudioRuntime::cue_label(Object* cue) const {
+    if (!cue) return "None";
+    return object_label(cue);
+}
+
+std::string AudioRuntime::wave_name(const std::string& asset_key) const {
+    const size_t bar = asset_key.find('|');
+    if (bar == std::string::npos) return asset_key;
+    return asset_key.substr(bar + 1);
+}
+
+void AudioRuntime::trace_line(const std::string& line) {
+    if (trace_) trace_lines_.push_back(line);
+}
+
+void AudioRuntime::on_mixer_event(const AudioMixer::Event& e) {
+    if (e.kind == AudioMixer::Event::Kind::Start) {
+        char buf[512];
+        std::snprintf(buf, sizeof buf, "audio f%d start cue=%s wave=%s volume=%d spatial=%d",
+                      frame_, e.cue.c_str(), wave_name(e.wave).c_str(),
+                      int(std::lround(double(e.volume) * 1000.0)), e.instance ? 1 : 1);
+        trace_line(buf);
+        (void)e.leaf;
+        (void)e.duration;
+        return;
+    }
+    if (e.kind == AudioMixer::Event::Kind::Finish && e.leaf >= 0) {
+        char buf[512];
+        std::snprintf(buf, sizeof buf, "audio f%d end cue=%s wave=%s", frame_, e.cue.c_str(),
+                      wave_name(e.wave).c_str());
+        trace_line(buf);
+        return;
+    }
+    if (e.kind == AudioMixer::Event::Kind::Finish) {
+        finish_binding(e.instance);
+        char buf[512];
+        std::snprintf(buf, sizeof buf, "audio f%d finished cue=%s", frame_, e.cue.c_str());
+        trace_line(buf);
+        return;
+    }
+    if (e.kind == AudioMixer::Event::Kind::Stop) {
+        stop_binding(e.instance, true);
+        char buf[512];
+        std::snprintf(buf, sizeof buf, "audio f%d stop cue=%s", frame_, e.cue.c_str());
+        trace_line(buf);
+    }
+}
+
+void AudioRuntime::finish_binding(uint32_t instance) {
+    auto it = bindings_.find(instance);
+    if (it == bindings_.end()) return;
+    Binding b = it->second;
+    bindings_.erase(it);
+    if (b.component) {
+        components_[b.component].instance = 0;
+        world_.set_bool(b.component, "bIsPlaying", false);
+        world_.event(b.component, "OnAudioFinished");
+        if (b.owner) world_.set_bool(b.owner, "bIsPlaying", false);
+        char buf[512];
+        std::snprintf(buf, sizeof buf, "audio f%d callback cue=%s output=OnAudioFinished", frame_,
+                      b.cue_label.c_str());
+        trace_line(buf);
+    } else if (b.owner) {
+        world_.set_bool(b.owner, "bIsPlaying", false);
+    }
+    if (b.op) {
+        if (Kismet* k = kismet_instance()) k->activate_named_output_link(b.op, "Finished");
+        char buf[512];
+        std::snprintf(buf, sizeof buf, "audio f%d callback cue=%s output=Finished", frame_,
+                      b.cue_label.c_str());
+        trace_line(buf);
+    }
+    ++stats_.finishes;
+}
+
+void AudioRuntime::stop_binding(uint32_t instance, bool stopped) {
+    auto it = bindings_.find(instance);
+    if (it == bindings_.end()) return;
+    Binding b = it->second;
+    bindings_.erase(it);
+    if (b.component) {
+        components_[b.component].instance = 0;
+        world_.set_bool(b.component, "bIsPlaying", false);
+        if (b.owner) world_.set_bool(b.owner, "bIsPlaying", false);
+    } else if (b.owner) {
+        world_.set_bool(b.owner, "bIsPlaying", false);
+    }
+    if (stopped && b.op) {
+        if (Kismet* k = kismet_instance()) k->activate_named_output_link(b.op, "Stopped");
+    }
+    ++stats_.stops;
+}
+
+bool AudioRuntime::load_encoded(const AudioAsset& asset) {
+    if (asset.codec != "ima") return true;
+    if (loaded_assets_.count(asset.key())) return true;
+    std::vector<uint8_t> bytes;
+    if (!read_file(asset.file, &bytes)) {
+        ++stats_.errors;
+        return false;
+    }
+    mixer_.add_asset(asset, std::move(bytes));
+    loaded_assets_.insert(asset.key());
+    stats_.encoded_bytes = mixer_.stats().encoded_bytes;
+    stats_.assets_resident = int(assets_.size());
+    return true;
+}
+
+uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, Object* op,
+                                 const Vec3* location, float volume, float pitch, bool spatial,
+                                 bool ambient, const char* label) {
+    if (!ready_ || !cue || !mix_ ) return 0;
+    CueEntry* entry = cue_entry(cue);
+    if (!entry || !entry->captured) return 0;
+    AudioPlan plan;
+    std::string why;
+    AudioAssetLookup lookup = [this](const std::string& pkg, const std::string& obj) {
+        return lookup_asset(pkg, obj);
+    };
+    audio_plan_build(entry->info, lookup, &rng_, &entry->random_used, &plan, &why);
+    if (plan.leaves.empty()) {
+        if (!why.empty()) {
+            char buf[512];
+            std::snprintf(buf, sizeof buf, "audio f%d empty cue=%s (%s)", frame_, cue_label(cue).c_str(),
+                          why.c_str());
+            trace_line(buf);
+        }
+        return 0;
+    }
+    for (const AudioLeaf& leaf : plan.leaves) {
+        auto it = assets_.find(leaf.asset_key);
+        if (it != assets_.end() && !load_encoded(it->second)) {
+            char buf[512];
+            std::snprintf(buf, sizeof buf, "audio f%d missing file cue=%s", frame_,
+                          cue_label(cue).c_str());
+            trace_line(buf);
+            return 0;
+        }
+    }
+    const uint32_t id = mixer_.play(plan, cue_label(cue), entry->info.sound_class, location, volume,
+                                    pitch);
+    if (id == 0) return 0;
+    Binding b;
+    b.instance = id;
+    b.cue = cue;
+    b.component = component;
+    b.op = op;
+    b.owner = owner;
+    b.cue_label = cue_label(cue);
+    b.sound_class = entry->info.sound_class;
+    b.spatial = spatial;
+    b.ambient = ambient;
+    bindings_[id] = b;
+    if (component) {
+        ComponentState& c = components_[component];
+        c.instance = id;
+        c.cue = cue;
+        c.owner = owner;
+        if (location) {
+            c.location = *location;
+            c.use_location = true;
+        }
+    }
+    if (owner) world_.set_bool(owner, "bIsPlaying", true);
+    ++stats_.requests;
+    (void)label;
+    return id;
+}
+
+void AudioRuntime::scan_ambients() {
+    size_t count = world_.actors().size();
+    if (scanned_ambients_ && count == ambient_actor_count_) return;
+    scanned_ambients_ = true;
+    ambient_actor_count_ = count;
+    for (Object* actor : world_.actors()) {
+        if (!actor || !actor->props || !class_has(actor, "AmbientSound")) continue;
+        Object* comp = obj_object(actor, "AudioComponent");
+        if (!comp) continue;
+        auto known = components_.find(comp);
+        if (known != components_.end() && known->second.instance != 0) continue;
+        const bool auto_play = obj_bool(actor, "bAutoPlay", obj_bool(comp, "bAutoPlay", false));
+        if (!auto_play) continue;
+        Object* cue = obj_object(comp, "SoundCue");
+        if (!cue) continue;
+        Vec3 loc = world_.get_vec(actor, "Location");
+        const float volume = obj_float(comp, "VolumeMultiplier", 1.0f);
+        const uint32_t id = start_cue(cue, actor, comp, nullptr, &loc, volume, 1.0f, true, true,
+                                      "ambient");
+        if (id) {
+            ++stats_.ambient_started;
+            ComponentState& c = components_[comp];
+            c.cue = cue;
+            c.owner = actor;
+            c.location = loc;
+            c.use_location = true;
+            c.volume = volume;
+            world_.set_bool(actor, "bIsPlaying", true);
+            world_.set_bool(comp, "bIsPlaying", true);
+        }
+    }
+}
+
+void AudioRuntime::make_listener() {
+    if (have_listener_) return;
+    LocalPlayer* lp = world_.local_player();
+    Object* cam = lp ? lp->player_camera() : nullptr;
+    Vec3 pos{0, 0, 0};
+    Rot3 rot{0, 0, 0};
+    bool got = false;
+    if (cam && cam->props) {
+        Property* cc = prop_of(cam, "CameraCache");
+        if (cc && cc->pk == PropKind::Struct) {
+            Struct* cs = prop_struct_type(cc);
+            Property* pov = cs ? cs->find_prop(names().make("POV")) : nullptr;
+            if (pov && pov->pk == PropKind::Struct) {
+                Struct* ps = prop_struct_type(pov);
+                Property* loc = ps ? ps->find_prop(names().make("Location")) : nullptr;
+                Property* rotp = ps ? ps->find_prop(names().make("Rotation")) : nullptr;
+                if (loc && rotp) {
+                    const uint8_t* base = cam->props + cc->offset + pov->offset;
+                    std::memcpy(&pos, base + loc->offset, sizeof pos);
+                    std::memcpy(&rot, base + rotp->offset, sizeof rot);
+                    got = true;
+                }
+            }
+        }
+    }
+    if (!got) {
+        Object* controller = lp ? lp->controller() : nullptr;
+        Object* pawn = controller ? obj_object(controller, "Pawn") : nullptr;
+        if (pawn) {
+            pos = world_.get_vec(pawn, "Location");
+            pos.z += world_.get_float(pawn, "BaseEyeHeight");
+            rot = controller ? world_.get_rot(controller, "Rotation") : world_.get_rot(pawn, "Rotation");
+            got = true;
+        }
+    }
+    if (!got) {
+        mixer_.clear_listener();
+        return;
+    }
+    listener_ = pos;
+    listener_yaw_ = float(double(rot.yaw) * 2.0 * kPi / 65536.0);
+    listener_pitch_ = float(double(rot.pitch) * 2.0 * kPi / 65536.0);
+    mixer_.set_listener(listener_, listener_yaw_, listener_pitch_);
+    have_listener_ = true;
+}
+
+void AudioRuntime::set_listener(const Vec3& position, float yaw, float pitch) {
+    listener_ = position;
+    listener_yaw_ = yaw;
+    listener_pitch_ = pitch;
+    have_listener_ = true;
+    mixer_.set_listener(position, yaw, pitch);
+}
+
+void AudioRuntime::tick(float dt) {
+    if (!ready_) return;
+    frame_ = world_.frame() > 0 ? world_.frame() - 1 : 0;
+    make_listener();
+    scan_ambients();
+    if (!test_cue_.empty() && !test_played_ && test_frame_ >= 0 && frame_ >= test_frame_) {
+        test_played_ = true;
+        if (Object* cue = find_cue(test_cue_)) {
+            Object* comp = create_component(nullptr, cue, false, false, nullptr);
+            if (!comp) {
+                Vec3 loc{listener_.x, listener_.y, listener_.z};
+                start_cue(cue, nullptr, nullptr, nullptr, &loc, 1.0f, 1.0f, false, false, "test");
+            } else {
+                component_play(comp);
+            }
+        } else {
+            char buf[512];
+            std::snprintf(buf, sizeof buf, "audio f%d test cue %s not found", frame_,
+                          test_cue_.c_str());
+            trace_line(buf);
+        }
+    }
+    if (test_request_ && !test_request_done_ && test_frame_ >= 0 && frame_ >= test_frame_) {
+        test_request_done_ = true;
+        Object* chosen = nullptr;
+        for (Object* o : lk_.objects()) {
+            if (!o || !o->cls || !o->props || o->kind != ObjKind::Object) continue;
+            if (!o->package || o->package->name().rfind("Chapter1_", 0) != 0) continue;
+            if (o->cls->path() != "Engine.SeqAct_PlaySound") continue;
+            Object* cue = obj_object(o, "PlaySound");
+            if (!cue) continue;
+            if (!chosen) chosen = o;
+            const std::string cue_path = object_path(cue);
+            if (cue_path.find("architects01") != std::string::npos ||
+                cue_path.find("architects02") != std::string::npos) {
+                chosen = o;
+                break;
+            }
+            if (obj_float(cue, "Duration", 0.0f) > 0.0f) chosen = o;
+        }
+        if (chosen) {
+            char buf[512];
+            std::snprintf(buf, sizeof buf, "audio f%d request %s", frame_,
+                          object_label(chosen).c_str());
+            trace_line(buf);
+            if (Kismet* k = kismet_instance()) k->activate_input(chosen, 0);
+        }
+    }
+    mixer_.tick(dt);
+    if (sink_ && mixer_.block_frames() > 0)
+        sink_(mixer_.block().data(), mixer_.block_frames());
+    stats_.frames = mixer_.stats().frames;
+    stats_.mix_ms = mixer_.stats().mix_ms;
+    stats_.encoded_bytes = mixer_.stats().encoded_bytes;
+    stats_.assets_resident = mixer_.stats().assets_resident;
+    stats_.vorbis_streams = mixer_.stats().vorbis_streams;
+}
+
+void AudioRuntime::set_test_cue(const std::string& name, int frame) {
+    test_cue_ = name;
+    test_frame_ = frame;
+    test_played_ = false;
+}
+
+Object* AudioRuntime::find_cue(const std::string& name) const {
+    const std::string want = lower(name);
+    for (Object* o : lk_.objects()) {
+        if (!o || !o->cls || !class_has(o, "SoundCue")) continue;
+        const std::string path = lower(object_path(o));
+        const std::string full = lower(object_label(o));
+        const std::string short_name = lower(names().str(o->name));
+        if (path == want || full == want || short_name == want) return o;
+    }
+    return nullptr;
+}
+
+Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* location,
+                                       bool use_location, bool* started) {
+    ++stats_.native_calls;
+    if (started) *started = false;
+    if (!ready_ || !cue) return nullptr;
+    Vec3 loc{0, 0, 0};
+    const Vec3* src = nullptr;
+    if (use_location && location) {
+        loc = *location;
+        src = &loc;
+    } else if (actor) {
+        loc = world_.get_vec(actor, "Location");
+        src = &loc;
+    }
+    const uint32_t id = start_cue(cue, actor, nullptr, nullptr, src, 1.0f, 1.0f, src != nullptr,
+                                  false, "PlaySound");
+    if (id && started) *started = true;
+    return nullptr;  // AActor::PlaySound returns nothing in this cook
+}
+
+Object* AudioRuntime::create_component(Object* actor, Object* cue, bool play, bool use_location,
+                                       const Vec3* location) {
+    ++stats_.native_calls;
+    if (!ready_ || !cue) return nullptr;
+    Class* comp_class = lk_.find_class("Engine.AudioComponent");
+    if (!comp_class) return nullptr;
+    char name_buf[64];
+    std::snprintf(name_buf, sizeof name_buf, "AudioComponent_%d", int(components_.size()));
+    Object* comp = vm_.new_object(comp_class, actor, names().make(name_buf));
+    if (!comp) return nullptr;
+    Property* sc = prop_of(comp, "SoundCue");
+    if (sc && comp->props) std::memcpy(comp->props + sc->offset, &cue, sizeof cue);
+    if (location) {
+        Property* lp = prop_of(comp, "ComponentLocation");
+        if (lp && lp->pk == PropKind::Struct && comp->props) {
+            Struct* s = prop_struct_type(lp);
+            Property* x = s ? s->find_prop(names().make("X")) : nullptr;
+            Property* y = s ? s->find_prop(names().make("Y")) : nullptr;
+            Property* z = s ? s->find_prop(names().make("Z")) : nullptr;
+            if (x) std::memcpy(comp->props + lp->offset + x->offset, &location->x, 4);
+            if (y) std::memcpy(comp->props + lp->offset + y->offset, &location->y, 4);
+            if (z) std::memcpy(comp->props + lp->offset + z->offset, &location->z, 4);
+        }
+    }
+    ComponentState& c = components_[comp];
+    c.cue = cue;
+    c.owner = actor;
+    if (location) {
+        c.location = *location;
+        c.use_location = true;
+    }
+    if (play) component_play(comp);
+    (void)use_location;
+    return comp;
+}
+
+void AudioRuntime::component_play(Object* component) {
+    ++stats_.native_calls;
+    if (!ready_ || !component) return;
+    ComponentState& c = components_[component];
+    Object* cue = c.cue ? c.cue : obj_object(component, "SoundCue");
+    if (!cue) return;
+    if (c.instance) {
+        mixer_.stop(c.instance);
+        bindings_.erase(c.instance);
+        c.instance = 0;
+    }
+    Vec3 loc = c.location;
+    const Vec3* src = c.use_location ? &loc : nullptr;
+    const float volume = obj_float(component, "VolumeMultiplier", c.volume);
+    const float pitch = obj_float(component, "PitchMultiplier", c.pitch);
+    const uint32_t id = start_cue(cue, c.owner, component, nullptr, src, volume, pitch, src != nullptr,
+                                  false, "AudioComponent.Play");
+    if (id) {
+        c.instance = id;
+        world_.set_bool(component, "bIsPlaying", true);
+    }
+}
+
+void AudioRuntime::component_stop(Object* component) {
+    ++stats_.native_calls;
+    if (!component) return;
+    auto it = components_.find(component);
+    if (it == components_.end() || it->second.instance == 0) return;
+    const uint32_t id = it->second.instance;
+    mixer_.stop(id);
+    it->second.instance = 0;
+    world_.set_bool(component, "bIsPlaying", false);
+}
+
+bool AudioRuntime::component_is_playing(Object* component) {
+    ++stats_.native_calls;
+    auto it = components_.find(component);
+    if (it == components_.end() || it->second.instance == 0) return false;
+    return mixer_.playing(it->second.instance);
+}
+
+void AudioRuntime::component_fade(Object* component, float duration, float target) {
+    ++stats_.native_calls;
+    auto it = components_.find(component);
+    if (it == components_.end() || it->second.instance == 0) return;
+    mixer_.fade(it->second.instance, duration, target);
+    if (target <= 0.0f && duration <= 0.0f) {
+        mixer_.stop(it->second.instance);
+        it->second.instance = 0;
+    }
+}
+
+void AudioRuntime::component_adjust(Object* component, float duration, float target) {
+    ++stats_.native_calls;
+    auto it = components_.find(component);
+    if (it == components_.end() || it->second.instance == 0) return;
+    mixer_.adjust_volume(it->second.instance, duration, target);
+}
+
+void AudioRuntime::set_wave_parameter(Object* component, Name name, Object* wave) {
+    ++stats_.native_calls;
+    if (!component) return;
+    components_[component].wave_parameters[names().str(name)] = wave;
+}
+
+void AudioRuntime::set_sound_mode(const std::string& mode) {
+    (void)mode;
+    world_.note_once("audio: SeqAct_SetSoundMode names " + mode +
+                     "; the SoundClassesAndModes asset is not in the cook, so the class volume "
+                     "table stays at 1.0");
+}
+
+float AudioRuntime::cue_duration(Object* cue) {
+    CueEntry* entry = cue_entry(cue);
+    if (!entry || !entry->captured) return 0.0f;
+    if (entry->info.duration > 0.0f) return entry->info.duration;
+    AudioPlan plan;
+    AudioRandom rng(1);
+    std::vector<uint8_t> used;
+    audio_plan_build(entry->info,
+                     [this](const std::string& pkg, const std::string& obj) {
+                         return lookup_asset(pkg, obj);
+                     },
+                     &rng, &used, &plan, nullptr);
+    return float(plan.duration);
+}
+
+void AudioRuntime::kismet_play_sound(Object* op) {
+    if (!op) return;
+    Object* cue = obj_object(op, "PlaySound");
+    if (!cue) {
+        trace_line("audio f" + std::to_string(frame_) + " unsimulated PlaySound (no cue) " +
+                   object_label(op));
+        return;
+    }
+    float volume = obj_float(op, "VolumeMultiplier", 1.0f);
+    const float pitch = obj_float(op, "PitchMultiplier", 1.0f);
+    std::vector<Object*> targets = obj_objects(op, "Targets");
+    Object* target = targets.empty() ? nullptr : targets.front();
+    Vec3 loc{0, 0, 0};
+    const Vec3* src = nullptr;
+    if (target) {
+        loc = world_.get_vec(target, "Location");
+        src = &loc;
+    }
+    start_cue(cue, target, nullptr, op, src, volume, pitch, src != nullptr, false,
+              "SeqAct_PlaySound");
+}
+
+void AudioRuntime::kismet_music(Object* op) {
+    if (!op) return;
+    Object* cue = nullptr;
+    Property* mt = prop_of(op, "MusicTrack");
+    if (mt && mt->pk == PropKind::Struct && op->props) {
+        Struct* s = prop_struct_type(mt);
+        Property* sc = s ? s->find_prop(names().make("TheSoundCue")) : nullptr;
+        if (sc && (sc->pk == PropKind::Object || sc->pk == PropKind::Component))
+            std::memcpy(&cue, op->props + mt->offset + sc->offset, sizeof cue);
+    }
+    if (!cue) {
+        // The stop entries carry TheSoundCue=None; stop the active music beds.
+        for (auto it = bindings_.begin(); it != bindings_.end();) {
+            if (it->second.sound_class == "GameMusic") {
+                const uint32_t id = it->first;
+                ++it;
+                mixer_.stop(id);
+            } else {
+                ++it;
+            }
+        }
+        return;
+    }
+    start_cue(cue, nullptr, nullptr, op, nullptr, 1.0f, 1.0f, false, false, "SeqAct_PlayMusic");
+}
+
+void AudioRuntime::kismet_sound_mode(Object* op) {
+    if (!op) return;
+    Object* mode = obj_object(op, "SoundMode");
+    set_sound_mode(mode ? object_label(mode) : std::string("None"));
+}
+
+void AudioRuntime::set_capture(bool on) {
+    capture_ = on;
+    mixer_.set_capture(on);
+    if (on) mixer_.clear_capture();
+}
+
+bool AudioRuntime::write_wav(const std::string& path) const {
+    const std::vector<int16_t>& pcm = mixer_.captured();
+    if (pcm.empty()) return false;
+    return audio_write_wav_samples(path, pcm.data(), pcm.size() / 2, 48000, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Process-wide instance and host helpers
+// ---------------------------------------------------------------------------
+namespace {
+std::unique_ptr<AudioRuntime> g_audio;
+AudioRuntimeOptions g_options;
+std::function<void(const int16_t*, size_t)> g_output_sink;
+}  // namespace
+
+void audio_set_options(const AudioRuntimeOptions& options) { g_options = options; }
+const AudioRuntimeOptions& audio_options() { return g_options; }
+void audio_set_output_sink(std::function<void(const int16_t*, size_t)> sink) {
+    g_output_sink = std::move(sink);
+}
+AudioRuntime* audio_instance() { return g_audio.get(); }
+
+void register_audio_runtime(Vm& vm, World& world) {
+    if (g_audio) return;
+    g_audio = std::unique_ptr<AudioRuntime>(new AudioRuntime(vm.linker(), world, vm));
+    if (g_output_sink) g_audio->set_output_sink(g_output_sink);
+    std::string why;
+    if (!g_audio->initialize(g_options, &why) && !why.empty())
+        world.note_once("audio: " + why + " (sound is silent)");
+}
+
+void audio_tick(float dt) {
+    if (g_audio) g_audio->tick(dt);
+    audio_poll_kismet();
+}
+
+void audio_print_trace() {
+    if (!g_audio) return;
+    for (const std::string& line : g_audio->trace_lines()) std::printf("%s\n", line.c_str());
+}
+
+bool audio_write_wav(const std::string& path) {
+    if (!g_audio) return false;
+    return g_audio->write_wav(path);
+}
+
+bool audio_wav_stats(const std::string& path, AudioWavStats* out, std::string* error) {
+    if (!out) return false;
+    std::vector<int16_t> samples;
+    int rate = 0, channels = 0;
+    if (!audio_read_wav(path, &samples, &rate, &channels, error)) return false;
+    *out = AudioWavStats();
+    out->rate = rate;
+    out->channels = channels;
+    out->frames = uint32_t(channels > 0 ? samples.size() / size_t(channels) : 0);
+    out->seconds = rate > 0 ? double(out->frames) / double(rate) : 0.0;
+    double sum = 0;
+    int peak = 0;
+    const size_t per_second = rate > 0 ? size_t(rate) : 1;
+    size_t at = 0;
+    while (at < samples.size()) {
+        const size_t end = std::min(samples.size(), at + per_second * size_t(std::max(1, channels)));
+        double s = 0;
+        for (size_t i = at; i < end; ++i) {
+            const int v = samples[i];
+            s += double(v) * double(v);
+            if (std::abs(v) > peak) peak = std::abs(v);
+        }
+        out->rms_per_second.push_back(
+            end > at ? std::sqrt(s / double(end - at)) / 32768.0 : 0.0);
+        at = end;
+    }
+    double s = 0;
+    for (int16_t v : samples) s += double(v) * double(v);
+    out->rms = samples.empty() ? 0.0 : std::sqrt(s / double(samples.size())) / 32768.0;
+    out->peak = double(peak) / 32768.0;
+    out->silent = out->peak < 1.0 / 32768.0;
+    return true;
+}
+
+// WAV helpers
+// ---------------------------------------------------------------------------
+namespace {
+void put_le16(std::FILE* f, uint16_t v) {
+    uint8_t b[2] = {uint8_t(v), uint8_t(v >> 8)};
+    std::fwrite(b, 1, 2, f);
+}
+void put_le32(std::FILE* f, uint32_t v) {
+    uint8_t b[4] = {uint8_t(v), uint8_t(v >> 8), uint8_t(v >> 16), uint8_t(v >> 24)};
+    std::fwrite(b, 1, 4, f);
+}
+bool read_exact(std::FILE* f, void* p, size_t n) { return std::fread(p, 1, n, f) == n; }
+}  // namespace
+
+bool audio_write_wav_samples(const std::string& path, const int16_t* samples, size_t frames,
+                            int rate, int channels) {
+    if (path.empty() || !samples) return false;
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const uint32_t data_bytes = uint32_t(frames * size_t(channels) * 2);
+    std::fwrite("RIFF", 1, 4, f);
+    put_le32(f, 36 + data_bytes);
+    std::fwrite("WAVEfmt ", 1, 8, f);
+    put_le32(f, 16);
+    put_le16(f, 1);
+    put_le16(f, uint16_t(channels));
+    put_le32(f, uint32_t(rate));
+    put_le32(f, uint32_t(rate * channels * 2));
+    put_le16(f, uint16_t(channels * 2));
+    put_le16(f, 16);
+    std::fwrite("data", 1, 4, f);
+    put_le32(f, data_bytes);
+    std::fwrite(samples, 2, frames * size_t(channels), f);
+    std::fclose(f);
+    return true;
+}
+
+bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int* rate,
+                    int* channels, std::string* error) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        if (error) *error = "cannot open " + path;
+        return false;
+    }
+    char hdr[12];
+    if (!read_exact(f, hdr, 12) || std::memcmp(hdr, "RIFF", 4) || std::memcmp(hdr + 8, "WAVE", 4)) {
+        std::fclose(f);
+        if (error) *error = "not a RIFF/WAVE file";
+        return false;
+    }
+    int fmt = 0, ch = 0, bits = 0;
+    uint32_t rate_v = 0;
+    std::vector<int16_t> data;
+    for (;;) {
+        char id[4];
+        uint8_t szb[4];
+        if (!read_exact(f, id, 4) || !read_exact(f, szb, 4)) break;
+        const uint32_t sz = uint32_t(szb[0]) | uint32_t(szb[1]) << 8 | uint32_t(szb[2]) << 16 |
+                            uint32_t(szb[3]) << 24;
+        if (!std::memcmp(id, "fmt ", 4)) {
+            uint8_t b[16];
+            if (sz < 16 || !read_exact(f, b, 16)) break;
+            fmt = b[0] | b[1] << 8;
+            ch = b[2] | b[3] << 8;
+            rate_v = uint32_t(b[4]) | uint32_t(b[5]) << 8 | uint32_t(b[6]) << 16 |
+                     uint32_t(b[7]) << 24;
+            bits = b[14] | b[15] << 8;
+            if (sz > 16) std::fseek(f, long(sz - 16), SEEK_CUR);
+        } else if (!std::memcmp(id, "data", 4)) {
+            data.resize(sz / 2);
+            if (std::fread(data.data(), 2, data.size(), f) != data.size()) break;
+        } else {
+            std::fseek(f, long(sz + (sz & 1)), SEEK_CUR);
+        }
+    }
+    std::fclose(f);
+    if (fmt != 1 || bits != 16 || ch <= 0) {
+        if (error) *error = "expected 16-bit PCM";
+        return false;
+    }
+    *samples = std::move(data);
+    if (rate) *rate = int(rate_v);
+    if (channels) *channels = ch;
+    return true;
+}
+
+}  // namespace amr
