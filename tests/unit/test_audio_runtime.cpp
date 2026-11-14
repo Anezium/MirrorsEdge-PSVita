@@ -11,6 +11,7 @@
 #include "core/audio_data.h"
 #include "core/audio_pcm.h"
 #include "core/audio_ring.h"
+#include "core/objects.h"
 #include "core/audio_runtime.h"
 #include "test.h"
 
@@ -630,4 +631,75 @@ TEST(audio_mixer_fractional_pitch_has_no_ima_boundary_dip) {
     CHECK_EQ(out[1023*2], out[1024*2]);
     CHECK_EQ(out[2046*2], out[2047*2]);
     CHECK_EQ(out[2047*2], out[2048*2]);
+}
+
+TEST(audio_plan_applies_cue_wave_and_modulator_gains_once) {
+    auto a = make_asset("P", "gain", 48000, 1, 512);
+    std::map<std::string, AudioAsset> assets{{a.key(), a}};
+    auto mod = node("SoundNodeModulator");
+    mod.volume_min = mod.volume_max = 0.5f;
+    mod.pitch_min = mod.pitch_max = 0.8f;
+    mod.children = {1};
+    auto wave = node("SoundNodeWave");
+    wave.wave_package = "P"; wave.wave_object = "gain";
+    wave.wave_volume = 0.75f; wave.wave_pitch = 1.25f;
+    auto cue = cue_with({mod, wave});
+    cue.volume_multiplier = 0.45f; cue.pitch_multiplier = 1.1f;
+    AudioRandom rng;
+    AudioPlan plan;
+    CHECK(audio_plan_build(cue, lookup_of(assets), &rng, nullptr, &plan, nullptr));
+    CHECK_EQ(plan.leaves.size(), size_t(1));
+    CHECK_NEAR(plan.leaves[0].volume, 0.45f * 0.5f * 0.75f, 1e-6f);
+    CHECK_NEAR(plan.leaves[0].pitch, 1.1f * 0.8f * 1.25f, 1e-6f);
+}
+
+TEST(audio_linear_attenuation_matches_authored_range_without_db_floor) {
+    auto pcm = block_constants({8000}, 1);
+    std::vector<uint8_t> encoded;
+    CHECK(ima_encode(pcm.data(), 512, 1, &encoded));
+    const auto asset = make_asset("P", "attenuation", 48000, 1, 512);
+    auto render = [&](float distance, float inner, float outer, int curve) {
+        AudioMixer mixer;
+        mixer.add_asset(asset, encoded);
+        mixer.set_listener(Vec3{0,0,0}, 0, 0);
+        auto leaf = leaf_for(asset);
+        leaf.spatial = false; leaf.radius_min = inner; leaf.radius_max = outer;
+        leaf.db_at_max = -60; leaf.distance_model = curve;
+        AudioPlan plan; plan.leaves.push_back(leaf);
+        const Vec3 source{distance,0,0};
+        mixer.play(plan,"cue","Default",&source,1,1);
+        mixer.tick(0.005f);
+        return mixer.block()[0];
+    };
+    const auto near = render(50,100,200,0);
+    CHECK_NEAR(render(150,100,200,0), near*0.5, 1);
+    CHECK_EQ(render(200,100,200,0), 0);
+    CHECK_EQ(render(1000,100,200,0), 0);
+    CHECK_EQ(render(99,100,100,0), near);
+    CHECK_EQ(render(100,100,100,0), 0);
+    // dBAtMax belongs to NaturalSound, not the linear curve.
+    CHECK_NEAR(render(150,100,200,4), near*std::pow(10.,-30./20.), 1);
+    CHECK_NEAR(render(150,100,200,1), near*std::log(0.75)/std::log(0.5), 1);
+    CHECK_NEAR(render(150,100,200,2), near*(0.02*2/0.75), 1);
+}
+
+TEST(audio_capture_reads_active_byte_algorithm_not_deprecated_model) {
+    Class cue_class, node_class;
+    cue_class.name = names().make("SoundCue");
+    node_class.name = names().make("SoundNodeAttenuation");
+    Property first, active, deprecated;
+    first.name = names().make("FirstNode"); first.pk = PropKind::Object;
+    active.name = names().make("DistanceAlgorithm"); active.pk = PropKind::Byte; active.offset = 0;
+    deprecated.name = names().make("DistanceModel"); deprecated.pk = PropKind::Byte; deprecated.offset = 1;
+    cue_class.own_props = {&first}; node_class.own_props = {&active, &deprecated};
+    uint8_t values[2] = {2,4};
+    Object node_object; node_object.cls = &node_class; node_object.props = values;
+    Object* root = &node_object;
+    Object cue_object; cue_object.cls = &cue_class; cue_object.props = reinterpret_cast<uint8_t*>(&root);
+    AudioCueInfo captured;
+    CHECK(audio_capture_cue(&cue_object,&captured));
+    CHECK_EQ(captured.nodes.size(),size_t(1));
+    if (captured.nodes.empty()) return;
+    CHECK_EQ(captured.nodes[0].distance_algorithm,2);
+    CHECK_EQ(captured.nodes[0].distance_model,2);
 }

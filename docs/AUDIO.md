@@ -573,3 +573,44 @@ under gameplay load; crackle in the tone isolates it downstream in the port,
 buffer interpretation/lifetime, device or physical output. This is a proposed
 experiment, not hardware audio acceptance. SDK headers document unity volume
 as the open-port default; explicit volume setup alone is not a proven fix.
+
+### Level audit (BH follow-up)
+
+`amr_world ... --audio-levels --audio-wav FILE` enables opt-in unity asset
+measurements, cooked cue/node factors and per-voice/tick gain, distance, pan,
+fade, master, RMS and peak records. All levels use linear amplitude; the old
+`volume=750` start event is `0.75 * 1000` for display, not a cooked integer.
+Cue VolumeMultiplier/PitchMultiplier are now included once in the leaf plan.
+The active DistanceAlgorithm byte enum is read instead of the deprecated
+DistanceModel; algorithms 0–4 follow the original evaluator's linear, log,
+inverse, reverse-log and natural-sound arithmetic. Linear attenuation reaches
+zero at RadiusMax; the -60 dB value is not a universal floor. Reverse (5) and
+non-normal DistanceType shapes remain outside this implementation's fidelity
+coverage. The audited route uses only Linear/Normal. The equal-power panner is
+still an approximation; its centre gains are .707/.707, not a -60 dB loss.
+
+The original executable class registration/constructor `sub_8249B9B0` /
+`sub_8249BBB8` identifies the attenuation vtable; its parse entry
+`sub_824A8A38` computes distance directly from positions and dispatches to
+`sub_824A6990`. The latter cuts linear attenuation to zero outside RadiusMax;
+its NaturalSound branch uses dBAttenuationAtMax. Public UDK script declarations
+also distinguish active DistanceAlgorithm/DistanceType from deprecated
+DistanceModel. No unit conversion or per-mille source volume is indicated.
+
+The host listener now refreshes from the player camera every tick, while an
+explicit renderer listener remains authoritative. The audited 900-tick
+checkpoint/chapter1_progress route never approaches any of its seven active
+sources' authored ranges: corrected output is silence. Previously the cached
+listener incorrectly kept the tractor just inside its radius, producing a low
+rumble. This is not proof that the attended walk was faithfully reproduced or
+that its missing nearby sound is resolved. `--audio-listener 38696 808 116076`
+is a separate diagnostic at 100 units from the violin, changing no pawn state;
+it produces a healthy waveform with the original asset, cue gain and master 1.
+
+`amr_audio --decode --packages DIR --out NEWDIR --wave PACKAGE.OBJECT
+--compare-ima-dir STAGEDDIR` compares original XMA decode levels with staged
+IMA and re-encodes to test exact file identity. Repeat --wave for several assets.
+It writes source/IMA WAVs only under NEWDIR and reads STAGEDDIR. The seven
+active source comparisons are byte-identical when regenerated; their original
+PCM and decoded IMA RMS/peaks agree to normal codec error. No normalization,
+attenuation, volume filter or extra PCM scaling occurs in conversion.

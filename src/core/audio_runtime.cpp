@@ -248,7 +248,7 @@ struct PlanBuilder {
             ctx.spatial = n.spatialize;
             ctx.attenuate = n.attenuate;
             ctx.radius_min = n.radius_min;
-            ctx.radius_max = n.radius_max > n.radius_min ? n.radius_max : n.radius_min + 1.0f;
+            ctx.radius_max = std::max(n.radius_max, n.radius_min);
             ctx.db_at_max = n.db_attenuation_at_max;
             ctx.distance_model = n.distance_model;
             ctx.lpf_min = n.lpf_radius_min;
@@ -349,6 +349,8 @@ bool audio_plan_build(const AudioCueInfo& cue, const AudioAssetLookup& lookup, A
         return false;
     }
     PlanCtx ctx;
+    ctx.volume = cue.volume_multiplier;
+    ctx.pitch = cue.pitch_multiplier;
     PlanBuilder b{cue, lookup, rng, used, out, why, {}};
     b.build(cue.first_node, ctx, 0.0);
     if (out->duration < 0.0) out->duration = 0.0;
@@ -417,15 +419,25 @@ float AudioMixer::distance_gain(const Voice& v) const {
     const float dy = v.source.y - listener_.y;
     const float dz = v.source.z - listener_.z;
     const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
+    // Original attenuation evaluator sub_824A6990: linear/log/inverse/reverse-log
+    // cut to zero at RadiusMax. dBAtMax is used only by NaturalSound (4).
+    if (d >= v.radius_max) return 0.0f;
     if (d <= v.radius_min) return 1.0f;
-    if (d >= v.radius_max) return std::pow(10.0f, v.db_at_max / 20.0f);
     const float t = (d - v.radius_min) / (v.radius_max - v.radius_min);
-    const float min_gain = std::pow(10.0f, v.db_at_max / 20.0f);
-    if (v.distance_model == 1)  // logarithmic: interpolate in dB
-        return std::pow(10.0f, (v.db_at_max * t) / 20.0f);
-    if (v.distance_model == 2)  // inverse: 1/d falloff between the radii
-        return min_gain + (1.0f - min_gain) * (v.radius_min / (v.radius_min + d * t * 4.0f));
-    return 1.0f + (min_gain - 1.0f) * t;
+    if (v.distance_model == 1) {
+        const float scale = v.radius_min == 0.0f ? 0.25f : -1.0f / std::log(v.radius_min / v.radius_max);
+        return std::min(1.0f, -std::log(d / v.radius_max) * scale);
+    }
+    if (v.distance_model == 2) {
+        const float scale = v.radius_min == 0.0f ? 1.0f : v.radius_max / v.radius_min;
+        return std::min(1.0f, 0.02f * scale / (d / v.radius_max));
+    }
+    if (v.distance_model == 3) {
+        const float scale = v.radius_min == 0.0f ? 0.25f : -1.0f / std::log(v.radius_min / v.radius_max);
+        return std::max(0.0f, 1.0f - std::log(1.0f / (1.0f - d / v.radius_max)) * scale);
+    }
+    if (v.distance_model == 4) return std::pow(10.0f, t * v.db_at_max * 0.05f);
+    return 1.0f - t;
 }
 
 float AudioMixer::pan_of(const Voice& v) const {
@@ -549,6 +561,8 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             return;
         }
     }
+    double level_sum[2] = {}, level_peak[2] = {};
+    float fade_min = 1.0f, fade_max = 0.0f;
     const float gain = v.base_gain * distance_gain(v);
     const float pan = pan_of(v);
     const float gl = gain * std::cos((pan + 1.0f) * float(kPi) * 0.25f);
@@ -675,6 +689,15 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                 }
             }
         }
+        if (level_sink_) {
+            const double sample[2] = {double(l * gl * env * master_) * 32767.0,
+                                      double(r * gr * env * master_) * 32767.0};
+            for (int c = 0; c < 2; ++c) {
+                level_sum[c] += sample[c] * sample[c];
+                level_peak[c] = std::max(level_peak[c], std::fabs(sample[c]));
+            }
+            fade_min = std::min(fade_min, env); fade_max = std::max(fade_max, env);
+        }
         out_l[i] += l * gl * env;
         out_r[i] += r * gr * env;
         v.cursor += v.step;
@@ -698,6 +721,25 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             }
         }
         if (a.codec == "ima" && v.cursor < 0.0) v.cursor = 0.0;
+    }
+    if (level_sink_) {
+        const double dx = double(v.source.x) - listener_.x, dy = double(v.source.y) - listener_.y,
+                     dz = double(v.source.z) - listener_.z;
+        char line[2048];
+        std::snprintf(line, sizeof line,
+            "level voice tick=%llu id=%u leaf=%d asset=%s graph=%.9g instance=%.9g class=%.9g base=%.9g "
+            "attenuate=%d spatial=%d radius_min=%.9g radius_max=%.9g db_at_max=%.9g model=%d "
+            "distance=%.9g attenuation=%.9g pan=%.9g pan_l=%.9g pan_r=%.9g fade_min=%.9g fade_max=%.9g master=%.9g "
+            "frames=%llu rms_l=%.9g rms_r=%.9g peak_l=%.9g peak_r=%.9g",
+            static_cast<unsigned long long>(frame_counter_), v.instance, v.leaf, v.asset_key.c_str(),
+            double(v.volume), double(instances_.at(v.instance).volume),
+            double(sound_class_volume(instances_.at(v.instance).sound_class)), double(v.base_gain),
+            int(v.attenuate), int(v.spatial), double(v.radius_min), double(v.radius_max), double(v.db_at_max), v.distance_model,
+            std::sqrt(dx*dx+dy*dy+dz*dz), double(distance_gain(v)), double(pan),
+            double(std::cos((pan+1)*float(kPi)*0.25f)), double(std::sin((pan+1)*float(kPi)*0.25f)),
+            double(fade_min), double(fade_max), double(master_), static_cast<unsigned long long>(frames),
+            std::sqrt(level_sum[0]/frames), std::sqrt(level_sum[1]/frames), level_peak[0], level_peak[1]);
+        level_sink_(line);
     }
     if (v.finished) {
         close_vorbis(v);
@@ -1020,6 +1062,8 @@ AudioRuntime::AudioRuntime(Linker& lk, World& world, Vm& vm) : lk_(lk), world_(w
 AudioRuntime::~AudioRuntime() = default;
 
 bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* error) {
+    if (options.listener_override) set_listener(options.listener_position, 0, 0);
+    if (options.level_trace) mixer_.set_level_sink([this](const std::string& line) { trace_line(line); });
     options_ = options;
     trace_ = options.trace;
     mix_ = options.mix;
@@ -1207,6 +1251,21 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
         ++stats_.errors;
         return false;
     }
+    if (options_.level_trace) {
+        std::vector<int16_t> pcm;
+        if (ima_decode(bytes.data(), bytes.size(), asset.channels, asset.frames, &pcm)) {
+            for (int c = 0; c < asset.channels; ++c) {
+                double sum = 0, peak = 0;
+                for (size_t i = c; i < pcm.size(); i += asset.channels) {
+                    sum += double(pcm[i])*pcm[i]; peak = std::max(peak, std::fabs(double(pcm[i])));
+                }
+                char line[1024];
+                std::snprintf(line, sizeof line, "level asset name=%s channel=%d frames=%u rms=%.9g peak=%.9g",
+                    asset.key().c_str(), c, asset.frames, std::sqrt(sum/asset.frames), peak);
+                trace_line(line);
+            }
+        }
+    }
     mixer_.add_asset(asset, std::move(bytes));
     loaded_assets_.insert(asset.key());
     stats_.encoded_bytes = mixer_.stats().encoded_bytes;
@@ -1220,6 +1279,34 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
     if (!ready_ || !cue || !mix_ ) return 0;
     CueEntry* entry = cue_entry(cue);
     if (!entry || !entry->captured) return 0;
+    if (options_.level_trace) {
+        char line[2048];
+        const Vec3 cp = component ? world_.get_vec(component, "Location") : Vec3{0,0,0};
+        const Vec3 source = location ? *location : Vec3{0,0,0};
+        std::snprintf(line, sizeof line,
+            "level placement cue=%s owner=%s component=%s source=%.9g,%.9g,%.9g "
+            "component_location=%.9g,%.9g,%.9g use_owner=%d allow_spatial=%d",
+            cue_label(cue).c_str(), owner ? object_label(owner).c_str() : "none",
+            component ? object_label(component).c_str() : "none", double(source.x),double(source.y),double(source.z),
+            double(cp.x),double(cp.y),double(cp.z), int(obj_bool(component,"bUseOwnerLocation",true)),
+            int(obj_bool(component,"bAllowSpatialization",true)));
+        trace_line(line);
+        std::snprintf(line, sizeof line, "level cue name=%s volume=%.9g pitch=%.9g instance=%.9g sound_class=%s class=%.9g",
+            cue_label(cue).c_str(), double(entry->info.volume_multiplier), double(entry->info.pitch_multiplier),
+            double(volume), entry->info.sound_class.c_str(), double(mixer_.sound_class_volume(entry->info.sound_class)));
+        trace_line(line);
+        for (const auto& n : entry->info.nodes) {
+            std::snprintf(line, sizeof line,
+                "level node name=%s type=%s volume_min=%.9g volume_max=%.9g wave_volume=%.9g "
+                "attenuate=%d spatial=%d radius_min=%.9g radius_max=%.9g db_at_max=%.9g model=%d algorithm=%d",
+                n.path.c_str(), n.cls.c_str(), double(n.volume_min), double(n.volume_max), double(n.wave_volume),
+                int(n.attenuate), int(n.spatialize), double(n.radius_min), double(n.radius_max), double(n.db_attenuation_at_max),
+                n.distance_model, n.distance_algorithm);
+            trace_line(line);
+            for (size_t i = 0; i < n.input_volume.size(); ++i)
+                trace_line("level mixer name=" + n.path + " input=" + std::to_string(i) + " factor=" + std::to_string(n.input_volume[i]));
+        }
+    }
     AudioPlan plan;
     std::string why;
     AudioAssetLookup lookup = [this](const std::string& pkg, const std::string& obj) {
@@ -1312,7 +1399,7 @@ void AudioRuntime::scan_ambients() {
 }
 
 void AudioRuntime::make_listener() {
-    if (have_listener_) return;
+    if (external_listener_) return;
     LocalPlayer* lp = world_.local_player();
     Object* cam = lp ? lp->player_camera() : nullptr;
     Vec3 pos{0, 0, 0};
@@ -1358,6 +1445,7 @@ void AudioRuntime::make_listener() {
 }
 
 void AudioRuntime::set_listener(const Vec3& position, float yaw, float pitch) {
+    external_listener_ = true;
     listener_ = position;
     listener_yaw_ = yaw;
     listener_pitch_ = pitch;
@@ -1411,6 +1499,18 @@ void AudioRuntime::tick(float dt) {
                           object_label(chosen).c_str());
             trace_line(buf);
             if (Kismet* k = kismet_instance()) k->activate_input(chosen, 0);
+        }
+    }
+    if (options_.level_trace) {
+        for (const auto& item : bindings_) {
+            const auto& b = item.second;
+            if (!b.owner) continue;
+            const Vec3 now = world_.get_vec(b.owner, "Location");
+            char line[1024];
+            std::snprintf(line, sizeof line, "level owner tick=%d id=%u name=%s source=%.9g,%.9g,%.9g listener=%.9g,%.9g,%.9g",
+                frame_, item.first, object_label(b.owner).c_str(), double(now.x),double(now.y),double(now.z),
+                double(listener_.x),double(listener_.y),double(listener_.z));
+            trace_line(line);
         }
     }
     mixer_.tick(dt);

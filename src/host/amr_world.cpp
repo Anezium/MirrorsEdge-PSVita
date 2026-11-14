@@ -200,6 +200,9 @@ int main(int argc, char** argv) {
     std::string audio_wav;
     std::string audio_test;
     bool audio_trace = false;
+    bool audio_levels = false;
+    bool audio_listener_override = false;
+    Vec3 audio_listener{0,0,0};
     bool audio_request = false;
     bool no_audio = false;
     for (int i = 2; i < argc; ++i) {
@@ -255,6 +258,13 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--anim-poses") && i + 1 < argc) anim_poses = argv[++i];
         else if (!std::strcmp(argv[i], "--audio-trace")) audio_trace = true;
+        else if (!std::strcmp(argv[i], "--audio-levels")) audio_trace = audio_levels = true;
+        else if (!std::strcmp(argv[i], "--audio-listener") && i + 3 < argc) {
+            audio_listener_override = true;
+            audio_listener.x = std::stof(argv[++i]);
+            audio_listener.y = std::stof(argv[++i]);
+            audio_listener.z = std::stof(argv[++i]);
+        }
         else if (!std::strcmp(argv[i], "--audio-wav") && i + 1 < argc) audio_wav = argv[++i];
         else if (!std::strcmp(argv[i], "--audio-test") && i + 1 < argc) audio_test = argv[++i];
         else if (!std::strcmp(argv[i], "--audio-request")) audio_request = true;
@@ -338,6 +348,9 @@ int main(int argc, char** argv) {
     AudioRuntimeOptions audio_options;
     audio_options.asset_dir = no_audio ? std::string() : opt.package_dir + "/../vita-audio";
     audio_options.trace = audio_trace;
+    audio_options.level_trace = audio_levels;
+    audio_options.listener_override = audio_listener_override;
+    audio_options.listener_position = audio_listener;
     audio_options.test_cue = audio_test;
     audio_options.test_frame = audio_test.empty() ? (audio_request ? 30 : -1) : 30;
     audio_options.test_request = audio_request;

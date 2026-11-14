@@ -46,7 +46,9 @@ bool get_bool(Object* o, const char* name, bool def = false) {
 
 int32_t get_int(Object* o, const char* name, int32_t def = 0) {
     Property* p = find_prop(o, name);
-    if (!p || p->pk != PropKind::Int || !o->props) return def;
+    if (!p || !o->props) return def;
+    if (p->pk == PropKind::Byte) return o->props[p->offset];
+    if (p->pk != PropKind::Int) return def;
     int32_t v = def;
     std::memcpy(&v, o->props + p->offset, 4);
     return v;
@@ -715,7 +717,7 @@ struct Builder {
         n.falloff_distance = get_float(o, "FalloffDistance", 0);
         n.db_attenuation_at_max = get_float(o, "dBAttenuationAtMax", 0);
         n.distance_algorithm = get_int(o, "DistanceAlgorithm", 0);
-        n.distance_model = get_int(o, "DistanceModel", 0);
+        n.distance_model = n.distance_algorithm;
         n.attenuate = get_bool(o, "bAttenuate", true);
         n.spatialize = get_bool(o, "bSpatialize", true);
         n.wave_parameter = get_name(o, "WaveParameterName");
@@ -913,7 +915,7 @@ struct LiveCapture {
         n.falloff_distance = get_float(o, "FalloffDistance", 0);
         n.db_attenuation_at_max = get_float(o, "dBAttenuationAtMax", 0);
         n.distance_algorithm = get_int(o, "DistanceAlgorithm", 0);
-        n.distance_model = get_int(o, "DistanceModel", 0);
+        n.distance_model = n.distance_algorithm;
         n.attenuate = get_bool(o, "bAttenuate", true);
         n.spatialize = get_bool(o, "bSpatialize", true);
         n.wave_parameter = get_name(o, "WaveParameterName");

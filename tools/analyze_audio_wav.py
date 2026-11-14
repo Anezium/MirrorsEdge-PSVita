@@ -26,8 +26,8 @@ def audit(path):
                 rms=np.sqrt(np.mean(x*x, axis=0)).tolist(), peak=abs(x).max(axis=0).tolist(), dc=x.mean(axis=0).tolist(),
                 full_scale_share=float(np.mean(abs(x) >= 32767)),
                 rms_per_second=[np.sqrt(np.mean(part*part, axis=0)).tolist() for part in (x[i:i+rate] for i in range(0, len(x), rate))],
-                dominant_hz=float(freq[np.argmax(spectrum)]),
-                spectrum_power_share={f'{lo}-{hi}':float(spectrum[(freq>=lo)&(freq<hi)].sum()/total) for lo,hi in [(0,100),(100,1000),(1000,5000),(5000,12000),(12000,24001)]},
+                dominant_hz=float(freq[np.argmax(spectrum)]) if total else None,
+                spectrum_power_share={f'{lo}-{hi}':float(spectrum[(freq>=lo)&(freq<hi)].sum()/total) if total else 0.0 for lo,hi in [(0,100),(100,1000),(1000,5000),(5000,12000),(12000,24001)]},
                 adjacent_delta_rms=float(np.sqrt(np.mean(diff*diff))), adjacent_delta_peak=float(abs(diff).max()),
                 # 512 here is OUTPUT-frame phase, not each voice's source phase.
                 output_boundary_delta={str(period):dict(rms=float(np.sqrt(np.mean(diff[period-1::period]**2))),peak=float(abs(diff[period-1::period]).max())) for period in [512,1024]})

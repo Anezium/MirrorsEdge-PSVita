@@ -12,6 +12,9 @@
 //     --ffmpeg PATH   FFmpeg executable            (ffmpeg)
 //     --trace FILE    amr_world --kismet-trace log to count activations
 //     --limit N       stop after N waves (0: all)
+//     --wave PATH     exact package.object filter; repeat to select several waves
+//     --compare-ima-dir DIR  compare selected sources with staged files/wN.ima;
+//                          export source/IMA WAVs under --out (read-only staging)
 //     --quiet         one line per wave is the default; this hides them
 //
 // XMA2 decoding is delegated to FFmpeg (LGPL, version printed at start). The
@@ -44,6 +47,8 @@ struct Options {
     std::string ffmpeg = "ffmpeg";
     std::string trace;
     std::string format = "auto";
+    std::vector<std::string> waves;
+    std::string compare_ima_dir;
     int limit = 0;
     bool list_only = false;
     bool decode = false;
@@ -509,6 +514,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--ffmpeg")) o.ffmpeg = next(a);
         else if (!std::strcmp(a, "--trace")) o.trace = next(a);
         else if (!std::strcmp(a, "--format")) o.format = next(a);
+        else if (!std::strcmp(a, "--wave")) o.waves.push_back(next(a));
+        else if (!std::strcmp(a, "--compare-ima-dir")) o.compare_ima_dir = next(a);
         else if (!std::strcmp(a, "--limit")) o.limit = std::stoi(next(a));
         else if (!std::strcmp(a, "--list")) o.list_only = true;
         else if (!std::strcmp(a, "--decode")) o.decode = true;
@@ -624,6 +631,9 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < inv.waves.size(); ++i) {
         if (o.limit > 0 && int(i) >= o.limit) break;
         AudioWaveInfo& w = inv.waves[i];
+        if (!o.waves.empty() && std::none_of(o.waves.begin(), o.waves.end(), [&](const std::string& name) {
+            return w.package + "." + w.path == name;
+        })) continue;
         auto it = by_name.find(w.package);
         if (it == by_name.end()) {
             w.problem = "package not linked";
@@ -638,6 +648,25 @@ int main(int argc, char** argv) {
             if (!o.quiet) std::printf("  FAIL %s.%s: %s\n", w.package.c_str(), w.path.c_str(),
                                       why.c_str());
             continue;
+        }
+        if (!o.compare_ima_dir.empty()) {
+            const std::string stem = "/files/w" + std::to_string(i);
+            std::vector<uint8_t> existing, regenerated;
+            std::vector<int16_t> back;
+            if (!read_file(o.compare_ima_dir + stem + ".ima", &existing) ||
+                !ima_decode(existing.data(), existing.size(), w.channels, d.frames, &back) ||
+                !ima_encode(d.pcm.data(), d.frames, w.channels, &regenerated)) {
+                std::fprintf(stderr, "source comparison failed for %s.%s\n", w.package.c_str(), w.path.c_str());
+                failed.push_back(int(i)); continue;
+            }
+            const auto measured = measure(back, w.channels, w.sample_rate);
+            std::printf("source_compare name=%s.%s index=%zu source_rms=%.9g source_peak=%d ima_rms=%.9g ima_peak=%d encoded_identical=%d\n",
+                w.package.c_str(), w.path.c_str(), i, d.rms, d.peak, measured.rms, measured.peak, int(existing == regenerated));
+            if (!audio_write_wav_samples(o.out + stem + "-source.wav", d.pcm.data(), d.frames, w.sample_rate, w.channels) ||
+                !audio_write_wav_samples(o.out + stem + "-ima.wav", back.data(), d.frames, w.sample_rate, w.channels)) {
+                std::fprintf(stderr, "cannot write comparison WAVs for %s.%s\n", w.package.c_str(), w.path.c_str());
+                failed.push_back(int(i));
+            }
         }
         w.decoded = true;
         w.pcm_frames = d.frames;
@@ -714,5 +743,5 @@ int main(int argc, char** argv) {
     for (const auto& e : std::filesystem::directory_iterator(tmpdir, ec))
         if (e.is_regular_file()) std::filesystem::remove(e.path(), ec);
     std::filesystem::remove(tmpdir, ec);
-    return failed.empty() ? 0 : 3;
+    return failed.empty() && (o.waves.empty() || decoded > 0) ? 0 : 3;
 }

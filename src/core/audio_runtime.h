@@ -134,6 +134,7 @@ public:
     void set_sound_class_volume(const std::string& name, float volume);
     float sound_class_volume(const std::string& name) const;
     void set_master_volume(float volume) { master_ = volume; }
+    void set_level_sink(std::function<void(const std::string&)> sink) { level_sink_ = std::move(sink); }
 
     // Adds an asset; `encoded` must stay with the mixer (it moves it).
     void add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded = {});
@@ -226,6 +227,7 @@ private:
     float pan_of(const Voice& v) const;
     void emit(const Event& e);
 
+    std::function<void(const std::string&)> level_sink_;
     int rate_ = 48000;
     int max_voices_ = 32;
     float master_ = 1.0f;
@@ -259,6 +261,9 @@ struct AudioRuntimeOptions {
     uint32_t seed = 0x51ED2701u;
     int max_voices = 32;
     bool trace = false;
+    bool level_trace = false;
+    bool listener_override = false;
+    Vec3 listener_position{0, 0, 0};
     bool mix = true;
     // Host diagnostic: play this cue at this frame (empty = none).
     std::string test_cue;
@@ -413,6 +418,7 @@ private:
     float listener_yaw_ = 0;
     float listener_pitch_ = 0;
     bool have_listener_ = false;
+    bool external_listener_ = false;
 };
 
 // One registration call from the scenario: creates the runtime, registers the
