@@ -1,7 +1,11 @@
-// PS Vita: run the same world scenario as the host amr_world and write the
-// measurements to ux0:data/amr/amr.log. Loads the nine packages, links them,
-// instantiates their objects, applies Coalesced_INT.bin, adopts the two level
-// packages, routes BeginPlay and ticks 900 frames of 1/30 s. No rendering.
+// PS Vita: run the shared engine scenario (src/core/scenario.h) and write the
+// measurements to ux0:data/amr/amr.log. The scenario loads the packages from
+// ux0:data/amr/packages (streamed loader), links them, instantiates their
+// objects, applies Coalesced_INT.bin, adopts the two level packages, starts the
+// game, creates the local player and runs the ticks from ux0:data/amr/run.cfg
+// (900 ticks with forward:30-150 by default). The platform side, in this file,
+// supplies the clock, mallinfo, the file services and the log sink, and adds
+// per-phase time/heap, tick percentiles and the pawn's final pose. No rendering.
 //
 // Memory reservations. Newlib allocates one fixed memblock for malloc at
 // startup; the size comes from this symbol (default 128 MiB in VitaSDK).
@@ -20,7 +24,7 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 }
 
 #include <algorithm>
-#include <cctype>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -37,23 +41,20 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 
-#include "core/config.h"
-#include "core/instance.h"
-#include "core/linker.h"
-#include "core/natives_engine.h"
-#include "core/world.h"
+#include "core/package.h"
+#include "core/scenario.h"
 
 namespace {
 
 constexpr const char* kLogPath = "ux0:data/amr/amr.log";
 constexpr const char* kListPath = "ux0:data/amr/packages.txt";
+constexpr const char* kRunConfigPath = "ux0:data/amr/run.cfg";
 // When this file exists the program exits after logging instead of waiting for
 // START. Used by tools/vita3k_run.py: Vita3K only writes a log file to the
 // host once the guest closes it.
 constexpr const char* kAutoExitPath = "ux0:data/amr/autoexit";
-constexpr const char* kPackageDir = "ux0:data/amr/packages/";
+constexpr const char* kPackageDir = "ux0:data/amr/packages";
 constexpr const char* kCoalescedPath = "ux0:data/amr/Coalesced_INT.bin";
-constexpr size_t kMaxErrorsShown = 20;
 
 // Used when packages.txt is missing. Same set as the host amr_world runs.
 const char* const kDefaultPackages[] = {
@@ -66,7 +67,7 @@ std::FILE* g_log = nullptr;
 
 void log_line(const char* fmt, ...) {
     if (!g_log) return;
-    char buf[1024];
+    char buf[2048];
     va_list ap;
     va_start(ap, fmt);
     int n = std::vsnprintf(buf, sizeof buf, fmt, ap);
@@ -109,14 +110,10 @@ unsigned long long now_us() {
     return static_cast<unsigned long long>(sceKernelGetProcessTimeWide());
 }
 
-double ms_since(unsigned long long t0) {
-    return static_cast<double>(now_us() - t0) / 1000.0;
-}
-
 std::string trim(const std::string& s) {
     size_t b = 0, e = s.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r' || s[b] == '\n')) ++b;
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
     return s.substr(b, e - b);
 }
 
@@ -153,6 +150,17 @@ std::vector<std::string> read_package_list() {
     return list;
 }
 
+bool read_text_file(const std::string& path, std::string* out) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    out->clear();
+    char buf[512];
+    size_t n = 0;
+    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out->append(buf, n);
+    std::fclose(f);
+    return true;
+}
+
 long long file_size(const std::string& path) {
     SceIoStat st{};
     if (sceIoGetstat(path.c_str(), &st) < 0) return -1;
@@ -181,16 +189,76 @@ void wait_for_start() {
     log_line("START pressed");
 }
 
-// The script-error ranking amr_world prints, same format.
-void log_script_errors(const amr::World& world, size_t max_errors) {
-    std::vector<std::pair<int, std::string>> errs;
-    for (const auto& kv : world.event_errors()) errs.emplace_back(kv.second, kv.first);
-    std::sort(errs.rbegin(), errs.rend());
-    log_line("script error groups %llu",
-             static_cast<unsigned long long>(errs.size()));
-    for (size_t i = 0; i < errs.size() && i < max_errors; ++i)
-        log_line("  %6d  %s", errs[i].first, errs[i].second.c_str());
-}
+class VitaPlatform : public amr::ScenarioHost {
+public:
+    double now_ms() override { return static_cast<double>(now_us()) / 1000.0; }
+
+    amr::HeapSample heap() override {
+        const struct mallinfo mi = mallinfo();
+        amr::HeapSample h;
+        h.valid = true;
+        h.arena = static_cast<unsigned long long>(mi.arena);
+        h.used = static_cast<unsigned long long>(mi.uordblks);
+        h.free = static_cast<unsigned long long>(mi.fordblks);
+        return h;
+    }
+
+    std::unique_ptr<amr::Package> load_package(const std::string& path, bool stream,
+                                               std::string* error) override {
+        std::string name = path;
+        size_t slash = name.find_last_of('/');
+        if (slash != std::string::npos) name = name.substr(slash + 1);
+        if (name.size() > 4 && name.compare(name.size() - 4, 4, ".upk") == 0)
+            name.resize(name.size() - 4);
+        const long long size = file_size(path);
+        const unsigned long long t0 = now_us();
+        std::unique_ptr<amr::Package> pkg;
+        std::string err;
+        try {
+            pkg = amr::Package::load_file(
+                path, stream ? amr::Package::Mode::kStream : amr::Package::default_mode(), &err);
+        } catch (const std::bad_alloc&) {
+            log_line("package %-24s load failed: out of memory", name.c_str());
+            return nullptr;
+        } catch (const std::exception& e) {
+            err = e.what();
+        }
+        const unsigned long long load_us = now_us() - t0;
+        if (!pkg) {
+            log_line("package %-24s load failed file_size %lld load_us %llu error %s",
+                     name.c_str(), size, load_us, err.c_str());
+            if (error) *error = err;
+            return nullptr;
+        }
+        const amr::PackageSummary& s = pkg->summary();
+        log_line("package %-24s file_size %lld load_us %llu v%d/%d engine %d cooker %d "
+                 "names %llu imports %llu exports %llu heap_used %llu",
+                 name.c_str(), size, load_us, s.version, s.licensee, s.engine_version,
+                 s.cooker_version, static_cast<unsigned long long>(pkg->name_map().size()),
+                 static_cast<unsigned long long>(pkg->imports().size()),
+                 static_cast<unsigned long long>(pkg->exports().size()),
+                 static_cast<unsigned long long>(mallinfo().uordblks));
+        return pkg;
+    }
+
+    bool file_exists(const std::string& path) override {
+        SceIoStat st{};
+        return sceIoGetstat(path.c_str(), &st) >= 0;
+    }
+
+    bool read_text(const std::string& path, std::string* out) override {
+        return read_text_file(path, out);
+    }
+
+    void log(const std::string& line) override { log_line("%s", line.c_str()); }
+
+    void phase_done(const char* name, double ms, const amr::HeapSample& h) override {
+        log_line("phase %-13s %9.1f ms, heap arena %llu used %llu free %llu", name, ms,
+                 h.valid ? h.arena : 0ull, h.valid ? h.used : 0ull, h.valid ? h.free : 0ull);
+    }
+
+    void error(const std::string& text) override { log_line("error: %s", text.c_str()); }
+};
 
 }  // namespace
 
@@ -223,344 +291,113 @@ int main() {
             log_line("warning: level package %s is not in the package list", level.c_str());
     }
 
-    amr::Linker linker;
-    int loaded = 0;
-    int failed = 0;
-
-    unsigned long long t_load = now_us();
-    for (const std::string& name : names) {
-        const std::string path = std::string(kPackageDir) + name + ".upk";
-        const long long size = file_size(path);
-        std::string err;
-        std::unique_ptr<amr::Package> pkg;
-
-        const unsigned long long t0 = now_us();
-        try {
-            pkg = amr::Package::load_file(path, amr::Package::Mode::kStream, &err);
-        } catch (const std::bad_alloc&) {
-            log_line("package %-24s load failed: out of memory", name.c_str());
-            ++failed;
-            continue;
-        } catch (const std::exception& e) {
-            err = e.what();
-        }
-        const unsigned long long load_us = now_us() - t0;
-
-        if (!pkg) {
-            log_line("package %-24s load failed file_size %lld load_us %llu error %s",
-                     name.c_str(), size, load_us, err.c_str());
-            ++failed;
-            continue;
-        }
-
-        const amr::PackageSummary& s = pkg->summary();
-        log_line("package %-24s file_size %lld load_us %llu v%d/%d engine %d cooker %d "
-                 "names %llu imports %llu exports %llu heap_used %llu",
-                 name.c_str(), size, load_us, s.version, s.licensee, s.engine_version,
-                 s.cooker_version, static_cast<unsigned long long>(pkg->name_map().size()),
-                 static_cast<unsigned long long>(pkg->imports().size()),
-                 static_cast<unsigned long long>(pkg->exports().size()),
-                 static_cast<unsigned long long>(mallinfo().uordblks));
-        linker.add_package(std::move(pkg));
-        ++loaded;
-    }
-    log_line("phase load: %.1f ms, %d packages loaded %d failed", ms_since(t_load), loaded, failed);
-    log_heap("after_load");    if (linker.packages().empty()) {
-        log_line("no package loaded, stopping before link");
-        log_line("script error groups 0");
-        wait_for_start();
-        std::fclose(g_log);
-        sceKernelExitProcess(1);
-        return 1;
-    }
-
-    // Link.
-    unsigned long long t_phase = now_us();
-    bool link_ok = false;
-    std::string link_err;
-    try {
-        link_ok = linker.link();
-    } catch (const std::bad_alloc&) {
-        link_err = "out of memory";
-    } catch (const std::exception& e) {
-        link_err = e.what();
-    }
-    const double link_ms = ms_since(t_phase);
-    const amr::LinkStats& st = linker.stats();
-    const int linked_objects =
-        linker.objects().empty() ? 0 : int(linker.objects().size() - 1);
-
-    log_line("link: %.1f ms, %d objects", link_ms, linked_objects);
-    log_line("link result %s%s%s", link_ok ? "ok" : "failed", link_err.empty() ? "" : ": ",
-             link_err.c_str());
-    log_line("exports %d imports %d unresolved %d synthesized %d", st.exports, st.imports,
-             st.imports_unresolved, st.imports_synthesized);
-    log_line("fields parsed %d failed %d (classes %d states %d functions %d)",
-             st.fields_parsed, st.fields_failed, st.classes, st.states, st.functions);
-    log_line("bytecode: %d structs, %d exact, %d failed; %lld B disk -> %lld B memory",
-             st.scripts, st.scripts_ok, st.scripts_failed,
-             static_cast<long long>(st.script_bytes_disk),
-             static_cast<long long>(st.script_bytes_mem));
-    log_line("native indices: %llu",
-             static_cast<unsigned long long>(linker.natives_by_index().size()));
-    log_line("errors %llu", static_cast<unsigned long long>(linker.errors().size()));
-    size_t shown = 0;
-    for (const std::string& e : linker.errors()) {
-        if (shown++ >= kMaxErrorsShown) break;
-        log_line("  ! %s", e.c_str());
-    }
-    if (linker.errors().size() > kMaxErrorsShown)
-        log_line("  ... %llu more",
-                 static_cast<unsigned long long>(linker.errors().size() - kMaxErrorsShown));
-    log_heap("after_link");
-    if (!link_ok) {
-        log_line("link failed, stopping before instantiate");
-        log_line("script error groups 0");
-        wait_for_start();
-        std::fclose(g_log);
-        sceKernelExitProcess(1);
-        return 1;
-    }
-
-    // Instantiate every object's property storage.
-    t_phase = now_us();
-    amr::InstanceStats ist;
-    bool inst_ok = false;
-    std::string inst_err;
-    try {
-        inst_ok = amr::instantiate_all(linker, &ist);
-    } catch (const std::bad_alloc&) {
-        inst_err = "out of memory";
-    } catch (const std::exception& e) {
-        inst_err = e.what();
-    }
-    const double inst_ms = ms_since(t_phase);
-    log_line("instantiate: %.1f ms, %d objects (%d cdos, %d archetypes, %d struct defaults)",
-             inst_ms, ist.objects, ist.cdos, ist.archetypes, ist.struct_defaults);
-    log_line("tags parsed %d failed %d; unknown props %d, size mismatch %d, type mismatch %d, "
-             "unsupported %d, failures %d%s%s",
-             ist.tags_parsed, ist.tags_failed, ist.unknown_props, ist.size_mismatch,
-             ist.type_mismatch, ist.unsupported_props, ist.failures,
-             inst_err.empty() ? "" : ", error ", inst_err.c_str());
-    log_line("instantiate result %s", inst_ok && inst_err.empty() ? "ok" : "failed");
-    for (const auto& kv : ist.mismatch) log_line("  ! mismatch %s x%d", kv.first.c_str(), kv.second);
-    for (const auto& kv : ist.type_mismatch_pairs)
-        log_line("  ! tag type %s x%d", kv.first.c_str(), kv.second);
-    log_heap("after_instantiate");
-    {
-        unsigned long long files = 0, io = 0, tables = 0, bodies = 0, export_bytes = 0;
-        unsigned long long exports = 0, opened = 0;
-        for (const auto& p : linker.packages()) {
-            files += p->file_size();
-            io += p->file_bytes_read();
-            tables += p->table_bytes_read();
-            export_bytes += p->export_bytes_total();
-            exports += static_cast<unsigned long long>(p->exports().size());
-            opened += static_cast<unsigned long long>(p->exports_read());
-            for (size_t e = 0; e < p->exports().size(); ++e)
-                bodies += static_cast<unsigned long long>(p->body_bytes_loaded(e));
-        }
-        log_line("package reads: mode %s, files %llu B, read %llu B (summary+tables %llu B, "
-                 "bodies %llu B)",
-                 amr::Package::mode_name(amr::Package::default_mode()), files, io, tables,
-                 io - tables);
-        log_line("export bodies resident %llu B of %llu B; exports opened %llu of %llu",
-                 bodies, export_bytes, opened, exports);
-    }
-    if (!inst_ok || !inst_err.empty()) {
-        log_line("instantiate failed, stopping before config");
-        log_line("script error groups 0");
-        wait_for_start();
-        std::fclose(g_log);
-        sceKernelExitProcess(1);
-        return 1;
-    }
-
-    // Config: the coalesced container holds both the ini and the .int files.
-    t_phase = now_us();
-    amr::ConfigDb cfg;
-    std::string cfg_err;
-    bool cfg_loaded = false;
-    try {
-        cfg_loaded = amr::load_coalesced(kCoalescedPath, &cfg, &cfg_err);
-    } catch (const std::bad_alloc&) {
-        cfg_err = "out of memory";
-    } catch (const std::exception& e) {
-        cfg_err = e.what();
-    }
-    const double cfg_load_ms = ms_since(t_phase);
-    log_line("config load: %.1f ms, %llu files %d sections %d keys, result %s%s%s",
-             cfg_load_ms, static_cast<unsigned long long>(cfg.files.size()), cfg.sections,
-             cfg.keys,
-             cfg_loaded ? "ok" : "failed", cfg_err.empty() ? "" : ": ", cfg_err.c_str());
-    if (cfg_loaded) {
-        t_phase = now_us();
-        amr::ConfigStats cst;
-        std::string apply_err;
-        try {
-            cst = amr::apply_config(linker, cfg, cfg);
-        } catch (const std::bad_alloc&) {
-            apply_err = "out of memory";
-        } catch (const std::exception& e) {
-            apply_err = e.what();
-        }
-        const double cfg_ms = ms_since(t_phase);
-        log_line("config: %.1f ms, %d classes (%d with config, %d with localized, %d with a "
-                 "section, %d without a file)",
-                 cfg_ms, cst.classes, cst.classes_with_config, cst.classes_with_localized,
-                 cst.classes_with_section, cst.classes_without_file);
-        log_line("config values: applied %d, inherited %d, no value %d, localized %d "
-                 "(inherited %d, no value %d); import failures %d, missing objects %d%s%s",
-                 cst.props_applied, cst.props_inherited, cst.props_no_value, cst.localized_applied,
-                 cst.localized_inherited, cst.localized_no_value, cst.import_failed,
-                 cst.objects_missing, apply_err.empty() ? "" : ", error ", apply_err.c_str());
-        for (const auto& kv : cst.failed)
-            log_line("  ! config %s x%d: %s", kv.first.c_str(), kv.second,
-                     cst.failed_example.count(kv.first) ? cst.failed_example.at(kv.first).c_str() : "");
+    // The run file: ticks, input schedule, optional pose interval and dt.
+    amr::RunConfig run;
+    std::string cfg_text;
+    if (read_text_file(kRunConfigPath, &cfg_text)) {
+        std::string why;
+        if (amr::parse_run_config(cfg_text, &run, &why))
+            log_line("run config %s: ticks %d, dt %.6f, every %d, input %s", kRunConfigPath,
+                     run.ticks, double(run.dt), run.every, run.input.c_str());
+        else
+            log_line("run config %s: %s; using ticks %d, dt %.6f, input %s", kRunConfigPath,
+                     why.c_str(), run.ticks, double(run.dt), run.input.c_str());
     } else {
-        log_line("config skipped, class defaults keep their package values");
+        log_line("run config %s missing; using ticks %d, dt %.6f, input %s", kRunConfigPath,
+                 run.ticks, double(run.dt), run.input.c_str());
     }
-    log_heap("after_config");
 
-    // The streamed bodies are no longer read: linking transcoded the bytecode
-    // and instantiation copied the property values. Free them and close the
-    // nine package files before the world starts so the heap holds only live
-    // data.
+    std::vector<amr::InputRange> inputs;
     {
-        const unsigned long long before_used = mallinfo().uordblks;
-        t_phase = now_us();
-        for (const auto& p : linker.packages()) p->release_bytes();
-        const double free_ms = ms_since(t_phase);
-        const unsigned long long after_used = mallinfo().uordblks;
-        log_line("release package bodies: %.1f ms, heap used %llu -> %llu",
-                 free_ms, before_used, after_used);
-    }
-    log_heap("after_release");
-
-    // World: same calls as the host amr_world.
-    amr::Vm vm(linker);
-    vm.register_core_natives();
-    amr::World world(linker, vm);
-    world.register_natives();
-    amr::register_engine_actor_natives(vm, world);
-    std::string adopt_err;
-    t_phase = now_us();
-    bool adopted = false;
-    try {
-        adopted = world.adopt_levels(levels, &adopt_err);
-    } catch (const std::bad_alloc&) {
-        adopt_err = "out of memory";
-    } catch (const std::exception& e) {
-        adopt_err = e.what();
-    }
-    log_line("adopt levels: %.1f ms, result %s%s%s", ms_since(t_phase),
-             adopted ? "ok" : "failed", adopt_err.empty() ? "" : ": ", adopt_err.c_str());
-    if (!adopted) {
-        log_line("adopt_levels failed, stopping before BeginPlay");
-        log_line("script error groups 0");
-        wait_for_start();
-        std::fclose(g_log);
-        sceKernelExitProcess(1);
-        return 1;
-    }
-    log_line("level actors %llu, WorldInfo %s",
-             static_cast<unsigned long long>(world.actors().size()),
-             world.world_info()->path().c_str());
-    log_heap("after_adopt");
-
-    unsigned long long t0 = now_us();
-    bool bp_ok = true;
-    try {
-        world.begin_play();
-    } catch (const std::bad_alloc&) {
-        log_line("begin play: out of memory");
-        bp_ok = false;
-    } catch (const amr::VmError& e) {
-        log_line("begin play: script error %s", e.message.c_str());
-        bp_ok = false;
-    } catch (const std::exception& e) {
-        log_line("begin play: exception %s", e.what());
-        bp_ok = false;
-    }
-    const unsigned long long steps_bp = vm.stats().steps;    log_line("begin play: %.1f ms, %llu steps, %llu actors live", ms_since(t0), steps_bp,
-             static_cast<unsigned long long>(world.actors().size()));
-    log_heap("after_beginplay");
-    if (!bp_ok) {
-        log_line("begin play failed, stopping before the tick loop");
-        log_line("script error groups 0");
-        wait_for_start();
-        std::fclose(g_log);
-        sceKernelExitProcess(1);
-        return 1;
-    }
-
-    const int ticks = 900;
-    const float dt = 1.f / 30.f;
-    std::vector<double> tick_ms;
-    tick_ms.reserve(size_t(ticks));
-    double tick_total_ms = 0.0;
-    int ticks_done = 0;
-    bool ticks_ok = true;
-    try {
-        for (int i = 0; i < ticks; ++i) {
-            const unsigned long long ti = now_us();
-            world.tick(dt);
-            const double ms = static_cast<double>(now_us() - ti) / 1000.0;
-            tick_ms.push_back(ms);
-            tick_total_ms += ms;
-            ++ticks_done;
+        std::string why;
+        bool ok = false;
+        try {
+            ok = amr::parse_input_schedule(run.input, &inputs, &why);
+        } catch (const std::exception& e) {
+            why = e.what();
         }
+        if (!ok) {
+            log_line("run config input: %s; the run uses no input", why.c_str());
+            inputs.clear();
+        }
+    }
+
+    VitaPlatform platform;
+    amr::ScenarioOptions opt;
+    opt.package_dir = kPackageDir;
+    opt.packages = names;
+    opt.levels = levels;
+    opt.coalesced = kCoalescedPath;
+    opt.inputs = inputs;
+    opt.ticks = run.ticks;
+    opt.dt = run.dt;
+    opt.every = run.every;
+    opt.max_errors = 40;
+    opt.stream_packages = true;
+    opt.release_packages = true;
+    opt.continue_on_package_error = true;
+
+    amr::ScenarioStats st;
+    int rc = 0;
+    try {
+        rc = amr::run_scenario(platform, opt, &st);
     } catch (const std::bad_alloc&) {
-        log_line("tick %d of %d: out of memory", ticks_done, ticks);
-        ticks_ok = false;
-    } catch (const amr::VmError& e) {
-        log_line("tick %d of %d: script error %s", ticks_done, ticks, e.message.c_str());
-        ticks_ok = false;
+        log_line("scenario: out of memory");
+        rc = 1;
     } catch (const std::exception& e) {
-        log_line("tick %d of %d: exception %s", ticks_done, ticks, e.what());
-        ticks_ok = false;
-    }
-    if (ticks_done != ticks) log_line("tick loop stopped after %d of %d ticks", ticks_done, ticks);
-    const unsigned long long steps_ticks = vm.stats().steps - steps_bp;
-    log_line("%d ticks of %.4f s: %.1f ms total, %.3f ms per tick, %llu steps per tick", ticks_done,
-             dt, tick_total_ms, ticks_done ? tick_total_ms / ticks_done : 0.0,
-             static_cast<unsigned long long>(ticks_done ? steps_ticks / uint64_t(ticks_done) : 0));
-
-    std::vector<double> sorted = tick_ms;
-    std::sort(sorted.begin(), sorted.end());
-    if (!sorted.empty()) {
-        const double median = sorted[sorted.size() / 2];
-        log_line("tick ms min %.3f median %.3f max %.3f", sorted.front(), median, sorted.back());
+        log_line("scenario: exception %s", e.what());
+        rc = 1;
     }
 
-    int in_state = 0, running_code = 0, with_timers = 0;
-    for (amr::Object* a : world.actors()) {
-        amr::StateFrame& sf = vm.state_of(a);
-        if (sf.state) ++in_state;
-        if (sf.code_offset >= 0 || sf.latent) ++running_code;
-        amr::Property* tp = world.prop("Timers");
-        if (tp && reinterpret_cast<amr::ScriptArray*>(a->props + tp->offset)->num > 0)
-            ++with_timers;
+    log_heap("after_run");
+    log_line("scenario result %s (exit %d)%s%s", rc == 0 ? "ok" : "failed", rc,
+             st.error.empty() ? "" : ": ", st.error.c_str());
+    log_line("counts: packages %d loaded %d failed; objects %d; exports %d imports %d "
+             "unresolved %d synthesized %d",
+             st.packages_loaded, st.packages_failed, st.linked_objects, st.exports, st.imports,
+             st.imports_unresolved, st.imports_synthesized);
+    log_line("fields %d parsed %d failed; bytecode %d structs %d exact %d failed", st.fields_parsed,
+             st.fields_failed, st.scripts, st.scripts_ok, st.scripts_failed);
+    log_line("instances %d (%d cdos, %d archetypes, %d struct defaults); tags %d parsed %d failed",
+             st.instance_objects, st.instance_cdos, st.instance_archetypes,
+             st.instance_struct_defaults, st.tags_parsed, st.tags_failed);
+    log_line("config %d files %d sections %d keys; applied %d inherited %d", st.config_files,
+             st.config_sections, st.config_keys, st.config_applied, st.config_inherited);
+    log_line("package reads: files %llu B, read %llu B (summary+tables %llu B, bodies %llu B)",
+             st.package_file_bytes, st.package_bytes_read, st.package_table_bytes,
+             st.package_bytes_read - st.package_table_bytes);
+    log_line("export bodies resident %llu B of %llu B; exports opened %llu of %llu",
+             st.bodies_resident, st.export_bytes_total, st.exports_opened, st.exports_total);
+    {
+        std::vector<double> sorted = st.tick_ms;
+        std::sort(sorted.begin(), sorted.end());
+        if (!sorted.empty()) {
+            const double median = sorted[sorted.size() / 2];
+            size_t p99i = size_t(std::ceil(0.99 * double(sorted.size())));
+            if (p99i == 0) p99i = 1;
+            if (p99i > sorted.size()) p99i = sorted.size();
+            log_line("tick ms min %.3f median %.3f p99 %.3f max %.3f", sorted.front(), median,
+                     sorted[p99i - 1], sorted.back());
+        }
     }
-    log_line("actors %llu: in a state %d, state code pending %d, with timers %d; game time %.3f s",
-             static_cast<unsigned long long>(world.actors().size()), in_state, running_code,
-             with_timers, world.time());
-
-    log_script_errors(world, 40);
-    log_line("vm log lines %llu", static_cast<unsigned long long>(vm.log().size()));
-    for (size_t i = 0; i < vm.log().size() && i < 15; ++i)
-        log_line("  | %s", vm.log()[i].c_str());
-    log_line("vm calls %llu native calls %llu max depth %d",
-             static_cast<unsigned long long>(vm.stats().calls),
-             static_cast<unsigned long long>(vm.stats().native_calls), vm.stats().max_depth);
+    log_line("tick steps total %llu, per tick %llu", st.steps_ticks,
+             static_cast<unsigned long long>(
+                 st.ticks_done ? st.steps_ticks / uint64_t(st.ticks_done) : 0));
+    if (st.have_pawn)
+        log_line("pawn final location (%.2f, %.2f, %.2f) rotation (%d, %d, %d) speed %.2f, "
+                 "ground speed %.2f",
+                 st.pawn_location.x, st.pawn_location.y, st.pawn_location.z, st.pawn_rotation.pitch,
+                 st.pawn_rotation.yaw, st.pawn_rotation.roll, double(st.pawn_speed),
+                 double(st.pawn_ground_speed));
+    log_line("vm calls %llu native calls %llu max depth %d", st.vm_calls, st.native_calls,
+             st.max_depth);
+    if (rc != 0) log_line("script error groups 0");
 
     log_kernel_memory("after");
     log_heap("after");
-    log_line("objects %d, packages loaded %d failed %d", linked_objects, loaded, failed);
-
     wait_for_start();
     std::fclose(g_log);
     g_log = nullptr;
-    sceKernelExitProcess(0);
-    return 0;
+    sceKernelExitProcess(rc == 0 ? 0 : 1);
+    return rc == 0 ? 0 : 1;
 }

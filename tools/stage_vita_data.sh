@@ -60,6 +60,20 @@ Chapter1_L1_P
 Chapter1_L1_Doctor_Ins
 EOF
 
+# The run file the app reads from ux0:data/amr/run.cfg. Keys and values are
+# separated by spaces or '='; '#' starts a comment. ticks and input are the
+# scenario's length and scripted input (the host --input grammar, inclusive
+# frame ranges); every prints the pawn pose every N frames and dt is the frame
+# time. Edit the copy on the console to change a run without rebuilding.
+cat > "$dst/run.cfg" <<'EOF'
+# AMR Vita run: 900 ticks, forward for frames 30..150, pose every 30 frames.
+ticks 900
+input forward:30-150
+every 30
+dt 0.0333333
+EOF
+
 echo "staged $count .upk file(s) in $dst/packages"
 echo "coalesced config: $coalesced -> $dst/Coalesced_INT.bin"
 echo "package list: $dst/packages.txt (9 names)"
+echo "run config: $dst/run.cfg (900 ticks, forward:30-150, pose every 30)"

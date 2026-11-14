@@ -82,6 +82,9 @@ def main():
         for p in sorted((a.data / "packages").glob("*.upk")):
             place(p, data / "packages" / p.name)
         shutil.copy2(a.data / "packages.txt", data / "packages.txt")
+        run_cfg = a.data / "run.cfg"
+        if run_cfg.exists():
+            shutil.copy2(run_cfg, data / "run.cfg")
         coalesced = a.data / "Coalesced_INT.bin"
         if coalesced.exists():
             place(coalesced, data / "Coalesced_INT.bin")
