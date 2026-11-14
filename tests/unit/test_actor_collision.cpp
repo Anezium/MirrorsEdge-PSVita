@@ -614,3 +614,41 @@ TEST(actor_collision_bound_fields_observe_live_mutations) {
     CHECK(trace(false));
     CHECK_NEAR(h.time, 290. / 400., 1e-5);
 }
+
+// The zero-entry early out must not change the answer: the single-hit trace
+// keeps agreeing with the full hit list after the start point moves inside the
+// actor, where the loop stops after the first actor it enters.
+TEST(actor_trace_zero_entry_matches_the_full_scan) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.by_name("ThePawn");
+    Object* blocker = f.by_name("blocker");
+    CHECK(pawn && blocker);
+    if (!pawn || !blocker) return;
+    f.component(pawn, 34.f, 78.f);
+    f.component(blocker, 34.f, 78.f);
+    put_vec(pawn, "Location", Vec3{0.f, 0.f, 78.f});
+    put_vec(blocker, "Location", Vec3{200.f, 0.f, 78.f});
+    put_bool(blocker, "bCollideActors", true);
+    const Vec3 start{0.f, 0.f, 78.f};
+    const Vec3 end{400.f, 0.f, 78.f};
+    CollisionHit h;
+    CHECK(actor_trace(*f.world, pawn, start, end, Vec3{}, false, &h));
+    CHECK(h.actor == blocker);
+    CHECK_NEAR(h.time, 166. / 400., 1e-5);
+    CHECK(!actor_trace_hits(*f.world, pawn, start, end, Vec3{}, false).empty());
+    // The start is inside the blocker now: entry fraction 0.
+    put_vec(blocker, "Location", Vec3{0.f, 0.f, 78.f});
+    CHECK(actor_trace(*f.world, pawn, start, end, Vec3{}, false, &h));
+    CHECK(h.actor == blocker);
+    CHECK(h.time == 0.f);
+    const std::vector<CollisionHit> hits =
+        actor_trace_hits(*f.world, pawn, start, end, Vec3{}, false);
+    CHECK(!hits.empty());
+    if (!hits.empty()) {
+        CHECK(hits.front().actor == h.actor);
+        CHECK(hits.front().time == h.time);
+        CHECK(hits.front().component == h.component);
+    }
+}
