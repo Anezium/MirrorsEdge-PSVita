@@ -231,26 +231,30 @@ the streamed sublevels' floor joins the startup set (the default run keeps the
 startup set). Each stop is a waypoint inside a trigger or interaction cylinder;
 the "use" stop stands in the Doctor_S `Trigger_2` cylinder around
 `ContextActor_0` and presses the game's context button path
-(`AlicePlayerController.PlayerWalking.StartContextAction`), then the runtime's
-`EndContextAction` event step.
+(`AlicePlayerController.PlayerWalking.StartContextAction`) through
+`LocalPlayer::set_context_button`. A held sample does not repeat the call and
+release rearms the input without inventing a context lifecycle event. The route
+does not substitute `Use` or direct Kismet activation when the script gate fails.
 
 | # | Stop | Event / action | Outputs (Kismet trace) | Status |
 |---:|---|---|---|---|
 | 1 | `Doctor_Ins` `Trigger_0` (35765.06, 1687.00) | `SeqEvent_Touch_0` -> `SeqAct_ToggleHidden_0` input 1 | `InterpActor_0` unhidden; `Out` unlinked | fired f0 |
 | 2 | `LSP_DocUp` `Trigger_4` (35298.72, 2068.48) | `SeqEvent_Touch_4` -> `SeqAct_Switch_1` | `Link 2` (Indices `[1]`) -> `SeqAct_PlaySound_3` (1.726 s) -> `SeqAct_Speak_1` (1.012 s) | fired f108 and again f277 (`ReTriggerDelay` 3 s) |
-| 3 | `Doctor_S` `Trigger_2` / `ContextActor_0` (34828.66, 2078.42) | `SeqEvent_ContextActionActivated_0` after the use press | `SeqAct_ToggleUI_1` (Out, Finished) and `SeqAct_SetCameraTargetAdvanced_0` (Out) | fired f215; UI/camera systems absent and logged |
+| 3 | `Doctor_S` `Trigger_2` / `ContextActor_0` (34828.66, 2078.42) | Context press through the controller script | Expected downstream: `SeqAct_ToggleUI_1` and `SeqAct_SetCameraTargetAdvanced_0` | blocked: press accepted and script returns, but context does not start; the earlier f215 event came from the removed diagnostic fallback |
 | 4 | `LSP_DocUp` `Trigger_3` (34916.08, 1457.87) | `SeqEvent_Touch_6` -> `SeqAct_PlaySound_8` | `SeqAct_Speak` (cue duration) | fired f349 |
 
-The route report: 16/16 stops, 6 touch activations (5 Touched + 1 UnTouched),
-31 event activations (24 `LevelLoaded` from the checkpoint restore and the
-streamed levels, 6 touch, 1 context action), 66 op activations (46 Matinee
-loops), 0 script errors, 527 actors, final
-`(34985.15, 1453.82, 116783.00)` at `Trigger_3`. `Engine.WorldInfo.GetLocalPlayerPawn`
-and `Engine.Pawn.IsAliveAndWell` make the cooked context checks pass (Alice's
-`Health` is the int 10000, not the float 100 of `Engine.Pawn`). The checkpoint
-restore's deferred Doctor_Ins load fires its `LevelLoaded` at f56 and sends
-`SeqAct_ToggleHidden_0` input 0, hiding the door again; the route's own events
-still fire in order.
+The AM before/after run reports 16/16 geometric stops and 6 touch activations.
+Removing the diagnostic context activation changes 31 events / 66 operations
+to 30 events / 64 operations, with zero script-error groups and the same final
+position `(34985.15, 1453.82, 116783.00)`. There is one accepted context press,
+zero observed context starts and zero synchronous context event activations.
+Geometric arrival is not interaction completion. Actor counts and timing must
+be compared on the same streaming configuration and source revision.
+`Engine.WorldInfo.GetLocalPlayerPawn` and `Engine.Pawn.IsAliveAndWell` implement
+some required checks (Alice's `Health` is the int 10000, not Engine.Pawn's float),
+but do not establish that the full context-start gate passes. Manual equivalence
+also remains unproven: the route still overrides collision selection and writes
+heading directly. See `../REPORT-AM.md` for the measured policy differences.
 
 ### What the cooked code returns early
 
@@ -258,13 +262,12 @@ still fire in order.
 `bContextActionStarted` only after its property gate; on this world the gate
 returns before those writes (the cooked `Alice`, `Physics`, `bEnabled`,
 `MaxTriggerTimers` and `CanStartContext` values all read back as the pass
-conditions, so the remaining term is not reproduced). The route therefore calls
-the controller function (it runs without error) and then performs the engine's
-`EndContextAction` step itself: `Kismet::player_use` fires the registered
-`AliceGame.SeqEvent_ContextActionActivated` whose `Originator` is the pawn's
-`CurrentContextActor`, clears the pawn's context actor and the flags. The event's
-outputs then run through the normal sequence update. This is a divergence row;
-the event ordering and outputs are the shipped ones.
+conditions, so the remaining term is not reproduced). The route now reports
+this failure without clearing the context actor or forcing its event. The old
+`Kismet::player_use` rescue has been removed from gameplay replay; its historical
+output count was diagnostic coverage, not proof of the shipped lifecycle.
+Resolve the script gate and observe the real lifecycle before claiming this
+interaction works from replay or the manual pad adapter.
 
 ### Ranked remaining stops
 
