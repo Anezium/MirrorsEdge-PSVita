@@ -129,7 +129,7 @@ takes about 3 s of emulator time. Vita3K timings and memory figures do not
 measure a PS Vita: use it to check boot, paths and results, then confirm on the
 console.
 
-Result (2026-11-14, run `20261114T043525`, streamed loader): the log matches the
+Result (2026-11-14, run `20261114T045245`, streamed loader): the log matches the
 host `amr_world` scenario on every count (see the table in `REPORT-H.md`):
 86,983 objects linked, 30,160 instantiated, 295,555 tagged values, 4,360 config
 keys, 90 level actors, 5,497 BeginPlay steps, 93 actors live, 112 steps per
@@ -191,7 +191,7 @@ stops before the next phase instead of crashing.
   and keeps 15,443,970 B of bodies, so the load phase no longer needs the whole
   set resident. The bodies are released after instantiation
   (`Package::release_bytes`), and only the live graph stays in the heap.
-- Measured in Vita3K (run `20261114T043525`, 900 ticks): heap used 19,944 B at
+- Measured in Vita3K (run `20261114T045245`, 900 ticks): heap used 19,944 B at
   start, 10,145,360 B after load, 43,176,184 B after link, 67,536,136 B after
   instantiate, 68,101,040 B after config (peak, 68.1 MB), 49,930,336 B after
   the release, 51,029,472 B at the end. The whole-image run of `REPORT-G.md`
