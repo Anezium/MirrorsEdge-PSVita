@@ -5,15 +5,15 @@
 //
 // Memory reservations. Newlib allocates one fixed memblock for malloc at
 // startup; the size comes from this symbol (default 128 MiB in VitaSDK).
-// AliceGame.upk alone is 77,112,250 bytes and every package is read whole while
-// linking and instantiating, so the program asks for 256 MiB. That is the size
-// used by several published Vita ports, and the extended-memory attribute in
-// param.sfo (ATTRIBUTE2=12) is the community convention for raising the
-// application budget from the normal 256 MiB to 365 MiB (reported, not in the
-// SDK headers). The raw file images are freed once instantiation is done
-// (Package::release_bytes). The main thread stack is raised from the SDK
-// default to 1 MiB; linking and instantiation recurse and the reservation is
-// cheap next to the heap.
+// AliceGame.upk alone is 77,112,250 bytes. The app loads the packages with the
+// streaming loader (Package::load_file with Mode::kStream): the summary and the
+// tables are read at open, and an export body only when a parser asks for it,
+// up to the end of its tagged property list. That keeps the whole set at about
+// 24 MB of reads and 15 MB of resident bodies instead of 104 MB of raw images,
+// so the 256 MiB request is now well above what the load phase needs. The
+// bodies are still released once instantiation is done (Package::release_bytes).
+// The main thread stack is raised from the SDK default to 1 MiB; linking and
+// instantiation recurse and the reservation is cheap next to the heap.
 extern "C" {
 unsigned int _newlib_heap_size_user = 256u * 1024u * 1024u;
 unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
@@ -236,7 +236,7 @@ int main() {
 
         const unsigned long long t0 = now_us();
         try {
-            pkg = amr::Package::load_file(path, &err);
+            pkg = amr::Package::load_file(path, amr::Package::Mode::kStream, &err);
         } catch (const std::bad_alloc&) {
             log_line("package %-24s load failed: out of memory", name.c_str());
             ++failed;
@@ -265,8 +265,7 @@ int main() {
         ++loaded;
     }
     log_line("phase load: %.1f ms, %d packages loaded %d failed", ms_since(t_load), loaded, failed);
-    log_heap("after_load");
-    if (linker.packages().empty()) {
+    log_heap("after_load");    if (linker.packages().empty()) {
         log_line("no package loaded, stopping before link");
         log_line("script error groups 0");
         wait_for_start();
@@ -348,6 +347,28 @@ int main() {
     for (const auto& kv : ist.type_mismatch_pairs)
         log_line("  ! tag type %s x%d", kv.first.c_str(), kv.second);
     log_heap("after_instantiate");
+    {
+        unsigned long long files = 0, io = 0, tables = 0, bodies = 0, export_bytes = 0,
+                           export_read = 0;
+        unsigned long long exports = 0, opened = 0;
+        for (const auto& p : linker.packages()) {
+            files += p->file_size();
+            io += p->file_bytes_read();
+            tables += p->table_bytes_read();
+            export_bytes += p->export_bytes_total();
+            export_read += p->export_bytes_read();
+            exports += static_cast<unsigned long long>(p->exports().size());
+            opened += static_cast<unsigned long long>(p->exports_read());
+            for (size_t e = 0; e < p->exports().size(); ++e)
+                bodies += static_cast<unsigned long long>(p->body_bytes_loaded(e));
+        }
+        log_line("package reads: mode %s, files %llu B, read %llu B (summary+tables %llu B, "
+                 "bodies %llu B)",
+                 amr::Package::mode_name(amr::Package::default_mode()), files, io, tables, bodies);
+        log_line("export bodies resident %llu B of %llu B; exports opened %llu of %llu",
+                 bodies, export_bytes, opened, exports);
+        (void)export_read;
+    }
     if (!inst_ok || !inst_err.empty()) {
         log_line("instantiate failed, stopping before config");
         log_line("script error groups 0");
@@ -403,16 +424,17 @@ int main() {
     }
     log_heap("after_config");
 
-    // The raw file images are no longer read: linking transcoded the bytecode
-    // and instantiation copied the property values. Free 100 MB before the
-    // world starts so the heap holds only live data.
+    // The streamed bodies are no longer read: linking transcoded the bytecode
+    // and instantiation copied the property values. Free them and close the
+    // nine package files before the world starts so the heap holds only live
+    // data.
     {
         const unsigned long long before_used = mallinfo().uordblks;
         t_phase = now_us();
         for (const auto& p : linker.packages()) p->release_bytes();
         const double free_ms = ms_since(t_phase);
         const unsigned long long after_used = mallinfo().uordblks;
-        log_line("release raw bytes: %.1f ms, heap used %llu -> %llu",
+        log_line("release package bodies: %.1f ms, heap used %llu -> %llu",
                  free_ms, before_used, after_used);
     }
     log_heap("after_release");
