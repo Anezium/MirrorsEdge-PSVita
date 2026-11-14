@@ -1,5 +1,5 @@
 #!/bin/sh
-# Stage the unpacked .upk files for the PS Vita M0 probe.
+# Stage the unpacked .upk files and the coalesced config for the PS Vita app.
 #
 # Usage: tools/stage_vita_data.sh [destination]
 # Default destination: <workspace>/amr-data/vita-stage/data/amr
@@ -15,8 +15,23 @@ root=/Users/anezium/vita-j0/madness-spike
 src="$root/amr-data/packages"
 dst="${1:-$root/amr-data/vita-stage/data/amr}"
 
+# The console build's coalesced container. amr-data has a copy when the FTP
+# upload was staged before; mac-run holds the extracted game image.
+coalesced=""
+for f in "$root/amr-data/Coalesced_INT.bin" \
+         "$root/mac-run/game/AliceGame/CookedXenon/Coalesced_INT.bin"; do
+    if [ -f "$f" ]; then
+        coalesced="$f"
+        break
+    fi
+done
+
 if [ ! -d "$src" ]; then
     echo "missing package source: $src" >&2
+    exit 1
+fi
+if [ -z "$coalesced" ]; then
+    echo "missing Coalesced_INT.bin under amr-data/ or mac-run/game/" >&2
     exit 1
 fi
 
@@ -28,9 +43,11 @@ for f in "$src"/*.upk; do
     cp "$f" "$dst/packages/"
     count=$((count + 1))
 done
+cp "$coalesced" "$dst/Coalesced_INT.bin"
 
-# The M0 set, one name per line, no .upk suffix. Edit this file on the console
-# to load a different set (Chapter1_L1_* packages are staged too).
+# The package set the Vita app loads, one name per line, no .upk suffix: the
+# seven script packages and the two level packages (persistent level first;
+# the app adopts both). Edit this file on the console to load a different set.
 cat > "$dst/packages.txt" <<'EOF'
 Core
 Engine
@@ -39,7 +56,10 @@ IpDrv
 GFxUI
 Kynapse
 AliceGame
+Chapter1_L1_P
+Chapter1_L1_Doctor_Ins
 EOF
 
 echo "staged $count .upk file(s) in $dst/packages"
-echo "package list: $dst/packages.txt (7 names)"
+echo "coalesced config: $coalesced -> $dst/Coalesced_INT.bin"
+echo "package list: $dst/packages.txt (9 names)"

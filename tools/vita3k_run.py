@@ -82,6 +82,9 @@ def main():
         for p in sorted((a.data / "packages").glob("*.upk")):
             place(p, data / "packages" / p.name)
         shutil.copy2(a.data / "packages.txt", data / "packages.txt")
+        coalesced = a.data / "Coalesced_INT.bin"
+        if coalesced.exists():
+            place(coalesced, data / "Coalesced_INT.bin")
         log = data / "amr.log"
         if log.exists():
             log.unlink()
