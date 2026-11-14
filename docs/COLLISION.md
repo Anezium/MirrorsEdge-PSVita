@@ -148,7 +148,7 @@ navigation points: 2/6 find a floor (PathNode_9 gap 49.99; PlayerStart_0 gap 81.
 The 81.54-unit gap is the expected PlayerStart height above the floor (the
 pawn's collision height); it is well under the 200-unit criterion. PathNode_1,
 PathNode_10 and PathNode_11 are at x = 39.5k–44.1k, outside the hallway BSP
-(x = 33.2k–36.8k) and have no floor in any of the 20 streamed sublevels tried;
+(x = 33.2k–36.8k) and have no floor in any of the streamed sublevels tried;
 PathNode_12 is at (-121155, 133344, -109179) and finds a floor only when
 `Chapter1_L1_Roof_01` is loaded (97.94). Those four points belong to streamed
 areas, not to the two-package level; the share for the loaded level is 2/2
