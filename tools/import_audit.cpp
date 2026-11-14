@@ -42,6 +42,8 @@ int main(int argc, char** argv) {
     std::map<std::string, int> missing;
     std::map<std::string, std::map<std::string, int>> by_class;
     std::map<std::string, std::set<std::string>> users;
+    std::set<std::string> missing_paths;
+    std::set<std::string> missing_pkg_path;  // (package,path) pairs
     uint64_t total = 0, absent = 0;
     for (const auto& pu : lk.packages()) {
         if (!pu) continue;
@@ -53,14 +55,18 @@ int main(int argc, char** argv) {
             const std::string pkg = dot == std::string::npos ? path : path.substr(0, dot);
             if (loaded.count(pkg)) continue;
             ++absent;
+            missing_paths.insert(path);
+            missing_pkg_path.insert(pkg + "|" + path);
             ++missing[pkg];
             ++by_class[pkg][names().str(p.imports()[i].class_name)];
             users[pkg].insert(p.name());
         }
     }
-    std::printf("imports %llu, absent %llu, absent packages %zu\n",
+    std::printf("imports %llu, absent %llu, absent unique paths %zu, package+path %zu, "
+                "absent packages %zu\n",
                 static_cast<unsigned long long>(total),
-                static_cast<unsigned long long>(absent), missing.size());
+                static_cast<unsigned long long>(absent), missing_paths.size(),
+                missing_pkg_path.size(), missing.size());
     std::vector<std::pair<std::string, int>> rows(missing.begin(), missing.end());
     std::sort(rows.begin(), rows.end(),
               [](const auto& a, const auto& b) { return a.second > b.second; });
