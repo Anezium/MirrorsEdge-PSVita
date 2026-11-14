@@ -58,11 +58,14 @@ takes about 3 s of emulator time. Vita3K timings and memory figures do not
 measure a PS Vita: use it to check boot, paths and results, then confirm on the
 console.
 
-Result (2026-11-14, run `20261114T033057`): the log matches the host
+Result (2026-11-14, run `20261114T034539`): the log matches the host
 `amr_world` scenario on every count (see the table in `REPORT-G.md`): 86,983
 objects linked, 30,160 instantiated, 4,360 config keys, 90 level actors, 5,497
 BeginPlay steps, 93 actors live, 112 steps per tick, 0 script error groups,
-game time 30.000 s.
+game time 30.000 s. Three runs gave the same counts; only emulator timings
+moved. The host `amr_world` now also starts the game (GameInfo, player
+controller, pawn); the Vita program keeps the M2 sequence until `start_game`
+is wired in.
 
 ## Install on the console (manual)
 
@@ -117,7 +120,7 @@ stops before the next phase instead of crashing.
   in the heap for the world run.
 - Measured in Vita3K: heap used 113,859,304 B after load, 142,148,664 B after
   link, 153,784,744 B after instantiate (peak), 49,843,888 B after the release,
-  50,941,520 B at the end. The 256 MiB reservation leaves about 100 MB of
+  50,943,072 B at the end. The 256 MiB reservation leaves about 100 MB of
   headroom. Not a Vita measurement.
 - `sceUserMainThreadStackSize = 1 MiB`, above the SDK default, because linking
   and instantiation recurse.
