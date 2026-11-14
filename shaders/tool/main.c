@@ -1,0 +1,125 @@
+// Offline shader compiler: reads the Cg sources shipped in the VPK (under
+// app0:shaders), compiles each with the Vita firmware's SceShaccCg through
+// VitaShaRK, and writes the GXP images to ux0:data/amr/shaders. Run once under
+// Vita3K (or on a console with libshacccg.suprx) to regenerate the checked-in
+// GXP files; see shaders/README.md.
+#include <stdarg.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
+#include <psp2/kernel/processmgr.h>
+#include <vitashark.h>
+
+static FILE* g_log;
+
+static void log_line(const char* fmt, ...) {
+    va_list ap;
+    char buf[2048];
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (g_log) {
+        fprintf(g_log, "%s\n", buf);
+        fflush(g_log);
+    }
+    printf("%s\n", buf);
+    fflush(stdout);
+}
+
+static char* read_file(const char* path, uint32_t* size) {
+    FILE* f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) {
+        fclose(f);
+        return NULL;
+    }
+    char* data = (char*)malloc((size_t)n + 1);
+    if (!data) {
+        fclose(f);
+        return NULL;
+    }
+    if (fread(data, 1, (size_t)n, f) != (size_t)n) {
+        free(data);
+        fclose(f);
+        return NULL;
+    }
+    fclose(f);
+    data[n] = '\0';
+    *size = (uint32_t)n;
+    return data;
+}
+
+static int compile_one(const char* name, const char* src, uint32_t size, shark_type type) {
+    SceGxmProgram* p = shark_compile_shader(src, &size, type);
+    const SceShaccCgCompileOutput* out = shark_get_internal_compile_output();
+    if (!p || !out || out->programSize == 0) {
+        log_line("compile %-8s FAILED diagnosticCount %d", name, out ? out->diagnosticCount : -1);
+        if (out) {
+            for (int i = 0; i < out->diagnosticCount; ++i)
+                log_line("  diag %d: %s", out->diagnostics[i].level,
+                         out->diagnostics[i].message ? out->diagnostics[i].message : "(null)");
+        }
+        return 0;
+    }
+    char path[128];
+    snprintf(path, sizeof path, "ux0:data/amr/shaders/%s.gxp", name);
+    // Vita3K's guest write path keeps the old length when an existing file is
+    // reopened; remove first so a shorter program cannot keep a stale tail.
+    sceIoRemove(path);
+    FILE* f = fopen(path, "wb");
+    if (!f) {
+        log_line("compile %-8s ok %u bytes but fopen %s failed", name, out->programSize, path);
+        return 0;
+    }
+    fwrite(out->programData, 1, out->programSize, f);
+    fclose(f);
+    log_line("compile %-8s ok %u bytes -> %s", name, out->programSize, path);
+    return 1;
+}
+
+static int compile_file(const char* name, shark_type type) {
+    char path[128];
+    snprintf(path, sizeof path, "app0:shaders/%s.cg", name);
+    uint32_t size = 0;
+    char* src = read_file(path, &size);
+    if (!src) {
+        log_line("read %s failed", path);
+        return 0;
+    }
+    int ok = compile_one(name, src, size, type);
+    free(src);
+    return ok;
+}
+
+int main(void) {
+    sceIoMkdir("ux0:data", 0777);
+    sceIoMkdir("ux0:data/amr", 0777);
+    sceIoMkdir("ux0:data/amr/shaders", 0777);
+    g_log = fopen("ux0:data/amr/shadertool.log", "w");
+    log_line("amr shader tool");
+    int rc = shark_init_simple(NULL);
+    log_line("shark_init_simple rc %d", rc);
+    if (rc < 0) {
+        rc = shark_init("ur0:data/external/libshacccg.suprx");
+        log_line("shark_init external rc %d", rc);
+    }
+    if (rc < 0) {
+        rc = shark_init("ur0:data/libshacccg.suprx");
+        log_line("shark_init ur0 rc %d", rc);
+    }
+    log_line("version %s", sceShaccCgGetVersionString ? sceShaccCgGetVersionString() : "(none)");
+    if (rc >= 0) {
+        compile_file("tex_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_vc_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_f", SHARK_FRAGMENT_SHADER);
+    }
+    log_line("done");
+    if (g_log) fclose(g_log);
+    sceKernelExitProcess(0);
+    return 0;
+}

@@ -1,0 +1,21 @@
+cmake_minimum_required(VERSION 3.16)
+
+# Offline Cg -> GXP compiler for the renderer's shader pair. It is a separate
+# Vita app because the compiler (SceShaccCg) only exists on Vita firmware:
+# install the VPK in Vita3K, run it, then copy ux0:data/amr/shaders/*.gxp back
+# into this folder. See shaders/README.md.
+if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
+  set(CMAKE_TOOLCHAIN_FILE "$ENV{VITASDK}/share/vita.toolchain.cmake" CACHE PATH "toolchain")
+endif()
+
+project(amr_shadertool C)
+
+include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+add_executable(amr_shadertool main.c)
+target_link_libraries(amr_shadertool vitashark SceShaccCgExt taihen_stub SceShaccCg_stub
+  SceLibKernel_stub SceIofilemgr_stub m)
+vita_create_self(eboot.bin amr_shadertool UNSAFE)
+vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR shader tool"
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_v.cg shaders/tex_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_vc_v.cg shaders/tex_vc_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_f.cg shaders/tex_f.cg)
