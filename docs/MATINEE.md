@@ -126,8 +126,15 @@ cooked fields and the evaluator above are the evidence):
    visibility; the other track classes are activated and logged once (below).
 4. **TermInterp**: restores the actors' saved physics (and, on Stop, their
    saved transforms/visibility), then `InterpolationFinished`.
-5. **Event tracks**: a crossed key calls the Kismet remote-event path
-   (`find_event(EventName)` -> `CheckActivate`) with the action as originator.
+5. **Event tracks**: a crossed key activates the owning `SeqAct_Interp` output
+   whose `LinkDesc` matches `EventName`. It does not search for a global
+   `SeqEvent_RemoteEvent` with that name. The cooked Market action
+   `SeqAct_Interp_9` has `Sound_Violinist` output 3 linked to `SeqAct_PlaySound_0`.
+   The initial position is included once on the first advancing update and each
+   loop entry; ordinary forward ranges are `(previous,current]`, backward ranges
+   `[current,previous)`. Pause/resume does not rearm the initial boundary; explicit
+   seeking does not leave a stale pending start. Exact boundaries replace the old
+   epsilon extension that could fire a key early and then again on the next tick.
 6. **Actor callbacks**: `InterpolationStarted`/`InterpolationChanged`/
    `InterpolationFinished` are `AActor` engine virtuals. This game's cooked
    `Actor` class defines no script functions with those names, so the runtime

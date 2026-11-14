@@ -604,6 +604,7 @@ void Matinee::activate(Object* op, int input) {
             float start = get_bool(op, "bForceStartPos") ? get_float(op, "ForceStartPosition") : 0.f;
             if (start < 0.f || start > play.length) start = 0.f;
             play.position = start;
+            play.include_initial_position = true;
         }
         // A replay after completion re-saves the pose the tracks start from.
         for (GroupInst& gi : play.groups)
@@ -620,6 +621,7 @@ void Matinee::activate(Object* op, int input) {
     }
     case 1:  // Reverse
         play.position = play.length;
+        play.include_initial_position = true;
         play.reverse = true;
         play.playing = true;
         play.paused = false;
@@ -737,15 +739,16 @@ bool Matinee::update(Object* op, float dt) {
     if (wrapped) {
         // The wrap is two monotonic ranges for the event/visibility cursors.
         if (p.reverse) {
-            update_tracks(&p, 0.f, old, false);
-            update_tracks(&p, next, p.length, false);
+            update_tracks(&p, 0.f, old, false, p.include_initial_position);
+            update_tracks(&p, next, p.length, false, true);
         } else {
-            update_tracks(&p, p.length, old, false);
-            update_tracks(&p, next, 0.f, false);
+            update_tracks(&p, p.length, old, false, p.include_initial_position);
+            update_tracks(&p, next, 0.f, false, true);
         }
     } else {
-        update_tracks(&p, next, old, false);
+        update_tracks(&p, next, old, false, p.include_initial_position && next != old);
     }
+    if (wrapped || next != old) p.include_initial_position = false;
     p.prev_position = old;
     p.position = next;
     set_float(op, "Position", p.position);
@@ -780,6 +783,7 @@ void Matinee::stop_play(Play* play, bool restore) {
     play->playing = false;
     play->paused = false;
     play->finished = true;
+    play->include_initial_position = false;
     if (play->op) {
         set_bool(play->op, "bIsPlaying", false);
         set_bool(play->op, "bPaused", false);
@@ -862,10 +866,10 @@ void Matinee::fire_output(Play* play, int index) {
 // ---------------------------------------------------------------------------
 // Track evaluation
 // ---------------------------------------------------------------------------
-void Matinee::update_tracks(Play* play, float time, float prev, bool jump) {
+void Matinee::update_tracks(Play* play, float time, float prev, bool jump, bool include_prev) {
     if (!play) return;
     for (GroupInst& gi : play->groups) {
-        for (TrackInst& ti : gi.tracks) update_track(play, &gi, &ti, time, prev, jump);
+        for (TrackInst& ti : gi.tracks) update_track(play, &gi, &ti, time, prev, jump, include_prev);
     }
 }
 
@@ -904,7 +908,7 @@ Object* Matinee::lookup_actor(const Play& play, Object* track, float time,
 }
 
 void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev,
-                           bool jump) {
+                           bool jump, bool include_prev) {
     if (!ti || !ti->track || ti->track->props == nullptr) return;
     const std::string& cls = ti->cls;
     Object* actor = ti->actor;
@@ -1018,12 +1022,12 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             if (b) std::memcpy(base + b->offset, &v.z, 4);
         }
     } else if (cls == "Engine.InterpTrackVisibility" || cls == "Engine.InterpTrackEvent") {
-        fire_events(play, gi, ti, cls, time, prev, jump);
+        fire_events(play, gi, ti, cls, time, prev, jump, include_prev);
     }
 }
 
 void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::string& cls,
-                          float time, float prev, bool jump) {
+                          float time, float prev, bool jump, bool include_prev) {
     (void)gi;
     if (!ti->track || !ti->track->props) return;
     Object* actor = ti->actor;
@@ -1048,14 +1052,14 @@ void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::s
         for (int32_t i = 0; arr->data && i < arr->num; ++i) {
             const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
             const float t = key_time(e, tp);
-            const bool hit = forward ? (t > prev && t <= time + 1e-5f)
-                                     : (t <= prev && t > time - 1e-5f);
+            const bool hit = forward ? ((t > prev || (include_prev && t == prev)) && t <= time)
+                                     : ((t < prev || (include_prev && t == prev)) && t >= time);
             if (!hit) continue;
             if (forward && !fire_fwd) continue;
             if (!forward && !fire_back) continue;
             Name n;
             std::memcpy(&n, e + ep->offset, sizeof n);
-            if (!n.none()) notify_event(names().str(n), ti->track);
+            if (!n.none()) notify_event(play, names().str(n));
         }
     } else if (cls == "Engine.InterpTrackVisibility" && actor) {
         Property* ap = ti->track->cls->find_prop(names().make("VisibilityTrack"));
@@ -1070,8 +1074,8 @@ void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::s
         for (int32_t i = 0; arr->data && i < arr->num; ++i) {
             const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
             const float t = key_time(e, tp);
-            const bool hit = forward ? (t > prev && t <= time + 1e-5f)
-                                     : (t <= prev && t > time - 1e-5f);
+            const bool hit = forward ? ((t > prev || (include_prev && t == prev)) && t <= time)
+                                     : ((t < prev || (include_prev && t == prev)) && t >= time);
             if (!hit) continue;
             const uint8_t a = e[action->offset];
             if (a == 0) set_bool(actor, "bHidden", true);
@@ -1081,16 +1085,15 @@ void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::s
     }
 }
 
-void Matinee::notify_event(const std::string& name, Object* source) {
-    Object* ev = nullptr;
-    if (kismet_.find_event(name, &ev)) {
-        kismet_.activate_event(ev, source, source, nullptr);
+void Matinee::notify_event(Play* play, const std::string& name) {
+    // InterpTrackEvent names the owning SeqAct_Interp output (for example
+    // Sound_Violinist), not a global SeqEvent_RemoteEvent with the same name.
+    if (play && play->op && kismet_.activate_named_output_link(play->op, name)) {
         ++events_fired_;
         trace("matinee event \"" + name + "\"");
     } else {
         note("matinee-event:" + name,
-             "Matinee: event track \"" + name + "\" has no SeqEvent_RemoteEvent in the loaded levels");
-        divergences_["event without remote event"]++;
+             "Matinee: event track \"" + name + "\" has no enabled matching output on its action");
     }
 }
 
@@ -1113,6 +1116,7 @@ void Matinee::set_position(Object* op, float position, bool jump) {
     if (position < 0.f) position = 0.f;
     if (p.length > 0.f && position > p.length) position = p.length;
     update_tracks(&p, position, p.position, jump);
+    p.include_initial_position = false;
     p.prev_position = p.position;
     p.position = position;
     set_float(op, "Position", p.position);

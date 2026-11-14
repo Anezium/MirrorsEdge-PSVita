@@ -119,6 +119,8 @@ private:
         bool looping = false;
         bool initialized = false;
         bool finished = false;
+        // Include the initial event position once when playback first advances.
+        bool include_initial_position = false;
         std::vector<GroupInst> groups;
         std::map<std::string, size_t> group_index;
         // Name-key index of the same groups: lookup_actor resolves a track's
@@ -139,11 +141,12 @@ private:
     void stop_play(Play* play, bool restore);
     void terminate(Play* play, bool restore);
     void fire_output(Play* play, int index);
-    void update_tracks(Play* play, float time, float prev, bool jump);
-    void update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump);
+    void update_tracks(Play* play, float time, float prev, bool jump, bool include_prev = false);
+    void update_track(Play* play, GroupInst* gi, TrackInst* ti, float time, float prev, bool jump,
+                      bool include_prev);
     void fire_events(Play* play, GroupInst* gi, TrackInst* ti, const std::string& track_cls,
-                     float time, float prev, bool jump);
-    void notify_event(const std::string& name, Object* source);
+                     float time, float prev, bool jump, bool include_prev);
+    void notify_event(Play* play, const std::string& name);
 
     // Track helpers.
     CurveRef curve(Object* owner, const char* struct_prop) const;

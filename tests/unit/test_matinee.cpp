@@ -503,7 +503,7 @@ TEST(matinee_float_property_track) {
     CHECK(near(get_float(actor, "DrawScale"), 3.f, 0.01f));
 }
 
-TEST(matinee_event_track_fires_remote_event) {
+TEST(matinee_event_track_fires_own_named_output) {
     if (skip_if_no_data()) return;
     Fixture f;
     if (!f.load(kEnginePackages)) return;
@@ -511,16 +511,13 @@ TEST(matinee_event_track_fires_remote_event) {
     Rig r = make_rig(f, "Actor");
     CHECK(r.interp && r.track);
     if (!r.interp || !r.track) return;
-    Object* event = b.make("Engine.SeqEvent_RemoteEvent", r.seq, "MatineeEvent");
     Object* after = b.make("Engine.SeqAct_SetBool", r.seq, "AfterEvent");
     Object* value = b.make("Engine.SeqVar_Bool", r.seq, "EventBool");
-    CHECK(event && after && value);
-    if (!event || !after || !value) return;
-    Builder::set_name(event, "EventName", "MatineeTestEvent");
+    CHECK(after && value);
+    if (!after || !value) return;
     Builder::set_bool(after, "DefaultValue", true);
-    Builder::output(event, 0, "Out", after);
+    Builder::output(r.interp, 2, "MatineeTestEvent", after);
     Builder::variable(after, 0, "Target", value);
-    Builder::add_object(r.seq, "SequenceObjects", event);
     Builder::add_object(r.seq, "SequenceObjects", after);
     Builder::add_object(r.seq, "SequenceObjects", value);
     Object* ev_track = b.make("Engine.InterpTrackEvent", r.group, "EventTrack");
@@ -540,6 +537,119 @@ TEST(matinee_event_track_fires_remote_event) {
     for (int i = 0; i < 3; ++i) f.kismet->tick(0.1f);
     CHECK(get_int(value, "bValue") == 1);
     CHECK(f.matinee()->matinee_events() >= 1);
+}
+
+namespace {
+Object* boundary_event_track(Fixture& f, Rig& r, const std::vector<float>& times,
+                             bool backwards = false) {
+    Builder b = f.builder();
+    Object* track = b.make("Engine.InterpTrackEvent", r.group, "BoundaryTrack");
+    CHECK(track);
+    if (!track) return nullptr;
+    Builder::output(r.interp, 2, "BoundaryEvent", r.after_completed);
+    for (float t : times) Builder::event_key(track, t, "BoundaryEvent");
+    Builder::set_bool(track, "bFireEventsWhenForwards", true);
+    Builder::set_bool(track, "bFireEventsWhenBackwards", backwards);
+    Property* p = Builder::prop(r.group, "InterpTracks");
+    CHECK(p);
+    if (!p) return nullptr;
+    auto* tracks = reinterpret_cast<ScriptArray*>(r.group->props + p->offset);
+    array_resize(*tracks, 1, prop_element_stride(prop_inner(p)));
+    std::memcpy(tracks->data, &track, sizeof track);
+    std::string why;
+    CHECK(f.kismet->adopt_sequence(r.seq, &why));
+    return track;
+}
+}
+
+TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {
+    Fixture f;
+    CHECK(f.load(kEnginePackages));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "Actor");
+    Builder b = f.builder();
+    Object* remote = b.make("Engine.SeqEvent_RemoteEvent", r.seq, "SameNameRemote");
+    CHECK(remote);
+    if (!remote) return;
+    Builder::set_name(remote, "EventName", "BoundaryEvent");
+    Builder::output(remote, 0, "Out", r.after_reversed);
+    Builder::add_object(r.seq, "SequenceObjects", remote);
+    CHECK(boundary_event_track(f, r, {0.f}));
+    Matinee* m = f.matinee();
+    m->activate(r.interp, 0);
+    m->update(r.interp, 0.f);
+    CHECK_EQ(m->matinee_events(), 0);
+    m->update(r.interp, .1f);
+    CHECK_EQ(m->matinee_events(), 1);
+    f.kismet->tick(0.f);
+    CHECK(get_int(r.value, "bValue") != 0);
+    CHECK_EQ(get_int(r.after_completed, "ActivateCount"), 1);
+    CHECK_EQ(get_int(r.after_reversed, "ActivateCount"), 0);
+    CHECK_EQ(get_int(remote, "TriggerCount"), 0);
+    m->update(r.interp, .1f);
+    m->activate(r.interp, 0); // Already playing without rewind.
+    m->activate(r.interp, 3);
+    m->update(r.interp, .1f);
+    m->activate(r.interp, 0); // Resume must not rearm the start boundary.
+    m->update(r.interp, .1f);
+    CHECK_EQ(m->matinee_events(), 1);
+    m->stop_input(r.interp);
+    m->activate(r.interp, 0);
+    m->update(r.interp, .1f);
+    CHECK_EQ(m->matinee_events(), 2);
+    m->set_position(r.interp, .5f, true);
+    m->set_position(r.interp, 0.f, true);
+    m->update(r.interp, .1f);
+    CHECK_EQ(m->matinee_events(), 2);
+}
+
+TEST(matinee_zero_event_repeats_only_on_forward_wrap) {
+    Fixture f;
+    CHECK(f.load(kEnginePackages));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "Actor", true);
+    CHECK(boundary_event_track(f, r, {0.f}));
+    Matinee* m = f.matinee();
+    m->activate(r.interp, 0);
+    m->update(r.interp, .5f);
+    m->update(r.interp, .5f);
+    CHECK_EQ(m->matinee_events(), 1);
+    m->update(r.interp, .25f);
+    CHECK_EQ(m->matinee_events(), 2);
+    m->update(r.interp, .1f);
+    CHECK_EQ(m->matinee_events(), 2);
+}
+
+TEST(matinee_reverse_includes_start_and_arrival_boundaries_once) {
+    Fixture f;
+    CHECK(f.load(kEnginePackages));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "Actor");
+    CHECK(boundary_event_track(f, r, {0.f, 1.f}, true));
+    Matinee* m = f.matinee();
+    m->activate(r.interp, 1);
+    m->update(r.interp, .5f);
+    CHECK_EQ(m->matinee_events(), 1);
+    m->update(r.interp, .5f);
+    CHECK_EQ(m->matinee_events(), 2);
+    m->update(r.interp, .1f);
+    CHECK_EQ(m->matinee_events(), 2);
+}
+
+TEST(matinee_event_does_not_fire_early_near_upper_boundary) {
+    Fixture f;
+    CHECK(f.load(kEnginePackages));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "Actor");
+    CHECK(boundary_event_track(f, r, {.25f}));
+    Matinee* m = f.matinee();
+    m->activate(r.interp, 0);
+    m->update(r.interp, .249995f);
+    CHECK_EQ(m->matinee_events(), 0);
+    m->update(r.interp, .000006f);
+    CHECK_EQ(m->matinee_events(), 1);
+    m->update(r.interp, .000001f);
+    CHECK_EQ(m->matinee_events(), 1);
 }
 
 // ---------------------------------------------------------------------------
