@@ -581,3 +581,28 @@ TEST(vm_intrinsic_class_reads_dynamic_header) {
     CHECK(read(p) == base);
     obj->cls = cls;
 }
+
+TEST(vm_intrinsic_name_reads_header_without_property_storage) {
+    Fixture x;
+    auto& b = x.b;
+    int np = b.add_export(x.namep, 0, x.object, "Name");
+    x.prop_body(np, 0, 0);
+    x.class_body(x.object, 0, np);
+    Linker lk;
+    lk.add_package(Package::load("Core", b.build(), nullptr));
+    lk.link();
+    Vm vm(lk);
+    auto* p = static_cast<Property*>(lk.find("Core.Object.Name"));
+    Object* cls = lk.find_class("Core.Object");
+    CHECK(p && cls);
+    if (!p || !cls) return;
+    CHECK(cls->props == nullptr);
+    uint8_t code[9] = {EX_InstanceVariable};
+    uint32_t id = 0;
+    for (; id < lk.objects().size() && lk.object(id) != p; ++id) {}
+    std::memcpy(code + 1, &id, 4);
+    Frame f; f.object = cls; f.code = code; f.code_size = sizeof code;
+    Name result;
+    vm.step(f, cls, reinterpret_cast<uint8_t*>(&result));
+    CHECK(result == cls->name);
+}

@@ -840,7 +840,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     }
     case EX_InstanceVariable: {
         Property* p = prop_at(f);
-        if (!ctx || !ctx->props) fail(&f, "instance variable on an object without storage");
+        if (!ctx) fail(&f, "instance variable on an object without storage");
         prop = p;
         // UObject's intrinsic Class lives in the object header, not in the
         // serialized property buffer. Cooked objects do not tag that slot.
@@ -848,8 +848,13 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         if (p->pk == PropKind::Class && names().str(p->name) == "Class" &&
             p->outer && p->outer->path() == "Core.Object")
             prop_addr = reinterpret_cast<uint8_t*>(&ctx->cls);
-        else
+        else if (p->pk == PropKind::Name && names().str(p->name) == "Name" &&
+                 p->outer && p->outer->path() == "Core.Object")
+            prop_addr = reinterpret_cast<uint8_t*>(&ctx->name);
+        else {
+            if (!ctx->props) fail(&f, "instance variable on an object without storage");
             prop_addr = ctx->props + p->offset;
+        }
         prop_object = ctx;
         if (result) copy_var(p, result, prop_addr);
         return;

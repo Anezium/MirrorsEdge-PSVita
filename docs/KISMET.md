@@ -372,3 +372,10 @@ acceptance criteria. The route still changes collision selection and heading;
 manual equivalence remains open. UI/camera operations still use documented
 subsystem placeholders: their script lifecycle completion does not establish a
 visible door/camera/UI result or original-game/hardware fidelity.
+
+The broader script-smoke check also reaches UI warning strings using Class.Name.
+Core.Object.Name must likewise read the object header, including class objects
+without property storage. A separate synthetic case covers this. Treating Name
+as an ordinary stored field after fixing Class would turn eight previously
+successful synthetic UI calls into storage errors; the header-backed Name read
+closes that directly exposed regression without changing the UI scripts.
