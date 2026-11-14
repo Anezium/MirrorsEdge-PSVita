@@ -619,7 +619,7 @@ bool write_vita_mesh(const SkelMesh& mesh, const std::vector<MaterialView>& mate
     for (const SkelBone& b : mesh.bones) bone_names.push_back(add_string(b.name));
     for (const MaterialView& m : materials) {
         material_names.push_back(add_string(m.info.name));
-        texture_names.push_back(m.image >= 0 ? add_string(m.info.texture_name) : 0);
+        texture_names.push_back(m.image >= 0 ? add_string(m.info.texture_name) : 0xFFFFFFFFu);
     }
     // Header, 112 bytes.
     const uint32_t header_size = 112;
@@ -688,7 +688,7 @@ bool write_vita_mesh(const SkelMesh& mesh, const std::vector<MaterialView>& mate
     const uint32_t material_offset = uint32_t(out.size());
     for (size_t i = 0; i < materials.size(); ++i) {
         const MaterialView& m = materials[i];
-        put_u32(&out, i < texture_names.size() ? texture_names[i] : uint32_t(-1));
+        put_u32(&out, i < texture_names.size() ? texture_names[i] : 0xFFFFFFFFu);
         uint32_t flags = 0;
         if (m.info.two_sided) flags |= 1;
         if (m.info.blend == MaterialBlend::Masked) flags |= 2;
