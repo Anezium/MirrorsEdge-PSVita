@@ -61,6 +61,9 @@ timeline (HUD alone has 888 `ShowFrame` tags across 173 sprites). "text fields" 
 `$SmallFont`/`$NormalFont`/`$ButtonFont`/`$ContentFont`). Fonts are vector
 `DefineFont3` records plus `GFxDefineCompactedFont` glyph data and `gfxfontlib`
 imports; the compacted glyph data is stripped by the exporter and is not in the GFX.
+There are no `DefineBits`/`DefineBitsJPEG`/`DefineBitsLossless` tags in any movie:
+the exporter stripped every bitmap, and the images are the 282 external Texture2D
+references below (plus five `GFxDefineExternalGradientImage` tags in the HUD).
 
 Texture references are the `References` arrays on each `GFxMovieInfo` (Texture2D
 objects). The mip0 figure uses 0.5 B/px for DXT1, 1 B/px for DXT5, 4 B/px for
