@@ -26,18 +26,9 @@ uint32_t be32(const uint8_t* p) {
     return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
 }
 uint16_t le16(const uint8_t* p) { return uint16_t(p[0]) | uint16_t(p[1]) << 8; }
-uint32_t le32(const uint8_t* p) {
-    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
-}
 void put_le16(std::vector<uint8_t>* v, uint16_t x) {
     v->push_back(uint8_t(x));
     v->push_back(uint8_t(x >> 8));
-}
-void put_le32(std::vector<uint8_t>* v, uint32_t x) {
-    v->push_back(uint8_t(x));
-    v->push_back(uint8_t(x >> 8));
-    v->push_back(uint8_t(x >> 16));
-    v->push_back(uint8_t(x >> 24));
 }
 
 // ---------------------------------------------------------------- properties
@@ -172,8 +163,6 @@ int array_count(Object* o, const char* name) {
 std::string class_name(Object* o) {
     return o && o->cls ? names().str(o->cls->name) : std::string();
 }
-
-bool class_is(const Object* o, const Class* c) { return o && c && o->is_a(c); }
 
 // ---------------------------------------------------------------- XMA / tail
 
