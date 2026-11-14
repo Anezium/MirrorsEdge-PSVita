@@ -417,6 +417,7 @@ void World::set_world_time(float dt) {
 }
 
 void World::tick(float dt) {
+    perf::TickAllocScope tick_allocations;
     perf::Zone tick_zone(perf::kTick);
     ++frame_;
     // The engine updates streaming requests before the actor ticks: a level

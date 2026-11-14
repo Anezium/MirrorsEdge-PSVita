@@ -93,17 +93,22 @@ inline void add_us(Category c, uint64_t us) {
 struct Zone {
     Category c;
     uint64_t t0;
-    uint64_t a0, b0;
-    explicit Zone(Category cat) : c(cat), t0(on ? now_us() : 0),
-        a0(on && cat == kTick ? alloc_calls : 0),
-        b0(on && cat == kTick ? alloc_bytes : 0) {}
+    explicit Zone(Category cat) : c(cat), t0(on ? now_us() : 0) {}
     ~Zone() {
-        if (on) {
-            add_us(c, now_us() - t0);
-            if (c == kTick) {
-                tick_alloc_calls += alloc_calls - a0;
-                tick_alloc_bytes += alloc_bytes - b0;
-            }
+        if (on) add_us(c, now_us() - t0);
+    }
+};
+
+// Only World::tick needs allocation snapshots. Keep them out of Zone, whose
+// small off-path is instantiated in every actor/event/track hot loop.
+struct TickAllocScope {
+    bool active;
+    uint64_t a0, b0;
+    TickAllocScope() : active(on), a0(on ? alloc_calls : 0), b0(on ? alloc_bytes : 0) {}
+    ~TickAllocScope() {
+        if (active) {
+            tick_alloc_calls += alloc_calls - a0;
+            tick_alloc_bytes += alloc_bytes - b0;
         }
     }
 };
