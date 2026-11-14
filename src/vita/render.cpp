@@ -769,8 +769,9 @@ bool Renderer::init_texture(const TextureMip& mip, uint8_t container_format,
     }
     if (upload_bytes > dst_size) {
         char line[192];
-        std::snprintf(line, sizeof line, "render: texture %s is %zu B, arena slot %zu B", label,
-                      upload_bytes, dst_size);
+        std::snprintf(line, sizeof line, "render: texture %s is %llu B, arena slot %llu B", label,
+                      static_cast<unsigned long long>(upload_bytes),
+                      static_cast<unsigned long long>(dst_size));
         if (log) log(line);
         return false;
     }

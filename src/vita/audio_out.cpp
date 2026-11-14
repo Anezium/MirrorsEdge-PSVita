@@ -159,11 +159,12 @@ bool audio_out_open(int rate, void (*log)(const char*)) {
     g_opened.store(true, std::memory_order_release);
     char buf[288];
     std::snprintf(buf, sizeof buf,
-                  "audio out: port %d, %d Hz stereo, grain %d frames (%.1f ms), ring %zu frames "
-                  "(%zu samples, %.1f ms), policy drop-new, prefill %d frames",
+                  "audio out: port %d, %d Hz stereo, grain %d frames (%.1f ms), ring %llu frames "
+                  "(%llu samples, %.1f ms), policy drop-new, prefill %d frames",
                   port, g_rate.load(std::memory_order_relaxed), kGrain,
                   1000.0 * double(kGrain) / double(g_rate.load(std::memory_order_relaxed)),
-                  kRingFrames, kRingFrames * AudioRing<kRingFrames>::kChannels,
+                  static_cast<unsigned long long>(kRingFrames),
+                  static_cast<unsigned long long>(kRingFrames * AudioRing<kRingFrames>::kChannels),
                   1000.0 * double(kRingFrames) / double(g_rate.load(std::memory_order_relaxed)),
                   kGrain);
     logf(buf);
@@ -195,10 +196,11 @@ void audio_out_close(AudioOutStats* stats) {
     const AudioOutStats s = snapshot();
     char buf[384];
     std::snprintf(buf, sizeof buf,
-                  "audio out final: capacity %zu frames (%zu samples), submitted %llu, accepted "
+                  "audio out final: capacity %llu frames (%llu samples), submitted %llu, accepted "
                   "%llu, played %llu, dropped %llu, silence %llu, queued %llu frames (%llu "
                   "samples), discarded %llu, underrun grains %llu, output errors %d",
-                  s.capacity_frames, s.capacity_samples,
+                  static_cast<unsigned long long>(s.capacity_frames),
+                  static_cast<unsigned long long>(s.capacity_samples),
                   static_cast<unsigned long long>(s.frames_submitted),
                   static_cast<unsigned long long>(s.frames_pushed),
                   static_cast<unsigned long long>(s.frames_played),

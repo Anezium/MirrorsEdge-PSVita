@@ -37,14 +37,15 @@ fi
 
 mkdir -p "$dst/packages"
 
-# The 14 sublevel packages the first level's streaming volumes and Kismet
-# action request. They are not in packages.txt (the app loads them by
+# The union of checkpoint and legacy PlayerStart streamed packages. Checkpoint
+# needs LSP_Pubs; PlayerStart additionally needs Doctor_Office. They are not in
+# packages.txt (the app loads them by
 # PackageName when a volume or Kismet action asks), but the files must be
 # next to the startup set.
 required="Chapter1_L1_Minge_World Chapter1_L1_Cin_114 Chapter1_L1_Doctor_Ext
 Chapter1_L1_Doctor_Office Chapter1_L1_LSP_DocUp Chapter1_L1_LSP_DocLow
 Chapter1_L1_Doctor_Ins2 Chapter1_L1_Doctor_S Chapter1_L1_LSP_Road
-Chapter1_L1_Minge_01 Chapter1_L1_LSP_Market Chapter1_L1_Minge_02
+Chapter1_L1_Minge_01 Chapter1_L1_LSP_Market Chapter1_L1_Minge_02 Chapter1_L1_LSP_Pubs
 Chapter1_L1_Sound_01 Chapter1_L1_Music_01"
 missing=""
 for name in $required; do

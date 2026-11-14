@@ -8,7 +8,7 @@ come from an Apple M5; console results from the user's PS Vita (192.168.1.23).
 | M0 runtime builds and starts on the Vita | **passed on hardware** (2026-11-13) | below |
 | M1 package loading and valid objects | **passed on host** (console: loading and linking only) | below |
 | M2 UnrealScript and native dispatch | **passed on hardware** (2026-11-14): real script, GameInfo, PlayerController and Pawn, 900 ticks, no script error; every count and the pawn path equal the host and Vita3K | below |
-| M3 scene with a controllable camera | **in progress on hardware** (2026-11-14): the scene and game loops run; 56 of 57 level textures fail GXM init, so level geometry is not drawn | below |
+| M3 scene with a controllable camera | **in progress on hardware** (2026-11-14): integrated 19e9590 loads 60/60 textures and runs 900 game frames, but the inspected image still has major defects; package/outfit/audio deployment is incomplete | integrated check below |
 | M4 animated character with movement and collision | not started | |
 | M5 first interactive sequence (Kismet, Matinee) | not started | |
 | M6 sustained gameplay, save/load, performance | not started | |
@@ -135,6 +135,20 @@ Reading:
   3.2 ms must come out of tick+skin, plus room for real GPU work.
 
 ## Measurements that size the remaining work
+
+Latest integrated hardware check (2026-11-14, commit 19e9590): a clean archive
+builds all host targets and the Vita VPK; 241 unit, 3 scene and 1 context cases
+pass. One 900-frame game-mode run exits normally with zero script-error groups.
+All 60 level textures and 3 Alice textures initialize; inspected USB capture shows
+textured geometry with substantial black regions/pale lines, without a clearly
+identifiable Alice. M3 is not passed. Frame median 22.88 ms / p99 30.31 ms, tick
+median 15.18 ms, skin 6.79 ms; 43.7 fps is derived from the frame median. This is NOT a
+controlled before/after comparison: Pubs is missing (13 loaded / 1 failed), outfit
+meshes and audio data are absent. Audio runtime mixes zero frames, so output
+quality/queue pacing remain untested. CPU 444 MHz. Prior AMR files restored with
+read-back; slot explicitly returned. Full evidence and limitations:
+`../REPORT-INTEGRATED-CONSOLE.md`,
+`../amr-data/integrated-console-20261114T124921/`.
 
 - `docs/NATIVE_INVENTORY.md`: 2,781 natives declared, 1,224 referenced by bytecode, 200 by index.
 - `docs/NATIVE_CLOSURES.md`: the recompiled code reachable from those natives through direct

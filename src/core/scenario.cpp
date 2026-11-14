@@ -548,11 +548,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             std::string cp_why;
             if (checkpoint_begin(world, *streaming, &checkpoint, &cp_why)) {
                 host.log(format("checkpoint start %s %s saved (%.2f, %.2f, %.2f) yaw %d; "
-                                "%zu saved streaming levels, deferred load queue",
+                                "%llu saved streaming levels, deferred load queue",
                                 checkpoint.map.c_str(), checkpoint.node_name.c_str(),
                                 checkpoint.location.x, checkpoint.location.y,
                                 checkpoint.location.z, checkpoint.yaw,
-                                chapter1_checkpoint().levels.size()));
+                                static_cast<unsigned long long>(chapter1_checkpoint().levels.size())));
             } else {
                 host.log("checkpoint start unavailable (" + cp_why + "); using PlayerStart");
             }
