@@ -350,7 +350,7 @@ void flush_slot(Slot* slot, Scene* scene) {
 
 bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
                       const RenderSection& section, const float* matrix, const Vec3& scale,
-                      uint32_t source, const SceneLightmap* lightmap) {
+                      uint32_t source, const LightMapBinding* lightmap) {
     if (section.index_count < 3 || section.first_index >= mesh.indices.size()) return true;
     const uint32_t first = section.first_index;
     const uint32_t count = std::min<uint32_t>(section.index_count,
@@ -878,16 +878,12 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                 if (scene.textures[t] == m.texture) texture = int(t);
         }
         int lightmap_texture = -1;
-        float lm_scale[2] = {1, 1}, lm_bias[2] = {0, 0};
         float lm_tint[3] = {1, 1, 1};
         if (draw.lightmap >= 0 && size_t(draw.lightmap) < scene.lightmaps.size()) {
             const SceneLightmap& lm = scene.lightmaps[size_t(draw.lightmap)];
             for (size_t t = 0; t < scene.textures.size(); ++t)
                 if (scene.textures[t] == lm.texture) lightmap_texture = int(t);
-            lm_scale[0] = lm.uv_scale[0];
-            lm_scale[1] = lm.uv_scale[1];
-            lm_bias[0] = lm.uv_bias[0];
-            lm_bias[1] = lm.uv_bias[1];
+            // UV2 is already baked per component; no table transform here.
             for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k];
         }
         for (uint32_t i = 0; i + 2 < draw.index_count; i += 3) {
@@ -1113,6 +1109,10 @@ int main(int argc, char** argv) {
     // colour texture (NormalizedAverageColor) is the one the level pass
     // multiplies; the directional texture is carried for the record.
     std::unordered_map<Object*, int32_t> lightmap_cache;
+    // Atlas textures/colour scales are shared by draw batches, but every
+    // component owns a different chart rectangle. Keep its UV transform even
+    // when the table index is reused.
+    std::unordered_map<Object*, LightMapBinding> component_lightmaps;
     auto lightmap_for = [&](Object* component) -> int32_t {
         auto cached = lightmap_cache.find(component);
         if (cached != lightmap_cache.end()) return cached->second;
@@ -1129,6 +1129,7 @@ int main(int argc, char** argv) {
             if (!color_ok) {
                 note(&stats, "lightmap texture missing for " + color_name);
             } else {
+                component_lightmaps.emplace(component, bind);
                 std::string key = color_name;
                 key += "|" + dir_name;
                 for (int k = 0; k < 3; ++k) key += "|" + std::to_string(bind.color_scale[k]);
@@ -1263,8 +1264,8 @@ int main(int argc, char** argv) {
                 if (!texture.empty()) ++stats.sections_resolved;
                 Slot& slot = get_slot(&slots, &scene, info, texture,
                                       info.name.empty() ? "mesh" : info.name, 0, lightmap);
-                const SceneLightmap* lightmap_entry =
-                    lightmap >= 0 ? &scene.lightmaps[size_t(lightmap)] : nullptr;
+                const LightMapBinding* lightmap_entry =
+                    lightmap >= 0 ? &component_lightmaps.at(comp) : nullptr;
                 if (!add_mesh_section(&slot, &scene, mesh, section, m, scale, 0,
                                       lightmap_entry)) {
                     ++stats.failures["mesh section"];
@@ -1329,8 +1330,8 @@ int main(int argc, char** argv) {
             if (!texture.empty()) ++stats.sections_resolved;
             Slot& slot = get_slot(&slots, &scene, info, texture,
                                   info.name.empty() ? "mesh" : info.name, 0, lightmap, binding);
-            const SceneLightmap* lightmap_entry =
-                lightmap >= 0 ? &scene.lightmaps[size_t(lightmap)] : nullptr;
+            const LightMapBinding* lightmap_entry =
+                lightmap >= 0 ? &component_lightmaps.at(o) : nullptr;
             if (!add_mesh_section(&slot, &scene, mesh, section, matrix, scale, 0,
                                   lightmap_entry)) {
                 ++stats.failures["mesh section"];
