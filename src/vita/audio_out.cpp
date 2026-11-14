@@ -4,171 +4,215 @@
 
 #include <atomic>
 #include <cstdio>
-#include <cstring>
 
 #include <psp2/audioout.h>
 #include <psp2/kernel/cpu.h>
 #include <psp2/kernel/threadmgr.h>
 
+#include "core/audio_ring.h"
+
 namespace amr {
 namespace vita {
 namespace {
 
-constexpr int kGrain = 1024;          // frames per sceAudioOutOutput call
-constexpr size_t kRingFrames = 16384; // stereo frames, 341 ms at 48 kHz
+constexpr int kGrain = 1024;           // frames per sceAudioOutOutput call
+constexpr size_t kRingFrames = 16384;  // stereo frames, 341 ms at 48 kHz
 constexpr int kThreadPriority = 0x40;
 constexpr int kThreadStack = 0x4000;
+constexpr unsigned kEmptyWaitUs = 2000;
 
-int16_t g_ring[kRingFrames * 2];
-std::atomic<size_t> g_read{0};
-std::atomic<size_t> g_write{0};
-std::atomic<size_t> g_count{0};
+// The ring is the only shared sample buffer. The producer owns push(); the
+// drain thread is the only caller of pop() and therefore the only writer of
+// the read index. Port state and counters below are atomics because a stats
+// snapshot may run while the drain thread is live.
+AudioRing<kRingFrames> g_ring;
+std::atomic<bool> g_opened{false};
 std::atomic<bool> g_running{false};
+std::atomic<int> g_port{-1};
+std::atomic<int> g_last_port{-1};
+std::atomic<int> g_rate{48000};
+std::atomic<int> g_open_error{0};
+std::atomic<int> g_output_errors{0};
+std::atomic<uint64_t> g_frames_discarded{0};
 SceUID g_thread = -1;
-int g_port = -1;
-int g_rate = 48000;
-AudioOutStats g_stats;
 void (*g_log)(const char*) = nullptr;
 
 void logf(const char* text) {
     if (g_log) g_log(text);
 }
 
-void update_count_wait() {
-    // The producer increments g_count after writing; the consumer only reads.
-    while (g_running.load(std::memory_order_relaxed) && g_count.load(std::memory_order_acquire) == 0)
-        sceKernelDelayThread(2000);
-}
-
 int drain_thread(SceSize, void*) {
     int16_t grain[kGrain * 2];
-    while (g_running.load(std::memory_order_relaxed)) {
-        const size_t have = g_count.load(std::memory_order_acquire);
-        if (have < kGrain) {
-            if (have == 0) {
-                update_count_wait();
+    bool primed = false;
+    while (g_running.load(std::memory_order_acquire)) {
+        if (!primed) {
+            // Prefill one whole grain so the first device submission is not a
+            // truncated tick. The wait is a sleep, not a spin.
+            if (g_ring.queued_frames() < size_t(kGrain)) {
+                sceKernelDelayThread(kEmptyWaitUs);
                 continue;
             }
-            std::memset(grain, 0, sizeof grain);
-            const size_t n = have;
-            size_t r = g_read.load(std::memory_order_relaxed);
-            for (size_t i = 0; i < n * 2; ++i) grain[i] = g_ring[(r * 2 + i) % (kRingFrames * 2)];
-            g_read.store((r + n) % kRingFrames, std::memory_order_relaxed);
-            g_count.fetch_sub(n, std::memory_order_release);
-            ++g_stats.underruns;
-            if (sceAudioOutOutput(g_port, grain) < 0) ++g_stats.output_errors;
-            g_stats.frames_played += n;
+            primed = true;
+        }
+        // With no queued content, do not submit an endless stream of silent
+        // grains or poll without sleeping. The port resumes from a full grain
+        // when the mixer pushes again.
+        if (g_ring.queued_frames() == 0) {
+            sceKernelDelayThread(kEmptyWaitUs);
             continue;
         }
-        size_t r = g_read.load(std::memory_order_relaxed);
-        for (size_t i = 0; i < size_t(kGrain) * 2; ++i)
-            grain[i] = g_ring[(r * 2 + i) % (kRingFrames * 2)];
-        g_read.store((r + size_t(kGrain)) % kRingFrames, std::memory_order_relaxed);
-        g_count.fetch_sub(kGrain, std::memory_order_release);
-        if (sceAudioOutOutput(g_port, grain) < 0) ++g_stats.output_errors;
-        g_stats.frames_played += kGrain;
+        size_t padded = 0;
+        g_ring.pop(grain, size_t(kGrain), &padded);
+        if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), grain) < 0)
+            g_output_errors.fetch_add(1, std::memory_order_relaxed);
     }
     return 0;
+}
+
+AudioOutStats snapshot() {
+    AudioOutStats s;
+    s.opened = g_opened.load(std::memory_order_acquire);
+    s.port = g_last_port.load(std::memory_order_relaxed);
+    s.rate = g_rate.load(std::memory_order_relaxed);
+    s.grain = kGrain;
+    s.open_error = g_open_error.load(std::memory_order_relaxed);
+    s.output_errors = g_output_errors.load(std::memory_order_relaxed);
+    s.capacity_frames = kRingFrames;
+    s.capacity_samples = kRingFrames * AudioRing<kRingFrames>::kChannels;
+
+    const AudioRingStats r = g_ring.stats();
+    s.frames_submitted = r.submitted_frames;
+    s.frames_pushed = r.accepted_frames;
+    s.frames_played = r.consumed_frames;
+    s.frames_dropped = r.dropped_frames;
+    s.overruns = r.dropped_frames;
+    s.silence_frames = r.silence_frames;
+    s.frames_queued = r.queued_frames;
+    s.queued_samples = r.queued_frames * AudioRing<kRingFrames>::kChannels;
+    s.underruns = r.underrun_grains;
+    s.frames_discarded = g_frames_discarded.load(std::memory_order_relaxed);
+    return s;
 }
 
 }  // namespace
 
 bool audio_out_open(int rate, void (*log)(const char*)) {
+    if (g_running.load(std::memory_order_acquire)) {
+        logf("audio out: already open");
+        return true;
+    }
     g_log = log;
-    g_rate = rate > 0 ? rate : 48000;
-    g_stats = AudioOutStats();
-    g_stats.rate = g_rate;
-    g_stats.grain = kGrain;
-    g_port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, kGrain, g_rate,
-                                 SCE_AUDIO_OUT_MODE_STEREO);
-    if (g_port < 0) {
-        g_stats.open_error = g_port;
+    g_rate.store(rate > 0 ? rate : 48000, std::memory_order_relaxed);
+    g_open_error.store(0, std::memory_order_relaxed);
+    g_output_errors.store(0, std::memory_order_relaxed);
+    g_frames_discarded.store(0, std::memory_order_relaxed);
+    g_opened.store(false, std::memory_order_relaxed);
+    g_port.store(-1, std::memory_order_relaxed);
+    g_last_port.store(-1, std::memory_order_relaxed);
+
+    // Reset only here: the drain thread does not exist yet. close() never
+    // resets, so its final snapshot includes residual queued frames.
+    g_ring.reset();
+
+    const int port = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, kGrain,
+                                         g_rate.load(std::memory_order_relaxed),
+                                         SCE_AUDIO_OUT_MODE_STEREO);
+    if (port < 0) {
+        g_open_error.store(port, std::memory_order_relaxed);
+        g_port.store(-1, std::memory_order_relaxed);
         char buf[128];
-        std::snprintf(buf, sizeof buf, "audio out: sceAudioOutOpenPort failed rc %d",
-                      g_stats.open_error);
+        std::snprintf(buf, sizeof buf, "audio out: sceAudioOutOpenPort failed rc %d", port);
         logf(buf);
-        g_port = -1;
         return false;
     }
-    g_read.store(0);
-    g_write.store(0);
-    g_count.store(0);
-    g_running.store(true);
+    g_port.store(port, std::memory_order_relaxed);
+    g_last_port.store(port, std::memory_order_relaxed);
+    g_running.store(true, std::memory_order_release);
     g_thread = sceKernelCreateThread("amr_audio_out", drain_thread, kThreadPriority, kThreadStack,
                                      0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
     if (g_thread < 0) {
-        g_stats.open_error = int(g_thread);
-        sceAudioOutReleasePort(g_port);
-        g_port = -1;
-        g_running.store(false);
+        g_open_error.store(int(g_thread), std::memory_order_relaxed);
+        g_running.store(false, std::memory_order_release);
+        sceAudioOutReleasePort(port);
+        g_port.store(-1, std::memory_order_relaxed);
+        g_last_port.store(-1, std::memory_order_relaxed);
         char buf[128];
         std::snprintf(buf, sizeof buf, "audio out: sceKernelCreateThread failed rc %d",
-                      g_stats.open_error);
+                      g_open_error.load(std::memory_order_relaxed));
         logf(buf);
         return false;
     }
     const int rc = sceKernelStartThread(g_thread, 0, nullptr);
     if (rc < 0) {
-        g_stats.open_error = rc;
-        g_running.store(false);
-        sceKernelWaitThreadEnd(g_thread, nullptr, nullptr);
+        g_open_error.store(rc, std::memory_order_relaxed);
+        g_running.store(false, std::memory_order_release);
         sceKernelDeleteThread(g_thread);
         g_thread = -1;
-        sceAudioOutReleasePort(g_port);
-        g_port = -1;
+        sceAudioOutReleasePort(port);
+        g_port.store(-1, std::memory_order_relaxed);
+        g_last_port.store(-1, std::memory_order_relaxed);
         char buf[128];
         std::snprintf(buf, sizeof buf, "audio out: sceKernelStartThread failed rc %d", rc);
         logf(buf);
         return false;
     }
-    g_stats.opened = true;
-    g_stats.port = g_port;
-    char buf[160];
+    g_opened.store(true, std::memory_order_release);
+    char buf[288];
     std::snprintf(buf, sizeof buf,
-                  "audio out: port %d, %d Hz stereo, grain %d frames (%.1f ms), ring %llu frames "
-                  "(%.1f ms)",
-                  g_port, g_rate, kGrain, 1000.0 * double(kGrain) / double(g_rate),
-                  static_cast<unsigned long long>(kRingFrames),
-                  1000.0 * double(kRingFrames) / double(g_rate));
+                  "audio out: port %d, %d Hz stereo, grain %d frames (%.1f ms), ring %zu frames "
+                  "(%zu samples, %.1f ms), policy drop-new, prefill %d frames",
+                  port, g_rate.load(std::memory_order_relaxed), kGrain,
+                  1000.0 * double(kGrain) / double(g_rate.load(std::memory_order_relaxed)),
+                  kRingFrames, kRingFrames * AudioRing<kRingFrames>::kChannels,
+                  1000.0 * double(kRingFrames) / double(g_rate.load(std::memory_order_relaxed)),
+                  kGrain);
     logf(buf);
     return true;
 }
 
 void audio_out_push(const int16_t* frames, size_t count) {
-    if (!frames || count == 0 || !g_stats.opened || !g_running.load(std::memory_order_relaxed))
+    if (!frames || count == 0) return;
+    if (!g_opened.load(std::memory_order_acquire) ||
+        !g_running.load(std::memory_order_acquire))
         return;
-    for (size_t i = 0; i < count; ++i) {
-        if (g_count.load(std::memory_order_relaxed) >= kRingFrames) {
-            // Drop the oldest frame: the guest is ahead of the audio clock.
-            const size_t r = g_read.load(std::memory_order_relaxed);
-            g_read.store((r + 1) % kRingFrames, std::memory_order_relaxed);
-            g_count.fetch_sub(1, std::memory_order_release);
-            ++g_stats.overruns;
-        }
-        const size_t w = g_write.load(std::memory_order_relaxed);
-        g_ring[w * 2] = frames[i * 2];
-        g_ring[w * 2 + 1] = frames[i * 2 + 1];
-        g_write.store((w + 1) % kRingFrames, std::memory_order_release);
-        g_count.fetch_add(1, std::memory_order_release);
-        ++g_stats.frames_pushed;
-    }
+    g_ring.push(frames, count);
 }
 
 void audio_out_close(AudioOutStats* stats) {
     if (g_thread >= 0) {
-        g_running.store(false);
+        g_running.store(false, std::memory_order_release);
         sceKernelWaitThreadEnd(g_thread, nullptr, nullptr);
         sceKernelDeleteThread(g_thread);
         g_thread = -1;
     }
-    if (g_port >= 0) {
-        sceAudioOutReleasePort(g_port);
-        g_port = -1;
+    if (g_port.load(std::memory_order_relaxed) >= 0) {
+        sceAudioOutReleasePort(g_port.load(std::memory_order_relaxed));
+        g_port.store(-1, std::memory_order_relaxed);
     }
-    if (stats) *stats = g_stats;
+    // The producer must be stopped before close(): this is where the remaining
+    // queued frames become residual rather than being silently replayed.
+    g_frames_discarded.store(g_ring.queued_frames(), std::memory_order_relaxed);
+    const AudioOutStats s = snapshot();
+    char buf[384];
+    std::snprintf(buf, sizeof buf,
+                  "audio out final: capacity %zu frames (%zu samples), submitted %llu, accepted "
+                  "%llu, played %llu, dropped %llu, silence %llu, queued %llu frames (%llu "
+                  "samples), discarded %llu, underrun grains %llu, output errors %d",
+                  s.capacity_frames, s.capacity_samples,
+                  static_cast<unsigned long long>(s.frames_submitted),
+                  static_cast<unsigned long long>(s.frames_pushed),
+                  static_cast<unsigned long long>(s.frames_played),
+                  static_cast<unsigned long long>(s.frames_dropped),
+                  static_cast<unsigned long long>(s.silence_frames),
+                  static_cast<unsigned long long>(s.frames_queued),
+                  static_cast<unsigned long long>(s.queued_samples),
+                  static_cast<unsigned long long>(s.frames_discarded),
+                  static_cast<unsigned long long>(s.underruns), s.output_errors);
+    logf(buf);
+    if (stats) *stats = s;
 }
 
-const AudioOutStats& audio_out_stats() { return g_stats; }
+AudioOutStats audio_out_stats() { return snapshot(); }
 
 }  // namespace vita
 }  // namespace amr
