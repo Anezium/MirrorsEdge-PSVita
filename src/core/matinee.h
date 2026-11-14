@@ -93,13 +93,10 @@ private:
         Rot3 saved_rot{};
         uint8_t saved_physics = 0;
         bool saved_hidden = false;
-        bool saved_visible = false;
         // Per-track property backup.
         bool prop_saved = false;
         float saved_float = 0.f;
         Vec3 saved_vec{};
-        // Cursor for event/visibility/toggle keys.
-        float last_time = 0.f;
     };
 
     struct GroupInst {

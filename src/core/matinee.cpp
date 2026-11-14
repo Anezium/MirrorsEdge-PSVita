@@ -439,7 +439,6 @@ void Matinee::init_play(Object* op, Play* play) {
             ti.track = g;
             ti.actor = gi.actor;
             ti.cls = g->cls ? g->cls->path() : "?";
-            ti.last_time = -0.0001f;
             const std::string& cls = ti.cls;
             // A track with no keys does nothing on every tick; drop it so a
             // looping Matinee costs no per-frame work (the level's ambient
@@ -544,7 +543,6 @@ void Matinee::save_actor(GroupInst* gi, TrackInst* ti) {
         ti->saved_physics = pp && actor->props ? actor->props[pp->offset] : 0;
         Property* hp = actor->cls ? actor->cls->find_prop(names().make("bHidden")) : nullptr;
         ti->saved_hidden = hp && actor->props ? bool_get(hp, actor->props + hp->offset) : false;
-        ti->saved_visible = !ti->saved_hidden;
     }
     (void)gi;
 }
@@ -603,8 +601,6 @@ void Matinee::activate(Object* op, int input) {
             float start = get_bool(op, "bForceStartPos") ? get_float(op, "ForceStartPosition") : 0.f;
             if (start < 0.f || start > play.length) start = 0.f;
             play.position = start;
-            for (GroupInst& gi : play.groups)
-                for (TrackInst& ti : gi.tracks) ti.last_time = start - 0.0001f;
         }
         // A replay after completion re-saves the pose the tracks start from.
         for (GroupInst& gi : play.groups)
@@ -626,7 +622,6 @@ void Matinee::activate(Object* op, int input) {
         play.paused = false;
         play.finished = false;
         for (GroupInst& gi : play.groups)
-            for (TrackInst& ti : gi.tracks) ti.last_time = play.length + 0.0001f;
         ++starts_;
         what = "reverse";
         break;
