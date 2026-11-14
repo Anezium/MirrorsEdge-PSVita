@@ -20,15 +20,15 @@ cmake --build build/run --target amr_run amr_unit_tests
 | functions (native and script) | 10655 |
 | non-native functions with bytecode | 7874 |
 | candidates | 4609 |
-| — pure (no missing native, no EX_New/EX_Context, no unresolved or bodyless call) | 1443 |
-| not pure: missing natives / EX_New / EX_Context / unresolved call / bodyless callee | 2075 / 127 / 2855 / 1734 / 398 |
+| — pure (no missing native, no EX_New/EX_Context, no unresolved or bodyless call) | 1476 |
+| not pure: missing natives / EX_New / EX_Context / unresolved call / bodyless callee | 1561 / 127 / 2855 / 1734 / 398 |
 | skipped: latent or iterator / backward jump outside pure code / bodyless callee | 0 / 525 / 293 |
 | executed candidate functions | 3791 |
 | calls attempted (3 input sets each) | 11373 |
-| calls that returned normally | 8738 (77%) |
-| calls that raised (of which timed out, crashed) | 2635 (1, 0) |
-| distinct error groups | 221 |
-| VM steps executed | 170547 |
+| calls that returned normally | 9181 (81%) |
+| calls that raised (of which timed out, crashed) | 2192 (1, 0) |
+| distinct error groups | 189 |
+| VM steps executed | 178692 |
 
 Candidates are non-native functions with bytecode declared by a class, whose parameters are Int, Float, Bool, Byte, Name, Str, Vector or Rotator. Functions owned by a state, on classes without CDO values, or with other parameter kinds are not candidates: 730 / 0 / 2535. The purity rows overlap.
 
@@ -36,106 +36,106 @@ Candidates are non-native functions with bytecode declared by a class, whose par
 
 | calls | message |
 | ---: | --- |
-| 413 | native not implemented: Engine.UIScene.GetWorldInfo |
-| 172 | native not implemented: GFxUI.GFxMovie.ActionScriptVoid |
-| 118 | native not implemented: Engine.Actor.SetTimer |
-| 107 | native not implemented: Engine.GameEngine.GetOnlineSubsystem |
-| 102 | native not implemented: Engine.Actor.ClearTimer |
-| 66 | native not implemented: Engine.Actor.Spawn |
-| 63 | native not implemented: Engine.Actor.SetCollision |
-| 61 | operand is not a property |
-| 57 | native not implemented: Engine.Actor.Destroy |
+| 422 | native not implemented: Engine.UIScene.GetWorldInfo |
+| 178 | native not implemented: GFxUI.GFxMovie.ActionScriptVoid |
+| 121 | native not implemented: Engine.Actor.SetTimer |
+| 118 | native not implemented: Engine.Actor.ClearTimer |
+| 78 | native not implemented: Engine.Actor.Spawn |
+| 64 | operand is not a property |
+| 63 | native not implemented: Engine.Actor.Destroy |
 | 50 | native not implemented: Engine.Actor.IsTimerActive |
-| 48 | native not implemented: Engine.Actor.SetPhysics |
-| 45 | native not implemented: Engine.Actor.SetRotation |
-| 37 | native not implemented: Engine.Actor.LocalPlayerControllers |
-| 36 | native not implemented: Engine.Actor.SetHidden |
 | 27 | native not implemented: AliceGame.AliceGamePawn.IsDoingSpecialMove |
+| 27 | native not implemented: Engine.Actor.PlaySound |
+| 27 | native not implemented: Engine.ParticleSystemComponent.SetActive |
 | 27 | native not implemented: Engine.ParticleSystemComponent.SetTemplate |
 | 27 | native not implemented: Engine.PlayerController.ConsoleCommand |
-| 27 | native not implemented: GFxUI.GFxMovie.SetFocus |
-| 26 | native not implemented: Engine.Actor.Trace |
 | 25 | native not implemented: Engine.AnimNodeSequence.SetAnim |
-| 24 | native not implemented: Engine.Actor.PlaySound |
-| 21 | native not implemented: Engine.Actor.AllActors |
-| 21 | native not implemented: Engine.Actor.MakeNoise |
-| 21 | native not implemented: Engine.ParticleSystemComponent.SetActive |
+| 24 | native not implemented: Engine.ParticleSystemComponent.DeactivateSystem |
+| 24 | native not implemented: GFxUI.GFxMovie.GetGameViewportClient |
+| 19 | native not implemented: Engine.AudioComponent.Stop |
 | 18 | native not implemented: Engine.GameUISceneClient.GetActiveScene |
 | 18 | native not implemented: Engine.SequenceObject.GetWorldInfo |
-| 16 | native not implemented: Engine.AudioComponent.Stop |
 | 15 | native not implemented: AliceGame.AliceGameWeaponBase.GetWeaponMesh |
+| 15 | native not implemented: Engine.AudioComponent.Play |
 | 15 | native not implemented: Engine.Engine.IsEditor |
-| 15 | native not implemented: Engine.InventoryManager.InventoryActors |
-| 15 | native not implemented: Engine.ParticleSystemComponent.DeactivateSystem |
+| 15 | native not implemented: Engine.PrimitiveComponent.PutRigidBodyToSleep |
 | 15 | native not implemented: Engine.SkeletalMeshComponent.SetSkeletalMesh |
 | 15 | native not implemented: GFxUI.GFxMovie.Invoke |
 | 12 | native not implemented: AliceGame.AlicePlayerCamera.Project |
-| 12 | native not implemented: Engine.Actor.AllOwnedComponents |
 | 12 | native not implemented: Engine.Actor.DrawDebugCylinder |
-| 12 | native not implemented: Engine.AudioComponent.Play |
 | 12 | native not implemented: Engine.LightComponent.UpdateColorAndBrightness |
 | 12 | native not implemented: Engine.Pawn.GetPawnViewLocation |
 | 12 | native not implemented: Engine.PlayerController.ClientTravel |
+| 12 | native not implemented: Engine.SkeletalMeshActor.GetFaceFXSkelMeshComp |
+| 12 | native not implemented: Engine.SkeletalMeshComponent.DetachComponent |
+| 12 | native not implemented: Engine.SkeletalMeshComponent.FindAnimSequence |
+| 12 | native not implemented: Engine.SkeletalMeshComponent.GetSocketWorldLocationAndRotation |
+| 12 | native not implemented: GFxUI.GFxMovie.Close |
+| 11 | native not implemented: AliceGame.AliceGamePawn.IsDoingASpecialMove |
+| 11 | native not implemented: Engine.CoverLink.GetSlotIdxToLeft |
+| 10 | native not implemented: Engine.AudioComponent.FadeOut |
+| 9 | native not implemented: AliceGame.AliceGameEngine.SetSoundVolume |
+| 9 | native not implemented: Engine.Actor.BasedActors |
 
 Messages are grouped with the trailing ` in <function> @<offset>` removed, so one row is one VM or native failure.
 
 ## Missing natives by first execution failure
 
-For each candidate the first failing call of the three is taken; the table counts the candidates whose first failure was `native not implemented` on that native. Top 20 of 214:
+For each candidate the first failing call of the three is taken; the table counts the candidates whose first failure was `native not implemented` on that native. Top 20 of 182:
 
 | candidates | native |
 | ---: | --- |
-| 142 | Engine.UIScene.GetWorldInfo |
-| 58 | GFxUI.GFxMovie.ActionScriptVoid |
-| 39 | Engine.Actor.SetTimer |
-| 36 | Engine.GameEngine.GetOnlineSubsystem |
-| 34 | Engine.Actor.ClearTimer |
-| 22 | Engine.Actor.Spawn |
-| 21 | Engine.Actor.SetCollision |
-| 19 | Engine.Actor.Destroy |
+| 145 | Engine.UIScene.GetWorldInfo |
+| 60 | GFxUI.GFxMovie.ActionScriptVoid |
+| 40 | Engine.Actor.ClearTimer |
+| 40 | Engine.Actor.SetTimer |
+| 26 | Engine.Actor.Spawn |
+| 21 | Engine.Actor.Destroy |
 | 17 | Engine.Actor.IsTimerActive |
-| 16 | Engine.Actor.SetPhysics |
-| 15 | Engine.Actor.SetRotation |
-| 14 | Engine.Actor.LocalPlayerControllers |
-| 12 | Engine.Actor.SetHidden |
 | 9 | AliceGame.AliceGamePawn.IsDoingSpecialMove |
-| 9 | Engine.Actor.Trace |
+| 9 | Engine.Actor.PlaySound |
+| 9 | Engine.ParticleSystemComponent.SetActive |
 | 9 | Engine.ParticleSystemComponent.SetTemplate |
 | 9 | Engine.PlayerController.ConsoleCommand |
-| 9 | GFxUI.GFxMovie.SetFocus |
-| 8 | Engine.Actor.AllActors |
-| 8 | Engine.Actor.PlaySound |
+| 8 | Engine.ParticleSystemComponent.DeactivateSystem |
+| 8 | GFxUI.GFxMovie.GetGameViewportClient |
+| 7 | Engine.AnimNodeSequence.SetAnim |
+| 6 | Engine.AudioComponent.Stop |
+| 6 | Engine.GameUISceneClient.GetActiveScene |
+| 6 | Engine.SequenceObject.GetWorldInfo |
+| 6 | Engine.SkeletalMeshComponent.SetSkeletalMesh |
+| 5 | AliceGame.AliceGameWeaponBase.GetWeaponMesh |
 
 ## Missing natives by static reach
 
-Candidates whose walked bytecode reaches the native, directly or through calls resolved on the owning class. Top 20 of 588:
+Candidates whose walked bytecode reaches the native, directly or through calls resolved on the owning class. Top 20 of 514:
 
 | candidates | native |
 | ---: | --- |
-| 254 | Engine.Actor.SetPhysics |
-| 206 | Engine.Actor.LocalPlayerControllers |
 | 183 | Engine.Actor.SetTimer |
 | 178 | Engine.Actor.Spawn |
 | 138 | Engine.Actor.PlaySound |
-| 114 | Engine.Actor.SetLocation |
 | 113 | Engine.Actor.ClearTimer |
 | 102 | AliceGame.AliceGamePawn.PlayConfigAnim |
-| 94 | Engine.GameEngine.GetOnlineSubsystem |
-| 92 | Engine.Actor.SetRotation |
-| 90 | Engine.Actor.SetCollision |
 | 86 | AliceGame.AliceGamePawn.IsDoingSpecialMove |
 | 86 | Engine.SequenceEvent.CheckActivate |
-| 80 | Engine.Actor.SetHidden |
 | 79 | Engine.Actor.Destroy |
 | 71 | Engine.AudioComponent.Play |
-| 70 | Engine.PrimitiveComponent.SetHidden |
-| 68 | Engine.Actor.Trace |
 | 68 | Engine.WorldInfo.GetLocalPlayerPawn |
 | 64 | GFxUI.GFxMovie.ActionScriptVoid |
+| 55 | Engine.ParticleSystemComponent.SetActive |
+| 52 | Engine.AudioComponent.Stop |
+| 49 | Engine.ParticleSystemComponent.DeactivateSystem |
+| 41 | Engine.Actor.IsTimerActive |
+| 36 | Engine.Pawn.IsAliveAndWell |
+| 33 | AliceGame.AlicePlayerController.CanDoSpecialMove |
+| 32 | Engine.SkeletalMeshComponent.GetSocketWorldLocationAndRotation |
+| 31 | Engine.PlayerController.ConsoleCommand |
+| 30 | Engine.SkeletalMeshComponent.SetSkeletalMesh |
 
 ## Throughput and determinism
 
-The execution phase took 23.321 s for 170547 VM steps: **0.007 million steps per second**. Harness overhead dominates that wall time: the average completed call is 15 steps, every call runs in a forked copy of the runtime, and 1 calls hit the 200 ms watchdog. Inside the calls the VM spent 0.751 s (0.2 million steps per second); the 101 successful calls of at least 100 steps, which amortise the per-call setup, ran 44897 steps in 0.015 s (3.1 million steps per second), the closest figure to interpreter speed. Calls above the 5000000-step budget: 0 (largest completed call 4840 steps). Loading, linking, instantiation and static reach are excluded. The pipeline ran twice; candidate count, purity, skips, ok/raised calls, error groups, both native rankings, VM step count and every golden row matched exactly.
+The execution phase took 10.322 s for 178692 VM steps: **0.017 million steps per second**. Harness overhead dominates that wall time: the average completed call is 16 steps, every call runs in a forked copy of the runtime, and 1 calls hit the 200 ms watchdog. Inside the calls the VM spent 0.269 s (0.7 million steps per second); the 121 successful calls of at least 100 steps, which amortise the per-call setup, ran 47674 steps in 0.007 s (7.2 million steps per second), the closest figure to interpreter speed. Calls above the 5000000-step budget: 0 (largest completed call 4840 steps). Loading, linking, instantiation and static reach are excluded. The pipeline ran twice; candidate count, purity, skips, ok/raised calls, error groups, both native rankings, VM step count and every golden row matched exactly.
 
 ## Golden file and limits
 
