@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "animtree.h"
+#include "audio_runtime.h"
 #include "config.h"
 #include "game.h"
 #include "instance.h"
@@ -29,6 +30,9 @@
 #include "props.h"
 #include "streaming.h"
 #include "world.h"
+#include "actor_collision.h"
+#include "checkpoint.h"
+#include "detmath.h"
 
 namespace amr {
 namespace {
@@ -69,7 +73,7 @@ std::string pose_line(World& world, Object* pawn, const char* label, int frame, 
     const Vec3 vel = world.get_vec(pawn, "Velocity");
     const Vec3 acc = world.get_vec(pawn, "Acceleration");
     const Rot3 rot = world.get_rot(pawn, "Rotation");
-    const float speed = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+    const float speed = detmath::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
     return format("%s frame %d t %.3f loc (%.2f, %.2f, %.2f) vel (%.2f, %.2f, %.2f) speed %.2f "
                   "acc (%.2f, %.2f, %.2f) rot (%d, %d, %d) physics %u ground %.2f",
                   label, frame, double(time), loc.x, loc.y, loc.z, vel.x, vel.y, vel.z,
@@ -84,6 +88,200 @@ int stop(ScenarioHost& host, ScenarioStats* st, int code, const std::string& tex
     host.error(text);
     return code;
 }
+
+// A scripted route: waypoints the pawn walks to through the normal input path
+// (aBaseY/aTurn on the player's PlayerInput), then optional "use" presses and
+// waits. The tick keeps the pawn's heading on the next stop with a proportional
+// aTurn, so the route does not depend on a hand-tuned frame table and survives
+// a few units of physics drift between the host and the Vita.
+struct RouteStop {
+    float x = 0.f;
+    float y = 0.f;
+    float radius = 110.f;
+    int wait = 0;                 // frames to stand once arrived
+    const char* action = nullptr; // "use" once on arrival
+    const char* label = "";
+    bool arrived = false;
+    bool acted = false;
+    int wait_left = 0;
+};
+
+class RouteRunner {
+public:
+    void add(float x, float y, float radius, int wait, const char* action, const char* label) {
+        RouteStop s;
+        s.x = x;
+        s.y = y;
+        s.radius = radius;
+        s.wait = wait;
+        s.action = action;
+        s.label = label;
+        stops_.push_back(s);
+    }
+
+    bool active() const { return !stops_.empty() && at_ < stops_.size(); }
+    size_t size() const { return stops_.size(); }
+    const RouteStop* current() const { return at_ < stops_.size() ? &stops_[at_] : nullptr; }
+    size_t current_index() const { return at_; }
+    int reached() const {
+        int n = 0;
+        for (const RouteStop& s : stops_) n += s.arrived ? 1 : 0;
+        return n;
+    }
+
+    // One frame of input on the pawn's controller. The axes go through
+    // LocalPlayer::set_axis exactly as the schedule's do.
+    void tick(World& world, Vm& vm, Object* pawn, Object* controller, LocalPlayer& player, int frame,
+              ScenarioHost& host, const std::string& route) {
+        // Replay sends an explicit button-up sample on the following frame.
+        player.set_context_button(false);
+        if (!active() || !pawn || !controller) {
+            player.set_axis("aBaseY", 0.f);
+            player.set_axis("aTurn", 0.f);
+            return;
+        }
+        RouteStop& s = stops_[at_];
+        const Vec3 loc = world.get_vec(pawn, "Location");
+        const float dx = s.x - loc.x;
+        const float dy = s.y - loc.y;
+        const float dist = detmath::sqrt(dx * dx + dy * dy);
+
+        if (!s.arrived && dist <= s.radius) {
+            s.arrived = true;
+            s.wait_left = s.wait;
+            no_progress_ = 0;
+            host.log(format("route %s stop %u/%u %s at (%.2f, %.2f, %.2f)", route.c_str(),
+                            unsigned(at_ + 1), unsigned(stops_.size()), s.label, loc.x, loc.y,
+                            loc.z));
+        }
+        // A wall the planner's 22-unit probe let through can hold the 24-unit
+        // pawn sweep: give up on this stop instead of running forever.
+        if (!s.arrived) {
+            if (last_stop_ != at_) {
+                last_stop_ = at_;
+                last_x_ = loc.x;
+                last_y_ = loc.y;
+                stop_frame_ = frame;
+                no_progress_ = 0;
+            } else if (dist > last_dist_ - 0.5f) {
+                if (++no_progress_ > 40) {
+                    host.log(format("route %s stop %u/%u %s stuck at (%.2f, %.2f, %.2f); next stop",
+                                    route.c_str(), unsigned(at_ + 1), unsigned(stops_.size()),
+                                    s.label, loc.x, loc.y, loc.z));
+                    no_progress_ = 0;
+                    ++at_;
+                    return;
+                }
+            } else {
+                no_progress_ = 0;
+            }
+            last_dist_ = dist;
+            last_x_ = loc.x;
+            last_y_ = loc.y;
+        }
+        if (s.arrived) {
+            player.set_axis("aBaseY", 0.f);
+            player.set_axis("aTurn", 0.f);
+            // Allow the ordinary touch pass to populate CurrentContextActor.
+            if (s.action && !s.acted && !std::strcmp(s.action, "use") &&
+                s.wait_left <= s.wait - 5) {
+                s.acted = true;
+                ++action_attempts_;
+                const int before = kismet_instance() ? kismet_instance()->event_activations() : 0;
+                const ContextActionResult result = player.set_context_button(true);
+                action_accepted_ += result.accepted;
+                action_started_ += result.context_started;
+                const int events = kismet_instance() ?
+                    kismet_instance()->event_activations() - before : 0;
+                action_events_ += events;
+                host.log(format("route %s stop %u %s: context press accepted %d, dispatched %d, "
+                                "script ok %d, context started %d, synchronous event delta %d; "
+                                "diagnostic activation disabled",
+                                route.c_str(), unsigned(at_ + 1), s.label, result.accepted,
+                                result.dispatched, result.script_ok, result.context_started, events));
+            }
+            if (s.wait_left-- <= 0) ++at_;
+            return;
+        }
+
+        const int32_t want = int32_t(detmath::atan2(dy, dx) * (65536.f / 6.28318530718f));
+        // A scripted walk: face the waypoint on the controller (PlayerMove
+        // builds the acceleration from the control rotation) and on the pawn
+        // (the actor touch and facing checks read it), then hold forward. The
+        // first route drove aTurn and the control lag overshot doorway jambs;
+        // this keeps the heading exact and the physics, collision and touch
+        // path unchanged.
+        Rot3 cr = world.get_rot(controller, "Rotation");
+        cr.yaw = int16_t(want);
+        cr.pitch = 0;
+        cr.roll = 0;
+        world.set_rot(controller, "Rotation", cr);
+        Rot3 pr = world.get_rot(pawn, "Rotation");
+        pr.yaw = int16_t(want);
+        world.set_rot(pawn, "Rotation", pr);
+        player.set_axis("aTurn", 0.f);
+        player.set_axis("aBaseY", dist < 160.f ? 0.6f : 0.85f);
+    }
+
+    void report(ScenarioHost& host, const std::string& route) const {
+        host.log(format("route %s: %d/%u stops reached", route.c_str(), reached(),
+                        unsigned(stops_.size())));
+        host.log(format("route %s actions: %d attempted, %d accepted, %d observed started, "
+                        "%d synchronous events; waypoint arrival is not interaction success; "
+                        "manual equivalence unproven (route collision/heading policy)",
+                        route.c_str(), action_attempts_, action_accepted_, action_started_, action_events_));
+    }
+
+private:
+    int action_attempts_ = 0;
+    int action_accepted_ = 0;
+    int action_started_ = 0;
+    int action_events_ = 0;
+    std::vector<RouteStop> stops_;
+    size_t at_ = 0;
+    size_t last_stop_ = size_t(-1);
+    float last_dist_ = 0.f;
+    float last_x_ = 0.f;
+    float last_y_ = 0.f;
+    int stop_frame_ = 0;
+    int no_progress_ = 0;
+};
+
+uint32_t float_bits(float v) {
+    uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof u);
+    return u;
+}
+
+// Raw float bits for the host/Vita determinism diff (ScenarioOptions::bit_dump).
+// Printed decimals hide every difference below the precision of the format;
+// these values are exact and compare as hex. `stop` is the route waypoint the
+// frame's input was steering to, so the route's own distance/atan2 inputs are
+// in the dump too.
+std::string bit_dump_line(World& world, Object* pawn, Object* controller, int frame,
+                          const RouteStop* stop, size_t stop_index) {
+    const Vec3 loc = world.get_vec(pawn, "Location");
+    const Vec3 vel = world.get_vec(pawn, "Velocity");
+    const Vec3 acc = world.get_vec(pawn, "Acceleration");
+    const Rot3 rot = world.get_rot(pawn, "Rotation");
+    const Rot3 crot = controller ? world.get_rot(controller, "Rotation") : Rot3{0, 0, 0};
+    float dx = 0.f, dy = 0.f, dist = 0.f;
+    if (stop) {
+        dx = stop->x - loc.x;
+        dy = stop->y - loc.y;
+        dist = detmath::sqrt(dx * dx + dy * dy);
+    }
+    return format("bits f%d loc %08x %08x %08x vel %08x %08x %08x acc %08x %08x %08x "
+                  "rot %d %d %d ctrl %d %d %d stop %u dx %08x dy %08x dist %08x",
+                  frame, unsigned(float_bits(loc.x)), unsigned(float_bits(loc.y)),
+                  unsigned(float_bits(loc.z)), unsigned(float_bits(vel.x)),
+                  unsigned(float_bits(vel.y)), unsigned(float_bits(vel.z)),
+                  unsigned(float_bits(acc.x)), unsigned(float_bits(acc.y)),
+                  unsigned(float_bits(acc.z)), rot.pitch, rot.yaw, rot.roll, crot.pitch,
+                  crot.yaw, crot.roll, unsigned(stop_index), unsigned(float_bits(dx)),
+                  unsigned(float_bits(dy)), unsigned(float_bits(dist)));
+}
+
 
 // Resident-byte report behind ScenarioOptions::memory_report. Every number comes
 // from a container's capacity or an allocation the runtime made (Package::memory,
@@ -151,6 +349,15 @@ std::vector<std::string> memory_report_lines(Linker& lk, const char* when,
 }
 
 int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
+    // Denormals must behave the same on the host and the Vita before any math
+    // runs; no flush-to-zero, no default-NaN mode, round to nearest.
+    detmath::configure_fp();
+    if (!checkpoint_start_mode(opt.start))
+        return stop(host, st, 2, "unknown start '" + opt.start + "' (checkpoint|playerstart)");
+    // The per-frame float bit dump: --bitdump on the host is the AMR_BITDUMP
+    // environment variable, the Vita app sets it from run.cfg's bitdump key.
+    const char* bit_env = std::getenv("AMR_BITDUMP");
+    const bool bit_dump = opt.bit_dump || (bit_env && *bit_env && std::strcmp(bit_env, "0"));
     if (opt.levels.empty())
         opt.levels.assign(std::begin(kDefaultLevels), std::end(kDefaultLevels));
     if (opt.packages.empty()) {
@@ -322,7 +529,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // After the engine and streaming natives so these definitions win.
     register_anim_natives(vm, world);
     register_gfx_natives(vm);
+    register_audio_natives(vm, world);
     Streaming* streaming = streaming_instance();
+    CheckpointStart checkpoint;
     if (streaming) {
         streaming->set_event_sink([&host](const StreamingEvent& e) {
             host.log(format("stream f%d %s loaded %d visible %d actors %llu", e.frame,
@@ -332,6 +541,24 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         std::string stream_err;
         if (!streaming->initialize(opt.levels, &stream_err))
             host.log("streaming: " + stream_err);
+        // The chapter start decides the view the first streaming pass uses and
+        // the checkpoint's saved level flags. Both go in before the volumes are
+        // evaluated and before the collision worlds are built.
+        if (opt.start == "checkpoint") {
+            std::string cp_why;
+            if (checkpoint_begin(world, *streaming, &checkpoint, &cp_why)) {
+                host.log(format("checkpoint start %s %s saved (%.2f, %.2f, %.2f) yaw %d; "
+                                "%zu saved streaming levels, deferred load queue",
+                                checkpoint.map.c_str(), checkpoint.node_name.c_str(),
+                                checkpoint.location.x, checkpoint.location.y,
+                                checkpoint.location.z, checkpoint.yaw,
+                                chapter1_checkpoint().levels.size()));
+            } else {
+                host.log("checkpoint start unavailable (" + cp_why + "); using PlayerStart");
+            }
+        } else {
+            host.log("start PlayerStart (the map's literal start; pre-checkpoint state)");
+        }
         // Load the starting volumes before the collision worlds are built, so
         // the trace world already has the streamed sublevels' triangles; the
         // movement world keeps the startup subset.
@@ -368,19 +595,66 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (opt.memory_report)
         st->memory_after_startup = memory_report_lines(lk, "after startup", host.heap());
 
-    // Initial placement: the pawn spawns at PlayerStart, a little above the
-    // floor. Snap it onto the walkable floor (CollisionHeight above it) so the
-    // run starts standing; later frames follow the floor and fall off edges.
-    // The chapter1_first_event route starts where the intro cinematic leaves
-    // Alice: the level's first checkpoint PathNode_9, in the Doctor_Ins
-    // hallway. The cinematic and the checkpoint loader are engine-native
-    // systems this runtime does not have (docs/KNOWN_DIVERGENCES.md), so the
-    // route reproduces that handoff explicitly and then walks the hallway.
-    if (opt.route == "chapter1_first_event") {
-        Object* node = nullptr;
+    // Initial placement: with --start playerstart the pawn spawns at
+    // PlayerStart, a little above the floor. With the default checkpoint start
+    // it is placed at the chapter 1 checkpoint (PathNode_9, where the intro
+    // cinematic leaves Alice) through src/core/checkpoint.cpp. The common floor
+    // snap below stands it on the walkable floor; later frames follow the floor
+    // and fall off edges. Routes keep their tuned starting yaw, which is the
+    // only part of their old handoff that stays.
+    RouteRunner route;
+    auto find_node = [&](const char* name) -> Object* {
         for (Object* a : world.actors())
-            if (a && a->props && !a->name.none() && names().str(a->name) == "PathNode_9")
-                node = a;
+            if (a && a->props && !a->name.none() && names().str(a->name) == name) return a;
+        return nullptr;
+    };
+    auto start_at_node = [&](const char* node_name, int yaw) -> bool {
+        Object* node = find_node(node_name);
+        if (!node || !game.pawn) return false;
+        Vec3 loc = world.get_vec(node, "Location");
+        loc.z += 78.f;  // CollisionHeight: place_pawn_on_floor drops onto the floor
+        world.set_vec(game.pawn, "Location", loc);
+        Rot3 rot = world.get_rot(node, "Rotation");
+        rot.yaw = int16_t(yaw);
+        rot.pitch = 0;
+        rot.roll = 0;
+        world.set_rot(game.pawn, "Rotation", rot);
+        return true;
+    };
+    auto set_start_yaw = [&](int yaw) -> bool {
+        if (!game.pawn || !checkpoint.prepared) return false;
+        Rot3 rot = world.get_rot(game.pawn, "Rotation");
+        rot.yaw = int16_t(yaw);
+        rot.pitch = 0;
+        rot.roll = 0;
+        world.set_rot(game.pawn, "Rotation", rot);
+        return true;
+    };
+    if (opt.start == "checkpoint" && checkpoint.prepared && game.pawn) {
+        std::string cp_why;
+        if (checkpoint_place_pawn(world, checkpoint, game.pawn, &cp_why)) {
+            const Vec3 saved = world.get_vec(game.pawn, "Location");
+            // This build's collision floor can sit up to a unit inside the saved
+            // capsule centre; the downward sweep then starts inside the floor and
+            // does not move the pawn. If the snap did not raise it, lift past the
+            // penetration and drop onto the same floor the physics uses.
+            const bool snapped = place_pawn_on_floor(world, game.pawn);
+            Vec3 loc = world.get_vec(game.pawn, "Location");
+            if (!snapped || loc.z < saved.z + 0.5f) {
+                world.set_vec(game.pawn, "Location",
+                              Vec3{saved.x, saved.y, saved.z + 4.f});
+                place_pawn_on_floor(world, game.pawn);
+                loc = world.get_vec(game.pawn, "Location");
+            }
+            host.log(format("checkpoint restore %s %s saved (%.2f, %.2f, %.2f) yaw %d; "
+                            "floor snap (%.2f, %.2f, %.2f), streaming flags applied",
+                            checkpoint.map.c_str(), checkpoint.node_name.c_str(), saved.x,
+                            saved.y, saved.z, checkpoint.yaw, loc.x, loc.y, loc.z));
+        } else {
+            host.log("checkpoint restore failed: " + cp_why);
+        }
+    }
+    if (opt.route == "chapter1_first_event") {
         opt.inputs.clear();
         InputRange walk;
         walk.axis = "aBaseY";
@@ -394,25 +668,79 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         turn.last = 10;
         turn.value = -0.75f;
         opt.inputs.push_back(turn);
-        if (node && game.pawn) {
-            Vec3 loc = world.get_vec(node, "Location");
-            loc.z += 78.f;  // CollisionHeight: let place_pawn_on_floor drop onto the floor
-            world.set_vec(game.pawn, "Location", loc);
-            Rot3 rot = world.get_rot(node, "Rotation");
-            rot.yaw = -30000;  // face west-southwest, the turn below straightens it
-            rot.pitch = 0;
-            rot.roll = 0;
-            world.set_rot(game.pawn, "Rotation", rot);
+        if (checkpoint.prepared && set_start_yaw(-30000)) {
+            const Vec3 loc = world.get_vec(game.pawn, "Location");
             host.log(format("route chapter1_first_event: start PathNode_9 (%.2f, %.2f, %.2f) "
-                            "yaw %d; the intro cinematic/checkpoint handoff is reproduced here "
+                            "yaw -30000 from the checkpoint restore (the trigger covers the "
+                            "checkpoint), then 40 frames west through the Doctor_Ins hallway",
+                            loc.x, loc.y, loc.z));
+        } else if (start_at_node("PathNode_9", -30000)) {
+            const Vec3 loc = world.get_vec(game.pawn, "Location");
+            host.log(format("route chapter1_first_event: start PathNode_9 (%.2f, %.2f, %.2f) "
+                            "yaw -30000; the intro cinematic/checkpoint handoff is reproduced here "
                             "(the trigger covers the checkpoint), then 40 frames west through the "
                             "Doctor_Ins hallway",
-                            loc.x, loc.y, loc.z, int(rot.yaw)));
+                            loc.x, loc.y, loc.z));
         } else {
             host.log("route chapter1_first_event: PathNode_9 or the pawn is missing");
         }
+    } else if (opt.route == "chapter1_progress") {
+        // The same checkpoint handoff as chapter1_first_event, then the
+        // player-driven events the level places after it: the hallway touch
+        // trigger, the Doctor_S context interaction and its use press, the
+        // LSP_DocUp touch triggers and their sound/switch outputs, the
+        // LSP_DocLow lower-floor triggers. The pawn walks on every loaded
+        // level's collision (the streamed sublevels join the startup set), so
+        // the floor continues past the startup package's hallway.
+        opt.inputs.clear();
+        use_loaded_levels_for_movement();
+        // Waypoints planned on the collision world (A* over a 20-unit grid
+        // with a 22x22x58 probe, then line-of-sight simplified). Waypoints sit
+        // inside each trigger's cylinder; the runner accepts a 60-unit radius.
+        // Waypoints planned on the collision world (A* over a 20-unit grid with
+        // a 27x27x80 probe, then line-of-sight simplified), with the corridor
+        // around the central wall kept explicit: the hallway floor has a hole
+        // between x 35480 and 35520 that only the south corridor at y 1740
+        // crosses.
+        route.add(35800.f, 1740.f, 55.f, 0, nullptr, "south corridor");
+        route.add(35600.f, 1740.f, 55.f, 0, nullptr, "south corridor");
+        route.add(35400.f, 1740.f, 55.f, 0, nullptr, "south corridor");
+        route.add(35300.f, 1740.f, 55.f, 0, nullptr, "corner");
+        route.add(35300.f, 1900.f, 55.f, 0, nullptr, "north corridor");
+        // LSP_DocUp Trigger_4 (35298,2068): SeqAct_Switch_1.
+        route.add(35300.f, 2070.f, 70.f, 0, nullptr, "DocUp Trigger_4");
+        // The Doctor_S context interaction: west through the doorway south of
+        // the wall, into Trigger_2's tall cylinder around ContextActor_0
+        // (34823,2077); stand in it and press use.
+        route.add(35300.f, 2010.f, 55.f, 0, nullptr, "context doorway");
+        route.add(35100.f, 2010.f, 55.f, 0, nullptr, "context doorway");
+        route.add(34980.f, 2010.f, 55.f, 0, nullptr, "context room");
+        route.add(34860.f, 2070.f, 55.f, 30, "use", "ContextActor_0");
+        // Back east through the doorway, then south along the open strip to
+        // LSP_DocUp Trigger_3 (34916,1458): SeqAct_PlaySound_8. The north and
+        // west pockets are walled off from this room in the collision world.
+        route.add(34980.f, 2010.f, 55.f, 0, nullptr, "context doorway");
+        route.add(35100.f, 2010.f, 55.f, 0, nullptr, "context doorway");
+        route.add(35300.f, 2010.f, 55.f, 0, nullptr, "context doorway");
+        route.add(35220.f, 1590.f, 55.f, 0, nullptr, "south strip");
+        route.add(34960.f, 1450.f, 60.f, 0, nullptr, "DocUp Trigger_3");
+        route.add(34960.f, 1410.f, 70.f, 0, nullptr, "DocUp Trigger_3");
+        if (checkpoint.prepared && set_start_yaw(27600)) {
+            const Vec3 loc = world.get_vec(game.pawn, "Location");
+            host.log(format("route chapter1_progress: start PathNode_9 (%.2f, %.2f, %.2f) from the "
+                            "checkpoint restore, %u stops; walks the loaded levels' collision",
+                            loc.x, loc.y, loc.z, unsigned(route.size())));
+        } else if (start_at_node("PathNode_9", 27600)) {
+            const Vec3 loc = world.get_vec(game.pawn, "Location");
+            host.log(format("route chapter1_progress: start PathNode_9 (%.2f, %.2f, %.2f), %u "
+                            "stops; walks the loaded levels' collision",
+                            loc.x, loc.y, loc.z, unsigned(route.size())));
+        } else {
+            host.log("route chapter1_progress: PathNode_9 or the pawn is missing");
+        }
     } else if (!opt.route.empty()) {
         return stop(host, st, 2, "unknown route '" + opt.route + "'");
+
     }
     if (game.pawn) place_pawn_on_floor(world, game.pawn);
 
@@ -498,6 +826,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         local_player.begin_frame();
         for (const InputRange& r : opt.inputs)
             if (i >= r.first && i <= r.last) local_player.set_axis(r.axis.c_str(), r.value);
+        if (!opt.route.empty() && route.active() && game.pawn && game.player_controller)
+            route.tick(world, vm, game.pawn, game.player_controller, local_player, i, host, opt.route);
         // The interactive frame hook replaces the fixed delta (the Vita game
         // loop passes the measured frame time) and can stop before the tick.
         float dt = opt.dt;
@@ -506,9 +836,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (!(dt > 0.f)) dt = opt.dt;
         const double ti = host.now_ms();
         world.tick(dt);
+        audio_tick(dt);
         const double tick_ms = host.now_ms() - ti;
         st->tick_ms.push_back(tick_ms);
         ++st->ticks_done;
+        if (bit_dump && game.pawn)
+            host.log(bit_dump_line(world, game.pawn, game.player_controller, i + 1,
+                                   route.current(), route.current_index()));
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
@@ -540,7 +874,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         st->pawn_location = world.get_vec(game.pawn, "Location");
         st->pawn_velocity = world.get_vec(game.pawn, "Velocity");
         st->pawn_rotation = world.get_rot(game.pawn, "Rotation");
-        st->pawn_speed = std::sqrt(st->pawn_velocity.x * st->pawn_velocity.x +
+        st->pawn_speed = detmath::sqrt(st->pawn_velocity.x * st->pawn_velocity.x +
                                    st->pawn_velocity.y * st->pawn_velocity.y +
                                    st->pawn_velocity.z * st->pawn_velocity.z);
         st->pawn_ground_speed = world.get_float(game.pawn, "GroundSpeed");
@@ -627,10 +961,29 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                             "activations",
                             opt.route.c_str(), k->touch_activations(), k->event_activations(),
                             k->activations()));
+            std::vector<std::pair<int, std::string>> counts;
+            for (const auto& kv : k->event_class_counts()) counts.emplace_back(kv.second, kv.first);
+            std::sort(counts.begin(), counts.end(),
+                      [](const auto& a, const auto& b) {
+                          if (a.first != b.first) return a.first > b.first;
+                          return a.second < b.second;
+                      });
+            for (const auto& c : counts)
+                host.log(format("  e %3d %s", c.first, c.second.c_str()));
+            counts.clear();
+            for (const auto& kv : k->op_class_counts()) counts.emplace_back(kv.second, kv.first);
+            std::sort(counts.begin(), counts.end(),
+                      [](const auto& a, const auto& b) {
+                          if (a.first != b.first) return a.first > b.first;
+                          return a.second < b.second;
+                      });
+            for (const auto& c : counts)
+                host.log(format("  k %3d %s", c.first, c.second.c_str()));
             for (const std::string& line : k->touch_trace()) host.log("  t " + line);
         } else {
             host.log("route " + opt.route + " kismet: no instance");
         }
+        route.report(host, opt.route);
     }
     st->vm_log_lines = vm.log().size();
     host.log(format("vm log lines %llu", static_cast<unsigned long long>(vm.log().size())));
@@ -716,15 +1069,42 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 cfg.ticks = std::stoi(value);
                 if (cfg.ticks < 0) throw std::out_of_range("negative");
             } else if (key == "dt") {
-                cfg.dt = std::stof(value);
+                // Fractions are exact in float on both platforms: "dt 1/30"
+                // is the same float as the host default, while the decimal
+                // 0.0333333 is 9 ulp smaller and makes every integration
+                // drift apart (REPORT-AJ).
+                const size_t slash = value.find('/');
+                if (slash != std::string::npos) {
+                    const float num = std::stof(value.substr(0, slash));
+                    const float den = std::stof(value.substr(slash + 1));
+                    if (!(den > 0.f)) throw std::out_of_range("not positive");
+                    cfg.dt = num / den;
+                } else {
+                    cfg.dt = std::stof(value);
+                }
                 if (!(cfg.dt > 0.f)) throw std::out_of_range("not positive");
             } else if (key == "every") {
                 cfg.every = std::stoi(value);
                 if (cfg.every < 0) throw std::out_of_range("negative");
             } else if (key == "input") {
-                cfg.input = value;
+                // "input none" is the no-input run the host gets by omitting
+                // --input; any other value is the host --input grammar.
+                cfg.input = (value == "none" || value == "off") ? std::string() : value;
             } else if (key == "route") {
                 cfg.route = value;
+            } else if (key == "bitdump") {
+                if (value != "0" && value != "1") {
+                    *why = "line " + std::to_string(line_no) + ": bitdump must be 0 or 1";
+                    return false;
+                }
+                cfg.bit_dump = value == "1";
+            } else if (key == "start") {
+                if (!checkpoint_start_mode(value)) {
+                    *why = "line " + std::to_string(line_no) +
+                           ": start must be checkpoint or playerstart";
+                    return false;
+                }
+                cfg.start = value;
             } else {
                 *why = "line " + std::to_string(line_no) + ": unknown key '" + key + "'";
                 return false;

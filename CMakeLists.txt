@@ -3,6 +3,9 @@ cmake_minimum_required(VERSION 3.16)
 # Host build (tests and tools):   cmake -S . -B build/host && cmake --build build/host
 # Vita build:                     cmake -S . -B build/vita -DAMR_VITA=ON  (needs VITASDK)
 option(AMR_VITA "Build the PS Vita app with VitaSDK" OFF)
+# Measurement only: the pre-determinism baseline (platform libm and the
+# compiler's default FMA contraction). Never use it for host/Vita comparisons.
+option(AMR_DET_BASELINE "Build the non-deterministic baseline for timing" OFF)
 
 if(AMR_VITA)
   if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
@@ -31,6 +34,7 @@ set(AMR_CORE_SOURCES
   src/core/natives_core.cpp
   src/core/natives_engine.cpp
   src/core/player.cpp
+  src/core/detmath.cpp
   src/core/movement.cpp
   src/core/collision.cpp
   src/core/actor_collision.cpp
@@ -39,7 +43,10 @@ set(AMR_CORE_SOURCES
   src/core/matinee.cpp
   src/core/streaming.cpp
   src/core/scenario.cpp
+  src/core/checkpoint.cpp
   src/core/texture.cpp
+  src/core/gxm_swizzle.cpp
+  src/core/scene_binding.cpp
   src/core/mesh.cpp
   src/core/material.cpp
   src/core/skelmesh.cpp
@@ -47,13 +54,23 @@ set(AMR_CORE_SOURCES
   src/core/animtree.cpp
   src/core/natives_anim.cpp
   src/core/audio_data.cpp
+  src/core/audio_runtime.cpp
+  src/core/natives_audio.cpp
   src/core/natives_gfx.cpp
 )
 
-add_library(amr_core STATIC ${AMR_CORE_SOURCES})
+add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_include_directories(amr_core PUBLIC src)
 if(NOT MSVC)
   target_compile_options(amr_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+  if(AMR_DET_BASELINE)
+    target_compile_definitions(amr_core PRIVATE AMR_DETMATH_STDLIB)
+  else()
+    # Determinism: host clang contracts by default (-ffp-contract=on) and GCC
+    # for ARM uses fast, so the same float expression rounds differently. The
+    # pawn move, collision and Kismet math must drop FMA on both.
+    target_compile_options(amr_core PRIVATE -ffp-contract=off)
+  endif()
   # The collision parsers must drop the same degenerate triangles on the host
   # and the Vita: no fused multiply-add contraction in the geometry math.
   set_source_files_properties(src/core/collision.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
@@ -63,12 +80,19 @@ if(AMR_VITA)
   # The Vita app runs the whole core: package reader, linker, instance
   # properties, config, VM, natives and world, plus the M3 GXM scene renderer.
   include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
+  # The SDK toolchain leaves the CPU model at the generic ARMv7 default. The
+  # Vita's Cortex-A9 core (444 MHz, 32 KB L1, in-order) wants the A9 model:
+  # its scheduler, the VFPv3/NEON unit as the toolchain already selects it,
+  # and 32-bit Thumb-2. Host builds never enter this branch.
+  target_compile_options(amr_core PRIVATE -mcpu=cortex-a9)
   add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
-    src/vita/game_app.cpp)
+    src/vita/game_app.cpp src/vita/audio_out.cpp)
+  target_compile_options(amr_vita PRIVATE -mcpu=cortex-a9)
   target_link_libraries(amr_vita amr_core
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
-    SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub m)
+    SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
+    SceAudio_stub ScePower_stub m)
   # ATTRIBUTE2=12 is the community convention for the extended-memory budget
   # (365 MiB instead of 256 MiB); the SDK headers do not document the field.
   # Written to the cache so CMake 3.16 and newer both pass it to mksfoex.
@@ -80,7 +104,9 @@ if(AMR_VITA)
   vita_create_vpk(amr_vita.vpk AMRV00001 eboot.bin VERSION 01.00 NAME "AMR runtime probe"
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_v.gxp shaders/tex_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_vc_v.gxp shaders/tex_vc_v.gxp
-    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f.gxp shaders/tex_f.gxp)
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f.gxp shaders/tex_f.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_v.gxp shaders/tex_lit_v.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f.gxp shaders/tex_lit_f.gxp)
 else()
   add_executable(amr_inspect src/host/amr_inspect.cpp)
   target_link_libraries(amr_inspect amr_core)
@@ -111,17 +137,40 @@ else()
   add_executable(amr_game_probe src/vita/game_camera_probe.cpp src/vita/camera.cpp)
   target_link_libraries(amr_game_probe amr_core)
 
+  find_package(Threads REQUIRED)
   enable_testing()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
+    tests/unit/test_detmath.cpp
     tests/unit/test_streaming.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
     tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
+    tests/unit/test_gxm_swizzle.cpp
     tests/unit/test_audio.cpp
+    tests/unit/test_audio_runtime.cpp
+    tests/unit/test_audio_ring.cpp
     tests/unit/test_gfx.cpp)
-  target_link_libraries(amr_unit_tests amr_core)
+  target_link_libraries(amr_unit_tests amr_core Threads::Threads)
+  if(AMR_DET_BASELINE)
+    target_compile_definitions(amr_unit_tests PRIVATE AMR_DETMATH_STDLIB)
+  endif()
   add_test(NAME unit COMMAND amr_unit_tests)
+  # Keep full-world fixtures in separate processes: subsystem native owners
+  # currently retain state beyond an individual scenario's lifetime.
+  add_executable(amr_player_context_tests tests/unit/test_main.cpp
+    tests/unit/test_player_context_data.cpp)
+  target_include_directories(amr_player_context_tests PRIVATE tests/unit)
+  target_link_libraries(amr_player_context_tests amr_core)
+  add_test(NAME player_context_required_data COMMAND amr_player_context_tests)
+  set_tests_properties(player_context_required_data PROPERTIES LABELS "private-data")
+
+  add_executable(amr_scene_binding_tests tests/unit/test_main.cpp
+    tests/unit/test_scene_binding.cpp src/vita/scene_file.cpp)
+  target_include_directories(amr_scene_binding_tests PRIVATE tests/unit)
+  target_link_libraries(amr_scene_binding_tests amr_core)
+  add_test(NAME scene_binding_required_data COMMAND amr_scene_binding_tests)
+  set_tests_properties(scene_binding_required_data PROPERTIES LABELS "private-data")
 endif()

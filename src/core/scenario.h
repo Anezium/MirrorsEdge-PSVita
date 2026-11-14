@@ -62,6 +62,8 @@ struct RunConfig {
     // point and its own inputs, which replace the default walking range.
     std::string route;
     std::string start = "checkpoint";
+    // Print the pawn/controller float bits every frame (the determinism diff).
+    bool bit_dump = false;
 };
 
 bool parse_run_config(const std::string& text, RunConfig* out, std::string* why);
@@ -123,6 +125,9 @@ struct ScenarioOptions {
     int every = 0;         // print the pawn pose every N frames, 0 = final only
     size_t max_errors = 40;
     bool kismet_trace = false;
+    // Print the pawn and controller floats as raw hex bits every frame (the
+    // host/Vita determinism diff). Also enabled by AMR_BITDUMP=1.
+    bool bit_dump = false;
     bool stream_packages = false;   // false -> Package::load_file's default mode
     bool release_packages = false;  // free export bodies and close files after instantiate
     // Fill stats.memory_after_startup/memory_end with the resident-byte report

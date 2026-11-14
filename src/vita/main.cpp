@@ -43,9 +43,11 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 #include <psp2/kernel/sysmem.h>
 #include <psp2/power.h>
 
+#include "core/audio_runtime.h"
 #include "core/package.h"
 #include "core/perf.h"
 #include "core/scenario.h"
+#include "vita/audio_out.h"
 #include "vita/game_app.h"
 #include "vita/scene_app.h"
 
@@ -212,6 +214,32 @@ void log_perf_report() {
         log_line("perf native %8.2f ms %9llu calls %s", double(r.us) / 1000.0,
                  static_cast<unsigned long long>(r.calls), r.path.c_str());
     }
+}
+void audio_log(const char* line) { log_line("%s", line); }
+
+void log_audio_summary() {
+    amr::AudioRuntime* audio = amr::audio_instance();
+    if (audio) {
+        for (const std::string& line : audio->trace_lines()) log_line("%s", line.c_str());
+        const amr::AudioRuntimeStats& s = audio->stats();
+        log_line("audio cues %d nodes %d assets %d; requests %d ambient %d finishes %d stops %d "
+                 "native %d errors %d",
+                 s.cues, s.cue_nodes, s.assets, s.requests, s.ambient_started, s.finishes, s.stops,
+                 s.native_calls, s.errors);
+        log_line("audio mix: %llu frames in %.2f ms (%.3f ms per tick), encoded resident %llu B, "
+                 "vorbis streams %d",
+                 static_cast<unsigned long long>(s.frames), s.mix_ms,
+                 s.frames ? s.mix_ms / (double(s.frames) / 1600.0) : 0.0,
+                 static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams);
+    }
+    const amr::vita::AudioOutStats& o = amr::vita::audio_out_stats();
+    log_line("audio out: opened %d port %d grain %d, pushed %llu frames, played %llu, overruns "
+             "%llu, underruns %llu, errors %d",
+             o.opened ? 1 : 0, o.port, o.grain,
+             static_cast<unsigned long long>(o.frames_pushed),
+             static_cast<unsigned long long>(o.frames_played),
+             static_cast<unsigned long long>(o.overruns),
+             static_cast<unsigned long long>(o.underruns), o.output_errors);
 }
 
 std::vector<std::string> default_packages() {
@@ -418,9 +446,9 @@ int main() {
         run_mode = take_run_mode(&cfg_text, &run_autopilot, &run_profile);
         std::string why;
         if (amr::parse_run_config(cfg_text, &run, &why))
-            log_line("run config %s: ticks %d, dt %.6f, every %d, input %s, route %s",
+            log_line("run config %s: ticks %d, dt %.6f, every %d, input %s, route %s, start %s",
                      kRunConfigPath, run.ticks, double(run.dt), run.every, run.input.c_str(),
-                     run.route.c_str());
+                     run.route.c_str(), run.start.c_str());
         else
             log_line("run config %s: %s; using ticks %d, dt %.6f, input %s", kRunConfigPath,
                      why.c_str(), run.ticks, double(run.dt), run.input.c_str());
@@ -451,6 +479,16 @@ int main() {
 
     VitaPlatform platform;
 
+    // Audio: the converted waves live beside the packages. The output port is
+    // optional (Vita3K or a console without a free port logs and continues).
+    amr::AudioRuntimeOptions audio_opt;
+    audio_opt.asset_dir = "ux0:data/amr/vita-audio";
+    audio_opt.trace = true;
+    audio_opt.capture = false;
+    amr::audio_set_options(audio_opt);
+    if (amr::vita::audio_out_open(48000, audio_log))
+        amr::audio_set_output_sink(amr::vita::audio_out_push);
+
     if (run_mode == "game") {
         // Game mode (docs/VITA_RENDER.md): the same scenario startup and ticks,
         // driven by the pad, drawn with the level/character passes. autopilot
@@ -465,6 +503,7 @@ int main() {
         game_opt.scenario.packages = names;
         game_opt.scenario.levels = levels;
         game_opt.scenario.coalesced = kCoalescedPath;
+        game_opt.scenario.start = run.start;
         if (autopilot) {
             game_opt.scenario.inputs = inputs;
             game_opt.scenario.route = run.route;
@@ -480,9 +519,9 @@ int main() {
         game_opt.scenario.release_packages = true;
         game_opt.scenario.continue_on_package_error = true;
         game_opt.scenario.memory_report = platform.file_exists("ux0:data/amr/memory");
-        log_line("game mode: autopilot %s, ticks %d, dt %.6f, input %s, route %s",
+        log_line("game mode: autopilot %s, ticks %d, dt %.6f, input %s, route %s, start %s",
                  autopilot ? "yes" : "no", run.ticks, double(run.dt), run.input.c_str(),
-                 run.route.c_str());
+                 run.route.c_str(), run.start.c_str());
         amr::vita::GameAppStats game_stats;
         int game_rc = 1;
         try {
@@ -501,6 +540,10 @@ int main() {
                      game_stats.pawn_location.x, game_stats.pawn_location.y,
                      game_stats.pawn_location.z, game_stats.pawn_rotation.pitch,
                      game_stats.pawn_rotation.yaw, game_stats.pawn_rotation.roll);
+        amr::vita::audio_out_close(nullptr);
+        log_audio_summary();
+        if (game_opt.autoexit)
+            log_line("autoexit file present, exiting without START");
         std::fclose(g_log);
         g_log = nullptr;
         sceKernelExitProcess(game_rc == 0 ? 0 : 1);
@@ -538,9 +581,11 @@ int main() {
     opt.coalesced = kCoalescedPath;
     opt.inputs = inputs;
     opt.route = run.route;
+    opt.start = run.start;
     opt.ticks = run.ticks;
     opt.dt = run.dt;
     opt.every = run.every;
+    opt.bit_dump = run.bit_dump;
     opt.max_errors = 40;
     opt.stream_packages = true;
     opt.release_packages = true;
@@ -623,6 +668,8 @@ int main() {
 
     log_kernel_memory("after");
     log_heap("after");
+    amr::vita::audio_out_close(nullptr);
+    log_audio_summary();
     wait_for_start();
     std::fclose(g_log);
     g_log = nullptr;

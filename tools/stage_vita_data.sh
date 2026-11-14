@@ -91,7 +91,9 @@ cat > "$dst/run.cfg" <<'EOF'
 ticks 900
 input forward:30-150
 every 30
-dt 0.0333333
+# 1/30 exactly, the host default; a decimal such as 0.0333333 is 9 ulp
+# smaller in float and makes host and Vita integration drift apart.
+dt 1/30
 EOF
 
 echo "staged $count .upk file(s) in $dst/packages"

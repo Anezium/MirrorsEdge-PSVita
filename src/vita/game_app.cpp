@@ -11,11 +11,13 @@
 #include <psp2/kernel/processmgr.h>
 
 #include "core/animtree.h"
+#include "core/audio_runtime.h"
 #include "core/game.h"
 #include "core/movement.h"
 #include "core/player.h"
 #include "core/props.h"
 #include "core/world.h"
+#include "core/streaming.h"
 #include "vita/alice_file.h"
 #include "vita/camera.h"
 #include "vita/scene_file.h"
@@ -303,6 +305,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     frame_ms.reserve(4096);
 
     ScenarioOptions opt = options.scenario;
+    if (!options.autopilot) {
+        opt.route.clear();
+        opt.inputs.clear();
+    }
     if (options.max_frames > 0) opt.ticks = std::min(opt.ticks, options.max_frames);
     const int frame_cap = opt.ticks;
 
@@ -315,6 +321,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     Camera camera;
     bool camera_ready = false;
     float first_fov_horizontal = kDefaultFovHorizontal;
+    float simulation_dt = opt.dt;
 
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
         if (frame.frame >= frame_cap) return false;
@@ -343,8 +350,15 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 frame.player->set_axis("aStrafe", pad_axis(pad.lx));
                 frame.player->set_axis("aTurn", pad_axis(pad.rx));
                 frame.player->set_axis("aLookUp", -pad_axis(pad.ry));
+                const auto action = frame.player->set_context_button(
+                    (pad.buttons & SCE_CTRL_SQUARE) != 0);
+                if (action.changed)
+                    log_line(log, "game: context %s accepted %d dispatched %d script_ok %d started %d",
+                             action.pressed ? "press" : "release", action.accepted,
+                             action.dispatched, action.script_ok, action.context_started);
             }
         }
+        simulation_dt = *dt;
         last_frame_us = now;
         return true;
     };
@@ -509,7 +523,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     // The clip's baked root speed is ~340 uu/s; scale playback
                     // with the pawn so the feet do not slide at full speed.
                     const float rate = std::min(2.0f, std::max(0.5f, speed / 340.0f));
-                    alice.time += float(tick_ms_value) / 1000.0f * rate;
+                    alice.time += simulation_dt * rate;
                     alice_pose(alice.mesh, *anim, alice.time, true, true, &alice.pose);
                     alice_skin_palette(alice.mesh, alice.pose, world_matrix, &alice.palette);
                     alice_skin_vertices(alice.mesh, alice.palette, &alice.fallback_vertices);
@@ -564,6 +578,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             renderer.wait_previous_frame();
             wait_value = double(now_us() - wait_start) / 1000.0;
             const unsigned long long submit_start = now_us();
+            const Streaming* stream = streaming_instance();
+            renderer.synchronize_scene(world, stream ? &stream->state() : nullptr);
             renderer.draw_frame(camera, overlay);
             submit_value = double(now_us() - submit_start) / 1000.0;
         }

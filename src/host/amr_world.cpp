@@ -6,7 +6,8 @@
 //
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
-//             [--route NAME] [--coalesced FILE] [--kismet-trace] [--release-packages] [--memory]
+//             [--route NAME] [--start checkpoint|playerstart] [--coalesced FILE]
+//             [--kismet-trace] [--release-packages] [--memory]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -33,6 +34,7 @@
 #endif
 
 #include "core/animtree.h"
+#include "core/audio_runtime.h"
 #include "core/package.h"
 #include "core/scenario.h"
 #include "core/skelmesh.h"
@@ -138,6 +140,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
                      "[--input A:F-L[:V],...] [--every N] [--coalesced FILE] "
+                     "[--start checkpoint|playerstart] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]\n",
                      argv[0]);
         return 2;
@@ -155,6 +158,11 @@ int main(int argc, char** argv) {
     int anim_every = 10;
     std::set<int> anim_pose_frames;
     std::string anim_poses = "20,55,100";
+    std::string audio_wav;
+    std::string audio_test;
+    bool audio_trace = false;
+    bool audio_request = false;
+    bool no_audio = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--ticks") && i + 1 < argc) opt.ticks = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--dt") && i + 1 < argc) opt.dt = float(std::atof(argv[++i]));
@@ -163,6 +171,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
         else if (!std::strcmp(argv[i], "--route") && i + 1 < argc) opt.route = argv[++i];
+        else if (!std::strcmp(argv[i], "--start") && i + 1 < argc) opt.start = argv[++i];
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
@@ -170,6 +179,11 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--anim-poses") && i + 1 < argc) anim_poses = argv[++i];
+        else if (!std::strcmp(argv[i], "--audio-trace")) audio_trace = true;
+        else if (!std::strcmp(argv[i], "--audio-wav") && i + 1 < argc) audio_wav = argv[++i];
+        else if (!std::strcmp(argv[i], "--audio-test") && i + 1 < argc) audio_test = argv[++i];
+        else if (!std::strcmp(argv[i], "--audio-request")) audio_request = true;
+        else if (!std::strcmp(argv[i], "--no-audio")) no_audio = true;
     }
     opt.every = every;
     opt.kismet_trace = kismet_trace;
@@ -208,8 +222,35 @@ int main(int argc, char** argv) {
 
     HostPlatform platform;
     platform.print_memory = memory;
+    AudioRuntimeOptions audio_options;
+    audio_options.asset_dir = no_audio ? std::string() : opt.package_dir + "/../vita-audio";
+    audio_options.trace = audio_trace;
+    audio_options.test_cue = audio_test;
+    audio_options.test_frame = audio_test.empty() ? (audio_request ? 30 : -1) : 30;
+    audio_options.test_request = audio_request;
+    audio_options.capture = !audio_wav.empty();
+    audio_set_options(audio_options);
     ScenarioStats stats;
     int rc = run_scenario(platform, opt, &stats);
+    if (audio_trace) {
+        audio_print_trace();
+        if (AudioRuntime* audio = audio_instance()) {
+            const AudioRuntimeStats& s = audio->stats();
+            std::printf("audio cues %d nodes %d assets %d; requests %d ambient %d finishes %d "
+                        "stops %d native %d errors %d; encoded resident %llu B, vorbis streams "
+                        "%d, mix %.2f ms\n",
+                        s.cues, s.cue_nodes, s.assets, s.requests, s.ambient_started, s.finishes,
+                        s.stops, s.native_calls, s.errors,
+                        static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams,
+                        s.mix_ms);
+        }
+    }
+    if (!audio_wav.empty()) {
+        std::error_code ec;
+        const std::string dir = audio_wav.substr(0, audio_wav.find_last_of('/'));
+        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
+        if (!audio_write_wav(audio_wav)) std::fprintf(stderr, "audio: no WAV written to %s\n", audio_wav.c_str());
+    }
     if (memory) {
         std::printf("memory peak host allocator used %llu B\n", platform.peak_used);
         for (const std::string& line : stats.memory_after_startup) std::printf("%s\n", line.c_str());

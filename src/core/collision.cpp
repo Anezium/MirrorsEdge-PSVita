@@ -42,6 +42,7 @@
 #include "props.h"
 #include "stream.h"
 #include "ue_math.h"
+#include "detmath.h"
 
 namespace amr {
 namespace {
@@ -57,7 +58,7 @@ inline float dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + 
 inline Vec3 cross(const Vec3& a, const Vec3& b) {
     return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
 }
-inline float length(const Vec3& a) { return std::sqrt(dot(a, a)); }
+inline float length(const Vec3& a) { return detmath::sqrt(dot(a, a)); }
 inline Vec3 normalize(const Vec3& a) {
     const float l = length(a);
     return l > 1e-20f ? mul(a, 1.0f / l) : v3(0, 0, 0);

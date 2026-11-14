@@ -19,6 +19,7 @@
 #include "props.h"
 #include "streaming.h"
 #include "world.h"
+#include "detmath.h"
 
 namespace amr {
 namespace {
@@ -1378,7 +1379,7 @@ bool Kismet::used_check(Object* ev, Object* originator, Object* instigator, bool
         const Vec3 o = world_.get_vec(originator, "Location");
         const Vec3 i = world_.get_vec(instigator, "Location");
         const float dx = o.x - i.x, dy = o.y - i.y, dz = o.z - i.z;
-        const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        const float distance = detmath::sqrt(dx * dx + dy * dy + dz * dz);
         const float interact = get_float(ev, "InteractDistance");
         if (interact > 0.f && distance > interact) {
             trace("f" + std::to_string(frame_) + " used " + op_label(ev) + " rejected: distance " +
@@ -1388,7 +1389,7 @@ bool Kismet::used_check(Object* ev, Object* originator, Object* instigator, bool
         if (get_bool(ev, "bAimToInteract")) {
             const Rot3 r = world_.get_rot(instigator, "Rotation");
             const double yaw = double(r.yaw) * (6.28318530718 / 65536.0);
-            const float fx = float(std::cos(yaw)), fy = float(std::sin(yaw));
+            const float fx = detmath::cos(float(yaw)), fy = detmath::sin(float(yaw));
             if (dx * fx + dy * fy < 0.f) {
                 trace("f" + std::to_string(frame_) + " used " + op_label(ev) +
                       " rejected: originator is behind the instigator");
