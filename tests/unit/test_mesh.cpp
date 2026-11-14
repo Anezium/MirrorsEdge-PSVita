@@ -1,0 +1,281 @@
+// Render-geometry decoder tests on synthetic cooked data: half floats, packed
+// normals, big-endian float positions, a hand-built LOD0 stream and a hand-built
+// BSP model. The real package probe is amr_meshes.
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
+#include "core/mesh.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+struct Buf {
+    std::vector<uint8_t> d;
+    size_t i32(int32_t v) {
+        const size_t at = d.size();
+        d.push_back(uint8_t(uint32_t(v) >> 24));
+        d.push_back(uint8_t(uint32_t(v) >> 16));
+        d.push_back(uint8_t(uint32_t(v) >> 8));
+        d.push_back(uint8_t(uint32_t(v)));
+        return at;
+    }
+    size_t f32(float f) {
+        uint32_t u;
+        std::memcpy(&u, &f, 4);
+        return i32(int32_t(u));
+    }
+    size_t u16(uint16_t v) {
+        const size_t at = d.size();
+        d.push_back(uint8_t(v >> 8));
+        d.push_back(uint8_t(v));
+        return at;
+    }
+    void raw(const void* p, size_t n) {
+        const uint8_t* b = static_cast<const uint8_t*>(p);
+        d.insert(d.end(), b, b + n);
+    }
+    void zeros(size_t n) { d.resize(d.size() + n, 0); }
+};
+
+void write_uv_item(Buf* b, float u, float v, float u2, float v2, const Vec3& normal) {
+    uint8_t packed[4];
+    encode_packed_normal(normal, packed);
+    uint8_t tangent[4];
+    encode_packed_normal(Vec3{1, 0, 0}, tangent);
+    b->raw(tangent, 4);
+    b->raw(packed, 4);
+    b->u16(float_to_half(u));
+    b->u16(float_to_half(v));
+    b->u16(float_to_half(u2));
+    b->u16(float_to_half(v2));
+}
+
+std::vector<uint8_t> make_lod0() {
+    Buf b;
+    b.i32(1);   // LOD count
+    b.i32(0);   // FByteBulkData flags
+    b.i32(0);
+    b.i32(0);
+    b.i32(0);
+    b.i32(1);   // sections
+    b.i32(0);   // material
+    b.i32(1);
+    b.i32(1);
+    b.i32(1);
+    b.i32(0);   // FirstIndex
+    b.i32(1);   // NumFaces
+    b.i32(0);
+    b.i32(2);
+    b.i32(0);
+    b.i32(0);   // f30 ranges
+    b.d.push_back(0);
+    b.i32(12);  // vertex size
+    b.i32(3);   // num verts
+    b.i32(12);  // bulk elem
+    b.i32(3);
+    b.f32(10.0f); b.f32(20.0f); b.f32(30.0f);
+    b.f32(11.0f); b.f32(21.0f); b.f32(31.0f);
+    b.f32(12.0f); b.f32(22.0f); b.f32(32.0f);
+    b.i32(2);   // tex coords
+    b.i32(16);  // item size
+    b.i32(3);   // num verts
+    b.i32(0);   // half precision
+    b.i32(16);
+    b.i32(3);
+    write_uv_item(&b, 0.25f, 0.5f, -1.0f, 2.0f, Vec3{0, 0, 1});
+    write_uv_item(&b, 0.75f, 0.125f, 1.0f, 0.0f, Vec3{0, 1, 0});
+    write_uv_item(&b, 0.0f, 1.0f, 0.5f, 0.5f, Vec3{1, 0, 0});
+    b.i32(0);   // colour item size
+    b.i32(0);   // colour verts
+    b.i32(3);   // LOD NumVerts
+    b.i32(2);   // index revision
+    b.i32(3);   // index count
+    b.u16(0);
+    b.u16(1);
+    b.u16(2);
+    return b.d;
+}
+
+std::vector<uint8_t> make_bsp() {
+    Buf b;
+    b.zeros(28);  // bounds
+    b.i32(12); b.i32(2);  // vectors: U=(0,1,0), V=(0,0,1)
+    b.f32(0); b.f32(1); b.f32(0);
+    b.f32(0); b.f32(0); b.f32(1);
+    b.i32(12); b.i32(3);  // points
+    b.f32(10); b.f32(0); b.f32(0);
+    b.f32(10); b.f32(10); b.f32(0);
+    b.f32(10); b.f32(0); b.f32(10);
+    b.i32(64); b.i32(1);  // nodes
+    {
+        // node 0: plane x=10, iVertPool=0, iSurf=0, 3 vertices.
+        size_t at = b.d.size();
+        b.f32(1); b.f32(0); b.f32(0); b.f32(10);
+        b.i32(0);   // iVertPool
+        b.i32(0);   // iSurf
+        b.i32(0);   // iVertexIndex
+        b.u16(0); b.u16(0);  // component indices
+        b.i32(0);   // component element index
+        b.i32(-1); b.i32(-1); b.i32(-1);
+        b.i32(0);   // collision bound
+        b.d.push_back(0); b.d.push_back(0);  // zones
+        b.d.push_back(3);  // NumVertices
+        b.d.push_back(0);  // NodeFlags
+        b.i32(-1); b.i32(-1);  // leaves
+        if (b.d.size() - at != 64) std::printf("bad synthetic node size\n");
+    }
+    b.i32(0);   // Polys ref
+    b.i32(1);   // surface count
+    b.i32(0);   // material
+    b.i32(0x100);  // PolyFlags: two-sided
+    b.i32(0);   // base point
+    b.i32(0);   // normal vector (unused: the surface stores the normal)
+    b.i32(0);   // texture U vector
+    b.i32(1);   // texture V vector
+    b.i32(0);   // lightmap U
+    b.i32(1);   // lightmap V
+    b.f32(1); b.f32(0); b.f32(0);  // normal
+    b.f32(10);  // plane W
+    b.f32(32);  // lightmap scale
+    b.i32(3); b.i32(0);
+    b.i32(16); b.i32(3);  // verts pool (pVertex, iSide, shadow UV)
+    for (int i = 0; i < 3; ++i) {
+        b.i32(i);
+        b.i32(0);
+        b.f32(0); b.f32(0);
+    }
+    return b.d;
+}
+
+}  // namespace
+
+TEST(mesh_half_float_values) {
+    CHECK_NEAR(half_to_float(0x0000), 0.0, 1e-9);
+    CHECK_NEAR(half_to_float(0x3C00), 1.0, 1e-6);
+    CHECK_NEAR(half_to_float(0xBC00), -1.0, 1e-6);
+    CHECK_NEAR(half_to_float(0x3800), 0.5, 1e-6);
+    CHECK_NEAR(half_to_float(0x3555), 0.33325195, 1e-5);
+    CHECK_NEAR(half_to_float(0xC000), -2.0, 1e-6);
+    CHECK_EQ(float_to_half(1.0f), uint16_t(0x3C00));
+    CHECK_EQ(float_to_half(-0.5f), uint16_t(0xB800));
+    CHECK_EQ(float_to_half(0.0f), uint16_t(0x0000));
+    CHECK_NEAR(half_to_float(float_to_half(0.33325f)), 0.33325, 4e-4);
+}
+
+TEST(mesh_packed_normal_bytes) {
+    // Console order: byte 3 = x, byte 2 = y, byte 1 = z; 0x80 maps to 0.
+    const uint8_t plus_z[4] = {0xFF, 0xFF, 0x80, 0x80};
+    const Vec3 n = decode_packed_normal(plus_z);
+    CHECK_NEAR(n.x, 0.0, 0.01);
+    CHECK_NEAR(n.y, 0.0, 0.01);
+    CHECK_NEAR(n.z, 1.0, 0.01);
+    const uint8_t plus_x[4] = {0xFF, 0x80, 0x80, 0xFF};
+    const Vec3 nx = decode_packed_normal(plus_x);
+    CHECK_NEAR(nx.x, 1.0, 0.01);
+    CHECK_NEAR(nx.y, 0.0, 0.01);
+    CHECK_NEAR(nx.z, 0.0, 0.01);
+    uint8_t packed[4];
+    encode_packed_normal(Vec3{-1, 0, 0}, packed);
+    const Vec3 back = decode_packed_normal(packed);
+    CHECK_NEAR(back.x, -1.0, 0.01);
+    CHECK_NEAR(back.y, 0.0, 0.01);
+    CHECK_NEAR(back.z, 0.0, 0.01);
+}
+
+TEST(mesh_position_and_uv_decoders) {
+    const uint8_t pos[12] = {0x41, 0x20, 0x00, 0x00, 0xC2, 0x20, 0x00, 0x00, 0x42, 0x70, 0x00,
+                             0x00};
+    const Vec3 p = decode_position_f32(pos);
+    CHECK_NEAR(p.x, 10.0, 1e-5);
+    CHECK_NEAR(p.y, -40.0, 1e-5);
+    CHECK_NEAR(p.z, 60.0, 1e-5);
+    const uint8_t uv[4] = {0x3C, 0x00, 0xB8, 0x00};
+    float u = 0, v = 0;
+    decode_uv_half2(uv, &u, &v);
+    CHECK_NEAR(u, 1.0, 1e-6);
+    CHECK_NEAR(v, -0.5, 1e-6);
+    const uint8_t uvf[8] = {0x3F, 0x00, 0x00, 0x00, 0x3F, 0x80, 0x00, 0x00};
+    decode_uv_float2(uvf, &u, &v);
+    CHECK_NEAR(u, 0.5, 1e-6);
+    CHECK_NEAR(v, 1.0, 1e-6);
+}
+
+TEST(mesh_lod0_synthetic_parse) {
+    const std::vector<uint8_t> bytes = make_lod0();
+    RenderMesh mesh;
+    std::string error;
+    CHECK(read_static_mesh_lod0(bytes.data(), bytes.size(), 0, nullptr, nullptr, &mesh, &error));
+    CHECK(mesh.ok);
+    CHECK_EQ(mesh.vertices.size(), size_t(3));
+    CHECK_EQ(mesh.indices.size(), size_t(3));
+    CHECK_EQ(mesh.sections.size(), size_t(1));
+    CHECK_EQ(mesh.num_tex_coords, uint32_t(2));
+    CHECK(!mesh.full_precision_uvs);
+    CHECK_NEAR(mesh.vertices[0].pos.x, 10.0, 1e-5);
+    CHECK_NEAR(mesh.vertices[1].pos.y, 21.0, 1e-5);
+    CHECK_NEAR(mesh.vertices[2].pos.z, 32.0, 1e-5);
+    CHECK_NEAR(mesh.vertices[0].u, 0.25, 1e-4);
+    CHECK_NEAR(mesh.vertices[0].v, 0.5, 1e-4);
+    CHECK_NEAR(mesh.vertices[0].u2, -1.0, 1e-4);
+    CHECK_NEAR(mesh.vertices[0].v2, 2.0, 1e-4);
+    CHECK_NEAR(mesh.vertices[1].normal.y, 1.0, 0.02);
+    CHECK_NEAR(mesh.vertices[2].normal.x, 1.0, 0.02);
+    CHECK_EQ(mesh.indices[0], uint32_t(0));
+    CHECK_EQ(mesh.indices[1], uint32_t(1));
+    CHECK_EQ(mesh.indices[2], uint32_t(2));
+    CHECK_EQ(mesh.sections[0].index_count, uint32_t(3));
+}
+
+TEST(mesh_lod0_rejects_truncated_stream) {
+    std::vector<uint8_t> bytes = make_lod0();
+    bytes.resize(bytes.size() - 4);
+    RenderMesh mesh;
+    std::string error;
+    CHECK(!read_static_mesh_lod0(bytes.data(), bytes.size(), 0, nullptr, nullptr, &mesh, &error));
+    CHECK(!mesh.ok);
+    CHECK(!error.empty());
+}
+
+TEST(mesh_bsp_uv_from_vectors) {
+    float u = 0, v = 0;
+    bsp_surface_uv(Vec3{10, 10, 10}, Vec3{10, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}, 128.0f, &u,
+                   &v);
+    CHECK_NEAR(u, 10.0 / 128.0, 1e-6);
+    CHECK_NEAR(v, 10.0 / 128.0, 1e-6);
+}
+
+TEST(mesh_bsp_synthetic_parse) {
+    const std::vector<uint8_t> bytes = make_bsp();
+    BspMesh bsp;
+    std::string error;
+    CHECK(read_bsp_model(bytes.data(), bytes.size(), 0, nullptr, nullptr, &bsp, &error));
+    CHECK(bsp.ok);
+    CHECK_EQ(bsp.nodes, size_t(1));
+    CHECK_EQ(bsp.surfaces, size_t(1));
+    CHECK_EQ(bsp.triangles, size_t(1));
+    CHECK_EQ(bsp.vertices.size(), size_t(3));
+    CHECK_EQ(bsp.indices.size(), size_t(3));
+    CHECK_EQ(bsp.draws.size(), size_t(1));
+    CHECK(bsp.draws[0].poly_flags == 0x100);
+    CHECK_EQ(bsp.draws[0].index_count, uint32_t(3));
+    CHECK_NEAR(bsp.vertices[0].pos.x, 10.0, 1e-5);
+    CHECK_NEAR(bsp.vertices[1].pos.y, 10.0, 1e-5);
+    CHECK_NEAR(bsp.vertices[2].pos.z, 10.0, 1e-5);
+    // Base is point 0; U is +Y and V is +Z, both divided by 128.
+    CHECK_NEAR(bsp.vertices[0].u, 0.0, 1e-6);
+    CHECK_NEAR(bsp.vertices[1].u, 10.0 / 128.0, 1e-6);
+    CHECK_NEAR(bsp.vertices[2].v, 10.0 / 128.0, 1e-6);
+}
+
+TEST(mesh_bsp_rejects_truncated_surface) {
+    std::vector<uint8_t> bytes = make_bsp();
+    bytes.resize(bytes.size() - 8);
+    BspMesh bsp;
+    std::string error;
+    CHECK(!read_bsp_model(bytes.data(), bytes.size(), 0, nullptr, nullptr, &bsp, &error));
+    CHECK(!error.empty());
+}

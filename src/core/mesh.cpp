@@ -1,0 +1,675 @@
+// Render geometry decoders: UStaticMesh LOD0 and UModel BSP. See mesh.h for
+// the serialised layouts and docs/SCENE.md for the inventory and figures.
+#include "core/mesh.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "core/linker.h"
+
+namespace amr {
+namespace {
+
+inline bool in_range(size_t pos, size_t need, size_t size) {
+    return pos <= size && need <= size - pos;
+}
+
+inline uint16_t be16(const uint8_t* p) { return uint16_t((uint16_t(p[0]) << 8) | p[1]); }
+inline uint32_t be32(const uint8_t* p) {
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
+inline int32_t bei32(const uint8_t* p) { return int32_t(be32(p)); }
+inline float bef32(const uint8_t* p) {
+    const uint32_t v = be32(p);
+    float f;
+    std::memcpy(&f, &v, 4);
+    return f;
+}
+inline Vec3 bevec(const uint8_t* p) { return Vec3{bef32(p), bef32(p + 4), bef32(p + 8)}; }
+inline Vec3 normalize3(const Vec3& a) {
+    const float l = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+    return l > 1e-9f ? Vec3{a.x / l, a.y / l, a.z / l} : Vec3{0, 0, 1};
+}
+
+struct Bulk {
+    int32_t elem_size = 0;
+    int32_t count = 0;
+    size_t data = 0;
+    size_t end = 0;
+};
+
+bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
+    if (!in_range(pos, 8, n)) return false;
+    b->elem_size = bei32(d + pos);
+    b->count = bei32(d + pos + 4);
+    b->data = pos + 8;
+    if (b->elem_size <= 0 || b->count < 0) return false;
+    const uint64_t bytes = uint64_t(b->elem_size) * uint64_t(b->count);
+    if (b->data > n || bytes > size_t(n - b->data)) return false;
+    b->end = b->data + size_t(bytes);
+    return true;
+}
+
+// Skips one instance export's tagged property list and returns the offset of
+// the cooked native tail. The list is self-describing, so no class layout is
+// needed. `owner` is only used to allow the subobject template record between
+// the NetIndex and the list.
+bool native_tail(const Package& pkg, size_t export_index, std::vector<uint8_t>* owned,
+                 size_t* tail, const uint8_t** data, size_t* size) {
+    const auto& ex = pkg.exports()[export_index];
+    Reader r = pkg.export_reader(export_index);
+    if (!r.ok() || r.size() == 0) return false;
+    if (r.loaded() < r.size()) {
+        // Streaming keeps only the tagged prefix; read the cooked tail whole
+        // for the duration of the parse.
+        owned->resize(r.size());
+        if (!pkg.read_range(uint64_t(ex.serial_offset), owned->data(), owned->size())) return false;
+        r = Reader(owned->data(), owned->size(), true);
+    }
+    const uint8_t* d = r.data();
+    const size_t n = r.size();
+    size_t base = 0;
+    if (ex.object_flags & RF_HasStack) {
+        // Node, StateNode, ProbeMask, LatentAction, stack count, stack, Offset.
+        if (!in_range(0, 22, n)) return false;
+        const int32_t node = bei32(d);
+        const int32_t count = bei32(d + 18);
+        base = 22;
+        if (count < 0 || count > 4096 || !in_range(base, size_t(count) * 12, n)) return false;
+        base += size_t(count) * 12;
+        if (node != 0) base += 4;
+    }
+    if (!in_range(base, 4, n)) return false;
+    base += 4;  // NetIndex
+    const size_t offsets[] = {0, 4, 8, 12, 16};
+    const size_t tries = ex.outer > 0 ? 5 : 1;
+    size_t best_end = 0;
+    size_t best_score = 0;
+    for (size_t k = 0; k < tries; ++k) {
+        size_t start = base + offsets[k];
+        if (start > n) continue;
+        Reader tr(d, n, true);
+        tr.seek(start);
+        size_t tags = 0;
+        bool ended = false;
+        for (int guard = 0; guard < 65536; ++guard) {
+            const Name name = pkg.read_name(tr);
+            if (!tr.ok()) break;
+            if (name.none() && name.number == 0) {
+                ended = true;
+                break;
+            }
+            const Name type = pkg.read_name(tr);
+            if (!tr.ok()) break;
+            const int32_t tsize = tr.i32();
+            tr.i32();  // array index
+            if (!tr.ok()) break;
+            if (type == names().make("StructProperty")) {
+                pkg.read_name(tr);
+            } else if (type == names().make("BoolProperty")) {
+                tr.u8();
+            } else if (type == names().make("ByteProperty")) {
+                pkg.read_name(tr);
+            }
+            if (!tr.ok() || tsize < 0) break;
+            tr.skip(size_t(tsize));
+            if (!tr.ok()) break;
+            ++tags;
+        }
+        const size_t score = tags + (ended ? 1 : 0);
+        if (ended && score > best_score) {
+            best_score = score;
+            best_end = tr.pos();
+        }
+    }
+    if (!best_score) return false;
+    *tail = best_end;
+    *data = d;
+    *size = n;
+    return true;
+}
+
+Object* resolve_ref(Package* pkg, Linker* lk, int32_t index) {
+    if (!pkg || !lk) return nullptr;
+    return lk->resolve(pkg, index);
+}
+
+bool load_lod0(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk, RenderMesh* out,
+               std::string* error) {
+    auto fail = [&](const char* why) {
+        if (error) *error = std::string(why) + " at " + std::to_string(pos);
+        out->ok = false;
+        return false;
+    };
+    if (!in_range(pos, 8, n)) return fail("truncated LOD header");
+    const int32_t lod_count = bei32(d + pos);
+    pos += 4;
+    if (lod_count < 1) return fail("no LOD");
+    // LOD0 FByteBulkData: flags, count, size on disk, offset.
+    if (!in_range(pos, 16, n)) return fail("truncated LOD bulk");
+    const int32_t bulk_size = bei32(d + pos + 8);
+    const int32_t bulk_offset = bei32(d + pos + 12);
+    pos += 16;
+    if (bulk_size > 0 && size_t(bulk_offset) == pos) {
+        if (!in_range(pos, size_t(bulk_size), n)) return fail("truncated LOD bulk data");
+        pos += size_t(bulk_size);
+    }
+    if (!in_range(pos, 4, n)) return fail("truncated section count");
+    const int32_t section_count = bei32(d + pos);
+    pos += 4;
+    if (section_count < 0 || section_count > 4096) return fail("bad section count");
+    struct RawSection {
+        int32_t material = 0;
+        int32_t first_index = 0;
+        int32_t num_faces = 0;
+        int32_t index = 0;
+    };
+    std::vector<RawSection> raw_sections;
+    raw_sections.reserve(size_t(section_count));
+    for (int32_t s = 0; s < section_count; ++s) {
+        if (!in_range(pos, 36, n)) return fail("truncated section");
+        RawSection rs;
+        rs.material = bei32(d + pos);
+        rs.first_index = bei32(d + pos + 16);
+        rs.num_faces = bei32(d + pos + 20);
+        rs.index = bei32(d + pos + 32);
+        raw_sections.push_back(rs);
+        pos += 36;
+        if (!in_range(pos, 4, n)) return fail("truncated section tail");
+        const int32_t f30 = bei32(d + pos);
+        pos += 4;
+        if (f30 < 0 || !in_range(pos, size_t(f30) * 8, n)) return fail("truncated section ranges");
+        pos += size_t(f30) * 8;
+        if (!in_range(pos, 1, n)) return fail("truncated section platform byte");
+        ++pos;
+    }
+    // Vertex stream (positions).
+    if (!in_range(pos, 8, n)) return fail("truncated vertex stream");
+    const int32_t vertex_size = bei32(d + pos);
+    const int32_t num_verts = bei32(d + pos + 4);
+    pos += 8;
+    Bulk positions;
+    if (!read_bulk(d, n, pos, &positions)) return fail("truncated position bulk");
+    if (positions.elem_size < 12 || positions.count != num_verts) return fail("bad position bulk");
+    const size_t position_base = positions.data;
+    const size_t position_stride = size_t(positions.elem_size);
+    if (num_verts <= 0 || num_verts > 1000000) return fail("bad vertex count");
+    (void)vertex_size;
+    pos = positions.end;
+
+    // UV stream: NumTexCoords, ItemSize, NumVerts, bUseFullPrecisionUVs, bulk.
+    if (!in_range(pos, 16, n)) return fail("truncated UV stream");
+    const int32_t num_tex = bei32(d + pos);
+    const int32_t item_size = bei32(d + pos + 4);
+    const int32_t uv_verts = bei32(d + pos + 8);
+    const int32_t full_precision = bei32(d + pos + 12);
+    pos += 16;
+    if (num_tex < 0 || num_tex > 4 || item_size < 8 || uv_verts != num_verts)
+        return fail("bad UV stream header");
+    Bulk uv_bulk;
+    if (!read_bulk(d, n, pos, &uv_bulk)) return fail("truncated UV bulk");
+    if (uv_bulk.elem_size != item_size || uv_bulk.count != num_verts) return fail("bad UV bulk");
+    const int32_t uv_bytes = full_precision ? 8 : 4;
+    const int32_t uv_count = (item_size - 8) / uv_bytes;
+    if (uv_count < 0) return fail("bad UV item size");
+    pos = uv_bulk.end;
+
+    // Colour stream: ItemSize, NumVerts, data only when NumVerts != 0.
+    if (!in_range(pos, 8, n)) return fail("truncated colour stream");
+    const int32_t colour_verts = bei32(d + pos + 4);
+    pos += 8;
+    if (colour_verts > 0) {
+        Bulk colours;
+        if (!read_bulk(d, n, pos, &colours)) return fail("truncated colour bulk");
+        if (colours.count != num_verts) return fail("bad colour bulk");
+        pos = colours.end;
+    }
+    if (!in_range(pos, 4, n)) return fail("truncated LOD vertex count");
+    pos += 4;  // Lod.NumVerts
+
+    // Index buffer: revision, count, big-endian uint16 index data.
+    if (!in_range(pos, 8, n)) return fail("truncated index header");
+    const int32_t index_revision = bei32(d + pos);
+    const int32_t index_count = bei32(d + pos + 4);
+    pos += 8;
+    if (index_revision < 0 || index_revision > 16) return fail("bad index revision");
+    if (index_count < 0 || !in_range(pos, size_t(index_count) * 2, n))
+        return fail("truncated index data");
+
+    out->num_tex_coords = uint32_t(std::min(uv_count, 3));
+    out->full_precision_uvs = full_precision != 0;
+    out->vertices.resize(size_t(num_verts));
+    for (int32_t i = 0; i < num_verts; ++i) {
+        const uint8_t* vp = d + position_base + size_t(i) * position_stride;
+        RenderVertex& v = out->vertices[size_t(i)];
+        v.pos = decode_position_f32(vp);
+        const uint8_t* up = d + uv_bulk.data + size_t(i) * size_t(item_size);
+        v.tangent = decode_packed_normal(up);
+        v.normal = decode_packed_normal(up + 4);
+        const uint8_t* uv = up + 8;
+        auto read_uv = [&](int32_t index, float* u, float* w) {
+            if (index >= uv_count) {
+                *u = 0.0f;
+                *w = 0.0f;
+                return;
+            }
+            if (full_precision)
+                decode_uv_float2(uv + size_t(index) * 8, u, w);
+            else
+                decode_uv_half2(uv + size_t(index) * 4, u, w);
+        };
+        read_uv(0, &v.u, &v.v);
+        read_uv(1, &v.u2, &v.v2);
+    }
+
+    std::vector<uint32_t> raw_indices(static_cast<size_t>(index_count), 0);
+    for (int32_t i = 0; i < index_count; ++i)
+        raw_indices[size_t(i)] = be16(d + pos + size_t(i) * 2);
+
+    // Keep only triangles whose three indices address the vertex stream, like
+    // the collision reader; ranges stay contiguous per section.
+    out->indices.clear();
+    out->sections.clear();
+    auto append_range = [&](uint64_t first, uint64_t count, Object* material, int32_t index) {
+        if (first >= raw_indices.size()) return;
+        const uint64_t end = std::min<uint64_t>(first + count - count % 3, raw_indices.size());
+        RenderSection section;
+        section.material = material;
+        section.first_index = uint32_t(out->indices.size());
+        section.source_index = index;
+        for (uint64_t i = first; i + 2 < end; i += 3) {
+            const uint32_t a = raw_indices[size_t(i)];
+            const uint32_t b = raw_indices[size_t(i + 1)];
+            const uint32_t c = raw_indices[size_t(i + 2)];
+            if (a >= uint32_t(num_verts) || b >= uint32_t(num_verts) || c >= uint32_t(num_verts))
+                continue;
+            out->indices.push_back(a);
+            out->indices.push_back(b);
+            out->indices.push_back(c);
+        }
+        section.index_count = uint32_t(out->indices.size()) - section.first_index;
+        if (section.index_count) out->sections.push_back(section);
+    };
+    for (const RawSection& rs : raw_sections) {
+        if (rs.num_faces <= 0 || rs.first_index < 0) continue;
+        append_range(uint64_t(rs.first_index), uint64_t(rs.num_faces) * 3,
+                     resolve_ref(pkg, lk, rs.material), rs.index);
+    }
+    if (out->sections.empty() && !raw_indices.empty()) {
+        append_range(0, raw_indices.size(), nullptr, 0);
+    }
+    out->ok = true;
+    return true;
+}
+
+}  // namespace
+
+// --- public decoders -------------------------------------------------------
+float half_to_float(uint16_t h) {
+    const uint32_t sign = uint32_t(h & 0x8000) << 16;
+    uint32_t exp = (h >> 10) & 0x1F;
+    uint32_t mant = h & 0x3FF;
+    uint32_t bits;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            // Subnormal: normalise into a float32.
+            exp = 127 - 15 + 1;
+            while ((mant & 0x400) == 0) {
+                mant <<= 1;
+                --exp;
+            }
+            mant &= 0x3FF;
+            bits = sign | (exp << 23) | (mant << 13);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp - 15 + 127) << 23) | (mant << 13);
+    }
+    float f;
+    std::memcpy(&f, &bits, 4);
+    return f;
+}
+
+uint16_t float_to_half(float f) {
+    uint32_t bits;
+    std::memcpy(&bits, &f, 4);
+    const uint32_t sign = (bits >> 16) & 0x8000;
+    int32_t exp = int32_t((bits >> 23) & 0xFF) - 127;
+    uint32_t mant = bits & 0x7FFFFF;
+    if (exp > 15) return uint16_t(sign | 0x7C00);          // overflow to inf
+    if (exp < -14) {
+        // Subnormal, or zero when far below the half range.
+        if (exp < -24) return uint16_t(sign);
+        mant |= 0x800000;
+        const int shift = -14 - exp;
+        const uint32_t half_mant = mant >> (shift + 13);
+        return uint16_t(sign | half_mant);
+    }
+    return uint16_t(sign | uint32_t(exp + 15) << 10 | (mant >> 13));
+}
+
+Vec3 decode_packed_normal(const uint8_t packed[4]) {
+    auto component = [](uint8_t b) { return float(b) / 127.5f - 1.0f; };
+    // Console layout: x in byte 3, y in byte 2, z in byte 1; byte 0 is spare.
+    return Vec3{component(packed[3]), component(packed[2]), component(packed[1])};
+}
+
+void encode_packed_normal(const Vec3& n, uint8_t packed[4]) {
+    auto byte_for = [](float v) {
+        int b = int(std::lround((std::max(-1.0f, std::min(1.0f, v)) + 1.0f) * 127.5f));
+        return uint8_t(std::max(0, std::min(255, b)));
+    };
+    packed[3] = byte_for(n.x);
+    packed[2] = byte_for(n.y);
+    packed[1] = byte_for(n.z);
+    packed[0] = 0xFF;
+}
+
+Vec3 decode_position_f32(const uint8_t* p) { return bevec(p); }
+
+void decode_uv_half2(const uint8_t* p, float* u, float* v) {
+    *u = half_to_float(be16(p));
+    *v = half_to_float(be16(p + 2));
+}
+
+void decode_uv_float2(const uint8_t* p, float* u, float* v) {
+    *u = bef32(p);
+    *v = bef32(p + 4);
+}
+
+// --- static mesh objects ---------------------------------------------------
+bool read_static_mesh_lod0(const uint8_t* data, size_t size, size_t pos, Package* pkg,
+                           Linker* lk, RenderMesh* out, std::string* error) {
+    out->ok = false;
+    return load_lod0(data, size, pos, pkg, lk, out, error);
+}
+
+bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* error) {
+    out->ok = false;
+    if (!mesh || !mesh->package || mesh->export_index < 0) {
+        if (error) *error = "mesh object has no export";
+        return false;
+    }
+    Package& pkg = *mesh->package;
+    std::vector<uint8_t> owned;
+    const uint8_t* d = nullptr;
+    size_t n = 0;
+    size_t pos = 0;
+    if (!native_tail(pkg, size_t(mesh->export_index), &owned, &pos, &d, &n)) {
+        if (error) *error = "cannot find the native tail";
+        return false;
+    }
+    if (!in_range(pos, 28 + 4, n)) {
+        if (error) *error = "truncated static mesh header";
+        return false;
+    }
+    pos += 28;  // FBoxSphereBounds
+    pos += 4;   // BodySetup object ref
+    Bulk kdop_nodes;
+    Bulk kdop_tris;
+    if (!read_bulk(d, n, pos, &kdop_nodes)) {
+        if (error) *error = "truncated kDOP node bulk";
+        return false;
+    }
+    pos = kdop_nodes.end;
+    if (!read_bulk(d, n, pos, &kdop_tris)) {
+        if (error) *error = "truncated kDOP triangle bulk";
+        return false;
+    }
+    pos = kdop_tris.end;
+    if (!in_range(pos, 4, n)) {
+        if (error) *error = "truncated internal version";
+        return false;
+    }
+    pos += 4;  // InternalVersion
+    out->name = names().str(mesh->name);
+    return load_lod0(d, n, pos, &pkg, &lk, out, error);
+}
+
+// --- BSP -------------------------------------------------------------------
+void bsp_surface_uv(const Vec3& point, const Vec3& base, const Vec3& tex_u, const Vec3& tex_v,
+                    float scale, float* u, float* v) {
+    const float s = scale != 0.0f ? scale : 128.0f;
+    *u = ((point.x - base.x) * tex_u.x + (point.y - base.y) * tex_u.y +
+          (point.z - base.z) * tex_u.z) /
+         s;
+    *v = ((point.x - base.x) * tex_v.x + (point.y - base.y) * tex_v.y +
+          (point.z - base.z) * tex_v.z) /
+         s;
+}
+
+namespace {
+
+struct BspRaw {
+    std::vector<Vec3> vectors;
+    std::vector<Vec3> points;
+    std::vector<BspSurfaceData> surfaces;
+    const uint8_t* nodes = nullptr;
+    int32_t node_count = 0;
+    const uint8_t* verts = nullptr;
+    int32_t vert_count = 0;
+    int32_t vert_stride = 0;
+};
+
+bool decode_bsp(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk, BspRaw* raw,
+                std::string* error) {
+    if (!in_range(pos, 28, n)) {
+        if (error) *error = "truncated BSP bounds";
+        return false;
+    }
+    pos += 28;
+    Bulk vectors;
+    Bulk points;
+    Bulk nodes;
+    if (!read_bulk(d, n, pos, &vectors) || vectors.elem_size != 12) {
+        if (error) *error = "bad BSP vectors";
+        return false;
+    }
+    pos = vectors.end;
+    if (!read_bulk(d, n, pos, &points) || points.elem_size != 12) {
+        if (error) *error = "bad BSP points";
+        return false;
+    }
+    pos = points.end;
+    if (!read_bulk(d, n, pos, &nodes) || nodes.elem_size != 64) {
+        if (error) *error = "bad BSP nodes";
+        return false;
+    }
+    pos = nodes.end;
+    if (!in_range(pos, 4, n)) {
+        if (error) *error = "truncated BSP polys ref";
+        return false;
+    }
+    pos += 4;  // Polys object ref
+    if (!in_range(pos, 4, n)) {
+        if (error) *error = "truncated BSP surface count";
+        return false;
+    }
+    const int32_t surface_count = bei32(d + pos);
+    pos += 4;
+    if (surface_count < 0 || surface_count > 100000 ||
+        !in_range(pos, size_t(surface_count) * 60, n)) {
+        if (error) *error = "bad BSP surface array";
+        return false;
+    }
+    raw->surfaces.resize(size_t(surface_count));
+    for (int32_t s = 0; s < surface_count; ++s) {
+        const uint8_t* sp = d + pos + size_t(s) * 60;
+        BspSurfaceData& su = raw->surfaces[size_t(s)];
+        su.material = resolve_ref(pkg, lk, bei32(sp));
+        su.poly_flags = be32(sp + 4);
+        su.base_point = bei32(sp + 8);
+        su.normal_vector = bei32(sp + 12);
+        su.tex_u_vector = bei32(sp + 16);
+        su.tex_v_vector = bei32(sp + 20);
+        su.lm_u_vector = bei32(sp + 24);
+        su.lm_v_vector = bei32(sp + 28);
+        su.normal = bevec(sp + 32);
+        su.plane_w = bef32(sp + 44);
+        su.lightmap_scale = bef32(sp + 48);
+    }
+    pos += size_t(surface_count) * 60;
+    Bulk verts;
+    if (!read_bulk(d, n, pos, &verts) || verts.elem_size < 8) {
+        if (error) *error = "bad BSP vertex pool";
+        return false;
+    }
+    raw->vectors.resize(size_t(vectors.count));
+    for (int32_t i = 0; i < vectors.count; ++i)
+        raw->vectors[size_t(i)] = bevec(d + vectors.data + size_t(i) * 12);
+    raw->points.resize(size_t(points.count));
+    for (int32_t i = 0; i < points.count; ++i)
+        raw->points[size_t(i)] = bevec(d + points.data + size_t(i) * 12);
+    raw->nodes = d + nodes.data;
+    raw->node_count = nodes.count;
+    raw->verts = d + verts.data;
+    raw->vert_count = verts.count;
+    raw->vert_stride = verts.elem_size;
+    return true;
+}
+
+}  // namespace
+
+bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
+                    BspMesh* out, std::string* error) {
+    out->ok = false;
+    BspRaw raw;
+    if (!decode_bsp(data, size, pos, pkg, lk, &raw, error)) return false;
+    out->surfaces = raw.surfaces.size();
+    out->nodes = size_t(raw.node_count);
+    auto vertex_in_range = [&](int32_t v) {
+        return v >= 0 && size_t(v) < raw.points.size();
+    };
+    auto vector_at = [&](int32_t i, const Vec3& def) -> Vec3 {
+        return (i >= 0 && size_t(i) < raw.vectors.size()) ? raw.vectors[size_t(i)] : def;
+    };
+    for (int32_t ni = 0; ni < raw.node_count; ++ni) {
+        const uint8_t* node = raw.nodes + size_t(ni) * 64;
+        const int32_t i_vert_pool = bei32(node + 16);
+        const int32_t i_surf = bei32(node + 20);
+        const int num_vertices = node[54];
+        if (num_vertices < 3) continue;
+        if (i_surf < 0 || size_t(i_surf) >= raw.surfaces.size()) continue;
+        if (i_vert_pool < 0 ||
+            size_t(i_vert_pool) + size_t(num_vertices) > size_t(raw.vert_count))
+            continue;
+        const BspSurfaceData& su = raw.surfaces[size_t(i_surf)];
+        const Vec3 plane_normal = su.normal;
+        // Pressure the texture basis. The six surface indices point at the
+        // model's Vectors/Points; a missing index falls back to a basis in the
+        // surface plane.
+        const Vec3 base = (su.base_point >= 0 && size_t(su.base_point) < raw.points.size())
+                              ? raw.points[size_t(su.base_point)]
+                              : Vec3{0, 0, 0};
+        Vec3 fallback_u{1, 0, 0};
+        if (std::fabs(plane_normal.x) > 0.9f) fallback_u = Vec3{0, 1, 0};
+        const Vec3 tex_u = vector_at(su.tex_u_vector, fallback_u);
+        const Vec3 tex_v = vector_at(su.tex_v_vector,
+                                     Vec3{plane_normal.y * fallback_u.z -
+                                              plane_normal.z * fallback_u.y,
+                                          plane_normal.z * fallback_u.x -
+                                              plane_normal.x * fallback_u.z,
+                                          plane_normal.x * fallback_u.y -
+                                              plane_normal.y * fallback_u.x});
+        const Vec3 lm_u = vector_at(su.lm_u_vector, tex_u);
+        const Vec3 lm_v = vector_at(su.lm_v_vector, tex_v);
+        std::vector<RenderVertex> poly(static_cast<size_t>(num_vertices), RenderVertex{});
+        bool valid = true;
+        for (int k = 0; k < num_vertices; ++k) {
+            const uint8_t* vp = raw.verts + size_t(i_vert_pool + k) * size_t(raw.vert_stride);
+            const int32_t pv = bei32(vp);
+            if (!vertex_in_range(pv)) {
+                valid = false;
+                break;
+            }
+            RenderVertex& v = poly[size_t(k)];
+            v.pos = raw.points[size_t(pv)];
+            v.normal = normalize3(plane_normal);
+            bsp_surface_uv(v.pos, base, tex_u, tex_v, 128.0f, &v.u, &v.v);
+            bsp_surface_uv(v.pos, base, lm_u, lm_v, 128.0f, &v.u2, &v.v2);
+        }
+        if (!valid) continue;
+        // Texture vectors are world-space directions, so a surface whose base
+        // point is the world origin can have coordinates in the tens. Shift by
+        // the floor of the first vertex's coordinate: the texture repeats, so
+        // the image is unchanged, and the half-float UVs keep their precision.
+        const float u0 = std::floor(poly[0].u);
+        const float v0 = std::floor(poly[0].v);
+        const float u20 = std::floor(poly[0].u2);
+        const float v20 = std::floor(poly[0].v2);
+        for (RenderVertex& v : poly) {
+            v.u -= u0;
+            v.v -= v0;
+            v.u2 -= u20;
+            v.v2 -= v20;
+        }
+        BspDraw draw;
+        draw.material = su.material;
+        draw.poly_flags = su.poly_flags;
+        draw.first_index = uint32_t(out->indices.size());
+        for (int k = 1; k + 1 < num_vertices; ++k) {
+            RenderVertex a = poly[0];
+            RenderVertex b = poly[size_t(k)];
+            RenderVertex c = poly[size_t(k + 1)];
+            // A per-triangle integer shift is invisible under texture repeat
+            // and keeps half-float UVs small on long surfaces.
+            const float su = std::floor(a.u), sv = std::floor(a.v);
+            const float su2 = std::floor(a.u2), sv2 = std::floor(a.v2);
+            for (RenderVertex* v : {&a, &b, &c}) {
+                v->u -= su;
+                v->v -= sv;
+                v->u2 -= su2;
+                v->v2 -= sv2;
+            }
+            // Match the BSP plane orientation: winding is clockwise when seen
+            // from the front in UE3, so a fan in vertex order is reversed if
+            // its geometric normal disagrees with the plane.
+            const Vec3 ab{b.pos.x - a.pos.x, b.pos.y - a.pos.y, b.pos.z - a.pos.z};
+            const Vec3 ac{c.pos.x - a.pos.x, c.pos.y - a.pos.y, c.pos.z - a.pos.z};
+            const Vec3 nrm{ab.y * ac.z - ab.z * ac.y, ab.z * ac.x - ab.x * ac.z,
+                           ab.x * ac.y - ab.y * ac.x};
+            if (nrm.x * nrm.x + nrm.y * nrm.y + nrm.z * nrm.z < 1e-12f) continue;
+            if (nrm.x * plane_normal.x + nrm.y * plane_normal.y + nrm.z * plane_normal.z < 0.0f)
+                std::swap(b, c);
+            const uint32_t base_index = uint32_t(out->vertices.size());
+            out->vertices.push_back(a);
+            out->vertices.push_back(b);
+            out->vertices.push_back(c);
+            out->indices.push_back(base_index);
+            out->indices.push_back(base_index + 1);
+            out->indices.push_back(base_index + 2);
+            out->triangles++;
+        }
+        draw.index_count = uint32_t(out->indices.size()) - draw.first_index;
+        if (draw.index_count) out->draws.push_back(draw);
+    }
+    out->ok = true;
+    return true;
+}
+
+bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error) {
+    out->ok = false;
+    if (!model || !model->package || model->export_index < 0) {
+        if (error) *error = "model object has no export";
+        return false;
+    }
+    Package& pkg = *model->package;
+    std::vector<uint8_t> owned;
+    const uint8_t* d = nullptr;
+    size_t n = 0;
+    size_t pos = 0;
+    if (!native_tail(pkg, size_t(model->export_index), &owned, &pos, &d, &n)) {
+        if (error) *error = "cannot find the BSP native tail";
+        return false;
+    }
+    out->name = names().str(model->name);
+    return read_bsp_model(d, n, pos, &pkg, &lk, out, error);
+}
+
+}  // namespace amr

@@ -1,0 +1,131 @@
+// Render geometry of the cooked level: UStaticMesh LOD0 vertex/index streams
+// and the UModel BSP surfaces, decoded from the Xbox 360 (big-endian) cook.
+//
+// Static mesh LOD0 (package version 690, ArVer 690) is serialised as:
+//   FByteBulkData (16 bytes; empty for these meshes)
+//   TArray<FStaticMeshSection>   [count][section...]
+//   FStaticMeshVertexStream      [VertexSize][NumVerts][bulk 12-byte positions]
+//   FStaticMeshUVStream          [NumTexCoords][ItemSize][NumVerts]
+//                                [bUseFullPrecisionUVs][bulk ItemSize items]
+//   FStaticMeshColorStream       [ItemSize][NumVerts] (no data when 0)
+//   NumVerts (int32)
+//   FIndexBuffer                 [revision][index count][uint16 indices]
+// A UV item is two FPackedNormals (tangent, normal) followed by NumTexCoords
+// UV pairs (half floats, or float pairs when bUseFullPrecisionUVs is set).
+// Positions are three big-endian float32. Indices are big-endian uint16.
+//
+// FPackedNormal stores x in byte 3, y in byte 2, z in byte 1 (byte 0 is the
+// unused/sign byte of the console layout); each component is byte/127.5 - 1.
+//
+// UModel BSP: Nodes (64 bytes) fan-triangulate Verts[pVertex] -> Points. Each
+// node names a 60-byte surface record. The record in this cook holds the
+// material, PolyFlags, six indices (base point, normal, diffuse U, diffuse V,
+// lightmap U, lightmap V) into the model's Points/Vectors arrays, the plane
+// normal and plane W, a lightmap scale and two unread ints. See docs/SCENE.md.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "objects.h"
+#include "package.h"
+#include "ue_math.h"
+#include "vm.h"  // Vec3
+
+namespace amr {
+
+class Linker;
+
+// --- vertex decoders (unit tested on synthetic data) -----------------------
+float half_to_float(uint16_t h);
+uint16_t float_to_half(float f);
+// Decodes one FPackedNormal (four bytes as stored) to a unit-ish vector.
+Vec3 decode_packed_normal(const uint8_t packed[4]);
+// Inverse; components are clamped and the spare byte is 0xFF.
+void encode_packed_normal(const Vec3& n, uint8_t packed[4]);
+// Big-endian float32 xyz.
+Vec3 decode_position_f32(const uint8_t* p);
+// Big-endian half2.
+void decode_uv_half2(const uint8_t* p, float* u, float* v);
+void decode_uv_float2(const uint8_t* p, float* u, float* v);
+
+struct RenderVertex {
+    Vec3 pos{0, 0, 0};
+    Vec3 normal{0, 0, 1};
+    Vec3 tangent{1, 0, 0};
+    float u = 0.0f, v = 0.0f;
+    float u2 = 0.0f, v2 = 0.0f;
+};
+
+struct RenderSection {
+    Object* material = nullptr;  // null for the "None" material
+    uint32_t first_index = 0;    // into RenderMesh::indices
+    uint32_t index_count = 0;    // 3 per triangle
+    int32_t source_index = 0;    // section's Index field
+};
+
+struct RenderMesh {
+    std::string name;
+    std::vector<RenderVertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<RenderSection> sections;
+    uint32_t num_tex_coords = 0;
+    bool full_precision_uvs = false;
+    bool ok = false;
+};
+
+// Parses LOD0. `pos` points at the LOD count (after InternalVersion) inside one
+// UStaticMesh export body. `pkg`/`lk` are used only to resolve section material
+// refs; pass null to leave them unresolved (synthetic tests). The body must be
+// resident, so load levels with Package::Mode::kWhole.
+bool read_static_mesh_lod0(const uint8_t* data, size_t size, size_t pos, Package* pkg,
+                           Linker* lk, RenderMesh* out, std::string* error);
+bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* error);
+
+struct BspDraw {
+    Object* material = nullptr;
+    uint32_t poly_flags = 0;
+    uint32_t first_index = 0;
+    uint32_t index_count = 0;
+};
+
+struct BspMesh {
+    std::string name;
+    std::vector<RenderVertex> vertices;  // world space
+    std::vector<uint32_t> indices;
+    std::vector<BspDraw> draws;
+    size_t nodes = 0;
+    size_t surfaces = 0;
+    size_t triangles = 0;
+    bool ok = false;
+};
+
+// One decoded 60-byte BSP surface.
+struct BspSurfaceData {
+    Object* material = nullptr;
+    uint32_t poly_flags = 0;
+    int32_t base_point = -1;
+    int32_t normal_vector = -1;
+    int32_t tex_u_vector = -1;
+    int32_t tex_v_vector = -1;
+    int32_t lm_u_vector = -1;
+    int32_t lm_v_vector = -1;
+    Vec3 normal{0, 0, 1};
+    float plane_w = 0.0f;
+    float lightmap_scale = 0.0f;
+};
+
+// Parses the UModel body; `pos` points at its FBoxSphereBounds.
+bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
+                    BspMesh* out, std::string* error);
+bool load_bsp(Linker& lk, Object* model, BspMesh* out, std::string* error);
+
+// UE3 BSP texture coordinate of a world point: dot(P - Base, TextureU),
+// dot(P - Base, TextureV). The cooked vectors are per world unit; divide by
+// `scale` (128, UE's default texture size) to get texture units.
+void bsp_surface_uv(const Vec3& point, const Vec3& base, const Vec3& tex_u, const Vec3& tex_v,
+                    float scale, float* u, float* v);
+
+}  // namespace amr

@@ -1,0 +1,68 @@
+// Material -> diffuse texture and the simple flags the Vita renderer needs.
+//
+// A cooked level uses two material classes:
+//   MaterialInstanceConstant  Parent plus TextureParameterValues overrides
+//                             (FTextureParameterValue: ParameterName, ParameterValue)
+//   Material                  Expressions array with MaterialExpressionTextureSample*
+//
+// The diffuse rule, applied at each level of the parent chain:
+//   1. a texture parameter whose name contains diffuse/basecolor/albedo and not
+//      normal/specular/mask (DiffuseMap, TilingDiffuseMap, DiffuseTexture in
+//      this level);
+//   2. the parent material instance, then the parent Material;
+//   3. for a Material, the first texture-sample expression whose texture is a
+//      2D Texture2D export and whose sampled parameter name is not a known
+//      non-colour map (normal/specular/mask/opacity/emissive/tint/height/cube);
+//   4. if the expression graph is empty (a stripped decal or legacy material),
+//      a Texture2D export in the same package whose normalised name equals the
+//      material stem plus _DM/_DMA (WoodFloor_Mat -> WoodFloor_DM,
+//      KidsDrawings_Mat -> Kids_Drawings_DM). This is a name heuristic and is
+//      reported by `rule`.
+// A material with no such texture stays unresolved and the scene draws it with
+// the default material, counted in the report.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "objects.h"
+
+namespace amr {
+
+class Linker;
+
+enum class MaterialBlend : uint8_t {
+    Opaque = 0,
+    Masked = 1,
+    Translucent = 2,
+};
+
+const char* material_blend_name(MaterialBlend b);
+
+struct MaterialInfo {
+    Object* material = nullptr;
+    std::string name;
+    std::string class_name;
+    Object* texture = nullptr;      // diffuse Texture2D when resolved
+    std::string texture_name;       // export name, e.g. WallpaperA_DM
+    bool two_sided = false;
+    MaterialBlend blend = MaterialBlend::Opaque;
+    bool unresolved = true;
+    std::string rule;               // which parameter/sample supplied the texture
+};
+
+// Resolves one material object. Never returns a texture from a cube sample or
+// a lightmap; those are not diffuse colour.
+MaterialInfo resolve_material(Linker& lk, Object* material);
+
+// True when the object is a Texture2D export (not an import, not a lightmap,
+// not a cube). Such a texture can have a .vtex container in
+// ../amr-data/vita-textures/.
+bool is_level_texture(const Object* texture);
+
+// True when an object (or its class) is one of the material classes this
+// module understands (Material, MaterialInstanceConstant, MaterialInstance).
+bool is_material_object(const Object* object);
+
+}  // namespace amr

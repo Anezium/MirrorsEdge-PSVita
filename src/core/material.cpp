@@ -1,0 +1,356 @@
+// Material resolution. See material.h for the rule and docs/SCENE.md for the
+// measured share on the first level.
+#include "core/material.h"
+
+#include <algorithm>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "core/names.h"
+#include "core/linker.h"
+#include "core/props.h"
+#include "core/texture.h"
+
+namespace amr {
+namespace {
+
+bool class_named(const Object* o, const char* name) {
+    if (!o || !o->cls) return false;
+    const Name want = names().make(name);
+    for (const Class* c = o->cls; c; c = c->super_class())
+        if (c->name == want) return true;
+    return false;
+}
+
+Property* find_prop(Object* o, const char* name) {
+    if (!o || !o->cls) return nullptr;
+    return o->cls->find_prop(names().make(name));
+}
+
+bool has_prop(Object* o, const char* name) { return find_prop(o, name) != nullptr; }
+
+bool get_bool(Object* o, const char* name, bool def) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Bool || !o->props) return def;
+    return bool_get(p, o->props + p->offset);
+}
+
+int get_byte(Object* o, const char* name, int def) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Byte || !o->props || p->size() < 1) return def;
+    return int(o->props[p->offset]);
+}
+
+Object* get_object(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Object || !o->props) return nullptr;
+    Object* v = nullptr;
+    std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+
+std::string name_of(const Name& n) { return names().str(n); }
+
+std::string lower(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return s;
+}
+
+bool diffuse_name(const std::string& name) {
+    const std::string low = lower(name);
+    const bool diffuse = low.find("diffuse") != std::string::npos ||
+                         low.find("basecolor") != std::string::npos ||
+                         low.find("albedo") != std::string::npos;
+    const bool other = low.find("normal") != std::string::npos ||
+                       low.find("specular") != std::string::npos ||
+                       low.find("mask") != std::string::npos;
+    return diffuse && !other;
+}
+
+bool skip_texture_name(const std::string& name) {
+    const std::string low = lower(name);
+    static const char* const kSkip[] = {"normal", "specular", "mask", "opacity", "emissive",
+                                        "tint",   "height",   "cube", "falloff",  "detail"};
+    for (const char* s : kSkip)
+        if (low.find(s) != std::string::npos) return true;
+    return false;
+}
+
+// Ranks a diffuse candidate: an exact "DiffuseMap" beats "TilingDiffuseMap".
+int diffuse_rank(const std::string& name) {
+    const std::string low = lower(name);
+    if (low == "diffusemap" || low == "diffuse") return 4;
+    if (low.find("diffuse") == 0) return 3;
+    if (low.find("diffuse") != std::string::npos) return 2;
+    if (low.find("basecolor") != std::string::npos) return 1;
+    return 0;
+}
+
+Object* texture_of_expression(Object* expression) {
+    if (!expression) return nullptr;
+    if (has_prop(expression, "Texture")) return get_object(expression, "Texture");
+    return nullptr;
+}
+
+bool texture_is_2d(const Object* texture) {
+    if (!texture) return false;
+    if (class_named(texture, "TextureCube")) return false;
+    if (class_named(texture, "LightMapTexture2D")) return false;
+    return class_named(texture, "Texture2D");
+}
+
+std::string expression_parameter(Object* expression) {
+    Property* p = find_prop(expression, "ParameterName");
+    if (!p || p->pk != PropKind::Name || !expression->props) return std::string();
+    Name n;
+    std::memcpy(&n, expression->props + p->offset, sizeof n);
+    return name_of(n);
+}
+
+struct Candidate {
+    Object* texture = nullptr;
+    std::string parameter;
+    std::string class_name;
+};
+
+std::vector<Candidate> material_candidates(Object* material) {
+    std::vector<Candidate> out;
+    Property* expr = find_prop(material, "Expressions");
+    if (!expr || expr->pk != PropKind::Array || !material->props) return out;
+    ScriptArray* a = reinterpret_cast<ScriptArray*>(material->props + expr->offset);
+    if (!a || !a->data || a->num <= 0) return out;
+    Object* const* items = reinterpret_cast<Object* const*>(a->data);
+    for (int32_t i = 0; i < a->num; ++i) {
+        Object* e = items[i];
+        if (!e) continue;
+        const bool sample = class_named(e, "MaterialExpressionTextureSampleParameter2D") ||
+                            class_named(e, "MaterialExpressionTextureSample");
+        if (!sample) continue;
+        Object* texture = texture_of_expression(e);
+        if (!texture_is_2d(texture)) continue;
+        Candidate c;
+        c.texture = texture;
+        c.parameter = expression_parameter(e);
+        c.class_name = e->cls ? name_of(e->cls->name) : std::string();
+        out.push_back(c);
+    }
+    return out;
+}
+
+// Looks for a diffuse texture parameter on one material instance.
+bool texture_parameter_value(Object* material, Object** texture, std::string* parameter) {
+    Property* p = find_prop(material, "TextureParameterValues");
+    if (!p || p->pk != PropKind::Array || !material->props) return false;
+    Property* inner = prop_inner(p);
+    Struct* ss = inner ? prop_struct_type(inner) : nullptr;
+    const int32_t stride = inner ? prop_element_stride(inner) : 0;
+    if (!ss || stride <= 0) return false;
+    ScriptArray* a = reinterpret_cast<ScriptArray*>(material->props + p->offset);
+    if (!a || !a->data || a->num <= 0) return false;
+    Property* name_prop = nullptr;
+    Property* value_prop = nullptr;
+    for (Property* q : ss->all_props) {
+        if (q->name == names().make("ParameterName")) name_prop = q;
+        else if (q->name == names().make("ParameterValue")) value_prop = q;
+    }
+    if (!name_prop || !value_prop) return false;
+    int best = -1;
+    int best_rank = 0;
+    Object* best_texture = nullptr;
+    std::string best_name;
+    for (int32_t i = 0; i < a->num; ++i) {
+        const uint8_t* e = static_cast<const uint8_t*>(a->data) + size_t(i) * size_t(stride);
+        Name n;
+        std::memcpy(&n, e + name_prop->offset, sizeof n);
+        const std::string pname = name_of(n);
+        if (!diffuse_name(pname)) continue;
+        Object* tex = nullptr;
+        std::memcpy(&tex, e + value_prop->offset, sizeof tex);
+        if (!texture_is_2d(tex)) continue;
+        const int rank = diffuse_rank(pname);
+        if (best < 0 || rank > best_rank) {
+            best = i;
+            best_rank = rank;
+            best_texture = tex;
+            best_name = pname;
+        }
+    }
+    if (best < 0) return false;
+    *texture = best_texture;
+    *parameter = best_name;
+    return true;
+}
+
+Object* parent_of(Object* material) { return get_object(material, "Parent"); }
+
+std::string normalized_name(const std::string& s) {
+    std::string r;
+    for (char c : lower(s))
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) r.push_back(c);
+    return r;
+}
+
+// Last-resort diffuse texture for a Material with no expression graph: the
+// cooked package still carries the intended diffuse as <stem>_DM. The suffix
+// test keeps normal/specular maps out.
+Object* fallback_texture(Linker& lk, Object* material) {
+    if (!material || !material->package) return nullptr;
+    std::string stem = names().str(material->name);
+    const std::string low = lower(stem);
+    const size_t mat = low.find("_mat");
+    const size_t inst = low.find("_inst");
+    size_t cut = std::string::npos;
+    if (mat != std::string::npos) cut = mat;
+    if (inst != std::string::npos) cut = std::min(cut, inst);
+    if (cut != std::string::npos) stem = stem.substr(0, cut);
+    const std::string want = normalized_name(stem);
+    if (want.size() < 5) return nullptr;
+    const Package& pkg = *material->package;
+    std::string best;
+    for (size_t i = 0; i < pkg.exports().size(); ++i) {
+        if (pkg.class_name_of_export(i) != "Texture2D") continue;
+        const std::string name = names().str(pkg.exports()[i].name);
+        const std::string n = normalized_name(name);
+        if (n.size() <= want.size()) continue;
+        if (n.compare(0, want.size(), want) != 0) continue;
+        const bool diffuse = n.size() >= 2 && (n.compare(n.size() - 2, 2, "dm") == 0 ||
+                                                (n.size() >= 3 &&
+                                                 n.compare(n.size() - 3, 3, "dma") == 0));
+        if (!diffuse) continue;
+        if (n.find("normal") != std::string::npos || n.find("specular") != std::string::npos)
+            continue;
+        if (best.empty() || name.size() < best.size()) best = name;
+    }
+    if (best.empty()) return nullptr;
+    // The same texture name can exist in several packages (Terrain.Textures,
+    // KidsDrawings, ...); the material wants the export in its own package.
+    const Name wanted = names().make(best);
+    for (Object* o : lk.objects()) {
+        if (!o || o->package != material->package) continue;
+        if (o->name != wanted || !class_named(o, "Texture2D")) continue;
+        return o;
+    }
+    return nullptr;
+}
+
+void inherit_flags(Object* material, MaterialInfo* info) {
+    if (!material) return;
+    if (get_bool(material, "TwoSided", false)) info->two_sided = true;
+    const int blend = get_byte(material, "BlendMode", 0);
+    if (blend == 1 || get_bool(material, "bIsMasked", false)) {
+        if (info->blend == MaterialBlend::Opaque) info->blend = MaterialBlend::Masked;
+    } else if (blend >= 2) {
+        info->blend = MaterialBlend::Translucent;
+    }
+}
+
+bool is_material_class(const Object* o) {
+    return class_named(o, "Material") || class_named(o, "MaterialInstanceConstant") ||
+           class_named(o, "MaterialInstance");
+}
+
+}  // namespace
+
+const char* material_blend_name(MaterialBlend b) {
+    switch (b) {
+    case MaterialBlend::Opaque: return "opaque";
+    case MaterialBlend::Masked: return "masked";
+    case MaterialBlend::Translucent: return "translucent";
+    }
+    return "opaque";
+}
+
+bool is_level_texture(const Object* texture) {
+    return texture && texture->package && texture->export_index >= 0 &&
+           class_named(texture, "Texture2D") && !class_named(texture, "LightMapTexture2D");
+}
+
+bool is_material_object(const Object* object) { return is_material_class(object); }
+
+MaterialInfo resolve_material(Linker& lk, Object* material) {
+    MaterialInfo info;
+    info.material = material;
+    info.unresolved = true;
+    if (!material) {
+        info.name = "None";
+        return info;
+    }
+    info.name = name_of(material->name);
+    info.class_name = material->cls ? name_of(material->cls->name) : std::string();
+
+    // Flags can live on the parent Material while the MIC only carries the
+    // texture override, so collect them over the whole chain first.
+    {
+        Object* walk = material;
+        for (int depth = 0; walk && depth < 16; ++depth) {
+            inherit_flags(walk, &info);
+            walk = parent_of(walk);
+        }
+    }
+    // Walk the instance chain for a texture parameter override, then look at
+    // the Material expression graph at the end of the chain.
+    Object* current = material;
+    for (int depth = 0; current && depth < 16; ++depth) {
+        if (class_named(current, "MaterialInstanceConstant") ||
+            class_named(current, "MaterialInstance")) {
+            Object* texture = nullptr;
+            std::string parameter;
+            if (texture_parameter_value(current, &texture, &parameter) &&
+                texture_is_2d(texture)) {
+                info.texture = texture;
+                info.texture_name = name_of(texture->name);
+                info.rule = "parameter " + parameter;
+                info.unresolved = false;
+                return info;
+            }
+            current = parent_of(current);
+            continue;
+        }
+        if (class_named(current, "Material")) {
+            const std::vector<Candidate> candidates = material_candidates(current);
+            // Diffuse-named samples first.
+            const Candidate* best = nullptr;
+            int best_rank = 0;
+            for (const Candidate& c : candidates) {
+                if (!diffuse_name(c.parameter)) continue;
+                const int rank = diffuse_rank(c.parameter);
+                if (!best || rank > best_rank) {
+                    best = &c;
+                    best_rank = rank;
+                }
+            }
+            if (!best) {
+                for (const Candidate& c : candidates) {
+                    const std::string both = c.parameter + " " + name_of(c.texture->name);
+                    if (!skip_texture_name(both)) {
+                        best = &c;
+                        break;
+                    }
+                }
+            }
+            if (!best && !candidates.empty()) best = &candidates.front();
+            if (best) {
+                info.texture = best->texture;
+                info.texture_name = name_of(best->texture->name);
+                info.rule = best->parameter.empty() ? "first texture sample"
+                                                    : "expression " + best->parameter;
+                info.unresolved = false;
+            } else if (Object* fallback = fallback_texture(lk, material)) {
+                info.texture = fallback;
+                info.texture_name = name_of(fallback->name);
+                info.rule = "name fallback " + info.texture_name;
+                info.unresolved = false;
+            } else {
+                info.rule = "no texture expression";
+            }
+            return info;
+        }
+        current = parent_of(current);
+    }
+    info.rule = "no material parent";
+    return info;
+}
+
+}  // namespace amr
