@@ -1,10 +1,10 @@
 # PS Vita build (M2 world run)
 
-Status: the Vita app runs the shared world scenario on Vita3K (functional
-check); it has not been run on a console yet. The last console contact was M0
-(`docs/PORTING_PROGRESS.md`); on 2026-11-14 the console did not answer
-(192.168.1.23 down, ports 1337/1338 closed), so the 900-tick input run below is
-a Vita3K result, not a Vita measurement.
+Status: the Vita app ran on the console on 2026-11-14 (commit `9ae861e`): the headless
+world, input, route and game-mode runs match the host counts and pawn path exactly; game
+mode reaches 27.4 fps. Scene and game rendering on hardware is blocked by DXT texture
+uploads (56 of 57 return `SCE_GXM_ERROR_UNSUPPORTED`, details below). Vita3K remains the
+functional renderer check; its frames are not console measurements.
 
 ## One scenario for the host and the Vita
 
@@ -254,6 +254,68 @@ Tick times: min 0.798 ms, median 0.836 ms, p99 0.899 ms, max 14.482 ms
    that eboot.
 3. Launch (`vitacompanion`, port 1338: `launch AMRV00001`). With no `autoexit`
    marker on the console, the app waits for START after logging.
+
+## Console runs (2026-11-14, commit `9ae861e`)
+
+Build and stage from a clean export, never the working tree:
+
+    git archive HEAD | tar -x -C ../amr-data/console-build/src-9ae861e
+    cd ../amr-data/console-build/src-9ae861e
+    export VITASDK=/Users/anezium/vitasdk PATH=$VITASDK/bin:$PATH
+    cmake -S . -B build/vita -G Ninja -DAMR_VITA=ON -DCMAKE_BUILD_TYPE=Release
+    cmake --build build/vita
+    tools/stage_vita_data.sh
+
+Generate the scene with the export's converter (`amr_meshes`; HEAD reads VSC1 v1 only, the
+working tree's v2 file is rejected):
+
+    ./build/host/amr_meshes --packages /Users/anezium/vita-j0/madness-spike/amr-data/packages \
+      --scene /Users/anezium/vita-j0/madness-spike/amr-data/console-stage/scene \
+      --preview /Users/anezium/vita-j0/madness-spike/amr-data/console-stage/preview \
+      --textures /Users/anezium/vita-j0/madness-spike/amr-data/vita-textures --no-obj
+
+Back up `ux0:app/AMRV00001/eboot.bin` first, then upload with ONE FTP session (sequential
+`storbinary`; concurrent connections wedge the server): the missing `packages/*.upk`,
+`Coalesced_INT.bin`, `packages.txt`, `Chapter1_L1.vsc`, `vita-textures/*.vtex`,
+`alice/` and `shaders/*.gxp` to `ux0:app/AMRV00001/shaders/`. 111,188,725 B took 73.8 s.
+Replace `ux0:app/AMRV00001/eboot.bin`; title id and `param.sfo` do not change.
+
+`ux0:data/amr/run.cfg` per run (all need the `ux0:data/amr/autoexit` marker to exit without
+START; scene mode uses it to stop after 300 frames):
+
+    # a: headless default (input defaults to forward:30-150)
+    ticks 900
+    every 30
+    dt 0.0333333
+
+b adds `input forward:30-150`; c adds `route chapter1_first_event`; d adds `mode scene`;
+e adds `mode game`, `autopilot 1` and the route.
+
+Launch, wait for the app to exit, then fetch the log (a `RETR` while the app holds its 256 MiB
+heap fails with `550 Could not allocate memory`):
+
+    printf 'launch AMRV00001\n' | nc -w 8 192.168.1.23 1338
+    python3 - <<'EOF'
+    import ftplib
+    ftp = ftplib.FTP(); ftp.connect('192.168.1.23', 1337, timeout=60); ftp.login(); ftp.set_pasv(True)
+    with open('../amr-data/console-runs/console-a.log', 'wb') as f:
+        ftp.retrbinary('RETR ux0:/data/amr/amr.log', f.write)
+    ftp.quit()
+    EOF
+
+Screenshots (device 0 is the Vita's UVC webcam):
+
+    ffmpeg -hide_banner -loglevel error -y -f avfoundation -framerate 30 \
+      -video_size 960x544 -pixel_format uyvy422 -i "0" -frames:v 1 ../amr-data/console-shots/<name>.png
+
+Measured on the console, headless run a: load 3,062 ms (Vita3K 104), link 5,240 (601),
+instantiate 19,160 (1,439), collision 35,417 (3,841), 900 ticks 28,661 (3,487), tick median
+29.70 (3.72) ms, heap peak 106,880,664 B. Counts, 3,808 steps per tick, Kismet and the pawn path
+are identical to the host and Vita3K; the route pawn is (35798.38, 1584.69, 116783.00). Game
+mode: frame median 36.54 ms, 27.4 fps, tick 26.83 + skin 8.99 ms; 30 fps is not met even before
+real draws. Scene/game textures: only the G8 texture loads; all DXT1/DXT5 base levels return
+`SCE_GXM_ERROR_UNSUPPORTED` from `sceGxmTextureInitLinear`, so the screen is grey. See
+`../REPORT-AG.md` for the full tables and the proposed swizzled-texture fix.
 
 ## Log contents
 

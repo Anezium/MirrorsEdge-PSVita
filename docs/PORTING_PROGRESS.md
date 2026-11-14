@@ -7,8 +7,8 @@ come from an Apple M5; console results from the user's PS Vita (192.168.1.23).
 |---|---|---|
 | M0 runtime builds and starts on the Vita | **passed on hardware** (2026-11-13) | below |
 | M1 package loading and valid objects | **passed on host** (console: loading and linking only) | below |
-| M2 UnrealScript and native dispatch | **in progress, running real script on host**: all 194 referenced Core natives, 28 Engine actor natives, world, timers, states, latent actions; first level begins play and ticks with no script error | below |
-| M3 scene with a controllable camera | not started | |
+| M2 UnrealScript and native dispatch | **passed on hardware** (2026-11-14): real script, GameInfo, PlayerController and Pawn, 900 ticks, no script error; every count and the pawn path equal the host and Vita3K | below |
+| M3 scene with a controllable camera | **in progress on hardware** (2026-11-14): the scene and game loops run; 56 of 57 level textures fail GXM init, so level geometry is not drawn | below |
 | M4 animated character with movement and collision | not started | |
 | M5 first interactive sequence (Kismet, Matinee) | not started | |
 | M6 sustained gameplay, save/load, performance | not started | |
@@ -72,7 +72,67 @@ data): `build/host/amr_unit_tests`.
 
 Not done for M2: no GameInfo, PlayerController or Pawn yet (`WorldInfo.Game` is None), config
 is applied to class defaults only (level objects were created before it), Kismet sequences do
-not run, no collision or physics. The VM has not run on the console yet.
+not run, no collision or physics. Those gaps were closed later (M2/M3 console section below).
+
+## M2/M3 on the console (2026-11-14, commit `9ae861e`)
+
+Build: clean `git archive HEAD` export in `../amr-data/console-build/src-9ae861e` (VitaSDK GCC
+15.2, Release), eboot 850,803 B, VPK 846,186 B. Data installed through one FTP session:
+111,188,725 B in 73.8 s (14 streamed sublevels, `Coalesced_INT.bin`, `packages.txt`, v1 scene,
+196 `.vtex`, Alice assets, `shaders/*.gxp`); the 9 startup packages were already there from M0.
+`ux0:app/AMRV00001/eboot.bin` was backed up first (175,140 B, SHA-256
+`a0c1147c3314635fda3da1e2687e1f32417729bb0df044d7e929969fb1fce963`). No VPK reinstall.
+
+Five runs, each launched through vitacompanion and exited by the `autoexit` marker, all exit 0
+with 0 script errors: headless default 900 ticks, headless `input forward:30-150`, headless
+`route chapter1_first_event`, `mode scene` (300 autoexit frames), and `mode game` with autopilot
+route. Logs: `../amr-data/console-runs/console-{a,b,c,d,e}.log`.
+
+Console against host `amr_world` and Vita3K on the same commit (a/b values):
+
+| item | host | Vita3K | console |
+| --- | ---: | ---: | ---: |
+| packages loaded / failed | 9 / 0 | 9 / 0 | 9 / 0 |
+| objects / exports / imports | 86,983 / 86,903 / 3,056 | same | same |
+| unresolved / synthesized | 0 / 41 | 0 / 41 | 0 / 41 |
+| fields / bytecode exact | 56,018 / 10,866 | same | same |
+| instances / tagged values | 30,160 / 295,555 | same | same |
+| config files / keys / applied | 110 / 4,360 / 540 | same | same |
+| level actors / startup steps | 90 / 44,492 | same | same |
+| streaming levels / loaded / actors | 34 / 14 / 405 | same | same |
+| steps per tick | 3,808 | 3,808 | 3,808 |
+| VM / native calls | - | 659,669 / 446,672 | 659,669 / 446,672 |
+| pawn final location | (36470.95, 1512.07, 116782.99) | same | same |
+
+The route run also matches exactly: pawn (35798.38, 1584.69, 116783.00), 3,427,807 VM steps,
+Kismet 1 touch / 22 events / 43 ops. Only the console's package body reads differ, by
+1,851,000 B.
+
+Console timings (ms), run a against Vita3K: load 3,062.3 vs 103.6, link 5,240.0 vs 601.3,
+config load/apply 252.4/327.0 vs 7.4/61.0, instantiate 19,159.7 vs 1,439.0, collision 35,416.8
+vs 3,841.0, startup 123.4 vs 45.4, ticks 28,661.4 vs 3,487.4. One-time startup to first tick is
+about 95 s. Tick min/median/p99/max: a 25.23/29.70/46.97/1,150.12, b 25.14/26.52/34.16/1,153.56,
+c 24.95/26.17/33.63/1,149.51; Vita3K a 3.05/3.72/5.02/83.56. The 1.15 s max is the first frame.
+Heap peak is 106,880,664 B of the 256 MiB heap (110,981,400 B in game mode).
+
+Scene mode runs 300 frames in 5.37 s (55.9 fps, frame median 17.87 ms) but loads only 1 of 57
+textures. Game mode runs 900 ticks at 27.4 fps: tick 25.75/26.83/34.12, skin 8.76/8.99/9.41,
+submit 0.48/0.50/0.59, GPU wait 0.00/0.01/0.01, frame 35.42/36.54/44.23; Vita3K is 60.0 fps.
+Alice's AnimTree pose is used for 900/900 frames and the pawn path is exact.
+
+Reading:
+
+- M2 passes on hardware: the console runs the same script, world, streaming and Kismet with
+  byte-identical results and no script error; only execution speed differs.
+- M3 does not pass yet. `sceGxmTextureInitLinear` returns `0x805B0009`
+  (`SCE_GXM_ERROR_UNSUPPORTED`) for the 56 DXT1/DXT5 base levels (and all 3 Alice textures); only
+  the G8 texture loads. The screenshots are grey with one diagonal line, with no hallway or
+  Alice. Linear layout is accepted by Vita3K but not by the hardware for compressed formats.
+  Proposed fix: swizzled compressed textures (all base mips are power-of-two), keeping the
+  linear path for G8; `src/vita/render.cpp:809,1070,1182`.
+- The 30 fps budget is not met: game frame median 36.54 ms, with tick+skin = 35.82 ms already
+  above 33.33 ms, before any level draw (draws were 0 because of the texture defect). At least
+  3.2 ms must come out of tick+skin, plus room for real GPU work.
 
 ## Measurements that size the remaining work
 
