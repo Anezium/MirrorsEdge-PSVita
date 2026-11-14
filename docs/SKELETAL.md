@@ -200,7 +200,9 @@ offset, u32 name bytes, reserved to 48. The name follows the tracks.
 Each track, 40 B: bone index u16, flags u16 (1 = has positions, 2 = has
 rotations), frame count u32, position key count u32, rotation key count u32,
 position min 3 × f32, position range 3 × f32; then positions `pos_keys × 3 ×
-int16` and rotations `rot_keys × 4 × int16`. Decode positions as
+int16` and rotations `rot_keys × 4 × int16`. The rotations are local bone
+rotations (the conjugate of the stored `.upk` keys, as `sample_track()`
+produces). Decode positions as
 `min + (v + 32768)/65535 * range`; decode rotations as `int16/32767` and
 normalise. Keys are evenly spaced over the duration (last interval wraps when
 the player loops). No per-key time array is stored because the source uses

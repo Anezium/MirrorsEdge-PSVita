@@ -745,7 +745,11 @@ bool write_vita_anim(const SkelMesh& mesh, const AnimSet& set, const AnimSequenc
             if (it != bone_by_name.end()) bone_index = it->second;
         }
         if (bone_index < 0) continue;
-        const QuantisedTrack q = quantise_track(t);
+        // The stored keys are inverse local rotations; the .van carries local
+        // rotations, the same convention sample_track() produces.
+        AnimTrack local = t;
+        for (Quat& r : local.rot) r = Quat{-r.x, -r.y, -r.z, r.w};
+        const QuantisedTrack q = quantise_track(local);
         const int16_t bone = int16_t(bone_index);
         put_i16(&out, bone);
         uint16_t flags = 0;
