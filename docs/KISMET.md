@@ -21,8 +21,10 @@ sequence objects, 131 input+output links, 46 variable links and 3 event links.
 | **total** | | **98** | **15** | **36** | **0** | **29** | **15** | **3** | **131** | **46** | **3** | **17** |
 
 "Conditions" are `SeqCond_*`: none in these two packages. There is no
-`SeqAct_Interp` (Matinee) either; the level's first sequence is driven by
-level-loaded, touch and remote events.
+`SeqAct_Interp` (Matinee) in these two packages either; the 35 Matinees that
+activate in the first 900 frames live in the streamed sublevels' own
+`Main_Sequence` trees (docs/MATINEE.md), and the level's first sequence is
+driven by level-loaded, touch and remote events.
 
 Per op class (operators, input+output links, variable links):
 
@@ -106,7 +108,7 @@ by the functions below that were isolated by address:
 | Named output | `USequenceOp::ActivateNamedOutputLink` SUB_824D6230 -> SUB_825B9958 | compares the `LinkDesc` string of each output link with the argument, then calls the same impulse core. |
 | Enable gate | `USequence::SetEnabled` SUB_824D6518 | writes bit 0 of the flag word at +272 (`bEnabled`); the sequence update and the event checks consult it. |
 | Variables | `USequenceOp.LinkedVariables` SUB_826BCB28, `Get*Vars` SUB_826BC408/…, `Populate`/`Publish` SUB_824D62C0/SUB_824D62E0 | walk `VariableLinks` (stride 72: `LinkedVariables`, `ExpectedType`, `bWriteable`, `PropertyName`) and fill or publish the op's property. |
-| Latent ops | `USeqAct_Latent.AbortFor` SUB_824E4320, `SeqAct_Delay.ResetDelayActive` SUB_824D8B68, `SeqAct_Interp` SUB_824D8F60/9028/9038 | latent actions keep a countdown/state and complete later; the base `Update` is the 11-byte script stub, so `USequence` drives them from native code. |
+| Latent ops | `USeqAct_Latent.AbortFor` SUB_824E4320, `SeqAct_Delay.ResetDelayActive` SUB_824D8B68, `SeqAct_Interp` SUB_824D8F60/9028/9038 | latent actions keep a countdown/state and complete later; the base `Update` is the 11-byte script stub, so `USequence` drives them from native code. Matinee playback is in `src/core/matinee.cpp` (docs/MATINEE.md). |
 
 The order this runtime implements, matching those functions:
 
@@ -181,5 +183,20 @@ f3 and its `Finished` output fires at f4 (no linked op, the one remaining
 streaming stop). A level loaded after `Kismet::initialize` goes through
 `Kismet::add_level_package`, which adds its sequences/events and fires its
 `SeqEvent_LevelLoaded` output 0. The old `MultiLevelStreaming`/`WaitForLevelsVisible`
-"count the loaded packages as visible" stop is gone; `Engine.SeqAct_Interp`
-still completes at once (no Matinee).
+"count the loaded packages as visible" stop is gone.
+
+## Matinee
+
+The 35 `Engine.SeqAct_Interp` objects that the streamed levels' `LevelLoaded`
+events activate at frame 1 are now latent Matinees: `Matinee` resolves their
+`InterpData` through the "Data" variable link, binds the group actors through
+the links named after each group, advances `Position` with `PlayRate`, and
+evaluates the movement/float/vector/colour/event/visibility tracks at the new
+position. All 35 are `bLooping=1` and their movement/event tracks are empty, so
+they loop (67 wraps in 900 frames) and never fire Completed; the cooked
+`Completed` links are empty. The anim-control, sound and director tracks are
+counted and dropped (no skeletal/audio/camera systems). `docs/MATINEE.md` has
+the inventory, the recompiled-function evidence, the supported tracks and the
+host/Vita3K numbers. `--kismet-trace` prints `matinee ...` lines next to the
+`kismet ...` lines; the per-tick Matinee cost is ~0.03 ms for the 35 ambient
+actions.

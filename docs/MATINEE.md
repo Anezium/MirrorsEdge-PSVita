@@ -1,0 +1,214 @@
+# Matinee (SeqAct_Interp)
+
+The first level's Matinees are the `Engine.SeqAct_Interp` objects in the streamed
+sublevels' `Main_Sequence` trees. This file records what the packages hold, how
+the engine plays them (from the game's own recompiled functions and cooked
+classes), what `src/core/matinee.cpp` implements, and the measured host and
+Vita3K results.
+
+## Inventory
+
+50 `Engine.SeqAct_Interp` instances live in 6 of the 23 level packages (all
+non-CDO, with real property storage). `bLooping` is the cooked value; lengths
+are `InterpData.InterpLength`.
+
+| Package | Interps | Looping | Sum of lengths | Activated by LevelLoaded (first 900 frames) |
+|---|---:|---:|---:|---:|
+| Chapter1_L1_LSP_Market | 29 | 22 | 319.46 s | 22 |
+| Chapter1_L1_LSP_Road | 11 | 9 | 246.67 s | 6 |
+| Chapter1_L1_LSP_DocUp | 5 | 5 | 77.10 s | 5 |
+| Chapter1_L1_LSP_DocLow | 3 | 2 | 40.60 s | 2 |
+| Chapter1_L1_Cin_114 | 1 | 0 | 61.00 s | 0 |
+| Chapter1_L1_Minge_01 | 1 | 0 | 0.57 s | 0 |
+| **total** | **50** | **38** | **530.26 s** | **35** |
+
+`Chapter1_L1_P`, `Doctor_Ins`, `Doctor_Ext`, `Doctor_Office`, `Doctor_S`,
+`Doctor_Ins2`, `Minge_02`, `Minge_World`, `Sound_01` and `Music_01` hold no
+`SeqAct_Interp`. The one in `Cin_114` is the opening cinematic.
+
+The 35 that activate in the first 900 frames are exactly the
+`SeqEvent_LevelLoaded` output-0 targets of the streamed levels (2 DocLow,
+5 DocUp, 6 Road, 22 Market). **All 35 have `bLooping=1`**, so the game never
+reaches their end and never fires "Completed"; all three of their output links
+("Completed", "Reversed", "Skipped") have no linked op in these packages. They
+are ambient loops: 49 movement tracks, 62 anim-control tracks, 2 event tracks,
+1 director track and 1 sound track. All 49 movement tracks have **zero keys**
+(49 `PosTrack` and 49 `EulerTrack` empty), both event tracks have zero keys, and
+the single director track has zero cuts; the only authoring is skeletal
+animation and 12 sound cues, which need the skeletal/audio systems (divergences
+below). Their lengths run from 3.33 s to 32.90 s, so over the 900-frame run the
+35 actions wrap 67 times.
+
+All 50 Matinees together carry 230 tracks:
+
+| Track class | Count | Supported |
+|---|---:|---|
+| Engine.InterpTrackAnimControl | 101 | no (skeletal animation) |
+| Engine.InterpTrackMove | 83 | yes |
+| Engine.InterpTrackFloatProp | 11 | yes |
+| Engine.InterpTrackSound | 19 | no (audio) |
+| Engine.InterpTrackEvent | 6 | yes |
+| Engine.InterpTrackFaceFX | 4 | no (FaceFX) |
+| Engine.InterpTrackDirector | 3 | no (camera) |
+| Engine.InterpTrackVisibility | 2 | yes |
+| Engine.InterpTrackFade | 1 | no (post process) |
+
+Group actors are bound through the `SeqAct_Interp` variable links: the link
+desc "Data" holds the `InterpData` object directly in this cook (not a
+`SeqVar_InterpData`), and every other link desc names an `InterpGroup` and
+stores the bound actor directly (for example `CamSofa -> CameraActor_0`,
+`Alice -> AliceGameSkeletalMeshActorMAT_0`, `SkDoor ->
+SkeletalMeshActorMAT_1`). `InterpGroup.GroupName` matches the link desc
+case-insensitively. Example: `Cin_114` has 19 groups (1 director, 3 characters,
+7 cameras, doors, props, Foley), 40 tracks and a 61.00 s length.
+
+## Engine behaviour (from the recompiled game)
+
+The script-visible class is `Engine.SeqAct_Interp`; its engine side is C++
+(`USeqAct_Interp`), so the cooked class has no `Activated`/`Update` bytecode.
+The three script natives and the curve evaluator are the symbolised entry
+points used here:
+
+| Function | Evidence | Effect |
+|---|---|---|
+| `Engine.SeqAct_Interp.SetPosition` | `SUB_824D8F60` | reads `NewPosition`/`bJump`, then calls the internal position update `SUB_825B8F98`, which jumps through the op's virtual table slot +472 and republishes linked variables (`SUB_826BBFB8`) |
+| `Engine.SeqAct_Interp.Stop` | `SUB_824D9028` | stops playback and terminates the groups |
+| `Engine.SeqAct_Interp.AddPlayerToDirectorTracks` | `SUB_824D9038` | binds a player controller to a director group |
+| `Engine.SequenceOp.GetInterpDataVars` | `SUB_826BC920` | returns the `SeqVar_InterpData` variables of the "Data" link |
+| `Core.Object.EvalInterpCurveVector` | `SUB_822F0CF8` -> `SUB_82300E08` | evaluates an `FInterpCurveVector` |
+| `Core.Object.EvalInterpCurveFloat` / `Vector2D` | `SUB_822F0C18` / `SUB_822F0E00` | same point modes for 1D/2D curves |
+
+`SUB_82300E08` fixes the point layout and the modes: the cooked
+`FInterpCurvePointVector` stride is 44 bytes (InVal +0, OutVal +4,
+ArriveTangent +16, LeaveTangent +28, InterpMode +40, `InterpMethod` at curve
++12). Mode 0 (`CIM_Linear`) interpolates the two OutVals; mode 2
+(`CIM_Constant`) returns the first OutVal; modes 1/3/4/5
+(`CIM_CurveAuto`/`CurveUser`/`CurveBreak`/`CurveAutoClamped`) use the cubic
+Hermite basis with the **stored** tangents scaled by the segment length. The
+`InterpMethod` value 2 (`IMT_UseBrokenTangentEval`) branches to a variant
+evaluator (`SUB_82302CA8`); the cooked tracks use method 0. Clamped auto modes
+carry the tangents the cooker baked, so no runtime clamp is added.
+
+The class properties that drive the behaviour (offsets are the engine's; the
+runtime uses the linker's layout):
+
+- `InputLinks`: Play (0), Reverse (1), Stop (2), Pause (3), Change Dir (4),
+  BlendOut (5), BlendIn (6).
+- `OutputLinks`: Completed (0), Reversed (1), Skipped (2).
+- `InterpData`, `PlayRate` (1.0), `Position`, `ForceStartPosition`,
+  `bIsPlaying`, `bPaused`, `bLooping`, `bRewindOnPlay`, `bNoResetOnRewind`,
+  `bRewindIfAlreadyPlaying`, `bReversePlayback`, `bForceStartPos`,
+  `bSkipUpdateIfNotVisible`, `bIsSkippable`, `GroupInst`, `TerminationTime`,
+  `CameraCuts`. This build stores the saved transforms and visibilities in
+  `SavedActorTransforms`/`SavedActorVisibilities` map properties.
+- `Engine.InterpData`: `InterpLength`, `InterpGroups`.
+- `Engine.InterpGroup`: `GroupName`, `InterpTracks`, `bVisible`.
+  `Engine.InterpGroupDirector` is the camera-director group.
+- `Engine.InterpGroupInst`: `Group`, `GroupActor`, `TrackInst`.
+
+The engine order this runtime follows (names from the UE3 class interface; the
+cooked fields and the evaluator above are the evidence):
+
+1. **Activated(input)**: first play resolves `InterpData` through the "Data"
+   link, creates a group instance per `InterpGroup`, binds each group actor
+   through the variable link whose desc is the group name, saves the actor
+   transforms/visibility/physics and initialises the track instances. `Play`
+   rewinds to 0 (or `ForceStartPosition` when `bForceStartPos`), `Reverse`
+   starts at `InterpLength`, `Stop` terminates, `Pause` toggles, `Change Dir`
+   flips `bReversePlayback`; `BlendIn`/`BlendOut` change the blend weight.
+2. **Update(dt)**: when playing and not paused, `Position += dt * PlayRate *
+   (+1|-1)`. At the end `bLooping` wraps the position (no output), otherwise
+   the position clamps to `InterpLength` or 0 and the action fires
+   `Completed` (index 0) or `Reversed` (index 1) and terminates.
+3. **UpdateInterp(position)**: every group instance runs its track instances
+   at the new position: movement, float/vector/colour properties, event,
+   visibility; the other track classes are activated and logged once (below).
+4. **TermInterp**: restores the actors' saved physics (and, on Stop, their
+   saved transforms/visibility), then `InterpolationFinished`.
+5. **Event tracks**: a crossed key calls the Kismet remote-event path
+   (`find_event(EventName)` -> `CheckActivate`) with the action as originator.
+6. **Actor callbacks**: `InterpolationStarted`/`InterpolationChanged`/
+   `InterpolationFinished` are `AActor` engine virtuals. This game's cooked
+   `Actor` class defines no script functions with those names, so the runtime
+   sends them as optional script events (no-ops here) and applies the visible
+   effects: `Physics = PHYS_Interpolating` (7) while a movement track drives an
+   actor, the saved physics afterwards, and the transform writes.
+7. **Enums**: `EInterpCurveMode` (Linear 0, CurveAuto 1, Constant 2,
+   CurveUser 3, CurveBreak 4, CurveAutoClamped 5), `EPhysics`
+   (`PHYS_Interpolating` 7), `EInterpTrackMoveFrame` (`IMF_World` 0,
+   `IMF_RelativeToInitial` 1), `EInterpTrackMoveRotMode` (`IMR_Keyframed` 0,
+   `IMR_LookAtGroup` 1). `InterpTrackMove` stores `EulerTrack` as
+   `FRotator::Euler()`: (Roll, Pitch, Yaw) in degrees, converted to the
+   runtime's 65536-per-turn rotator.
+
+## Implementation
+
+`src/core/matinee.{h,cpp}` owns the play state; `Kismet` creates one instance
+and calls it from `activate_input` (the interp inputs act immediately, they are
+not queued like other latent ops), from the latent `Update` path, and from the
+`SetPosition`/`Stop`/`AddPlayerToDirectorTracks` natives. The Kismet trace gets
+the Matinee lines through the same buffer (`--kismet-trace`).
+
+Implemented:
+
+- Curve evaluation over the real `InterpCurveFloat`/`InterpCurveVector`/
+  `InterpCurveLinearColor` structs: all point modes, stored tangents, out-of-
+  range values, constant segments, linear segments, cubic Hermite.
+- Movement tracks: `PosTrack`, `EulerTrack`, `MoveFrame` world/relative-to-
+  initial, `LookupTrack` group selection, `RotMode` LookAtGroup,
+  `bDisableMovement`, zero-key tracks dropped, `Physics = PHYS_Interpolating`
+  and the saved physics restored on completion.
+- Float, vector, colour and linear-colour property tracks writing
+  `PropertyName` on the group actor (float/byte/int/bool and Vector/FColor/
+  FLinearColor structs).
+- Event tracks (`EventTrack` keys, forward/backward and jump flags, remote
+  event lookup) and visibility tracks (`bHidden`).
+- Completion/reverse outputs, looping wraps, `PlayRate`, `bReversePlayback`,
+  `bRewindOnPlay`, `bRewindIfAlreadyPlaying`, `bNoResetOnRewind`,
+  `bForceStartPos`/`ForceStartPosition`, Pause/Change Dir/Stop, `Position` and
+  `bIsPlaying`/`bPaused` script fields.
+- Saved actor state for Stop restore; group actors are released if destroyed
+  (`Matinee::remove_actor` hook).
+
+Divergences (also listed in `docs/KNOWN_DIVERGENCES.md`):
+
+- Anim-control, sound, FaceFX, director (camera cuts/view target), fade
+  (post-process), particle and toggle tracks are activated, counted and
+  dropped: the runtime has no skeletal animation, audio device, camera stack or
+  post-process. The 35 first-frame Matinees therefore advance their position
+  and loop but do not animate or move anything (their movement tracks are
+  empty anyway).
+- No blend weight (`BlendIn`/`BlendOut` log once), no client-side skip
+  (`bIsSkippable`/`bSkipUpdateIfNotVisible` ignored), no replication
+  (`ReplicatedActor` ignored), no `Base`-children propagation (the world has no
+  attachment update), no quaternion/`bUseQuatInterpolation` path (the stored
+  cubic tangents are used), no multi-`InterpGroupActorInfo` binding (this cook
+  stores direct actors in the variable links).
+- `bLooping` Matinees never fire Completed, exactly as the engine: none of the
+  35 first-900-frame actions completes.
+
+## Results
+
+Host, `./build/host-t/amr_world ../amr-data/packages --ticks 900` (no input):
+527 actors, 0 script error groups, 3,784 steps/tick, pawn final
+(36633.00, 2159.00, 116782.99), Matinee line:
+`matinee: 35 interp(s), 35 start(s), 35 playing, 0 completed, 0 reversed,
+0 event(s), 67 loop wrap(s), 35 latent`.
+
+Host with `--input forward:30-150`: same 527 actors, 0 script errors,
+3,808 steps/tick, pawn final (36470.95, 1512.07, 116782.99), the same Matinee
+line. The ranked Kismet stops lose the 35 Matinee entries; the remaining are
+20 "Beginning of Level" unlinked outputs, 3 `SeqAct_AttachToActor`, the
+SwitchLand/PlaySound/multi-level outputs.
+
+Vita3K run `20261114T072527` (`tools/vita3k_run.py`, 900 ticks, forward
+30-150, Staging `../amr-data/vita-stage`): identical Matinee line, 527 actors,
+0 script errors, 3,808 steps/tick, pawn final
+(36470.95, 1512.07, 116782.99). VPK 734,761 B; heap after startup
+196,742,936 B and at end 198,115,760 B (the Matinee state is ~40 B).
+
+`tests/unit/test_matinee.cpp`: 11 cases (linear/constant/range, cubic and
+clamped tangents, synthetic move + completion, float property track, event
+track, looping wrap, reverse output, pause/change-dir, stop restore, real
+`Cin_114` camera keys, real `LSP_Road` 15.67 s non-looping move whose Completed
+output starts `SeqAct_Interp_9`). Full suite 159 cases, 0 failed.
