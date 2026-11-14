@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
         const Vec3 pivot{loc.x, loc.y, loc.z + (eye > 0.0f ? eye : 50.0f)};
         const float yaw = vita::ue_rotator_to_radians(crot.yaw);
         const float pitch = vita::ue_rotator_to_radians(crot.pitch);
-        const Vec3 want = vita::camera_offset_position(pivot, yaw, pitch, 160.0f, 0.0f, 16.0f);
+        const Vec3 want = vita::camera_offset_position(pivot, yaw, pitch, 160.0f, 48.0f, 16.0f);
         Vec3 got = want;
         bool hit_any = false;
         SweepHit hit;
