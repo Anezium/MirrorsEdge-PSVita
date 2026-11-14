@@ -694,8 +694,9 @@ bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* ge
             Vec3 a = world[0], b = world[size_t(k)], c = world[size_t(k + 1)];
             Vec3 nrm = normalize(cross(sub(b, a), sub(c, a)));
             if (dot(nrm, wn) < 0) std::swap(b, c);
+            const size_t before = geom->triangle_count();
             geom->add_triangle(a, b, c, actor, nullptr, CollisionSource::Brush, true, true);
-            ++added;
+            if (geom->triangle_count() != before) ++added;
         }
     }
     stats->brush_triangles += added;
@@ -772,8 +773,9 @@ bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStat
             Vec3 a = poly[0], b = poly[k], c = poly[k + 1];
             Vec3 nrm = normalize(cross(sub(b, a), sub(c, a)));
             if (dot(nrm, plane) < 0) std::swap(b, c);
+            const size_t before = geom->triangle_count();
             geom->add_triangle(a, b, c, model->outer, nullptr, CollisionSource::Bsp, true, true);
-            ++added;
+            if (geom->triangle_count() != before) ++added;
         }
     }
     stats->bsp_triangles += added;

@@ -52,8 +52,8 @@ Body: `[state frame][NetIndex][tag list]` then native data.
 Triangles come from each node with `NumVertices >= 3`: fan triangulate
 `Verts[iVertPool .. iVertPool + NumVertices)`, orient the normal to the node
 plane. The persistent level's model is empty (0 nodes); the hallway model
-(`Model_17`) has 142 nodes, 68 surfaces, 2,119 vertices and yields 416
-triangles.
+(`Model_17`) has 142 nodes, 68 surfaces, 2,119 vertices and yields 416 node
+triangles (393 stored after degenerate filtering).
 
 ### `UPolys` / `FPoly` (brushes)
 
@@ -137,7 +137,7 @@ bool point_check(location, extent, &hit);
 ## Validation (`amr_collision ../amr-data/packages Chapter1_L1_P Chapter1_L1_Doctor_Ins`)
 
 ```
-collision: 113764 triangles (416 bsp, 756 brush, 108601 mesh, 4014 convex);
+collision: 113764 triangles (393 bsp, 756 brush, 108601 mesh, 4014 convex);
            2 bsp models, 42 brush models, 249 mesh instances, 73 hulls
 build 296 ms; structure 16.77 MB; peak RSS 117 MB
 downward ray from PlayerStart_0 (36633, 2159, 116785.54):
