@@ -101,6 +101,9 @@ struct BodyTags {
     size_t start = 0;   // first tag byte
     size_t end = 0;     // first native byte after the None terminator
     std::vector<RawTag> tags;
+    // The full body when the package was loaded in stream mode: the cooked
+    // native tail lives past the tagged prefix, so it is read on demand.
+    std::vector<uint8_t> owned;
     bool ok = false;
 
     const RawTag* find(const char* n) const {
@@ -176,7 +179,18 @@ bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owne
                      BodyTags* out) {
     const auto& ex = pkg.exports()[export_index];
     Reader r = pkg.export_reader(export_index);
-    if (!r.ok() || r.size() == 0 || r.loaded() < r.size()) return false;
+    if (!r.ok() || r.size() == 0) return false;
+    // A streamed package keeps only the tagged prefix of an instance body; the
+    // cooked native tail (BSP nodes, UPolys, kDOP, collection matrices) is read
+    // whole here, while the file is still open. Level packages are not released
+    // for this reason (scenario.h).
+    if (r.loaded() < r.size()) {
+        out->owned.resize(r.size());
+        if (!pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), out->owned.size()))
+            return false;
+        r = Reader(out->owned.data(), out->owned.size(), true);
+        if (!r.ok()) return false;
+    }
     size_t base = 0;
     if (ex.object_flags & kRfHasStack) {
         r.i32();  // Node
@@ -875,10 +889,31 @@ void CollisionGeometry::finalize() {
         nodes_.reserve(triangles_.size() / 2 + 8);
         build_node(0, uint32_t(triangles_.size()));
     }
+    if (!triangles_.empty()) {
+        bmin_ = triangles_[0].bmin;
+        bmax_ = triangles_[0].bmax;
+        for (const Triangle& t : triangles_) {
+            bmin_.x = std::min(bmin_.x, t.bmin.x);
+            bmin_.y = std::min(bmin_.y, t.bmin.y);
+            bmin_.z = std::min(bmin_.z, t.bmin.z);
+            bmax_.x = std::max(bmax_.x, t.bmax.x);
+            bmax_.y = std::max(bmax_.y, t.bmax.y);
+            bmax_.z = std::max(bmax_.z, t.bmax.z);
+        }
+    } else {
+        bmin_ = bmax_ = Vec3{0, 0, 0};
+    }
     stats_.triangles = triangles_.size();
     stats_.bvh_nodes = nodes_.size();
     stats_.bytes = triangles_.capacity() * sizeof(Triangle) + order_.capacity() * sizeof(uint32_t) +
                    nodes_.capacity() * sizeof(BvhNode);
+}
+
+bool CollisionGeometry::contains(const Vec3& p, float margin) const {
+    if (triangles_.empty()) return false;
+    return p.x >= bmin_.x - margin && p.x <= bmax_.x + margin &&
+           p.y >= bmin_.y - margin && p.y <= bmax_.y + margin &&
+           p.z >= bmin_.z - margin && p.z <= bmax_.z + margin;
 }
 
 uint32_t CollisionGeometry::build_node(uint32_t start, uint32_t count) {
@@ -1073,7 +1108,8 @@ bool triangle_box_overlap(const Vec3& a, const Vec3& b, const Vec3& c, const Vec
 
 bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const Vec3& dir,
                                    const Vec3& extent, float max_time, float* best,
-                                   CollisionHit* hit) const {
+                                   CollisionHit* hit, const Object* only_component,
+                                   float min_normal_z, bool cull_backfaces) const {
     const BvhNode& node = nodes_[node_index];
     float tnear = 0.0f;
     const Vec3 bmin = sub(node.bmin, extent);
@@ -1084,6 +1120,9 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
         bool found = false;
         for (uint32_t i = 0; i < node.count; ++i) {
             const Triangle& t = triangles_[order_[node.start + i]];
+            if (only_component && t.component != only_component) continue;
+            if (t.normal.z < min_normal_z) continue;
+            if (cull_backfaces && dot(t.normal, dir) >= 0.0f) continue;
             const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
                              kEpsilon;
             if (ray && !(t.blocks & 1)) continue;
@@ -1111,8 +1150,10 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
         }
         return found;
     }
-    const bool a = trace_node(node.left, start, dir, extent, max_time, best, hit);
-    const bool b = trace_node(node.right, start, dir, extent, max_time, best, hit);
+    const bool a = trace_node(node.left, start, dir, extent, max_time, best, hit, only_component,
+                              min_normal_z, cull_backfaces);
+    const bool b = trace_node(node.right, start, dir, extent, max_time, best, hit, only_component,
+                              min_normal_z, cull_backfaces);
     return a || b;
 }
 
@@ -1150,13 +1191,15 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
 }
 
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
-                                           const Vec3& extent) const {
+                                           const Vec3& extent, const Object* only_component,
+                                           float min_normal_z, bool cull_backfaces) const {
     CollisionHit hit;
     if (nodes_.empty() || triangles_.empty()) return hit;
     const Vec3 delta = sub(end, start);
     const float max_time = 1.0f;
     float best = max_time;
-    trace_node(0, start, delta, extent, max_time, &best, &hit);
+    trace_node(0, start, delta, extent, max_time, &best, &hit, only_component, min_normal_z,
+               cull_backfaces);
     if (!hit.hit) {
         hit = CollisionHit{};
         return hit;

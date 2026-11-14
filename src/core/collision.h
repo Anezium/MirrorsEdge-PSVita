@@ -101,8 +101,18 @@ public:
     // zero is a ray, non-zero sweeps that box from start to end. `time` in the
     // result is the fraction of the segment. Components whose
     // BlockZeroExtent/BlockNonZeroExtent flag excludes the query are skipped.
+    // `only_component` limits the hit to that component's triangles (the
+    // Actor.TraceComponent filter); null traces every component.
+    // `min_normal_z` skips triangles whose unit normal Z is below it, which is
+    // the floor query's walkable-surface filter (no wall can steal a t=0 hit).
+    // `cull_backfaces` skips triangles whose normal points along the segment
+    // (a surface the sweep moves away from); the pawn sweeps use it so a
+    // t=0 touch of a surface behind the move cannot pin the box.
     CollisionHit line_trace(const Vec3& start, const Vec3& end,
-                            const Vec3& extent = Vec3{0, 0, 0}) const;
+                            const Vec3& extent = Vec3{0, 0, 0},
+                            const Object* only_component = nullptr,
+                            float min_normal_z = -2.0f,
+                            bool cull_backfaces = false) const;
 
     // True when an axis-aligned box centred at `location` with half-size
     // `extent` overlaps a triangle that blocks that query. When `out` is
@@ -129,6 +139,11 @@ public:
     // Total triangle count (finalize() is implied by build()).
     size_t triangle_count() const { return triangles_.size(); }
 
+    // World-space bounds of every stored triangle (empty when there are none).
+    Vec3 bounds_min() const { return bmin_; }
+    Vec3 bounds_max() const { return bmax_; }
+    bool contains(const Vec3& p, float margin) const;
+
 private:
     struct Triangle {
         Vec3 a, b, c;
@@ -151,10 +166,14 @@ private:
     void build_bvh();
     uint32_t build_node(uint32_t start, uint32_t count);
     bool trace_node(uint32_t node, const Vec3& start, const Vec3& dir, const Vec3& extent,
-                    float max_time, float* best, CollisionHit* hit) const;
+                    float max_time, float* best, CollisionHit* hit,
+                    const Object* only_component, float min_normal_z,
+                    bool cull_backfaces) const;
     bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out) const;
 
     std::vector<Triangle> triangles_;
+    Vec3 bmin_{0, 0, 0};
+    Vec3 bmax_{0, 0, 0};
     std::vector<uint32_t> order_;
     std::vector<BvhNode> nodes_;
     CollisionStats stats_;
