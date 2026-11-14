@@ -238,9 +238,9 @@ The Vita has hardware decoders for ATRAC9 (`SceAudiodec` type `AT9` /
 encoder. Sony's `at9tool` is not installed and is not part of the public SDK,
 so ATRAC9 cannot be produced from this host. MP3 is possible but adds encoder
 delay and padding, which the short SFX and the looped ambience do not want.
-Vorbis has a CPU decoder (`libvorbisidec`/Tremor and `libvorbis` are in the
-VitaSDK); IMA ADPCM has no hardware decoder but costs a few operations per
-sample.
+Vorbis has CPU decoders (`libvorbisidec`/Tremor and `libvorbis` are in the
+VitaSDK; the runtime vendors public-domain `stb_vorbis`); IMA ADPCM has no
+hardware decoder but costs a few operations per sample.
 
 All sizes below are encoded file bytes measured by `amr_audio --convert` on
 the 976 waves; PCM is the decoded s16 size.
@@ -268,7 +268,7 @@ Reasons:
   Vorbis is 3.64 MB against 12.74 MB for IMA and 50.17 MB for PCM. A single
   Vorbis decoder is a good trade for the largest single saving. The encoder is
   FFmpeg's built-in Vorbis encoder (stereo only; the ten music waves are
-  already stereo). The decoder is `libvorbisidec` on the Vita.
+  already stereo). The runtime decodes it with the vendored `stb_vorbis`.
 - **ATRAC9: not usable.** The Vita decoder is hardware, but no encoder is
   available; the same is true of the rest of the official Sony codec set.
 
@@ -290,7 +290,7 @@ files/wNNNN.ogg      Vorbis, 44.1 kHz stereo
 The manifest is written by `src/core/audio_data.cpp`; the files are not in
 git (game data stays under `../amr-data/`).
 
-## The mixer the runtime needs
+## The mixer design
 
 The manifest is enough for a first mixer with no engine changes:
 
