@@ -247,7 +247,10 @@ streamed levels, 6 touch, 1 context action), 66 op activations (46 Matinee
 loops), 0 script errors, 527 actors, final
 `(34985.15, 1453.82, 116783.00)` at `Trigger_3`. `Engine.WorldInfo.GetLocalPlayerPawn`
 and `Engine.Pawn.IsAliveAndWell` make the cooked context checks pass (Alice's
-`Health` is the int 10000, not the float 100 of `Engine.Pawn`).
+`Health` is the int 10000, not the float 100 of `Engine.Pawn`). The checkpoint
+restore's deferred Doctor_Ins load fires its `LevelLoaded` at f56 and sends
+`SeqAct_ToggleHidden_0` input 0, hiding the door again; the route's own events
+still fire in order.
 
 ### What the cooked code returns early
 
