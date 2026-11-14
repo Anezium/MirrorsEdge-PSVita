@@ -1,0 +1,140 @@
+// Collision unit tests: synthetic triangles and boxes over the BVH and the
+// UE3-style line/box/point queries. The real level probe is amr_collision.
+#include <cmath>
+#include <cstdio>
+
+#include "core/collision.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+Vec3 v(float x, float y, float z) { return Vec3{x, y, z}; }
+
+}  // namespace
+
+TEST(collision_ray_hits_triangle) {
+    CollisionGeometry g;
+    g.add_triangle(v(-1, -1, 0), v(1, -1, 0), v(0, 1, 0));
+    g.finalize();
+    const CollisionHit h = g.line_trace(v(0, 0, 10), v(0, 0, -10));
+    CHECK(h.hit);
+    CHECK_NEAR(h.time, 0.5, 1e-4);
+    CHECK_NEAR(h.location.x, 0.0, 1e-4);
+    CHECK_NEAR(h.location.y, 0.0, 1e-4);
+    CHECK_NEAR(h.location.z, 0.0, 1e-4);
+    CHECK_NEAR(h.normal.z, 1.0, 1e-4);
+    CHECK(h.source == CollisionSource::Synthetic);
+}
+
+TEST(collision_ray_returns_nearest_triangle) {
+    CollisionGeometry g;
+    g.add_triangle(v(-10, -10, 0), v(10, -10, 0), v(0, 10, 0));
+    g.add_triangle(v(-10, -10, 5), v(10, -10, 5), v(0, 10, 5));
+    g.finalize();
+    const CollisionHit h = g.line_trace(v(0, 0, 10), v(0, 0, -10));
+    CHECK(h.hit);
+    CHECK_NEAR(h.location.z, 5.0, 1e-4);
+    CHECK_NEAR(h.time, 0.25, 1e-4);
+}
+
+TEST(collision_ray_misses_outside_triangle) {
+    CollisionGeometry g;
+    g.add_triangle(v(-1, -1, 0), v(1, -1, 0), v(0, 1, 0));
+    g.finalize();
+    CHECK(!g.line_trace(v(10, 10, 10), v(10, 10, -10)).hit);
+}
+
+TEST(collision_ray_stops_at_segment_end) {
+    CollisionGeometry g;
+    g.add_triangle(v(-1, -1, 0), v(1, -1, 0), v(0, 1, 0));
+    g.finalize();
+    CHECK(!g.line_trace(v(0, 0, 10), v(0, 0, 1)).hit);
+}
+
+TEST(collision_box_sweep_hits_triangle_surface) {
+    CollisionGeometry g;
+    g.add_triangle(v(-4, -4, 0), v(4, -4, 0), v(0, 4, 0));
+    g.finalize();
+    const CollisionHit h = g.line_trace(v(0, 0, 10), v(0, 0, -10), v(0.5f, 0.5f, 0.5f));
+    CHECK(h.hit);
+    // The box centre stops half an extent above the plane: z = 0.5.
+    CHECK_NEAR(h.location.z, 0.5, 1e-3);
+    CHECK_NEAR(h.normal.z, 1.0, 1e-4);
+}
+
+TEST(collision_box_sweep_side_hit) {
+    CollisionGeometry g;
+    // A vertical wall at x = 0 facing -X.
+    g.add_triangle(v(0, -4, 0), v(0, 4, 0), v(0, 0, 4));
+    g.finalize();
+    const CollisionHit h = g.line_trace(v(-10, 0, 1), v(10, 0, 1), v(0.5f, 0.5f, 0.5f));
+    CHECK(h.hit);
+    CHECK_NEAR(h.location.x, -0.5, 1e-3);
+    CHECK_NEAR(std::fabs(h.normal.x), 1.0, 1e-4);
+}
+
+TEST(collision_point_check_inside_and_outside) {
+    CollisionGeometry g;
+    g.add_triangle(v(-1, -1, 0), v(1, -1, 0), v(0, 1, 0));
+    g.finalize();
+    CHECK(g.point_check(v(0, 0, 0), v(0, 0, 0)));
+    CHECK(!g.point_check(v(0, 0, 2), v(0.1f, 0.1f, 0.1f)));
+    CHECK(g.point_check(v(0, 0, 0.05f), v(0.1f, 0.1f, 0.1f)));
+    CollisionHit h;
+    CHECK(g.point_check(v(0, 0, 0), v(0, 0, 0), &h));
+    CHECK(h.hit);
+    CHECK_NEAR(h.normal.z, 1.0, 1e-4);
+}
+
+TEST(collision_box_primitive) {
+    CollisionGeometry g;
+    g.add_box(v(0, 0, 0), v(1, 1, 1));
+    g.finalize();
+    CHECK_EQ(g.triangle_count(), size_t(12));
+    const CollisionHit h = g.line_trace(v(0, 0, 5), v(0, 0, -5));
+    CHECK(h.hit);
+    CHECK_NEAR(h.location.z, 1.0, 1e-4);
+    CHECK_NEAR(h.normal.z, 1.0, 1e-4);
+    CHECK(g.point_check(v(0.9f, 0.9f, 0.9f), v(0.2f, 0.2f, 0.2f)));
+    CHECK(!g.point_check(v(1.3f, 0.0f, 0.0f), v(0.1f, 0.1f, 0.1f)));
+}
+
+TEST(collision_flags_filter_zero_and_nonzero_extent) {
+    CollisionGeometry g;
+    g.add_triangle(v(-2, -2, 0), v(2, -2, 0), v(0, 2, 0), nullptr, nullptr,
+                   CollisionSource::Synthetic, true, false);
+    g.finalize();
+    CHECK(g.line_trace(v(0, 0, 10), v(0, 0, -10)).hit);
+    CHECK(!g.line_trace(v(0, 0, 10), v(0, 0, -10), v(0.2f, 0.2f, 0.2f)).hit);
+    CHECK(g.point_check(v(0, 0, 0), v(0, 0, 0)));
+    CHECK(!g.point_check(v(0, 0, 0), v(0.2f, 0.2f, 0.2f)));
+}
+
+TEST(collision_bvh_many_triangles) {
+    CollisionGeometry g;
+    for (int i = 0; i < 40; ++i) {
+        const float z = float(i) * 2.0f;
+        g.add_triangle(v(-5, -5, z), v(5, -5, z), v(0, 5, z));
+    }
+    g.finalize();
+    CHECK_EQ(g.triangle_count(), size_t(40));
+    const CollisionHit h = g.line_trace(v(0, 0, 100), v(0, 0, -1));
+    CHECK(h.hit);
+    CHECK_NEAR(h.location.z, 78.0, 1e-3);
+}
+
+TEST(collision_empty_world_misses) {
+    CollisionGeometry g;
+    g.finalize();
+    CHECK(!g.line_trace(v(0, 0, 10), v(0, 0, -10)).hit);
+    CHECK(!g.point_check(v(0, 0, 0), v(1, 1, 1)));
+}
+
+TEST(collision_degenerate_triangle_is_ignored) {
+    CollisionGeometry g;
+    g.add_triangle(v(0, 0, 0), v(1, 0, 0), v(2, 0, 0));
+    g.finalize();
+    CHECK_EQ(g.triangle_count(), size_t(0));
+}

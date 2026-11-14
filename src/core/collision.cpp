@@ -1,0 +1,1350 @@
+// Collision geometry: cooked level data -> world-space triangles -> BVH.
+//
+// Layouts implemented (package version 690, engine 6759, Xenon):
+//   UModel    : bounds 28 B, Vectors/Points bulk (12 B), Nodes bulk (64 B:
+//               FPlane, iVertPool, iSurf, iVertexIndex, component indices,
+//               iChild[3], iCollisionBound, iZone[2], NumVertices, NodeFlags,
+//               iLeaf[2]), one object ref, Surfs (60 B each), Verts bulk
+//               (16 B: pVertex, iSide, ShadowTexCoord). Vertex positions are
+//               Points[pVertex]; node polygons are fan triangulated.
+//   UPolys    : [NetIndex][tag list][Num][Max][ElementOwner] then FPoly:
+//               Base/Normal/TextureU/TextureV (16 B each), Vertices array,
+//               PolyFlags, Actor, ItemName, Material, iLink, iBrushPoly,
+//               ShadowMapScale, LightingChannels, LightmassSettings (36 B),
+//               RulesetVariation (8 B) -> 132 + 12*NumVertices bytes.
+//   StaticMesh: FBoxSphereBounds, BodySetup, kDOP nodes bulk, kDOP triangles
+//               bulk (4 x int16: i0,i1,i2, material), InternalVersion, LODs.
+//               LOD0: bulk data header, sections, VertexStream (12 B positions)
+//               and UV stream. The kDOP triangle indices address LOD0 positions.
+//   KAggregateGeom (from RB_BodySetup, via the instance layer): ConvexElems
+//               (VertexData + FaceTriData), BoxElems, SphereElems, SphylElems.
+//
+// All triangle vertices are transformed to world space at build time; the
+// query code never touches packages.
+#include "collision.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "linker.h"
+#include "names.h"
+#include "package.h"
+#include "props.h"
+#include "stream.h"
+#include "ue_math.h"
+
+namespace amr {
+namespace {
+
+constexpr float kEpsilon = 1e-6f;
+constexpr uint64_t kRfHasStack = 0x0200000000000000ull;
+
+inline Vec3 v3(float x, float y, float z) { return Vec3{x, y, z}; }
+inline Vec3 add(const Vec3& a, const Vec3& b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
+inline Vec3 sub(const Vec3& a, const Vec3& b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
+inline Vec3 mul(const Vec3& a, float s) { return v3(a.x * s, a.y * s, a.z * s); }
+inline float dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline Vec3 cross(const Vec3& a, const Vec3& b) {
+    return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
+inline float length(const Vec3& a) { return std::sqrt(dot(a, a)); }
+inline Vec3 normalize(const Vec3& a) {
+    const float l = length(a);
+    return l > 1e-20f ? mul(a, 1.0f / l) : v3(0, 0, 0);
+}
+inline float max3(float a, float b, float c) { return std::max(a, std::max(b, c)); }
+inline float min3(float a, float b, float c) { return std::min(a, std::min(b, c)); }
+
+// ---------------------------------------------------------------------------
+// Big-endian readers over an export body
+// ---------------------------------------------------------------------------
+bool in_range(size_t pos, size_t need, size_t size) { return pos <= size && need <= size - pos; }
+
+uint32_t be32(const uint8_t* p) {
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
+int32_t bei32(const uint8_t* p) { return int32_t(be32(p)); }
+float bef32(const uint8_t* p) {
+    uint32_t u = be32(p);
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+Vec3 bevec(const uint8_t* p) { return v3(bef32(p), bef32(p + 4), bef32(p + 8)); }
+
+// ---------------------------------------------------------------------------
+// Tagged property list
+// ---------------------------------------------------------------------------
+struct RawTag {
+    Name name;
+    Name type;
+    int32_t size = 0;
+    int32_t index = 0;
+    Name struct_name;
+    size_t value = 0;   // offset in the body
+    bool bool_value = false;
+    bool has_bool = false;
+    bool has_enum = false;
+};
+
+struct BodyTags {
+    const uint8_t* data = nullptr;
+    size_t size = 0;
+    size_t start = 0;   // first tag byte
+    size_t end = 0;     // first native byte after the None terminator
+    std::vector<RawTag> tags;
+    bool ok = false;
+
+    const RawTag* find(const char* n) const {
+        const Name want = names().make(n);
+        for (const RawTag& t : tags)
+            if (t.name == want) return &t;
+        return nullptr;
+    }
+};
+
+bool known_tag_type(const Name& t) {
+    static const char* const kTypes[] = {
+        "ByteProperty", "IntProperty", "BoolProperty", "FloatProperty", "ObjectProperty",
+        "ClassProperty", "ComponentProperty", "NameProperty", "StrProperty", "StructProperty",
+        "ArrayProperty", "MapProperty", "DelegateProperty", "InterfaceProperty"};
+    for (const char* s : kTypes)
+        if (t == names().make(s)) return true;
+    return false;
+}
+
+bool parse_tags_at(const Package& pkg, const uint8_t* data, size_t size, size_t start,
+                   std::vector<RawTag>* tags, size_t* end) {
+    tags->clear();
+    Reader r(data, size, true);
+    if (start > size) return false;
+    r.seek(start);
+    bool terminated = false;
+    for (int guard = 0; guard < 65536; ++guard) {
+        if (!r.ok()) return false;
+        const Name name = pkg.read_name(r);
+        if (!r.ok()) return false;
+        if (name.none() && name.number == 0) {
+            terminated = true;
+            *end = r.pos();
+            break;
+        }
+        const Name type = pkg.read_name(r);
+        if (!r.ok()) return false;
+        if (!known_tag_type(type)) return false;
+        const int32_t tsize = r.i32();
+        const int32_t index = r.i32();
+        if (!r.ok()) return false;
+        RawTag t;
+        t.name = name;
+        t.type = type;
+        t.size = tsize;
+        t.index = index;
+        if (type == names().make("StructProperty")) {
+            t.struct_name = pkg.read_name(r);
+            if (!r.ok()) return false;
+        } else if (type == names().make("BoolProperty")) {
+            t.bool_value = r.u8() != 0;
+            t.has_bool = true;
+            if (!r.ok()) return false;
+        } else if (type == names().make("ByteProperty")) {
+            t.struct_name = pkg.read_name(r);  // enum name; unused here
+            t.has_enum = true;
+            if (!r.ok()) return false;
+        }
+        t.value = r.pos();
+        if (tsize < 0 || !in_range(t.value, size_t(tsize), size)) return false;
+        if (!r.ok()) return false;
+        tags->push_back(t);
+        r.skip(size_t(tsize));
+        if (!r.ok()) return false;
+    }
+    return terminated;
+}
+
+// Finds the tagged list of an instance export: after the optional state frame
+// and the NetIndex, allowing the 4/8/12/16-byte template record of subobjects.
+bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owner,
+                     BodyTags* out) {
+    const auto& ex = pkg.exports()[export_index];
+    Reader r = pkg.export_reader(export_index);
+    if (!r.ok() || r.size() == 0 || r.loaded() < r.size()) return false;
+    size_t base = 0;
+    if (ex.object_flags & kRfHasStack) {
+        r.i32();  // Node
+        r.i32();  // StateNode
+        r.u64();  // ProbeMask
+        r.u16();  // LatentAction
+        const int32_t n = r.i32();
+        if (!r.ok() || n < 0 || n > 4096) return false;
+        r.skip(size_t(n) * 12);
+        if (!r.ok()) return false;
+        if (r.size() >= 4) {
+            // Node was read before the skip; re-read the first word to test it.
+        }
+        // The Offset field follows the stack only when Node != 0. The first
+        // word was consumed above, so read it from the body instead.
+        const int32_t node = bei32(r.data());
+        if (node != 0) r.skip(4);
+    }
+    r.i32();  // NetIndex
+    if (!r.ok()) return false;
+    base = r.pos();
+
+    const bool subobject = ex.outer > 0;
+    size_t best_end = 0;
+    size_t best_start = base;
+    size_t best_score = 0;
+    std::vector<RawTag> best_tags;
+    const size_t offsets[] = {0, 4, 8, 12, 16};
+    const size_t count = subobject ? 5 : 1;
+    for (size_t k = 0; k < count; ++k) {
+        const size_t start = base + offsets[k];
+        if (start > r.size()) continue;
+        std::vector<RawTag> tags;
+        size_t end = 0;
+        if (!parse_tags_at(pkg, r.data(), r.size(), start, &tags, &end)) continue;
+        (void)owner;
+        // A template record can leave a short bogus list before the real one;
+        // prefer the list that reaches furthest while ending on None.
+        const size_t score = tags.size() + (end > start ? 1 : 0);
+        if (score > best_score) {
+            best_score = score;
+            best_end = end;
+            best_start = start;
+            best_tags = std::move(tags);
+        }
+    }
+    if (best_score == 0) return false;
+    out->data = r.data();
+    out->size = r.size();
+    out->start = best_start;
+    out->end = best_end;
+    out->tags = std::move(best_tags);
+    out->ok = true;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Instance property helpers (the instancer has applied class defaults)
+// ---------------------------------------------------------------------------
+Property* find_prop(Object* o, const char* name) {
+    if (!o || !o->cls) return nullptr;
+    return o->cls->find_prop(names().make(name));
+}
+
+bool prop_bool(Object* o, const char* name, bool def) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Bool || !o->props) return def;
+    return bool_get(p, o->props + p->offset);
+}
+
+float prop_float(Object* o, const char* name, float def) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Float || !o->props) return def;
+    float v;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+Vec3 prop_vec(Object* o, const char* name, const Vec3& def) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Struct || p->size() < 12 || !o->props) return def;
+    const uint8_t* v = o->props + p->offset;
+    return v3(*(const float*)v, *(const float*)(v + 4), *(const float*)(v + 8));
+}
+
+Rot3 prop_rot(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    Rot3 r{0, 0, 0};
+    if (!p || p->pk != PropKind::Struct || p->size() < 12 || !o->props) return r;
+    const uint8_t* v = o->props + p->offset;
+    std::memcpy(&r.pitch, v, 4);
+    std::memcpy(&r.yaw, v + 4, 4);
+    std::memcpy(&r.roll, v + 8, 4);
+    return r;
+}
+
+Object* prop_object(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || (p->pk != PropKind::Object && p->pk != PropKind::Component) || !o->props)
+        return nullptr;
+    Object* v = nullptr;
+    std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+
+ScriptArray* prop_array(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Array || !o->props) return nullptr;
+    return reinterpret_cast<ScriptArray*>(o->props + p->offset);
+}
+
+bool class_named(const Object* o, const char* name) {
+    if (!o || !o->cls) return false;
+    const Name want = names().make(name);
+    for (const Class* c = o->cls; c; c = c->super_class())
+        if (c->name == want) return true;
+    return false;
+}
+
+bool is_in_levels(const Object* o, const std::unordered_set<std::string>& levels) {
+    return o && o->package && levels.count(o->package->name()) != 0;
+}
+
+// Actor transform = DrawScale * DrawScale3D * rotation, then translation.
+struct InstanceTransform {
+    float m[16];
+    Vec3 scale{1, 1, 1};
+
+    InstanceTransform() {
+        std::memset(m, 0, sizeof m);
+        m[0] = m[5] = m[10] = m[15] = 1.0f;
+    }
+};
+
+InstanceTransform actor_transform(Object* actor) {
+    InstanceTransform t;
+    if (!actor) return t;
+    const Vec3 loc = prop_vec(actor, "Location", v3(0, 0, 0));
+    const Rot3 rot = prop_rot(actor, "Rotation");
+    const float ds = prop_float(actor, "DrawScale", 1.0f);
+    const Vec3 ds3 = prop_vec(actor, "DrawScale3D", v3(1, 1, 1));
+    t.scale = v3(ds * ds3.x, ds * ds3.y, ds * ds3.z);
+    float x[3], y[3], z[3];
+    rot_axes(rot.pitch, rot.yaw, rot.roll, x, y, z);
+    t.m[0] = x[0]; t.m[1] = x[1]; t.m[2] = x[2]; t.m[3] = 0;
+    t.m[4] = y[0]; t.m[5] = y[1]; t.m[6] = y[2]; t.m[7] = 0;
+    t.m[8] = z[0]; t.m[9] = z[1]; t.m[10] = z[2]; t.m[11] = 0;
+    t.m[12] = loc.x; t.m[13] = loc.y; t.m[14] = loc.z; t.m[15] = 1;
+    return t;
+}
+
+void transform_point(const float* m, const Vec3& scale, const Vec3& p, Vec3* out) {
+    const float x = p.x * scale.x, y = p.y * scale.y, z = p.z * scale.z;
+    out->x = x * m[0] + y * m[4] + z * m[8] + m[12];
+    out->y = x * m[1] + y * m[5] + z * m[9] + m[13];
+    out->z = x * m[2] + y * m[6] + z * m[10] + m[14];
+}
+
+// ---------------------------------------------------------------------------
+// Bulk array: [ElementSize][Count][bytes]
+// ---------------------------------------------------------------------------
+struct Bulk {
+    int32_t elem_size = 0;
+    int32_t count = 0;
+    size_t data = 0;
+    size_t end = 0;
+};
+
+bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
+    if (!in_range(pos, 8, n)) return false;
+    b->elem_size = bei32(d + pos);
+    b->count = bei32(d + pos + 4);
+    b->data = pos + 8;
+    if (b->elem_size <= 0 || b->count < 0) return false;
+    const uint64_t bytes = uint64_t(b->elem_size) * uint64_t(b->count);
+    if (bytes > n || b->data > n || bytes > size_t(n - b->data)) return false;
+    b->end = b->data + size_t(bytes);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Collision source parsing
+// ---------------------------------------------------------------------------
+struct MeshData {
+    bool parsed = false;
+    bool ok = false;
+    std::vector<Vec3> verts;      // LOD0 positions addressed by kDOP triangles
+    std::vector<Vec3> prim_verts; // BodySetup primitive vertices
+    struct PrimTri {
+        int32_t a = 0, b = 0, c = 0;
+        CollisionSource source = CollisionSource::StaticMesh;
+    };
+    std::vector<PrimTri> tris;   // kDOP, indices into verts
+    std::vector<PrimTri> prims;  // convex/box/sphere, indices into prim_verts
+    Object* body_setup = nullptr;
+    size_t boxes = 0, spheres = 0, sphyls = 0, convex_hulls = 0;
+};
+
+// Reads a UStaticMesh body and keeps the kDOP triangles, LOD0 positions and
+// the simple-collision primitives.
+bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out) {
+    if (!mesh || !mesh->package || mesh->export_index < 0) return false;
+    Package& pkg = *mesh->package;
+    BodyTags tags;
+    if (!parse_body_tags(pkg, size_t(mesh->export_index), mesh, &tags)) return false;
+    const uint8_t* d = tags.data;
+    const size_t n = tags.size;
+    size_t p = tags.end;
+    if (!in_range(p, 28, n)) return false;
+    p += 28;  // FBoxSphereBounds
+    if (!in_range(p, 4, n)) return false;
+    const int32_t body_idx = bei32(d + p);
+    p += 4;
+    out->body_setup = lk.resolve(&pkg, body_idx);
+
+    Bulk kdop_nodes, kdop_tris;
+    if (!read_bulk(d, n, p, &kdop_nodes)) return false;
+    p = kdop_nodes.end;
+    if (!read_bulk(d, n, p, &kdop_tris)) return false;
+    p = kdop_tris.end;
+    if (!in_range(p, 8, n)) return false;
+    const int32_t internal_version = bei32(d + p);  // 18 in this build
+    p += 4;
+    const int32_t lod_count = bei32(d + p);
+    p += 4;
+    (void)internal_version;
+    if (lod_count < 1) return false;
+
+    // LOD0 begins with FByteBulkData, then sections and the vertex stream.
+    if (!in_range(p, 16, n)) return false;
+    const int32_t bulk_size = bei32(d + p + 8);
+    const int32_t bulk_offset = bei32(d + p + 12);
+    p += 16;
+    if (bulk_size > 0 && size_t(bulk_offset) == p) {
+        if (!in_range(p, size_t(bulk_size), n)) return false;
+        p += size_t(bulk_size);
+    }
+    if (!in_range(p, 4, n)) return false;
+    const int32_t section_count = bei32(d + p);
+    p += 4;
+    if (section_count < 0 || section_count > 4096) return false;
+    for (int32_t s = 0; s < section_count; ++s) {
+        if (!in_range(p, 9 * 4, n)) return false;
+        p += 9 * 4;
+        if (!in_range(p, 4, n)) return false;
+        const int32_t f30 = bei32(d + p);
+        p += 4;
+        if (f30 < 0 || size_t(f30) * 8 > n - p) return false;
+        p += size_t(f30) * 8;
+        if (!in_range(p, 1, n)) return false;
+        p += 1;  // ArVer >= 618 platform data flag
+    }
+    if (!in_range(p, 8, n)) return false;
+    p += 8;  // VertexSize, NumVerts
+    Bulk verts;
+    if (!read_bulk(d, n, p, &verts)) return false;
+    if (verts.elem_size < 12) return false;
+    out->verts.reserve(size_t(verts.count));
+    for (int32_t i = 0; i < verts.count; ++i) {
+        const uint8_t* v = d + verts.data + size_t(i) * size_t(verts.elem_size);
+        out->verts.push_back(bevec(v));
+    }
+
+    // kDOP triangles are 4 x int16; indices address the LOD0 vertex stream.
+    const int32_t kdop_elem = kdop_tris.elem_size;
+    const int32_t kdop_count = kdop_tris.count;
+    if (kdop_elem >= 8) {
+        out->tris.reserve(size_t(kdop_count));
+        for (int32_t i = 0; i < kdop_count; ++i) {
+            const uint8_t* t = d + kdop_tris.data + size_t(i) * size_t(kdop_elem);
+            const int16_t a = int16_t((uint16_t(t[0]) << 8) | t[1]);
+            const int16_t b = int16_t((uint16_t(t[2]) << 8) | t[3]);
+            const int16_t c = int16_t((uint16_t(t[4]) << 8) | t[5]);
+            if (a < 0 || b < 0 || c < 0) continue;
+            if (size_t(a) >= out->verts.size() || size_t(b) >= out->verts.size() ||
+                size_t(c) >= out->verts.size())
+                continue;
+            MeshData::PrimTri tri;
+            tri.a = a; tri.b = b; tri.c = c;
+            tri.source = CollisionSource::StaticMesh;
+            out->tris.push_back(tri);
+        }
+    }
+
+    // Simple collision: KAggregateGeom lives on RB_BodySetup and the instancer
+    // has already decoded its struct binary into property storage.
+    if (out->body_setup && out->body_setup->props && out->body_setup->cls) {
+        Property* agg = find_prop(out->body_setup, "AggGeom");
+        Struct* agg_struct = agg ? prop_struct_type(agg) : nullptr;
+        if (agg && agg_struct) {
+            uint8_t* agg_data = out->body_setup->props + agg->offset;
+            auto array_of = [&](const char* name) -> ScriptArray* {
+                for (Property* q : agg_struct->all_props)
+                    if (q->name == names().make(name) && q->pk == PropKind::Array)
+                        return reinterpret_cast<ScriptArray*>(agg_data + q->offset);
+                return nullptr;
+            };
+            auto element_struct = [&](const char* name) -> Struct* {
+                for (Property* q : agg_struct->all_props)
+                    if (q->name == names().make(name) && q->pk == PropKind::Array) {
+                        Property* inner = prop_inner(q);
+                        return inner ? prop_struct_type(inner) : nullptr;
+                    }
+                return nullptr;
+            };
+            auto array_prop = [&](Struct* es, const char* name) -> Property* {
+                if (!es) return nullptr;
+                for (Property* q : es->all_props)
+                    if (q->name == names().make(name) && q->pk == PropKind::Array) return q;
+                return nullptr;
+            };
+            ScriptArray* convex = array_of("ConvexElems");
+            Property* convex_inner = nullptr;
+            Struct* convex_struct = nullptr;
+            for (Property* q : agg_struct->all_props)
+                if (q->name == names().make("ConvexElems") && q->pk == PropKind::Array) {
+                    convex_inner = prop_inner(q);
+                    convex_struct = convex_inner ? prop_struct_type(convex_inner) : nullptr;
+                }
+            if (convex && convex_struct && convex_inner && convex->data) {
+                const int32_t stride = convex_inner->elem_size;
+                for (int32_t i = 0; i < convex->num && stride > 0; ++i) {
+                    uint8_t* e = reinterpret_cast<uint8_t*>(convex->data) + size_t(i) * size_t(stride);
+                    Property* vp = array_prop(convex_struct, "VertexData");
+                    Property* fp = array_prop(convex_struct, "FaceTriData");
+                    if (!vp || !fp) break;
+                    auto* va = reinterpret_cast<ScriptArray*>(e + vp->offset);
+                    auto* fa = reinterpret_cast<ScriptArray*>(e + fp->offset);
+                    if (!va->data || !fa->data || va->num <= 0 || fa->num < 3) continue;
+                    Property* vi = prop_inner(vp);
+                    Property* fi = prop_inner(fp);
+                    const int32_t vs = vi ? vi->elem_size : 12;
+                    const int32_t fs = fi ? fi->elem_size : 4;
+                    if (vs < 12 || fs != 4) continue;
+                    out->convex_hulls++;
+                    const int32_t vbase = int32_t(out->prim_verts.size());
+                    const uint8_t* vdata = reinterpret_cast<const uint8_t*>(va->data);
+                    for (int32_t k = 0; k < va->num; ++k) {
+                        float f[3] = {0, 0, 0};
+                        std::memcpy(f, vdata + size_t(k) * size_t(vs), sizeof f);
+                        out->prim_verts.push_back(v3(f[0], f[1], f[2]));
+                    }
+                    for (int32_t k = 0; k + 2 < fa->num; k += 3) {
+                        const int32_t ia = *reinterpret_cast<const int32_t*>(
+                            reinterpret_cast<uint8_t*>(fa->data) + size_t(k) * size_t(fs));
+                        const int32_t ib = *reinterpret_cast<const int32_t*>(
+                            reinterpret_cast<uint8_t*>(fa->data) + size_t(k + 1) * size_t(fs));
+                        const int32_t ic = *reinterpret_cast<const int32_t*>(
+                            reinterpret_cast<uint8_t*>(fa->data) + size_t(k + 2) * size_t(fs));
+                        if (ia < 0 || ib < 0 || ic < 0 || ia >= va->num || ib >= va->num ||
+                            ic >= va->num)
+                            continue;
+                        MeshData::PrimTri t;
+                        t.a = vbase + ia; t.b = vbase + ib; t.c = vbase + ic;
+                        t.source = CollisionSource::Convex;
+                        out->prims.push_back(t);
+                    }
+                }
+            }
+            // BoxElems: TM matrix, X/Y/Z side lengths.
+            ScriptArray* boxes = array_of("BoxElems");
+            Struct* box_struct = element_struct("BoxElems");
+            Property* box_inner = nullptr;
+            for (Property* q : agg_struct->all_props)
+                if (q->name == names().make("BoxElems") && q->pk == PropKind::Array)
+                    box_inner = prop_inner(q);
+            if (boxes && box_struct && box_inner && boxes->data && box_inner->elem_size > 0) {
+                const int32_t stride = box_inner->elem_size;
+                for (int32_t i = 0; i < boxes->num; ++i) {
+                    uint8_t* e = reinterpret_cast<uint8_t*>(boxes->data) +
+                                 size_t(i) * size_t(stride);
+                    Property* tm = nullptr;
+                    Property* px = nullptr;
+                    Property* py = nullptr;
+                    Property* pz = nullptr;
+                    for (Property* q : box_struct->all_props) {
+                        if (q->name == names().make("TM")) tm = q;
+                        else if (q->name == names().make("X")) px = q;
+                        else if (q->name == names().make("Y")) py = q;
+                        else if (q->name == names().make("Z")) pz = q;
+                    }
+                    if (!tm || !px || !py || !pz) continue;
+                    float x, y, z;
+                    std::memcpy(&x, e + px->offset, 4);
+                    std::memcpy(&y, e + py->offset, 4);
+                    std::memcpy(&z, e + pz->offset, 4);
+                    const float* m = reinterpret_cast<const float*>(e + tm->offset);
+                    const Vec3 center = v3(m[12], m[13], m[14]);
+                    const Vec3 half = v3(std::fabs(x) * 0.5f, std::fabs(y) * 0.5f,
+                                         std::fabs(z) * 0.5f);
+                    // Box vertices are emitted as mesh-local triangles; the
+                    // caller applies the instance transform. Encode them by
+                    // appending to a temporary primitive list with the box
+                    // transform baked in.
+                    const Vec3 axes[3] = {v3(m[0], m[1], m[2]), v3(m[4], m[5], m[6]),
+                                          v3(m[8], m[9], m[10])};
+                    Vec3 corner[8];
+                    for (int c = 0; c < 8; ++c) {
+                        const float sx = (c & 1) ? 1.0f : -1.0f;
+                        const float sy = (c & 2) ? 1.0f : -1.0f;
+                        const float sz = (c & 4) ? 1.0f : -1.0f;
+                        corner[c] = add(center, add(add(mul(axes[0], sx * half.x),
+                                                        mul(axes[1], sy * half.y)),
+                                                    mul(axes[2], sz * half.z)));
+                    }
+                    const int faces[12][3] = {{0,2,1},{0,3,2},{4,5,6},{4,6,7},{0,1,5},{0,5,4},
+                                              {3,7,6},{3,6,2},{0,4,7},{0,7,3},{1,2,6},{1,6,5}};
+                    const int32_t base = int32_t(out->prim_verts.size());
+                    for (int c = 0; c < 8; ++c) out->prim_verts.push_back(corner[c]);
+                    for (const auto& f : faces) {
+                        MeshData::PrimTri t;
+                        t.a = base + f[0]; t.b = base + f[1]; t.c = base + f[2];
+                        t.source = CollisionSource::Box;
+                        out->prims.push_back(t);
+                    }
+                    out->boxes++;
+                }
+            }
+            ScriptArray* spheres = array_of("SphereElems");
+            Struct* sphere_struct = element_struct("SphereElems");
+            Property* sphere_inner = nullptr;
+            for (Property* q : agg_struct->all_props)
+                if (q->name == names().make("SphereElems") && q->pk == PropKind::Array)
+                    sphere_inner = prop_inner(q);
+            if (spheres && sphere_struct && sphere_inner && spheres->data &&
+                sphere_inner->elem_size > 0) {
+                const int32_t stride = sphere_inner->elem_size;
+                for (int32_t i = 0; i < spheres->num; ++i) {
+                    uint8_t* e = reinterpret_cast<uint8_t*>(spheres->data) +
+                                 size_t(i) * size_t(stride);
+                    Property* tm = nullptr;
+                    Property* pr = nullptr;
+                    for (Property* q : sphere_struct->all_props) {
+                        if (q->name == names().make("TM")) tm = q;
+                        else if (q->name == names().make("Radius") ||
+                                 q->name == names().make("SphereRadius") ||
+                                 q->name == names().make("SphereRadius")) pr = q;
+                    }
+                    if (!tm || !pr) continue;
+                    float radius;
+                    std::memcpy(&radius, e + pr->offset, 4);
+                    const float* m = reinterpret_cast<const float*>(e + tm->offset);
+                    const Vec3 center = v3(m[12], m[13], m[14]);
+                    const Vec3 axes[3] = {v3(m[0], m[1], m[2]), v3(m[4], m[5], m[6]),
+                                          v3(m[8], m[9], m[10])};
+                    const Vec3 dirs[6] = {mul(axes[0], radius), mul(axes[0], -radius),
+                                          mul(axes[1], radius), mul(axes[1], -radius),
+                                          mul(axes[2], radius), mul(axes[2], -radius)};
+                    const int32_t base = int32_t(out->prim_verts.size());
+                    for (const Vec3& dir : dirs) out->prim_verts.push_back(add(center, dir));
+                    const int faces[8][3] = {{0,2,4},{2,1,4},{1,3,4},{3,0,4},
+                                             {2,0,5},{1,2,5},{3,1,5},{0,3,5}};
+                    for (const auto& f : faces) {
+                        MeshData::PrimTri t;
+                        t.a = base + f[0]; t.b = base + f[1]; t.c = base + f[2];
+                        t.source = CollisionSource::Sphere;
+                        out->prims.push_back(t);
+                    }
+                    out->spheres++;
+                }
+            }
+            if (ScriptArray* sphyls = array_of("SphylElems")) out->sphyls = size_t(sphyls->num);
+        }
+    }
+    out->ok = true;
+    return true;
+}
+
+bool parse_polys(Linker& lk, Object* polys, Object* actor, CollisionGeometry* geom,
+                 CollisionStats* stats, size_t* bad) {
+    if (!polys || !polys->package || polys->export_index < 0) return false;
+    Package& pkg = *polys->package;
+    BodyTags tags;
+    if (!parse_body_tags(pkg, size_t(polys->export_index), polys, &tags)) {
+        ++*bad;
+        return false;
+    }
+    const uint8_t* d = tags.data;
+    const size_t n = tags.size;
+    size_t p = tags.end;
+    if (!in_range(p, 12, n)) return false;
+    const int32_t count = bei32(d + p);
+    p += 12;  // Num, Max, ElementOwner
+    if (count < 0 || count > 100000) return false;
+    const InstanceTransform tr = actor_transform(actor);
+    size_t added = 0;
+    for (int32_t i = 0; i < count; ++i) {
+        if (!in_range(p, 48 + 4, n)) break;
+        const size_t poly_start = p;
+        const Vec3 normal = bevec(d + poly_start + 12);
+        p += 48;  // Base, Normal, TextureU, TextureV
+        const int32_t nv = bei32(d + p);
+        p += 4;
+        if (nv < 3 || nv > 4096 || !in_range(p, size_t(nv) * 12, n)) break;
+        const uint8_t* verts = d + p;
+        p += size_t(nv) * 12;
+        if (!in_range(p, 4, n)) break;
+        const uint32_t flags = be32(d + p);  // PolyFlags
+        p += 80;  // flags/actor/item/material/link/brush/shadow/light/ruleset tail
+        if (p > n) break;
+        // PolyFlags PF_Invisible/PF_Hidden do not remove collision: brushes in
+        // this level are intentionally invisible blocker volumes.
+        (void)flags;
+        std::vector<Vec3> world;
+        world.reserve(size_t(nv));
+        for (int32_t k = 0; k < nv; ++k) {
+            Vec3 w;
+            transform_point(tr.m, tr.scale, bevec(verts + size_t(k) * 12), &w);
+            world.push_back(w);
+        }
+        const Vec3 wn = normalize(v3(normal.x * tr.m[0] + normal.y * tr.m[4] + normal.z * tr.m[8],
+                                     normal.x * tr.m[1] + normal.y * tr.m[5] + normal.z * tr.m[9],
+                                     normal.x * tr.m[2] + normal.y * tr.m[6] + normal.z * tr.m[10]));
+        for (int32_t k = 1; k + 1 < nv; ++k) {
+            Vec3 a = world[0], b = world[size_t(k)], c = world[size_t(k + 1)];
+            Vec3 nrm = normalize(cross(sub(b, a), sub(c, a)));
+            if (dot(nrm, wn) < 0) std::swap(b, c);
+            geom->add_triangle(a, b, c, actor, nullptr, CollisionSource::Brush, true, true);
+            ++added;
+        }
+    }
+    stats->brush_triangles += added;
+    return true;
+}
+
+bool parse_bsp(Linker& lk, Object* model, CollisionGeometry* geom, CollisionStats* stats,
+               size_t* bad) {
+    (void)lk;
+    if (!model || !model->package || model->export_index < 0) return false;
+    Package& pkg = *model->package;
+    BodyTags tags;
+    if (!parse_body_tags(pkg, size_t(model->export_index), model, &tags)) {
+        ++*bad;
+        return false;
+    }
+    const uint8_t* d = tags.data;
+    const size_t n = tags.size;
+    size_t p = tags.end;
+    if (!in_range(p, 28, n)) return false;
+    p += 28;  // FBoxSphereBounds
+    Bulk vectors, points, nodes;
+    if (!read_bulk(d, n, p, &vectors)) return false;
+    p = vectors.end;
+    if (!read_bulk(d, n, p, &points)) return false;
+    p = points.end;
+    if (!read_bulk(d, n, p, &nodes)) return false;
+    p = nodes.end;
+    if (nodes.elem_size != 64 || points.elem_size != 12) {
+        ++*bad;
+        return false;
+    }
+    // UModel::Serialize: Vectors, Points, Nodes, then one object ref (the
+    // model's Polys pointer; self in the persistent level), Surfs, Verts.
+    if (!in_range(p, 4, n)) return false;
+    p += 4;
+    if (!in_range(p, 4, n)) return false;
+    const int32_t surf_count = bei32(d + p);
+    p += 4;
+    if (surf_count < 0 || size_t(surf_count) * 60 > n - p) return false;
+    p += size_t(surf_count) * 60;
+    Bulk verts;
+    if (!read_bulk(d, n, p, &verts)) return false;
+    if (verts.elem_size < 8) return false;
+
+    std::vector<Vec3> pts;
+    pts.reserve(size_t(points.count));
+    for (int32_t i = 0; i < points.count; ++i)
+        pts.push_back(bevec(d + points.data + size_t(i) * size_t(points.elem_size)));
+
+    size_t added = 0;
+    for (int32_t i = 0; i < nodes.count; ++i) {
+        const uint8_t* node = d + nodes.data + size_t(i) * 64;
+        const Vec3 plane = bevec(node);
+        const int32_t iVertPool = bei32(node + 16);
+        const int32_t num_vertices = node[54];
+        if (num_vertices < 3) continue;
+        if (iVertPool < 0 || size_t(iVertPool) + size_t(num_vertices) > size_t(verts.count))
+            continue;
+        std::vector<Vec3> poly;
+        poly.reserve(size_t(num_vertices));
+        bool valid = true;
+        for (int32_t k = 0; k < num_vertices; ++k) {
+            const uint8_t* v = d + verts.data + size_t(iVertPool + k) * size_t(verts.elem_size);
+            const int32_t pv = bei32(v);
+            if (pv < 0 || size_t(pv) >= pts.size()) {
+                valid = false;
+                break;
+            }
+            poly.push_back(pts[size_t(pv)]);
+        }
+        if (!valid) continue;
+        for (size_t k = 1; k + 1 < poly.size(); ++k) {
+            Vec3 a = poly[0], b = poly[k], c = poly[k + 1];
+            Vec3 nrm = normalize(cross(sub(b, a), sub(c, a)));
+            if (dot(nrm, plane) < 0) std::swap(b, c);
+            geom->add_triangle(a, b, c, model->outer, nullptr, CollisionSource::Bsp, true, true);
+            ++added;
+        }
+    }
+    stats->bsp_triangles += added;
+    ++stats->bsp_models;
+    return true;
+}
+
+}  // namespace
+
+const char* collision_source_name(CollisionSource s) {
+    switch (s) {
+    case CollisionSource::Bsp: return "bsp";
+    case CollisionSource::Brush: return "brush";
+    case CollisionSource::StaticMesh: return "mesh";
+    case CollisionSource::Convex: return "convex";
+    case CollisionSource::Box: return "box";
+    case CollisionSource::Sphere: return "sphere";
+    case CollisionSource::Synthetic: return "synthetic";
+    default: return "none";
+    }
+}
+
+void collision_rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], float y[3],
+                        float z[3]) {
+    rot_axes(pitch, yaw, roll, x, y, z);
+}
+
+CollisionGeometry::CollisionGeometry() = default;
+CollisionGeometry::~CollisionGeometry() = default;
+
+void CollisionGeometry::clear() {
+    triangles_.clear();
+    order_.clear();
+    nodes_.clear();
+    stats_ = CollisionStats{};
+    notes_.clear();
+}
+
+void CollisionGeometry::add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor,
+                                     Object* component, CollisionSource source, bool blocks_ray,
+                                     bool blocks_box) {
+    const Vec3 ab = sub(b, a), ac = sub(c, a);
+    const Vec3 nrm = normalize(cross(ab, ac));
+    if (length(nrm) < 0.5f) return;  // degenerate
+    if (!std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(a.z) ||
+        !std::isfinite(b.x) || !std::isfinite(b.y) || !std::isfinite(b.z) ||
+        !std::isfinite(c.x) || !std::isfinite(c.y) || !std::isfinite(c.z) ||
+        !std::isfinite(nrm.x) || !std::isfinite(nrm.y) || !std::isfinite(nrm.z))
+        return;
+    Triangle t;
+    t.a = a; t.b = b; t.c = c;
+    t.normal = nrm;
+    t.bmin = v3(min3(a.x, b.x, c.x), min3(a.y, b.y, c.y), min3(a.z, b.z, c.z));
+    t.bmax = v3(max3(a.x, b.x, c.x), max3(a.y, b.y, c.y), max3(a.z, b.z, c.z));
+    t.actor = actor;
+    t.component = component;
+    t.source = uint8_t(source);
+    t.blocks = uint8_t((blocks_ray ? 1 : 0) | (blocks_box ? 2 : 0));
+    if (!t.blocks) return;
+    triangles_.push_back(t);
+}
+
+void CollisionGeometry::add_box(const Vec3& center, const Vec3& half_extents, Object* actor,
+                                Object* component, CollisionSource source, bool blocks_ray,
+                                bool blocks_box) {
+    const Vec3 lo = sub(center, half_extents);
+    const Vec3 hi = add(center, half_extents);
+    const Vec3 c[8] = {
+        v3(lo.x, lo.y, lo.z), v3(hi.x, lo.y, lo.z), v3(hi.x, hi.y, lo.z), v3(lo.x, hi.y, lo.z),
+        v3(lo.x, lo.y, hi.z), v3(hi.x, lo.y, hi.z), v3(hi.x, hi.y, hi.z), v3(lo.x, hi.y, hi.z)};
+    const int faces[12][3] = {{0,2,1},{0,3,2},{4,5,6},{4,6,7},{0,1,5},{0,5,4},
+                              {3,7,6},{3,6,2},{0,4,7},{0,7,3},{1,2,6},{1,6,5}};
+    for (const auto& f : faces)
+        add_triangle(c[f[0]], c[f[1]], c[f[2]], actor, component, source, blocks_ray, blocks_box);
+}
+
+void CollisionGeometry::add_transformed(const Vec3& a, const Vec3& b, const Vec3& c,
+                                        const float* m, const Vec3& scale, Object* actor,
+                                        Object* component, CollisionSource source,
+                                        bool blocks_ray, bool blocks_box) {
+    Vec3 ta, tb, tc;
+    transform_point(m, scale, a, &ta);
+    transform_point(m, scale, b, &tb);
+    transform_point(m, scale, c, &tc);
+    if (!std::isfinite(ta.x) || !std::isfinite(ta.y) || !std::isfinite(ta.z) ||
+        !std::isfinite(tb.x) || !std::isfinite(tb.y) || !std::isfinite(tb.z) ||
+        !std::isfinite(tc.x) || !std::isfinite(tc.y) || !std::isfinite(tc.z))
+        return;
+    add_triangle(ta, tb, tc, actor, component, source, blocks_ray, blocks_box);
+}
+
+void CollisionGeometry::finalize() {
+    order_.resize(triangles_.size());
+    for (size_t i = 0; i < order_.size(); ++i) order_[i] = uint32_t(i);
+    nodes_.clear();
+    if (!triangles_.empty()) {
+        nodes_.reserve(triangles_.size() / 2 + 8);
+        build_node(0, uint32_t(triangles_.size()));
+    }
+    stats_.triangles = triangles_.size();
+    stats_.bvh_nodes = nodes_.size();
+    stats_.bytes = triangles_.capacity() * sizeof(Triangle) + order_.capacity() * sizeof(uint32_t) +
+                   nodes_.capacity() * sizeof(BvhNode);
+}
+
+uint32_t CollisionGeometry::build_node(uint32_t start, uint32_t count) {
+    const uint32_t index = uint32_t(nodes_.size());
+    nodes_.push_back(BvhNode{});
+    BvhNode node;
+    Triangle& first = triangles_[order_[start]];
+    node.bmin = first.bmin;
+    node.bmax = first.bmax;
+    Vec3 cmin = mul(add(first.bmin, first.bmax), 0.5f);
+    Vec3 cmax = cmin;
+    for (uint32_t i = 1; i < count; ++i) {
+        const Triangle& t = triangles_[order_[start + i]];
+        node.bmin.x = std::min(node.bmin.x, t.bmin.x);
+        node.bmin.y = std::min(node.bmin.y, t.bmin.y);
+        node.bmin.z = std::min(node.bmin.z, t.bmin.z);
+        node.bmax.x = std::max(node.bmax.x, t.bmax.x);
+        node.bmax.y = std::max(node.bmax.y, t.bmax.y);
+        node.bmax.z = std::max(node.bmax.z, t.bmax.z);
+        const Vec3 c = mul(add(t.bmin, t.bmax), 0.5f);
+        cmin.x = std::min(cmin.x, c.x); cmin.y = std::min(cmin.y, c.y); cmin.z = std::min(cmin.z, c.z);
+        cmax.x = std::max(cmax.x, c.x); cmax.y = std::max(cmax.y, c.y); cmax.z = std::max(cmax.z, c.z);
+    }
+    if (count <= 6) {
+        node.start = start;
+        node.count = count;
+        nodes_[index] = node;
+        return index;
+    }
+    const Vec3 ext = sub(cmax, cmin);
+    int axis = 0;
+    if (ext.y > ext.x) axis = 1;
+    if (ext.z > (axis == 0 ? ext.x : ext.y)) axis = 2;
+    auto centroid = [axis](const Triangle& t) {
+        const Vec3 c = mul(add(t.bmin, t.bmax), 0.5f);
+        return axis == 0 ? c.x : axis == 1 ? c.y : c.z;
+    };
+    const uint32_t mid = start + count / 2;
+    std::nth_element(order_.begin() + start, order_.begin() + mid, order_.begin() + start + count,
+                     [&](uint32_t a, uint32_t b) {
+                         return centroid(triangles_[a]) < centroid(triangles_[b]);
+                     });
+    const uint32_t left = build_node(start, mid - start);
+    const uint32_t right = build_node(mid, start + count - mid);
+    // Re-read the node: the vector may have reallocated during recursion.
+    nodes_[index].bmin = node.bmin;
+    nodes_[index].bmax = node.bmax;
+    nodes_[index].left = left;
+    nodes_[index].right = right;
+    nodes_[index].count = 0;
+    return index;
+}
+
+namespace {
+
+bool slab_test(const Vec3& bmin, const Vec3& bmax, const Vec3& start, const Vec3& dir,
+               float max_time, float* tnear) {
+    float t0 = 0.0f, t1 = max_time;
+    const float s[3] = {start.x, start.y, start.z};
+    const float d[3] = {dir.x, dir.y, dir.z};
+    const float lo[3] = {bmin.x, bmin.y, bmin.z};
+    const float hi[3] = {bmax.x, bmax.y, bmax.z};
+    for (int a = 0; a < 3; ++a) {
+        if (std::fabs(d[a]) < 1e-12f) {
+            if (s[a] < lo[a] || s[a] > hi[a]) return false;
+        } else {
+            const float inv = 1.0f / d[a];
+            float tn = (lo[a] - s[a]) * inv;
+            float tf = (hi[a] - s[a]) * inv;
+            if (tn > tf) std::swap(tn, tf);
+            if (tn > t0) t0 = tn;
+            if (tf < t1) t1 = tf;
+            if (t0 > t1) return false;
+        }
+    }
+    *tnear = t0;
+    return true;
+}
+
+bool ray_triangle(const Vec3& start, const Vec3& dir, const Vec3& a, const Vec3& b, const Vec3& c,
+                  float* t) {
+    const Vec3 e1 = sub(b, a), e2 = sub(c, a);
+    const Vec3 h = cross(dir, e2);
+    const float det = dot(e1, h);
+    if (std::fabs(det) < 1e-12f) return false;
+    const float inv = 1.0f / det;
+    const Vec3 s = sub(start, a);
+    const float u = inv * dot(s, h);
+    if (u < -1e-5f || u > 1.0f + 1e-5f) return false;
+    const Vec3 q = cross(s, e1);
+    const float v = inv * dot(dir, q);
+    if (v < -1e-5f || u + v > 1.0f + 1e-5f) return false;
+    const float tt = inv * dot(e2, q);
+    if (tt < 0.0f) return false;
+    *t = tt;
+    return true;
+}
+
+// Exact ray vs triangle+box (Minkowski sum): 2 triangle-plane and 3 side
+// half-spaces, plus the six box-axis bounds. The ray parameter interval is
+// clipped against each plane; the last limiting plane gives the normal.
+bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, const Vec3& a,
+                    const Vec3& b, const Vec3& c, const Vec3& normal, float max_time, float* t,
+                    Vec3* hit_normal) {
+    float t0 = 0.0f, t1 = max_time;
+    Vec3 cut = normal;
+    auto support = [&](const Vec3& n) {
+        return std::fabs(extent.x * n.x) + std::fabs(extent.y * n.y) + std::fabs(extent.z * n.z);
+    };
+    auto clip = [&](const Vec3& n, float d) {
+        const float denom = dot(n, dir);
+        const float dist = d - dot(n, start);
+        if (std::fabs(denom) < 1e-9f) return dist >= -1e-6f;
+        const float tt = dist / denom;
+        if (denom < 0.0f) {
+            if (tt > t0) {
+                t0 = tt;
+                cut = n;
+            }
+        } else {
+            if (tt < t1) t1 = tt;
+        }
+        return t0 <= t1;
+    };
+    const float sp = support(normal);
+    const float nd = dot(normal, a);
+    if (!clip(normal, nd + sp)) return false;
+    if (!clip(mul(normal, -1.0f), -nd + sp)) return false;
+    const Vec3 verts[3] = {a, b, c};
+    for (int i = 0; i < 3; ++i) {
+        const Vec3& p0 = verts[i];
+        const Vec3& p1 = verts[(i + 1) % 3];
+        const Vec3& other = verts[(i + 2) % 3];
+        Vec3 edge = sub(p1, p0);
+        Vec3 m = normalize(cross(edge, normal));
+        if (dot(m, sub(other, p0)) > 0.0f) m = mul(m, -1.0f);
+        if (length(m) < 0.5f) return false;
+        const float sm = support(m);
+        if (!clip(m, dot(m, p0) + sm)) return false;
+    }
+    const Vec3 bmin = v3(min3(a.x, b.x, c.x), min3(a.y, b.y, c.y), min3(a.z, b.z, c.z));
+    const Vec3 bmax = v3(max3(a.x, b.x, c.x), max3(a.y, b.y, c.y), max3(a.z, b.z, c.z));
+    if (!clip(v3(1, 0, 0), bmax.x + extent.x)) return false;
+    if (!clip(v3(-1, 0, 0), -bmin.x + extent.x)) return false;
+    if (!clip(v3(0, 1, 0), bmax.y + extent.y)) return false;
+    if (!clip(v3(0, -1, 0), -bmin.y + extent.y)) return false;
+    if (!clip(v3(0, 0, 1), bmax.z + extent.z)) return false;
+    if (!clip(v3(0, 0, -1), -bmin.z + extent.z)) return false;
+    if (t0 > t1 || t1 < 0.0f || t0 > max_time) return false;
+    *t = std::max(t0, 0.0f);
+    *hit_normal = length(cut) > 0.5f ? cut : normal;
+    return true;
+}
+
+bool triangle_box_overlap(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& center,
+                          const Vec3& half) {
+    const Vec3 v0 = sub(a, center), v1 = sub(b, center), v2 = sub(c, center);
+    const Vec3 e0 = sub(v1, v0), e1 = sub(v2, v1), e2 = sub(v0, v2);
+    const Vec3 verts[3] = {v0, v1, v2};
+    for (int axis = 0; axis < 3; ++axis) {
+        const float lo = axis == 0 ? std::min(v0.x, std::min(v1.x, v2.x))
+                        : axis == 1 ? std::min(v0.y, std::min(v1.y, v2.y))
+                                    : std::min(v0.z, std::min(v1.z, v2.z));
+        const float hi = axis == 0 ? std::max(v0.x, std::max(v1.x, v2.x))
+                        : axis == 1 ? std::max(v0.y, std::max(v1.y, v2.y))
+                                    : std::max(v0.z, std::max(v1.z, v2.z));
+        const float h = axis == 0 ? half.x : axis == 1 ? half.y : half.z;
+        if (lo > h || hi < -h) return false;
+    }
+    const Vec3 n = cross(e0, e1);
+    const float d = dot(n, v0);
+    const float r = half.x * std::fabs(n.x) + half.y * std::fabs(n.y) + half.z * std::fabs(n.z);
+    if (std::fabs(d) > r) return false;
+    const Vec3 edges[3] = {e0, e1, e2};
+    const Vec3 axes[3] = {v3(1, 0, 0), v3(0, 1, 0), v3(0, 0, 1)};
+    for (const Vec3& e : edges) {
+        for (const Vec3& axis : axes) {
+            const Vec3 sep = cross(e, axis);
+            if (length(sep) < 1e-12f) continue;
+            float p0 = dot(sep, verts[0]), p1 = dot(sep, verts[1]), p2 = dot(sep, verts[2]);
+            const float lo = std::min(p0, std::min(p1, p2));
+            const float hi = std::max(p0, std::max(p1, p2));
+            const float rr = half.x * std::fabs(sep.x) + half.y * std::fabs(sep.y) +
+                             half.z * std::fabs(sep.z);
+            if (lo > rr || hi < -rr) return false;
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
+bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const Vec3& dir,
+                                   const Vec3& extent, float max_time, float* best,
+                                   CollisionHit* hit) const {
+    const BvhNode& node = nodes_[node_index];
+    float tnear = 0.0f;
+    const Vec3 bmin = sub(node.bmin, extent);
+    const Vec3 bmax = add(node.bmax, extent);
+    if (!slab_test(bmin, bmax, start, dir, max_time, &tnear)) return false;
+    if (tnear > *best) return false;
+    if (node.count) {
+        bool found = false;
+        for (uint32_t i = 0; i < node.count; ++i) {
+            const Triangle& t = triangles_[order_[node.start + i]];
+            const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
+                             kEpsilon;
+            if (ray && !(t.blocks & 1)) continue;
+            if (!ray && !(t.blocks & 2)) continue;
+            float tt = 0.0f;
+            Vec3 nrm = t.normal;
+            if (ray) {
+                if (!ray_triangle(start, dir, t.a, t.b, t.c, &tt)) continue;
+            } else {
+                if (!sweep_triangle(start, dir, extent, t.a, t.b, t.c, t.normal, max_time, &tt,
+                                    &nrm))
+                    continue;
+            }
+            if (tt < 0.0f || tt > max_time || tt >= *best) continue;
+            *best = tt;
+            hit->hit = true;
+            hit->time = tt;
+            hit->location = add(start, mul(dir, tt));
+            hit->normal = nrm;
+            hit->actor = t.actor;
+            hit->component = t.component;
+            hit->source = CollisionSource(t.source);
+            hit->triangle = int32_t(order_[node.start + i]);
+            found = true;
+        }
+        return found;
+    }
+    const bool a = trace_node(node.left, start, dir, extent, max_time, best, hit);
+    const bool b = trace_node(node.right, start, dir, extent, max_time, best, hit);
+    return a || b;
+}
+
+bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, const Vec3& extent,
+                                   CollisionHit* out) const {
+    const BvhNode& node = nodes_[node_index];
+    if (node.bmin.x - extent.x > center.x || node.bmax.x + extent.x < center.x ||
+        node.bmin.y - extent.y > center.y || node.bmax.y + extent.y < center.y ||
+        node.bmin.z - extent.z > center.z || node.bmax.z + extent.z < center.z)
+        return false;
+    if (node.count) {
+        for (uint32_t i = 0; i < node.count; ++i) {
+            const Triangle& t = triangles_[order_[node.start + i]];
+            const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
+                             kEpsilon;
+            if (ray && !(t.blocks & 1)) continue;
+            if (!ray && !(t.blocks & 2)) continue;
+            if (!triangle_box_overlap(t.a, t.b, t.c, center, extent)) continue;
+            if (out) {
+                out->hit = true;
+                out->time = 0.0f;
+                out->location = center;
+                out->normal = t.normal;
+                out->actor = t.actor;
+                out->component = t.component;
+                out->source = CollisionSource(t.source);
+                out->triangle = int32_t(order_[node.start + i]);
+            }
+            return true;
+        }
+        return false;
+    }
+    return point_node(node.left, center, extent, out) ||
+           point_node(node.right, center, extent, out);
+}
+
+CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
+                                           const Vec3& extent) const {
+    CollisionHit hit;
+    if (nodes_.empty() || triangles_.empty()) return hit;
+    const Vec3 delta = sub(end, start);
+    const float max_time = 1.0f;
+    float best = max_time;
+    trace_node(0, start, delta, extent, max_time, &best, &hit);
+    if (!hit.hit) {
+        hit = CollisionHit{};
+        return hit;
+    }
+    hit.location = add(start, mul(delta, hit.time));
+    return hit;
+}
+
+bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
+                                    CollisionHit* out) const {
+    CollisionHit local;
+    if (out) *out = CollisionHit{};
+    if (nodes_.empty() || triangles_.empty()) return false;
+    const bool found = point_node(0, location, extent, out ? out : &local);
+    return found;
+}
+
+bool CollisionGeometry::write_obj(const std::string& path) const {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    std::fprintf(f, "# amr collision triangles, Unreal units, Z up\n");
+    for (const Triangle& t : triangles_) {
+        std::fprintf(f, "v %.4f %.4f %.4f\n", double(t.a.x), double(t.a.y), double(t.a.z));
+        std::fprintf(f, "v %.4f %.4f %.4f\n", double(t.b.x), double(t.b.y), double(t.b.z));
+        std::fprintf(f, "v %.4f %.4f %.4f\n", double(t.c.x), double(t.c.y), double(t.c.z));
+    }
+    for (size_t i = 0; i < triangles_.size(); ++i) {
+        const size_t base = i * 3 + 1;
+        std::fprintf(f, "f %zu %zu %zu\n", base, base + 1, base + 2);
+    }
+    const bool ok = std::fclose(f) == 0;
+    return ok;
+}
+
+// ---------------------------------------------------------------------------
+// build()
+// ---------------------------------------------------------------------------
+bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_packages,
+                              std::string* error) {
+    clear();
+    std::unordered_set<std::string> levels;
+    for (const std::string& s : level_packages) levels.insert(s);
+    if (levels.empty()) {
+        if (error) *error = "no level packages named";
+        return false;
+    }
+
+    std::unordered_map<Object*, Object*> polys_of_model;
+    for (Object* o : lk.objects()) {
+        if (!o || !o->outer || !class_named(o, "Polys")) continue;
+        polys_of_model.emplace(o->outer, o);
+    }
+
+    // 1. BSP models (UModel whose outer is a ULevel).
+    std::unordered_set<std::string> levels_with_bsp;
+    for (Object* o : lk.objects()) {
+        if (!o || !is_in_levels(o, levels) || !class_named(o, "Model")) continue;
+        if (!o->outer || !class_named(o->outer, "Level")) continue;
+        parse_bsp(lk, o, this, &stats_, &stats_.bad_exports);
+        if (o->package) levels_with_bsp.insert(o->package->name());
+    }
+    for (const std::string& name : level_packages)
+        if (!levels_with_bsp.count(name)) notes_.push_back("level " + name + ": no BSP model");
+
+    // 2. Blocking volumes and their brush UPolys.
+    for (Object* o : lk.objects()) {
+        if (!o || !is_in_levels(o, levels) || !class_named(o, "BlockingVolume")) continue;
+        Object* brush_component = prop_object(o, "BrushComponent");
+        Object* model = nullptr;
+        if (brush_component) model = prop_object(brush_component, "Brush");
+        if (!model) model = prop_object(o, "Brush");
+        if (!model) continue;
+        auto it = polys_of_model.find(model);
+        if (it == polys_of_model.end()) continue;
+        ++stats_.brush_models;
+        parse_polys(lk, it->second, o, this, &stats_, &stats_.bad_exports);
+    }
+
+    size_t streaming_volumes = 0;
+    for (Object* o : lk.objects())
+        if (o && is_in_levels(o, levels) && class_named(o, "LevelStreamingVolume")) ++streaming_volumes;
+    if (streaming_volumes)
+        notes_.push_back(std::to_string(streaming_volumes) +
+                         " LevelStreamingVolume brushes are streaming volumes, not collision");
+
+    // 3. Static meshes. Collection actors carry one 4x4 matrix per component
+    //    in the cooked native tail; other components use their owner's
+    //    transform.
+    std::unordered_map<Object*, MeshData> mesh_cache;
+    std::unordered_set<Object*> collection_components;
+    auto mesh_for = [&](Object* mesh) -> MeshData* {
+        if (!mesh) return nullptr;
+        auto it = mesh_cache.find(mesh);
+        if (it != mesh_cache.end()) return it->second.ok ? &it->second : nullptr;
+        MeshData data;
+        data.parsed = true;
+        data.ok = parse_static_mesh(lk, mesh, &data);
+        auto res = mesh_cache.emplace(mesh, std::move(data));
+        MeshData& stored = res.first->second;
+        if (!stored.ok) return nullptr;
+        stats_.convex_hulls += stored.convex_hulls;
+        stats_.boxes += stored.boxes;
+        stats_.spheres += stored.spheres;
+        stats_.sphyls += stored.sphyls;
+        return &stored;
+    };
+    auto add_mesh = [&](Object* mesh, Object* component, const float* matrix,
+                        const Vec3& scale, bool blocks_ray, bool blocks_box) {
+        MeshData* data = mesh_for(mesh);
+        if (!data) {
+            ++stats_.missing_meshes;
+            return;
+        }
+        ++stats_.mesh_instances;
+        const size_t mesh_before = triangles_.size();
+        for (const MeshData::PrimTri& t : data->tris) {
+            add_transformed(data->verts[size_t(t.a)], data->verts[size_t(t.b)],
+                            data->verts[size_t(t.c)], matrix, scale,
+                            component ? component->outer : nullptr, component,
+                            CollisionSource::StaticMesh, blocks_ray, blocks_box);
+        }
+        stats_.mesh_triangles += triangles_.size() - mesh_before;
+        for (const MeshData::PrimTri& t : data->prims) {
+            const size_t before = triangles_.size();
+            add_transformed(data->prim_verts[size_t(t.a)], data->prim_verts[size_t(t.b)],
+                            data->prim_verts[size_t(t.c)], matrix, scale,
+                            component ? component->outer : nullptr, component, t.source,
+                            blocks_ray, blocks_box);
+            if (triangles_.size() == before) continue;
+            switch (t.source) {
+            case CollisionSource::Convex: ++stats_.convex_triangles; break;
+            case CollisionSource::Box: ++stats_.box_triangles; break;
+            case CollisionSource::Sphere: ++stats_.sphere_triangles; break;
+            default: break;
+            }
+        }
+    };
+
+    for (Object* o : lk.objects()) {
+        if (!o || !is_in_levels(o, levels) || !class_named(o, "StaticMeshCollectionActor")) continue;
+        ScriptArray* comps = prop_array(o, "StaticMeshComponents");
+        if (!comps || !comps->data || comps->num <= 0) continue;
+        BodyTags tags;
+        if (!parse_body_tags(*o->package, size_t(o->export_index), o, &tags)) {
+            ++stats_.bad_exports;
+            continue;
+        }
+        const uint8_t* matrices = tags.data + tags.end;
+        const size_t available = tags.size - tags.end;
+        if (available < size_t(comps->num) * 64) {
+            ++stats_.bad_exports;
+            continue;
+        }
+        for (int32_t i = 0; i < comps->num; ++i) {
+            Object* comp = reinterpret_cast<Object* const*>(comps->data)[size_t(i)];
+            if (!comp) continue;
+            collection_components.insert(comp);
+            Object* mesh = prop_object(comp, "StaticMesh");
+            if (!mesh) continue;
+            const Vec3 scale = prop_vec(comp, "Scale3D", v3(1, 1, 1));
+            const bool ray = prop_bool(comp, "BlockZeroExtent", true);
+            const bool box = prop_bool(comp, "BlockNonZeroExtent", true);
+            float m[16];
+            for (int k = 0; k < 16; ++k) m[k] = bef32(matrices + size_t(i) * 64 + size_t(k) * 4);
+            add_mesh(mesh, comp, m, scale, ray, box);
+        }
+    }
+
+    for (Object* o : lk.objects()) {
+        if (!o || !is_in_levels(o, levels) || !class_named(o, "StaticMeshComponent")) continue;
+        if (collection_components.count(o)) continue;
+        Object* mesh = prop_object(o, "StaticMesh");
+        if (!mesh) continue;
+        const InstanceTransform tr = actor_transform(o->outer);
+        const Vec3 comp_scale = prop_vec(o, "Scale3D", v3(1, 1, 1));
+        const Vec3 scale = v3(tr.scale.x * comp_scale.x, tr.scale.y * comp_scale.y,
+                              tr.scale.z * comp_scale.z);
+        const bool ray = prop_bool(o, "BlockZeroExtent", true);
+        const bool box = prop_bool(o, "BlockNonZeroExtent", true);
+        add_mesh(mesh, o, tr.m, scale, ray, box);
+    }
+
+    finalize();
+    if (stats_.missing_meshes)
+        notes_.push_back(std::to_string(stats_.missing_meshes) +
+                         " placed StaticMeshComponents reference a mesh with no resident export");
+    if (stats_.bad_exports)
+        notes_.push_back(std::to_string(stats_.bad_exports) +
+                         " exports could not be parsed (counted, not fatal)");
+    return true;
+}
+
+}  // namespace amr
