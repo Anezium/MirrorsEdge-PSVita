@@ -82,6 +82,35 @@ the actors they contribute:
 `Chapter1_L1_Doctor_Ins` (12,036,821 B, 56 actors) is adopted with the map:
 its actors are already in the world before frame 0.
 
+## Package lifetime and memory
+
+Streaming used to keep every sublevel package image, table and export-body
+prefix resident for the whole run because the collision build reads the cooked
+native tails (BSP, UPolys, kDOP, collection matrices) after adoption. The
+lifetime now follows the readers:
+
+1. A level package is linked and its exports instantiated. Its bodies are
+   dropped immediately (`Package::release_bodies()`): the file stays open, and
+   a later `export_reader` re-reads the prefix it needs into the one parser
+   scratch buffer instead of a per-export arena. Re-read bytes are not counted
+   twice in the read accounting (only exports that had been read before the
+   release are discounted), so the reported byte totals are unchanged.
+2. Collision is built after the starting volume loads. It is the last reader of
+   the cooked tails.
+3. The scenario then calls `Streaming::release_package_bytes()` (Vita and
+   `--release-packages`): bodies and files are freed for every linked package.
+   A level that loads later (Sound_01/Music_01 at frame 2) frees its bodies on
+   adoption and closes the file at once.
+
+What stays resident is the object graph and property storage (the actors and
+their script values), the transcoded bytecode, the interned names, the path
+index and the collision triangles. On Vita3K the streamed-set bodies were
+8,650,752 B plus 489,906 B of scratch; releasing them and compacting the linker
+containers took the heap after startup from 212,152,128 B to 196,742,928 B and
+the 900-tick peak from 214,596,184 B to 198,112,616 B. Counts, read totals,
+steps per tick and the pawn's final point are unchanged
+(`docs/VITA_BUILD.md`, "Memory choices").
+
 ## Engine order from the game's classes and recompiled code
 
 | Step | Function | Evidence / effect |
@@ -145,8 +174,9 @@ Divergences (also in `docs/KNOWN_DIVERGENCES.md`):
   `bShouldBlockOnLoad` difference and no loading-screen state. This is the
   intended temporary host behaviour.
 - **No unload.** The first 900 frames never need it. Leaving a volume hides a
-  level (`bShouldBeVisible`/`bIsVisible` false), but the package, its objects
-  and its actors stay resident. `bIsRequestingUnloadAndRemoval` is never set.
+  level (`bShouldBeVisible`/`bIsVisible` false), but the level's objects and
+  actors stay resident; only the package bytes are released (see "Package
+  lifetime" below). `bIsRequestingUnloadAndRemoval` is never set.
 - **Volume geometry** is the cooked convex element, not the BSP brush; the
   convex hull matches the boxes and wedges in this level (the point tests agree
   with the 13 expected volumes).
@@ -204,10 +234,10 @@ scenario reports the same counts:
 | pawn final point | (36470.95, 1512.07, 116782.99) | same |
 | steps per tick | 3,808 | 3,808 |
 
-The Vita heap (`mallinfo`, bytes): 212,151,688 used after startup,
-214,590,816 peak during the ticks, 166,580,496 at the end; arena
-245,383,168 B of the 256 MiB request. The trace world is 121.74 MB of that on
+The Vita heap (`mallinfo`, bytes): 196,742,928 used after startup,
+198,112,616 peak during the ticks, 166,596,616 at the end; arena
+268,034,048 B of the 256 MiB request. The trace world is 121.74 MB of that on
 the 32-bit build (host: 133.74 MB); that difference is the 2-triangle delta in
 the collision data and is owned by the collision module.
 
-Run folder: `../amr-data/vita3k-runs/20261114T063510`.
+Run folder: `../amr-data/vita3k-runs/20261114T070719`.

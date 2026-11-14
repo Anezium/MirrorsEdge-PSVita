@@ -18,7 +18,9 @@ Both programs call `amr::run_scenario`:
   `std::chrono::steady_clock`; `--ticks`, `--dt`, `--level`, `--input`,
   `--every`, `--errors`, `--coalesced` and `--kismet-trace` map to
   `ScenarioOptions`. Its output is unchanged (the three diff checks in
-  `REPORT-M.md` differ only in timing values).
+  `REPORT-M.md` differ only in timing values); `--memory` adds the
+  resident-byte report and per-phase host allocator samples without touching
+  the default lines.
 - `src/vita/main.cpp` implements `ScenarioHost` with `ux0:data` stdio, the
   process clock (`sceKernelGetProcessTimeWide`), `mallinfo` and the log file. It
   adds per-phase time/heap, the count summary, tick min/median/p99/max and the
@@ -54,12 +56,13 @@ steps per tick. The streamed packages read 26,623,085 B of their 93,229,063 B
 (79,556,915 B of export bodies were opened); startup packages read
 23,851,716 B.
 
-Heap (`mallinfo`, bytes): 212,151,688 used after startup, 214,590,816 peak
-during the ticks, 166,580,496 at the end; arena 245,383,168 B. The collision
+Heap (`mallinfo`, bytes): 196,742,928 used after startup, 198,112,616 peak
+during the ticks, 166,596,616 at the end; arena 268,034,048 B. The collision
 trace world is 121.74 MB of it on the 32-bit build (host 133.74 MB) and the
-pawn's movement world is 15.27 MB. The run folder is
-`../amr-data/vita3k-runs/20261114T063510`; the staging copy holds all 23 `.upk`
-files (189 MB).
+pawn's movement world is 15.27 MB, 143,669,872 B together (73% of the peak).
+The category budget and the release rules are in "Memory choices" below. The
+run folder is `../amr-data/vita3k-runs/20261114T070719`; the staging copy holds
+all 23 `.upk` files (189 MB).
 
 ## Prerequisites
 
@@ -73,8 +76,9 @@ VitaSDK at `/Users/anezium/vitasdk` (GCC 15.2), CMake 3.16+, Ninja.
     cmake -S . -B build/vita -G Ninja -DAMR_VITA=ON -DCMAKE_BUILD_TYPE=Release
     cmake --build build/vita
 
-Output: `build/vita/amr_vita.vpk` (594,548 bytes as built on 2026-11-14 with
-the scenario, player, movement, collision, streaming and Kismet in the link);
+Output: `build/vita/amr_vita.vpk` (606,650 bytes as built on 2026-11-14 with
+the scenario, player, movement, collision, streaming, the memory report and
+Kismet in the link);
 `build/vita/eboot.bin` and `build/vita/amr_vita.velf` are intermediates.
 `AMR_CORE_SOURCES` now includes `scenario.cpp` and `streaming.cpp` next to
 package, linker, script, props, instance, config, vm, natives_core,
@@ -260,7 +264,8 @@ every line, mirrored to stdout (Vita3K copies TTY output into its own log).
 - `run config` line, then per package: file size, load time, version, name,
   import and export counts, heap used.
 - `phase <name> <ms> ms, heap arena/used/free` after load, link, config load,
-  config apply, instantiate, release, adopt, startup and ticks.
+  config apply, instantiate, release, release_bodies, adopt, collision, startup
+  and ticks.
 - the host `amr_world` summary lines: config, level actors, collision, `stream
   fN` events, startup, the startup steps, input, `pose frame` lines, `final`,
   player ticks, tick total, actor summary, streaming summary, script error
@@ -269,6 +274,9 @@ every line, mirrored to stdout (Vita3K copies TTY output into its own log).
   `package reads`, `export bodies resident`), `tick ms min/median/p99/max`,
   `tick steps`, `pawn final location`, `vm calls`, then kernel memory and heap
   after, then the START wait (or `autoexit file present`).
+- when `ux0:data/amr/memory` exists: the resident-byte report (`memory after
+  startup` / `memory at end`, one line per category and per package) before the
+  count summary.
 
 Out-of-memory, I/O errors and `VmError` are caught inside the scenario or here
 and logged; the program then stops the run instead of crashing.
@@ -279,13 +287,71 @@ and logged; the program then stops the run instead of crashing.
   128 MiB. The streamed loader reads 23,851,716 B of the startup packages'
   104,508,066 B on disk and keeps 15,443,970 B of bodies; the streamed run adds
   26,623,085 B of reads for 14 sublevels. Peak heap after streaming and the
-  collision worlds is 214,590,816 B of the 256 MiB request.
+  collision worlds is 198,112,616 B of the 256 MiB request.
 - `sceUserMainThreadStackSize = 1 MiB`, above the SDK default, because linking
   and instantiation recurse.
 - `ATTRIBUTE2=12` in the generated `param.sfo` (read back from the VPK), the
   community convention for the extended-memory budget (365 MiB instead of the
   normal 256 MiB). The SDK headers do not document this field; its meaning and
   the real budget are unverified.
+
+### Resident-byte report and budget
+
+`amr_world --memory` prints the report on the host; the app prints it when
+`ux0:data/amr/memory` exists, so a default run keeps its old log. Every number
+is a counter: `Package::memory()` returns the name/import/export vector
+capacities, the body arena block sizes and the parser scratch buffer;
+`Linker::memory_report()` walks every object once and adds its dynamic type's
+`sizeof`, its property buffer (`props_size`), the Str/Array payloads inside it
+(`ScriptArray::max` times the element stride), the bytecode vector capacity,
+the field vector/map capacities and the path index; the collision rows are
+`CollisionStats::bytes`. "other" is the platform heap sample minus those
+counters, so allocator metadata, the config database, the world/Kismet runtime
+and the VM logs are visible instead of being guessed into a category.
+
+Run `20261114T070719` (after) against `20261114T071059` (before: the same
+working tree with only the release calls and the compacting steps disabled, so
+the split can be measured; its totals match run `20261114T063510` in
+`REPORT-N.md` within 5 KB), both in Vita3K, 900 ticks, bytes used after
+startup:
+
+| category | before | after | delta |
+|---|---:|---:|---:|
+| collision trace + movement worlds | 143,669,872 | 143,669,872 | 0 |
+| package name/import/export tables | 5,324,744 | 5,324,744 | 0 |
+| package export bodies (arena) | 8,650,752 | 0 | -8,650,752 |
+| package parser scratch | 489,906 | 0 | -489,906 |
+| object structs (98,259) | 9,962,952 | 9,962,952 | 0 |
+| object/slot vectors | 1,048,576 | 1,048,576 | 0 |
+| property buffers (40,152) | 9,537,859 | 9,537,859 | 0 |
+| property strings/arrays | 6,972,900 | 6,972,900 | 0 |
+| script bytecode vectors | 2,447,386 | 1,694,611 | -752,775 |
+| struct defaults | 24,969 | 24,969 | 0 |
+| field vectors + function maps | 2,212,036 | 1,545,248 | -666,788 |
+| path index (91,735 paths) | 9,187,766 | 7,304,853 | -1,882,913 |
+| interned name table (42,767) | 3,488,528 | 3,488,528 | 0 |
+| other (config, world, Kismet, VM, allocator) | 9,133,882 | 6,167,816 | -2,966,066 |
+| **heap after startup** | **212,152,128** | **196,742,928** | **-15,409,200** |
+| **peak during the ticks** | **214,596,184** | **198,112,616** | **-16,483,568** |
+| heap after the run (linker gone) | 166,590,584 | 166,596,616 | +6,032 |
+
+The reductions: level packages release their export-body arena right after
+instantiation and keep the file open for the collision build; after collision
+every package releases bodies and closes its file, and later levels release on
+adoption (docs/STREAMING.md). `Linker::link()` compacts the field vectors,
+bytecode vectors and function maps and uses a pooled, open-addressed path index
+instead of a `std::string`/`vector` per path. Property buffers, the object
+graph, the collision geometry and the name table are unchanged.
+
+Peak floor in this build: 143,669,872 B of collision + 53,073,056 B of
+everything else + 1.37 MB of tick-time growth. The 120 MB target is therefore
+not reachable from the package/linker side. The collision owner's proposal
+(`REPORT-Q.md`): store triangles as three 32-bit indices into one world-space
+vertex pool (12 B positions, normals dropped and recomputed) instead of three
+positions + normal + bounds per triangle (120 B), and quantise BVH bounds; the
+same 899,376 triangles would take about 40 MB instead of 121.74, the movement
+world about 4 MB instead of 15.27, putting the peak near 100 MB with the
+current non-collision budget.
 
 ## Not tested
 
