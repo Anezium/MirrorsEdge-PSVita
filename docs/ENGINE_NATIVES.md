@@ -27,7 +27,7 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.Actor.SetPhysics | SUB_82672A28 | compare and write `Physics`, then send `PhysicsChangedFor(self)` to `PhysicsVolume` | partial: no physics simulation |
 | Engine.Actor.SetHidden | SUB_8258A2F8 | compare and write `bHidden` | partial: no render components to mark dirty |
 | Engine.Actor.SetOwner | SUB_82588D68 | refuse a dead actor, the same owner and ownership cycles; `LostChild` on the old owner, `Owner` write, `Children` array move, `GainedChild` on the new owner | complete for script; `Children` is only maintained here (see divergences) |
-| Engine.Actor.SetCollision | SUB_826A6398 | write `bCollideActors`, `bBlockActors`, `bIgnoreEncroachers` (all three optional, default false) | partial: no collision hash or touch/encroachment checks |
+| Engine.Actor.SetCollision | SUB_826A6398 | write `bCollideActors`, `bBlockActors`, `bIgnoreEncroachers` (all three optional, default false) | partial: the touch/volume pass reads the flags each tick; encroachment checks are not simulated |
 | Engine.Actor.SetCollisionSize | SUB_825884C0 | write `CollisionHeight`/`CollisionRadius` on `CollisionComponent` when it exists | partial: no collision primitives or bounds update |
 | Engine.Actor.SetCollisionType | SUB_82588570 | write `CollisionType` | partial: no collision primitives |
 | Engine.Actor.SetTickIsDisabled | SUB_8258A800 | write `bTickIsDisabled`; `World::tick` checks the same property, so the level's tick lists are not needed | complete |
@@ -64,11 +64,12 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.Pawn.ClearPathStep | SUB_825756E8 | no-op, logs once | partial: no navigation path |
 | Engine.Pawn.SetDesiredRotation | SUB_82573A88 | writes `DesiredRotation`, `bDesiredRotationSet`, `bLockDesiredRotation`, `bUnlockWhenReached`; returns whether the rotator changed | partial: no rotation interpolation |
 | Engine.Actor.AllOwnedComponents | SUB_826A9360 | `Vm::iterate` over the actor's `Components` array, filtered by `BaseClass` | partial: subobject components do not exist |
-| Engine.Actor.TouchingActors | SUB_826A9578 | runs the loop skeleton and yields nothing | partial: no collision or touch hash |
+| Engine.Actor.TouchingActors | SUB_826A9578 | `Vm::iterate` over the actor's `Touching` array (written by the touch pass), filtered by `BaseClass` | partial: only the actors the pawn's pass has recorded |
 | Engine.Actor.AttachComponent | SUB_8258A5D8 | writes the component's `Owner` and `bAttached` | partial: no component scene |
-| Engine.Actor.Trace | SUB_826A70C8 | sweeps the segment/extent against the level collision; writes `HitLocation` (the contact point), `HitNormal` and `HitInfo.Actor`/`Component`; returns the owning level actor, or `HitLocation = TraceEnd`/None on a miss | partial: world geometry only (BSP, brushes, placed static meshes); other actors' collision cylinders, decals, terrain and complex collision are not traced |
-| Engine.Actor.FastTrace | SUB_826A7C40 | the same query, returns true when the segment is clear | partial, as Trace |
-| Engine.Actor.TraceComponent | SUB_826A7620 | the same query limited to the named component's triangles; returns true on a hit | partial, as Trace |
+| Engine.Actor.Trace | SUB_826A70C8 | sweeps the segment/extent against the level collision; writes `HitLocation` (the contact point), `HitNormal` and `HitInfo.Actor`/`Component`; returns the owning level actor, or `HitLocation = TraceEnd`/None on a miss. With `bTraceActors` the nearest actor cylinder/box hit is compared with the world hit and the nearer wins | partial: actor primitives are axis-aligned boxes (cylinders are radius,radius,half-height); decals, terrain and complex collision are not traced |
+| Engine.Actor.FastTrace | SUB_826A7C40 | the same world query, returns true when the segment is clear | partial, as Trace (no actor pass) |
+| Engine.Actor.TraceComponent | SUB_826A7620 | the same world query limited to the named component's triangles; returns true on a hit | partial, as Trace |
+| Engine.Actor.TraceActors | SUB_826A97C0 | the actor part of the trace as a foreach: computes the segment once, then yields `Actor`, `HitLoc`, `HitNorm` nearest first, filtered by `BaseClass` | partial: the actors' cylinders/boxes/bounds; placed static mesh geometry belongs to the world trace |
 | Engine.Actor.MakeNoise | SUB_8258BB78 | reads both parameters, logs once | partial: no AI or hearing |
 | Engine.Actor.EnableForceTranslucency | SUB_8258BDE8 | writes `bForceTranslucency` and `ForceTranslucencyAlpha` | partial: no renderer |
 | Engine.PlayerController.SetViewTarget | SUB_82576F30 | writes `ViewTarget` | partial: no camera or viewport blend |
@@ -124,6 +125,35 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | AliceGame.AlicePlayerController.IsPlayingBinkFile | SUB_82AB1408 | false, logs once | partial, as above |
 | GFxUI.GFxMovie.ActionScriptVoid | SUB_82A22678 | reads the path, logs once | partial: no Scaleform |
 
+
+## Actor touch, volumes and actor traces
+
+`src/core/actor_collision.{h,cpp}` is the actor layer over the level collision
+world (`src/core/collision.{h,cpp}`, docs/COLLISION.md). The engine names and
+the order it follows:
+
+| Step | Engine name / evidence | Behaviour implemented |
+|---|---|---|
+| Primitive | `UPrimitiveComponent` / `UCylinderComponent` / `UBoxComponent` / `UVolume::Brush` | `ActorShape` reads `CollisionRadius`/`CollisionHeight` (a half height, as `Engine.CylinderComponent` stores it), `BoxExtent`, or the brush `Model`'s `FBoxSphereBounds`. Placed `StaticMeshComponent` actors are the world geometry, so they are not repeated. |
+| Move query | `AActor::MoveSmooth` (SUB_82672DA0), `AActor::Touch` | each pawn move also sweeps the blocking actors' boxes (`actor_blocking_sweep`); a blocking actor sends `Bump(Other, OtherComp, HitNormal)` on both actors instead of `HitWall`. |
+| Touch begin | `AActor::Touch`, `AActor::PostTouch` | when a moved pawn's box starts overlapping an actor with `bCollideActors`, both `Touching` arrays gain the other actor, the touched actor receives `Touch` then `PostTouch`, the mover receives `Touch`, and the Kismet events attached to either actor are checked (`Touched`, output 0). |
+| Touch end | `AActor::UnTouch` | when the pair separates the arrays lose each other, both actors receive `UnTouch`, and the events fire `UnTouched` (output 1). |
+| Trigger limits | `USeqEvent_Touch::CheckTouchActivate` (SUB_826C2690), `CheckUnTouchActivate` (SUB_826C2798) | `bPlayerOnly` requires the instigator's `Controller.Player`; `ClassProximityTypes` / `IgnoredClassProximityTypes` are tested with `is_a`; `bAllowDeadPawns` rejects a pawn with `Health <= 0`; `bUseInstigator` picks the activator. `MaxTriggerCount` and `ReTriggerDelay` are enforced by `Kismet::activate_event`. |
+| Force overlap | `SeqEvent_Touch.bForceOverlapping` | the first pass after the pawn is placed reports an existing overlap as a touch, which is how the checkpoint start fires the Doctor_Ins event (the shipped game leaves Alice inside the trigger). |
+| Volume enter | `UVolume::Encompasses` (SUB_826AE0F8), `UVolume::EncompassesPoint` (SUB_826AE178) | each pawn's volume set is tested every tick from the brush bounds; entering sends `ActorEnteredVolume(Other)` to the volume and, for a `PhysicsVolume`, writes `Pawn.PhysicsVolume` and sends `PhysicsVolumeChange(NewVolume)`. |
+| Volume leave | `AActor::ActorLeavingVolume`, `APawn::PhysicsVolumeChange` | leaving sends `ActorLeavingVolume(Other)`; a physics volume clears `Pawn.PhysicsVolume` and sends `PhysicsVolumeChange(None)`. |
+| Actor trace | `AActor::TraceActors` (SUB_826A97C0), `AActor::Trace` with `bTraceActors` (SUB_826A70C8), `AActor::TouchingActors` (SUB_826A9578) | actor boxes are swept by the same segment; `Trace` returns the nearer of the world and actor hits when `bTraceActors` is set; `TraceActors` iterates the actor hits nearest first; `TouchingActors` iterates the `Touching` array. |
+
+The narrow phase treats a cylinder as its axis-aligned box
+`(radius, radius, half height)` and a brush volume as its oriented
+`FBoxSphereBounds` box. `Actor.Trace` with `bTraceActors` and `TraceActors`
+return the actor's `CollisionComponent` in `HitInfo.Component` only for
+components that exist; a level `BlockingVolume` is not an actor hit (its brush
+is world geometry).
+
+Divergences recorded in `docs/KNOWN_DIVERGENCES.md`: no encroachment
+(`EncroachingOn`/`EncroachedBy`), no collision hash for two non-pawn movers, no
+per-polygon non-convex volume containment, and no complex-collision flags.
 
 ## Game startup on the host
 
@@ -309,6 +339,12 @@ onto a floor.
 `tests/unit/test_collision.cpp` adds the `TraceComponent` component filter and
 the floor/backface filters (a downward-wound ceiling is skipped by
 `min_normal_z` 0.7; a surface the move leaves is culled).
+`tests/unit/test_actor_collision.cpp` builds a synthetic level with a pawn, a
+trigger, a TriggerVolume, a PhysicsVolume and a blocking pawn: it covers the
+cylinder primitives and their overlap, the touch pass (Touch/PostTouch/UnTouch
+counts, the `Touching` arrays, `bCollideActors` filtering), the volume pass
+(ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange and
+`Pawn.PhysicsVolume`), the actor trace order and the blocking sweep.
 
 
 `tests/unit/test_world_data.cpp` loads the nine packages, links and

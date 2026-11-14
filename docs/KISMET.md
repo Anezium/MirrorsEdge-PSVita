@@ -136,11 +136,13 @@ The order this runtime implements, matching those functions:
    has five remote events (`Rooftop`, `Tp_rooftops`, `SwitchPersistent`,
    `Cin114Ended`, `DisableStreamingInHouse`); the `PlayCin*` events the
    chapter points request are not in these two packages.
-5. **Other event sources.** Touch needs the collision hash (`SeqEvent_Touch`
-   never fires here), console needs an input console, and
-   `SeqEvent_ChapterPointLoaded` needs the chapter point manager. The engine
-   events that do fire at level start are the two `SeqEvent_LevelLoaded`
-   objects.
+5. **Other event sources.** Touch is driven by the actor collision pass
+   (`src/core/actor_collision.cpp`, docs/ENGINE_NATIVES.md): a moved pawn that
+   overlaps a trigger calls the `SeqEvent_Touch` events whose `Originator` is
+   that trigger. The level's touch events fire in the route below. Console
+   needs an input console and `SeqEvent_ChapterPointLoaded` needs the chapter
+   point manager. The engine events that fire at level start are the two
+   `SeqEvent_LevelLoaded` objects.
 
 ## Runtime mapping and divergences
 
@@ -153,6 +155,70 @@ is registered by `World`), plus the `RegisterEvent`/`Activated`/`Update`/
 does not have are activated, logged once and listed in
 `docs/KNOWN_DIVERGENCES.md`; the level-loaded path and its stops are in the
 `REPORT-J.md` trace.
+
+## Touch: the first player-triggered event
+
+The two startup packages hold three `SeqEvent_Touch` objects. Each is attached
+to one `Engine.Trigger` through its `Originator` property:
+
+| Event | Trigger | Location | Cylinder | Output |
+|---|---|---|---|---|
+| `Chapter1_L1_Doctor_Ins/Main_Sequence.SeqEvent_Touch_0` | `Trigger_0` | (35765.06, 1687.00, 116744.09) | r 368.125, half height 40 | `Touched` -> `SeqAct_ToggleHidden_0` input 1 (`UnHide`) |
+| `Chapter1_L1_P/…/Checkpoints.SeqEvent_Touch_0` | `Trigger_2` | (44172.67, -3608.10, 115913.10) | r 143.12, half height 40 | `Checkpoints` |
+| `Chapter1_L1_P/…/Checkpoints.SeqEvent_Touch_1` | `Trigger_3` | (39288.70, 984.06, 116126.52) | r 340, half height 40 | `Checkpoints` |
+
+The streamed sublevels add 29 more (LSP_DocUp, LSP_DocLow, Doctor_S, LSP_Road,
+Minge_01, LSP_Market) but their triggers are on other floors or outside the
+start hallway. The three startup events are `bPlayerOnly`, `MaxTriggerCount`
+1, `ReTriggerDelay` 0, `ClassProximityTypes` `{Engine.Pawn,
+Engine.ApexDestructibleActor}`, `bForceOverlapping` true, `bUseInstigator`
+false and `bAllowDeadPawns` false. The loaded level objects hold no
+`SeqEvent_Used`, no `SeqEvent_PlayerSpawned` and no other player-driven class;
+the only other event classes are `SeqEvent_LevelLoaded`, `RemoteEvent`,
+`SequenceActivated`, `Console` and `ChapterPointLoaded`. The two
+`TriggerVolume`s of the loaded set are in `Chapter1_L1_Doctor_S` at
+(34451.68, 1974.55, 116090.63) and (34025.58, 1521.64, 116704.00), below the
+start hallway's floor and off its route.
+
+The Doctor_Ins event is the first the level design reaches. Its target
+`SeqVar_Object_0` is `InterpActor_0`, the hidden
+`IntDoor.IntDoor_C` mesh at (36224, 1664, 116704). The hallway's
+`PathNode_9` (35914.9, 1736.1, 116754, yaw -32768) is inside the trigger, and
+the `Checkpoints` sequence writes it as the chapter's start point
+(`SeqAct_Checkpoint_2` -> `SeqVar_Object_5`). `PlayerStart_0` (36633, 2159,
+116785.54) is the boys' room on the other side of a sealed doorway:
+`BlockingVolume_21` (brush bounds x 36203..36287, y 1488..1968, z
+116523..116918) and the InterpActor cover the BSP opening, and no Kismet
+action toggles either. The shipped game leaves the boys' room through its
+intro cinematic and checkpoint load, which this runtime does not simulate
+(`docs/KNOWN_DIVERGENCES.md`); the route therefore reproduces that handoff by
+starting the pawn on the checkpoint and walking the hallway.
+
+`src/core/kismet.cpp` implements `CheckTouchActivate` /
+`CheckUnTouchActivate` (`Kismet::touch_check`): `bPlayerOnly` accepts only a
+pawn whose `Controller.Player` is set, the proximity class arrays are tested
+with `is_a`, and `activate_event` applies `MaxTriggerCount` and
+`ReTriggerDelay`. Output index 0 is `Touched`, 1 is `UnTouched`. The actor
+layer (`src/core/actor_collision.cpp`) finds the overlap from the trigger's
+`CylinderComponent` and sends `Touch`/`PostTouch` to the trigger and `Touch` to
+the pawn; the first pass after placement reports an existing overlap because
+`bForceOverlapping` is set.
+
+    ./build/host-w/amr_world ../amr-data/packages --ticks 80 --route chapter1_first_event --every 20
+
+The route starts at PathNode_9 (35914.90, 1736.10, 116783.00), faces
+west-southwest, walks 40 frames west with a 5-frame turn, enters the
+`BlockingVolume`/wall at (35798.38, 1584.69) and stops. The Kismet trace:
+
+    f0 event Engine.SeqEvent_Touch SeqEvent_Touch_0 [Main_Sequence] [0] "Touched"
+    f1 out … [0] "Touched" -> Engine.SeqAct_ToggleHidden SeqAct_ToggleHidden_0 [Main_Sequence] [1]
+    f1 activate Engine.SeqAct_ToggleHidden SeqAct_ToggleHidden_0 [Main_Sequence]
+    f1 out Engine.SeqAct_ToggleHidden … [0] "Out" (no linked op)
+
+Host and Vita3K (`20261114T082920`) report the same 1 touch firing, 22 event
+activations, 43 op activations, the same five poses, 527 live actors, 3,936
+steps per tick and 0 script errors. The only Kismet stop is
+`SeqAct_ToggleHidden`'s unconnected `Out`.
 
 ## Host results
 

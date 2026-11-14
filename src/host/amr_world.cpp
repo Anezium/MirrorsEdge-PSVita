@@ -6,7 +6,7 @@
 //
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
-//             [--coalesced FILE] [--kismet-trace] [--release-packages] [--memory]
+//             [--route NAME] [--coalesced FILE] [--kismet-trace] [--release-packages] [--memory]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -22,7 +22,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -30,8 +32,10 @@
 #include <malloc/malloc.h>
 #endif
 
+#include "core/animtree.h"
 #include "core/package.h"
 #include "core/scenario.h"
+#include "core/skelmesh.h"
 
 using namespace amr;
 
@@ -98,6 +102,35 @@ public:
     }
 };
 
+// Writes the component-space skinned vertices amr_skel --obj re-renders. The
+// vertex order is the mesh's, so amr_skel reuses its indices/sections.
+bool write_pose_obj(const std::string& path, const std::vector<SkelVertex>& vertices) {
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    std::fprintf(f, "# amr_world anim trace, UE units (Z up), component space\n");
+    for (const SkelVertex& v : vertices)
+        std::fprintf(f, "v %.5f %.5f %.5f\n", double(v.pos.x), double(v.pos.y), double(v.pos.z));
+    for (const SkelVertex& v : vertices)
+        std::fprintf(f, "vt %.6f %.6f\n", double(v.u), double(1.0f - v.v));
+    for (const SkelVertex& v : vertices)
+        std::fprintf(f, "vn %.5f %.5f %.5f\n", double(v.normal.x), double(v.normal.y),
+                     double(v.normal.z));
+    std::fclose(f);
+    return true;
+}
+
+bool parse_frames(const std::string& text, std::set<int>* out) {
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t comma = text.find(',', at);
+        std::string item = text.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        at = comma == std::string::npos ? text.size() : comma + 1;
+        if (item.empty()) continue;
+        out->insert(std::stoi(item));
+    }
+    return !out->empty();
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -117,6 +150,10 @@ int main(int argc, char** argv) {
     bool kismet_trace = false;
     bool memory = false;
     std::string input_text;
+    std::string anim_trace_dir;
+    int anim_every = 10;
+    std::set<int> anim_pose_frames;
+    std::string anim_poses = "20,55,100";
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--ticks") && i + 1 < argc) opt.ticks = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--dt") && i + 1 < argc) opt.dt = float(std::atof(argv[++i]));
@@ -124,10 +161,14 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) opt.max_errors = std::stoul(argv[++i]);
         else if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
+        else if (!std::strcmp(argv[i], "--route") && i + 1 < argc) opt.route = argv[++i];
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
         else if (!std::strcmp(argv[i], "--memory")) memory = true;
+        else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
+        else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--anim-poses") && i + 1 < argc) anim_poses = argv[++i];
     }
     opt.every = every;
     opt.kismet_trace = kismet_trace;
@@ -144,6 +185,26 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--input: %s\n", why.c_str());
             return 2;
         }
+    }
+
+    std::set<int> pose_frames;
+    if (!parse_frames(anim_poses, &pose_frames)) pose_frames = {20, 55, 100};
+    if (!anim_trace_dir.empty()) {
+        std::error_code ec;
+        std::filesystem::create_directories(anim_trace_dir, ec);
+        animtree_set_trace_options(true, 1);
+        animtree_set_frame_observer([anim_trace_dir, anim_every, pose_frames,
+                                     printed = 0](const AnimFrameTrace& t) mutable {
+            if (anim_every <= 0 || t.frame % anim_every == 0) {
+                std::printf("%s\n", animtree_trace_line(t).c_str());
+                ++printed;
+            }
+            if (pose_frames.count(t.frame) && !t.vertices.empty()) {
+                char name[64];
+                std::snprintf(name, sizeof name, "/pose_f%03d.obj", t.frame);
+                write_pose_obj(anim_trace_dir + name, t.vertices);
+            }
+        });
     }
 
     HostPlatform platform;
