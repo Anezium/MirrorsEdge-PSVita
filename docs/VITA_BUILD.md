@@ -17,7 +17,8 @@ VitaSDK at `/Users/anezium/vitasdk` (GCC 15.2), CMake 3.16+, Ninja.
     cmake -S . -B build/vita -G Ninja -DAMR_VITA=ON -DCMAKE_BUILD_TYPE=Release
     cmake --build build/vita
 
-Output: `build/vita/amr_vita.vpk` (363,284 bytes as built); `build/vita/eboot.bin`
+Output: `build/vita/amr_vita.vpk` (about 370 KiB; 373,007 bytes as built with the
+game startup file in the link); `build/vita/eboot.bin`
 and `build/vita/amr_vita.velf` are intermediates. The Vita target now links the
 whole core (`AMR_CORE_SOURCES`: package, linker, script, props, instance,
 config, vm, natives_core, natives_engine, world). Every file compiles with
