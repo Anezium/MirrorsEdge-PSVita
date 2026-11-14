@@ -175,7 +175,8 @@ else()
     tests/unit/test_audio.cpp
     tests/unit/test_audio_runtime.cpp
     tests/unit/test_audio_ring.cpp
-    tests/unit/test_gfx.cpp)
+    tests/unit/test_gfx.cpp
+    tests/unit/test_w1_natives.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
   if(AMR_DET_BASELINE)

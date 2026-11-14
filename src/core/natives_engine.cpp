@@ -20,12 +20,22 @@
 
 #include "props.h"
 #include "actor_collision.h"
+#include "detmath.h"
 #include "movement.h"
+#include "ue_math.h"
 #include "vm.h"
 #include "world.h"
 
 namespace amr {
 namespace {
+
+// The fixed render surface this runtime presents, and the engine camera's
+// cooked clipping planes, used by AlicePlayerCamera.Project.
+constexpr float kRuntimeSurfaceWidth = 960.f;
+constexpr float kRuntimeSurfaceHeight = 544.f;
+constexpr float kProjectNear = 16.f;
+constexpr float kProjectFar = 20000.f;
+constexpr float kPiOver180 = 3.14159265358979323846f / 180.f;
 
 World& W(Vm& vm, Frame& f) {
     if (!vm.world) vm.fail(&f, "engine native called without a World");
@@ -103,9 +113,23 @@ void set_int_on(Object* o, const char* name, int32_t v) {
     std::memcpy(o->props + p->offset, &v, 4);
 }
 
-// AActor::Children, the engine's list of actors owned by this one.
-void array_remove(Object* owner, Object* item) {
-    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make("Children")) : nullptr;
+bool bool_on(Object* o, const char* name) {
+    Property* p = class_prop(o, name);
+    return p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset);
+}
+
+float float_on(Object* o, const char* name, float def) {
+    Property* p = class_prop(o, name);
+    if (!p || p->pk != PropKind::Float || !o->props) return def;
+    float v = def;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+// AActor::Children (actors owned by this one) and AActor::Attached (actors
+// based on this one): the two engine-maintained actor arrays.
+void array_remove(Object* owner, const char* field, Object* item) {
+    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make(field)) : nullptr;
     if (!ap || ap->pk != PropKind::Array || !owner->props) return;
     auto* arr = reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
     Property* inner = prop_inner(ap);
@@ -123,8 +147,8 @@ void array_remove(Object* owner, Object* item) {
     }
 }
 
-void array_add(Object* owner, Object* item) {
-    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make("Children")) : nullptr;
+void array_add(Object* owner, const char* field, Object* item) {
+    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make(field)) : nullptr;
     if (!ap || ap->pk != PropKind::Array || !owner->props) return;
     auto* arr = reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
     Property* inner = prop_inner(ap);
@@ -345,18 +369,18 @@ void n_SetOwner(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (a == self) return;  // would create an ownership cycle
     if (old_owner) {
         w.event(old_owner, "LostChild", fill_first_object_parm, &self);
-        array_remove(old_owner, self);
+        array_remove(old_owner, "Children", self);
     }
     w.set_object(self, "Owner", new_owner);
     if (new_owner) {
-        array_add(new_owner, self);
+        array_add(new_owner, "Children", self);
         w.event(new_owner, "GainedChild", fill_first_object_parm, &self);
     }
 }
 
 // AActor::SetBase (SUB_826A64D8): forwards NewBase, NewFloor, SkelComp and
-// AttachName to the C++ setter with bNotifyActor=true; only the Base property
-// and the BaseChange notification are script-visible here.
+// AttachName to the C++ setter with bNotifyActor=true; only the Base property,
+// the Attached list and the BaseChange notification are script-visible here.
 void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* new_base = vm.get_object(f);
     Vec3 floor{};
@@ -370,12 +394,17 @@ void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)attach;
     World& w = W(vm, f);
     if (!self || !w.is_live(self)) return;
-    if (w.get_object(self, "Base") == new_base) return;
+    Object* old_base = w.get_object(self, "Base");
+    if (old_base == new_base) return;
+    // AActor::SetBase moves the actor between the two bases' Attached arrays;
+    // BasedActors iterates that list.
+    if (old_base) array_remove(old_base, "Attached", self);
     w.set_object(self, "Base", new_base);
+    if (new_base) array_add(new_base, "Attached", self);
     w.event(self, "BaseChange");
     log_once(vm, "Engine.Actor.SetBase",
              "attached movement, floor offset and skeletal attachment are not simulated; Base is "
-             "written and BaseChange is sent");
+             "written, Attached is maintained and BaseChange is sent");
 }
 
 // --- queries ---------------------------------------------------------------
@@ -697,6 +726,39 @@ void n_AllOwnedComponents(Vm& vm, Frame& f, Object* self, uint8_t*) {
     log_once(vm, "Engine.Actor.AllOwnedComponents",
              "only components instantiated from the actor's Components array are visited; subobject "
              "components do not exist");
+}
+
+// AActor::BasedActors (SUB_826A8EF0): a foreach over the actor's Attached
+// list, the actors whose Base is this one, skipping the ones marked deleted.
+// The engine keeps that list in SetBase; nothing else fills it.
+void n_BasedActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    World& w = W(vm, f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    Property* ap = self && self->cls ? self->cls->find_prop(names().make("Attached")) : nullptr;
+    ScriptArray* arr = ap && ap->pk == PropKind::Array && self->props
+                           ? reinterpret_cast<ScriptArray*>(self->props + ap->offset)
+                           : nullptr;
+    Property* inner = arr ? prop_inner(ap) : nullptr;
+    int32_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        if (!arr || !inner || inner->elem_size <= 0) return false;
+        while (next < arr->num) {
+            Object* a = nullptr;
+            std::memcpy(&a, static_cast<uint8_t*>(arr->data) + size_t(next++) * size_t(inner->elem_size),
+                        sizeof a);
+            if (!a) continue;
+            if (!w.is_live(a)) continue;  // bDeleteMe
+            if (base && !a->is_a(base)) continue;
+            if (out) std::memcpy(out, &a, sizeof a);
+            return true;
+        }
+        return false;
+    });
 }
 
 // UPlayerController::SetViewTarget (SUB_82576F30): stores the actor and lets
@@ -1227,6 +1289,368 @@ void n_ClientFlushLevelStreaming(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "level streaming is not implemented; there is nothing to flush");
 }
 
+// AActor::DetachComponent (SUB_8258A660): removes ExComponent from the actor's
+// Components array and, when it was there, runs UActorComponent's detach, which
+// clears Owner and bAttached. The engine also notifies the texture streamer.
+void n_DetachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* component = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (!component) return;
+    if (self) array_remove(self, "Components", component);
+    if (component->props) {
+        Object* none = nullptr;
+        if (Property* p = class_prop(component, "Owner"))
+            if (p->pk == PropKind::Object) std::memcpy(component->props + p->offset, &none, sizeof none);
+        if (Property* p = class_prop(component, "bAttached"))
+            if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, false);
+    }
+    log_once(vm, "Engine.Actor.DetachComponent",
+             "the component is removed from Components and loses Owner/bAttached; there is no "
+             "component scene or streaming notification");
+}
+
+// UPrimitiveComponent::SetNotifyRigidBodyCollision (SUB_827AAA08): the body's
+// collision group selects the notify-callback path. There is no physics body.
+void n_SetNotifyRigidBodyCollision(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    bool notify = vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "bNotifyRigidBodyCollision"))
+            if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, notify);
+    }
+    log_once(vm, "Engine.PrimitiveComponent.SetNotifyRigidBodyCollision",
+             "physics bodies are not simulated; bNotifyRigidBodyCollision is written and no rigid "
+             "body collision notifies");
+}
+
+// --- particles -------------------------------------------------------------
+// The particle natives keep the component's activation state. Nothing renders,
+// so no emitter instance exists and no particle is simulated.
+
+// The flag writes UParticleSystemComponent::ActivateSystem performs before it
+// (re)creates the emitter instances.
+void particle_activate(Object* self, bool just_attached) {
+    if (!self || !self->props) return;
+    if (just_attached) set_bool_on(self, "bJustAttached", true);
+    set_bool_on(self, "bSuppressSpawning", false);
+    set_bool_on(self, "bWasCompleted", false);
+    set_bool_on(self, "bWasDeactivated", false);
+    set_bool_on(self, "bIsActive", true);
+}
+
+// UParticleSystemComponent::DeactivateSystem: stops spawning and marks the
+// component as deactivated.
+void particle_deactivate(Object* self) {
+    if (!self || !self->props) return;
+    set_bool_on(self, "bSuppressSpawning", true);
+    set_bool_on(self, "bWasDeactivated", true);
+}
+
+// UParticleSystemComponent::ActivateSystem (SUB_824FF6E8): reads the optional
+// `bFlagAsJustAttached`, then the C++ body clears the log flag, sets the state
+// flags, initialises the system and registers the component with the particle
+// data manager.
+void n_ParticleActivateSystem(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    bool just_attached = vm.get_bool(f);
+    if (!vm.last_parm_given()) just_attached = false;
+    vm.finish(f);
+    (void)r;
+    particle_activate(self, just_attached);
+    log_once(vm, "Engine.ParticleSystemComponent.ActivateSystem",
+             "particles are not simulated; the activation flags are written and no emitter "
+             "instance runs");
+}
+
+// UParticleSystemComponent::SetActive (SUB_82500D78): ActivateSystem only when
+// the system is not already active (so looping effects are not reset), else
+// DeactivateSystem.
+void n_ParticleSetActive(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    bool now_active = vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    const bool active = self && self->props && bool_on(self, "bIsActive");
+    const bool was_off = self && self->props &&
+                         (bool_on(self, "bWasDeactivated") || bool_on(self, "bWasCompleted"));
+    if (now_active) {
+        if (!active || was_off) particle_activate(self, false);
+    } else if (active && !was_off) {
+        particle_deactivate(self);
+    }
+    log_once(vm, "Engine.ParticleSystemComponent.SetActive",
+             "particles are not simulated; ActivateSystem/DeactivateSystem only change the "
+             "component's flags");
+}
+
+// UParticleSystemComponent::SetTemplate (native, also reached through
+// AEmitter::SetTemplate): stores the template and WarmupTime and restarts the
+// system when it was active or auto-activates.
+void particle_set_template(Object* self, Object* tmpl) {
+    if (!self || !self->props) return;
+    const bool was_active = bool_on(self, "bIsActive") && !bool_on(self, "bWasDeactivated");
+    set_bool_on(self, "bWasCompleted", false);
+    if (Property* p = class_prop(self, "Template"))
+        if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &tmpl, sizeof tmpl);
+    float warmup = 0.f;
+    if (tmpl && tmpl->props) {
+        if (Property* p = class_prop(tmpl, "WarmupTime"))
+            if (p->pk == PropKind::Float) std::memcpy(&warmup, tmpl->props + p->offset, 4);
+    }
+    set_float_on(self, "WarmupTime", warmup);
+    if (tmpl && (bool_on(self, "bAutoActivate") || was_active)) particle_activate(self, false);
+}
+
+// AEmitter::SetTemplate (SUB_82958420): forwards the template to the emitter's
+// ParticleSystemComponent and stores bDestroyOnSystemFinish.
+void n_EmitterSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* tmpl = vm.get_object(f);
+    bool destroy_on_finish = vm.get_bool(f);
+    if (!vm.last_parm_given()) destroy_on_finish = false;
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "ParticleSystemComponent")) {
+            if (p->pk == PropKind::Component || p->pk == PropKind::Object) {
+                Object* psc = nullptr;
+                std::memcpy(&psc, self->props + p->offset, sizeof psc);
+                particle_set_template(psc, tmpl);
+            }
+        }
+        set_bool_on(self, "bDestroyOnSystemFinish", destroy_on_finish);
+    }
+    log_once(vm, "Engine.Emitter.SetTemplate",
+             "particles are not simulated; the template reaches the ParticleSystemComponent and "
+             "bDestroyOnSystemFinish is written, no emitter instance is created");
+}
+
+// UParticleSystemComponent::SetTemplate (native): the component entry point.
+void n_ParticleSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* tmpl = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    particle_set_template(self, tmpl);
+    log_once(vm, "Engine.ParticleSystemComponent.SetTemplate",
+             "particles are not simulated; Template and WarmupTime are written and no emitter "
+             "instance is created");
+}
+
+// ADecalManager::AreDynamicDecalsEnabled (SUB_8250A3F0): a static native that
+// returns GSystemSettings.bAllowDynamicDecals, the SystemSettings default
+// (TRUE) of this never-configured build.
+void n_AreDynamicDecalsEnabled(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    log_once(vm, "Engine.DecalManager.AreDynamicDecalsEnabled",
+             "returns the SystemSettings default (enabled); no decal manager or decal renderer "
+             "exists");
+    if (r) put_bool(r, true);
+}
+
+// UParticleSystemComponent::DeactivateSystem (SUB_824FF788): stops spawning
+// and marks the component deactivated.
+void n_ParticleDeactivateSystem(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    particle_deactivate(self);
+    log_once(vm, "Engine.ParticleSystemComponent.DeactivateSystem",
+             "particles are not simulated; bSuppressSpawning and bWasDeactivated are written and "
+             "no emitter instance is killed");
+}
+
+// UMeshComponent::GetMaterial (SUB_823FCDA0): Materials(ElementIndex) or None.
+void n_GetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    int32_t index = vm.get_int(f);
+    vm.finish(f);
+    Object* material = nullptr;
+    Property* ap = self && self->cls ? class_prop(self, "Materials") : nullptr;
+    if (ap && ap->pk == PropKind::Array && self->props && index >= 0) {
+        auto* arr = reinterpret_cast<ScriptArray*>(self->props + ap->offset);
+        Property* inner = prop_inner(ap);
+        if (inner && inner->elem_size > 0 && index < arr->num)
+            std::memcpy(&material,
+                        static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(inner->elem_size),
+                        sizeof material);
+    }
+    if (r) put_object(r, material);
+}
+
+// UStaticMeshComponent::SetStaticMesh (SUB_82742F88): refuses a no-op without
+// bForce and a static owner, otherwise stores the mesh. No mesh data is loaded.
+void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* mesh = vm.get_object(f);
+    bool force = vm.get_bool(f);
+    if (!vm.last_parm_given()) force = false;
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* current = nullptr;
+    Property* p = self && self->cls ? class_prop(self, "StaticMesh") : nullptr;
+    if (p && p->pk == PropKind::Object && self->props)
+        std::memcpy(&current, self->props + p->offset, sizeof current);
+    bool changed = false;
+    if (mesh != current || force) {
+        Object* owner = get_obj_ref(w, self, "Owner");
+        const bool owner_static =
+            owner && (w.get_bool(owner, "bStatic") || w.get_bool(owner, "bNoDelete"));
+        if (!owner_static) {
+            if (p && p->pk == PropKind::Object)
+                std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
+            changed = true;
+        }
+    }
+    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+             "mesh assets are not loaded; StaticMesh is written and the collision/physics bodies "
+             "are not rebuilt");
+    if (r) put_bool(r, changed);
+}
+
+// UMaterialInstance::SetScalarParameterValue (SUB_825735C0): the instance's
+// parameter set is native-only in this build and no material is evaluated, so
+// the name and value are consumed and nothing is stored.
+void n_SetScalarParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r, const char* native) {
+    Name parameter = vm.get_name(f);
+    float value = vm.get_float(f);
+    vm.finish(f);
+    (void)r;
+    (void)parameter;
+    (void)value;
+    log_once(vm, native,
+             "materials are not rendered and the parameter set is native-only here; the scalar "
+             "parameter is dropped");
+}
+void n_MICSetScalarParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_SetScalarParameterValue(vm, f, self, r,
+                              "Engine.MaterialInstanceConstant.SetScalarParameterValue");
+}
+void n_MITVSetScalarParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_SetScalarParameterValue(vm, f, self, r,
+                              "Engine.MaterialInstanceTimeVarying.SetScalarParameterValue");
+}
+void n_MISetScalarParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_SetScalarParameterValue(vm, f, self, r, "Engine.MaterialInstance.SetScalarParameterValue");
+}
+
+// UMaterialInterface::GetScalarParameterValue / GetTextureParameterValue /
+// GetVectorParameterValue (SUB_82579360 and siblings): the base class answers
+// "not found" and leaves the out value alone; only a material instance holds a
+// parameter set, and no material graph is evaluated here.
+void parameter_lookup_miss(Vm& vm, Frame& f, uint8_t* r, const char* native, size_t out_size) {
+    uint8_t temp[16] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    if (out) std::memcpy(out, temp, out_size);
+    log_once(vm, native,
+             "the material graph is not evaluated; a material has no parameter set, so the "
+             "lookup reports false");
+    if (r) put_bool(r, false);
+}
+
+void n_GetScalarParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.get_name(f);  // ParameterName
+    parameter_lookup_miss(vm, f, r, "Engine.MaterialInterface.GetScalarParameterValue", 4);
+}
+void n_GetTextureParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.get_name(f);
+    parameter_lookup_miss(vm, f, r, "Engine.MaterialInterface.GetTextureParameterValue",
+                          sizeof(Object*));
+}
+void n_GetVectorParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.get_name(f);
+    parameter_lookup_miss(vm, f, r, "Engine.MaterialInterface.GetVectorParameterValue", 16);
+}
+
+// UMaterialInstance::SetVectorParameterValue / SetTextureParameterValue
+// (SUB_825734D0 and siblings): the value lands in the instance's native
+// parameter set, which this build does not keep and nothing evaluates.
+void n_SetVectorParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r, const char* native) {
+    Name parameter = vm.get_name(f);
+    uint8_t colour[16] = {0};
+    vm.get_struct(f, colour, sizeof colour);
+    vm.finish(f);
+    (void)r;
+    (void)parameter;
+    (void)colour;
+    log_once(vm, native,
+             "materials are not rendered and the parameter set is native-only here; the vector "
+             "parameter is dropped");
+}
+void n_MICSetVectorParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_SetVectorParameterValue(vm, f, self, r,
+                              "Engine.MaterialInstanceConstant.SetVectorParameterValue");
+}
+void n_MISetVectorParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_SetVectorParameterValue(vm, f, self, r, "Engine.MaterialInstance.SetVectorParameterValue");
+}
+
+void n_SetTextureParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r, const char* native) {
+    Name parameter = vm.get_name(f);
+    Object* texture = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    (void)parameter;
+    (void)texture;
+    log_once(vm, native,
+             "materials are not rendered and the parameter set is native-only here; the texture "
+             "parameter is dropped");
+}
+void n_MICSetTextureParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_SetTextureParameterValue(vm, f, self, r,
+                               "Engine.MaterialInstanceConstant.SetTextureParameterValue");
+}
+void n_MISetTextureParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_SetTextureParameterValue(vm, f, self, r, "Engine.MaterialInstance.SetTextureParameterValue");
+}
+
+// UDecalComponent::SetDecalMaterial (SUB_8250A568): stores the material and
+// reattaches the component. Nothing projects a decal here.
+void n_SetDecalMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* material = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "DecalMaterial"))
+            if (p->pk == PropKind::Object)
+                std::memcpy(self->props + p->offset, &material, sizeof material);
+    }
+    log_once(vm, "Engine.DecalComponent.SetDecalMaterial",
+             "decals are not projected; DecalMaterial is written and the component is not "
+             "reattached");
+}
+
+// AKActor::GetKActorPhysMaterial (SUB_824F0430): the physical material the
+// rigid body's contact would use; there is no body or physics material here.
+void n_GetKActorPhysMaterial(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    log_once(vm, "Engine.KActor.GetKActorPhysMaterial",
+             "physics bodies are not simulated; no physical material is resolved");
+    if (r) put_object(r, nullptr);
+}
+
+// UMaterialInstance::SetParent (SUB_82573440): stores NewParent and rebuilds
+// the parameter cache. The material graph is not evaluated here.
+void n_MaterialSetParent(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native) {
+    Object* parent = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "Parent"))
+            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &parent, sizeof parent);
+    }
+    log_once(vm, native,
+             "materials are not rendered; Parent is written and the instance's parameter cache is "
+             "not rebuilt");
+}
+
+void n_MICSetParent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_MaterialSetParent(vm, f, self, r, "Engine.MaterialInstanceConstant.SetParent");
+}
+void n_MITVSetParent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_MaterialSetParent(vm, f, self, r, "Engine.MaterialInstanceTimeVarying.SetParent");
+}
+void n_MaterialInstanceSetParent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    n_MaterialSetParent(vm, f, self, r, "Engine.MaterialInstance.SetParent");
+}
+
 // AActor::AttachComponent (SUB_8258A5D8): makes NewComponent owned by this
 // actor and marks it attached. There is no component scene or attach socket.
 void n_ActorAttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -1437,6 +1861,95 @@ void n_SetCurAbilityCameraNull(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)r;
     log_once(vm, "AliceGame.AlicePawn.SetCurAbilityCameraNull",
              "cameras are not simulated; there is no ability camera to clear");
+}
+
+// AAlicePlayerCamera::Project (SUB_82ABCAF0): multiplies Position by the
+// camera's view-projection matrix, divides by w and scales to the screen
+// half-extents, returning (X, Y, Z, W): the screen position in pixels around
+// the screen centre, the clip-space depth and the clip-space w (the view-space
+// distance in front of the camera). InSight tests W > 0 and |X|/|Y| against
+// 0.5*ClipX/ClipY*Scale.
+//
+// The renderer's ViewMatrix/ProjectionMatrix properties are not built here, so
+// the composer rebuilds them from CameraCache.POV (Location, Rotation, FOV) and
+// the camera's ClipX/ClipY, with the cooked near/far planes. This runtime has a
+// fixed 960x544 surface and no viewport client to write ClipX/ClipY, so they
+// are written here from that surface the first time they are still 0.
+void n_AliceCameraProject(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Vec3 pos{};
+    vm.get_struct(f, &pos, sizeof pos);
+    vm.finish(f);
+
+    // CameraCache.POV.
+    Vec3 loc{};
+    Rot3 rot{};
+    float fov = 90.f;
+    Property* cc = self && self->cls ? class_prop(self, "CameraCache") : nullptr;
+    if (cc && cc->pk == PropKind::Struct && cc->ref && self->props) {
+        Struct* cache = static_cast<Struct*>(cc->ref);
+        Property* povp = cache->find_prop(names().make("POV"));
+        if (povp && povp->pk == PropKind::Struct && povp->ref) {
+            Struct* pov = static_cast<Struct*>(povp->ref);
+            uint8_t* base = self->props + cc->offset + povp->offset;
+            if (Property* p = pov->find_prop(names().make("Location")))
+                if (p->pk == PropKind::Struct) std::memcpy(&loc, base + p->offset, sizeof loc);
+            if (Property* p = pov->find_prop(names().make("Rotation")))
+                if (p->pk == PropKind::Struct) std::memcpy(&rot, base + p->offset, sizeof rot);
+            if (Property* p = pov->find_prop(names().make("FOV")))
+                if (p->pk == PropKind::Float) std::memcpy(&fov, base + p->offset, 4);
+        }
+    }
+
+    // The screen half-extents the projection divides into.
+    float sx = float_on(self, "ClipX", 0.f);
+    float sy = float_on(self, "ClipY", 0.f);
+    if (!(sx > 0.f) || !(sy > 0.f)) {
+        sx = kRuntimeSurfaceWidth;
+        sy = kRuntimeSurfaceHeight;
+        if (self && self->props) {
+            set_float_on(self, "ClipX", sx);
+            set_float_on(self, "ClipY", sy);
+        }
+        log_once(vm, "AliceGame.AlicePlayerCamera.Project",
+                 "no viewport client exists; ClipX/ClipY are set from the runtime's 960x544 "
+                 "surface and the view-projection is rebuilt from CameraCache.POV");
+    }
+
+    float ax[3], ay[3], az[3];
+    rot_axes(rot.pitch, rot.yaw, rot.roll, ax, ay, az);
+    const float rx = pos.x - loc.x, ry = pos.y - loc.y, rz = pos.z - loc.z;
+    const float vx = rx * ay[0] + ry * ay[1] + rz * ay[2];  // right
+    const float vy = rx * az[0] + ry * az[1] + rz * az[2];  // up
+    const float vz = rx * ax[0] + ry * ax[1] + rz * ax[2];  // forward
+    const float aspect = sx / sy;
+    const float tan_x = detmath::tan(fov * 0.5f * kPiOver180);
+    const float tan_y = tan_x / aspect;
+    float out[4] = {0.f, 0.f, 0.f, vz};
+    if (vz != 0.f) {
+        out[0] = (vx / (vz * tan_x)) * sx * 0.5f;
+        out[1] = (vy / (vz * tan_y)) * sy * 0.5f;
+        out[2] = kProjectFar / (kProjectFar - kProjectNear) -
+                 (kProjectNear * kProjectFar) / ((kProjectFar - kProjectNear) * vz);
+    } else {
+        log_once(vm, "AliceGame.AlicePlayerCamera.Project",
+                 "Position is exactly on the camera plane; the perspective divide is skipped and "
+                 "the screen position is zero");
+    }
+    if (r) std::memcpy(r, out, sizeof out);
+}
+
+// AMorphSkeletalMeshActor::InitDuplicatedMaterial (SUB_82A8A058): the recompiled
+// body forwards to a virtual that duplicates the actor's skeletal-mesh materials
+// so the morph weight can drive a material instance. The script calls it from
+// DoMorph, which MorphSkeletalMeshActor.Tick runs every tick, so the engine body
+// has to be idempotent; there is no material instance or renderer here.
+void n_InitDuplicatedMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    if (self) set_bool_on(self, "bMorphing", true);
+    log_once(vm, "AliceGame.MorphSkeletalMeshActor.InitDuplicatedMaterial",
+             "materials are not instantiated; the morph actor keeps one material set for all "
+             "ticks and bMorphing is set");
 }
 
 // AAlicePawn::AttachToEvent (SUB_82AABFD0): forwards DesiredClass to the C++
@@ -2105,6 +2618,44 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.MeshComponent.GetNumElements", n_GetNumElements),
         NATIVE_CASE("Engine.GameEffectSpeedController.QueueReset", n_QueueReset),
         NATIVE_CASE("Engine.PrimitiveComponent.SetHidden", n_SetComponentHidden),
+        NATIVE_CASE("Engine.Actor.BasedActors", n_BasedActors),
+        NATIVE_CASE("Engine.Actor.DetachComponent", n_DetachComponent),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetNotifyRigidBodyCollision",
+                    n_SetNotifyRigidBodyCollision),
+        NATIVE_CASE("Engine.ParticleSystemComponent.ActivateSystem", n_ParticleActivateSystem),
+        NATIVE_CASE("Engine.ParticleSystemComponent.SetActive", n_ParticleSetActive),
+        NATIVE_CASE("Engine.ParticleSystemComponent.SetTemplate", n_ParticleSetTemplate),
+        NATIVE_CASE("Engine.Emitter.SetTemplate", n_EmitterSetTemplate),
+        NATIVE_CASE("Engine.DecalManager.AreDynamicDecalsEnabled", n_AreDynamicDecalsEnabled),
+        NATIVE_CASE("Engine.MaterialInstance.SetParent", n_MaterialInstanceSetParent),
+        NATIVE_CASE("Engine.MaterialInstanceConstant.SetParent", n_MICSetParent),
+        NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetParent", n_MITVSetParent),
+        NATIVE_CASE("AliceGame.AlicePlayerCamera.Project", n_AliceCameraProject),
+        NATIVE_CASE("AliceGame.MorphSkeletalMeshActor.InitDuplicatedMaterial",
+                    n_InitDuplicatedMaterial),
+        NATIVE_CASE("Engine.ParticleSystemComponent.DeactivateSystem", n_ParticleDeactivateSystem),
+        NATIVE_CASE("Engine.MeshComponent.GetMaterial", n_GetMaterial),
+        NATIVE_CASE("Engine.StaticMeshComponent.SetStaticMesh", n_SetStaticMesh),
+        NATIVE_CASE("Engine.MaterialInstanceConstant.SetScalarParameterValue",
+                    n_MICSetScalarParameterValue),
+        NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarParameterValue",
+                    n_MITVSetScalarParameterValue),
+        NATIVE_CASE("Engine.MaterialInstance.SetScalarParameterValue",
+                    n_MISetScalarParameterValue),
+        NATIVE_CASE("Engine.DecalComponent.SetDecalMaterial", n_SetDecalMaterial),
+        NATIVE_CASE("Engine.KActor.GetKActorPhysMaterial", n_GetKActorPhysMaterial),
+        NATIVE_CASE("Engine.MaterialInterface.GetScalarParameterValue", n_GetScalarParameterValue),
+        NATIVE_CASE("Engine.MaterialInterface.GetTextureParameterValue",
+                    n_GetTextureParameterValue),
+        NATIVE_CASE("Engine.MaterialInterface.GetVectorParameterValue", n_GetVectorParameterValue),
+        NATIVE_CASE("Engine.MaterialInstanceConstant.SetTextureParameterValue",
+                    n_MICSetTextureParameterValue),
+        NATIVE_CASE("Engine.MaterialInstance.SetTextureParameterValue",
+                    n_MISetTextureParameterValue),
+        NATIVE_CASE("Engine.MaterialInstanceConstant.SetVectorParameterValue",
+                    n_MICSetVectorParameterValue),
+        NATIVE_CASE("Engine.MaterialInstance.SetVectorParameterValue",
+                    n_MISetVectorParameterValue),
     };
     for (const Entry& e : table)
         if (!vm.register_native(e.path, e.fn))
