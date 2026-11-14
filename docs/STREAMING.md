@@ -106,8 +106,8 @@ What stays resident is the object graph and property storage (the actors and
 their script values), the transcoded bytecode, the interned names, the path
 index and the collision triangles. On Vita3K the streamed-set bodies were
 8,650,752 B plus 489,906 B of scratch; releasing them and compacting the linker
-containers took the heap after startup from 212,152,128 B to 196,742,928 B and
-the 900-tick peak from 214,596,184 B to 198,112,616 B. Counts, read totals,
+containers took the heap after startup from 212,152,128 B to 196,742,936 B and
+the 900-tick peak from 214,596,184 B to 198,115,720 B. Counts, read totals,
 steps per tick and the pawn's final point are unchanged
 (`docs/VITA_BUILD.md`, "Memory choices").
 
@@ -234,10 +234,10 @@ scenario reports the same counts:
 | pawn final point | (36470.95, 1512.07, 116782.99) | same |
 | steps per tick | 3,808 | 3,808 |
 
-The Vita heap (`mallinfo`, bytes): 196,742,928 used after startup,
-198,112,616 peak during the ticks, 166,596,616 at the end; arena
+The Vita heap (`mallinfo`, bytes): 196,742,936 used after startup,
+198,115,720 peak during the ticks, 166,613,960 at the end; arena
 268,034,048 B of the 256 MiB request. The trace world is 121.74 MB of that on
 the 32-bit build (host: 133.74 MB); that difference is the 2-triangle delta in
 the collision data and is owned by the collision module.
 
-Run folder: `../amr-data/vita3k-runs/20261114T070719`.
+Run folder: `../amr-data/vita3k-runs/20261114T071634`.
