@@ -46,6 +46,7 @@ set(AMR_CORE_SOURCES
   src/core/anim.cpp
   src/core/animtree.cpp
   src/core/natives_anim.cpp
+  src/core/audio_data.cpp
   src/core/natives_gfx.cpp
 )
 
@@ -101,6 +102,8 @@ else()
   target_link_libraries(amr_meshes amr_core)
   add_executable(amr_skel src/host/amr_skel.cpp)
   target_link_libraries(amr_skel amr_core)
+  add_executable(amr_audio src/host/amr_audio.cpp)
+  target_link_libraries(amr_audio amr_core)
   add_executable(amr_ui src/host/amr_ui.cpp)
   target_link_libraries(amr_ui amr_core)
   add_executable(amr_alice_assets src/vita/alice_assets.cpp src/vita/alice_file.cpp)
@@ -117,6 +120,7 @@ else()
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
     tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
+    tests/unit/test_audio.cpp
     tests/unit/test_gfx.cpp)
   target_link_libraries(amr_unit_tests amr_core)
   add_test(NAME unit COMMAND amr_unit_tests)
