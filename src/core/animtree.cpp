@@ -204,8 +204,12 @@ int& trace_every() {
 
 // --- tree collection --------------------------------------------------------
 Class* anim_node_class() {
+    static Linker* cached_linker = nullptr;
     static Class* c = nullptr;
-    if (!c && cache().lk) c = cache().lk->find_class("Engine.AnimNode");
+    if (cached_linker != cache().lk) {
+        cached_linker = cache().lk;
+        c = cached_linker ? cached_linker->find_class("Engine.AnimNode") : nullptr;
+    }
     return c;
 }
 bool is_anim_object(Object* o) {
@@ -1731,9 +1735,16 @@ void animtree_set_trace_options(bool want_pose, int every) {
 
 void animtree_preload(Linker& lk) {
     AnimCache& c = cache();
-    if (c.preloaded) return;
+    if (c.preloaded && c.lk == &lk) return;
+    if (c.lk != &lk) {
+        // amr_run runs the scenario twice in one process with a fresh Linker;
+        // the decoded data, node objects and runtimes of the first run must not
+        // be reused (their Object* keys belong to the destroyed linker).
+        for (auto& kv : registry()) kv.second.reset();
+        c = AnimCache{};
+        c.lk = &lk;
+    }
     c.preloaded = true;
-    c.lk = &lk;
     Object* component = lk.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent");
     if (!component) return;
     build_seq_associations(component);
