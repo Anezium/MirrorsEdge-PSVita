@@ -345,11 +345,12 @@ void World::tick(float dt) {
     std::vector<Object*> list = actors_;
     for (Object* a : list) {
         if (!is_live(a)) continue;
-        if (!get_bool(a, "bTickIsDisabled")) event(a, "Tick", fill_first_float, &dt);
+        const bool ticking = !get_bool(a, "bTickIsDisabled");
+        if (ticking) event(a, "Tick", fill_first_float, &dt);
         if (!is_live(a)) continue;
         // APawn's Tick override runs the pawn physics after the script Tick
         // event and before the state code, as AActor::TickAuthoritative does.
-        if (pawn_class_ && a->is_a(pawn_class_)) tick_pawn(*this, a, dt);
+        if (ticking && pawn_class_ && a->is_a(pawn_class_)) tick_pawn(*this, a, dt);
         if (!is_live(a)) continue;
         try {
             vm_.process_state(a, dt);
