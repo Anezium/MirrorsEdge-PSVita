@@ -111,7 +111,7 @@ Kismet 1 touch / 22 events / 43 ops. Only the console's package body reads diffe
 Console timings (ms), run a against Vita3K: load 3,062.3 vs 103.6, link 5,240.0 vs 601.3,
 config load/apply 252.4/327.0 vs 7.4/61.0, instantiate 19,159.7 vs 1,439.0, collision 35,416.8
 vs 3,841.0, startup 123.4 vs 45.4, ticks 28,661.4 vs 3,487.4. One-time startup to first tick is
-about 95 s. Tick min/median/p99/max: a 25.23/29.70/46.97/1,150.12, b 25.14/26.52/34.16/1,153.56,
+about 64 s. Tick min/median/p99/max: a 25.23/29.70/46.97/1,150.12, b 25.14/26.52/34.16/1,153.56,
 c 24.95/26.17/33.63/1,149.51; Vita3K a 3.05/3.72/5.02/83.56. The 1.15 s max is the first frame.
 Heap peak is 106,880,664 B of the 256 MiB heap (110,981,400 B in game mode).
 
