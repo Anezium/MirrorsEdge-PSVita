@@ -6,6 +6,25 @@ walks on this geometry and the Actor trace natives query it.
 Data: `Chapter1_L1_P` (persistent level) and `Chapter1_L1_Doctor_Ins` (the
 orphanage hallway), package version 690 / engine 6759, big-endian Xenon.
 
+## Current common policy (4bdea5e)
+
+Manual input and replay now use one loaded collision world. Global queries
+require live owner bCollideActors and component CollideActors, alongside the
+existing extent flags. A disabled Doctor_Office chair was incorrectly admitted
+by extent flags alone; the former startup-only movement world was a workaround
+for that error. It and the bounds/preset switches were removed. Explicit
+TraceComponent keeps its direct-component semantics; None returns no hit.
+Property metadata is cached, while enable values remain live. Extent flags and
+placed transforms are still captured at geometry build time.
+
+The exact 900-frame public-input replay matches the route trajectory and event
+identities on host, including actual BlockingVolume_25 contact. Hardware reaches
+16/16 stops with one natural context event; 900 raw pawn/controller/route bit
+rows match host. Original-game shape fidelity, rigid-body/channel fallbacks,
+stream attachment/unload eligibility and moving placed-mesh collision remain
+unqualified. See ../REPORT-AS.md and ../REVIEW-AS.md. Older two-world counts and
+startup-furniture exclusions below are historical and superseded by this policy.
+
 ## Inventory
 
 | Export class | `Chapter1_L1_P` | `Chapter1_L1_Doctor_Ins` | Used as collision |

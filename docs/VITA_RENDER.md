@@ -1,11 +1,12 @@
 # GXM renderer, free camera and game mode on the Vita (M3/M6)
 
-Status: converted geometry and the live world draw in Vita3K. The first
-integrated console game-mode run (2026-11-14, source 19e9590) completed 900 frames,
-but lacked Pubs, outfits and audio and showed unresolved image defects. It did
-not pass M3. Renderer fixes on 3862e51 are host/build validated and await matched
-hardware captures with the full data pack. See ../REPORT-INTEGRATED-CONSOLE.md
-and ../REVIEW-AP-AQ-AR.md. Vita3K figures below remain emulator measurements.
+Status: full-asset console passes on3862e51/7940e0e/ae7bf54 complete normally.
+Alice and outfit are visible; black/material defects remain and M3 is open.
+The360-frame sampler audit has a settled host-matched camera. The900-frame
+public-input route reaches all stops and its raw pawn/controller/route bit rows
+match host. Numeric overlay glyphs are corrected in ae7bf54. Visible UI/camera
+effects, physical-pad control and whole-engine fidelity remain unqualified.
+See ../REPORT-CONSOLE-7940e0e.md. Vita3K figures below remain emulator measurements.
 
 `src/vita/render.{h,cpp}` is a small GXM renderer; `src/vita/scene_app.{h,cpp}`
 runs the scene loop; `src/vita/scene_file.{h,cpp}` reads the converted level;

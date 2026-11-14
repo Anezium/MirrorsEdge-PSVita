@@ -8,10 +8,33 @@ come from an Apple M5; console results from the user's PS Vita (192.168.1.23).
 | M0 runtime builds and starts on the Vita | **passed on hardware** (2026-11-13) | below |
 | M1 package loading and valid objects | **passed on host** (console: loading and linking only) | below |
 | M2 UnrealScript and native dispatch | **passed on hardware** (2026-11-14): real script, GameInfo, PlayerController and Pawn, 900 ticks, no script error; every count and the pawn path equal the host and Vita3K | below |
-| M3 scene with a controllable camera | **in progress on hardware** (2026-11-14): integrated 19e9590 loads 60/60 textures and runs 900 game frames, but the inspected image still has major defects; package/outfit/audio deployment is incomplete | integrated check below |
-| M4 animated character with movement and collision | not started | |
-| M5 first interactive sequence (Kismet, Matinee) | not started | |
+| M3 scene with a controllable camera | **in progress on hardware**: complete assets, Alice/outfit visible, remaining black/material regions; physical camera qualification open | latest pass below |
+| M4 animated character with movement and collision | **in progress on hardware**: 900 AnimTree poses, public-axis route and common collision; physical-pad and dynamic-collision qualification open | latest pass below |
+| M5 first interactive sequence (Kismet, Matinee) | **in progress**: natural context event and touch progression on hardware, violinist cue path; visible UI/camera effects remain placeholders | latest pass below |
 | M6 sustained gameplay, save/load, performance | not started | |
+
+## Latest integrated hardware evidence (2026-11-14, ae7bf54)
+
+Complete staging resolves the earlier Pubs/outfit/audio omissions. All 14
+checkpoint packages load, 976 audio assets register, and the character remains
+on its live AnimTree. Natural progress reaches 16/16 stops through public axes
+and the same collision policy as manual input: six touch firings, one context
+event, zero script-error groups. The 900 raw pawn/controller/route bit rows match
+the host byte-for-byte. This does not cover the whole engine: the full log
+comparator still flags added renderer lines and signed zero in a decimal floor
+normal. Physical-pad play and visible UI/camera effects remain open.
+
+The uninstrumented paced 7940e0e run measures median35.02ms work/frame (28.6fps),
+including9.010ms audio mix/tick and7.80ms skin. Audio accepted/played1440000 frames,
+dropped0/output errors0, but padded106240 silent frames. The ae7bf54 per-frame
+bit-logging pass is more expensive and is not a controlled performance pair.
+Alice/outfit visibility improved; black/material defects remain. No M3–M6 pass
+or audio quality acceptance follows from these bounded runs.
+
+All original AMR candidate files were restored/read-back and final LiveArea
+inspected; owned drivers/captures stopped, FTP and TCP9999 free, explicit slot
+returns recorded. Evidence and limitations: ../REPORT-CONSOLE-7940e0e.md and
+../amr-data/console-bits-ae7bf54/{receipt.json,shutdown.json,raw-bit-comparison.json}.
 
 ## M0 on the console (2026-11-13)
 
