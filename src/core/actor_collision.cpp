@@ -741,6 +741,12 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         h.actor = other;
         best = h;
         found = true;
+        // t is the entry fraction of the swept box inside [0, 1] and the loop
+        // keeps the first actor at the smallest t (a tie never replaces the
+        // earlier one), so nothing after an actor entered at the start can
+        // change the answer. The pawn stand/trigger probes hit at t = 0
+        // inside the first few hundred actors.
+        if (h.time == 0.f) break;
     }
     if (found && hit) *hit = best;
     return found;
