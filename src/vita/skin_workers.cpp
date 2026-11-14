@@ -1,0 +1,228 @@
+#include "vita/skin_workers.h"
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+#include "core/detmath.h"
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#endif
+
+namespace amr { namespace vita {
+namespace {
+class Signal {
+public:
+#ifdef __vita__
+    Signal() : id_(sceKernelCreateSema("amr_skin_signal", 0, 0, 1, nullptr)) {}
+    ~Signal() { if (id_ >= 0) sceKernelDeleteSema(id_); }
+    bool valid() const { return id_ >= 0; }
+    void post() { sceKernelSignalSema(id_, 1); }
+    void wait() { sceKernelWaitSema(id_, 1, nullptr); }
+private:
+    SceUID id_;
+#else
+    bool valid() const { return true; }
+    void post() { std::lock_guard<std::mutex> lock(mutex_); set_ = true; cv_.notify_one(); }
+    void wait() {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait(lock, [&] { return set_; }); set_ = false;
+    }
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+    bool set_ = false;
+#endif
+};
+uint16_t half_bits(float f) {
+    uint32_t x = 0;
+    std::memcpy(&x, &f, sizeof x);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    int32_t exp = int32_t((x >> 23) & 0xff) - 127;
+    uint32_t mant = x & 0x7fffffu;
+    if (exp > 15) return uint16_t(sign | 0x7c00u);
+    if (exp < -24) return uint16_t(sign);
+    if (exp < -14) {
+        mant |= 0x800000u;
+        const int shift = -14 - exp;
+        uint32_t h = mant >> (13 + shift);
+        if ((mant >> (12 + shift)) & 1u) ++h;
+        return uint16_t(sign | h);
+    }
+    uint32_t h = (uint32_t(exp + 15) << 10) | (mant >> 13);
+    if ((mant >> 12) & 1u) ++h;
+    return uint16_t(sign | h);
+}
+} // namespace
+
+struct SkinWorkers::Impl {
+    struct Worker {
+        Impl* pool = nullptr;
+        unsigned index = 0;
+        Signal wake, done;
+        std::atomic<bool> ready{false}, finished{false}, stop{false};
+#ifdef __vita__
+        SceUID thread = -1;
+        static int entry(SceSize, void* args) {
+            Worker* self = *static_cast<Worker**>(args); self->loop(); return 0;
+        }
+#else
+        std::thread thread;
+#endif
+        void loop() {
+            detmath::configure_fp();
+            for (;;) {
+                wake.wait();
+                if (stop.load(std::memory_order_acquire)) break;
+                // Release/acquire edges also cover the native semaphore backend.
+                if (!ready.exchange(false, std::memory_order_acquire)) continue;
+                pool->range(index);
+                finished.store(true, std::memory_order_release);
+                done.post();
+            }
+        }
+    };
+    Worker workers[2];
+    unsigned lanes = 1;
+    const SkelMesh* mesh = nullptr;
+    const SkelMesh* bind_mesh = nullptr;
+    std::vector<BoneXform> bind;
+    std::vector<Mat4> inverse_bind, palette, outfit_inverse_bind;
+    const AliceMesh* outfit_body = nullptr;
+    Mat4 world;
+    AliceDrawVertex* dst = nullptr;
+    size_t body_count = 0, total = 0;
+    std::vector<OutfitState>* outfits = nullptr;
+
+    explicit Impl(unsigned requested) {
+        requested = std::max(1u, std::min(3u, requested));
+        for (unsigned i = 0; i + 1 < requested; ++i) {
+            Worker& w = workers[i]; w.pool = this; w.index = i + 1;
+            if (!w.wake.valid() || !w.done.valid()) break;
+#ifdef __vita__
+            // Let the scheduler use all three user cores. The main/audio threads
+            // retain their existing affinity; no system-reserved core is used.
+            w.thread = sceKernelCreateThread("amr_skin", Worker::entry, 0x10000100,
+                                            64 * 1024, 0, SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+            if (w.thread < 0) break;
+            Worker* arg = &w;
+            if (sceKernelStartThread(w.thread, sizeof arg, &arg) < 0) {
+                sceKernelDeleteThread(w.thread); w.thread = -1; break;
+            }
+#else
+            try { w.thread = std::thread([&w] { w.loop(); }); }
+            catch (const std::system_error&) { break; }
+#endif
+            ++lanes;
+        }
+    }
+    ~Impl() {
+        for (unsigned i = 0; i + 1 < lanes; ++i) {
+            Worker& w = workers[i]; w.stop.store(true, std::memory_order_release); w.wake.post();
+        }
+        for (unsigned i = 0; i + 1 < lanes; ++i) {
+            Worker& w = workers[i];
+#ifdef __vita__
+            sceKernelWaitThreadEnd(w.thread, nullptr, nullptr); sceKernelDeleteThread(w.thread);
+#else
+            w.thread.join();
+#endif
+        }
+    }
+    void range(unsigned lane) {
+        const size_t begin = total * lane / lanes, end = total * (lane + 1) / lanes;
+        for (size_t i = begin; i < std::min(end, body_count); ++i) {
+            const SkelVertex& v = mesh->vertices[i];
+            // Keep the two transforms separate: precombining matrices changes rounding.
+            const Vec3 p = mat4_point(world, skin_vertex_position(v, palette));
+            dst[i].x = p.x; dst[i].y = p.y; dst[i].z = p.z;
+            dst[i].u = half_bits(v.u); dst[i].v = half_bits(v.v);
+        }
+        size_t offset = body_count;
+        for (OutfitState& outfit : *outfits) {
+            if (!outfit.ok) continue;
+            const size_t n = outfit.vertices.size();
+            if (end > offset && begin < offset + n)
+                alice_skin_vertices_range(outfit.mesh, outfit.palette, outfit.vertices.data(),
+                    begin > offset ? begin - offset : 0, std::min(end - offset, n));
+            offset += n;
+        }
+    }
+};
+
+SkinWorkers::SkinWorkers(unsigned n) : impl_(new Impl(n)) {}
+SkinWorkers::~SkinWorkers() = default;
+unsigned SkinWorkers::participants() const { return impl_->lanes; }
+
+void outfit_attach(const AliceMesh& body, OutfitState* outfit) {
+    outfit->attach.assign(outfit->mesh.bones.size(), -1);
+    if (body.bind_world.empty() || outfit->mesh.bind_world.empty()) return;
+    for (size_t i = 0; i < outfit->mesh.bones.size(); ++i) {
+        const Vec3 p = outfit->mesh.bind_world[i].pos;
+        int best = -1; float best_d2 = 1e30f;
+        for (size_t j = 0; j < body.bones.size(); ++j) {
+            const Vec3 q = body.bind_world[j].pos;
+            const float dx = p.x - q.x, dy = p.y - q.y, dz = p.z - q.z;
+            const float d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 < best_d2) { best_d2 = d2; best = int(j); }
+        }
+        outfit->attach[i] = best;
+    }
+}
+
+void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
+                       const AliceMesh& body, const Mat4& world, AliceDrawVertex* dst,
+                       size_t count, std::vector<OutfitState>* outfits) {
+    Impl& s = *impl_;
+    s.mesh = mesh; s.world = world; s.dst = dst; s.outfits = outfits;
+    s.body_count = mesh && dst && pose.size() == mesh->bones.size() ?
+        std::min(count, mesh->vertices.size()) : 0;
+    if (s.body_count) {
+        if (s.bind_mesh != mesh) {
+            skel_bind_world(*mesh, &s.bind);
+            s.inverse_bind.resize(s.bind.size());
+            for (size_t i = 0; i < s.bind.size(); ++i)
+                s.inverse_bind[i] = mat4_rigid_inverse(mat4_from_xform(s.bind[i]));
+            s.bind_mesh = mesh;
+        }
+        s.palette.resize(pose.size());
+        for (size_t i = 0; i < pose.size(); ++i)
+            s.palette[i] = mat4_mul(mat4_from_xform(pose[i]), s.inverse_bind[i]);
+    }
+    if (s.outfit_body != &body) {
+        s.outfit_inverse_bind.resize(body.bind_world.size());
+        for (size_t i = 0; i < body.bind_world.size(); ++i)
+            s.outfit_inverse_bind[i] = mat4_rigid_inverse(mat4_from_xform(body.bind_world[i]));
+        s.outfit_body = &body;
+    }
+    s.total = s.body_count;
+    for (OutfitState& outfit : *outfits) {
+        if (!outfit.ok) continue;
+        outfit.vertices.resize(outfit.mesh.vertices.size());
+        outfit.palette.resize(outfit.mesh.bones.size());
+        for (size_t i = 0; i < outfit.palette.size(); ++i) {
+            const int j = outfit.attach[i];
+            if (pose.size() != body.bind_world.size() || j < 0 || size_t(j) >= pose.size()) {
+                outfit.palette[i] = world; continue;
+            }
+            const Mat4 delta = mat4_mul(mat4_from_xform(pose[size_t(j)]), s.outfit_inverse_bind[size_t(j)]);
+            outfit.palette[i] = mat4_mul(world, delta);
+        }
+        s.total += outfit.vertices.size();
+    }
+    if (!s.total) return;
+    for (unsigned i = 0; i + 1 < s.lanes; ++i) {
+        auto& w = s.workers[i];
+        w.finished.store(false, std::memory_order_relaxed);
+        w.ready.store(true, std::memory_order_release); w.wake.post();
+    }
+    s.range(0);
+    for (unsigned i = 0; i + 1 < s.lanes; ++i) {
+        auto& w = s.workers[i]; w.done.wait();
+        // Each frame completes before scratch, inputs, output or GXM can be reused.
+        while (!w.finished.load(std::memory_order_acquire)) {}
+    }
+}
+} }

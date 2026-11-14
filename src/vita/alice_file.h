@@ -127,6 +127,10 @@ static_assert(sizeof(AliceDrawVertex) == 24, "Alice vertex matches the tex_v str
 void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette,
                          std::vector<AliceDrawVertex>* out);
 
+// Caller sizes/owns the output before dispatch. Writes only [begin, end).
+void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
+                               AliceDrawVertex* out, size_t begin, size_t end);
+
 // Actor-to-mesh transform: origin at `feet`, yaw = pawn yaw - 90 degrees so the
 // +Y bind pose faces the pawn's +X forward. `pawn_yaw` is a UE rotator.
 Mat4 alice_actor_matrix(const Vec3& feet, int pawn_yaw);

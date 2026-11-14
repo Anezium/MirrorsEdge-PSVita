@@ -372,3 +372,21 @@ TEST(anim_bind_pose_world) {
     CHECK_NEAR(world[2].pos.y, 1.0f, 1e-5f);
     CHECK_NEAR(world[2].pos.z, 10.0f, 1e-5f);
 }
+
+TEST(skin_position_only_matches_full_skin_bits) {
+    std::vector<Mat4> palette(2);
+    palette[0] = mat4_from_xform(BoneXform{Quat{.1f,.2f,.3f,.9f}, Vec3{4,-7,11}});
+    palette[1] = mat4_from_xform(BoneXform{Quat{-.2f,.1f,.4f,.8f}, Vec3{-6,3,9}});
+    SkelVertex v;
+    v.pos = Vec3{12.125f,-99.25f,.000031f};
+    v.normal = Vec3{.2f,-.4f,.3f};
+    v.bone[0] = 0; v.bone[1] = 1; v.bone[2] = 99; v.bone[3] = 0;
+    for (const auto& weights : {std::vector<uint8_t>{0,0,0,0}, {255,0,0,0},
+                                {127,128,0,0}, {1,2,3,4}, {0,0,255,0}}) {
+        for (int i = 0; i < 4; ++i) v.weight[i] = weights[size_t(i)];
+        Vec3 full, normal;
+        skin_vertex(v, palette, &full, &normal);
+        const Vec3 position = skin_vertex_position(v, palette);
+        CHECK(std::memcmp(&full, &position, sizeof full) == 0);
+    }
+}

@@ -76,6 +76,19 @@ if(NOT MSVC)
   set_source_files_properties(src/core/collision.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
+# Render-only workers are also linked by the real-data host proof/benchmark.
+set(AMR_SKIN_WORKERS 3 CACHE STRING "Skin participants including main (1..3)")
+add_library(amr_skin STATIC src/vita/skin_workers.cpp)
+target_link_libraries(amr_skin PUBLIC amr_core)
+target_compile_definitions(amr_skin PUBLIC AMR_SKIN_WORKERS=${AMR_SKIN_WORKERS})
+if(AMR_VITA)
+  target_compile_options(amr_skin PRIVATE -mcpu=cortex-a9)
+else()
+  target_sources(amr_skin PRIVATE src/vita/alice_file.cpp)
+  find_package(Threads REQUIRED)
+  target_link_libraries(amr_skin PUBLIC Threads::Threads)
+endif()
+
 if(AMR_VITA)
   # The Vita app runs the whole core: package reader, linker, instance
   # properties, config, VM, natives and world, plus the M3 GXM scene renderer.
@@ -93,6 +106,7 @@ if(AMR_VITA)
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
     SceAudio_stub ScePower_stub m)
+  target_link_libraries(amr_vita amr_skin)
   # ATTRIBUTE2=12 is the community convention for the extended-memory budget
   # (365 MiB instead of 256 MiB); the SDK headers do not document the field.
   # Written to the cache so CMake 3.16 and newer both pass it to mksfoex.
@@ -139,6 +153,10 @@ else()
 
   find_package(Threads REQUIRED)
   enable_testing()
+  add_executable(amr_skin_proof tools/skin_proof.cpp)
+  target_link_libraries(amr_skin_proof amr_skin)
+  add_test(NAME skin_required_data COMMAND amr_skin_proof)
+  set_tests_properties(skin_required_data PROPERTIES LABELS "private-data")
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp

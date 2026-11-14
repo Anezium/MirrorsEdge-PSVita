@@ -152,6 +152,9 @@ public:
 
     // Pose queries.
     bool component_bones(std::vector<BoneXform>* out);
+    // Main-thread snapshot for rendering; workers must never enter the runtime.
+    // Like skinned_vertices(), builds a missing pose, without caching skin data.
+    bool render_bones(std::vector<BoneXform>* out);
     bool bone_transform(Name bone_name, int space, Vec3* location, Quat* rotation) const;
     bool socket_transform(Name socket_name, int space, Vec3* location, Rot3* rotation) const;
     bool skinned_vertices(std::vector<SkelVertex>* out, Vec3* bounds_min, Vec3* bounds_max);

@@ -20,6 +20,7 @@
 #include "core/world.h"
 #include "core/streaming.h"
 #include "vita/alice_file.h"
+#include "vita/skin_workers.h"
 #include "vita/camera.h"
 #include "vita/scene_file.h"
 
@@ -88,26 +89,6 @@ float pad_axis(unsigned char value) {
     return sign * (magnitude > 1.0f ? 1.0f : magnitude);
 }
 
-uint16_t half_bits(float f) {
-    uint32_t x = 0;
-    std::memcpy(&x, &f, sizeof x);
-    const uint32_t sign = (x >> 16) & 0x8000u;
-    int32_t exp = int32_t((x >> 23) & 0xff) - 127;
-    uint32_t mant = x & 0x7fffffu;
-    if (exp > 15) return uint16_t(sign | 0x7c00u);
-    if (exp < -24) return uint16_t(sign);
-    if (exp < -14) {
-        mant |= 0x800000u;
-        const int shift = -14 - exp;
-        uint32_t h = mant >> (13 + shift);
-        if ((mant >> (12 + shift)) & 1u) ++h;
-        return uint16_t(sign | h);
-    }
-    uint32_t h = (uint32_t(exp + 15) << 10) | (mant >> 13);
-    if ((mant >> 12) & 1u) ++h;
-    return uint16_t(sign | h);
-}
-
 struct Percentiles {
     double min = 0.0, median = 0.0, p99 = 0.0, max = 0.0;
 };
@@ -127,13 +108,6 @@ Percentiles percentiles(std::vector<double> values, size_t begin, size_t end) {
     return p;
 }
 
-struct OutfitState {
-    AliceMesh mesh;
-    std::vector<int> attach;  // outfit bone -> nearest body bone
-    std::vector<AliceDrawVertex> vertices;
-    bool ok = false;
-};
-
 struct AliceState {
     AliceMesh mesh;
     AliceAnim idle;
@@ -150,59 +124,11 @@ struct AliceState {
     std::vector<BoneXform> pose;
     std::vector<Mat4> palette;
     std::vector<AliceDrawVertex> fallback_vertices;
-    std::vector<SkelVertex> tree_vertices;
+    SkinWorkers skin_workers;
     std::vector<BoneXform> body_pose;
     std::vector<OutfitState> outfits;
     int switches = 0;
 };
-
-// Each outfit mesh is authored in the body's bind space. Its own bones do not
-// share names with the body skeleton, so every outfit bone is rigidly bound to
-// the nearest body bone in the bind pose; the body's live pose then drives it.
-void outfit_attach(const AliceMesh& body, OutfitState* outfit) {
-    outfit->attach.assign(outfit->mesh.bones.size(), -1);
-    if (body.bind_world.empty() || outfit->mesh.bind_world.empty()) return;
-    for (size_t i = 0; i < outfit->mesh.bones.size(); ++i) {
-        const Vec3 p = outfit->mesh.bind_world[i].pos;
-        int best = -1;
-        float best_d2 = 1e30f;
-        for (size_t j = 0; j < body.bones.size(); ++j) {
-            const Vec3 q = body.bind_world[j].pos;
-            const float dx = p.x - q.x, dy = p.y - q.y, dz = p.z - q.z;
-            const float d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best_d2) {
-                best_d2 = d2;
-                best = int(j);
-            }
-        }
-        outfit->attach[i] = best;
-    }
-}
-
-void skin_outfit(const AliceMesh& body, const std::vector<BoneXform>& body_pose,
-                 const Mat4& world, OutfitState* outfit) {
-    if (!outfit->ok) return;
-    outfit->vertices.resize(outfit->mesh.vertices.size());
-    if (body_pose.size() != body.bind_world.size()) {
-        // No live pose: draw the outfit's bind pose at the actor transform.
-        std::vector<Mat4> bind_palette(outfit->mesh.bones.size(), world);
-        alice_skin_vertices(outfit->mesh, bind_palette, &outfit->vertices);
-        return;
-    }
-    std::vector<Mat4> palette(outfit->mesh.bones.size());
-    for (size_t i = 0; i < outfit->mesh.bones.size(); ++i) {
-        const int j = outfit->attach[i];
-        if (j < 0 || size_t(j) >= body_pose.size()) {
-            palette[i] = world;
-            continue;
-        }
-        const Mat4 delta = mat4_mul(mat4_from_xform(body_pose[size_t(j)]),
-                                    mat4_rigid_inverse(mat4_from_xform(body.bind_world[size_t(j)])));
-        palette[i] = mat4_mul(world, delta);
-    }
-    alice_skin_vertices(outfit->mesh, palette, &outfit->vertices);
-}
-
 
 }  // namespace
 
@@ -245,6 +171,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // Alice: the converted mesh provides indices/sections/materials and the
     // .van fallback; the live AnimTree supplies the pose when the world has it.
     AliceState alice;
+    log_line(log, "game skin: %u participants (main included), synchronous",
+             alice.skin_workers.participants());
     const std::string mesh_path = options.alice_dir + "/alice.vsk";
     if (!load_alice_mesh(mesh_path, &alice.mesh, &why)) {
         log_line(log, "game: alice mesh %s", why.c_str());
@@ -510,17 +438,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 }
             }
             if (alice.tree && std::strcmp(alice.active, "animtree") == 0) {
-                if (alice.tree->skinned_vertices(&alice.tree_vertices, nullptr, nullptr) &&
-                    alice.tree_vertices.size() == alice.mesh.vertices.size()) {
-                    for (size_t i = 0; i < count; ++i) {
-                        const SkelVertex& v = alice.tree_vertices[i];
-                        const Vec3 p = mat4_point(world_matrix, v.pos);
-                        out_verts[i].x = p.x;
-                        out_verts[i].y = p.y;
-                        out_verts[i].z = p.z;
-                        out_verts[i].u = half_bits(v.u);
-                        out_verts[i].v = half_bits(v.v);
-                    }
+                if (alice.tree->render_bones(&alice.body_pose) && alice.tree->mesh() &&
+                    alice.tree->mesh()->vertices.size() == alice.mesh.vertices.size()) {
                     drawn = true;
                     ++out->pose_animtree_frames;
                 } else {
@@ -560,20 +479,18 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
             // Outfits: the body's component-space pose drives the skirt, bow
             // and ribbon. If the tree is unavailable the bind pose is used.
-            if (!alice.outfits.empty()) {
-                std::vector<BoneXform> body_pose;
-                const bool have_pose =
-                    alice.tree && alice.tree->component_bones(&body_pose);
-                for (size_t part = 0; part < alice.outfits.size(); ++part) {
-                    OutfitState& outfit = alice.outfits[part];
-                    skin_outfit(alice.mesh, have_pose ? body_pose : std::vector<BoneXform>(),
-                                world_matrix, &outfit);
-                    AliceDrawVertex* dst = renderer.character_part_vertices(part);
-                    if (!dst) continue;
-                    const size_t n = std::min(outfit.vertices.size(),
-                                              renderer.character_part_capacity(part));
-                    for (size_t i = 0; i < n; ++i) dst[i] = outfit.vertices[i];
-                }
+            if (!drawn) {
+                if (!alice.tree || !alice.tree->component_bones(&alice.body_pose))
+                    alice.body_pose.clear();
+            }
+            alice.skin_workers.draw(drawn ? alice.tree->mesh() : nullptr, alice.body_pose,
+                                    alice.mesh, world_matrix, out_verts, count, &alice.outfits);
+            for (size_t part = 0; part < alice.outfits.size(); ++part) {
+                OutfitState& outfit = alice.outfits[part];
+                AliceDrawVertex* dst = renderer.character_part_vertices(part);
+                if (!dst) continue;
+                const size_t n = std::min(outfit.vertices.size(), renderer.character_part_capacity(part));
+                for (size_t i = 0; i < n; ++i) dst[i] = outfit.vertices[i];
             }
         }
         skin_ms.push_back(double(now_us() - skin_start) / 1000.0);

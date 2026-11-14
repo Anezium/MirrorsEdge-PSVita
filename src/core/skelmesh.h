@@ -142,6 +142,9 @@ void skel_bind_world(const SkelMesh& mesh, std::vector<BoneXform>* out);
 // Adds the weighted skin-matrix positions of one vertex. `skin` holds
 // animated_world * inverse(bind_world) per bone. Weights are normalised by
 // their sum when it is not 255.
+// Render-only query: identical position arithmetic, without discarded normals.
+Vec3 skin_vertex_position(const SkelVertex& vertex, const std::vector<Mat4>& skin);
+
 void skin_vertex(const SkelVertex& vertex, const std::vector<Mat4>& skin, Vec3* out_pos,
                  Vec3* out_normal);
 

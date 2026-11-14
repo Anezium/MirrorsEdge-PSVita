@@ -199,6 +199,23 @@ void skel_bind_world(const SkelMesh& mesh, std::vector<BoneXform>* out) {
     }
 }
 
+Vec3 skin_vertex_position(const SkelVertex& vertex, const std::vector<Mat4>& skin) {
+    Vec3 p{0, 0, 0};
+    int total = 0;
+    for (int i = 0; i < 4; ++i) total += int(vertex.weight[i]);
+    if (total <= 0) return vertex.pos;
+    const float scale = total == 255 ? 1.0f : 255.0f / float(total);
+    for (int i = 0; i < 4; ++i) {
+        const int w = int(vertex.weight[i]);
+        if (!w) continue;
+        const uint32_t bone = vertex.bone[i];
+        if (bone >= skin.size()) continue;
+        const float f = float(w) * scale / 255.0f;
+        p = vadd(p, vmul(mat4_point(skin[bone], vertex.pos), f));
+    }
+    return p;
+}
+
 void skin_vertex(const SkelVertex& vertex, const std::vector<Mat4>& skin, Vec3* out_pos,
                  Vec3* out_normal) {
     Vec3 p{0, 0, 0};

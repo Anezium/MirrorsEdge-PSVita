@@ -372,9 +372,14 @@ void alice_skin_palette(const AliceMesh& mesh, const std::vector<BoneXform>& pos
 void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette,
                          std::vector<AliceDrawVertex>* out) {
     out->resize(mesh.vertices.size());
-    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+    alice_skin_vertices_range(mesh, palette, out->data(), 0, mesh.vertices.size());
+}
+
+void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
+                               AliceDrawVertex* out, size_t begin, size_t end) {
+    for (size_t i = begin; i < end; ++i) {
         const AliceVertex& v = mesh.vertices[i];
-        AliceDrawVertex& d = (*out)[i];
+        AliceDrawVertex& d = out[i];
         d.u = v.u;
         d.v = v.v;
         int total = 0;

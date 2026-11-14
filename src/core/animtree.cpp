@@ -1573,6 +1573,12 @@ bool AnimTreeRuntime::set_control_strength(Object* control, float strength, floa
     return true;
 }
 
+bool AnimTreeRuntime::render_bones(std::vector<BoneXform>* out) {
+    if (!init_runtime(impl_)) return false;
+    if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) build_pose(impl_);
+    return compose_component_bones(impl_, out);
+}
+
 bool AnimTreeRuntime::component_bones(std::vector<BoneXform>* out) {
     if (!init_runtime(impl_)) return false;
     return compose_component_bones(impl_, out);
