@@ -129,7 +129,12 @@ struct MOpEntry {
 };
 MOpEntry g_matinee_cache[16];
 
+uint64_t g_matinee_generation = 0;
+void matinee_fields_reset();
+
 const MOpFields& matinee_class(Class* cls) {
+    // Same Class* address reuse as the Kismet table: drop stale bindings.
+    if (g_matinee_generation != linker_generation()) matinee_fields_reset();
     if (cls == g_matinee_last_class && g_matinee_last_fields) return *g_matinee_last_fields;
     const uintptr_t key = reinterpret_cast<uintptr_t>(cls);
     MOpEntry& entry = g_matinee_cache[((key >> 4) ^ (key >> 12)) & 15];
@@ -159,6 +164,7 @@ void matinee_fields_reset() {
     g_matinee_last_fields = nullptr;
     for (MOpEntry& e : g_matinee_cache) e = MOpEntry{};
     g_matinee_classes.clear();
+    g_matinee_generation = linker_generation();
 }
 
 Property* mprop(Object* o, MOpField field) {
