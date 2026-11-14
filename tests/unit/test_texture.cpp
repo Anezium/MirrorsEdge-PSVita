@@ -1,0 +1,273 @@
+// Texture unit tests: synthetic Xenos-tiled buffers, endian swaps, DXT block
+// decoding and the offline container round-trip. No game data is read.
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "core/texture.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+std::vector<uint8_t> make_tiled(int blocks_w, int blocks_h, int tiled_w, int tiled_h, int bpb,
+                                int sx_offset, int sy_offset, int log_bpb) {
+    std::vector<uint8_t> tiled(size_t(tiled_w) * size_t(tiled_h) * bpb, 0);
+    for (int y = 0; y < blocks_h; ++y) {
+        for (int x = 0; x < blocks_w; ++x) {
+            const uint32_t swz =
+                xbox360_tiled_offset(x + sx_offset, y + sy_offset, tiled_w, log_bpb);
+            const size_t at = size_t(swz) * size_t(bpb);
+            for (int k = 0; k < bpb; ++k)
+                tiled[at + size_t(k)] = uint8_t((y * blocks_w + x) * 13 + k + 1);
+        }
+    }
+    return tiled;
+}
+
+}  // namespace
+
+TEST(texture_tiled_offset_known_values) {
+    // 128x128 DXT1: 32 x 32 blocks, 8 bytes per block.
+    CHECK_EQ(xbox360_tiled_offset(0, 0, 32, 3), 0u);
+    CHECK_EQ(xbox360_tiled_offset(1, 0, 32, 3), 1u);
+    CHECK_EQ(xbox360_tiled_offset(2, 0, 32, 3), 4u);
+    CHECK_EQ(xbox360_tiled_offset(3, 0, 32, 3), 5u);
+    CHECK_EQ(xbox360_tiled_offset(0, 1, 32, 3), 2u);
+    CHECK_EQ(xbox360_tiled_offset(8, 0, 32, 3), 8u);
+    CHECK_EQ(xbox360_tiled_offset(0, 8, 32, 3), 528u);
+    CHECK_EQ(xbox360_tiled_offset(31, 31, 32, 3), 1007u);
+}
+
+TEST(texture_untile_dxt1_64) {
+    constexpr int blocks = 16;  // 64x64 texels, 16x16 blocks
+    const auto tiled = make_tiled(blocks, blocks, 32, 32, 8, 0, 0, 3);
+    std::vector<uint8_t> out;
+    CHECK(untile_xbox360(tiled.data(), tiled.size(), 64, 64, TextureFormat::DXT1, &out));
+    CHECK_EQ(int(out.size()), blocks * blocks * 8);
+    for (int y = 0; y < blocks; ++y) {
+        for (int x = 0; x < blocks; ++x) {
+            const size_t at = (size_t(y) * blocks + size_t(x)) * 8;
+            for (int k = 0; k < 8; ++k)
+                CHECK_EQ(int(out[at + size_t(k)]),
+                         int(uint8_t((y * blocks + x) * 13 + k + 1)));
+        }
+    }
+}
+
+TEST(texture_untile_dxt5_16_bottom_right) {
+    constexpr int blocks = 4;  // 16x16 texels, 4x4 blocks
+    // A 16x16 level sits in the bottom-right 4x4-block corner of its 32x32
+    // block tile (128x128 alignment for 16-byte DXT blocks).
+    const auto tiled = make_tiled(blocks, blocks, 32, 32, 16, 4, 4, 4);
+    std::vector<uint8_t> out;
+    CHECK(untile_xbox360(tiled.data(), tiled.size(), 16, 16, TextureFormat::DXT5, &out));
+    CHECK_EQ(int(out.size()), blocks * blocks * 16);
+    for (int i = 0; i < blocks * blocks; ++i) {
+        for (int k = 0; k < 16; ++k)
+            CHECK_EQ(int(out[size_t(i) * 16 + size_t(k)]),
+                     int(uint8_t(i * 13 + k + 1)));
+    }
+}
+
+TEST(texture_untile_g8) {
+    constexpr int blocks = 64;  // 64x64 texels, 64-byte alignment for G8
+    const auto tiled = make_tiled(blocks, blocks, 64, 64, 1, 0, 0, 0);
+    std::vector<uint8_t> out;
+    CHECK(untile_xbox360(tiled.data(), tiled.size(), 64, 64, TextureFormat::G8, &out));
+    CHECK_EQ(int(out.size()), blocks * blocks);
+    for (int i = 0; i < blocks * blocks; ++i)
+        CHECK_EQ(int(out[size_t(i)]), int(uint8_t(i * 13 + 1)));
+}
+
+TEST(texture_untile_rejects_short_input) {
+    const std::vector<uint8_t> tiny(16, 0);
+    std::vector<uint8_t> out;
+    CHECK(!untile_xbox360(tiny.data(), tiny.size(), 64, 64, TextureFormat::DXT1, &out));
+}
+
+TEST(texture_swap_words) {
+    std::vector<uint8_t> dxt = {1, 2, 3, 4, 5, 6, 7, 8};
+    swap_texture_words(dxt.data(), dxt.size(), TextureFormat::DXT1);
+    CHECK_EQ(int(dxt[0]), 2);
+    CHECK_EQ(int(dxt[1]), 1);
+    CHECK_EQ(int(dxt[6]), 8);
+    CHECK_EQ(int(dxt[7]), 7);
+
+    std::vector<uint8_t> rgba = {1, 2, 3, 4, 5, 6, 7, 8};
+    swap_texture_words(rgba.data(), rgba.size(), TextureFormat::A8R8G8B8);
+    CHECK_EQ(int(rgba[0]), 4);
+    CHECK_EQ(int(rgba[1]), 3);
+    CHECK_EQ(int(rgba[2]), 2);
+    CHECK_EQ(int(rgba[3]), 1);
+    CHECK_EQ(int(rgba[4]), 8);
+
+    std::vector<uint8_t> g8 = {1, 2, 3, 4};
+    swap_texture_words(g8.data(), g8.size(), TextureFormat::G8);
+    CHECK_EQ(int(g8[0]), 1);
+    CHECK_EQ(int(g8[3]), 4);
+}
+
+TEST(texture_dxt1_decode_four_colors) {
+    // c0 red 0xF800, c1 blue 0x001F; c0 > c1 so the 4-colour mode is used.
+    std::vector<uint8_t> data(8, 0);
+    data[0] = 0x00;
+    data[1] = 0xF8;
+    data[2] = 0x1F;
+    data[3] = 0x00;
+    data[4] = 0xE4;  // pixels: 0, 1, 2, 3 (2 bits each, low bits first)
+    TextureMip mip;
+    mip.width = 4;
+    mip.height = 4;
+    mip.data = data;
+    std::vector<uint8_t> rgba;
+    CHECK(decode_texture_mip(mip, TextureFormat::DXT1, &rgba, nullptr));
+    CHECK_EQ(int(rgba.size()), 64);
+    CHECK_EQ(int(rgba[0]), 255);
+    CHECK_EQ(int(rgba[1]), 0);
+    CHECK_EQ(int(rgba[2]), 0);
+    CHECK_EQ(int(rgba[3]), 255);
+    CHECK_EQ(int(rgba[7]), 255);  // blue pixel
+    CHECK_EQ(int(rgba[8]), 170);  // 2/3 red + 1/3 blue
+    CHECK_EQ(int(rgba[10]), 85);
+    CHECK_EQ(int(rgba[12]), 85);  // 1/3 red + 2/3 blue
+    CHECK_EQ(int(rgba[14]), 170);
+}
+
+TEST(texture_dxt1_decode_three_color_transparent) {
+    // c0 blue < c1 red: three colours and transparent black for index 3.
+    std::vector<uint8_t> data(8, 0);
+    data[0] = 0x1F;
+    data[1] = 0x00;
+    data[2] = 0x00;
+    data[3] = 0xF8;
+    data[4] = 0x03;  // first pixel index 3, rest index 0
+    TextureMip mip;
+    mip.width = 4;
+    mip.height = 4;
+    mip.data = data;
+    std::vector<uint8_t> rgba;
+    CHECK(decode_texture_mip(mip, TextureFormat::DXT1, &rgba, nullptr));
+    CHECK_EQ(int(rgba[3]), 0);
+    CHECK_EQ(int(rgba[0]), 0);
+    CHECK_EQ(int(rgba[4 + 3]), 255);
+}
+
+TEST(texture_dxt5_alpha) {
+    std::vector<uint8_t> data(16, 0);
+    data[0] = 255;  // a0
+    data[1] = 0;    // a1
+    data[2] = 7 << 3;  // pixel 1 uses alpha index 7
+    // Color block: white endpoints, all indices 0.
+    data[8] = 0xFF;
+    data[9] = 0xFF;
+    data[10] = 0xFF;
+    data[11] = 0xFF;
+    TextureMip mip;
+    mip.width = 4;
+    mip.height = 4;
+    mip.data = data;
+    std::vector<uint8_t> rgba;
+    CHECK(decode_texture_mip(mip, TextureFormat::DXT5, &rgba, nullptr));
+    CHECK_EQ(int(rgba[3]), 255);       // index 0 -> a0
+    CHECK_EQ(int(rgba[4 + 3]), 36);    // index 7 -> (255 + 6*0) / 7
+}
+
+TEST(texture_dxt3_alpha) {
+    std::vector<uint8_t> data(16, 0);
+    // Explicit 4-bit alpha, all 0xF.
+    for (int i = 0; i < 8; ++i) data[i] = 0xFF;
+    // Colour block: white endpoints, all indices 0.
+    data[8] = 0xFF;
+    data[9] = 0xFF;
+    data[10] = 0xFF;
+    data[11] = 0xFF;
+    TextureMip mip;
+    mip.width = 4;
+    mip.height = 4;
+    mip.data = data;
+    std::vector<uint8_t> rgba;
+    CHECK(decode_texture_mip(mip, TextureFormat::DXT3, &rgba, nullptr));
+    CHECK_EQ(int(rgba[0]), 255);
+    CHECK_EQ(int(rgba[1]), 255);
+    CHECK_EQ(int(rgba[3]), 255);
+    CHECK_EQ(int(rgba[4 * 15 + 3]), 255);
+}
+
+TEST(texture_a8r8g8b8_decode) {
+    // After the Xenos dword swap the bytes of 0xAARRGGBB are B,G,R,A.
+    std::vector<uint8_t> data = {0x30, 0x20, 0x10, 0x40, 0x03, 0x02, 0x01, 0x04};
+    TextureMip mip;
+    mip.width = 2;
+    mip.height = 1;
+    mip.data = data;
+    std::vector<uint8_t> rgba;
+    CHECK(decode_texture_mip(mip, TextureFormat::A8R8G8B8, &rgba, nullptr));
+    CHECK_EQ(int(rgba[0]), 0x10);
+    CHECK_EQ(int(rgba[1]), 0x20);
+    CHECK_EQ(int(rgba[2]), 0x30);
+    CHECK_EQ(int(rgba[3]), 0x40);
+    CHECK_EQ(int(rgba[4]), 0x01);
+    CHECK_EQ(int(rgba[5]), 0x02);
+    CHECK_EQ(int(rgba[6]), 0x03);
+    CHECK_EQ(int(rgba[7]), 0x04);
+}
+
+TEST(texture_container_round_trip) {
+    TextureData tex;
+    tex.name = "TestTexture";
+    tex.path = "Chapter1_L1_Doctor_Ins.Texture2D.TestTexture";
+    tex.class_name = "Texture2D";
+    tex.format = TextureFormat::DXT1;
+    tex.width = 8;
+    tex.height = 8;
+    tex.srgb = true;
+    tex.first_mip = 1;
+    TextureMip a;
+    a.width = 8;
+    a.height = 8;
+    a.data.resize(32);
+    TextureMip b;
+    b.width = 4;
+    b.height = 4;
+    b.data.resize(8);
+    for (size_t i = 0; i < a.data.size(); ++i) a.data[i] = uint8_t(i + 1);
+    for (size_t i = 0; i < b.data.size(); ++i) b.data[i] = uint8_t(200 - i);
+    tex.mips.push_back(a);
+    tex.mips.push_back(b);
+
+    const char* path = "amr_texture_test.vtex";
+    std::string err;
+    CHECK(write_vita_texture(tex, path, &err));
+    TextureData read;
+    CHECK(read_vita_texture(path, &read, &err));
+    std::remove(path);
+    CHECK(read.name == "TestTexture");
+    CHECK_EQ(int(read.format == TextureFormat::DXT1), 1);
+    CHECK_EQ(read.width, 8);
+    CHECK_EQ(read.height, 8);
+    CHECK_EQ(read.first_mip, 1);
+    CHECK_EQ(int(read.mips.size()), 2);
+    CHECK_EQ(read.mips[0].width, 8);
+    CHECK_EQ(read.mips[1].height, 4);
+    CHECK(read.mips[0].data == a.data);
+    CHECK(read.mips[1].data == b.data);
+}
+
+TEST(texture_format_names) {
+    CHECK(std::string(texture_format_name(TextureFormat::DXT1)) == "PF_DXT1");
+    CHECK(texture_format_from_name("PF_DXT5") == TextureFormat::DXT5);
+    CHECK(texture_format_from_name("PF_A8R8G8B8") == TextureFormat::A8R8G8B8);
+    CHECK(texture_format_from_name("PF_Bogus") == TextureFormat::Unknown);
+}
+
+TEST(texture_lzx_rejects_truncated_input) {
+    std::vector<uint8_t> out;
+    std::string err;
+    CHECK(!lzx_decompress(nullptr, 0, 16, &out, &err));
+    const uint8_t byte = 0;
+    CHECK(!lzx_decompress(&byte, 1, 16, &out, &err));
+    CHECK(!decompress_bulk_chunk(&byte, 1, 16, &out, &err));
+}

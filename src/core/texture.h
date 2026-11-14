@@ -1,0 +1,132 @@
+// Reads the cooked native tail of UE3 Texture2D/LightMapTexture2D exports:
+// the mip table, FByteBulkData headers, texture file cache (TFC) fetches and
+// LZX decompression, the Xbox 360 (Xenos) tiling, and the big-endian to
+// little-endian block swap. Also writes and reads the offline Vita container.
+//
+// The serialised layout is the one UE Viewer reads for package version 690
+// (MIT, Unreal/UnrealMaterial/UnTexture3.cpp and UnCoreSerialize.cpp):
+//
+//   tagged properties (parsed by instance.cpp), then
+//   SourceArt        FByteBulkData   (flags,count,size,offset)
+//   mip count        int32
+//   per mip          FByteBulkData, then SizeX, SizeY
+//   TextureFileCacheGuid 16 bytes
+//   CachedPVRTC mips, CachedATITC/CachedETC for newer versions
+//
+// FByteBulkData is flags, element count, size on disk, offset (all int32).
+// Flags: 0x01 separate file (TFC), 0x02 zlib, 0x10 LZO, 0x20 unused,
+// 0x40 separate data in the same package, 0x80 LZX.
+//
+// The tiling address is XGAddress2DTiledOffset() from the Xbox 360 XDK as
+// reproduced by UE Viewer (Unreal/UnrealMaterial/UnTexture.cpp,
+// GetXbox360TiledOffset); the same function is documented in public Xbox 360
+// tiling notes. It is used here with the documented DXT/G8 alignment.
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "objects.h"
+#include "package.h"
+
+namespace amr {
+
+enum class TextureFormat : uint8_t {
+    Unknown = 0,
+    DXT1,
+    DXT3,
+    DXT5,
+    A8R8G8B8,
+    B8G8R8A8,
+    G8,
+};
+
+const char* texture_format_name(TextureFormat f);
+TextureFormat texture_format_from_name(const std::string& name);
+
+struct TextureMip {
+    int width = 0;
+    int height = 0;
+    uint32_t flags = 0;
+    int32_t bulk_count = 0;    // uncompressed bytes in the bulk (tiled)
+    int32_t bulk_size = 0;     // bytes on disk
+    int32_t bulk_offset = 0;   // TFC offset, or package offset for kSeparateData
+    bool in_tfc = false;
+    bool compressed = false;
+    uint64_t data_offset = 0;  // absolute package offset for inline data
+    std::vector<uint8_t> data; // untiled, little-endian blocks
+};
+
+struct TextureData {
+    std::string name;      // export name
+    std::string path;      // Package.Outer.Name
+    std::string class_name;
+    TextureFormat format = TextureFormat::Unknown;
+    int width = 0;         // original texture size from the properties
+    int height = 0;
+    int mip_tail_base_idx = -1;
+    bool srgb = false;
+    std::string tfc_name;  // "None" for inline
+    int first_mip = 0;     // level of mips[0] in the original chain
+    std::vector<TextureMip> mips;  // stored mips only, largest first
+};
+
+// One folder of <Name>.tfc caches. read() returns the raw bytes at an offset;
+// decompression is done by load_texture().
+class TextureCacheSet {
+public:
+    explicit TextureCacheSet(std::string dir) : dir_(std::move(dir)) {}
+    bool read(const std::string& cache_name, int32_t offset, int32_t size,
+              std::vector<uint8_t>* out, std::string* error) const;
+    const std::string& dir() const { return dir_; }
+
+private:
+    std::string dir_;
+};
+
+// Reads one texture object (class Texture2D or LightMapTexture2D) whose tagged
+// properties were already instantiated. `max_dim` keeps mips whose larger
+// dimension is <= max_dim (0 keeps all). Mips flagged unused are skipped; the
+// sub-16 texel mips packed into the last tile are not decoded (documented).
+bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureData* out,
+                  std::string* error);
+
+// True when the object's class is Texture2D or a subclass.
+bool is_texture_object(const Object* object);
+
+// Decodes one stored mip into RGBA8, top-down, 4 bytes per pixel.
+bool decode_texture_mip(const TextureMip& mip, TextureFormat format,
+                        std::vector<uint8_t>* rgba, std::string* error);
+
+// Xenos 2D tiling address, in blocks of 2^log2_bpb bytes. x/y are block
+// coordinates, width is the tile width in blocks. Public formula above.
+uint32_t xbox360_tiled_offset(int x, int y, int width_in_blocks,
+                              int log2_bytes_per_block);
+
+// Copies the logical width x height blocks out of a Xenos-tiled buffer.
+bool untile_xbox360(const uint8_t* src, size_t src_size, int width, int height,
+                    TextureFormat format, std::vector<uint8_t>* out);
+
+// Big-endian to little-endian conversion inside each block: 16-bit words for
+// DXT, 32-bit words for A8R8G8B8/B8G8R8A8, nothing for G8.
+void swap_texture_words(uint8_t* data, size_t size, TextureFormat format);
+
+// UE3 FCompressedChunkHeader (tag 0x9E2A83C1, block size, compressed size,
+// uncompressed size, then compressed/uncompressed pairs) holding LZX blocks.
+bool decompress_bulk_chunk(const uint8_t* src, size_t src_size, size_t out_size,
+                           std::vector<uint8_t>* out, std::string* error);
+
+// LZX decoder for one block stream (window 2^17, the UE3 window for these
+// packages). Exposed for the chunk reader and for tests.
+bool lzx_decompress(const uint8_t* src, size_t src_size, size_t out_size,
+                    std::vector<uint8_t>* out, std::string* error);
+
+// Offline container: little-endian header + mip table + decoded blocks.
+//   "VTX1", version u16, format u8, flags u8, base w/h u16,
+//   mip count u16, name length u16, original w/h u16, first level u16,
+//   reserved u16, name, mip table (offset,size,w,h,reserved) x count.
+bool write_vita_texture(const TextureData& tex, const std::string& path, std::string* error);
+bool read_vita_texture(const std::string& path, TextureData* tex, std::string* error);
+
+}  // namespace amr

@@ -155,6 +155,11 @@ public:
     uint64_t table_bytes_read() const { return table_bytes_; }
     const std::string& io_error() const { return io_error_; }
 
+    // Reads n bytes at an absolute package-file offset. Works for both loaders:
+    // from the resident image in kWhole mode, from the file in kStream mode.
+    // Used by texture.cpp to fetch the cooked native tail and inline mip data.
+    bool read_range(uint64_t offset, void* dst, size_t n) const;
+
     // Reads an on-disk FName (int32 index into this package's name map, int32 number).
     Name read_name(Reader& r) const;
     // Name of the object a package index points at (export or import), "None" for 0.

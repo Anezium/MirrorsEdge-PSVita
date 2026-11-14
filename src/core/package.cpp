@@ -655,4 +655,15 @@ std::string Package::class_name_of_export(size_t e) const {
     return names().str(index_name(c));
 }
 
+bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
+    if (!dst && n) return false;
+    if (offset > file_size_ || n > file_size_ - offset) return false;
+    if (!bytes_.empty()) {
+        std::memcpy(dst, bytes_.data() + offset, n);
+        return true;
+    }
+    if (!file_) return false;
+    return file_->read(offset, dst, n);
+}
+
 }  // namespace amr
