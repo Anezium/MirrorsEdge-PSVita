@@ -56,13 +56,13 @@ steps per tick. The streamed packages read 26,623,085 B of their 93,229,063 B
 (79,556,915 B of export bodies were opened); startup packages read
 23,851,716 B.
 
-Heap (`mallinfo`, bytes): 98,212,248 used after startup, 99,586,904 peak
-during the ticks, 68,083,240 at the end; arena 183,664,640 B. The collision
+Heap (`mallinfo`, bytes): 98,212,248 used after startup, 99,586,488 peak
+during the ticks, 68,082,824 at the end; arena 183,664,640 B. The collision
 trace world is 40,048,524 B of it on the 32-bit build and the pawn's movement
 world is 5,090,504 B, 45,139,028 B together (45% of the peak; it was
 143,669,872 B and 73% before the collision storage change). The category
 budget and the release rules are in "Memory choices" below. The run folder is
-`../amr-data/vita3k-runs/20261114T073359`; the staging copy holds all 23 `.upk`
+`../amr-data/vita3k-runs/20261114T073748`; the staging copy holds all 23 `.upk`
 files (189 MB).
 
 ## Prerequisites
@@ -288,7 +288,7 @@ and logged; the program then stops the run instead of crashing.
   128 MiB. The streamed loader reads 23,851,716 B of the startup packages'
   104,508,066 B on disk and keeps 15,443,970 B of bodies; the streamed run adds
   26,623,085 B of reads for 14 sublevels. Peak heap after streaming and the
-  collision worlds is 99,586,904 B of the 256 MiB request.
+  collision worlds is 99,586,488 B of the 256 MiB request.
 - `sceUserMainThreadStackSize = 1 MiB`, above the SDK default, because linking
   and instantiation recurse.
 - `ATTRIBUTE2=12` in the generated `param.sfo` (read back from the VPK), the
@@ -311,7 +311,7 @@ counters, so allocator metadata, the config database, the world/Kismet runtime
 and the VM logs are visible instead of being guessed into a category.
 
 Runs `20261114T071059` (before), `20261114T071634` (package/linker compaction)
-and `20261114T073359` (compact collision storage), all in Vita3K, 900 ticks,
+and `20261114T073359` (compact collision storage, the final run), all in Vita3K, 900 ticks,
 bytes used after startup. The first two are the split measured in `REPORT-Q.md`
 (the before run is the same working tree with only the release calls and the
 compacting steps disabled, so its totals match run `20261114T063510` in
@@ -334,8 +334,8 @@ compacting steps disabled, so its totals match run `20261114T063510` in
 | interned name table (42,767) | 3,488,528 | 3,488,528 | 3,488,528 |
 | other (config, world, Kismet, VM, allocator) | 9,133,882 | 6,167,824 | 6,167,980 |
 | **heap after startup** | **212,152,128** | **196,742,936** | **98,212,248** |
-| **peak during the ticks** | **214,596,184** | **198,115,720** | **99,586,904** |
-| heap after the run (linker gone) | 166,590,584 | 166,613,960 | 68,083,240 |
+| **peak during the ticks** | **214,596,184** | **198,115,720** | **99,586,488** |
+| heap after the run (linker gone) | 166,590,584 | 166,613,960 | 68,082,824 |
 
 The reductions: level packages release their export-body arena right after
 instantiation and keep the file open for the collision build; after collision
@@ -348,7 +348,7 @@ shared float vertex pool (exact duplicate merge), a 16-byte triangle and a
 32-byte BVH node; docs/COLLISION.md has the split and the exactness argument.
 
 Peak floor in this build: 45,139,028 B of collision + 53,073,220 B of
-everything else + 1,374,656 B of tick-time growth = 99,586,904 B, under the
+everything else + 1,374,240 B of tick-time growth = 99,586,488 B, under the
 120 MB target. The trace world (899,376 triangles) is 40,048,524 B
 instead of 127,653,568 B and the movement world 5,090,504 B instead of
 16,016,304 B on the 32-bit build. The exact design reached the target, so the

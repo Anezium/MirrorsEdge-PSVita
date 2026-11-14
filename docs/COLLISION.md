@@ -283,7 +283,7 @@ flags) plus 4 B per order entry and 40 B per node. The movement world was
 150.51 MB to 43.08 MB on the host and from 143,669,872 B to 45,139,028 B on the
 Vita.
 
-Vita3K (`20261114T073359`, 900 ticks): collision 45,139,028 B, trace world
+Vita3K (`20261114T073748`, 900 ticks): collision 45,139,028 B, trace world
 40,048,524 B (38.19 MiB) and movement world 5,090,504 B (4.85 MiB); the 2,623
 host groups are 12 B each there, so the totals are 31,476 B below the host.
 The collision phase takes 3.75 s in the emulator (6.09 s with the old
