@@ -106,6 +106,27 @@ bool World::event(Object* o, const char* name, void (*fill)(Function*, uint8_t*,
     return ok;
 }
 
+bool World::event_parms(Object* o, const char* name,
+                        const std::function<void(Function*, uint8_t*)>& fill,
+                        const std::function<void(Function*, const uint8_t*)>& read) {
+    if (!o) return false;
+    Function* fn = vm_.find_function(o, names().make(name));
+    if (!fn) return false;
+    std::vector<uint8_t> parms(size_t(std::max(fn->props_size, 16)), 0);
+    if (fill) fill(fn, parms.data());
+    bool ok = true;
+    try {
+        vm_.call(o, fn, parms.data());
+    } catch (const VmError& e) {
+        ok = false;
+        std::string key = std::string(name) + ": " + e.message.substr(0, e.message.find(" in "));
+        ++event_errors_[key];
+    }
+    if (ok && read) read(fn, parms.data());
+    for (Property* p : fn->own_props) prop_destroy(p, parms.data() + p->offset);
+    return ok;
+}
+
 static void fill_first_float(Function* fn, uint8_t* parms, const void* arg) {
     for (Property* p : fn->own_props)
         if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Float) {
@@ -165,6 +186,15 @@ bool World::is_live(const Object* a) const {
     return !(p && bool_get(p, a->props + p->offset));
 }
 
+Object* World::game_engine() {
+    if (!game_engine_) {
+        Class* c = lk_.find_class("AliceGame.AliceGameEngine");
+        if (!c) c = lk_.find_class("Engine.GameEngine");
+        if (c && !c->intrinsic) game_engine_ = vm_.new_object(c, nullptr, names().make("GameEngine"));
+    }
+    return game_engine_;
+}
+
 Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
                      Object* tmpl, std::string* why) {
     auto refuse = [&](const char* m) -> Object* {
@@ -183,6 +213,8 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     if (tmpl && tmpl->cls != cls) return refuse("template class does not match");
 
     Object* a = vm_.new_object(cls, world_info_ ? world_info_->outer : nullptr, Name{});
+    if (a->name.none())
+        a->name = names().make(names().str(cls->name) + "_" + std::to_string(spawn_count_++));
     if (tmpl && tmpl->props) {
         for (Property* p : cls->all_props) prop_copy(p, a->props + p->offset, tmpl->props + p->offset);
         a->archetype = tmpl;

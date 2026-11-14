@@ -51,6 +51,10 @@ public:
     Object* world_info() const { return world_info_; }
     double time() const { return time_; }
     Class* actor_class() const { return actor_class_; }
+    // The game engine singleton script asks for (GameInfo.GetGameEngine,
+    // AliceGameInfo.getAliceGameEngine). Built lazily from AliceGameEngine's
+    // CDO; it is not an actor and receives no BeginPlay.
+    Object* game_engine();
 
     // Script errors raised while running events are logged and counted
     // instead of stopping the world.
@@ -76,6 +80,13 @@ public:
     // error, script errors are logged.
     bool event(Object* o, const char* name, void (*fill)(Function*, uint8_t*, const void*) = nullptr,
                const void* arg = nullptr);
+    // General form for host-driven engine events: `fill` writes every parameter
+    // (including optional ones, since a host call bypasses the compiled default
+    // prologue), `read` sees the return and out values before they are
+    // released. Missing events are not an error.
+    bool event_parms(Object* o, const char* name,
+                     const std::function<void(Function*, uint8_t*)>& fill,
+                     const std::function<void(Function*, const uint8_t*)>& read = {});
 
 private:
     void update_timers(Object* actor, float dt);
@@ -86,11 +97,13 @@ private:
     Vm& vm_;
     Class* actor_class_ = nullptr;
     Object* world_info_ = nullptr;
+    Object* game_engine_ = nullptr;
     std::vector<Object*> actors_;
     std::map<std::string, Property*> props_;
     std::map<std::string, int> event_errors_;
     double time_ = 0.0;
     bool begun_play_ = false;
+    int spawn_count_ = 0;  // generated names for spawned actors (ClassName_N)
     // TimerData layout, read from the packages.
     Struct* timer_struct_ = nullptr;
     Property *t_loop_ = nullptr, *t_paused_ = nullptr, *t_func_ = nullptr, *t_rate_ = nullptr,

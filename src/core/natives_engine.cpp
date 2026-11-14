@@ -550,6 +550,835 @@ void n_DynamicActors(Vm& vm, Frame& f, Object*, uint8_t*) {
     actor_iterator(vm, f, "Engine.Actor.DynamicActors", true);
 }
 
+// UWorldInfo::AllControllers / AllNavigationPoints (SUB_826A5C30 /
+// SUB_826A51D8): a foreach over the live actors of a BaseClass, the same loop
+// as AllActors but entered from WorldInfo.
+void n_AllControllers(Vm& vm, Frame& f, Object*, uint8_t*) {
+    actor_iterator(vm, f, "Engine.WorldInfo.AllControllers", false);
+}
+void n_AllNavigationPoints(Vm& vm, Frame& f, Object*, uint8_t*) {
+    actor_iterator(vm, f, "Engine.WorldInfo.AllNavigationPoints", false);
+}
+
+// UWorldInfo::GetMapName (SUB_82585DA8): the persistent level's package name.
+// `bIncludePrefix` only selects the path form; this runtime has one level and
+// no streaming levels, so both return the package name.
+void n_GetMapName(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool include_prefix = vm.get_bool(f);
+    if (!vm.last_parm_given()) include_prefix = false;
+    vm.finish(f);
+    (void)include_prefix;
+    World& w = W(vm, f);
+    Object* level = w.world_info() ? w.world_info()->outer : nullptr;
+    std::string name = level && level->package ? level->package->name() : "";
+    if (r) put_str(r, name);
+}
+
+// UGameEngine::GetOnlineSubsystem (SUB_825A8D80): returns the game engine's
+// online subsystem. This runtime has no online subsystem, so it returns None;
+// GameInfo.InitGame and PlayerController.PostBeginPlay both guard the result.
+void n_GetOnlineSubsystem(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    log_once(vm, "Engine.GameEngine.GetOnlineSubsystem",
+             "no online subsystem exists; returning None (the game guards it)");
+    if (r) put_object(r, nullptr);
+}
+
+// UGameInfo::GetNextPlayerID (SUB_82586BF0): the body keeps a process-global
+// counter, returns its old value and increments it (the frame offset it bumps
+// is the bytecode cursor, i.e. the EndFunctionParms token).
+void n_GetNextPlayerID(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    static int32_t next_id = 0;
+    if (r) put_int(r, next_id++);
+}
+
+// APawn::SetAnchor (SUB_82574BD8): forwards NewAnchor to the C++ virtual
+// (slot 1100), which stores it on the pawn and updates the navigation handle.
+void n_SetAnchor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* anchor = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "Anchor"))
+            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &anchor, sizeof anchor);
+    }
+    log_once(vm, "Engine.Pawn.SetAnchor",
+             "the navigation graph is not simulated; Anchor is written, AnchorItem is not resolved");
+}
+
+// APawn::ClearPathStep (SUB_825756E8): a virtual call (slot 1180) that drops the
+// pawn's current path step. There is no navigation path here.
+void n_ClearPathStep(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.Pawn.ClearPathStep",
+             "no navigation path is built; there is no path step to clear");
+}
+
+// APawn::SetDesiredRotation (SUB_82573A88): store the target rotator and the
+// two flags; the C++ side interpolates the pawn's rotation towards it, which
+// needs the physics tick this runtime does not have.
+void n_SetDesiredRotation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Rot3 target{};
+    vm.get_struct(f, &target, sizeof target);
+    bool lock = vm.get_bool(f);
+    if (!vm.last_parm_given()) lock = false;
+    bool unlock = vm.get_bool(f);
+    if (!vm.last_parm_given()) unlock = false;
+    float interpolation = vm.get_float(f);
+    if (!vm.last_parm_given()) interpolation = -1.f;
+    vm.finish(f);
+    (void)interpolation;
+    bool changed = false;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "DesiredRotation")) {
+            if (p->pk == PropKind::Struct) {
+                Rot3 old{};
+                std::memcpy(&old, self->props + p->offset, sizeof old);
+                changed = old.pitch != target.pitch || old.yaw != target.yaw || old.roll != target.roll;
+                std::memcpy(self->props + p->offset, &target, sizeof target);
+            }
+        }
+        if (Property* p = class_prop(self, "bDesiredRotationSet"))
+            if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, true);
+        if (Property* p = class_prop(self, "bLockDesiredRotation"))
+            if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, lock);
+        if (Property* p = class_prop(self, "bUnlockWhenReached"))
+            if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, unlock);
+    }
+    if (changed || lock || unlock)
+        log_once(vm, "Engine.Pawn.SetDesiredRotation",
+                 "rotation interpolation needs the physics tick; the target rotator and flags are "
+                 "written");
+    if (r) put_bool(r, changed);
+}
+
+// AActor::AllOwnedComponents (SUB_826A9360): a foreach over the components the
+// actor owns. Only the components instantiated from the level's Components
+// array exist here; subobject components are not simulated.
+void n_AllOwnedComponents(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    Property* ap = self && self->cls ? self->cls->find_prop(names().make("Components")) : nullptr;
+    ScriptArray* arr = ap && ap->pk == PropKind::Array && self->props
+                           ? reinterpret_cast<ScriptArray*>(self->props + ap->offset)
+                           : nullptr;
+    Property* inner = arr ? prop_inner(ap) : nullptr;
+    int32_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        if (!arr || !inner || inner->elem_size <= 0) return false;
+        while (next < arr->num) {
+            Object* c = nullptr;
+            std::memcpy(&c, static_cast<uint8_t*>(arr->data) + size_t(next++) * size_t(inner->elem_size),
+                        sizeof c);
+            if (!c) continue;
+            if (base && !c->is_a(base)) continue;
+            if (out) std::memcpy(out, &c, sizeof c);
+            return true;
+        }
+        return false;
+    });
+    log_once(vm, "Engine.Actor.AllOwnedComponents",
+             "only components instantiated from the actor's Components array are visited; subobject "
+             "components do not exist");
+}
+
+// UPlayerController::SetViewTarget (SUB_82576F30): stores the actor and lets
+// the camera blend. There is no camera or viewport, so only ViewTarget is kept.
+void n_SetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* target = vm.get_object(f);
+    uint8_t params[64] = {0};
+    // TransitionParams is an optional struct; get_struct skips an omitted value.
+    vm.get_struct(f, params, sizeof params);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "ViewTarget"))
+            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &target, sizeof target);
+    }
+    log_once(vm, "Engine.PlayerController.SetViewTarget",
+             "no camera or viewport exists; ViewTarget is written and the blend is skipped");
+}
+
+// UPlayerController::HasClientLoadedCurrentWorld (SUB_82576E10): a local
+// player on a listen server always has the current world loaded.
+void n_HasClientLoadedCurrentWorld(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, true);
+}
+
+// UUIInteraction::GetDataStoreClient (SUB_82510208): the game's UI data store.
+// Scaleform and the UI interaction are not implemented, so there is none.
+void n_GetDataStoreClient(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    log_once(vm, "Engine.UIInteraction.GetDataStoreClient",
+             "Scaleform and the UI data store are not implemented; returning None");
+    if (r) put_object(r, nullptr);
+}
+
+// AAliceGameInfo::getAliceGameEngine (SUB_82A8AD60): the C++ virtual (slot
+// 1080) that returns the game engine singleton. World keeps a bare
+// AliceGameEngine instance for it (CurrentUserID -1: no signed-in profile).
+void n_GetAliceGameEngine(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_object(r, W(vm, f).game_engine());
+}
+
+// AGameInfo::GetGameEngine (SUB_82586D40): the same engine singleton.
+void n_GetGameEngine(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_object(r, W(vm, f).game_engine());
+}
+
+// AAlicePawn::UpdateAliceDressLoading (SUB_82AAE690): a virtual call (slot
+// 1752) that advances the dress asset streaming.
+void n_UpdateAliceDressLoading(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "AliceGame.AlicePawn.UpdateAliceDressLoading",
+             "dress asset streaming is not implemented; the loading state does not advance");
+}
+
+// UWorldInfo::NotifyMatchStarted (SUB_82585628): activates the level's
+// startup/beginning/loaded sequences. Kismet is not implemented.
+void n_NotifyMatchStarted(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool startup = vm.get_bool(f);
+    if (!vm.last_parm_given()) startup = true;
+    bool beginning = vm.get_bool(f);
+    if (!vm.last_parm_given()) beginning = true;
+    bool loaded = vm.get_bool(f);
+    if (!vm.last_parm_given()) loaded = false;
+    vm.finish(f);
+    (void)r;
+    (void)startup;
+    (void)beginning;
+    (void)loaded;
+    log_once(vm, "Engine.WorldInfo.NotifyMatchStarted",
+             "Kismet is not implemented; the level startup, beginning and loaded events are not "
+             "activated");
+}
+
+// UWorldInfo::IsInSeamlessTravel (SUB_82585B68): a process global that is only
+// set during a seamless map change. There is no map travel here.
+void n_IsInSeamlessTravel(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, false);
+}
+
+// UGFxMovie::Start (SUB_82A0A4E8): loads the movie and starts playback through
+// the Scaleform virtual (slot 300). Scaleform is not implemented, so no movie
+// starts and the return is false.
+void n_GFxMovieStart(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool paused = vm.get_bool(f);
+    if (!vm.last_parm_given()) paused = false;
+    vm.finish(f);
+    (void)paused;
+    log_once(vm, "GFxUI.GFxMovie.Start",
+             "Scaleform is not implemented; no movie is loaded and Start returns false");
+    if (r) put_bool(r, false);
+}
+
+// UPrimitiveComponent::SetTranslation (SUB_823FC640): writes Translation and
+// marks the component's transform dirty; there is no render or physics body.
+void n_SetTranslation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Vec3 translation{};
+    vm.get_struct(f, &translation, sizeof translation);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "Translation"))
+            if (p->pk == PropKind::Struct) std::memcpy(self->props + p->offset, &translation, sizeof translation);
+    }
+    log_once(vm, "Engine.PrimitiveComponent.SetTranslation",
+             "component transforms are not simulated; Translation is written");
+}
+
+// USkeletalMeshComponent::AttachComponent (SUB_82712E00): attaches Component to
+// a bone of this skeletal mesh, keeping the attachments array and the
+// component's AttachedToSkelComponent. No skeletal mesh asset exists here.
+void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* component = vm.get_object(f);
+    Name bone = vm.get_name(f);
+    Vec3 loc{};
+    vm.get_struct(f, &loc, sizeof loc);
+    Rot3 rot{};
+    vm.get_struct(f, &rot, sizeof rot);
+    Vec3 scale{};
+    vm.get_struct(f, &scale, sizeof scale);
+    vm.finish(f);
+    (void)r;
+    (void)bone;
+    (void)loc;
+    (void)rot;
+    (void)scale;
+    if (component && component->props) {
+        if (Property* p = class_prop(component, "AttachedToSkelComponent"))
+            if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
+    }
+    log_once(vm, "Engine.SkeletalMeshComponent.AttachComponent",
+             "skeletal meshes and bone attachment are not simulated; AttachedToSkelComponent is "
+             "written and the attachment transform is dropped");
+}
+
+// AActor::Trace (SUB_8258xxxx, native 277): a line/volume trace against the
+// collision world. No collision geometry exists, so every trace misses: the
+// hit location is the end point, the normal is zero and the result is None.
+void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    uint8_t loc_tmp[16] = {0}, norm_tmp[16] = {0};
+    Property* loc_prop = nullptr;
+    Property* norm_prop = nullptr;
+    uint8_t* loc = vm.get_ref(f, loc_tmp, &loc_prop);
+    uint8_t* norm = vm.get_ref(f, norm_tmp, &norm_prop);
+    Vec3 end{};
+    vm.get_struct(f, &end, sizeof end);
+    Vec3 start{};
+    vm.get_struct(f, &start, sizeof start);
+    if (!vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
+    bool trace_actors = vm.get_bool(f);
+    if (!vm.last_parm_given()) trace_actors = false;
+    Vec3 extent{};
+    vm.get_struct(f, &extent, sizeof extent);
+    uint8_t info_tmp[64] = {0};
+    Property* info_prop = nullptr;
+    uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
+    int32_t extra = vm.get_int(f);
+    if (!vm.last_parm_given()) extra = 0;
+    vm.finish(f);
+    (void)start;
+    (void)trace_actors;
+    (void)extent;
+    (void)extra;
+    if (loc) std::memcpy(loc, &end, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
+    if (norm) std::memset(norm, 0, size_t(norm_prop ? norm_prop->size() : 12));
+    if (info) std::memset(info, 0, size_t(info_prop ? info_prop->size() : 0));
+    log_once(vm, "Engine.Actor.Trace",
+             "collision geometry is not simulated; every trace misses (HitLocation = TraceEnd)");
+    if (r) put_object(r, nullptr);
+}
+
+// AActor::MakeNoise (SUB_8258xxxx, native 512): tells the AI hearing system.
+// There is no AI or navigation graph.
+void n_MakeNoise(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    float loudness = vm.get_float(f);
+    Name type = vm.get_name(f);
+    if (!vm.last_parm_given()) type = Name{};
+    vm.finish(f);
+    (void)r;
+    (void)loudness;
+    (void)type;
+    log_once(vm, "Engine.Actor.MakeNoise", "AI and hearing are not simulated; the noise is dropped");
+}
+
+// USkeletalMeshComponent::SetParentAnimComponent: stores the component whose
+// animation this one follows. No skeletal animation runs here.
+void n_SetParentAnimComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* parent = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "ParentAnimComponent"))
+            if (p->pk == PropKind::Component) std::memcpy(self->props + p->offset, &parent, sizeof parent);
+    }
+    log_once(vm, "Engine.SkeletalMeshComponent.SetParentAnimComponent",
+             "skeletal animation is not simulated; ParentAnimComponent is written");
+}
+
+// UPlayerController::GetPlayerNetworkAddress: the local player's address. There
+// is no net driver; the loopback address is what a local listen server has.
+void n_GetPlayerNetworkAddress(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_str(r, "127.0.0.1:0");
+}
+
+// UGFxMovie::Advance: advances the Scaleform movie clock. Scaleform is absent.
+void n_GFxMovieAdvance(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    float time = vm.get_float(f);
+    vm.finish(f);
+    (void)r;
+    (void)time;
+    log_once(vm, "GFxUI.GFxMovie.Advance",
+             "Scaleform is not implemented; the movie clock does not advance");
+}
+
+// AAliceGamePawn::SetMeshTranslationOffset: nudges the mesh's translation. No
+// mesh component is simulated.
+void n_SetMeshTranslationOffset(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Vec3 offset{};
+    vm.get_struct(f, &offset, sizeof offset);
+    bool force = vm.get_bool(f);
+    if (!vm.last_parm_given()) force = false;
+    vm.finish(f);
+    (void)r;
+    (void)offset;
+    (void)force;
+    log_once(vm, "AliceGame.AliceGamePawn.SetMeshTranslationOffset",
+             "mesh components are not simulated; the translation offset is dropped");
+}
+
+// UWorldInfo::GetGameSequence (SUB_825851F0): the world's Kismet sequence.
+// Kismet is not implemented, so there is no sequence object.
+void n_GetGameSequence(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    log_once(vm, "Engine.WorldInfo.GetGameSequence",
+             "Kismet is not implemented; returning None for the world's game sequence");
+    if (r) put_object(r, nullptr);
+}
+
+// UGFxMovie::SetFocus: gives keyboard focus to the movie. Scaleform is absent.
+void n_GFxMovieSetFocus(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool capture = vm.get_bool(f);
+    bool focus = vm.get_bool(f);
+    if (!vm.last_parm_given()) focus = true;
+    vm.finish(f);
+    (void)r;
+    (void)capture;
+    (void)focus;
+    log_once(vm, "GFxUI.GFxMovie.SetFocus",
+             "Scaleform is not implemented; the movie cannot take focus");
+}
+
+// UInventoryManager::InventoryActors (SUB_826AB1A8): a foreach over the
+// InventoryChain linked list (Inventory.Inventory is the next link).
+void n_InventoryActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    Object* next = nullptr;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "InventoryChain"))
+            if (p->pk == PropKind::Object) std::memcpy(&next, self->props + p->offset, sizeof next);
+    }
+    World& w = W(vm, f);
+    vm.iterate(f, [&]() -> bool {
+        while (next) {
+            Object* cur = next;
+            next = nullptr;
+            if (cur->props) {
+                if (Property* p = class_prop(cur, "Inventory"))
+                    if (p->pk == PropKind::Object) std::memcpy(&next, cur->props + p->offset, sizeof next);
+            }
+            if (!w.is_live(cur)) continue;
+            if (base && !cur->is_a(base)) continue;
+            if (out) std::memcpy(out, &cur, sizeof cur);
+            return true;
+        }
+        return false;
+    });
+}
+
+// UPlayerController::ClientUpdateLevelStreamingStatus (SUB_82577138): a
+// replication call that updates the client's streaming state. No level
+// streaming exists here.
+void n_ClientUpdateLevelStreamingStatus(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Name package = vm.get_name(f);
+    bool load = vm.get_bool(f);
+    bool visible = vm.get_bool(f);
+    bool block = vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    (void)package;
+    (void)load;
+    (void)visible;
+    (void)block;
+    log_once(vm, "Engine.PlayerController.ClientUpdateLevelStreamingStatus",
+             "level streaming is not implemented; the client streaming status is ignored");
+}
+
+// AHUD::GetConfigSettings (SUB_822F4508): refreshes the HUD's config values.
+// The function has no parameters or return value in this build; there is no
+// HUD renderer to configure.
+void n_HUDGetConfigSettings(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.HUD.GetConfigSettings",
+             "there is no HUD renderer; no config settings are refreshed");
+}
+
+// Walks Pawn.Inventory and the Inventory.Inventory links looking for a class.
+Object* inventory_of_class(Vm& vm, Object* self, const char* class_path) {
+    Class* want = vm.linker().find_class(class_path);
+    Object* cur = nullptr;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "Inventory"))
+            if (p->pk == PropKind::Object) std::memcpy(&cur, self->props + p->offset, sizeof cur);
+    }
+    for (int guard = 0; cur && guard < 4096; ++guard) {
+        if (want && cur->is_a(want)) return cur;
+        Object* next = nullptr;
+        if (cur->props) {
+            if (Property* p = class_prop(cur, "Inventory"))
+                if (p->pk == PropKind::Object) std::memcpy(&next, cur->props + p->offset, sizeof next);
+        }
+        cur = next;
+    }
+    return nullptr;
+}
+
+// AAlicePawn::GetVorpalBlade (SUB_82AAD2B8) and GetHobbyHorse (SUB_82AAD300):
+// the weapon in the pawn's inventory chain (Pawn.Inventory, then
+// Inventory.Inventory links).
+void n_GetVorpalBlade(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_object(r, inventory_of_class(vm, self, "AliceGame.VorpalBlade"));
+}
+void n_GetHobbyHorse(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_object(r, inventory_of_class(vm, self, "AliceGame.HobbyHorse"));
+}
+
+// UPlayerController::ClientFlushLevelStreaming (SUB_82577330): flushes the
+// client's pending streaming requests. There is no level streaming here.
+void n_ClientFlushLevelStreaming(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.PlayerController.ClientFlushLevelStreaming",
+             "level streaming is not implemented; there is nothing to flush");
+}
+
+// AActor::AttachComponent (SUB_8258A5D8): makes NewComponent owned by this
+// actor and marks it attached. There is no component scene or attach socket.
+void n_ActorAttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* component = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (component && component->props) {
+        if (Property* p = class_prop(component, "Owner"))
+            if (p->pk == PropKind::Object) std::memcpy(component->props + p->offset, &self, sizeof self);
+        if (Property* p = class_prop(component, "bAttached"))
+            if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
+    }
+    log_once(vm, "Engine.Actor.AttachComponent",
+             "the component scene is not simulated; Owner and bAttached are written");
+}
+
+// USkeletalMeshComponent::SetAnimTreeTemplate (native): stores the animation
+// tree the component would evaluate. Animation is not simulated.
+void n_SetAnimTreeTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* tmpl = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "AnimTreeTemplate"))
+            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &tmpl, sizeof tmpl);
+        if (Property* p = class_prop(self, "bAnimTreeInitialised"))
+            if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, tmpl != nullptr);
+    }
+    log_once(vm, "Engine.SkeletalMeshComponent.SetAnimTreeTemplate",
+             "animation is not simulated; AnimTreeTemplate is written and the tree is not evaluated");
+}
+
+// AActor::EnableForceTranslucency: stores the translucency override on the
+// actor. Nothing renders, so the material cannot be faded.
+void n_EnableForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    bool enable = vm.get_bool(f);
+    float alpha = vm.get_float(f);
+    float blend = vm.get_float(f);
+    int32_t sort = vm.get_int(f);
+    if (!vm.last_parm_given()) sort = 0;
+    bool camera = vm.get_bool(f);
+    if (!vm.last_parm_given()) camera = true;
+    vm.finish(f);
+    (void)r;
+    (void)blend;
+    (void)sort;
+    (void)camera;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "bForceTranslucency"))
+            if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, enable);
+        if (Property* p = class_prop(self, "ForceTranslucencyAlpha"))
+            if (p->pk == PropKind::Float) std::memcpy(self->props + p->offset, &alpha, sizeof alpha);
+    }
+    log_once(vm, "Engine.Actor.EnableForceTranslucency",
+             "nothing renders; the translucency flags are written but no material fades");
+}
+
+// UFaceFXAsset::MountFaceFXAnimSet: attaches a facial animation set to the
+// asset. FaceFX is not implemented.
+void n_MountFaceFXAnimSet(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Object* set = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    (void)set;
+    log_once(vm, "Engine.FaceFXAsset.MountFaceFXAnimSet",
+             "FaceFX is not implemented; the animation set is not mounted");
+}
+
+// AAlicePawn::GetUserWonderlandDress (SUB_82AAE5C8): the dress the profile has
+// selected. There is no profile, so the pawn's current dress is reported.
+void n_GetUserWonderlandDress(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    uint8_t dress = 0;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "CurWonderlandDress"))
+            if (p->pk == PropKind::Byte) dress = self->props[p->offset];
+    }
+    log_once(vm, "AliceGame.AlicePawn.GetUserWonderlandDress",
+             "no profile exists; returning the pawn's current dress");
+    if (r) put_byte(r, dress);
+}
+
+// AAlicePlayerController::DLCGetStatus (SUB_82AB29B0): asks the platform/DLC
+// service for an item's state. No DLC or online store exists; 0 means not
+// installed, and the game treats it as "no DLC content".
+void n_DLCGetStatus(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    int32_t item = vm.get_int(f);
+    vm.finish(f);
+    (void)item;
+    log_once(vm, "AliceGame.AlicePlayerController.DLCGetStatus",
+             "no DLC or online store exists; every item reports status 0 (not installed)");
+    if (r) put_int(r, 0);
+}
+
+// UMaterialInstanceTimeVarying::ClearRenderingThreadParameterMaps: drops the
+// render-thread copies of the material parameters. There is no render thread.
+void n_ClearRenderingThreadParameterMaps(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.MaterialInstanceTimeVarying.ClearRenderingThreadParameterMaps",
+             "there is no render thread or material parameter map; nothing is cleared");
+}
+
+// UMeshComponent::SetMaterial: stores Material at ElementIndex in the
+// Materials array. Nothing renders, so the assignment is all that happens.
+void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    int32_t index = vm.get_int(f);
+    Object* material = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props && index >= 0) {
+        Property* ap = class_prop(self, "Materials");
+        if (ap && ap->pk == PropKind::Array) {
+            auto* arr = reinterpret_cast<ScriptArray*>(self->props + ap->offset);
+            Property* inner = prop_inner(ap);
+            if (inner && inner->elem_size > 0 && inner->pk == PropKind::Object) {
+                int32_t want = index + 1;
+                if (arr->num < want) array_resize(*arr, want, inner->elem_size);
+                if (arr->num > index)
+                    std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(inner->elem_size),
+                                &material, sizeof material);
+            }
+        }
+    }
+    log_once(vm, "Engine.MeshComponent.SetMaterial",
+             "nothing renders; Material is stored in the Materials array only");
+}
+
+// AAliceGamePawn::AutoSetMaterialsForAllSkelComponents: walks the skeletal
+// components and assigns the dress materials. No mesh or material is loaded.
+void n_AutoSetMaterials(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool ignore_user = vm.get_bool(f);
+    if (!vm.last_parm_given()) ignore_user = false;
+    vm.finish(f);
+    (void)r;
+    (void)ignore_user;
+    log_once(vm, "AliceGame.AliceGamePawn.AutoSetMaterialsForAllSkelComponents",
+             "skeletal meshes and materials are not loaded; no material is assigned");
+}
+
+// Camera preset getters: zero the out struct and report false; there is no
+// camera preset state without cameras.
+void zero_out_struct(Vm& vm, Frame& f) {
+    uint8_t temp[256] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    if (out) std::memset(out, 0, size_t(out_prop ? out_prop->size() : 0));
+}
+void n_GetCurAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    zero_out_struct(vm, f);
+    log_once(vm, "AliceGame.AlicePawn.GetCurAbilityCamera",
+             "cameras are not simulated; returning false and an empty preset");
+    if (r) put_bool(r, false);
+}
+void n_GetPreviousAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    zero_out_struct(vm, f);
+    log_once(vm, "AliceGame.AlicePawn.GetPreviousAbilityCamera",
+             "cameras are not simulated; returning false and an empty preset");
+    if (r) put_bool(r, false);
+}
+void n_GetCurCameraPreset(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    zero_out_struct(vm, f);
+    log_once(vm, "AliceGame.AlicePawn.GetCurCameraPreset",
+             "cameras are not simulated; returning false and an empty preset");
+    if (r) put_bool(r, false);
+}
+void n_GetActiveCameraPreset(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    (void)vm.get_int(f);  // index
+    zero_out_struct(vm, f);
+    log_once(vm, "AliceGame.AlicePawn.GetActiveCameraPreset",
+             "cameras are not simulated; returning false and an empty preset");
+    if (r) put_bool(r, false);
+}
+void n_GetActiveCameraPresetNum(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    log_once(vm, "AliceGame.AlicePawn.GetActiveCameraPresetNum",
+             "cameras are not simulated; there are no active presets");
+    if (r) put_int(r, 0);
+}
+void n_SetCurCameraPreset(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    zero_out_struct(vm, f);
+    (void)r;
+    log_once(vm, "AliceGame.AlicePawn.SetCurCameraPreset",
+             "cameras are not simulated; the preset is dropped");
+}
+void n_SetCurCameraPresetNull(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "AliceGame.AlicePawn.SetCurCameraPresetNull",
+             "cameras are not simulated; there is no preset to clear");
+}
+
+// AAlicePawn::SetCurAbilityCamera / SetCurAbilityCameraNull: copy the current
+// ability camera preset out, or clear it. Cameras and presets are not simulated.
+void n_SetCurAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    uint8_t temp[256] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    (void)r;
+    if (out) std::memset(out, 0, size_t(out_prop ? out_prop->size() : 0));
+    log_once(vm, "AliceGame.AlicePawn.SetCurAbilityCamera",
+             "cameras are not simulated; the ability camera preset is empty");
+}
+void n_SetCurAbilityCameraNull(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "AliceGame.AlicePawn.SetCurAbilityCameraNull",
+             "cameras are not simulated; there is no ability camera to clear");
+}
+
+// AAlicePawn::AttachToEvent (SUB_82AABFD0): forwards DesiredClass to the C++
+// virtual (slot 1616) that registers the pawn with matching level events.
+// Kismet events are not simulated.
+void n_AttachToEvent(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Object* cls = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    (void)cls;
+    log_once(vm, "AliceGame.AlicePawn.AttachToEvent",
+             "Kismet events are not simulated; the pawn is not attached to any event");
+}
+
+// USkeletalMeshComponent::AllAnimNodes (native): a foreach over the nodes of
+// the component's animation tree. No animation tree asset is loaded.
+void n_AllAnimNodes(Vm& vm, Frame& f, Object*, uint8_t*) {
+    (void)vm.get_object(f);  // BaseClass
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    log_once(vm, "Engine.SkeletalMeshComponent.AllAnimNodes",
+             "animation is not simulated; the animation tree has no nodes to visit");
+    vm.iterate(f, []() { return false; });
+}
+
+// UPrimitiveComponent::SetShadowParent (native): stores the parent whose shadow
+// this component follows, and marks that it is explicit. No shadows exist.
+void n_SetShadowParent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* parent = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "ShadowParent"))
+            if (p->pk == PropKind::Component) std::memcpy(self->props + p->offset, &parent, sizeof parent);
+        if (Property* p = class_prop(self, "bHasExplicitShadowParent"))
+            if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, parent != nullptr);
+    }
+    log_once(vm, "Engine.PrimitiveComponent.SetShadowParent",
+             "shadows are not simulated; ShadowParent and bHasExplicitShadowParent are written");
+}
+
+// UPrimitiveComponent::SetLightEnvironment (SUB_823FBD00): swaps the component's
+// light environment and keeps the previous one. There is no lighting.
+void n_SetLightEnvironment(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* env = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        Property* cur = class_prop(self, "LightEnvironment");
+        Property* prev = class_prop(self, "PreviousLightEnvironment");
+        if (cur && cur->pk == PropKind::Component) {
+            Object* old = nullptr;
+            std::memcpy(&old, self->props + cur->offset, sizeof old);
+            if (prev && prev->pk == PropKind::Component)
+                std::memcpy(self->props + prev->offset, &old, sizeof old);
+            std::memcpy(self->props + cur->offset, &env, sizeof env);
+        }
+    }
+    log_once(vm, "Engine.PrimitiveComponent.SetLightEnvironment",
+             "lighting is not simulated; LightEnvironment and PreviousLightEnvironment are written");
+}
+
+// AAliceGame::AttackActorInfo::Reset (SUB_824C9360): clears the current attack
+// actor, its trigger counters and both registered actor lists.
+void n_AttackActorInfoReset(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    if (!self || !self->props) return;
+    if (Property* p = class_prop(self, "AttackActor"))
+        if (p->pk == PropKind::Object) {
+            Object* none = nullptr;
+            std::memcpy(self->props + p->offset, &none, sizeof none);
+        }
+    if (Property* p = class_prop(self, "LeftTriggerCount"))
+        if (p->pk == PropKind::Int) {
+            int32_t zero = 0;
+            std::memcpy(self->props + p->offset, &zero, sizeof zero);
+        }
+    if (Property* p = class_prop(self, "LeftRetriggerTime"))
+        if (p->pk == PropKind::Float) {
+            float zero = 0.f;
+            std::memcpy(self->props + p->offset, &zero, sizeof zero);
+        }
+    if (Property* p = class_prop(self, "bShieldDamage"))
+        if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, false);
+    for (const char* name : {"AttackActorList", "AttackPawnList"}) {
+        Property* ap = class_prop(self, name);
+        if (!ap || ap->pk != PropKind::Array) continue;
+        auto* arr = reinterpret_cast<ScriptArray*>(self->props + ap->offset);
+        Property* inner = prop_inner(ap);
+        if (!inner || inner->elem_size <= 0) continue;
+        for (int32_t i = 0; i < arr->num; ++i)
+            prop_destroy_elem(inner, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(inner->elem_size));
+        array_resize(*arr, 0, inner->elem_size);
+    }
+}
+
+// AAliceCheckPointManager::RegisterWhenPostBeginPlay (SUB_82A8AB68): forwards
+// to the C++ virtual (slot 1060) that records the actor in a native array used
+// when a checkpoint is written. Saving is not implemented and the array is not
+// script-visible.
+void n_RegisterWhenPostBeginPlay(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Object* actor = vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    (void)actor;
+    log_once(vm, "AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay",
+             "checkpoint saving is not implemented; the actor is not recorded");
+}
+
+// AActor::TouchingActors (SUB_826A9578): a foreach over the actors touching
+// this one. Collision and the touch hash are not simulated, so there are none.
+void n_TouchingActors(Vm& vm, Frame& f, Object*, uint8_t*) {
+    (void)W(vm, f);
+    (void)vm.get_object(f);  // BaseClass
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    log_once(vm, "Engine.Actor.TouchingActors",
+             "collision is not simulated; the loop yields no touching actors");
+    vm.iterate(f, []() { return false; });
+}
+
 // AActor::LocalPlayerControllers (SUB_826AB3C0): PlayerControllers whose
 // player is local. This runtime has no game viewport or player, so the loop
 // yields nothing, but it still runs the compiled loop skeleton.
@@ -592,6 +1421,73 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.IsInPersistentLevel", n_IsInPersistentLevel),
         NATIVE_CASE("Engine.Actor.AllActors", n_AllActors),
         NATIVE_CASE("Engine.Actor.DynamicActors", n_DynamicActors),
+        NATIVE_CASE("Engine.Actor.TouchingActors", n_TouchingActors),
+        NATIVE_CASE("Engine.WorldInfo.AllControllers", n_AllControllers),
+        NATIVE_CASE("Engine.WorldInfo.AllNavigationPoints", n_AllNavigationPoints),
+        NATIVE_CASE("Engine.WorldInfo.GetMapName", n_GetMapName),
+        NATIVE_CASE("Engine.GameEngine.GetOnlineSubsystem", n_GetOnlineSubsystem),
+        NATIVE_CASE("Engine.GameInfo.GetNextPlayerID", n_GetNextPlayerID),
+        NATIVE_CASE("Engine.Pawn.SetAnchor", n_SetAnchor),
+        NATIVE_CASE("Engine.Pawn.ClearPathStep", n_ClearPathStep),
+        NATIVE_CASE("Engine.Pawn.SetDesiredRotation", n_SetDesiredRotation),
+        NATIVE_CASE("Engine.Actor.AllOwnedComponents", n_AllOwnedComponents),
+        NATIVE_CASE("Engine.PlayerController.SetViewTarget", n_SetViewTarget),
+        NATIVE_CASE("Engine.PlayerController.HasClientLoadedCurrentWorld",
+                    n_HasClientLoadedCurrentWorld),
+        NATIVE_CASE("Engine.UIInteraction.GetDataStoreClient", n_GetDataStoreClient),
+        NATIVE_CASE("AliceGame.AliceGameInfo.getAliceGameEngine", n_GetAliceGameEngine),
+        NATIVE_CASE("Engine.GameInfo.GetGameEngine", n_GetGameEngine),
+        NATIVE_CASE("AliceGame.AlicePawn.UpdateAliceDressLoading", n_UpdateAliceDressLoading),
+        NATIVE_CASE("Engine.WorldInfo.NotifyMatchStarted", n_NotifyMatchStarted),
+        NATIVE_CASE("Engine.WorldInfo.IsInSeamlessTravel", n_IsInSeamlessTravel),
+        NATIVE_CASE("GFxUI.GFxMovie.Start", n_GFxMovieStart),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetTranslation", n_SetTranslation),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
+        NATIVE_CASE("Engine.Actor.Trace", n_Trace),
+        NATIVE_CASE("Engine.Actor.MakeNoise", n_MakeNoise),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.SetParentAnimComponent",
+                    n_SetParentAnimComponent),
+        NATIVE_CASE("Engine.PlayerController.GetPlayerNetworkAddress", n_GetPlayerNetworkAddress),
+        NATIVE_CASE("GFxUI.GFxMovie.Advance", n_GFxMovieAdvance),
+        NATIVE_CASE("AliceGame.AliceGamePawn.SetMeshTranslationOffset",
+                    n_SetMeshTranslationOffset),
+        NATIVE_CASE("Engine.WorldInfo.GetGameSequence", n_GetGameSequence),
+        NATIVE_CASE("GFxUI.GFxMovie.SetFocus", n_GFxMovieSetFocus),
+        NATIVE_CASE("Engine.InventoryManager.InventoryActors", n_InventoryActors),
+        NATIVE_CASE("Engine.PlayerController.ClientUpdateLevelStreamingStatus",
+                    n_ClientUpdateLevelStreamingStatus),
+        NATIVE_CASE("Engine.HUD.GetConfigSettings", n_HUDGetConfigSettings),
+        NATIVE_CASE("AliceGame.AlicePawn.GetVorpalBlade", n_GetVorpalBlade),
+        NATIVE_CASE("Engine.Actor.AttachComponent", n_ActorAttachComponent),
+        NATIVE_CASE("AliceGame.AttackActorInfo.Reset", n_AttackActorInfoReset),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetLightEnvironment", n_SetLightEnvironment),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetShadowParent", n_SetShadowParent),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.SetAnimTreeTemplate", n_SetAnimTreeTemplate),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.AllAnimNodes", n_AllAnimNodes),
+        NATIVE_CASE("AliceGame.AlicePawn.AttachToEvent", n_AttachToEvent),
+        NATIVE_CASE("AliceGame.AliceGamePawn.AutoSetMaterialsForAllSkelComponents",
+                    n_AutoSetMaterials),
+        NATIVE_CASE("Engine.MeshComponent.SetMaterial", n_SetMaterial),
+        NATIVE_CASE("Engine.MaterialInstanceTimeVarying.ClearRenderingThreadParameterMaps",
+                    n_ClearRenderingThreadParameterMaps),
+        NATIVE_CASE("AliceGame.AlicePlayerController.DLCGetStatus", n_DLCGetStatus),
+        NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
+        NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
+        NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
+        NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),
+        NATIVE_CASE("AliceGame.AlicePawn.GetPreviousAbilityCamera", n_GetPreviousAbilityCamera),
+        NATIVE_CASE("AliceGame.AlicePawn.GetCurCameraPreset", n_GetCurCameraPreset),
+        NATIVE_CASE("AliceGame.AlicePawn.GetActiveCameraPreset", n_GetActiveCameraPreset),
+        NATIVE_CASE("AliceGame.AlicePawn.GetActiveCameraPresetNum", n_GetActiveCameraPresetNum),
+        NATIVE_CASE("AliceGame.AlicePawn.SetCurCameraPreset", n_SetCurCameraPreset),
+        NATIVE_CASE("AliceGame.AlicePawn.SetCurCameraPresetNull", n_SetCurCameraPresetNull),
+        NATIVE_CASE("AliceGame.AlicePawn.SetCurAbilityCamera", n_SetCurAbilityCamera),
+        NATIVE_CASE("AliceGame.AlicePawn.SetCurAbilityCameraNull", n_SetCurAbilityCameraNull),
+        NATIVE_CASE("AliceGame.AlicePawn.GetHobbyHorse", n_GetHobbyHorse),
+        NATIVE_CASE("Engine.PlayerController.ClientFlushLevelStreaming",
+                    n_ClientFlushLevelStreaming),
+        NATIVE_CASE("AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay",
+                    n_RegisterWhenPostBeginPlay),
         NATIVE_CASE("Engine.Actor.LocalPlayerControllers", n_LocalPlayerControllers),
         NATIVE_CASE("Engine.Actor.GetALocalPlayerController", n_GetALocalPlayerController),
         NATIVE_CASE("Engine.Actor.ConsoleCommand", n_ConsoleCommand),
