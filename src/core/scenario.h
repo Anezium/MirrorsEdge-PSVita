@@ -135,6 +135,21 @@ struct ScenarioStats {
     int with_timers = 0;
     double game_time = 0.0;
 
+    // Level streaming: the sublevels requested in the run.
+    int stream_levels = 0;
+    int stream_initial = 0;
+    int stream_loaded = 0;
+    int stream_failed = 0;
+    int stream_requests = 0;
+    int stream_events = 0;
+    int stream_actors_added = 0;
+    int stream_objects = 0;
+    int stream_tags_parsed = 0;
+    int stream_tags_failed = 0;
+    uint64_t stream_file_bytes = 0;
+    uint64_t stream_bytes_read = 0;
+    uint64_t stream_export_bytes = 0;
+
     int ticks_done = 0;
     std::vector<double> tick_ms;  // one entry per tick that ran
     double tick_total_ms = 0.0;

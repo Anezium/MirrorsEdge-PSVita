@@ -6,7 +6,7 @@
 //
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
-//             [--coalesced FILE] [--kismet-trace]
+//             [--coalesced FILE] [--kismet-trace] [--release-packages]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -92,6 +92,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
+        else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
     }
     opt.every = every;
     opt.kismet_trace = kismet_trace;

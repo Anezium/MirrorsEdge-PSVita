@@ -366,6 +366,16 @@ int main() {
     log_line("package reads: files %llu B, read %llu B (summary+tables %llu B, bodies %llu B)",
              st.package_file_bytes, st.package_bytes_read, st.package_table_bytes,
              st.package_bytes_read - st.package_table_bytes);
+    log_line("streaming %d levels (%d initial) %d loaded %d failed; %d requests %d events "
+             "%d actors added %d objects",
+             st.stream_levels, st.stream_initial, st.stream_loaded, st.stream_failed,
+             st.stream_requests, st.stream_events, st.stream_actors_added, st.stream_objects);
+    log_line("streaming reads: %llu B read of %llu B, export bodies %llu B; tags %d parsed "
+             "%d failed",
+             static_cast<unsigned long long>(st.stream_bytes_read),
+             static_cast<unsigned long long>(st.stream_file_bytes),
+             static_cast<unsigned long long>(st.stream_export_bytes), st.stream_tags_parsed,
+             st.stream_tags_failed);
     log_line("export bodies resident %llu B of %llu B; exports opened %llu of %llu",
              st.bodies_resident, st.export_bytes_total, st.exports_opened, st.exports_total);
     {

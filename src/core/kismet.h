@@ -39,6 +39,11 @@ public:
     void level_start();
     // One frame: output-link impulses, then the active latent ops.
     void tick(float dt);
+    // Adds the Engine.Sequence objects of a level package loaded after
+    // Initialize (streaming) and fires their "Loaded and Visible" events.
+    // Returns the number of sequences added. A no-op before Initialize: its
+    // package scan will find them.
+    size_t add_level_package(const std::string& package, const std::vector<Object*>& objects);
 
     void set_trace(bool on) { trace_on_ = on; }
     bool trace_enabled() const { return trace_on_; }
@@ -106,6 +111,7 @@ private:
     void init_sequence(Object* seq);
     void register_event(Object* ev);
     Object* sequence_of(Object* obj) const;
+    void fire_level_loaded(Object* seq, Object* wi, Object* game, bool beginning);
 
     bool latent(Object* op) const;
     bool script_override(Object* op, const char* func) const;
@@ -180,6 +186,8 @@ private:
 // The host registration line in amr_world.cpp: creates the Kismet instance of
 // this process, registers its natives and installs the world hooks.
 void register_kismet_natives(Vm& vm, World& world, bool trace = false);
+// The process-wide instance (null before register_kismet_natives).
+Kismet* kismet_instance();
 // Called by World::begin_play (one call line): initializes and fires the
 // level's events on the first call.
 void kismet_level_start();

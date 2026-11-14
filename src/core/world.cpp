@@ -1,5 +1,6 @@
 #include "world.h"
 #include "kismet.h"
+#include "streaming.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -231,6 +232,10 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
 }
 
 void World::begin_play() {
+    // The starting LevelStreamingVolumes load their sublevels before the
+    // world routes BeginPlay, as the engine's map load does; their actors then
+    // take part in the same PreBeginPlay/PostBeginPlay pass.
+    streaming_level_start();
     std::vector<Object*> list = actors_;
     for (Object* a : list)
         if (is_live(a)) event(a, "PreBeginPlay");
@@ -241,6 +246,25 @@ void World::begin_play() {
     }
     kismet_level_start();
     begun_play_ = true;
+}
+
+size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& actors) {
+    if (level) set_level_world_info(actor_class_, level, world_info_);
+    size_t added = 0;
+    for (Object* a : actors) {
+        if (!a || !a->props || !a->cls) continue;
+        set_object(a, "WorldInfo", world_info_);
+        if (std::find(actors_.begin(), actors_.end(), a) != actors_.end()) continue;
+        actors_.push_back(a);
+        ++added;
+        if (begun_play_) {
+            event(a, "PreBeginPlay");
+            if (!is_live(a)) continue;
+            event(a, "PostBeginPlay");
+            if (is_live(a)) event(a, "SetInitialState");
+        }
+    }
+    return added;
 }
 
 void World::note_once(const std::string& text) {
@@ -341,6 +365,10 @@ void World::set_world_time(float dt) {
 }
 
 void World::tick(float dt) {
+    ++frame_;
+    // The engine updates streaming requests before the actor ticks: a level
+    // requested last frame is loaded and its actors join the world here.
+    streaming_tick(frame_);
     set_world_time(dt);
     std::vector<Object*> list = actors_;
     for (Object* a : list) {

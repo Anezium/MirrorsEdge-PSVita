@@ -26,6 +26,11 @@ public:
     // ULevel::RouteBeginPlay, reduced: PreBeginPlay on every actor, then
     // PostBeginPlay + SetInitialState (AActor::PostBeginPlay).
     void begin_play();
+    // Adds the actors of a streamed ULevel to the world and gives the level and
+    // its actors the persistent WorldInfo. Before BeginPlay they join the
+    // pending list; afterwards each actor is routed through PreBeginPlay,
+    // PostBeginPlay and SetInitialState as UWorld::AddLevel does.
+    size_t adopt_streamed_level(Object* level, const std::vector<Object*>& actors);
     // One frame: WorldInfo time, then for every live actor in list order
     // TickAuthoritative: Tick event, state code, timers, LifeSpan.
     void tick(float dt);
@@ -58,6 +63,7 @@ public:
     const std::vector<Object*>& actors() const { return actors_; }
     Object* world_info() const { return world_info_; }
     double time() const { return time_; }
+    int frame() const { return frame_; }
     Class* actor_class() const { return actor_class_; }
     // The game engine singleton script asks for (GameInfo.GetGameEngine,
     // AliceGameInfo.getAliceGameEngine). Built lazily from AliceGameEngine's
@@ -123,6 +129,7 @@ private:
     std::map<std::string, int> event_errors_;
     std::set<std::string> notes_;
     double time_ = 0.0;
+    int frame_ = 0;
     bool begun_play_ = false;
     int spawn_count_ = 0;  // generated names for spawned actors (ClassName_N)
     // TimerData layout, read from the packages.

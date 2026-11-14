@@ -37,6 +37,25 @@ fi
 
 mkdir -p "$dst/packages"
 
+# The 14 sublevel packages the first level's streaming volumes and Kismet
+# action request. They are not in packages.txt (the app loads them by
+# PackageName when a volume or Kismet action asks), but the files must be
+# next to the startup set.
+required="Chapter1_L1_Minge_World Chapter1_L1_Cin_114 Chapter1_L1_Doctor_Ext
+Chapter1_L1_Doctor_Office Chapter1_L1_LSP_DocUp Chapter1_L1_LSP_DocLow
+Chapter1_L1_Doctor_Ins2 Chapter1_L1_Doctor_S Chapter1_L1_LSP_Road
+Chapter1_L1_Minge_01 Chapter1_L1_LSP_Market Chapter1_L1_Minge_02
+Chapter1_L1_Sound_01 Chapter1_L1_Music_01"
+missing=""
+for name in $required; do
+    [ -f "$src/$name.upk" ] || missing="$missing $name"
+done
+if [ -n "$missing" ]; then
+    echo "missing streamed sublevel package(s):$missing" >&2
+    echo "unpack them with tools/amr_unpack.py <CookedXenon> <names>" >&2
+    exit 1
+fi
+
 count=0
 for f in "$src"/*.upk; do
     [ -f "$f" ] || continue
@@ -45,9 +64,11 @@ for f in "$src"/*.upk; do
 done
 cp "$coalesced" "$dst/Coalesced_INT.bin"
 
-# The package set the Vita app loads, one name per line, no .upk suffix: the
-# seven script packages and the two level packages (persistent level first;
-# the app adopts both). Edit this file on the console to load a different set.
+# The package set the Vita app loads at startup, one name per line, no .upk
+# suffix: the seven script packages and the two level packages (persistent
+# level first; the app adopts both). The streamed sublevels are loaded later
+# by PackageName from the same directory (docs/STREAMING.md). Edit this file
+# on the console to load a different set.
 cat > "$dst/packages.txt" <<'EOF'
 Core
 Engine
@@ -75,5 +96,5 @@ EOF
 
 echo "staged $count .upk file(s) in $dst/packages"
 echo "coalesced config: $coalesced -> $dst/Coalesced_INT.bin"
-echo "package list: $dst/packages.txt (9 names)"
+echo "package list: $dst/packages.txt (9 startup names; 14 streamed sublevels load by name)"
 echo "run config: $dst/run.cfg (900 ticks, forward:30-150, pose every 30)"

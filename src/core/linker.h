@@ -41,6 +41,12 @@ public:
     // Runs every pass. Returns false only on a structural failure; per-object
     // failures are counted in stats() and listed in errors().
     bool link();
+    // Links one package into an already linked linker (level streaming): adds
+    // its shells and paths, resolves its imports against the loaded packages,
+    // parses its field bodies and returns its exports in export order. Defined
+    // in streaming.cpp so the streamed path shares this linker's object table.
+    bool link_package(std::unique_ptr<Package> p, std::vector<Object*>* exports,
+                      std::string* error);
 
     const LinkStats& stats() const { return stats_; }
     const std::vector<std::string>& errors() const { return errors_; }

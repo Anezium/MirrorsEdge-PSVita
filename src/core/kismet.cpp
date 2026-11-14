@@ -13,6 +13,7 @@
 #include <tuple>
 
 #include "props.h"
+#include "streaming.h"
 #include "world.h"
 
 namespace amr {
@@ -125,6 +126,75 @@ std::string get_str(Object* o, const char* name) {
     Property* p = o->cls->find_prop(names().make(name));
     if (!p || p->pk != PropKind::Str) return {};
     return str_get(*reinterpret_cast<ScriptArray*>(o->props + p->offset));
+}
+
+// The package name a LevelStreaming object loads.
+std::string level_package_name(Object* level) {
+    return level ? names().str(get_name(level, "PackageName")) : std::string();
+}
+
+// The "Levels" array of SeqAct_MultiLevelStreaming is an array of
+// LevelStreamingNameCombo structs: a stale Level object pointer (None in the
+// cooked level) and the LevelName the editor wrote. Return the names.
+std::vector<std::string> combo_level_names(Object* op, const char* prop_name) {
+    std::vector<std::string> out;
+    if (!op || !op->props || !op->cls) return out;
+    Property* p = op->cls->find_prop(names().make(prop_name));
+    if (!p || p->pk != PropKind::Array) return out;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    if (!inner || es <= 0 || !arr->data) return out;
+    Struct* st = inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        std::string name;
+        Object* level = nullptr;
+        if (st) {
+            if (Property* lp = st->find_prop(names().make("Level"))) {
+                if (lp->pk == PropKind::Object) std::memcpy(&level, e + lp->offset, sizeof level);
+            }
+            if (Property* np = st->find_prop(names().make("LevelName"))) {
+                if (np->pk == PropKind::Name) {
+                    Name n;
+                    std::memcpy(&n, e + np->offset, sizeof n);
+                    name = names().str(n);
+                }
+            }
+        } else if (inner->pk == PropKind::Object) {
+            std::memcpy(&level, e, sizeof level);
+        }
+        if (name.empty()) name = level_package_name(level);
+        if (!name.empty()) out.push_back(name);
+    }
+    return out;
+}
+
+// SeqAct_LevelStreaming names one level either through the Level object or the
+// editor-written LevelName.
+std::string single_level_name(Object* op) {
+    if (!op) return {};
+    Name n = get_name(op, "LevelName");
+    if (!n.none()) return names().str(n);
+    return level_package_name(get_object(op, "Level"));
+}
+
+// A plain array<Name> (SeqAct_WaitForLevelsVisible.LevelNames).
+std::vector<std::string> name_list(Object* op, const char* prop_name) {
+    std::vector<std::string> out;
+    if (!op || !op->props || !op->cls) return out;
+    Property* p = op->cls->find_prop(names().make(prop_name));
+    if (!p || p->pk != PropKind::Array) return out;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    if (!inner || inner->pk != PropKind::Name || es <= 0 || !arr->data) return out;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        Name n;
+        std::memcpy(&n, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof n);
+        if (!n.none()) out.push_back(names().str(n));
+    }
+    return out;
 }
 
 std::string op_label(Object* op) {
@@ -344,17 +414,54 @@ void Kismet::level_start() {
     level_started_ = true;
     Object* wi = world_.world_info();
     Object* game = wi ? get_object(wi, "Game") : nullptr;
-    for (Object* root : roots_) {
-        for (Object* ev : objects_of_[root]) {
-            if (!ev || !ev->is_a(seq_event_class_)) continue;
+    for (Object* root : roots_) fire_level_loaded(root, wi, game, true);
+}
+
+// Walks a sequence and its nested sequences and checks every
+// SeqEvent_LevelLoaded. AWorldInfo::NotifyMatchStarted passes "loaded and
+// visible" (0) at every load and "beginning of level" (1) on a new game; a
+// sublevel loaded by streaming only gets 0.
+void Kismet::fire_level_loaded(Object* seq, Object* wi, Object* game, bool beginning) {
+    if (!seq) return;
+    for (Object* ev : objects_of_[seq]) {
+        if (!ev) continue;
+        if (ev->is_a(seq_event_class_)) {
             const std::string cls = ev->cls ? ev->cls->path() : "";
             if (cls != "Engine.SeqEvent_LevelLoaded") continue;
-            // AWorldInfo::NotifyMatchStarted: loaded and visible (0) at every
-            // load, beginning of level (1) on a new game.
-            std::vector<int> indices{0, 1};
+            std::vector<int> indices{0};
+            if (beginning) indices.push_back(1);
             activate_event(ev, wi, game, &indices);
+        } else if (ev->is_a(seq_class_)) {
+            fire_level_loaded(ev, wi, game, beginning);
         }
     }
+}
+
+size_t Kismet::add_level_package(const std::string& package,
+                                 const std::vector<Object*>& objects) {
+    if (!initialized_ || !seq_class_) return 0;
+    std::vector<Object*> added;
+    for (Object* o : objects) {
+        if (!o || o->kind != ObjKind::Object || !o->props) continue;
+        if (!o->is_a(seq_class_)) continue;
+        if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
+        if (initialized_seq_[o]) continue;
+        sequences_.push_back(o);
+        added.push_back(o);
+    }
+    for (Object* s : added) collect_objects(s);
+    for (Object* s : added)
+        if (!get_object(s, "ParentSequence")) roots_.push_back(s);
+    for (Object* s : added) init_sequence(s);
+    Object* wi = world_.world_info();
+    Object* game = wi ? get_object(wi, "Game") : nullptr;
+    for (Object* s : added)
+        if (!get_object(s, "ParentSequence")) fire_level_loaded(s, wi, game, false);
+    if (!added.empty())
+        log_once("stream:" + package,
+                 "Kismet: added " + std::to_string(added.size()) + " sequence(s) and their events "
+                 "from streamed level " + package);
+    return added.size();
 }
 
 // ---------------------------------------------------------------------------
@@ -581,7 +688,27 @@ void Kismet::run_native_activated(Object* op) {
         log_once("AliceGame.SeqAct_SwitchLand",
                  "Kismet SwitchLand: the land/archetype switch is not simulated; the output fires "
                  "as on completion");
-    } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_MultiLevelStreaming" ||
+    } else if (cls == "Engine.SeqAct_MultiLevelStreaming") {
+        // ULevelStreaming::SetShouldBeLoaded for every name in Levels; the
+        // latency runs in Update until the levels are loaded (and visible,
+        // when bMakeVisibleAfterLoad).
+        std::vector<std::string> levels = combo_level_names(op, "Levels");
+        Streaming* streaming = streaming_instance();
+        if (streaming) {
+            bool visible = get_bool(op, "bMakeVisibleAfterLoad");
+            for (const std::string& name : levels) streaming->request(name, visible);
+            set_bool(op, "bStatusIsOk", false);
+            if (get_bool(op, "bUnloadAllOtherLevels"))
+                stop(op, "bUnloadAllOtherLevels is not simulated; the named levels only load");
+        }
+    } else if (cls == "Engine.SeqAct_LevelStreaming") {
+        Streaming* streaming = streaming_instance();
+        if (streaming) {
+            const std::string name = single_level_name(op);
+            if (!name.empty()) streaming->request(name, get_bool(op, "bMakeVisibleAfterLoad"));
+            set_bool(op, "bStatusIsOk", false);
+        }
+    } else if (cls == "Engine.SeqAct_Delay" ||
                cls == "Engine.SeqAct_WaitForLevelsVisible" || cls == "Engine.SeqAct_Interp") {
         // The action starts on activation; the wait or countdown runs in Update.
     } else if (cls == "AliceGame.SeqAct_Chapterpoint") {
@@ -626,21 +753,74 @@ void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produ
             *finished = true;
         }
     } else if (cls == "Engine.SeqAct_MultiLevelStreaming") {
-        stop(op, "level streaming is not simulated; levels count visible, Finished fires");
-        log_once("Engine.SeqAct_MultiLevelStreaming",
-                 "Kismet level streaming: the level packages are loaded whole, so the streamed "
-                 "levels count as visible and Finished fires");
-        fire_output(op, 0);
-        *produced_output = true;
-        *finished = true;
+        Streaming* streaming = streaming_instance();
+        if (!streaming) {
+            stop(op, "level streaming is not simulated; levels count visible, Finished fires");
+            log_once("Engine.SeqAct_MultiLevelStreaming",
+                     "Kismet level streaming: the level packages are loaded whole, so the streamed "
+                     "levels count as visible and Finished fires");
+            fire_output(op, 0);
+            *produced_output = true;
+            *finished = true;
+        } else {
+            const std::vector<std::string> levels = combo_level_names(op, "Levels");
+            const bool visible = get_bool(op, "bMakeVisibleAfterLoad");
+            bool ready = streaming->all_loaded(levels) &&
+                         (!visible || streaming->all_visible(levels));
+            if (!ready && streaming->any_failed(levels)) {
+                stop(op, "a streamed level failed to load; Finished fires to release the sequence");
+                log_once("stream:" + op->path(),
+                         "Kismet level streaming: a requested level failed to load; the action "
+                         "completes so the sequence does not hang");
+                ready = true;
+            }
+            if (ready) {
+                set_bool(op, "bStatusIsOk", true);
+                fire_output(op, 0);
+                *produced_output = true;
+                *finished = true;
+            }
+        }
+    } else if (cls == "Engine.SeqAct_LevelStreaming") {
+        Streaming* streaming = streaming_instance();
+        if (!streaming) {
+            *finished = true;
+        } else {
+            const std::string name = single_level_name(op);
+            const bool visible = get_bool(op, "bMakeVisibleAfterLoad");
+            bool ready = !name.empty() && streaming->level_loaded(name) &&
+                         (!visible || streaming->level_visible(name));
+            if (!ready && streaming->any_failed({name})) ready = true;
+            if (ready) {
+                set_bool(op, "bStatusIsOk", true);
+                fire_output(op, 0);
+                *produced_output = true;
+                *finished = true;
+            }
+        }
     } else if (cls == "Engine.SeqAct_WaitForLevelsVisible") {
-        stop(op, "level streaming is not simulated; levels count visible, Finished fires");
-        log_once("Engine.SeqAct_WaitForLevelsVisible",
-                 "Kismet WaitForLevelsVisible: every level package is loaded whole; Finished fires "
-                 "on the first update");
-        fire_output(op, 0);
-        *produced_output = true;
-        *finished = true;
+        Streaming* streaming = streaming_instance();
+        if (!streaming) {
+            stop(op, "level streaming is not simulated; levels count visible, Finished fires");
+            log_once("Engine.SeqAct_WaitForLevelsVisible",
+                     "Kismet WaitForLevelsVisible: every level package is loaded whole; Finished "
+                     "fires on the first update");
+            fire_output(op, 0);
+            *produced_output = true;
+            *finished = true;
+        } else {
+            const std::vector<std::string> names = name_list(op, "LevelNames");
+            bool ready = streaming->all_visible(names);
+            if (!ready && streaming->any_failed(names)) {
+                stop(op, "a streamed level failed to load; Finished fires to release the sequence");
+                ready = true;
+            }
+            if (ready) {
+                fire_output(op, 0);
+                *produced_output = true;
+                *finished = true;
+            }
+        }
     } else if (cls == "Engine.SeqAct_Interp") {
         stop(op, "Matinee playback is not simulated; the interp completes at once");
         log_once("Engine.SeqAct_Interp",
@@ -1520,6 +1700,8 @@ void register_kismet_natives(Vm& vm, World& world, bool trace) {
     g_kismet->set_trace(trace);
     g_kismet->register_natives();
 }
+
+Kismet* kismet_instance() { return g_kismet; }
 
 void kismet_level_start() {
     if (!g_kismet) return;
