@@ -203,14 +203,14 @@ int& trace_every() {
 }
 
 // --- tree collection --------------------------------------------------------
+Linker* g_class_linker = nullptr;
+Class* g_anim_node_class = nullptr;
 Class* anim_node_class() {
-    static Linker* cached_linker = nullptr;
-    static Class* c = nullptr;
-    if (cached_linker != cache().lk) {
-        cached_linker = cache().lk;
-        c = cached_linker ? cached_linker->find_class("Engine.AnimNode") : nullptr;
+    if (g_class_linker != cache().lk) {
+        g_class_linker = cache().lk;
+        g_anim_node_class = g_class_linker ? g_class_linker->find_class("Engine.AnimNode") : nullptr;
     }
-    return c;
+    return g_anim_node_class;
 }
 bool is_anim_object(Object* o) {
     if (!o || !o->cls) return false;
@@ -1740,7 +1740,9 @@ void animtree_preload(Linker& lk) {
         // amr_run runs the scenario twice in one process with a fresh Linker;
         // the decoded data, node objects and runtimes of the first run must not
         // be reused (their Object* keys belong to the destroyed linker).
-        for (auto& kv : registry()) kv.second.reset();
+        registry().clear();
+        g_class_linker = nullptr;
+        g_anim_node_class = nullptr;
         c = AnimCache{};
         c.lk = &lk;
     }
