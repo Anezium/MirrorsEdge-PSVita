@@ -65,8 +65,8 @@ Waves per package (base package -> wave count; `_LOC_INT` rows are dialogue):
 `RawData`, `RawPCMData`, `CompressedPCData`, `CompressedXbox360Data`,
 `CompressedPS3Data`. The Xbox 360 data is in `CompressedXbox360Data`; the
 tagged bulk structs are zero because the data is baked into the native tail.
-Dialogue has `SpokenText` and/or subtitle records; 108 cues use the
-`ActVO`/`CinematicDialog*` sound classes.
+The 110 dialogue waves carry subtitle records while `SpokenText` is empty in
+this cook; 108 cues use the `ActVO`/`CinematicDialog*` sound classes.
 
 ### The cooked wave tail
 
@@ -321,10 +321,11 @@ The manifest is enough for a first mixer with no engine changes:
   data); stream the 10 Vorbis music files from the memory stick through a
   48 kHz ring and decode one bar ahead. Ambience loops stay resident with
   IMA (8.7 MB).
-- **Subtitles.** `SoundNodeWave.SpokenText` and `Subtitles`/
-  `LocalizedSubtitles` are present in the cook; the dialogue set is 108 cues,
-  411 s. The runtime should emit them through the HUD/Scaleform path when it
-  exists; the audio mixer does not need to block on it.
+- **Subtitles.** All 110 dialogue waves carry subtitle records
+  (`Subtitles`/`LocalizedSubtitles`); `SpokenText` is empty in this cook. The
+  dialogue set is 108 cues, 411 s. The runtime should emit the records
+  through the HUD/Scaleform path when it exists; the audio mixer does not
+  need to block on it.
 - **Dialogue and music requests.** Kismet `SeqAct_Speak` (14 actions),
   `SeqAct_PlaySound` (119) and `SeqAct_PlayMusicTrack` (8) all resolve to a
   `SoundCue` through the fields the tool already reads. Matinee
