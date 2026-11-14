@@ -98,13 +98,29 @@ the mesh before the matrix.
 
 ## Runtime structure
 
-`CollisionGeometry` flattens everything into world-space triangles
-(`Vec3 a,b,c`, unit normal, AABB, `Object* actor`, `Object* component`,
-`CollisionSource`, block flags) and builds a median-split BVH (leaf size 6).
-Source tags separate BSP, brush, kDOP, convex and synthetic triangles.
-`BlockZeroExtent` and `BlockNonZeroExtent` are kept per triangle: a zero-extent
-trace ignores the latter, a box sweep ignores the former. BSP and brush
-geometry blocks both.
+`CollisionGeometry` flattens everything into one world-space vertex pool plus
+triangles that index it. A position is three floats (12 B) and an exactly equal
+position (all three floats bit-identical) is stored once: the 14-level trace
+world holds 534,378 positions for 2,698,128 triangle corners. A triangle is
+three `uint32` indices plus a `uint32` group (16 B). The group carries the
+owner actor, the component, the `CollisionSource` and the block flags; it is
+created once per BSP model, brush volume or placed mesh instance instead of
+being copied into every triangle. The unit normal and the triangle AABB are
+recomputed from the pool with the same expressions the old per-triangle copy
+used (the normal at query time, the box while the BVH is built), so no result
+changes bits. Only positions that are exactly equal are merged; `-0.0f` stays
+apart from `+0.0f`.
+
+The BVH keeps the same median split with leaves of at most six triangles over
+the same insertion order, so traversal order and every hit are unchanged. A
+node is 32 B: two float boxes plus `start`/`count`, with the left child at the
+next node index (depth-first) and the right child in `start`; `count == 0`
+marks an internal node. The leaf order stays a 32-bit permutation of
+`triangles_`, so the OBJ writer and the `triangle` field of a hit keep their
+old meaning. Source tags separate BSP, brush, kDOP, convex and synthetic
+triangles. `BlockZeroExtent` and `BlockNonZeroExtent` live in the group: a
+zero-extent trace ignores the latter, a box sweep ignores the former. BSP and
+brush geometry blocks both.
 
 Units are Unreal units, Z up. Rotators are 65,536 per turn; the actor basis
 comes from `UE3 rot_axes` (`src/core/ue_math.h`). No scaling is applied to BSP
@@ -138,9 +154,12 @@ bool point_check(location, extent, &hit);
 ## Validation (`amr_collision ../amr-data/packages Chapter1_L1_P Chapter1_L1_Doctor_Ins`)
 
 ```
-collision: 113764 triangles (393 bsp, 756 brush, 108601 mesh, 4014 convex);
-           2 bsp models, 42 brush models, 249 mesh instances, 73 hulls
-build 296 ms; structure 16.77 MB; peak RSS 117 MB
+collision: 113764 triangles (393 bsp, 756 brush, 108601 mesh, 4014 convex, 0 box,
+           0 sphere); 2 bsp models, 42 brush models, 249 mesh instances, 73 hulls;
+           63687 BVH nodes
+build 21.5 ms; structure 4.86 MB; peak RSS 109 MB; 0 bad exports, 0 missing meshes
+  vertices 64282 (0.74 MB), triangles 113764 (1.74 MB), order 0.43 MB,
+  BVH 63687 nodes/31844 leaves (1.94 MB), groups 488 (0.01 MB)
 downward ray from PlayerStart_0 (36633, 2159, 116785.54):
   hit at z=116704.00, gap 81.54, normal (0,0,1), source bsp
 navigation points: 2/6 find a floor (PathNode_9 gap 49.99; PlayerStart_0 gap 81.54)
@@ -229,13 +248,53 @@ world.
 
 ## Measurements
 
-Two-package level (`Chapter1_L1_P` + `Chapter1_L1_Doctor_Ins`): 113,764
-triangles (393 BSP, 756 brush, 108,601 mesh, 4,014 convex), 63,687 BVH nodes,
-16.77 MB. The 14 distinct level packages the start room's streaming set loads:
-899,376 triangles (820 BSP, 3,412 brush, 866,634 mesh, 28,510 convex), 488,031 BVH
-nodes, 133.74 MB. The scenario's `collision worlds:` line prints both. The
-counts are the same on the Vita after `collision.cpp` is compiled with
-`-ffp-contract=off`; only the byte figures differ (32-bit pointers).
+Host figures (`build/host-u`; the scenario's `collision worlds:` line prints
+both worlds). Two-package level (`Chapter1_L1_P` + `Chapter1_L1_Doctor_Ins`):
+113,764 triangles (393 BSP, 756 brush, 108,601 mesh, 4,014 convex) in 4.86 MB.
+
+| structure | size | count | bytes |
+|---|---:|---:|---:|
+| vertex pool | 12 B | 64,282 | 771,384 |
+| triangle (3 indices + group) | 16 B | 113,764 | 1,820,224 |
+| leaf order | 4 B | 113,764 | 455,056 |
+| BVH node | 32 B | 63,687 (31,844 leaves) | 2,037,984 |
+| group (host 24 B, Vita 12 B) | 24 B | 488 | 11,712 |
+
+The 14 distinct level packages the start room's streaming set loads: 899,376
+triangles (820 BSP, 3,412 brush, 866,634 mesh, 28,510 convex), 488,031 BVH
+nodes (244,016 leaves), 38.22 MB.
+
+| component | before | after |
+|---|---:|---:|
+| vertex pool | (inside triangles) | 6.12 MB (534,378) |
+| triangles | 96.00 MB (1,048,576 × 96 B) | 13.72 MB (899,376 × 16 B) |
+| leaf order | 3.43 MB | 3.43 MB |
+| BVH nodes | 34.30 MB (899,392 × 40 B) | 14.89 MB (488,031 × 32 B) |
+| groups | (inside triangles) | 0.06 MB (2,623) |
+| **total** | **133.74 MB** | **38.22 MB** |
+
+The split is printed by `amr_collision` after the structure line. The 2,623
+groups cover 14 BSP models, 170 brush volumes, 1,423 mesh instances and 1,016
+convex-primitive runs. The triangle count, the BVH node count and every query
+result are the same as before the change; the old `Triangle` was 96 B on the
+host / 84 B on the Vita (three positions, normal, two bounds, two pointers,
+flags) plus 4 B per order entry and 40 B per node. The movement world was
+16.77 MB on the host and 15.27 MB on the Vita, so the two worlds drop from
+150.51 MB to 43.08 MB on the host and from 143,669,872 B to 45,139,028 B on the
+Vita.
+
+Vita3K (`20261114T073359`, 900 ticks): collision 45,139,028 B, trace world
+40,048,524 B (38.19 MiB) and movement world 5,090,504 B (4.85 MiB); the 2,623
+host groups are 12 B each there, so the totals are 31,476 B below the host.
+The collision phase takes 3.75 s in the emulator (6.09 s with the old
+per-triangle storage; the split key is now computed once per triangle and the
+node boxes are unions of their children); the build is 21 ms for the
+two-package level and 175 ms for all 14 levels on the host. `amr_collision`
+peak RSS for the two-package level is 109 MB (was 121 MB).
+
+The scenario's counts are the same on the Vita after `collision.cpp` is
+compiled with `-ffp-contract=off`; the recomputed normals and boxes see the
+same float bits on both builds.
 
 `amr_world --ticks 300 --input forward:30-150` starts on the floor at
 `(36633.00, 2159.00, 116782.99)` (78 above the BSP contact at 116704.99),
