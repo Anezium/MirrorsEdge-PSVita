@@ -298,7 +298,7 @@ heap fails with `550 Could not allocate memory`):
     python3 - <<'EOF'
     import ftplib
     ftp = ftplib.FTP(); ftp.connect('192.168.1.23', 1337, timeout=60); ftp.login(); ftp.set_pasv(True)
-    with open('../amr-data/console-runs/console-a.log', 'wb') as f:
+    with open('../amr-data/console-runs/20261114-a-headless-default.log', 'wb') as f:
         ftp.retrbinary('RETR ux0:/data/amr/amr.log', f.write)
     ftp.quit()
     EOF

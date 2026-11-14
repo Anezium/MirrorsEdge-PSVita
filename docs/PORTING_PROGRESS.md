@@ -86,7 +86,7 @@ Build: clean `git archive HEAD` export in `../amr-data/console-build/src-9ae861e
 Five runs, each launched through vitacompanion and exited by the `autoexit` marker, all exit 0
 with 0 script errors: headless default 900 ticks, headless `input forward:30-150`, headless
 `route chapter1_first_event`, `mode scene` (300 autoexit frames), and `mode game` with autopilot
-route. Logs: `../amr-data/console-runs/console-{a,b,c,d,e}.log`.
+route. Logs: `../amr-data/console-runs/20261114-{a-headless-default,b-headless-input,c-headless-route,d-scene,e-game}.log`.
 
 Console against host `amr_world` and Vita3K on the same commit (a/b values):
 
