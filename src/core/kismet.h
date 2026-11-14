@@ -1,0 +1,190 @@
+// Kismet: the level's Sequence objects, their events, links and the per-tick
+// update. Behaviour follows UE3's USequence/USequenceOp/USequenceEvent as the
+// game's cooked classes and recompiled natives expose it
+// (docs/KISMET.md records the evidence and the order).
+#pragma once
+
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "vm.h"
+
+namespace amr {
+
+class World;
+
+class Kismet {
+public:
+    Kismet(Linker& lk, Vm& vm, World& world);
+    ~Kismet();
+
+    // Registers the Kismet natives (Engine.Sequence*, Engine.SeqAct_*,
+    // Engine.SeqEvent_*, Engine.SeqVar_*) with this instance. Call again after
+    // another registration pass if a native was replaced.
+    void register_natives();
+
+    // Finds the Engine.Sequence objects of the level packages and registers
+    // every event of their nested sequences (USequence::Initialize). When
+    // level_packages is empty the packages of the adopted actors are used.
+    bool initialize(const std::vector<std::string>& level_packages, std::string* err);
+    // Test entry: adopts a hand-built root sequence (its SequenceObjects are
+    // already set) and registers its events.
+    bool adopt_sequence(Object* seq, std::string* err);
+    bool initialized() const { return initialized_; }
+
+    // Fires the "Level Loaded" event of every root sequence with the
+    // "Loaded and Visible" (and "Beginning of Level") outputs.
+    void level_start();
+    // One frame: output-link impulses, then the active latent ops.
+    void tick(float dt);
+
+    void set_trace(bool on) { trace_on_ = on; }
+    bool trace_enabled() const { return trace_on_; }
+    void print_summary() const;
+
+    // Test and host entry points.
+    bool activate_event(Object* event, Object* originator, Object* instigator,
+                        const std::vector<int>* output_indices = nullptr, bool test = false);
+    bool activate_input(Object* op, int input_index);
+    bool activate_output_link(Object* op, int output_index);
+    bool activate_named_output_link(Object* op, const std::string& link_desc);
+    bool find_event(const std::string& event_name, Object** out);
+    // Variables linked to a VariableLink (bWriteable or not), by link desc.
+    std::vector<Object*> variables_matching(Object* op, Class* want, const std::string& desc);
+    std::vector<Object*> linked_ops(Object* op, Class* want, bool recurse);
+    void populate_variables(Object* op);
+    void publish_variables(Object* op);
+    void abort_for(Object* actor);
+    void update_players_list(Object* var);
+    Object* root_sequence() const { return roots_.empty() ? nullptr : roots_.front(); }
+
+    const std::vector<Object*>& sequences() const { return sequences_; }
+    const std::vector<Object*>& events() const { return events_; }
+    const std::vector<Object*>& sequence_objects(Object* seq) const;
+    size_t latent_count() const;
+    int activations() const { return activations_; }
+    int event_activations() const { return event_activations_; }
+    const std::vector<std::string>& log() const { return log_; }
+    int frame() const { return frame_; }
+
+private:
+    struct StructRefs {
+        Struct* s = nullptr;
+        Property* n = nullptr;
+    };
+    struct OpNames {
+        Struct* out_link = nullptr;
+        Property *ol_links = nullptr, *ol_desc = nullptr, *ol_impulse = nullptr, *ol_disabled = nullptr,
+                 *ol_delay = nullptr;
+        Struct* out_input = nullptr;
+        Property *oi_op = nullptr, *oi_input = nullptr;
+        Struct* in_link = nullptr;
+        Property *il_desc = nullptr, *il_impulse = nullptr, *il_queued = nullptr,
+                 *il_disabled = nullptr, *il_op = nullptr, *il_delay = nullptr;
+        Struct* var_link = nullptr;
+        Property *vl_type = nullptr, *vl_vars = nullptr, *vl_desc = nullptr, *vl_var = nullptr,
+                 *vl_prop = nullptr, *vl_write = nullptr;
+        Struct* queued = nullptr;
+        Property *q_event = nullptr, *q_originator = nullptr, *q_instigator = nullptr,
+                 *q_indices = nullptr, *q_push = nullptr;
+        Struct* activate = nullptr;
+        Property *a_activator = nullptr, *a_op = nullptr, *a_input = nullptr, *a_delay = nullptr;
+    };
+    struct ActiveOp {
+        Object* op = nullptr;
+        int input = -1;
+        float delay = 0.f;
+        bool started = false;
+        int activated_frame = 0;
+    };
+
+    void bind();
+    void discover(const std::vector<std::string>& packages);
+    void collect_objects(Object* seq);
+    void init_sequence(Object* seq);
+    void register_event(Object* ev);
+    Object* sequence_of(Object* obj) const;
+
+    bool latent(Object* op) const;
+    bool script_override(Object* op, const char* func) const;
+    bool call_event(Object* op, const char* func);
+    bool call_update(Object* op, float dt, bool* returned_true);
+
+    bool fire_output(Object* op, int index);
+    void process_impulses(Object* seq);
+    bool activate_sequence(Object* seq);
+    void run_native_activated(Object* op);
+    void run_native_update(Object* op, float dt, bool* finished, bool* produced_output);
+    void deactivate(Object* op);
+
+    void write_link_property(Object* op, Property* prop, const std::vector<Object*>& objs,
+                             const std::vector<int>& ints, const std::vector<float>& floats,
+                             const std::vector<std::string>& strings);
+    std::vector<Object*> link_objects(Object* op, int link_index, int* link_desc_index = nullptr);
+    std::vector<Object*> var_objects(Object* op, const char* desc);
+    std::vector<int> var_ints(Object* op, const char* desc);
+    std::vector<Object*> named_variables(Object* op, const char* desc);
+    Object* var_object(Object* var);
+    bool var_bool(Object* var, bool* ok);
+    bool set_var_bool(Object* var, bool value);
+    Object* resolve_named(Object* var);
+
+    void trace(const std::string& text);
+    void stop(Object* op, const std::string& why);
+    void log_once(const std::string& key, const std::string& text);
+    bool is_a(Object* o, Class* c) const;
+
+public:
+    // Logs a message once per key (natives and tests).
+    void note(const std::string& key, const std::string& text) { log_once(key, text); }
+
+private:
+
+    Linker& lk_;
+    Vm& vm_;
+    World& world_;
+
+    Class* seq_class_ = nullptr;
+    Class* seq_op_class_ = nullptr;
+    Class* seq_obj_class_ = nullptr;
+    Class* seq_event_class_ = nullptr;
+    Class* seq_var_class_ = nullptr;
+    Class* seq_var_object_class_ = nullptr;
+    Class* seq_action_class_ = nullptr;
+    Class* latent_class_ = nullptr;
+
+    OpNames n_;
+
+    std::vector<Object*> sequences_;
+    std::vector<Object*> roots_;
+    std::vector<Object*> events_;
+    std::map<Object*, std::vector<Object*>> objects_of_;
+    std::map<Object*, std::vector<ActiveOp>> active_ops_;
+    std::map<Object*, bool> initialized_seq_;
+    std::map<std::string, std::vector<Object*>> remote_events_;
+    std::map<std::string, int> log_once_;
+    std::map<std::string, std::map<std::string, int>> stops_;
+
+    bool initialized_ = false;
+    bool trace_on_ = false;
+    bool level_started_ = false;
+    int frame_ = 0;
+    int activations_ = 0;
+    int event_activations_ = 0;
+    std::vector<std::pair<int, std::string>> trace_lines_;
+    std::vector<std::string> log_;
+};
+
+// The host registration line in amr_world.cpp: creates the Kismet instance of
+// this process, registers its natives and installs the world hooks.
+void register_kismet_natives(Vm& vm, World& world, bool trace = false);
+// Called by World::begin_play (one call line): initializes and fires the
+// level's events on the first call.
+void kismet_level_start();
+// Called at the end of World::tick (one call line).
+void kismet_tick(float dt);
+void kismet_print_summary();
+
+}  // namespace amr

@@ -1,0 +1,1566 @@
+// Kismet: see kismet.h and docs/KISMET.md. The engine order implemented here:
+//   level start: USequence::Initialize registers every event of the root and
+//   its nested sequences, then the level-loaded event is checked;
+//   each frame: USequence::Update moves output-link impulses to the linked
+//   ops' inputs, then updates the active latent ops.
+#include "kismet.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <set>
+#include <tuple>
+
+#include "props.h"
+#include "world.h"
+
+namespace amr {
+namespace {
+
+Property* prop_of(Struct* s, const char* name) {
+    return s ? s->find_prop(names().make(name)) : nullptr;
+}
+
+Struct* struct_of_array(Property* p) {
+    Property* inner = p ? prop_inner(p) : nullptr;
+    return inner ? prop_struct_type(inner) : nullptr;
+}
+
+int32_t stride_of(Property* p) {
+    Property* inner = p ? prop_inner(p) : nullptr;
+    return inner ? prop_element_stride(inner) : 0;
+}
+
+bool bool_at(Property* p, uint8_t* e) { return p && bool_get(p, e + p->offset); }
+void bool_put(Property* p, uint8_t* e, bool v) {
+    if (p) bool_set(p, e + p->offset, v);
+}
+int32_t int_at(Property* p, uint8_t* e) {
+    int32_t v = 0;
+    if (p) std::memcpy(&v, e + p->offset, 4);
+    return v;
+}
+void int_put(Property* p, uint8_t* e, int32_t v) {
+    if (p) std::memcpy(e + p->offset, &v, 4);
+}
+float float_at(Property* p, uint8_t* e) {
+    float v = 0;
+    if (p) std::memcpy(&v, e + p->offset, 4);
+    return v;
+}
+Object* object_at(Property* p, uint8_t* e) {
+    Object* v = nullptr;
+    if (p) std::memcpy(&v, e + p->offset, sizeof v);
+    return v;
+}
+Name name_at(Property* p, uint8_t* e) {
+    Name v;
+    if (p) std::memcpy(&v, e + p->offset, sizeof v);
+    return v;
+}
+std::string str_at(Property* p, uint8_t* e) {
+    if (!p || p->pk != PropKind::Str) return {};
+    return str_get(*reinterpret_cast<ScriptArray*>(e + p->offset));
+}
+
+bool has_class(Object* o, Class* c) {
+    if (!o || !o->cls || !c) return false;
+    for (Class* k = o->cls; k; k = k->super_class())
+        if (k == c) return true;
+    return false;
+}
+
+bool is_path(Object* o, const char* path) {
+    return o && o->cls && o->cls->path() == path;
+}
+
+// Property of an instance by name (works for properties outside Engine.Actor).
+uint8_t* field(Object* o, const char* name) {
+    if (!o || !o->props || !o->cls) return nullptr;
+    Property* p = o->cls->find_prop(names().make(name));
+    return p ? o->props + p->offset : nullptr;
+}
+bool get_bool(Object* o, const char* name) {
+    if (!o || !o->props || !o->cls) return false;
+    Property* p = o->cls->find_prop(names().make(name));
+    return p && p->pk == PropKind::Bool ? bool_get(p, o->props + p->offset) : false;
+}
+int32_t get_int(Object* o, const char* name) {
+    uint8_t* a = field(o, name);
+    if (!a) return 0;
+    int32_t v = 0;
+    std::memcpy(&v, a, 4);
+    return v;
+}
+float get_float(Object* o, const char* name) {
+    uint8_t* a = field(o, name);
+    float v = 0;
+    if (a) std::memcpy(&v, a, 4);
+    return v;
+}
+Object* get_object(Object* o, const char* name) {
+    uint8_t* a = field(o, name);
+    Object* v = nullptr;
+    if (a) std::memcpy(&v, a, sizeof v);
+    return v;
+}
+void set_object(Object* o, const char* name, Object* v) {
+    uint8_t* a = field(o, name);
+    if (a) std::memcpy(a, &v, sizeof v);
+}
+void set_bool(Object* o, const char* name, bool v) {
+    if (!o || !o->props || !o->cls) return;
+    Property* p = o->cls->find_prop(names().make(name));
+    if (p && p->pk == PropKind::Bool) bool_set(p, o->props + p->offset, v);
+}
+Name get_name(Object* o, const char* name) {
+    uint8_t* a = field(o, name);
+    Name v;
+    if (a) std::memcpy(&v, a, sizeof v);
+    return v;
+}
+std::string get_str(Object* o, const char* name) {
+    if (!o || !o->props || !o->cls) return {};
+    Property* p = o->cls->find_prop(names().make(name));
+    if (!p || p->pk != PropKind::Str) return {};
+    return str_get(*reinterpret_cast<ScriptArray*>(o->props + p->offset));
+}
+
+std::string op_label(Object* op) {
+    if (!op) return "None";
+    std::string cls = op->cls ? op->cls->path() : "?";
+    std::string name = op->name.none() ? std::string() : names().str(op->name);
+    std::string label = name.empty() ? cls : cls + " " + name;
+    if (Object* parent = get_object(op, "ParentSequence"))
+        if (!parent->name.none()) label += " [" + names().str(parent->name) + "]";
+    return label;
+}
+
+Kismet* g_kismet = nullptr;
+
+}  // namespace
+
+Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) { bind(); }
+Kismet::~Kismet() {
+    if (g_kismet == this) g_kismet = nullptr;
+}
+
+void Kismet::bind() {
+    seq_class_ = lk_.find_class("Engine.Sequence");
+    seq_op_class_ = lk_.find_class("Engine.SequenceOp");
+    seq_obj_class_ = lk_.find_class("Engine.SequenceObject");
+    seq_event_class_ = lk_.find_class("Engine.SequenceEvent");
+    seq_var_class_ = lk_.find_class("Engine.SequenceVariable");
+    seq_var_object_class_ = lk_.find_class("Engine.SeqVar_Object");
+    seq_action_class_ = lk_.find_class("Engine.SequenceAction");
+    latent_class_ = lk_.find_class("Engine.SeqAct_Latent");
+
+    Struct* op = seq_op_class_;
+    n_.ol_links = prop_of(op, "OutputLinks");
+    n_.out_link = struct_of_array(n_.ol_links);
+    n_.ol_desc = prop_of(n_.out_link, "LinkDesc");
+    n_.ol_impulse = prop_of(n_.out_link, "bHasImpulse");
+    n_.ol_disabled = prop_of(n_.out_link, "bDisabled");
+    n_.ol_delay = prop_of(n_.out_link, "ActivateDelay");
+    n_.out_input = struct_of_array(prop_of(n_.out_link, "Links"));
+    n_.oi_op = prop_of(n_.out_input, "LinkedOp");
+    n_.oi_input = prop_of(n_.out_input, "InputLinkIdx");
+    n_.il_desc = prop_of(struct_of_array(prop_of(op, "InputLinks")), "LinkDesc");
+    n_.in_link = struct_of_array(prop_of(op, "InputLinks"));
+    n_.il_impulse = prop_of(n_.in_link, "bHasImpulse");
+    n_.il_queued = prop_of(n_.in_link, "QueuedActivations");
+    n_.il_disabled = prop_of(n_.in_link, "bDisabled");
+    n_.il_op = prop_of(n_.in_link, "LinkedOp");
+    n_.il_delay = prop_of(n_.in_link, "ActivateDelay");
+    n_.var_link = struct_of_array(prop_of(op, "VariableLinks"));
+    n_.vl_type = prop_of(n_.var_link, "ExpectedType");
+    n_.vl_vars = prop_of(n_.var_link, "LinkedVariables");
+    n_.vl_desc = prop_of(n_.var_link, "LinkDesc");
+    n_.vl_var = prop_of(n_.var_link, "LinkVar");
+    n_.vl_prop = prop_of(n_.var_link, "PropertyName");
+    n_.vl_write = prop_of(n_.var_link, "bWriteable");
+    n_.queued = struct_of_array(prop_of(seq_class_, "QueuedActivations"));
+    n_.q_event = prop_of(n_.queued, "ActivatedEvent");
+    n_.q_originator = prop_of(n_.queued, "InOriginator");
+    n_.q_instigator = prop_of(n_.queued, "InInstigator");
+    n_.q_indices = prop_of(n_.queued, "ActivateIndices");
+    n_.q_push = prop_of(n_.queued, "bPushTop");
+    n_.activate = struct_of_array(prop_of(seq_class_, "ActiveSequenceOps"));
+    n_.a_activator = prop_of(n_.activate, "ActivatorOp");
+    n_.a_op = prop_of(n_.activate, "Op");
+    n_.a_input = prop_of(n_.activate, "InputIdx");
+    n_.a_delay = prop_of(n_.activate, "RemainingDelay");
+}
+
+bool Kismet::is_a(Object* o, Class* c) const { return has_class(o, c); }
+bool Kismet::latent(Object* op) const { return is_a(op, latent_class_); }
+
+const std::vector<Object*>& Kismet::sequence_objects(Object* seq) const {
+    static const std::vector<Object*> empty;
+    auto it = objects_of_.find(seq);
+    return it == objects_of_.end() ? empty : it->second;
+}
+
+bool Kismet::find_event(const std::string& name, Object** out) {
+    auto it = remote_events_.find(name);
+    if (it == remote_events_.end() || it->second.empty()) return false;
+    if (out) *out = it->second.front();
+    return true;
+}
+
+void Kismet::trace(const std::string& text) {
+    if (!trace_on_) return;
+    if (trace_lines_.size() < 4000) trace_lines_.emplace_back(frame_, text);
+}
+
+void Kismet::stop(Object* op, const std::string& why) {
+    const std::string cls = op && op->cls ? op->cls->path() : "?";
+    ++stops_[cls][why];
+}
+
+void Kismet::log_once(const std::string& key, const std::string& text) {
+    if (log_once_[key]++ == 0) log_.push_back(text);
+}
+
+size_t Kismet::latent_count() const {
+    size_t n = 0;
+    for (const auto& kv : active_ops_) n += kv.second.size();
+    return n;
+}
+
+// ---------------------------------------------------------------------------
+// Discovery and USequence::Initialize
+// ---------------------------------------------------------------------------
+void Kismet::discover(const std::vector<std::string>& packages) {
+    std::set<std::string> pkgs(packages.begin(), packages.end());
+    if (pkgs.empty()) {
+        if (world_.world_info() && world_.world_info()->package)
+            pkgs.insert(world_.world_info()->package->name());
+        for (Object* a : world_.actors())
+            if (a && a->package) pkgs.insert(a->package->name());
+    }
+    if (!seq_class_) return;
+    for (Object* o : lk_.objects()) {
+        if (!o || o->kind != ObjKind::Object || !o->props || !o->package) continue;
+        if (!pkgs.count(o->package->name())) continue;
+        if (!o->is_a(seq_class_)) continue;
+        if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) continue;
+        sequences_.push_back(o);
+    }
+    for (Object* s : sequences_) collect_objects(s);
+    for (Object* s : sequences_)
+        if (!get_object(s, "ParentSequence")) roots_.push_back(s);
+    if (roots_.empty() && !sequences_.empty()) roots_.push_back(sequences_.front());
+}
+
+Object* Kismet::sequence_of(Object* obj) const {
+    if (!obj) return nullptr;
+    if (obj->is_a(seq_class_)) return obj;
+    if (Object* p = get_object(obj, "ParentSequence")) return p;
+    for (Object* o = obj->outer; o; o = o->outer)
+        if (o->is_a(seq_class_)) return o;
+    return nullptr;
+}
+
+void Kismet::register_event(Object* ev) {
+    if (!ev || !ev->is_a(seq_event_class_)) return;
+    events_.push_back(ev);
+    world_.event(ev, "RegisterEvent");
+    set_bool(ev, "bRegistered", true);
+    const std::string cls = ev->cls ? ev->cls->path() : "";
+    if (cls == "Engine.SeqEvent_RemoteEvent") {
+        Name en = get_name(ev, "EventName");
+        if (!en.none()) remote_events_[names().str(en)].push_back(ev);
+    }
+    trace("f" + std::to_string(frame_) + " register " + op_label(ev));
+}
+
+void Kismet::init_sequence(Object* seq) {
+    if (!seq || initialized_seq_[seq]) return;
+    initialized_seq_[seq] = true;
+    for (Object* obj : objects_of_[seq]) {
+        if (!obj) continue;
+        if (obj->is_a(seq_event_class_)) {
+            register_event(obj);
+        } else if (obj->is_a(seq_class_)) {
+            init_sequence(obj);
+        }
+    }
+    set_bool(seq, "bActive", !get_object(seq, "ParentSequence"));
+}
+
+void Kismet::collect_objects(Object* s) {
+    std::vector<Object*> objs;
+    if (!s || !s->props) {
+        objects_of_[s] = objs;
+        return;
+    }
+    Property* p = s->cls->find_prop(names().make("SequenceObjects"));
+    if (p && p->pk == PropKind::Array) {
+        auto* arr = reinterpret_cast<ScriptArray*>(s->props + p->offset);
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        for (int32_t i = 0; arr->data && inner && es > 0 && i < arr->num; ++i) {
+            Object* op = nullptr;
+            std::memcpy(&op, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof op);
+            if (op) objs.push_back(op);
+        }
+    }
+    objects_of_[s] = objs;
+}
+
+bool Kismet::adopt_sequence(Object* seq, std::string* err) {
+    if (!seq || !seq->props || !seq->is_a(seq_class_)) {
+        if (err) *err = "not an Engine.Sequence instance";
+        return false;
+    }
+    sequences_.push_back(seq);
+    roots_.push_back(seq);
+    collect_objects(seq);
+    init_sequence(seq);
+    initialized_ = true;
+    return true;
+}
+
+bool Kismet::initialize(const std::vector<std::string>& level_packages, std::string* err) {
+    if (initialized_) return true;
+    if (!seq_class_) {
+        if (err) *err = "Engine.Sequence not loaded";
+        return false;
+    }
+    discover(level_packages);
+    if (roots_.empty()) {
+        if (err) *err = "no Engine.Sequence in the level packages";
+        return false;
+    }
+    for (Object* root : roots_) init_sequence(root);
+    initialized_ = true;
+    return true;
+}
+
+void Kismet::level_start() {
+    if (!initialized_ || level_started_) return;
+    level_started_ = true;
+    Object* wi = world_.world_info();
+    Object* game = wi ? get_object(wi, "Game") : nullptr;
+    for (Object* root : roots_) {
+        for (Object* ev : objects_of_[root]) {
+            if (!ev || !ev->is_a(seq_event_class_)) continue;
+            const std::string cls = ev->cls ? ev->cls->path() : "";
+            if (cls != "Engine.SeqEvent_LevelLoaded") continue;
+            // AWorldInfo::NotifyMatchStarted: loaded and visible (0) at every
+            // load, beginning of level (1) on a new game.
+            std::vector<int> indices{0, 1};
+            activate_event(ev, wi, game, &indices);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Link activation
+// ---------------------------------------------------------------------------
+bool Kismet::fire_output(Object* op, int index) {
+    if (!op || !op->props || index < 0) return false;
+    Property* p = op->cls->find_prop(names().make("OutputLinks"));
+    if (!p || p->pk != PropKind::Array) return false;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    if (!arr->data || es <= 0 || index >= arr->num) return false;
+    uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
+    if (bool_at(n_.ol_disabled, e)) return false;
+    bool_put(n_.ol_impulse, e, true);
+    return true;
+}
+
+void Kismet::process_impulses(Object* seq) {
+    if (!seq || !seq->props) return;
+    if (Object* parent = get_object(seq, "ParentSequence"))
+        if (!get_bool(seq, "bActive") && !get_bool(parent, "bActive")) return;
+    for (Object* op : objects_of_[seq]) {
+        if (!op || !op->props) continue;
+        Property* p = op->cls->find_prop(names().make("OutputLinks"));
+        if (!p || p->pk != PropKind::Array) continue;
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        const int32_t es = stride_of(p);
+        for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+            uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+            if (!bool_at(n_.ol_impulse, e)) continue;
+            bool_put(n_.ol_impulse, e, false);
+            const std::string desc = str_at(n_.ol_desc, e);
+            Property* linksp = prop_of(n_.out_link, "Links");
+            std::vector<Object*> targets;
+            std::vector<int> input_idx;
+            if (linksp) {
+                auto* links = reinterpret_cast<ScriptArray*>(e + linksp->offset);
+                const int32_t les = stride_of(linksp);
+                for (int32_t k = 0; links->data && les > 0 && k < links->num; ++k) {
+                    uint8_t* le = static_cast<uint8_t*>(links->data) + size_t(k) * size_t(les);
+                    Object* t = object_at(n_.oi_op, le);
+                    if (!t) continue;
+                    targets.push_back(t);
+                    input_idx.push_back(int_at(n_.oi_input, le));
+                }
+            }
+            float delay = float_at(n_.ol_delay, e);
+            if (targets.empty()) {
+                trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
+                      std::to_string(i) + "] \"" + desc + "\" (no linked op)");
+                stop(op, "output \"" + desc + "\" has no linked op");
+                continue;
+            }
+            for (size_t k = 0; k < targets.size(); ++k) {
+                trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
+                      std::to_string(i) + "] \"" + desc + "\" -> " + op_label(targets[k]) +
+                      " [" + std::to_string(input_idx[k]) + "]");
+                (void)delay;
+                activate_input(targets[k], input_idx[k]);
+            }
+        }
+    }
+}
+
+bool Kismet::activate_sequence(Object* seq) {
+    bool old = get_bool(seq, "bActive");
+    set_bool(seq, "bActive", true);
+    ++activations_;
+    trace("f" + std::to_string(frame_) + " activate sequence " + op_label(seq));
+    if (!old) call_event(seq, "Activated");
+    // USequence::ActivateInput checks the sequence's own SequenceActivated
+    // events as the sequence starts.
+    for (Object* obj : objects_of_[seq]) {
+        if (!obj || !obj->is_a(seq_event_class_)) continue;
+        if (obj->cls && obj->cls->path() == "Engine.SeqEvent_SequenceActivated")
+            activate_event(obj, seq, nullptr, nullptr);
+    }
+    if (get_bool(seq, "bAutoActivateOutputLinks")) {
+        Property* p = seq->cls->find_prop(names().make("OutputLinks"));
+        if (p && p->pk == PropKind::Array) {
+            auto* arr = reinterpret_cast<ScriptArray*>(seq->props + p->offset);
+            if (arr->num == 0) stop(seq, "nested sequence has no output");
+            for (int32_t i = 0; i < arr->num; ++i) fire_output(seq, i);
+        }
+    }
+    return true;
+}
+
+bool Kismet::activate_input(Object* op, int input_index) {
+    if (!op || !op->props) return false;
+    if (op->is_a(seq_event_class_)) return false;
+    if (input_index < 0) input_index = 0;
+    Property* ip = op->cls->find_prop(names().make("InputLinks"));
+    if (ip && ip->pk == PropKind::Array) {
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + ip->offset);
+        const int32_t es = stride_of(ip);
+        if (arr->data && es > 0 && input_index < arr->num) {
+            uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(input_index) * size_t(es);
+            if (bool_at(n_.il_disabled, e)) return false;
+        }
+    }
+    if (op->is_a(seq_class_)) return activate_sequence(op);
+    if (op->cls->find_prop(names().make("bEnabled")) && !get_bool(op, "bEnabled")) return false;
+    if (!sequence_of(op)) return false;
+
+    // Already running latent op: queue the input for after the current run.
+    Object* seq = sequence_of(op);
+    if (seq) {
+        for (ActiveOp& a : active_ops_[seq])
+            if (a.op == op) {
+                if (Property* q = n_.il_queued) {
+                    Property* ip2 = op->cls->find_prop(names().make("InputLinks"));
+                    auto* arr = reinterpret_cast<ScriptArray*>(op->props + ip2->offset);
+                    const int32_t es = stride_of(ip2);
+                    if (arr->data && es > 0 && input_index < arr->num) {
+                        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(input_index) * size_t(es);
+                        int_put(q, e, int_at(q, e) + 1);
+                    }
+                }
+                return true;
+            }
+    }
+
+    populate_variables(op);
+    set_bool(op, "bActive", true);
+    if (Property* ac = op->cls->find_prop(names().make("ActivateCount")))
+        if (ac->pk == PropKind::Int) {
+            int32_t v = 0;
+            std::memcpy(&v, op->props + ac->offset, 4);
+            v += 1;
+            std::memcpy(op->props + ac->offset, &v, 4);
+        }
+    ++activations_;
+    trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+    if (script_override(op, "Activated")) call_event(op, "Activated");
+    else run_native_activated(op);
+
+    const bool is_latent = latent(op) || get_bool(op, "bLatentExecution");
+    if (is_latent) {
+        ActiveOp a;
+        a.op = op;
+        a.input = input_index;
+        a.activated_frame = frame_;
+        if (seq) active_ops_[seq].push_back(a);
+    } else {
+        if (get_bool(op, "bAutoActivateOutputLinks")) {
+            Property* p = op->cls->find_prop(names().make("OutputLinks"));
+            if (p && p->pk == PropKind::Array) {
+                auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+                for (int32_t i = 0; i < arr->num; ++i) fire_output(op, i);
+            }
+        }
+        set_bool(op, "bActive", false);
+        if (script_override(op, "Deactivated")) call_event(op, "Deactivated");
+    }
+    return true;
+}
+
+void Kismet::run_native_activated(Object* op) {
+    if (!op || !op->cls) return;
+    const std::string cls = op->cls->path();
+    auto targets = [&]() { return var_objects(op, "Targets"); };
+    if (cls == "Engine.SeqAct_ActivateRemoteEvent") {
+        Name en = get_name(op, "EventName");
+        Object* ev = nullptr;
+        if (!en.none() && find_event(names().str(en), &ev)) {
+            activate_event(ev, get_object(op, "Instigator"), get_object(op, "Instigator"), nullptr);
+        } else if (!en.none()) {
+            log_once("remote-event:" + names().str(en),
+                     "Kismet remote event \"" + names().str(en) +
+                         "\" has no SeqEvent_RemoteEvent in the loaded levels");
+        }
+    } else if (cls == "Engine.SeqAct_SetBool") {
+        bool value = get_bool(op, "DefaultValue");
+        std::vector<Object*> vals = named_variables(op, "Value");
+        if (!vals.empty()) {
+            bool ok = false;
+            bool v = var_bool(vals.front(), &ok);
+            if (ok) value = v;
+        }
+        for (Object* v : named_variables(op, "Target")) set_var_bool(v, value);
+    } else if (cls == "Engine.SeqAct_Toggle") {
+        for (Object* v : named_variables(op, "Target")) {
+            bool ok = false;
+            bool cur = var_bool(v, &ok);
+            if (ok) set_var_bool(v, !cur);
+        }
+    } else if (cls == "Engine.SeqAct_SetPhysics") {
+        Property* np = op->cls->find_prop(names().make("newPhysics"));
+        uint8_t value = np ? op->props[np->offset] : 0;
+        for (Object* t : targets()) {
+            if (Property* p = t->cls ? t->cls->find_prop(names().make("Physics")) : nullptr)
+                t->props[p->offset] = value;
+        }
+    } else if (cls == "Engine.SeqAct_Teleport") {
+        Object* dest = nullptr;
+        std::vector<Object*> d = var_objects(op, "Destination");
+        if (!d.empty()) dest = d.front();
+        if (dest) {
+            Vec3 loc = world_.get_vec(dest, "Location");
+            Rot3 rot = world_.get_rot(dest, "Rotation");
+            for (Object* t : targets()) {
+                Object* actor = t;
+                if (actor && !has_class(actor, world_.actor_class())) actor = get_object(actor, "Pawn");
+                if (!actor) continue;
+                world_.set_vec(actor, "Location", loc);
+                if (get_bool(op, "bUpdateRotation")) world_.set_rot(actor, "Rotation", rot);
+            }
+        }
+    } else if (cls == "Engine.SeqAct_ToggleHidden") {
+        for (Object* t : targets()) {
+            bool hidden = world_.get_bool(t, "bHidden");
+            world_.set_bool(t, "bHidden", !hidden);
+        }
+    } else if (cls == "Engine.SeqAct_CameraFade") {
+        stop(op, "camera fade needs a camera; Out and Finished fire at once");
+        log_once("Engine.SeqAct_CameraFade",
+                 "Kismet camera fade: no camera or post-process system; Out and Finished fire "
+                 "immediately");
+        for (int i = 0; i < 2; ++i) fire_output(op, i);
+    } else if (cls == "AliceGame.SeqAct_SwitchLand") {
+        stop(op, "land/archetype switch is not simulated; Out fires as on completion");
+        log_once("AliceGame.SeqAct_SwitchLand",
+                 "Kismet SwitchLand: the land/archetype switch is not simulated; the output fires "
+                 "as on completion");
+    } else if (cls == "Engine.SeqAct_Delay" || cls == "Engine.SeqAct_MultiLevelStreaming" ||
+               cls == "Engine.SeqAct_WaitForLevelsVisible" || cls == "Engine.SeqAct_Interp") {
+        // The action starts on activation; the wait or countdown runs in Update.
+    } else if (cls == "AliceGame.SeqAct_Chapterpoint") {
+        stop(op, "chapter point manager does not load a chapter");
+        log_once("AliceGame.SeqAct_Chapterpoint",
+                 "Kismet chapter point: the chapter point manager does not load a chapter; the op "
+                 "is activated and logged");
+    } else if (cls == "AliceGame.SeqAct_Checkpoint") {
+        stop(op, "checkpoint save/load data is not implemented");
+        log_once("AliceGame.SeqAct_Checkpoint",
+                 "Kismet checkpoint: save/load data is not implemented; the script runs and the "
+                 "checkpoint manager has no data");
+    } else if (cls == "Engine.SeqAct_FinishSequence") {
+        stop(op, "FinishSequence ends its sequence; there is no output to fire");
+        Object* seq = sequence_of(op);
+        if (seq) set_bool(seq, "bActive", false);
+    } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0) {
+        stop(op, "action " + cls + " is not simulated");
+    }
+}
+
+void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produced_output) {
+    *finished = false;
+    *produced_output = false;
+    if (!op || !op->cls) {
+        *finished = true;
+        return;
+    }
+    const std::string cls = op->cls->path();
+    if (cls == "Engine.SeqAct_Delay") {
+        if (!get_bool(op, "bDelayActive")) {
+            *finished = true;
+            return;
+        }
+        float left = get_float(op, "RemainingTime") - dt;
+        uint8_t* a = field(op, "RemainingTime");
+        if (a) std::memcpy(a, &left, 4);
+        if (left <= 0.f) {
+            set_bool(op, "bDelayActive", false);
+            for (int i = 0; i < 2; ++i)
+                if (fire_output(op, i)) *produced_output = true;
+            *finished = true;
+        }
+    } else if (cls == "Engine.SeqAct_MultiLevelStreaming") {
+        stop(op, "level streaming is not simulated; levels count visible, Finished fires");
+        log_once("Engine.SeqAct_MultiLevelStreaming",
+                 "Kismet level streaming: the level packages are loaded whole, so the streamed "
+                 "levels count as visible and Finished fires");
+        fire_output(op, 0);
+        *produced_output = true;
+        *finished = true;
+    } else if (cls == "Engine.SeqAct_WaitForLevelsVisible") {
+        stop(op, "level streaming is not simulated; levels count visible, Finished fires");
+        log_once("Engine.SeqAct_WaitForLevelsVisible",
+                 "Kismet WaitForLevelsVisible: every level package is loaded whole; Finished fires "
+                 "on the first update");
+        fire_output(op, 0);
+        *produced_output = true;
+        *finished = true;
+    } else if (cls == "Engine.SeqAct_Interp") {
+        stop(op, "Matinee playback is not simulated; the interp completes at once");
+        log_once("Engine.SeqAct_Interp",
+                 "Kismet Matinee: playback is not simulated; the interp completes at once and its "
+                 "outputs fire");
+        for (int i = 0; i < 4; ++i) {
+            if (fire_output(op, i)) *produced_output = true;
+        }
+        *finished = true;
+    } else if (cls == "Engine.SeqAct_CameraFade") {
+        *finished = true;
+    } else if (cls == "AliceGame.SeqAct_Chapterpoint") {
+        *finished = true;
+    } else if (latent(op)) {
+        stop(op, "latent action needs a system this runtime does not have");
+        log_once("latent:" + cls, "Kismet latent action " + cls +
+                                     " needs a system this runtime does not have; it completes at "
+                                     "once and its outputs fire");
+        Property* p = op->cls->find_prop(names().make("OutputLinks"));
+        if (p && p->pk == PropKind::Array) {
+            auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+            for (int32_t i = 0; i < arr->num; ++i)
+                if (fire_output(op, i)) *produced_output = true;
+        }
+        *finished = true;
+    } else {
+        *finished = true;
+    }
+}
+
+bool Kismet::script_override(Object* op, const char* func) const {
+    if (!op) return false;
+    Function* fn = const_cast<Vm&>(vm_).find_function(op, names().make(func));
+    if (!fn) return false;
+    return fn->outer && fn->outer != seq_op_class_ && fn->outer != seq_event_class_ &&
+           fn->outer != seq_class_;
+}
+
+bool Kismet::call_event(Object* op, const char* func) { return world_.event(op, func); }
+
+bool Kismet::call_update(Object* op, float dt, bool* returned_true) {
+    Function* fn = vm_.find_function(op, names().make("Update"));
+    if (!fn) return false;
+    bool bool_return = fn->return_prop && fn->return_prop->pk == PropKind::Bool;
+    bool ret = false;
+    world_.event_parms(
+        op, "Update",
+        [&](Function* f, uint8_t* p) {
+            for (Property* pr : f->own_props)
+                if ((pr->prop_flags & CPF_Parm) && pr->pk == PropKind::Float && !(pr->prop_flags & CPF_ReturnParm)) {
+                    std::memcpy(p + pr->offset, &dt, 4);
+                    break;
+                }
+        },
+        [&](Function* f, const uint8_t* p) {
+            if (bool_return) ret = bool_get(f->return_prop, p + f->return_prop->offset);
+        });
+    if (returned_true) *returned_true = ret;
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Per-tick update
+// ---------------------------------------------------------------------------
+void Kismet::tick(float dt) {
+    if (!initialized_) return;
+    ++frame_;
+    for (Object* seq : sequences_) {
+        if (!seq->props) continue;
+        const bool root = get_object(seq, "ParentSequence") == nullptr;
+        if (!root && !get_bool(seq, "bActive")) continue;
+        process_impulses(seq);
+    }
+    for (Object* seq : sequences_) {
+        auto it = active_ops_.find(seq);
+        if (it == active_ops_.end()) continue;
+        auto& list = it->second;
+        for (size_t i = 0; i < list.size();) {
+            ActiveOp& a = list[i];
+            if (!a.op) {
+                list.erase(list.begin() + long(i));
+                continue;
+            }
+            if (a.activated_frame >= frame_) {
+                ++i;  // activated this frame: the first update is the next one
+                continue;
+            }
+            if (a.delay > 0.f) {
+                a.delay -= dt;
+                if (a.delay > 0.f) {
+                    ++i;
+                    continue;
+                }
+            }
+            if (!a.started) {
+                a.started = true;
+                if (is_path(a.op, "Engine.SeqAct_Delay")) {
+                    float d = get_float(a.op, "Duration");
+                    uint8_t* rem = field(a.op, "RemainingTime");
+                    if (rem) std::memcpy(rem, &d, 4);
+                    set_bool(a.op, "bDelayActive", true);
+                }
+            }
+            if (is_path(a.op, "AliceGame.SeqAct_Checkpoint") && script_override(a.op, "Update")) {
+                bool ret = false;
+                call_update(a.op, dt, &ret);
+                if (ret || !get_bool(a.op, "bActive")) {
+                    deactivate(a.op);
+                    list.erase(list.begin() + long(i));
+                    continue;
+                }
+                ++i;
+                continue;
+            }
+            bool finished = false, produced = false;
+            run_native_update(a.op, dt, &finished, &produced);
+            if (finished) {
+                trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
+                deactivate(a.op);
+                list.erase(list.begin() + long(i));
+                continue;
+            }
+            (void)produced;
+            ++i;
+        }
+    }
+}
+
+void Kismet::deactivate(Object* op) {
+    if (!op) return;
+    set_bool(op, "bActive", false);
+    if (script_override(op, "Deactivated")) call_event(op, "Deactivated");
+}
+
+// ---------------------------------------------------------------------------
+// Events
+// ---------------------------------------------------------------------------
+bool Kismet::activate_event(Object* ev, Object* originator, Object* instigator,
+                            const std::vector<int>* output_indices, bool test) {
+    if (!ev || !ev->props) return false;
+    if (!ev->is_a(seq_event_class_)) return false;
+    const bool registered = get_bool(ev, "bRegistered");
+    if (!registered) return false;
+    if (Property* bEnable = ev->cls->find_prop(names().make("bEnabled")))
+        if (bEnable->pk == PropKind::Bool && !bool_get(bEnable, ev->props + bEnable->offset)) return false;
+    const int max_trigger = get_int(ev, "MaxTriggerCount");
+    const int triggers = get_int(ev, "TriggerCount");
+    if (max_trigger > 0 && triggers >= max_trigger) return false;
+    const float delay = get_float(ev, "ReTriggerDelay");
+    if (delay > 0.f && triggers > 0) {
+        const float last = get_float(ev, "ActivationTime");
+        if (float(world_.time()) - last < delay) return false;
+    }
+    if (test) return true;
+
+    set_object(ev, "Originator", originator);
+    set_object(ev, "Instigator", instigator);
+    if (uint8_t* a = field(ev, "ActivationTime")) {
+        float t = float(world_.time());
+        std::memcpy(a, &t, 4);
+    }
+    if (uint8_t* t = field(ev, "TriggerCount")) {
+        int32_t v = triggers + 1;
+        std::memcpy(t, &v, 4);
+    }
+    ++event_activations_;
+
+    Property* op = ev->cls->find_prop(names().make("OutputLinks"));
+    int count = 0;
+    if (op && op->pk == PropKind::Array)
+        count = reinterpret_cast<ScriptArray*>(ev->props + op->offset)->num;
+    std::vector<int> all;
+    const std::vector<int>* indices = output_indices;
+    if (!indices) {
+        for (int i = 0; i < count; ++i) all.push_back(i);
+        indices = &all;
+    }
+    for (int idx : *indices) {
+        if (idx < 0 || idx >= count) continue;
+        std::string desc;
+        if (op) {
+            auto* arr = reinterpret_cast<ScriptArray*>(ev->props + op->offset);
+            const int32_t es = stride_of(op);
+            if (arr->data && es > 0)
+                desc = str_at(n_.ol_desc, static_cast<uint8_t*>(arr->data) + size_t(idx) * size_t(es));
+        }
+        trace("f" + std::to_string(frame_) + " event " + op_label(ev) + " [" + std::to_string(idx) +
+              "] \"" + desc + "\"");
+        fire_output(ev, idx);
+    }
+    publish_variables(ev);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Variables
+// ---------------------------------------------------------------------------
+Object* Kismet::resolve_named(Object* var) {
+    if (!var) return nullptr;
+    Name find = get_name(var, "FindVarName");
+    if (find.none()) find = get_name(var, "VarName");
+    if (find.none()) return nullptr;
+    for (Object* seq = sequence_of(var); seq; seq = get_object(seq, "ParentSequence")) {
+        for (Object* o : objects_of_[seq]) {
+            if (!o || !o->is_a(seq_var_class_)) continue;
+            Name vn = get_name(o, "VarName");
+            if (!vn.none() && names().str(vn) == names().str(find)) return o;
+        }
+    }
+    return nullptr;
+}
+
+Object* Kismet::var_object(Object* var) {
+    if (!var || !var->props || !var->cls) return nullptr;
+    Function* fn = vm_.find_function(var, names().make("GetObjectValue"));
+    const bool own_getter = fn && fn->outer && fn->outer != seq_var_object_class_;
+    if (!own_getter) {
+        if (var->cls->find_prop(names().make("ObjValue"))) return get_object(var, "ObjValue");
+        return nullptr;
+    }
+    Object* out = nullptr;
+    world_.event_parms(
+        var, "GetObjectValue", {},
+        [&](Function* f, const uint8_t* p) {
+            Property* rp = f->return_prop;
+            if (!rp) {
+                for (Property* pr : f->own_props)
+                    if ((pr->prop_flags & (CPF_OutParm | CPF_ReturnParm)) && pr->pk == PropKind::Object) rp = pr;
+            }
+            if (rp && rp->pk == PropKind::Object) std::memcpy(&out, p + rp->offset, sizeof out);
+        });
+    return out;
+}
+
+bool Kismet::var_bool(Object* var, bool* ok) {
+    *ok = false;
+    if (!var) return false;
+    if (Object* named = resolve_named(var)) {
+        if (named != var) return var_bool(named, ok);
+    }
+    if (Property* p = var->cls ? var->cls->find_prop(names().make("bValue")) : nullptr) {
+        int32_t v = 0;
+        std::memcpy(&v, var->props + p->offset, 4);
+        *ok = true;
+        return v != 0;
+    }
+    return false;
+}
+
+bool Kismet::set_var_bool(Object* var, bool value) {
+    if (!var) return false;
+    if (Object* named = resolve_named(var)) {
+        if (named != var) return set_var_bool(named, value);
+    }
+    if (Property* p = var->cls ? var->cls->find_prop(names().make("bValue")) : nullptr) {
+        int32_t v = value ? 1 : 0;
+        std::memcpy(var->props + p->offset, &v, 4);
+        return true;
+    }
+    return false;
+}
+
+std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_index) {
+    std::vector<Object*> out;
+    if (!op || !op->props) return out;
+    Property* p = op->cls->find_prop(names().make("VariableLinks"));
+    if (!p || p->pk != PropKind::Array) return out;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    if (!arr->data || es <= 0 || link_index < 0 || link_index >= arr->num) return out;
+    uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(link_index) * size_t(es);
+    if (desc_index) *desc_index = link_index;
+    if (!n_.vl_vars) return out;
+    auto* vars = reinterpret_cast<ScriptArray*>(e + n_.vl_vars->offset);
+    const int32_t ves = stride_of(n_.vl_vars);
+    for (int32_t i = 0; vars->data && ves > 0 && i < vars->num; ++i) {
+        Object* v = nullptr;
+        std::memcpy(&v, static_cast<uint8_t*>(vars->data) + size_t(i) * size_t(ves), sizeof v);
+        if (v) out.push_back(v);
+    }
+    return out;
+}
+
+std::vector<Object*> Kismet::var_objects(Object* op, const char* desc) {
+    std::vector<Object*> out;
+    if (!op || !op->props) return out;
+    Property* p = op->cls->find_prop(names().make("VariableLinks"));
+    if (!p || p->pk != PropKind::Array) return out;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        if (desc && str_at(n_.vl_desc, e) != desc) continue;
+        for (Object* v : link_objects(op, i)) {
+            if (Object* o = var_object(v)) out.push_back(o);
+        }
+    }
+    return out;
+}
+
+std::vector<int> Kismet::var_ints(Object* op, const char* desc) {
+    std::vector<int> out;
+    if (!op || !op->props) return out;
+    Property* p = op->cls->find_prop(names().make("VariableLinks"));
+    if (!p || p->pk != PropKind::Array) return out;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        if (desc && str_at(n_.vl_desc, e) != desc) continue;
+        for (Object* v : link_objects(op, i)) {
+            bool ok = false;
+            bool b = var_bool(v, &ok);
+            if (ok) out.push_back(b ? 1 : 0);
+        }
+    }
+    return out;
+}
+
+std::vector<Object*> Kismet::named_variables(Object* op, const char* desc) {
+    std::vector<Object*> out;
+    if (!op || !op->props) return out;
+    Property* p = op->cls->find_prop(names().make("VariableLinks"));
+    if (!p || p->pk != PropKind::Array) return out;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        if (desc && str_at(n_.vl_desc, e) != desc) continue;
+        for (Object* v : link_objects(op, i)) out.push_back(v);
+    }
+    return out;
+}
+
+void Kismet::populate_variables(Object* op) {
+    if (!op || !op->props) return;
+    Property* p = op->cls->find_prop(names().make("VariableLinks"));
+    if (!p || p->pk != PropKind::Array) return;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        if (bool_at(n_.vl_write, e)) continue;  // output links are published, not read
+        Name pn = name_at(n_.vl_prop, e);
+        if (pn.none()) continue;
+        Property* dst = op->cls->find_prop(pn);
+        if (!dst) continue;
+        std::vector<Object*> objs;
+        std::vector<int> ints;
+        std::vector<float> floats;
+        std::vector<std::string> strings;
+        for (Object* v : link_objects(op, i)) {
+            if (dst->pk == PropKind::Array) {
+                if (Object* o = var_object(v)) objs.push_back(o);
+            } else if (dst->pk == PropKind::Object || dst->pk == PropKind::Class ||
+                       dst->pk == PropKind::Component) {
+                if (Object* o = var_object(v)) objs.push_back(o);
+            } else if (dst->pk == PropKind::Bool) {
+                bool ok = false;
+                bool b = var_bool(v, &ok);
+                if (ok) ints.push_back(b ? 1 : 0);
+            } else if (dst->pk == PropKind::Int || dst->pk == PropKind::Byte) {
+                bool ok = false;
+                bool b = var_bool(v, &ok);
+                if (ok) ints.push_back(b ? 1 : 0);
+            } else if (dst->pk == PropKind::Float) {
+                if (Property* fv = v->cls ? v->cls->find_prop(names().make("FloatValue")) : nullptr) {
+                    float f = 0;
+                    std::memcpy(&f, v->props + fv->offset, 4);
+                    floats.push_back(f);
+                } else {
+                    bool ok = false;
+                    bool b = var_bool(v, &ok);
+                    if (ok) floats.push_back(b ? 1.f : 0.f);
+                }
+            } else if (dst->pk == PropKind::Name) {
+                if (Property* nv = v->cls ? v->cls->find_prop(names().make("VarName")) : nullptr) {
+                    Name n;
+                    std::memcpy(&n, v->props + nv->offset, sizeof n);
+                    if (!n.none()) strings.push_back(names().str(n));
+                }
+            } else if (dst->pk == PropKind::Str) {
+                if (Property* sv = v->cls ? v->cls->find_prop(names().make("StrValue")) : nullptr)
+                    strings.push_back(str_get(*reinterpret_cast<ScriptArray*>(v->props + sv->offset)));
+            }
+        }
+        write_link_property(op, dst, objs, ints, floats, strings);
+    }
+}
+
+void Kismet::write_link_property(Object* op, Property* dst, const std::vector<Object*>& objs,
+                                  const std::vector<int>& ints, const std::vector<float>& floats,
+                                  const std::vector<std::string>& strings) {
+    if (!op || !dst || !op->props) return;
+    uint8_t* a = op->props + dst->offset;
+    if (dst->pk == PropKind::Array) {
+        Property* inner = prop_inner(dst);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        if (!inner || es <= 0) return;
+        auto* arr = reinterpret_cast<ScriptArray*>(a);
+        if (inner->pk == PropKind::Object) {
+            if (objs.empty()) return;
+            array_resize(*arr, int32_t(objs.size()), es);
+            for (size_t i = 0; i < objs.size(); ++i)
+                std::memcpy(static_cast<uint8_t*>(arr->data) + i * size_t(es), &objs[i], sizeof(Object*));
+        } else if (inner->pk == PropKind::Bool) {
+            if (ints.empty()) return;
+            array_resize(*arr, int32_t(ints.size()), es);
+            for (size_t i = 0; i < ints.size(); ++i)
+                bool_set(inner, static_cast<uint8_t*>(arr->data) + i * size_t(es), ints[i] != 0);
+        }
+    } else if (dst->pk == PropKind::Object && !objs.empty()) {
+        Object* v = objs.front();
+        std::memcpy(a, &v, sizeof v);
+    } else if (dst->pk == PropKind::Bool && !ints.empty()) {
+        bool_set(dst, a, ints.front() != 0);
+    } else if ((dst->pk == PropKind::Int || dst->pk == PropKind::Byte) && !ints.empty()) {
+        if (dst->pk == PropKind::Byte) *a = uint8_t(ints.front());
+        else std::memcpy(a, &ints.front(), 4);
+    } else if (dst->pk == PropKind::Float && !floats.empty()) {
+        std::memcpy(a, &floats.front(), 4);
+    } else if (dst->pk == PropKind::Name && !strings.empty()) {
+        Name n = names().make(strings.front());
+        std::memcpy(a, &n, sizeof n);
+    } else if (dst->pk == PropKind::Str && !strings.empty()) {
+        str_set(*reinterpret_cast<ScriptArray*>(a), strings.front());
+    }
+}
+
+void Kismet::publish_variables(Object* op) {
+    if (!op || !op->props) return;
+    Property* p = op->cls->find_prop(names().make("VariableLinks"));
+    if (!p || p->pk != PropKind::Array) return;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        if (!bool_at(n_.vl_write, e)) continue;
+        const std::string desc = str_at(n_.vl_desc, e);
+        Object* src = nullptr;
+        if (desc == "Instigator") src = get_object(op, "Instigator");
+        else if (desc == "Originator") src = get_object(op, "Originator");
+        else if (Name pn = name_at(n_.vl_prop, e); !pn.none())
+            if (Property* dp = op->cls->find_prop(pn))
+                if (dp->pk == PropKind::Object) src = object_at(dp, op->props);
+        for (Object* v : link_objects(op, i)) {
+            if (src) set_object(v, "ObjValue", src);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Activation helpers used by the natives and the tests
+// ---------------------------------------------------------------------------
+bool Kismet::activate_output_link(Object* op, int index) { return fire_output(op, index); }
+
+bool Kismet::activate_named_output_link(Object* op, const std::string& desc) {
+    if (!op || !op->props) return false;
+    Property* p = op->cls->find_prop(names().make("OutputLinks"));
+    if (!p || p->pk != PropKind::Array) return false;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        if (str_at(n_.ol_desc, e) == desc) return fire_output(op, i);
+    }
+    return false;
+}
+
+std::vector<Object*> Kismet::variables_matching(Object* op, Class* want, const std::string& desc) {
+    std::vector<Object*> out;
+    if (!op || !op->props) return out;
+    Property* p = op->cls->find_prop(names().make("VariableLinks"));
+    if (!p || p->pk != PropKind::Array) return out;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        if (!desc.empty() && str_at(n_.vl_desc, e) != desc) continue;
+        for (Object* v : link_objects(op, i)) {
+            if (want && !v->is_a(want)) continue;
+            out.push_back(v);
+        }
+    }
+    return out;
+}
+
+std::vector<Object*> Kismet::linked_ops(Object* op, Class* want, bool recurse) {
+    std::vector<Object*> out;
+    if (!op || !op->props) return out;
+    Property* p = op->cls->find_prop(names().make("OutputLinks"));
+    if (!p || p->pk != PropKind::Array) return out;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    Property* linksp = prop_of(n_.out_link, "Links");
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        if (!linksp) continue;
+        auto* links = reinterpret_cast<ScriptArray*>(e + linksp->offset);
+        const int32_t les = stride_of(linksp);
+        for (int32_t k = 0; links->data && les > 0 && k < links->num; ++k) {
+            uint8_t* le = static_cast<uint8_t*>(links->data) + size_t(k) * size_t(les);
+            Object* t = object_at(n_.oi_op, le);
+            if (!t) continue;
+            if (!want || t->is_a(want)) out.push_back(t);
+            if (recurse) {
+                for (Object* r : linked_ops(t, want, true))
+                    if (std::find(out.begin(), out.end(), r) == out.end()) out.push_back(r);
+            }
+        }
+    }
+    return out;
+}
+
+void Kismet::abort_for(Object* actor) {
+    if (!actor) return;
+    for (auto& kv : active_ops_) {
+        for (size_t i = 0; i < kv.second.size();) {
+            Object* op = kv.second[i].op;
+            if (op && get_object(op, "Instigator") == actor) {
+                trace("f" + std::to_string(frame_) + " abort " + op_label(op));
+                deactivate(op);
+                kv.second.erase(kv.second.begin() + long(i));
+                continue;
+            }
+            ++i;
+        }
+    }
+}
+
+void Kismet::update_players_list(Object* var) {
+    if (!var || !var->props) return;
+    Property* p = var->cls ? var->cls->find_prop(names().make("Players")) : nullptr;
+    if (!p || p->pk != PropKind::Array) return;
+    Class* pc = lk_.find_class("Engine.PlayerController");
+    if (!pc) return;
+    std::vector<Object*> players;
+    for (Object* a : world_.actors())
+        if (a && world_.is_live(a) && a->is_a(pc)) players.push_back(a);
+    auto* arr = reinterpret_cast<ScriptArray*>(var->props + p->offset);
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    if (!inner || es <= 0) return;
+    array_resize(*arr, int32_t(players.size()), es);
+    for (size_t i = 0; i < players.size(); ++i)
+        std::memcpy(static_cast<uint8_t*>(arr->data) + i * size_t(es), &players[i], sizeof(Object*));
+}
+
+// ---------------------------------------------------------------------------
+// Natives
+// ---------------------------------------------------------------------------
+namespace {
+
+Kismet& K(Vm& vm, Frame& f) {
+    if (!g_kismet) vm.fail(&f, "Kismet native called without a Kismet instance");
+    return *g_kismet;
+}
+
+bool out_array(Vm& vm, Frame& f, uint8_t* temp, Property** out_prop, ScriptArray** arr) {
+    *out_prop = nullptr;
+    uint8_t* addr = vm.get_ref(f, temp, out_prop);
+    *arr = reinterpret_cast<ScriptArray*>(addr);
+    return addr != nullptr && *out_prop && (*out_prop)->pk == PropKind::Array;
+}
+
+void fill_object_array(ScriptArray* arr, Property* prop, const std::vector<Object*>& items) {
+    Property* inner = prop ? prop_inner(prop) : nullptr;
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    if (!inner || inner->pk != PropKind::Object || es <= 0 || !arr) return;
+    array_resize(*arr, int32_t(items.size()), es);
+    for (size_t i = 0; i < items.size(); ++i)
+        std::memcpy(static_cast<uint8_t*>(arr->data) + i * size_t(es), &items[i], sizeof(Object*));
+}
+
+void n_ScriptLog(Vm& vm, Frame& f, Object*, uint8_t*) {
+    std::string text = vm.get_str(f);
+    bool warning = vm.get_bool(f);
+    vm.finish(f);
+    if (warning) text = "ScriptWarning: " + text;
+    vm.log().push_back(text);
+}
+
+void n_SetEnabled(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    bool enabled = vm.get_bool(f);
+    vm.finish(f);
+    set_bool(self, "bEnabled", enabled);
+}
+
+void n_ActivateOutputLink(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    int idx = vm.get_int(f);
+    vm.finish(f);
+    if (r) put_bool(r, K(vm, f).activate_output_link(self, idx));
+}
+
+void n_ActivateNamedOutputLink(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    std::string desc = vm.get_str(f);
+    vm.finish(f);
+    if (r) put_bool(r, K(vm, f).activate_named_output_link(self, desc));
+}
+
+void n_ForceActivateInput(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    int idx = vm.get_int(f);
+    vm.finish(f);
+    K(vm, f).activate_input(self, idx);
+}
+
+void n_HasLinkedOps(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    bool with_inputs = vm.get_bool(f);
+    if (!vm.last_parm_given()) with_inputs = false;
+    vm.finish(f);
+    Kismet& k = K(vm, f);
+    bool has = !k.linked_ops(self, nullptr, false).empty();
+    if (!has && with_inputs) {
+        Property* p = self->cls->find_prop(names().make("InputLinks"));
+        if (p && p->pk == PropKind::Array) {
+            auto* arr = reinterpret_cast<ScriptArray*>(self->props + p->offset);
+            has = arr->num > 0;
+        }
+    }
+    if (r) put_bool(r, has);
+}
+
+void n_GetLinkedObjects(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    uint8_t temp[sizeof(ScriptArray)] = {0};
+    Property* op = nullptr;
+    ScriptArray* arr = nullptr;
+    bool have = out_array(vm, f, temp, &op, &arr);
+    Object* cls_obj = vm.get_object(f);
+    bool recurse = vm.get_bool(f);
+    if (!vm.last_parm_given()) recurse = false;
+    vm.finish(f);
+    if (!have) return;
+    Class* want = cls_obj && cls_obj->kind == ObjKind::Class ? static_cast<Class*>(cls_obj) : nullptr;
+    fill_object_array(arr, op, K(vm, f).linked_ops(self, want, recurse));
+}
+
+void var_list_native(Vm& vm, Frame& f, Object* self, const char* want_path) {
+    uint8_t temp[sizeof(ScriptArray)] = {0};
+    Property* op = nullptr;
+    ScriptArray* arr = nullptr;
+    bool have = out_array(vm, f, temp, &op, &arr);
+    std::string desc = vm.get_str(f);
+    vm.finish(f);
+    if (!have) return;
+    Kismet& k = K(vm, f);
+    Class* want = want_path ? vm.linker().find_class(want_path) : nullptr;
+    fill_object_array(arr, op, k.variables_matching(self, want, desc));
+}
+
+void n_GetObjectVars(Vm& vm, Frame& f, Object* self, uint8_t*) { var_list_native(vm, f, self, "Engine.SeqVar_Object"); }
+void n_GetBoolVars(Vm& vm, Frame& f, Object* self, uint8_t*) { var_list_native(vm, f, self, "Engine.SeqVar_Bool"); }
+void n_GetInterpDataVars(Vm& vm, Frame& f, Object* self, uint8_t*) { var_list_native(vm, f, self, "Engine.SeqVar_InterpData"); }
+
+void n_LinkedVariables(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* cls_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    std::string desc = vm.get_str(f);
+    vm.finish(f);
+    Kismet& k = K(vm, f);
+    Class* want = cls_obj && cls_obj->kind == ObjKind::Class ? static_cast<Class*>(cls_obj) : nullptr;
+    std::vector<Object*> vars = k.variables_matching(self, want, desc);
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        if (next >= vars.size()) return false;
+        if (out) std::memcpy(out, &vars[next++], sizeof(Object*));
+        return true;
+    });
+}
+
+void n_PopulateLinkedVariableValues(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    K(vm, f).populate_variables(self);
+}
+void n_PublishLinkedVariableValues(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    K(vm, f).publish_variables(self);
+}
+
+void n_CheckActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* originator = vm.get_object(f);
+    Object* instigator = vm.get_object(f);
+    bool test = vm.get_bool(f);
+    if (!vm.last_parm_given()) test = false;
+    uint8_t temp[sizeof(ScriptArray)] = {0};
+    Property* arr_prop = nullptr;
+    ScriptArray* arr = nullptr;
+    bool have_indices = false;
+    uint8_t* addr = vm.get_ref(f, temp, &arr_prop);
+    have_indices = vm.last_parm_given();
+    (void)addr;
+    bool push = vm.get_bool(f);
+    if (!vm.last_parm_given()) push = false;
+    vm.finish(f);
+    std::vector<int> indices;
+    if (have_indices && arr_prop && arr_prop->pk == PropKind::Array && arr) {
+        Property* inner = prop_inner(arr_prop);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+            int32_t v = 0;
+            std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), 4);
+            indices.push_back(v);
+        }
+    }
+    (void)push;
+    bool ok = K(vm, f).activate_event(self, originator, instigator, have_indices ? &indices : nullptr, test);
+    if (r) put_bool(r, ok);
+}
+
+void n_CheckTouchActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* originator = vm.get_object(f);
+    Object* instigator = vm.get_object(f);
+    bool test = vm.get_bool(f);
+    if (!vm.last_parm_given()) test = false;
+    vm.finish(f);
+    (void)originator;
+    (void)instigator;
+    (void)test;
+    K(vm, f).note("touch", "Kismet touch event: there is no collision hash, so SeqEvent_Touch never fires");
+    if (r) put_bool(r, false);
+}
+
+void n_CheckUnTouchActivate(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.get_object(f);
+    vm.get_object(f);
+    vm.get_bool(f);
+    vm.finish(f);
+    if (r) put_bool(r, false);
+}
+
+void n_ResetDelayActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    float d = get_float(self, "Duration");
+    if (uint8_t* a = field(self, "RemainingTime")) std::memcpy(a, &d, 4);
+    set_bool(self, "bDelayActive", true);
+}
+
+void n_AbortFor(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Object* actor = vm.get_object(f);
+    vm.finish(f);
+    K(vm, f).abort_for(actor);
+}
+
+void n_InterpSetPosition(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    float pos = vm.get_float(f);
+    bool jump = vm.get_bool(f);
+    if (!vm.last_parm_given()) jump = false;
+    vm.finish(f);
+    (void)pos;
+    (void)jump;
+    (void)self;
+    K(vm, f).note("interp-position", "Kismet Matinee: playback is not simulated; SetPosition is dropped");
+    if (r) put_bool(r, false);
+}
+void n_InterpStop(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    K(vm, f).note("interp-stop", "Kismet Matinee: playback is not simulated; Stop deactivates the op");
+    set_bool(self, "bActive", false);
+}
+void n_InterpAddPlayer(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_object(f);
+    vm.finish(f);
+    K(vm, f).note("interp-director",
+                  "Kismet Matinee: director tracks need a camera system; AddPlayerToDirectorTracks is dropped");
+}
+
+void n_UpdatePlayersList(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    K(vm, f).update_players_list(self);
+}
+
+void n_FindSeqObjectsByClass(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* cls_obj = vm.get_object(f);
+    bool recursive = vm.get_bool(f);
+    uint8_t temp[sizeof(ScriptArray)] = {0};
+    Property* op = nullptr;
+    ScriptArray* arr = nullptr;
+    bool have = out_array(vm, f, temp, &op, &arr);
+    vm.finish(f);
+    if (!have) return;
+    Class* want = cls_obj && cls_obj->kind == ObjKind::Class ? static_cast<Class*>(cls_obj) : nullptr;
+    Kismet& k = K(vm, f);
+    std::vector<Object*> found;
+    for (Object* s : k.sequences()) {
+        for (Object* o : k.sequence_objects(s)) {
+            if (!o || (want && !o->is_a(want))) continue;
+            found.push_back(o);
+        }
+        if (!recursive) break;  // FindSeqObjectsByClass(DesiredClass, bRecursive, ...)
+    }
+    // DesiredClass/bRecursive are on the sequence object itself; nested
+    // sequences are visited when bRecursive is set.
+    if (!recursive) {
+        found.clear();
+        for (Object* o : k.sequence_objects(self))
+            if (o && (!want || o->is_a(want))) found.push_back(o);
+    }
+    fill_object_array(arr, op, found);
+}
+
+void n_FindSeqObjectsByName(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    std::string name = vm.get_str(f);
+    bool check_comment = vm.get_bool(f);
+    uint8_t temp[sizeof(ScriptArray)] = {0};
+    Property* op = nullptr;
+    ScriptArray* arr = nullptr;
+    bool have = out_array(vm, f, temp, &op, &arr);
+    bool recursive = vm.get_bool(f);
+    if (!vm.last_parm_given()) recursive = false;
+    vm.finish(f);
+    if (!have) return;
+    Kismet& k = K(vm, f);
+    std::vector<Object*> found;
+    for (Object* s : k.sequences()) {
+        for (Object* o : k.sequence_objects(s)) {
+            if (!o) continue;
+            std::string n = o->name.none() ? std::string() : names().str(o->name);
+            std::string c = get_str(o, "ObjComment");
+            if (n == name || (check_comment && c == name)) found.push_back(o);
+        }
+        if (!recursive) break;
+    }
+    if (!recursive) {
+        found.clear();
+        for (Object* o : k.sequence_objects(self)) {
+            if (!o) continue;
+            std::string n = o->name.none() ? std::string() : names().str(o->name);
+            std::string c = get_str(o, "ObjComment");
+            if (n == name || (check_comment && c == name)) found.push_back(o);
+        }
+    }
+    fill_object_array(arr, op, found);
+}
+
+}  // namespace
+
+void Kismet::register_natives() {
+    struct E { const char* path; NativeFn fn; };
+    static const E table[] = {
+        {"Engine.SequenceObject.ScriptLog", n_ScriptLog},
+        {"Engine.Sequence.SetEnabled", n_SetEnabled},
+        {"Engine.Sequence.FindSeqObjectsByClass", n_FindSeqObjectsByClass},
+        {"Engine.Sequence.FindSeqObjectsByName", n_FindSeqObjectsByName},
+        {"Engine.SequenceOp.ActivateOutputLink", n_ActivateOutputLink},
+        {"Engine.SequenceOp.ActivateNamedOutputLink", n_ActivateNamedOutputLink},
+        {"Engine.SequenceOp.ForceActivateInput", n_ForceActivateInput},
+        {"Engine.SequenceOp.HasLinkedOps", n_HasLinkedOps},
+        {"Engine.SequenceOp.GetLinkedObjects", n_GetLinkedObjects},
+        {"Engine.SequenceOp.GetObjectVars", n_GetObjectVars},
+        {"Engine.SequenceOp.GetBoolVars", n_GetBoolVars},
+        {"Engine.SequenceOp.GetInterpDataVars", n_GetInterpDataVars},
+        {"Engine.SequenceOp.LinkedVariables", n_LinkedVariables},
+        {"Engine.SequenceOp.PopulateLinkedVariableValues", n_PopulateLinkedVariableValues},
+        {"Engine.SequenceOp.PublishLinkedVariableValues", n_PublishLinkedVariableValues},
+        {"Engine.SequenceEvent.CheckActivate", n_CheckActivate},
+        {"Engine.SeqEvent_Touch.CheckTouchActivate", n_CheckTouchActivate},
+        {"Engine.SeqEvent_Touch.CheckUnTouchActivate", n_CheckUnTouchActivate},
+        {"Engine.SeqAct_Delay.ResetDelayActive", n_ResetDelayActive},
+        {"Engine.SeqAct_Latent.AbortFor", n_AbortFor},
+        {"Engine.SeqAct_Interp.SetPosition", n_InterpSetPosition},
+        {"Engine.SeqAct_Interp.Stop", n_InterpStop},
+        {"Engine.SeqAct_Interp.AddPlayerToDirectorTracks", n_InterpAddPlayer},
+        {"Engine.SeqVar_Player.UpdatePlayersList", n_UpdatePlayersList},
+    };
+    for (const E& e : table)
+        if (!vm_.register_native(e.path, e.fn)) log_.push_back(std::string("kismet native not found: ") + e.path);
+}
+
+// ---------------------------------------------------------------------------
+// Host hooks
+// ---------------------------------------------------------------------------
+void register_kismet_natives(Vm& vm, World& world, bool trace) {
+    static std::unique_ptr<Kismet> owned;
+    owned = std::make_unique<Kismet>(vm.linker(), vm, world);
+    g_kismet = owned.get();
+    g_kismet->set_trace(trace);
+    g_kismet->register_natives();
+}
+
+void kismet_level_start() {
+    if (!g_kismet) return;
+    std::string err;
+    g_kismet->initialize({}, &err);
+    g_kismet->level_start();
+}
+
+void kismet_tick(float dt) {
+    if (g_kismet) g_kismet->tick(dt);
+}
+
+void kismet_print_summary() {
+    if (!g_kismet) return;
+    g_kismet->print_summary();
+}
+
+void Kismet::print_summary() const {
+    if (trace_on_) {
+        std::printf("kismet trace (%zu lines, frame 0 = level start):\n", trace_lines_.size());
+        for (const auto& t : trace_lines_) std::printf("  %s\n", t.second.c_str());
+    }
+    size_t objects = 0;
+    for (const auto& kv : objects_of_) objects += kv.second.size();
+    std::printf("kismet: %zu sequences (%zu root), %zu objects, %zu events registered, %zu latent now\n",
+                sequences_.size(), roots_.size(), objects, events_.size(), latent_count());
+    std::printf("kismet: %d op activations, %d event activations, %d frames\n", activations_,
+                event_activations_, frame_);
+    std::vector<std::tuple<int, std::string, std::string>> rows;
+    for (const auto& cls : stops_)
+        for (const auto& why : cls.second) rows.emplace_back(why.second, cls.first, why.first);
+    std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) {
+        if (std::get<0>(a) != std::get<0>(b)) return std::get<0>(a) > std::get<0>(b);
+        if (std::get<1>(a) != std::get<1>(b)) return std::get<1>(a) < std::get<1>(b);
+        return std::get<2>(a) < std::get<2>(b);
+    });
+    std::printf("kismet stops (ranked):\n");
+    if (rows.empty()) std::printf("  none\n");
+    for (const auto& r : rows)
+        std::printf("  %5d  %-42s %s\n", std::get<0>(r), std::get<1>(r).c_str(), std::get<2>(r).c_str());
+    for (const std::string& l : log_) std::printf("  | %s\n", l.c_str());
+}
+
+}  // namespace amr

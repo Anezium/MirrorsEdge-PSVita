@@ -1,0 +1,426 @@
+// Kismet unit tests: hand-built sequences over the real Engine classes (so
+// the property layout, link structs and VM calls are the game's), plus a real
+// level integration case that runs the two level-loaded events.
+//
+// Without the user's unpacked packages every case prints SKIP and passes.
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/instance.h"
+#include "core/kismet.h"
+#include "core/package.h"
+#include "core/props.h"
+#include "core/vm.h"
+#include "core/world.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+const char* kDataDir = "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
+
+bool data_available() {
+    std::FILE* f = std::fopen((std::string(kDataDir) + "/Engine.upk").c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
+bool skip_if_no_data() {
+    if (data_available()) return false;
+    std::printf("    SKIP: %s is not present\n", kDataDir);
+    return true;
+}
+
+bool load_and_link(const std::vector<std::string>& names, Linker* lk, InstanceStats* inst) {
+    for (const std::string& n : names) {
+        std::string err;
+        auto p = Package::load_file(std::string(kDataDir) + "/" + n + ".upk", &err);
+        if (!p) return false;
+        lk->add_package(std::move(p));
+    }
+    lk->link();
+    instantiate_all(*lk, inst);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic sequence builder over the real Engine classes
+// ---------------------------------------------------------------------------
+struct Builder {
+    Linker& lk;
+    Vm& vm;
+    World& world;
+
+    Object* make(const char* cls, Object* outer, const char* name) {
+        Class* c = lk.find_class(cls);
+        if (!c) return nullptr;
+        return vm.new_object(c, outer, names().make(name));
+    }
+
+    static Property* prop(Object* o, const char* n) {
+        return o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
+    }
+    static ScriptArray* array(Object* o, const char* n) {
+        Property* p = prop(o, n);
+        return p && p->pk == PropKind::Array ? reinterpret_cast<ScriptArray*>(o->props + p->offset)
+                                             : nullptr;
+    }
+    static uint8_t* grow(Object* o, const char* n, int count) {
+        Property* p = prop(o, n);
+        if (!p || p->pk != PropKind::Array) return nullptr;
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* a = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+        array_resize(*a, count, es);
+        return static_cast<uint8_t*>(a->data);
+    }
+    static void add_object(Object* o, const char* n, Object* v) {
+        auto* a = array(o, n);
+        if (!a) return;
+        Property* p = prop(o, n);
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        const int32_t at = a->num;
+        array_resize(*a, at + 1, es);
+        std::memcpy(static_cast<uint8_t*>(a->data) + size_t(at) * size_t(es), &v, sizeof v);
+    }
+    static void set_bool(Object* o, const char* n, bool v) {
+        Property* p = prop(o, n);
+        if (p && p->pk == PropKind::Bool) bool_set(p, o->props + p->offset, v);
+    }
+    static void set_int(Object* o, const char* n, int32_t v) {
+        Property* p = prop(o, n);
+        if (p && p->pk == PropKind::Int) std::memcpy(o->props + p->offset, &v, 4);
+    }
+    static void set_float(Object* o, const char* n, float v) {
+        Property* p = prop(o, n);
+        if (p && p->pk == PropKind::Float) std::memcpy(o->props + p->offset, &v, 4);
+    }
+    static void set_name(Object* o, const char* n, const char* v) {
+        Property* p = prop(o, n);
+        if (p && p->pk == PropKind::Name) {
+            Name name = names().make(v);
+            std::memcpy(o->props + p->offset, &name, sizeof name);
+        }
+    }
+
+    struct LinkRef {
+        Object* op = nullptr;
+        int input = 0;
+    };
+
+    static void output(Object* op, int index, const char* desc, const std::vector<LinkRef>& targets,
+                       bool disabled = false) {
+        Property* p = prop(op, "OutputLinks");
+        if (!p) return;
+        Property* inner = prop_inner(p);
+        Struct* s = prop_struct_type(inner);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        if (index >= arr->num) array_resize(*arr, index + 1, es);
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
+        Property* dp = s ? s->find_prop(names().make("LinkDesc")) : nullptr;
+        if (dp) str_set(*reinterpret_cast<ScriptArray*>(e + dp->offset), desc);
+        Property* dis = s ? s->find_prop(names().make("bDisabled")) : nullptr;
+        if (dis) bool_set(dis, e + dis->offset, disabled);
+        Property* lp = s ? s->find_prop(names().make("Links")) : nullptr;
+        if (!lp || targets.empty()) return;
+        Property* li = prop_inner(lp);
+        Struct* ls = prop_struct_type(li);
+        const int32_t les = li ? prop_element_stride(li) : 0;
+        auto* links = reinterpret_cast<ScriptArray*>(e + lp->offset);
+        array_resize(*links, int32_t(targets.size()), les);
+        for (size_t k = 0; k < targets.size(); ++k) {
+            uint8_t* le = static_cast<uint8_t*>(links->data) + k * size_t(les);
+            Property* op_p = ls ? ls->find_prop(names().make("LinkedOp")) : nullptr;
+            Property* idx_p = ls ? ls->find_prop(names().make("InputLinkIdx")) : nullptr;
+            if (op_p) std::memcpy(le + op_p->offset, &targets[k].op, sizeof(Object*));
+            if (idx_p) std::memcpy(le + idx_p->offset, &targets[k].input, 4);
+        }
+    }
+
+    static void input(Object* op, int index, const char* desc) {
+        Property* p = prop(op, "InputLinks");
+        if (!p) return;
+        Property* inner = prop_inner(p);
+        Struct* s = prop_struct_type(inner);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        if (index >= arr->num) array_resize(*arr, index + 1, es);
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
+        Property* dp = s ? s->find_prop(names().make("LinkDesc")) : nullptr;
+        if (dp) str_set(*reinterpret_cast<ScriptArray*>(e + dp->offset), desc);
+    }
+
+    static void variable(Object* op, int index, const char* desc, Class* type,
+                         const std::vector<Object*>& vars, bool writeable,
+                         const char* property_name = "") {
+        Property* p = prop(op, "VariableLinks");
+        if (!p) return;
+        Property* inner = prop_inner(p);
+        Struct* s = prop_struct_type(inner);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+        if (index >= arr->num) array_resize(*arr, index + 1, es);
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
+        Property* dp = s ? s->find_prop(names().make("LinkDesc")) : nullptr;
+        if (dp) str_set(*reinterpret_cast<ScriptArray*>(e + dp->offset), desc);
+        Property* tp = s ? s->find_prop(names().make("ExpectedType")) : nullptr;
+        if (tp) std::memcpy(e + tp->offset, &type, sizeof(Object*));
+        Property* wp = s ? s->find_prop(names().make("bWriteable")) : nullptr;
+        if (wp) bool_set(wp, e + wp->offset, writeable);
+        Property* pp = s ? s->find_prop(names().make("PropertyName")) : nullptr;
+        if (pp && *property_name) {
+            Name n = names().make(property_name);
+            std::memcpy(e + pp->offset, &n, sizeof n);
+        }
+        Property* lp = s ? s->find_prop(names().make("LinkedVariables")) : nullptr;
+        if (!lp) return;
+        Property* li = prop_inner(lp);
+        const int32_t les = li ? prop_element_stride(li) : 0;
+        auto* links = reinterpret_cast<ScriptArray*>(e + lp->offset);
+        array_resize(*links, int32_t(vars.size()), les);
+        for (size_t k = 0; k < vars.size(); ++k)
+            std::memcpy(static_cast<uint8_t*>(links->data) + k * size_t(les), &vars[k], sizeof(Object*));
+    }
+
+    static bool get_bool(Object* o, const char* n) {
+        Property* p = prop(o, n);
+        return p && p->pk == PropKind::Bool && bool_get(p, o->props + p->offset);
+    }
+    static int32_t get_int(Object* o, const char* n) {
+        Property* p = prop(o, n);
+        int32_t v = 0;
+        if (p && p->pk == PropKind::Int) std::memcpy(&v, o->props + p->offset, 4);
+        return v;
+    }
+};
+
+struct Fixture {
+    Linker lk;
+    InstanceStats inst;
+    std::unique_ptr<Vm> vm;
+    std::unique_ptr<World> world;
+    std::unique_ptr<Kismet> kismet;
+    bool ok = false;
+
+    bool load() {
+        if (!data_available()) return false;
+        if (!load_and_link({"Core", "Engine"}, &lk, &inst)) return false;
+        vm = std::make_unique<Vm>(lk);
+        vm->register_core_natives();
+        world = std::make_unique<World>(lk, *vm);
+        world->register_natives();
+        kismet = std::make_unique<Kismet>(lk, *vm, *world);
+        kismet->register_natives();
+        ok = true;
+        return true;
+    }
+
+    Builder builder() { return Builder{lk, *vm, *world}; }
+};
+
+Fixture& fixture() {
+    static Fixture f;
+    static bool once = false;
+    if (!once) {
+        once = true;
+        f.load();
+    }
+    return f;
+}
+
+// ---------------------------------------------------------------------------
+// Cases
+// ---------------------------------------------------------------------------
+TEST(kismet_event_reaches_action_and_writes_variable) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "TestSequence");
+    Object* event = b.make("Engine.SeqEvent_RemoteEvent", seq, "Event");
+    Object* action = b.make("Engine.SeqAct_SetBool", seq, "SetBool");
+    Object* value = b.make("Engine.SeqVar_Bool", seq, "BoolVar");
+    CHECK(seq && event && action && value);
+    if (!seq || !event || !action || !value) return;
+
+    Builder::add_object(seq, "SequenceObjects", event);
+    Builder::add_object(seq, "SequenceObjects", action);
+    Builder::add_object(seq, "SequenceObjects", value);
+    Builder::set_name(event, "EventName", "TestEvent");
+    Builder::set_bool(action, "DefaultValue", true);
+    Builder::input(action, 0, "In");
+    Builder::output(event, 0, "Out", {{action, 0}});
+    Builder::variable(action, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {value}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    CHECK(k.adopt_sequence(seq, &err));
+    CHECK(k.activate_event(event, nullptr, nullptr));
+    CHECK_EQ(int(k.event_activations()), 1);
+    CHECK(Builder::get_int(value, "bValue") == 0);
+    k.tick(1.f / 30.f);
+    CHECK_EQ(int(k.activations()), 1);
+    CHECK(Builder::get_int(value, "bValue") != 0);
+    CHECK(Builder::get_int(action, "ActivateCount") == 1);
+    // A second event keeps the variable set and counts again.
+    CHECK(k.activate_event(event, nullptr, nullptr));
+    k.tick(1.f / 30.f);
+    CHECK_EQ(int(k.activations()), 2);
+}
+
+TEST(kismet_latent_delay_fires_finished_then_links) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "DelaySequence");
+    Object* event = b.make("Engine.SeqEvent_RemoteEvent", seq, "Event");
+    Object* delay = b.make("Engine.SeqAct_Delay", seq, "Delay");
+    Object* action = b.make("Engine.SeqAct_SetBool", seq, "After");
+    Object* value = b.make("Engine.SeqVar_Bool", seq, "BoolVar");
+    CHECK(seq && event && delay && action && value);
+    if (!seq || !event || !delay || !action || !value) return;
+
+    Builder::add_object(seq, "SequenceObjects", event);
+    Builder::add_object(seq, "SequenceObjects", delay);
+    Builder::add_object(seq, "SequenceObjects", action);
+    Builder::add_object(seq, "SequenceObjects", value);
+    Builder::set_name(event, "EventName", "DelayEvent");
+    Builder::set_float(delay, "Duration", 0.1f);
+    Builder::input(delay, 0, "Start");
+    Builder::output(event, 0, "Out", {{delay, 0}});
+    Builder::output(delay, 0, "Finished", {{action, 0}});
+    Builder::input(action, 0, "In");
+    Builder::set_bool(action, "DefaultValue", true);
+    Builder::variable(action, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {value}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    CHECK(k.adopt_sequence(seq, &err));
+    CHECK(k.activate_event(event, nullptr, nullptr));
+    k.tick(0.033f);  // activates the delay
+    CHECK(Builder::get_int(value, "bValue") == 0);
+    k.tick(0.06f);   // 0.06 left
+    CHECK(Builder::get_int(value, "bValue") == 0);
+    k.tick(0.06f);   // delay finishes, Finished impulse set
+    CHECK(Builder::get_int(value, "bValue") == 0);
+    k.tick(0.033f);  // Finished reaches the action
+    CHECK(Builder::get_int(value, "bValue") != 0);
+}
+
+TEST(kismet_disabled_output_does_not_activate) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "DisabledSequence");
+    Object* event = b.make("Engine.SeqEvent_RemoteEvent", seq, "Event");
+    Object* action = b.make("Engine.SeqAct_SetBool", seq, "SetBool");
+    CHECK(seq && event && action);
+    if (!seq || !event || !action) return;
+    Builder::add_object(seq, "SequenceObjects", event);
+    Builder::add_object(seq, "SequenceObjects", action);
+    Builder::set_name(event, "EventName", "DisabledEvent");
+    Builder::input(action, 0, "In");
+    Builder::output(event, 0, "Out", {{action, 0}}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    CHECK(k.adopt_sequence(seq, &err));
+    CHECK(k.activate_event(event, nullptr, nullptr));
+    k.tick(1.f / 30.f);
+    CHECK_EQ(int(k.activations()), 0);
+    CHECK_EQ(int(k.event_activations()), 1);
+}
+
+TEST(kismet_setbool_from_named_variable) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "NamedSequence");
+    Object* event = b.make("Engine.SeqEvent_RemoteEvent", seq, "Event");
+    Object* action = b.make("Engine.SeqAct_SetBool", seq, "SetBool");
+    Object* named = b.make("Engine.SeqVar_Named", seq, "Named");
+    Object* target = b.make("Engine.SeqVar_Bool", seq, "TargetVar");
+    Object* source = b.make("Engine.SeqVar_Bool", seq, "SourceVar");
+    CHECK(seq && event && action && named && target && source);
+    if (!seq || !event || !action || !named || !target || !source) return;
+
+    Builder::add_object(seq, "SequenceObjects", event);
+    Builder::add_object(seq, "SequenceObjects", action);
+    Builder::add_object(seq, "SequenceObjects", named);
+    Builder::add_object(seq, "SequenceObjects", target);
+    Builder::add_object(seq, "SequenceObjects", source);
+    Builder::set_name(event, "EventName", "NamedEvent");
+    Builder::set_name(source, "VarName", "GlobalBool");
+    Builder::set_name(named, "FindVarName", "GlobalBool");
+    Builder::set_bool(action, "DefaultValue", true);
+    Builder::input(action, 0, "In");
+    Builder::output(event, 0, "Out", {{action, 0}});
+    Builder::variable(action, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {named}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    CHECK(k.adopt_sequence(seq, &err));
+    CHECK(k.activate_event(event, nullptr, nullptr));
+    k.tick(1.f / 30.f);
+    CHECK(Builder::get_int(source, "bValue") != 0);
+    CHECK(Builder::get_int(target, "bValue") == 0);
+}
+
+TEST(kismet_level_loaded_events_reach_the_first_ops) {
+    if (skip_if_no_data()) return;
+    Linker lk;
+    InstanceStats inst;
+    const std::vector<std::string> packages = {"Core",     "Engine", "GameFramework", "IpDrv", "GFxUI",
+                                               "Kynapse",  "AliceGame", "Chapter1_L1_P",
+                                               "Chapter1_L1_Doctor_Ins"};
+    if (!load_and_link(packages, &lk, &inst)) {
+        std::printf("    SKIP: the nine packages did not link\n");
+        return;
+    }
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    std::string err;
+    if (!world.adopt_levels({"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"}, &err)) {
+        std::printf("    SKIP: %s\n", err.c_str());
+        return;
+    }
+    Kismet k(lk, vm, world);
+    k.register_natives();
+    k.set_trace(true);
+    CHECK(k.initialize({"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"}, &err));
+    CHECK_EQ(int(k.sequences().size()), 5);
+    CHECK_EQ(int(k.events().size()), 15);
+    k.level_start();
+    CHECK_EQ(int(k.event_activations()), 2);
+    for (int i = 0; i < 4; ++i) k.tick(1.f / 30.f);
+    CHECK_EQ(int(k.activations()), 2);
+    bool switch_land = false, streaming = false;
+    for (const std::string& line : k.log())
+        if (line.find("SwitchLand") != std::string::npos) switch_land = true;
+    for (const std::string& line : k.log())
+        if (line.find("level streaming") != std::string::npos) streaming = true;
+    CHECK(switch_land);
+    CHECK(streaming);
+}
+
+}  // namespace
