@@ -18,4 +18,6 @@ vita_create_self(eboot.bin amr_shadertool UNSAFE)
 vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR shader tool"
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_v.cg shaders/tex_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_vc_v.cg shaders/tex_vc_v.cg
-  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_f.cg shaders/tex_f.cg)
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_f.cg shaders/tex_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_v.cg shaders/tex_lit_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f.cg shaders/tex_lit_f.cg)

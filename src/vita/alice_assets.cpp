@@ -161,17 +161,37 @@ int main(int argc, char** argv) {
     }
 
     std::vector<Object*> wanted;
-    for (const std::string& name : mesh.textures) {
-        if (name.empty()) continue;
+    auto add_texture = [&](const std::string& name) {
+        if (name.empty()) return;
+        for (Object* o : wanted)
+            if (o && names().str(o->name) == name) return;
         Object* found = nullptr;
         for (Object* o : lk.objects())
             if (o && is_texture_object(o) && names().str(o->name) == name) found = o;
         if (!found) {
             std::printf("texture %s not found in AliceGame\n", name.c_str());
-            continue;
+            return;
         }
         wanted.push_back(found);
+    };
+    for (const std::string& name : mesh.textures) add_texture(name);
+    // The pawn's outfit meshes (skirt/bow/ribbon) name their own textures.
+    const char* kOutfitFiles[] = {"alice_skirt.vsk", "alice_bow.vsk", "alice_ribbon.vsk"};
+    for (const char* file : kOutfitFiles) {
+        vita::AliceMesh outfit;
+        if (!vita::load_alice_mesh(opt.skel + "/" + file, &outfit, &err)) {
+            std::printf("%s: %s\n", file, err.c_str());
+            continue;
+        }
+        std::printf("%s %zu B: %zu bones, %zu vertices, %zu indices, %zu materials, "
+                    "%zu textures\n",
+                    file, outfit.file_bytes, outfit.bones.size(), outfit.vertices.size(),
+                    outfit.indices.size(), outfit.materials.size(), outfit.textures.size());
+        for (const std::string& name : outfit.textures) add_texture(name);
     }
+    // The light beams' diffuse texture lives in AliceGame, not with the 194
+    // level textures; the level converter accepts it from the same folder.
+    add_texture("Noise_Clouds_A");
     if (!opt.list_only) {
         std::string cmd = "mkdir -p '" + opt.out + "'";
         if (std::system(cmd.c_str()) != 0) {

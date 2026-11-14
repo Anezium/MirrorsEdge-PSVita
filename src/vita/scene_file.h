@@ -30,6 +30,7 @@ struct SceneDraw {
     uint32_t vertex_count = 0;
     int32_t material_index = -1;
     uint32_t flags = 0;         // low bit: 0 static mesh, 1 BSP
+    int32_t lightmap_index = -1;  // into SceneData::lightmaps, -1 = unlit
 };
 
 // Material flags in the scene file.
@@ -37,6 +38,23 @@ enum : uint32_t {
     kMaterialTwoSided = 1,
     kMaterialMasked = 2,
     kMaterialTranslucent = 4,
+    kMaterialAdditive = 8,
+    kMaterialModulate = 16,
+};
+
+// One cooked FLightMap2D binding. The renderer multiplies the diffuse pass by
+// the colour texture sampled at `uv_lm * uv_scale + uv_bias`, scaled by
+// color_scale (the game's ScaleVector). The directional texture is carried for
+// the documentation and a later normal-modulated pass; it is not sampled yet.
+struct SceneLightmap {
+    int32_t texture_index = -1;              // NormalizedAverageColor .vtex
+    int32_t directional_texture_index = -1;  // DirectionalMaxComponent .vtex
+    float color_scale[3] = {1, 1, 1};
+    float directional_scale[3] = {1, 1, 1};
+    float uv_scale[2] = {1, 1};
+    float uv_bias[2] = {0, 0};
+    uint32_t flags = 0;  // 1: two-texture directional pair
+    std::string name;
 };
 
 struct SceneMaterial {
@@ -60,6 +78,7 @@ struct SceneData {
     std::vector<uint16_t> indices;
     std::vector<SceneDraw> draws;
     std::vector<SceneMaterial> materials;
+    std::vector<SceneLightmap> lightmaps;
     std::vector<std::string> textures;  // "<Name>.vtex" entries
     size_t file_bytes = 0;
 
@@ -69,6 +88,9 @@ struct SceneData {
     size_t two_sided_draws() const;
     size_t masked_draws() const;
     size_t translucent_draws() const;
+    size_t additive_draws() const;
+    size_t modulate_draws() const;
+    size_t lightmapped_draws() const;
 };
 
 // Reads and validates one .vsc file. On failure sets *error and returns false.

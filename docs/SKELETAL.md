@@ -405,15 +405,17 @@ The body mesh is only `SK_AliceW`. The pawn's other components are separate:
 | `AliceEar` | none | - | `AliceW_Ribbon_AnimTree` |
 | `AliceHairComponent` (`Engine.HairComponent`) | `Template=None` at cook | physics asset `SK_AliceW_HairPhysics` | hair system |
 
-So the waist-to-thigh gap is the missing `AliceW_Skirt`, the bow/ribbon are the
-separate cloth meshes, and the short black bob is the scalp modelled in
-`SK_AliceW`; the long hair strands would come from the hair component, whose
-`Template` is None in this cooked CDO (the game assigns a hair archetype at
-runtime; the archetype package is not loaded here). The white apron is not a
-separate mesh: it is the `AliceW_Cloth_DM` section of `SK_AliceW` (the same
-section that shows the blood marks). `SK_AliceW` has no morph sets; the outfit is
-not completed by morph targets. None of these cloth/hair meshes are posed or
-drawn by this runtime; they are listed under Limits.
+`amr_skel` now also writes `alice_skirt.vsk`, `alice_bow.vsk` and
+`alice_ribbon.vsk` (plus their material textures) and the Vita game loop draws
+them. The three meshes are authored in the body's bind space (skirt z
+44.5..108.5, bow 101.4..115.7, ribbon 70.0..114.7), so their own bones are bound
+to the nearest body bone in the bind pose and skinned with the body's live
+`component_bones()` pose: `palette = actor * body_anim * inverse(body_bind)`.
+The skirt, bow and ribbon are the same geometry UE Viewer exports; the apron
+remains the `AliceW_Cloth_DM` section of `SK_AliceW`. `AliceEar` has no mesh and
+the hair `Template` is None in this cook, so those two stay absent. The cloth
+AnimTrees are not ticked; the rigid bone binding is the substitution, recorded
+in `docs/KNOWN_DIVERGENCES.md`.
 
 ### Measured world run
 
@@ -446,11 +448,10 @@ separate `AliceW_Skirt` mentioned above.
 
 ## Limits
 
-- The skirt, bow, ribbon, ear and hair are separate meshes on the pawn's
-  `AliceSkirt`/`AliceBow`/`AliceRibbon`/`AliceEar` cloth components and
-  `HairComponent`; they have their own cloth skeletons and AnimTrees. Only the
-  `Mesh` component's `SK_AliceW` is converted. The waist/thigh gap in the
-  preview is where the skirt belongs.
+- The skirt, bow and ribbon are converted and drawn (`alice_skirt.vsk`,
+  `alice_bow.vsk`, `alice_ribbon.vsk`) but are rigidly bound to the nearest body
+  bone rather than simulated/ticked with their own cloth AnimTrees. `AliceEar`
+  has no mesh and `AliceHairComponent.Template` is None in this cook.
 - Only LOD0 is read; the export has one LOD.
 - `RawAnimData` sequences and `AKF_UseExplicitTime` keys are not implemented;
   neither occurs in the three sets (all 285 use `AKF_None` and an empty raw

@@ -117,6 +117,8 @@ int main(void) {
         compile_file("tex_v", SHARK_VERTEX_SHADER);
         compile_file("tex_vc_v", SHARK_VERTEX_SHADER);
         compile_file("tex_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_v", SHARK_VERTEX_SHADER);
+        compile_file("tex_lit_f", SHARK_FRAGMENT_SHADER);
     }
     log_line("done");
     if (g_log) fclose(g_log);

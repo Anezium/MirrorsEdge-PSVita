@@ -1,0 +1,22 @@
+// Fragment program: diffuse texture times the cooked lightmap colour. The
+// lightmap texture is the game's NormalizedAverageColor FLightMap2D channel
+// sampled at the baked atlas UV; uLmTint carries the cooked ScaleVector (and
+// the renderer's exposure). An unlit draw binds the white texel and gets
+// lightmap 1. Alpha test at 0.5 for the masked materials.
+float4 main(float2 vTexcoord : TEXCOORD0,
+            float2 vLightmap : TEXCOORD1,
+            float4 vColor : COLOR0,
+            uniform sampler2D tex,
+            uniform sampler2D texLm,
+            uniform float4 uTint,
+            uniform float4 uLmTint)
+{
+    float4 c = tex2D(tex, vTexcoord) * uTint * vColor;
+    float3 lm = tex2D(texLm, vLightmap).rgb * uLmTint.rgb;
+    // The cooked NormalizedAverageColor reaches zero in deep shadow; keep the
+    // material's texture readable there, as the game's ambient term does.
+    lm = max(lm, float3(0.12f, 0.12f, 0.12f));
+    c.rgb *= lm;
+    if (c.a < 0.5f) discard;
+    return c;
+}

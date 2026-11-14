@@ -21,7 +21,7 @@ constexpr int kMaxUiQuads = 512;
 constexpr size_t kPatcherBufferBytes = 64 * 1024;
 constexpr size_t kPatcherVertexUsseBytes = 64 * 1024;
 constexpr size_t kPatcherFragmentUsseBytes = 64 * 1024;
-constexpr float kSkyR = 0.12f, kSkyG = 0.14f, kSkyB = 0.18f;
+constexpr float kSkyR = 0.12f, kSkyG = 0.14f, kSkyB = 0.10f;
 constexpr float kPi = 3.14159265358979323846f;
 
 struct DisplayData {
@@ -520,6 +520,11 @@ bool Renderer::create_pipelines(LogFn log) {
     if (!load_program("tex_v", "app0:shaders", true, &prog_tex_v_, log) ||
         !load_program("tex_f", "app0:shaders", false, &prog_tex_f_, log))
         return false;
+    // The level's lit pair samples a second texture (the cooked lightmap) at
+    // the second UV set. It is one draw per material, not a second pass.
+    if (!load_program("tex_lit_v", "app0:shaders", true, &prog_tex_lit_v_, log) ||
+        !load_program("tex_lit_f", "app0:shaders", false, &prog_tex_lit_f_, log))
+        return false;
     // The vertex-colour variant is part of the shipped pair; the level has no
     // colour stream, so it is registered but not drawn.
     if (!load_program("tex_vc_v", "app0:shaders", true, &prog_tex_vc_v_, log)) return false;
@@ -535,6 +540,29 @@ bool Renderer::create_pipelines(LogFn log) {
         texture_unit_ = sceGxmProgramParameterGetResourceIndex(texture_param_);
     if (!pos || !uv || !wvp_param_ || !tint_param_ || !texture_param_) {
         error_ = "shader parameter missing (aPosition/aTexcoord/wvp/uTint/tex)";
+        if (log) log(error_.c_str());
+        return false;
+    }
+    const SceGxmProgramParameter* lit_pos =
+        sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "aPosition");
+    const SceGxmProgramParameter* lit_uv =
+        sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "aTexcoord");
+    const SceGxmProgramParameter* lit_lm =
+        sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "aLightmap");
+    const SceGxmProgramParameter* lit_wvp =
+        sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "wvp");
+    const SceGxmProgramParameter* lit_tint =
+        sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "uTint");
+    lit_tint_param_ = lit_tint;
+    lm_tint_param_ = sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "uLmTint");
+    const SceGxmProgramParameter* lit_tex =
+        sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "tex");
+    lm_texture_param_ = sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "texLm");
+    if (lm_texture_param_)
+        lm_texture_unit_ = sceGxmProgramParameterGetResourceIndex(lm_texture_param_);
+    if (!lit_pos || !lit_uv || !lit_lm || !lit_wvp || !lit_tint || !lit_tex ||
+        !lm_tint_param_ || !lm_texture_param_) {
+        error_ = "lit shader parameter missing";
         if (log) log(error_.c_str());
         return false;
     }
@@ -557,6 +585,36 @@ bool Renderer::create_pipelines(LogFn log) {
                                                     &stream, 1, &vertex_program_);
     log_gxm(rc, "CreateVertexProgram(tex)", log);
     if (rc < 0) return false;
+
+    // Level lit pass: position, diffuse UV and the second UV as the lightmap
+    // atlas UV. One 24-byte vertex stream feeds all three attributes.
+    SceGxmVertexAttribute lit_attributes[3]{};
+    lit_attributes[0].streamIndex = 0;
+    lit_attributes[0].offset = 0;
+    lit_attributes[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    lit_attributes[0].componentCount = 3;
+    lit_attributes[0].regIndex = sceGxmProgramParameterGetResourceIndex(lit_pos);
+    lit_attributes[1].streamIndex = 0;
+    lit_attributes[1].offset = 12;
+    lit_attributes[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
+    lit_attributes[1].componentCount = 2;
+    lit_attributes[1].regIndex = sceGxmProgramParameterGetResourceIndex(lit_uv);
+    lit_attributes[2].streamIndex = 0;
+    lit_attributes[2].offset = 20;
+    lit_attributes[2].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
+    lit_attributes[2].componentCount = 2;
+    lit_attributes[2].regIndex = sceGxmProgramParameterGetResourceIndex(lit_lm);
+    SceGxmVertexStream lit_stream{};
+    lit_stream.stride = kVertexStride;
+    lit_stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_lit_v_.id, lit_attributes, 3,
+                                                &lit_stream, 1, &vertex_program_lit_);
+    log_gxm(rc, "CreateVertexProgram(tex_lit)", log);
+    if (rc < 0) return false;
+
+    // Keep the unlit pair's second-UV program out of the fast path; the lit
+    // program above replaces it for level draws.
+    vertex_program_lm_ = nullptr;
 
     // Optional colour path: a 40-byte vertex carrying a normalized U8 colour.
     const SceGxmProgramParameter* vc_pos =
@@ -608,6 +666,50 @@ bool Renderer::create_pipelines(LogFn log) {
         patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
         SCE_GXM_MULTISAMPLE_NONE, &blend, prog_tex_v_.gxm, &fragment_blend_);
     log_gxm(rc, "CreateFragmentProgram(blend)", log);
+    if (rc < 0) return false;
+
+    SceGxmBlendInfo additive = blend;
+    additive.colorSrc = SCE_GXM_BLEND_FACTOR_ONE;
+    additive.colorDst = SCE_GXM_BLEND_FACTOR_ONE;
+    additive.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+    additive.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, &additive, prog_tex_v_.gxm, &fragment_additive_);
+    log_gxm(rc, "CreateFragmentProgram(additive)", log);
+    if (rc < 0) return false;
+
+    // Modulate: destination * source. Used by the lightmap pass.
+    SceGxmBlendInfo modulate = blend;
+    modulate.colorSrc = SCE_GXM_BLEND_FACTOR_DST_COLOR;
+    modulate.colorDst = SCE_GXM_BLEND_FACTOR_ZERO;
+    modulate.alphaSrc = SCE_GXM_BLEND_FACTOR_DST_ALPHA;
+    modulate.alphaDst = SCE_GXM_BLEND_FACTOR_ZERO;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, &modulate, prog_tex_v_.gxm, &fragment_modulate_);
+    log_gxm(rc, "CreateFragmentProgram(modulate)", log);
+    if (rc < 0) return false;
+
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_lit_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_lit_v_.gxm, &fragment_lit_opaque_);
+    log_gxm(rc, "CreateFragmentProgram(lit opaque)", log);
+    if (rc < 0) return false;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_lit_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, &blend, prog_tex_lit_v_.gxm, &fragment_lit_blend_);
+    log_gxm(rc, "CreateFragmentProgram(lit blend)", log);
+    if (rc < 0) return false;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_lit_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, &additive, prog_tex_lit_v_.gxm, &fragment_lit_additive_);
+    log_gxm(rc, "CreateFragmentProgram(lit additive)", log);
+    if (rc < 0) return false;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_lit_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, &modulate, prog_tex_lit_v_.gxm, &fragment_lit_modulate_);
+    log_gxm(rc, "CreateFragmentProgram(lit modulate)", log);
     if (rc < 0) return false;
     if (vertex_program_vc_) {
         rc = sceGxmShaderPatcherCreateFragmentProgram(
@@ -715,6 +817,14 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
         }
         sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        // Lightmap atlases have padding between charts; linear sampling at a
+        // chart edge draws a pale line along the surface seam. The cooked UVs
+        // are already baked and the charts are point data.
+        if (names[i].find("NormalizedAverageColor") != std::string::npos ||
+            names[i].find("DirectionalMaxComponent") != std::string::npos) {
+            sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_POINT);
+            sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_POINT);
+        }
         sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
         sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
@@ -744,6 +854,34 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
                 material_texture_[m] = slot_of_name[n];
                 break;
             }
+        }
+    }
+    scene_lightmaps_ = scene.lightmaps;
+    lightmap_texture_.assign(scene.lightmaps.size(), -1);
+    for (size_t l = 0; l < scene.lightmaps.size(); ++l) {
+        const int ti = scene.lightmaps[l].texture_index;
+        if (ti < 0 || size_t(ti) >= scene.textures.size()) continue;
+        for (size_t n = 0; n < names.size(); ++n) {
+            if (names[n] == scene.textures[size_t(ti)]) {
+                lightmap_texture_[l] = slot_of_name[n];
+                break;
+            }
+        }
+    }
+    draw_centroid_.assign(scene.draws.size() * 3, 0.0f);
+    for (size_t d = 0; d < scene.draws.size(); ++d) {
+        const SceneDraw& draw = scene.draws[d];
+        double x = 0, y = 0, z = 0;
+        for (uint32_t k = 0; k < draw.vertex_count; ++k) {
+            const SceneVertex& v = scene.vertices[size_t(draw.first_vertex) + k];
+            x += v.x;
+            y += v.y;
+            z += v.z;
+        }
+        if (draw.vertex_count) {
+            draw_centroid_[d * 3 + 0] = float(x / draw.vertex_count);
+            draw_centroid_[d * 3 + 1] = float(y / draw.vertex_count);
+            draw_centroid_[d * 3 + 2] = float(z / draw.vertex_count);
         }
     }
     return true;
@@ -989,6 +1127,126 @@ AliceDrawVertex* Renderer::character_vertices() {
     return static_cast<AliceDrawVertex*>(character_vertex_base_);
 }
 
+bool Renderer::upload_character_parts(const std::vector<AliceMesh>& meshes,
+                                      const std::string& texture_dir, LogFn log) {
+    if (meshes.empty()) return true;
+    size_t vertex_bytes = 0;
+    size_t index_bytes = 0;
+    for (const AliceMesh& mesh : meshes) {
+        vertex_bytes += align_up(uint32_t(mesh.vertices.size() * sizeof(AliceDrawVertex)), 16);
+        index_bytes += align_up(uint32_t(mesh.indices.size() * sizeof(uint16_t)), 16);
+    }
+    if (!alloc_block(&character_parts_mem_, vertex_bytes + index_bytes,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_MEMORY_ATTRIB_READ,
+                     "amr_alice_parts", log))
+        return false;
+    stats_.user_bytes += character_parts_mem_.size;
+    uint8_t* cursor = static_cast<uint8_t*>(character_parts_mem_.base);
+
+    std::vector<std::string> names;
+    for (const AliceMesh& mesh : meshes) {
+        for (const std::string& name : mesh.textures) {
+            if (name.empty()) continue;
+            if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+        }
+    }
+    std::vector<VtexHeader> headers(names.size());
+    size_t total = 16;
+    for (size_t i = 0; i < names.size(); ++i) {
+        std::string err;
+        if (!read_vtex_header(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
+            char line[192];
+            std::snprintf(line, sizeof line, "render: outfit texture %s skipped: %s",
+                          names[i].c_str(), err.c_str());
+            if (log) log(line);
+            continue;
+        }
+        total += align_up(headers[i].base_size, 16);
+    }
+    if (!alloc_block(&character_parts_tex_mem_, total, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_alice_parts_tex", log))
+        return false;
+    stats_.cdram_bytes += character_parts_tex_mem_.size;
+    uint8_t* tcur = static_cast<uint8_t*>(character_parts_tex_mem_.base);
+    uint8_t* const tend = tcur + character_parts_tex_mem_.size;
+    std::vector<int> slot_of_name(names.size(), -1);
+    size_t tex_bytes = 0;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (headers[i].base_size == 0) continue;
+        TextureData data;
+        std::string err;
+        if (!read_vita_texture(texture_dir + "/" + names[i] + ".vtex", &data, &err) ||
+            data.mips.empty())
+            continue;
+        if (size_t(headers[i].base_size) > size_t(tend - tcur)) break;
+        std::memcpy(tcur, data.mips.front().data.data(), headers[i].base_size);
+        bool known = false;
+        const SceGxmTextureFormat format =
+            vtex_format(data.format == TextureFormat::Unknown ? headers[i].format
+                                                              : uint8_t(data.format),
+                        &known);
+        if (!known) continue;
+        Texture tex;
+        int rc = sceGxmTextureInitLinear(&tex.gxm, tcur, format,
+                                         unsigned(data.mips.front().width),
+                                         unsigned(data.mips.front().height), 1);
+        if (rc < 0) continue;
+        sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+        sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        tex.width = data.mips.front().width;
+        tex.height = data.mips.front().height;
+        tex.bytes = headers[i].base_size;
+        character_textures_.push_back(tex);
+        slot_of_name[i] = int(character_textures_.size()) - 1;
+        tex_bytes += tex.bytes;
+        tcur += align_up(headers[i].base_size, 16);
+    }
+
+    character_parts_.clear();
+    character_parts_.reserve(meshes.size());
+    for (const AliceMesh& mesh : meshes) {
+        CharacterPart part;
+        part.vertex_count = mesh.vertices.size();
+        part.vertices = reinterpret_cast<AliceDrawVertex*>(cursor);
+        cursor += align_up(uint32_t(mesh.vertices.size() * sizeof(AliceDrawVertex)), 16);
+        part.indices = reinterpret_cast<uint16_t*>(cursor);
+        std::memcpy(part.indices, mesh.indices.data(), mesh.indices.size() * sizeof(uint16_t));
+        cursor += align_up(uint32_t(mesh.indices.size() * sizeof(uint16_t)), 16);
+        part.sections = mesh.sections;
+        part.materials = mesh.materials;
+        part.material_texture.assign(mesh.materials.size(), -1);
+        for (size_t m = 0; m < mesh.materials.size(); ++m) {
+            const int ti = mesh.materials[m].texture;
+            if (ti < 0 || size_t(ti) >= mesh.textures.size()) continue;
+            for (size_t n = 0; n < names.size(); ++n)
+                if (names[n] == mesh.textures[size_t(ti)]) {
+                    part.material_texture[m] = slot_of_name[n];
+                    break;
+                }
+        }
+        character_parts_.push_back(std::move(part));
+    }
+    char line[224];
+    std::snprintf(line, sizeof line,
+                  "render: outfit upload pieces %u, vertices %u B, indices %u B, textures %u "
+                  "(%u B)",
+                  unsigned(character_parts_.size()), unsigned(vertex_bytes),
+                  unsigned(index_bytes), unsigned(names.size()), unsigned(tex_bytes));
+    if (log) log(line);
+    return true;
+}
+
+AliceDrawVertex* Renderer::character_part_vertices(size_t part) {
+    return part < character_parts_.size() ? character_parts_[part].vertices : nullptr;
+}
+
+size_t Renderer::character_part_capacity(size_t part) const {
+    return part < character_parts_.size() ? character_parts_[part].vertex_count : 0;
+}
+
 void Renderer::wait_previous_frame() {
     if (!context_) return;
     sceGxmDisplayQueueFinish();
@@ -1006,6 +1264,13 @@ void Renderer::set_fragment_tint(const float c[4]) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     sceGxmSetUniformDataF(buffer, tint_param_, 0, 4, c);
+}
+
+void Renderer::set_fragment_tints(const float c[4], const float lm[4]) {
+    void* buffer = nullptr;
+    if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
+    sceGxmSetUniformDataF(buffer, lit_tint_param_, 0, 4, c);
+    sceGxmSetUniformDataF(buffer, lm_tint_param_, 0, 4, lm);
 }
 
 void Renderer::set_identity_wvp() {
@@ -1099,41 +1364,115 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
 
-    for (int pass = 0; pass < 2; ++pass) {
-        for (const SceneDraw& draw : scene_draws_) {
-            const SceneMaterial* material = nullptr;
-            if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
-                material = &scene_materials_[size_t(draw.material_index)];
-            const uint32_t flags = material ? material->flags : 0;
-            const bool translucent = (flags & kMaterialTranslucent) != 0;
-            if ((pass == 0) == translucent) continue;
-            const bool two_sided = (flags & kMaterialTwoSided) != 0;
-            // Two-sided materials draw both faces by disabling culling. The
-            // GXM two-sided fragment state only affects back-face lighting and
-            // is left disabled for this unlit pass.
-            sceGxmSetCullMode(context_, two_sided ? SCE_GXM_CULL_NONE : SCE_GXM_CULL_CCW);
-            sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
-            sceGxmSetFragmentProgram(context_, translucent ? fragment_blend_ : fragment_opaque_);
-            sceGxmSetFrontDepthWriteEnable(context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
-                                                                 : SCE_GXM_DEPTH_WRITE_ENABLED);
-            int slot = -1;
-            if (material && draw.material_index >= 0 &&
-                size_t(draw.material_index) < material_texture_.size())
-                slot = material_texture_[size_t(draw.material_index)];
-            const float tint[4] = {slot >= 0 ? 1.0f : 0.55f, slot >= 0 ? 1.0f : 0.55f,
-                                   slot >= 0 ? 1.0f : 0.55f, 1.0f};
-            set_vertex_matrix(wvp);
-            set_fragment_tint(tint);
-            sceGxmSetFragmentTexture(context_, texture_unit_,
-                                     slot >= 0 ? &textures_[size_t(slot)].gxm
-                                               : &white_texture_);
-            sceGxmSetVertexStream(context_, 0,
-                                  static_cast<uint8_t*>(vertex_base_) +
-                                      size_t(draw.first_vertex) * kVertexStride);
-            sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                       index_base_ + draw.first_index, draw.index_count);
-            ++draw_calls_;
+    // Opaque and masked, one draw per material. The lit fragment program
+    // samples the cooked lightmap (or the white texel for unlit BSP/light
+    // beams) in the same pass.
+    for (const SceneDraw& draw : scene_draws_) {
+        const SceneMaterial* material = nullptr;
+        if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
+            material = &scene_materials_[size_t(draw.material_index)];
+        const uint32_t flags = material ? material->flags : 0;
+        if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) continue;
+        const bool two_sided = (flags & kMaterialTwoSided) != 0;
+        sceGxmSetCullMode(context_, two_sided ? SCE_GXM_CULL_NONE : SCE_GXM_CULL_CCW);
+        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+        sceGxmSetVertexProgram(context_, vertex_program_lit_);
+        sceGxmSetFragmentProgram(context_, fragment_lit_opaque_);
+        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+        int slot = -1;
+        if (material && draw.material_index >= 0 &&
+            size_t(draw.material_index) < material_texture_.size())
+            slot = material_texture_[size_t(draw.material_index)];
+        int lm_slot = -1;
+        float lm_tint[4] = {1, 1, 1, 1};
+        if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
+            size_t(draw.lightmap_index) < lightmap_texture_.size()) {
+            lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
+            const SceneLightmap& lm = scene_lightmaps_[size_t(draw.lightmap_index)];
+            for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k] * 2.0f;
         }
+        const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
+                               slot >= 0 ? 1.0f : 0.10f, 1.0f};
+        set_vertex_matrix(wvp);
+        set_fragment_tints(tint, lm_tint);
+        sceGxmSetFragmentTexture(context_, texture_unit_,
+                                 slot >= 0 ? &textures_[size_t(slot)].gxm
+                                           : &white_texture_);
+        sceGxmSetFragmentTexture(context_, lm_texture_unit_,
+                                 lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
+                                              : &white_texture_);
+        sceGxmSetVertexStream(context_, 0,
+                              static_cast<uint8_t*>(vertex_base_) +
+                                  size_t(draw.first_vertex) * kVertexStride);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                   index_base_ + draw.first_index, draw.index_count);
+        ++draw_calls_;
+    }
+
+    // Blended materials, sorted back to front. Additive order does not matter,
+    // but translucent/modulate do; sorting all three by centroid distance keeps
+    // the cheap path uniform.
+    std::vector<std::pair<float, size_t>> blended_order;
+    for (size_t i = 0; i < scene_draws_.size(); ++i) {
+        const SceneDraw& draw = scene_draws_[i];
+        const SceneMaterial* material = nullptr;
+        if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
+            material = &scene_materials_[size_t(draw.material_index)];
+        const uint32_t flags = material ? material->flags : 0;
+        if (!(flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate))) continue;
+        const float* c = &draw_centroid_[i * 3];
+        const float dx = c[0] - camera.x, dy = c[1] - camera.y, dz = c[2] - camera.z;
+        blended_order.emplace_back(dx * dx + dy * dy + dz * dz, i);
+    }
+    std::sort(blended_order.begin(), blended_order.end(),
+              [](const std::pair<float, size_t>& a, const std::pair<float, size_t>& b) {
+                  return a.first > b.first;
+              });
+    for (const auto& entry : blended_order) {
+        const SceneDraw& draw = scene_draws_[entry.second];
+        const SceneMaterial* material = nullptr;
+        if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
+            material = &scene_materials_[size_t(draw.material_index)];
+        const uint32_t flags = material ? material->flags : 0;
+        const bool two_sided = (flags & kMaterialTwoSided) != 0;
+        sceGxmSetCullMode(context_, two_sided ? SCE_GXM_CULL_NONE : SCE_GXM_CULL_CCW);
+        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+        sceGxmSetVertexProgram(context_, vertex_program_lit_);
+        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+        SceGxmFragmentProgram* program = fragment_lit_blend_;
+        if (flags & kMaterialAdditive)
+            program = fragment_lit_additive_;
+        else if (flags & kMaterialModulate)
+            program = fragment_lit_modulate_;
+        sceGxmSetFragmentProgram(context_, program);
+        int slot = -1;
+        if (material && draw.material_index >= 0 &&
+            size_t(draw.material_index) < material_texture_.size())
+            slot = material_texture_[size_t(draw.material_index)];
+        int lm_slot = -1;
+        float lm_tint[4] = {1, 1, 1, 1};
+        if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
+            size_t(draw.lightmap_index) < lightmap_texture_.size()) {
+            lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
+            const SceneLightmap& lm = scene_lightmaps_[size_t(draw.lightmap_index)];
+            for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k] * 2.0f;
+        }
+        const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
+                               slot >= 0 ? 1.0f : 0.10f, 1.0f};
+        const float additive_tint[4] = {0.12f, 0.12f, 0.12f, 1.0f};
+        set_vertex_matrix(wvp);
+        set_fragment_tints((flags & kMaterialAdditive) ? additive_tint : tint, lm_tint);
+        sceGxmSetFragmentTexture(context_, texture_unit_,
+                                 slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_);
+        sceGxmSetFragmentTexture(context_, lm_texture_unit_,
+                                 lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
+                                              : &white_texture_);
+        sceGxmSetVertexStream(context_, 0,
+                              static_cast<uint8_t*>(vertex_base_) +
+                                  size_t(draw.first_vertex) * kVertexStride);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                   index_base_ + draw.first_index, draw.index_count);
+        ++draw_calls_;
     }
 
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
@@ -1172,6 +1511,43 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                 ++draw_calls_;
             }
         }
+        // The outfit pieces (skirt, bow, ribbon) share the same shader and
+        // texture atlas block. They are independent 24-byte vertex streams.
+        for (const CharacterPart& part : character_parts_) {
+            if (!part.vertices || !part.indices) continue;
+            sceGxmSetVertexStream(context_, 0, part.vertices);
+            for (int pass = 0; pass < 2; ++pass) {
+                for (const AliceSection& section : part.sections) {
+                    const AliceMaterial* material = nullptr;
+                    if (section.material >= 0 &&
+                        size_t(section.material) < part.materials.size())
+                        material = &part.materials[size_t(section.material)];
+                    const uint32_t flags = material ? material->flags : 0;
+                    const bool translucent = (flags & kAliceTranslucent) != 0;
+                    if ((pass == 0) == translucent) continue;
+                    int slot = -1;
+                    if (section.material >= 0 &&
+                        size_t(section.material) < part.material_texture.size())
+                        slot = part.material_texture[size_t(section.material)];
+                    const float tint[4] = {slot >= 0 ? 1.0f : 0.55f,
+                                           slot >= 0 ? 1.0f : 0.55f,
+                                           slot >= 0 ? 1.0f : 0.55f, 1.0f};
+                    set_fragment_tint(tint);
+                    sceGxmSetFragmentProgram(context_,
+                                             translucent ? fragment_blend_ : fragment_opaque_);
+                    sceGxmSetFrontDepthWriteEnable(
+                        context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
+                                              : SCE_GXM_DEPTH_WRITE_ENABLED);
+                    sceGxmSetFragmentTexture(
+                        context_, texture_unit_,
+                        slot >= 0 ? &character_textures_[size_t(slot)].gxm : &white_texture_);
+                    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES,
+                               SCE_GXM_INDEX_FORMAT_U16, part.indices + section.first_index,
+                               section.index_count);
+                    ++draw_calls_;
+                }
+            }
+        }
         // The overlay expects no depth; restore the level pass's state below.
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     }
@@ -1206,10 +1582,28 @@ void Renderer::shutdown() {
     if (patcher_) {
         if (fragment_opaque_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_opaque_);
         if (fragment_blend_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_blend_);
+        if (fragment_additive_)
+            sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_additive_);
+        if (fragment_modulate_)
+            sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_modulate_);
+        if (fragment_lit_opaque_)
+            sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_lit_opaque_);
+        if (fragment_lit_blend_)
+            sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_lit_blend_);
+        if (fragment_lit_additive_)
+            sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_lit_additive_);
+        if (fragment_lit_modulate_)
+            sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_lit_modulate_);
         if (fragment_vc_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_vc_);
         if (vertex_program_) sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_);
+        if (vertex_program_lit_)
+            sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_lit_);
+        if (vertex_program_lm_)
+            sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_lm_);
         if (vertex_program_vc_) sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_vc_);
         if (prog_tex_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_v_.id);
+        if (prog_tex_lit_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_lit_v_.id);
+        if (prog_tex_lit_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_lit_f_.id);
         if (prog_tex_vc_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_vc_v_.id);
         if (prog_tex_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_f_.id);
         sceGxmShaderPatcherDestroy(patcher_);
@@ -1238,6 +1632,8 @@ void Renderer::shutdown() {
     free_block(&ui_mem_);
     free_block(&character_tex_mem_);
     free_block(&character_mem_);
+    free_block(&character_parts_tex_mem_);
+    free_block(&character_parts_mem_);
     free_block(&texture_mem_);
     free_block(&index_mem_);
     free_block(&vertex_mem_);

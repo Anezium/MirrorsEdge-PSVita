@@ -432,6 +432,113 @@ bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* er
     return load_lod0(d, n, pos, &pkg, &lk, out, error);
 }
 
+bool read_static_mesh_component_lightmap(Linker& lk, Object* component, LightMapBinding* out,
+                                         std::string* error) {
+    if (out) *out = LightMapBinding{};
+    if (!component || !component->package || component->export_index < 0) {
+        if (error) *error = "component has no export";
+        return false;
+    }
+    Package& pkg = *component->package;
+    std::vector<uint8_t> owned;
+    const uint8_t* d = nullptr;
+    size_t n = 0;
+    size_t pos = 0;
+    if (!native_tail(pkg, size_t(component->export_index), &owned, &pos, &d, &n)) {
+        if (error) *error = "cannot find the component native tail";
+        return false;
+    }
+    if (!in_range(pos, 4, n)) {
+        if (error) *error = "truncated LODData count";
+        return false;
+    }
+    const int32_t lod_count = bei32(d + pos);
+    pos += 4;
+    if (lod_count < 1 || lod_count > 8) {
+        if (error) *error = "bad LODData count";
+        return false;
+    }
+    // LOD0 is the only cooked level. ShadowMaps and ShadowVertexBuffers are
+    // arrays of object references; this level has neither.
+    if (!in_range(pos, 8, n)) {
+        if (error) *error = "truncated LOD info header";
+        return false;
+    }
+    const int32_t shadow_maps = bei32(d + pos);
+    const int32_t shadow_vertices = bei32(d + pos + 4);
+    pos += 8;
+    if (shadow_maps < 0 || shadow_maps > 100000 || shadow_vertices < 0 ||
+        shadow_vertices > 1000000)
+        return false;
+    if (!in_range(pos, size_t(shadow_maps) * 4 + size_t(shadow_vertices) * 4, n)) return false;
+    pos += size_t(shadow_maps) * 4 + size_t(shadow_vertices) * 4;
+    if (!in_range(pos, 8, n)) return false;
+    const int32_t lightmap_type = bei32(d + pos);
+    const int32_t guid_count = bei32(d + pos + 4);
+    pos += 8;
+    // FLightMap::LMT_2D is 2. LMT_1D (1) is not present in this cook.
+    if (lightmap_type != 2 || guid_count < 0 || guid_count > 100000) return false;
+    if (!in_range(pos, size_t(guid_count) * 16, n)) return false;
+    pos += size_t(guid_count) * 16;
+    struct SlotRef {
+        int32_t ref = 0;
+        float scale[3] = {1, 1, 1};
+    };
+    SlotRef slots[3];
+    if (!in_range(pos, sizeof slots, n)) return false;
+    for (SlotRef& slot : slots) {
+        slot.ref = bei32(d + pos);
+        for (int k = 0; k < 3; ++k) slot.scale[k] = bef32(d + pos + 4 + size_t(k) * 4);
+        pos += 16;
+    }
+    if (!in_range(pos, 17, n)) return false;
+    float coord[4];
+    for (int k = 0; k < 4; ++k) coord[k] = bef32(d + pos + size_t(k) * 4);
+    pos += 16;
+    pos += 1;  // bHasSkyShadowing / padding
+    LightMapBinding bind;
+    // The cooked slot order is NormalizedAverageColor, DirectionalMaxComponent,
+    // then an empty slot. Classify by name so the order is not assumed.
+    for (const SlotRef& slot : slots) {
+        Object* texture = resolve_ref(&pkg, &lk, slot.ref);
+        if (!texture) continue;
+        const std::string name = names().str(texture->name);
+        const bool directional = name.find("Directional") != std::string::npos ||
+                                 name.find("direction") != std::string::npos;
+        const bool color = name.find("Normalized") != std::string::npos ||
+                           name.find("normalized") != std::string::npos;
+        if (directional && !bind.directional) {
+            bind.directional = texture;
+            for (int k = 0; k < 3; ++k) bind.directional_scale[k] = slot.scale[k];
+        } else if (color && !bind.color) {
+            bind.color = texture;
+            for (int k = 0; k < 3; ++k) bind.color_scale[k] = slot.scale[k];
+        } else if (!bind.color) {
+            bind.color = texture;
+            for (int k = 0; k < 3; ++k) bind.color_scale[k] = slot.scale[k];
+        }
+    }
+    if (!bind.color && !bind.directional) {
+        if (error) *error = "component lightmap has no texture";
+        return false;
+    }
+    if (!bind.color) {
+        bind.color = bind.directional;
+        for (int k = 0; k < 3; ++k) bind.color_scale[k] = bind.directional_scale[k];
+    }
+    bind.two_textures = bind.directional && bind.directional != bind.color;
+    // FLightMap2D serializes CoordinateScale then CoordinateBias; the vertex
+    // factory transforms `uv * scale + bias`. The cooked bias values are the
+    // second pair (e.g. 0.329/0.970 for a poster at the atlas edge).
+    bind.uv_scale[0] = coord[0];
+    bind.uv_scale[1] = coord[1];
+    bind.uv_bias[0] = coord[2];
+    bind.uv_bias[1] = coord[3];
+    bind.valid = true;
+    *out = bind;
+    return true;
+}
+
 // --- BSP -------------------------------------------------------------------
 void bsp_surface_uv(const Vec3& point, const Vec3& base, const Vec3& tex_u, const Vec3& tex_v,
                     float scale, float* u, float* v) {

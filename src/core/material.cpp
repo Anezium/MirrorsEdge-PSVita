@@ -241,8 +241,17 @@ void inherit_flags(Object* material, MaterialInfo* info) {
     const int blend = get_byte(material, "BlendMode", 0);
     if (blend == 1 || get_bool(material, "bIsMasked", false)) {
         if (info->blend == MaterialBlend::Opaque) info->blend = MaterialBlend::Masked;
-    } else if (blend >= 2) {
-        info->blend = MaterialBlend::Translucent;
+    } else if (blend == 2 || blend == 6) {
+        if (info->blend == MaterialBlend::Opaque || info->blend == MaterialBlend::Masked)
+            info->blend = MaterialBlend::Translucent;
+    } else if (blend == 3) {
+        // Additive wins over a translucent parent; the light shafts use it.
+        if (info->blend != MaterialBlend::Modulate) info->blend = MaterialBlend::Additive;
+    } else if (blend == 4) {
+        info->blend = MaterialBlend::Modulate;
+    } else if (blend == 5) {
+        // BLEND_SoftMasked: masked geometry with a soft cutout.
+        if (info->blend == MaterialBlend::Opaque) info->blend = MaterialBlend::Masked;
     }
 }
 
@@ -258,6 +267,8 @@ const char* material_blend_name(MaterialBlend b) {
     case MaterialBlend::Opaque: return "opaque";
     case MaterialBlend::Masked: return "masked";
     case MaterialBlend::Translucent: return "translucent";
+    case MaterialBlend::Additive: return "additive";
+    case MaterialBlend::Modulate: return "modulate";
     }
     return "opaque";
 }

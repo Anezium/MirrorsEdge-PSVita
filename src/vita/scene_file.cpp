@@ -92,6 +92,14 @@ size_t SceneData::masked_draws() const { return count_with_flag(*this, kMaterial
 size_t SceneData::translucent_draws() const {
     return count_with_flag(*this, kMaterialTranslucent);
 }
+size_t SceneData::additive_draws() const { return count_with_flag(*this, kMaterialAdditive); }
+size_t SceneData::modulate_draws() const { return count_with_flag(*this, kMaterialModulate); }
+size_t SceneData::lightmapped_draws() const {
+    size_t n = 0;
+    for (const SceneDraw& d : draws)
+        if (d.lightmap_index >= 0 && size_t(d.lightmap_index) < lightmaps.size()) ++n;
+    return n;
+}
 
 bool load_scene_file(const std::string& path, SceneData* out, std::string* error) {
     SceneData scene;
@@ -103,7 +111,7 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
     }
     const uint16_t version = rd16(&d[4]);
     const uint16_t header_size = rd16(&d[6]);
-    if (version != 1 || header_size < 96) {
+    if ((version != 1 && version != 2) || header_size < 96) {
         if (error) {
             *error = "unsupported VSC1 version " + std::to_string(version) + " header " +
                      std::to_string(header_size);
@@ -125,6 +133,8 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
     const uint32_t off_textures = rd32(&d[72]);
     const uint32_t off_strings = rd32(&d[76]);
     const uint32_t string_bytes = rd32(&d[80]);
+    const uint32_t lightmap_count = version >= 2 ? rd32(&d[84]) : 0;
+    const uint32_t off_lightmaps = version >= 2 ? rd32(&d[88]) : 0;
     scene.file_bytes = d.size();
 
     if (!(scene.flags & kScene16BitLocalIndices)) {
@@ -152,6 +162,11 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
     }
     if (uint64_t(off_textures) + uint64_t(texture_count) * 4 > d.size()) {
         if (error) *error = "texture table outside the file";
+        return false;
+    }
+    if (version >= 2 && lightmap_count > 0 &&
+        (uint64_t(off_lightmaps) + uint64_t(lightmap_count) * 56 > d.size())) {
+        if (error) *error = "lightmap table outside the file";
         return false;
     }
     if (uint64_t(off_strings) + uint64_t(string_bytes) > d.size()) {
@@ -190,6 +205,7 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
         dr.vertex_count = rd32(p + 12);
         dr.material_index = rdi32(p + 16);
         dr.flags = rd32(p + 20);
+        dr.lightmap_index = rdi32(p + 24);
         if (dr.first_index > index_count || dr.index_count > index_count - dr.first_index ||
             dr.first_vertex > vertex_count ||
             dr.vertex_count > vertex_count - dr.first_vertex) {
@@ -202,6 +218,10 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
         }
         if (dr.material_index < -1 || dr.material_index >= int32_t(material_count)) {
             if (error) *error = "draw " + std::to_string(i) + " material index out of range";
+            return false;
+        }
+        if (dr.lightmap_index < -1 || dr.lightmap_index >= int32_t(lightmap_count)) {
+            if (error) *error = "draw " + std::to_string(i) + " lightmap index out of range";
             return false;
         }
     }
@@ -219,6 +239,32 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
         }
         if (!cstring_at(d, size_t(off_strings) + name_offset, strings_end, &m.name)) {
             if (error) *error = "material " + std::to_string(i) + " name outside the string blob";
+            return false;
+        }
+    }
+
+    scene.lightmaps.resize(lightmap_count);
+    for (uint32_t i = 0; i < lightmap_count; ++i) {
+        const uint8_t* p = d.data() + off_lightmaps + size_t(i) * 56;
+        SceneLightmap& lm = scene.lightmaps[i];
+        lm.texture_index = rdi32(p);
+        lm.directional_texture_index = rdi32(p + 4);
+        for (int k = 0; k < 3; ++k) lm.color_scale[k] = rdf(p + 8 + 4 * k);
+        for (int k = 0; k < 3; ++k) lm.directional_scale[k] = rdf(p + 20 + 4 * k);
+        lm.uv_scale[0] = rdf(p + 32);
+        lm.uv_scale[1] = rdf(p + 36);
+        lm.uv_bias[0] = rdf(p + 40);
+        lm.uv_bias[1] = rdf(p + 44);
+        lm.flags = rd32(p + 48);
+        const uint32_t name_offset = rd32(p + 52);
+        if (lm.texture_index < -1 || lm.texture_index >= int32_t(texture_count) ||
+            lm.directional_texture_index < -1 ||
+            lm.directional_texture_index >= int32_t(texture_count)) {
+            if (error) *error = "lightmap " + std::to_string(i) + " texture index out of range";
+            return false;
+        }
+        if (!cstring_at(d, size_t(off_strings) + name_offset, strings_end, &lm.name)) {
+            if (error) *error = "lightmap " + std::to_string(i) + " name outside the string blob";
             return false;
         }
     }

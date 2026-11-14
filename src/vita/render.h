@@ -51,10 +51,17 @@ public:
     // textures, and allocates the dynamic vertex buffer the game loop skins
     // into every frame. `texture_dir` holds "<name>.vtex" files.
     bool upload_character(const AliceMesh& mesh, const std::string& texture_dir, LogFn log);
+    // Outfit meshes (skirt, bow, ribbon): their own index buffers, sections,
+    // materials and textures. They share the game loop's CPU skinning path.
+    bool upload_character_parts(const std::vector<AliceMesh>& meshes,
+                                const std::string& texture_dir, LogFn log);
     // The GXM-visible 4,757 x 24 B vertex buffer to write the skinned vertices
     // into (AliceDrawVertex layout). Null before upload_character.
     AliceDrawVertex* character_vertices();
     size_t character_vertex_capacity() const { return character_vertex_count_; }
+    AliceDrawVertex* character_part_vertices(size_t part);
+    size_t character_part_capacity(size_t part) const;
+    size_t character_part_count() const { return character_parts_.size(); }
     void set_character_visible(bool visible) { character_visible_ = visible; }
     // Waits for the previous frame's display and GPU before the caller times
     // its own submit; draw_frame then skips its own wait this frame.
@@ -84,6 +91,14 @@ private:
         int height = 0;
         uint32_t bytes = 0;
     };
+    struct CharacterPart {
+        AliceDrawVertex* vertices = nullptr;
+        uint16_t* indices = nullptr;
+        size_t vertex_count = 0;
+        std::vector<AliceSection> sections;
+        std::vector<AliceMaterial> materials;
+        std::vector<int> material_texture;
+    };
 
     bool alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType type,
                      unsigned int attribs, const char* name, LogFn log);
@@ -98,6 +113,7 @@ private:
     void set_ui_wvp();
     void set_vertex_matrix(const float m[16]);
     void set_fragment_tint(const float c[4]);
+    void set_fragment_tints(const float c[4], const float lm[4]);
     void log_gxm(int rc, const char* what, LogFn log);
 
     int width_ = 0;
@@ -129,15 +145,29 @@ private:
     Program prog_tex_v_;
     Program prog_tex_vc_v_;
     Program prog_tex_f_;
+    Program prog_tex_lit_v_;
+    Program prog_tex_lit_f_;
     SceGxmVertexProgram* vertex_program_ = nullptr;
+    SceGxmVertexProgram* vertex_program_lit_ = nullptr;
+    SceGxmVertexProgram* vertex_program_lm_ = nullptr;
     SceGxmVertexProgram* vertex_program_vc_ = nullptr;
     SceGxmFragmentProgram* fragment_opaque_ = nullptr;
     SceGxmFragmentProgram* fragment_blend_ = nullptr;
+    SceGxmFragmentProgram* fragment_additive_ = nullptr;
+    SceGxmFragmentProgram* fragment_modulate_ = nullptr;
+    SceGxmFragmentProgram* fragment_lit_opaque_ = nullptr;
+    SceGxmFragmentProgram* fragment_lit_blend_ = nullptr;
+    SceGxmFragmentProgram* fragment_lit_additive_ = nullptr;
+    SceGxmFragmentProgram* fragment_lit_modulate_ = nullptr;
     SceGxmFragmentProgram* fragment_vc_ = nullptr;
     const SceGxmProgramParameter* wvp_param_ = nullptr;
     const SceGxmProgramParameter* tint_param_ = nullptr;
+    const SceGxmProgramParameter* lit_tint_param_ = nullptr;
+    const SceGxmProgramParameter* lm_tint_param_ = nullptr;
     const SceGxmProgramParameter* texture_param_ = nullptr;
+    const SceGxmProgramParameter* lm_texture_param_ = nullptr;
     unsigned int texture_unit_ = 0;
+    unsigned int lm_texture_unit_ = 1;
 
     MemBlock vertex_mem_;
     MemBlock index_mem_;
@@ -149,6 +179,9 @@ private:
     std::vector<int> material_texture_;  // material -> texture slot, -1 none
     std::vector<SceneDraw> scene_draws_;
     std::vector<SceneMaterial> scene_materials_;
+    std::vector<SceneLightmap> scene_lightmaps_;
+    std::vector<int> lightmap_texture_;  // lightmap -> texture slot, -1 none
+    std::vector<float> draw_centroid_;   // 3 floats per draw, for blending order
     SceGxmTexture white_texture_{};
     void* white_data_ = nullptr;
 
@@ -163,6 +196,9 @@ private:
     std::vector<AliceMaterial> character_materials_;
     std::vector<Texture> character_textures_;
     std::vector<int> character_material_texture_;
+    std::vector<CharacterPart> character_parts_;
+    MemBlock character_parts_mem_;
+    MemBlock character_parts_tex_mem_;
     bool character_visible_ = false;
     bool waited_previous_frame_ = false;
 

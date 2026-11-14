@@ -42,6 +42,7 @@ struct Options {
     std::string scene = "../amr-data/vita-scene";
     std::string preview = "../amr-data/scene-preview";
     std::string textures = "../amr-data/vita-textures";
+    std::string alice_textures = "../amr-data/vita-skel/textures";
     int views = 3;
     int width = 640;
     int height = 360;
@@ -54,6 +55,22 @@ bool file_exists(const std::string& path) {
     if (!f) return false;
     std::fclose(f);
     return true;
+}
+
+std::string texture_path(const Options& opt, const std::string& name) {
+    const std::string a = opt.textures + "/" + name + ".vtex";
+    if (file_exists(a)) return a;
+    const std::string b = opt.alice_textures + "/" + name + ".vtex";
+    if (file_exists(b)) return b;
+    return std::string();
+}
+
+// The three materials whose cooked shader is not represented by the diffuse
+// picker draw as pale/white quads or thin light-shaft lines. They are omitted
+// from the Vita scene rather than drawn with the wrong opacity.
+bool skip_material(const std::string& name) {
+    return name == "Transparence_Mat" || name == "IntLampFrie_Mat" ||
+           name == "LightBeam_Window_Rain_Mat_INST";
 }
 
 bool class_named(const Object* o, const char* name) {
@@ -160,6 +177,19 @@ struct SceneMaterial {
     bool two_sided = false;
     bool masked = false;
     bool translucent = false;
+    bool additive = false;
+    bool modulate = false;
+};
+
+struct SceneLightmap {
+    std::string name;
+    std::string texture;             // NormalizedAverageColor, .vtex base
+    std::string directional_texture; // DirectionalMaxComponent, .vtex base
+    float color_scale[3] = {1, 1, 1};
+    float directional_scale[3] = {1, 1, 1};
+    float uv_scale[2] = {1, 1};
+    float uv_bias[2] = {0, 0};
+    bool directional = false;
 };
 
 struct SceneDraw {
@@ -168,6 +198,7 @@ struct SceneDraw {
     uint32_t first_vertex = 0;
     uint32_t vertex_count = 0;
     int32_t material = -1;
+    int32_t lightmap = -1;
     uint32_t source = 0;  // 0 static mesh, 1 BSP
     std::string label;    // debug only
 };
@@ -179,6 +210,9 @@ struct Slot {
     bool two_sided = false;
     bool masked = false;
     bool translucent = false;
+    bool additive = false;
+    bool modulate = false;
+    int32_t lightmap = -1;
     std::vector<RenderVertex> verts;
     std::vector<uint16_t> idx;
     int material_id = -1;
@@ -190,7 +224,9 @@ struct Scene {
     std::vector<uint16_t> indices;       // local to each draw's first_vertex
     std::vector<SceneDraw> draws;
     std::vector<SceneMaterial> materials;
+    std::vector<SceneLightmap> lightmaps;
     std::vector<std::string> textures;
+    std::map<std::string, int> lightmap_keys;
     Vec3 bmin{1e30f, 1e30f, 1e30f};
     Vec3 bmax{-1e30f, -1e30f, -1e30f};
     size_t bytes = 0;
@@ -217,6 +253,10 @@ struct Stats {
     int materials_unique = 0;
     int materials_resolved = 0;
     int texture_files_missing = 0;
+    int lightmapped_components = 0;
+    int lightmap_components_missing = 0;
+    int lightmaps = 0;
+    int lightmapped_draws = 0;
     std::map<std::string, int> failures;
     std::vector<std::string> notes;
 };
@@ -242,11 +282,13 @@ struct SlotTable {
 };
 
 Slot& get_slot(SlotTable* table, Scene* scene, const MaterialInfo& info,
-               const std::string& texture, const std::string& name, uint32_t source) {
+               const std::string& texture, const std::string& name, uint32_t source,
+               int32_t lightmap = -1) {
     std::string key = texture.empty() ? ("none:" + name) : texture;
     key += info.two_sided ? "|2" : "|1";
     key += "|" + std::to_string(int(info.blend));
     key += source ? "|bsp" : "|mesh";
+    key += "|lm" + std::to_string(lightmap);
     auto it = table->map.find(key);
     if (it != table->map.end()) return table->slots[it->second];
     Slot s;
@@ -256,6 +298,9 @@ Slot& get_slot(SlotTable* table, Scene* scene, const MaterialInfo& info,
     s.two_sided = info.two_sided;
     s.masked = info.blend == MaterialBlend::Masked;
     s.translucent = info.blend == MaterialBlend::Translucent;
+    s.additive = info.blend == MaterialBlend::Additive;
+    s.modulate = info.blend == MaterialBlend::Modulate;
+    s.lightmap = lightmap;
     s.material_id = int(table->slots.size());
     s.source = source;
     SceneMaterial m;
@@ -264,6 +309,8 @@ Slot& get_slot(SlotTable* table, Scene* scene, const MaterialInfo& info,
     m.two_sided = s.two_sided;
     m.masked = s.masked;
     m.translucent = s.translucent;
+    m.additive = s.additive;
+    m.modulate = s.modulate;
     scene->materials.push_back(m);
     table->slots.push_back(std::move(s));
     table->map[key] = table->slots.size() - 1;
@@ -283,6 +330,7 @@ void flush_slot(Slot* slot, Scene* scene) {
     d.vertex_count = uint32_t(slot->verts.size());
     d.index_count = uint32_t(slot->idx.size());
     d.material = slot->material_id;
+    d.lightmap = slot->lightmap;
     d.source = slot->source;
     d.label = slot->name;
     scene->indices.insert(scene->indices.end(), slot->idx.begin(), slot->idx.end());
@@ -295,7 +343,7 @@ void flush_slot(Slot* slot, Scene* scene) {
 
 bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
                       const RenderSection& section, const float* matrix, const Vec3& scale,
-                      uint32_t source) {
+                      uint32_t source, const SceneLightmap* lightmap) {
     if (section.index_count < 3 || section.first_index >= mesh.indices.size()) return true;
     const uint32_t first = section.first_index;
     const uint32_t count = std::min<uint32_t>(section.index_count,
@@ -315,6 +363,14 @@ bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
                 v.pos = transform_point(matrix, scale, v.pos);
                 v.normal = transform_normal(matrix, v.normal);
                 v.tangent = transform_normal(matrix, v.tangent);
+                if (lightmap) {
+                    // Bake the cooked lightmap affine transform into the second
+                    // UV; the Vita light pass samples the atlas directly.
+                    const float u = v.u2 * lightmap->uv_scale[0] + lightmap->uv_bias[0];
+                    const float w = v.v2 * lightmap->uv_scale[1] + lightmap->uv_bias[1];
+                    v.u2 = u;
+                    v.v2 = w;
+                }
                 remap[vi] = int32_t(slot->verts.size());
                 slot->verts.push_back(v);
             }
@@ -462,10 +518,16 @@ void pack_vertex(std::vector<uint8_t>* out, const RenderVertex& v) {
 }
 
 bool write_scene_file(Scene* scene, const std::string& path, std::string* error) {
-    // Texture table: unique names, sorted.
+    // Texture table: unique names, sorted. Lightmap colour and directional
+    // textures join the same table so the Vita renderer binds them like any
+    // other texture.
     std::vector<std::string> textures;
     for (const SceneMaterial& m : scene->materials)
         if (!m.texture.empty()) textures.push_back(m.texture);
+    for (const SceneLightmap& lm : scene->lightmaps) {
+        if (!lm.texture.empty()) textures.push_back(lm.texture);
+        if (!lm.directional_texture.empty()) textures.push_back(lm.directional_texture);
+    }
     std::sort(textures.begin(), textures.end());
     textures.erase(std::unique(textures.begin(), textures.end()), textures.end());
     scene->textures = textures;
@@ -497,7 +559,7 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
         put_u32le(&draw_data, d.vertex_count);
         put_u32le(&draw_data, uint32_t(d.material));
         put_u32le(&draw_data, d.source == 1 ? 1u : 0u);
-        put_u32le(&draw_data, 0);
+        put_u32le(&draw_data, uint32_t(int32_t(d.lightmap)));
         put_u32le(&draw_data, 0);
     }
 
@@ -511,12 +573,32 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
         if (m.two_sided) flags |= 1;
         if (m.masked) flags |= 2;
         if (m.translucent) flags |= 4;
+        if (m.additive) flags |= 8;
+        if (m.modulate) flags |= 16;
         put_u32le(&material_data, uint32_t(int32_t(ti)));
         put_u32le(&material_data, flags);
         put_u32le(&material_data, name_off);
         put_u32le(&material_data, 0);
         put_u32le(&material_data, 0);
         put_u32le(&material_data, 0);
+    }
+    std::vector<uint8_t> lightmap_data;
+    for (const SceneLightmap& lm : scene->lightmaps) {
+        uint32_t name_off = 0;
+        put_string(&strings, lm.name, &name_off);
+        const int ti = lm.texture.empty() ? -1 : texture_index[lm.texture];
+        const int di =
+            lm.directional_texture.empty() ? -1 : texture_index[lm.directional_texture];
+        put_u32le(&lightmap_data, uint32_t(int32_t(ti)));
+        put_u32le(&lightmap_data, uint32_t(int32_t(di)));
+        for (int k = 0; k < 3; ++k) put_f32le(&lightmap_data, lm.color_scale[k]);
+        for (int k = 0; k < 3; ++k) put_f32le(&lightmap_data, lm.directional_scale[k]);
+        put_f32le(&lightmap_data, lm.uv_scale[0]);
+        put_f32le(&lightmap_data, lm.uv_scale[1]);
+        put_f32le(&lightmap_data, lm.uv_bias[0]);
+        put_f32le(&lightmap_data, lm.uv_bias[1]);
+        put_u32le(&lightmap_data, lm.directional ? 1u : 0u);
+        put_u32le(&lightmap_data, name_off);
     }
     std::vector<uint8_t> texture_data;
     for (const std::string& t : textures) {
@@ -534,7 +616,9 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
     const uint32_t off_draws = align_up(off_indices + uint32_t(index_data.size()));
     const uint32_t off_materials = align_up(off_draws + uint32_t(draw_data.size()));
     const uint32_t off_textures = align_up(off_materials + uint32_t(material_data.size()));
-    const uint32_t off_strings = align_up(off_textures + uint32_t(texture_data.size()));
+    const uint32_t off_lightmaps = align_up(off_textures + uint32_t(texture_data.size()));
+    const uint32_t off_strings =
+        align_up(off_lightmaps + uint32_t(lightmap_data.size()));
     const uint32_t total = align_up(off_strings + uint32_t(strings.size()));
 
     std::vector<uint8_t> file;
@@ -543,7 +627,7 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
     file.push_back('S');
     file.push_back('C');
     file.push_back('1');
-    put_u16le(&file, 1);       // version
+    put_u16le(&file, 2);       // version
     put_u16le(&file, uint16_t(header_size));
     put_u32le(&file, 1u | 2u | 4u);  // 16-bit local indices, Z up, baked transforms
     put_u32le(&file, uint32_t(scene->vertices.size()));
@@ -564,8 +648,8 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
     put_u32le(&file, off_textures);
     put_u32le(&file, off_strings);
     put_u32le(&file, uint32_t(strings.size()));
-    put_u32le(&file, 0);
-    put_u32le(&file, 0);
+    put_u32le(&file, uint32_t(scene->lightmaps.size()));
+    put_u32le(&file, off_lightmaps);
     put_u32le(&file, 0);
     if (file.size() < header_size) file.resize(header_size, 0);
     auto append_padded = [&](const std::vector<uint8_t>& data, uint32_t off) {
@@ -577,6 +661,7 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
     append_padded(draw_data, off_draws);
     append_padded(material_data, off_materials);
     append_padded(texture_data, off_textures);
+    append_padded(lightmap_data, off_lightmaps);
     append_padded(strings, off_strings);
     file.resize(total, 0);
     scene->bytes = file.size();
@@ -708,6 +793,7 @@ struct Camera {
 struct ClipV {
     float vx = 0, vy = 0, vz = 0;
     float u = 0, v = 0;
+    float u2 = 0, v2 = 0;
 };
 
 ClipV lerp(const ClipV& a, const ClipV& b, float t) {
@@ -717,6 +803,8 @@ ClipV lerp(const ClipV& a, const ClipV& b, float t) {
     r.vz = a.vz + (b.vz - a.vz) * t;
     r.u = a.u + (b.u - a.u) * t;
     r.v = a.v + (b.v - a.v) * t;
+    r.u2 = a.u2 + (b.u2 - a.u2) * t;
+    r.v2 = a.v2 + (b.v2 - a.v2) * t;
     return r;
 }
 
@@ -737,13 +825,13 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
     const Vec3 light = normalize(v3(-0.35f, -0.55f, 0.75f));
     auto sample = [&](int texture, float u, float v, uint8_t out[4]) {
         if (texture < 0 || size_t(texture) >= images.size()) {
-            out[0] = out[1] = out[2] = 150;
+            out[0] = out[1] = out[2] = 25;
             out[3] = 255;
             return;
         }
         const Image& img = images[size_t(texture)];
         if (img.w <= 0 || img.h <= 0 || img.rgba.empty()) {
-            out[0] = out[1] = out[2] = 150;
+            out[0] = out[1] = out[2] = 25;
             out[3] = 255;
             return;
         }
@@ -763,13 +851,28 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
     };
     for (const SceneDraw& draw : scene.draws) {
         int texture = -1;
-        bool masked = false, translucent = false;
+        bool masked = false, translucent = false, additive = false, modulate = false;
         if (draw.material >= 0 && size_t(draw.material) < scene.materials.size()) {
             const SceneMaterial& m = scene.materials[size_t(draw.material)];
             masked = m.masked;
             translucent = m.translucent;
+            additive = m.additive;
+            modulate = m.modulate;
             for (size_t t = 0; t < scene.textures.size(); ++t)
                 if (scene.textures[t] == m.texture) texture = int(t);
+        }
+        int lightmap_texture = -1;
+        float lm_scale[2] = {1, 1}, lm_bias[2] = {0, 0};
+        float lm_tint[3] = {1, 1, 1};
+        if (draw.lightmap >= 0 && size_t(draw.lightmap) < scene.lightmaps.size()) {
+            const SceneLightmap& lm = scene.lightmaps[size_t(draw.lightmap)];
+            for (size_t t = 0; t < scene.textures.size(); ++t)
+                if (scene.textures[t] == lm.texture) lightmap_texture = int(t);
+            lm_scale[0] = lm.uv_scale[0];
+            lm_scale[1] = lm.uv_scale[1];
+            lm_bias[0] = lm.uv_bias[0];
+            lm_bias[1] = lm.uv_bias[1];
+            for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k];
         }
         for (uint32_t i = 0; i + 2 < draw.index_count; i += 3) {
             uint32_t vi[3];
@@ -786,6 +889,8 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                 cv[k].vz = dot(rel, cam.up);
                 cv[k].u = scene.vertices[vi[k]].u;
                 cv[k].v = scene.vertices[vi[k]].v;
+                cv[k].u2 = scene.vertices[vi[k]].u2;
+                cv[k].v2 = scene.vertices[vi[k]].v2;
             }
             if (!ok) continue;
             // Clip against the near plane in view space.
@@ -840,16 +945,42 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                         uint8_t tex[4];
                         sample(texture, u, vv, tex);
                         if (masked && tex[3] < 128) continue;
+                        float lm_rgb[3] = {1.0f, 1.0f, 1.0f};
+                        if (lightmap_texture >= 0) {
+                            const float lu = (w0 * v[0]->u2 * iw[0] + w1 * v[1]->u2 * iw[1] +
+                                              w2 * v[2]->u2 * iw[2]) / invw;
+                            const float lv = (w0 * v[0]->v2 * iw[0] + w1 * v[1]->v2 * iw[1] +
+                                              w2 * v[2]->v2 * iw[2]) / invw;
+                            uint8_t lmt[4];
+                            sample(lightmap_texture, lu, lv, lmt);
+                            for (int k = 0; k < 3; ++k) {
+                                // The cooked NormalizedAverageColor is a
+                                // normalized colour; UE3 applies it with a
+                                // small ambient floor so shadowed texels keep
+                                // the material's detail.
+                                float e = float(lmt[k]) / 255.0f * lm_tint[k] * 2.0f + 0.06f;
+                                lm_rgb[k] = std::min(1.0f, e);
+                            }
+                        }
                         const float fog = std::min(0.72f, std::max(0.0f, (z - 2500.0f) / 26000.0f));
-                        auto shade_byte = [&](uint8_t c) {
-                            float f = float(c) * shade;
+                        auto shade_byte = [&](uint8_t c, int channel) {
+                            float f = float(c) * shade * lm_rgb[channel];
                             f = f * (1.0f - fog) + 34.0f * fog;
                             return uint8_t(std::max(0.0f, std::min(255.0f, f)));
                         };
                         uint8_t* px4 = &color[(size_t(y) * size_t(w) + size_t(x)) * 4];
-                        const uint8_t r = shade_byte(tex[0]), g = shade_byte(tex[1]),
-                                      b = shade_byte(tex[2]);
-                        if (translucent) {
+                        const uint8_t r = shade_byte(tex[0], 0), g = shade_byte(tex[1], 1),
+                                      b = shade_byte(tex[2], 2);
+                        if (additive) {
+                            const float k = 0.12f;
+                            px4[0] = uint8_t(std::min(255.0f, float(px4[0]) + float(r) * k));
+                            px4[1] = uint8_t(std::min(255.0f, float(px4[1]) + float(g) * k));
+                            px4[2] = uint8_t(std::min(255.0f, float(px4[2]) + float(b) * k));
+                        } else if (modulate) {
+                            px4[0] = uint8_t(float(px4[0]) * float(r) / 255.0f);
+                            px4[1] = uint8_t(float(px4[1]) * float(g) / 255.0f);
+                            px4[2] = uint8_t(float(px4[2]) * float(b) / 255.0f);
+                        } else if (translucent) {
                             px4[0] = uint8_t((px4[0] + r) / 2);
                             px4[1] = uint8_t((px4[1] + g) / 2);
                             px4[2] = uint8_t((px4[2] + b) / 2);
@@ -857,7 +988,8 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                             px4[0] = r; px4[1] = g; px4[2] = b;
                         }
                         px4[3] = 255;
-                        depth[size_t(y) * size_t(w) + size_t(x)] = z;
+                        if (!additive && !modulate)
+                            depth[size_t(y) * size_t(w) + size_t(x)] = z;
                     }
                 }
             }
@@ -877,6 +1009,7 @@ int main(int argc, char** argv) {
         else if (a == "--scene") opt.scene = next();
         else if (a == "--preview") opt.preview = next();
         else if (a == "--textures") opt.textures = next();
+        else if (a == "--alice-textures") opt.alice_textures = next();
         else if (a == "--views") opt.views = std::stoi(next());
         else if (a == "--width") opt.width = std::stoi(next());
         else if (a == "--height") opt.height = std::stoi(next());
@@ -934,6 +1067,11 @@ int main(int argc, char** argv) {
         auto it = material_cache.find(material);
         if (it != material_cache.end()) return it->second;
         MaterialInfo info = resolve_material(lk, material);
+        // The window rain shafts sample the G8 Noise_Clouds_A mask in the
+        // parent material's opacity chain; the colour texture picker has only
+        // that texture to work with, so the cooked translucent blend would
+        // draw an opaque grey sheet. They are light shafts: add them.
+        if (info.texture_name == "Noise_Clouds_A") info.blend = MaterialBlend::Additive;
         if (materials_seen.insert(material).second) {
             ++stats.materials_unique;
             if (!info.unresolved) ++stats.materials_resolved;
@@ -945,8 +1083,7 @@ int main(int argc, char** argv) {
     auto texture_for = [&](const MaterialInfo& info, std::string* texture) {
         *texture = info.texture_name;
         if (!info.texture_name.empty()) {
-            const std::string path = opt.textures + "/" + info.texture_name + ".vtex";
-            if (!file_exists(path)) {
+            if (texture_path(opt, info.texture_name).empty()) {
                 texture->clear();
                 if (missing_textures.insert(info.texture_name).second) {
                     ++stats.texture_files_missing;
@@ -954,6 +1091,60 @@ int main(int argc, char** argv) {
                 }
             }
         }
+    };
+
+    // Lightmap table: one entry per distinct cooked FLightMap2D binding. The
+    // colour texture (NormalizedAverageColor) is the one the level pass
+    // multiplies; the directional texture is carried for the record.
+    std::unordered_map<Object*, int32_t> lightmap_cache;
+    auto lightmap_for = [&](Object* component) -> int32_t {
+        auto cached = lightmap_cache.find(component);
+        if (cached != lightmap_cache.end()) return cached->second;
+        LightMapBinding bind;
+        std::string why;
+        int32_t id = -1;
+        if (read_static_mesh_component_lightmap(lk, component, &bind, &why) && bind.valid) {
+            ++stats.lightmapped_components;
+            const std::string color_name = names().str(bind.color->name);
+            const std::string dir_name =
+                bind.directional ? names().str(bind.directional->name) : std::string();
+            const bool color_ok = !texture_path(opt, color_name).empty();
+            const bool dir_ok = !dir_name.empty() && !texture_path(opt, dir_name).empty();
+            if (!color_ok) {
+                note(&stats, "lightmap texture missing for " + color_name);
+            } else {
+                std::string key = color_name;
+                key += "|" + dir_name;
+                for (int k = 0; k < 3; ++k) key += "|" + std::to_string(bind.color_scale[k]);
+                // The UV transform is baked into the scene vertices, so two
+                // components can share one table entry (and one draw) when
+                // their texture and colour scale agree.
+                auto it = scene.lightmap_keys.find(key);
+                if (it != scene.lightmap_keys.end()) {
+                    id = it->second;
+                } else {
+                    SceneLightmap lm;
+                    lm.name = names().str(component->name);
+                    lm.texture = color_name;
+                    lm.directional_texture = dir_ok ? dir_name : std::string();
+                    for (int k = 0; k < 3; ++k) lm.color_scale[k] = bind.color_scale[k];
+                    for (int k = 0; k < 3; ++k)
+                        lm.directional_scale[k] = bind.directional_scale[k];
+                    lm.uv_scale[0] = bind.uv_scale[0];
+                    lm.uv_scale[1] = bind.uv_scale[1];
+                    lm.uv_bias[0] = bind.uv_bias[0];
+                    lm.uv_bias[1] = bind.uv_bias[1];
+                    lm.directional = !lm.directional_texture.empty();
+                    id = int32_t(scene.lightmaps.size());
+                    scene.lightmaps.push_back(lm);
+                    scene.lightmap_keys[key] = id;
+                }
+            }
+        } else {
+            ++stats.lightmap_components_missing;
+        }
+        lightmap_cache.emplace(component, id);
+        return id;
     };
 
     // 1. BSP of the level model(s).
@@ -976,9 +1167,9 @@ int main(int argc, char** argv) {
             if (bsp.triangles == 0) continue;
             for (const BspDraw& bd : bsp.draws) {
                 MaterialInfo info = material_for(bd.material);
-                if (bd.material == nullptr) {
-                    // A None surface: keep it out of the texture list but draw
-                    // it with the default material.
+                if (skip_material(info.name) || info.name == "DefaultMaterial") {
+                    ++stats.bsp_node_draws;
+                    continue;
                 }
                 // PF_TwoSided = 0x100 in UE3 PolyFlags.
                 if (bd.poly_flags & 0x100) info.two_sided = true;
@@ -1040,6 +1231,7 @@ int main(int argc, char** argv) {
             }
             const Vec3 scale = prop_vec(comp, "Scale3D", v3(1, 1, 1));
             const float* m = &matrices[size_t(i) * 16];
+            const int32_t lightmap = lightmap_for(comp);
             ++stats.instances;
             for (const RenderSection& section : mesh.sections) {
                 ++stats.sections;
@@ -1048,12 +1240,17 @@ int main(int argc, char** argv) {
                     continue;
                 }
                 MaterialInfo info = material_for(section.material);
+                if (skip_material(info.name)) continue;
+                if (info.unresolved && info.texture_name.empty()) continue;
                 std::string texture;
                 texture_for(info, &texture);
                 if (!texture.empty()) ++stats.sections_resolved;
                 Slot& slot = get_slot(&slots, &scene, info, texture,
-                                      info.name.empty() ? "mesh" : info.name, 0);
-                if (!add_mesh_section(&slot, &scene, mesh, section, m, scale, 0)) {
+                                      info.name.empty() ? "mesh" : info.name, 0, lightmap);
+                const SceneLightmap* lightmap_entry =
+                    lightmap >= 0 ? &scene.lightmaps[size_t(lightmap)] : nullptr;
+                if (!add_mesh_section(&slot, &scene, mesh, section, m, scale, 0,
+                                      lightmap_entry)) {
                     ++stats.failures["mesh section"];
                 } else {
                     ++stats.sections_drawn;
@@ -1088,6 +1285,7 @@ int main(int argc, char** argv) {
         const Vec3 comp_scale = prop_vec(o, "Scale3D", v3(1, 1, 1));
         const Vec3 scale = v3(actor_scale[0] * comp_scale.x, actor_scale[1] * comp_scale.y,
                               actor_scale[2] * comp_scale.z);
+        const int32_t lightmap = lightmap_for(o);
         ++stats.instances;
         for (const RenderSection& section : mesh.sections) {
             ++stats.sections;
@@ -1096,12 +1294,17 @@ int main(int argc, char** argv) {
                 continue;
             }
             MaterialInfo info = material_for(section.material);
+            if (skip_material(info.name)) continue;
+            if (info.unresolved && info.texture_name.empty()) continue;
             std::string texture;
             texture_for(info, &texture);
             if (!texture.empty()) ++stats.sections_resolved;
             Slot& slot = get_slot(&slots, &scene, info, texture,
-                                  info.name.empty() ? "mesh" : info.name, 0);
-            if (!add_mesh_section(&slot, &scene, mesh, section, matrix, scale, 0)) {
+                                  info.name.empty() ? "mesh" : info.name, 0, lightmap);
+            const SceneLightmap* lightmap_entry =
+                lightmap >= 0 ? &scene.lightmaps[size_t(lightmap)] : nullptr;
+            if (!add_mesh_section(&slot, &scene, mesh, section, matrix, scale, 0,
+                                  lightmap_entry)) {
                 ++stats.failures["mesh section"];
             } else {
                 ++stats.sections_drawn;
@@ -1138,9 +1341,10 @@ int main(int argc, char** argv) {
     }
 
     std::printf("\nscene: %zu vertices, %zu indices, %zu triangles, %zu draws, %zu materials, "
-                "%zu textures, %zu bytes\n",
+                "%zu lightmaps, %zu textures, %zu bytes\n",
                 scene.vertices.size(), scene.indices.size(), scene.indices.size() / 3,
-                scene.draws.size(), scene.materials.size(), scene.textures.size(), scene.bytes);
+                scene.draws.size(), scene.materials.size(), scene.lightmaps.size(),
+                scene.textures.size(), scene.bytes);
     std::printf("instances: %d placed, %d missing mesh; meshes %d loaded, %d failed; "
                 "sections %d (%d drawn, %d no material)\n",
                 stats.instances, stats.instances_missing, stats.meshes_loaded,
@@ -1167,13 +1371,20 @@ int main(int argc, char** argv) {
                 stats.materials_unique ? 100.0 * stats.materials_resolved / stats.materials_unique
                                        : 0.0,
                 stats.texture_files_missing);
+    size_t lightmapped_draws = 0;
+    for (const SceneDraw& d : scene.draws)
+        if (d.lightmap >= 0) ++lightmapped_draws;
+    std::printf("lightmaps: %zu table entries, %d/%d components bound, %zu/%zu draws lit; "
+                "%d unlit components\n",
+                scene.lightmaps.size(), stats.lightmapped_components,
+                stats.lightmapped_components + stats.lightmap_components_missing,
+                lightmapped_draws, scene.draws.size(), stats.lightmap_components_missing);
     for (const auto& kv : material_cache) {
         const MaterialInfo& info = kv.second;
         if (info.unresolved)
             std::printf("  unresolved material %-42s %s\n", info.name.c_str(),
                         info.rule.c_str());
-        else if (!info.texture_name.empty() &&
-                 !file_exists(opt.textures + "/" + info.texture_name + ".vtex"))
+        else if (!info.texture_name.empty() && texture_path(opt, info.texture_name).empty())
             std::printf("  missing texture     %-42s -> %s\n", info.name.c_str(),
                         info.texture_name.c_str());
     }

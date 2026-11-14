@@ -73,34 +73,43 @@ arena one at a time and the `TextureData` is released.
 
 ## Shaders
 
-`shaders/tex_v.cg` (vertex) and `shaders/tex_f.cg` (fragment) are the level pass.
-The vertex program takes `aPosition` (F32x3), `aTexcoord` (F16x2) and a
-`wvp` F32x4x4, and writes `vPosition`, `vTexcoord` and `vColor` (white).
-`tex_vc_v.cg` is the optional vertex-colour variant (aColor, U8Nx4, 40-byte
-vertex); the converted level has no colour stream, so it is registered but not
-drawn. The fragment program samples `tex`, multiplies by `uTint` and the
-interpolated colour, discards fragments with alpha below 0.5, and returns the
-result. No lighting, no fog.
+`shaders/tex_v.cg` (vertex) and `shaders/tex_f.cg` (fragment) are the unlit
+pass, used by the clear quad, the debug overlay and Alice. `shaders/tex_lit_v.cg`
+and `tex_lit_f.cg` are the level pass: the vertex program takes `aPosition`
+(F32x3), `aTexcoord` (F16x2), `aLightmap` (F16x2, the baked atlas UV) and a
+`wvp` F32x4x4, and writes the two UV sets. The fragment program samples the
+diffuse texture and the cooked lightmap (`texLm`, the FLightMap2D
+NormalizedAverageColor channel), multiplies the diffuse by
+`lightmap.rgb * uLmTint.rgb` with a 0.12 ambient floor, and applies the 0.5
+alpha test. `uLmTint` is the cooked ScaleVector times 2.0 exposure. An unlit
+draw binds the 8x8 white texel at the second sampler (factor 1). There is still
+no fog and no dynamic light. `tex_vc_v.cg` is the optional vertex-colour
+variant; the converted level has no colour stream, so it is registered but not
+drawn.
 
-Compilation: `psp2cgc` is not installed on the build machine. The three GXP
-images are compiled offline, once, with the firmware's own Cg compiler
+Compilation: `psp2cgc` is not installed on the build machine. The GXP images
+are compiled offline, once, with the firmware's own Cg compiler
 (`SceShaccCg`, SDK 3.0.0, shacc r13225) through VitaShaRK by the small Vita tool
 in `shaders/tool/` (see `shaders/README.md`). The GXPs are packaged in the VPK
 under `shaders/` and loaded from `app0:shaders` (fallback
 `ux0:data/amr/shaders`). Start-up verifies each program with
-`sceGxmProgramCheck`, logs its size and that the fragment program uses discard:
+`sceGxmProgramCheck`, logs its size and whether the fragment program uses
+discard:
 
     render: shader tex_v      360 B, discard no
     render: shader tex_f      428 B, discard yes
+    render: shader tex_lit_v  396 B, discard no
+    render: shader tex_lit_f  520 B, discard yes
     render: shader tex_vc_v   384 B, discard no
 
-Two patched fragment programs are made from `tex_f`: blending disabled (opaque
-and masked) and source-alpha blending (translucent). The alpha test is inside
-the program, so masked materials cut out in both.
+The fragment programs are patched into blend variants at start-up: blending
+disabled (opaque and masked), source-alpha (translucent), `ONE/ONE` (additive)
+and `DST_COLOR/ZERO` (modulate). The alpha test is inside the program, so
+masked materials cut out in every variant.
 
 Default uniforms are reserved per draw with
 `sceGxmReserveVertexDefaultUniformBuffer` / `...Fragment...`; the WVP matrix and
-the 4-float tint are written into those buffers. A persistent CPU uniform buffer
+the 4-float tints are written into those buffers. A persistent CPU uniform buffer
 is not used (GXM's `sceGxmSet*UniformBuffer` is for shader uniform buffers, not
 the default block).
 
@@ -112,11 +121,13 @@ the **base mip** is uploaded. GXM linear layout is used: DXT1 -> `UBC1`, DXT5 ->
 `U8U8U8U8_BGRA`, `B8G8R8A8` -> `U8U8U8U8_ARGB`), G8 -> `L8`. Linear layout needs
 no twiddle pass and accepts the 1024x512/512x128 sizes; swizzled GXM layout
 requires power-of-two dimensions and is not used. Min/mag filters are linear,
-mip filter disabled, U/V address mode repeat. The level's 56 used textures are
-4,202,496 B of base levels (43 DXT1, 13 DXT5; no RGBA8 in this level).
+mip filter disabled, U/V address mode repeat. The level's 61 used textures are
+4,595,712 B of base levels (43 DXT1, 13 DXT5, plus the lightmap pages and the
+G8 `Noise_Clouds_A` beam mask). The 56 old diffuse textures were 4,202,496 B;
+the four lightmap pages and the beam mask add 393,216 B.
 
 Mipmaps are not uploaded: GXM's linear mip chain layout differs from the
-container's level padding, and the base level is enough for the M3 check. The
+container's level padding, and the base level is enough for this check. The
 cost is aliasing at distance; a later step can repack the chain or use swizzled
 power-of-two textures.
 
@@ -147,19 +158,25 @@ w=1000), 100 units right maps to x=0.0981, 100 units up to y=0.1732.
 ## Draw list
 
 Each `.vsc` draw is one `sceGxmDraw` with a 16-bit index range and a vertex
-stream based at `first_vertex`. The whole 2.56 MB vertex blob and 0.65 MB index
-blob are uploaded once. Opaque and masked draws run first, translucent last
-(depth write off, source-alpha blending). Material state:
+stream based at `first_vertex`. The whole 2.55 MB vertex blob and 0.65 MB index
+blob are uploaded once. The level is drawn in one lit pass per material: the
+fragment program samples the diffuse texture and the cooked lightmap at the
+baked second UV, then multiplies. Draws without a lightmap bind the white texel.
+Opaque and masked draws write depth; translucent, additive and modulate draws
+run after them, sorted back to front by draw centroid distance, with depth
+write off. Material state:
 
 * two-sided flag: cull none; single-sided: `CULL_CCW` (the converter's triangle
   order is clockwise seen from the normal side, so CCW culling drops back faces);
 * masked: alpha test in the fragment program;
-* translucent: blend variant, depth write disabled;
-* `texture_index < 0`: 8x8 white texture with tint 0.55 (the five unresolved
-  materials draw flat grey).
+* translucent: source-alpha blend, depth write disabled;
+* additive: `ONE/ONE` blend with a 0.12 tint (the window rain shafts);
+* modulate: `DST_COLOR/ZERO` blend;
+* `texture_index < 0`: 8x8 white texture with tint 0.18 (the two remaining
+  unresolved materials without a texture are skipped at conversion).
 
 Draws are sorted by texture in the file, so texture changes are minimal. The
-clear pass is a full-screen quad with the same shader pair, white texture and
+clear pass is a full-screen quad with the unlit shader pair, white texture and
 the sky tint, drawn with depth test ALWAYS and depth write enabled at z=1; it
 also initialises the depth buffer to 1.0.
 
@@ -278,9 +295,28 @@ uint16 indices (47,454 B) are static. The four sections are drawn with the
 level's `tex_v`/`tex_f` pair, cull none, alpha test for the three masked
 materials, source-alpha blending for `AliceW_FakeEyeShadow`; the unlit shader
 ignores normals. Cost in the final run: skinning (AnimTree pose + transform +
-upload) 3.37 / 3.41 / 3.70 ms min/median/p99. No GPU skinning: 104 bone
+upload) 3.42 / 3.56 / 4.27 ms min/median/p99. No GPU skinning: 104 bone
 matrices would not fit the default uniform block, and a palette texture was not
 needed.
+
+### Outfit: skirt, bow and ribbon
+
+`alice.vsk` is only the `Mesh` component (`SK_AliceW`). The pawn's other cloth
+components are separate meshes with their own skeletons and AnimTrees
+(`AliceSkirt`/`AliceW_Skirt`, `AliceBow`/`AliceW_Bow`,
+`AliceRibbon`/`AliceW_Ribbon`; `AliceEar` has no mesh and the hair
+`Template=None`). `amr_skel` also writes `alice_skirt.vsk` (37 bones, 449
+vertices, 734 triangles), `alice_bow.vsk` (16/248/368) and `alice_ribbon.vsk`
+(19/342/546) plus their material textures (`AliceW_Skirt_DMA`, shared
+`AliceW_Cloth_DM`). The meshes are authored in the body's bind space (skirt
+z 44.5..108.5, bow 101..116, ribbon 70..115), so the game loop binds every
+outfit bone to the nearest body bone in the bind pose and skins it with the
+body's live `component_bones()` pose:
+`palette = actor * body_anim * inverse(body_bind)`. No cloth simulation is run;
+the skirt follows the pelvis/legs rigidly. The three pieces are uploaded as
+three extra 24-byte vertex streams (1,039 vertices, 4,944 indices) in one
+`amr_alice_parts` block and drawn with the unlit character shader. The apron is
+the `AliceW_Cloth_DM` section of `SK_AliceW`, not a separate mesh.
 
 ### Camera
 
@@ -314,27 +350,28 @@ wait) and the scene submit (`draw_frame`, GXM recording + display-queue add).
 Every 300 frames it logs the window's min/median/p99 for each, plus the whole
 frame; the final line repeats them over the run:
 
-    game frames 1..300: tick ms 2.89/3.08/4.68 skin 3.37/3.40/3.46
-      submit 2.59/10.00/17.63 gpu wait 0.00/0.01/0.02
-      frame 9.17/16.66/24.99 (min/median/p99), 60.0 fps
+    game frames 1..300: tick ms 2.89/3.17/6.60 skin 3.78/3.83/4.73
+      submit 1.00/9.56/17.12 gpu wait 0.00/0.01/0.02
+      frame 8.19/16.65/25.00 (min/median/p99), 60.1 fps
 
 The submit figure includes the vsync-paced display queue: Vita3K reports a
-16.6 ms median frame (60 fps) with a 3.4 ms tick and 3.4 ms skin. The 30 fps
-target is met with roughly half the frame left; this is not a console figure.
-The renderer draws the clear quad, 66 level draws and 4 Alice sections (71
-draw calls, 108,995 level triangles + 7,909 character triangles).
+16.65 ms median frame (60 fps) with a 3.2 ms tick, 3.8 ms skin and 108,897 level
+triangles + 7,909 character triangles. The lit pass is one draw per material
+(70 level draws) plus 4 body sections and 3 outfit sections, so 78 draw calls
+per frame. The 30 fps target is met with about half the frame free; this is not
+a console figure.
 
 ### Reproducible run and checks
 
 `tools/vita3k_run.py build/vita/amr_vita.vpk` with the route run file in
-`amr-data/vita-stage/data/amr/run.cfg` (Vita3K run `20261114T091347`, 23.1 s):
+`amr-data/vita-stage/data/amr/run.cfg` (Vita3K run `20261114T104636`, 22.2 s):
 
-* 900 frames, 60.0 fps median frame, tick 2.89/3.07/3.72 ms, skin
-  3.36/3.39/3.47 ms, submit 1.63/10.04/18.45 ms, GPU wait 0.00/0.01/0.01 ms.
-* Alice pose source animtree 900/900; 0 camera pulls; 0 pad errors.
+* 900 frames, 60.1 fps median frame, tick 2.84/3.07/3.95 ms, skin
+  3.77/3.83/4.38 ms, submit 1.00/9.65/17.88 ms, GPU wait 0.00/0.01/0.02 ms.
+* Alice pose source animtree 900/900; 3 outfit pieces (1,039 vertices); 0
+  camera pulls; 0 pad errors.
 * final pawn loc (35798.38, 1584.69, 116783.00), rot (0, -18944, 0); the host
-  `amr_world --route chapter1_first_event --ticks 80` and the host probe
-  `amr_game_probe --route chapter1_first_event --ticks 80` report the same.
+  `amr_world --route chapter1_first_event --ticks 80` reports the same.
 * Kismet: 1 touch firing, 22 event activations, 43 op activations; 0 script
   error groups.
 
@@ -367,23 +404,23 @@ the emulator):
 
 ## Limits
 
-* No lightmaps, fog or lighting: every texture is drawn unlit. The six lightmaps
-  and `uv_lm` are in the scene file but not used yet.
+* Static mesh lightmaps are applied (242 of 249 components, 60 of 70 draws); the
+  BSP stays unlit because its per-surface atlas rectangle is not recovered. The
+  `DirectionalMaxComponent` channel is carried but not sampled; the pass uses
+  the normalized light colour only. No fog.
 * Base mip only; linear (non-swizzled) textures; no MSAA.
 * The debug overlay is drawn but was not visible in the Vita3K window capture;
   frame times are logged instead.
-* Translucent draws are ordered last but not sorted back-to-front.
-* The five unresolved materials and `LightBeam_Window_Rain_Mat_INST` draw with a
-  flat grey/white texture.
+* Translucent, additive and modulate draws are sorted back to front by centroid;
+  very large coplanar surfaces can still order incorrectly.
 * Game mode's follow camera is the preset's close over-the-shoulder boom: at
   160 units the 1.62 m character does not fit the 43.6 degree vertical frame, so
   the view shows head-to-hips and the lower body is cropped. There is no
   shoulder switch or camera fade when the boom is pulled in.
-* Alice has no shadow, lightmap or lighting (the level pass is unlit and her
-  normals are not read), no mipmaps on her textures, and no separate skirt,
-  bow, ribbon, ear or hair meshes: `alice.vsk` is the `Mesh` component's
-  `SK_AliceW` only. `AliceW_FakeEyeShadow` is untextured (flat grey,
-  translucent).
+* Alice has no shadow or dynamic lighting (the level pass is unlit for her), no
+  mipmaps on her textures, and the cloth pieces are rigidly attached to the
+  nearest body bone rather than simulated. The long hair strands are still
+  absent (`AliceHairComponent.Template=None` at cook).
 * The camera trace uses the pawn's walking collision world, not every streamed
   sublevel: streamed furniture overlaps the hallway and put phantom walls inside
   the pawn in the trace world.

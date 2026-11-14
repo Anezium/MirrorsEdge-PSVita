@@ -36,6 +36,8 @@ enum class MaterialBlend : uint8_t {
     Opaque = 0,
     Masked = 1,
     Translucent = 2,
+    Additive = 3,
+    Modulate = 4,
 };
 
 const char* material_blend_name(MaterialBlend b);

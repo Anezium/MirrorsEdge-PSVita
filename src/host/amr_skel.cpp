@@ -623,7 +623,9 @@ bool write_vita_mesh(const SkelMesh& mesh, const std::vector<MaterialView>& mate
     for (const SkelBone& b : mesh.bones) bone_names.push_back(add_string(b.name));
     for (const MaterialView& m : materials) {
         material_names.push_back(add_string(m.info.name));
-        texture_names.push_back(m.image >= 0 ? add_string(m.info.texture_name) : 0xFFFFFFFFu);
+        texture_names.push_back(m.info.texture_name.empty()
+                                    ? 0xFFFFFFFFu
+                                    : add_string(m.info.texture_name));
     }
     // Header, 112 bytes.
     const uint32_t header_size = 112;
@@ -1260,6 +1262,56 @@ int main(int argc, char** argv) {
                 else if (q.name == "AliceW_Run")
                     write_vita_anim(mesh, *set, q, opt.vita + "/alice_run.van", &err);
             }
+        }
+
+        // The pawn's other outfit meshes are separate ClothComponents with
+        // their own skeletons and AnimTrees (docs/SKELETAL.md "Outfit"). They
+        // are authored in the body's bind space, so the Vita game loop rigidly
+        // attaches each of their bones to the nearest body bone and skins them
+        // with the body's live pose. No .van is needed for them.
+        const struct {
+            const char* component;
+            const char* file;
+        } outfits[] = {
+            {"AliceGame.Default__AlicePawn.AliceSkirt", "alice_skirt.vsk"},
+            {"AliceGame.Default__AlicePawn.AliceBow", "alice_bow.vsk"},
+            {"AliceGame.Default__AlicePawn.AliceRibbon", "alice_ribbon.vsk"},
+        };
+        for (const auto& outfit : outfits) {
+            Object* component = lk.find(outfit.component);
+            Object* outfit_mesh_object =
+                component ? prop_object(component, "SkeletalMesh") : nullptr;
+            if (!outfit_mesh_object) {
+                std::printf("outfit %s: no SkeletalMesh\n", outfit.component);
+                continue;
+            }
+            SkelMesh outfit_mesh;
+            std::string outfit_error;
+            if (!load_skeletal_mesh(lk, outfit_mesh_object, &outfit_mesh, &outfit_error)) {
+                std::printf("outfit %s: %s\n", outfit.component, outfit_error.c_str());
+                continue;
+            }
+            std::vector<MaterialView> outfit_materials;
+            for (Object* m : outfit_mesh.materials) {
+                MaterialView mv;
+                mv.object = m;
+                if (m) {
+                    auto it = material_cache.find(m);
+                    if (it == material_cache.end())
+                        it = material_cache.emplace(m, resolve_material(lk, m)).first;
+                    mv.info = it->second;
+                }
+                mv.masked = mv.info.blend == MaterialBlend::Masked;
+                mv.translucent = mv.info.blend == MaterialBlend::Translucent;
+                outfit_materials.push_back(std::move(mv));
+            }
+            const std::string path = opt.vita + "/" + outfit.file;
+            if (!write_vita_mesh(outfit_mesh, outfit_materials, path, &outfit_error))
+                std::printf("outfit %s: %s\n", outfit.file, outfit_error.c_str());
+            else
+                std::printf("outfit %s: %zu bones, %zu vertices, %zu triangles, %zu sections\n",
+                            outfit.file, outfit_mesh.bones.size(), outfit_mesh.vertices.size(),
+                            outfit_mesh.indices.size() / 3, outfit_mesh.sections.size());
         }
     }
     std::printf("anim decode failures %d\n", anim_failures);

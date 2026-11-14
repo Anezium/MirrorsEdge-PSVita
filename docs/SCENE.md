@@ -129,8 +129,13 @@ of the instance chain:
    normal/specular/mask/opacity/emissive/tint/height/cube/falloff/detail.
 
 Flags come from the whole chain: `TwoSided`, `bIsMasked`, and `BlendMode`
-(0 opaque, 1 masked, 2+ translucent). `PolyFlags & 0x100` adds two-sided for
-BSP surfaces.
+(0 opaque, 1 masked, 2 translucent, 3 additive, 4 modulate, 5 soft-masked,
+6 alpha-composite). The object's `BlendMode` enum is cooked as a byte; the
+values above are the order of `Engine.Material.EBlendMode`. `PolyFlags & 0x100`
+adds two-sided for BSP surfaces. Additive and modulate are carried to the Vita
+so the window rain shafts are added rather than drawn as an opaque sheet; a
+material whose only colour texture is the G8 `Noise_Clouds_A` mask is treated as
+additive (its real opacity chain is not represented by the diffuse picker).
 
 Measured use: 286 of 294 placed mesh sections (97.3%), 115 of 142 BSP node
 draws (81.0%) and 315 of 393 BSP triangles (80.2%) resolve a texture that has a
@@ -141,28 +146,68 @@ unresolved are `DefaultMaterial` (BSP surfaces without a material),
 `KidsDrawings_Mat -> Kids_Drawings_DM`; the latter is what restores the eight
 children's drawings visible in the hallway. One more material,
 `LightBeam_Window_Rain_Mat_INST`, resolves to `Noise_Clouds_A`, which lives in
-`AliceGame` and is not part of the 194 level textures converted by
-`amr_textures`; the scene draws it with the default material and counts it.
+`AliceGame`; `amr_meshes --alice-textures` accepts it from the character
+texture folder and adds it to the scene's texture table.
+
+## Lightmaps
+
+`LightMapTexture2D` exports in this cook come in three directional pairs:
+`DirectionalMaxComponent0_2`/`NormalizedAverageColor0_2`,
+`_25` and `_100`. The suffix is the lightmap page. Their pixels are the cooked
+directional lightmap: `NormalizedAverageColor` is the normalized light colour
+(warm where lit, blue where shadowed) and `DirectionalMaxComponent` stores the
+three directionality values (decoded as `rgb * 2 - 1`; average length 1.07 for
+`_25`). `amr_textures` already converts all six to `.vtex`.
+
+A `StaticMeshComponent` carries the binding in its cooked native tail:
+`LODData[0]` has two empty object arrays (shadow maps and shadow vertex
+buffers), an inline `FLightMap` with type 2 (2D), its `LightGuids`, then the
+`FLightMap2D`: three `{texture ref, scale vector}` slots (NormalizedAverageColor,
+DirectionalMaxComponent, empty), a `CoordinateScale` pair, a `CoordinateBias`
+pair and one byte. `read_static_mesh_component_lightmap` in `src/core/mesh.cpp`
+decodes it. Of the 249 placed components, 242 bind a lightmap pair; the other
+seven have no cooked lightmap (the three collection components whose native tail
+uses a different layout are counted here).
+
+The engine's vertex factory transforms the mesh's second UV set as
+`lightmap_uv = uv2 * CoordinateScale + CoordinateBias` and samples the
+NormalizedAverageColor channel; the scale vector is applied to the sample. This
+is the public UE3 directional-lightmap contract (the two textures and their
+ScaleVectors are what the cooked `FLightMap2D` stores; UE Viewer and UDK
+material documentation describe the same). The Vita pass bakes the affine
+transform into the scene vertex's second UV and multiplies the diffuse sample by
+`lightmap.rgb * ScaleVector * exposure`, with a small ambient floor. The
+`DirectionalMaxComponent` texture and its scale vector are carried in the scene
+lightmap table for a later normal-modulated pass; the current pass does not read
+the normal, because the renderer has an unlit vertex stream.
+
+The BSP (`Model_17`) remains unlit in this pass: its 68 surfaces store a
+lightmap page index and world-space lightmap vectors but not the per-surface
+atlas rectangle the cooked renderer would have; the six surfaces per room are
+still drawn with the diffuse texture. The static meshes are the lit surfaces in
+the hallway (98% of the placed sections).
 
 ## Scene file
 
 `amr_meshes` writes `../amr-data/vita-scene/Chapter1_L1.vsc`, little-endian,
 96-byte header. Positions and UVs/tangents are already in world space; the
-draw list is sorted by texture so the Vita only binds a new texture and material
-state between draws.
+lightmap affine transform is baked into each vertex's second UV; the draw list
+is sorted by texture so the Vita only binds a new texture and material state
+between draws.
 
-Header: `"VSC1"`, u16 version 1, u16 header size 96, u32 flags
-(1 = 16-bit local indices, 2 = Z up, 4 = baked world transforms), then u32
-`vertex_count`, `index_count`, `draw_count`, `material_count`, `texture_count`,
-float `bounds_min[3]`, `bounds_max[3]`, u32 offsets for vertices, indices,
-draws, materials, textures and strings, u32 string bytes, 16 reserved bytes
-(the header is 96 bytes).
+Header: `"VSC1"`, u16 version 2, u16 header size 96, u32 flags (1 = 16-bit local
+indices, 2 = Z up, 4 = baked world transforms), then u32 `vertex_count`,
+`index_count`, `draw_count`, `material_count`, `texture_count`, float
+`bounds_min[3]`, `bounds_max[3]`, u32 offsets for vertices, indices, draws,
+materials, textures and strings, u32 string bytes, u32 `lightmap_count`, u32
+`off_lightmaps`, one reserved u32. Version 1 files remain readable: their
+reserved words are ignored and draws have no lightmap.
 
 Vertex, 24 bytes: `float pos[3]` (world units), `half uv[2]` (diffuse),
 `uint8 normal[4]` (x, y, z, 0; decode with `b/127.5 - 1`, then normalise),
-`half uv_lm[2]` (second UV set / lightmap candidate; 0 for BSP without lightmap
-vectors). Local mesh vertices are transformed by the instance matrix and
-component `Scale3D` at conversion time.
+`half uv_lm[2]` (second UV set, already `uv2 * CoordinateScale +
+CoordinateBias` when the component has a lightmap). Local mesh vertices are
+transformed by the instance matrix and component `Scale3D` at conversion time.
 
 Index: u16, **local to the draw's `first_vertex`**. A draw's global vertex is
 `first_vertex + index`. Chunks are cut at 65,535 vertices, so no 32-bit indices
@@ -170,21 +215,29 @@ are needed.
 
 Draw, 32 bytes: `first_index`, `index_count`, `first_vertex`, `vertex_count`,
 `material_index` (i32, -1 = none), `flags` (low bit: 0 static mesh, 1 BSP),
-two reserved u32.
+`lightmap_index` (i32, -1 = unlit), one reserved u32.
 
 Material, 24 bytes: `texture_index` (i32, -1 = none), `flags` (1 two-sided,
-2 masked, 4 translucent), `name_offset` into the string blob, 12 reserved
-bytes. Texture table: one u32 string offset per entry; the string is
-`<Name>.vtex`, resolved under `../amr-data/vita-textures/`.
+2 masked, 4 translucent, 8 additive, 16 modulate), `name_offset` into the
+string blob, 12 reserved bytes. Texture table: one u32 string offset per entry;
+the string is `<Name>.vtex`, resolved under `../amr-data/vita-textures/`.
+Lightmap colour (and optional directional) textures are entries in the same
+table.
 
-Measured output: 106,610 vertices, 326,985 indices, 108,995 triangles, 66
-draws, 66 materials, 56 texture files, 3,219,476 bytes (2.44 MB of vertices,
-0.62 MB of indices). Source: 82 meshes / 249 instances (108,602 triangles) and
-393 BSP triangles. Baking the instance transforms costs about 2.5 MB more than
-sharing mesh vertex buffers but cuts the draw list to one chunk per
-(texture, flags): 66 draws instead of ~300 per-section draws, and removes a
-per-draw matrix upload on the Vita. The level is static, so instance sharing has
-no benefit here; the trade-off is recorded for a future dynamic object path.
+Lightmap, 56 bytes: `texture_index` (NormalizedAverageColor, i32), directional
+`texture_index` (i32, -1 = none), `color_scale[3]` and `directional_scale[3]`
+(float, the cooked ScaleVectors), `uv_scale[2]`, `uv_bias[2]` (the cooked
+affine, kept for the record; already baked into `uv_lm`), `flags` (1 =
+directional pair), `name_offset`. The draw's `lightmap_index` selects one.
+
+Measured output: 106,610 vertices, 326,985 indices, 108,995 triangles, 73
+draws, 73 materials, 2 lightmap entries, 61 textures (56 diffuse + 5 lightmap
+pages/masks), 3,225,683 bytes. The lightmap merge keeps one draw per
+(material, texture, blend, lightmap page) because the affine transform is baked
+into the vertices, so 242 components with 242 distinct bindings collapse to two
+lightmap table entries and 73 draws instead of one draw per component. BSP
+draws remain unlit. Source: 82 meshes / 249 instances (108,602 triangles) and
+393 BSP triangles.
 
 ## Visual check
 
@@ -231,15 +284,20 @@ renderer consumes the scene file and the `.vtex` containers.
 
 ## Limits
 
-* Static geometry only; skeletal meshes, particles, decals, fog and lightmaps
-  are not converted (skeletal meshes are a separate subsystem).
-* Six `LightMapTexture2D` are available but the scene does not yet select a
-  lightmap per surface; `uv_lm` is carried for that step. The preview uses one
-  directional light and ambient.
+* Static geometry only; skeletal meshes, particles, decals and fog are not
+  converted (skeletal meshes are a separate subsystem).
+* Static mesh lightmaps are applied; BSP lightmaps are not. The six
+  `LightMapTexture2D` are selected per component from its cooked `FLightMap2D`
+  binding and the affine transform is baked into `uv_lm`. The BSP surfaces have
+  a lightmap page index but the per-surface atlas rectangle is not recovered, so
+  the 393 BSP triangles stay unlit.
+* The directional lightmap's normal-modulated channel
+  (`DirectionalMaxComponent` and its ScaleVector) is carried but not sampled; the
+  pass multiplies by the NormalizedAverageColor channel only. The scene preview
+  and the Vita pass use the same multiply, with a small ambient floor.
 * The three unresolved materials above are drawn with a flat default material;
-  the light-beam material's texture is in `AliceGame`, outside the 194 level
-  textures. `LightBeam_Window_Rain_Mat_INST` is rendered untextured and
-  translucent.
+  the light-beam material's texture is now staged from `AliceGame` and the shaft
+  is additive.
 * BSP texture/lightmap basis indices are empirical (the editor vectors are
   cooked away); the UV formula was checked visually, not against a renderer.
 * `amr_meshes` loads both level packages whole (about 1 s and 3.2 MB of scene

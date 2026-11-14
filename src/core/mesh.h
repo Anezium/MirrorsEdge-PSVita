@@ -84,6 +84,29 @@ bool read_static_mesh_lod0(const uint8_t* data, size_t size, size_t pos, Package
                            Linker* lk, RenderMesh* out, std::string* error);
 bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* error);
 
+// One StaticMeshComponent's cooked lightmap binding. The component's native
+// tail holds LODData[0] with an inline FLightMap2D: three (texture, scale
+// vector) slots and a CoordinateBias/CoordinateScale pair. In this cook the
+// first slot names NormalizedAverageColor (the light colour, normalized) and
+// the second DirectionalMaxComponent (three directionality values); the third
+// is empty. The UV transform used by the engine is `uv_lm * scale + bias`.
+struct LightMapBinding {
+    Object* color = nullptr;        // NormalizedAverageColor0_*
+    Object* directional = nullptr;  // DirectionalMaxComponent0_*
+    float color_scale[3] = {1, 1, 1};
+    float directional_scale[3] = {1, 1, 1};
+    float uv_scale[2] = {1, 1};
+    float uv_bias[2] = {0, 0};
+    bool two_textures = false;
+    bool valid = false;
+};
+
+// Reads the binding from one StaticMeshComponent export body. The package must
+// be whole (the native tail is cooked data). Components without precomputed
+// lighting return false and leave *out invalid.
+bool read_static_mesh_component_lightmap(Linker& lk, Object* component, LightMapBinding* out,
+                                         std::string* error);
+
 struct BspDraw {
     Object* material = nullptr;
     uint32_t poly_flags = 0;
