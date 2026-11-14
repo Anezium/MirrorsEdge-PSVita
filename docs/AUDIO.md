@@ -156,13 +156,14 @@ small name -> volume table and start every class at 1.0; the engine's
 |---|---:|---:|
 | `Engine.Actor.PlaySound` native calls | 0 | 0 |
 | `Engine.AudioComponent.Play` native calls | 0 | 0 |
-| Kismet `SeqAct_PlaySound` activations | 1 | 1 |
+| Kismet `SeqAct_PlaySound` activations, current HEAD | 0 | 0 |
+| Kismet `SeqAct_PlaySound` activations, 06:39 host-n log | 1 | 1 |
 | Kismet `SeqAct_PlayMusicTrack` activations | 0 | 0 |
 | Kismet `SeqAct_Speak` activations | 0 | 0 |
 | Kismet `SeqAct_SetSoundMode` activations | 1 | 1 |
 | Ambient actors auto-playing a cue | 7 (game behaviour) | 7 |
 
-The single `SeqAct_PlaySound` is
+The one PlaySound request in the 06:39 `build/host-n` log is
 `Chapter1_L1_Sound_01 ... Main_Sequence.SeqAct_PlaySound_0` at frame 3. Its
 `PlaySound` is `SFX_London_L1.sfx_london_l1_architects01_Cue`,
 `VolumeMultiplier=0.8`, `PitchMultiplier=1`; the cue is an
@@ -170,9 +171,18 @@ The single `SeqAct_PlaySound` is
 `sfx_london_l1_architects02`. The `SeqAct_SetSoundMode` at frame 2 targets
 `SoundClassesAndModes.Default`.
 
+The current HEAD build (09:50) reports 0 PlaySound activations because its
+Matinee run prints 35 interps with **0 event activations**, where the 06:39
+build fired `SeqAct_Interp_9`'s `Sound_Violinist` event at frame 3. The event
+and the `SeqAct_PlaySound_0` link are still in the level's InterpData; the
+regression is in the Matinee event-track handling committed after 06:39 and
+is outside this brief's files. The audio model already has the cue; whichever
+Matinee build wins must keep firing it.
+
 The zero native counts are real, not a sampling accident: neither
 `Engine.Actor.PlaySound` nor `Engine.AudioComponent.Play` is registered in
-`src/core/natives_engine.cpp`, and no script in the 900-tick run reaches them.
+`src/core/natives_engine.cpp`, and no script in the 900-tick run reaches them
+(the one Kismet request in the older build also stops at "not simulated").
 The Kismet action is activated and logged as "not simulated", then completes
 at once; the ambient actors' `PostBeginPlay` path never creates an
 `AudioComponent`. A future audio runtime has to turn these three data-side
