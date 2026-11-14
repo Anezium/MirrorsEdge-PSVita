@@ -14,6 +14,7 @@
 namespace amr {
 
 struct Object;
+class LocalPlayer;
 class Vm;
 class World;
 
@@ -23,6 +24,9 @@ struct GameStartup {
     Object* player_controller = nullptr;
     Object* pawn = nullptr;
     Object* player_start = nullptr;  // the PlayerStart RestartPlayer used
+    Object* local_player = nullptr;  // Engine.LocalPlayer, PlayerController.Player
+    Object* player_input = nullptr;  // Engine.PlayerController.PlayerInput
+    Object* player_camera = nullptr; // Engine.PlayerController.PlayerCamera
     std::string options;             // URL options given to InitGame/Login
     std::string error;               // last ErrorMessage an event returned
     std::vector<std::string> steps;  // "GameInfo: spawned X", in order
@@ -30,8 +34,11 @@ struct GameStartup {
 
 // Runs the game part of UGameEngine::LoadMap on an adopted level. The level
 // actors must exist; `World::begin_play` is called here, after InitGame, as the
-// engine does. A missing event is not an error; script errors are counted in
-// World::event_errors().
-GameStartup start_game(World& world, Vm& vm, const std::string& options = "?Name=Player");
+// engine does. When `local_player` is given it is created between Login and
+// PostLogin (the engine's local-player spawn owns that window), so the camera
+// exists before RestartPlayer asks for it. A missing event is not an error;
+// script errors are counted in World::event_errors().
+GameStartup start_game(World& world, Vm& vm, const std::string& options = "?Name=Player",
+                       LocalPlayer* local_player = nullptr);
 
 }  // namespace amr

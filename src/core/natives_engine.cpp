@@ -505,14 +505,9 @@ void n_ConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_str(r, "");
 }
 
-// AActor::GetALocalPlayerController (SUB_8258BDB8): the game engine's local
-// player controller.
-void n_GetALocalPlayerController(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    vm.finish(f);
-    log_once(vm, "Engine.Actor.GetALocalPlayerController",
-             "this runtime has no local player; returning None");
-    if (r) put_object(r, nullptr);
-}
+// AActor::GetALocalPlayerController (SUB_8258BDB8) is implemented with the
+// local player, after the iterator section: it returns the first controller
+// whose Player is set.
 
 // --- iterators -------------------------------------------------------------
 // AllActors / DynamicActors (SUB_826A8768 / SUB_826A8A00): a foreach over the
@@ -1379,21 +1374,234 @@ void n_TouchingActors(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.iterate(f, []() { return false; });
 }
 
-// AActor::LocalPlayerControllers (SUB_826AB3C0): PlayerControllers whose
-// player is local. This runtime has no game viewport or player, so the loop
-// yields nothing, but it still runs the compiled loop skeleton.
-void n_LocalPlayerControllers(Vm& vm, Frame& f, Object*, uint8_t*) {
-    (void)W(vm, f);
-    (void)vm.get_object(f);  // BaseClass
+// AActor::LocalPlayerControllers (SUB_826AB3C0): a foreach over the local
+// players' PlayerControllers. This runtime has one local player (player.h);
+// the actor list is searched for controllers whose `Player` is set, which is
+// the same set a single-viewport listen server has.
+void n_LocalPlayerControllers(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* base_obj = vm.get_object(f);
     uint8_t temp[sizeof(Object*)] = {0};
     Property* out_prop = nullptr;
-    vm.get_ref(f, temp, &out_prop);
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    Object* iface = vm.get_object(f);
     vm.finish(f);
-    log_once(vm, "Engine.Actor.LocalPlayerControllers",
-             "this runtime has no local player; the loop yields no controllers");
-    vm.iterate(f, []() { return false; });
+    (void)self;
+    if (iface) log_once(vm, "Engine.Actor.LocalPlayerControllers",
+                        "interface filtering is not implemented; only BaseClass is checked");
+    World& w = W(vm, f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    Class* pc_class = vm.linker().find_class("Engine.PlayerController");
+    const std::vector<Object*>& list = w.actors();
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        while (next < list.size()) {
+            Object* a = list[next++];
+            if (!a || !w.is_live(a) || !pc_class || !a->is_a(pc_class)) continue;
+            if (base && !a->is_a(base)) continue;
+            if (!get_obj_ref(w, a, "Player")) continue;
+            if (out) std::memcpy(out, &a, sizeof a);
+            return true;
+        }
+        return false;
+    });
 }
 
+// AActor::GetALocalPlayerController (SUB_8258BDB8): the game engine's local
+// player controller, i.e. the first controller whose Player is set.
+void n_GetALocalPlayerController(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Class* pc_class = vm.linker().find_class("Engine.PlayerController");
+    Object* found = nullptr;
+    for (Object* a : w.actors()) {
+        if (!a || !w.is_live(a) || !pc_class || !a->is_a(pc_class)) continue;
+        if (!get_obj_ref(w, a, "Player")) continue;
+        found = a;
+        break;
+    }
+    if (r) put_object(r, found);
+}
+
+// UPlayerController::SetOnlyUseControllerTiltInput (SUB_82576918),
+// SetUseTiltForwardAndBack (SUB_825769B8), SetControllerTiltActive
+// (SUB_82576878), SetControllerTiltDesiredIfAvailable (SUB_825767D8) and
+// IsControllerTiltActive (SUB_82576790): the controller tilt input path of the
+// console gamepad. The Xenon controller has no tilt here; the parameters are
+// read and dropped, and the active flag stays false.
+void n_SetOnlyUseControllerTiltInput(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool active = vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    (void)active;
+    log_once(vm, "Engine.PlayerController.SetOnlyUseControllerTiltInput",
+             "controller tilt is not simulated; the flag is dropped");
+}
+void n_SetUseTiltForwardAndBack(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool active = vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    (void)active;
+    log_once(vm, "Engine.PlayerController.SetUseTiltForwardAndBack",
+             "controller tilt is not simulated; the flag is dropped");
+}
+void n_SetControllerTiltActive(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool active = vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    (void)active;
+    log_once(vm, "Engine.PlayerController.SetControllerTiltActive",
+             "controller tilt is not simulated; the tilt input stays inactive");
+}
+void n_SetControllerTiltDesiredIfAvailable(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool active = vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    (void)active;
+    log_once(vm, "Engine.PlayerController.SetControllerTiltDesiredIfAvailable",
+             "controller tilt is not simulated; the flag is dropped");
+}
+void n_IsControllerTiltActive(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, false);
+}
+
+// AAlicePlayerController Bink video natives: GeneratingBinkVideos
+// (SUB_82AB1680) advances the movie clock each player tick, PlayBinkFile /
+// PauseBinkFile / StopBinkFile drive playback and IsPlayingBinkFile reports the
+// state. Bink is not implemented; no movie plays and the state stays idle.
+void n_GeneratingBinkVideos(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    float dt = vm.get_float(f);
+    vm.finish(f);
+    (void)r;
+    (void)dt;
+    log_once(vm, "AliceGame.AlicePlayerController.GeneratingBinkVideos",
+             "Bink video is not implemented; no movie clock advances");
+}
+void n_PlayBinkFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    std::string file = vm.get_str(f);
+    bool block = vm.get_bool(f);
+    if (!vm.last_parm_given()) block = false;
+    bool sound_only = vm.get_bool(f);
+    if (!vm.last_parm_given()) sound_only = false;
+    vm.finish(f);
+    (void)r;
+    (void)file;
+    (void)block;
+    (void)sound_only;
+    log_once(vm, "AliceGame.AlicePlayerController.PlayBinkFile",
+             "Bink video is not implemented; no movie plays");
+}
+void n_PauseBinkFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    bool paused = vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    (void)paused;
+    log_once(vm, "AliceGame.AlicePlayerController.PauseBinkFile",
+             "Bink video is not implemented; there is no movie to pause");
+}
+void n_StopBinkFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "AliceGame.AlicePlayerController.StopBinkFile",
+             "Bink video is not implemented; there is no movie to stop");
+}
+void n_IsPlayingBinkFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    std::string file = vm.get_str(f);
+    vm.finish(f);
+    (void)file;
+    log_once(vm, "AliceGame.AlicePlayerController.IsPlayingBinkFile",
+             "Bink video is not implemented; no movie is playing");
+    if (r) put_bool(r, false);
+}
+
+// UEngine::GetAudioDevice (SUB_825A8F00): the audio device singleton. There is
+// no audio output here; returning None is what the engine does when no device
+// could be created, and the callers guard it.
+void n_GetAudioDevice(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    log_once(vm, "Engine.Engine.GetAudioDevice",
+             "no audio device exists; returning None");
+    if (r) put_object(r, nullptr);
+}
+
+// APawn::IsDoingASpecialMove / AGamePawn::IsDoingASpecialMove (SUB_82A8EA50):
+// the engine body is a virtual call (slot 1028) that reports whether the
+// current special move is SM_None. SpecialMove is the byte enum; 0 is SM_None.
+void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    const uint8_t move = self ? w.get_byte(self, "SpecialMove") : 0;
+    if (r) put_bool(r, move != 0);
+}
+
+// APawn::SetRemoteViewPitch (SUB_82574B50): the server stores the 8-bit
+// remote view pitch used by the client's view (the recompiled body shifts the
+// int right by 8).
+void n_SetRemoteViewPitch(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    int32_t pitch = vm.get_int(f);
+    vm.finish(f);
+    (void)r;
+    World& w = W(vm, f);
+    if (!self || !w.is_live(self)) return;
+    set_byte(w, self, "RemoteViewPitch", uint8_t((pitch >> 8) & 0xFF));
+}
+
+// APlayerController::IsLocalPlayerController (SUB_824E2570): true when the
+// controller's Player is a local player. The host creates exactly that object
+// (player.h), so the flag follows Player being set.
+void n_IsLocalPlayerController(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    bool local = false;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "Player")) {
+            Object* player = nullptr;
+            if (p->pk == PropKind::Object) std::memcpy(&player, self->props + p->offset, sizeof player);
+            Class* lp = vm.linker().find_class("Engine.LocalPlayer");
+            local = player && (!lp || player->is_a(lp));
+        }
+    }
+    if (r) put_bool(r, local);
+}
+
+// UGFxMovie::ActionScriptVoid (SUB_82A22678): calls an ActionScript function
+// by path. Scaleform is not implemented, so the call is dropped.
+void n_GFxActionScriptVoid(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    std::string path = vm.get_str(f);
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "GFxUI.GFxMovie.ActionScriptVoid",
+             "Scaleform is not implemented; ActionScript calls are dropped");
+    (void)path;
+}
+
+// UCamera::SetViewTarget (SUB_825727C0): stores the actor the camera looks at
+// and, in the engine, starts the view-target blend. No viewport or renderer
+// exists here, so only ViewTarget is kept.
+void n_CameraSetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* target = vm.get_object(f);
+    uint8_t temp[256] = {0};
+    Property* params = nullptr;
+    vm.get_ref(f, temp, &params);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "ViewTarget"))
+            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &target, sizeof target);
+    }
+    log_once(vm, "Engine.Camera.SetViewTarget",
+             "no viewport or camera blend is simulated; ViewTarget is written");
+}
+
+// AAlicePlayerController::DoesAliceGameSupportSecondController
+// (SUB_82AB1268): forwards to a virtual of the controller (slot 1356) that asks
+// the game engine whether a second local player can join. This runtime creates
+// one local player (player.h), so there is no second controller.
+void n_DoesAliceGameSupportSecondController(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    log_once(vm, "AliceGame.AlicePlayerController.DoesAliceGameSupportSecondController",
+             "one local player exists; no second controller is supported");
+    if (r) put_bool(r, false);
+}
 #define NATIVE_CASE(path, fn) {path, fn}
 
 }  // namespace
@@ -1426,14 +1634,32 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.WorldInfo.AllNavigationPoints", n_AllNavigationPoints),
         NATIVE_CASE("Engine.WorldInfo.GetMapName", n_GetMapName),
         NATIVE_CASE("Engine.GameEngine.GetOnlineSubsystem", n_GetOnlineSubsystem),
+        NATIVE_CASE("Engine.Engine.GetAudioDevice", n_GetAudioDevice),
         NATIVE_CASE("Engine.GameInfo.GetNextPlayerID", n_GetNextPlayerID),
         NATIVE_CASE("Engine.Pawn.SetAnchor", n_SetAnchor),
         NATIVE_CASE("Engine.Pawn.ClearPathStep", n_ClearPathStep),
         NATIVE_CASE("Engine.Pawn.SetDesiredRotation", n_SetDesiredRotation),
+        NATIVE_CASE("Engine.Pawn.SetRemoteViewPitch", n_SetRemoteViewPitch),
+        NATIVE_CASE("Engine.Pawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
+        NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
         NATIVE_CASE("Engine.Actor.AllOwnedComponents", n_AllOwnedComponents),
         NATIVE_CASE("Engine.PlayerController.SetViewTarget", n_SetViewTarget),
         NATIVE_CASE("Engine.PlayerController.HasClientLoadedCurrentWorld",
                     n_HasClientLoadedCurrentWorld),
+        NATIVE_CASE("Engine.PlayerController.SetOnlyUseControllerTiltInput",
+                    n_SetOnlyUseControllerTiltInput),
+        NATIVE_CASE("Engine.PlayerController.SetUseTiltForwardAndBack",
+                    n_SetUseTiltForwardAndBack),
+        NATIVE_CASE("Engine.PlayerController.SetControllerTiltActive", n_SetControllerTiltActive),
+        NATIVE_CASE("Engine.PlayerController.SetControllerTiltDesiredIfAvailable",
+                    n_SetControllerTiltDesiredIfAvailable),
+        NATIVE_CASE("Engine.PlayerController.IsControllerTiltActive", n_IsControllerTiltActive),
+        NATIVE_CASE("Engine.PlayerController.IsLocalPlayerController", n_IsLocalPlayerController),
+        NATIVE_CASE("Engine.Controller.IsLocalPlayerController", n_IsLocalPlayerController),
+        NATIVE_CASE("Engine.Camera.SetViewTarget", n_CameraSetViewTarget),
+        NATIVE_CASE("GFxUI.GFxMovie.ActionScriptVoid", n_GFxActionScriptVoid),
+        NATIVE_CASE("AliceGame.AlicePlayerController.DoesAliceGameSupportSecondController",
+                    n_DoesAliceGameSupportSecondController),
         NATIVE_CASE("Engine.UIInteraction.GetDataStoreClient", n_GetDataStoreClient),
         NATIVE_CASE("AliceGame.AliceGameInfo.getAliceGameEngine", n_GetAliceGameEngine),
         NATIVE_CASE("Engine.GameInfo.GetGameEngine", n_GetGameEngine),
@@ -1471,6 +1697,11 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.ClearRenderingThreadParameterMaps",
                     n_ClearRenderingThreadParameterMaps),
         NATIVE_CASE("AliceGame.AlicePlayerController.DLCGetStatus", n_DLCGetStatus),
+        NATIVE_CASE("AliceGame.AlicePlayerController.GeneratingBinkVideos", n_GeneratingBinkVideos),
+        NATIVE_CASE("AliceGame.AlicePlayerController.PlayBinkFile", n_PlayBinkFile),
+        NATIVE_CASE("AliceGame.AlicePlayerController.PauseBinkFile", n_PauseBinkFile),
+        NATIVE_CASE("AliceGame.AlicePlayerController.StopBinkFile", n_StopBinkFile),
+        NATIVE_CASE("AliceGame.AlicePlayerController.IsPlayingBinkFile", n_IsPlayingBinkFile),
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),

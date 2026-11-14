@@ -1,12 +1,44 @@
 #include "world.h"
+#include "kismet.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
+#include "movement.h"
+#include "player.h"
+
 namespace amr {
+namespace {
+
+// Native-only Engine.Level has no linked properties in this runtime, but the
+// cooked script reads the world through `Outer.WorldInfo`, which the compiler
+// emitted as Engine.Actor.WorldInfo (the only WorldInfo property in the
+// packages). Give each level object a buffer large enough for that property and
+// write the adopted WorldInfo there, so `Outer.WorldInfo.TimeDilation` and
+// friends resolve as they do in the engine.
+void set_level_world_info(Class* actor_class, Object* level, Object* world_info) {
+    if (!level || !level->cls || !actor_class || !world_info) return;
+    // Only the native-only Level class needs this: a class with a linked
+    // WorldInfo property keeps its own storage.
+    if (level->cls->find_prop(names().make("WorldInfo"))) return;
+    Property* p = actor_class->find_prop(names().make("WorldInfo"));
+    if (!p || p->pk != PropKind::Object) return;
+    const int32_t have = std::max(level->cls->props_size, 0);
+    const int32_t need = p->offset + int32_t(sizeof(Object*));
+    uint8_t* buf = static_cast<uint8_t*>(std::calloc(1, size_t(std::max(have, need))));
+    if (!buf) return;
+    if (level->props && have > 0) std::memcpy(buf, level->props, size_t(have));
+    std::free(level->props);
+    level->props = buf;
+    std::memcpy(buf + p->offset, &world_info, sizeof world_info);
+}
+
+}  // namespace
 
 World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
     actor_class_ = lk.find_class("Engine.Actor");
+    pawn_class_ = lk.find_class("Engine.Pawn");
     vm.world = this;
     Object* ts = lk.find("Engine.Actor.TimerData", "ScriptStruct");
     if (ts && ts->kind == ObjKind::ScriptStruct) {
@@ -34,17 +66,35 @@ Property* World::prop(const char* name) {
 }
 
 uint8_t* World::field(Object* o, const char* name, PropKind kind) {
-    Property* p = prop(name);
+    Property* p = prop_of(o, name);
     if (!o || !o->props || !p || p->pk != kind) return nullptr;
     return o->props + p->offset;
 }
 
+// Engine.Actor's layout is shared by every actor, but properties declared by a
+// subclass (Pawn.GroundSpeed, PlayerController.PlayerInput, ...) only exist on
+// that class's objects, so look them up on the object's own class. The class
+// chain puts a property at the same offset on every class that inherits it.
+Property* World::prop_of(Object* o, const char* name) {
+    if (!o || !o->cls) return nullptr;
+    return o->cls->find_prop(names().make(name));
+}
+
 bool World::get_bool(Object* o, const char* n) {
+    Property* p = prop_of(o, n);
     uint8_t* a = field(o, n, PropKind::Bool);
-    return a && bool_get(prop(n), a);
+    return a && bool_get(p, a);
 }
 void World::set_bool(Object* o, const char* n, bool v) {
-    if (uint8_t* a = field(o, n, PropKind::Bool)) bool_set(prop(n), a, v);
+    Property* p = prop_of(o, n);
+    if (uint8_t* a = field(o, n, PropKind::Bool)) bool_set(p, a, v);
+}
+uint8_t World::get_byte(Object* o, const char* n) {
+    uint8_t* a = field(o, n, PropKind::Byte);
+    return a ? *a : 0;
+}
+void World::set_byte(Object* o, const char* n, uint8_t v) {
+    if (uint8_t* a = field(o, n, PropKind::Byte)) *a = v;
 }
 float World::get_float(Object* o, const char* n) {
     float v = 0;
@@ -164,6 +214,18 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
         if (err) *err = "no WorldInfo in the level packages";
         return false;
     }
+    // ULevel::WorldInfo is a transient native field set at level load; the
+    // cooked export leaves it None. Every level object an adopted actor lives
+    // in gets the pointer, so `Outer.WorldInfo` reads resolve.
+    std::vector<Object*> levels;
+    Class* level_class = world_info_->outer ? world_info_->outer->cls : nullptr;
+    for (Object* a : actors_) {
+        Object* level = a ? a->outer : nullptr;
+        if (!level || !level->cls || level == world_info_) continue;
+        if (level_class && level->cls != level_class) continue;
+        if (std::find(levels.begin(), levels.end(), level) == levels.end()) levels.push_back(level);
+    }
+    for (Object* level : levels) set_level_world_info(actor_class_, level, world_info_);
     for (Object* a : actors_) set_object(a, "WorldInfo", world_info_);
     return true;
 }
@@ -177,7 +239,12 @@ void World::begin_play() {
         event(a, "PostBeginPlay");
         if (is_live(a)) event(a, "SetInitialState");
     }
+    kismet_level_start();
     begun_play_ = true;
+}
+
+void World::note_once(const std::string& text) {
+    if (notes_.insert(text).second) vm_.log().push_back(text);
 }
 
 bool World::is_live(const Object* a) const {
@@ -215,6 +282,16 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     Object* a = vm_.new_object(cls, world_info_ ? world_info_->outer : nullptr, Name{});
     if (a->name.none())
         a->name = names().make(names().str(cls->name) + "_" + std::to_string(spawn_count_++));
+    // Core.Object.Outer is a separate script property; Vm::new_object sets the
+    // C++ outer used for paths only. The cooked script reads `Outer` (e.g.
+    // PlayerInput.Outer.HandleWalking), so keep the two in step here.
+    if (a->props) {
+        if (Property* op = cls->find_prop(names().make("Outer")))
+            if (op->pk == PropKind::Object) {
+                Object* outer = a->outer;
+                std::memcpy(a->props + op->offset, &outer, sizeof outer);
+            }
+    }
     if (tmpl && tmpl->props) {
         for (Property* p : cls->all_props) prop_copy(p, a->props + p->offset, tmpl->props + p->offset);
         a->archetype = tmpl;
@@ -270,6 +347,10 @@ void World::tick(float dt) {
         if (!is_live(a)) continue;
         if (!get_bool(a, "bTickIsDisabled")) event(a, "Tick", fill_first_float, &dt);
         if (!is_live(a)) continue;
+        // APawn's Tick override runs the pawn physics after the script Tick
+        // event and before the state code, as AActor::TickAuthoritative does.
+        if (pawn_class_ && a->is_a(pawn_class_)) tick_pawn(*this, a, dt);
+        if (!is_live(a)) continue;
         try {
             vm_.process_state(a, dt);
         } catch (const VmError& e) {
@@ -286,6 +367,12 @@ void World::tick(float dt) {
             if (life <= 0.0001f) destroy(a);
         }
     }
+    // The local player's PlayerTick runs after the world's actor ticks: the
+    // viewport tick drives it, and the move it produces is integrated by the
+    // next frame's pawn physics. Engine.PlayerController.PlayerTick reads the
+    // input and writes Pawn.Acceleration through PlayerMove/ProcessMove.
+    if (local_player_) local_player_->tick(dt);
+    kismet_tick(dt);
 }
 
 // AActor::UpdateTimers.

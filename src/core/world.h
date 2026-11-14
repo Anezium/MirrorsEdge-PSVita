@@ -5,12 +5,15 @@
 #pragma once
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "vm.h"
 
 namespace amr {
+
+class LocalPlayer;
 
 class World {
 public:
@@ -47,6 +50,11 @@ public:
     // Natives of this file: timers, Spawn, Destroy, Sleep, WorldInfo access.
     void register_natives();
 
+    // The local player whose PlayerTick runs after the actor ticks. It is owned
+    // by the host (player.h); a null pointer keeps the world actor-only.
+    void set_local_player(LocalPlayer* player) { local_player_ = player; }
+    LocalPlayer* local_player() const { return local_player_; }
+
     const std::vector<Object*>& actors() const { return actors_; }
     Object* world_info() const { return world_info_; }
     double time() const { return time_; }
@@ -60,10 +68,20 @@ public:
     // instead of stopping the world.
     const std::map<std::string, int>& event_errors() const { return event_errors_; }
 
+    // One log line per distinct text, for the parts of a subsystem this
+    // runtime does not simulate (the same wording as the natives' log_once).
+    void note_once(const std::string& text);
+    const std::set<std::string>& notes() const { return notes_; }
+
     // Property access by name on actors (cached per name).
     Property* prop(const char* name);
+    // Same, on the object's own class (subclass properties such as
+    // Pawn.GroundSpeed are not on Engine.Actor).
+    Property* prop_of(Object* o, const char* name);
     bool get_bool(Object* o, const char* name);
     void set_bool(Object* o, const char* name, bool v);
+    uint8_t get_byte(Object* o, const char* name);
+    void set_byte(Object* o, const char* name, uint8_t v);
     float get_float(Object* o, const char* name);
     void set_float(Object* o, const char* name, float v);
     Object* get_object(Object* o, const char* name);
@@ -96,11 +114,14 @@ private:
     Linker& lk_;
     Vm& vm_;
     Class* actor_class_ = nullptr;
+    Class* pawn_class_ = nullptr;
     Object* world_info_ = nullptr;
     Object* game_engine_ = nullptr;
+    LocalPlayer* local_player_ = nullptr;
     std::vector<Object*> actors_;
     std::map<std::string, Property*> props_;
     std::map<std::string, int> event_errors_;
+    std::set<std::string> notes_;
     double time_ = 0.0;
     bool begun_play_ = false;
     int spawn_count_ = 0;  // generated names for spawned actors (ClassName_N)

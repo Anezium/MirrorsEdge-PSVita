@@ -7,6 +7,7 @@
 
 #include "linker.h"
 #include "names.h"
+#include "player.h"
 #include "props.h"
 #include "vm.h"
 #include "world.h"
@@ -84,7 +85,8 @@ Class* pick_game_class(Linker& lk, GameStartup* out) {
 
 }  // namespace
 
-GameStartup start_game(World& world, Vm& vm, const std::string& options) {
+GameStartup start_game(World& world, Vm& vm, const std::string& options,
+                       LocalPlayer* local_player) {
     GameStartup out;
     out.options = options;
     Linker& lk = vm.linker();
@@ -176,6 +178,25 @@ GameStartup start_game(World& world, Vm& vm, const std::string& options) {
         return out;
     }
     out.steps.push_back("Login spawned " + out.player_controller->path());
+
+    // The engine's local-player spawn sits between Login and PostLogin: it
+    // creates the ULocalPlayer, points PlayerController.Player at it, and the
+    // controller creates PlayerInput (InitInputSystem) and PlayerCamera
+    // (SpawnPlayerCamera). PostLogin's RestartPlayer needs the camera: Alice's
+    // SpawnDefaultPawnFor calls NewPlayer.PlayerCamera.InitializeFor(pawn).
+    if (local_player) {
+        std::string why;
+        if (!local_player->create(out.player_controller, &why)) {
+            out.error = "could not create the local player: " + why;
+            out.steps.push_back("local player: " + why);
+            return out;
+        }
+        out.local_player = local_player->object();
+        out.player_input = local_player->player_input();
+        out.player_camera = local_player->player_camera();
+        out.steps.push_back("local player " + out.local_player->path() + " (Player), input " +
+                            out.player_input->path() + ", camera " + out.player_camera->path());
+    }
 
     world.event_parms(
         out.game, "PostLogin",
