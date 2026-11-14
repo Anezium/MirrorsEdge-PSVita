@@ -54,6 +54,14 @@ public:
     // Test and host entry points.
     bool activate_event(Object* event, Object* originator, Object* instigator,
                         const std::vector<int>* output_indices = nullptr, bool test = false);
+    // SeqEvent_Touch.CheckTouchActivate / CheckUnTouchActivate: validates
+    // bPlayerOnly, ClassProximityTypes, the dead-pawn flag and the trigger
+    // counters, then fires "Touched" (0) or "UnTouched" (1).
+    bool touch_check(Object* event, Object* originator, Object* instigator, bool begin,
+                     bool test = false);
+    // The engine's touch notification: every registered SeqEvent_Touch whose
+    // Originator is `originator` is checked against `instigator`.
+    void notify_touch(Object* originator, Object* instigator, bool begin);
     bool activate_input(Object* op, int input_index);
     bool activate_output_link(Object* op, int output_index);
     bool activate_named_output_link(Object* op, const std::string& link_desc);
@@ -79,6 +87,10 @@ public:
     int event_activations() const { return event_activations_; }
     const std::vector<std::string>& log() const { return log_; }
     int frame() const { return frame_; }
+    // Touch firings (SeqEvent_Touch outputs) and the trace lines that mention
+    // the touch path, for the route report host and Vita both print.
+    int touch_activations() const { return touch_activations_; }
+    std::vector<std::string> touch_trace() const;
 
 private:
     struct StructRefs {
@@ -167,6 +179,7 @@ private:
     Class* seq_action_class_ = nullptr;
     Class* latent_class_ = nullptr;
     Class* interp_class_ = nullptr;
+    Class* touch_class_ = nullptr;
 
     OpNames n_;
     std::unique_ptr<Matinee> matinee_;
@@ -178,6 +191,7 @@ private:
     std::map<Object*, std::vector<ActiveOp>> active_ops_;
     std::map<Object*, bool> initialized_seq_;
     std::map<std::string, std::vector<Object*>> remote_events_;
+    std::map<Object*, std::vector<Object*>> touch_events_;
     std::map<std::string, int> log_once_;
     std::map<std::string, std::map<std::string, int>> stops_;
 
@@ -187,6 +201,7 @@ private:
     int frame_ = 0;
     int activations_ = 0;
     int event_activations_ = 0;
+    int touch_activations_ = 0;
     std::vector<std::pair<int, std::string>> trace_lines_;
     std::vector<std::string> log_;
 };

@@ -230,6 +230,7 @@ void Kismet::bind() {
     seq_action_class_ = lk_.find_class("Engine.SequenceAction");
     latent_class_ = lk_.find_class("Engine.SeqAct_Latent");
     interp_class_ = lk_.find_class("Engine.SeqAct_Interp");
+    touch_class_ = lk_.find_class("Engine.SeqEvent_Touch");
 
     Struct* op = seq_op_class_;
     n_.ol_links = prop_of(op, "OutputLinks");
@@ -344,6 +345,10 @@ void Kismet::register_event(Object* ev) {
     world_.event(ev, "RegisterEvent");
     set_bool(ev, "bRegistered", true);
     const std::string cls = ev->cls ? ev->cls->path() : "";
+    if (touch_class_ && ev->is_a(touch_class_)) {
+        Object* originator = get_object(ev, "Originator");
+        if (originator) touch_events_[originator].push_back(ev);
+    }
     if (cls == "Engine.SeqEvent_RemoteEvent") {
         Name en = get_name(ev, "EventName");
         if (!en.none()) remote_events_[names().str(en)].push_back(ev);
@@ -1058,6 +1063,80 @@ bool Kismet::activate_event(Object* ev, Object* originator, Object* instigator,
     return true;
 }
 
+bool Kismet::touch_check(Object* ev, Object* originator, Object* instigator, bool begin,
+                         bool test) {
+    if (!ev || !ev->props || !touch_class_ || !ev->is_a(touch_class_)) return false;
+    const bool player_only = get_bool(ev, "bPlayerOnly");
+    if (player_only) {
+        Class* controller_class = lk_.find_class("Engine.Controller");
+        Object* controller = instigator ? get_object(instigator, "Controller") : nullptr;
+        if (!controller && instigator && controller_class && instigator->is_a(controller_class))
+            controller = instigator;
+        if (!controller || !get_object(controller, "Player")) {
+            trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
+                  " rejected: instigator is not a player pawn");
+            return false;
+        }
+    }
+    if (!get_bool(ev, "bAllowDeadPawns") && instigator) {
+        Property* hp = instigator->cls ? instigator->cls->find_prop(names().make("Health")) : nullptr;
+        if (hp && hp->pk == PropKind::Float) {
+            float health = 0.f;
+            std::memcpy(&health, instigator->props + hp->offset, 4);
+            if (health <= 0.f) {
+                trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
+                      " rejected: dead pawn");
+                return false;
+            }
+        }
+    }
+    auto class_list = [&](const char* prop_name, std::vector<Object*>* out) {
+        Property* p = ev->cls->find_prop(names().make(prop_name));
+        if (!p || p->pk != PropKind::Array) return;
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(ev->props + p->offset);
+        for (int32_t i = 0; arr->data && inner && es > 0 && i < arr->num; ++i) {
+            Object* cls = nullptr;
+            std::memcpy(&cls, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es),
+                        sizeof cls);
+            if (cls) out->push_back(cls);
+        }
+    };
+    std::vector<Object*> proximity;
+    class_list("ClassProximityTypes", &proximity);
+    if (!proximity.empty()) {
+        bool match = false;
+        for (Object* cls : proximity)
+            if (instigator && cls->kind == ObjKind::Class && instigator->is_a(static_cast<Class*>(cls)))
+                match = true;
+        if (!match) {
+            trace("f" + std::to_string(frame_) + " touch " + op_label(ev) +
+                  " rejected: class proximity");
+            return false;
+        }
+    }
+    std::vector<Object*> ignored;
+    class_list("IgnoredClassProximityTypes", &ignored);
+    for (Object* cls : ignored)
+        if (instigator && cls->kind == ObjKind::Class && instigator->is_a(static_cast<Class*>(cls)))
+            return false;
+    Object* activator = get_bool(ev, "bUseInstigator") ? instigator : originator;
+    const std::vector<int> indices = {begin ? 0 : 1};
+    const bool fired = activate_event(ev, activator, instigator, &indices, test);
+    if (fired && !test) ++touch_activations_;
+    return fired;
+}
+
+void Kismet::notify_touch(Object* originator, Object* instigator, bool begin) {
+    if (!originator) return;
+    auto it = touch_events_.find(originator);
+    if (it == touch_events_.end()) return;
+    // Copy: an activation can add events to a streamed level.
+    const std::vector<Object*> events = it->second;
+    for (Object* ev : events) touch_check(ev, originator, instigator, begin, false);
+}
+
 // ---------------------------------------------------------------------------
 // Variables
 // ---------------------------------------------------------------------------
@@ -1581,19 +1660,18 @@ void n_CheckTouchActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool test = vm.get_bool(f);
     if (!vm.last_parm_given()) test = false;
     vm.finish(f);
-    (void)originator;
-    (void)instigator;
-    (void)test;
-    K(vm, f).note("touch", "Kismet touch event: there is no collision hash, so SeqEvent_Touch never fires");
-    if (r) put_bool(r, false);
+    bool ok = K(vm, f).touch_check(self, originator, instigator, true, test);
+    if (r) put_bool(r, ok);
 }
 
-void n_CheckUnTouchActivate(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    vm.get_object(f);
-    vm.get_object(f);
-    vm.get_bool(f);
+void n_CheckUnTouchActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* originator = vm.get_object(f);
+    Object* instigator = vm.get_object(f);
+    bool test = vm.get_bool(f);
+    if (!vm.last_parm_given()) test = false;
     vm.finish(f);
-    if (r) put_bool(r, false);
+    bool ok = K(vm, f).touch_check(self, originator, instigator, false, test);
+    if (r) put_bool(r, ok);
 }
 
 void n_ResetDelayActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -1755,6 +1833,19 @@ void kismet_level_start() {
 
 void kismet_tick(float dt) {
     if (g_kismet) g_kismet->tick(dt);
+}
+
+std::vector<std::string> Kismet::touch_trace() const {
+    std::vector<std::string> out;
+    for (const auto& t : trace_lines_) {
+        const std::string& s = t.second;
+        if (s.find("register ") != std::string::npos) continue;
+        if (s.find("Touch") == std::string::npos && s.find("ToggleHidden") == std::string::npos &&
+            s.find("touch ") == std::string::npos)
+            continue;
+        out.push_back(s);
+    }
+    return out;
 }
 
 void kismet_print_summary() {
