@@ -42,6 +42,7 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/power.h>
+#include <psp2/perf.h>
 
 #include "core/audio_runtime.h"
 #include "core/package.h"
@@ -50,6 +51,7 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 #include "vita/audio_out.h"
 #include "vita/game_app.h"
 #include "vita/scene_app.h"
+#include "vita/tick_pmu.h"
 
 // The profile counts every heap allocation by replacing the global operators:
 // newlib's malloc is the allocator the run uses, so these catch std::string,
@@ -71,6 +73,15 @@ void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 
 
 namespace {
+
+struct SceTickPmu {
+    static int reset() { return scePerfArmPmonReset(SCE_PERF_ARM_PMON_THREAD_ID_SELF); }
+    static int select(int n, uint8_t e) { return scePerfArmPmonSelectEvent(SCE_PERF_ARM_PMON_THREAD_ID_SELF, n, e); }
+    static int start() { return scePerfArmPmonStart(SCE_PERF_ARM_PMON_THREAD_ID_SELF); }
+    static int stop() { return scePerfArmPmonStop(SCE_PERF_ARM_PMON_THREAD_ID_SELF); }
+    static int read(int n, uint32_t* p) { return scePerfArmPmonGetCounterValue(SCE_PERF_ARM_PMON_THREAD_ID_SELF, n, p); }
+};
+amr::vita::TickPmu<SceTickPmu> tick_pmu;
 
 constexpr const char* kLogPath = "ux0:data/amr/amr.log";
 constexpr const char* kListPath = "ux0:data/amr/packages.txt";
@@ -146,7 +157,7 @@ std::string trim(const std::string& s) {
 // run.cfg's `mode` and `autopilot` keys are consumed here and removed from the
 // text handed to parse_run_config: scene mode does not start the world, and the
 // headless keys stay exactly the ones the shared parser knows.
-std::string take_run_mode(std::string* text, std::string* autopilot, bool* profile) {
+std::string take_run_mode(std::string* text, std::string* autopilot, bool* profile, bool* pmu) {
     std::string mode;
     std::string kept;
     size_t at = 0;
@@ -172,6 +183,11 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             *profile = !(v == "0" || v == "no" || v == "off");
             continue;
         }
+        if (key == "pmu") {
+            const std::string v = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
+            *pmu = !(v == "0" || v == "no" || v == "off");
+            continue;
+        }
         kept += line;
         kept += '\n';
     }
@@ -190,6 +206,7 @@ void scene_log(const char* line) { log_line("%s", line); }
 // natives that took the most time. Nested sections are inclusive, the counts
 // are exact. The clock reads line prices the instrumentation itself.
 void log_perf_report() {
+    tick_pmu.report(log_line);
     if (!amr::perf::on) return;
     log_line("perf categories: category ms calls");
     for (int c = 0; c < amr::perf::kCategoryCount; ++c) {
@@ -444,9 +461,10 @@ int main() {
     std::string run_mode;
     std::string run_autopilot;
     bool run_profile = false;
+    bool run_pmu = false;
     const bool have_run_config = read_text_file(kRunConfigPath, &cfg_text);
     if (have_run_config) {
-        run_mode = take_run_mode(&cfg_text, &run_autopilot, &run_profile);
+        run_mode = take_run_mode(&cfg_text, &run_autopilot, &run_profile, &run_pmu);
         std::string why;
         if (amr::parse_run_config(cfg_text, &run, &why))
             log_line("run config %s: ticks %d, dt %.6f, every %d, input %s, route %s, start %s",
@@ -479,6 +497,13 @@ int main() {
     amr::perf::on = run_profile;
     amr::perf::reset();
     if (run_profile) log_line("profile on");
+    if (run_pmu) {
+        log_line("pmu requested (world ticks only; ScePerf availability unqualified)");
+        amr::perf::tick_probe = [](bool begin) {
+            if (begin) tick_pmu.begin(log_line);
+            else tick_pmu.end(log_line);
+        };
+    }
 
     VitaPlatform platform;
 

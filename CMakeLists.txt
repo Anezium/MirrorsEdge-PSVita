@@ -107,6 +107,7 @@ if(AMR_VITA)
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
     SceAudio_stub ScePower_stub m)
   target_link_libraries(amr_vita amr_skin)
+  target_link_libraries(amr_vita ScePerf_stub)
   # ATTRIBUTE2=12 is the community convention for the extended-memory budget
   # (365 MiB instead of 256 MiB); the SDK headers do not document the field.
   # Written to the cache so CMake 3.16 and newer both pass it to mksfoex.
@@ -176,6 +177,7 @@ else()
     tests/unit/test_audio_ring.cpp
     tests/unit/test_gfx.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
   if(AMR_DET_BASELINE)
     target_compile_definitions(amr_unit_tests PRIVATE AMR_DETMATH_STDLIB)
   endif()

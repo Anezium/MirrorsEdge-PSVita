@@ -45,9 +45,25 @@ On Vita, `profile 1` additionally reports:
 - `perf world allocations`: C++ allocations inside `World::tick`, excluding
   startup and `audio_tick`. Existing `perf allocations` remains lifetime total.
 
-These are opt-in software counters, not retired instructions, cache misses or
-PMU cycles. A9 PMU user access requires privileged enablement; the user VitaSDK
-API does not establish it. No unconditional CP15 probe is installed.
+These software counters are not retired instructions, cache misses or PMU cycles.
+For hardware counters, opt in separately with Vita run.cfg `pmu 1` (normally
+`profile 0`, `bitdump 0`). The ScePerf user wrappers reset/select/start six
+counters for the main thread at the first world tick, then read deltas around
+each world tick. Events are cycles (0x11), I-cache miss (0x01), D-cache miss
+(0x03), D-cache stall (0x61), branch mispredict (0x10), instructions renamed
+(0x68). The last is speculative rename work, **not retired instructions**.
+
+Any reset/select/start/read failure is logged and disables the probe, leaving
+the world running. Incomplete frames contribute no counters. Reporting stops
+the counters and prints valid-frame count plus 64-bit totals. All six counters
+must be accepted; support and per-thread/event semantics remain unqualified on
+hardware. No direct CP15 access or kernel changes are used. Reads themselves
+cost time, snapshots are staggered, and 32-bit modulo subtraction tolerates at
+most one wrap per tick (cycles wrap after ~9.67 s at 444 MHz). Use a separate
+uninstrumented pass to price overhead and log start/end clocks. Skin/audio
+worker threads and rendering outside World::tick are outside the bracket.
+Host fake-backend tests cover deltas, wrap, API errors and stopping; they do not
+establish that ScePerf works on a retail Vita.
 
 The collision optimization binds immutable class property pointers and ancestry
 tests. A small direct-mapped front cache avoids most pointer-map divisions on

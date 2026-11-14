@@ -74,6 +74,13 @@ inline uint64_t alloc_bytes = 0;
 // Tick-only C++ allocations; lifetime alloc_* also includes startup and mixing.
 inline uint64_t tick_alloc_calls = 0;
 inline uint64_t tick_alloc_bytes = 0;
+// Optional platform probe, called once before/after each world tick, not per
+// actor. Null on hosts and on Vita unless run.cfg explicitly requests PMU.
+inline void (*tick_probe)(bool begin) = nullptr;
+struct TickProbeScope {
+    TickProbeScope() { if (tick_probe) tick_probe(true); }
+    ~TickProbeScope() { if (tick_probe) tick_probe(false); }
+};
 inline uint64_t now_calls = 0;  // clock reads, to price the instrumentation itself
 
 inline uint64_t now_us() {
