@@ -869,6 +869,13 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             continue;
         sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        // Preserve point sampling for lightmap atlases: linear sampling picks
+        // up the pale padding at chart edges regardless of the upload layout.
+        if (names[i].find("NormalizedAverageColor") != std::string::npos ||
+            names[i].find("DirectionalMaxComponent") != std::string::npos) {
+            sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_POINT);
+            sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_POINT);
+        }
         sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
         sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
