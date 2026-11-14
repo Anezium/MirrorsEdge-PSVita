@@ -191,6 +191,19 @@ Vita log in order. Timing, heap, package-read byte counts, the 32/64-bit `MB`
 values and the newlib `%zu` bug are normalized (they are platform or load-policy
 numbers, not simulation state).
 
+For an explicit comparison limited to the fields emitted by `bit_dump_line`, use:
+
+    python3 tools/diff_host_vita.py host.log amr.log --bits-only --expect-bit-frames 900
+
+This separate mode requires complete row syntax, contiguous frame numbers from
+1, the requested coverage and exact raw row equality. It ignores all other log
+state and labels that narrower scope in its output. Missing, duplicate,
+reordered, malformed or mutated rows fail, including signed-zero bit changes.
+The default full-log comparison and `--require-bits` remain unchanged. On the
+ae7bf54 hardware evidence, the explicit 900-row comparison passes; full logs
+still differ on renderer diagnostic lines and signed zero in a decimal floor
+normal. Neither mode establishes whole-engine state identity.
+
 **What broke before.** `run.cfg` carried `dt 0.0333333`. That decimal parses to
 `0x3d088880`, while the host default `1/30` is `0x3d088889`: 9 ulp. The first
 difference is frame 2's velocity (9 ulp); the first location bit differs at

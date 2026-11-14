@@ -20,6 +20,11 @@ Everything else must match exactly, including every `bits` line (raw float
 hex) and every `pose` line. `--require-bits` also fails a log pair that has no
 bit dump, so a run cannot pass on printed decimals alone.
 
+`--bits-only --expect-bit-frames N` is a separate, narrower comparison of the
+raw pawn/controller/route fields emitted by bit_dump_line. It requires valid,
+contiguous frames starting at 1 and leaves all other log state unchecked.
+It does not turn a failed full-log comparison into whole-engine equivalence.
+
 Usage:
     tools/diff_host_vita.py host.log vita.log [--require-bits]
     AMR_BITDUMP=1 ./build/host-aj/amr_world ... > host.log
@@ -89,6 +94,11 @@ TIMING_TICKS = re.compile(
 COLLISION_MB = re.compile(r"\([0-9.]+ MB\)")
 COLLISION_MB_TAIL = re.compile(r", [0-9.]+ MB$")
 STREAM_BYTES = re.compile(r"[0-9]+ B read of [0-9]+ B in [0-9]+ B")
+BIT_ROW = re.compile(
+    r"^bits f([1-9][0-9]*)"
+    r" loc(?: [0-9a-f]{8}){3} vel(?: [0-9a-f]{8}){3} acc(?: [0-9a-f]{8}){3}"
+    r" rot(?: -?[0-9]+){3} ctrl(?: -?[0-9]+){3} stop [0-9]+"
+    r" dx [0-9a-f]{8} dy [0-9a-f]{8} dist [0-9a-f]{8}$")
 
 
 def normalize(line):
@@ -143,16 +153,54 @@ def prefix_lines(lines, prefix):
             if raw.startswith(prefix)]
 
 
+def compare_bits_only(host, vita, expected=None):
+    rows = []
+    for label, lines in (("host", host), ("Vita", vita)):
+        selected = [(no, raw) for no, raw in enumerate(lines, 1) if raw.startswith("bits ")]
+        if not selected:
+            print("FAIL no bit dump: " + label)
+            return 1
+        if expected is not None and len(selected) != expected:
+            print("FAIL %s bit frame count: expected %d, found %d" % (label, expected, len(selected)))
+            return 1
+        for frame, (no, raw) in enumerate(selected, 1):
+            match = BIT_ROW.fullmatch(raw)
+            if not match or int(match.group(1)) != frame:
+                print("FAIL %s line %d: malformed/noncontiguous bit frame, expected f%d" %
+                      (label, no, frame))
+                return 1
+        rows.append(selected)
+    if len(rows[0]) != len(rows[1]):
+        print("FAIL bit frame count: host %d, Vita %d" % (len(rows[0]), len(rows[1])))
+        return 1
+    for (hn, h), (vn, v) in zip(*rows):
+        if h != v:
+            print("FAIL raw bit frame: host line %d vs Vita line %d\n  host: %s\n  vita: %s" %
+                  (hn, vn, h, v))
+            return 1
+    print("identical raw bit rows: %d frames; scope pawn/controller/route fields only; "
+          "other log state unchecked" % len(rows[0]))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("host_log")
     ap.add_argument("vita_log")
     ap.add_argument("--require-bits", action="store_true",
                     help="fail unless both logs carry the per-frame bit dump")
+    ap.add_argument("--bits-only", action="store_true",
+                    help="compare only complete raw pawn/controller/route bit rows, not full logs")
+    ap.add_argument("--expect-bit-frames", type=int,
+                    help="require this many frames in --bits-only mode")
     a = ap.parse_args()
+    if a.expect_bit_frames is not None and (not a.bits_only or a.expect_bit_frames <= 0):
+        ap.error("--expect-bit-frames requires --bits-only and a positive count")
 
     host = load(a.host_log)
     vita = load(a.vita_log)
+    if a.bits_only:
+        return compare_bits_only(host, vita, a.expect_bit_frames)
     host_ref = reference_lines(host)
     vita_ref = [(no, normalize(raw)) for no, raw in enumerate(vita, 1)
                 if raw.strip() and not is_vita_only(raw) and not is_diagnostic(raw)]
