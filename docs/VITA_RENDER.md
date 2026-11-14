@@ -300,7 +300,7 @@ The boom is traced with `line_trace` from the pivot to the desired point against
 holds streamed sublevels whose furniture overlaps the hallway and produced
 phantom hits inside the pawn). A hit pulls the camera to `time - 0.03`; the
 `ClosestCameraThreshold` is then a minimum distance. The final route run had 0
-pulls; the `forward:30-150` run pulls to 0.27 m (883/900 frames) once Alice
+pulls; the `forward:30-150` run pulls to 0.27 m (233/300 frames) once Alice
 stands in the doorway at the end wall, so the last frames are a close
 over-the-shoulder view (the `game_wall_close_0.png` capture). That is the
 expected behaviour for a boom with a wall 25 cm behind the eye, not a z-buffer
@@ -314,9 +314,9 @@ wait) and the scene submit (`draw_frame`, GXM recording + display-queue add).
 Every 300 frames it logs the window's min/median/p99 for each, plus the whole
 frame; the final line repeats them over the run:
 
-    game frames 1..300: tick ms 3.17/3.41/5.45 skin 3.38/3.42/3.78
-      submit 0.93/9.71/18.00 gpu wait 0.00/0.01/0.03
-      frame 8.33/16.64/24.99 (min/median/p99), 60.1 fps
+    game frames 1..300: tick ms 2.89/3.08/4.68 skin 3.37/3.40/3.46
+      submit 2.59/10.00/17.63 gpu wait 0.00/0.01/0.02
+      frame 9.17/16.66/24.99 (min/median/p99), 60.0 fps
 
 The submit figure includes the vsync-paced display queue: Vita3K reports a
 16.6 ms median frame (60 fps) with a 3.4 ms tick and 3.4 ms skin. The 30 fps
@@ -327,10 +327,10 @@ draw calls, 108,995 level triangles + 7,909 character triangles).
 ### Reproducible run and checks
 
 `tools/vita3k_run.py build/vita/amr_vita.vpk` with the route run file in
-`amr-data/vita-stage/data/amr/run.cfg` (Vita3K run `20261114T090328`, 24.1 s):
+`amr-data/vita-stage/data/amr/run.cfg` (Vita3K run `20261114T091347`, 23.1 s):
 
-* 900 frames, 60.2 fps median frame, tick 3.01/3.29/4.22 ms, skin
-  3.37/3.41/3.70 ms, submit 0.93/9.70/18.38 ms, GPU wait 0.00/0.01/0.02 ms.
+* 900 frames, 60.0 fps median frame, tick 2.89/3.07/3.72 ms, skin
+  3.36/3.39/3.47 ms, submit 1.63/10.04/18.45 ms, GPU wait 0.00/0.01/0.01 ms.
 * Alice pose source animtree 900/900; 0 camera pulls; 0 pad errors.
 * final pawn loc (35798.38, 1584.69, 116783.00), rot (0, -18944, 0); the host
   `amr_world --route chapter1_first_event --ticks 80` and the host probe
