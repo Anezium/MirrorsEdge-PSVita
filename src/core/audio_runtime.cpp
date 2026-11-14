@@ -1,6 +1,7 @@
 // Audio runtime: cue graph evaluation and the software mixer. See
 // audio_runtime.h for the contract.
 #include "audio_runtime.h"
+#include "audio_pcm.h"
 
 #include <algorithm>
 #include <cctype>
@@ -444,17 +445,21 @@ bool AudioMixer::ensure_block(Voice& v, uint32_t frame) {
     const uint32_t block = frame / uint32_t(ima_samples_per_block());
     if (v.block_index == block && !v.block.empty()) return true;
     const AudioAsset& a = v.asset->info;
-    const size_t stride = 260 * size_t(std::max(1, a.channels));
-    const size_t offset = size_t(block) * stride;
-    if (offset >= v.asset->encoded.size()) return false;
-    const size_t need = std::min(stride, v.asset->encoded.size() - offset);
-    const uint32_t first = block * uint32_t(ima_samples_per_block());
-    const size_t frames_left = a.frames > first ? size_t(a.frames - first) : 0;
-    const size_t frames = std::min<size_t>(ima_samples_per_block(), frames_left);
-    if (frames == 0) return false;
-    std::vector<int16_t> pcm;
-    if (!ima_decode(v.asset->encoded.data() + offset, need, a.channels, frames, &pcm))
-        return false;
+    const size_t channels = size_t(std::max(1, a.channels));
+    const size_t blocks = (size_t(a.frames) + kImaSamplesPerBlock - 1) / kImaSamplesPerBlock;
+    const uint32_t first = block * uint32_t(kImaSamplesPerBlock);
+    const size_t frames = first < a.frames ? std::min<size_t>(kImaSamplesPerBlock, a.frames - first) : 0;
+    if (!frames) return false;
+    // Files are channel-major: all blocks of L, then all blocks of R, etc.
+    // Decode one channel block at a time and interleave into the voice cache.
+    std::vector<int16_t> pcm(frames * channels), mono;
+    for (size_t c = 0; c < channels; ++c) {
+        const size_t offset = (c * blocks + block) * 260;
+        if (offset + 260 > v.asset->encoded.size() ||
+            !ima_decode(v.asset->encoded.data() + offset, 260, 1, frames, &mono))
+            return false;
+        for (size_t i = 0; i < frames; ++i) pcm[i * channels + c] = mono[i];
+    }
     v.block = std::move(pcm);
     v.block_index = block;
     return true;
@@ -597,29 +602,44 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             const size_t channels = size_t(std::max(1, a.channels));
             const size_t base = size_t(f0 % block_frames) * channels;
             const size_t next_base = size_t((f0 + 1) % block_frames) * channels;
-            // Interpolation across a block boundary reads the next block as
-            // silence until the next iteration loads it, as before.
+            // The next block's first decoded sample is its LE header predictor.
+            // Read that without replacing the current cache or decoding ahead.
             const bool next_in_block = (f0 + 1) / block_frames == v.block_index;
             auto raw = [&](size_t at, int c) -> float {
                 const size_t idx = at + size_t(c);
                 return idx < pcm_size ? float(pcm[idx]) / 32768.0f : 0.0f;
             };
+            auto next = [&](int c) -> float {
+                if (next_in_block) return raw(next_base, c);
+                if (f0 + 1 >= a.frames) return 0.0f;
+                const size_t blocks = (size_t(a.frames) + block_frames - 1) / block_frames;
+                const size_t at = (size_t(c) * blocks + (f0 + 1) / block_frames) * 260;
+                if (at + 260 > v.asset->encoded.size()) return 0.0f;
+                // Reject invalid headers just as ima_decode does.
+                for (size_t channel = 0; channel < channels; ++channel) {
+                    const size_t header = (channel * blocks + (f0 + 1) / block_frames) * 260;
+                    if (header + 260 > v.asset->encoded.size() || v.asset->encoded[header + 2] > 88)
+                        return 0.0f;
+                }
+                const auto* p = v.asset->encoded.data() + at;
+                return float(int16_t(uint16_t(p[0]) | (uint16_t(p[1]) << 8))) / 32768.0f;
+            };
             if (a.channels > 0) {
                 const float x0 = raw(base, 0);
-                const float y0 = next_in_block ? raw(next_base, 0) : 0.0f;
+                const float y0 = next(0);
                 l = x0 + (y0 - x0) * frac;
                 if (ch >= 2) {
                     const float x1 = raw(base, 1);
-                    const float y1 = next_in_block ? raw(next_base, 1) : 0.0f;
+                    const float y1 = next(1);
                     r = x1 + (y1 - x1) * frac;
                 } else {
                     r = l;
                 }
                 if (ch >= 4) {
                     const float x2 = raw(base, 2);
-                    const float y2 = next_in_block ? raw(next_base, 2) : 0.0f;
+                    const float y2 = next(2);
                     const float x3 = raw(base, 3);
-                    const float y3 = next_in_block ? raw(next_base, 3) : 0.0f;
+                    const float y3 = next(3);
                     l += 0.7071f * (x2 + (y2 - x2) * frac);
                     r += 0.7071f * (x3 + (y3 - x3) * frac);
                 }
@@ -867,8 +887,8 @@ void AudioMixer::tick(float dt) {
     for (size_t i = 0; i < frames; ++i) {
         float l = clampf(mix_l[i] * master_, -1.0f, 1.0f);
         float r = clampf(mix_r[i] * master_, -1.0f, 1.0f);
-        block_[i * 2] = int16_t(std::lround(double(l) * 32767.0));
-        block_[i * 2 + 1] = int16_t(std::lround(double(r) * 32767.0));
+        block_[i * 2] = audio_float_to_s16(l);
+        block_[i * 2 + 1] = audio_float_to_s16(r);
     }
     if (capture_) captured_.insert(captured_.end(), block_.begin(), block_.end());
     stats_.frames += frames;

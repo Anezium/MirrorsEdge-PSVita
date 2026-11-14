@@ -479,6 +479,17 @@ int main() {
                  run.ticks, double(run.dt), run.input.c_str());
     }
 
+    if (run_mode == "audio-test") {
+        log_line("audio test: 1 kHz -12 dBFS stereo for 5.013 s; no world, assets or skin workers");
+        const bool opened = amr::vita::audio_out_open(48000, audio_log, true);
+        if (opened) sceKernelDelayThread(5200000);
+        amr::vita::audio_out_close(nullptr);
+        const bool ok = opened && amr::vita::audio_out_stats().output_errors == 0;
+        std::fclose(g_log);
+        g_log = nullptr;
+        sceKernelExitProcess(ok ? 0 : 1);
+    }
+
     std::vector<amr::InputRange> inputs;
     {
         std::string why;

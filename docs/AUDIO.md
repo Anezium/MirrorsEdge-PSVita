@@ -544,3 +544,32 @@ ownership; the audio runtime exposes `AudioRuntime::kismet_music` and
   `AnimNotify_Sound` runs because the animation tree is not evaluated yet.
 - Clipping is measured on the decoded PCM; the host cannot listen. 51 waves
   contain full-scale source samples; none was added by the conversion.
+
+### Output diagnosis and host regression checks (BH)
+
+IMA files are channel-major over the whole file, not block-major over channels.
+The mixer now gathers block `b` of channel `c` at `(c * blocks + b) * 260`,
+decodes each channel and interleaves its cache. At fractional source-frame 511,
+interpolation uses the next block's little-endian header predictor, rather than
+zero. Invalid/truncated next blocks still contribute silence and fail at decode;
+the end of a one-shot still interpolates toward silence. Full-file decode tests
+cover mono/stereo/quad, multiple blocks, partial tails and pitch 0.5.
+
+`audio_pcm.h` contains the exact float-to-s16 conversion used by the mixer and
+the Vita test tone. The host unit test checks tone bytes, clipping, interleave,
+ring wrap and partial-grain padding. `tools/analyze_audio_wav.py before.wav
+after.wav` (numpy required) reports per-channel RMS each second, peak, DC,
+full-scale fraction, averaged spectrum and output-frame boundary deltas. Its
+512-frame output phase is not a resampled voice's 512-source-frame phase.
+
+For a separately authorized hardware experiment, set `mode audio-test` in
+`run.cfg`. This emits 240640 frames (5.013 s) of continuous 1 kHz stereo at
+peak 8192 (-12 dBFS), then exits, with no assets, world or skin workers. It
+uses the same MAIN/48 kHz/stereo/1024-frame port, drain thread, s16 conversion
+and output buffer as gameplay, bypassing the producer and ring. The log records
+actual port config, explicit 32768/32768 volume setup, completion and errors.
+A clean tone isolates remaining trouble upstream in content/mixing/queue timing
+under gameplay load; crackle in the tone isolates it downstream in the port,
+buffer interpretation/lifetime, device or physical output. This is a proposed
+experiment, not hardware audio acceptance. SDK headers document unity volume
+as the open-port default; explicit volume setup alone is not a proven fix.

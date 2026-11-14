@@ -10,6 +10,7 @@
 #include <psp2/kernel/threadmgr.h>
 
 #include "core/audio_ring.h"
+#include "core/audio_pcm.h"
 
 namespace amr {
 namespace vita {
@@ -34,6 +35,7 @@ std::atomic<int> g_rate{48000};
 std::atomic<int> g_open_error{0};
 std::atomic<int> g_output_errors{0};
 std::atomic<uint64_t> g_frames_discarded{0};
+bool g_test_tone = false; // configured before the thread starts
 SceUID g_thread = -1;
 void (*g_log)(const char*) = nullptr;
 
@@ -44,7 +46,18 @@ void logf(const char* text) {
 int drain_thread(SceSize, void*) {
     int16_t grain[kGrain * 2];
     bool primed = false;
+    uint64_t tone_cursor = 0;
     while (g_running.load(std::memory_order_acquire)) {
+        if (g_test_tone) {
+            // Bypass assets, mixer and producer scheduling, preserving the exact
+            // port, conversion, grain storage and blocking output call.
+            audio_test_tone(grain, kGrain, tone_cursor);
+            tone_cursor += kGrain;
+            if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), grain) < 0)
+                g_output_errors.fetch_add(1, std::memory_order_relaxed);
+            if (tone_cursor >= 240000) break;
+            continue;
+        }
         if (!primed) {
             // Prefill one whole grain so the first device submission is not a
             // truncated tick. The wait is a sleep, not a spin.
@@ -65,6 +78,16 @@ int drain_thread(SceSize, void*) {
         g_ring.pop(grain, size_t(kGrain), &padded);
         if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), grain) < 0)
             g_output_errors.fetch_add(1, std::memory_order_relaxed);
+    }
+    // Finish playback before the stack-backed grain is released.
+    if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), nullptr) < 0)
+        g_output_errors.fetch_add(1, std::memory_order_relaxed);
+    if (g_test_tone) {
+        char line[128];
+        std::snprintf(line, sizeof line, "audio test: %s %llu frames, 1 kHz stereo, peak 8192",
+            tone_cursor >= 240000 ? "completed" : "interrupted",
+            static_cast<unsigned long long>(tone_cursor));
+        logf(line);
     }
     return 0;
 }
@@ -96,12 +119,13 @@ AudioOutStats snapshot() {
 
 }  // namespace
 
-bool audio_out_open(int rate, void (*log)(const char*)) {
+bool audio_out_open(int rate, void (*log)(const char*), bool test_tone) {
     if (g_running.load(std::memory_order_acquire)) {
         logf("audio out: already open");
         return true;
     }
     g_log = log;
+    g_test_tone = test_tone;
     g_rate.store(rate > 0 ? rate : 48000, std::memory_order_relaxed);
     g_open_error.store(0, std::memory_order_relaxed);
     g_output_errors.store(0, std::memory_order_relaxed);
@@ -123,6 +147,21 @@ bool audio_out_open(int rate, void (*log)(const char*)) {
         char buf[128];
         std::snprintf(buf, sizeof buf, "audio out: sceAudioOutOpenPort failed rc %d", port);
         logf(buf);
+        return false;
+    }
+    // Explicitly bind unity volume and log the device's actual interpretation.
+    int volumes[2] = {SCE_AUDIO_VOLUME_0DB, SCE_AUDIO_VOLUME_0DB};
+    const int volume_rc = sceAudioOutSetVolume(port,
+        static_cast<SceAudioOutChannelFlag>(SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH), volumes);
+    char config[192];
+    std::snprintf(config, sizeof config, "audio port config: len %d freq %d mode %d volume %d/%d rc %d",
+        sceAudioOutGetConfig(port, SCE_AUDIO_OUT_CONFIG_TYPE_LEN),
+        sceAudioOutGetConfig(port, SCE_AUDIO_OUT_CONFIG_TYPE_FREQ),
+        sceAudioOutGetConfig(port, SCE_AUDIO_OUT_CONFIG_TYPE_MODE), volumes[0], volumes[1], volume_rc);
+    logf(config);
+    if (volume_rc < 0) {
+        g_open_error.store(volume_rc, std::memory_order_relaxed);
+        sceAudioOutReleasePort(port);
         return false;
     }
     g_port.store(port, std::memory_order_relaxed);

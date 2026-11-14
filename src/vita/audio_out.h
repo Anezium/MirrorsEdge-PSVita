@@ -52,7 +52,7 @@ struct AudioOutStats {
 };
 
 // Opens the main audio port and starts the drain thread. `log` may be null.
-bool audio_out_open(int rate, void (*log)(const char*));
+bool audio_out_open(int rate, void (*log)(const char*), bool test_tone = false);
 // Queues interleaved stereo s16 frames. Never blocks.
 void audio_out_push(const int16_t* frames, size_t count);
 // Stops the thread and releases the port; fills `stats` when given. The ring

@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "core/audio_data.h"
+#include "core/audio_pcm.h"
+#include "core/audio_ring.h"
 #include "core/audio_runtime.h"
 #include "test.h"
 
@@ -314,11 +316,8 @@ TEST(audio_capture_and_instance_volume) {
     CHECK(std::fabs(double(mixer.instance_volume(id)) - 0.4) < 1e-5);
 }
 
-TEST(audio_mixer_ima_block_boundary_does_not_read_the_next_block) {
-    // 24 kHz source at 48 kHz output: step 0.5. Output frame 1023 has cursor
-    // 511.5, the last fractional position of block 0; frame 1024 is the first
-    // sample of block 1. Block 0 holds +8000, block 1 -8000, so reading block 1
-    // early at frame 1023 would flip the interpolated sign.
+TEST(audio_mixer_ima_block_boundary_interpolates_next_predictor) {
+    // Cursor 511.5 must interpolate +8000 and -8000 to zero.
     std::vector<int16_t> pcm = block_constants({8000, -8000}, 1);
     std::vector<uint8_t> enc;
     CHECK(ima_encode(pcm.data(), 1024, 1, &enc));
@@ -333,7 +332,7 @@ TEST(audio_mixer_ima_block_boundary_does_not_read_the_next_block) {
     mixer.tick(0.05f);
     const std::vector<int16_t>& out = mixer.block();
     CHECK(out.size() >= size_t(1026) * 2);
-    CHECK(out[size_t(1023) * 2] > 0);
+    CHECK_EQ(out[size_t(1023) * 2], 0);
     CHECK(out[size_t(1024) * 2] < 0);
     CHECK(out[size_t(1025) * 2] < 0);
     CHECK(!mixer.playing(id));
@@ -361,7 +360,7 @@ TEST(audio_mixer_ima_partial_and_truncated_blocks_finish_cleanly) {
         CHECK_EQ(finishes, 1);
         const std::vector<int16_t>& out = mixer.block();
         CHECK(out.size() > size_t(1025) * 2);
-        CHECK(out[size_t(1023) * 2] > 0);   // still block 0
+        CHECK_EQ(out[size_t(1023) * 2], 0); // blend into final partial block
         CHECK(out[size_t(1024) * 2] < 0);   // block 1 first sample
         CHECK(out[size_t(1025) * 2] < 0);   // block 1 has no second frame
     }
@@ -546,4 +545,89 @@ TEST(audio_mixer_spatial_attenuation_and_pan) {
     CHECK(rms_of(far0, 0, far0.size()) > 0.0);
     CHECK(rms_of(far1, 0, far1.size()) > 0.0);
     CHECK(rms_of(far2, 0, far2.size()) > 0.0);
+}
+
+TEST(audio_mixer_multiblock_channel_major_matches_full_decoder) {
+    for (int channels : {1, 2, 4}) {
+        const uint32_t frames = 1100;
+        auto pcm = tone(48000, frames, channels, 1000, 6000);
+        for (size_t i = 0; i < frames; ++i)
+            for (int c = 0; c < channels; ++c)
+                pcm[i * channels + c] = int16_t(pcm[i * channels + c] + c * 1500);
+        std::vector<uint8_t> enc;
+        std::vector<int16_t> decoded;
+        CHECK(ima_encode(pcm.data(), frames, channels, &enc));
+        CHECK(ima_decode(enc.data(), enc.size(), channels, frames, &decoded));
+        AudioAsset asset = make_asset("P", "multiblock", 48000, channels, frames);
+        AudioMixer mixer;
+        mixer.add_asset(asset, enc);
+        AudioPlan plan;
+        plan.leaves.push_back(leaf_for(asset));
+        mixer.play(plan, "cue", "Default", nullptr, 1.0f, 0.5f);
+        mixer.tick(0.05f);
+        const auto& out = mixer.block();
+        // Compare independent full-file decode/resample to runtime block cache,
+        // including both block boundaries and the final partial block.
+        for (size_t i = 0; i < frames * 2; ++i) {
+            const size_t f = i / 2;
+            const float frac = (i & 1) ? 0.5f : 0.0f;
+            auto sample = [&](int c) {
+                const float x = float(decoded[f * channels + c]) / 32768.0f;
+                const float y = f + 1 < frames ? float(decoded[(f+1) * channels + c]) / 32768.0f : 0.0f;
+                return x + (y-x)*frac;
+            };
+            float l = sample(0), r = sample(channels >= 2 ? 1 : 0);
+            if (channels == 4) { l += 0.7071f * sample(2); r += 0.7071f * sample(3); }
+            const float gain = std::sin(float(kPi)*0.25f);
+            CHECK_NEAR(out[i*2], audio_float_to_s16(l*gain), 1);
+            CHECK_NEAR(out[i*2+1], audio_float_to_s16(r*gain), 1);
+        }
+    }
+}
+
+TEST(audio_vita_conversion_tone_bytes_ring_wrap_and_partial_grain) {
+    // 1 kHz quarter-cycle oracle, LE s16. Both channels, peak 8192.
+    const uint8_t expected[] = {0,0,0,0, 45,4,45,4, 72,8,72,8};
+    std::vector<int16_t> tone_pcm(2400*2);
+    audio_test_tone(tone_pcm.data(), 2400, 0);
+    CHECK(std::memcmp(audio_pcm16le(tone_pcm.data(), 3*2).data(), expected, sizeof expected) == 0);
+    std::vector<int16_t> split_pcm(2400*2);
+    audio_test_tone(split_pcm.data(), 1024, 0);
+    audio_test_tone(split_pcm.data()+2048, 1376, 1024);
+    CHECK(split_pcm == tone_pcm);
+    CHECK_EQ(tone_pcm[12*2], 8192);
+    CHECK_EQ(tone_pcm[36*2], -8192);
+    CHECK_EQ(audio_float_to_s16(2.0f), 32767);
+    CHECK_EQ(audio_float_to_s16(-2.0f), -32767);
+    AudioRing<2048> ring;
+    int16_t grain[2048];
+    CHECK_EQ(ring.push(tone_pcm.data(), 1600), size_t(1600));
+    CHECK_EQ(ring.pop(grain, 1024), size_t(1024));
+    CHECK(std::memcmp(grain, tone_pcm.data(), sizeof grain) == 0);
+    CHECK_EQ(ring.push(tone_pcm.data()+3200, 800), size_t(800));
+    CHECK_EQ(ring.pop(grain, 1024), size_t(1024));
+    CHECK(std::memcmp(grain, tone_pcm.data()+2048, sizeof grain) == 0);
+    size_t padded = 0;
+    CHECK_EQ(ring.pop(grain, 1024, &padded), size_t(352));
+    CHECK_EQ(padded, size_t(672));
+    CHECK(std::memcmp(grain, tone_pcm.data()+4096, 352*4) == 0);
+    for (size_t i = 352*2; i < 2048; ++i) CHECK_EQ(grain[i], 0);
+}
+
+TEST(audio_mixer_fractional_pitch_has_no_ima_boundary_dip) {
+    auto pcm = block_constants({8000, 8000, 8000}, 1);
+    std::vector<uint8_t> enc;
+    CHECK(ima_encode(pcm.data(), 1536, 1, &enc));
+    AudioAsset asset = make_asset("P", "constant", 48000, 1, 1536);
+    AudioMixer mixer;
+    mixer.add_asset(asset, enc);
+    AudioPlan plan;
+    plan.leaves.push_back(leaf_for(asset));
+    mixer.play(plan, "cue", "Default", nullptr, 1.0f, 0.5f);
+    mixer.tick(0.06f);
+    const auto& out = mixer.block();
+    CHECK_EQ(out[1022*2], out[1023*2]);
+    CHECK_EQ(out[1023*2], out[1024*2]);
+    CHECK_EQ(out[2046*2], out[2047*2]);
+    CHECK_EQ(out[2047*2], out[2048*2]);
 }
