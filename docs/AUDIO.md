@@ -1,8 +1,8 @@
 # Audio (the first level)
 
-The first level is `Chapter1_L1_P` and 28 streamed level packages (27 sublevels
-plus the localized dialogue packages; `docs/STREAMING.md`). The Xbox 360 cook
-stores every wave as XMA2. `src/core/audio_data.{h,cpp}` reads the cooked
+The first level is `Chapter1_L1_P`, its 27 streamed sublevels and the 11
+`_LOC_INT` dialogue packages (`docs/STREAMING.md`). The Xbox 360 cook stores
+every wave as XMA2. `src/core/audio_data.{h,cpp}` reads the cooked
 headers and builds the cue graph, `src/host/amr_audio.cpp` decodes every wave
 with FFmpeg and writes the Vita set to `../amr-data/vita-audio/`. Nothing in
 this file is a guess at the source data: every number below is measured by
@@ -12,8 +12,8 @@ this file is a guess at the source data: every number below is measured by
 
 Packages inspected: `Core Engine GameFramework IpDrv GFxUI Kynapse AliceGame`
 plus every `Chapter1_L1_*.upk` unpacked by `tools/amr_unpack.py`. That is 39
-level packages (28 level packages + 11 `_LOC_INT` dialogue packages) and 46
-linked packages in total. The 12 sublevels that had no package in
+level packages (28 level/sublevel packages + 11 `_LOC_INT` dialogue packages)
+and 46 linked packages in total. The 12 sublevels that had no package in
 `../amr-data/packages` and the 11 `_LOC_INT` packages were unpacked from
 `../mac-run/game/AliceGame/CookedXenon` for this measurement.
 
