@@ -542,6 +542,7 @@ int main() {
                      game_stats.pawn_location.x, game_stats.pawn_location.y,
                      game_stats.pawn_location.z, game_stats.pawn_rotation.pitch,
                      game_stats.pawn_rotation.yaw, game_stats.pawn_rotation.roll);
+        log_perf_report();
         amr::vita::audio_out_close(nullptr);
         log_audio_summary();
         if (game_opt.autoexit)
