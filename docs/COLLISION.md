@@ -231,8 +231,8 @@ world.
 
 Two-package level (`Chapter1_L1_P` + `Chapter1_L1_Doctor_Ins`): 113,764
 triangles (393 BSP, 756 brush, 108,601 mesh, 4,014 convex), 63,687 BVH nodes,
-16.77 MB. The streamed set the start room loads (13 more packages): 899,376
-triangles (820 BSP, 3,412 brush, 866,634 mesh, 28,510 convex), 488,031 BVH
+16.77 MB. The 14 distinct level packages the start room's streaming set loads:
+899,376 triangles (820 BSP, 3,412 brush, 866,634 mesh, 28,510 convex), 488,031 BVH
 nodes, 133.74 MB. The scenario's `collision worlds:` line prints both. The
 counts are the same on the Vita after `collision.cpp` is compiled with
 `-ffp-contract=off`; only the byte figures differ (32-bit pointers).
