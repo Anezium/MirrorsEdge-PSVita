@@ -1,0 +1,265 @@
+// Audio data model for the first level: SoundNodeWave payloads, SoundCue node
+// graphs and the inventory the Vita runtime will consume.
+//
+// The Xbox 360 cook stores each wave as a tagged property list followed by a
+// cooked native tail (the SoundNodeWave::Serialize data). Every wave of the
+// first level found so far carries an XMA2 block there: a 48-byte bulk record,
+// the 12-byte FXmaInfoHeader from the XBox 360 cooker, a 52-byte
+// XMA2WAVEFORMATEX and the XMA2 bitstream, then a 16-byte trailer. The header
+// fields are big-endian; the sample rate in the header differs by a few Hz from
+// the tagged SampleRate, and the tagged value is the one the WAVEFORMATEX was
+// built from, so the decoder uses it.
+//
+// This file is engine-independent data handling. Decoding XMA2 is an offline
+// host job (amr_audio calls FFmpeg); the Vita side only sees the converted
+// files and the cue graph below.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "names.h"
+
+namespace amr {
+
+class Linker;
+struct Object;
+class Package;
+
+enum class AudioCodec : uint8_t {
+    Unknown = 0,
+    Xma2 = 1,
+    Pcm16 = 2,
+    OggVorbis = 3,
+};
+
+const char* audio_codec_name(AudioCodec c);
+
+// The XMA2WAVEFORMATEX fields the cooker writes after FXmaInfoHeader.
+struct AudioXmaHeader {
+    uint16_t format_tag = 0;
+    uint16_t channels = 0;
+    uint32_t sample_rate = 0;       // header value; the tagged SampleRate wins
+    uint32_t avg_bytes_per_sec = 0;
+    uint16_t block_align = 0;
+    uint16_t bits_per_sample = 0;
+    uint16_t cb_size = 0;
+    uint16_t num_streams = 0;
+    uint32_t channel_mask = 0;
+    uint32_t samples_encoded = 0;
+    uint32_t bytes_per_block = 0;
+    uint32_t play_begin = 0;
+    uint32_t play_length = 0;       // samples the game plays
+    uint32_t loop_begin = 0;
+    uint32_t loop_length = 0;
+    uint32_t loop_count = 0;
+};
+
+// One SoundNodeWave object and its cooked payload.
+struct AudioWaveInfo {
+    std::string package;
+    std::string path;   // object path without the package prefix
+    std::string name;
+    int32_t export_index = -1;
+
+    int sample_rate = 0;
+    int channels = 0;
+    float duration = 0;         // seconds, tagged
+    int32_t raw_pcm_bytes = 0;  // tagged RawPCMDataSize
+    bool looping_sound = true;
+    bool procedural = false;
+    bool mature = false;
+    float volume = 1.0f;
+    float pitch = 1.0f;
+    int32_t compression_quality = 0;
+    std::string spoken_text;
+    int32_t subtitle_count = 0;
+
+    AudioCodec codec = AudioCodec::Unknown;
+    AudioXmaHeader xma;
+    std::vector<uint8_t> format;  // 52-byte XMA2WAVEFORMATEX, big-endian, as cooked
+    size_t tail_offset = 0;     // from the export body start
+    size_t payload_offset = 0;  // absolute package-file offset
+    uint32_t payload_bytes = 0; // encoded bytes on disk
+    std::string problem;        // why the codec is Unknown
+    std::string category;       // music / ambience / dialogue / sfx
+
+    // Filled by the converter when it decodes and re-encodes the wave.
+    uint32_t pcm_frames = 0;
+    uint32_t pcm_bytes = 0;
+    double rms = 0;
+    int32_t peak = 0;
+    uint32_t clipped = 0;
+    bool decoded = false;
+};
+
+// One node of a cue graph (a SoundNodeWave is a node too).
+struct AudioNodeInfo {
+    std::string path;
+    std::string cls;  // class name, e.g. "SoundNodeAttenuation"
+    int parent = -1;
+    std::vector<int> children;
+    int depth = 0;
+
+    float volume_min = 1.0f, volume_max = 1.0f;
+    float pitch_min = 1.0f, pitch_max = 1.0f;
+    std::vector<float> weights;       // SoundNodeRandom
+    std::vector<float> input_volume;  // Mixer / Concatenator
+    bool randomize_without_replacement = false;  // SoundNodeRandom
+    bool loop_indefinitely = false;
+    float loop_count = 0;
+    float delay_min = 0, delay_max = 0;
+    float radius_min = 0, radius_max = 0;
+    float lpf_radius_min = 0, lpf_radius_max = 0;
+    float falloff_distance = 0;
+    float db_attenuation_at_max = 0;
+    int distance_algorithm = 0;
+    int distance_model = 0;
+    bool attenuate = true;
+    bool spatialize = true;
+    std::string wave_parameter;
+    int32_t cross_fade_inputs = 0;
+    int wave_index = -1;  // index into AudioInventory::waves
+};
+
+// One SoundCue asset and the graph reachable from FirstNode.
+struct AudioCueInfo {
+    std::string package;
+    std::string path;
+    std::string name;
+    std::string sound_class;
+    std::string sound_group;
+    float volume_multiplier = 1.0f;
+    float pitch_multiplier = 1.0f;
+    float duration = 0;
+    int32_t max_concurrent = 0;
+    float max_audible_distance = 0;
+    bool override_attenuation = false;
+    int32_t loop_count = -1;  // -1: no looping node
+    int first_node = -1;
+    std::vector<AudioNodeInfo> nodes;
+    std::map<std::string, int> node_classes;
+    std::vector<int> waves;  // unique wave indices reachable
+    int max_depth = 0;
+    std::string facefx_group;
+    std::string facefx_anim;
+    std::string category;  // music / ambience / dialogue / sfx
+
+    bool has_graph() const { return first_node >= 0; }
+};
+
+// One placed ambient sound actor.
+struct AudioAmbientInfo {
+    std::string package;
+    std::string path;
+    float x = 0, y = 0, z = 0;
+    bool auto_play = false;
+    bool is_playing = false;
+    std::string component_path;
+    std::string cue_path;
+    int cue_index = -1;
+};
+
+// One Kismet audio action (PlaySound, PlayMusicTrack, SetSoundMode).
+struct AudioSeqOpInfo {
+    std::string package;
+    std::string path;
+    std::string cls;
+    std::string cue_path;
+    int cue_index = -1;
+    std::string sound_mode;
+    float volume_multiplier = 1;
+    float pitch_multiplier = 1;
+    float fade_in = 0;
+    float fade_out = 0;
+    float sound_duration = 0;
+    bool music_auto_play = false;
+    bool suppress_subtitles = false;
+};
+
+struct AudioInventory {
+    std::vector<AudioWaveInfo> waves;
+    std::vector<AudioCueInfo> cues;
+    std::vector<AudioAmbientInfo> ambients;
+    std::vector<AudioSeqOpInfo> seq_ops;
+
+    int level_packages = 0;
+    int linked_packages = 0;
+    int wave_objects = 0;  // SoundNodeWave objects seen in level packages
+    int cue_objects = 0;
+    int ambient_objects = 0;
+    int seq_objects = 0;
+    int wave_problems = 0;
+    int graph_nodes = 0;
+    int graph_missing = 0;  // graph edges to None or to a missing object
+    int shared_waves = 0;   // waves pulled in from outside the level packages
+
+    std::map<std::string, int> waves_per_package;
+    std::map<std::string, int> cues_per_package;
+    std::map<std::string, int> codec_counts;
+    std::map<std::string, int> cue_node_classes;
+    std::map<std::string, int> sound_classes;
+    std::map<std::string, int> category_waves;  // unique waves per category
+    std::map<std::string, int> category_cues;
+    std::map<std::string, int> category_bytes;  // encoded bytes per category
+
+    const AudioWaveInfo* wave_by_path(const std::string& pkg, const std::string& path) const;
+    const AudioCueInfo* cue_by_path(const std::string& pkg, const std::string& path) const;
+};
+
+// Builds the model after Linker::link() and instantiate_all(). `level_packages`
+// names the packages whose objects form the level; waves referenced by their
+// cues are added even when the wave export lives in a shared package
+// (AliceGame). Returns false only when no package was linked.
+bool audio_build_inventory(Linker& lk, const std::vector<std::string>& level_packages,
+                           AudioInventory* out, std::string* error);
+
+// Reads one SoundNodeWave export's cooked tail and fills the codec fields.
+// `export_index` is the export in `pkg`; the object properties are the caller's
+// job. Exposed separately so the converter can re-read a wave without a linker.
+bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWaveInfo* wave,
+                             std::string* error);
+
+// Locates the end of the tagged property list inside an instance body and
+// returns the offset of the cooked native tail. Handles the state frame of
+// RF_HasStack objects and the 4/8/12/16-byte subobject template records.
+bool audio_native_tail_offset(const Package& pkg, int32_t export_index, size_t* tail,
+                              std::string* error);
+
+// Parses the native tail: a 48-byte bulk record, then FXmaInfoHeader, then the
+// 52-byte XMA2WAVEFORMATEX, then the XMA2 bitstream, then a 16-byte trailer.
+// `payload_offset` and `payload_bytes` are relative to the tail start.
+bool audio_parse_xma_header(const uint8_t* tail, size_t bytes, AudioXmaHeader* header,
+                            uint32_t* payload_offset, uint32_t* payload_bytes,
+                            std::string* error);
+
+// Category from a cue's SoundClass name: "music", "ambience", "dialogue" or
+// "sfx". The engine's own class names are Ambient, Music, ActVO, VO, ...
+std::string audio_category_for_class(const std::string& sound_class);
+
+// IMA ADPCM: 4-bit differential, 4-byte header per block per channel
+// (little-endian predictor int16, step index u8, zero u8), 512 sample frames per
+// block. Channel blocks are stored channel-major. 4:1 against s16 PCM.
+size_t ima_samples_per_block();
+size_t ima_encoded_size(size_t frames, int channels);
+bool ima_encode(const int16_t* pcm, size_t frames, int channels, std::vector<uint8_t>* out);
+bool ima_decode(const uint8_t* data, size_t bytes, int channels, size_t frames,
+                std::vector<int16_t>* pcm);
+
+// Little-endian s16 PCM conversion for the container (the Vita is little-endian;
+// the packages are big-endian).
+std::vector<uint8_t> audio_pcm16le(const int16_t* pcm, size_t samples);
+
+// One line of audio-manifest.txt, tab separated. The tool writes the header.
+std::string audio_manifest_line(const AudioWaveInfo& wave, const std::string& codec,
+                                const std::string& category, const std::string& file,
+                                uint32_t bytes_on_disk);
+std::string audio_manifest_header();
+
+// Text tree of one cue, used in the converter report and docs.
+std::string audio_cue_tree(const AudioCueInfo& cue, const AudioInventory& inv);
+
+}  // namespace amr

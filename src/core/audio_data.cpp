@@ -1,0 +1,944 @@
+// Audio data model: SoundNodeWave cooked payloads, SoundCue graphs and the
+// first level's audio inventory. See audio_data.h for the format notes.
+#include "audio_data.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <set>
+#include <unordered_map>
+#include <unordered_set>
+
+#include "linker.h"
+#include "objects.h"
+#include "package.h"
+#include "props.h"
+
+namespace amr {
+
+namespace {
+
+uint16_t be16(const uint8_t* p) { return uint16_t(uint16_t(p[0]) << 8 | p[1]); }
+uint32_t be32(const uint8_t* p) {
+    return uint32_t(p[0]) << 24 | uint32_t(p[1]) << 16 | uint32_t(p[2]) << 8 | p[3];
+}
+uint16_t le16(const uint8_t* p) { return uint16_t(p[0]) | uint16_t(p[1]) << 8; }
+uint32_t le32(const uint8_t* p) {
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+void put_le16(std::vector<uint8_t>* v, uint16_t x) {
+    v->push_back(uint8_t(x));
+    v->push_back(uint8_t(x >> 8));
+}
+void put_le32(std::vector<uint8_t>* v, uint32_t x) {
+    v->push_back(uint8_t(x));
+    v->push_back(uint8_t(x >> 8));
+    v->push_back(uint8_t(x >> 16));
+    v->push_back(uint8_t(x >> 24));
+}
+
+// ---------------------------------------------------------------- properties
+
+Property* find_prop(Object* o, const char* name) {
+    if (!o || !o->cls) return nullptr;
+    return o->cls->find_prop(names().make(name));
+}
+
+bool get_bool(Object* o, const char* name, bool def = false) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Bool || !o->props) return def;
+    return bool_get(p, o->props + p->offset);
+}
+
+int32_t get_int(Object* o, const char* name, int32_t def = 0) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Int || !o->props) return def;
+    int32_t v = def;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+float get_float(Object* o, const char* name, float def = 0.0f) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Float || !o->props) return def;
+    float v = def;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+std::string get_name(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Name || !o->props) return std::string();
+    Name n;
+    std::memcpy(&n, o->props + p->offset, sizeof n);
+    return names().str(n);
+}
+
+std::string get_str(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Str || !o->props) return std::string();
+    return str_get(*reinterpret_cast<ScriptArray*>(o->props + p->offset));
+}
+
+Object* get_object(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || !o->props) return nullptr;
+    if (p->pk != PropKind::Object && p->pk != PropKind::Class &&
+        p->pk != PropKind::Component)
+        return nullptr;
+    Object* r = nullptr;
+    std::memcpy(&r, o->props + p->offset, sizeof r);
+    return r;
+}
+
+Property* find_struct_field(Object* o, const char* prop, const char* field) {
+    Property* p = find_prop(o, prop);
+    if (!p || p->pk != PropKind::Struct) return nullptr;
+    Struct* s = prop_struct_type(p);
+    return s ? s->find_prop(names().make(field)) : nullptr;
+}
+
+float struct_float(Object* o, const char* prop, const char* field, float def = 0.0f) {
+    Property* p = find_prop(o, prop);
+    Property* f = find_struct_field(o, prop, field);
+    if (!p || !f || f->pk != PropKind::Float || !o->props) return def;
+    float v = def;
+    std::memcpy(&v, o->props + p->offset + f->offset, 4);
+    return v;
+}
+
+bool struct_bool(Object* o, const char* prop, const char* field, bool def = false) {
+    Property* p = find_prop(o, prop);
+    Property* f = find_struct_field(o, prop, field);
+    if (!p || !f || f->pk != PropKind::Bool || !o->props) return def;
+    return bool_get(f, o->props + p->offset + f->offset);
+}
+
+Object* struct_object(Object* o, const char* prop, const char* field) {
+    Property* p = find_prop(o, prop);
+    Property* f = find_struct_field(o, prop, field);
+    if (!p || !f || !o->props) return nullptr;
+    if (f->pk != PropKind::Object && f->pk != PropKind::Class &&
+        f->pk != PropKind::Component)
+        return nullptr;
+    Object* r = nullptr;
+    std::memcpy(&r, o->props + p->offset + f->offset, sizeof r);
+    return r;
+}
+
+std::vector<Object*> object_array(Object* o, const char* name) {
+    std::vector<Object*> out;
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Array || !o->props) return out;
+    auto* a = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    Property* inner = prop_inner(p);
+    if (!a->data || !inner || inner->pk != PropKind::Object) return out;
+    const int32_t stride = prop_element_stride(inner);
+    if (stride <= 0) return out;
+    for (int32_t i = 0; i < a->num; ++i) {
+        Object* r = nullptr;
+        std::memcpy(&r, static_cast<uint8_t*>(a->data) + size_t(i) * size_t(stride),
+                    sizeof r);
+        out.push_back(r);
+    }
+    return out;
+}
+
+std::vector<float> float_array(Object* o, const char* name) {
+    std::vector<float> out;
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Array || !o->props) return out;
+    auto* a = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    Property* inner = prop_inner(p);
+    if (!a->data || !inner || inner->pk != PropKind::Float) return out;
+    const int32_t stride = prop_element_stride(inner);
+    if (stride <= 0) return out;
+    out.resize(size_t(std::max(0, a->num)));
+    for (int32_t i = 0; i < a->num; ++i)
+        std::memcpy(&out[size_t(i)], static_cast<uint8_t*>(a->data) + size_t(i) * size_t(stride),
+                    4);
+    return out;
+}
+
+int array_count(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Array || !o->props) return 0;
+    return reinterpret_cast<ScriptArray*>(o->props + p->offset)->num;
+}
+
+std::string class_name(Object* o) {
+    return o && o->cls ? names().str(o->cls->name) : std::string();
+}
+
+bool class_is(const Object* o, const Class* c) { return o && c && o->is_a(c); }
+
+// ---------------------------------------------------------------- XMA / tail
+
+Name name_at(const Package& pkg, uint32_t idx) {
+    const auto& map = pkg.name_map();
+    if (idx >= map.size()) return Name{};
+    return map[size_t(idx)];
+}
+
+bool walk_tag_list(const Package& pkg, const uint8_t* b, size_t n, size_t start,
+                   size_t* end, bool* typed, size_t* reach) {
+    const uint32_t none = names().find("None");
+    const uint32_t struct_idx = names().find("StructProperty");
+    const uint32_t bool_idx = names().find("BoolProperty");
+    const uint32_t byte_idx = names().find("ByteProperty");
+    static const char* kTypes[] = {
+        "ByteProperty", "IntProperty", "BoolProperty", "FloatProperty", "ObjectProperty",
+        "ClassProperty", "ComponentProperty", "NameProperty", "StrProperty", "StructProperty",
+        "ArrayProperty", "MapProperty", "DelegateProperty", "InterfaceProperty"};
+    std::set<uint32_t> known;
+    for (const char* t : kTypes) {
+        const uint32_t i = names().find(t);
+        if (i != UINT32_MAX) known.insert(i);
+    }
+    uint64_t p = start;
+    *typed = true;
+    *reach = start;
+    for (int guard = 0; guard < 100000; ++guard) {
+        if (p + 8 > n) return false;
+        const Name tag = name_at(pkg, be32(b + p));
+        if (tag.index == none && tag.number == 0) {
+            *end = size_t(p + 8);
+            *reach = std::max(*reach, size_t(p + 8));
+            return true;
+        }
+        if (p + 24 > n) return false;
+        const Name type = name_at(pkg, be32(b + p + 8));
+        if (type.none() || !known.count(type.index)) *typed = false;
+        const int32_t size = int32_t(be32(b + p + 16));
+        if (size < 0) return false;
+        uint64_t vstart = p + 24;
+        uint64_t extra = 0;
+        if (type.index == struct_idx || type.index == byte_idx) extra = 8;
+        else if (type.index == bool_idx) extra = 1;
+        if (vstart + extra > n) return false;
+        vstart += extra;
+        *reach = std::max<size_t>(*reach, size_t(vstart));
+        if (uint64_t(size) > n - vstart) return false;
+        p = vstart + uint64_t(size);
+        *reach = std::max(*reach, size_t(p));
+    }
+    return false;
+}
+
+}  // namespace
+
+const char* audio_codec_name(AudioCodec c) {
+    switch (c) {
+    case AudioCodec::Xma2: return "xma2";
+    case AudioCodec::Pcm16: return "pcm16";
+    case AudioCodec::OggVorbis: return "vorbis";
+    default: return "unknown";
+    }
+}
+
+bool audio_native_tail_offset(const Package& pkg, int32_t export_index, size_t* tail,
+                              std::string* error) {
+    auto fail = [&](const std::string& why) {
+        if (error) *error = why;
+        return false;
+    };
+    if (export_index < 0 || size_t(export_index) >= pkg.exports().size())
+        return fail("export index out of range");
+    const ExportEntry& ex = pkg.exports()[size_t(export_index)];
+    if (ex.serial_size <= 0) return fail("empty export body");
+    std::vector<uint8_t> body(size_t(ex.serial_size));
+    if (!pkg.read_range(uint64_t(ex.serial_offset), body.data(), body.size()))
+        return fail("short read of the export body");
+    if (body.size() < 4) return fail("body shorter than NetIndex");
+    size_t after = 0;
+    if (ex.object_flags & RF_HasStack) {
+        if (body.size() < 22) return fail("body shorter than the state frame");
+        const int32_t node = int32_t(be32(body.data()));
+        const int32_t stack = int32_t(be32(body.data() + 18));
+        if (stack < 0 || stack > 4096) return fail("state stack count out of range");
+        after = 22 + size_t(stack) * 12;
+        if (node != 0) after += 4;
+        if (after + 4 > body.size()) return fail("state stack past the body");
+    }
+    after += 4;  // NetIndex
+    if (after + 8 > body.size()) return fail("no room for a tagged list");
+
+    size_t end = 0, reach = 0;
+    bool typed = false;
+    if (walk_tag_list(pkg, body.data(), body.size(), after, &end, &typed, &reach) && typed) {
+        *tail = end;
+        return true;
+    }
+    // Level subobjects carry a small template record before the tagged list.
+    for (size_t off : {size_t(4), size_t(8), size_t(12), size_t(16)}) {
+        if (after + off + 8 > body.size()) break;
+        size_t e2 = 0, r2 = 0;
+        bool t2 = false;
+        if (walk_tag_list(pkg, body.data(), body.size(), after + off, &e2, &t2, &r2) && t2) {
+            *tail = e2;
+            return true;
+        }
+    }
+    return fail("no terminated tagged property list");
+}
+
+bool audio_parse_xma_header(const uint8_t* tail, size_t bytes, AudioXmaHeader* header,
+                            uint32_t* payload_offset, uint32_t* payload_bytes,
+                            std::string* error) {
+    auto fail = [&](const std::string& why) {
+        if (error) *error = why;
+        return false;
+    };
+    if (!tail || !header) return fail("null input");
+    if (bytes < 128) return fail("native tail shorter than 128 bytes");
+    // The 48-byte prefix is the cooked FUntypedBulkData record; FXmaInfoHeader
+    // follows it. The cooker's values for every first-level wave are 52, 0,
+    // size.
+    const uint32_t wave_format_length = be32(tail + 48);
+    const uint32_t seek_table_size = be32(tail + 52);
+    const uint32_t compressed_size = be32(tail + 56);
+    if (wave_format_length != 52)
+        return fail("unsupported FSoundNodeWave format length " +
+                    std::to_string(wave_format_length) + " (expected 52)");
+    if (seek_table_size > bytes || compressed_size == 0)
+        return fail("bad XMA2 sizes");
+    const uint64_t fmt_at = 60;
+    const uint64_t data_at = fmt_at + wave_format_length + seek_table_size;
+    if (data_at + compressed_size > bytes)
+        return fail("XMA2 data runs past the native tail");
+    const uint8_t* f = tail + fmt_at;
+    if (be16(f) != 0x0166) return fail("wave format tag is not XMA2 (0x0166)");
+    AudioXmaHeader h;
+    h.format_tag = be16(f);
+    h.channels = be16(f + 2);
+    h.sample_rate = be32(f + 4);
+    h.avg_bytes_per_sec = be32(f + 8);
+    h.block_align = be16(f + 12);
+    h.bits_per_sample = be16(f + 14);
+    h.cb_size = be16(f + 16);
+    h.num_streams = be16(f + 18);
+    h.channel_mask = be32(f + 20);
+    h.samples_encoded = be32(f + 24);
+    h.bytes_per_block = be32(f + 28);
+    h.play_begin = be32(f + 32);
+    h.play_length = be32(f + 36);
+    h.loop_begin = be32(f + 40);
+    h.loop_length = be32(f + 44);
+    h.loop_count = be32(f + 48);
+    if (h.channels == 0 || h.channels > 8) return fail("XMA2 channel count out of range");
+    if (h.sample_rate == 0) return fail("XMA2 sample rate is zero");
+    *header = h;
+    if (payload_offset) *payload_offset = uint32_t(data_at);
+    if (payload_bytes) *payload_bytes = compressed_size;
+    return true;
+}
+
+bool audio_read_wave_payload(const Package& pkg, int32_t export_index, AudioWaveInfo* wave,
+                             std::string* error) {
+    if (!wave) return false;
+    size_t tail = 0;
+    std::string why;
+    if (!audio_native_tail_offset(pkg, export_index, &tail, &why)) {
+        wave->problem = why;
+        return false;
+    }
+    const ExportEntry& ex = pkg.exports()[size_t(export_index)];
+    std::vector<uint8_t> body(size_t(ex.serial_size));
+    if (!pkg.read_range(uint64_t(ex.serial_offset), body.data(), body.size())) {
+        wave->problem = "short read of the export body";
+        return false;
+    }
+    wave->tail_offset = tail;
+    const uint8_t* t = body.data() + tail;
+    const size_t n = body.size() - tail;
+    AudioXmaHeader h;
+    uint32_t off = 0, count = 0;
+    if (audio_parse_xma_header(t, n, &h, &off, &count, &why)) {
+        wave->codec = AudioCodec::Xma2;
+        wave->xma = h;
+        wave->format.assign(t + 60, t + 112);
+        wave->payload_offset = size_t(ex.serial_offset) + tail + off;
+        wave->payload_bytes = count;
+        wave->problem.clear();
+        return true;
+    }
+    if (n >= 4 && !std::memcmp(t, "OggS", 4)) {
+        wave->codec = AudioCodec::OggVorbis;
+        wave->payload_offset = size_t(ex.serial_offset) + tail;
+        wave->payload_bytes = uint32_t(n);
+        wave->problem.clear();
+        return true;
+    }
+    if (n >= 4 && (!std::memcmp(t, "RIFF", 4) || !std::memcmp(t, "FSB4", 4) ||
+                   !std::memcmp(t, "MSFC", 4))) {
+        wave->codec = AudioCodec::Unknown;
+        wave->payload_offset = size_t(ex.serial_offset) + tail;
+        wave->payload_bytes = uint32_t(n);
+        wave->problem = "unhandled cooked container at the native tail";
+        return false;
+    }
+    wave->problem = why.empty() ? "no XMA2 or recognised container in the native tail" : why;
+    return false;
+}
+
+// ---------------------------------------------------------------- IMA ADPCM
+
+namespace {
+const int16_t kImaStep[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55,
+    60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307,
+    337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411,
+    1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358,
+    5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500,
+    20350, 22385, 24623, 27086, 29794, 32767};
+const int8_t kImaIndex[16] = {-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
+
+int16_t clamp_i16(int32_t v) {
+    if (v < -32768) return -32768;
+    if (v > 32767) return 32767;
+    return int16_t(v);
+}
+
+int16_t ima_step_sample(int16_t predictor, int index, int nibble, int* next_index) {
+    const int step = kImaStep[index];
+    int diff = step >> 3;
+    if (nibble & 1) diff += step >> 2;
+    if (nibble & 2) diff += step >> 1;
+    if (nibble & 4) diff += step;
+    int32_t p = predictor;
+    p += (nibble & 8) ? -diff : diff;
+    *next_index = index + kImaIndex[nibble & 15];
+    if (*next_index < 0) *next_index = 0;
+    if (*next_index > 88) *next_index = 88;
+    return clamp_i16(p);
+}
+
+int ima_best_nibble(int16_t predictor, int index, int16_t target) {
+    int best = 0;
+    int best_err = 1 << 30;
+    for (int n = 0; n < 16; ++n) {
+        int next = index;
+        const int16_t s = ima_step_sample(predictor, index, n, &next);
+        const int err = std::abs(int(s) - int(target));
+        if (err < best_err) {
+            best_err = err;
+            best = n;
+        }
+    }
+    return best;
+}
+}  // namespace
+
+size_t ima_samples_per_block() { return 512; }
+
+size_t ima_encoded_size(size_t frames, int channels) {
+    if (frames == 0 || channels <= 0) return 0;
+    const size_t blocks = (frames + ima_samples_per_block() - 1) / ima_samples_per_block();
+    // 4-byte header + 256 nibble bytes = 260 bytes per channel block.
+    return blocks * size_t(channels) * 260;
+}
+
+bool ima_encode(const int16_t* pcm, size_t frames, int channels, std::vector<uint8_t>* out) {
+    if (!out || (!pcm && frames != 0) || channels <= 0 || channels > 8) return false;
+    out->clear();
+    out->reserve(ima_encoded_size(frames, channels));
+    const size_t blocks = (frames + 511) / 512;
+    std::vector<int> state_index(size_t(channels), 0);
+    for (int c = 0; c < channels; ++c) {
+        for (size_t b = 0; b < blocks; ++b) {
+            const size_t start = b * 512;
+            const size_t count = std::min<size_t>(512, frames - start);
+            if (count == 0) break;
+            int16_t predictor = pcm[start * size_t(channels) + size_t(c)];
+            int index = state_index[size_t(c)];
+            put_le16(out, uint16_t(predictor));
+            out->push_back(uint8_t(index));
+            out->push_back(0);
+            uint8_t packed = 0;
+            for (size_t i = 1; i < 512; ++i) {
+                int nibble = 0;
+                if (i < count) {
+                    const int16_t target = pcm[(start + i) * size_t(channels) + size_t(c)];
+                    nibble = ima_best_nibble(predictor, index, target);
+                    int next = index;
+                    predictor = ima_step_sample(predictor, index, nibble, &next);
+                    index = next;
+                }
+                if ((i & 1) == 1) {
+                    packed = uint8_t(nibble);
+                } else {
+                    packed |= uint8_t(nibble << 4);
+                    out->push_back(packed);
+                }
+            }
+            out->push_back(packed);  // nibble 511 starts the last byte
+            state_index[size_t(c)] = index;
+        }
+    }
+    return true;
+}
+
+bool ima_decode(const uint8_t* data, size_t bytes, int channels, size_t frames,
+                std::vector<int16_t>* pcm) {
+    if (!pcm || (!data && bytes != 0) || channels <= 0 || channels > 8) return false;
+    if (frames == 0) {
+        pcm->clear();
+        return true;
+    }
+    const size_t blocks = (frames + 511) / 512;
+    if (bytes < blocks * size_t(channels) * 260) return false;
+    pcm->assign(frames * size_t(channels), 0);
+    size_t at = 0;
+    for (int c = 0; c < channels; ++c) {
+        for (size_t b = 0; b < blocks; ++b) {
+            const size_t start = b * 512;
+            const size_t count = std::min<size_t>(512, frames - start);
+            if (count == 0) break;
+            int16_t predictor = int16_t(le16(data + at));
+            int index = data[at + 2];
+            if (index > 88) return false;
+            at += 4;
+            (*pcm)[start * size_t(channels) + size_t(c)] = predictor;
+            for (size_t i = 1; i < 512; ++i) {
+                const uint8_t packed = data[at + (i - 1) / 2];
+                const int nibble = ((i - 1) & 1) ? (packed >> 4) : (packed & 15);
+                int next = index;
+                predictor = ima_step_sample(predictor, index, nibble, &next);
+                index = next;
+                if (i < count) (*pcm)[(start + i) * size_t(channels) + size_t(c)] = predictor;
+            }
+            at += 256;
+        }
+    }
+    return true;
+}
+
+std::vector<uint8_t> audio_pcm16le(const int16_t* pcm, size_t samples) {
+    std::vector<uint8_t> out(samples * 2);
+    for (size_t i = 0; i < samples; ++i) {
+        out[i * 2] = uint8_t(uint16_t(pcm[i]) & 0xFF);
+        out[i * 2 + 1] = uint8_t(uint16_t(pcm[i]) >> 8);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- categories
+
+std::string audio_category_for_class(const std::string& sound_class) {
+    std::string lower;
+    lower.reserve(sound_class.size());
+    for (char c : sound_class) lower.push_back(char(std::tolower(static_cast<unsigned char>(c))));
+    if (lower.find("music") != std::string::npos) return "music";
+    if (lower.find("ambient") != std::string::npos) return "ambience";
+    if (lower.find("vo") != std::string::npos || lower.find("voice") != std::string::npos ||
+        lower.find("dialog") != std::string::npos || lower.find("speech") != std::string::npos)
+        return "dialogue";
+    return "sfx";
+}
+
+// ---------------------------------------------------------------- manifest
+
+std::string audio_manifest_header() {
+    return "kind\tpackage\tobject\tcodec\tsample_rate\tchannels\tframes\tbytes\tfile\t"
+           "category\tloop_begin\tloop_length\tvolume\tpitch\n";
+}
+
+std::string audio_manifest_line(const AudioWaveInfo& wave, const std::string& codec,
+                                const std::string& category, const std::string& file,
+                                uint32_t bytes_on_disk) {
+    char buf[512];
+    std::snprintf(buf, sizeof buf, "wave\t%s\t%s\t%s\t%d\t%d\t%u\t%u\t%s\t%s\t%u\t%u\t%.4f\t%.4f\n",
+                  wave.package.c_str(), wave.path.c_str(), codec.c_str(), wave.sample_rate,
+                  wave.channels, wave.pcm_frames, bytes_on_disk, file.c_str(),
+                  category.c_str(), wave.xma.loop_begin, wave.xma.loop_length,
+                  double(wave.volume), double(wave.pitch));
+    return buf;
+}
+
+std::string audio_cue_tree(const AudioCueInfo& cue, const AudioInventory& inv) {
+    std::string out;
+    char head[256];
+    std::snprintf(head, sizeof head, "%s.%s class=%s category=%s nodes=%zu waves=%zu",
+                  cue.package.c_str(), cue.path.c_str(), cue.sound_class.c_str(),
+                  cue.category.c_str(), cue.nodes.size(), cue.waves.size());
+    out += head;
+    out += "\n";
+    for (const AudioNodeInfo& n : cue.nodes) {
+        std::string line(size_t(n.depth + 1) * 2, ' ');
+        line += n.cls;
+        if (n.wave_index >= 0 && size_t(n.wave_index) < inv.waves.size())
+            line += " wave=" + inv.waves[size_t(n.wave_index)].name;
+        if (n.cls == "SoundNodeRandom") {
+            char b[96];
+            std::snprintf(b, sizeof b, " weights=%zu", n.weights.size());
+            line += b;
+        } else if (n.cls == "SoundNodeMixer" || n.cls == "SoundNodeConcatenator") {
+            char b[96];
+            std::snprintf(b, sizeof b, " inputs=%zu", n.input_volume.size());
+            line += b;
+        } else if (n.cls == "SoundNodeAttenuation" || n.cls == "SoundNodeAmbient") {
+            char b[160];
+            std::snprintf(b, sizeof b, " radius=%.0f..%.0f dBmax=%.0f model=%d",
+                          double(n.radius_min), double(n.radius_max),
+                          double(n.db_attenuation_at_max), n.distance_model);
+            line += b;
+        } else if (n.cls == "SoundNodeLooping") {
+            char b[96];
+            std::snprintf(b, sizeof b, " indefinite=%d count=%.1f", n.loop_indefinitely ? 1 : 0,
+                          double(n.loop_count));
+            line += b;
+        } else if (n.cls == "SoundNodeModulator") {
+            char b[128];
+            std::snprintf(b, sizeof b, " volume=%.2f..%.2f pitch=%.2f..%.2f",
+                          double(n.volume_min), double(n.volume_max), double(n.pitch_min),
+                          double(n.pitch_max));
+            line += b;
+        }
+        out += line;
+        out += "\n";
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- inventory
+
+namespace {
+
+struct Builder {
+    explicit Builder(Linker& l) : lk(l) {}
+    Linker& lk;
+    AudioInventory* out = nullptr;
+    std::unordered_set<std::string> level;
+    std::unordered_map<Object*, int> wave_index;
+    std::unordered_map<Object*, int> cue_index;
+    std::unordered_set<Object*> visited_nodes;
+
+    Class* wave_class = nullptr;
+    Class* cue_class = nullptr;
+    Class* node_class = nullptr;
+    Class* ambient_class = nullptr;
+    Class* audio_component_class = nullptr;
+    Class* play_sound_class = nullptr;
+    Class* play_music_class = nullptr;
+    Class* set_mode_class = nullptr;
+
+    bool in_level(Object* o) const {
+        return o && o->package && level.count(o->package->name()) != 0;
+    }
+
+    std::string pkg_of(Object* o) const {
+        return o && o->package ? o->package->name() : std::string();
+    }
+
+    std::string object_path(Object* o) const {
+        if (!o) return std::string();
+        std::string p = o->path();
+        const std::string pkg = pkg_of(o);
+        if (!pkg.empty() && p.rfind(pkg + ".", 0) == 0) p = p.substr(pkg.size() + 1);
+        return p;
+    }
+
+    int add_wave(Object* o) {
+        if (!o || !o->package) return -1;
+        auto it = wave_index.find(o);
+        if (it != wave_index.end()) return it->second;
+        if (o->export_index < 0) return -1;
+        AudioWaveInfo w;
+        w.package = pkg_of(o);
+        w.path = object_path(o);
+        w.name = names().str(o->name);
+        w.export_index = o->export_index;
+        w.sample_rate = int(get_int(o, "SampleRate", 0));
+        w.channels = int(get_int(o, "NumChannels", 0));
+        w.duration = get_float(o, "Duration", 0);
+        w.raw_pcm_bytes = get_int(o, "RawPCMDataSize", 0);
+        w.looping_sound = get_bool(o, "bLoopingSound", false);
+        w.procedural = get_bool(o, "bProcedural", false);
+        w.mature = get_bool(o, "bMature", false);
+        w.volume = get_float(o, "Volume", 1.0f);
+        w.pitch = get_float(o, "Pitch", 1.0f);
+        w.compression_quality = get_int(o, "CompressionQuality", 0);
+        w.spoken_text = get_str(o, "SpokenText");
+        w.subtitle_count = array_count(o, "Subtitles") + array_count(o, "LocalizedSubtitles");
+        if (w.channels <= 0 && w.xma.channels > 0) w.channels = w.xma.channels;
+        std::string err;
+        if (!audio_read_wave_payload(*o->package, o->export_index, &w, &err)) {
+            if (w.problem.empty()) w.problem = err;
+            ++out->wave_problems;
+        }
+        if (w.sample_rate <= 0 && w.xma.sample_rate > 0) w.sample_rate = int(w.xma.sample_rate);
+        if (w.sample_rate <= 0) w.sample_rate = w.xma.sample_rate;
+        if (w.channels <= 0) w.channels = w.xma.channels;
+        const int index = int(out->waves.size());
+        out->waves.push_back(std::move(w));
+        wave_index[o] = index;
+        ++out->waves_per_package[pkg_of(o)];
+        ++out->codec_counts[audio_codec_name(out->waves.back().codec)];
+        if (!in_level(o)) ++out->shared_waves;
+        return index;
+    }
+
+    int capture_node(Object* o, int parent, int depth, AudioCueInfo* cue) {
+        if (!o || depth > 64) return -1;
+        if (visited_nodes.count(o)) return -1;
+        visited_nodes.insert(o);
+        if (!o->cls) { ++out->graph_missing; return -1; }
+        AudioNodeInfo n;
+        n.path = object_path(o);
+        n.cls = class_name(o);
+        n.parent = parent;
+        n.depth = depth;
+        // Common scalar parameters, present on the classes that use them.
+        n.volume_min = get_float(o, "VolumeMin", n.volume_min);
+        n.volume_max = get_float(o, "VolumeMax", n.volume_max);
+        n.pitch_min = get_float(o, "PitchMin", n.pitch_min);
+        n.pitch_max = get_float(o, "PitchMax", n.pitch_max);
+        n.weights = float_array(o, "Weights");
+        n.input_volume = float_array(o, "InputVolume");
+        n.randomize_without_replacement = get_bool(o, "bRandomizeWithoutReplacement", false);
+        n.cross_fade_inputs = array_count(o, "CrossFadeInput");
+        n.loop_indefinitely = get_bool(o, "bLoopIndefinitely", false);
+        n.loop_count = get_float(o, "LoopCountMax", get_float(o, "LoopCountMin", 0));
+        n.delay_min = get_float(o, "DelayMin", 0);
+        n.delay_max = get_float(o, "DelayMax", 0);
+        n.radius_min = get_float(o, "RadiusMin", 0);
+        n.radius_max = get_float(o, "RadiusMax", 0);
+        n.lpf_radius_min = get_float(o, "LPFRadiusMin", 0);
+        n.lpf_radius_max = get_float(o, "LPFRadiusMax", 0);
+        n.falloff_distance = get_float(o, "FalloffDistance", 0);
+        n.db_attenuation_at_max = get_float(o, "dBAttenuationAtMax", 0);
+        n.distance_algorithm = get_int(o, "DistanceAlgorithm", 0);
+        n.distance_model = get_int(o, "DistanceModel", 0);
+        n.attenuate = get_bool(o, "bAttenuate", true);
+        n.spatialize = get_bool(o, "bSpatialize", true);
+        n.wave_parameter = get_name(o, "WaveParameterName");
+
+        if (!n.loop_indefinitely && n.loop_count > 0 && cue->loop_count < 0)
+            cue->loop_count = int32_t(n.loop_count);
+
+        if (o->cls == wave_class || (wave_class && o->is_a(wave_class))) {
+            n.wave_index = add_wave(o);
+            if (n.wave_index >= 0) cue->waves.push_back(n.wave_index);
+        } else if (class_name(o) == "SoundNodeAmbient" ||
+                   class_name(o) == "SoundNodeAmbientNonLoop") {
+            if (Object* w = get_object(o, "Wave")) {
+                n.wave_index = add_wave(w);
+                if (n.wave_index >= 0) cue->waves.push_back(n.wave_index);
+            }
+        } else if (cue_class && o->is_a(cue_class)) {
+            // A cue nested as a node: traverse its FirstNode.
+            if (Object* first = get_object(o, "FirstNode"))
+                capture_node(first, parent, depth, cue);
+        }
+
+        const int index = int(cue->nodes.size());
+        cue->nodes.push_back(n);
+        ++cue->node_classes[n.cls];
+        ++out->cue_node_classes[n.cls];
+        ++out->graph_nodes;
+        cue->max_depth = std::max(cue->max_depth, depth);
+
+        std::vector<Object*> children = object_array(o, "ChildNodes");
+        for (Object* child : children) {
+            if (!child) {
+                ++out->graph_missing;
+                continue;
+            }
+            const int ci = capture_node(child, index, depth + 1, cue);
+            if (ci >= 0) cue->nodes[size_t(index)].children.push_back(ci);
+        }
+        return index;
+    }
+
+    void parse_cue(Object* o) {
+        if (cue_index.count(o)) return;
+        AudioCueInfo c;
+        c.package = pkg_of(o);
+        c.path = object_path(o);
+        c.name = names().str(o->name);
+        c.sound_class = get_name(o, "SoundClass");
+        c.sound_group = get_name(o, "SoundGroup");
+        c.volume_multiplier = get_float(o, "VolumeMultiplier", 1.0f);
+        c.pitch_multiplier = get_float(o, "PitchMultiplier", 1.0f);
+        c.duration = get_float(o, "Duration", 0);
+        c.max_concurrent = get_int(o, "MaxConcurrentPlayCount", 0);
+        c.max_audible_distance = get_float(o, "MaxAudibleDistance", 0);
+        c.override_attenuation = get_bool(o, "bOverrideAttenuation", false);
+        c.facefx_group = get_str(o, "FaceFXGroupName");
+        c.facefx_anim = get_str(o, "FaceFXAnimName");
+        c.category = audio_category_for_class(c.sound_class);
+        visited_nodes.clear();
+        if (Object* first = get_object(o, "FirstNode")) {
+            c.first_node = capture_node(first, -1, 0, &c);
+        }
+        std::sort(c.waves.begin(), c.waves.end());
+        c.waves.erase(std::unique(c.waves.begin(), c.waves.end()), c.waves.end());
+        const int index = int(out->cues.size());
+        out->cues.push_back(std::move(c));
+        cue_index[o] = index;
+        ++out->cues_per_package[pkg_of(o)];
+        ++out->sound_classes[out->cues.back().sound_class];
+        ++out->category_cues[out->cues.back().category];
+    }
+
+    void add_referenced_cue(Object* cue_obj, const char* field, int* cue_idx,
+                            std::string* cue_path) {
+        (void)field;
+        if (!cue_obj) return;
+        if (!cue_index.count(cue_obj) && !in_level(cue_obj) && cue_class &&
+            cue_obj->is_a(cue_class))
+            parse_cue(cue_obj);
+        *cue_path = object_path(cue_obj);
+        auto it = cue_index.find(cue_obj);
+        if (it != cue_index.end()) *cue_idx = it->second;
+    }
+
+    void parse_ambient(Object* o) {
+        AudioAmbientInfo a;
+        a.package = pkg_of(o);
+        a.path = object_path(o);
+        Property* loc = find_prop(o, "Location");
+        if (loc && loc->pk == PropKind::Struct && o->props) {
+            Struct* s = prop_struct_type(loc);
+            if (s) {
+                auto read = [&](const char* n) {
+                    Property* f = s->find_prop(names().make(n));
+                    float v = 0;
+                    if (f && f->pk == PropKind::Float)
+                        std::memcpy(&v, o->props + loc->offset + f->offset, 4);
+                    return v;
+                };
+                a.x = read("X");
+                a.y = read("Y");
+                a.z = read("Z");
+            }
+        }
+        a.auto_play = get_bool(o, "bAutoPlay", false);
+        a.is_playing = get_bool(o, "bIsPlaying", false);
+        Object* comp = get_object(o, "AudioComponent");
+        if (comp) {
+            a.component_path = object_path(comp);
+            Object* cue = get_object(comp, "SoundCue");
+            if (cue) {
+                add_referenced_cue(cue, "SoundCue", &a.cue_index, &a.cue_path);
+            }
+        }
+        out->ambients.push_back(std::move(a));
+    }
+
+    void parse_seq_op(Object* o) {
+        AudioSeqOpInfo s;
+        s.package = pkg_of(o);
+        s.path = object_path(o);
+        s.cls = class_name(o);
+        if (play_sound_class && o->is_a(play_sound_class)) {
+            s.volume_multiplier = get_float(o, "VolumeMultiplier", 1.0f);
+            s.pitch_multiplier = get_float(o, "PitchMultiplier", 1.0f);
+            s.suppress_subtitles = get_bool(o, "bSuppressSubtitles", false);
+            Object* cue = get_object(o, "PlaySound");
+            add_referenced_cue(cue, "PlaySound", &s.cue_index, &s.cue_path);
+        } else if (play_music_class && o->is_a(play_music_class)) {
+            Object* cue = struct_object(o, "MusicTrack", "TheSoundCue");
+            s.music_auto_play = struct_bool(o, "MusicTrack", "bAutoPlay", false);
+            add_referenced_cue(cue, "MusicTrack", &s.cue_index, &s.cue_path);
+            s.fade_in = struct_float(o, "MusicTrack", "FadeInTime", 0);
+            s.fade_out = struct_float(o, "MusicTrack", "FadeOutTime", 0);
+        } else if (set_mode_class && o->is_a(set_mode_class)) {
+            Object* mode = get_object(o, "SoundMode");
+            if (mode) s.sound_mode = object_path(mode);
+        }
+        out->seq_ops.push_back(std::move(s));
+    }
+};
+
+}  // namespace
+
+bool audio_build_inventory(Linker& lk, const std::vector<std::string>& level_packages,
+                           AudioInventory* out, std::string* error) {
+    if (!out) return false;
+    *out = AudioInventory();
+    Builder b(lk);
+    b.out = out;
+    for (const std::string& p : level_packages) b.level.insert(p);
+    b.wave_class = lk.find_class("Engine.SoundNodeWave");
+    b.cue_class = lk.find_class("Engine.SoundCue");
+    b.node_class = lk.find_class("Engine.SoundNode");
+    b.ambient_class = lk.find_class("Engine.AmbientSound");
+    b.audio_component_class = lk.find_class("Engine.AudioComponent");
+    b.play_sound_class = lk.find_class("Engine.SeqAct_PlaySound");
+    b.play_music_class = lk.find_class("Engine.SeqAct_PlayMusicTrack");
+    b.set_mode_class = lk.find_class("Engine.SeqAct_SetSoundMode");
+    if (!b.wave_class || !b.cue_class) {
+        if (error) *error = "Engine.SoundNodeWave / Engine.SoundCue are not linked";
+        return false;
+    }
+    out->level_packages = int(level_packages.size());
+
+    // Pass 1: every wave exported by the level packages.
+    for (Object* o : lk.objects()) {
+        if (!b.in_level(o) || !o->cls) continue;
+        if (o->is_a(b.wave_class) && o->export_index >= 0) b.add_wave(o);
+    }
+    // Pass 2: cues (their graphs pull shared waves in).
+    for (Object* o : lk.objects()) {
+        if (!b.in_level(o) || !o->cls) continue;
+        if (o->is_a(b.cue_class)) b.parse_cue(o);
+    }
+    // Pass 3: ambient actors and Kismet audio actions.
+    for (Object* o : lk.objects()) {
+        if (!b.in_level(o) || !o->cls) continue;
+        if (b.ambient_class && o->is_a(b.ambient_class)) b.parse_ambient(o);
+        if ((b.play_sound_class && o->is_a(b.play_sound_class)) ||
+            (b.play_music_class && o->is_a(b.play_music_class)) ||
+            (b.set_mode_class && o->is_a(b.set_mode_class)))
+            b.parse_seq_op(o);
+    }
+
+    // Unique waves per category: a wave in several cues takes the strongest
+    // category (music > dialogue > ambience > sfx), which keeps the budget
+    // conservative for the long assets.
+    std::map<int, std::string> wave_cat;
+    auto rank = [](const std::string& c) {
+        if (c == "music") return 4;
+        if (c == "dialogue") return 3;
+        if (c == "ambience") return 2;
+        return 1;
+    };
+    for (const AudioCueInfo& c : out->cues) {
+        for (int wi : c.waves) {
+            auto it = wave_cat.find(wi);
+            if (it == wave_cat.end() || rank(c.category) > rank(it->second))
+                wave_cat[wi] = c.category;
+        }
+    }
+    for (size_t i = 0; i < out->waves.size(); ++i) {
+        auto it = wave_cat.find(int(i));
+        const std::string cat = it == wave_cat.end() ? "sfx" : it->second;
+        out->waves[i].category = cat;
+        ++out->category_waves[cat];
+    }
+    out->wave_objects = int(out->waves.size());
+    out->cue_objects = int(out->cues.size());
+    out->ambient_objects = int(out->ambients.size());
+    out->seq_objects = int(out->seq_ops.size());
+    return true;
+}
+
+const AudioWaveInfo* AudioInventory::wave_by_path(const std::string& pkg,
+                                                  const std::string& path) const {
+    for (const AudioWaveInfo& w : waves)
+        if (w.package == pkg && w.path == path) return &w;
+    return nullptr;
+}
+
+const AudioCueInfo* AudioInventory::cue_by_path(const std::string& pkg,
+                                                const std::string& path) const {
+    for (const AudioCueInfo& c : cues)
+        if (c.package == pkg && c.path == path) return &c;
+    return nullptr;
+}
+
+}  // namespace amr
