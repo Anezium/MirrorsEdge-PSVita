@@ -618,7 +618,7 @@ bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const
 
 }  // namespace
 
-bool instantiate_all(Linker& lk, InstanceStats* st) {
+bool instantiate_all(Linker& lk, InstanceStats* st, const std::function<void()>& after_defaults) {
     InstanceStats local;
     InstanceStats* s = st ? st : &local;
     Instancer inst(lk, s);
@@ -636,6 +636,8 @@ bool instantiate_all(Linker& lk, InstanceStats* st) {
         auto* c = static_cast<Class*>(o);
         if (c->cdo && c->cdo->kind == ObjKind::Object) inst.ensure(c->cdo, 0);
     }
+    // Config belongs here: the CDOs exist, the level objects do not yet.
+    if (after_defaults) after_defaults();
     // Archetypes and level objects (each pulls in the archetype it inherits from).
     for (Object* o : lk.objects()) {
         if (!o || o->kind != ObjKind::Object) continue;

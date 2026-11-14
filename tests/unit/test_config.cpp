@@ -640,3 +640,76 @@ TEST(config_inheritance_follows_super_first_order) {
     CHECK_EQ(L.st.classes_with_config, 4);
     CHECK_EQ(L.st.classes_with_section, 2);  // Thing and Child2
 }
+
+// Config is applied after the class defaults exist and before any level
+// object is built: the order the engine uses.
+TEST(config_applies_before_level_objects) {
+    // A class with a default object and one instance that does not save Count.
+    amrtest::PkgBuilder b;
+    const int32_t core = b.import("Core", "Package", 0, "Core");
+    const int32_t class_cls = b.import("Core", "Class", core, "Class");
+    const int32_t intp = b.import("Core", "Class", core, "IntProperty");
+    const int32_t thing = b.add_export(class_cls, 0, 0, "Thing");
+    const int32_t count = b.add_export(intp, 0, thing, "Count");
+    const int32_t cdo = b.add_export(thing, 0, 0, "Default__Thing");
+    const int32_t inst = b.add_export(thing, 0, 0, "Thing0");
+    // Thing class: children Count, no super.
+    {
+        Bytes& c = b.body(thing);
+        c.i32(0);
+        c.i32(0).i32(0).i32(count).i32(0).i32(0);
+        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(0);
+        c.u32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(cdo);
+    }
+    {
+        Bytes& c = b.body(count);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0).i32(1).u64(0);
+    }
+    {
+        Bytes& c = b.body(cdo);  // Count = 1
+        c.i32(0);
+        b.put_name(c, "Count");
+        b.put_name(c, "IntProperty");
+        c.i32(4).i32(0).i32(1);
+        b.put_name(c, "None");
+    }
+    {
+        Bytes& c = b.body(inst);  // no Count tag: inherits the CDO
+        c.i32(0);
+        b.put_name(c, "None");
+    }
+
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    lk.link();
+    CHECK_EQ(lk.stats().fields_failed, 0);
+    auto count_of = [](Object* o) {
+        Property* p = o && o->props && o->cls ? o->cls->find_prop(names().make("Count")) : nullptr;
+        int32_t v = -999;
+        if (p) std::memcpy(&v, o->props + p->offset, 4);
+        return v;
+    };
+    InstanceStats st;
+    bool callback_ran = false;
+    instantiate_all(lk, &st, [&] {
+        callback_ran = true;
+        Object* defaults = lk.find("T.Default__Thing");
+        CHECK(defaults != nullptr && defaults->props != nullptr);
+        if (defaults) {
+            Property* p = defaults->cls->find_prop(names().make("Count"));
+            int32_t v = 42;
+            if (p) std::memcpy(defaults->props + p->offset, &v, 4);
+        }
+    });
+    CHECK(callback_ran);
+    Object* level_object = lk.find("T.Thing0");
+    CHECK(level_object != nullptr && level_object->props != nullptr);
+    if (level_object) CHECK_EQ(count_of(level_object), 42);
+}
+

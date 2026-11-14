@@ -3,7 +3,8 @@
 UE3 keeps `config` and `localized` class default object properties in ini files.
 On the Xbox 360 the cooked game packs them into one `Coalesced_<LANG>.bin` per
 language. `src/core/config.cpp` reads that container and applies the values to
-the CDOs after `instantiate_all()`; `src/host/amr_config.cpp` is the report tool.
+the CDOs between the defaults and the level objects (`instantiate_all`'s
+`after_defaults` callback); `src/host/amr_config.cpp` is the report tool.
 
 ## Container format, as found in the game's files
 
@@ -240,10 +241,14 @@ cmake --build build/cfg
 
 ## Known gaps
 
-* Config is applied to CDOs only. Archetypes and level objects were instantiated
-  from pre-config CDOs earlier in the pipeline and are not refreshed; UE3 would
-  have constructed them afterwards. A re-instantiation pass (or moving
-  `apply_config` before archetype/level instantiation) is needed for those.
+* Config is applied in the instantiation's defaults-only window: the CDOs and
+  ScriptStruct defaults exist, then `apply_config` runs, then archetypes and
+  level objects are built (`instantiate_all`'s `after_defaults` callback).
+  This is the engine's construct-then-LoadConfig order. Measured on the first
+  level (`amr_config`): 90 level actors, 18,812 property values checked, 0
+  changed - the cooked level saves the values that the ini would change, or
+  their pre-config value already equals the ini value. The order itself is
+  covered by `config_applies_before_level_objects` (synthetic package).
 * Strings are narrowed to 8-bit (see `docs/KNOWN_DIVERGENCES.md`), so non-Latin
   localization text (JPN) becomes `?`; Latin-1 accents survive as raw bytes.
 * Only `Int/Float/Bool/Byte/Name/Str/Object/Class/Struct/Array` have text

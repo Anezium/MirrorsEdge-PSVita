@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <vector>
@@ -61,8 +62,12 @@ int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, ui
                             InstanceStats* st);
 
 // Builds every instance's property buffer: class default objects super-first,
-// ScriptStruct defaults, archetypes, then level objects. Returns false when a
-// hard failure was counted in *st.
-bool instantiate_all(Linker& lk, InstanceStats* st);
+// ScriptStruct defaults, then archetypes and level objects. When
+// `after_defaults` is set it runs after the ScriptStruct and class default
+// objects exist and before any archetype or level object is built, which is
+// where the engine applies config: level actors then inherit the configured
+// class defaults. Returns false when a hard failure was counted in *st.
+bool instantiate_all(Linker& lk, InstanceStats* st,
+                     const std::function<void()>& after_defaults = {});
 
 }  // namespace amr

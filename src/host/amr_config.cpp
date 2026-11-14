@@ -246,6 +246,50 @@ void print_grouped(const std::map<std::string, int>& m, const std::map<std::stri
     }
 }
 
+// Loads every package the report uses and links them.
+std::unique_ptr<Linker> load_packages(const std::string& dir, std::string* err) {
+    auto lk = std::make_unique<Linker>();
+    for (const char* name : kPackages) {
+        auto p = Package::load_file(dir + "/" + name + ".upk", err);
+        if (!p) return nullptr;
+        lk->add_package(std::move(p));
+    }
+    lk->link();
+    return lk;
+}
+
+// Per-object property values of the level actors, as text. Used to count what
+// changes when the config is applied before the level objects are built.
+using LevelSnapshot = std::map<std::string, std::map<std::string, std::string>>;
+
+bool is_level_package(const std::string& name) {
+    return name == "Chapter1_L1_P" || name == "Chapter1_L1_Doctor_Ins";
+}
+
+LevelSnapshot snapshot_levels(Linker& lk) {
+    LevelSnapshot snap;
+    Class* actor_class = lk.find_class("Engine.Actor");
+    for (Object* o : lk.objects()) {
+        if (!o || o->kind != ObjKind::Object || !o->props || !o->cls || !o->package) continue;
+        if (!is_level_package(o->package->name())) continue;
+        if (o->flags & (0x0000000000000200ull | 0x0000000000000400ull)) continue;  // CDO, archetype
+        if (!actor_class || !o->is_a(actor_class)) continue;
+        std::map<std::string, std::string>& values = snap[o->path()];
+        for (Property* p : o->cls->all_props) {
+            if (!p || p->offset < 0) continue;
+            const int32_t es = prop_element_stride(p);
+            if (es <= 0) continue;
+            for (int32_t i = 0; i < std::max(p->array_dim, 1); ++i) {
+                const std::string key = names().str(p->name) + (p->array_dim > 1
+                                                                     ? "[" + std::to_string(i) + "]"
+                                                                     : "");
+                values[key] = deep_text(p, o->props + p->offset + size_t(i) * size_t(es));
+            }
+        }
+    }
+    return snap;
+}
+
 void dump_section(const ConfigDb& db, const std::string& name) {
     bool any = false;
     for (const ConfigFile& f : db.files) {
@@ -303,20 +347,27 @@ int main(int argc, char** argv) {
     std::printf("  %d .ini files, %d localization files (extension %s)\n", ini_files, loc_files,
                 loc_ext.empty() ? "-" : loc_ext.c_str());
 
-    Linker lk;
-    for (const char* name : kPackages) {
-        auto p = Package::load_file(dir + "/" + name + ".upk", &err);
-        if (!p) {
-            std::fprintf(stderr, "%s: %s\n", name, err.c_str());
-            return 1;
-        }
-        lk.add_package(std::move(p));
+    // Pass 1: the old order (level objects before config), kept only to measure
+    // how many level-object values the config order changes.
+    std::unique_ptr<Linker> baseline = load_packages(dir, &err);
+    if (!baseline) {
+        std::fprintf(stderr, "%s\n", err.c_str());
+        return 1;
     }
-    lk.link();
+    InstanceStats baseline_inst;
+    instantiate_all(*baseline, &baseline_inst);
+    const LevelSnapshot level_before = snapshot_levels(*baseline);
+    baseline.reset();
+
+    // Pass 2: the engine order used by amr_world: class defaults, then config,
+    // then the level objects.
+    std::unique_ptr<Linker> lkb = load_packages(dir, &err);
+    if (!lkb) {
+        std::fprintf(stderr, "%s\n", err.c_str());
+        return 1;
+    }
+    Linker& lk = *lkb;
     InstanceStats inst;
-    instantiate_all(lk, &inst);
-    std::printf("linked %zu packages, %zu objects, %d class default objects\n",
-                lk.packages().size(), lk.objects().size(), inst.cdos);
 
     Object* game_info = lk.find("Engine.Default__GameInfo");
     Object* alice_info = lk.find("AliceGame.Default__AliceGameInfo");
@@ -385,14 +436,21 @@ int main(int argc, char** argv) {
     add_spot(&spots, viewport, "GameViewportClient.PausedMessage (loc)", "PausedMessage", -1,
              "Engine.int", "GameViewportClient");
 
-    for (Spot& s : spots) s.before = s.object ? value_text(s.object, s.prop.c_str(), s.index)
-                                             : std::string();
-
-    std::vector<Diff> config_diff = capture_config_values(lk);
+    std::vector<Diff> config_diff;
+    ConfigStats st;
 
     // One container holds both kinds of file, so pass it for both passes.
-    const ConfigStats st = apply_config(lk, db, db);
+    // apply_config runs in the instantiation's defaults-only window, exactly
+    // where the engine loads config: before any level object exists.
+    instantiate_all(lk, &inst, [&] {
+        for (Spot& s : spots)
+            s.before = s.object ? value_text(s.object, s.prop.c_str(), s.index) : std::string();
+        config_diff = capture_config_values(lk);
+        st = apply_config(lk, db, db);
+    });
     capture_config_values_after(config_diff, &config_diff);
+    std::printf("linked %zu packages, %zu objects, %d class default objects\n",
+                lk.packages().size(), lk.objects().size(), inst.cdos);
 
     for (Spot& s : spots) s.after = s.object ? value_text(s.object, s.prop.c_str(), s.index)
                                              : std::string();
@@ -443,6 +501,35 @@ int main(int argc, char** argv) {
                 config_diff.size());
     for (const std::string& d : diffs) std::printf("  %s\n", d.c_str());
     if (changed > int(diffs.size())) std::printf("  ... %d more\n", changed - int(diffs.size()));
+
+    // Level objects built after the config pass versus the same objects built
+    // before it from the cooked CDOs.
+    const LevelSnapshot level_after = snapshot_levels(lk);
+    int values_checked = 0, values_changed = 0, objects_changed = 0;
+    std::vector<std::string> level_diffs;
+    for (const auto& obj : level_before) {
+        auto after_obj = level_after.find(obj.first);
+        if (after_obj == level_after.end()) continue;
+        bool object_changed = false;
+        for (const auto& val : obj.second) {
+            auto after_val = after_obj->second.find(val.first);
+            if (after_val == after_obj->second.end()) continue;
+            ++values_checked;
+            if (after_val->second == val.second) continue;
+            ++values_changed;
+            object_changed = true;
+            if (level_diffs.size() < 12)
+                level_diffs.push_back(fmt("%s.%s: %s -> %s", obj.first.c_str(), val.first.c_str(),
+                                          val.second.c_str(), after_val->second.c_str()));
+        }
+        if (object_changed) ++objects_changed;
+    }
+    std::printf("level objects built after the config pass: %zu; property values checked %d, "
+                "changed %d in %d objects\n",
+                level_before.size(), values_checked, values_changed, objects_changed);
+    for (const std::string& d : level_diffs) std::printf("  %s\n", d.c_str());
+    if (values_changed > int(level_diffs.size()))
+        std::printf("  ... %d more\n", values_changed - int(level_diffs.size()));
 
     for (const std::string& s : dumps) dump_section(db, s);
     return st.import_failed ? 3 : 0;
