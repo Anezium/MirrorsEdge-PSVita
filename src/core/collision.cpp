@@ -23,6 +23,8 @@
 // query code never touches packages.
 #include "collision.h"
 
+#include "perf.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -979,6 +981,7 @@ void CollisionGeometry::add_transformed(const Vec3& a, const Vec3& b, const Vec3
 }
 
 void CollisionGeometry::finalize() {
+    perf::Zone zone(perf::kCollisionFinalize);
     order_.resize(triangles_.size());
     for (size_t i = 0; i < order_.size(); ++i) order_[i] = uint32_t(i);
     nodes_.clear();
@@ -1346,6 +1349,7 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            const Vec3& extent, const Object* only_component,
                                            float min_normal_z, bool cull_backfaces) const {
+    perf::Zone zone(perf::kCollision);
     CollisionHit hit;
     if (nodes_.empty() || triangles_.empty()) return hit;
     const Vec3 delta = sub(end, start);
@@ -1363,6 +1367,7 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
 
 bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
                                     CollisionHit* out) const {
+    perf::Zone zone(perf::kCollision);
     CollisionHit local;
     if (out) *out = CollisionHit{};
     if (nodes_.empty() || triangles_.empty()) return false;
@@ -1450,7 +1455,10 @@ bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_
         if (it != mesh_cache.end()) return it->second.ok ? &it->second : nullptr;
         MeshData data;
         data.parsed = true;
-        data.ok = parse_static_mesh(lk, mesh, &data);
+        {
+            perf::Zone z(perf::kMeshParse);
+            data.ok = parse_static_mesh(lk, mesh, &data);
+        }
         auto res = mesh_cache.emplace(mesh, std::move(data));
         MeshData& stored = res.first->second;
         if (!stored.ok) return nullptr;

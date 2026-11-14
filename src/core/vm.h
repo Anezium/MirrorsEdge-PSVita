@@ -202,6 +202,9 @@ private:
     Linker& lk_;
     std::unordered_map<const Function*, NativeFn> by_func_;
     std::vector<NativeFn> by_index_;
+    // Same index space, the Function each native belongs to: the profile names
+    // a native by its own path, not by the script frame that called it.
+    std::vector<const Function*> native_fn_by_index_;
     mutable std::unordered_map<const Object*, StateFrame> states_;
     std::vector<std::unique_ptr<Object>> created_;
     std::vector<uint8_t> stack_;
@@ -230,6 +233,11 @@ private:
     };
     static constexpr size_t kFunctionCacheSize = 1024;  // power of two
     mutable FunctionCache function_cache_[kFunctionCacheSize];
+    // Per-native call counts and time, only filled when perf::on. A slot is
+    // allocated on the first call of that Function.
+    // Per-native call counts and time live in perf.h: they outlive the linker
+    // and are only filled when profiling is on.
+    void run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uint8_t* result);
     // Assignment to a dynamic array's Length (EX_DynArrayLength as l-value).
     ScriptArray* length_target_ = nullptr;
     Property* length_inner_ = nullptr;

@@ -15,6 +15,7 @@
 #include <tuple>
 
 #include "matinee.h"
+#include "perf.h"
 #include "props.h"
 #include "streaming.h"
 #include "world.h"
@@ -1062,7 +1063,11 @@ void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produ
             *finished = true;
             return;
         }
-        const bool done = matinee_->update(op, dt);
+        bool done;
+        {
+            perf::Zone z(perf::kMatinee);
+            done = matinee_->update(op, dt);
+        }
         *finished = done;
     } else if (cls == "Engine.SeqAct_CameraFade") {
         *finished = true;

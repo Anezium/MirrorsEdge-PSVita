@@ -11,6 +11,8 @@
 // players) would have done more. Nothing is silently stubbed.
 #include "natives_engine.h"
 
+#include "perf.h"
+
 #include <cstring>
 #include <set>
 #include <string>
@@ -893,7 +895,11 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)extra;
 
     CollisionHit hit;
-    bool found = trace_geometry(&hit, start, end, extent);
+    bool found;
+    {
+        perf::Zone z(perf::kTraceBody);
+        found = trace_geometry(&hit, start, end, extent);
+    }
     if (trace_actors) {
         CollisionHit actor_hit;
         if (actor_trace(W(vm, f), self, start, end, extent, false, &actor_hit) &&

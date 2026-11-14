@@ -1,6 +1,7 @@
 #include "world.h"
 #include "animtree.h"
 #include "kismet.h"
+#include "perf.h"
 #include "streaming.h"
 
 #include <algorithm>
@@ -112,6 +113,7 @@ uint8_t* World::field(Object* o, const char* name, PropKind kind) {
 // that class's objects, so look them up on the object's own class. The class
 // chain puts a property at the same offset on every class that inherits it.
 Property* World::prop_of(Object* o, const char* name) {
+    if (perf::on) perf::bump(perf::kPropOf);
     if (!o || !o->cls) return nullptr;
     const size_t slot = (size_t(reinterpret_cast<uintptr_t>(o->cls) >> 4) ^
                          (size_t(reinterpret_cast<uintptr_t>(name) >> 3) * 2654435761u)) &
@@ -415,10 +417,14 @@ void World::set_world_time(float dt) {
 }
 
 void World::tick(float dt) {
+    perf::Zone tick_zone(perf::kTick);
     ++frame_;
     // The engine updates streaming requests before the actor ticks: a level
     // requested last frame is loaded and its actors join the world here.
-    streaming_tick(frame_);
+    {
+        perf::Zone z(perf::kStreaming);
+        streaming_tick(frame_);
+    }
     set_world_time(dt);
     // One snapshot per frame, as before; the buffer is reused so a tick does
     // not allocate it again.
@@ -427,7 +433,10 @@ void World::tick(float dt) {
         if (!is_live(a)) continue;
         const bool ticking = !(tick_disabled_ && a->props &&
                                bool_get(tick_disabled_, a->props + tick_disabled_->offset));
-        if (ticking) event(a, "Tick", fill_first_float, &dt);
+        if (ticking) {
+            perf::Zone z(perf::kActorEvents);
+            event(a, "Tick", fill_first_float, &dt);
+        }
         if (!is_live(a)) continue;
         // APawn's Tick override runs the pawn physics after the script Tick
         // event and before the state code, as AActor::TickAuthoritative does.
@@ -440,17 +449,24 @@ void World::tick(float dt) {
             } else {
                 pawn = it->second;
             }
-            if (pawn) tick_pawn(*this, a, dt);
+            if (pawn) {
+                perf::Zone z(perf::kPawn);
+                tick_pawn(*this, a, dt);
+            }
         }
         if (!is_live(a)) continue;
         try {
+            perf::Zone z(perf::kState);
             vm_.process_state(a, dt);
         } catch (const VmError& e) {
             ++event_errors_["state code: " + e.message.substr(0, e.message.find(" in "))];
             vm_.state_of(a).code_offset = -1;
         }
         if (!is_live(a)) continue;
-        update_timers(a, dt);
+        {
+            perf::Zone z(perf::kTimers);
+            update_timers(a, dt);
+        }
         if (!is_live(a)) continue;
         float life = 0.f;
         if (life_span_ && a->props) std::memcpy(&life, a->props + life_span_->offset, 4);
@@ -464,9 +480,18 @@ void World::tick(float dt) {
     // viewport tick drives it, and the move it produces is integrated by the
     // next frame's pawn physics. Engine.PlayerController.PlayerTick reads the
     // input and writes Pawn.Acceleration through PlayerMove/ProcessMove.
-    if (local_player_) local_player_->tick(dt);
-    animtree_world_tick(*this, dt);
-    kismet_tick(dt);
+    if (local_player_) {
+        perf::Zone z(perf::kPlayer);
+        local_player_->tick(dt);
+    }
+    {
+        perf::Zone z(perf::kAnimTree);
+        animtree_world_tick(*this, dt);
+    }
+    {
+        perf::Zone z(perf::kKismet);
+        kismet_tick(dt);
+    }
 }
 
 // AActor::UpdateTimers.

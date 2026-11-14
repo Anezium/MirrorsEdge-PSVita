@@ -18,6 +18,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "perf.h"
 #include "props.h"
 
 namespace amr {
@@ -271,6 +272,7 @@ void merge_stats(InstanceStats& dst, const InstanceStats& src) {
 
 int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
                             InstanceStats* st) {
+    perf::Zone zone(perf::kInstanceTags);
     InstanceStats local;
     InstanceStats* s = st ? st : &local;
     Ctx c{lk, pkg, s, &s->packages[pkg.name()]};
@@ -410,6 +412,7 @@ private:
 };
 
 bool Instancer::build_defaults(ScriptStruct* ss, int depth) {
+    perf::Zone zone(perf::kInstanceDefaults);
     if (!ss) return false;
     if (done_defaults_.count(ss)) return true;
     if (depth > kMaxDepth || !visiting_.insert(ss).second) {
@@ -444,6 +447,7 @@ bool Instancer::build_defaults(ScriptStruct* ss, int depth) {
 
 void Instancer::copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst,
                           const uint8_t* src) {
+    perf::Zone zone(perf::kInstanceCopy);
     if (!src_cls || !dst_cls || !dst || !src) return;
     const int32_t limit = dst_cls->props_size;
     for (Property* p : src_cls->all_props) {
@@ -578,6 +582,7 @@ bool Instancer::parse_list(Object* o, size_t after, uint8_t* buf, const Struct* 
 }
 
 bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const uint8_t* src) {
+    perf::Zone zone(perf::kInstanceBody);
     Reader r = o->package->export_reader(size_t(o->export_index));
     InstanceStats::PackageStats& ps = st_->packages[o->package->name()];
     bool header_ok = true;

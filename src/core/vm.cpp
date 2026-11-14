@@ -1,5 +1,6 @@
 #include "vm.h"
 
+#include "perf.h"
 #include "ue_math.h"
 
 #include <algorithm>
@@ -109,14 +110,35 @@ bool Vm::register_native(const std::string& path, NativeFn fn) {
     Object* o = lk_.find(path, "Function");
     if (!o || o->kind != ObjKind::Function) return false;
     auto* f = static_cast<Function*>(o);
+    if (native_fn_by_index_.size() < by_index_.size())
+        native_fn_by_index_.resize(by_index_.size(), nullptr);
     by_func_[f] = fn;
-    if (f->inative && f->inative < by_index_.size()) by_index_[f->inative] = fn;
+    if (f->inative && f->inative < by_index_.size()) {
+        by_index_[f->inative] = fn;
+        native_fn_by_index_[f->inative] = f;
+    }
     return true;
 }
 
 NativeFn Vm::native_of(const Function* fn) const {
     auto it = by_func_.find(fn);
     return it == by_func_.end() ? nullptr : it->second;
+}
+
+// The one place a native implementation runs, so the per-native profile sees
+// every path (bytecode call, host event, timer) and costs a branch when off.
+void Vm::run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uint8_t* result) {
+    if (!perf::on) {
+        nf(*this, f, self, result);
+        return;
+    }
+    perf::native_stack.push_back(perf::NativeFrame{perf::now_us(), 0});
+    nf(*this, f, self, result);
+    const perf::NativeFrame top = perf::native_stack.back();
+    perf::native_stack.pop_back();
+    const uint64_t total = perf::now_us() - top.t0;
+    perf::note_native(fn, [&] { return fn->path(); }, total - top.child_us);
+    if (!perf::native_stack.empty()) perf::native_stack.back().child_us += total;
 }
 
 uint8_t* Vm::alloc_locals(int32_t size) {
@@ -285,6 +307,7 @@ Object* Vm::new_object(Class* cls, Object* outer, Name name) {
 }
 
 Function* Vm::find_function(Object* self, Name name, bool global_only) const {
+    if (perf::on) perf::bump(perf::kFindFunction);
     if (!self || !self->cls) return nullptr;
     const State* state = nullptr;
     if (!global_only) {
@@ -549,9 +572,10 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
         }
         uint8_t* ret = fn->return_prop ? parms + fn->return_prop->offset : nullptr;
         ++stats_.native_calls;
-        nf(*this, f, self, ret);
+        run_native(fn, nf, f, self, ret);
         return;
     }
+    auto call_scope = perf::make_call_scope(fn, [fn] { return fn->path(); });
     Frame f;
     f.node = fn;
     f.object = self;
@@ -592,7 +616,7 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
     ++stats_.native_calls;
     // Natives read their parameters from the caller's code, evaluated in the
     // caller's context (caller.object); `self` is the object the call targets.
-    nf(*this, caller, self, result);
+    run_native(fn, nf, caller, self, result);
 }
 
 void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* result) {
@@ -618,6 +642,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
         if (result && fn->return_prop) zero_result(fn->return_prop, 0, result);
         return;
     }
+    auto call_scope = perf::make_call_scope(fn, [fn] { return fn->path(); });
     uint8_t* locals = alloc_locals(fn->props_size);
     Frame nf;
     nf.node = fn;
@@ -797,7 +822,10 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             fail(&f, "native not implemented: " + what);
         }
         ++stats_.native_calls;
-        nf(*this, f, ctx, result);
+        const Function* nfn = idx < int(native_fn_by_index_.size())
+                                  ? native_fn_by_index_[size_t(idx)]
+                                  : static_cast<const Function*>(f.node);
+        run_native(nfn, nf, f, ctx, result);
         return;
     }
 
