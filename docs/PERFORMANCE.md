@@ -17,6 +17,7 @@ against the same tree with only those changes reverted, so the other work in the
 | `--input forward:30-150` | 1.217 ms/tick | 0.183 ms/tick | -85.0% |
 | `--kismet-trace` | 1.182 ms/tick | 0.181 ms/tick | -84.7% |
 | steps per tick (default / input) | 3,784 / 3,808 | 3,784 / 3,808 | identical |
+| script steps per second (input) | 3.1 M | 20.8 M | 6.6x |
 | heap allocations per tick | 2,364 | 949 | -60% |
 | allocated bytes per tick | 669,207 | 104,869 | -84% |
 
