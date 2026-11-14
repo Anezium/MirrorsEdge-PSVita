@@ -37,6 +37,9 @@ namespace perf {
     X(MoveFloor, "move floor")     \
     X(MoveSlide, "move slide")     \
     X(MoveActors, "move actors")   \
+    X(ActorTouch, "actor touch")   \
+    X(PhysWalk, "walk/fall")       \
+    X(Rotate, "desired rotation")  \
     X(TraceBody, "trace body")     \
     X(Load, "package load")        \
     X(Link, "link")                \

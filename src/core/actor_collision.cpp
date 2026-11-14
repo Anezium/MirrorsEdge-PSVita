@@ -6,6 +6,8 @@
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
 #include "actor_collision.h"
 
+#include "perf.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -61,9 +63,16 @@ bool has_class(Object* o, Class* c) {
     return false;
 }
 
+// Matches the class name on the chain. The path-building version allocated a
+// string per actor per tick; the callers only ever test a class name
+// ("StaticMeshComponent", "LevelStreamingVolume", ...), which is the last
+// component of the path.
 bool class_contains(Object* o, const char* text) {
     if (!o || !o->cls) return false;
-    return o->cls->path().find(text) != std::string::npos;
+    const Name n = names().make(text);
+    for (const Class* k = o->cls; k; k = k->super_class())
+        if (k->name == n) return true;
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -407,8 +416,7 @@ ActorShape actor_shape(World& w, Object* actor) {
     if (!comp) comp = object_prop(actor, "CylinderComponent");
     if (comp && comp->cls) {
         s.component = comp;
-        const std::string cls = comp->cls->path();
-        if (cls.find("CylinderComponent") != std::string::npos) {
+        if (class_contains(comp, "CylinderComponent")) {
             const float r = float_prop(comp, "CollisionRadius", 0.f);
             const float h = float_prop(comp, "CollisionHeight", 0.f);
             if (r > 0.01f && h > 0.01f) {
@@ -416,7 +424,7 @@ ActorShape actor_shape(World& w, Object* actor) {
                 s.half_extent = Vec3{r, r, h};
                 return s;
             }
-        } else if (cls.find("BoxComponent") != std::string::npos) {
+        } else if (class_contains(comp, "BoxComponent")) {
             Property* p = own_prop(comp, "BoxExtent");
             if (p && p->pk == PropKind::Struct && p->size() >= 12 && comp->props) {
                 Vec3 e{};
@@ -427,7 +435,7 @@ ActorShape actor_shape(World& w, Object* actor) {
                     return s;
                 }
             }
-        } else if (cls.find("BrushComponent") != std::string::npos) {
+        } else if (class_contains(comp, "BrushComponent")) {
             Object* model = object_prop(comp, "Brush");
             if (model && bounds_shape(actor, model, &s)) return s;
         }
@@ -469,6 +477,7 @@ void actor_collision_bind(Linker& linker) {
 }
 
 void tick_actor_collision(World& w, Object* pawn) {
+    perf::Zone zone(perf::kActorTouch);
     if (!pawn || !pawn->props || !w.is_live(pawn)) return;
 
     const ActorShape ps = actor_shape(w, pawn);
@@ -476,7 +485,13 @@ void tick_actor_collision(World& w, Object* pawn) {
     std::set<Object*>& touching = g_touching[pawn];
 
     // 1. Touch pairs: every non-volume collision actor that can take part.
-    std::set<Object*> seen;
+    // The membership lists are vectors: a set node per actor per tick was an
+    // allocation for every actor in the level.
+    std::vector<Object*> seen;
+    seen.reserve(w.actors().size());
+    auto in_list = [](const std::vector<Object*>& v, const Object* o) {
+        return std::find(v.begin(), v.end(), o) != v.end();
+    };
     for (Object* other : w.actors()) {
         if (!other || other == pawn || !other->props || !other->cls || !w.is_live(other)) continue;
         if (is_volume(other) || is_level_streaming_volume(other)) continue;
@@ -484,7 +499,7 @@ void tick_actor_collision(World& w, Object* pawn) {
         if (in_world_geometry(other)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid()) continue;
-        seen.insert(other);
+        seen.push_back(other);
         const bool overlap = shapes_overlap(ps, os);
         if (overlap && !touching.count(other)) {
             touch_begin(w, pawn, other, ps, os);
@@ -495,7 +510,7 @@ void tick_actor_collision(World& w, Object* pawn) {
     // Pairs that left the actor list or stopped colliding.
     for (auto it = touching.begin(); it != touching.end();) {
         Object* other = *it;
-        if (!seen.count(other)) {
+        if (!in_list(seen, other)) {
             const ActorShape os = actor_shape(w, other);
             touch_end(w, pawn, other, ps, os);
             it = touching.begin();
@@ -506,12 +521,13 @@ void tick_actor_collision(World& w, Object* pawn) {
 
     // 2. Volumes: ActorEnteredVolume/ActorLeavingVolume and PhysicsVolume.
     std::set<Object*>& inside = g_volumes[pawn];
-    std::set<Object*> now;
+    std::vector<Object*> now;
+    now.reserve(inside.size() + 4);
     for (Object* vol : w.actors()) {
         if (!vol || vol == pawn || !vol->props || !vol->cls || !w.is_live(vol)) continue;
         if (!is_volume(vol) || is_level_streaming_volume(vol)) continue;
         if (!volume_encompasses(w, vol, pawn)) continue;
-        now.insert(vol);
+        now.push_back(vol);
         if (!inside.count(vol)) {
             w.event_parms(vol, "ActorEnteredVolume", [&](Function* fn, uint8_t* p) {
                 fill_object(fn, p, "Other", pawn);
@@ -531,7 +547,7 @@ void tick_actor_collision(World& w, Object* pawn) {
         }
     }
     for (Object* vol : inside) {
-        if (now.count(vol)) continue;
+        if (in_list(now, vol)) continue;
         w.event_parms(vol, "ActorLeavingVolume", [&](Function* fn, uint8_t* p) {
             fill_object(fn, p, "Other", pawn);
         });
@@ -548,7 +564,7 @@ void tick_actor_collision(World& w, Object* pawn) {
             notify_kismet(vol, pawn, false);
         }
     }
-    g_volumes[pawn] = std::move(now);
+    g_volumes[pawn] = std::set<Object*>(now.begin(), now.end());
 }
 
 bool volume_encompasses(World& w, Object* volume, Object* actor) {

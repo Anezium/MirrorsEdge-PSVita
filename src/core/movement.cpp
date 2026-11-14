@@ -654,11 +654,16 @@ float tick_pawn(World& w, Object* pawn, float dt) {
 
     float moved = 0.f;
     if (physics == PHYS_Falling) {
+        perf::Zone z(perf::kPhysWalk);
         moved = phys_falling(w, pawn, dt, shape, &info);
     } else {
+        perf::Zone z(perf::kPhysWalk);
         moved = phys_walking(w, pawn, dt, shape, &info);
     }
-    tick_desired_rotation(w, pawn, dt);
+    {
+        perf::Zone z(perf::kRotate);
+        tick_desired_rotation(w, pawn, dt);
+    }
     tick_actor_collision(w, pawn);
     return moved;
 }
