@@ -32,8 +32,11 @@ set(AMR_CORE_SOURCES
   src/core/natives_engine.cpp
   src/core/player.cpp
   src/core/movement.cpp
+  src/core/collision.cpp
   src/core/world.cpp
   src/core/kismet.cpp
+  src/core/scenario.cpp
+  src/core/texture.cpp
 )
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES})
@@ -72,12 +75,17 @@ else()
   target_link_libraries(amr_run amr_core)
   add_executable(amr_config src/host/amr_config.cpp)
   target_link_libraries(amr_config amr_core)
+  add_executable(amr_collision src/host/amr_collision.cpp)
+  target_link_libraries(amr_collision amr_core)
+  add_executable(amr_textures src/host/amr_textures.cpp)
+  target_link_libraries(amr_textures amr_core)
 
   enable_testing()
   add_executable(amr_unit_tests tests/unit/test_main.cpp tests/unit/test_package.cpp
     tests/unit/test_props.cpp tests/unit/test_vm.cpp tests/unit/test_natives_core.cpp
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp
-    tests/unit/test_player.cpp tests/unit/test_kismet.cpp)
+    tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
+    tests/unit/test_texture.cpp tests/unit/test_collision.cpp)
   target_link_libraries(amr_unit_tests amr_core)
   add_test(NAME unit COMMAND amr_unit_tests)
 endif()
