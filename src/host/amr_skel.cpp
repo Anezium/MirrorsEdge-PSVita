@@ -658,7 +658,10 @@ bool write_vita_mesh(const SkelMesh& mesh, const std::vector<MaterialView>& mate
         put_f32(&out, b.ref.rot.z);
         put_f32(&out, b.ref.rot.w);
         const Mat4 inv = mat4_rigid_inverse(mat4_from_xform(bind[i]));
-        for (int k = 0; k < 12; ++k) put_f32(&out, inv.m[k]);
+        // Three rows of four floats: [r00 r01 r02 tx; r10 r11 r12 ty; r20 r21 r22 tz].
+        // The 4x4 matrix is column-major, so row r column c is m[c*4+r].
+        for (int row = 0; row < 3; ++row)
+            for (int col = 0; col < 4; ++col) put_f32(&out, inv.m[col * 4 + row]);
     }
     const uint32_t vertex_offset = uint32_t(out.size());
     for (const SkelVertex& v : mesh.vertices) {

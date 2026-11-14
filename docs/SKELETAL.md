@@ -175,8 +175,8 @@ f32 bounds min[3] and max[3], eight u32 offsets (bones, vertices, indices,
 sections, materials, textures, strings, string bytes), padded to 112.
 
 - Bone, 84 B: name string offset u32, parent i16 (0xFFFF root), flags u16,
-  local ref position 3 × f32, local ref rotation 4 × f32, inverse bind matrix
-  3 × 4 f32 (column-major rotation/translation, precomputed for the GPU).
+  local ref position 3 × f32, local ref rotation 4 × f32, inverse bind as three
+  rows of four f32 (`r00 r01 r02 tx / r10 r11 r12 ty / r20 r21 r22 tz`).
 - Vertex, 28 B: position 3 × f32, packed normal 4 B (same `b/127.5-1`), UV
   half2, four bone indices u8 (skeleton indices), four weights u8 (sum 255 or
   all zero).
