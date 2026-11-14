@@ -222,8 +222,9 @@ steps per tick and 0 script errors. The only Kismet stop is
 
 ## Chapter 1 progression after the first touch
 
-`--route chapter1_progress` starts at the same checkpoint (`PathNode_9`) and
-walks 16 stops planned on the collision world (A* over a 20-unit grid with a
+`--route chapter1_progress` starts at the same checkpoint restore
+(`PathNode_9`, 35915.65, 1735.99, floor-snapped to 116783.00) and walks 16 stops
+planned on the collision world (A* over a 20-unit grid with a
 27x27x80 probe, then line-of-sight simplified). The pawn walks on every loaded
 level's collision: the route promotes the movement world to the trace world, so
 the streamed sublevels' floor joins the startup set (the default run keeps the
@@ -241,9 +242,10 @@ the "use" stop stands in the Doctor_S `Trigger_2` cylinder around
 | 4 | `LSP_DocUp` `Trigger_3` (34916.08, 1457.87) | `SeqEvent_Touch_6` -> `SeqAct_PlaySound_8` | `SeqAct_Speak` (cue duration) | fired f349 |
 
 The route report: 16/16 stops, 6 touch activations (5 Touched + 1 UnTouched),
-28 event activations (21 `LevelLoaded`, 6 touch, 1 context action), 54 op
-activations, 0 script errors, 527 actors, final
-`(34985.16, 1453.82, 116783.00)` at `Trigger_3`. `Engine.WorldInfo.GetLocalPlayerPawn`
+31 event activations (24 `LevelLoaded` from the checkpoint restore and the
+streamed levels, 6 touch, 1 context action), 66 op activations (46 Matinee
+loops), 0 script errors, 527 actors, final
+`(34985.15, 1453.82, 116783.00)` at `Trigger_3`. `Engine.WorldInfo.GetLocalPlayerPawn`
 and `Engine.Pawn.IsAliveAndWell` make the cooked context checks pass (Alice's
 `Health` is the int 10000, not the float 100 of `Engine.Pawn`).
 
