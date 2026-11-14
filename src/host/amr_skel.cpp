@@ -737,6 +737,7 @@ bool write_vita_anim(const SkelMesh& mesh, const AnimSet& set, const AnimSequenc
     // the wrong face bones.
     std::unordered_map<std::string, int> bone_by_name;
     for (size_t b = 0; b < mesh.bones.size(); ++b) bone_by_name.emplace(mesh.bones[b].name, int(b));
+    uint32_t written_tracks = 0;
     for (size_t i = 0; i < sequence.tracks.size(); ++i) {
         const AnimTrack& t = sequence.tracks[i];
         int bone_index = -1;
@@ -767,6 +768,7 @@ bool write_vita_anim(const SkelMesh& mesh, const AnimSet& set, const AnimSequenc
         put_f32(&out, q.pos_ranges.z);
         for (int16_t v : q.pos) put_i16(&out, v);
         for (int16_t v : q.rot) put_i16(&out, v);
+        ++written_tracks;
         (void)mesh;
     }
     const uint32_t name_offset = uint32_t(out.size());
@@ -776,6 +778,7 @@ bool write_vita_anim(const SkelMesh& mesh, const AnimSet& set, const AnimSequenc
     const auto patch = [&](size_t at, uint32_t v) {
         for (int i = 0; i < 4; ++i) out[at + size_t(i)] = uint8_t(v >> (8 * i));
     };
+    patch(8, written_tracks);
     patch(28, name_offset);
     patch(32, name_bytes);
     std::FILE* f = std::fopen(path.c_str(), "wb");
