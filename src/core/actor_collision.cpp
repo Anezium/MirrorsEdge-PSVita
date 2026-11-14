@@ -22,13 +22,14 @@
 #include "props.h"
 #include "stream.h"
 #include "world.h"
+#include "detmath.h"
 
 namespace amr {
 namespace {
 
 constexpr float kTiny = 1e-4f;
 
-float vlen(const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+float vlen(const Vec3& v) { return detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
 Vec3 vsub(const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 vadd(const Vec3& a, const Vec3& b) { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 vmul(const Vec3& a, float s) { return Vec3{a.x * s, a.y * s, a.z * s}; }

@@ -2,6 +2,8 @@
 // the level collision world.
 #include "movement.h"
 
+#include "perf.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -14,6 +16,7 @@
 #include "props.h"
 #include "world.h"
 #include "actor_collision.h"
+#include "detmath.h"
 
 namespace amr {
 namespace {
@@ -27,8 +30,8 @@ std::map<const Object*, PawnMovementInfo> g_pawn_info;
 
 constexpr float kContactNudge = 0.05f;
 
-float vlen(const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
-float vlen_xy(const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y); }
+float vlen(const Vec3& v) { return detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+float vlen_xy(const Vec3& v) { return detmath::sqrt(v.x * v.x + v.y * v.y); }
 float vdot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 Vec3 vsub(const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; }
 Vec3 vadd(const Vec3& a, const Vec3& b) { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; }
@@ -201,6 +204,7 @@ bool trace(CollisionWorld& cw, const Vec3& start, const Vec3& end, const PawnSha
 // steeper than WalkableFloorZ or higher than a step.
 bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
                 const Vec3& loc, SweepHit* out) {
+    perf::Zone zone(perf::kMoveFloor);
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
     const Vec3 end{loc.x, loc.y, loc.z - (s.half_height + max_step + 0.1f)};
@@ -229,6 +233,7 @@ struct SlideResult {
 
 SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
                        Vec3* loc, Vec3* vel, Vec3 delta) {
+    perf::Zone zone(perf::kMoveSlide);
     SlideResult out;
     const float walkable_z = walkable_floor_z(w, pawn);
     for (int iteration = 0; iteration < 3; ++iteration) {
@@ -238,8 +243,13 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
         // A blocking actor (pawn, movable prop) is part of the move as well;
         // the level collision world holds the placed geometry.
         SweepHit actor_hit;
-        if (actor_blocking_sweep(w, pawn, *loc, vadd(*loc, delta), s.radius, s.half_height,
-                                 &actor_hit) &&
+        bool actor_blocked;
+        {
+            perf::Zone az(perf::kMoveActors);
+            actor_blocked = actor_blocking_sweep(w, pawn, *loc, vadd(*loc, delta), s.radius,
+                                                 s.half_height, &actor_hit);
+        }
+        if (actor_blocked &&
             (!blocked || actor_hit.time <= hit.time)) {
             hit = actor_hit;
             blocked = true;

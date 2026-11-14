@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 
+#include "core/detmath.h"
 #include "core/linker.h"
 #include "core/props.h"
 
@@ -269,7 +270,7 @@ Vec3 decode_vec_interval_fixed32(uint32_t bits, const Vec3& mins, const Vec3& ra
 
 Quat decode_quat_float96no(float x, float y, float z) {
     const float w2 = 1.0f - (x * x + y * y + z * z);
-    return quat_normalize(Quat{x, y, z, w2 > 0.0f ? std::sqrt(w2) : 0.0f});
+    return quat_normalize(Quat{x, y, z, w2 > 0.0f ? detmath::sqrt(w2) : 0.0f});
 }
 
 Quat decode_quat_fixed48no(uint16_t x, uint16_t y, uint16_t z) {

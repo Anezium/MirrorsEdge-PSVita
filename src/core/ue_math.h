@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "detmath.h"
+
 namespace amr {
 
 struct UeMath {
@@ -16,7 +18,7 @@ struct UeMath {
     float sin_tab[kAngles];
     UeMath() {
         for (int i = 0; i < kAngles; ++i)
-            sin_tab[i] = std::sin(float(i) * 2.f * 3.1415926535897932f / float(kAngles));
+            sin_tab[i] = detmath::sin(float(i) * 2.f * 3.1415926535897932f / float(kAngles));
     }
     float sin_u(int32_t a) const { return sin_tab[(a >> 2) & (kAngles - 1)]; }
     float cos_u(int32_t a) const { return sin_tab[((a + 16384) >> 2) & (kAngles - 1)]; }
@@ -41,8 +43,8 @@ inline void rot_to_vector(int32_t pitch, int32_t yaw, float out[3]) {
 // FVector::Rotation().
 inline void vector_to_rot(const float v[3], int32_t out[3]) {
     const float k = 65535.f / (2.f * 3.1415926535897932f);
-    out[0] = ue_round(std::atan2(v[2], std::sqrt(v[0] * v[0] + v[1] * v[1])) * k);
-    out[1] = ue_round(std::atan2(v[1], v[0]) * k);
+    out[0] = ue_round(detmath::atan2(v[2], detmath::sqrt(v[0] * v[0] + v[1] * v[1])) * k);
+    out[1] = ue_round(detmath::atan2(v[1], v[0]) * k);
     out[2] = 0;
 }
 

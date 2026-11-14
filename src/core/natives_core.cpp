@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "detmath.h"
 #include "ue_math.h"
 #include "vm.h"
 
@@ -46,7 +47,7 @@ Vec3 safe_normal(Vec3 a) {
     float sq = dot(a, a);
     if (sq == 1.f) return a;
     if (sq < 1e-8f) return {0, 0, 0};
-    return a * (1.f / std::sqrt(sq));
+    return a * (1.f / detmath::sqrt(sq));
 }
 Rot3 rot_scale(Rot3 a, float s) { return {ue_trunc(a.pitch * s), ue_trunc(a.yaw * s), ue_trunc(a.roll * s)}; }
 Vec3 transform_normal(Rot3 r, Vec3 v, bool inverse) {
@@ -188,7 +189,7 @@ INT_REF_OP(SubtractSubtract_Int, { vm.finish(f); int32_t o = *a; *a = int32_t(ui
 #define FL_BIN(name, expr) NATIVE(name) { float a = vm.get_float(f), b = vm.get_float(f); vm.finish(f); R_FLOAT(expr); }
 #define FL_CMP(name, expr) NATIVE(name) { float a = vm.get_float(f), b = vm.get_float(f); vm.finish(f); R_BOOL(expr); }
 #define FL_UN(name, expr) NATIVE(name) { float a = vm.get_float(f); vm.finish(f); R_FLOAT(expr); }
-FL_BIN(MultiplyMultiply_FloatFloat, std::pow(a, b))
+FL_BIN(MultiplyMultiply_FloatFloat, detmath::pow(a, b))
 FL_BIN(Multiply_FloatFloat, a * b)
 FL_BIN(Add_FloatFloat, a + b)
 FL_BIN(Subtract_FloatFloat, a - b)
@@ -203,13 +204,13 @@ FL_CMP(NotEqual_FloatFloat, a != b)
 FL_CMP(ComplementEqual_FloatFloat, std::fabs(a - b) < 1.e-4f)
 FL_UN(Subtract_PreFloat, -a)
 FL_UN(Abs, std::fabs(a))
-FL_UN(Sin, std::sin(a))
-FL_UN(Cos, std::cos(a))
-FL_UN(Tan, std::tan(a))
-FL_UN(Atan, std::atan(a))
-FL_UN(Exp, std::exp(a))
-FL_UN(Loge, std::log(a))
-FL_UN(Sqrt, std::sqrt(a))
+FL_UN(Sin, detmath::sin(a))
+FL_UN(Cos, detmath::cos(a))
+FL_UN(Tan, detmath::tan(a))
+FL_UN(Atan, detmath::atan(a))
+FL_UN(Exp, detmath::exp(a))
+FL_UN(Loge, detmath::log(a))
+FL_UN(Sqrt, detmath::sqrt(a))
 FL_UN(Square, a * a)
 NATIVE(Divide_FloatFloat) {
     float a = vm.get_float(f), b = vm.get_float(f);
@@ -221,7 +222,7 @@ NATIVE(Percent_FloatFloat) {
     float a = vm.get_float(f), b = vm.get_float(f);
     vm.finish(f);
     if (b == 0.f) vm.warn(f, "Modulo by zero");
-    R_FLOAT(b != 0.f ? std::fmod(a, b) : 0.f);
+    R_FLOAT(b != 0.f ? detmath::fmod(a, b) : 0.f);
 }
 NATIVE(FRand) { vm.finish(f); R_FLOAT(frand()); }
 NATIVE(Round) { float a = vm.get_float(f); vm.finish(f); R_INT(ue_round(a)); }
@@ -294,7 +295,7 @@ VEC_REF_OP(DivideEqual_VectorFloat, vm.get_float(f), { if (b == 0.f) vm.warn(f, 
 VEC_REF_OP(AddEqual_VectorVector, get_vec(vm, f), *a = *a + b)
 VEC_REF_OP(SubtractEqual_VectorVector, get_vec(vm, f), *a = *a - b)
 VEC_REF_OP(MultiplyEqual_VectorVector, get_vec(vm, f), (*a = Vec3{a->x * b.x, a->y * b.y, a->z * b.z}))
-NATIVE(VSize) { Vec3 a = get_vec(vm, f); vm.finish(f); R_FLOAT(std::sqrt(dot(a, a))); }
+NATIVE(VSize) { Vec3 a = get_vec(vm, f); vm.finish(f); R_FLOAT(detmath::sqrt(dot(a, a))); }
 NATIVE(VSizeSq) { Vec3 a = get_vec(vm, f); vm.finish(f); R_FLOAT(dot(a, a)); }
 NATIVE(Normal) { Vec3 a = get_vec(vm, f); vm.finish(f); R_VEC(safe_normal(a)); }
 NATIVE(VRand) {
@@ -305,7 +306,7 @@ NATIVE(VRand) {
         v = {frand() * 2.f - 1.f, frand() * 2.f - 1.f, frand() * 2.f - 1.f};
         sq = dot(v, v);
     } while (sq > 1.f || sq < 1e-8f);
-    R_VEC(v * (1.f / std::sqrt(sq)));
+    R_VEC(v * (1.f / detmath::sqrt(sq)));
 }
 NATIVE(MirrorVectorByNormal) {
     Vec3 a = get_vec(vm, f), b = get_vec(vm, f);
@@ -620,7 +621,7 @@ Quat4 get_quat(Vm& vm, Frame& f) { Quat4 q{}; vm.get_struct(f, &q, sizeof q); re
 NATIVE(VSize2D) {
     Vec3 a = get_vec(vm, f);
     vm.finish(f);
-    R_FLOAT(std::sqrt(a.x * a.x + a.y * a.y));
+    R_FLOAT(detmath::sqrt(a.x * a.x + a.y * a.y));
 }
 NATIVE(VSizeSq2D) {
     Vec3 a = get_vec(vm, f);
@@ -630,12 +631,12 @@ NATIVE(VSizeSq2D) {
 NATIVE(Acos) {
     float a = vm.get_float(f);
     vm.finish(f);
-    R_FLOAT(std::acos(a < -1.f ? -1.f : (a > 1.f ? 1.f : a)));
+    R_FLOAT(detmath::acos(a < -1.f ? -1.f : (a > 1.f ? 1.f : a)));
 }
 NATIVE(Atan2) {
     float a = vm.get_float(f), b = vm.get_float(f);
     vm.finish(f);
-    R_FLOAT(std::atan2(a, b));
+    R_FLOAT(detmath::atan2(a, b));
 }
 NATIVE(Normalize) {
     Rot3 a = get_rot(vm, f);
@@ -682,8 +683,8 @@ NATIVE(FInterpEaseInOut) {
     float alpha = vm.get_float(f), exp = vm.get_float(f);
     vm.finish(f);
     float blend;
-    if (alpha < 0.5f) blend = 0.5f * std::pow(2.f * alpha, exp);
-    else blend = 1.f - 0.5f * std::pow(2.f * (1.f - alpha), exp);
+    if (alpha < 0.5f) blend = 0.5f * detmath::pow(2.f * alpha, exp);
+    else blend = 1.f - 0.5f * detmath::pow(2.f * (1.f - alpha), exp);
     R_FLOAT(a + (b - a) * blend);
 }
 NATIVE(FCubicInterp) {
@@ -734,12 +735,12 @@ NATIVE(QuatToRotator) {
     Mat4 m;
     mat_from_quat(m, q);
     const float k = 65536.f / (2.f * 3.1415926535897932f);
-    int32_t pitch = ue_round(std::atan2(m.m[0][2], std::sqrt(m.m[0][0] * m.m[0][0] +
+    int32_t pitch = ue_round(detmath::atan2(m.m[0][2], detmath::sqrt(m.m[0][0] * m.m[0][0] +
                                                                m.m[0][1] * m.m[0][1])) * k);
-    int32_t yaw = ue_round(std::atan2(m.m[0][1], m.m[0][0]) * k);
+    int32_t yaw = ue_round(detmath::atan2(m.m[0][1], m.m[0][0]) * k);
     Mat4 base;
     mat_from_rot(base, Rot3{pitch, yaw, 0}, Vec3{0, 0, 0});
-    int32_t roll = ue_round(std::atan2(dot3(base.m[1], m.m[2]), dot3(base.m[1], m.m[1])) * k);
+    int32_t roll = ue_round(detmath::atan2(dot3(base.m[1], m.m[2]), dot3(base.m[1], m.m[1])) * k);
     R_ROT((Rot3{pitch, yaw, roll}));
 }
 NATIVE(QuatRotateVector) {
@@ -818,11 +819,11 @@ NATIVE(PointDistToLine) {
     float len2 = dot(line, line);
     Vec3 dir{0, 0, 0};
     if (len2 == 1.f) dir = line;
-    else if (len2 >= 1e-8f) dir = line * (1.f / std::sqrt(len2));
+    else if (len2 >= 1e-8f) dir = line * (1.f / detmath::sqrt(len2));
     float t = dot(d, dir);
     Vec3 c = origin + dir * t;
     *closest = c;
-    R_FLOAT(std::sqrt(dot(point - c, point - c)));
+    R_FLOAT(detmath::sqrt(dot(point - c, point - c)));
 }
 NATIVE(GetFuncName) {
     vm.finish(f);

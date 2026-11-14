@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "anim.h"
+#include "detmath.h"
 #include "linker.h"
 #include "package.h"
 #include "props.h"
@@ -115,25 +116,25 @@ Quat quat_from_rot(const Rot3& r) {
     Quat q;
     const float trace = m00 + m11 + m22;
     if (trace > 0.0f) {
-        const float s = std::sqrt(trace + 1.0f) * 2.0f;
+        const float s = detmath::sqrt(trace + 1.0f) * 2.0f;
         q.w = 0.25f * s;
         q.x = (m21 - m12) / s;
         q.y = (m02 - m20) / s;
         q.z = (m10 - m01) / s;
     } else if (m00 > m11 && m00 > m22) {
-        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        const float s = detmath::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
         q.w = (m21 - m12) / s;
         q.x = 0.25f * s;
         q.y = (m01 + m10) / s;
         q.z = (m02 + m20) / s;
     } else if (m11 > m22) {
-        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        const float s = detmath::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
         q.w = (m02 - m20) / s;
         q.x = (m01 + m10) / s;
         q.y = 0.25f * s;
         q.z = (m12 + m21) / s;
     } else {
-        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        const float s = detmath::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
         q.w = (m10 - m01) / s;
         q.x = (m02 + m20) / s;
         q.y = (m12 + m21) / s;
@@ -152,9 +153,9 @@ Rot3 rot_from_quat(const Quat& q) {
     const float u2 = 1.0f - 2.0f * (x * x + y * y);
     const float k = 65535.0f / (2.0f * kPi);
     Rot3 r;
-    r.pitch = ue_round(std::asin(std::max(-1.0f, std::min(1.0f, f2))) * k);
-    r.yaw = ue_round(std::atan2(f1, f0) * k);
-    r.roll = ue_round(std::atan2(-r2, u2) * k);
+    r.pitch = ue_round(detmath::asin(std::max(-1.0f, std::min(1.0f, f2))) * k);
+    r.yaw = ue_round(detmath::atan2(f1, f0) * k);
+    r.roll = ue_round(detmath::atan2(-r2, u2) * k);
     return r;
 }
 
@@ -568,7 +569,7 @@ bool AnimSequenceState::tick(float dt, float global_rate) {
     if (!playing || length <= 1e-6f || rate == 0.0f) return false;
     time += dt * rate * global_rate;
     if (looping) {
-        time = std::fmod(time, length);
+        time = detmath::fmod(time, length);
         if (time < 0.0f) time += length;
         return false;
     }
@@ -603,7 +604,7 @@ void AnimSequenceState::set_position(float t) {
         return;
     }
     if (looping) {
-        time = std::fmod(t, length);
+        time = detmath::fmod(t, length);
         if (time < 0.0f) time += length;
     } else {
         time = std::max(0.0f, std::min(t, length));
@@ -763,7 +764,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     if (!im->owner) im->owner = find_owner(*im->world, im->component);
     if (im->owner) {
         const Vec3 v = get_vec(im->owner, "Velocity");
-        im->speed = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
         int m = int(get_byte(im->owner, "BasicMovementState", 0));
         if (m == 0 && im->speed > 20.0f)
             m = get_bool(im->owner, "bIsSprinting")
@@ -1240,7 +1241,7 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
     Object* owner = im->owner;
     if (!owner) return;
     const Vec3 v = get_vec(owner, "Velocity");
-    im->speed = std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
     int m = int(get_byte(owner, "BasicMovementState", 0));
     // The player movement states write BasicMovementState, but the entry
     // transitions of the orphanage run never reach SetPlayerBasicMovementState

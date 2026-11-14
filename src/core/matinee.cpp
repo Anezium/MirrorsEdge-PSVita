@@ -21,6 +21,7 @@
 #include "props.h"
 #include "ue_math.h"
 #include "world.h"
+#include "detmath.h"
 
 namespace amr {
 namespace {
@@ -712,7 +713,7 @@ bool Matinee::update(Object* op, float dt) {
     bool wrapped = false;
     if (next > p.length) {
         if (p.looping) {
-            next = std::fmod(next, p.length);
+            next = detmath::fmod(next, p.length);
             if (next < 0.f) next += p.length;
             wrapped = true;
             ++loops_;
@@ -722,7 +723,7 @@ bool Matinee::update(Object* op, float dt) {
         }
     } else if (next < 0.f) {
         if (p.looping) {
-            next = std::fmod(next, p.length);
+            next = detmath::fmod(next, p.length);
             if (next < 0.f) next += p.length;
             wrapped = true;
             ++loops_;

@@ -1,0 +1,66 @@
+// Deterministic float math for the host and the Vita.
+//
+// The host (Apple clang, arm64) and the Vita (GCC, ARMv7 VFP) have different
+// libm implementations: sinf/cosf/atan2f/powf and fmodf can differ in the last
+// bit, and an FMA-contracted dot product can differ from the same expression
+// evaluated with separate multiplies and adds. Every float the game's movement,
+// collision, Kismet and script math observes must be identical on both, so the
+// runtime uses these implementations instead of libm. They are plain IEEE-754
+// double arithmetic (correctly rounded on both targets, no FMA when the build
+// sets -ffp-contract=off) with fixed polynomial coefficients, then one final
+// conversion to float. No call here reaches libm.
+//
+// configure_fp() clears the flush-to-zero and default-NaN bits and selects
+// round-to-nearest, so denormals are preserved on both platforms. The scenario
+// calls it before the first tick; fp_control() returns the register for logs.
+#pragma once
+
+#include <cstdint>
+
+#ifdef AMR_DETMATH_STDLIB
+// Measurement-only baseline: forward to the platform libm and let the
+// compiler contract as it did before the determinism work. Never use this for
+// a run that compares the host and the Vita.
+#include <cmath>
+#endif
+
+namespace amr {
+namespace detmath {
+
+#ifdef AMR_DETMATH_STDLIB
+inline float sqrt(float x) { return std::sqrt(x); }
+inline float sin(float x) { return std::sin(x); }
+inline float cos(float x) { return std::cos(x); }
+inline float tan(float x) { return std::tan(x); }
+inline float asin(float x) { return std::asin(x); }
+inline float acos(float x) { return std::acos(x); }
+inline float atan(float x) { return std::atan(x); }
+inline float atan2(float y, float x) { return std::atan2(y, x); }
+inline float exp(float x) { return std::exp(x); }
+inline float log(float x) { return std::log(x); }
+inline float pow(float x, float y) { return std::pow(x, y); }
+inline float fmod(float x, float y) { return std::fmod(x, y); }
+inline uint64_t configure_fp() { return 0; }
+inline uint64_t fp_control() { return 0; }
+#else
+float sqrt(float x);
+float sin(float x);
+float cos(float x);
+float tan(float x);
+float asin(float x);
+float acos(float x);
+float atan(float x);
+float atan2(float y, float x);
+float exp(float x);
+float log(float x);
+float pow(float x, float y);
+float fmod(float x, float y);
+
+// Returns the FP control register after forcing FZ=0, DN=0 and round-to-
+// nearest. AArch64 writes FPCR, ARM writes FPSCR; other targets are untouched.
+uint64_t configure_fp();
+uint64_t fp_control();
+#endif  // AMR_DETMATH_STDLIB
+
+}  // namespace detmath
+}  // namespace amr
