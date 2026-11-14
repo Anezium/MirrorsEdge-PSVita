@@ -219,6 +219,16 @@ public:
     // rebuilds (which read their native tails).
     void refresh_read_stats();
     const StreamingState& state() const { return state_; }
+    // Volume coverage for one view point, without changing any state: which
+    // streaming levels the LevelStreamingVolumes request loaded/visible there,
+    // in StreamingLevels order. The host census tool asks this for a walk of
+    // the level; the per-frame path still uses apply_volume_coverage().
+    struct Coverage {
+        std::string name;
+        bool load = false;
+        bool visible = false;
+    };
+    std::vector<Coverage> coverage_at(const Vec3& point) const;
     void print_summary() const;
     const std::vector<std::string>& log() const { return log_; }
 

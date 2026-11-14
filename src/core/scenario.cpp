@@ -543,6 +543,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         // Load the starting volumes before the collision worlds are built, so
         // the trace world already has the streamed sublevels' triangles; the
         // movement world keeps the startup subset.
+        if (streaming && opt.have_stream_view) {
+            streaming->set_start_view(opt.stream_view);
+            host.log(format("stream view override (%.2f, %.2f, %.2f)", opt.stream_view.x,
+                            opt.stream_view.y, opt.stream_view.z));
+        }
         streaming_level_start();
     }
 
@@ -836,7 +841,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         // The interactive frame hook replaces the fixed delta (the Vita game
         // loop passes the measured frame time) and can stop before the tick.
         float dt = opt.dt;
-        const ScenarioFrame frame{&world, &local_player, &game, i};
+        const ScenarioFrame frame{&world, &local_player, &game, i, &lk};
         if (opt.frames.begin && !opt.frames.begin(frame, &dt)) break;
         if (!(dt > 0.f)) dt = opt.dt;
         const double ti = host.now_ms();

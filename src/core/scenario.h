@@ -20,6 +20,7 @@
 #include "vm.h"
 
 namespace amr {
+class Linker;
 
 class Package;
 class LocalPlayer;
@@ -79,6 +80,9 @@ struct ScenarioFrame {
     LocalPlayer* player = nullptr;
     GameStartup* game = nullptr;
     int frame = 0;  // tick index about to run (begin) or that ran (end)
+    // The linker the scenario built (host tools that census the cooked object
+    // graph read it; the runtime never does). Null only in synthetic tests.
+    Linker* linker = nullptr;
 };
 
 // Per-frame callbacks around World::tick. `begin` runs after the scripted input
@@ -144,6 +148,12 @@ struct ScenarioOptions {
     // Keep loading after a package fails (the Vita app reports every failure);
     // the host probe stops at the first one.
     bool continue_on_package_error = false;
+    // Host measurement only: override the view LocationStreaming starts from
+    // (the PlayerStart/checkpoint point). Empty keeps the game's own start.
+    // The census uses it to load exactly one streamed set for a heap reading;
+    // the volume rules still pick the set, this only moves the camera.
+    bool have_stream_view = false;
+    Vec3 stream_view{0.f, 0.f, 0.f};
 };
 
 // Counts and trajectories the platform logs after the run. Filled even when the

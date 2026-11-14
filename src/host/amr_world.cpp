@@ -172,6 +172,7 @@ int main(int argc, char** argv) {
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
                      "[--input A:F-L[:V],...] [--every N] [--coalesced FILE] "
                      "[--start checkpoint|playerstart] "
+                     "[--stream-view X,Y,Z] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]\n",
                      argv[0]);
         return 2;
@@ -231,6 +232,16 @@ int main(int argc, char** argv) {
             opt.collision_cook_file = argv[++i];
         else if (!std::strcmp(argv[i], "--collision-cache-verify")) opt.collision_cache_verify = true;
         else if (!std::strcmp(argv[i], "--no-collision-cache")) opt.collision_cache_disabled = true;
+        else if (!std::strcmp(argv[i], "--stream-view") && i + 1 < argc) {
+            const char* text = argv[++i];
+            float x = 0, y = 0, z = 0;
+            if (std::sscanf(text, "%f,%f,%f", &x, &y, &z) != 3) {
+                std::fprintf(stderr, "--stream-view: expected X,Y,Z\n");
+                return 2;
+            }
+            opt.have_stream_view = true;
+            opt.stream_view = Vec3{x, y, z};
+        }
         else if (!std::strcmp(argv[i], "--profile")) profile = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);

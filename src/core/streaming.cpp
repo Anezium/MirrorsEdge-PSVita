@@ -852,6 +852,27 @@ void Streaming::apply_volume_coverage() {
     }
 }
 
+std::vector<Streaming::Coverage> Streaming::coverage_at(const Vec3& point) const {
+    std::map<std::string, std::pair<bool, bool>> wanted;
+    for (const Volume& v : volumes_) {
+        if (!v.enabled || !point_in_volume(v, point)) continue;
+        const bool load = v.usage == 0 || v.usage == 1 || v.usage == 2 || v.usage == 3 || v.usage == 4;
+        const bool visible = v.usage == 1 || v.usage == 2;
+        for (const std::string& name : v.levels) {
+            auto& flags = wanted[name];
+            flags.first = flags.first || load;
+            flags.second = flags.second || visible;
+        }
+    }
+    std::vector<Coverage> out;
+    for (const StreamingState::Level& l : state_.levels()) {
+        auto it = wanted.find(l.name);
+        if (it == wanted.end()) continue;
+        out.push_back(Coverage{l.name, it->second.first, it->second.second});
+    }
+    return out;
+}
+
 void Streaming::level_start() {
     if (level_started_) return;
     level_started_ = true;
