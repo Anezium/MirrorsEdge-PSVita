@@ -1020,9 +1020,15 @@ bool Renderer::build_ui(LogFn log) {
     return true;
 }
 
+void Renderer::synchronize_scene(World& world, const StreamingState* streaming) {
+    scene_binding_states_ = sync_scene_bindings(scene_bindings_, world, streaming);
+}
+
 bool Renderer::upload_scene(const SceneData& scene, const std::string& texture_dir,
                             LogFn log) {
     log_ = log;
+    scene_bindings_ = scene.bindings;
+    scene_binding_states_.assign(scene.bindings.size(), SceneBindingState{});
     scene_draws_ = scene.draws;
     scene_materials_ = scene.materials;
     if (!create_pipelines(log)) return false;
@@ -1390,10 +1396,23 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
 
+    auto visible = [&](const SceneDraw& d) {
+        return d.binding_index < 0 || (size_t(d.binding_index) < scene_binding_states_.size() &&
+            scene_binding_states_[size_t(d.binding_index)].visible);
+    };
+    auto draw_matrix = [&](const SceneDraw& d) {
+        float m[16];
+        if (d.binding_index >= 0) {
+            scene_matrix_multiply(wvp, scene_binding_states_[size_t(d.binding_index)].delta, m);
+            set_vertex_matrix(m);
+        } else set_vertex_matrix(wvp);
+    };
+
     // Opaque and masked, one draw per material. The lit fragment program
     // samples the cooked lightmap (or the white texel for unlit BSP/light
     // beams) in the same pass.
     for (const SceneDraw& draw : scene_draws_) {
+        if (!visible(draw)) continue;
         const SceneMaterial* material = nullptr;
         if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
             material = &scene_materials_[size_t(draw.material_index)];
@@ -1419,7 +1438,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         }
         const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
                                slot >= 0 ? 1.0f : 0.10f, 1.0f};
-        set_vertex_matrix(wvp);
+        draw_matrix(draw);
         set_fragment_tints(tint, lm_tint);
         sceGxmSetFragmentTexture(context_, texture_unit_,
                                  slot >= 0 ? &textures_[size_t(slot)].gxm
@@ -1441,12 +1460,19 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     std::vector<std::pair<float, size_t>> blended_order;
     for (size_t i = 0; i < scene_draws_.size(); ++i) {
         const SceneDraw& draw = scene_draws_[i];
+        if (!visible(draw)) continue;
         const SceneMaterial* material = nullptr;
         if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
             material = &scene_materials_[size_t(draw.material_index)];
         const uint32_t flags = material ? material->flags : 0;
         if (!(flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate))) continue;
         const float* c = &draw_centroid_[i * 3];
+        float moved[3];
+        if (draw.binding_index >= 0) {
+            const float* m=scene_binding_states_[size_t(draw.binding_index)].delta;
+            for(int r=0;r<3;++r) moved[r]=m[r]*c[0]+m[4+r]*c[1]+m[8+r]*c[2]+m[12+r];
+            c=moved;
+        }
         const float dx = c[0] - camera.x, dy = c[1] - camera.y, dz = c[2] - camera.z;
         blended_order.emplace_back(dx * dx + dy * dy + dz * dz, i);
     }
@@ -1486,7 +1512,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
                                slot >= 0 ? 1.0f : 0.10f, 1.0f};
         const float additive_tint[4] = {0.12f, 0.12f, 0.12f, 1.0f};
-        set_vertex_matrix(wvp);
+        draw_matrix(draw);
         set_fragment_tints((flags & kMaterialAdditive) ? additive_tint : tint, lm_tint);
         sceGxmSetFragmentTexture(context_, texture_unit_,
                                  slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_);

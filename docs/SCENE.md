@@ -304,3 +304,51 @@ renderer consumes the scene file and the `.vtex` containers.
   cooked away); the UV formula was checked visually, not against a renderer.
 * `amr_meshes` loads both level packages whole (about 1 s and 3.2 MB of scene
   data on an M5); memory during conversion is dominated by the runtime objects.
+
+## Version 3: one runtime door binding
+
+The converter now writes VSC1 version 3. The reader still accepts versions 1
+and 2 as entirely static scenes, and rejects other versions. Vertex, index,
+material and lightmap layouts and filter selection stay unchanged. Draw offset
+28 is now a binding reference: zero means static, otherwise binding index + 1.
+Header offset 92 points at a little-endian count followed by 76-byte records:
+three u32 string-blob offsets (actor, component, level), then 16 float32 values
+for the baked actor matrix. This bounded format accepts at most one binding;
+table ranges, strings, draw references and finite, nonsingular TRS poses are
+validated. Old readers reject version 3 rather than drawing a misplaced door.
+
+The selected object is
+`Chapter1_L1_Doctor_Ins.TheWorld.PersistentLevel.InterpActor_0`, component
+`StaticMeshComponent_1`, mesh `IntDoor.IntDoor_C`. Conversion inspects the actual
+cooked pose `(36224, 1664, 116704)` and emits the full actor, component and level
+paths. Its material slot includes the binding index, so material sorting and
+batching cannot merge the door into static geometry. It is initially hidden;
+the cooked Doctor_Ins touch sequence unhides it (see KISMET.md). It has no
+Matinee movement track. Tests explicitly move this real door through the
+registered Actor.SetLocation native; this is a world-to-render proof, not
+proof of a naturally moving gameplay door or of controller-driven completion.
+
+Positions remain baked in UE centimetres, Z up. Per-frame synchronization uses
+`D = A_live * inverse(A_baked)` and draws with `VP * D` (column-vector notation;
+the shader receives the equivalent row-vector matrix). Actor Location,
+Rotation, DrawScale and DrawScale3D are read afresh. The inverse includes the
+original scale and pivot translation, so baked world placement is never applied
+twice. Negative actor scales are supported; singular baked scales fail closed.
+The inspected component has zero Translation/Rotation, unit Scale/Scale3D and
+the actor has zero PrePivot and no Base. These constraints are checked at
+capture and synchronization; unsupported parent/local transforms fail closed
+rather than inventing attachment semantics. Component animation is not covered.
+
+`sync_scene_bindings(bindings, world, streaming_state)` returns one delta,
+resolved flag and visibility per binding. Identity matching includes all three
+full paths, direct outer relationships, the real component property (including
+ComponentProperty storage), and actor membership/lifetime in World. Visibility
+requires a resolved live actor, no actor bHidden/bDeleteMe, no component
+HiddenGame, and a loaded AND visible level in the supplied StreamingState.
+Null streaming state explicitly selects the initially adopted-level case.
+Missing bindings hide only their draws; static draws remain unchanged.
+No other level's static draws acquire streaming visibility through this API.
+
+Validation uses AMR_PACKAGE_DIR (default `../amr-data/packages`),
+AMR_BOUND_SCENE (converted v3 path) and AMR_OLD_SCENE (converted v2 path).
+Required fixture absence fails the dedicated test instead of silently skipping.

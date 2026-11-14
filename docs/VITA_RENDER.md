@@ -446,3 +446,19 @@ the emulator); `../amr-data/vita3k-runs/ad-final/` holds the before/after pair:
   does not blend, and its baked root motion is discarded. It was not used in the
   recorded runs (the AnimTree was available).
 * No console run: CDRAM/heap figures and frame times are Vita3K only.
+
+## Bounded door synchronization (version 3 scene)
+
+`Renderer::synchronize_scene(World&, const StreamingState*)` refreshes the
+Doctor_Ins door's binding states independently of VM tick cadence. Call it after
+world/streaming changes and before every `draw_frame`, including render-only
+frames. Bound draws start hidden until synchronized. Both opaque and blended
+passes apply the delta matrix; blended sorting uses the moved centroid. Static
+passes, texture filters and cooked lightmap UVs retain their existing behavior.
+Baked lighting follows the door and is not recomputed when it moves.
+
+The un-applied `../HOOK-AN.patch` supplies the game loop call and CMake sources;
+AK/coordinator integration is required. The renderer, scene reader, portable
+binding and patched game_app translation units compile with VitaSDK. No console
+or emulator was used, and no claim of an end-to-end hardware door result is made.
+See SCENE.md for the exact identity, supported transform constraints and tests.

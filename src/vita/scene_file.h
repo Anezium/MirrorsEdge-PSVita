@@ -6,6 +6,7 @@
 // the Vita alike; render.cpp uploads the result to GXM.
 #pragma once
 
+#include "core/scene_binding.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -24,6 +25,7 @@ struct SceneVertex {
 static_assert(sizeof(SceneVertex) == 24, "VSC1 vertex is 24 bytes");
 
 struct SceneDraw {
+    int32_t binding_index = -1; // v3 only; -1 retains static rendering
     uint32_t first_index = 0;   // into SceneData::indices
     uint32_t index_count = 0;   // 3 per triangle
     uint32_t first_vertex = 0;  // into SceneData::vertices
@@ -74,6 +76,7 @@ struct SceneData {
     uint32_t flags = 0;
     float bounds_min[3] = {0, 0, 0};
     float bounds_max[3] = {0, 0, 0};
+    std::vector<SceneBinding> bindings;
     std::vector<SceneVertex> vertices;
     std::vector<uint16_t> indices;
     std::vector<SceneDraw> draws;

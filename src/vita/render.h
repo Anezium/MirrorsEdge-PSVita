@@ -47,6 +47,7 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     bool init(int width, int height, LogFn log);
+    void synchronize_scene(World& world, const StreamingState* streaming);
     bool upload_scene(const SceneData& scene, const std::string& texture_dir, LogFn log);
     // Uploads Alice's index buffer, material sections and the three .vtex
     // textures, and allocates the dynamic vertex buffer the game loop skins
@@ -183,6 +184,8 @@ private:
     MemBlock texture_mem_;
     std::vector<Texture> textures_;
     std::vector<int> material_texture_;  // material -> texture slot, -1 none
+    std::vector<SceneBinding> scene_bindings_;
+    std::vector<SceneBindingState> scene_binding_states_;
     std::vector<SceneDraw> scene_draws_;
     std::vector<SceneMaterial> scene_materials_;
     std::vector<SceneLightmap> scene_lightmaps_;

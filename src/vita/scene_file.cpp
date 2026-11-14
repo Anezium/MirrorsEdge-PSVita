@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 
 namespace amr {
 namespace vita {
@@ -111,7 +112,7 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
     }
     const uint16_t version = rd16(&d[4]);
     const uint16_t header_size = rd16(&d[6]);
-    if ((version != 1 && version != 2) || header_size < 96) {
+    if ((version != 1 && version != 2 && version != 3) || header_size < 96) {
         if (error) {
             *error = "unsupported VSC1 version " + std::to_string(version) + " header " +
                      std::to_string(header_size);
@@ -175,6 +176,32 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
     }
     const size_t strings_end = size_t(off_strings) + size_t(string_bytes);
 
+    if (version == 3) {
+        const uint32_t off = rd32(&d[92]);
+        if (uint64_t(off) + 4 > d.size()) { if(error) *error="binding header outside file"; return false; }
+        const uint32_t count = rd32(&d[off]);
+        if (count > 1 || uint64_t(off)+4+uint64_t(count)*76 > d.size()) {
+            if(error) *error="unsupported or truncated bounded binding table"; return false;
+        }
+        scene.bindings.resize(count);
+        for (uint32_t i=0;i<count;++i) {
+            const uint8_t* p=d.data()+off+4+size_t(i)*76;
+            auto& b=scene.bindings[i];
+            std::string* texts[]={&b.actor,&b.component,&b.level};
+            for(int k=0;k<3;++k) if(!cstring_at(d,size_t(off_strings)+rd32(p+4*k),strings_end,texts[k]) || texts[k]->empty()) {
+                if(error) *error="invalid binding identity"; return false;
+            }
+            for(int k=0;k<16;++k) {
+                b.baked_actor[k]=rdf(p+12+4*k);
+                if(!std::isfinite(b.baked_actor[k])) { if(error) *error="nonfinite binding pose"; return false; }
+            }
+            float delta[16];
+            if(!scene_binding_delta(b.baked_actor,b.baked_actor,delta)) {
+                if(error) *error="invalid baked actor transform"; return false;
+            }
+        }
+    }
+
     scene.vertices.resize(vertex_count);
     for (uint32_t i = 0; i < vertex_count; ++i) {
         const uint8_t* p = d.data() + off_vertices + size_t(i) * 24;
@@ -206,6 +233,9 @@ bool load_scene_file(const std::string& path, SceneData* out, std::string* error
         dr.material_index = rdi32(p + 16);
         dr.flags = rd32(p + 20);
         dr.lightmap_index = rdi32(p + 24);
+        const uint32_t binding = version == 3 ? rd32(p+28) : 0;
+        if (binding > scene.bindings.size()) { if(error) *error="draw binding out of range"; return false; }
+        dr.binding_index = int32_t(binding)-1;
         if (dr.first_index > index_count || dr.index_count > index_count - dr.first_index ||
             dr.first_vertex > vertex_count ||
             dr.vertex_count > vertex_count - dr.first_vertex) {

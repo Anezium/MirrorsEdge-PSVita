@@ -28,6 +28,7 @@
 #include "core/mesh.h"
 #include "core/package.h"
 #include "core/props.h"
+#include "core/scene_binding.h"
 #include "core/texture.h"
 
 using namespace amr;
@@ -193,6 +194,7 @@ struct SceneLightmap {
 };
 
 struct SceneDraw {
+    int32_t binding = -1;
     uint32_t first_index = 0;
     uint32_t index_count = 0;
     uint32_t first_vertex = 0;
@@ -204,6 +206,7 @@ struct SceneDraw {
 };
 
 struct Slot {
+    int32_t binding = -1;
     std::string key;
     std::string name;
     std::string texture;
@@ -220,6 +223,7 @@ struct Slot {
 };
 
 struct Scene {
+    std::vector<SceneBinding> bindings;
     std::vector<RenderVertex> vertices;  // world space, for export/render
     std::vector<uint16_t> indices;       // local to each draw's first_vertex
     std::vector<SceneDraw> draws;
@@ -283,15 +287,17 @@ struct SlotTable {
 
 Slot& get_slot(SlotTable* table, Scene* scene, const MaterialInfo& info,
                const std::string& texture, const std::string& name, uint32_t source,
-               int32_t lightmap = -1) {
+               int32_t lightmap = -1, int32_t binding = -1) {
     std::string key = texture.empty() ? ("none:" + name) : texture;
     key += info.two_sided ? "|2" : "|1";
     key += "|" + std::to_string(int(info.blend));
     key += source ? "|bsp" : "|mesh";
     key += "|lm" + std::to_string(lightmap);
+    key += "|binding" + std::to_string(binding);
     auto it = table->map.find(key);
     if (it != table->map.end()) return table->slots[it->second];
     Slot s;
+    s.binding = binding;
     s.key = key;
     s.name = name;
     s.texture = texture;
@@ -333,6 +339,7 @@ void flush_slot(Slot* slot, Scene* scene) {
     d.lightmap = slot->lightmap;
     d.source = slot->source;
     d.label = slot->name;
+    d.binding = slot->binding;
     scene->indices.insert(scene->indices.end(), slot->idx.begin(), slot->idx.end());
     scene->vertices.insert(scene->vertices.end(), slot->verts.begin(), slot->verts.end());
     for (const RenderVertex& v : slot->verts) grow_bounds(scene, v.pos);
@@ -560,7 +567,7 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
         put_u32le(&draw_data, uint32_t(d.material));
         put_u32le(&draw_data, d.source == 1 ? 1u : 0u);
         put_u32le(&draw_data, uint32_t(int32_t(d.lightmap)));
-        put_u32le(&draw_data, 0);
+        put_u32le(&draw_data, uint32_t(d.binding + 1));
     }
 
     std::vector<uint8_t> strings;
@@ -608,6 +615,14 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
         put_u32le(&texture_data, off);
     }
 
+    std::vector<uint8_t> binding_data;
+    put_u32le(&binding_data, uint32_t(scene->bindings.size()));
+    for (const auto& b : scene->bindings) {
+        for (const auto* text : {&b.actor, &b.component, &b.level}) {
+            uint32_t off; put_string(&strings, *text, &off); put_u32le(&binding_data, off);
+        }
+        for (float f : b.baked_actor) put_f32le(&binding_data, f);
+    }
     const uint32_t header_size = 96;
     const uint32_t align = 4;
     auto align_up = [&](uint32_t x) { return (x + align - 1) / align * align; };
@@ -617,8 +632,8 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
     const uint32_t off_materials = align_up(off_draws + uint32_t(draw_data.size()));
     const uint32_t off_textures = align_up(off_materials + uint32_t(material_data.size()));
     const uint32_t off_lightmaps = align_up(off_textures + uint32_t(texture_data.size()));
-    const uint32_t off_strings =
-        align_up(off_lightmaps + uint32_t(lightmap_data.size()));
+    const uint32_t off_bindings = align_up(off_lightmaps + uint32_t(lightmap_data.size()));
+    const uint32_t off_strings = align_up(off_bindings + uint32_t(binding_data.size()));
     const uint32_t total = align_up(off_strings + uint32_t(strings.size()));
 
     std::vector<uint8_t> file;
@@ -627,7 +642,7 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
     file.push_back('S');
     file.push_back('C');
     file.push_back('1');
-    put_u16le(&file, 2);       // version
+    put_u16le(&file, 3);       // version
     put_u16le(&file, uint16_t(header_size));
     put_u32le(&file, 1u | 2u | 4u);  // 16-bit local indices, Z up, baked transforms
     put_u32le(&file, uint32_t(scene->vertices.size()));
@@ -650,7 +665,7 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
     put_u32le(&file, uint32_t(strings.size()));
     put_u32le(&file, uint32_t(scene->lightmaps.size()));
     put_u32le(&file, off_lightmaps);
-    put_u32le(&file, 0);
+    put_u32le(&file, off_bindings);
     if (file.size() < header_size) file.resize(header_size, 0);
     auto append_padded = [&](const std::vector<uint8_t>& data, uint32_t off) {
         file.resize(off, 0);
@@ -662,6 +677,7 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
     append_padded(material_data, off_materials);
     append_padded(texture_data, off_textures);
     append_padded(lightmap_data, off_lightmaps);
+    append_padded(binding_data, off_bindings);
     append_padded(strings, off_strings);
     file.resize(total, 0);
     scene->bytes = file.size();
@@ -1267,7 +1283,7 @@ int main(int argc, char** argv) {
             ++stats.instances_missing;
             continue;
         }
-        if (prop_bool(o, "HiddenGame", false)) continue;
+        if (prop_bool(o, "HiddenGame", false) && !scene_binding_target(o)) continue;
         RenderMesh& mesh = mesh_cache[mesh_obj];
         if (!mesh.ok) {
             std::string err;
@@ -1285,6 +1301,18 @@ int main(int argc, char** argv) {
         const Vec3 comp_scale = prop_vec(o, "Scale3D", v3(1, 1, 1));
         const Vec3 scale = v3(actor_scale[0] * comp_scale.x, actor_scale[1] * comp_scale.y,
                               actor_scale[2] * comp_scale.z);
+        int32_t binding = -1;
+        SceneBinding bind;
+        if (capture_scene_binding(o, &bind)) {
+            binding = int32_t(scene.bindings.size()); scene.bindings.push_back(bind);
+            std::printf("binding %d: %s component %s level %s pose %.2f %.2f %.2f hidden %d\n",
+                binding, bind.actor.c_str(), bind.component.c_str(), bind.level.c_str(),
+                double(bind.baked_actor[12]), double(bind.baked_actor[13]), double(bind.baked_actor[14]),
+                int(prop_bool(o->outer, "bHidden", false)));
+        }
+        if (scene_binding_target(o) && binding < 0) {
+            std::fprintf(stderr, "unsupported door component/parent pose\n"); return 4;
+        }
         const int32_t lightmap = lightmap_for(o);
         ++stats.instances;
         for (const RenderSection& section : mesh.sections) {
@@ -1300,7 +1328,7 @@ int main(int argc, char** argv) {
             texture_for(info, &texture);
             if (!texture.empty()) ++stats.sections_resolved;
             Slot& slot = get_slot(&slots, &scene, info, texture,
-                                  info.name.empty() ? "mesh" : info.name, 0, lightmap);
+                                  info.name.empty() ? "mesh" : info.name, 0, lightmap, binding);
             const SceneLightmap* lightmap_entry =
                 lightmap >= 0 ? &scene.lightmaps[size_t(lightmap)] : nullptr;
             if (!add_mesh_section(&slot, &scene, mesh, section, matrix, scale, 0,
