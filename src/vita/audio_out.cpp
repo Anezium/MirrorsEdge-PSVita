@@ -44,13 +44,20 @@ void logf(const char* text) {
 }
 
 int drain_thread(SceSize, void*) {
-    int16_t grain[kGrain * 2];
+    // sceAudioOutOutput returns while the device may still read the buffer it
+    // was just given; it only guarantees the PREVIOUS buffer is done. A single
+    // buffer refilled right after the call overwrote samples still playing,
+    // which warbled a pure test tone on hardware. Alternate two buffers.
+    int16_t grains[2][kGrain * 2];
+    int which = 0;
     bool primed = false;
     uint64_t tone_cursor = 0;
     while (g_running.load(std::memory_order_acquire)) {
         if (g_test_tone) {
             // Bypass assets, mixer and producer scheduling, preserving the exact
             // port, conversion, grain storage and blocking output call.
+            int16_t* grain = grains[which];
+            which ^= 1;
             audio_test_tone(grain, kGrain, tone_cursor);
             tone_cursor += kGrain;
             if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), grain) < 0)
@@ -75,11 +82,13 @@ int drain_thread(SceSize, void*) {
             continue;
         }
         size_t padded = 0;
+        int16_t* grain = grains[which];
+        which ^= 1;
         g_ring.pop(grain, size_t(kGrain), &padded);
         if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), grain) < 0)
             g_output_errors.fetch_add(1, std::memory_order_relaxed);
     }
-    // Finish playback before the stack-backed grain is released.
+    // Finish playback before the stack-backed grains are released.
     if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), nullptr) < 0)
         g_output_errors.fetch_add(1, std::memory_order_relaxed);
     if (g_test_tone) {
