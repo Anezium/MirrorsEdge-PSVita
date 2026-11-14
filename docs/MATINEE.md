@@ -188,6 +188,18 @@ Divergences (also listed in `docs/KNOWN_DIVERGENCES.md`):
 - `bLooping` Matinees never fire Completed, exactly as the engine: none of the
   35 first-900-frame actions completes.
 
+## Chapter 1 progression route
+
+The `chapter1_progress` route never reaches a moving door: the only
+`InterpActor` it meets (`Doctor_Ins.InterpActor_0`) is unhidden by the first
+touch and has no Matinee, and the street/door Matinees (`LSP_Road`
+`SeqAct_Interp_9`, 15.67 s keyed move) are outside the orphanage floor. A moved
+actor's collision is not rebuilt: the level collision world is flattened at
+build time, and the Matinee transform writes do not update the actor's placed
+triangles. The moving-door stop is therefore ranked (not reached) in
+`docs/KISMET.md`; the actor primitives (`CylinderComponent`/`BoxComponent`)
+follow the live transform, so a moved prop with one of those does collide.
+
 ## Results
 
 Host, `./build/host-t/amr_world ../amr-data/packages --ticks 900` (no input):

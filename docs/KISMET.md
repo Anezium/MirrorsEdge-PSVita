@@ -220,6 +220,58 @@ activations, 43 op activations, the same five poses, 527 live actors, 3,936
 steps per tick and 0 script errors. The only Kismet stop is
 `SeqAct_ToggleHidden`'s unconnected `Out`.
 
+## Chapter 1 progression after the first touch
+
+`--route chapter1_progress` starts at the same checkpoint (`PathNode_9`) and
+walks 16 stops planned on the collision world (A* over a 20-unit grid with a
+27x27x80 probe, then line-of-sight simplified). The pawn walks on every loaded
+level's collision: the route promotes the movement world to the trace world, so
+the streamed sublevels' floor joins the startup set (the default run keeps the
+startup set). Each stop is a waypoint inside a trigger or interaction cylinder;
+the "use" stop stands in the Doctor_S `Trigger_2` cylinder around
+`ContextActor_0` and presses the game's context button path
+(`AlicePlayerController.PlayerWalking.StartContextAction`), then the runtime's
+`EndContextAction` event step.
+
+| # | Stop | Event / action | Outputs (Kismet trace) | Status |
+|---:|---|---|---|---|
+| 1 | `Doctor_Ins` `Trigger_0` (35765.06, 1687.00) | `SeqEvent_Touch_0` -> `SeqAct_ToggleHidden_0` input 1 | `InterpActor_0` unhidden; `Out` unlinked | fired f0 |
+| 2 | `LSP_DocUp` `Trigger_4` (35298.72, 2068.48) | `SeqEvent_Touch_4` -> `SeqAct_Switch_1` | `Link 2` (Indices `[1]`) -> `SeqAct_PlaySound_3` (1.726 s) -> `SeqAct_Speak_1` (1.012 s) | fired f108 and again f277 (`ReTriggerDelay` 3 s) |
+| 3 | `Doctor_S` `Trigger_2` / `ContextActor_0` (34828.66, 2078.42) | `SeqEvent_ContextActionActivated_0` after the use press | `SeqAct_ToggleUI_1` (Out, Finished) and `SeqAct_SetCameraTargetAdvanced_0` (Out) | fired f215; UI/camera systems absent and logged |
+| 4 | `LSP_DocUp` `Trigger_3` (34916.08, 1457.87) | `SeqEvent_Touch_6` -> `SeqAct_PlaySound_8` | `SeqAct_Speak` (cue duration) | fired f349 |
+
+The route report: 16/16 stops, 6 touch activations (5 Touched + 1 UnTouched),
+28 event activations (21 `LevelLoaded`, 6 touch, 1 context action), 54 op
+activations, 0 script errors, 527 actors, final
+`(34985.16, 1453.82, 116783.00)` at `Trigger_3`. `Engine.WorldInfo.GetLocalPlayerPawn`
+and `Engine.Pawn.IsAliveAndWell` make the cooked context checks pass (Alice's
+`Health` is the int 10000, not the float 100 of `Engine.Pawn`).
+
+### What the cooked code returns early
+
+`ContextActor.StartContextAction` sets `Alice.bIsDoingContextAction` and
+`bContextActionStarted` only after its property gate; on this world the gate
+returns before those writes (the cooked `Alice`, `Physics`, `bEnabled`,
+`MaxTriggerTimers` and `CanStartContext` values all read back as the pass
+conditions, so the remaining term is not reproduced). The route therefore calls
+the controller function (it runs without error) and then performs the engine's
+`EndContextAction` step itself: `Kismet::player_use` fires the registered
+`AliceGame.SeqEvent_ContextActionActivated` whose `Originator` is the pawn's
+`CurrentContextActor`, clears the pawn's context actor and the flags. The event's
+outputs then run through the normal sequence update. This is a divergence row;
+the event ordering and outputs are the shipped ones.
+
+### Ranked remaining stops
+
+| Rank | Stop (op class or native, why) |
+|---:|---|
+| 1 | `LSP_DocUp` `Trigger_5` (34423.55, 1360.25) -> `SeqAct_PlaySound_5` and `Trigger_7` (33800.29, 2515.84) -> `SeqAct_Switch_2`: behind the west-room wall from the reachable strip; the 27-unit planner finds no path from `Trigger_3`, and the pawn sweep cannot pass the pocket at (34870, 2340). |
+| 2 | `LSP_DocUp` `Trigger_6` (35672.56, 2224.45) -> `SeqAct_Switch_3`: the north hallway; reached once by accident in the first attempt but not on the final route (the doorway from the start hall is behind the player). |
+| 3 | `LSP_DocLow` `Trigger_0` (36666.17, 2319.24) -> `SeqAct_BlendTwoMatineeAnim_1` and `Trigger_8` (34702.50, 2081.47) -> `SeqAct_PlaySound_15`: lower floor (z 116160), no staircase in the walkable world; the Matinee anim op also needs the skeletal system. |
+| 4 | `Chapter1_L1_P` `Checkpoints.SeqEvent_Touch_0`/`_1` (44172.67,-3608.10 and 39288.70,984.06) -> `SeqAct_Checkpoint_4`/`_3`: far outside the orphanage floor; the chapter's cinematic/checkpoint load is the transition the route reproduces at its start, and the checkpoint manager still has no save data. |
+| 5 | `LSP_Road` `SeqAct_Interp_9` (15.67 s non-looping move) and the `Cin_114` opening Matinee: need the street sublevel and moved-actor collision updates; the route never leaves the orphanage. |
+| 6 | `SeqAct_AttachToActor` (3 first-frame activations), `AliceGame.SeqAct_ToggleUI`, `Engine.SeqAct_SetCameraTargetAdvanced`: reached, outputs fire, but the attachment/UI/camera systems are absent and logged. |
+
 ## Host results
 
     ./build/host-j/amr_world ../amr-data/packages --ticks 900 --kismet-trace
