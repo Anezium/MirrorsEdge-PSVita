@@ -99,6 +99,11 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
 // `opt.levels` before the (possibly larger, streamed) trace world is built;
 // install_level_collision then keeps this subset as the movement world.
 void set_collision_startup_levels(const std::vector<std::string>& levels);
+// Route presets that walk out of the startup set: the pawn's walking world
+// becomes the installed trace world (every level loaded so far), so the floor
+// of a joined streamed sublevel is walkable. Frees the startup-only world; the
+// default and plain input runs never call this.
+void use_loaded_levels_for_movement();
 // Rebuilds the installed world from a larger level set (a streamed level has
 // joined). Not wired to the streaming hook until that module exists.
 bool add_level_collision(Linker& lk, const std::string& level, std::string* error);

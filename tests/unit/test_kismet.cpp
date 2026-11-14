@@ -101,6 +101,34 @@ struct Builder {
         Property* p = prop(o, n);
         if (p && p->pk == PropKind::Float) std::memcpy(o->props + p->offset, &v, 4);
     }
+    static void set_object(Object* o, const char* n, Object* v) {
+        Property* p = prop(o, n);
+        if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component))
+            std::memcpy(o->props + p->offset, &v, sizeof v);
+    }
+    static void set_int_array(Object* o, const char* n, const std::vector<int>& values) {
+        Property* p = prop(o, n);
+        if (!p || p->pk != PropKind::Array) return;
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* a = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+        array_resize(*a, int32_t(values.size()), es);
+        for (size_t i = 0; i < values.size(); ++i)
+            std::memcpy(static_cast<uint8_t*>(a->data) + i * size_t(es), &values[i], 4);
+    }
+    static void set_location(Object* o, float x, float y, float z) {
+        Property* p = prop(o, "Location");
+        if (!p || p->pk != PropKind::Struct) return;
+        float v[3] = {x, y, z};
+        std::memcpy(o->props + p->offset, v, sizeof v);
+    }
+    static void set_yaw(Object* o, int16_t yaw) {
+        Property* p = prop(o, "Rotation");
+        if (!p || p->pk != PropKind::Struct) return;
+        int32_t rot[3] = {0, yaw, 0};
+        std::memcpy(o->props + p->offset, rot, sizeof rot);
+    }
+
     static void set_name(Object* o, const char* n, const char* v) {
         Property* p = prop(o, n);
         if (p && p->pk == PropKind::Name) {
@@ -421,6 +449,173 @@ TEST(kismet_level_loaded_events_reach_the_first_ops) {
         if (line.find("level streaming") != std::string::npos) streaming = true;
     CHECK(switch_land);
     CHECK(streaming);
+}
+
+TEST(kismet_switch_indices_selects_one_output) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "SwitchSequence");
+    Object* event = b.make("Engine.SeqEvent_RemoteEvent", seq, "Event");
+    Object* sw = b.make("Engine.SeqAct_Switch", seq, "Switch");
+    Object* a0 = b.make("Engine.SeqAct_SetBool", seq, "Link0");
+    Object* a1 = b.make("Engine.SeqAct_SetBool", seq, "Link1");
+    Object* v0 = b.make("Engine.SeqVar_Bool", seq, "Var0");
+    Object* v1 = b.make("Engine.SeqVar_Bool", seq, "Var1");
+    CHECK(seq && event && sw && a0 && a1 && v0 && v1);
+    if (!seq || !event || !sw || !a0 || !a1 || !v0 || !v1) return;
+    Builder::add_object(seq, "SequenceObjects", event);
+    Builder::add_object(seq, "SequenceObjects", sw);
+    Builder::add_object(seq, "SequenceObjects", a0);
+    Builder::add_object(seq, "SequenceObjects", a1);
+    Builder::add_object(seq, "SequenceObjects", v0);
+    Builder::add_object(seq, "SequenceObjects", v1);
+    Builder::set_name(event, "EventName", "SwitchEvent");
+    Builder::set_int(sw, "LinkCount", 2);
+    Builder::set_int_array(sw, "Indices", {1});
+    Builder::set_bool(a0, "DefaultValue", true);
+    Builder::set_bool(a1, "DefaultValue", true);
+    Builder::input(sw, 0, "In");
+    Builder::output(event, 0, "Out", {{sw, 0}});
+    Builder::output(sw, 0, "Link 1", {{a0, 0}});
+    Builder::output(sw, 1, "Link 2", {{a1, 0}});
+    Builder::variable(a0, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {v0}, true);
+    Builder::variable(a1, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {v1}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    CHECK(k.adopt_sequence(seq, &err));
+    CHECK(k.activate_event(event, nullptr, nullptr));
+    k.tick(1.f / 30.f);
+    CHECK(k.activations() >= 1);
+    CHECK(Builder::get_int(v0, "bValue") == 0);
+    CHECK(Builder::get_int(v1, "bValue") != 0);
+}
+
+TEST(kismet_playsound_waits_the_cue_duration) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "SoundSequence");
+    Object* event = b.make("Engine.SeqEvent_RemoteEvent", seq, "Event");
+    Object* op = b.make("Engine.SeqAct_PlaySound", seq, "PlaySound");
+    Object* cue = b.make("Engine.SoundCue", seq, "Cue");
+    Object* out = b.make("Engine.SeqAct_SetBool", seq, "OutAction");
+    Object* fin = b.make("Engine.SeqAct_SetBool", seq, "FinishedAction");
+    Object* vout = b.make("Engine.SeqVar_Bool", seq, "OutVar");
+    Object* vfin = b.make("Engine.SeqVar_Bool", seq, "FinishedVar");
+    CHECK(seq && event && op && cue && out && fin && vout && vfin);
+    if (!seq || !event || !op || !cue || !out || !fin || !vout || !vfin) return;
+    for (Object* o : {event, op, cue, out, fin, vout, vfin})
+        Builder::add_object(seq, "SequenceObjects", o);
+    Builder::set_name(event, "EventName", "SoundEvent");
+    Builder::set_float(cue, "Duration", 0.2f);
+    Builder::set_object(op, "PlaySound", cue);
+    Builder::set_bool(out, "DefaultValue", true);
+    Builder::set_bool(fin, "DefaultValue", true);
+    Builder::input(op, 0, "Play");
+    Builder::input(out, 0, "In");
+    Builder::input(fin, 0, "In");
+    Builder::output(event, 0, "Out", {{op, 0}});
+    Builder::output(op, 0, "Out", {{out, 0}});
+    Builder::output(op, 1, "Finished", {{fin, 0}});
+    Builder::variable(out, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {vout}, true);
+    Builder::variable(fin, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {vfin}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    CHECK(k.adopt_sequence(seq, &err));
+    CHECK(k.activate_event(event, nullptr, nullptr));
+    k.tick(1.f / 30.f);  // activates the sound; Out impulse set
+    k.tick(1.f / 30.f);  // Out reaches OutAction
+    CHECK(Builder::get_int(vout, "bValue") != 0);
+    CHECK(Builder::get_int(vfin, "bValue") == 0);
+    for (int i = 0; i < 8; ++i) k.tick(1.f / 30.f);
+    CHECK(Builder::get_int(vfin, "bValue") != 0);
+}
+
+TEST(kismet_used_event_range_and_facing) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "UsedSequence");
+    Object* event = b.make("Engine.SeqEvent_Used", seq, "Used");
+    Object* action = b.make("Engine.SeqAct_SetBool", seq, "UsedAction");
+    Object* value = b.make("Engine.SeqVar_Bool", seq, "UsedVar");
+    Object* user = b.make("Engine.Pawn", seq, "User");
+    Object* target = b.make("Engine.Actor", seq, "Target");
+    CHECK(seq && event && action && value && user && target);
+    if (!seq || !event || !action || !value || !user || !target) return;
+    for (Object* o : {event, action, value, user, target})
+        Builder::add_object(seq, "SequenceObjects", o);
+    Builder::set_bool(event, "bPlayerOnly", false);
+    Builder::set_bool(event, "bAimToInteract", true);
+    Builder::set_float(event, "InteractDistance", 128.f);
+    Builder::set_object(event, "Originator", target);
+    Builder::set_bool(action, "DefaultValue", true);
+    Builder::input(action, 0, "In");
+    Builder::output(event, 0, "Used", {{action, 0}});
+    Builder::variable(action, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {value}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    CHECK(k.adopt_sequence(seq, &err));
+    Builder::set_location(user, 0.f, 0.f, 0.f);
+    Builder::set_location(target, 100.f, 0.f, 0.f);
+    Builder::set_yaw(user, 0);  // facing +X, target ahead
+    CHECK(k.used_check(event, target, user));
+    CHECK_EQ(int(k.event_activations()), 1);
+    // Behind the user: same distance, rejected by bAimToInteract.
+    Builder::set_yaw(user, int16_t(-32768));
+    CHECK(!k.used_check(event, target, user));
+    // Out of range: ahead again, 200 units away.
+    Builder::set_yaw(user, 0);
+    Builder::set_location(target, 200.f, 0.f, 0.f);
+    CHECK(!k.used_check(event, target, user));
+    CHECK_EQ(int(k.event_activations()), 1);
+    k.tick(1.f / 30.f);
+    CHECK(Builder::get_int(value, "bValue") != 0);
+}
+
+TEST(kismet_event_on_inactive_nested_sequence_fires_its_output) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* root = b.make("Engine.Sequence", nullptr, "Root");
+    Object* nested = b.make("Engine.Sequence", root, "Nested");
+    Object* event = b.make("Engine.SeqEvent_RemoteEvent", nested, "Event");
+    Object* action = b.make("Engine.SeqAct_SetBool", nested, "Action");
+    Object* value = b.make("Engine.SeqVar_Bool", nested, "Var");
+    CHECK(root && nested && event && action && value);
+    if (!root || !nested || !event || !action || !value) return;
+    Builder::add_object(root, "SequenceObjects", nested);
+    Builder::add_object(nested, "SequenceObjects", event);
+    Builder::add_object(nested, "SequenceObjects", action);
+    Builder::add_object(nested, "SequenceObjects", value);
+    Builder::set_name(event, "EventName", "NestedEvent");
+    Builder::set_bool(action, "DefaultValue", true);
+    Builder::input(action, 0, "In");
+    Builder::output(event, 0, "Out", {{action, 0}});
+    Builder::variable(action, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {value}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    CHECK(k.adopt_sequence(root, &err));
+    CHECK(k.activate_event(event, nullptr, nullptr));
+    k.tick(1.f / 30.f);
+    CHECK(Builder::get_int(value, "bValue") != 0);
 }
 
 }  // namespace

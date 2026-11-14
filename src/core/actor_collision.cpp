@@ -559,6 +559,31 @@ bool volume_encompasses(World& w, Object* volume, Object* actor) {
            std::fabs(vs.location.z - as.location.z) <= vs.half_extent.z + as.half_extent.z;
 }
 
+std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, float radius,
+                                        const Vec3* loc, bool ignore_hidden) {
+    std::vector<Object*> out;
+    if (!self || !self->props || !self->cls) return out;
+    const ActorShape ss = actor_shape(w, self);
+    const Vec3 center = loc ? *loc : w.get_vec(self, "Location");
+    for (Object* other : w.actors()) {
+        if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
+        if (base && !other->is_a(base)) continue;
+        if (!w.get_bool(other, "bCollideActors")) continue;
+        if (ignore_hidden && w.get_bool(other, "bHidden")) continue;
+        if (in_world_geometry(other)) continue;
+        const ActorShape os = actor_shape(w, other);
+        if (!os.valid()) continue;
+        const bool overlap =
+            radius > 0.f
+                ? (std::fabs(os.location.x - center.x) <= radius + os.half_extent.x &&
+                   std::fabs(os.location.y - center.y) <= radius + os.half_extent.y &&
+                   std::fabs(os.location.z - center.z) <= radius + os.half_extent.z)
+                : (ss.valid() && shapes_overlap(ss, os));
+        if (overlap) out.push_back(other);
+    }
+    return out;
+}
+
 bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3& end,
                           float radius, float half_height, CollisionHit* hit) {
     const float r = radius * 0.70710678f;

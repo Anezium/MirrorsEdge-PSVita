@@ -53,6 +53,18 @@ Object* get_obj_ref(World& w, Object* o, const char* name) {
     return v;
 }
 
+// A property declared outside Engine.Actor (Controller.Player, Pawn...) needs
+// the object's own class, not the World's Actor-only memo.
+Object* obj_ref(World& w, Object* o, const char* name) {
+    Property* p = w.prop_of(o, name);
+    if (!p || (p->pk != PropKind::Object && p->pk != PropKind::Component &&
+               p->pk != PropKind::Class) || !o || !o->props)
+        return nullptr;
+    Object* v = nullptr;
+    std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+
 uint8_t get_byte(World& w, Object* o, const char* name, uint8_t def) {
     Property* p = w.prop(name);
     if (!p || p->pk != PropKind::Byte || !o || !o->props) return def;
@@ -1529,6 +1541,35 @@ void n_RegisterWhenPostBeginPlay(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "checkpoint saving is not implemented; the actor is not recorded");
 }
 
+// AAliceCheckPointManager::UpdateRegisterWhenChange (and the ApplyRecord
+// pair): the checkpoint manager keeps a native array of actors whose transform
+// or state changed after the last save. Saving is not implemented, so the
+// actor, name and file name are read and the registration is logged once.
+void n_CheckpointUpdateRegister(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Object* actor = vm.get_object(f);
+    std::string out_name = vm.get_str(f);
+    std::string actor_fname = vm.get_str(f);
+    vm.finish(f);
+    (void)r;
+    (void)actor;
+    (void)out_name;
+    (void)actor_fname;
+    log_once(vm, "AliceGame.AliceCheckPointManager.UpdateRegisterWhenChange",
+             "checkpoint registration is not persisted; the changed actor is not recorded");
+}
+void n_CheckpointUnregister(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Object* actor = vm.get_object(f);
+    std::string out_name = vm.get_str(f);
+    std::string actor_fname = vm.get_str(f);
+    vm.finish(f);
+    (void)r;
+    (void)actor;
+    (void)out_name;
+    (void)actor_fname;
+    log_once(vm, "AliceGame.AliceCheckPointManager.UnRegisterWhenApplyRecord",
+             "checkpoint registration is not persisted; the actor is not unregistered");
+}
+
 // AActor::TouchingActors (SUB_826A9578): a foreach over the actors in this
 // actor's Touching array (written by the touch pass), filtered by BaseClass.
 void n_TouchingActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -1587,12 +1628,104 @@ void n_LocalPlayerControllers(Vm& vm, Frame& f, Object* self, uint8_t*) {
             Object* a = list[next++];
             if (!a || !w.is_live(a) || !pc_class || !a->is_a(pc_class)) continue;
             if (base && !a->is_a(base)) continue;
-            if (!get_obj_ref(w, a, "Player")) continue;
+            if (!obj_ref(w, a, "Player")) continue;
             if (out) std::memcpy(out, &a, sizeof a);
             return true;
         }
         return false;
     });
+}
+
+// UWorldInfo::GetLocalPlayerPawn (SUB_82586310): the Pawn of the local player,
+// the first PlayerController whose Player is set. The touch scripts use it to
+// tell the local player's pawn from any other toucher.
+void n_GetLocalPlayerPawn(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Class* pc_class = vm.linker().find_class("Engine.PlayerController");
+    Object* pawn = nullptr;
+    for (Object* a : w.actors()) {
+        if (!a || !w.is_live(a) || !pc_class || !a->is_a(pc_class)) continue;
+        if (!obj_ref(w, a, "Player")) continue;
+        pawn = obj_ref(w, a, "Pawn");
+        if (pawn) break;
+    }
+    if (r) put_object(r, pawn);
+}
+
+// AActor::OverlappingActors (SUB_826AAE10): an iterator over the actors whose
+// collision overlaps this actor (or a radius at Loc), optionally limited to a
+// BaseClass and to visible actors. The game's use path asks the pawn for the
+// ContextActor it stands in, so the shape test is the actor collision primitive
+// the touch pass already uses (docs/ENGINE_NATIVES.md).
+void n_OverlappingActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    World& w = W(vm, f);
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    const float radius = vm.get_float(f);
+    Vec3 loc{};
+    vm.get_struct(f, &loc, sizeof loc);
+    const bool have_loc = vm.last_parm_given();
+    bool ignore_hidden = vm.get_bool(f);
+    if (!vm.last_parm_given()) ignore_hidden = false;
+    vm.finish(f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    const std::vector<Object*> list =
+        overlapping_actors(w, self, base, radius, have_loc ? &loc : nullptr, ignore_hidden);
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        if (next >= list.size()) return false;
+        Object* a = list[next++];
+        if (out) std::memcpy(out, &a, sizeof a);
+        return true;
+    });
+}
+
+// AActor::CollidingActors (SUB_826AA910) and VisibleCollidingActors
+// (SUB_826AA210): iterators over the actors inside Radius of Loc. The engine
+// narrows with each actor's collision; this runtime uses the same primitive
+// box test as OverlappingActors, which is what the use path asks for.
+void colliding_actors_iterator(Vm& vm, Frame& f, Object* self, bool visible_only) {
+    World& w = W(vm, f);
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    const float radius = vm.get_float(f);
+    Vec3 loc{};
+    vm.get_struct(f, &loc, sizeof loc);
+    const bool have_loc = vm.last_parm_given();
+    bool flag = vm.get_bool(f);
+    if (!vm.last_parm_given()) flag = false;
+    Object* interface_obj = vm.get_object(f);
+    uint8_t hit_temp[256] = {0};
+    Property* hit_prop = nullptr;
+    vm.get_ref(f, hit_temp, &hit_prop);
+    vm.finish(f);
+    (void)visible_only;
+    if (interface_obj)
+        log_once(vm, "Engine.Actor.CollidingActors",
+                 "InterfaceClass filtering is not implemented; only BaseClass is checked");
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    const Vec3 center = have_loc ? loc : (self ? w.get_vec(self, "Location") : Vec3{});
+    const std::vector<Object*> list =
+        w.actors().empty() ? std::vector<Object*>{}
+                           : overlapping_actors(w, self, base, radius, &center, false);
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        if (next >= list.size()) return false;
+        Object* a = list[next++];
+        if (out) std::memcpy(out, &a, sizeof a);
+        return true;
+    });
+}
+void n_CollidingActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    colliding_actors_iterator(vm, f, self, false);
+}
+void n_VisibleCollidingActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    colliding_actors_iterator(vm, f, self, true);
 }
 
 // AActor::GetALocalPlayerController (SUB_8258BDB8): the game engine's local
@@ -1604,7 +1737,7 @@ void n_GetALocalPlayerController(Vm& vm, Frame& f, Object*, uint8_t* r) {
     Object* found = nullptr;
     for (Object* a : w.actors()) {
         if (!a || !w.is_live(a) || !pc_class || !a->is_a(pc_class)) continue;
-        if (!get_obj_ref(w, a, "Player")) continue;
+        if (!obj_ref(w, a, "Player")) continue;
         found = a;
         break;
     }
@@ -1723,6 +1856,34 @@ void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, move != 0);
 }
 
+// APawn::IsAliveAndWell (SUB_825746A8): the recompiled body reads the pawn's
+// Health float and returns whether it is above zero (the compat matrix marks it
+// a partial match; bDeleteMe is the only other test the engine interface adds,
+// and a deleted pawn is not in the live actor list anyway).
+void n_IsAliveAndWell(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    // AliceGame.AlicePawn.Health is an int (10000); Engine.Pawn.Health is a
+    // float (100). Read the property the actor actually carries.
+    double health = 0.0;
+    Property* p = self ? w.prop_of(self, "Health") : nullptr;
+    if (p && self->props) {
+        uint8_t* a = self->props + p->offset;
+        if (p->pk == PropKind::Float) {
+            float v = 0.f;
+            std::memcpy(&v, a, 4);
+            health = v;
+        } else if (p->pk == PropKind::Int) {
+            int32_t v = 0;
+            std::memcpy(&v, a, 4);
+            health = v;
+        } else if (p->pk == PropKind::Byte) {
+            health = *a;
+        }
+    }
+    if (r) put_bool(r, health > 0.0 && self && w.is_live(self));
+}
+
 // APawn::SetRemoteViewPitch (SUB_82574B50): the server stores the 8-bit
 // remote view pitch used by the client's view (the recompiled body shifts the
 // int right by 8).
@@ -1819,6 +1980,11 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.AllActors", n_AllActors),
         NATIVE_CASE("Engine.Actor.DynamicActors", n_DynamicActors),
         NATIVE_CASE("Engine.Actor.TouchingActors", n_TouchingActors),
+        NATIVE_CASE("Engine.Actor.OverlappingActors", n_OverlappingActors),
+        NATIVE_CASE("Engine.Actor.CollidingActors", n_CollidingActors),
+        NATIVE_CASE("Engine.Actor.VisibleCollidingActors", n_VisibleCollidingActors),
+        NATIVE_CASE("Engine.WorldInfo.GetLocalPlayerPawn", n_GetLocalPlayerPawn),
+        NATIVE_CASE("Engine.Pawn.IsAliveAndWell", n_IsAliveAndWell),
         NATIVE_CASE("Engine.WorldInfo.AllControllers", n_AllControllers),
         NATIVE_CASE("Engine.WorldInfo.AllNavigationPoints", n_AllNavigationPoints),
         NATIVE_CASE("Engine.WorldInfo.GetMapName", n_GetMapName),
@@ -1911,6 +2077,12 @@ void register_engine_actor_natives(Vm& vm, World& world) {
                     n_ClientFlushLevelStreaming),
         NATIVE_CASE("AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay",
                     n_RegisterWhenPostBeginPlay),
+        NATIVE_CASE("AliceGame.AliceCheckPointManager.UpdateRegisterWhenChange",
+                    n_CheckpointUpdateRegister),
+        NATIVE_CASE("AliceGame.AliceCheckPointManager.RegisterWhenApplyRecord",
+                    n_CheckpointUpdateRegister),
+        NATIVE_CASE("AliceGame.AliceCheckPointManager.UnRegisterWhenApplyRecord",
+                    n_CheckpointUnregister),
         NATIVE_CASE("Engine.Actor.LocalPlayerControllers", n_LocalPlayerControllers),
         NATIVE_CASE("Engine.Actor.GetALocalPlayerController", n_GetALocalPlayerController),
         NATIVE_CASE("Engine.Actor.ConsoleCommand", n_ConsoleCommand),

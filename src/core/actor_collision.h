@@ -92,4 +92,13 @@ bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
 // non-convex brush is approximated by that box.
 bool volume_encompasses(World& world, Object* volume, Object* actor);
 
+// AActor::OverlappingActors (SUB_826AAE10): the actors whose collision overlaps
+// `self`, optionally limited to a class, to a radius around a point (Loc, or
+// the actor's location) and to visible actors. Radius 0 is the collision
+// overlap of the two primitives; a positive radius is a box of that half-size
+// at the point. Used by the game's PlayerController use path (ContextActor
+// ranges) and by SeqEvent_Used.
+std::vector<Object*> overlapping_actors(World& world, Object* self, Class* base, float radius,
+                                        const Vec3* loc, bool ignore_hidden);
+
 }  // namespace amr

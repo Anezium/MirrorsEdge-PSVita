@@ -520,6 +520,11 @@ CollisionWorld* movement_collision() {
     return g_move_world ? g_move_world.get() : g_collision;
 }
 
+void use_loaded_levels_for_movement() {
+    g_move_world.reset();
+    g_startup_levels.clear();
+}
+
 CollisionWorld* movement_collision_for(const Vec3& loc) {
     if (g_move_world && g_level_world && g_level_world.get() != g_move_world.get() &&
         !g_move_world->contains(loc, 64.f))
