@@ -138,9 +138,10 @@ On the 900-tick route `Engine.Actor.Trace` runs twice per tick from
 makes the host write one line per call with the caller, the parameters as raw
 float bits and every output byte; the hook, its stdio and its string code are
 compiled out on the Vita. Both callers pass `bTraceActors` true and hit a
-trigger volume in the streamed level; the record of e81d824, of 14d1707 and of
-5214c41 is byte-identical, so the class binding and the early out below change
-no observable output.
+trigger volume in the streamed level. The record of e81d824 and of 14d1707 is
+byte-identical, so the class binding changed no trace; the record of 5214c41
+differs from both only where the W1 natives move the pawn along another path,
+and within 5214c41 the early out below changes nothing.
 
 `shape_sweep` returns the entry fraction of the swept box, which always lies in
 [0, 1], and the single-hit loop keeps the first actor that reaches the smallest
