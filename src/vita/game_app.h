@@ -1,0 +1,54 @@
+// The Vita game loop: the shared scenario plus a live pad, a follow camera and
+// the GXM level/character pass (docs/VITA_RENDER.md).
+//
+// run.cfg selects it with `mode=game`. The scenario loads the packages, starts
+// the world and ticks it; this loop supplies the delta time and the input axes,
+// draws after every tick, and logs the per-frame cost split. `autopilot` replays
+// the run file's scripted input at a fixed step instead of reading the pad, so
+// its final pawn location is the headless run's.
+#pragma once
+
+#include <cstddef>
+#include <string>
+
+#include "core/scenario.h"
+#include "vita/render.h"
+
+namespace amr {
+namespace vita {
+
+struct GameAppOptions {
+    std::string scene_path = "ux0:data/amr/Chapter1_L1.vsc";
+    std::string texture_dir = "ux0:data/amr/vita-textures";
+    std::string alice_dir = "ux0:data/amr/alice";
+    std::string alice_texture_dir = "ux0:data/amr/alice/textures";
+    // Read the pad and tick with the frame time (false), or replay the
+    // scenario's input schedule at ScenarioOptions::dt (true).
+    bool autopilot = false;
+    bool autoexit = false;
+    // 0 = ScenarioOptions::ticks; otherwise cap the frame count (the Vita3K
+    // functional check uses the run file's ticks).
+    int max_frames = 0;
+    ScenarioOptions scenario;
+};
+
+struct GameAppStats {
+    int frames = 0;
+    double seconds = 0.0;
+    double fps = 0.0;
+    double frame_min_ms = 0.0, frame_median_ms = 0.0, frame_p99_ms = 0.0,
+           frame_max_ms = 0.0;
+    bool have_pawn = false;
+    Vec3 pawn_location{0, 0, 0};
+    Rot3 pawn_rotation{0, 0, 0};
+    int pose_animtree_frames = 0;
+    int pose_van_frames = 0;
+};
+
+// Runs the whole game mode on top of the platform host the caller supplies.
+// Returns the scenario's exit code (0 ok).
+int run_game_app(amr::ScenarioHost& host, const GameAppOptions& options, LogFn log,
+                 GameAppStats* stats);
+
+}  // namespace vita
+}  // namespace amr

@@ -1,0 +1,543 @@
+#include "vita/game_app.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include <psp2/ctrl.h>
+#include <psp2/kernel/processmgr.h>
+
+#include "core/animtree.h"
+#include "core/game.h"
+#include "core/movement.h"
+#include "core/player.h"
+#include "core/props.h"
+#include "core/world.h"
+#include "vita/alice_file.h"
+#include "vita/camera.h"
+#include "vita/scene_file.h"
+
+namespace amr {
+namespace vita {
+namespace {
+
+// Pad mapping, the same axes the cooked Engine.PlayerInput bindings read (the
+// `--input` grammar):
+//   left stick up/down    aBaseY   MoveForward/Backward   (forward = -Y)
+//   left stick left/right aStrafe  MoveRight/Left          (right = +X)
+//   right stick left/right aTurn   gamepad look yaw        (right = +)
+//   right stick up/down   aLookUp  gamepad look pitch       (up = +; the
+//                                 script's LookUpScale=-250 applies the sign)
+// Dead zone 18% of the 0..255 range, the scene camera's value. START quits a
+// live run; the buttons otherwise stay with the script (no bindings exist for
+// them in this runtime).
+constexpr float kDeadzone = 0.18f;
+// Engine frame-time clamp: the scene loop and UE3's MaxDeltaTime both fall back
+// to a slow frame; the lower bound keeps a duplicated frame from stalling the
+// world. Fixed-step autopilot uses run.cfg's dt instead.
+constexpr float kMinFrameDt = 1.0f / 240.0f;
+constexpr float kMaxFrameDt = 0.1f;
+
+// Third-person camera defaults from the cooked scripts (read with
+// amr_instances --dump):
+//   GameFramework.Default__GameThirdPersonCameraMode_Default.ViewOffset.OffsetMid
+//     = (-160, 48, 16)  (behind, right, up in camera space)
+//   AliceGame.Default__AlicePlayerCamera: DefaultFOV 70 (horizontal),
+//     ClosestCameraThreshold 20, CameraHeightExt 50, FollowSpeed 2
+//   AliceGame.Default__AlicePawn: BaseEyeHeight 64, ViewPitchMin -5488,
+//     ViewPitchMax 10977, CollisionHeight 78 (half height, on the cylinder)
+// The live AlicePlayerCamera actor supplies DefaultFOV/ClosestCameraThreshold
+// when its properties exist; the view offset is a preset default object, not an
+// actor, so its measured values are used as constants.
+constexpr float kViewOffsetBack = 160.0f;
+constexpr float kViewOffsetRight = 48.0f;
+constexpr float kViewOffsetUp = 16.0f;
+constexpr float kDefaultFovHorizontal = 70.0f;
+constexpr float kDefaultClosest = 20.0f;
+constexpr float kDefaultCollisionHalfHeight = 78.0f;
+constexpr int kDefaultViewPitchMin = -5488;
+constexpr int kDefaultViewPitchMax = 10977;
+constexpr float kPi = 3.14159265358979323846f;
+
+unsigned long long now_us() {
+    return static_cast<unsigned long long>(sceKernelGetProcessTimeWide());
+}
+
+void log_line(LogFn log, const char* fmt, ...) {
+    if (!log) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    log(buf);
+}
+
+float pad_axis(unsigned char value) {
+    float v = (float(value) - 128.0f) / 127.0f;
+    if (std::fabs(v) < kDeadzone) return 0.0f;
+    // Rescale the remainder so the axis still reaches 1 at full deflection.
+    const float sign = v < 0.0f ? -1.0f : 1.0f;
+    const float magnitude = (std::fabs(v) - kDeadzone) / (1.0f - kDeadzone);
+    return sign * (magnitude > 1.0f ? 1.0f : magnitude);
+}
+
+uint16_t half_bits(float f) {
+    uint32_t x = 0;
+    std::memcpy(&x, &f, sizeof x);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    int32_t exp = int32_t((x >> 23) & 0xff) - 127;
+    uint32_t mant = x & 0x7fffffu;
+    if (exp > 15) return uint16_t(sign | 0x7c00u);
+    if (exp < -24) return uint16_t(sign);
+    if (exp < -14) {
+        mant |= 0x800000u;
+        const int shift = -14 - exp;
+        uint32_t h = mant >> (13 + shift);
+        if ((mant >> (12 + shift)) & 1u) ++h;
+        return uint16_t(sign | h);
+    }
+    uint32_t h = (uint32_t(exp + 15) << 10) | (mant >> 13);
+    if ((mant >> 12) & 1u) ++h;
+    return uint16_t(sign | h);
+}
+
+struct Percentiles {
+    double min = 0.0, median = 0.0, p99 = 0.0, max = 0.0;
+};
+
+Percentiles percentiles(std::vector<double> values, size_t begin, size_t end) {
+    Percentiles p;
+    if (begin >= end || end > values.size()) return p;
+    std::vector<double> window(values.begin() + long(begin), values.begin() + long(end));
+    std::sort(window.begin(), window.end());
+    p.min = window.front();
+    p.median = window[window.size() / 2];
+    size_t p99i = size_t(std::ceil(0.99 * double(window.size())));
+    if (p99i == 0) p99i = 1;
+    if (p99i > window.size()) p99i = window.size();
+    p.p99 = window[p99i - 1];
+    p.max = window.back();
+    return p;
+}
+
+struct AliceState {
+    AliceMesh mesh;
+    AliceAnim idle;
+    AliceAnim run;
+    bool have_mesh = false;
+    bool have_idle = false;
+    bool have_run = false;
+    AnimTreeRuntime* tree = nullptr;
+    bool tree_checked = false;
+    const char* active = "none";  // "animtree" or "van"
+    // The .van fallback's clock and clip.
+    float time = 0.0f;
+    bool running = false;
+    std::vector<BoneXform> pose;
+    std::vector<Mat4> palette;
+    std::vector<AliceDrawVertex> fallback_vertices;
+    std::vector<SkelVertex> tree_vertices;
+    int switches = 0;
+};
+
+}  // namespace
+
+int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
+                 GameAppStats* stats) {
+    GameAppStats local_stats;
+    GameAppStats* st = stats ? stats : &local_stats;
+    *st = GameAppStats{};
+
+    // Level.
+    SceneData scene;
+    std::string why;
+    const unsigned long long load_start = now_us();
+    if (!load_scene_file(options.scene_path, &scene, &why)) {
+        log_line(log, "game: %s", why.c_str());
+        return 1;
+    }
+    log_line(log, "game scene %s: %u vertices, %u indices, %u draws, %u textures, load %.1f ms",
+             options.scene_path.c_str(), unsigned(scene.vertices.size()),
+             unsigned(scene.indices.size()), unsigned(scene.draws.size()),
+             unsigned(scene.textures.size()), double(now_us() - load_start) / 1000.0);
+
+    Renderer renderer;
+    if (!renderer.init(960, 544, log)) {
+        log_line(log, "game: renderer init failed: %s", renderer.error());
+        return 1;
+    }
+    if (!renderer.upload_scene(scene, options.texture_dir, log)) {
+        log_line(log, "game: scene upload failed: %s", renderer.error());
+        renderer.shutdown();
+        return 1;
+    }
+
+    // Alice: the converted mesh provides indices/sections/materials and the
+    // .van fallback; the live AnimTree supplies the pose when the world has it.
+    AliceState alice;
+    const std::string mesh_path = options.alice_dir + "/alice.vsk";
+    if (!load_alice_mesh(mesh_path, &alice.mesh, &why)) {
+        log_line(log, "game: alice mesh %s", why.c_str());
+    } else {
+        alice.have_mesh = true;
+        if (!renderer.upload_character(alice.mesh, options.alice_texture_dir, log)) {
+            log_line(log, "game: character upload failed: %s", renderer.error());
+            renderer.shutdown();
+            return 1;
+        }
+        renderer.set_character_visible(true);
+        log_line(log, "game alice %s: %llu vertices, %llu indices, %llu sections, "
+                      "%llu textures",
+                 mesh_path.c_str(),
+                 static_cast<unsigned long long>(alice.mesh.vertices.size()),
+                 static_cast<unsigned long long>(alice.mesh.indices.size()),
+                 static_cast<unsigned long long>(alice.mesh.sections.size()),
+                 static_cast<unsigned long long>(alice.mesh.textures.size()));
+    }
+    if (alice.have_mesh) {
+        if (load_alice_anim(options.alice_dir + "/alice_idle.van", &alice.idle, &why))
+            alice.have_idle = true;
+        else
+            log_line(log, "game: alice idle %s", why.c_str());
+        if (load_alice_anim(options.alice_dir + "/alice_run.van", &alice.run, &why))
+            alice.have_run = true;
+        else
+            log_line(log, "game: alice run %s", why.c_str());
+    }
+
+    std::vector<double> tick_ms, skin_ms, submit_ms, wait_ms, frame_ms;
+    tick_ms.reserve(4096);
+    skin_ms.reserve(4096);
+    submit_ms.reserve(4096);
+    wait_ms.reserve(4096);
+    frame_ms.reserve(4096);
+
+    ScenarioOptions opt = options.scenario;
+    if (options.max_frames > 0) opt.ticks = std::min(opt.ticks, options.max_frames);
+    const int frame_cap = opt.ticks;
+
+    GameAppStats* out = st;
+    int camera_pulls = 0;
+    int pad_errors = 0;
+    int frames_stopped = 0;
+    unsigned long long last_frame_us = now_us();
+    unsigned long long start_us = last_frame_us;
+    Camera camera;
+    bool camera_ready = false;
+    float first_fov_horizontal = kDefaultFovHorizontal;
+
+    auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
+        if (frame.frame >= frame_cap) return false;
+        const unsigned long long now = now_us();
+        if (options.autopilot) {
+            *dt = options.scenario.dt;
+        } else {
+            float real = float(double(now - last_frame_us) / 1.0e6);
+            if (real < kMinFrameDt) real = kMinFrameDt;
+            if (real > kMaxFrameDt) real = kMaxFrameDt;
+            *dt = real;
+            SceCtrlData pad{};
+            const int n = sceCtrlPeekBufferPositive(0, &pad, 1);
+            if (n <= 0) {
+                ++pad_errors;
+                std::memset(&pad, 0, sizeof pad);
+                pad.lx = pad.ly = pad.rx = pad.ry = 128;
+            }
+            if ((pad.buttons & SCE_CTRL_START) && !options.autoexit) {
+                log_line(log, "game: START pressed at frame %d, stopping", frame.frame);
+                frames_stopped = frame.frame;
+                return false;
+            }
+            if (frame.player) {
+                frame.player->set_axis("aBaseY", -pad_axis(pad.ly));
+                frame.player->set_axis("aStrafe", pad_axis(pad.lx));
+                frame.player->set_axis("aTurn", pad_axis(pad.rx));
+                frame.player->set_axis("aLookUp", -pad_axis(pad.ry));
+            }
+        }
+        last_frame_us = now;
+        return true;
+    };
+
+    auto end = [&](const ScenarioFrame& frame, double tick_ms_value) -> bool {
+        World& world = *frame.world;
+        Object* pawn = frame.game ? frame.game->pawn : nullptr;
+        const unsigned long long frame_start = now_us();
+        tick_ms.push_back(tick_ms_value);
+
+        // Camera: the control rotation and the pawn's eye, then the preset
+        // offset pulled in by a level trace so walls are never crossed.
+        float yaw = 0.0f, pitch = 0.0f;
+        float eye = 64.0f;
+        float fov_horizontal = kDefaultFovHorizontal;
+        float closest = kDefaultClosest;
+        if (pawn) {
+            eye = world.get_float(pawn, "BaseEyeHeight");
+            if (!(eye > 0.0f)) eye = 64.0f;
+            const Rot3 prot = world.get_rot(pawn, "Rotation");
+            yaw = ue_rotator_to_radians(prot.yaw);
+            int view_pitch_min = int(world.get_float(pawn, "ViewPitchMin"));
+            int view_pitch_max = int(world.get_float(pawn, "ViewPitchMax"));
+            if (view_pitch_max <= view_pitch_min) {
+                view_pitch_min = kDefaultViewPitchMin;
+                view_pitch_max = kDefaultViewPitchMax;
+            }
+            int pitch_rot = 0;
+            if (frame.game->player_controller) {
+                pitch_rot = world.get_rot(frame.game->player_controller, "Rotation").pitch;
+            }
+            if (pitch_rot < view_pitch_min) pitch_rot = view_pitch_min;
+            if (pitch_rot > view_pitch_max) pitch_rot = view_pitch_max;
+            pitch = ue_rotator_to_radians(pitch_rot);
+        }
+        if (frame.game && frame.game->player_camera) {
+            Object* cam = frame.game->player_camera;
+            const float f = world.get_float(cam, "DefaultFOV");
+            if (f > 1.0f) fov_horizontal = f;
+            const float c = world.get_float(cam, "ClosestCameraThreshold");
+            if (c > 1.0f) closest = c;
+        }
+        first_fov_horizontal = fov_horizontal;
+        if (pawn) {
+            const Vec3 loc = world.get_vec(pawn, "Location");
+            const Vec3 pivot{loc.x, loc.y, loc.z + eye};
+            Vec3 desired = camera_offset_position(pivot, yaw, pitch, kViewOffsetBack,
+                                                   kViewOffsetRight, kViewOffsetUp);
+            if (CollisionWorld* cw = movement_collision_for(pivot)) {
+                SweepHit hit;
+                if (cw->line_trace(pivot, desired, Vec3{0, 0, 0}, &hit)) {
+                    float t = hit.time - 0.03f;
+                    if (t < 0.0f) t = 0.0f;
+                    desired = Vec3{pivot.x + (desired.x - pivot.x) * t,
+                                   pivot.y + (desired.y - pivot.y) * t,
+                                   pivot.z + (desired.z - pivot.z) * t};
+                    if (camera_pulls == 0)
+                        log_line(log,
+                                 "game camera first pull at frame %d: t %.3f at "
+                                 "(%.1f %.1f %.1f) normal (%.2f %.2f %.2f) %s; "
+                                 "pivot (%.1f %.1f %.1f)",
+                                 frame.frame, double(hit.time), hit.location.x, hit.location.y,
+                                 hit.location.z, double(hit.normal.x), double(hit.normal.y),
+                                 double(hit.normal.z), collision_source_name(hit.source),
+                                 pivot.x, pivot.y, pivot.z);
+                    ++camera_pulls;
+                }
+            }
+            // ClosestCameraThreshold keeps the near plane out of the character.
+            const float dx = desired.x - pivot.x, dy = desired.y - pivot.y,
+                        dz = desired.z - pivot.z;
+            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist > 1e-3f && dist < closest) {
+                const float s = closest / dist;
+                desired = Vec3{pivot.x + dx * s, pivot.y + dy * s, pivot.z + dz * s};
+            }
+            camera.x = desired.x;
+            camera.y = desired.y;
+            camera.z = desired.z;
+            camera.yaw = yaw;
+            camera.pitch = pitch;
+            camera.fov_y = camera_vertical_fov(fov_horizontal, 960.0f / 544.0f);
+            camera.znear = 16.0f;
+            camera.zfar = 20000.0f;
+            camera_ready = true;
+        }
+
+        // Pose: the live AnimTree first, the .van fallback otherwise. Both
+        // produce component-space vertices; the actor matrix places them at the
+        // feet with the mesh's own -90 degree RotOrigin.
+        const unsigned long long skin_start = now_us();
+        if (pawn && alice.have_mesh && renderer.character_vertices()) {
+            const Vec3 loc = world.get_vec(pawn, "Location");
+            const Rot3 prot = world.get_rot(pawn, "Rotation");
+            const Vec3 feet{loc.x, loc.y, loc.z - kDefaultCollisionHalfHeight};
+            const Mat4 world_matrix = alice_actor_matrix(feet, prot.yaw);
+            AliceDrawVertex* out_verts = renderer.character_vertices();
+            const size_t count = std::min(alice.mesh.vertices.size(),
+                                          renderer.character_vertex_capacity());
+            bool drawn = false;
+            if (!alice.tree_checked) {
+                alice.tree_checked = true;
+                // The same component the world's AnimTree tick uses:
+                // Pawn.Mesh (a ComponentProperty, so read it through prop_of).
+                Object* mesh_component = nullptr;
+                Property* mesh_prop = world.prop_of(pawn, "Mesh");
+                if (mesh_prop && (mesh_prop->pk == PropKind::Component ||
+                                  mesh_prop->pk == PropKind::Object) &&
+                    pawn->props)
+                    std::memcpy(&mesh_component, pawn->props + mesh_prop->offset,
+                                sizeof mesh_component);
+                if (mesh_component) alice.tree = animtree_runtime(world, mesh_component);
+                if (alice.tree && alice.tree->valid()) {
+                    alice.active = "animtree";
+                    log_line(log, "game alice pose source animtree: %s, idles %s, runs %s",
+                             alice.tree->mesh() ? alice.tree->mesh()->name.c_str() : "?",
+                             alice.have_idle ? "loaded" : "no", alice.have_run ? "loaded" : "no");
+                } else {
+                    alice.active = "van";
+                    log_line(log, "game alice pose source van: no AnimTree runtime; "
+                                  "AliceW_Idle/AliceW_Run chosen by speed");
+                }
+            }
+            if (alice.tree && std::strcmp(alice.active, "animtree") == 0) {
+                if (alice.tree->skinned_vertices(&alice.tree_vertices, nullptr, nullptr) &&
+                    alice.tree_vertices.size() == alice.mesh.vertices.size()) {
+                    for (size_t i = 0; i < count; ++i) {
+                        const SkelVertex& v = alice.tree_vertices[i];
+                        const Vec3 p = mat4_point(world_matrix, v.pos);
+                        out_verts[i].x = p.x;
+                        out_verts[i].y = p.y;
+                        out_verts[i].z = p.z;
+                        out_verts[i].u = half_bits(v.u);
+                        out_verts[i].v = half_bits(v.v);
+                    }
+                    drawn = true;
+                    ++out->pose_animtree_frames;
+                } else {
+                    log_line(log, "game alice: AnimTree pose failed at frame %d; "
+                                  "using the .van fallback",
+                             frame.frame);
+                    alice.active = "van";
+                }
+            }
+            if (!drawn && alice.have_mesh) {
+                const Vec3 vel = world.get_vec(pawn, "Velocity");
+                const float speed = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+                const bool running = speed > 20.0f;
+                if (running != alice.running) {
+                    alice.running = running;
+                    alice.time = 0.0f;
+                    ++alice.switches;
+                }
+                const AliceAnim* anim = nullptr;
+                if (running && alice.have_run) anim = &alice.run;
+                else if (!running && alice.have_idle) anim = &alice.idle;
+                else if (alice.have_run) anim = &alice.run;
+                else if (alice.have_idle) anim = &alice.idle;
+                if (anim) {
+                    // The clip's baked root speed is ~340 uu/s; scale playback
+                    // with the pawn so the feet do not slide at full speed.
+                    const float rate = std::min(2.0f, std::max(0.5f, speed / 340.0f));
+                    alice.time += float(tick_ms_value) / 1000.0f * rate;
+                    alice_pose(alice.mesh, *anim, alice.time, true, true, &alice.pose);
+                    alice_skin_palette(alice.mesh, alice.pose, world_matrix, &alice.palette);
+                    alice_skin_vertices(alice.mesh, alice.palette, &alice.fallback_vertices);
+                    for (size_t i = 0; i < count && i < alice.fallback_vertices.size(); ++i)
+                        out_verts[i] = alice.fallback_vertices[i];
+                    ++out->pose_van_frames;
+                }
+            }
+        }
+        skin_ms.push_back(double(now_us() - skin_start) / 1000.0);
+
+        // Render: wait for the previous frame, then submit the scene, Alice and
+        // the debug text.
+        double wait_value = 0.0, submit_value = 0.0;
+        if (camera_ready) {
+            const char* pose = alice.active;
+            char overlay[192];
+            const double frame_total =
+                double(now_us() - frame_start) / 1000.0 + tick_ms_value;
+            float speed = 0.0f;
+            if (pawn) {
+                const Vec3 vel = world.get_vec(pawn, "Velocity");
+                speed = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+            }
+            std::snprintf(overlay, sizeof overlay,
+                          "FPS %.1f %.1fMS\nTICK %.1f SKIN %.1f SUBMIT %.1f WAIT %.1f\n"
+                          "POS %.0f %.0f %.0f SPEED %.0f\nPOSE %s DRAWS %d",
+                          frame_total > 0.0 ? 1000.0 / frame_total : 0.0, frame_total,
+                          tick_ms_value, skin_ms.back(),
+                          submit_ms.empty() ? 0.0 : submit_ms.back(),
+                          wait_ms.empty() ? 0.0 : wait_ms.back(), camera.x, camera.y, camera.z,
+                          double(speed), pose, renderer.stats().draws);
+            const unsigned long long wait_start = now_us();
+            renderer.wait_previous_frame();
+            wait_value = double(now_us() - wait_start) / 1000.0;
+            const unsigned long long submit_start = now_us();
+            renderer.draw_frame(camera, overlay);
+            submit_value = double(now_us() - submit_start) / 1000.0;
+        }
+        wait_ms.push_back(wait_value);
+        submit_ms.push_back(submit_value);
+        frame_ms.push_back(double(now_us() - frame_start) / 1000.0 + tick_ms_value);
+
+        const int frame_no = frame.frame + 1;
+        if (frame_no % 300 == 0) {
+            const size_t from = frame_no >= 300 ? size_t(frame_no - 300) : 0;
+            const Percentiles t = percentiles(tick_ms, from, tick_ms.size());
+            const Percentiles s = percentiles(skin_ms, from, skin_ms.size());
+            const Percentiles sub = percentiles(submit_ms, from, submit_ms.size());
+            const Percentiles w = percentiles(wait_ms, from, wait_ms.size());
+            const Percentiles f = percentiles(frame_ms, from, frame_ms.size());
+            log_line(log,
+                     "game frames %d..%d: tick ms %.2f/%.2f/%.2f skin %.2f/%.2f/%.2f "
+                     "submit %.2f/%.2f/%.2f gpu wait %.2f/%.2f/%.2f frame %.2f/%.2f/%.2f "
+                     "(min/median/p99), %.1f fps",
+                     int(from + 1), frame_no, t.min, t.median, t.p99, s.min, s.median,
+                     s.p99, sub.min, sub.median, sub.p99, w.min, w.median, w.p99, f.min,
+                     f.median, f.p99, f.median > 0.0 ? 1000.0 / f.median : 0.0);
+        }
+        return true;
+    };
+
+    opt.frames.begin = begin;
+    opt.frames.end = end;
+    log_line(log, "game mode: %s, ticks %d, dt %.6f, autopilot %s, scene %s, alice %s",
+             options.autopilot ? "fixed-step autopilot" : "live pad + frame time", opt.ticks,
+             double(opt.dt), options.autopilot ? "yes" : "no", options.scene_path.c_str(),
+             alice.have_mesh ? "yes" : "no");
+
+    const unsigned long long run_start = now_us();
+    ScenarioStats scenario_stats;
+    int rc = run_scenario(host, opt, &scenario_stats);
+    const double seconds = double(now_us() - run_start) / 1.0e6;
+
+    const Percentiles t = percentiles(tick_ms, 0, tick_ms.size());
+    const Percentiles s = percentiles(skin_ms, 0, skin_ms.size());
+    const Percentiles sub = percentiles(submit_ms, 0, submit_ms.size());
+    const Percentiles w = percentiles(wait_ms, 0, wait_ms.size());
+    const Percentiles f = percentiles(frame_ms, 0, frame_ms.size());
+    log_line(log, "game frames %d in %.2f s (%.1f fps from the median frame); tick ms "
+                  "%.2f/%.2f/%.2f "
+                  "skin %.2f/%.2f/%.2f submit %.2f/%.2f/%.2f gpu wait %.2f/%.2f/%.2f "
+                  "frame %.2f/%.2f/%.2f (min/median/p99)",
+             scenario_stats.ticks_done, seconds,
+             f.median > 0.0 ? 1000.0 / f.median : 0.0, t.min,
+             t.median, t.p99, s.min, s.median, s.p99, sub.min, sub.median, sub.p99, w.min,
+             w.median, w.p99, f.min, f.median, f.p99);
+    log_line(log, "game alice: pose frames animtree %d, van %d, clip switches %d; "
+                  "camera pulls %d, pad errors %d%s",
+             out->pose_animtree_frames, out->pose_van_frames, alice.switches, camera_pulls,
+             pad_errors,
+             frames_stopped ? " (stopped by START)" : "");
+    log_line(log, "game camera: fov %.0f deg horizontal, offset (%.0f %.0f %.0f), "
+                  "last (%.1f %.1f %.1f) yaw %.2f pitch %.2f deg",
+             double(first_fov_horizontal), double(kViewOffsetBack), double(kViewOffsetRight),
+             double(kViewOffsetUp), camera.x, camera.y, camera.z,
+             double(camera.yaw * 180.0 / kPi), double(camera.pitch * 180.0 / kPi));
+    out->frames = scenario_stats.ticks_done;
+    out->seconds = seconds;
+    out->fps = f.median > 0.0 ? 1000.0 / f.median : 0.0;
+    out->frame_min_ms = f.min;
+    out->frame_median_ms = f.median;
+    out->frame_p99_ms = f.p99;
+    out->frame_max_ms = f.max;
+    out->have_pawn = scenario_stats.have_pawn;
+    out->pawn_location = scenario_stats.pawn_location;
+    out->pawn_rotation = scenario_stats.pawn_rotation;
+    if (scenario_stats.have_pawn)
+        log_line(log, "game final pawn location (%.2f, %.2f, %.2f) rotation (%d, %d, %d)",
+                 scenario_stats.pawn_location.x, scenario_stats.pawn_location.y,
+                 scenario_stats.pawn_location.z, scenario_stats.pawn_rotation.pitch,
+                 scenario_stats.pawn_rotation.yaw, scenario_stats.pawn_rotation.roll);
+
+    renderer.shutdown();
+    return rc;
+}
+
+}  // namespace vita
+}  // namespace amr
