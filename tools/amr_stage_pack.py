@@ -811,7 +811,6 @@ class StageResult:
         self.missing = []
         self.omissions = []
         self.errors = []
-        self.infos = {}
         self.configuration = None
         self.identity = None
 
@@ -1007,9 +1006,6 @@ def stage(args):
             result.errors.append("package formats differ: %s" % sorted(versions))
         elif versions.pop() != (PACKAGE_VERSION, 0, 6759, 107):
             result.errors.append("unexpected package identity: %s" % sorted(versions))
-    result.missing_package_names = sorted(
-        set(name for name in package_names if name not in staged_package_names)
-    )
 
     # Coalesced config.
     coalesced = args.coalesced
@@ -1442,8 +1438,6 @@ def verify_pack(pack, args, manifest=None, warn_missing_plan=True):
     config = manifest["configuration"]
     entries = manifest["entries"]
     entry_map = {}
-    actual_info = {}
-    entry_infos = {}
     existing_paths = set()
     allowed_diag_missing = bool(args.allow_diagnostic_omissions)
 
