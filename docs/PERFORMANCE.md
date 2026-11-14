@@ -7,7 +7,7 @@ with the command that produced it; nothing is extrapolated from the console.
 
 ## Result
 
-The work in this brief (commits `e61d28a`, `4dcb2b0` and the `world.*` change) was measured
+The work in this brief (commits `e61d28a`, `4dcb2b0`, `8565fea`, `10b43b6`) was measured
 against the same tree with only those changes reverted, so the other work in the checkout
 (actor collision, animation trees, streaming) is identical on both sides.
 
