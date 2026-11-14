@@ -202,10 +202,10 @@ line. The ranked Kismet stops lose the 35 Matinee entries; the remaining are
 20 "Beginning of Level" unlinked outputs, 3 `SeqAct_AttachToActor`, the
 SwitchLand/PlaySound/multi-level outputs.
 
-Vita3K run `20261114T073101` (`tools/vita3k_run.py`, 900 ticks, forward
+Vita3K run `20261114T073943` (`tools/vita3k_run.py`, 900 ticks, forward
 30-150, staging `../amr-data/vita-stage`): identical Matinee line, 527 actors,
 0 script errors, 3,808 steps/tick, pawn final
-(36470.95, 1512.07, 116782.99); VPK 739,130 B. The 35 Matinee states add a few
+(36470.95, 1512.07, 116782.99); VPK 738,285 B. The 35 Matinee states add a few
 hundred bytes (35 `Play` records, no live track instances), not a measurable
 heap change.
 
