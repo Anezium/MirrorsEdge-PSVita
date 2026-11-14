@@ -44,9 +44,10 @@ struct InputSpec {
 };
 
 // "forward:30-150" or "forward:30-150:0.5", comma separated. Frame ranges are
-// inclusive. The axis names are the script PlayerInput axes the game reads:
-// forward is aBaseY (the raw gamepad Y), back is its negative, turn is aTurn,
-// strafe is aStrafe, lookup is aLookUp, up is aUp.
+// inclusive. The axis names follow the cooked [Engine.PlayerInput] bindings:
+// forward/back are aBaseY (MoveForward/Backward), strafe aStrafe, turnkey
+// aBaseX (TurnLeft/Right), lookup aLookUp, up aUp, mousex/y aMouseX/Y; turn is
+// the gamepad look axis aTurn.
 bool parse_input(const std::string& text, std::vector<InputSpec>* out, std::string* why) {
     size_t at = 0;
     while (at < text.size()) {
@@ -73,6 +74,7 @@ bool parse_input(const std::string& text, std::vector<InputSpec>* out, std::stri
         else if (name == "back") { axis = "aBaseY"; value = -value; }
         else if (name == "strafe") axis = "aStrafe";
         else if (name == "turn") axis = "aTurn";
+        else if (name == "turnkey") axis = "aBaseX";
         else if (name == "lookup") axis = "aLookUp";
         else if (name == "up") axis = "aUp";
         else if (name == "mousex") axis = "aMouseX";

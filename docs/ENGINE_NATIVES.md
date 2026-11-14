@@ -184,9 +184,13 @@ UE3.
 
 Input is the raw device state: at the start of every frame the host zeroes the
 accumulators (`aBaseX/Y/Z`, `aForward`, `aStrafe`, `aUp`, `aTurn`, `aLookUp`,
-`aMouseX/Y`) and writes the scheduled raw axes (`aBaseY` forward, `aStrafe`,
-`aTurn`, `aLookUp`, `aUp`, `aMouseX`, `aMouseY`) on the script `PlayerInput`
-object before `PlayerTick`. `amr_world --input forward:30-150` drives it.
+`aMouseX/Y`) and writes the scheduled raw axes on the script `PlayerInput`
+object before `PlayerTick`. `amr_world --input` names the axes the cooked
+`[Engine.PlayerInput]` bindings use: `forward`/`back` are `aBaseY`
+(`MoveForward`/`MoveBackward`, Speed ±1), `strafe` is `aStrafe`,
+`turnkey` is `aBaseX` (`TurnLeft`/`TurnRight`, Speed ±200), `lookup` is
+`aLookUp`, `up` is `aUp`; `turn` is the raw gamepad look axis `aTurn`,
+`mousex`/`mousey` are `aMouseX`/`aMouseY`. `--input forward:30-150` drives it.
 
 The camera has no viewport, so `AlicePlayerController.UpdateRotation` writes
 the control rotation (`Engine.Actor.SetRotation` on the controller) and
