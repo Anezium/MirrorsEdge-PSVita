@@ -68,12 +68,19 @@ int main(int argc, char** argv) {
     }
     ProbeHost host;
     host.omit_pubs = omit_pubs;
+    if (!host.file_exists(packages + "/Coalesced_INT.bin") &&
+        !host.file_exists(packages + "/../Coalesced_INT.bin")) {
+        std::fprintf(stderr, "required pose-replay config missing beside packages or in its parent\n");
+        return 2;
+    }
     ScenarioOptions opt;
     opt.package_dir = packages;
     opt.packages = {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame",
                     "Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
     opt.levels = {"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
-    opt.coalesced = packages + "/Coalesced_INT.bin";
+    // Use the scenario's normal search in packages/ and its parent. An
+    // explicit nonexistent packages/Coalesced_INT.bin bypasses that search
+    // and silently compares cooked defaults with configured device behavior.
     opt.start = start;
     opt.ticks = ticks;
     opt.dt = 1.0f / 30.0f;
@@ -100,7 +107,7 @@ int main(int argc, char** argv) {
         const Rot3 prot = world.get_rot(pawn, "Rotation");
         const Rot3 crot = pc ? world.get_rot(pc, "Rotation") : prot;
         const float eye = world.get_float(pawn, "BaseEyeHeight");
-        const Vec3 pivot{loc.x, loc.y, loc.z + (eye > 0.0f ? eye : 50.0f)};
+        const Vec3 pivot{loc.x, loc.y, loc.z + (eye > 0.0f ? eye : 64.0f)};
         const float yaw = vita::ue_rotator_to_radians(prot.yaw);
         int min_pitch = int(world.get_float(pawn,"ViewPitchMin"));
         int max_pitch = int(world.get_float(pawn,"ViewPitchMax"));
@@ -132,7 +139,7 @@ int main(int argc, char** argv) {
         }
         const float f = frame.frame;
         if (f == 0 || f == 29 || f == 59 || f == 79 || f == 89 || f == 119 || f == 149 ||
-            f == 299 || f == 899)
+            f == 199 || f == 259 || f == 299 || f == 319 || f == 899)
             std::printf(
                 "camera f%d pawn (%.1f %.1f %.1f) pivot (%.1f %.1f %.1f) want (%.1f %.1f %.1f) "
                 "got (%.1f %.1f %.1f)%s%s t %.3f hit (%.1f %.1f %.1f) n (%.2f %.2f %.2f) %s\n",
