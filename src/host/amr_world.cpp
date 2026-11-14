@@ -7,7 +7,7 @@
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
 //             [--route NAME] [--start checkpoint|playerstart] [--coalesced FILE]
-//             [--kismet-trace] [--release-packages] [--memory]
+//             [--kismet-trace] [--release-packages] [--memory] [--profile]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -18,6 +18,7 @@
 // Default levels: Chapter1_L1_P (persistent, holds WorldInfo) and
 // Chapter1_L1_Doctor_Ins (the orphanage hallway). Without --coalesced the tool
 // looks for Coalesced_INT.bin in the packages directory and its parent.
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +37,7 @@
 #include "core/animtree.h"
 #include "core/audio_runtime.h"
 #include "core/package.h"
+#include "core/perf.h"
 #include "core/scenario.h"
 #include "core/skelmesh.h"
 
@@ -133,6 +135,34 @@ bool parse_frames(const std::string& text, std::set<int>* out) {
     return !out->empty();
 }
 
+// Same rows the Vita app logs when run.cfg has `profile 1`, on stdout, plus a
+// per-tick figure over the run's tick count. Host only.
+void print_perf_report(int ticks) {
+    std::printf("profile categories: category ms per-tick ms calls\n");
+    for (int c = 0; c < perf::kCategoryCount; ++c) {
+        const perf::Row& r = perf::rows[c];
+        if (!r.calls) continue;
+        const double ms = double(r.us) / 1000.0;
+        std::printf("profile %-18s %9.2f %8.3f %10llu calls\n", perf::name(perf::Category(c)), ms,
+                    ticks > 0 ? ms / ticks : 0.0, static_cast<unsigned long long>(r.calls));
+    }
+    std::vector<const perf::NativeRow*> sorted;
+    for (const perf::NativeRow& r : perf::natives) sorted.push_back(&r);
+    std::sort(sorted.begin(), sorted.end(),
+              [](const perf::NativeRow* a, const perf::NativeRow* b) { return a->us > b->us; });
+    std::printf("profile natives (exclusive): ms per-call us calls path\n");
+    const size_t shown = std::min<size_t>(sorted.size(), 25);
+    for (size_t i = 0; i < shown; ++i) {
+        const perf::NativeRow& r = *sorted[i];
+        std::printf("profile native %9.2f %10.1f %9llu %s\n", double(r.us) / 1000.0,
+                    r.calls ? double(r.us) / double(r.calls) : 0.0,
+                    static_cast<unsigned long long>(r.calls), r.path.c_str());
+    }
+    if (sorted.size() > shown)
+        std::printf("profile %zu more natives below %llu us\n", sorted.size() - shown,
+                    static_cast<unsigned long long>(sorted[shown]->us));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -153,6 +183,7 @@ int main(int argc, char** argv) {
     int every = 0;
     bool kismet_trace = false;
     bool memory = false;
+    bool profile = false;
     std::string input_text;
     std::string anim_trace_dir;
     int anim_every = 10;
@@ -193,6 +224,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
         else if (!std::strcmp(argv[i], "--memory")) memory = true;
+        else if (!std::strcmp(argv[i], "--profile")) profile = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--anim-poses") && i + 1 < argc) anim_poses = argv[++i];
@@ -239,6 +271,10 @@ int main(int argc, char** argv) {
 
     HostPlatform platform;
     platform.print_memory = memory;
+    if (profile) {
+        perf::on = true;
+        perf::reset();
+    }
     AudioRuntimeOptions audio_options;
     audio_options.asset_dir = no_audio ? std::string() : opt.package_dir + "/../vita-audio";
     audio_options.trace = audio_trace;
@@ -273,5 +309,6 @@ int main(int argc, char** argv) {
         for (const std::string& line : stats.memory_after_startup) std::printf("%s\n", line.c_str());
         for (const std::string& line : stats.memory_end) std::printf("%s\n", line.c_str());
     }
+    if (profile) print_perf_report(opt.ticks);
     return rc == 2 ? 2 : (rc == 0 ? 0 : 1);
 }
