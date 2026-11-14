@@ -467,18 +467,19 @@ counters logged at the end of the run. The app reads the assets from
 `ux0:data/amr/vita-audio`; stage `../amr-data/vita-audio` there once (the
 35 MB set is game data and stays out of git).
 
-The headless Vita3K run `20261114T112818` (900 ticks) opened the port and
-pushed 1,439,998 frames; the thread played 280,127, with 1 underrun and
-1,149,631 overruns (the emulator's guest is much faster than real time). The
-mix took 2,263.51 ms, 2.515 ms per tick, and the encoded ambience resident was
-2,368,340 B. The seven `audio f...` lines are byte-identical to the host run
-(same cues, waves, volumes and frame numbers). These are emulator figures, not
-a PSP2 measurement.
+The headless Vita3K run `20261114T114843` (900 ticks) opened the port and
+pushed 1,439,998 frames; the thread played 1,357,631, with 546 underruns and
+82,367 overruns. The mix took 11,380.17 ms (12.645 ms per tick) while the host
+was loaded; an earlier identical run (`20261114T112818`) measured 2.515 ms per
+tick, so the emulator range is 2.5–12.6 ms depending on host contention. The
+seven `audio f...` lines are byte-identical to the host run (same cues, waves,
+volumes, spatial flags and frame numbers). These are emulator figures, not a
+PSP2 measurement.
 
 The `mode=game` run `20261114T112913` (120 autopilot frames, the follow camera
-feeding the listener) reports `game result ok`, the same six ambient starts at frame 57 and
-1.506 ms per tick of mixing; its `audio out` line shows the port opened and
-108,671 frames played. The runner reports "end marker not reached" because the
+feeding the listener) reports `game result ok`, the same six ambient starts at
+frame 57 and 1.506 ms per tick of mixing; its `audio out` line shows the port
+opened and 108,671 frames played. The runner reports "end marker not reached" because the
 game branch exits with `sceKernelExitProcess` before the headless
 `autoexit file present` line; the app log and the game result are complete.
 

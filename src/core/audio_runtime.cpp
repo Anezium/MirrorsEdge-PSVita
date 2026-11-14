@@ -571,6 +571,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             e.wave = a.object;
             e.volume = v.base_gain;
             e.duration = asset_seconds(a);
+            e.spatial = v.spatial;
             emit(e);
         }
         if (a.codec == "ima") {
@@ -1068,7 +1069,7 @@ void AudioRuntime::on_mixer_event(const AudioMixer::Event& e) {
         char buf[512];
         std::snprintf(buf, sizeof buf, "audio f%d start cue=%s wave=%s volume=%d spatial=%d",
                       frame_, e.cue.c_str(), wave_name(e.wave).c_str(),
-                      int(std::lround(double(e.volume) * 1000.0)), e.instance ? 1 : 1);
+                      int(std::lround(double(e.volume) * 1000.0)), e.spatial ? 1 : 0);
         trace_line(buf);
         (void)e.leaf;
         (void)e.duration;

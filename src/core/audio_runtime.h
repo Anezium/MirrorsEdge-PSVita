@@ -107,6 +107,7 @@ public:
         std::string wave;      // asset object path for the trace
         float volume = 0.0f;   // base gain at the start, after cue/class volumes
         double duration = 0.0; // leaf duration, seconds
+        bool spatial = true;
     };
     struct Stats {
         int instances_started = 0;
