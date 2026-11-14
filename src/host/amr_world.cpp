@@ -9,6 +9,7 @@
 //             [--route NAME] [--start checkpoint|playerstart] [--coalesced FILE]
 //             [--kismet-trace] [--release-packages] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
+//             [--audio-activation-audit FILE]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -19,6 +20,7 @@
 // Default levels: Chapter1_L1_P (persistent, holds WorldInfo) and
 // Chapter1_L1_Doctor_Ins (the orphanage hallway). Without --coalesced the tool
 // looks for Coalesced_INT.bin in the packages directory and its parent.
+#include "audio_activation_audit.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -176,7 +178,7 @@ int main(int argc, char** argv) {
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
                      "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
                      "[--start checkpoint|playerstart] "
-                     "[--stream-view X,Y,Z] "
+                     "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]\n",
                      argv[0]);
         return 2;
@@ -192,6 +194,7 @@ int main(int argc, char** argv) {
     bool profile = false;
     std::string input_text;
     std::string pad_script;
+    std::string audio_activation_audit;
     bool pad_trace = false;
     std::string anim_trace_dir;
     int anim_every = 10;
@@ -258,6 +261,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--anim-poses") && i + 1 < argc) anim_poses = argv[++i];
         else if (!std::strcmp(argv[i], "--audio-trace")) audio_trace = true;
+        else if (!std::strcmp(argv[i], "--audio-activation-audit") && i + 1 < argc)
+            audio_activation_audit = argv[++i];
         else if (!std::strcmp(argv[i], "--audio-levels")) audio_trace = audio_levels = true;
         else if (!std::strcmp(argv[i], "--audio-listener") && i + 3 < argc) {
             audio_listener_override = true;
@@ -337,6 +342,20 @@ int main(int argc, char** argv) {
                 write_pose_obj(anim_trace_dir + name, t.vertices);
             }
         });
+    }
+
+    std::unique_ptr<AudioActivationAudit> activation_audit;
+    if (!audio_activation_audit.empty()) {
+        activation_audit = std::make_unique<AudioActivationAudit>(audio_activation_audit);
+        if (!activation_audit->good()) {
+            std::fprintf(stderr, "cannot write activation audit\n");
+            return 2;
+        }
+        const auto previous = opt.frames.end;
+        opt.frames.end = [&, previous](const ScenarioFrame& f, double ms) {
+            activation_audit->observe(f);
+            return !previous || previous(f, ms);
+        };
     }
 
     HostPlatform platform;

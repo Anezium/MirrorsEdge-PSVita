@@ -498,6 +498,8 @@ float AudioMixer::source_sample(const Voice& v, uint32_t frame, int channel) con
     // Vorbis samples are already interleaved floats in v.vbuf.
     if (channel >= a.channels) channel = a.channels - 1;
     if (a.channels <= 0) return 0.0f;
+    if (double(frame) == v.vprevious_frame && size_t(channel) < v.vprevious.size())
+        return v.vprevious[size_t(channel)];
     const double rel = double(frame) - v.vstart;
     if (rel < 0.0 || rel >= double(v.vbuf_frames)) return 0.0f;
     const size_t idx = size_t(rel) * size_t(a.channels) + size_t(channel);
@@ -509,10 +511,19 @@ bool AudioMixer::ensure_vorbis(Voice& v, double frame) {
     if (!v.asset) return false;
     const int channels = std::max(1, v.channels);
     if (frame >= v.vstart && frame < v.vstart + double(v.vbuf_frames)) return true;
+    if (std::floor(frame) == v.vprevious_frame) return true;
     // Refill from the decoder. The buffer is contiguous in source frames; the
     // cursor only moves forward, so skipping one buffer is enough for a 4096
     // frame block and a pitch of up to 4x.
     while (v.vpos <= frame) {
+        // Linear interpolation may read the next buffer before the current
+        // source frame is consumed (44100 -> 48000 has repeated integer
+        // frames). Retain that frame for both channels and the next output.
+        if (v.vbuf_frames) {
+            const auto last = v.vbuf.begin() + (v.vbuf_frames - 1) * size_t(channels);
+            v.vprevious.assign(last, last + channels);
+            v.vprevious_frame = v.vstart + double(v.vbuf_frames - 1);
+        }
         const int got = amr_vorbis_read(v.vorbis->v, v.vbuf.data(),
                                         int(v.vbuf.size() / size_t(channels)));
         if (got <= 0) {
@@ -684,7 +695,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                 r += 0.7071f * s(3);
             }
         }
-        float env = 1.0f;
+        float env = v.fade_to;
         if (v.fade_time > 0.0) {
             v.fade_t += fade_step;
             const float t = clampf(v.fade_t / v.fade_time, 0.0f, 1.0f);
@@ -719,6 +730,8 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                     v.vstart = 0.0;
                     v.vpos = 0.0;
                     v.vbuf_frames = 0;
+                    v.vprevious.clear();
+                    v.vprevious_frame = -1.0;
                     v.vorbis_eof = false;
                 } else if (v.cursor < double(v.loop_begin)) {
                     v.cursor = double(v.loop_begin);
@@ -866,7 +879,7 @@ void AudioMixer::fade(uint32_t instance, float duration, float target_volume) {
         const float current = v.fade_time > 0
                                   ? v.fade_from + (v.fade_to - v.fade_from) *
                                                       clampf(v.fade_t / v.fade_time, 0, 1)
-                                  : 1.0f;
+                                  : v.fade_to;
         v.fade_from = current;
         v.fade_to = target_volume;
         v.fade_time = std::max(0.0f, duration);
@@ -882,6 +895,18 @@ void AudioMixer::fade(uint32_t instance, float duration, float target_volume) {
 
 void AudioMixer::adjust_volume(uint32_t instance, float duration, float target_volume) {
     fade(instance, duration, target_volume);
+}
+
+void AudioMixer::fade_in(uint32_t instance, float duration, float target_volume) {
+    auto it = instances_.find(instance);
+    if (it == instances_.end()) return;
+    it->second.volume = target_volume;
+    for (Voice& v : it->second.voices) {
+        v.fade_from = duration > 0.f ? 0.f : target_volume;
+        v.fade_to = target_volume;
+        v.fade_time = std::max(0.f, duration);
+        v.fade_t = 0.f;
+    }
 }
 
 void AudioMixer::set_listener(const Vec3& position, float yaw_radians, float pitch_radians) {
@@ -1768,7 +1793,18 @@ void AudioRuntime::kismet_music(Object* op) {
         }
         return;
     }
-    start_cue(cue, nullptr, nullptr, op, nullptr, 1.0f, 1.0f, false, false, "SeqAct_PlayMusic");
+    const uint32_t id = start_cue(cue, nullptr, nullptr, op, nullptr, 1.0f, 1.0f, false, false,
+                                  "SeqAct_PlayMusic");
+    auto track_float = [&](const char* name, float fallback) {
+        Struct* s = mt ? prop_struct_type(mt) : nullptr;
+        Property* p = s ? s->find_prop(names().make(name)) : nullptr;
+        float value = fallback;
+        if (p && p->pk == PropKind::Float)
+            std::memcpy(&value, op->props + mt->offset + p->offset, sizeof value);
+        return value;
+    };
+    // WorldInfo.UpdateMusicTrack -> sub_82783EB8 -> AudioComponent.FadeIn.
+    mixer_.fade_in(id, track_float("FadeInTime", 0.f), track_float("FadeInVolumeLevel", 1.f));
 }
 
 void AudioRuntime::kismet_sound_mode(Object* op) {

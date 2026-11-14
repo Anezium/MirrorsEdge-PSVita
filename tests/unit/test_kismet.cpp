@@ -272,6 +272,37 @@ Fixture& fixture() {
 // ---------------------------------------------------------------------------
 // Cases
 // ---------------------------------------------------------------------------
+TEST(kismet_checkpoint_pending_input_waits_for_saved_delay_and_level) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "SavedAudioSequence");
+    Object* action = b.make("Engine.SeqAct_SetBool", seq, "SavedAction");
+    Object* value = b.make("Engine.SeqVar_Bool", seq, "SavedValue");
+    Builder::add_object(seq, "SequenceObjects", action);
+    Builder::add_object(seq, "SequenceObjects", value);
+    Builder::set_bool(action, "DefaultValue", true);
+    Builder::input(action, 0, "In");
+    Builder::variable(action, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {value}, true);
+    Kismet k(f.lk, *f.vm, *f.world);
+    k.register_natives();
+    std::string err;
+    // Initialize independently: destination sequence arrives later.
+    Object* root = b.make("Engine.Sequence", nullptr, "SavedRoot");
+    CHECK(k.adopt_sequence(root, &err));
+    k.restore_delayed_activation(action->path(), 0, .125f);
+    k.tick(.0625f);
+    CHECK_EQ(Builder::get_int(action, "ActivateCount"),0);
+    CHECK(k.adopt_sequence(seq, &err));
+    k.tick(.0625f);
+    CHECK_EQ(Builder::get_int(action, "ActivateCount"),1);
+    CHECK(Builder::get_int(value, "bValue") != 0);
+    k.tick(1.f);
+    CHECK_EQ(Builder::get_int(action, "ActivateCount"),1);
+}
+
 TEST(kismet_event_reaches_action_and_writes_variable) {
     if (skip_if_no_data()) return;
     Fixture& f = fixture();

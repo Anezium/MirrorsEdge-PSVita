@@ -86,11 +86,23 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
     CHECK_EQ(stats.script_error_groups,size_t(0));
     auto* runtime = audio_instance(); CHECK(runtime);
     if (!runtime) return;
-    int violin_ticks = 0, voices = 0;
+    int violin_ticks = 0, voices = 0, music_ticks = 0;
+    double music_energy = 0;
     double minimum = 1e9, maximum = 0;
     for (const auto& line : runtime->trace_lines()) {
         if (line.rfind("level voice ",0) != 0) continue;
         ++voices;
+        if (line.find("Mystery_AMB_1_LOOP_PnoCello") != std::string::npos) {
+            if (!music_ticks) {
+                CHECK_EQ(field(line,"tick"),284.0);
+                CHECK(field(line,"fade_max") < .01);
+            }
+            ++music_ticks;
+            CHECK_EQ(field(line,"attenuation"),1.0);
+            CHECK_EQ(field(line,"spatial"),0.0);
+            music_energy += std::pow(field(line,"rms_l"),2);
+            continue;
+        }
         CHECK_EQ(field(line,"attenuation"),0.0);
         if (line.find("A2_ViolinSolo_Loop_Mono") == std::string::npos) continue;
         ++violin_ticks;
@@ -102,4 +114,8 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
     CHECK(voices > 5000); CHECK_EQ(violin_ticks,855);
     CHECK(minimum > 3000 && minimum < 3300);
     CHECK(maximum > 4000 && maximum < 4100);
+    // The saved delayed activation survives streaming; 44.1kHz Vorbis must
+    // survive every lookahead refill through the end of this 30s capture.
+    CHECK_EQ(music_ticks,616);
+    CHECK(std::sqrt(music_energy / 900) > 100);
 }

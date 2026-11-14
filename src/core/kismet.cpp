@@ -820,6 +820,11 @@ int Kismet::player_use(Object* pawn, Object* instigator) {
     return fired;
 }
 
+void Kismet::restore_delayed_activation(const std::string& path, int input, float remaining) {
+    saved_activations_.push_back({path, input, std::max(0.f, remaining)});
+    trace("restore delayed " + path + " remaining=" + std::to_string(remaining));
+}
+
 bool Kismet::activate_input(Object* op, int input_index) {
     if (!op || !op->props) return false;
     if (op->is_a(seq_event_class_)) return false;
@@ -1310,6 +1315,29 @@ void Kismet::tick(float dt) {
     const uint64_t find0 = perf::rows[perf::kFindProp].calls;
     const uint64_t name0 = perf::rows[perf::kNameMake].calls;
     ++frame_;
+    for (size_t i = 0; i < saved_activations_.size();) {
+        auto& saved = saved_activations_[i];
+        saved.remaining -= dt;
+        bool activated = false;
+        if (saved.remaining <= 0.f) {
+            // Only registered sequences may receive the impulse. Objects can
+            // be linked while their streaming level is still not adopted.
+            for (Object* seq : sequences_) {
+                for (Object* op : sequence_objects(seq)) {
+                    if (op && op->path() == saved.path) {
+                        trace("f" + std::to_string(frame_) + " resume delayed " + saved.path);
+                        activate_input(op, saved.input);
+                        // Disabled destinations consume the saved impulse too.
+                        activated = true;
+                        break;
+                    }
+                }
+                if (activated) break;
+            }
+        }
+        if (activated) saved_activations_.erase(saved_activations_.begin() + long(i));
+        else ++i;
+    }
     for (Object* seq : sequences_) {
         if (!seq->props) continue;
         const bool root = kobject(seq, KParentSequence) == nullptr;

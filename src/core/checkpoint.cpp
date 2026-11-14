@@ -61,6 +61,13 @@ const ChapterCheckpoint& chapter1_checkpoint() {
             {"Chapter1_L1_Sound_01", true, true},
             {"Chapter1_L1_Music_01", true, true},
         },
+        {
+            // KismetData, Music_01.Main_Sequence.DelayedActivatedOps[0].
+            // Activator = PlayMusicTrack_5 (Statement05); the destination's
+            // cooked input delay is 12 s, of which 9.456672 s remain at save.
+            {"Chapter1_L1_Music_01.TheWorld.PersistentLevel.Main_Sequence."
+             "SeqAct_PlayMusicTrack_2", 0, 9.456671714782715f},
+        },
     };
     return record;
 }

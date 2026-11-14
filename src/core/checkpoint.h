@@ -7,8 +7,8 @@
 //
 // The measured record is in docs/GROUND_TRUTH.md; the raw file is
 // ../amr-data/ground-truth/run2/userdata/.../Alice2Checkpoint.sav. This file
-// holds the subset the runtime needs: where the checkpoint stands and which
-// streaming levels are loaded/visible. It is data, not a heuristic: the save
+// holds the measured projection: the player pose, visible streaming levels
+// and pending audio activations from KismetData. It is data: the save
 // stores bShouldBeLoaded/bShouldBeVisible for all 34 streaming levels, and the
 // 15 true entries are listed below.
 //
@@ -36,6 +36,14 @@ struct CheckpointLevel {
     bool visible;
 };
 
+// Projection of a saved Sequence.DelayedActivatedOps entry. The remaining
+// delay is already elapsed relative to the authored input delay.
+struct CheckpointDelayedAudio {
+    const char* op;
+    int input;
+    float remaining;
+};
+
 struct ChapterCheckpoint {
     const char* map;         // the persistent level the record belongs to
     const char* start_node;  // the navigation point the saved player stands on
@@ -43,6 +51,7 @@ struct ChapterCheckpoint {
     int32_t yaw;             // the saved controller yaw
     float capsule_offset;    // player centre above the node (28 units)
     std::vector<CheckpointLevel> levels;  // the true streaming flags
+    std::vector<CheckpointDelayedAudio> delayed_audio;
 };
 
 // The chapter 1 record from Alice2Checkpoint.sav (see docs/GROUND_TRUTH.md).

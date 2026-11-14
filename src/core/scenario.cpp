@@ -831,6 +831,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             [&host](const AnimFrameTrace& t) { host.log(animtree_trace_line(t)); });
     }
     const double t_ticks = host.now_ms();
+    if (checkpoint.prepared) {
+        if (Kismet* k = kismet_instance())
+            for (const auto& saved : chapter1_checkpoint().delayed_audio)
+                k->restore_delayed_activation(saved.op, saved.input, saved.remaining);
+    }
     for (int i = 0; i < opt.ticks; ++i) {
         // The input device state at the start of the frame: every axis zeroed,
         // then the schedule's current values written on PlayerInput.

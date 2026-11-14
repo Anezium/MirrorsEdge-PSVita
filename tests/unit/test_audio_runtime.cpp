@@ -298,6 +298,28 @@ TEST(audio_wav_roundtrip) {
     std::remove(path.c_str());
 }
 
+TEST(audio_music_fade_in_starts_at_zero_and_retains_target_after_fade) {
+    std::vector<int16_t> pcm(96000,8000);
+    std::vector<uint8_t> encoded;
+    CHECK(ima_encode(pcm.data(),96000,1,&encoded));
+    const auto asset = make_asset("P","fade",48000,1,96000);
+    AudioMixer mixer;
+    mixer.add_asset(asset,encoded);
+    AudioPlan plan;
+    plan.leaves.push_back(leaf_for(asset));
+    const auto id = mixer.play(plan,"cue","Default",nullptr);
+    mixer.fade_in(id,1.f,1.f);
+    mixer.tick(1.f);
+    CHECK(mixer.playing(id));
+    const auto& block = mixer.block();
+    CHECK(block[0] < 2);
+    CHECK_NEAR(block[24000*2],2828,10);
+    CHECK_NEAR(block[47999*2],5657,10);
+    mixer.fade_in(id,0.f,.5f);
+    mixer.tick(.01f);
+    CHECK_NEAR(mixer.block()[0],2828,10);
+}
+
 TEST(audio_capture_and_instance_volume) {
     const uint32_t frames = 2205;
     std::vector<int16_t> pcm = tone(22050, frames, 1, 300.0, 9000);

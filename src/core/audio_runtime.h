@@ -151,6 +151,7 @@ public:
     bool playing(uint32_t instance) const;
     void stop(uint32_t instance);
     void fade(uint32_t instance, float duration, float target_volume);
+    void fade_in(uint32_t instance, float duration, float target_volume);
     void adjust_volume(uint32_t instance, float duration, float target_volume);
     float instance_volume(uint32_t instance) const;
 
@@ -206,6 +207,8 @@ private:
         std::vector<int16_t> block;
         VorbisState* vorbis = nullptr;
         std::vector<float> vbuf;
+        std::vector<float> vprevious;  // last frame before a lookahead refill
+        double vprevious_frame = -1.0;
         double vstart = 0.0;   // absolute source frame at vbuf[0]
         double vpos = 0.0;     // next source frame the decoder will return
         size_t vbuf_frames = 0;

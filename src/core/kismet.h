@@ -66,6 +66,10 @@ public:
     // Originator is `originator` is checked against `instigator`.
     void notify_touch(Object* originator, Object* instigator, bool begin);
     bool activate_input(Object* op, int input_index);
+    // Restore a serialized DelayedActivatedOps entry without replaying its
+    // activator or applying the authored input delay a second time. The level
+    // may still be in the streaming load queue.
+    void restore_delayed_activation(const std::string& op_path, int input, float remaining);
     // The player context button's engine step: the pawn's CurrentContextActor
     // end-of-action fires its SeqEvent_ContextActionActivated events. Used by
     // the route when the cooked ContextActor.StartContextAction returns early;
@@ -104,6 +108,12 @@ public:
     const std::map<std::string, int>& op_class_counts() const { return op_class_counts_; }
 
 private:
+    struct SavedActivation {
+        std::string path;
+        int input;
+        float remaining;
+    };
+    std::vector<SavedActivation> saved_activations_;
     struct StructRefs {
         Struct* s = nullptr;
         Property* n = nullptr;
