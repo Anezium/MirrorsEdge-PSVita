@@ -43,6 +43,8 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 
 #include "core/package.h"
 #include "core/scenario.h"
+#include "vita/game_app.h"
+#include "vita/scene_app.h"
 
 namespace {
 
@@ -116,6 +118,44 @@ std::string trim(const std::string& s) {
     while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
     return s.substr(b, e - b);
 }
+
+// run.cfg's `mode` and `autopilot` keys are consumed here and removed from the
+// text handed to parse_run_config: scene mode does not start the world, and the
+// headless keys stay exactly the ones the shared parser knows.
+std::string take_run_mode(std::string* text, std::string* autopilot) {
+    std::string mode;
+    std::string kept;
+    size_t at = 0;
+    while (at <= text->size()) {
+        const size_t nl = text->find('\n', at);
+        const std::string line =
+            text->substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        at = nl == std::string::npos ? text->size() + 1 : nl + 1;
+        const std::string t = trim(line);
+        size_t sep = t.find('=');
+        if (sep == std::string::npos) sep = t.find_first_of(" \t");
+        const std::string key = trim(t.substr(0, sep));
+        if (key == "mode") {
+            mode = sep == std::string::npos ? std::string() : trim(t.substr(sep + 1));
+            continue;
+        }
+        if (key == "autopilot") {
+            *autopilot = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
+            continue;
+        }
+        kept += line;
+        kept += '\n';
+    }
+    *text = kept;
+    return mode;
+}
+
+bool file_present(const char* path) {
+    SceIoStat st{};
+    return sceIoGetstat(path, &st) >= 0;
+}
+
+void scene_log(const char* line) { log_line("%s", line); }
 
 std::vector<std::string> default_packages() {
     std::vector<std::string> list;
@@ -294,14 +334,20 @@ int main() {
     // The run file: ticks, input schedule, optional pose interval and dt.
     amr::RunConfig run;
     std::string cfg_text;
-    if (read_text_file(kRunConfigPath, &cfg_text)) {
+    std::string run_mode;
+    std::string run_autopilot;
+    const bool have_run_config = read_text_file(kRunConfigPath, &cfg_text);
+    if (have_run_config) {
+        run_mode = take_run_mode(&cfg_text, &run_autopilot);
         std::string why;
         if (amr::parse_run_config(cfg_text, &run, &why))
-            log_line("run config %s: ticks %d, dt %.6f, every %d, input %s", kRunConfigPath,
-                     run.ticks, double(run.dt), run.every, run.input.c_str());
+            log_line("run config %s: ticks %d, dt %.6f, every %d, input %s, route %s",
+                     kRunConfigPath, run.ticks, double(run.dt), run.every, run.input.c_str(),
+                     run.route.c_str());
         else
             log_line("run config %s: %s; using ticks %d, dt %.6f, input %s", kRunConfigPath,
                      why.c_str(), run.ticks, double(run.dt), run.input.c_str());
+        if (!run_mode.empty()) log_line("run mode %s", run_mode.c_str());
     } else {
         log_line("run config %s missing; using ticks %d, dt %.6f, input %s", kRunConfigPath,
                  run.ticks, double(run.dt), run.input.c_str());
@@ -323,12 +369,94 @@ int main() {
     }
 
     VitaPlatform platform;
+
+    if (run_mode == "game") {
+        // Game mode (docs/VITA_RENDER.md): the same scenario startup and ticks,
+        // driven by the pad, drawn with the level/character passes. autopilot
+        // replays the run file's input schedule at the fixed dt so the final
+        // pawn location can be compared with the headless run.
+        const bool autopilot = !run_autopilot.empty() && run_autopilot != "0" &&
+                               run_autopilot != "off" && run_autopilot != "no";
+        amr::vita::GameAppOptions game_opt;
+        game_opt.autopilot = autopilot;
+        game_opt.autoexit = file_present(kAutoExitPath);
+        game_opt.scenario.package_dir = kPackageDir;
+        game_opt.scenario.packages = names;
+        game_opt.scenario.levels = levels;
+        game_opt.scenario.coalesced = kCoalescedPath;
+        if (autopilot) {
+            game_opt.scenario.inputs = inputs;
+            game_opt.scenario.route = run.route;
+        } else if (!run.route.empty()) {
+            log_line("game: route %s needs autopilot 1; ignored on the live pad",
+                     run.route.c_str());
+        }
+        game_opt.scenario.ticks = run.ticks;
+        game_opt.scenario.dt = run.dt;
+        game_opt.scenario.every = run.every;
+        game_opt.scenario.max_errors = 40;
+        game_opt.scenario.stream_packages = true;
+        game_opt.scenario.release_packages = true;
+        game_opt.scenario.continue_on_package_error = true;
+        game_opt.scenario.memory_report = platform.file_exists("ux0:data/amr/memory");
+        log_line("game mode: autopilot %s, ticks %d, dt %.6f, input %s, route %s",
+                 autopilot ? "yes" : "no", run.ticks, double(run.dt), run.input.c_str(),
+                 run.route.c_str());
+        amr::vita::GameAppStats game_stats;
+        int game_rc = 1;
+        try {
+            game_rc = amr::vita::run_game_app(platform, game_opt, scene_log, &game_stats);
+        } catch (const std::bad_alloc&) {
+            log_line("game: out of memory");
+        } catch (const std::exception& e) {
+            log_line("game: exception %s", e.what());
+        }
+        log_heap("after_game");
+        log_line("game result %s (exit %d), frames %d, %.1f fps, pose frames animtree %d van %d",
+                 game_rc == 0 ? "ok" : "failed", game_rc, game_stats.frames, game_stats.fps,
+                 game_stats.pose_animtree_frames, game_stats.pose_van_frames);
+        if (game_stats.have_pawn)
+            log_line("game pawn final location (%.2f, %.2f, %.2f) rotation (%d, %d, %d)",
+                     game_stats.pawn_location.x, game_stats.pawn_location.y,
+                     game_stats.pawn_location.z, game_stats.pawn_rotation.pitch,
+                     game_stats.pawn_rotation.yaw, game_stats.pawn_rotation.roll);
+        std::fclose(g_log);
+        g_log = nullptr;
+        sceKernelExitProcess(game_rc == 0 ? 0 : 1);
+    }
+
+    if (run_mode == "scene") {
+        amr::vita::SceneAppOptions scene_opt;
+        scene_opt.autoexit = file_present(kAutoExitPath);
+        log_line("scene mode: scene %s, textures %s, shaders %s, autoexit %s",
+                 scene_opt.scene_path.c_str(), scene_opt.texture_dir.c_str(),
+                 scene_opt.shader_dir.c_str(), scene_opt.autoexit ? "yes" : "no");
+        amr::vita::SceneAppStats scene_stats;
+        int scene_rc = 1;
+        try {
+            scene_rc = amr::vita::run_scene_app(scene_opt, scene_log, &scene_stats);
+        } catch (const std::bad_alloc&) {
+            log_line("scene: out of memory");
+        } catch (const std::exception& e) {
+            log_line("scene: exception %s", e.what());
+        }
+        log_heap("after_scene");
+        log_line("scene result %s (exit %d), frames %d, %.1f fps", scene_rc == 0 ? "ok" : "failed",
+                 scene_rc, scene_stats.frames, scene_stats.fps);
+        std::fclose(g_log);
+        g_log = nullptr;
+        sceKernelExitProcess(scene_rc == 0 ? 0 : 1);
+    }
+    if (!run_mode.empty() && run_mode != "headless")
+        log_line("run mode %s is not known; running the headless world", run_mode.c_str());
+
     amr::ScenarioOptions opt;
     opt.package_dir = kPackageDir;
     opt.packages = names;
     opt.levels = levels;
     opt.coalesced = kCoalescedPath;
     opt.inputs = inputs;
+    opt.route = run.route;
     opt.ticks = run.ticks;
     opt.dt = run.dt;
     opt.every = run.every;
@@ -336,6 +464,9 @@ int main() {
     opt.stream_packages = true;
     opt.release_packages = true;
     opt.continue_on_package_error = true;
+    // The category report is opt-in on the console and in the media folder:
+    // creating ux0:data/amr/memory adds the resident-byte lines to the log.
+    opt.memory_report = platform.file_exists("ux0:data/amr/memory");
 
     amr::ScenarioStats st;
     int rc = 0;
@@ -350,6 +481,8 @@ int main() {
     }
 
     log_heap("after_run");
+    for (const std::string& line : st.memory_after_startup) log_line("%s", line.c_str());
+    for (const std::string& line : st.memory_end) log_line("%s", line.c_str());
     log_line("scenario result %s (exit %d)%s%s", rc == 0 ? "ok" : "failed", rc,
              st.error.empty() ? "" : ": ", st.error.c_str());
     log_line("counts: packages %d loaded %d failed; objects %d; exports %d imports %d "
