@@ -619,3 +619,62 @@ TEST(kismet_event_on_inactive_nested_sequence_fires_its_output) {
 }
 
 }  // namespace
+
+TEST(kismet_check_activate_consumes_indices_and_optional_priority) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* seq = b.make("Engine.Sequence", nullptr, "IndexSequence");
+    Object* ev = b.make("Engine.SeqEvent_RemoteEvent", seq, "IndexedEvent");
+    Object* a = b.make("Engine.SeqAct_SetBool", seq, "First");
+    Object* c = b.make("Engine.SeqAct_SetBool", seq, "Second");
+    CHECK(seq && ev && a && c);
+    if (!seq || !ev || !a || !c) return;
+    for (Object* obj : {ev, a, c}) Builder::add_object(seq, "SequenceObjects", obj);
+    Builder::set_int(ev, "MaxTriggerCount", 0);
+    Builder::set_float(ev, "ReTriggerDelay", 0);
+    Builder::input(a, 0, "In"); Builder::input(c, 0, "In");
+    Builder::output(ev, 0, "First", {{a, 0}});
+    Builder::output(ev, 1, "Second", {{c, 0}});
+    register_kismet_natives(*f.vm, *f.world);
+    Kismet& k = *kismet_instance();
+    std::string err;
+    CHECK(k.adopt_sequence(seq, &err));
+    for (int selected : {0, 1, -1}) {
+        auto* fn = f.lk.find_function(ev->cls, names().make("CheckActivate"));
+        CHECK(fn != nullptr);
+        if (!fn) return;
+        std::vector<uint8_t> storage(size_t(fn->props_size), 0);
+        auto fill = [&](uint8_t* parms) {
+            auto* ip = fn->find_prop(names().make("ActivateIndices"));
+            auto* top = fn->find_prop(names().make("bPushTop"));
+            CHECK(ip && top);
+            if (!ip || !top) return;
+            auto* arr = reinterpret_cast<ScriptArray*>(parms + ip->offset);
+            if (selected >= 0) {
+                array_resize(*arr, 1, 4);
+                std::memcpy(arr->data, &selected, 4);
+            }
+            bool_set(top, parms + top->offset, true);
+        };
+        fill(storage.data());
+        Frame frame; frame.node = fn; frame.object = ev;
+        frame.parm_buffer = true; frame.locals = storage.data();
+        uint32_t result = 0;
+        try {
+            f.vm->native_of(fn)(*f.vm, frame, ev, reinterpret_cast<uint8_t*>(&result));
+        } catch (const VmError& e) {
+            std::printf("    CheckActivate: %s\n", e.message.c_str());
+            CHECK(false);
+        }
+        CHECK(result != 0);
+        for (Property* p : fn->own_props)
+            if (prop_owns_memory(p)) prop_destroy(p, storage.data() + p->offset);
+        k.tick(1.f / 30.f);
+        CHECK_EQ(Builder::get_int(a, "ActivateCount"), selected < 0 ? 2 : 1);
+        CHECK_EQ(Builder::get_int(c, "ActivateCount"), selected == 0 ? 0 : selected == 1 ? 1 : 2);
+    }
+    CHECK(f.world->event_errors().empty());
+}

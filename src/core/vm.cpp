@@ -842,7 +842,14 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         Property* p = prop_at(f);
         if (!ctx || !ctx->props) fail(&f, "instance variable on an object without storage");
         prop = p;
-        prop_addr = ctx->props + p->offset;
+        // UObject's intrinsic Class lives in the object header, not in the
+        // serialized property buffer. Cooked objects do not tag that slot.
+        // In particular Evt.Class must expose the dynamic event subclass.
+        if (p->pk == PropKind::Class && names().str(p->name) == "Class" &&
+            p->outer && p->outer->path() == "Core.Object")
+            prop_addr = reinterpret_cast<uint8_t*>(&ctx->cls);
+        else
+            prop_addr = ctx->props + p->offset;
         prop_object = ctx;
         if (result) copy_var(p, result, prop_addr);
         return;

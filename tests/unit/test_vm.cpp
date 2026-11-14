@@ -535,3 +535,49 @@ TEST(vm_missing_function_raises) {
     }
     CHECK(raised);
 }
+
+// Intrinsic UObject.Class is header-backed even when its serialized slot is
+// absent or stale; ordinary class-valued properties still use their storage.
+TEST(vm_intrinsic_class_reads_dynamic_header) {
+    Fixture x;
+    auto& b = x.b;
+    int cp = b.import("Core", "Class", x.core, "ClassProperty");
+    int thing = b.add_export(0, x.object, 0, "Thing");
+    int intrinsic = b.add_export(cp, 0, x.object, "Class");
+    x.prop_body(intrinsic, 0, 0, x.object, true);
+    int ordinary = b.add_export(cp, 0, thing, "SelectedClass");
+    x.prop_body(ordinary, 0, 0, x.object, true);
+    x.class_body(x.object, 0, intrinsic);
+    x.class_body(thing, x.object, ordinary);
+    Linker lk;
+    lk.add_package(Package::load("Core", b.build(), nullptr));
+    lk.link();
+    Vm vm(lk);
+    auto* cls = lk.find_class("Core.Thing");
+    auto* base = lk.find_class("Core.Object");
+    auto* p = static_cast<Property*>(lk.find("Core.Object.Class"));
+    auto* other = static_cast<Property*>(lk.find("Core.Thing.SelectedClass"));
+    CHECK(cls && base && p && other);
+    if (!cls || !base || !p || !other) return;
+    Object* obj = vm.new_object(cls, nullptr, names().make("Sample"));
+    CHECK(obj && obj->props);
+    if (!obj || !obj->props) return;
+    auto read = [&](Property* property) {
+        uint8_t code[9] = {EX_InstanceVariable};
+        uint32_t id = 0;
+        for (; id < lk.objects().size() && lk.object(id) != property; ++id) {}
+        std::memcpy(code + 1, &id, 4);
+        Frame f; f.object = obj; f.code = code; f.code_size = sizeof code;
+        Object* result = nullptr;
+        vm.step(f, obj, reinterpret_cast<uint8_t*>(&result));
+        return result;
+    };
+    CHECK(read(p) == cls); // fresh zeroed slot
+    std::memcpy(obj->props + p->offset, &base, sizeof base);
+    CHECK(read(p) == cls); // stale serialized slot cannot shadow the header
+    std::memcpy(obj->props + other->offset, &base, sizeof base);
+    CHECK(read(other) == base);
+    obj->cls = base;
+    CHECK(read(p) == base);
+    obj->cls = cls;
+}

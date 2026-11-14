@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include "core/scenario.h"
 #include "core/game.h"
+#include "core/kismet.h"
 #include "core/player.h"
 #include "core/props.h"
 #include "core/world.h"
@@ -14,6 +15,14 @@ using namespace amr;
 using namespace amrtest;
 
 namespace {
+int32_t int_value(Object* o, const char* name) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+    CHECK(p && p->pk == PropKind::Int);
+    int32_t value = 0;
+    if (p && p->pk == PropKind::Int) std::memcpy(&value, o->props + p->offset, 4);
+    return value;
+}
+
 class PlayerDataHost : public ScenarioHost {
 public:
     double now_ms() override { return 0; }
@@ -49,10 +58,43 @@ TEST(player_context_real_route_required_data) {
     if (!host.file_exists(opt.package_dir + "/AliceGame.upk")) return;
     opt.route = "chapter1_progress";
     opt.ticks = 260;
+    Object* context = nullptr;
+    Object* event = nullptr;
+    Object* ui = nullptr;
+    Object* camera = nullptr;
+    bool lifecycle = false, downstream = false;
     int press = 0, release = 0;
     bool observed_actor = false;
     int press_frame = -1;
     opt.frames.begin = [&](const ScenarioFrame& frame, float*) {
+        auto& w = *frame.world;
+        Object* pawn = frame.game->pawn;
+        Object* current = w.get_object(pawn, "CurrentContextActor");
+        if (!host.pressed && current && !context) {
+            context = current;
+            CHECK(context->path() == "Chapter1_L1_Doctor_S.TheWorld.PersistentLevel.ContextActor_0");
+            CHECK(w.get_object(context, "Alice") == pawn);
+            CHECK(w.get_bool(context, "bEnabled"));
+            CHECK_EQ(w.get_byte(pawn, "Physics"), 1);
+            CHECK(!w.get_bool(pawn, "bShrinkingModeActive"));
+            CHECK_EQ(int_value(context, "MaxTriggerTimers"), -1);
+            CHECK_EQ(int_value(context, "TriggerTimes"), 0);
+            CHECK(!w.get_bool(context, "bBlendPosition"));
+            CHECK(!w.get_bool(context, "bBlendRotation"));
+            for (Object* ev : kismet_instance()->events())
+                if (ev->cls->path() == "AliceGame.SeqEvent_ContextActionActivated" &&
+                    w.get_object(ev, "Originator") == context) event = ev;
+            CHECK(event != nullptr);
+            if (event) {
+                CHECK(event->path() == "Chapter1_L1_Doctor_S.TheWorld.PersistentLevel.Main_Sequence.Prefabs.PRE_LDN_Interact_Seq_0.SeqEvent_ContextActionActivated_0");
+                CHECK_EQ(int_value(event, "TriggerCount"), 0);
+                for (Object* op : kismet_instance()->sequence_objects(event->outer)) {
+                    if (names().str(op->name) == "SeqAct_ToggleUI_1") ui = op;
+                    if (names().str(op->name) == "SeqAct_SetCameraTargetAdvanced_0") camera = op;
+                }
+                CHECK(ui && camera);
+            }
+        }
         // Route press goes through the same public entry point as a manual
         // sample. A held sample here must not dispatch a second call.
         if (host.pressed && press == 0) {
@@ -62,6 +104,16 @@ TEST(player_context_real_route_required_data) {
             Object* ctx = nullptr;
             if (p) std::memcpy(&ctx, pawn->props + p->offset, sizeof ctx);
             observed_actor = ctx != nullptr;
+            CHECK(ctx == context);
+            CHECK_EQ(int_value(context, "TriggerTimes"), 1);
+            CHECK(!w.get_bool(context, "bContextActionStarted"));
+            CHECK(!w.get_bool(pawn, "bIsDoingContextAction"));
+            if (event) {
+                CHECK_EQ(int_value(event, "TriggerCount"), 1);
+                CHECK(w.get_object(event, "Originator") == context);
+                CHECK(w.get_object(event, "Instigator") == pawn);
+                lifecycle = int_value(event, "TriggerCount") == 1;
+            }
             auto held = frame.player->set_context_button(true);
             CHECK(held.accepted && !held.changed && !held.dispatched);
             ++press;
@@ -71,6 +123,15 @@ TEST(player_context_real_route_required_data) {
             CHECK(up.accepted && !up.changed && !up.dispatched);
             ++release;
         }
+        if (press_frame >= 0 && frame.frame == press_frame + 5 && ui && camera) {
+            CHECK(int_value(ui, "ActivateCount") > 0);
+            CHECK(int_value(camera, "ActivateCount") > 0);
+            CHECK(!w.get_bool(ui, "bActive"));
+            CHECK(!w.get_bool(camera, "bActive"));
+            CHECK_EQ(int_value(event, "TriggerCount"), 1);
+            CHECK_EQ(int_value(context, "TriggerTimes"), 1);
+            downstream = true;
+        }
         return true;
     };
     ScenarioStats st;
@@ -79,6 +140,7 @@ TEST(player_context_real_route_required_data) {
     CHECK(host.action_log.find("accepted 1, dispatched 1, script ok 1") != std::string::npos);
     CHECK(host.action_log.find("diagnostic activation disabled") != std::string::npos);
     CHECK(observed_actor);
+    CHECK(lifecycle && downstream);
     CHECK_EQ(press, 1);
     CHECK_EQ(release, 1);
 }

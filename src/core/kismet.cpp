@@ -1937,13 +1937,11 @@ void n_CheckActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) test = false;
     std::vector<int> indices;
     bool have_indices = false;
-    if (f.code && f.ip < f.code_size && f.code[f.ip] != EX_EndFunctionParms) {
+    {
         uint8_t temp[sizeof(ScriptArray)] = {0};
         Property* arr_prop = nullptr;
-        ScriptArray* arr = nullptr;
-        uint8_t* addr = vm.get_ref(f, temp, &arr_prop);
-        have_indices = vm.last_parm_given();
-        (void)addr;
+        auto* arr = reinterpret_cast<ScriptArray*>(vm.get_ref(f, temp, &arr_prop));
+        have_indices = f.parm_buffer || vm.last_parm_given();
         if (have_indices && arr_prop && arr_prop->pk == PropKind::Array && arr) {
             Property* inner = prop_inner(arr_prop);
             const int32_t es = inner ? prop_element_stride(inner) : 0;
@@ -1953,9 +1951,15 @@ void n_CheckActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                 indices.push_back(v);
             }
         }
+        if (arr_prop) prop_destroy(arr_prop, temp);
     }
+    // bPushTop is the fifth (optional) parameter. Queue priority is not
+    // modeled here, but the cooked caller still serializes its empty slot.
+    vm.get_bool(f);
     vm.finish(f);
-    bool ok = K(vm, f).activate_event(self, originator, instigator, have_indices ? &indices : nullptr, test);
+    // SUB_826C2390 passes a null index list for an empty array (all outputs).
+    bool ok = K(vm, f).activate_event(self, originator, instigator,
+                                     have_indices && !indices.empty() ? &indices : nullptr, test);
     if (r) put_bool(r, ok);
 }
 

@@ -326,3 +326,49 @@ the inventory, the recompiled-function evidence, the supported tracks and the
 host/Vita3K numbers. `--kismet-trace` prints `matinee ...` lines next to the
 `kismet ...` lines; the per-tick Matinee cost is ~0.03 ms for the 35 ambient
 actions.
+
+## Natural context lifecycle: operand diagnosis (AP)
+
+This supersedes the earlier claim that StartContextAction returns at its gate.
+On integrated a982aec, the chapter1_progress press reaches
+`Chapter1_L1_Doctor_S.TheWorld.PersistentLevel.ContextActor_0`, with Alice set
+to the live AlicePawn, MaxTriggerTimers=-1, bEnabled=true, Physics=1
+(PHYS_Walking), and bShrinkingModeActive=false. All three early-return tests
+pass. The cooked function sets both action flags, then ExecuteContextAction
+increments TriggerTimes and calls EndContextAction synchronously: this actor's
+bBlendRotation and bBlendPosition are both false. A post-dispatch
+bContextActionStarted=false is therefore expected, not evidence of rejection.
+
+The first divergence is Engine.Actor.ActivateEventClass's ClassIsChildOf
+expression (bytecode 41, Evt.Class at 65, conditional jump 38 to 171).
+Core.Object.Class is a ClassProperty at property-buffer offset 64. The old VM
+reads a null serialized slot even though the event's object header identifies
+AliceGame.SeqEvent_ContextActionActivated. The VM now reads that intrinsic
+property from the dynamic object header; ordinary ClassProperties keep their
+existing storage semantics. No gameplay predicate or flag is overridden.
+
+That correction exposes CheckActivate's native argument bugs: the returned
+ActivateIndices reference was discarded, the fifth optional bPushTop argument
+was not consumed, and an empty array was treated as no outputs. The native now
+reads the array, consumes the optional argument, releases its temporary copy,
+and maps an empty list to all outputs, as the game's SUB_826C2390 wrapper does.
+Explicit nonempty indices still select only those outputs. Queue priority
+remains outside the existing immediate activation model.
+
+The required-data player test now checks the actual prefab event identity
+(`Main_Sequence.Prefabs.PRE_LDN_Interact_Seq_0.SeqEvent_ContextActionActivated_0`),
+Originator=ContextActor_0, Instigator=the pawn, TriggerTimes and TriggerCount
+changing from zero to one, both action flags cleared, and the linked
+SeqAct_ToggleUI_1 and SeqAct_SetCameraTargetAdvanced_0 activating and leaving
+the active state on later ticks. It also retains hold/release coverage and
+fails on absent assets. The route calls only LocalPlayer::set_context_button;
+no rescue event, premature EndContextAction, teleport, or forced gate is used.
+
+A like-for-like 900-tick host comparison reports 30 -> 31 events and 64 -> 66
+operations, with six touch firings, 16/16 geometric stops and zero script-error
+groups on both sides. The real event fires at Kismet f216; downstream ops
+activate f217 and finish f218. These counts describe this snapshot, not fixed
+acceptance criteria. The route still changes collision selection and heading;
+manual equivalence remains open. UI/camera operations still use documented
+subsystem placeholders: their script lifecycle completion does not establish a
+visible door/camera/UI result or original-game/hardware fidelity.
