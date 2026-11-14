@@ -1,9 +1,11 @@
 # GXM renderer, free camera and game mode on the Vita (M3/M6)
 
-Status: the level's converted geometry draws on Vita3K from a free camera
-(`mode=scene`) and the live world draws the level and Alice from a follow
-camera (`mode=game`). It has not been run on a console. Vita3K frames are not
-console measurements.
+Status: converted geometry and the live world draw in Vita3K. The first
+integrated console game-mode run (2026-11-14, source 19e9590) completed 900 frames,
+but lacked Pubs, outfits and audio and showed unresolved image defects. It did
+not pass M3. Renderer fixes on 3862e51 are host/build validated and await matched
+hardware captures with the full data pack. See ../REPORT-INTEGRATED-CONSOLE.md
+and ../REVIEW-AP-AQ-AR.md. Vita3K figures below remain emulator measurements.
 
 `src/vita/render.{h,cpp}` is a small GXM renderer; `src/vita/scene_app.{h,cpp}`
 runs the scene loop; `src/vita/scene_file.{h,cpp}` reads the converted level;
@@ -457,10 +459,10 @@ passes apply the delta matrix; blended sorting uses the moved centroid. Static
 passes, texture filters and cooked lightmap UVs retain their existing behavior.
 Baked lighting follows the door and is not recomputed when it moves.
 
-The un-applied `../HOOK-AN.patch` supplies the game loop call and CMake sources;
-AK/coordinator integration is required. The renderer, scene reader, portable
-binding and patched game_app translation units compile with VitaSDK. No console
-or emulator was used, and no claim of an end-to-end hardware door result is made.
+The coordinator integrated the game loop call and CMake sources in 19e9590;
+`../HOOK-AN.patch` is now a historical handoff artifact. The renderer, scene
+reader and binding compile with VitaSDK. The original binding implementation
+used host tests; no end-to-end hardware door behavior is accepted.
 See SCENE.md for the exact identity, supported transform constraints and tests.
 
 ## Checkpoint renderer differential audit
@@ -468,7 +470,7 @@ See SCENE.md for the exact identity, supported transform constraints and tests.
 The 2026-11-14 hardware image is **not** a match for the older PlayerStart
 hallway captures: its run file explicitly says `start checkpoint`, `dt 1/30`,
 `forward:30-150`; the older reference used PlayerStart and decimal dt. Host
-`amr_pose_replay` (external AQ target) reproduces the hardware final pawn
+`amr_pose_replay` reproduces the hardware final pawn
 (35832.86,1584.69,116783.00) and camera (35918.3,1728.2,116849.0), both with
 Pubs present and with `--omit-pubs`. That is pose evidence, not a GPU image match.
 The wall-close PlayerStart captures cannot establish whether checkpoint geometry
@@ -494,10 +496,10 @@ submission-method command tracing against stub GXM sinks (VitaSDK headers,
 macOS clang). It checks program pairings, uniform ownership/order, sampler audit
 boundaries, material cutoff, static/blended/body/outfit draws, overlay absence of
 character state, row-vector ortho, and translated camera near/far endpoints.
-This is not GPU emulation. The optional `tools/aq-host-hooks.cmake` supplies
+This is not GPU emulation. The regular host CMake build supplies
 `amr_scene_diagnose scene.vsc texture-dir` (per-draw layout/material and decoded
 alpha audit), and `amr_pose_replay packages [--omit-pubs] [--start checkpoint]`.
-See external `HOOK-AQ.patch`; shared CMake is not changed by AQ.
+Those targets were integrated in 3862e51; `HOOK-AQ.patch` is historical.
 
 For a coordinator-authorized hardware differential capture only, create an empty
 `ux0:data/amr/render-audit` marker. Renderer frames 0..179 use normal samplers,

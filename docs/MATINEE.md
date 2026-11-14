@@ -6,7 +6,10 @@ the engine plays them (from the game's own recompiled functions and cooked
 classes), what `src/core/matinee.cpp` implements, and the measured host and
 Vita3K results.
 
-## Inventory
+## Historical PlayerStart inventory
+
+This 35-start inventory predates the checkpoint-default streaming changes. The
+current checkpoint run starts 46 interps; current measured results appear below.
 
 50 `Engine.SeqAct_Interp` instances live in 6 of the 23 level packages (all
 non-CDO, with real property storage). `bLooping` is the cooked value; lengths
@@ -33,10 +36,11 @@ reaches their end and never fires "Completed"; all three of their output links
 ("Completed", "Reversed", "Skipped") have no linked op in these packages. They
 are ambient loops: 49 movement tracks, 62 anim-control tracks, 2 event tracks,
 1 director track and 1 sound track. All 49 movement tracks have **zero keys**
-(49 `PosTrack` and 49 `EulerTrack` empty), both event tracks have zero keys, and
-the single director track has zero cuts; the only authoring is skeletal
-animation and 12 sound cues, which need the skeletal/audio systems (divergences
-below). Their lengths run from 3.33 s to 32.90 s, so over the 900-frame run the
+(49 `PosTrack` and 49 `EulerTrack` empty). The earlier report that both event
+tracks had zero keys was incorrect: the Market violinist track has a key at
+Time=0 linked through its action's Sound_Violinist output. The single director
+track has zero cuts. Skeletal/audio track limitations are listed below.
+Their lengths run from 3.33 s to 32.90 s, so over the historical 900-frame run the
 35 actions wrap 67 times.
 
 All 50 Matinees together carry 230 tracks:
@@ -169,8 +173,8 @@ Implemented:
 - Float, vector, colour and linear-colour property tracks writing
   `PropertyName` on the group actor (float/byte/int/bool and Vector/FColor/
   FLinearColor structs).
-- Event tracks (`EventTrack` keys, forward/backward and jump flags, remote
-  event lookup) and visibility tracks (`bHidden`).
+- Event tracks (`EventTrack` keys, forward/backward and jump flags, owning
+  action's named output links) and visibility tracks (`bHidden`).
 - Completion/reverse outputs, looping wraps, `PlayRate`, `bReversePlayback`,
   `bRewindOnPlay`, `bRewindIfAlreadyPlaying`, `bNoResetOnRewind`,
   `bForceStartPos`/`ForceStartPosition`, Pause/Change Dir/Stop, `Position` and
@@ -182,10 +186,10 @@ Divergences (also listed in `docs/KNOWN_DIVERGENCES.md`):
 
 - Anim-control, sound, FaceFX, director (camera cuts/view target), fade
   (post-process), particle and toggle tracks are activated, counted and
-  dropped: the runtime has no skeletal animation, audio device, camera stack or
-  post-process. The 35 first-frame Matinees therefore advance their position
-  and loop but do not animate or move anything (their movement tracks are
-  empty anyway).
+  dropped by Matinee. This does not describe the separate Alice animation or
+  cue/mixer/audio-output systems, which exist. The ambient Matinees advance
+  and loop; their zero-key movement tracks do not move actors. Event tracks
+  can still start real cue playback through linked SeqAct_PlaySound actions.
 - No blend weight (`BlendIn`/`BlendOut` log once), no client-side skip
   (`bIsSkippable`/`bSkipUpdateIfNotVisible` ignored), no replication
   (`ReplicatedActor` ignored), no `Base`-children propagation (the world has no
@@ -207,7 +211,21 @@ triangles. The moving-door stop is therefore ranked (not reached) in
 `docs/KISMET.md`; the actor primitives (`CylinderComponent`/`BoxComponent`)
 follow the live transform, so a moved prop with one of those does collide.
 
-## Results
+## Current integrated host results (3862e51)
+
+Frozen archive, 900 ticks, 0 script-error groups in checkpoint, PlayerStart and
+progress scenarios. Checkpoint/progress: 46 interps, 46 starts, 45 playing,
+1 completed, 9 events, 87 loop wraps, 45 latent. PlayerStart: 35 interps, 35 starts,
+35 playing, 0 completed, 9 events, 67 loop wraps, 35 latent. The natural violinist
+request now occurs without an injected audio diagnostic. Hardware playback of
+this correction is not yet qualified. Proof: ../amr-data/integrated-3862-proof.
+
+Sixteen Matinee unit cases include initial-position once-only firing, pause/
+resume/seek/restart, forward wrap, reverse endpoints, no epsilon-early firing
+and a same-name remote-event negative control. Full integrated suite: 248 cases,
+zero failures. The older figures below are retained as historical evidence.
+
+## Historical results
 
 Host, `./build/host-t/amr_world ../amr-data/packages --ticks 900` (no input):
 527 actors, 0 script error groups, 3,784 steps/tick, pawn final
