@@ -388,6 +388,13 @@ int main(int argc, char** argv) {
                         s.stops, s.native_calls, s.errors,
                         static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams,
                         s.mix_ms);
+            std::printf("audio mix cpu %.2f ms\n", s.mix_cpu_ms);
+            std::printf("audio vorbis: refills %llu source frames %llu inline %llu, "
+                        "decode %.2f ms cpu, voice render %.2f ms cpu\n",
+                        static_cast<unsigned long long>(s.vorbis_refills),
+                        static_cast<unsigned long long>(s.vorbis_frames),
+                        static_cast<unsigned long long>(s.vorbis_inline), s.vorbis_decode_ms,
+                        s.vorbis_render_ms);
         }
     }
     if (!audio_wav.empty()) {

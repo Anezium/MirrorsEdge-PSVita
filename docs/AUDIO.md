@@ -428,7 +428,8 @@ resamples to the output rate (48 kHz), downmixes 4-channel waves as front L/R
 plus 0.707 rear L/R, applies volume, fade, distance and constant-power pan,
 clamps to s16 and writes the block for the tick. Music is decoded from the
 file through `stb_vorbis_open_filename` and never loaded as PCM; only the
-decoder state and a 4096-frame buffer are resident. IMA files are loaded whole
+decoder state and 4096-frame buffers are resident (see "Vorbis decode ahead of
+the mixer" below). IMA files are loaded whole
 on demand: the six first-level ambience loops are 2,368,340 B of encoded data
 and stay resident while their actors play. No asset is evicted in this level
 (it would only start above 24 MB resident and never unpin a playing voice); a
@@ -451,6 +452,53 @@ diagnostic (`--audio-request`) activates the level's
 `SeqAct_PlaySound_0` (the request the Matinee event is supposed to make): the
 architects cue starts at frame 30 and ends at frame 137 with
 `callback ... output=Finished`.
+
+### Vorbis decode ahead of the mixer
+
+A music bed used to decode 4096 source frames inside the tick that needed them,
+every third tick, and to resample them with out-of-line helpers. Together those
+two costs are the whole 5.3 ms/tick that the checkpoint piano/cello bed added to
+the console mixer (`console-att2-6554f26`: 9.014 ms/tick with the music, 3.7
+without). Host CPU time on the 900-tick `chapter1_progress` route with that bed
+resident splits the voice about 54/46 between `amr_vorbis_read` and the
+per-frame sampling (26.7 ms and 22.9 ms in one session, over 909,312 source
+frames and 985,600 output frames).
+
+The decoder now runs on a thread of its own, ahead of the mixer:
+
+- `VorbisPrefetch` (in `audio_runtime.cpp`) owns the stream after
+  `open_vorbis`. It keeps a four-block ring of 4096-frame interleaved float
+  blocks (32 KiB each for stereo) plus one scratch block, and a mutex plus one
+  wakeup channel: `std::thread`/`condition_variable` on the host, SceKernel
+  thread/mutex/semaphore on the Vita (priority `0x60`, 64 KiB stack, all user
+  cores, mirroring `src/vita/skin_workers.cpp`).
+- `AudioMixer::ensure_vorbis` swaps the next block into the voice buffer. The
+  mixer touches the decoder itself only when the queue is empty and no block is
+  in flight, which is the previous synchronous read; if a block is in flight it
+  waits for that one block rather than read the stream twice, so no frame can
+  be duplicated or reordered. Content therefore does not depend on scheduling:
+  the delivered PCM sequence is the same as the inline version.
+- A loop wrap asks for a rewind (generation counter, queue dropped, seek done
+  by whichever side holds the lock with no read in flight). A failed thread or
+  mutex creation leaves the synchronous path in place.
+
+The per-frame sampling path is inlined: one range test per output frame,
+two- or four-channel reads straight from the block with the same interpolation
+expression and the same three cases (a frame retained across a refill, an
+indexed frame, silence past the block). The three `ensure_vorbis` calls and four
+`source_sample` calls per frame, each of which re-tested the codec name, are
+gone.
+
+Measured on that route, nine alternating pairs in one session, per-thread CPU
+time (the shared host's own speed drifted by 1.5x between sessions, so only the
+ratios transfer): mixer 148.9 -> 96.7 ms per 900 ticks (0.166 -> 0.107 ms/tick,
+-35%); the music voice itself 49.6 -> 12.4 ms (0.055 -> 0.014 ms/tick, -75%),
+of which 23.1 ms of decoding now runs on the other thread. The 30 s WAV stays
+byte-identical to the parent (`92d06c7d...`), as does the audio event trace; a
+3000-tick run that crosses the track's loop point is also byte-identical, and
+an ASan build that had to decode one block inline because the queue was empty
+still produced that hash. Memory: five 32 KiB blocks per Vorbis voice instead of
+one, plus a 64 KiB thread stack on the Vita.
 
 ### Vita output
 

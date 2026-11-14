@@ -7,12 +7,14 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <set>
 #include <utility>
+#include <vector>
 
 #include "instance.h"
 #include "kismet.h"
@@ -23,6 +25,14 @@
 #include "props.h"
 #include "world.h"
 #include "../third_party/stb_vorbis_amr.h"
+
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#endif
 
 namespace amr {
 namespace {
@@ -368,11 +378,278 @@ void audio_plan_allow_spatialization(AudioPlan* plan, bool allow) {
 // ---------------------------------------------------------------------------
 // Mixer
 // ---------------------------------------------------------------------------
+namespace {
+
+#ifdef __vita__
+double cpu_now_ms() { return double(std::clock()) * (1000.0 / double(CLOCKS_PER_SEC)); }
+#else
+double cpu_now_ms() {
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    return double(ts.tv_sec) * 1000.0 + double(ts.tv_nsec) / 1000000.0;
+}
+#endif
+double cpu_ms(double since) { return cpu_now_ms() - since; }
+
+// Lock plus one wakeup channel: std::mutex/condition_variable on the host,
+// SceKernel mutex/semaphore on the Vita (the split src/vita/skin_workers.cpp
+// already uses for its threads). Waits are bounded because a semaphore signal
+// can be coalesced; every caller re-tests its own condition.
+class PrefetchSync {
+public:
+#ifdef __vita__
+    PrefetchSync()
+        : mutex_(sceKernelCreateMutex("amr_vorbis_mutex", 0, 0, nullptr)),
+          wake_(sceKernelCreateSema("amr_vorbis_wake", 0, 0, 1, nullptr)) {}
+    ~PrefetchSync() {
+        if (mutex_ >= 0) sceKernelDeleteMutex(mutex_);
+        if (wake_ >= 0) sceKernelDeleteSema(wake_);
+    }
+    bool ok() const { return mutex_ >= 0 && wake_ >= 0; }
+    void lock() { sceKernelLockMutex(mutex_, 1, nullptr); }
+    void unlock() { sceKernelUnlockMutex(mutex_, 1); }
+    void signal() { sceKernelSignalSema(wake_, 1); }
+    // Caller holds the lock; the lock is released for the wait.
+    void wait_releasing() {
+        sceKernelUnlockMutex(mutex_, 1);
+        SceUInt timeout = 20000;
+        sceKernelWaitSema(wake_, 1, &timeout);
+        sceKernelLockMutex(mutex_, 1, nullptr);
+    }
+private:
+    SceUID mutex_;
+    SceUID wake_;
+#else
+    bool ok() const { return true; }
+    void lock() { mutex_.lock(); }
+    void unlock() { mutex_.unlock(); }
+    void signal() { cv_.notify_one(); }
+    void wait_releasing() {
+        std::unique_lock<std::mutex> guard(mutex_, std::adopt_lock);
+        cv_.wait_for(guard, std::chrono::milliseconds(20));
+        guard.release();
+    }
+private:
+    std::mutex mutex_;
+    std::condition_variable cv_;
+#endif
+};
+
+// Decode-ahead queue for one Vorbis stream.
+//
+// The music voice used to decode 4096 source frames inline, in the middle of a
+// tick, every third tick. The decoder now runs on its own thread and hands
+// decoded blocks over in order through a small ring; the mixer swaps a block
+// into its voice buffer and only touches the decoder itself when the queue is
+// empty (the synchronous path, unchanged). A block is decoded exactly once and
+// consumed in order whatever the scheduling is, so the delivered PCM sequence,
+// and therefore the mixed output, is the same as the inline version.
+class VorbisPrefetch {
+public:
+    struct Block {
+        size_t frames = 0;
+        double decode_ms = 0.0;  // decoder CPU since the previous call
+        bool inline_read = false;  // decoded on the caller's thread
+    };
+    static constexpr size_t kSlots = 4;
+
+    VorbisPrefetch(void* stream, int channels, size_t block_frames);
+    ~VorbisPrefetch();
+    VorbisPrefetch(const VorbisPrefetch&) = delete;
+    VorbisPrefetch& operator=(const VorbisPrefetch&) = delete;
+
+    size_t block_frames() const { return block_frames_; }
+    // Next block, swapped into `out` (kept at block_frames * channels floats).
+    Block next(std::vector<float>* out);
+    // Restarts the stream at its first frame and drops everything queued.
+    void rewind();
+
+private:
+    void run();
+#ifdef __vita__
+    static int entry(SceSize, void* arg);
+#endif
+
+    void* stream_;
+    int channels_;
+    size_t block_frames_;
+    PrefetchSync sync_;
+    std::vector<float> slots_[kSlots];
+    size_t frames_[kSlots] = {};
+    size_t head_ = 0;
+    size_t count_ = 0;
+    std::vector<float> scratch_;
+    bool eof_ = false;
+    bool closing_ = false;
+    bool in_flight_ = false;
+    bool seek_pending_ = false;
+    uint64_t generation_ = 0;
+    double decode_ms_ = 0.0;
+    double reported_ms_ = 0.0;
+    bool started_ = false;
+#ifdef __vita__
+    SceUID thread_ = -1;
+#else
+    std::thread thread_;
+#endif
+};
+
+VorbisPrefetch::VorbisPrefetch(void* stream, int channels, size_t block_frames)
+    : stream_(stream), channels_(channels > 0 ? channels : 1), block_frames_(block_frames) {
+    for (size_t i = 0; i < kSlots; ++i)
+        slots_[i].assign(block_frames_ * size_t(channels_), 0.0f);
+    scratch_.assign(block_frames_ * size_t(channels_), 0.0f);
+    if (!sync_.ok()) return;
+#ifdef __vita__
+    // Below the audio drain thread (0x40) and above the render/worker pool:
+    // the decoder only has to stay ahead of the mixer, which needs about one
+    // block per three ticks.
+    VorbisPrefetch* self = this;
+    thread_ = sceKernelCreateThread("amr_vorbis_dec", entry, 0x60, 0x10000, 0,
+                                    SCE_KERNEL_CPU_MASK_USER_ALL, nullptr);
+    if (thread_ >= 0) {
+        started_ = sceKernelStartThread(thread_, sizeof(self), &self) == 0;
+        if (!started_) {
+            sceKernelDeleteThread(thread_);
+            thread_ = -1;
+        }
+    }
+#else
+    thread_ = std::thread(&VorbisPrefetch::run, this);
+    started_ = thread_.joinable();
+#endif
+}
+
+VorbisPrefetch::~VorbisPrefetch() {
+    if (started_) {
+        sync_.lock();
+        closing_ = true;
+        sync_.signal();
+        sync_.unlock();
+#ifdef __vita__
+        sceKernelWaitThreadEnd(thread_, nullptr, nullptr);
+        sceKernelDeleteThread(thread_);
+#else
+        if (thread_.joinable()) thread_.join();
+#endif
+    }
+}
+
+void VorbisPrefetch::run() {
+    for (;;) {
+        sync_.lock();
+        if (closing_) {
+            sync_.unlock();
+            return;
+        }
+        if (seek_pending_ && !in_flight_) {
+            amr_vorbis_seek_start(stream_);
+            head_ = 0;
+            count_ = 0;
+            eof_ = false;
+            seek_pending_ = false;
+        }
+        if (count_ == kSlots || seek_pending_) {
+            sync_.wait_releasing();
+            sync_.unlock();
+            continue;
+        }
+        const uint64_t gen = generation_;
+        in_flight_ = true;
+        sync_.unlock();
+        const double t0 = cpu_now_ms();
+        const int got = amr_vorbis_read(stream_, scratch_.data(), int(block_frames_));
+        const double ms = cpu_ms(t0);
+        sync_.lock();
+        in_flight_ = false;
+        decode_ms_ += ms;
+        // A rewind while this block was being decoded invalidates it.
+        if (gen == generation_) {
+            if (got > 0) {
+                slots_[(head_ + count_) % kSlots].swap(scratch_);
+                frames_[(head_ + count_) % kSlots] = size_t(got);
+                ++count_;
+            } else {
+                eof_ = true;
+            }
+        }
+        sync_.signal();
+        sync_.unlock();
+    }
+}
+
+VorbisPrefetch::Block VorbisPrefetch::next(std::vector<float>* out) {
+    Block block;
+    sync_.lock();
+    for (;;) {
+        if (seek_pending_ && !in_flight_) {
+            amr_vorbis_seek_start(stream_);
+            head_ = 0;
+            count_ = 0;
+            eof_ = false;
+            seek_pending_ = false;
+        }
+        if (count_ > 0 || eof_) break;
+        if (!in_flight_) break;  // nothing pending: decode the block here
+        // A block is already being decoded: wait for it rather than read the
+        // stream a second time, which would duplicate frames. A pending rewind
+        // is applied above once the read that is in flight has finished.
+        sync_.wait_releasing();
+    }
+    if (count_ == 0 && !eof_) {
+        const double t0 = cpu_now_ms();
+        const int got = amr_vorbis_read(stream_, slots_[head_].data(), int(block_frames_));
+        decode_ms_ += cpu_ms(t0);
+        block.inline_read = true;
+        if (got > 0) {
+            frames_[head_] = size_t(got);
+            count_ = 1;
+        } else {
+            eof_ = true;
+        }
+    }
+    if (count_ > 0) {
+        out->swap(slots_[head_]);
+        block.frames = frames_[head_];
+        head_ = (head_ + 1) % kSlots;
+        --count_;
+        sync_.signal();  // room for the decoder
+    }
+    block.decode_ms = decode_ms_ - reported_ms_;
+    reported_ms_ = decode_ms_;
+    sync_.unlock();
+    return block;
+}
+
+void VorbisPrefetch::rewind() {
+    sync_.lock();
+    ++generation_;
+    seek_pending_ = true;
+    count_ = 0;
+    head_ = 0;
+    eof_ = false;
+    sync_.signal();
+    sync_.unlock();
+}
+
+#ifdef __vita__
+int VorbisPrefetch::entry(SceSize, void* arg) {
+    VorbisPrefetch* self = *static_cast<VorbisPrefetch**>(arg);
+    self->run();
+    return 0;
+}
+#endif
+
+}  // namespace
+
 struct AudioMixer::VorbisState {
+    // Decoded block: 4096 source frames, the size the synchronous refill used.
+    static constexpr size_t kBlockFrames = 4096;
     AmrVorbis* v = nullptr;
     int channels = 0;
     int rate = 0;
     std::string path;
+    std::unique_ptr<VorbisPrefetch> prefetch;
 };
 
 AudioMixer::AudioMixer() { set_sound_class_volume("Default", 1.0f); }
@@ -485,27 +762,6 @@ bool AudioMixer::ensure_block(Voice& v, uint32_t frame) {
     return true;
 }
 
-float AudioMixer::source_sample(const Voice& v, uint32_t frame, int channel) const {
-    if (!v.asset) return 0.0f;
-    const AudioAsset& a = v.asset->info;
-    if (a.codec == "ima") {
-        if (v.block_index != frame / uint32_t(ima_samples_per_block()) || v.block.empty())
-            return 0.0f;
-        const size_t in_block = size_t(frame % uint32_t(ima_samples_per_block()));
-        const size_t idx = in_block * size_t(a.channels) + size_t(std::min(channel, a.channels - 1));
-        return idx < v.block.size() ? float(v.block[idx]) / 32768.0f : 0.0f;
-    }
-    // Vorbis samples are already interleaved floats in v.vbuf.
-    if (channel >= a.channels) channel = a.channels - 1;
-    if (a.channels <= 0) return 0.0f;
-    if (double(frame) == v.vprevious_frame && size_t(channel) < v.vprevious.size())
-        return v.vprevious[size_t(channel)];
-    const double rel = double(frame) - v.vstart;
-    if (rel < 0.0 || rel >= double(v.vbuf_frames)) return 0.0f;
-    const size_t idx = size_t(rel) * size_t(a.channels) + size_t(channel);
-    return idx < v.vbuf.size() ? v.vbuf[idx] : 0.0f;
-}
-
 bool AudioMixer::ensure_vorbis(Voice& v, double frame) {
     if (!v.vorbis) return false;
     if (!v.asset) return false;
@@ -524,15 +780,18 @@ bool AudioMixer::ensure_vorbis(Voice& v, double frame) {
             v.vprevious.assign(last, last + channels);
             v.vprevious_frame = v.vstart + double(v.vbuf_frames - 1);
         }
-        const int got = amr_vorbis_read(v.vorbis->v, v.vbuf.data(),
-                                        int(v.vbuf.size() / size_t(channels)));
-        if (got <= 0) {
+        const VorbisPrefetch::Block block = v.vorbis->prefetch->next(&v.vbuf);
+        stats_.vorbis_decode_ms += block.decode_ms;
+        ++stats_.vorbis_refills;
+        if (block.inline_read) ++stats_.vorbis_inline;
+        stats_.vorbis_frames += uint64_t(block.frames);
+        if (block.frames == 0) {
             v.vorbis_eof = true;
             return false;
         }
         v.vstart = v.vpos;
-        v.vbuf_frames = size_t(got);
-        v.vpos += double(got);
+        v.vbuf_frames = block.frames;
+        v.vpos += double(block.frames);
         if (frame >= v.vstart && frame < v.vstart + double(v.vbuf_frames)) return true;
     }
     return false;
@@ -550,7 +809,9 @@ bool AudioMixer::open_vorbis(Voice& v, const std::string& path) {
     state->rate = rate;
     state->path = path;
     v.vorbis = state;
-    v.vbuf.assign(4096 * size_t(std::max(1, channels)), 0.0f);
+    state->prefetch = std::make_unique<VorbisPrefetch>(state->v, std::max(1, channels),
+                                                       VorbisState::kBlockFrames);
+    v.vbuf.assign(VorbisState::kBlockFrames * size_t(std::max(1, channels)), 0.0f);
     v.vstart = 0.0;
     v.vpos = 0.0;
     v.vbuf_frames = 0;
@@ -561,6 +822,7 @@ bool AudioMixer::open_vorbis(Voice& v, const std::string& path) {
 
 void AudioMixer::close_vorbis(Voice& v) {
     if (!v.vorbis) return;
+    v.vorbis->prefetch.reset();  // stops and joins the decoder thread first
     amr_vorbis_close(v.vorbis->v);
     delete v.vorbis;
     v.vorbis = nullptr;
@@ -599,8 +861,10 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const uint32_t loop_end = v.loop_end > v.loop_begin ? v.loop_end : frames_total;
     const uint32_t loop_len = loop_end > v.loop_begin ? loop_end - v.loop_begin : frames_total;
     const int ch = std::max(1, a.channels);
+    const size_t vch = size_t(a.channels > 0 ? a.channels : 1);
     const uint32_t block_frames = uint32_t(kImaSamplesPerBlock);
     const float fade_step = float(1.0 / double(rate_));
+    const double loop_t0 = cpu_now_ms();
     for (size_t i = start; i < frames; ++i) {
         if (!v.started) {
             v.started = true;
@@ -678,14 +942,39 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                 }
             }
         } else {
-            if (v.vorbis && !ensure_vorbis(v, v.cursor)) {
+            // Vorbis: the decoder buffer is contiguous in source frames, so a
+            // frame costs one range test and the interpolation reads. The
+            // refill path is only entered at a buffer edge (or when the frame
+            // retained across a refill is the one read); it used to be three
+            // out-of-line ensure_vorbis calls and four source_sample calls per
+            // output frame, each re-reading the codec name and the buffer.
+            const bool in_range =
+                v.vorbis && v.cursor >= v.vstart && v.cursor < v.vstart + double(v.vbuf_frames);
+            if (!in_range && (!v.vorbis || !ensure_vorbis(v, v.cursor))) {
                 v.finished = true;
                 break;
             }
-            auto s = [&](int c) {
-                if (!ensure_vorbis(v, v.cursor + 1.0)) return source_sample(v, f0, c);
-                const float x = source_sample(v, f0, c);
-                const float y = source_sample(v, f0 + 1, c);
+            const double next_frame = v.cursor + 1.0;
+            bool have_next = next_frame >= v.vstart && next_frame < v.vstart + double(v.vbuf_frames);
+            if (!have_next) have_next = ensure_vorbis(v, next_frame);
+            // A source frame is one of three cases: the last frame retained
+            // from the previous buffer, an indexed frame of the buffer, or
+            // silence past it. Reading it here keeps the bounds test and the
+            // channel clamp but drops the out-of-line call and its codec test.
+            auto at = [&](uint32_t f, int c) -> float {
+                const int channel = c < a.channels ? c : a.channels - 1;
+                if (channel < 0) return 0.0f;
+                if (double(f) == v.vprevious_frame && size_t(channel) < v.vprevious.size())
+                    return v.vprevious[size_t(channel)];
+                const double rel = double(f) - v.vstart;
+                if (rel < 0.0 || rel >= double(v.vbuf_frames)) return 0.0f;
+                const size_t idx = size_t(rel) * vch + size_t(channel);
+                return idx < v.vbuf.size() ? v.vbuf[idx] : 0.0f;
+            };
+            auto s = [&](int c) -> float {
+                if (!have_next) return at(f0, c);
+                const float x = at(f0, c);
+                const float y = at(f0 + 1, c);
                 return x + (y - x) * frac;
             };
             l = s(0);
@@ -726,7 +1015,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                 if (v.loops_left > 1) --v.loops_left;
                 v.cursor -= double(loop_len);
                 if (a.codec == "vorbis") {
-                    amr_vorbis_seek_start(v.vorbis->v);
+                    v.vorbis->prefetch->rewind();
                     v.vstart = 0.0;
                     v.vpos = 0.0;
                     v.vbuf_frames = 0;
@@ -743,6 +1032,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
         }
         if (a.codec == "ima" && v.cursor < 0.0) v.cursor = 0.0;
     }
+    if (a.codec == "vorbis") stats_.vorbis_render_ms += cpu_ms(loop_t0);
     if (level_sink_) {
         const double dx = double(v.source.x) - listener_.x, dy = double(v.source.y) - listener_.y,
                      dz = double(v.source.z) - listener_.z;
@@ -920,6 +1210,7 @@ void AudioMixer::clear_listener() { have_listener_ = false; }
 
 void AudioMixer::tick(float dt) {
     const auto t0 = std::chrono::steady_clock::now();
+    const double c0 = cpu_now_ms();
     if (!(dt > 0.0f)) dt = 1.0f / 30.0f;
     sample_accum_ += double(dt) * double(rate_);
     uint32_t frames = uint32_t(sample_accum_);
@@ -979,6 +1270,7 @@ void AudioMixer::tick(float dt) {
     ++frame_counter_;
     const auto t1 = std::chrono::steady_clock::now();
     stats_.mix_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+    stats_.mix_cpu_ms += cpu_ms(c0);
 }
 
 void AudioMixer::clear_capture() { captured_.clear(); }
@@ -1567,6 +1859,12 @@ void AudioRuntime::tick(float dt) {
     stats_.encoded_bytes = mixer_.stats().encoded_bytes;
     stats_.assets_resident = mixer_.stats().assets_resident;
     stats_.vorbis_streams = mixer_.stats().vorbis_streams;
+    stats_.vorbis_refills = mixer_.stats().vorbis_refills;
+    stats_.vorbis_frames = mixer_.stats().vorbis_frames;
+    stats_.vorbis_decode_ms = mixer_.stats().vorbis_decode_ms;
+    stats_.vorbis_render_ms = mixer_.stats().vorbis_render_ms;
+    stats_.vorbis_inline = mixer_.stats().vorbis_inline;
+    stats_.mix_cpu_ms = mixer_.stats().mix_cpu_ms;
 }
 
 void AudioRuntime::set_test_cue(const std::string& name, int frame) {

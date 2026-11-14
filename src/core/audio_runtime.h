@@ -123,6 +123,19 @@ public:
         int max_active = 0;
         uint64_t frames = 0;
         double mix_ms = 0.0;
+        // Vorbis cost split: decoded blocks, the source frames they carried,
+        // the decoder's CPU time (the thread's own CPU time on the host,
+        // process CPU time on the Vita) and the CPU time of the voice loop.
+        // The counts are exact and deterministic; the times are not.
+        uint64_t vorbis_refills = 0;
+        uint64_t vorbis_frames = 0;
+        double vorbis_decode_ms = 0.0;
+        double vorbis_render_ms = 0.0;
+        // Blocks the mixer had to decode itself because the queue was empty.
+        uint64_t vorbis_inline = 0;
+        // Mixer CPU time (not wall time): the frame-budget number when the
+        // host or the console is busy with something else.
+        double mix_cpu_ms = 0.0;
         size_t encoded_bytes = 0;
         int assets_resident = 0;
         int vorbis_streams = 0;
@@ -225,7 +238,6 @@ private:
     };
 
     void render_voice(Voice& v, float* out_l, float* out_r, size_t frames);
-    float source_sample(const Voice& v, uint32_t frame, int channel) const;
     bool ensure_block(Voice& v, uint32_t frame);
     bool ensure_vorbis(Voice& v, double frame);
     bool open_vorbis(Voice& v, const std::string& path);
@@ -290,6 +302,12 @@ struct AudioRuntimeStats {
     int native_calls = 0;
     uint64_t frames = 0;
     double mix_ms = 0.0;
+    uint64_t vorbis_refills = 0;
+    uint64_t vorbis_frames = 0;
+    double vorbis_decode_ms = 0.0;
+    double vorbis_render_ms = 0.0;
+    uint64_t vorbis_inline = 0;
+    double mix_cpu_ms = 0.0;
     size_t encoded_bytes = 0;
     int assets_resident = 0;
     int vorbis_streams = 0;

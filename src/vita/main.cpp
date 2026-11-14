@@ -256,6 +256,12 @@ void log_audio_summary() {
                  static_cast<unsigned long long>(s.frames), s.mix_ms,
                  s.frames ? s.mix_ms / (double(s.frames) / 1600.0) : 0.0,
                  static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams);
+        log_line("audio vorbis: refills %llu source frames %llu inline %llu, decode %.2f ms "
+                 "cpu, voice render %.2f ms cpu",
+                 static_cast<unsigned long long>(s.vorbis_refills),
+                 static_cast<unsigned long long>(s.vorbis_frames),
+                 static_cast<unsigned long long>(s.vorbis_inline), s.vorbis_decode_ms,
+                 s.vorbis_render_ms);
     }
     const amr::vita::AudioOutStats& o = amr::vita::audio_out_stats();
     log_line("audio out: opened %d port %d grain %d, pushed %llu frames, played %llu, overruns "
