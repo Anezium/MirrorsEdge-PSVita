@@ -103,6 +103,14 @@ public:
     // individual exports that fail to parse are counted in stats().bad_exports.
     bool build(Linker& lk, const std::vector<std::string>& level_packages, std::string* error);
 
+    // ACC1: pointer-free little-endian final arrays; no finalize on load.
+    bool save_cooked(const std::string& path, Linker& lk, const std::vector<uint8_t>& key,
+                     std::string* error) const;
+    bool load_cooked(const std::string& path, Linker& lk, const std::vector<uint8_t>& key,
+                     std::string* error);
+    // Compares all array bytes and every relocated group/metadata field.
+    bool byte_identical(const CollisionGeometry& other, std::string* error) const;
+
     const CollisionStats& stats() const { return stats_; }
     const std::vector<std::string>& notes() const { return notes_; }
 

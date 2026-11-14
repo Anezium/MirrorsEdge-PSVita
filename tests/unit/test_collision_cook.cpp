@@ -1,0 +1,129 @@
+#include "core/cache_hash.h"
+#include "core/collision.h"
+#include "core/collision_cook.h"
+#include "core/linker.h"
+#include "pkg_builder.h"
+#include "test.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <unistd.h>
+using namespace amr;
+namespace {
+struct File {
+    std::string path;
+    File() { char p[]="/tmp/amr-be-unit-XXXXXX"; int fd=mkstemp(p); if(fd>=0) close(fd); path=p; }
+    ~File() { std::remove(path.c_str()); }
+    std::vector<uint8_t> read() {
+        auto* f=std::fopen(path.c_str(),"rb"); std::fseek(f,0,SEEK_END); long n=std::ftell(f);
+        std::rewind(f); std::vector<uint8_t> b(n); std::fread(b.data(),1,b.size(),f); std::fclose(f); return b;
+    }
+    void write(const std::vector<uint8_t>& b) {
+        auto* f=std::fopen(path.c_str(),"wb"); std::fwrite(b.data(),1,b.size(),f); std::fclose(f);
+    }
+};
+std::vector<uint8_t> key{1,2,3,4};
+void fill(CollisionGeometry& g) {
+    for(int i=0;i<35;++i) g.add_box(Vec3{float(i*10),float(i%3),0},Vec3{2,2,2});
+    g.add_triangle(Vec3{-0.0f,0,5},Vec3{1,0,5},Vec3{0,1,5},nullptr,nullptr,CollisionSource::Synthetic,false,true);
+    g.finalize(); g.finalize();
+}
+uint32_t u32(const std::vector<uint8_t>& b,size_t i) {
+    return uint32_t(b[i])|uint32_t(b[i+1])<<8|uint32_t(b[i+2])<<16|uint32_t(b[i+3])<<24;
+}
+void set32(std::vector<uint8_t>& b,size_t i,uint32_t x) { for(int j=0;j<4;++j) b[i+j]=uint8_t(x>>(j*8)); }
+void rehash(std::vector<uint8_t>& b) {
+    CacheHash h; h.update(b.data(),128); h.update(b.data()+136,8); h.update(b.data()+144,b.size()-144);
+    uint64_t v=h.digest(); for(int i=0;i<8;++i) b[128+i]=uint8_t(v>>(i*8));
+}
+void invalid(size_t offset,uint32_t value,bool repair_hash) {
+    Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
+    CHECK(a.save_cooked(f.path,lk,key,&err)); auto bytes=f.read();
+    set32(bytes,offset,value); if(repair_hash) rehash(bytes); f.write(bytes);
+    CHECK(!b.load_cooked(f.path,lk,key,&err)); CHECK(!err.empty()); CHECK_EQ(b.triangle_count(),0u);
+}
+}
+TEST(collision_cook_hash_known_vectors) {
+    CacheHash a; CHECK_EQ(uint32_t(a.digest()),0x02cc5d05u);
+    a.update("a",1); CHECK_EQ(uint32_t(a.digest()),0x550d7456u);
+    CacheHash b; b.update("abc",3); CHECK_EQ(uint32_t(b.digest()),0x32d153ffu);
+}
+TEST(collision_cook_hash_chunk_independence) {
+    std::vector<uint8_t> bytes(100003); for(size_t i=0;i<bytes.size();++i) bytes[i]=uint8_t(i*17);
+    CacheHash a,b; a.update(bytes.data(),bytes.size());
+    for(size_t i=0;i<bytes.size();++i) b.update(bytes.data()+i,1);
+    CHECK_EQ(a.digest(),b.digest()); File f; f.write(bytes); uint64_t size,hash;
+    CHECK(cache_hash_file(f.path,&size,&hash)); CHECK_EQ(size,bytes.size()); CHECK_EQ(hash,a.digest());
+}
+TEST(collision_cook_every_byte_roundtrip) {
+    Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
+    CHECK(a.save_cooked(f.path,lk,key,&err)); CHECK(b.load_cooked(f.path,lk,key,&err));
+    CHECK(a.byte_identical(b,&err)); CHECK_EQ(a.stats().bytes,b.stats().bytes);
+    auto x=a.line_trace(Vec3{0,0,10},Vec3{0,0,-10}); auto y=b.line_trace(Vec3{0,0,10},Vec3{0,0,-10});
+    CHECK(x.hit && y.hit); CHECK_EQ(x.triangle,y.triangle); CHECK(!std::memcmp(&x.location,&y.location,12));
+}
+TEST(collision_cook_empty_roundtrip) {
+    Linker lk; CollisionGeometry a,b; a.finalize(); File f; std::string err;
+    CHECK(a.save_cooked(f.path,lk,key,&err)); CHECK(b.load_cooked(f.path,lk,key,&err)); CHECK(a.byte_identical(b,&err));
+}
+TEST(collision_cook_reject_key) {
+    Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
+    CHECK(a.save_cooked(f.path,lk,key,&err)); auto other=key; other[0]^=1;
+    CHECK(!b.load_cooked(f.path,lk,other,&err)); CHECK(err.find("key mismatch")!=std::string::npos);
+}
+TEST(collision_cook_reject_version) { invalid(4,2,false); }
+TEST(collision_cook_reject_oversized_counts) { invalid(20,UINT32_MAX,false); }
+TEST(collision_cook_reject_truncation) {
+    Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
+    CHECK(a.save_cooked(f.path,lk,key,&err)); auto bytes=f.read(); bytes.pop_back(); f.write(bytes);
+    CHECK(!b.load_cooked(f.path,lk,key,&err));
+}
+TEST(collision_cook_reject_payload_corruption) { invalid(148,0x12345678u,false); }
+TEST(collision_cook_reject_triangle_index) {
+    Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
+    CHECK(a.save_cooked(f.path,lk,key,&err)); auto bytes=f.read();
+    set32(bytes,148+u32(bytes,20)*12,UINT32_MAX); rehash(bytes); f.write(bytes);
+    CHECK(!b.load_cooked(f.path,lk,key,&err)); CHECK(err.find("triangle index")!=std::string::npos);
+}
+TEST(collision_cook_reject_bvh_cycle) {
+    Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
+    CHECK(a.save_cooked(f.path,lk,key,&err)); auto bytes=f.read();
+    set32(bytes,148+u32(bytes,20)*12+u32(bytes,24)*20+24,0); rehash(bytes); f.write(bytes);
+    CHECK(!b.load_cooked(f.path,lk,key,&err)); CHECK(err.find("BVH child")!=std::string::npos);
+}
+TEST(collision_cook_relocates_exports_into_another_linker) {
+    amrtest::PkgBuilder builder;
+    builder.add_export(0,0,0,"Owner"); builder.add_export(0,0,0,"Component");
+    Linker a,b; std::string err;
+    a.add_package(Package::load("CookUnit",builder.build(),&err)); a.link();
+    b.add_package(Package::load("CookUnit",builder.build(),&err)); b.link();
+    auto* p=a.packages()[0].get(); auto* q=b.packages()[0].get();
+    CollisionGeometry x,y;
+    x.add_box(Vec3{0,0,0},Vec3{1,1,1},a.resolve(p,1),a.resolve(p,2)); x.finalize();
+    File f; CHECK(x.save_cooked(f.path,a,key,&err)); CHECK(y.load_cooked(f.path,b,key,&err));
+    auto hit=y.line_trace(Vec3{0,0,10},Vec3{0,0,-10}); CHECK(hit.hit);
+    CHECK(hit.actor==b.resolve(q,1)); CHECK(hit.component==b.resolve(q,2)); CHECK(hit.actor!=a.resolve(p,1));
+}
+TEST(collision_cook_key_tracks_source_bytes_and_level_order) {
+    amrtest::PkgBuilder builder; std::string err; Linker a;
+    a.add_package(Package::load("CookUnit",builder.build(),&err));
+    std::vector<uint8_t> x,y;
+    CHECK(collision_cache_key(a,{"A","B"},"",&x,&err));
+    CHECK(collision_cache_key(a,{"B","A"},"",&y,&err)); CHECK(x!=y);
+    File config; config.write({1,2,3}); CHECK(collision_cache_key(a,{"A","B"},config.path,&y,&err)); CHECK(x!=y);
+    auto old=y; config.write({1,2,4}); CHECK(collision_cache_key(a,{"A","B"},config.path,&y,&err)); CHECK(old!=y);
+}
+
+TEST(collision_cook_key_rejects_same_size_source_mutation) {
+    amrtest::PkgBuilder one,two; one.add_export(0,0,0,"One"); two.add_export(0,0,0,"Two");
+    std::string err; Linker a,b;
+    a.add_package(Package::load("Source",one.build(),&err));
+    b.add_package(Package::load("Source",two.build(),&err));
+    CHECK_EQ(a.packages()[0]->file_size(),b.packages()[0]->file_size());
+    std::vector<uint8_t> x,y;
+    CHECK(collision_cache_key(a,{"Source"},"",&x,&err));
+    CHECK(collision_cache_key(b,{"Source"},"",&y,&err)); CHECK(x!=y);
+    CollisionGeometry original,loaded; fill(original); File f;
+    CHECK(original.save_cooked(f.path,a,x,&err)); CHECK(!loaded.load_cooked(f.path,b,y,&err));
+    CHECK(err.find("key mismatch")!=std::string::npos);
+}

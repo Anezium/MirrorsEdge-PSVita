@@ -31,6 +31,7 @@
 #include "streaming.h"
 #include "world.h"
 #include "actor_collision.h"
+#include "collision_cook.h"
 #include "checkpoint.h"
 #include "detmath.h"
 
@@ -553,10 +554,28 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const std::vector<std::string> collision_levels =
         streaming ? streaming->loaded_levels() : opt.levels;
     const double t_collision = host.now_ms();
-    if (install_level_collision(lk, collision_levels, &collision_summary, &collision_error))
+    std::string cache_file = opt.collision_cache_file;
+    if (cache_file.empty()) {
+        const size_t slash = opt.package_dir.find_last_of("/:");
+        cache_file = opt.package_dir.substr(0, slash) + "/collision/world.acc";
+    }
+    if (opt.collision_cache_disabled) cache_file.clear();
+    std::vector<uint8_t> cache_key;
+    if (!opt.collision_cook_file.empty() || (!cache_file.empty() && host.file_exists(cache_file))) {
+        if (!collision_cache_key(lk, collision_levels, have_config ? opt.coalesced : "",
+                                 &cache_key, &collision_error)) {
+            host.log("collision cache key unavailable: " + collision_error);
+            cache_file.clear();
+            if (!opt.collision_cook_file.empty()) return stop(host, st, 1, collision_error);
+        }
+    }
+    if (install_level_collision(lk, collision_levels, &collision_summary, &collision_error,
+                                cache_file, cache_key, opt.collision_cook_file))
         host.log(collision_summary);
     else
         host.log("collision: none (" + collision_error + "); pawns stay on the walking plane");
+    if (!opt.collision_cook_file.empty() && !collision_error.empty())
+        return stop(host, st, 1, collision_error);
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());
     // The collision world is the last reader of the cooked native tails. From
     // here the script, Kismet and the world use their own copies, so the

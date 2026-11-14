@@ -26,6 +26,7 @@ installer. It is not a substitute for reading back the remote tree.
 """
 import argparse
 import hashlib
+from collision_cook_format import parse_acc
 import json
 import os
 import re
@@ -121,6 +122,7 @@ ROLE_RULES = {
     "config.packages_list": (True, False),
     "config.run": (True, False),
     "scene.vsc": (True, False),
+    "collision.cooked": (False, False),
     "scene.texture": (True, False),
     "alice.body": (True, False),
     "alice.animation.required": (True, False),
@@ -142,6 +144,7 @@ ROLE_LABEL = {
     "config.packages_list": "package list",
     "config.run": "run config",
     "scene.vsc": "level scene",
+    "collision.cooked": "offline collision world",
     "scene.texture": "scene texture",
     "alice.body": "Alice body mesh",
     "alice.animation.required": "Alice animation",
@@ -840,6 +843,8 @@ def _role_path(role, name=None):
         return DATA_PREFIX + "packages.txt"
     if role == "config.run":
         return DATA_PREFIX + "run.cfg"
+    if role == "collision.cooked":
+        return DATA_PREFIX + "collision/world.acc"
     if role == "scene.vsc":
         return DATA_PREFIX + SCENE_FILE
     if role == "scene.texture":
@@ -1037,6 +1042,18 @@ def stage(args):
     _copy_generated(result, _role_path("config.run"), run_text, "config.run")
 
     # Scene and its textures are derived from the file's texture table.
+    # Optional acceleration data; absent retains the runtime builder. An
+    # explicitly supplied invalid cache is an error, never silently omitted.
+    collision = args.collision or args.assets_root / "collision" / "world.acc"
+    if collision.is_file() or args.collision is not None:
+        try:
+            fmt = parse_acc(collision, args.out / DATA_PREFIX / "packages",
+                            args.out / DATA_PREFIX / "Coalesced_INT.bin")
+            _copy_entry(result, "collision.cooked", collision,
+                        source=source_label(collision, repo, assets), fmt=fmt)
+        except (OSError, ValueError) as e:
+            result.errors.append("collision: %s" % e)
+
     scene = args.scene
     scene_info = None
     try:
@@ -1594,6 +1611,21 @@ def verify_pack(pack, args, manifest=None, warn_missing_plan=True):
         full = resolve_under(pack, path, "entry path")
         return full
 
+    collision_path = DATA_PREFIX + "collision/world.acc"
+    collision_entries = [p for p, e in entry_map.items() if e.get("role") == "collision.cooked"]
+    if collision_entries and collision_entries != [collision_path]:
+        err("collision role must name collision/world.acc")
+    if collision_path in entry_map:
+        try:
+            fmt = parse_acc(read_entry(collision_path), pack / DATA_PREFIX / "packages",
+                            pack / DATA_PREFIX / "Coalesced_INT.bin")
+            if entry_map[collision_path].get("role") != "collision.cooked":
+                err("collision role mismatch")
+            if entry_map[collision_path].get("format") != fmt:
+                err("collision format record mismatch")
+        except (OSError, ValueError) as e:
+            err("collision: %s" % e)
+
     # Packages.
     startup_set = set(STARTUP_PACKAGES)
     checkpoint_set = set(CHECKPOINT_LEVELS)
@@ -2098,7 +2130,7 @@ def build_plan(pack, manifest, verification, args):
         directories.setdefault(remote, {"remote": remote, "files": 0, "bytes": 0})
     samples = []
     for role in ("package.checkpoint", "config.coalesced", "config.packages_list",
-                 "scene.vsc", "scene.texture", "alice.body", "alice.outfit",
+                 "collision.cooked", "scene.vsc", "scene.texture", "alice.body", "alice.outfit",
                  "alice.animation.required", "alice.texture", "audio.manifest",
                  "audio.payload", "shader.app"):
         for item in files:
@@ -2112,6 +2144,7 @@ def build_plan(pack, manifest, verification, args):
     mandatory = {
         "packages": DATA_ROOT_REMOTE + "/packages",
         "scene": DATA_ROOT_REMOTE,
+        "collision": DATA_ROOT_REMOTE + "/collision",
         "textures": DATA_ROOT_REMOTE + "/vita-textures",
         "alice": DATA_ROOT_REMOTE + "/alice",
         "audio": DATA_ROOT_REMOTE + "/vita-audio",
@@ -2156,6 +2189,8 @@ def build_plan(pack, manifest, verification, args):
                 1 for f in files if f["local"] in (
                     DATA_PREFIX + "Coalesced_INT.bin", DATA_PREFIX + "packages.txt",
                     DATA_PREFIX + "run.cfg", DATA_PREFIX + SCENE_FILE))},
+            "collision": {"remote": DATA_ROOT_REMOTE + "/collision", "files": sum(
+                1 for f in files if f["role"] == "collision.cooked")},
             "textures": {"remote": DATA_ROOT_REMOTE + "/vita-textures", "files": sum(
                 1 for f in files if f["role"] == "scene.texture")},
             "alice": {"remote": DATA_ROOT_REMOTE + "/alice", "files": sum(
@@ -2236,6 +2271,8 @@ def main(argv=None):
     stage_p.add_argument("--packages-dir", type=Path, default=None)
     stage_p.add_argument("--coalesced", type=Path, default=None)
     stage_p.add_argument("--scene", type=Path, default=None)
+    stage_p.add_argument("--collision", type=Path, default=None,
+                         help="optional ACC1 world (default assets-root/collision/world.acc)")
     stage_p.add_argument("--textures-dir", type=Path, default=None)
     stage_p.add_argument("--alice-dir", type=Path, default=None)
     stage_p.add_argument("--alice-textures-dir", type=Path, default=None)

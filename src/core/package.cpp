@@ -271,7 +271,9 @@ std::unique_ptr<Package> Package::load_file(const std::string& path, Mode mode,
         *err = "short read " + path;
         return nullptr;
     }
-    return load(base, std::move(bytes), err);
+    auto p = load(base, std::move(bytes), err);
+    if (p) p->source_path_ = path;
+    return p;
 }
 
 // Streams the summary and the three tables, leaving the export bodies on disk.
@@ -281,6 +283,7 @@ std::unique_ptr<Package> Package::open_stream(const std::string& name, const std
     if (!file) return nullptr;
     auto p = std::unique_ptr<Package>(new Package());
     p->name_ = name;
+    p->source_path_ = path;
     p->fname_ = names().make(name);
     p->mode_ = Mode::kStream;
     p->file_size_ = file->size();

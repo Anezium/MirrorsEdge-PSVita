@@ -1570,6 +1570,35 @@ bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_
     return true;
 }
 
+// Canonical snapshot of placed inputs consumed by build(). It catches live
+// transform/reference/extent changes even with identical package/config bytes.
+void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_names,
+                            std::vector<uint8_t>* out) {
+    std::unordered_set<std::string> levels(level_names.begin(), level_names.end());
+    auto bytes = [&](const void* p, size_t n) {
+        const auto* b = static_cast<const uint8_t*>(p); out->insert(out->end(), b, b+n);
+    };
+    auto u32 = [&](uint32_t n) { for(int i=0;i<4;++i) out->push_back(uint8_t(n>>(i*8))); };
+    auto ref = [&](Object* o) {
+        u32(o ? o->id : 0); // package load order and every source hash are keyed
+    };
+    for (Object* o : lk.objects()) {
+        if (!o || !is_in_levels(o, levels)) continue;
+        if (!class_named(o,"BlockingVolume") && !class_named(o,"StaticMeshComponent") &&
+            !class_named(o,"StaticMeshCollectionActor")) continue;
+        ref(o);
+        const InstanceTransform tr=actor_transform(class_named(o,"StaticMeshComponent") ? o->outer : o);
+        bytes(tr.m,sizeof tr.m); bytes(&tr.scale,sizeof tr.scale);
+        const Vec3 scale=prop_vec(o,"Scale3D",v3(1,1,1)); bytes(&scale,sizeof scale);
+        u32(prop_bool(o,"BlockZeroExtent",true)); u32(prop_bool(o,"BlockNonZeroExtent",true));
+        for (const char* name : {"BrushComponent","Brush","StaticMesh"}) ref(prop_object(o,name));
+        ScriptArray* comps=prop_array(o,"StaticMeshComponents");
+        const int count=comps && comps->data && comps->num>0 ? comps->num : 0;
+        u32(uint32_t(count));
+        for(int i=0;i<count;++i) ref(reinterpret_cast<Object**>(comps->data)[i]);
+    }
+}
+
 bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]) {
     const InstanceTransform t = actor_transform(actor);
     std::memcpy(matrix, t.m, sizeof t.m);

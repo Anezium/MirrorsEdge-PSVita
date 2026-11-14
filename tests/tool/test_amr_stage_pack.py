@@ -302,7 +302,67 @@ def stage_cmd(src, out, *extra):
                    *extra)
 
 
+def make_acc(src):
+    from collision_cook_format import cache_hash
+    def text(s):
+        raw = s.encode('utf-8')
+        return struct.pack('<I', len(raw)) + raw
+    source = (src / 'packages/Core.upk').read_bytes()
+    config = (src / 'Coalesced_INT.bin').read_bytes()
+    key = (text('0'*64) + struct.pack('<I', 1) + text('Chapter1_L1_P') +
+           struct.pack('<I', 1) + text('Core') +
+           struct.pack('<QQQQ', len(source), cache_hash(source), len(config), cache_hash(config)))
+    key += b'\0' * (-len(key) % 4)
+    header = bytearray(144)
+    header[:4] = b'ACC1'
+    struct.pack_into('<9I', header, 4, 1, 144, 144+len(key), len(key), 0, 0, 0, 0, 0)
+    struct.pack_into('<Q', header, 128, cache_hash(header[:128]+header[136:]+key))
+    path = src / 'collision/world.acc'
+    path.parent.mkdir()
+    path.write_bytes(header+key)
+    return path
+
+
 class StagePackTests(unittest.TestCase):
+    def test_collision_staged_and_verified(self):
+        root = fresh_root('collision-ok')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        make_acc(src)
+        result = stage_cmd(src, out)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        manifest = json.loads((out / 'manifest.json').read_text())
+        entry = [e for e in manifest['entries'] if e['role']=='collision.cooked'][0]
+        self.assertEqual(entry['path'], 'data/amr/collision/world.acc')
+        plan = json.loads((out / 'deployment-plan.json').read_text())
+        self.assertEqual(plan['batches']['collision']['files'], 1)
+        self.assertEqual(run_cli('verify', '--pack', out).returncode, 0)
+
+    def test_collision_rejects_source_mutation(self):
+        root = fresh_root('collision-stale')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        make_acc(src)
+        path = src / 'packages/Core.upk'
+        data = bytearray(path.read_bytes())
+        data[-1] ^= 1
+        path.write_bytes(data)
+        result = stage_cmd(src, out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ACC1 source mismatch', result.stdout+result.stderr)
+
+    def test_collision_rejects_corruption(self):
+        root = fresh_root('collision-corrupt')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        path = make_acc(src)
+        data = bytearray(path.read_bytes())
+        data[-1] ^= 1
+        path.write_bytes(data)
+        result = stage_cmd(src, out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ACC1 payload hash mismatch', result.stdout+result.stderr)
+
     def test_success_stage_and_independent_verify(self):
         root = fresh_root("ok")
         src = root / "src"

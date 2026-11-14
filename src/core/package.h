@@ -125,6 +125,7 @@ public:
     static std::unique_ptr<Package> load_file(const std::string& path, Mode mode,
                                               std::string* error);
 
+    const std::string& source_path() const { return source_path_; }
     const std::string& name() const { return name_; }
     Name fname() const { return fname_; }
     const PackageSummary& summary() const { return summary_; }
@@ -238,6 +239,7 @@ private:
     std::vector<ImportEntry> imports_;
     std::vector<ExportEntry> exports_;
     Mode mode_ = Mode::kWhole;
+    std::string source_path_;
     uint64_t file_size_ = 0;
     uint64_t table_bytes_ = 0;
     // Bytes handed to fread before release_bytes() closed the file. The read

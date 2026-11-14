@@ -545,7 +545,10 @@ bool GeometryCollisionWorld::line_trace(const Vec3& start, const Vec3& end, cons
 }
 
 bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
-                             std::string* summary, std::string* error) {
+                             std::string* summary, std::string* error,
+                             const std::string& cache_file,
+                             const std::vector<uint8_t>& cache_key,
+                             const std::string& cook_file) {
     if (levels.empty()) {
         if (error) *error = "no level packages named";
         return false;
@@ -554,11 +557,24 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
     std::string err;
     actor_collision_reset();
     actor_collision_bind(lk);
-    if (!world->geometry.build(lk, levels, &err)) {
+    const bool loaded = cook_file.empty() && !cache_file.empty() &&
+        world->geometry.load_cooked(cache_file, lk, cache_key, &err);
+    const std::string cache_status = loaded ? "cooked " + cache_file :
+        "build fallback (" + (err.empty() ? std::string("cache absent/disabled") : err) + ")";
+    if (!loaded && !world->geometry.build(lk, levels, &err)) {
         if (error) *error = err.empty() ? "collision build failed" : err;
         return false;
     }
-    world->geometry.finalize();
+    if (!loaded) world->geometry.finalize();
+    if (!cook_file.empty()) {
+        CollisionGeometry check;
+        if (!world->geometry.save_cooked(cook_file, lk, cache_key, &err) ||
+            !check.load_cooked(cook_file, lk, cache_key, &err) ||
+            !world->geometry.byte_identical(check, &err)) {
+            if (error) *error = "collision cook proof: " + err;
+            return false;
+        }
+    }
     const CollisionStats& s = world->geometry.stats();
     g_level_world = std::move(world);
     g_level_names = levels;
@@ -572,7 +588,8 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
                       (unsigned long long)s.brush_triangles, (unsigned long long)s.mesh_triangles,
                       (unsigned long long)s.convex_triangles, (unsigned long long)s.bvh_nodes,
                       double(s.bytes) / (1024.0 * 1024.0));
-        *summary = line;
+        *summary = std::string(line) + "; path " + cache_status;
+        if (!cook_file.empty()) *summary += "; cook byte-identity PASS " + cook_file;
     }
     return true;
 }

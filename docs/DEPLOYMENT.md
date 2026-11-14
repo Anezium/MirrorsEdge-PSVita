@@ -214,3 +214,17 @@ tool, and this document makes no hardware claim. The app launch/receiver/
 restore path is separate. Existing `docs/VITA_BUILD.md` still describes the
 older copy-only stage script; this document supersedes its staging section for
 data completeness.
+
+## Optional cooked collision
+
+`stage --collision /absolute/amr-data/collision/world.acc` includes an ACC1 file
+as role `collision.cooked`, destination `data/amr/collision/world.acc`. With no
+argument, staging discovers `assets-root/collision/world.acc` when present;
+absence keeps builder compatibility. An explicitly requested invalid cache is
+a staging error. The manifest records format/revision/source hashes and the
+file's SHA256. Independent preflight validates the ACC1 content hash and every
+source package/config hash against the actual staged files. The deployment
+plan includes the collision directory, upload batch and readback sample.
+The runtime still validates its full key and falls back if its revision,
+loaded package order or placed inputs differ. A ready host pack establishes
+no remote state and performs no upload. Re-cook after core changes.

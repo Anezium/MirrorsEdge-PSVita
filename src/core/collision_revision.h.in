@@ -1,0 +1,2 @@
+#pragma once
+#define AMR_COLLISION_REVISION "@AMR_COLLISION_REVISION@"

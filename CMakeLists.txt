@@ -37,6 +37,8 @@ set(AMR_CORE_SOURCES
   src/core/detmath.cpp
   src/core/movement.cpp
   src/core/collision.cpp
+  src/core/collision_cook.cpp
+  src/core/cache_hash.cpp
   src/core/actor_collision.cpp
   src/core/world.cpp
   src/core/kismet.cpp
@@ -59,8 +61,21 @@ set(AMR_CORE_SOURCES
   src/core/natives_gfx.cpp
 )
 
+# Cache ABI/converter revision is identical in host and cross builds, and is
+# invalidated by changes to any core input (including geometry/instance math).
+file(GLOB AMR_CACHE_INPUTS CONFIGURE_DEPENDS "src/core/*.cpp" "src/core/*.h")
+set(AMR_CACHE_REVISION_INPUT "")
+foreach(input IN LISTS AMR_CACHE_INPUTS)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")
+  file(SHA256 "${input}" digest)
+  string(APPEND AMR_CACHE_REVISION_INPUT "${digest}")
+endforeach()
+string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
+configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
+
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_include_directories(amr_core PUBLIC src)
+target_include_directories(amr_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(NOT MSVC)
   target_compile_options(amr_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
   if(AMR_DET_BASELINE)
@@ -185,6 +200,7 @@ else()
     tests/unit/test_w1_natives.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_collision_cook.cpp)
   if(AMR_DET_BASELINE)
     target_compile_definitions(amr_unit_tests PRIVATE AMR_DETMATH_STDLIB)
   endif()

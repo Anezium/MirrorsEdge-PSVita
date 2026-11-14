@@ -133,6 +133,11 @@ struct ScenarioOptions {
     // Fill stats.memory_after_startup/memory_end with the resident-byte report
     // (packages, objects, property values, bytecode, name/path tables, collision).
     bool memory_report = false;
+    // Empty cache path -> <data>/collision/world.acc. Host cooking uses the
+    // exact startup pipeline, saves the file and verifies all relocated bytes.
+    std::string collision_cache_file;
+    std::string collision_cook_file;
+    bool collision_cache_disabled = false;
     // Keep loading after a package fails (the Vita app reports every failure);
     // the host probe stops at the first one.
     bool continue_on_package_error = false;

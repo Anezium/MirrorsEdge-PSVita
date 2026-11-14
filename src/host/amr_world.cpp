@@ -224,6 +224,11 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
         else if (!std::strcmp(argv[i], "--memory")) memory = true;
+        else if (!std::strcmp(argv[i], "--collision-cache") && i + 1 < argc)
+            opt.collision_cache_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--cook-collision") && i + 1 < argc)
+            opt.collision_cook_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--no-collision-cache")) opt.collision_cache_disabled = true;
         else if (!std::strcmp(argv[i], "--profile")) profile = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);

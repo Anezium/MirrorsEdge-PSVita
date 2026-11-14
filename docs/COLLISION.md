@@ -345,3 +345,73 @@ falls (physics 2), lands once on the streamed floor at `(37120.46, 1985.48,
 * `sweep_cylinder` is an axis-aligned box extent, the primitive the query
   implements; the box is inscribed in the cylinder as stated above.
 
+
+## Offline final-world cache (ACC1)
+
+`amr_world` is also the collision cooker. It uses the real config, instantiation,
+checkpoint/eager streaming order and both original finalizations, then writes and
+reloads the final arrays and checks every byte before reporting cook success:
+
+```
+mkdir -p /absolute/amr-data/collision
+build/host/amr_world /absolute/amr-data/packages --ticks 0 --start checkpoint \
+  --cook-collision /absolute/amr-data/collision/world.acc
+build/host/amr_world /absolute/amr-data/packages --ticks 900 --start checkpoint
+```
+
+The runtime probes `<data>/collision/world.acc`; `--collision-cache FILE` overrides
+it on the host and `--no-collision-cache` forces the original builder. An absent,
+truncated, corrupt, wrong-version or stale file logs `path build fallback (...)`.
+A successful load logs `path cooked ...`, performs no mesh parsing, vertex
+hashing or BVH finalization, and preserves live collision eligibility queries.
+Cooking does not change instantiation or save any game data in the repository.
+
+ACC1 v1 is little-endian, IEEE float32, pointer-free, limited to INT32_MAX bytes.
+The 144-byte header contains magic/version/header/total/key sizes; vertex,
+triangle, group and node counts; note size; six bounds float bits; sixteen
+semantic counters; a 64-bit content hash and eight reserved bytes. The hash
+covers the header except its own eight bytes and every following byte.
+Sections follow contiguously: key (padded to four bytes), 12-byte vertices,
+16-byte triangles, 4-byte triangle-order entries, 32-byte BVH nodes, 20-byte
+relocatable groups, length-prefixed notes. Groups hold two package-ordinal /
+export-index pairs (UINT32_MAX/0 means null) and source/extent flag bits.
+Object pointers and cached Property pointers are reconstructed, never serialized.
+The final arrays are read directly into exact-sized vectors with sequential
+fread calls; no whole-file scratch copy or build intermediates are retained.
+This layout also permits mapping the immutable arrays in a future storage layer.
+
+The key includes the SHA256 revision of all core source/header contents,
+ordered level and loaded-package lists, actual full source-file sizes and
+64-bit content hashes, config size/hash and a snapshot of placed transforms,
+mesh/brush/component references and extent flags. The content hash is two
+XXH32 lanes (seeds 0 and 0x9e3779b1), using only 32-bit arithmetic. It is a
+non-cryptographic cache identity, not an authenticity check; pack integrity
+continues to use SHA256. Files are hashed afresh, not trusted by mtime or name.
+A core edit causes CMake to regenerate the revision; host and Vita builds from
+the same core produce the same revision. Package order changes safely miss.
+A file cooked for checkpoint startup cannot serve eager PlayerStart or another
+level set. An unmatched file is never rewritten automatically by the runtime.
+
+`CollisionGeometry::byte_identical` compares the vertex/triangle/order/BVH
+arrays and bounds byte for byte; every relocated group pointer, Property
+pointer, source and block flag; semantic counters and notes. Group padding is
+not data. Tests exercise relocation into a distinct linker, signed-zero
+roundtrip, source/config/order mismatch, corrupt/truncated files and invalid
+triangle/BVH references. Real-data cooking invokes this same proof on the
+complete level set before success. `AMR_BITDUMP=1` supplies the gameplay check.
+
+The cached world subsumes `collision.cpp`'s MeshData parsing, including kDOP,
+LOD positions and BodySetup primitives (404 L1 startup parses). Render VSC
+conversion and Alice/animation preloading are different pipelines and remain
+unchanged. A future instance cache must relocate object/class/name/property
+references and preserve CDO -> config -> archetype -> level ordering, deep
+array/string copies and transient live state; raw property-memory dumps are
+not portable between the 64-bit host and 32-bit Vita.
+
+Full source validation reads additional bytes: L1 checkpoint currently hashes
+208,915,841 package bytes plus config before reading the ~35 MiB cache. Host
+load time is not a prediction of Vita storage throughput. The CPU build work
+and its temporary allocations disappear, but a few-second hardware collision
+phase is not established without a sequential I/O measurement. W1 eager's
+~361 MiB cache alone exceeds the current 256 MiB heap; it still needs bounded
+streaming/content selection. No hardware action is part of cooking.
