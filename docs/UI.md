@@ -413,7 +413,10 @@ linked packages), keeps one `GfxMovieState` per movie, records
 contract values above. It logs nothing per call and draws nothing.
 
 `src/core/scenario.cpp` registers it after the engine and animation natives (one
-line), so `amr_world` and `amr_ui` use it. `amr_world ../amr-data/packages --ticks
+line), so `amr_world` and `amr_ui` use it. That line and the `CMakeLists.txt`
+entries for `natives_gfx.cpp`, `amr_ui` and `test_gfx.cpp` are in the working tree
+but uncommitted: the CMake file also holds another agent's uncommitted lines, so the
+shared-file rule leaves both files for the owning agent to commit. `amr_world ../amr-data/packages --ticks
 900`: 527 actors, 0 script error groups, 3784 steps/tick, 0.188 ms/tick (host);
 `--route chapter1_first_event` is 3808 steps/tick, 0.187 ms/tick.
 
