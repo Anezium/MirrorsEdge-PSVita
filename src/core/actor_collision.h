@@ -1,0 +1,95 @@
+// Actor-to-actor collision: the primitives, the touch/volume pass and the
+// actor part of the trace natives.
+//
+// UE3 keeps a collision hash of every actor with bCollideActors. Moving actors
+// query it, get overlapping actors, run Touch/UnTouch and, when a blocking
+// actor stops the move, Bump/EncroachingOn. Volumes are acted on by the same
+// pass: Volume.Encompasses decides ActorEnteredVolume/ActorLeavingVolume and
+// PhysicsVolume changes. The engine order this file follows:
+//   1. a moved pawn is tested against every actor whose cylinder or box
+//      overlaps its own;
+//   2. a new pair writes both Touching arrays, sends Touch and checks the
+//      SeqEvent_Touch events attached to either actor (Touched output);
+//   3. a pair that separated sends UnTouch and the UnTouched output;
+//   4. each pawn's volume set is updated; entering/leaving fires the volume's
+//      ActorEnteredVolume/ActorLeavingVolume and PhysicsVolumeChange.
+// Placed StaticMeshComponent actors are already in the level collision world,
+// so they are not repeated here; spawned or moved actors need a cylinder or
+// box component to take part. docs/ENGINE_NATIVES.md has the names and the
+// divergences.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "collision.h"
+#include "vm.h"
+
+namespace amr {
+
+class World;
+class Object;
+class Linker;
+
+// The collision primitive of one actor, read from its CollisionComponent.
+//   Cylinder: CollisionRadius / CollisionHeight (the height is the half
+//             height, as Engine.CylinderComponent stores it).
+//   Box:      BoxExtent, read from an Engine.BoxComponent.
+//   Bounds:   the FBoxSphereBounds of a brush Model (TriggerVolume,
+//             PhysicsVolume); the actor transform makes it an oriented box.
+// The cylinder is treated as its axis-aligned box (radius, radius, half
+// height) by the narrow phase, the same approximation the pawn uses.
+struct ActorShape {
+    enum class Kind : uint8_t { None, Cylinder, Box, Bounds };
+    Kind kind = Kind::None;
+    Vec3 location{0.f, 0.f, 0.f};
+    Vec3 half_extent{0.f, 0.f, 0.f};  // Cylinder/Box/Bounds, world axes
+    Object* component = nullptr;
+    bool blocks = false;  // bBlockActors
+    bool valid() const { return kind != Kind::None; }
+};
+
+// Reads the shape of `actor`; `None` when it has no supported primitive.
+ActorShape actor_shape(World& world, Object* actor);
+// Axis-aligned overlap of two shapes (the narrow phase of the touch pass).
+bool shapes_overlap(const ActorShape& a, const ActorShape& b);
+const char* actor_shape_kind_name(ActorShape::Kind kind);
+
+// Forgets the runtime touch/volume state (a new world or a test).
+void actor_collision_reset();
+// Binds the engine classes the pass tests (Volume, PhysicsVolume,
+// TriggerVolume) from the run's linker. install_level_collision calls it; a
+// test that builds a synthetic world calls it directly.
+void actor_collision_bind(Linker& linker);
+
+// One touch/volume pass for a pawn that moved this tick. Writes Touching,
+// sends Touch/UnTouch, ActorEnteredVolume/ActorLeavingVolume,
+// PhysicsVolumeChange and checks the actors' SeqEvent_Touch events.
+void tick_actor_collision(World& world, Object* pawn);
+
+// The blocking-actor sweep of the pawn movement: cylinders/boxes with
+// Bump and EncroachingOn/EncroachedBy. Returns true when an actor limits the
+// move; `hit` carries the actor and a synthetic contact normal. Static mesh
+// actors are excluded because the level collision world already holds them.
+bool actor_blocking_sweep(World& world, Object* self, const Vec3& start, const Vec3& end,
+                          float radius, float half_height, CollisionHit* hit);
+
+// Actor hits along a segment, nearest first. `extent` is the swept box half
+// size; `only_blocking` limits the test to bBlockActors actors (the pawn move),
+// otherwise every actor with bCollideActors is a candidate (Actor.Trace's
+// bTraceActors and TraceActors). World-geometry actors are skipped: the level
+// trace already reports them.
+std::vector<CollisionHit> actor_trace_hits(World& world, Object* self, const Vec3& start,
+                                           const Vec3& end, const Vec3& extent,
+                                           bool only_blocking);
+// The nearest actor hit, or false.
+bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
+                 const Vec3& extent, bool only_blocking, CollisionHit* hit);
+
+// Volume.Encompasses (SUB_826AE0F8): true when the actor's cylinder is inside
+// the volume's oriented brush bounds. The cooked FBoxSphereBounds of the brush
+// Model is the exact volume for the convex brushes this level uses; a
+// non-convex brush is approximated by that box.
+bool volume_encompasses(World& world, Object* volume, Object* actor);
+
+}  // namespace amr

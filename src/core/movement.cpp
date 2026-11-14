@@ -13,6 +13,7 @@
 #include "names.h"
 #include "props.h"
 #include "world.h"
+#include "actor_collision.h"
 
 namespace amr {
 namespace {
@@ -154,13 +155,6 @@ Vec3 box_contact(const SweepHit& hit, float half_height) {
     return Vec3{hit.location.x, hit.location.y, hit.location.z - half_height};
 }
 
-// True when the hit actor is a pawn-like actor (it carries Pawn's GroundSpeed);
-// the only blocking actor in this level is world geometry, so this guards the
-// Bump path without needing the class graph here.
-bool is_pawn_like(World& w, Object* o) {
-    return o && o->props && w.prop_of(o, "GroundSpeed") != nullptr;
-}
-
 void report_wall(World& w, Object* pawn, const SweepHit& hit) {
     w.event_parms(
         pawn, "HitWall",
@@ -173,10 +167,10 @@ void report_wall(World& w, Object* pawn, const SweepHit& hit) {
 
 void report_bump(World& w, Object* pawn, Object* other, Object* other_component,
                  const Vec3& normal) {
-    // Only a blocking pawn is bumped; world geometry (brush, mesh, BSP) goes
-    // through HitWall, as AActor::physWalking does. This level has no other
-    // blocking actors, so Bump is here for the script's benefit and tests.
-    if (!other || !is_pawn_like(w, other)) return;
+    // The engine sends Bump instead of HitWall when the blocker is an actor
+    // with a collision primitive (another pawn, a movable prop). The level's
+    // BSP, brushes and placed meshes go through HitWall.
+    if (!other) return;
     w.event_parms(pawn, "Bump", [&](Function* fn, uint8_t* p) {
         fill_object_parm(fn, p, "Other", other);
         fill_object_parm(fn, p, "OtherComp", other_component);
@@ -240,7 +234,17 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
     for (int iteration = 0; iteration < 3; ++iteration) {
         if (vlen(delta) < 1e-4f) return out;
         SweepHit hit;
-        if (!trace(cw, *loc, vadd(*loc, delta), s, &hit)) {
+        bool blocked = trace(cw, *loc, vadd(*loc, delta), s, &hit);
+        // A blocking actor (pawn, movable prop) is part of the move as well;
+        // the level collision world holds the placed geometry.
+        SweepHit actor_hit;
+        if (actor_blocking_sweep(w, pawn, *loc, vadd(*loc, delta), s.radius, s.half_height,
+                                 &actor_hit) &&
+            (!blocked || actor_hit.time <= hit.time)) {
+            hit = actor_hit;
+            blocked = true;
+        }
+        if (!blocked) {
             *loc = vadd(*loc, delta);
             return out;
         }
@@ -392,10 +396,14 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         info->wall_hit_total += slide.walls;
         info->last_wall_normal = slide.wall.normal;
         info->last_wall_actor = slide.wall.actor;
-        report_wall(w, pawn, slide.wall);
-        if (slide.wall.actor) report_bump(w, pawn, slide.wall.actor, slide.wall.component,
-                                          slide.wall.normal);
-        // The script may leave the walking state from HitWall.
+        // A blocking actor (another pawn, a movable cylinder) is bumped; the
+        // level's BSP, brushes and placed meshes are walls.
+        if (slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) {
+            report_bump(w, pawn, slide.wall.actor, slide.wall.component, slide.wall.normal);
+        } else {
+            report_wall(w, pawn, slide.wall);
+        }
+        // The script may leave the walking state from HitWall or Bump.
         if (w.get_byte(pawn, "Physics") != PHYS_Walking) {
             w.set_vec(pawn, "Velocity", vel);
             w.set_vec(pawn, "Location", loc);
@@ -463,9 +471,10 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         info->wall_hit_total += slide.walls;
         info->last_wall_normal = slide.wall.normal;
         info->last_wall_actor = slide.wall.actor;
-        report_wall(w, pawn, slide.wall);
-        if (slide.wall.actor)
+        if (slide.wall.actor && slide.wall.source == CollisionSource::Synthetic)
             report_bump(w, pawn, slide.wall.actor, slide.wall.component, slide.wall.normal);
+        else
+            report_wall(w, pawn, slide.wall);
     }
 
     SweepHit floor;
@@ -545,6 +554,8 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
     }
     std::unique_ptr<GeometryCollisionWorld> world(new GeometryCollisionWorld());
     std::string err;
+    actor_collision_reset();
+    actor_collision_bind(lk);
     if (!world->geometry.build(lk, levels, &err)) {
         if (error) *error = err.empty() ? "collision build failed" : err;
         return false;
@@ -595,6 +606,7 @@ void uninstall_level_collision() {
     g_move_world.reset();
     g_level_names.clear();
     g_startup_levels.clear();
+    actor_collision_reset();
 }
 
 void tick_desired_rotation(World& w, Object* pawn, float dt) {
@@ -632,6 +644,7 @@ float tick_pawn(World& w, Object* pawn, float dt) {
         moved = phys_walking(w, pawn, dt, shape, &info);
     }
     tick_desired_rotation(w, pawn, dt);
+    tick_actor_collision(w, pawn);
     return moved;
 }
 

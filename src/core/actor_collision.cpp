@@ -1,0 +1,604 @@
+// Actor-to-actor collision: primitives, touch/volume pass and actor traces
+// (actor_collision.h). The engine names this file follows are in
+// docs/ENGINE_NATIVES.md: AActor::Touch/UnTouch/PostTouch/Bump,
+// AActor::EncroachingOn/EncroachedBy, AActor::TouchingActors, Volume.Encompasses,
+// ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange,
+// SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
+#include "actor_collision.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "kismet.h"
+#include "linker.h"
+#include "names.h"
+#include "package.h"
+#include "props.h"
+#include "stream.h"
+#include "world.h"
+
+namespace amr {
+namespace {
+
+constexpr float kTiny = 1e-4f;
+
+float vlen(const Vec3& v) { return std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
+Vec3 vsub(const Vec3& a, const Vec3& b) { return Vec3{a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 vadd(const Vec3& a, const Vec3& b) { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 vmul(const Vec3& a, float s) { return Vec3{a.x * s, a.y * s, a.z * s}; }
+
+Property* own_prop(Object* o, const char* name) {
+    return o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+}
+
+float float_prop(Object* o, const char* name, float def) {
+    Property* p = own_prop(o, name);
+    float v = def;
+    if (p && p->pk == PropKind::Float && o->props && p->size() >= 4)
+        std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+Object* object_prop(Object* o, const char* name) {
+    Property* p = own_prop(o, name);
+    Object* v = nullptr;
+    if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
+        std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+
+bool has_class(Object* o, Class* c) {
+    if (!o || !o->cls || !c) return false;
+    for (Class* k = o->cls; k; k = k->super_class())
+        if (k == c) return true;
+    return false;
+}
+
+bool class_contains(Object* o, const char* text) {
+    if (!o || !o->cls) return false;
+    return o->cls->path().find(text) != std::string::npos;
+}
+
+// ---------------------------------------------------------------------------
+// Model bounds: the FBoxSphereBounds at the start of a UModel's native tail.
+// Layout per docs/COLLISION.md: an instance body has [template record]
+// [NetIndex][tag list] and then the 28-byte bounds (origin, extent, radius).
+// ---------------------------------------------------------------------------
+bool finite3(const Vec3& v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
+}
+
+struct ModelBounds {
+    bool ok = false;
+    Vec3 origin{0.f, 0.f, 0.f};
+    Vec3 extent{0.f, 0.f, 0.f};
+    float radius = 0.f;
+};
+
+ModelBounds model_bounds(Object* model) {
+    ModelBounds out;
+    if (!model || !model->package || model->export_index < 0) return out;
+    Package& pkg = *model->package;
+    Reader r = pkg.export_reader(size_t(model->export_index));
+    if (!r.ok() || r.size() < 28) return out;
+    std::vector<uint8_t> owned;
+    const uint8_t* data = r.data();
+    size_t size = r.size();
+    if (r.loaded() < r.size()) {
+        owned.resize(r.size());
+        const auto& ex = pkg.exports()[size_t(model->export_index)];
+        if (!pkg.read_range(uint64_t(ex.serial_offset), owned.data(), owned.size())) return out;
+        data = owned.data();
+        size = owned.size();
+    }
+    // The subobject template record shifts the NetIndex/tag list; try the
+    // aligned candidates the instance layer accepts (4/8/12/16/20/24 bytes)
+    // and keep the first whose tag list terminates in a plausible bounds.
+    for (size_t base : {size_t(0), size_t(4), size_t(8), size_t(12), size_t(16), size_t(20),
+                        size_t(24)}) {
+        Reader t(data, size, true);
+        if (base + 4 > size) continue;
+        t.seek(base + 4);  // NetIndex (4) then the tag list
+        size_t end = 0;
+        bool terminated = false;
+        for (int guard = 0; guard < 512; ++guard) {
+            const Name n = pkg.read_name(t);
+            if (!t.ok()) break;
+            if (n.none() && n.number == 0) {
+                end = t.pos();
+                terminated = true;
+                break;
+            }
+            const Name type = pkg.read_name(t);
+            if (!t.ok()) break;
+            const int32_t tsize = t.i32();
+            t.i32();  // array index
+            if (!t.ok() || tsize < 0) break;
+            const std::string tn = names().str(type);
+            if (tn == "StructProperty") pkg.read_name(t);
+            else if (tn == "BoolProperty") t.u8();
+            else if (tn == "ByteProperty") pkg.read_name(t);
+            if (!t.ok() || size_t(tsize) > t.remaining()) break;
+            t.skip(size_t(tsize));
+        }
+        if (!terminated || end + 28 > size) continue;
+        Reader b(data, size, true);
+        b.seek(end);
+        Vec3 origin{b.f32(), b.f32(), b.f32()};
+        Vec3 extent{b.f32(), b.f32(), b.f32()};
+        const float radius = b.f32();
+        if (!b.ok() || !finite3(origin) || !finite3(extent)) continue;
+        if (!std::isfinite(radius) || radius <= 0.01f || radius > 1e7f) continue;
+        const float longest = std::max(std::fabs(extent.x), std::max(std::fabs(extent.y), std::fabs(extent.z)));
+        if (radius + 1.f < longest) continue;
+        out.ok = true;
+        out.origin = origin;
+        out.extent = extent;
+        out.radius = radius;
+        return out;
+    }
+    return out;
+}
+
+// The world-space AABB of a model's bounds under the owning actor transform.
+bool bounds_shape(Object* actor, Object* model, ActorShape* out) {
+    const ModelBounds mb = model_bounds(model);
+    if (!mb.ok) return false;
+    float m[16];
+    float scale[3];
+    collision_actor_transform(actor, m, scale);
+    const Vec3 loc = actor ? Vec3{0.f, 0.f, 0.f} : Vec3{0.f, 0.f, 0.f};
+    (void)loc;
+    const float px = mb.origin.x * scale[0];
+    const float py = mb.origin.y * scale[1];
+    const float pz = mb.origin.z * scale[2];
+    const Vec3 world_center{px * m[0] + py * m[4] + pz * m[8] + m[12],
+                            px * m[1] + py * m[5] + pz * m[9] + m[13],
+                            px * m[2] + py * m[6] + pz * m[10] + m[14]};
+    const float ex = std::max(std::fabs(mb.extent.x), 0.5f) * std::fabs(scale[0]);
+    const float ey = std::max(std::fabs(mb.extent.y), 0.5f) * std::fabs(scale[1]);
+    const float ez = std::max(std::fabs(mb.extent.z), 0.5f) * std::fabs(scale[2]);
+    out->kind = ActorShape::Kind::Bounds;
+    out->location = world_center;
+    out->half_extent = Vec3{std::fabs(m[0]) * ex + std::fabs(m[4]) * ey + std::fabs(m[8]) * ez,
+                            std::fabs(m[1]) * ex + std::fabs(m[5]) * ey + std::fabs(m[9]) * ez,
+                            std::fabs(m[2]) * ex + std::fabs(m[6]) * ey + std::fabs(m[10]) * ez};
+    if (out->half_extent.x < 1.f && out->half_extent.y < 1.f && out->half_extent.z < 1.f) {
+        out->half_extent = Vec3{mb.radius, mb.radius, mb.radius};
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Runtime state
+// ---------------------------------------------------------------------------
+std::map<Object*, std::set<Object*>> g_touching;  // pawn -> actors it touches
+std::map<Object*, std::set<Object*>> g_volumes;   // pawn -> volumes it is inside
+Class* g_volume_class = nullptr;
+Class* g_physics_volume_class = nullptr;
+Class* g_trigger_volume_class = nullptr;
+
+void touching_add(Object* a, Object* b) {
+    if (!a || !b || !a->props) return;
+    Property* p = own_prop(a, "Touching");
+    if (!p || p->pk != PropKind::Array) return;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(a->props + p->offset);
+    if (!inner || es <= 0) return;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        Object* v = nullptr;
+        if (arr->data) std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es),
+                                   sizeof v);
+        if (v == b) return;
+    }
+    array_resize(*arr, arr->num + 1, es);
+    std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * size_t(es), &b,
+                sizeof b);
+}
+
+void touching_remove(Object* a, Object* b) {
+    if (!a || !b || !a->props) return;
+    Property* p = own_prop(a, "Touching");
+    if (!p || p->pk != PropKind::Array) return;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(a->props + p->offset);
+    if (!inner || es <= 0 || !arr->data) return;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        Object* v = nullptr;
+        std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof v);
+        if (v != b) continue;
+        const int32_t left = arr->num - i - 1;
+        if (left > 0)
+            std::memmove(static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es),
+                         static_cast<uint8_t*>(arr->data) + size_t(i + 1) * size_t(es),
+                         size_t(left) * size_t(es));
+        array_resize(*arr, arr->num - 1, es);
+        return;
+    }
+}
+
+void fill_object(Function* fn, uint8_t* parms, const char* name, Object* value) {
+    Property* p = fn->find_prop(names().make(name));
+    if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component))
+        std::memcpy(parms + p->offset, &value, sizeof value);
+}
+
+void fill_vec(Function* fn, uint8_t* parms, const char* name, const Vec3& value) {
+    Property* p = fn->find_prop(names().make(name));
+    if (p && p->pk == PropKind::Struct && p->size() >= 12)
+        std::memcpy(parms + p->offset, &value, 12);
+}
+
+void send_touch(World& w, Object* actor, Object* other, const Vec3& normal, const char* event_name) {
+    if (!actor) return;
+    w.event_parms(actor, event_name, [&](Function* fn, uint8_t* p) {
+        fill_object(fn, p, "Other", other);
+        fill_object(fn, p, "OtherComp", other ? object_prop(other, "CollisionComponent") : nullptr);
+        fill_vec(fn, p, "HitLocation", other ? w.get_vec(other, "Location") : Vec3{});
+        fill_vec(fn, p, "HitNormal", normal);
+    });
+}
+
+Vec3 contact_normal(const ActorShape& a, const ActorShape& b) {
+    // Direction from `a` to `b` on the plane of strongest overlap.
+    const Vec3 d = vsub(b.location, a.location);
+    const float ax = std::fabs(d.x), ay = std::fabs(d.y), az = std::fabs(d.z);
+    if (ax >= ay && ax >= az) return Vec3{d.x < 0 ? -1.f : 1.f, 0.f, 0.f};
+    if (ay >= az) return Vec3{0.f, d.y < 0 ? -1.f : 1.f, 0.f};
+    return Vec3{0.f, 0.f, d.z < 0 ? -1.f : 1.f};
+}
+
+void notify_kismet(Object* originator, Object* instigator, bool begin) {
+    if (Kismet* k = kismet_instance()) k->notify_touch(originator, instigator, begin);
+}
+
+void touch_begin(World& w, Object* pawn, Object* other, const ActorShape& ps,
+                 const ActorShape& os) {
+    g_touching[pawn].insert(other);
+    touching_add(pawn, other);
+    touching_add(other, pawn);
+    const Vec3 n = contact_normal(ps, os);
+    // The engine sends Touch to the touched actor first, then to the mover.
+    send_touch(w, other, pawn, vmul(n, -1.f), "Touch");
+    send_touch(w, pawn, other, n, "Touch");
+    send_touch(w, other, pawn, vmul(n, -1.f), "PostTouch");
+    notify_kismet(other, pawn, true);
+    notify_kismet(pawn, other, true);
+}
+
+void touch_end(World& w, Object* pawn, Object* other, const ActorShape& ps,
+               const ActorShape& os) {
+    g_touching[pawn].erase(other);
+    touching_remove(pawn, other);
+    touching_remove(other, pawn);
+    const Vec3 n = contact_normal(ps, os);
+    send_touch(w, other, pawn, vmul(n, -1.f), "UnTouch");
+    send_touch(w, pawn, other, n, "UnTouch");
+    notify_kismet(other, pawn, false);
+    notify_kismet(pawn, other, false);
+}
+
+bool is_level_streaming_volume(Object* o) {
+    return class_contains(o, "LevelStreamingVolume");
+}
+
+bool is_volume(Object* o) { return has_class(o, g_volume_class); }
+
+// True when the actor's primitive is already in the level collision world: a
+// placed StaticMeshComponent or a world-geometry brush. Those are reported by
+// the world trace/sweep, not by the actor pass.
+bool in_world_geometry(Object* o) {
+    if (!o) return true;
+    if (o->cls && o->cls->find_prop(names().make("bWorldGeometry"))) {
+        Property* p = o->cls->find_prop(names().make("bWorldGeometry"));
+        if (p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset))
+            return true;
+    }
+    Object* comp = object_prop(o, "CollisionComponent");
+    if (comp && class_contains(comp, "StaticMeshComponent")) return true;
+    if (comp && class_contains(comp, "BrushComponent")) return true;
+    return false;
+}
+
+// Segment vs axis-aligned box (slab test). `t` is the entry fraction and
+// `normal` the face the segment enters through.
+bool segment_box(const Vec3& start, const Vec3& end, const Vec3& center, const Vec3& half,
+                 float* t, Vec3* normal) {
+    const Vec3 d = vsub(end, start);
+    float tmin = 0.f, tmax = 1.f;
+    int axis = -1;
+    float sign = 0.f;
+    const float s[3] = {start.x, start.y, start.z};
+    const float dir[3] = {d.x, d.y, d.z};
+    const float c[3] = {center.x, center.y, center.z};
+    const float h[3] = {std::fabs(half.x), std::fabs(half.y), std::fabs(half.z)};
+    for (int i = 0; i < 3; ++i) {
+        if (std::fabs(dir[i]) < 1e-8f) {
+            if (s[i] < c[i] - h[i] || s[i] > c[i] + h[i]) return false;
+            continue;
+        }
+        float t1 = (c[i] - h[i] - s[i]) / dir[i];
+        float t2 = (c[i] + h[i] - s[i]) / dir[i];
+        float sg = -1.f;
+        if (t1 > t2) {
+            std::swap(t1, t2);
+            sg = 1.f;
+        }
+        if (t1 > tmin) {
+            tmin = t1;
+            axis = i;
+            sign = sg;
+        }
+        if (t2 < tmax) tmax = t2;
+        if (tmin > tmax) return false;
+    }
+    if (tmin > 1.f || tmax < 0.f) return false;
+    if (t) *t = tmin;
+    if (normal) {
+        Vec3 n{0.f, 0.f, 0.f};
+        if (axis == 0) n.x = sign;
+        else if (axis == 1) n.y = sign;
+        else if (axis == 2) n.z = sign;
+        else if (tmin <= 0.f) n = Vec3{0.f, 0.f, 0.f};
+        *normal = n;
+    }
+    return true;
+}
+
+struct ActorHit {
+    CollisionHit hit;
+};
+
+bool shape_sweep(const ActorShape& shape, const Vec3& start, const Vec3& end,
+                 const Vec3& extent, CollisionHit* out) {
+    if (!shape.valid()) return false;
+    const Vec3 half = vadd(shape.half_extent, extent);
+    float t = 0.f;
+    Vec3 n{0.f, 0.f, 0.f};
+    if (!segment_box(start, end, shape.location, half, &t, &n)) return false;
+    if (out) {
+        out->hit = true;
+        out->time = t;
+        out->location = vadd(start, vmul(vsub(end, start), t));
+        out->normal = n;
+        out->actor = shape.component ? nullptr : nullptr;  // filled by the caller
+        out->component = shape.component;
+        out->source = CollisionSource::Synthetic;
+    }
+    return true;
+}
+
+}  // namespace
+
+const char* actor_shape_kind_name(ActorShape::Kind kind) {
+    switch (kind) {
+    case ActorShape::Kind::Cylinder: return "cylinder";
+    case ActorShape::Kind::Box: return "box";
+    case ActorShape::Kind::Bounds: return "bounds";
+    default: return "none";
+    }
+}
+
+ActorShape actor_shape(World& w, Object* actor) {
+    ActorShape s;
+    if (!actor || !actor->props || !actor->cls) return s;
+    s.location = w.get_vec(actor, "Location");
+    s.blocks = w.get_bool(actor, "bBlockActors");
+    Object* comp = object_prop(actor, "CollisionComponent");
+    if (!comp) comp = object_prop(actor, "CollisionCylinder");
+    if (!comp) comp = object_prop(actor, "CylinderComponent");
+    if (comp && comp->cls) {
+        s.component = comp;
+        const std::string cls = comp->cls->path();
+        if (cls.find("CylinderComponent") != std::string::npos) {
+            const float r = float_prop(comp, "CollisionRadius", 0.f);
+            const float h = float_prop(comp, "CollisionHeight", 0.f);
+            if (r > 0.01f && h > 0.01f) {
+                s.kind = ActorShape::Kind::Cylinder;
+                s.half_extent = Vec3{r, r, h};
+                return s;
+            }
+        } else if (cls.find("BoxComponent") != std::string::npos) {
+            Property* p = own_prop(comp, "BoxExtent");
+            if (p && p->pk == PropKind::Struct && p->size() >= 12 && comp->props) {
+                Vec3 e{};
+                std::memcpy(&e, comp->props + p->offset, 12);
+                if (e.x > 0.01f && e.y > 0.01f && e.z > 0.01f) {
+                    s.kind = ActorShape::Kind::Box;
+                    s.half_extent = e;
+                    return s;
+                }
+            }
+        } else if (cls.find("BrushComponent") != std::string::npos) {
+            Object* model = object_prop(comp, "Brush");
+            if (model && bounds_shape(actor, model, &s)) return s;
+        }
+    }
+    // Some actors store the cylinder size on the actor itself.
+    const float r = float_prop(actor, "CollisionRadius", 0.f);
+    const float h = float_prop(actor, "CollisionHeight", 0.f);
+    if (r > 0.01f && h > 0.01f) {
+        s.kind = ActorShape::Kind::Cylinder;
+        s.half_extent = Vec3{r, r, h};
+        return s;
+    }
+    // A volume with a brush but no BrushComponent link still has its Model.
+    Object* model = object_prop(actor, "Brush");
+    if (model && bounds_shape(actor, model, &s)) return s;
+    return s;
+}
+
+bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
+    if (!a.valid() || !b.valid()) return false;
+    return std::fabs(a.location.x - b.location.x) <= a.half_extent.x + b.half_extent.x &&
+           std::fabs(a.location.y - b.location.y) <= a.half_extent.y + b.half_extent.y &&
+           std::fabs(a.location.z - b.location.z) <= a.half_extent.z + b.half_extent.z;
+}
+
+void actor_collision_reset() {
+    g_touching.clear();
+    g_volumes.clear();
+    g_volume_class = nullptr;
+    g_physics_volume_class = nullptr;
+    g_trigger_volume_class = nullptr;
+}
+
+void actor_collision_bind(Linker& linker) {
+    g_volume_class = linker.find_class("Engine.Volume");
+    g_physics_volume_class = linker.find_class("Engine.PhysicsVolume");
+    g_trigger_volume_class = linker.find_class("Engine.TriggerVolume");
+}
+
+void tick_actor_collision(World& w, Object* pawn) {
+    if (!pawn || !pawn->props || !w.is_live(pawn)) return;
+
+    const ActorShape ps = actor_shape(w, pawn);
+    if (!ps.valid()) return;
+    std::set<Object*>& touching = g_touching[pawn];
+
+    // 1. Touch pairs: every non-volume collision actor that can take part.
+    std::set<Object*> seen;
+    for (Object* other : w.actors()) {
+        if (!other || other == pawn || !other->props || !other->cls || !w.is_live(other)) continue;
+        if (is_volume(other) || is_level_streaming_volume(other)) continue;
+        if (!w.get_bool(other, "bCollideActors")) continue;
+        if (in_world_geometry(other)) continue;
+        const ActorShape os = actor_shape(w, other);
+        if (!os.valid()) continue;
+        seen.insert(other);
+        const bool overlap = shapes_overlap(ps, os);
+        if (overlap && !touching.count(other)) {
+            touch_begin(w, pawn, other, ps, os);
+        } else if (!overlap && touching.count(other)) {
+            touch_end(w, pawn, other, ps, os);
+        }
+    }
+    // Pairs that left the actor list or stopped colliding.
+    for (auto it = touching.begin(); it != touching.end();) {
+        Object* other = *it;
+        if (!seen.count(other)) {
+            const ActorShape os = actor_shape(w, other);
+            touch_end(w, pawn, other, ps, os);
+            it = touching.begin();
+            continue;
+        }
+        ++it;
+    }
+
+    // 2. Volumes: ActorEnteredVolume/ActorLeavingVolume and PhysicsVolume.
+    std::set<Object*>& inside = g_volumes[pawn];
+    std::set<Object*> now;
+    for (Object* vol : w.actors()) {
+        if (!vol || vol == pawn || !vol->props || !vol->cls || !w.is_live(vol)) continue;
+        if (!is_volume(vol) || is_level_streaming_volume(vol)) continue;
+        if (!volume_encompasses(w, vol, pawn)) continue;
+        now.insert(vol);
+        if (!inside.count(vol)) {
+            w.event_parms(vol, "ActorEnteredVolume", [&](Function* fn, uint8_t* p) {
+                fill_object(fn, p, "Other", pawn);
+            });
+            if (g_physics_volume_class && vol->is_a(g_physics_volume_class)) {
+                w.set_object(pawn, "PhysicsVolume", vol);
+                w.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
+                    fill_object(fn, p, "NewVolume", vol);
+                });
+            }
+            if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
+                touching_add(pawn, vol);
+                touching_add(vol, pawn);
+                send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "Touch");
+                notify_kismet(vol, pawn, true);
+            }
+        }
+    }
+    for (Object* vol : inside) {
+        if (now.count(vol)) continue;
+        w.event_parms(vol, "ActorLeavingVolume", [&](Function* fn, uint8_t* p) {
+            fill_object(fn, p, "Other", pawn);
+        });
+        if (g_physics_volume_class && vol->is_a(g_physics_volume_class)) {
+            w.set_object(pawn, "PhysicsVolume", nullptr);
+            w.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
+                fill_object(fn, p, "NewVolume", nullptr);
+            });
+        }
+        if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
+            touching_remove(pawn, vol);
+            touching_remove(vol, pawn);
+            send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "UnTouch");
+            notify_kismet(vol, pawn, false);
+        }
+    }
+    g_volumes[pawn] = std::move(now);
+}
+
+bool volume_encompasses(World& w, Object* volume, Object* actor) {
+    const ActorShape vs = actor_shape(w, volume);
+    const ActorShape as = actor_shape(w, actor);
+    if (!vs.valid() || !as.valid()) return false;
+    return std::fabs(vs.location.x - as.location.x) <= vs.half_extent.x + as.half_extent.x &&
+           std::fabs(vs.location.y - as.location.y) <= vs.half_extent.y + as.half_extent.y &&
+           std::fabs(vs.location.z - as.location.z) <= vs.half_extent.z + as.half_extent.z;
+}
+
+bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3& end,
+                          float radius, float half_height, CollisionHit* hit) {
+    const float r = radius * 0.70710678f;
+    const Vec3 extent{r, r, half_height};
+    bool found = false;
+    CollisionHit best;
+    for (Object* other : w.actors()) {
+        if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
+        if (!w.get_bool(other, "bBlockActors") || !w.get_bool(other, "bCollideActors")) continue;
+        if (in_world_geometry(other) || is_volume(other)) continue;
+        const ActorShape os = actor_shape(w, other);
+        if (!os.valid() || os.kind == ActorShape::Kind::Bounds) continue;
+        CollisionHit h;
+        if (!shape_sweep(os, start, end, extent, &h)) continue;
+        if (found && h.time >= best.time) continue;
+        h.actor = other;
+        best = h;
+        found = true;
+    }
+    if (found && hit) *hit = best;
+    return found;
+}
+
+std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& start,
+                                           const Vec3& end, const Vec3& extent,
+                                           bool only_blocking) {
+    std::vector<CollisionHit> out;
+    for (Object* other : w.actors()) {
+        if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
+        if (!w.get_bool(other, "bCollideActors")) continue;
+        if (only_blocking && !w.get_bool(other, "bBlockActors")) continue;
+        if (in_world_geometry(other)) continue;
+        const ActorShape os = actor_shape(w, other);
+        if (!os.valid()) continue;
+        CollisionHit h;
+        if (!shape_sweep(os, start, end, extent, &h)) continue;
+        h.actor = other;
+        out.push_back(h);
+    }
+    std::sort(out.begin(), out.end(),
+              [](const CollisionHit& a, const CollisionHit& b) { return a.time < b.time; });
+    return out;
+}
+
+bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
+                 const Vec3& extent, bool only_blocking, CollisionHit* hit) {
+    const std::vector<CollisionHit> hits = actor_trace_hits(w, self, start, end, extent, only_blocking);
+    if (hits.empty()) return false;
+    if (hit) *hit = hits.front();
+    return true;
+}
+
+}  // namespace amr

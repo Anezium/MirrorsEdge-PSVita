@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "props.h"
+#include "actor_collision.h"
 #include "movement.h"
 #include "vm.h"
 #include "world.h"
@@ -267,8 +268,8 @@ void n_SetCollision(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     w.set_bool(self, "bBlockActors", block);
     w.set_bool(self, "bIgnoreEncroachers", ignore);
     log_once(vm, "Engine.Actor.SetCollision",
-             "the collision hash and touch/encroachment checks are not simulated; bCollideActors, "
-             "bBlockActors and bIgnoreEncroachers are written");
+             "the flags are written and the touch pass reads them; encroachment checks are not "
+             "simulated");
 }
 
 // AActor::SetCollisionSize (SUB_825884C0 -> SUB_8245F9B0): writes the height
@@ -849,8 +850,9 @@ bool trace_geometry(CollisionHit* hit, const Vec3& start, const Vec3& end, const
 void log_trace_gap(Vm& vm, const char* native) {
     if (collision_world())
         log_once(vm, native,
-                 "traces hit the level's world geometry (BSP, brushes, static meshes) only; "
-                 "other actors' collision, decals and terrain are not traced");
+                 "traces hit the level's world geometry (BSP, brushes, placed meshes); Actor.Trace "
+                 "adds the actors' cylinders/boxes only when bTraceActors is set, and decals, "
+                 "terrain and complex collision are not traced");
     else
         log_once(vm, native, "no collision world is installed; every trace misses");
 }
@@ -876,11 +878,18 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     int32_t extra = vm.get_int(f);
     if (!vm.last_parm_given()) extra = 0;
     vm.finish(f);
-    (void)trace_actors;
     (void)extra;
 
     CollisionHit hit;
-    const bool found = trace_geometry(&hit, start, end, extent);
+    bool found = trace_geometry(&hit, start, end, extent);
+    if (trace_actors) {
+        CollisionHit actor_hit;
+        if (actor_trace(W(vm, f), self, start, end, extent, false, &actor_hit) &&
+            (!found || actor_hit.time <= hit.time)) {
+            hit = actor_hit;
+            found = true;
+        }
+    }
     Object* hit_actor = nullptr;
     if (found) {
         hit_actor = hit.actor;
@@ -958,6 +967,62 @@ void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (found) fill_trace_hit(info, info_prop, hit);
     log_trace_gap(vm, "Engine.Actor.TraceComponent");
     if (r) put_bool(r, found);
+}
+
+// AActor::TraceActors (SUB_826A97C0, native 309): a foreach over the actors a
+// segment hits, nearest first. Each iteration writes Actor, HitLoc and HitNorm;
+// the trace runs once, before the loop. Actor primitives are the same ones the
+// touch pass uses (cylinders/boxes/bounds); placed static meshes are reported
+// by the world trace instead.
+void n_TraceActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    World& w = W(vm, f);
+    Object* base_obj = vm.get_object(f);
+    uint8_t actor_tmp[sizeof(Object*)] = {0};
+    Property* actor_prop = nullptr;
+    uint8_t* out_actor = vm.get_ref(f, actor_tmp, &actor_prop);
+    uint8_t loc_tmp[16] = {0}, norm_tmp[16] = {0};
+    Property* loc_prop = nullptr;
+    Property* norm_prop = nullptr;
+    uint8_t* loc = vm.get_ref(f, loc_tmp, &loc_prop);
+    uint8_t* norm = vm.get_ref(f, norm_tmp, &norm_prop);
+    Vec3 end{};
+    vm.get_struct(f, &end, sizeof end);
+    Vec3 start{};
+    vm.get_struct(f, &start, sizeof start);
+    if (!vm.last_parm_given()) start = w.get_vec(self, "Location");
+    Vec3 extent{};
+    vm.get_struct(f, &extent, sizeof extent);
+    uint8_t info_tmp[64] = {0};
+    Property* info_prop = nullptr;
+    uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
+    int32_t extra = vm.get_int(f);
+    if (!vm.last_parm_given()) extra = 0;
+    vm.finish(f);
+    (void)extra;
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    const std::vector<CollisionHit> hits = actor_trace_hits(w, self, start, end, extent, false);
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        while (next < hits.size()) {
+            const CollisionHit& h = hits[next++];
+            if (base && !(h.actor && h.actor->is_a(base))) continue;
+            if (out_actor) std::memcpy(out_actor, &h.actor, sizeof h.actor);
+            const Vec3 contact{h.location.x - extent.x * h.normal.x,
+                               h.location.y - extent.y * h.normal.y,
+                               h.location.z - extent.z * h.normal.z};
+            if (loc) std::memcpy(loc, &contact, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
+            if (norm) std::memcpy(norm, &h.normal, std::min<size_t>(12, size_t(norm_prop ? norm_prop->size() : 12)));
+            if (info) {
+                for (size_t i = 0; i < size_t(info_prop ? info_prop->size() : 0); ++i) info[i] = 0;
+                fill_trace_hit(info, info_prop, h);
+            }
+            return true;
+        }
+        return false;
+    });
+    log_once(vm, "Engine.Actor.TraceActors",
+             "actor traces use the actors' cylinders/boxes; placed static mesh geometry is reported "
+             "by the world trace");
 }
 
 // AActor::MakeNoise (SUB_8258xxxx, native 512): tells the AI hearing system.
@@ -1464,18 +1529,38 @@ void n_RegisterWhenPostBeginPlay(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "checkpoint saving is not implemented; the actor is not recorded");
 }
 
-// AActor::TouchingActors (SUB_826A9578): a foreach over the actors touching
-// this one. Collision and the touch hash are not simulated, so there are none.
-void n_TouchingActors(Vm& vm, Frame& f, Object*, uint8_t*) {
-    (void)W(vm, f);
-    (void)vm.get_object(f);  // BaseClass
+// AActor::TouchingActors (SUB_826A9578): a foreach over the actors in this
+// actor's Touching array (written by the touch pass), filtered by BaseClass.
+void n_TouchingActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    World& w = W(vm, f);
+    Object* base_obj = vm.get_object(f);
     uint8_t temp[sizeof(Object*)] = {0};
     Property* out_prop = nullptr;
-    vm.get_ref(f, temp, &out_prop);
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
     vm.finish(f);
-    log_once(vm, "Engine.Actor.TouchingActors",
-             "collision is not simulated; the loop yields no touching actors");
-    vm.iterate(f, []() { return false; });
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    std::vector<Object*> touching;
+    Property* p = self ? w.prop_of(self, "Touching") : nullptr;
+    if (p && p->pk == PropKind::Array) {
+        Property* inner = prop_inner(p);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        auto* arr = reinterpret_cast<ScriptArray*>(self->props + p->offset);
+        for (int32_t i = 0; arr->data && inner && es > 0 && i < arr->num; ++i) {
+            Object* a = nullptr;
+            std::memcpy(&a, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof a);
+            if (a && w.is_live(a)) touching.push_back(a);
+        }
+    }
+    size_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        while (next < touching.size()) {
+            Object* a = touching[next++];
+            if (base && !a->is_a(base)) continue;
+            if (out) std::memcpy(out, &a, sizeof a);
+            return true;
+        }
+        return false;
+    });
 }
 
 // AActor::LocalPlayerControllers (SUB_826AB3C0): a foreach over the local
@@ -1776,6 +1861,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
         NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),
         NATIVE_CASE("Engine.Actor.TraceComponent", n_TraceComponent),
+        NATIVE_CASE("Engine.Actor.TraceActors", n_TraceActors),
         NATIVE_CASE("Engine.Actor.MakeNoise", n_MakeNoise),
         NATIVE_CASE("Engine.SkeletalMeshComponent.SetParentAnimComponent",
                     n_SetParentAnimComponent),
