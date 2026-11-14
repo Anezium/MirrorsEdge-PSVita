@@ -165,7 +165,24 @@ int main(int argc, char** argv) {
     bool no_audio = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--ticks") && i + 1 < argc) opt.ticks = std::atoi(argv[++i]);
-        else if (!std::strcmp(argv[i], "--dt") && i + 1 < argc) opt.dt = float(std::atof(argv[++i]));
+        else if (!std::strcmp(argv[i], "--dt") && i + 1 < argc) {
+            // Same grammar as run.cfg `dt`: "1/30" is the exact float the
+            // Vita uses. atof() read it as 1.0 and silently ran 1 s ticks.
+            const char* text = argv[++i];
+            const char* slash = std::strchr(text, '/');
+            char* end = nullptr;
+            float dt = std::strtof(text, &end);
+            if (slash && end == slash) {
+                const float den = std::strtof(slash + 1, &end);
+                dt = den > 0.f ? dt / den : 0.f;
+            }
+            if (!end || *end || !(dt > 0.f)) {
+                std::fprintf(stderr, "--dt: expected a positive number or fraction, got '%s'\n",
+                             text);
+                return 2;
+            }
+            opt.dt = dt;
+        }
         else if (!std::strcmp(argv[i], "--level") && i + 1 < argc) opt.levels.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) opt.max_errors = std::stoul(argv[++i]);
         else if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::atoi(argv[++i]);
