@@ -49,6 +49,19 @@ FormatInfo format_info(TextureFormat f) {
     }
 }
 
+// EPixelFormat values for a cooked enum byte. PF_A8R8G8B8 was renamed
+// PF_B8G8R8A8 and shares its value.
+TextureFormat format_from_epixel(uint8_t v) {
+    switch (v) {
+    case 2: return TextureFormat::B8G8R8A8;
+    case 3: return TextureFormat::G8;
+    case 5: return TextureFormat::DXT1;
+    case 6: return TextureFormat::DXT3;
+    case 7: return TextureFormat::DXT5;
+    default: return TextureFormat::Unknown;
+    }
+}
+
 int align_up(int v, int a) { return (v + a - 1) / a * a; }
 
 // ---------------------------------------------------------------------------
@@ -914,6 +927,10 @@ bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureD
         tex.format = texture_format_from_name(parsed.format_name);
         if (tex.format == TextureFormat::Unknown)
             return fail("unsupported texture format " + parsed.format_name);
+    } else if (parsed.format_index != 0xFF) {
+        tex.format = format_from_epixel(parsed.format_index);
+        if (tex.format == TextureFormat::Unknown)
+            return fail("unsupported EPixelFormat " + std::to_string(parsed.format_index));
     } else if (!find_format_prop(object, &tex.format, error)) {
         return false;
     }
