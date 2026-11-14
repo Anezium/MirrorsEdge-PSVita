@@ -144,6 +144,18 @@ float LocalPlayer::axis(const char* axis) const {
     return 0.f;
 }
 
+LocalInputSample LocalPlayer::sample_input() const {
+    LocalInputSample sample;
+    for (size_t i = 0; i < sample.axes.size(); ++i) sample.axes[i] = axis(kAxes[i]);
+    sample.context_down = context_down_;
+    return sample;
+}
+
+ContextActionResult LocalPlayer::apply_input(const LocalInputSample& sample) {
+    for (size_t i = 0; i < sample.axes.size(); ++i) set_axis(kAxes[i], sample.axes[i]);
+    return set_context_button(sample.context_down);
+}
+
 void LocalPlayer::begin_frame() {
     if (!input_) return;
     for (const char* name : kFrameAxes) set_float_on(input_, name, 0.f);

@@ -23,9 +23,7 @@ namespace {
 
 CollisionWorld* g_collision = nullptr;
 std::unique_ptr<GeometryCollisionWorld> g_level_world;   // traces: every loaded level
-std::unique_ptr<GeometryCollisionWorld> g_move_world;    // pawn physics: startup levels
 std::vector<std::string> g_level_names;
-std::vector<std::string> g_startup_levels;
 std::map<const Object*, PawnMovementInfo> g_pawn_info;
 
 constexpr float kContactNudge = 0.05f;
@@ -522,25 +520,10 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
 
 void set_collision_world(CollisionWorld* world) { g_collision = world; }
 
-void set_collision_startup_levels(const std::vector<std::string>& levels) {
-    g_startup_levels = levels;
-}
 CollisionWorld* collision_world() { return g_collision; }
-CollisionWorld* movement_collision() {
-    return g_move_world ? g_move_world.get() : g_collision;
-}
+CollisionWorld* movement_collision() { return g_collision; }
 
-void use_loaded_levels_for_movement() {
-    g_move_world.reset();
-    g_startup_levels.clear();
-}
-
-CollisionWorld* movement_collision_for(const Vec3& loc) {
-    if (g_move_world && g_level_world && g_level_world.get() != g_move_world.get() &&
-        !g_move_world->contains(loc, 64.f))
-        return g_level_world.get();
-    return movement_collision();
-}
+CollisionWorld* movement_collision_for(const Vec3&) { return movement_collision(); }
 
 bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, float radius,
                                             float half_height, SweepHit* hit) {
@@ -576,21 +559,6 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
         return false;
     }
     world->geometry.finalize();
-    // The pawn's walking world is the startup level set: the scenario names it
-    // before installing the (possibly larger) trace world. The start room's
-    // streamed furniture overlaps the spawn, so it stays out of the walking
-    // geometry (docs/COLLISION.md). Without an explicit startup set the first
-    // install's levels are used.
-    if (!g_move_world) {
-        const std::vector<std::string>& move_levels =
-            g_startup_levels.empty() ? levels : g_startup_levels;
-        std::unique_ptr<GeometryCollisionWorld> move(new GeometryCollisionWorld());
-        std::string move_err;
-        if (move->geometry.build(lk, move_levels, &move_err)) {
-            move->geometry.finalize();
-            g_move_world = std::move(move);
-        }
-    }
     const CollisionStats& s = world->geometry.stats();
     g_level_world = std::move(world);
     g_level_names = levels;
@@ -618,9 +586,7 @@ bool add_level_collision(Linker& lk, const std::string& level, std::string* erro
 void uninstall_level_collision() {
     if (g_collision == g_level_world.get()) set_collision_world(nullptr);
     g_level_world.reset();
-    g_move_world.reset();
     g_level_names.clear();
-    g_startup_levels.clear();
     actor_collision_reset();
 }
 

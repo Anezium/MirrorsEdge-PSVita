@@ -969,7 +969,9 @@ void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
 
     CollisionHit hit;
-    const bool found = trace_geometry(&hit, start, end, extent, component);
+    // The target checks the supplied component, then calls its LineCheck
+    // directly (SUB_826A7620, loc_826A7A08); None must not become a world trace.
+    const bool found = component && trace_geometry(&hit, start, end, extent, component);
     if (found) {
         const Vec3 contact{hit.location.x - extent.x * hit.normal.x,
                            hit.location.y - extent.y * hit.normal.y,

@@ -167,6 +167,13 @@ else()
   add_test(NAME player_context_required_data COMMAND amr_player_context_tests)
   set_tests_properties(player_context_required_data PROPERTIES LABELS "private-data")
 
+  add_executable(amr_player_replay_tests tests/unit/test_main.cpp
+    tests/unit/test_player_replay_data.cpp)
+  target_include_directories(amr_player_replay_tests PRIVATE tests/unit)
+  target_link_libraries(amr_player_replay_tests amr_core)
+  add_test(NAME player_replay_required_data COMMAND amr_player_replay_tests)
+  set_tests_properties(player_replay_required_data PROPERTIES LABELS "private-data")
+
   add_executable(amr_scene_binding_tests tests/unit/test_main.cpp
     tests/unit/test_scene_binding.cpp src/vita/scene_file.cpp)
   target_include_directories(amr_scene_binding_tests PRIVATE tests/unit)

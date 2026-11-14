@@ -154,30 +154,21 @@ public:
                             unsigned(at_ + 1), unsigned(stops_.size()), s.label, loc.x, loc.y,
                             loc.z));
         }
-        // A wall the planner's 22-unit probe let through can hold the 24-unit
-        // pawn sweep: give up on this stop instead of running forever.
+        // Keep a blocked stop pending. A timeout must never advance the route
+        // past collision or masquerade as waypoint success.
         if (!s.arrived) {
             if (last_stop_ != at_) {
                 last_stop_ = at_;
-                last_x_ = loc.x;
-                last_y_ = loc.y;
-                stop_frame_ = frame;
                 no_progress_ = 0;
             } else if (dist > last_dist_ - 0.5f) {
-                if (++no_progress_ > 40) {
-                    host.log(format("route %s stop %u/%u %s stuck at (%.2f, %.2f, %.2f); next stop",
-                                    route.c_str(), unsigned(at_ + 1), unsigned(stops_.size()),
-                                    s.label, loc.x, loc.y, loc.z));
-                    no_progress_ = 0;
-                    ++at_;
-                    return;
-                }
+                if (++no_progress_ == 120)
+                    host.log(format("route %s stop %u/%u %s blocked at (%.2f, %.2f, %.2f); "
+                                    "stop remains pending", route.c_str(), unsigned(at_ + 1),
+                                    unsigned(stops_.size()), s.label, loc.x, loc.y, loc.z));
             } else {
                 no_progress_ = 0;
             }
             last_dist_ = dist;
-            last_x_ = loc.x;
-            last_y_ = loc.y;
         }
         if (s.arrived) {
             player.set_axis("aBaseY", 0.f);
@@ -205,22 +196,14 @@ public:
         }
 
         const int32_t want = int32_t(detmath::atan2(dy, dx) * (65536.f / 6.28318530718f));
-        // A scripted walk: face the waypoint on the controller (PlayerMove
-        // builds the acceleration from the control rotation) and on the pawn
-        // (the actor touch and facing checks read it), then hold forward. The
-        // first route drove aTurn and the control lag overshot doorway jambs;
-        // this keeps the heading exact and the physics, collision and touch
-        // path unchanged.
-        Rot3 cr = world.get_rot(controller, "Rotation");
-        cr.yaw = int16_t(want);
-        cr.pitch = 0;
-        cr.roll = 0;
-        world.set_rot(controller, "Rotation", cr);
-        Rot3 pr = world.get_rot(pawn, "Rotation");
-        pr.yaw = int16_t(want);
-        world.set_rot(pawn, "Rotation", pr);
-        player.set_axis("aTurn", 0.f);
-        player.set_axis("aBaseY", dist < 160.f ? 0.6f : 0.85f);
+        const Rot3 cr = world.get_rot(controller, "Rotation");
+        int32_t error = (want - cr.yaw) & 0xffff;
+        if (error > 32767) error -= 65536;
+        // Steer through the device axes. Ease forward through sharp corners; the
+        // cooked PlayerInput/PlayerMove determines rotation and acceleration.
+        const float turn = std::max(-1.f, std::min(1.f, float(error) / 4000.f));
+        player.set_axis("aTurn", turn);
+        player.set_axis("aBaseY", std::abs(error) > 2500 ? 0.05f : (dist < 160.f ? 0.6f : 0.85f));
     }
 
     void report(ScenarioHost& host, const std::string& route) const {
@@ -228,7 +211,7 @@ public:
                         unsigned(stops_.size())));
         host.log(format("route %s actions: %d attempted, %d accepted, %d observed started, "
                         "%d synchronous events; waypoint arrival is not interaction success; "
-                        "manual equivalence unproven (route collision/heading policy)",
+                        "public axes and common collision; original-game equivalence unproven",
                         route.c_str(), action_attempts_, action_accepted_, action_started_, action_events_));
     }
 
@@ -241,9 +224,6 @@ private:
     size_t at_ = 0;
     size_t last_stop_ = size_t(-1);
     float last_dist_ = 0.f;
-    float last_x_ = 0.f;
-    float last_y_ = 0.f;
-    int stop_frame_ = 0;
     int no_progress_ = 0;
 };
 
@@ -572,7 +552,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     std::string collision_summary, collision_error;
     const std::vector<std::string> collision_levels =
         streaming ? streaming->loaded_levels() : opt.levels;
-    set_collision_startup_levels(opt.levels);
     const double t_collision = host.now_ms();
     if (install_level_collision(lk, collision_levels, &collision_summary, &collision_error))
         host.log(collision_summary);
@@ -619,20 +598,21 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         rot.pitch = 0;
         rot.roll = 0;
         world.set_rot(game.pawn, "Rotation", rot);
-        return true;
-    };
-    auto set_start_yaw = [&](int yaw) -> bool {
-        if (!game.pawn || !checkpoint.prepared) return false;
-        Rot3 rot = world.get_rot(game.pawn, "Rotation");
-        rot.yaw = int16_t(yaw);
-        rot.pitch = 0;
-        rot.roll = 0;
-        world.set_rot(game.pawn, "Rotation", rot);
+        world.set_rot(game.pawn, "DesiredRotation", rot);
+        if (game.player_controller) world.set_rot(game.player_controller, "Rotation", rot);
         return true;
     };
     if (opt.start == "checkpoint" && checkpoint.prepared && game.pawn) {
         std::string cp_why;
         if (checkpoint_place_pawn(world, checkpoint, game.pawn, &cp_why)) {
+            // Restore the control frame as well as the pawn. Possession left
+            // DesiredRotation and the controller facing the literal PlayerStart;
+            // allowing that pending target to turn the restored pawn back would
+            // make the first input relative to a different spawn orientation.
+            const Rot3 restored = world.get_rot(game.pawn, "Rotation");
+            world.set_rot(game.pawn, "DesiredRotation", restored);
+            if (game.player_controller)
+                world.set_rot(game.player_controller, "Rotation", restored);
             const Vec3 saved = world.get_vec(game.pawn, "Location");
             // This build's collision floor can sit up to a unit inside the saved
             // capsule centre; the downward sweep then starts inside the floor and
@@ -668,17 +648,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         turn.last = 10;
         turn.value = -0.75f;
         opt.inputs.push_back(turn);
-        if (checkpoint.prepared && set_start_yaw(-30000)) {
+        if (checkpoint.prepared && game.pawn) {
             const Vec3 loc = world.get_vec(game.pawn, "Location");
             host.log(format("route chapter1_first_event: start PathNode_9 (%.2f, %.2f, %.2f) "
-                            "yaw -30000 from the checkpoint restore (the trigger covers the "
-                            "checkpoint), then 40 frames west through the Doctor_Ins hallway",
+                            "yaw -32768 from the checkpoint restore (the trigger covers the "
+                            "checkpoint), then 41 frames west through the Doctor_Ins hallway",
                             loc.x, loc.y, loc.z));
-        } else if (start_at_node("PathNode_9", -30000)) {
+        } else if (start_at_node("PathNode_9", -32768)) {
             const Vec3 loc = world.get_vec(game.pawn, "Location");
             host.log(format("route chapter1_first_event: start PathNode_9 (%.2f, %.2f, %.2f) "
-                            "yaw -30000; the intro cinematic/checkpoint handoff is reproduced here "
-                            "(the trigger covers the checkpoint), then 40 frames west through the "
+                            "yaw -32768; the intro cinematic/checkpoint handoff is reproduced here "
+                            "(the trigger covers the checkpoint), then 41 frames west through the "
                             "Doctor_Ins hallway",
                             loc.x, loc.y, loc.z));
         } else {
@@ -693,10 +673,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         // level's collision (the streamed sublevels join the startup set), so
         // the floor continues past the startup package's hallway.
         opt.inputs.clear();
-        use_loaded_levels_for_movement();
-        // Waypoints planned on the collision world (A* over a 20-unit grid
-        // with a 22x22x58 probe, then line-of-sight simplified). Waypoints sit
-        // inside each trigger's cylinder; the runner accepts a 60-unit radius.
         // Waypoints planned on the collision world (A* over a 20-unit grid with
         // a 27x27x80 probe, then line-of-sight simplified), with the corridor
         // around the central wall kept explicit: the hallway floor has a hole
@@ -725,12 +701,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         route.add(35220.f, 1590.f, 55.f, 0, nullptr, "south strip");
         route.add(34960.f, 1450.f, 60.f, 0, nullptr, "DocUp Trigger_3");
         route.add(34960.f, 1410.f, 70.f, 0, nullptr, "DocUp Trigger_3");
-        if (checkpoint.prepared && set_start_yaw(27600)) {
+        if (checkpoint.prepared && game.pawn) {
             const Vec3 loc = world.get_vec(game.pawn, "Location");
             host.log(format("route chapter1_progress: start PathNode_9 (%.2f, %.2f, %.2f) from the "
                             "checkpoint restore, %u stops; walks the loaded levels' collision",
                             loc.x, loc.y, loc.z, unsigned(route.size())));
-        } else if (start_at_node("PathNode_9", 27600)) {
+        } else if (start_at_node("PathNode_9", -32768)) {
             const Vec3 loc = world.get_vec(game.pawn, "Location");
             host.log(format("route chapter1_progress: start PathNode_9 (%.2f, %.2f, %.2f), %u "
                             "stops; walks the loaded levels' collision",
@@ -853,8 +829,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (opt.memory_report) st->memory_end = memory_report_lines(lk, "at end", host.heap());
 
     // The collision worlds the run used: traces see every level the streaming
-    // hook loaded, the pawn walks on the startup set (plus the streamed floor
-    // once it leaves it).
+    // hook loaded. The pawn uses the same world for manual and replay input.
     if (CollisionWorld* trace_world = collision_world()) {
         const CollisionStats& ts = trace_world->stats();
         CollisionWorld* move_world = movement_collision();

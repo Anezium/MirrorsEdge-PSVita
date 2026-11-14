@@ -821,6 +821,16 @@ TEST(movement_collision_trace_natives) {
     if (!pawn) return;
     Object actor;
     Object component;
+    Class component_class;
+    Property collision_enable;
+    collision_enable.name = names().make("CollideActors");
+    collision_enable.pk = PropKind::Bool;
+    collision_enable.bool_mask = 4;
+    collision_enable.elem_size = 4;
+    component_class.own_props = {&collision_enable};
+    uint32_t component_flags = 4;
+    component.cls = &component_class;
+    component.props = reinterpret_cast<uint8_t*>(&component_flags);
     GeometryCollisionWorld cw;
     cw.geometry.add_box(Vec3{0.f, 0.f, -10.f}, Vec3{100.f, 100.f, 10.f}, &actor, &component);
     cw.geometry.finalize();
@@ -887,6 +897,10 @@ TEST(movement_collision_trace_natives) {
     CHECK(!fast(Vec3{0.f, 0.f, 100.f}, Vec3{0.f, 0.f, -100.f}));
     CHECK(fast(Vec3{0.f, 0.f, 100.f}, Vec3{0.f, 0.f, 200.f}));
 
+    // Disable world participation live: FastTrace now misses, while the
+    // explicit TraceComponent primitive query still hits the supplied mesh.
+    component_flags = 0;
+    CHECK(fast(Vec3{0.f, 0.f, 100.f}, Vec3{0.f, 0.f, -100.f}));
     // TraceComponent: only the named component's triangles block.
     bool component_hit = false;
     Object* other = &actor;  // a component that owns no triangle here
@@ -921,6 +935,21 @@ TEST(movement_collision_trace_natives) {
                 component_hit = bool_get(pr, p + pr->offset);
         }) == false || component_hit == false);
     CHECK(!component_hit);
+    component_hit = true;
+    CHECK(f.world->event_parms(
+        pawn, "TraceComponent",
+        [&](Function* fn, uint8_t* p) {
+            put_obj(fn, p, "InComponent", nullptr);
+            put_vec(fn, p, "TraceEnd", Vec3{0.f, 0.f, -100.f});
+            put_vec(fn, p, "TraceStart", Vec3{0.f, 0.f, 100.f});
+        },
+        [&](Function* fn, const uint8_t* p) {
+            if (Property* pr = find(fn, "ReturnValue"))
+                component_hit = bool_get(pr, p + pr->offset);
+        }));
+    CHECK(!component_hit);
+    component_flags = 4;
+    CHECK(!fast(Vec3{0.f, 0.f, 100.f}, Vec3{0.f, 0.f, -100.f}));
     set_collision_world(nullptr);
 }
 
@@ -963,4 +992,34 @@ TEST(player_context_button_edges_and_failed_script) {
     player.set_context_button(false);
     CHECK(player.set_context_button(true).dispatched);
     CHECK_EQ(calls, 4);
+}
+
+TEST(player_device_sample_replays_axes_and_button_edges) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pc = f.make("Engine.PlayerController");
+    LocalPlayer player(*f.world, f.vm);
+    std::string why;
+    CHECK(player.create(pc, &why));
+    static int calls;
+    calls = 0;
+    f.vm.register_native("Engine.PlayerController.StartContextAction",
+        [](Vm& vm, Frame& frame, Object*, uint8_t*) { vm.finish(frame); ++calls; });
+    LocalInputSample input;
+    input.axes = {.5f, -.25f, .75f, -.5f, .25f, 7.f, -3.f};
+    input.context_down = true;
+    player.begin_frame();
+    CHECK(player.apply_input(input).dispatched);
+    CHECK(player.sample_input().axes == input.axes);
+    CHECK(player.sample_input().context_down);
+    player.begin_frame();
+    CHECK(!player.apply_input(input).changed);
+    CHECK_EQ(calls, 1);
+    input.context_down = false;
+    player.begin_frame();
+    auto released = player.apply_input(input);
+    CHECK(released.changed && !released.dispatched);
+    CHECK(!player.sample_input().context_down);
+    CHECK_EQ(calls, 1);
 }

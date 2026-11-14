@@ -910,10 +910,20 @@ uint32_t CollisionGeometry::group_index(Object* actor, Object* component,
     Group g;
     g.actor = actor;
     g.component = component;
+    g.actor_collision = find_prop(actor, "bCollideActors");
+    g.component_collision = find_prop(component, "CollideActors");
     g.source = uint8_t(source);
     g.blocks = blocks;
     groups_.push_back(g);
     return uint32_t(groups_.size() - 1);
+}
+
+bool CollisionGeometry::group_enabled(const Group& g) const {
+    auto enabled = [](Object* object, Property* property) {
+        return !object || !object->props || !property || property->pk != PropKind::Bool ||
+               bool_get(property, object->props + property->offset);
+    };
+    return enabled(g.actor, g.actor_collision) && enabled(g.component, g.component_collision);
 }
 
 Vec3 CollisionGeometry::triangle_normal(const Triangle& t) const {
@@ -1274,6 +1284,10 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             const Triangle& t = triangles_[order_[node.start + i]];
             const Group& g = groups_[t.group];
             if (only_component && g.component != only_component) continue;
+            // World collision eligibility is separate from the extent flags.
+            // TraceComponent calls its supplied primitive directly (target
+            // SUB_826A7620), so it does not use this broadphase enable gate.
+            if (!only_component && !group_enabled(g)) continue;
             if (ray && !(g.blocks & 1)) continue;
             if (!ray && !(g.blocks & 2)) continue;
             Vec3 normal{0, 0, 0};
@@ -1325,6 +1339,7 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
         for (uint32_t i = 0; i < node.count; ++i) {
             const Triangle& t = triangles_[order_[node.start + i]];
             const Group& g = groups_[t.group];
+            if (!group_enabled(g)) continue;
             if (ray && !(g.blocks & 1)) continue;
             if (!ray && !(g.blocks & 2)) continue;
             const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];

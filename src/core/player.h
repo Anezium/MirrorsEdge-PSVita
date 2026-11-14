@@ -12,6 +12,7 @@
 // actor ticks, as the engine's viewport tick does.
 #pragma once
 
+#include <array>
 #include <string>
 
 #include "vm.h"
@@ -31,6 +32,14 @@ struct ContextActionResult {
     bool dispatched = false;    // a press called the state-resolved script event
     bool script_ok = false;     // event returned without VM error, NOT event success
     bool context_started = false; // observed bContextActionStarted after dispatch
+};
+
+// Device samples contain no transforms, actor pointers or route state. Capture
+// after writing the frame's input and before PlayerTick mutates the axes.
+struct LocalInputSample {
+    // aBaseY, aStrafe, aTurn, aLookUp, aUp, aMouseX, aMouseY, in that order.
+    std::array<float, 7> axes{};
+    bool context_down = false;
 };
 
 class LocalPlayer {
@@ -57,6 +66,9 @@ public:
     // of 1 is a full deflection. Unknown names are ignored.
     void set_axis(const char* axis, float value);
     float axis(const char* axis) const;
+    LocalInputSample sample_input() const;
+    // Apply after begin_frame, through the same public axes/button edge path.
+    ContextActionResult apply_input(const LocalInputSample& sample);
     // Zeroes every axis, the state of the input device at the start of a frame.
     void begin_frame();
 

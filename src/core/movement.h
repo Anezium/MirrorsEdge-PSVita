@@ -49,8 +49,8 @@ public:
                             float min_normal_z = -2.0f,
                             bool cull_backfaces = false) = 0;
     virtual const CollisionStats& stats() const = 0;
-    // True when `p` is inside this world's geometry bounds (the startup level
-    // test the pawn uses before falling through to the streamed levels).
+    // True when `p` is inside this world's geometry bounds (for probes and
+    // callers that need a coarse bounds check; movement never selects by it).
     virtual bool contains(const Vec3& p, float margin) const {
         (void)p;
         (void)margin;
@@ -79,14 +79,10 @@ void set_collision_world(CollisionWorld* world);
 // The world the trace natives query: every level loaded so far (the scenario
 // and the streaming hook rebuild it as streamed levels join).
 CollisionWorld* collision_world();
-// The world the pawn physics walks on: the startup level set the scenario
-// installed first. Streamed levels keep their own geometry for traces but do
-// not move the walking surface (their furniture overlaps the start room in
-// this build; docs/COLLISION.md has the measured counts).
+// Ordinary input and replay walk the same loaded geometry as the trace natives.
+// Cooked collision flags determine blockers; position and route never select a
+// different world. The location parameter remains for camera callers.
 CollisionWorld* movement_collision();
-// The pawn's world at `loc`: the startup level inside its bounds, the full
-// loaded-level world once the pawn leaves it (the streamed floors below the
-// hallway's edge).
 CollisionWorld* movement_collision_for(const Vec3& loc);
 
 // Builds the level collision (docs/COLLISION.md) for `levels`, installs it as
@@ -95,15 +91,6 @@ CollisionWorld* movement_collision_for(const Vec3& loc);
 // then falls back to the old walking plane.
 bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
                              std::string* summary, std::string* error);
-// The startup level set the pawn walks on. The scenario calls this with
-// `opt.levels` before the (possibly larger, streamed) trace world is built;
-// install_level_collision then keeps this subset as the movement world.
-void set_collision_startup_levels(const std::vector<std::string>& levels);
-// Route presets that walk out of the startup set: the pawn's walking world
-// becomes the installed trace world (every level loaded so far), so the floor
-// of a joined streamed sublevel is walkable. Frees the startup-only world; the
-// default and plain input runs never call this.
-void use_loaded_levels_for_movement();
 // Rebuilds the installed world from a larger level set (a streamed level has
 // joined). Not wired to the streaming hook until that module exists.
 bool add_level_collision(Linker& lk, const std::string& level, std::string* error);

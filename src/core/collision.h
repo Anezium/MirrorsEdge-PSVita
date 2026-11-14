@@ -110,6 +110,9 @@ public:
     // zero is a ray, non-zero sweeps that box from start to end. `time` in the
     // result is the fraction of the segment. Components whose
     // BlockZeroExtent/BlockNonZeroExtent flag excludes the query are skipped.
+    // Global queries also require live component CollideActors and owner
+    // bCollideActors. An explicit only_component query bypasses that world
+    // eligibility, like Actor.TraceComponent's direct component line check.
     // `only_component` limits the hit to that component's triangles (the
     // Actor.TraceComponent filter); null traces every component.
     // `min_normal_z` skips triangles whose unit normal Z is below it, which is
@@ -168,6 +171,9 @@ private:
     struct Group {
         Object* actor = nullptr;
         Object* component = nullptr;
+        // Metadata is immutable after linking; flag values remain live.
+        Property* actor_collision = nullptr;
+        Property* component_collision = nullptr;
         uint8_t source = 0;  // CollisionSource
         uint8_t blocks = 0;  // 1 = zero extent (ray), 2 = non-zero extent (box)
     };
@@ -182,6 +188,7 @@ private:
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);
+    bool group_enabled(const Group& g) const;
     Vec3 triangle_normal(const Triangle& t) const;
     Vec3 triangle_min(const Triangle& t) const;
     Vec3 triangle_max(const Triangle& t) const;

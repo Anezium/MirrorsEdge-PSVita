@@ -206,3 +206,45 @@ TEST(collision_normal_filter_and_backface_cull) {
     CHECK(g.line_trace(v(0, 0, -1), v(0, 0, 1)).hit);
     CHECK(!g.line_trace(v(0, 0, -1), v(0, 0, 1), v(0, 0, 0), nullptr, -2.0f, true).hit);
 }
+
+TEST(collision_live_actor_and_component_enable_flags) {
+    // A disabled component can retain both extent flags. It must neither block
+    // motion nor steal the nearest trace/point result from the real floor.
+    Class actor_class, component_class;
+    Property actor_enable, component_enable;
+    actor_enable.name = names().make("bCollideActors");
+    component_enable.name = names().make("CollideActors");
+    for (auto* p : {&actor_enable, &component_enable}) {
+        p->pk = PropKind::Bool; p->bool_mask = 4; p->elem_size = 4;
+    }
+    actor_class.own_props = {&actor_enable};
+    component_class.own_props = {&component_enable};
+    uint32_t actor_flags = 4, component_flags = 0;
+    Object actor, component;
+    actor.cls = &actor_class; actor.props = reinterpret_cast<uint8_t*>(&actor_flags);
+    component.cls = &component_class; component.props = reinterpret_cast<uint8_t*>(&component_flags);
+    CollisionGeometry g;
+    g.add_box(v(0, 0, 5), v(2, 2, 1), &actor, &component);
+    g.add_triangle(v(-10, -10, 0), v(10, -10, 0), v(0, 10, 0));
+    g.finalize();
+    auto ray = [&] { return g.line_trace(v(0, 0, 10), v(0, 0, -10)); };
+    auto box = [&] { return g.line_trace(v(0, 0, 10), v(0, 0, -10), v(.2f, .2f, .2f)); };
+    CHECK(ray().component == nullptr);
+    // An explicit component line check bypasses broadphase eligibility.
+    CHECK(g.line_trace(v(0, 0, 10), v(0, 0, -10), v(0, 0, 0), &component).component == &component);
+    CHECK_NEAR(ray().location.z, 0, .001);
+    CHECK(box().component == nullptr);
+    CHECK(!g.point_check(v(0, 0, 6), v(.2f, .2f, .2f)));
+    // No geometry rebuild: live collision changes must immediately apply.
+    component_flags = 4;
+    CHECK(ray().component == &component);
+    CHECK(box().component == &component);
+    CHECK(g.point_check(v(0, 0, 6), v(.2f, .2f, .2f)));
+    actor_flags = 0;
+    CHECK(g.line_trace(v(0, 0, 10), v(0, 0, -10), v(.2f, .2f, .2f), &component).actor == &actor);
+    CHECK(ray().component == nullptr);
+    CHECK(box().component == nullptr);
+    CHECK(!g.point_check(v(0, 0, 6), v(.2f, .2f, .2f)));
+    actor_flags = 4;
+    CHECK(ray().actor == &actor);
+}
