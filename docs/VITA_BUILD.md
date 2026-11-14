@@ -73,7 +73,7 @@ VitaSDK at `/Users/anezium/vitasdk` (GCC 15.2), CMake 3.16+, Ninja.
     cmake -S . -B build/vita -G Ninja -DAMR_VITA=ON -DCMAKE_BUILD_TYPE=Release
     cmake --build build/vita
 
-Output: `build/vita/amr_vita.vpk` (594,242 bytes as built on 2026-11-14 with
+Output: `build/vita/amr_vita.vpk` (594,548 bytes as built on 2026-11-14 with
 the scenario, player, movement, collision, streaming and Kismet in the link);
 `build/vita/eboot.bin` and `build/vita/amr_vita.velf` are intermediates.
 `AMR_CORE_SOURCES` now includes `scenario.cpp` and `streaming.cpp` next to
