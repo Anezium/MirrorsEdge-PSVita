@@ -1,24 +1,31 @@
-# GXM renderer and free camera on the Vita (M3)
+# GXM renderer, free camera and game mode on the Vita (M3/M6)
 
-Status: the level's converted geometry draws on Vita3K from a free camera. It has
-not been run on a console. Vita3K frames are not console measurements.
+Status: the level's converted geometry draws on Vita3K from a free camera
+(`mode=scene`) and the live world draws the level and Alice from a follow
+camera (`mode=game`). It has not been run on a console. Vita3K frames are not
+console measurements.
 
 `src/vita/render.{h,cpp}` is a small GXM renderer; `src/vita/scene_app.{h,cpp}`
 runs the scene loop; `src/vita/scene_file.{h,cpp}` reads the converted level;
-`src/vita/camera.{h,cpp}` is the camera and matrix math. The headless world run
-in the same executable is unchanged when `run.cfg` does not ask for scene mode.
+`src/vita/game_app.{h,cpp}` is the game loop; `src/vita/alice_file.{h,cpp}`
+reads Alice's VSK1/VAN1 files; `src/vita/camera.{h,cpp}` is the camera and
+matrix math. The headless world run in the same executable is unchanged when
+`run.cfg` does not ask for scene or game mode.
 
 ## Run mode
 
 `ux0:data/amr/run.cfg` gains one key:
 
     mode=scene      # draw the level with the free camera
+    mode=game       # draw the level and Alice, play the world (see Game mode)
     mode=headless   # the existing world run (also the default)
 
 `mode` is removed from the text handed to `parse_run_config`, so all existing
-keys (`ticks`, `input`, `every`, `dt`) keep their meaning. Scene mode does not
-load the packages, link or run the world; it reads the scene and texture files
-and renders. A `autoexit` marker makes it run 300 frames and exit (the Vita3K
+keys (`ticks`, `input`, `every`, `dt`) keep their meaning. A second Vita-only
+key, `autopilot`, is removed the same way; game mode uses it to replay the run
+file's `input` (or `route`) at a fixed step. Scene mode does not load the
+packages, link or run the world; it reads the scene and texture files and
+renders. A `autoexit` marker makes it run 300 frames and exit (the Vita3K
 runner's functional check); without it the loop runs until START is pressed.
 
     scene ux0:data/amr/Chapter1_L1.vsc: 106610 vertices 326985 indices
@@ -47,15 +54,19 @@ mapped with `sceGxmMapMemory` (except the two USSE regions, which use
 | --- | --- | ---: | --- |
 | `amr_display` x2 | USER_CDRAM_RW | 2,097,152 each | 960x544 A8B8G8R8 color surfaces, double buffer |
 | `amr_tex` | USER_CDRAM_RW | 4,456,448 | 56 DXT1/DXT5 base levels, 16-byte aligned |
+| `amr_alice_tex` | USER_CDRAM_RW | 786,432 | 3 Alice base levels (557,056 B used), game mode only |
 | `amr_depth` | USER_RW_UNCACHE | 2,093,056 | S8D24 depth, tiled, 960 samples/row |
 | `amr_stencil` | USER_RW_UNCACHE | 2,093,056 | S8D24 stencil |
 | `amr_vertices` | USER_RW_UNCACHE | 2,560,000 | scene vertices, 24-byte stride |
+| `amr_alice` | USER_RW_UNCACHE | 163,840 | game mode: 4,757 dynamic x 24 B vertices + 23,727 uint16 indices |
 | `amr_indices` | USER_RW_UNCACHE | 655,360 | 326,985 uint16 indices |
 | `amr_ui` | USER_RW_UNCACHE | 122,880 | font atlas, UI vertices/indices, clear quad, white texel |
 | `amr_vdm`, `amr_vring`, `amr_fring`, `amr_fusse` | USER_RW_UNCACHE | 65,536 each | GXM context rings |
 | `amr_patch`, `amr_patch_v`, `amr_patch_f` | USER_RW_UNCACHE | 65,536 each | shader patcher buffer and USSE code |
 
-CDRAM is 8,650,752 B; user RW uncached is 10,481,664 B. The scene file (3.2 MB)
+CDRAM is 8,650,752 B; user RW uncached is 10,481,664 B. Game mode adds the
+`amr_alice_tex` (786,432 B CDRAM) and `amr_alice` (163,840 B user) blocks, the
+only additional GXM memory it uses. The scene file (3.2 MB)
 and the `.vtex` reads use the newlib heap only while loading; the vertex/index
 vectors are freed after the copy. Texture base levels are copied into the CDRAM
 arena one at a time and the `TextureData` is released.
@@ -195,6 +206,165 @@ steps per tick, 0 script errors, pawn final location (36470.95, 1512.07,
 Vita build's figures. The host `amr_world`/`amr_run` baselines and 174 unit
 cases pass.
 
+## Game mode
+
+Status: `mode=game` runs the scenario's world, draws the level and Alice with
+GXM, follows her with a collision-checked third-person camera and logs a
+per-frame timing split. It has been run in Vita3K only; the figures below are
+emulator figures, not console measurements.
+
+### Run file and loop
+
+    mode game
+    autopilot 1              # optional: fixed-step replay, no pad
+    ticks 900
+    input forward:30-150     # or: route chapter1_first_event
+    every 30
+    dt 0.0333333
+
+`main.cpp` hands `mode=game` to `vita/game_app.{h,cpp}`. The app loads the
+level scene, starts the renderer, loads Alice's files, then calls the same
+`run_scenario` the headless run uses. `ScenarioOptions::frames` (two callbacks
+around `World::tick`) is the only addition to `scenario.*`: `begin` replaces
+the frame's delta time and writes the pad axes, `end` reads the measured tick
+time and draws. The world startup, the script, Kismet, streaming, the pawn
+physics and the summary lines are the headless ones.
+
+Live input: left stick up/down is `aBaseY` (forward = -Y), left/right `aStrafe`
+(right = +X), right stick left/right `aTurn` (right = +), right stick up/down
+`aLookUp` (up = +; the script's `LookUpScale=-250` applies the sign). The dead
+zone is 18% of 0..255, the scene camera's value; the remainder is rescaled so
+full deflection is 1. START stops a live run. Without `autopilot` the loop uses
+the measured frame time clamped to 0.0005..0.1 s (`kMinFrameDt`/`kMaxFrameDt`;
+the scene loop's 0.1 s upper bound); `autopilot` uses `dt` from the run file and
+the `input`/`route` schedule, so the tick sequence is the headless one.
+
+### Alice: assets, pose, draw
+
+Data is staged in `ux0:data/amr/alice/`: `alice.vsk`, `alice_idle.van`,
+`alice_run.van`, `alice_walk.van`, and `textures/{AliceW_Skin_DM,
+AliceW_Eye_DM, AliceW_Cloth_DM}.vtex` (docs/SKELETAL.md has the formats). The
+three textures are not written by `amr_textures` (it only converts the level
+packages); `amr_alice_assets` reads the `AliceGame` texture objects and writes
+them, 557,056 B of base levels (1024 and 2048 DXT5 -> 512, 256 DXT1; cap 512).
+Staging for a console or Vita3K copy:
+
+    ./build/host-y/amr_alice_assets          # ../amr-data/vita-skel/textures
+    mkdir -p ux0:data/amr/alice/textures
+    cp ../amr-data/vita-skel/alice*.vsk ../amr-data/vita-skel/alice*.van ux0:data/amr/alice/
+    cp ../amr-data/vita-skel/textures/*.vtex ux0:data/amr/alice/textures/
+
+Pose source, in order:
+
+1. **The AnimTree in the world** (the active path): after the world tick,
+   `animtree_runtime(world, Pawn.Mesh)->skinned_vertices()` returns SK_AliceW's
+   4,757 component-space vertices at 104 bones for the tree's current blend
+   (idle/walk/run slots selected by the game's own script). The final route run
+   used this for 900/900 frames. The lean/sequence state, blending and slot
+   selection are the AnimTree agent's (docs/SKELETAL.md, `src/core/animtree.*`).
+2. **The `.van` fallback**, used only when the component or runtime is missing
+   or the pose call fails (logged once): `AliceW_Idle` when the pawn's speed is
+   <= 20 uu/s, `AliceW_Run` above it; the clip's baked root translation on
+   `Bip01`'s +Y axis is replaced by the bind value so the pawn's world location
+   supplies the movement, and playback is scaled by speed/340 (0.5..2.0). The
+   final runs used 0 fallback frames.
+
+Skinning and upload are on the CPU: the AnimTree pose is transformed by the
+actor matrix (origin at `Location - CollisionHeight` because
+`bTranslateMeshByCollisionHeight` is set, yaw = pawn yaw - 90 degrees; the
+cooked mesh's `RotOrigin` is (0,-16384,0), which confirms the -90) and written
+into a GXM-visible 4,757 x 24 B RW-uncached buffer (114,168 B); the 23,727
+uint16 indices (47,454 B) are static. The four sections are drawn with the
+level's `tex_v`/`tex_f` pair, cull none, alpha test for the three masked
+materials, source-alpha blending for `AliceW_FakeEyeShadow`; the unlit shader
+ignores normals. Cost in the final run: skinning (AnimTree pose + transform +
+upload) 3.37 / 3.41 / 3.70 ms min/median/p99. No GPU skinning: 104 bone
+matrices would not fit the default uniform block, and a palette texture was not
+needed.
+
+### Camera
+
+The camera uses the game's own values where an object exposes them: the live
+`AlicePawn` (`BaseEyeHeight` 50, `ViewPitchMin/Max` -5488/10977) and
+`AlicePlayerCamera` (`DefaultFOV` 70 horizontal, `ClosestCameraThreshold` 20).
+The preset `GameFramework.GameThirdPersonCameraMode_Default` is a CDO, not an
+actor, so its measured `ViewOffset.OffsetMid` (-160, 48, 16) is a constant:
+160 UE units behind, 48 right and 16 above the eye pivot, in camera space. The
+pivot is the pawn location plus `BaseEyeHeight`; the view direction is the
+controller's yaw/pitch (right stick), clamped to the pawn's view limits. FOV is
+converted to GXM's vertical angle (`2*atan(tan(70/2)/aspect)` = 43.6 degrees at
+960x544); near 16, far 20000.
+
+The boom is traced with `line_trace` from the pivot to the desired point against
+`movement_collision_for(pivot)` (the world the pawn walks on; the trace world
+holds streamed sublevels whose furniture overlaps the hallway and produced
+phantom hits inside the pawn). A hit pulls the camera to `time - 0.03`; the
+`ClosestCameraThreshold` is then a minimum distance. The final route run had 0
+pulls; the `forward:30-150` run pulls to 0.27 m (883/900 frames) once Alice
+stands in the doorway at the end wall, so the last frames are a close
+over-the-shoulder view (the `game_wall_close_0.png` capture). That is the
+expected behaviour for a boom with a wall 25 cm behind the eye, not a z-buffer
+error.
+
+### Frame timing
+
+Every frame the app measures `World::tick` (script, Kismet, streaming, pawn),
+the pose/skin/upload step, `sceGxmDisplayQueueFinish` + `sceGxmFinish` (GPU
+wait) and the scene submit (`draw_frame`, GXM recording + display-queue add).
+Every 300 frames it logs the window's min/median/p99 for each, plus the whole
+frame; the final line repeats them over the run:
+
+    game frames 1..300: tick ms 3.17/3.41/5.45 skin 3.38/3.42/3.78
+      submit 0.93/9.71/18.00 gpu wait 0.00/0.01/0.03
+      frame 8.33/16.64/24.99 (min/median/p99), 60.1 fps
+
+The submit figure includes the vsync-paced display queue: Vita3K reports a
+16.6 ms median frame (60 fps) with a 3.4 ms tick and 3.4 ms skin. The 30 fps
+target is met with roughly half the frame left; this is not a console figure.
+The renderer draws the clear quad, 66 level draws and 4 Alice sections (71
+draw calls, 108,995 level triangles + 7,909 character triangles).
+
+### Reproducible run and checks
+
+`tools/vita3k_run.py build/vita/amr_vita.vpk` with the route run file in
+`amr-data/vita-stage/data/amr/run.cfg` (Vita3K run `20261114T090328`, 24.1 s):
+
+* 900 frames, 60.2 fps median frame, tick 3.01/3.29/4.22 ms, skin
+  3.37/3.41/3.70 ms, submit 0.93/9.70/18.38 ms, GPU wait 0.00/0.01/0.02 ms.
+* Alice pose source animtree 900/900; 0 camera pulls; 0 pad errors.
+* final pawn loc (35798.38, 1584.69, 116783.00), rot (0, -18944, 0); the host
+  `amr_world --route chapter1_first_event --ticks 80` and the host probe
+  `amr_game_probe --route chapter1_first_event --ticks 80` report the same.
+* Kismet: 1 touch firing, 22 event activations, 43 op activations; 0 script
+  error groups.
+
+`forward:30-150` with `autopilot 1` and `dt 0.0333333` (Vita3K run
+`20261114T090422`, 300 ticks; run `20261114T084834`, 900 ticks): final
+(36470.95, 1512.07, 116782.99), rot (0, -18944, 0), identical to the host
+`amr_world` with the same input and step; 3,808 steps per tick, 0 script
+errors. The 900-tick headless Vita3K run in the same build is unchanged
+(3,808 steps per tick, same final point). Host `amr_unit_tests`: 190 cases,
+0 failed; `amr_run` two runs identical.
+
+### Screenshots
+
+Window captures with `screencapture -l<window>` at 960x544 (window scaled by
+the emulator):
+
+* `../amr-data/vita3k-runs/20261114T090328/game_route_0.png` and
+  `game_route_1.png`: after the route walk, Alice stands with her hands clasped
+  behind her back (the AnimTree idle) in the Doctor_Ins room: black bob, blue
+  puffed sleeves, white apron and black skirt, a panelled door and stone pillar
+  on the left, a potted rose on a wooden bench on the right, damp plaster
+  behind. The two frames differ in the idle sway; the blue/white cloth and skin
+  textures are crisp, no stretched triangles.
+* `../amr-data/vita3k-runs/20261114T090422/game_hall_0.png`: the hallway from
+  the follow camera: dark wooden planks, pale stained plaster walls, a door and
+  pillar on the left, Alice seen from behind at the lower centre.
+  `game_wall_close_0.png`: the same build at the end wall, where the boom trace
+  pulls the camera to 0.27 m; only Alice's back and sleeve fill the frame, which
+  is the collision pull, not a drawing error.
+
 ## Limits
 
 * No lightmaps, fog or lighting: every texture is drawn unlit. The six lightmaps
@@ -205,4 +375,19 @@ cases pass.
 * Translucent draws are ordered last but not sorted back-to-front.
 * The five unresolved materials and `LightBeam_Window_Rain_Mat_INST` draw with a
   flat grey/white texture.
+* Game mode's follow camera is the preset's close over-the-shoulder boom: at
+  160 units the 1.62 m character does not fit the 43.6 degree vertical frame, so
+  the view shows head-to-hips and the lower body is cropped. There is no
+  shoulder switch or camera fade when the boom is pulled in.
+* Alice has no shadow, lightmap or lighting (the level pass is unlit and her
+  normals are not read), no mipmaps on her textures, and no separate skirt,
+  bow, ribbon, ear or hair meshes: `alice.vsk` is the `Mesh` component's
+  `SK_AliceW` only. `AliceW_FakeEyeShadow` is untextured (flat grey,
+  translucent).
+* The camera trace uses the pawn's walking collision world, not every streamed
+  sublevel: streamed furniture overlaps the hallway and put phantom walls inside
+  the pawn in the trace world.
+* The `.van` fallback selects only `AliceW_Idle` and `AliceW_Run` by speed; it
+  does not blend, and its baked root motion is discarded. It was not used in the
+  recorded runs (the AnimTree was available).
 * No console run: CDRAM/heap figures and frame times are Vita3K only.
