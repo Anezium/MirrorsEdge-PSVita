@@ -1,0 +1,556 @@
+// Synthetic tests for the local player, the player tick order and the pawn
+// movement natives. The packages declare only what these paths read: Engine's
+// Actor/Pawn/Controller/LocalPlayer/PlayerInput/Camera classes, the two events
+// LocalPlayer calls on the controller, and a tiny level that holds the pawn.
+#include <cstdio>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/instance.h"
+#include "core/linker.h"
+#include "core/movement.h"
+#include "core/natives_engine.h"
+#include "core/player.h"
+#include "core/props.h"
+#include "core/script.h"
+#include "core/vm.h"
+#include "core/world.h"
+#include "pkg_builder.h"
+#include "test.h"
+
+using namespace amr;
+using namespace amrtest;
+
+namespace {
+
+constexpr uint64_t PARM = CPF_Parm;
+constexpr uint64_t OUT = CPF_Parm | CPF_OutParm;
+constexpr uint64_t RET = CPF_Parm | CPF_OutParm | CPF_ReturnParm;
+constexpr uint64_t CDO_FLAG = 0x0000000000000200ull;
+
+struct PropSpec {
+    const char* name;
+    int32_t cls;
+    uint64_t flags = 0;
+    int32_t ref = 0;
+};
+
+struct FnSpec {
+    const char* name;
+    std::vector<PropSpec> params;
+};
+
+void patch_i32(Bytes& c, size_t at, int32_t v) {
+    c.b[at] = uint8_t(v >> 24);
+    c.b[at + 1] = uint8_t(v >> 16);
+    c.b[at + 2] = uint8_t(v >> 8);
+    c.b[at + 3] = uint8_t(v);
+}
+
+struct Pkg {
+    PkgBuilder b;
+    int32_t class_cls, fn_cls, struct_cls, enum_cls;
+    int32_t intp, floatp, boolp, namep, strp, objp, classp, structp, arrp, bytep, compp;
+    std::map<std::string, int32_t> package_imports;
+
+    int32_t package(const char* name) {
+        auto it = package_imports.find(name);
+        if (it != package_imports.end()) return it->second;
+        int32_t i = b.import(name, "Package", 0, name);
+        package_imports[name] = i;
+        return i;
+    }
+    Pkg() {
+        class_cls = b.import("Core", "Class", package("Core"), "Class");
+        const int32_t core = package("Core");
+        fn_cls = b.import("Core", "Class", core, "Function");
+        struct_cls = b.import("Core", "Class", core, "ScriptStruct");
+        enum_cls = b.import("Core", "Class", core, "Enum");
+        intp = b.import("Core", "Class", core, "IntProperty");
+        floatp = b.import("Core", "Class", core, "FloatProperty");
+        boolp = b.import("Core", "Class", core, "BoolProperty");
+        namep = b.import("Core", "Class", core, "NameProperty");
+        strp = b.import("Core", "Class", core, "StrProperty");
+        objp = b.import("Core", "Class", core, "ObjectProperty");
+        classp = b.import("Core", "Class", core, "ClassProperty");
+        structp = b.import("Core", "Class", core, "StructProperty");
+        arrp = b.import("Core", "Class", core, "ArrayProperty");
+        bytep = b.import("Core", "Class", core, "ByteProperty");
+        compp = b.import("Core", "Class", core, "ComponentProperty");
+    }
+    int ref_slots(int32_t cls) const {
+        if (cls == classp) return 2;
+        if (cls == objp || cls == structp || cls == arrp || cls == compp || cls == bytep) return 1;
+        return 0;
+    }
+    int32_t imp(const char* pkg, const char* cls, const char* name) {
+        return b.import(pkg, cls, package(pkg), name);
+    }
+    int32_t new_export(int32_t cls, int32_t outer, const char* name, uint64_t flags = 0) {
+        return b.add_export(cls, 0, outer, name, flags);
+    }
+    int32_t write_prop(int32_t p, int32_t cls, uint64_t flags, int32_t ref = 0) {
+        Bytes& c = b.body(p);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0).i32(1).u64(flags);
+        if (ref_slots(cls) >= 1) c.i32(ref);
+        if (ref_slots(cls) >= 2) c.i32(0);
+        return p;
+    }
+    int32_t add_prop(int32_t outer, const char* name, int32_t cls, uint64_t flags = 0,
+                     int32_t ref = 0) {
+        return write_prop(new_export(cls, outer, name), cls, flags, ref);
+    }
+    void patch_next(int32_t p, int32_t next) { patch_i32(b.body(p), 16, next); }
+    static int32_t read_i32(const Bytes& c, size_t at) {
+        return int32_t((uint32_t(c.b[at]) << 24) | (uint32_t(c.b[at + 1]) << 16) |
+                       (uint32_t(c.b[at + 2]) << 8) | uint32_t(c.b[at + 3]));
+    }
+    void append_field(int32_t cls, int32_t field) {
+        Bytes& c = b.body(cls);
+        int32_t head = read_i32(c, 12);
+        if (!head) {
+            patch_i32(c, 12, field);
+            return;
+        }
+        for (int guard = 0; guard < 10000; ++guard) {
+            Bytes& body = b.body(head);
+            int32_t next = read_i32(body, 16);
+            if (!next) {
+                patch_i32(body, 16, field);
+                return;
+            }
+            head = next;
+        }
+    }
+    int32_t add_fn(int32_t outer, const FnSpec& f) {
+        int32_t fn = new_export(fn_cls, outer, f.name);
+        std::vector<int32_t> ps;
+        for (const PropSpec& s : f.params)
+            ps.push_back(add_prop(fn, s.name, s.cls, s.flags, s.ref));
+        for (size_t i = 0; i + 1 < ps.size(); ++i) patch_next(ps[i], ps[i + 1]);
+        Bytes& c = b.body(fn);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0);
+        c.i32(ps.empty() ? 0 : ps[0]);
+        c.i32(0).i32(0);
+        c.u16(0).u8(0).u32(FUNC_Native | FUNC_Final | FUNC_Event);
+        return fn;
+    }
+    int32_t add_struct(const char* name, const std::vector<int32_t>& field_classes) {
+        int32_t s = new_export(struct_cls, 0, name);
+        std::vector<int32_t> fields;
+        for (size_t i = 0; i < field_classes.size(); ++i) {
+            const std::string fn = "F" + std::to_string(i);
+            fields.push_back(add_prop(s, fn.c_str(), field_classes[i]));
+        }
+        for (size_t i = 0; i + 1 < fields.size(); ++i) patch_next(fields[i], fields[i + 1]);
+        Bytes& c = b.body(s);
+        c.i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0);
+        c.i32(fields.empty() ? 0 : fields[0]);
+        c.i32(0).i32(0);
+        c.u32(0);
+        b.put_name(c, "None");
+        return s;
+    }
+    // A level actor: an ordinary export whose body is an empty tagged list.
+    int32_t add_actor_export(int32_t cls, const char* name) {
+        int32_t o = new_export(cls, 0, name);
+        Bytes& c = b.body(o);
+        b.put_name(c, "None");
+        return o;
+    }
+    int32_t add_class(const char* name, int32_t super, const std::vector<PropSpec>& props,
+                      const std::vector<FnSpec>& funcs) {
+        int32_t cls = new_export(class_cls, 0, name);
+        int32_t cdo = new_export(cls, 0, (std::string("Default__") + name).c_str(), CDO_FLAG);
+        std::vector<int32_t> chain;
+        for (const PropSpec& s : props) chain.push_back(add_prop(cls, s.name, s.cls, s.flags, s.ref));
+        for (const FnSpec& f : funcs) chain.push_back(add_fn(cls, f));
+        for (size_t i = 0; i + 1 < chain.size(); ++i) patch_next(chain[i], chain[i + 1]);
+        Bytes& c = b.body(cls);
+        c.i32(0).i32(super).i32(0).i32(chain.empty() ? 0 : chain[0]).i32(0).i32(0);
+        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(0);
+        c.u32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(0).i32(0);
+        b.put_name(c, "None");
+        c.i32(cdo);
+        Bytes& d = b.body(cdo);
+        d.i32(0);
+        b.put_name(d, "None");
+        return cls;
+    }
+};
+
+struct Synth {
+    Pkg eng, level;
+    int32_t vec = 0, rot = 0;
+    int32_t object_cls, actor, pawn, world_info, local_player, player_input, camera, controller,
+        player_controller;
+    int32_t level_cls, level_pawn, level_world_info;
+
+    Synth() {
+        const int32_t core_obj = eng.imp("Core", "Class", "Object");
+        vec = eng.add_struct("Vector", {eng.floatp, eng.floatp, eng.floatp});
+        rot = eng.add_struct("Rotator", {eng.intp, eng.intp, eng.intp});
+        object_cls = eng.add_class("TestObject", core_obj,
+                                   {{"Outer", eng.objp}},
+                                   {});
+        actor = eng.add_class(
+            "Actor", object_cls,
+            {
+                {"Location", eng.structp, 0, vec},
+                {"Rotation", eng.structp, 0, rot},
+                {"Velocity", eng.structp, 0, vec},
+                {"Acceleration", eng.structp, 0, vec},
+                {"RotationRate", eng.structp, 0, rot},
+                {"DesiredRotation", eng.structp, 0, rot},
+                {"Physics", eng.bytep},
+                {"GroundSpeed", eng.floatp},
+                {"AccelRate", eng.floatp},
+                {"bDeleteMe", eng.boolp},
+                {"bStatic", eng.boolp},
+                {"bNoDelete", eng.boolp},
+                {"bDesiredRotationSet", eng.boolp},
+                {"bLockDesiredRotation", eng.boolp},
+                {"bUnlockWhenReached", eng.boolp},
+                {"RemoteViewPitch", eng.bytep},
+                {"SpecialMove", eng.bytep},
+            },
+            {{"Tick", {{"DeltaTime", eng.floatp, PARM}}}});
+        pawn = eng.add_class("Pawn", actor, {},
+                             {{"SetRemoteViewPitch",
+                               {{"NewRemoteViewPitch", eng.intp, PARM}}},
+                              {"IsDoingASpecialMove", {{"ReturnValue", eng.boolp, RET}}},
+                              {"IsDoingSpecialMove",
+                               {{"AMove", eng.bytep, PARM}, {"ReturnValue", eng.boolp, RET}}}});
+        world_info = eng.add_class("WorldInfo", actor, {}, {});
+        controller = eng.add_class("Controller", actor, {}, {});
+        local_player = eng.add_class(
+            "LocalPlayer", core_obj,
+            {{"Actor", eng.objp}, {"CurrentNetSpeed", eng.intp},
+             {"ConfiguredLanSpeed", eng.intp}, {"ControllerId", eng.intp}},
+            {});
+        player_input = eng.add_class(
+            "PlayerInput", core_obj,
+            {{"aBaseX", eng.floatp}, {"aBaseY", eng.floatp}, {"aBaseZ", eng.floatp},
+             {"aForward", eng.floatp}, {"aStrafe", eng.floatp}, {"aUp", eng.floatp},
+             {"aTurn", eng.floatp}, {"aLookUp", eng.floatp}, {"aMouseX", eng.floatp},
+             {"aMouseY", eng.floatp}},
+            {});
+        camera = eng.add_class("Camera", actor, {}, {});
+        player_controller = eng.add_class(
+            "PlayerController", controller,
+            {{"Player", eng.objp}, {"PlayerInput", eng.objp}, {"PlayerCamera", eng.objp},
+             {"InputClass", eng.classp}, {"CameraClass", eng.classp}, {"Pawn", eng.objp}},
+            {{"InitInputSystem", {}},
+             {"SpawnPlayerCamera", {}},
+             {"PlayerTick", {{"DeltaTime", eng.floatp, PARM}}},
+             {"IsLocalPlayerController", {{"ReturnValue", eng.boolp, RET}}}});
+
+        // A tiny level package with the pawn and a WorldInfo actor.
+        const int32_t eng_actor = level.imp("Engine", "Class", "Actor");
+        const int32_t eng_pawn = level.imp("Engine", "Class", "Pawn");
+        const int32_t eng_wi = level.imp("Engine", "Class", "WorldInfo");
+        (void)eng_actor;
+        level_cls = level.add_class("Level", level.imp("Core", "Class", "Object"), {}, {});
+        level_pawn = level.add_actor_export(eng_pawn, "ThePawn");
+        level_world_info = level.add_actor_export(eng_wi, "WorldInfo_0");
+    }
+};
+
+std::vector<std::string> g_order;
+Object* g_input = nullptr;
+float g_player_dt = 0.f;
+float g_axis_seen = -1.f;
+
+void n_init_input(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    g_order.push_back("init_input");
+    Class* cls = vm.linker().find_class("Engine.PlayerInput");
+    Object* input = vm.new_object(cls, self, names().make("TestInput"));
+    Property* p = self->cls->find_prop(names().make("PlayerInput"));
+    if (p) std::memcpy(self->props + p->offset, &input, sizeof input);
+    g_input = input;
+}
+void n_spawn_camera(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    g_order.push_back("camera");
+    Class* cls = vm.linker().find_class("Engine.Camera");
+    Object* cam = vm.new_object(cls, self, names().make("TestCamera"));
+    Property* p = self->cls->find_prop(names().make("PlayerCamera"));
+    if (p) std::memcpy(self->props + p->offset, &cam, sizeof cam);
+}
+void n_player_tick(Vm& vm, Frame& f, Object*, uint8_t*) {
+    g_player_dt = vm.get_float(f);
+    vm.finish(f);
+    g_order.push_back("player_tick");
+    if (g_input) {
+        Property* p = g_input->cls->find_prop(names().make("aBaseY"));
+        if (p) std::memcpy(&g_axis_seen, g_input->props + p->offset, 4);
+    }
+}
+void n_actor_tick(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_float(f);
+    vm.finish(f);
+    g_order.push_back("actor_tick");
+}
+
+struct Fixture {
+    Synth s;
+    Linker lk;
+    Vm vm{lk};
+    std::unique_ptr<World> world;
+    InstanceStats inst;
+    bool ok = false;
+
+    Fixture() {
+        lk.add_package(Package::load("Engine", s.eng.b.build(), nullptr));
+        lk.add_package(Package::load("Chapter1_L1_P", s.level.b.build(), nullptr));
+        lk.link();
+        for (const std::string& e : lk.errors()) std::printf("    linker: %s\n", e.c_str());
+        instantiate_all(lk, &inst);
+        vm.register_core_natives();
+        world = std::make_unique<World>(lk, vm);
+        world->register_natives();
+        register_engine_actor_natives(vm, *world);
+        vm.register_native("Engine.Actor.Tick", n_actor_tick);
+        vm.register_native("Engine.PlayerController.InitInputSystem", n_init_input);
+        vm.register_native("Engine.PlayerController.SpawnPlayerCamera", n_spawn_camera);
+        vm.register_native("Engine.PlayerController.PlayerTick", n_player_tick);
+        std::vector<std::string> levels{"Chapter1_L1_P"};
+        std::string err;
+        ok = world->adopt_levels(levels, &err) && lk.find_class("Engine.Pawn") != nullptr;
+        if (!ok) std::printf("    adopt: %s\n", err.c_str());
+    }
+    Object* make(const char* path) {
+        Class* c = lk.find_class(path);
+        return c ? vm.new_object(c, nullptr, names().make(std::string("Test_") + path)) : nullptr;
+    }
+    Object* level_pawn_obj() {
+        for (Object* a : world->actors())
+            if (a->cls && a->cls->path() == "Engine.Pawn") return a;
+        return nullptr;
+    }
+};
+
+int32_t int_prop(Object* o, const char* name) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+    int32_t v = -1;
+    if (p) std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+void put_int_prop(Object* o, const char* name, int32_t v) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+    if (p) std::memcpy(o->props + p->offset, &v, 4);
+}
+void put_byte_prop(Object* o, const char* name, uint8_t v) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+    if (p) o->props[p->offset] = v;
+}
+uint8_t byte_prop(Object* o, const char* name) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+    return p ? o->props[p->offset] : 0;
+}
+void put_float_prop(Object* o, const char* name, float v) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+    if (p) std::memcpy(o->props + p->offset, &v, 4);
+}
+float float_prop(Object* o, const char* name) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+    float v = 0;
+    if (p) std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+void put_vec_prop(Object* o, const char* name, Vec3 v) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+    if (p) std::memcpy(o->props + p->offset, &v, sizeof v);
+}
+Vec3 vec_prop(Object* o, const char* name) {
+    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+    Vec3 v{};
+    if (p) std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+
+int32_t int_parm(Function* fn, const char* name) {
+    Property* p = fn->find_prop(names().make(name));
+    return p ? p->offset : -1;
+}
+
+}  // namespace
+
+TEST(player_creates_local_player_and_input) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pc = f.make("Engine.PlayerController");
+    CHECK(pc != nullptr);
+    if (!pc) return;
+    pc->outer = f.world->world_info() ? f.world->world_info()->outer : nullptr;
+    LocalPlayer player(*f.world, f.vm);
+    std::string why;
+    CHECK(player.create(pc, &why));
+    CHECK(why.empty());
+    CHECK(player.object() != nullptr);
+    CHECK(player.controller() == pc);
+    CHECK(player.player_input() != nullptr);
+    CHECK(player.player_camera() != nullptr);
+    CHECK(g_order.size() == 2 && g_order[0] == "init_input" && g_order[1] == "camera");
+    CHECK(int_prop(player.object(), "CurrentNetSpeed") > 0);
+    CHECK(int_prop(player.object(), "ControllerId") == 0);
+    Object* pc_player = nullptr;
+    Property* pp = pc->cls->find_prop(names().make("Player"));
+    if (pp) std::memcpy(&pc_player, pc->props + pp->offset, sizeof pc_player);
+    CHECK(pc_player == player.object());
+
+    // A second create is refused; the PlayerInput outlives the first call.
+    g_order.clear();
+    CHECK(!player.create(pc, &why));
+}
+
+TEST(player_axes_and_tick) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pc = f.make("Engine.PlayerController");
+    LocalPlayer player(*f.world, f.vm);
+    std::string why;
+    CHECK(player.create(pc, &why));
+    if (!player.player_input()) return;
+    player.begin_frame();
+    player.set_axis("aBaseY", 1.f);
+    player.set_axis("aTurn", -0.5f);
+    CHECK_NEAR(player.axis("aBaseY"), 1.f, 1e-6);
+    CHECK_NEAR(player.axis("aTurn"), -0.5f, 1e-6);
+    g_axis_seen = -1.f;
+    g_player_dt = 0.f;
+    player.tick(0.25f);
+    CHECK_NEAR(g_player_dt, 0.25f, 1e-6);
+    CHECK_NEAR(g_axis_seen, 1.f, 1e-6);
+    CHECK_EQ(player.ticks(), 1);
+    player.set_axis("not_an_axis", 1.f);
+    CHECK_EQ(player.axis("not_an_axis"), 0.f);
+    // begin_frame zeroes the accumulators the script PlayerInput adds into.
+    player.begin_frame();
+    CHECK_EQ(player.axis("aBaseY"), 0.f);
+    CHECK_EQ(player.axis("aTurn"), 0.f);
+}
+
+TEST(world_tick_runs_actor_then_pawn_then_player) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    put_byte_prop(pawn, "Physics", PHYS_Walking);
+    put_float_prop(pawn, "GroundSpeed", 400.f);
+    put_float_prop(pawn, "AccelRate", 2048.f);
+    put_vec_prop(pawn, "Acceleration", Vec3{2048.f, 0.f, 0.f});
+    put_vec_prop(pawn, "Location", Vec3{0.f, 0.f, 10.f});
+    put_vec_prop(pawn, "Velocity", Vec3{0.f, 0.f, 0.f});
+
+    Object* pc = f.make("Engine.PlayerController");
+    LocalPlayer player(*f.world, f.vm);
+    std::string why;
+    CHECK(player.create(pc, &why));
+    f.world->set_local_player(&player);
+    g_order.clear();
+    f.world->tick(0.1f);
+    // The adopted actors tick before the player; the pawn's physics runs in the
+    // actor list before PlayerTick.
+    bool actor_before_player = false;
+    for (size_t i = 0; i < g_order.size(); ++i) {
+        if (g_order[i] == "actor_tick") actor_before_player = true;
+        if (g_order[i] == "player_tick") CHECK(actor_before_player);
+    }
+    CHECK(!g_order.empty() && g_order.back() == "player_tick");
+    CHECK_NEAR(vec_prop(pawn, "Velocity").x, 204.8f, 0.5f);
+    CHECK(vec_prop(pawn, "Location").z == 10.f);
+}
+
+TEST(movement_natives_walk_and_desired_rotation) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    put_byte_prop(pawn, "Physics", PHYS_Walking);
+    put_float_prop(pawn, "GroundSpeed", 400.f);
+    put_float_prop(pawn, "AccelRate", 2048.f);
+    put_vec_prop(pawn, "Location", Vec3{0.f, 0.f, 100.f});
+    put_vec_prop(pawn, "Velocity", Vec3{0.f, 0.f, 0.f});
+    put_vec_prop(pawn, "Acceleration", Vec3{2048.f, 0.f, 0.f});
+    float moved = 0.f;
+    for (int i = 0; i < 10; ++i) moved += tick_pawn(*f.world, pawn, 0.1f);
+    const Vec3 v = vec_prop(pawn, "Velocity");
+    CHECK_NEAR(v.x, 400.f, 0.5f);
+    CHECK_NEAR(v.z, 0.f, 1e-6);
+    CHECK_NEAR(vec_prop(pawn, "Location").z, 100.f, 1e-6);
+    CHECK(moved > 0.f);
+    // Stopping decelerates with the physics volume's GroundFriction until the
+    // velocity reaches zero.
+    put_vec_prop(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
+    for (int i = 0; i < 30; ++i) tick_pawn(*f.world, pawn, 0.1f);
+    CHECK_NEAR(vec_prop(pawn, "Velocity").x, 0.f, 0.01f);
+    CHECK_NEAR(vec_prop(pawn, "Location").z, 100.f, 1e-6);
+
+    // DesiredRotation: 20000 units/s = 2000 units in 0.1 s.
+    put_byte_prop(pawn, "Physics", PHYS_Walking);
+    Rot3 start{0, 1000, 0}, rate{0, 20000, 0};
+    Property* r = pawn->cls->find_prop(names().make("Rotation"));
+    Property* rr = pawn->cls->find_prop(names().make("RotationRate"));
+    Property* dr = pawn->cls->find_prop(names().make("DesiredRotation"));
+    Property* set = pawn->cls->find_prop(names().make("bDesiredRotationSet"));
+    std::memcpy(pawn->props + r->offset, &start, 12);
+    std::memcpy(pawn->props + rr->offset, &rate, 12);
+    Rot3 want{0, 5000, 0};
+    std::memcpy(pawn->props + dr->offset, &want, 12);
+    bool_set(set, pawn->props + set->offset, true);
+    tick_desired_rotation(*f.world, pawn, 0.1f);
+    Rot3 now{};
+    std::memcpy(&now, pawn->props + r->offset, 12);
+    CHECK_EQ(now.yaw, 3000);
+    CHECK(bool_get(set, pawn->props + set->offset));
+    want.yaw = 3000;
+    std::memcpy(pawn->props + dr->offset, &want, 12);
+    tick_desired_rotation(*f.world, pawn, 0.1f);
+    CHECK(!bool_get(set, pawn->props + set->offset));
+}
+
+TEST(pawn_natives_remote_view_and_special_move) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    Function* set = static_cast<Function*>(f.lk.find("Engine.Pawn.SetRemoteViewPitch"));
+    Function* doing = static_cast<Function*>(f.lk.find("Engine.Pawn.IsDoingASpecialMove"));
+    CHECK(set != nullptr && doing != nullptr);
+    if (!set || !doing) return;
+    std::vector<uint8_t> buf(size_t(std::max(set->props_size, 16)), 0);
+    int32_t pitch = 32768;
+    std::memcpy(buf.data() + int_parm(set, "NewRemoteViewPitch"), &pitch, 4);
+    f.vm.call(pawn, set, buf.data());
+    CHECK_EQ(byte_prop(pawn, "RemoteViewPitch"), 128u);
+
+    put_byte_prop(pawn, "SpecialMove", 0);
+    std::vector<uint8_t> b2(size_t(std::max(doing->props_size, 16)), 0);
+    f.vm.call(pawn, doing, b2.data());
+    CHECK(!bool_get(doing->return_prop, b2.data() + doing->return_prop->offset));
+    put_byte_prop(pawn, "SpecialMove", 3);
+    std::vector<uint8_t> b3(size_t(std::max(doing->props_size, 16)), 0);
+    f.vm.call(pawn, doing, b3.data());
+    CHECK(bool_get(doing->return_prop, b3.data() + doing->return_prop->offset));
+}

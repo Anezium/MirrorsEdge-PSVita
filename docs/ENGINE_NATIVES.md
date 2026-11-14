@@ -104,6 +104,23 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | AliceGame.AlicePlayerController.DLCGetStatus | SUB_82AB29B0 | returns 0 (not installed) | partial: no DLC/online store |
 | AliceGame.AttackActorInfo.Reset | SUB_824C9360 | clears `AttackActor`, the trigger counters, `bShieldDamage` and both actor lists | complete |
 | AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay | SUB_82A8AB68 | reads the actor, logs once | partial: checkpoint saving is not implemented |
+| Engine.PlayerController.IsLocalPlayerController / Engine.Controller.IsLocalPlayerController | SUB_824E2570 | true when the controller's `Player` is an `Engine.LocalPlayer` | complete for the one local player the host creates |
+| Engine.PlayerController.SetOnlyUseControllerTiltInput | SUB_82576918 | reads the bool, logs once | partial: controller tilt is not simulated |
+| Engine.PlayerController.SetUseTiltForwardAndBack | SUB_825769B8 | reads the bool, logs once | partial, as above |
+| Engine.PlayerController.SetControllerTiltActive | SUB_82576878 | reads the bool, logs once | partial, as above |
+| Engine.PlayerController.SetControllerTiltDesiredIfAvailable | SUB_825767D8 | reads the bool, logs once | partial, as above |
+| Engine.PlayerController.IsControllerTiltActive | SUB_82576790 | false | partial: no tilt hardware |
+| AliceGame.AlicePlayerController.DoesAliceGameSupportSecondController | SUB_82AB1268 | false (one local player), logs once | partial: no second local player |
+| Engine.Camera.SetViewTarget | SUB_825727C0 | writes `ViewTarget`, reads the optional transition params | partial: no viewport or camera blend |
+| Engine.Pawn.SetRemoteViewPitch | SUB_82574B50 | `RemoteViewPitch = NewRemoteViewPitch >> 8` | complete for the property |
+| Engine.Pawn.IsDoingASpecialMove / AliceGame.AliceGamePawn.IsDoingASpecialMove | SUB_82A8EA50 | `SpecialMove != SM_None` (the byte enum's 0) | complete |
+| Engine.Engine.GetAudioDevice | SUB_8258D580 | returns None, logs once | partial: no audio device |
+| AliceGame.AlicePlayerController.GeneratingBinkVideos | SUB_82AB1680 | reads `fDeltaTime`, logs once | partial: no Bink playback |
+| AliceGame.AlicePlayerController.PlayBinkFile | SUB_82AB12B0 | reads the file name and both flags, logs once | partial, as above |
+| AliceGame.AlicePlayerController.PauseBinkFile | SUB_82AB14A0 | reads the flag, logs once | partial, as above |
+| AliceGame.AlicePlayerController.StopBinkFile | SUB_82AB13E8 | logs once | partial, as above |
+| AliceGame.AlicePlayerController.IsPlayingBinkFile | SUB_82AB1408 | false, logs once | partial, as above |
+| GFxUI.GFxMovie.ActionScriptVoid | SUB_82A22678 | reads the path, logs once | partial: no Scaleform |
 
 
 ## Game startup on the host
@@ -137,6 +154,73 @@ The PlayerStart used on the first level is
 input do not exist: `SetViewTarget`, `GetPlayerNetworkAddress` and the player
 tick are marked partial in `docs/KNOWN_DIVERGENCES.md`.
 
+## Local player, input and the player tick (host)
+
+The cooked script has the whole client side of a local player; only the
+`ULocalPlayer` object and the frame driver are engine natives.
+
+| Step | Event / native | Evidence and script-visible effect |
+|---|---|---|
+| 1 | create `Engine.LocalPlayer` | the engine-native `Engine.LocalPlayer.SpawnPlayActor` (SUB_8257CCC0) owns the local player; the class's `Actor`, `CurrentNetSpeed`, `ConfiguredLanSpeed` and `ControllerId` are the fields `GameInfo.PostLogin` and the input system read |
+| 2 | `PlayerController.Player = local player` | `GameInfo.PostLogin` (1318 B) reads `NewPlayer.Player.CurrentNetSpeed`; `AlicePlayerController.Possess` asks `getAliceGameEngine.CurrentUserID` |
+| 3 | `Engine.PlayerController.InitInputSystem` (492 B) | asserts `PlayerInput == None`, creates `new(self) InputClass` (`AliceGame.AlicePlayerInput`), adds it to `Interactions`, calls `RegisterOnlineDelegates` and the three tilt-input setters; `AlicePlayerController.InitInputSystem` (233 B) calls the super and `PlayerInput.InitControlLayout` |
+| 4 | `Engine.PlayerController.SpawnPlayerCamera` (166 B) | spawns `CameraClass` (`AliceGame.AlicePlayerCamera`, owned by the controller) and calls `InitializeFor(self)`; `AliceGameInfo.SpawnDefaultPawnFor` (433 B) needs `NewPlayer.PlayerCamera` when it calls `InitializeFor(ResultPawn)` |
+| 5 | `Engine.PlayerController.PlayerTick` (288 B) | if `PlayerInput != None`: `PlayerInput.PlayerInput(DeltaTime)`; if `bUpdatePosition`: `ClientUpdatePosition`; `PlayerMove(DeltaTime)`; `AdjustFOV(DeltaTime)` |
+| 6 | `PlayerInput.PlayerInput` | `Engine.PlayerInput.PlayerInput` (1283 B) and `AliceGame.AlicePlayerInput.PlayerInput` (1947 B): `RawJoyUp = aBaseY`, `aBaseY *= 2 * MoveForwardSpeed`, `aForward += aBaseY`, `Outer.HandleWalking`, `InputVector = (aForward, aStrafe, 0)` |
+| 7 | `PlayerMove` in the current state | `AliceGame.AlicePlayerController.PlayerWalking.PlayerMove` (2694 B): `UpdateAccel` -> `UpdateDeltaRotation` -> `ProcessMove` (Role 3) or `ReplicateMove` (Role < 3) |
+| 8 | `ProcessMove` | `AliceGame.AlicePlayerController.PlayerWalking.ProcessMove` (330 B): `Pawn.Acceleration = newAccel`, `Pawn.SetRotation(Pawn.Rotation + DeltaRot)`, `CheckJumpOrDuck` |
+| 9 | pawn physics | the engine's `APawn` tick (native C++, no script body: `Engine.Pawn` has no `Tick` and `Engine.Actor.Tick` is empty) integrates `Velocity`, clamps to `GroundSpeed`, applies the physics volume's `GroundFriction`, and turns towards `DesiredRotation` at `RotationRate` (`src/core/movement.cpp`) |
+
+The host runs the world's actor ticks first (`World::tick`: `Tick` event, the
+pawn physics inserted where `APawn::Tick` runs, state code, timers), then the
+local player's `PlayerTick`, then the Kismet tick. This is the engine order:
+the script has no caller of `PlayerTick` except the two overrides that call
+their super (`Engine.PlayerController.WaitingForPawn.PlayerTick` 185 B,
+`AliceGame.AlicePlayerController.PlayerTick` 3206 B); the empty
+`Engine.GameViewportClient.Tick` event (3 B) belongs to the viewport client
+whose C++ `Tick` drives the local players after `UWorld::Tick`. The move
+produced in frame N therefore reaches the pawn in frame N+1, as it does in
+UE3.
+
+Input is the raw device state: at the start of every frame the host zeroes the
+accumulators (`aBaseX/Y/Z`, `aForward`, `aStrafe`, `aUp`, `aTurn`, `aLookUp`,
+`aMouseX/Y`) and writes the scheduled raw axes (`aBaseY` forward, `aStrafe`,
+`aTurn`, `aLookUp`, `aUp`, `aMouseX`, `aMouseY`) on the script `PlayerInput`
+object before `PlayerTick`. `amr_world --input forward:30-150` drives it.
+
+The camera has no viewport, so `AlicePlayerController.UpdateRotation` writes
+the control rotation (`Engine.Actor.SetRotation` on the controller) and
+`Engine.Camera.GetCameraViewPoint` returns `CameraCache.POV`. The host keeps
+that POV on the pawn's eye location and the controller's yaw before every
+`PlayerTick`, which is what `ProjectInputToCameraSpace` reads to turn the raw
+forward axis into a world direction.
+
+## Pawn movement on the host
+
+`src/core/movement.cpp` implements the part of `APawn`'s native tick the cooked
+script cannot: `PHYS_Walking` integrates `Acceleration` (clamped to
+`AccelRate`), clamps horizontal speed to `GroundSpeed`, and when no
+acceleration is set decays the speed with the default physics volume's
+`GroundFriction` (8 s^-1, `Engine.PhysicsVolume.GroundFriction` in the cooked
+CDO; the level has no `PhysicsVolume` actor). `PHYS_Falling` stays on the same
+plane. `DesiredRotation` is interpolated at `RotationRate` (the cooked CDO's
+20,000 units/s on each axis), clearing `bDesiredRotationSet` and
+`bUnlockWhenReached` when reached. There is no collision geometry; the one
+seam for it is `amr::CollisionWorld::sweep_cylinder`, called once per move from
+`tick_pawn`, with no world installed today.
+
+In the first level the controller's `UpdateAccel` sets `Pawn.GroundSpeed` from
+`MaxRunningSpeed` (585) while moving and `MaxWalkingSpeed` (150) when idle; the
+pawn's own CDO has 400 and `AccelRate` 2048.
+
+The cooked Engine package has no script body for `Pawn.Move`, `MoveSmooth` or
+`AutonomousPhysics` on this path (they are C++ natives; `Engine.Pawn` declares
+no `Tick` and `Engine.Actor.Tick` is empty). The natives the path does reach
+are the transform and direction ones: `Engine.Actor.SetRotation`,
+`Engine.Pawn.SetDesiredRotation`, `Engine.Pawn.SetRemoteViewPitch`,
+`Engine.Actor.SetPhysics` (called by index from `Pawn.SetMovementPhysics`) and
+the input axes. `movement.cpp` is the C++ tick those natives feed.
+
 ## Effect on the first level
 
 `amr_world --ticks 90` before these natives: 5 script error groups (the missing
@@ -147,33 +231,39 @@ The same holds at 900 ticks.
 
 ## What `World` does not provide
 
-`World` exposes `get_bool/get_float/get_object/get_name/get_vec/get_rot` and the
-matching setters, but Engine natives also need:
+`World` exposes `get_bool/get_byte/get_float/get_object/get_name/get_vec/get_rot`
+and the matching setters. Engine natives also need:
 
-- **Byte properties** (`Physics`, `CollisionType`). `World` has no
-  `get_byte/set_byte`; `natives_engine.cpp` reads and writes the byte through
-  `World::prop(name)` and `Object::props` instead.
 - **Component and class references** (`CollisionComponent` is a
   `ComponentProperty`, not an `ObjectProperty`). `World::get_object` returns
-  None for it; the same direct property read is used.
+  None for it; `natives_engine.cpp` reads the property directly.
 - **Non-actor property access.** `World::prop` only searches
-  `Engine.Actor`. Component natives (`DecalComponent.GetDecalMaterial`,
-  `PrimitiveComponent.SetHidden`, `PrimitiveComponent.SetBlockRigidBody`,
-  `GameEffectSpeedController.QueueReset`) look properties up on the object's own
-  class with `Class::find_prop`.
+  `Engine.Actor`; `World::prop_of(object, name)` searches the object's own
+  class, which is how the pawn's `GroundSpeed`/`AccelRate` and the controller's
+  `PlayerInput`/`PlayerCamera` are reached. Component natives
+  (`DecalComponent.GetDecalMaterial`, `PrimitiveComponent.SetHidden`, ...) still
+  use `Class::find_prop`.
 - **The `Children` array.** Adding/removing an element is done with
   `ScriptArray`, `prop_inner` and `array_resize` from `props.h`.
-- **Level identity.** There is no per-actor level accessor; `IsInPersistentLevel`
-  compares `self->outer` with `WorldInfo->outer`, which is the level object the
-  packages use for `Outer`.
-- **A local player.** There is no game viewport or player, so the player
-  controller natives see none.
-
-None of these required a change to `world.*`; if `World` grows byte accessors,
-component getters and a level accessor, the helpers in `natives_engine.cpp` can
-be replaced by them.
+- **Level identity and `Outer.WorldInfo`.** `Engine.Level` is a native-only
+  class with no linked properties. `adopt_levels` gives each level object a
+  buffer and writes the WorldInfo pointer at `Engine.Actor.WorldInfo`'s offset,
+  which is the property the cooked script's `Outer.WorldInfo` actually names.
+  `Core.Object.Outer` is separate storage from `Object::outer`; `World::spawn`
+  and the local player keep both in step.
+- **A local player.** `LocalPlayer` (`src/core/player.h`) creates it and
+  `World` drives `PlayerTick` after the actor ticks.
 
 ## Tests
+
+`tests/unit/test_player.cpp` covers the local player with synthetic packages:
+`LocalPlayer::create` sets `Player`, calls `InitInputSystem` then
+`SpawnPlayerCamera`, and the input axes are written and cleared;
+`World::tick` runs actor ticks before the player tick and the pawn physics
+between them; `tick_pawn` accelerates to `GroundSpeed`, keeps Z on the walking
+plane, decelerates with the friction and interpolates `DesiredRotation`;
+`SetRemoteViewPitch` and `IsDoingASpecialMove` are called through the VM with
+parameter buffers.
 
 `tests/unit/test_world_data.cpp` loads the nine packages, links and
 instantiates them, adopts `Chapter1_L1_P` and `Chapter1_L1_Doctor_Ins` and
