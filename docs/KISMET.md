@@ -1,0 +1,167 @@
+# Kismet (the level's Sequences)
+
+The first level's Kismet is the `Engine.Sequence` object tree in
+`Chapter1_L1_P` and `Chapter1_L1_Doctor_Ins`. This file records what the
+packages hold, how the engine initializes and updates Kismet (from the game's
+own code), and what `src/core/kismet.cpp` implements.
+
+## Inventory
+
+The sequences are instantiated as level objects (they carry property storage
+from the cooked packages, not CDOs): 5 sequences in the two packages, 98
+sequence objects, 131 input+output links, 46 variable links and 3 event links.
+
+| Package | Sequence | Objects | Events | Actions | Conditions | Variables | Frames | Nested | In+Out links | Var links | Event links | Latent |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Chapter1_L1_P | `Main_Sequence` | 26 | 6 | 7 | 0 | 4 | 6 | 3 | 34 | 9 | 0 | 5 |
+| Chapter1_L1_P | `Main_Sequence.Chapterpoints` | 31 | 2 | 16 | 0 | 10 | 3 | 0 | 43 | 17 | 0 | 6 |
+| Chapter1_L1_P | `Main_Sequence.Checkpoints` | 20 | 4 | 8 | 0 | 4 | 4 | 0 | 31 | 11 | 0 | 4 |
+| Chapter1_L1_P | `Main_Sequence.Streaming` | 18 | 2 | 4 | 0 | 10 | 2 | 0 | 16 | 6 | 2 | 2 |
+| Chapter1_L1_Doctor_Ins | `Main_Sequence` | 3 | 1 | 1 | 0 | 1 | 0 | 0 | 7 | 3 | 1 | 0 |
+| **total** | | **98** | **15** | **36** | **0** | **29** | **15** | **3** | **131** | **46** | **3** | **17** |
+
+"Conditions" are `SeqCond_*`: none in these two packages. There is no
+`SeqAct_Interp` (Matinee) either; the level's first sequence is driven by
+level-loaded, touch and remote events.
+
+Per op class (operators, input+output links, variable links):
+
+| Class | Ops | In+Out links | Var links |
+|---|---:|---:|---:|
+| AliceGame.SeqAct_Chapterpoint | 1 | 3 | 0 |
+| AliceGame.SeqAct_Checkpoint | 7 | 28 | 7 |
+| AliceGame.SeqAct_SwitchLand | 3 | 6 | 3 |
+| Engine.SeqAct_ActivateRemoteEvent | 4 | 8 | 4 |
+| Engine.SeqAct_CameraFade | 3 | 9 | 3 |
+| Engine.SeqAct_Delay | 1 | 5 | 1 |
+| Engine.SeqAct_FinishSequence | 1 | 1 | 0 |
+| Engine.SeqAct_MultiLevelStreaming | 5 | 15 | 0 |
+| Engine.SeqAct_SetBool | 1 | 2 | 2 |
+| Engine.SeqAct_SetPhysics | 1 | 2 | 1 |
+| Engine.SeqAct_Teleport | 3 | 6 | 6 |
+| Engine.SeqAct_Toggle | 2 | 8 | 4 |
+| Engine.SeqAct_ToggleHidden | 1 | 4 | 2 |
+| Engine.SeqAct_WaitForLevelsVisible | 3 | 6 | 0 |
+| Engine.SeqEvent_ChapterPointLoaded | 2 | 2 | 2 |
+| Engine.SeqEvent_Console | 1 | 1 | 1 |
+| Engine.SeqEvent_LevelLoaded | 2 | 6 | 0 |
+| Engine.SeqEvent_RemoteEvent | 5 | 5 | 5 |
+| Engine.SeqEvent_SequenceActivated | 2 | 2 | 2 |
+| Engine.SeqEvent_Touch | 3 | 9 | 3 |
+| Engine.SeqVar_Bool | 2 | 0 | 0 |
+| Engine.SeqVar_Named | 1 | 0 | 0 |
+| Engine.SeqVar_Object | 19 | 0 | 0 |
+| Engine.SeqVar_Player | 7 | 0 | 0 |
+| Engine.Sequence (nested) | 3 | 3 | 0 |
+| Engine.SequenceFrame / FrameWrapped | 15 | 0 | 0 |
+
+Which op classes carry a script body of their own, and which are engine
+natives (function names with `native` have no bytecode here):
+
+| Class | Own script bodies | Native bodies (class or base) |
+|---|---|---|
+| AliceGame.SeqAct_Chapterpoint | `Activated` (142 B), `LoadChapterPoint` (86 B) | none |
+| AliceGame.SeqAct_Checkpoint | `Activated` (351 B), `SaveCheckpoint` (421 B), `LoadCheckpoint` (3 B), `Deactivated` (52 B), `Update` (434 B), `ShouldTeleport` (13 B), `GetObjClassVersion` (26 B) | none |
+| AliceGame.SeqAct_SwitchLand | none: the land switch is a C++ override | C++ `Activated` |
+| Engine.SeqAct_ActivateRemoteEvent | `GetObjClassVersion` only | C++ `Activated` (remote-event lookup) |
+| Engine.SeqAct_CameraFade | `GetObjClassVersion` only | C++ `Activated` + fade completion |
+| Engine.SeqAct_Delay | `Reset` (13 B), `IsValidUISequenceObject` (14 B) | `ResetDelayActive` (native) + C++ timing |
+| Engine.SeqAct_FinishSequence | none | C++ `Activated` |
+| Engine.SeqAct_MultiLevelStreaming | none | C++ `Activated`/`Update` |
+| Engine.SeqAct_SetBool | none | C++ `Activated` |
+| Engine.SeqAct_SetPhysics | none | C++ `Activated` |
+| Engine.SeqAct_Teleport | none | C++ `Activated` |
+| Engine.SeqAct_Toggle | `IsValidUISequenceObject` only | C++ `Activated` |
+| Engine.SeqAct_ToggleHidden | `IsValidUISequenceObject` only | C++ `Activated` |
+| Engine.SeqAct_WaitForLevelsVisible | none | C++ `Activated`/`Update` |
+| Engine.SeqEvent_ChapterPointLoaded / Console / SequenceActivated | none | C++ `CheckActivate` |
+| Engine.SeqEvent_LevelLoaded / RemoteEvent | `GetObjClassVersion` only | C++ `CheckActivate` |
+| Engine.SeqEvent_Touch | `Toggled` (176 B), `NotifyTouchingPawnDied` (47 B), `GetObjClassVersion` (25 B) | `CheckTouchActivate` / `CheckUnTouchActivate` (native) |
+| Engine.SeqVar_Bool / Named | none | value storage only |
+| Engine.SeqVar_Object | `GetObjectValue` (21 B), `SetObjectValue` (22 B) | none |
+| Engine.SeqVar_Player | `GetObjectValue` (259 B) | `UpdatePlayersList` (native) |
+| Engine.Sequence | `Reset` (136 B) | `FindSeqObjectsByClass`, `FindSeqObjectsByName`, `SetEnabled` (native) |
+| Engine.SequenceFrame / FrameWrapped | `IsValidUISequenceObject` only | none |
+
+The engine-facing base functions the game calls by name are script stubs:
+`Engine.SequenceOp.Activated` (3 B `Return`), `Deactivated` (3 B),
+`Engine.SeqAct_Latent.Update` (11 B `Return`), `Engine.SequenceEvent.RegisterEvent`
+(3 B). Their bodies do nothing; subclasses override them (only the two AliceGame
+actions above do), so the driving logic is native.
+
+## Engine order (from the recompiled game)
+
+The engine-private `USequence::Initialize`, `USequence::Update`/`UpdateOp` and
+`USequence::QueueSequenceOp` are not UnrealScript functions and have no script
+bodies, so they carry no native index; their order is fixed by the fields and
+by the functions below that were isolated by address:
+
+| Step | Recompiled function | Evidence / effect |
+|---|---|---|
+| Level start entry | `AWorldInfo::NotifyMatchStarted` SUB_82585628 | reads `bStartup`, `bBeginning`, `bLoaded`; loops `World->Levels` (data +68, count +72), then each `Level->GameSequences` (data +160, count +164) and calls the sequence's virtual slot +492 with the three flags. `USequence::StaticClass` is SUB_824D65A8. |
+| Object lookup | `USequenceObject::GetSequence` SUB_826D4100 | walks `Outer` (+40) until the object's class is `USequence`; every op, event and variable finds its owning sequence this way. |
+| Object walk | `USequence::FindSeqObjectsByClass` SUB_826C19E8 -> SUB_826C0530 | iterates `SequenceObjects` (data +212, count +216) and, recursively, `NestedSequences` (data +236, count +240); `USequence::FindSeqObjectsByName` shares it. |
+| Event trigger | `USequenceEvent::CheckActivate` SUB_826C2390 -> virtual +460 (SUB_826C1DA8) | reads `InOriginator`, `InInstigator`, `bTest`, `ActivateIndices`, `bPushTop`; the implementation writes `Originator` +220, `Instigator` +224, `ActivationTime` +228, `TriggerCount` +232 and appends a `QueuedActivationInfo` to the sequence's `QueuedActivations` (data +276, count +280, max +284). |
+| Output impulse | `USequenceOp::ActivateOutputLink` SUB_824D61B8 -> SUB_826BCEB8 | bounds-checks `OutputLinks` (data +156, count +160, stride 48), rejects `bDisabled` (0x40000000) and `bDisabledPIE` (0x10000000), sets `bHasImpulse` (0x80000000) and returns true. |
+| Named output | `USequenceOp::ActivateNamedOutputLink` SUB_824D6230 -> SUB_825B9958 | compares the `LinkDesc` string of each output link with the argument, then calls the same impulse core. |
+| Enable gate | `USequence::SetEnabled` SUB_824D6518 | writes bit 0 of the flag word at +272 (`bEnabled`); the sequence update and the event checks consult it. |
+| Variables | `USequenceOp.LinkedVariables` SUB_826BCB28, `Get*Vars` SUB_826BC408/…, `Populate`/`Publish` SUB_824D62C0/SUB_824D62E0 | walk `VariableLinks` (stride 72: `LinkedVariables`, `ExpectedType`, `bWriteable`, `PropertyName`) and fill or publish the op's property. |
+| Latent ops | `USeqAct_Latent.AbortFor` SUB_824E4320, `SeqAct_Delay.ResetDelayActive` SUB_824D8B68, `SeqAct_Interp` SUB_824D8F60/9028/9038 | latent actions keep a countdown/state and complete later; the base `Update` is the 11-byte script stub, so `USequence` drives them from native code. |
+
+The order this runtime implements, matching those functions:
+
+1. **Level load.** Every `Engine.Sequence` of the level packages is found in
+   object order. `USequence::Initialize` walks each root's `SequenceObjects`,
+   recurses into nested sequences and calls `RegisterEvent` on every
+   `SequenceEvent`; the event is then in the registered set. No output fires
+   yet.
+2. **Level start.** `AWorldInfo::NotifyMatchStarted(Startup, Beginning, Loaded)`
+   reaches each sequence; here the level start hook checks every
+   `SeqEvent_LevelLoaded` with `ActivateIndices = {0}` ("Loaded and Visible")
+   and `{1}` ("Beginning of Level"). `CheckActivate` applies
+   `MaxTriggerCount`/`ReTriggerDelay`, sets `Originator`/`Instigator` and marks
+   the output links' impulses.
+3. **Per world tick**, after the actor tick: for every active sequence, each
+   output link with `bHasImpulse` passes the impulse to each linked op's
+   `InputLinks[InputLinkIdx]` and clears the impulse. Non-latent ops run their
+   `Activated` override (or the native action), then auto-fire every output
+   when `bAutoActivateOutputLinks` is set. Latent ops are put on the sequence's
+   active list; their `Update` counts down or waits, then fires the completion
+   output. `bEnabled` gates sequences, ops and events; input links gate their
+   own impulse.
+4. **Remote events.** `SeqAct_ActivateRemoteEvent` looks up every registered
+   `SeqEvent_RemoteEvent` with the same `EventName` and checks it. The level
+   has five remote events (`Rooftop`, `Tp_rooftops`, `SwitchPersistent`,
+   `Cin114Ended`, `DisableStreamingInHouse`); the `PlayCin*` events the
+   chapter points request are not in these two packages.
+5. **Other event sources.** Touch needs the collision hash (`SeqEvent_Touch`
+   never fires here), console needs an input console, and
+   `SeqEvent_ChapterPointLoaded` needs the chapter point manager. The engine
+   events that do fire at level start are the two `SeqEvent_LevelLoaded`
+   objects.
+
+## Runtime mapping and divergences
+
+`src/core/kismet.cpp` implements steps 1-5, 25 `Sequence`, `SequenceOp`,
+`SequenceEvent`, `SeqVar_Player` and `SeqAct_*` natives (`register_natives` in
+that file: 11 on `SequenceOp`, 3 on `Sequence`, 2 on `SequenceObject` minus the
+world-owned `GetWorldInfo`, 2 on `SeqVar_Player` plus `UpdatePlayersList`, and
+the `SeqAct_*`/`SeqEvent_*` actions), and the `RegisterEvent`/`Activated`/
+`Update`/`Deactivated` script calls. Actions that need a system this runtime
+does not have are activated, logged once and listed in
+`docs/KNOWN_DIVERGENCES.md`; the level-loaded path and its stops are in the
+`REPORT-J.md` trace.
+
+## Host results
+
+    ./build/host-j/amr_world ../amr-data/packages --ticks 900 --kismet-trace
+
+The 900-frame trace has 15 registered events, the two level-loaded events at
+frame 0, and two op activations at frame 1:
+`AliceGame.SeqAct_SwitchLand SeqAct_SwitchLand_0` (from
+`SeqEvent_LevelLoaded_0`'s "Loaded and Visible") and
+`Engine.SeqAct_MultiLevelStreaming SeqAct_MultiLevelStreaming_6` (from
+`SeqEvent_LevelLoaded_1`). Both stop because the level does not link their
+outputs and because their systems are not simulated; the ranked stop list is
+printed by `--kismet-trace`. `kismet.cpp` adds no script error to
+`World::event_errors`.
