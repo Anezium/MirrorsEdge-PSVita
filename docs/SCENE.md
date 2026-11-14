@@ -1,0 +1,246 @@
+# The first level's render geometry
+
+Status: host implementation (`src/core/mesh.{h,cpp}`, `src/core/material.{h,cpp}`,
+`amr_meshes`). The Vita-side draw loop owns the scene file consumer; this file,
+the layouts and the converter are the seam. Data: `Chapter1_L1_P` (persistent
+level) and `Chapter1_L1_Doctor_Ins` (the orphanage hallway), package version
+690 / engine 6759, big-endian Xenon, cooked for Xbox 360.
+
+## Inventory
+
+`Chapter1_L1_P` has no render meshes or textures; the BSP is empty. The hallway
+package has everything the level draws.
+
+| Export class | Count | Render use |
+|---|---:|---|
+| `StaticMeshCollectionActor` | 3 | 100 + 100 + 48 placed components, one 4x4 matrix each |
+| `StaticMeshComponent` | 249 | 248 collection instances + 1 door on an `InterpActor` |
+| `StaticMesh` | 82 | LOD0 vertex/index streams, 114 sections |
+| `Model` | 44 | 1 non-empty level BSP (`Model_17`), 42 brush models, 1 lightmass brush |
+| `ModelComponent` | 5 | all five have `Model=None`, 0 nodes, 0 elements (placeholders) |
+| `Material` | 9 | parent materials with expression graphs |
+| `MaterialInstanceConstant` | 66 | 65 carry texture parameter overrides |
+| `Texture2D` / `LightMapTexture2D` | 188 / 6 | 194 converted by `amr_textures` |
+
+The 82 meshes have 39,534 local vertices and 40,589 local triangles in total.
+Sections per mesh: 57 have one, 18 have two, 7 have three. UV sets: 78 meshes
+store 2, three store 1 (`Books_RowD`, `Paper_Pile`,
+`Volumetric_Lightbeam_Plane`) and one stores 3 (`OrphanPropM`). Every LOD0
+position is 12-byte float32; every index is uint16. The largest mesh is
+`OrphanBunkB` (4,735 vertices); the largest index count is 14,607. All 249
+placed instances together add up to 108,602 triangles.
+
+The level BSP is `Model_17` under `PersistentLevel`: 142 nodes, 68 surfaces,
+2,119 vertex-pool entries and 416 stored fan triangles; 23 are degenerate and
+393 remain (the collision reader's count). The persistent model is empty.
+
+`StaticMesh` internal version is 18 and every mesh has one LOD, so only LOD0
+is read. Section material 0 (`None`) does not occur in any non-empty LOD0 section: all
+114 sections name a material, and 66 distinct material objects are used by the
+meshes and BSP surfaces.
+
+## Static mesh LOD0 layout
+
+After the tagged property list and the kDOP tree (see `docs/COLLISION.md`):
+
+| Field | Bytes |
+|---|---:|
+| `InternalVersion` (18) | 4 |
+| LOD count (1) | 4 |
+| LOD0 `FByteBulkData` header (empty in this cook) | 16 |
+| section count | 4 |
+| per section: 9 x int32, `f30` count, `f30` x 2 int32, 1 platform byte | 41 + 8n |
+| `VertexSize` (12), `NumVerts` | 8 |
+| position bulk: `[12][NumVerts][3 x float32]` | 8 + 12n |
+| UV stream: `NumTexCoords`, `ItemSize`, `NumVerts`, `bUseFullPrecisionUVs` | 16 |
+| UV bulk: `[ItemSize][NumVerts][items]` | 8 + ItemSize*n |
+| colour stream: `ItemSize`, `NumVerts` (no array when 0) | 8 |
+| `LOD.NumVerts` | 4 |
+| index buffer: revision (2), count | 8 |
+| indices | 2 x count |
+
+A section is `Material, f10, f14, bEnableShadowCasting, FirstIndex, NumFaces,
+f24, f28, Index`; `FirstIndex` is in indices, `NumFaces` in triangles. The
+`f30` array is `[first, last]` index ranges (usually one, sometimes empty).
+
+A UV item is two `FPackedNormal`s (tangent, normal) followed by one UV pair per
+texture coordinate. `bUseFullPrecisionUVs` is 0 for all 82 meshes, so UVs are
+half floats. `FPackedNormal` is four bytes; in this console layout x is byte 3,
+y byte 2, z byte 1 (byte 0 is the spare/sign byte) and each component is
+`byte / 127.5 - 1`. The binormal (the third packed normal) is not stored; the
+GPU reconstructs its sign, so the converter keeps tangent and normal only.
+
+The colour stream is empty (`ItemSize=0`, `NumVerts=0`) in all meshes: no
+vertex colours. The index buffer in this cook starts with a revision word of 2
+and then the count (no element-size word).
+
+## BSP layout
+
+`UModel` is: `FBoxSphereBounds` (28), bulk `Vectors` (12), bulk `Points` (12),
+bulk `Nodes` (64), one object ref, surface count, 60-byte surfaces, bulk
+`Verts` (16). A node is `FPlane` (16), `iVertPool`, `iSurf`, `iVertexIndex`,
+two u16 component indices, `ComponentElementIndex`, `iChild[3]`,
+`iCollisionBound`, `iZone[2]`, `NumVertices` (u8), `NodeFlags` (u8),
+`iLeaf[2]`. Triangles are the nodes' `Verts[iVertPool..+NumVertices)` fan
+triangulated through `Points[pVertex]`, oriented to the node plane.
+
+The 60-byte surface record in this cook is not the editor `FBSPSurface`: the
+editor's `Base`/`TextureU`/`TextureV` vectors are replaced by indices into the
+model's `Points` and `Vectors` arrays. The observed fields are:
+
+| Offset | Field |
+|---:|---|
+| 0 | material object ref |
+| 4 | `PolyFlags` (0x100 = two-sided) |
+| 8 | base point index into `Points` |
+| 12 | normal vector index into `Vectors` |
+| 16 | diffuse TextureU vector index |
+| 20 | diffuse TextureV vector index |
+| 24 | lightmap TextureU vector index |
+| 28 | lightmap TextureV vector index |
+| 32 | plane normal (`FVector`, float32 x3) |
+| 44 | plane W (float32) |
+| 48 | lightmap scale (4, 8 or 32 in this level) |
+| 52, 56 | 3 and 0 in all 68 surfaces (unread) |
+
+The texture coordinates are `U = dot(P - Points[base], Vectors[U]) / 128` and
+likewise V. The floors and walls confirm this: the vectors are unit axis
+directions or 1/4, 1/16-scaled variants, and dividing by 128 gives the usual
+Unreal 128-unit tile. Because some bases are deliberately the world origin,
+long surfaces can reach dozens of tiles; the converter subtracts an integer
+part per triangle (texture repeat makes it invisible) so the half-float UVs
+stay precise. 142 node fans become 393 triangles; `ModelComponent`s are empty.
+
+## Materials
+
+Resolution is implemented in `src/core/material.cpp` and applied at each level
+of the instance chain:
+
+1. `MaterialInstanceConstant.TextureParameterValues` (array of
+   `FTextureParameterValue`: `ParameterName`, `ParameterValue`): pick a
+   parameter whose name contains diffuse/basecolor/albedo and not
+   normal/specular/mask. In this level those are `DiffuseMap` (63 overrides),
+   `TilingDiffuseMap` (12) and `DiffuseTexture` (1).
+2. If the instance has no such override, follow `Parent` (another MIC, then a
+   `Material`) and repeat.
+3. On a `Material`, walk `Expressions` for `MaterialExpressionTextureSample*`
+   with a `Texture` that is a 2D `Texture2D`: first a diffuse-named parameter,
+   then the first sample whose parameter/texture name is not
+   normal/specular/mask/opacity/emissive/tint/height/cube/falloff/detail.
+
+Flags come from the whole chain: `TwoSided`, `bIsMasked`, and `BlendMode`
+(0 opaque, 1 masked, 2+ translucent). `PolyFlags & 0x100` adds two-sided for
+BSP surfaces.
+
+Measured use: 286 of 294 placed mesh sections (97.3%), 115 of 142 BSP node
+draws (81.0%) and 315 of 393 BSP triangles (80.2%) resolve a texture that has a
+`.vtex` file. By unique material object, 63 of 66 resolve (95.5%). The three
+unresolved are `DefaultMaterial` (BSP surfaces without a material),
+`Transparence_Mat` (no texture expression) and `IntLampFrie_Mat`
+(emissive-only). The name fallback resolves `WoodFloor_Mat -> WoodFloor_DM` and
+`KidsDrawings_Mat -> Kids_Drawings_DM`; the latter is what restores the eight
+children's drawings visible in the hallway. One more material,
+`LightBeam_Window_Rain_Mat_INST`, resolves to `Noise_Clouds_A`, which lives in
+`AliceGame` and is not part of the 194 level textures converted by
+`amr_textures`; the scene draws it with the default material and counts it.
+
+## Scene file
+
+`amr_meshes` writes `../amr-data/vita-scene/Chapter1_L1.vsc`, little-endian,
+96-byte header. Positions and UVs/tangents are already in world space; the
+draw list is sorted by texture so the Vita only binds a new texture and material
+state between draws.
+
+Header: `"VSC1"`, u16 version 1, u16 header size 96, u32 flags
+(1 = 16-bit local indices, 2 = Z up, 4 = baked world transforms), then u32
+`vertex_count`, `index_count`, `draw_count`, `material_count`, `texture_count`,
+float `bounds_min[3]`, `bounds_max[3]`, u32 offsets for vertices, indices,
+draws, materials, textures and strings, u32 string bytes, 16 reserved bytes
+(the header is 96 bytes).
+
+Vertex, 24 bytes: `float pos[3]` (world units), `half uv[2]` (diffuse),
+`uint8 normal[4]` (x, y, z, 0; decode with `b/127.5 - 1`, then normalise),
+`half uv_lm[2]` (second UV set / lightmap candidate; 0 for BSP without lightmap
+vectors). Local mesh vertices are transformed by the instance matrix and
+component `Scale3D` at conversion time.
+
+Index: u16, **local to the draw's `first_vertex`**. A draw's global vertex is
+`first_vertex + index`. Chunks are cut at 65,535 vertices, so no 32-bit indices
+are needed.
+
+Draw, 32 bytes: `first_index`, `index_count`, `first_vertex`, `vertex_count`,
+`material_index` (i32, -1 = none), `flags` (low bit: 0 static mesh, 1 BSP),
+two reserved u32.
+
+Material, 24 bytes: `texture_index` (i32, -1 = none), `flags` (1 two-sided,
+2 masked, 4 translucent), `name_offset` into the string blob, 12 reserved
+bytes. Texture table: one u32 string offset per entry; the string is
+`<Name>.vtex`, resolved under `../amr-data/vita-textures/`.
+
+Measured output: 106,610 vertices, 326,985 indices, 108,995 triangles, 66
+draws, 66 materials, 56 texture files, 3,219,476 bytes (2.44 MB of vertices,
+0.62 MB of indices). Source: 82 meshes / 249 instances (108,602 triangles) and
+393 BSP triangles. Baking the instance transforms costs about 2.5 MB more than
+sharing mesh vertex buffers but cuts the draw list to one chunk per
+(texture, flags): 66 draws instead of ~300 per-section draws, and removes a
+per-draw matrix upload on the Vita. The level is static, so instance sharing has
+no benefit here; the trade-off is recorded for a future dynamic object path.
+
+## Visual check
+
+`amr_meshes` also writes `../amr-data/scene-preview/scene.obj` + `scene.mtl`
+with 56 PNGs in `scene-preview/textures/`, and renders views with its own
+software z-buffer rasteriser from `PlayerStart_0` (36633, 2159, 116785.54,
+rotation yaw -18944 = about -104 degrees):
+
+* `playerstart_0.png`: the hallway's left side. A panelled door with a carved
+  frame stands in a plaster/wallpaper wall; the floor is wide dark wooden
+  planks running away from the camera; a bunk and a painting hang on the right
+  wall. The door frame, door panel and floor are recognisably textured.
+* `playerstart_0_back.png`: the opposite wall, plaster with damp streaks, and
+  the same plank floor; the left third is the open end of the loaded hallway.
+* `playerstart_0_corridor.png`: the side wall close to the player (the level
+  end behind the start point).
+* `overhead.png` (`--views 4`): a ceiling-cutaway plan of the corridor: a long
+  wood floor, beds and chairs along both walls, paintings and small props, a
+  door and a light shaft at the top.
+* `hallway_center.png`, `hallway_center_back.png` (`--views 5`, `6`): from the
+  middle of the corridor, looking both ways. These show what the reference
+  game screenshot shows: patterned black wallpaper, dark wood doors with
+  panels and brass handles, a dresser with a skull, a gilt portrait, six
+  children's drawings pinned to the wall and the plank floor. The drawings are
+  the name-fallback material; the light shaft is the unresolved
+  `Noise_Clouds_A` material.
+
+The images are game data and stay under `../amr-data/`; they are not in git.
+
+## Build and use
+
+```
+cmake -S . -B build/host-p && cmake --build build/host-p
+./build/host-p/amr_meshes                       # scene + OBJ + 3 views
+./build/host-p/amr_meshes --views 4             # adds the overhead plan
+./build/host-p/amr_meshes --no-obj --no-render  # scene only
+./build/host-p/amr_unit_tests
+```
+
+Unit tests cover the half-float, packed-normal, position and UV decoders, a
+synthetic LOD0 stream (including a truncated-stream rejection) and a synthetic
+BSP model with its vector-based UVs. The converter is a host tool; the Vita
+renderer consumes the scene file and the `.vtex` containers.
+
+## Limits
+
+* Static geometry only; skeletal meshes, particles, decals, fog and lightmaps
+  are not converted (skeletal meshes are a separate subsystem).
+* Six `LightMapTexture2D` are available but the scene does not yet select a
+  lightmap per surface; `uv_lm` is carried for that step. The preview uses one
+  directional light and ambient.
+* The three unresolved materials above are drawn with a flat default material;
+  the light-beam material's texture is in `AliceGame`, outside the 194 level
+  textures. `LightBeam_Window_Rain_Mat_INST` is rendered untextured and
+  translucent.
+* BSP texture/lightmap basis indices are empirical (the editor vectors are
+  cooked away); the UV formula was checked visually, not against a renderer.
+* `amr_meshes` loads both level packages whole (about 1 s and 3.2 MB of scene
+  data on an M5); memory during conversion is dominated by the runtime objects.

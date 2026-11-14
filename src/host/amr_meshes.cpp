@@ -1,0 +1,1270 @@
+// Host tool: converts the first level's render geometry (static meshes and the
+// BSP) into one Vita-ready scene file, and exports an OBJ/MTL/PNG preview plus
+// software-rendered views from PlayerStart_0.
+//
+//   amr_meshes [--packages DIR] [--scene DIR] [--preview DIR]
+//              [--textures DIR] [--views N] [--width N] [--height N]
+//              [--no-obj] [--no-render]
+//
+// The scene file (vita-scene/Chapter1_L1.vsc) is described in docs/SCENE.md.
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#include "core/collision.h"
+#include "core/instance.h"
+#include "core/linker.h"
+#include "core/material.h"
+#include "core/mesh.h"
+#include "core/package.h"
+#include "core/props.h"
+#include "core/texture.h"
+
+using namespace amr;
+
+namespace {
+
+const char* kBasePackages[] = {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
+                               "AliceGame"};
+
+struct Options {
+    std::string packages = "../amr-data/packages";
+    std::string scene = "../amr-data/vita-scene";
+    std::string preview = "../amr-data/scene-preview";
+    std::string textures = "../amr-data/vita-textures";
+    int views = 3;
+    int width = 640;
+    int height = 360;
+    bool obj = true;
+    bool render = true;
+};
+
+bool file_exists(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
+bool class_named(const Object* o, const char* name) {
+    if (!o || !o->cls) return false;
+    const Name want = names().make(name);
+    for (const Class* c = o->cls; c; c = c->super_class())
+        if (c->name == want) return true;
+    return false;
+}
+
+Property* find_prop(Object* o, const char* name) {
+    if (!o || !o->cls) return nullptr;
+    return o->cls->find_prop(names().make(name));
+}
+
+bool prop_bool(Object* o, const char* name, bool def) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Bool || !o->props) return def;
+    return bool_get(p, o->props + p->offset);
+}
+
+float prop_float(Object* o, const char* name, float def) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Float || !o->props) return def;
+    float v;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+Vec3 prop_vec(Object* o, const char* name, const Vec3& def) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Struct || p->size() < 12 || !o->props) return def;
+    const uint8_t* v = o->props + p->offset;
+    Vec3 r;
+    std::memcpy(&r.x, v, 4);
+    std::memcpy(&r.y, v + 4, 4);
+    std::memcpy(&r.z, v + 8, 4);
+    return r;
+}
+
+Rot3 prop_rot(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    Rot3 r{0, 0, 0};
+    if (!p || p->pk != PropKind::Struct || p->size() < 12 || !o->props) return r;
+    const uint8_t* v = o->props + p->offset;
+    std::memcpy(&r.pitch, v, 4);
+    std::memcpy(&r.yaw, v + 4, 4);
+    std::memcpy(&r.roll, v + 8, 4);
+    return r;
+}
+
+Object* prop_object(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || (p->pk != PropKind::Object && p->pk != PropKind::Component) || !o->props)
+        return nullptr;
+    Object* v = nullptr;
+    std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+
+ScriptArray* prop_array(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Array || !o->props) return nullptr;
+    return reinterpret_cast<ScriptArray*>(o->props + p->offset);
+}
+
+inline Vec3 v3(float x, float y, float z) { return Vec3{x, y, z}; }
+inline Vec3 add(const Vec3& a, const Vec3& b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
+inline Vec3 sub(const Vec3& a, const Vec3& b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
+inline Vec3 mul(const Vec3& a, float s) { return v3(a.x * s, a.y * s, a.z * s); }
+inline float dot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline Vec3 cross(const Vec3& a, const Vec3& b) {
+    return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
+inline float length(const Vec3& a) { return std::sqrt(dot(a, a)); }
+inline Vec3 normalize(const Vec3& a) {
+    const float l = length(a);
+    return l > 1e-9f ? mul(a, 1.0f / l) : v3(0, 0, 1);
+}
+
+Vec3 transform_point(const float* m, const Vec3& scale, const Vec3& p) {
+    const float x = p.x * scale.x, y = p.y * scale.y, z = p.z * scale.z;
+    return v3(x * m[0] + y * m[4] + z * m[8] + m[12],
+              x * m[1] + y * m[5] + z * m[9] + m[13],
+              x * m[2] + y * m[6] + z * m[10] + m[14]);
+}
+
+Vec3 transform_normal(const float* m, const Vec3& n) {
+    return normalize(v3(n.x * m[0] + n.y * m[4] + n.z * m[8],
+                        n.x * m[1] + n.y * m[5] + n.z * m[9],
+                        n.x * m[2] + n.y * m[6] + n.z * m[10]));
+}
+
+std::string lower(std::string s) {
+    for (char& c : s)
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    return s;
+}
+
+// --- scene representation --------------------------------------------------
+struct SceneMaterial {
+    std::string name;
+    std::string texture;  // .vtex base name, empty for none
+    bool two_sided = false;
+    bool masked = false;
+    bool translucent = false;
+};
+
+struct SceneDraw {
+    uint32_t first_index = 0;
+    uint32_t index_count = 0;
+    uint32_t first_vertex = 0;
+    uint32_t vertex_count = 0;
+    int32_t material = -1;
+    uint32_t source = 0;  // 0 static mesh, 1 BSP
+    std::string label;    // debug only
+};
+
+struct Slot {
+    std::string key;
+    std::string name;
+    std::string texture;
+    bool two_sided = false;
+    bool masked = false;
+    bool translucent = false;
+    std::vector<RenderVertex> verts;
+    std::vector<uint16_t> idx;
+    int material_id = -1;
+    uint32_t source = 0;
+};
+
+struct Scene {
+    std::vector<RenderVertex> vertices;  // world space, for export/render
+    std::vector<uint16_t> indices;       // local to each draw's first_vertex
+    std::vector<SceneDraw> draws;
+    std::vector<SceneMaterial> materials;
+    std::vector<std::string> textures;
+    Vec3 bmin{1e30f, 1e30f, 1e30f};
+    Vec3 bmax{-1e30f, -1e30f, -1e30f};
+    size_t bytes = 0;
+};
+
+struct Stats {
+    int meshes_loaded = 0;
+    int meshes_failed = 0;
+    int instances = 0;
+    int instances_missing = 0;
+    int sections = 0;
+    int sections_no_material = 0;
+    int sections_drawn = 0;
+    int sections_resolved = 0;
+    int bsp_node_draws = 0;
+    int bsp_node_draws_resolved = 0;
+    int bsp_triangles_resolved = 0;
+    int bsp_models = 0;
+    int bsp_triangles = 0;
+    int bsp_nodes = 0;
+    int bsp_surfaces = 0;
+    int bsp_draws = 0;
+    int model_components = 0;
+    int materials_unique = 0;
+    int materials_resolved = 0;
+    int texture_files_missing = 0;
+    std::map<std::string, int> failures;
+    std::vector<std::string> notes;
+};
+
+void note(Stats* st, const std::string& s) {
+    for (const std::string& n : st->notes)
+        if (n == s) return;
+    st->notes.push_back(s);
+}
+
+void grow_bounds(Scene* scene, const Vec3& p) {
+    scene->bmin.x = std::min(scene->bmin.x, p.x);
+    scene->bmin.y = std::min(scene->bmin.y, p.y);
+    scene->bmin.z = std::min(scene->bmin.z, p.z);
+    scene->bmax.x = std::max(scene->bmax.x, p.x);
+    scene->bmax.y = std::max(scene->bmax.y, p.y);
+    scene->bmax.z = std::max(scene->bmax.z, p.z);
+}
+
+struct SlotTable {
+    std::map<std::string, size_t> map;
+    std::vector<Slot> slots;
+};
+
+Slot& get_slot(SlotTable* table, Scene* scene, const MaterialInfo& info,
+               const std::string& texture, const std::string& name, uint32_t source) {
+    std::string key = texture.empty() ? ("none:" + name) : texture;
+    key += info.two_sided ? "|2" : "|1";
+    key += "|" + std::to_string(int(info.blend));
+    key += source ? "|bsp" : "|mesh";
+    auto it = table->map.find(key);
+    if (it != table->map.end()) return table->slots[it->second];
+    Slot s;
+    s.key = key;
+    s.name = name;
+    s.texture = texture;
+    s.two_sided = info.two_sided;
+    s.masked = info.blend == MaterialBlend::Masked;
+    s.translucent = info.blend == MaterialBlend::Translucent;
+    s.material_id = int(table->slots.size());
+    s.source = source;
+    SceneMaterial m;
+    m.name = name;
+    m.texture = texture;
+    m.two_sided = s.two_sided;
+    m.masked = s.masked;
+    m.translucent = s.translucent;
+    scene->materials.push_back(m);
+    table->slots.push_back(std::move(s));
+    table->map[key] = table->slots.size() - 1;
+    return table->slots.back();
+}
+
+void flush_slot(Slot* slot, Scene* scene) {
+    if (slot->idx.empty()) return;
+    if (slot->verts.size() > 65535) {
+        std::fprintf(stderr, "internal: slot %s has %zu vertices\n", slot->key.c_str(),
+                     slot->verts.size());
+        return;
+    }
+    SceneDraw d;
+    d.first_index = uint32_t(scene->indices.size());
+    d.first_vertex = uint32_t(scene->vertices.size());
+    d.vertex_count = uint32_t(slot->verts.size());
+    d.index_count = uint32_t(slot->idx.size());
+    d.material = slot->material_id;
+    d.source = slot->source;
+    d.label = slot->name;
+    scene->indices.insert(scene->indices.end(), slot->idx.begin(), slot->idx.end());
+    scene->vertices.insert(scene->vertices.end(), slot->verts.begin(), slot->verts.end());
+    for (const RenderVertex& v : slot->verts) grow_bounds(scene, v.pos);
+    scene->draws.push_back(std::move(d));
+    slot->verts.clear();
+    slot->idx.clear();
+}
+
+bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
+                      const RenderSection& section, const float* matrix, const Vec3& scale,
+                      uint32_t source) {
+    if (section.index_count < 3 || section.first_index >= mesh.indices.size()) return true;
+    const uint32_t first = section.first_index;
+    const uint32_t count = std::min<uint32_t>(section.index_count,
+                                              uint32_t(mesh.indices.size() - first));
+    // mesh.vertices.size() is an upper bound on this section's unique vertices.
+    if (slot->verts.size() + mesh.vertices.size() > 65535) flush_slot(slot, scene);
+    if (mesh.vertices.size() > 65535) return false;
+    std::vector<int32_t> remap(mesh.vertices.size(), -1);
+    for (uint32_t i = 0; i + 2 < count; i += 3) {
+        const uint32_t tri[3] = {mesh.indices[first + i], mesh.indices[first + i + 1],
+                                 mesh.indices[first + i + 2]};
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t vi = tri[k];
+            if (vi >= mesh.vertices.size()) return false;
+            if (remap[vi] < 0) {
+                RenderVertex v = mesh.vertices[vi];
+                v.pos = transform_point(matrix, scale, v.pos);
+                v.normal = transform_normal(matrix, v.normal);
+                v.tangent = transform_normal(matrix, v.tangent);
+                remap[vi] = int32_t(slot->verts.size());
+                slot->verts.push_back(v);
+            }
+            slot->idx.push_back(uint16_t(remap[vi]));
+        }
+    }
+    return true;
+}
+
+bool add_bsp_draw(Slot* slot, Scene* scene, const BspMesh& mesh, const BspDraw& draw,
+                  uint32_t source) {
+    if (draw.index_count < 3 || draw.first_index >= mesh.indices.size()) return true;
+    const uint32_t count = std::min<uint32_t>(draw.index_count,
+                                              uint32_t(mesh.indices.size() - draw.first_index));
+    if (slot->verts.size() + mesh.vertices.size() > 65535) flush_slot(slot, scene);
+    std::vector<int32_t> remap(mesh.vertices.size(), -1);
+    for (uint32_t i = draw.first_index; i + 2 < draw.first_index + count; i += 3) {
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t vi = mesh.indices[i + k];
+            if (vi >= mesh.vertices.size()) return false;
+            if (remap[vi] < 0) {
+                remap[vi] = int32_t(slot->verts.size());
+                slot->verts.push_back(mesh.vertices[vi]);
+            }
+            slot->idx.push_back(uint16_t(remap[vi]));
+        }
+    }
+    return true;
+}
+
+// --- simple PNG writer -----------------------------------------------------
+uint32_t crc32(const uint8_t* data, size_t n) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; ++i) {
+        crc ^= data[i];
+        for (int k = 0; k < 8; ++k) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1)));
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+uint32_t adler32(const uint8_t* data, size_t n) {
+    uint32_t a = 1, b = 0;
+    for (size_t i = 0; i < n; ++i) {
+        a = (a + data[i]) % 65521;
+        b = (b + a) % 65521;
+    }
+    return (b << 16) | a;
+}
+
+void put_be32(std::vector<uint8_t>* v, uint32_t x) {
+    v->push_back(uint8_t(x >> 24));
+    v->push_back(uint8_t(x >> 16));
+    v->push_back(uint8_t(x >> 8));
+    v->push_back(uint8_t(x));
+}
+
+void png_chunk(std::vector<uint8_t>* out, const char* type, const std::vector<uint8_t>& data) {
+    put_be32(out, uint32_t(data.size()));
+    const size_t start = out->size();
+    out->insert(out->end(), type, type + 4);
+    out->insert(out->end(), data.begin(), data.end());
+    put_be32(out, crc32(out->data() + start, out->size() - start));
+}
+
+bool write_png(const std::string& path, const uint8_t* rgba, int width, int height) {
+    if (width <= 0 || height <= 0 || !rgba) return false;
+    std::vector<uint8_t> raw;
+    raw.reserve(size_t(height) * (1 + size_t(width) * 4));
+    for (int y = 0; y < height; ++y) {
+        raw.push_back(0);
+        const uint8_t* row = rgba + size_t(y) * size_t(width) * 4;
+        raw.insert(raw.end(), row, row + size_t(width) * 4);
+    }
+    std::vector<uint8_t> zlib;
+    zlib.push_back(0x78);
+    zlib.push_back(0x01);
+    size_t pos = 0;
+    while (pos < raw.size()) {
+        const size_t n = std::min<size_t>(65535, raw.size() - pos);
+        const bool last = pos + n == raw.size();
+        zlib.push_back(last ? 1 : 0);
+        zlib.push_back(uint8_t(n & 0xFF));
+        zlib.push_back(uint8_t(n >> 8));
+        zlib.push_back(uint8_t((~n) & 0xFF));
+        zlib.push_back(uint8_t((~n) >> 8));
+        zlib.insert(zlib.end(), raw.begin() + pos, raw.begin() + pos + n);
+        pos += n;
+    }
+    put_be32(&zlib, adler32(raw.data(), raw.size()));
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    std::vector<uint8_t> ihdr;
+    put_be32(&ihdr, uint32_t(width));
+    put_be32(&ihdr, uint32_t(height));
+    ihdr.push_back(8);
+    ihdr.push_back(6);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    ihdr.push_back(0);
+    png_chunk(&png, "IHDR", ihdr);
+    png_chunk(&png, "IDAT", zlib);
+    png_chunk(&png, "IEND", {});
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return false;
+    const size_t wrote = std::fwrite(png.data(), 1, png.size(), f);
+    std::fclose(f);
+    return wrote == png.size();
+}
+
+// --- scene file ------------------------------------------------------------
+void put_u16le(std::vector<uint8_t>* v, uint16_t x) {
+    v->push_back(uint8_t(x));
+    v->push_back(uint8_t(x >> 8));
+}
+void put_u32le(std::vector<uint8_t>* v, uint32_t x) {
+    v->push_back(uint8_t(x));
+    v->push_back(uint8_t(x >> 8));
+    v->push_back(uint8_t(x >> 16));
+    v->push_back(uint8_t(x >> 24));
+}
+void put_f32le(std::vector<uint8_t>* v, float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, 4);
+    put_u32le(v, u);
+}
+void put_string(std::vector<uint8_t>* strings, const std::string& s, uint32_t* offset) {
+    *offset = uint32_t(strings->size());
+    strings->insert(strings->end(), s.begin(), s.end());
+    strings->push_back(0);
+}
+
+void pack_vertex(std::vector<uint8_t>* out, const RenderVertex& v) {
+    put_f32le(out, v.pos.x);
+    put_f32le(out, v.pos.y);
+    put_f32le(out, v.pos.z);
+    put_u16le(out, float_to_half(v.u));
+    put_u16le(out, float_to_half(v.v));
+    uint8_t n[4];
+    encode_packed_normal(normalize(v.normal), n);  // n[3]=x, n[2]=y, n[1]=z
+    out->push_back(n[3]);
+    out->push_back(n[2]);
+    out->push_back(n[1]);
+    out->push_back(0);
+    put_u16le(out, float_to_half(v.u2));
+    put_u16le(out, float_to_half(v.v2));
+}
+
+bool write_scene_file(Scene* scene, const std::string& path, std::string* error) {
+    // Texture table: unique names, sorted.
+    std::vector<std::string> textures;
+    for (const SceneMaterial& m : scene->materials)
+        if (!m.texture.empty()) textures.push_back(m.texture);
+    std::sort(textures.begin(), textures.end());
+    textures.erase(std::unique(textures.begin(), textures.end()), textures.end());
+    scene->textures = textures;
+    std::map<std::string, int> texture_index;
+    for (size_t i = 0; i < textures.size(); ++i) texture_index[textures[i]] = int(i);
+
+    // Draw order: texture, then flags, then source.
+    std::stable_sort(scene->draws.begin(), scene->draws.end(),
+                     [&](const SceneDraw& a, const SceneDraw& b) {
+                         auto ta = a.material >= 0 ? texture_index[scene->materials[size_t(a.material)].texture] : -1;
+                         auto tb = b.material >= 0 ? texture_index[scene->materials[size_t(b.material)].texture] : -1;
+                         if (ta != tb) return ta < tb;
+                         if (a.material != b.material) return a.material < b.material;
+                         return a.first_index < b.first_index;
+                     });
+
+    std::vector<uint8_t> vertex_data;
+    vertex_data.reserve(scene->vertices.size() * 24);
+    for (const RenderVertex& v : scene->vertices) pack_vertex(&vertex_data, v);
+    std::vector<uint8_t> index_data;
+    index_data.reserve(scene->indices.size() * 2);
+    for (uint16_t i : scene->indices) put_u16le(&index_data, i);
+
+    std::vector<uint8_t> draw_data;
+    for (const SceneDraw& d : scene->draws) {
+        put_u32le(&draw_data, d.first_index);
+        put_u32le(&draw_data, d.index_count);
+        put_u32le(&draw_data, d.first_vertex);
+        put_u32le(&draw_data, d.vertex_count);
+        put_u32le(&draw_data, uint32_t(d.material));
+        put_u32le(&draw_data, d.source == 1 ? 1u : 0u);
+        put_u32le(&draw_data, 0);
+        put_u32le(&draw_data, 0);
+    }
+
+    std::vector<uint8_t> strings;
+    std::vector<uint8_t> material_data;
+    for (const SceneMaterial& m : scene->materials) {
+        uint32_t name_off = 0;
+        put_string(&strings, m.name, &name_off);
+        const int ti = m.texture.empty() ? -1 : texture_index[m.texture];
+        uint32_t flags = 0;
+        if (m.two_sided) flags |= 1;
+        if (m.masked) flags |= 2;
+        if (m.translucent) flags |= 4;
+        put_u32le(&material_data, uint32_t(int32_t(ti)));
+        put_u32le(&material_data, flags);
+        put_u32le(&material_data, name_off);
+        put_u32le(&material_data, 0);
+        put_u32le(&material_data, 0);
+        put_u32le(&material_data, 0);
+    }
+    std::vector<uint8_t> texture_data;
+    for (const std::string& t : textures) {
+        std::string file = t + ".vtex";
+        uint32_t off = 0;
+        put_string(&strings, file, &off);
+        put_u32le(&texture_data, off);
+    }
+
+    const uint32_t header_size = 96;
+    const uint32_t align = 4;
+    auto align_up = [&](uint32_t x) { return (x + align - 1) / align * align; };
+    const uint32_t off_vertices = header_size;
+    const uint32_t off_indices = align_up(off_vertices + uint32_t(vertex_data.size()));
+    const uint32_t off_draws = align_up(off_indices + uint32_t(index_data.size()));
+    const uint32_t off_materials = align_up(off_draws + uint32_t(draw_data.size()));
+    const uint32_t off_textures = align_up(off_materials + uint32_t(material_data.size()));
+    const uint32_t off_strings = align_up(off_textures + uint32_t(texture_data.size()));
+    const uint32_t total = align_up(off_strings + uint32_t(strings.size()));
+
+    std::vector<uint8_t> file;
+    file.reserve(total);
+    file.push_back('V');
+    file.push_back('S');
+    file.push_back('C');
+    file.push_back('1');
+    put_u16le(&file, 1);       // version
+    put_u16le(&file, uint16_t(header_size));
+    put_u32le(&file, 1u | 2u | 4u);  // 16-bit local indices, Z up, baked transforms
+    put_u32le(&file, uint32_t(scene->vertices.size()));
+    put_u32le(&file, uint32_t(scene->indices.size()));
+    put_u32le(&file, uint32_t(scene->draws.size()));
+    put_u32le(&file, uint32_t(scene->materials.size()));
+    put_u32le(&file, uint32_t(textures.size()));
+    put_f32le(&file, scene->bmin.x);
+    put_f32le(&file, scene->bmin.y);
+    put_f32le(&file, scene->bmin.z);
+    put_f32le(&file, scene->bmax.x);
+    put_f32le(&file, scene->bmax.y);
+    put_f32le(&file, scene->bmax.z);
+    put_u32le(&file, off_vertices);
+    put_u32le(&file, off_indices);
+    put_u32le(&file, off_draws);
+    put_u32le(&file, off_materials);
+    put_u32le(&file, off_textures);
+    put_u32le(&file, off_strings);
+    put_u32le(&file, uint32_t(strings.size()));
+    put_u32le(&file, 0);
+    put_u32le(&file, 0);
+    put_u32le(&file, 0);
+    if (file.size() < header_size) file.resize(header_size, 0);
+    auto append_padded = [&](const std::vector<uint8_t>& data, uint32_t off) {
+        file.resize(off, 0);
+        file.insert(file.end(), data.begin(), data.end());
+    };
+    append_padded(vertex_data, off_vertices);
+    append_padded(index_data, off_indices);
+    append_padded(draw_data, off_draws);
+    append_padded(material_data, off_materials);
+    append_padded(texture_data, off_textures);
+    append_padded(strings, off_strings);
+    file.resize(total, 0);
+    scene->bytes = file.size();
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) {
+        if (error) *error = "cannot write " + path;
+        return false;
+    }
+    const size_t wrote = std::fwrite(file.data(), 1, file.size(), f);
+    std::fclose(f);
+    if (wrote != file.size()) {
+        if (error) *error = "short write to " + path;
+        return false;
+    }
+    return true;
+}
+
+// --- OBJ / MTL -------------------------------------------------------------
+std::string sanitize(const std::string& s) {
+    std::string r;
+    for (char c : s) {
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') r.push_back('_');
+        else r.push_back(c);
+    }
+    return r;
+}
+
+bool export_obj(const Scene& scene, const std::string& dir, const std::string& tex_dir,
+                int* textures_written, std::string* error) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::filesystem::create_directories(dir + "/textures", ec);
+    // Texture PNGs for the materials that have one.
+    std::vector<int> texture_ok(scene.textures.size(), 0);
+    for (size_t t = 0; t < scene.textures.size(); ++t) {
+        const std::string vtex = tex_dir + "/" + scene.textures[t] + ".vtex";
+        const std::string png = dir + "/textures/" + sanitize(scene.textures[t]) + ".png";
+        std::string err;
+        TextureData tex;
+        if (!read_vita_texture(vtex, &tex, &err) || tex.mips.empty()) continue;
+        std::vector<uint8_t> rgba;
+        if (!decode_texture_mip(tex.mips[0], tex.format, &rgba, &err)) continue;
+        if (!write_png(png, rgba.data(), tex.mips[0].width, tex.mips[0].height)) continue;
+        texture_ok[t] = 1;
+        ++*textures_written;
+    }
+    std::vector<int> mat_texture(scene.materials.size(), -1);
+    for (size_t m = 0; m < scene.materials.size(); ++m) {
+        for (size_t t = 0; t < scene.textures.size(); ++t)
+            if (scene.textures[t] == scene.materials[m].texture) mat_texture[m] = int(t);
+    }
+    std::FILE* mtl = std::fopen((dir + "/scene.mtl").c_str(), "wb");
+    if (!mtl) {
+        if (error) *error = "cannot write scene.mtl";
+        return false;
+    }
+    std::fprintf(mtl, "# amr_meshes materials\n");
+    for (size_t m = 0; m < scene.materials.size(); ++m) {
+        const SceneMaterial& sm = scene.materials[m];
+        std::fprintf(mtl, "\nnewmtl M%zu_%s\nKd 1 1 1\nKa 0 0 0\nKs 0 0 0\n",
+                     m, sanitize(sm.name).c_str());
+        if (mat_texture[m] >= 0 && texture_ok[size_t(mat_texture[m])])
+            std::fprintf(mtl, "map_Kd textures/%s.png\n",
+                         sanitize(scene.textures[size_t(mat_texture[m])]).c_str());
+    }
+    std::fclose(mtl);
+    std::FILE* f = std::fopen((dir + "/scene.obj").c_str(), "wb");
+    if (!f) {
+        if (error) *error = "cannot write scene.obj";
+        return false;
+    }
+    std::fprintf(f, "# amr_meshes level scene, %zu vertices, %zu draws\n",
+                 scene.vertices.size(), scene.draws.size());
+    std::fprintf(f, "mtllib scene.mtl\n");
+    for (const RenderVertex& v : scene.vertices)
+        std::fprintf(f, "v %.3f %.3f %.3f\n", double(v.pos.x), double(v.pos.y), double(v.pos.z));
+    for (const RenderVertex& v : scene.vertices)
+        std::fprintf(f, "vt %.6f %.6f\n", double(v.u), double(1.0f - v.v));
+    for (const RenderVertex& v : scene.vertices) {
+        const Vec3 n = normalize(v.normal);
+        std::fprintf(f, "vn %.5f %.5f %.5f\n", double(n.x), double(n.y), double(n.z));
+    }
+    for (size_t d = 0; d < scene.draws.size(); ++d) {
+        const SceneDraw& draw = scene.draws[d];
+        std::fprintf(f, "g draw%zu_%s\n", d, sanitize(draw.label).c_str());
+        if (draw.material >= 0)
+            std::fprintf(f, "usemtl M%d_%s\n", draw.material,
+                         sanitize(scene.materials[size_t(draw.material)].name).c_str());
+        for (uint32_t i = 0; i + 2 < draw.index_count; i += 3) {
+            uint32_t idx[3];
+            for (int k = 0; k < 3; ++k)
+                idx[k] = draw.first_vertex + scene.indices[draw.first_index + i + uint32_t(k)] + 1;
+            std::fprintf(f, "f %u/%u/%u %u/%u/%u %u/%u/%u\n", idx[0], idx[0], idx[0], idx[1],
+                         idx[1], idx[1], idx[2], idx[2], idx[2]);
+        }
+    }
+    std::fclose(f);
+    return true;
+}
+
+// --- software renderer -----------------------------------------------------
+struct Image {
+    int w = 0;
+    int h = 0;
+    std::vector<uint8_t> rgba;
+};
+
+bool load_image(const std::string& tex_dir, const std::string& name, Image* out) {
+    TextureData tex;
+    std::string err;
+    if (!read_vita_texture(tex_dir + "/" + name + ".vtex", &tex, &err))
+        return false;
+    if (tex.mips.empty()) return false;
+    std::vector<uint8_t> rgba;
+    if (!decode_texture_mip(tex.mips[0], tex.format, &rgba, &err)) return false;
+    out->w = tex.mips[0].width;
+    out->h = tex.mips[0].height;
+    out->rgba = std::move(rgba);
+    return true;
+}
+
+struct Camera {
+    Vec3 eye, fwd, right, up;
+    float focal = 320.0f;
+    int width = 640, height = 360;
+    float near = 8.0f;
+};
+
+struct ClipV {
+    float vx = 0, vy = 0, vz = 0;
+    float u = 0, v = 0;
+};
+
+ClipV lerp(const ClipV& a, const ClipV& b, float t) {
+    ClipV r;
+    r.vx = a.vx + (b.vx - a.vx) * t;
+    r.vy = a.vy + (b.vy - a.vy) * t;
+    r.vz = a.vz + (b.vz - a.vz) * t;
+    r.u = a.u + (b.u - a.u) * t;
+    r.v = a.v + (b.v - a.v) * t;
+    return r;
+}
+
+void render_view(const Scene& scene, const std::vector<Image>& images, const Camera& cam,
+                 const std::string& path, bool cut_ceiling = false) {
+    const int w = cam.width, h = cam.height;
+    std::vector<uint8_t> color(size_t(w) * size_t(h) * 4);
+    std::vector<float> depth(size_t(w) * size_t(h), 1e30f);
+    // Background: a cool vertical gradient.
+    for (int y = 0; y < h; ++y) {
+        const float t = float(y) / float(h);
+        const uint8_t r = uint8_t(20 + 18 * t), g = uint8_t(22 + 20 * t), b = uint8_t(28 + 26 * t);
+        for (int x = 0; x < w; ++x) {
+            uint8_t* p = &color[(size_t(y) * size_t(w) + size_t(x)) * 4];
+            p[0] = r; p[1] = g; p[2] = b; p[3] = 255;
+        }
+    }
+    const Vec3 light = normalize(v3(-0.35f, -0.55f, 0.75f));
+    auto sample = [&](int texture, float u, float v, uint8_t out[4]) {
+        if (texture < 0 || size_t(texture) >= images.size()) {
+            out[0] = out[1] = out[2] = 150;
+            out[3] = 255;
+            return;
+        }
+        const Image& img = images[size_t(texture)];
+        if (img.w <= 0 || img.h <= 0 || img.rgba.empty()) {
+            out[0] = out[1] = out[2] = 150;
+            out[3] = 255;
+            return;
+        }
+        float fu = u - std::floor(u);
+        float fv = v - std::floor(v);
+        int x = int(fu * float(img.w));
+        int y = int(fv * float(img.h));
+        x = std::max(0, std::min(img.w - 1, x));
+        y = std::max(0, std::min(img.h - 1, y));
+        const uint8_t* p = &img.rgba[(size_t(y) * size_t(img.w) + size_t(x)) * 4];
+        out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = p[3];
+    };
+    auto project = [&](const ClipV& c, float* sx, float* sy, float* iw) {
+        *sx = float(w) * 0.5f + (c.vy / c.vx) * cam.focal;
+        *sy = float(h) * 0.5f - (c.vz / c.vx) * cam.focal;
+        *iw = 1.0f / c.vx;
+    };
+    for (const SceneDraw& draw : scene.draws) {
+        int texture = -1;
+        bool masked = false, translucent = false;
+        if (draw.material >= 0 && size_t(draw.material) < scene.materials.size()) {
+            const SceneMaterial& m = scene.materials[size_t(draw.material)];
+            masked = m.masked;
+            translucent = m.translucent;
+            for (size_t t = 0; t < scene.textures.size(); ++t)
+                if (scene.textures[t] == m.texture) texture = int(t);
+        }
+        for (uint32_t i = 0; i + 2 < draw.index_count; i += 3) {
+            uint32_t vi[3];
+            bool ok = true;
+            Vec3 p[3];
+            ClipV cv[3];
+            for (int k = 0; k < 3; ++k) {
+                vi[k] = draw.first_vertex + scene.indices[draw.first_index + i + uint32_t(k)];
+                if (vi[k] >= scene.vertices.size()) { ok = false; break; }
+                p[k] = scene.vertices[vi[k]].pos;
+                const Vec3 rel = sub(p[k], cam.eye);
+                cv[k].vx = dot(rel, cam.fwd);
+                cv[k].vy = dot(rel, cam.right);
+                cv[k].vz = dot(rel, cam.up);
+                cv[k].u = scene.vertices[vi[k]].u;
+                cv[k].v = scene.vertices[vi[k]].v;
+            }
+            if (!ok) continue;
+            // Clip against the near plane in view space.
+            ClipV poly[5];
+            int n = 0;
+            for (int k = 0; k < 3; ++k) {
+                const ClipV& a = cv[k];
+                const ClipV& b = cv[(k + 1) % 3];
+                const bool ain = a.vx >= cam.near;
+                const bool bin = b.vx >= cam.near;
+                if (ain) poly[n++] = a;
+                if (ain != bin) {
+                    const float t = (cam.near - a.vx) / (b.vx - a.vx);
+                    poly[n++] = lerp(a, b, t);
+                }
+            }
+            if (n < 3) continue;
+            Vec3 face = normalize(cross(sub(p[1], p[0]), sub(p[2], p[0])));
+            if (cut_ceiling) {
+                const float avgz = (p[0].z + p[1].z + p[2].z) / 3.0f;
+                const float midz = (scene.bmin.z + scene.bmax.z) * 0.5f;
+                if (std::fabs(face.z) > 0.7f && avgz > midz) continue;
+            }
+            const float ndotl = std::fabs(dot(face, light));
+            const float shade = 0.46f + 0.54f * ndotl;
+            for (int tri = 1; tri + 1 < n; ++tri) {
+                const ClipV* v[3] = {&poly[0], &poly[tri], &poly[tri + 1]};
+                float sx[3], sy[3], iw[3];
+                for (int k = 0; k < 3; ++k) project(*v[k], &sx[k], &sy[k], &iw[k]);
+                const float area = (sx[1] - sx[0]) * (sy[2] - sy[0]) -
+                                   (sx[2] - sx[0]) * (sy[1] - sy[0]);
+                if (std::fabs(area) < 1e-7f) continue;
+                int minx = std::max(0, int(std::floor(std::min({sx[0], sx[1], sx[2]}))));
+                int maxx = std::min(w - 1, int(std::ceil(std::max({sx[0], sx[1], sx[2]}))));
+                int miny = std::max(0, int(std::floor(std::min({sy[0], sy[1], sy[2]}))));
+                int maxy = std::min(h - 1, int(std::ceil(std::max({sy[0], sy[1], sy[2]}))));
+                for (int y = miny; y <= maxy; ++y) {
+                    for (int x = minx; x <= maxx; ++x) {
+                        const float px = float(x) + 0.5f, py = float(y) + 0.5f;
+                        float w0 = ((sx[1] - px) * (sy[2] - py) - (sx[2] - px) * (sy[1] - py)) / area;
+                        float w1 = ((sx[2] - px) * (sy[0] - py) - (sx[0] - px) * (sy[2] - py)) / area;
+                        float w2 = 1.0f - w0 - w1;
+                        if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) continue;
+                        const float invw = w0 * iw[0] + w1 * iw[1] + w2 * iw[2];
+                        if (invw <= 0.0f) continue;
+                        const float z = 1.0f / invw;
+                        if (z >= depth[size_t(y) * size_t(w) + size_t(x)]) continue;
+                        const float u = (w0 * v[0]->u * iw[0] + w1 * v[1]->u * iw[1] +
+                                         w2 * v[2]->u * iw[2]) / invw;
+                        const float vv = (w0 * v[0]->v * iw[0] + w1 * v[1]->v * iw[1] +
+                                          w2 * v[2]->v * iw[2]) / invw;
+                        uint8_t tex[4];
+                        sample(texture, u, vv, tex);
+                        if (masked && tex[3] < 128) continue;
+                        const float fog = std::min(0.72f, std::max(0.0f, (z - 2500.0f) / 26000.0f));
+                        auto shade_byte = [&](uint8_t c) {
+                            float f = float(c) * shade;
+                            f = f * (1.0f - fog) + 34.0f * fog;
+                            return uint8_t(std::max(0.0f, std::min(255.0f, f)));
+                        };
+                        uint8_t* px4 = &color[(size_t(y) * size_t(w) + size_t(x)) * 4];
+                        const uint8_t r = shade_byte(tex[0]), g = shade_byte(tex[1]),
+                                      b = shade_byte(tex[2]);
+                        if (translucent) {
+                            px4[0] = uint8_t((px4[0] + r) / 2);
+                            px4[1] = uint8_t((px4[1] + g) / 2);
+                            px4[2] = uint8_t((px4[2] + b) / 2);
+                        } else {
+                            px4[0] = r; px4[1] = g; px4[2] = b;
+                        }
+                        px4[3] = 255;
+                        depth[size_t(y) * size_t(w) + size_t(x)] = z;
+                    }
+                }
+            }
+        }
+    }
+    write_png(path, color.data(), w, h);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Options opt;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (a == "--packages") opt.packages = next();
+        else if (a == "--scene") opt.scene = next();
+        else if (a == "--preview") opt.preview = next();
+        else if (a == "--textures") opt.textures = next();
+        else if (a == "--views") opt.views = std::stoi(next());
+        else if (a == "--width") opt.width = std::stoi(next());
+        else if (a == "--height") opt.height = std::stoi(next());
+        else if (a == "--no-obj") opt.obj = false;
+        else if (a == "--no-render") opt.render = false;
+        else {
+            std::fprintf(stderr, "unknown option %s\n", a.c_str());
+            return 2;
+        }
+    }
+
+    const std::vector<std::string> levels = {"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
+    const auto t0 = std::chrono::steady_clock::now();
+    Linker lk;
+    int packages = 0;
+    for (const char* name : kBasePackages) {
+        const std::string path = opt.packages + "/" + name + ".upk";
+        if (!file_exists(path)) continue;
+        std::string err;
+        auto p = Package::load_file(path, &err);
+        if (!p) {
+            std::fprintf(stderr, "%s: %s\n", name, err.c_str());
+            return 1;
+        }
+        lk.add_package(std::move(p));
+        ++packages;
+    }
+    for (const std::string& name : levels) {
+        std::string err;
+        auto p = Package::load_file(opt.packages + "/" + name + ".upk", Package::Mode::kWhole, &err);
+        if (!p) {
+            std::fprintf(stderr, "%s: %s\n", name.c_str(), err.c_str());
+            return 1;
+        }
+        lk.add_package(std::move(p));
+        ++packages;
+    }
+    lk.link();
+    InstanceStats inst;
+    instantiate_all(lk, &inst);
+    const auto t1 = std::chrono::steady_clock::now();
+    std::printf("packages %d; load/link/instantiate %.1f ms; link errors %zu\n", packages,
+                std::chrono::duration<double, std::milli>(t1 - t0).count(), lk.errors().size());
+
+    std::unordered_set<std::string> level_set(levels.begin(), levels.end());
+    Stats stats;
+    Scene scene;
+    SlotTable slots;
+    std::unordered_map<Object*, RenderMesh> mesh_cache;
+    std::unordered_map<Object*, MaterialInfo> material_cache;
+    std::unordered_set<Object*> materials_seen;
+
+    auto material_for = [&](Object* material) -> MaterialInfo {
+        if (!material) return MaterialInfo();
+        auto it = material_cache.find(material);
+        if (it != material_cache.end()) return it->second;
+        MaterialInfo info = resolve_material(lk, material);
+        if (materials_seen.insert(material).second) {
+            ++stats.materials_unique;
+            if (!info.unresolved) ++stats.materials_resolved;
+        }
+        material_cache.emplace(material, info);
+        return info;
+    };
+    std::unordered_set<std::string> missing_textures;
+    auto texture_for = [&](const MaterialInfo& info, std::string* texture) {
+        *texture = info.texture_name;
+        if (!info.texture_name.empty()) {
+            const std::string path = opt.textures + "/" + info.texture_name + ".vtex";
+            if (!file_exists(path)) {
+                texture->clear();
+                if (missing_textures.insert(info.texture_name).second) {
+                    ++stats.texture_files_missing;
+                    note(&stats, "texture file missing for " + info.texture_name);
+                }
+            }
+        }
+    };
+
+    // 1. BSP of the level model(s).
+    Object* level_model = nullptr;
+    for (Object* o : lk.objects()) {
+        if (!o || !o->package || !level_set.count(o->package->name())) continue;
+        if (class_named(o, "Model") && o->outer && class_named(o->outer, "Level")) {
+            BspMesh bsp;
+            std::string err;
+            if (!load_bsp(lk, o, &bsp, &err)) {
+                ++stats.failures["bsp parse"];
+                note(&stats, "BSP parse failed: " + err);
+                continue;
+            }
+            ++stats.bsp_models;
+            stats.bsp_triangles += int(bsp.triangles);
+            stats.bsp_nodes += int(bsp.nodes);
+            stats.bsp_surfaces += int(bsp.surfaces);
+            if (!level_model) level_model = o;
+            if (bsp.triangles == 0) continue;
+            for (const BspDraw& bd : bsp.draws) {
+                MaterialInfo info = material_for(bd.material);
+                if (bd.material == nullptr) {
+                    // A None surface: keep it out of the texture list but draw
+                    // it with the default material.
+                }
+                // PF_TwoSided = 0x100 in UE3 PolyFlags.
+                if (bd.poly_flags & 0x100) info.two_sided = true;
+                std::string texture;
+                texture_for(info, &texture);
+                std::string name = info.name.empty() ? "BSP" : info.name;
+                ++stats.bsp_node_draws;
+                if (!texture.empty()) {
+                    ++stats.bsp_node_draws_resolved;
+                    stats.bsp_triangles_resolved += int(bd.index_count / 3);
+                }
+                Slot& slot = get_slot(&slots, &scene, info, texture, name, 1);
+                if (!add_bsp_draw(&slot, &scene, bsp, bd, 1)) {
+                    ++stats.failures["bsp draw"];
+                } else {
+                    ++stats.bsp_draws;
+                }
+            }
+            std::printf("bsp %s: %zu nodes, %zu surfaces, %zu triangles\n",
+                        names().str(o->name).c_str(), bsp.nodes, bsp.surfaces, bsp.triangles);
+        }
+    }
+    if (!level_model) note(&stats, "no level BSP model found");
+
+    // 2. Static mesh instances from collection actors and standalone components.
+    std::unordered_set<Object*> collection_components;
+    for (Object* o : lk.objects()) {
+        if (!o || !o->package || !level_set.count(o->package->name())) continue;
+        if (!class_named(o, "StaticMeshCollectionActor")) continue;
+        ScriptArray* comps = prop_array(o, "StaticMeshComponents");
+        if (!comps || !comps->data || comps->num <= 0) continue;
+        std::vector<float> matrices;
+        const size_t matrix_count = collision_collection_matrices(o, &matrices);
+        if (matrix_count < size_t(comps->num)) {
+            ++stats.failures["collection matrices"];
+            continue;
+        }
+        Object* const* items = reinterpret_cast<Object* const*>(comps->data);
+        for (int32_t i = 0; i < comps->num; ++i) {
+            Object* comp = items[i];
+            if (!comp) continue;
+            collection_components.insert(comp);
+            Object* mesh_obj = prop_object(comp, "StaticMesh");
+            if (!mesh_obj) {
+                ++stats.instances_missing;
+                continue;
+            }
+            if (prop_bool(comp, "HiddenGame", false)) continue;
+            RenderMesh& mesh = mesh_cache[mesh_obj];
+            if (!mesh.ok) {
+                std::string err;
+                mesh.name = names().str(mesh_obj->name);
+                if (!load_static_mesh(lk, mesh_obj, &mesh, &err)) {
+                    ++stats.meshes_failed;
+                    ++stats.failures["mesh parse: " + err];
+                    continue;
+                }
+                ++stats.meshes_loaded;
+            }
+            const Vec3 scale = prop_vec(comp, "Scale3D", v3(1, 1, 1));
+            const float* m = &matrices[size_t(i) * 16];
+            ++stats.instances;
+            for (const RenderSection& section : mesh.sections) {
+                ++stats.sections;
+                if (!section.material) {
+                    ++stats.sections_no_material;
+                    continue;
+                }
+                MaterialInfo info = material_for(section.material);
+                std::string texture;
+                texture_for(info, &texture);
+                if (!texture.empty()) ++stats.sections_resolved;
+                Slot& slot = get_slot(&slots, &scene, info, texture,
+                                      info.name.empty() ? "mesh" : info.name, 0);
+                if (!add_mesh_section(&slot, &scene, mesh, section, m, scale, 0)) {
+                    ++stats.failures["mesh section"];
+                } else {
+                    ++stats.sections_drawn;
+                }
+            }
+        }
+    }
+    for (Object* o : lk.objects()) {
+        if (!o || !o->package || !level_set.count(o->package->name())) continue;
+        if (!class_named(o, "StaticMeshComponent")) continue;
+        if (collection_components.count(o)) continue;
+        Object* mesh_obj = prop_object(o, "StaticMesh");
+        if (!mesh_obj) {
+            ++stats.instances_missing;
+            continue;
+        }
+        if (prop_bool(o, "HiddenGame", false)) continue;
+        RenderMesh& mesh = mesh_cache[mesh_obj];
+        if (!mesh.ok) {
+            std::string err;
+            mesh.name = names().str(mesh_obj->name);
+            if (!load_static_mesh(lk, mesh_obj, &mesh, &err)) {
+                ++stats.meshes_failed;
+                ++stats.failures["mesh parse: " + err];
+                continue;
+            }
+            ++stats.meshes_loaded;
+        }
+        float matrix[16];
+        float actor_scale[3];
+        collision_actor_transform(o->outer, matrix, actor_scale);
+        const Vec3 comp_scale = prop_vec(o, "Scale3D", v3(1, 1, 1));
+        const Vec3 scale = v3(actor_scale[0] * comp_scale.x, actor_scale[1] * comp_scale.y,
+                              actor_scale[2] * comp_scale.z);
+        ++stats.instances;
+        for (const RenderSection& section : mesh.sections) {
+            ++stats.sections;
+            if (!section.material) {
+                ++stats.sections_no_material;
+                continue;
+            }
+            MaterialInfo info = material_for(section.material);
+            std::string texture;
+            texture_for(info, &texture);
+            if (!texture.empty()) ++stats.sections_resolved;
+            Slot& slot = get_slot(&slots, &scene, info, texture,
+                                  info.name.empty() ? "mesh" : info.name, 0);
+            if (!add_mesh_section(&slot, &scene, mesh, section, matrix, scale, 0)) {
+                ++stats.failures["mesh section"];
+            } else {
+                ++stats.sections_drawn;
+            }
+        }
+    }
+
+    // 3. ModelComponents: inventory only; the level BSP above already draws
+    //    the same model. Report the model each component references.
+    int model_component_elements = 0;
+    for (Object* o : lk.objects()) {
+        if (!o || !o->package || !level_set.count(o->package->name())) continue;
+        if (!class_named(o, "ModelComponent")) continue;
+        ++stats.model_components;
+        Object* model = prop_object(o, "Model");
+        ScriptArray* elements = prop_array(o, "Elements");
+        if (elements) model_component_elements += elements->num;
+        std::printf("model component %s: model %s, elements %d\n",
+                    names().str(o->name).c_str(),
+                    model ? names().str(model->name).c_str() : "None",
+                    elements ? elements->num : 0);
+    }
+
+    // 4. Flush every slot and finish the material table.
+    for (Slot& slot : slots.slots) flush_slot(&slot, &scene);
+
+    std::error_code ec;
+    std::filesystem::create_directories(opt.scene, ec);
+    const std::string scene_path = opt.scene + "/Chapter1_L1.vsc";
+    std::string err;
+    if (!write_scene_file(&scene, scene_path, &err)) {
+        std::fprintf(stderr, "scene: %s\n", err.c_str());
+        return 1;
+    }
+
+    std::printf("\nscene: %zu vertices, %zu indices, %zu triangles, %zu draws, %zu materials, "
+                "%zu textures, %zu bytes\n",
+                scene.vertices.size(), scene.indices.size(), scene.indices.size() / 3,
+                scene.draws.size(), scene.materials.size(), scene.textures.size(), scene.bytes);
+    std::printf("instances: %d placed, %d missing mesh; meshes %d loaded, %d failed; "
+                "sections %d (%d drawn, %d no material)\n",
+                stats.instances, stats.instances_missing, stats.meshes_loaded,
+                stats.meshes_failed, stats.sections, stats.sections_drawn,
+                stats.sections_no_material);
+    std::printf("bsp: %d models, %d nodes, %d surfaces, %d triangles, %d node draws; "
+                "model components %d (%d elements)\n",
+                stats.bsp_models, stats.bsp_nodes, stats.bsp_surfaces, stats.bsp_triangles,
+                stats.bsp_draws, stats.model_components, model_component_elements);
+    std::printf("material use: %d/%d mesh sections (%.1f%%), %d/%d BSP node draws (%.1f%%), "
+                "%d/%d BSP triangles (%.1f%%)\n",
+                stats.sections_resolved, stats.sections,
+                stats.sections ? 100.0 * stats.sections_resolved / stats.sections : 0.0,
+                stats.bsp_node_draws_resolved, stats.bsp_node_draws,
+                stats.bsp_node_draws ? 100.0 * stats.bsp_node_draws_resolved /
+                                           stats.bsp_node_draws
+                                     : 0.0,
+                stats.bsp_triangles_resolved, stats.bsp_triangles,
+                stats.bsp_triangles ? 100.0 * stats.bsp_triangles_resolved /
+                                          stats.bsp_triangles
+                                    : 0.0);
+    std::printf("materials: %d/%d unique resolved (%.1f%%); %d missing texture files\n",
+                stats.materials_resolved, stats.materials_unique,
+                stats.materials_unique ? 100.0 * stats.materials_resolved / stats.materials_unique
+                                       : 0.0,
+                stats.texture_files_missing);
+    for (const auto& kv : material_cache) {
+        const MaterialInfo& info = kv.second;
+        if (info.unresolved)
+            std::printf("  unresolved material %-42s %s\n", info.name.c_str(),
+                        info.rule.c_str());
+        else if (!info.texture_name.empty() &&
+                 !file_exists(opt.textures + "/" + info.texture_name + ".vtex"))
+            std::printf("  missing texture     %-42s -> %s\n", info.name.c_str(),
+                        info.texture_name.c_str());
+    }
+    if (!stats.failures.empty()) {
+        std::printf("failures:\n");
+        for (const auto& kv : stats.failures)
+            std::printf("  %6d  %s\n", kv.second, kv.first.c_str());
+    }
+    for (const std::string& n : stats.notes) std::printf("note: %s\n", n.c_str());
+    std::printf("wrote %s\n", scene_path.c_str());
+
+    if (opt.obj) {
+        int textures_written = 0;
+        std::string oerr;
+        if (export_obj(scene, opt.preview, opt.textures, &textures_written, &oerr))
+            std::printf("obj: %s/scene.obj, scene.mtl, %d texture PNGs\n", opt.preview.c_str(),
+                        textures_written);
+        else
+            std::printf("obj failed: %s\n", oerr.c_str());
+    }
+
+    if (opt.render) {
+        Object* player_start = nullptr;
+        for (Object* o : lk.objects()) {
+            if (!o || !o->package || !level_set.count(o->package->name())) continue;
+            if (class_named(o, "PlayerStart")) {
+                if (!player_start || names().str(o->name) == "PlayerStart_0") player_start = o;
+            }
+        }
+        if (player_start) {
+            const Vec3 loc = prop_vec(player_start, "Location", v3(0, 0, 0));
+            const Rot3 rot = prop_rot(player_start, "Rotation");
+            std::printf("PlayerStart %s at (%.2f %.2f %.2f) rot (%d %d %d)\n",
+                        names().str(player_start->name).c_str(), double(loc.x), double(loc.y),
+                        double(loc.z), rot.pitch, rot.yaw, rot.roll);
+            std::vector<Image> images(scene.textures.size());
+            int loaded_images = 0;
+            for (size_t t = 0; t < scene.textures.size(); ++t)
+                if (load_image(opt.textures, scene.textures[t], &images[t])) ++loaded_images;
+            std::printf("render textures: %d/%zu loaded\n", loaded_images, scene.textures.size());
+            std::filesystem::create_directories(opt.preview, ec);
+            float x[3], y[3], z[3];
+            auto make_view = [&](int yaw, const std::string& name) {
+                collision_rot_axes(rot.pitch, yaw, rot.roll, x, y, z);
+                Camera cam;
+                cam.eye = add(loc, mul(v3(z[0], z[1], z[2]), 32.0f));
+                cam.fwd = v3(x[0], x[1], x[2]);
+                cam.right = v3(y[0], y[1], y[2]);
+                cam.up = v3(z[0], z[1], z[2]);
+                cam.width = opt.width;
+                cam.height = opt.height;
+                cam.focal = float(opt.width) * 0.5f;
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png");
+                std::printf("view %s\n", (opt.preview + "/" + name + ".png").c_str());
+            };
+            if (opt.views >= 1) make_view(rot.yaw, "playerstart_0");
+            if (opt.views >= 2) make_view(rot.yaw + 32768, "playerstart_0_back");
+            if (opt.views >= 3) make_view(rot.yaw - 16384, "playerstart_0_corridor");
+            auto make_center_view = [&](int yaw, const std::string& name) {
+                collision_rot_axes(0, yaw, 0, x, y, z);
+                Camera cam;
+                cam.eye = v3((scene.bmin.x + scene.bmax.x) * 0.5f,
+                             (scene.bmin.y + scene.bmax.y) * 0.5f, loc.z);
+                cam.fwd = v3(x[0], x[1], x[2]);
+                cam.right = v3(y[0], y[1], y[2]);
+                cam.up = v3(z[0], z[1], z[2]);
+                cam.width = opt.width;
+                cam.height = opt.height;
+                cam.focal = float(opt.width) * 0.5f;
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png");
+                std::printf("view %s/%s.png\n", opt.preview.c_str(), name.c_str());
+            };
+            if (opt.views >= 5) make_center_view(32768, "hallway_center");
+            if (opt.views >= 6) make_center_view(0, "hallway_center_back");
+            if (opt.views >= 4) {
+                Camera cam;
+                cam.eye = v3((scene.bmin.x + scene.bmax.x) * 0.5f,
+                             (scene.bmin.y + scene.bmax.y) * 0.5f,
+                             scene.bmax.z + 2400.0f);
+                cam.fwd = v3(0, 0, -1);
+                cam.right = v3(0, 1, 0);
+                cam.up = v3(1, 0, 0);
+                cam.width = opt.width;
+                cam.height = opt.height;
+                cam.focal = float(opt.width) * 0.75f;
+                render_view(scene, images, cam, opt.preview + "/overhead.png", true);
+                std::printf("view %s/overhead.png\n", opt.preview.c_str());
+            }
+        } else {
+            std::printf("no PlayerStart found, no views\n");
+        }
+    }
+    return stats.meshes_failed ? 3 : 0;
+}
