@@ -658,10 +658,15 @@ bool place_pawn_on_floor(World& w, Object* pawn) {
     if (!cw || !pawn || !pawn->props) return false;
     const PawnShape shape = pawn_shape(w, pawn);
     const Vec3 loc = w.get_vec(pawn, "Location");
+    // Start just above the feet: a checkpoint restore can put the box a unit or
+    // two into the floor, where a downward sweep from the centre returns the
+    // start point (t=0) instead of the floor surface. Two units is still well
+    // inside the old 200-unit search below.
+    const Vec3 start{loc.x, loc.y, loc.z + 2.f};
     const Vec3 end{loc.x, loc.y, loc.z - (shape.half_height + 200.f)};
     const float walkable = walkable_floor_z(w, pawn);
     SweepHit hit;
-    if (!cw->line_trace(loc, end, pawn_extent(shape), &hit, nullptr, walkable, true)) return false;
+    if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true)) return false;
     if (hit.normal.z < walkable) return false;
     const float max_step = max_step_height(w, pawn);
     if (hit.location.z > loc.z + max_step + 0.05f) return false;
