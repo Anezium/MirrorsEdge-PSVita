@@ -41,6 +41,34 @@ std::vector<int16_t> tone(int rate, uint32_t frames, int channels, double hz, in
     return pcm;
 }
 
+// Per-block constant PCM. The IMA block header stores the first target sample
+// verbatim, so each block starts at exactly the value given here.
+std::vector<int16_t> block_constants(const std::vector<int>& per_block, int channels) {
+    const size_t blocks = per_block.size();
+    std::vector<int16_t> pcm(blocks * 512 * size_t(channels));
+    for (size_t b = 0; b < blocks; ++b)
+        for (size_t i = 0; i < 512; ++i)
+            for (int c = 0; c < channels; ++c)
+                pcm[(b * 512 + i) * size_t(channels) + size_t(c)] = int16_t(per_block[b]);
+    return pcm;
+}
+
+AudioLeaf leaf_for(const AudioAsset& asset) {
+    AudioLeaf leaf;
+    leaf.asset_key = asset.key();
+    return leaf;
+}
+
+double rms_of(const std::vector<int16_t>& pcm, size_t begin, size_t count) {
+    double sum = 0;
+    size_t n = 0;
+    for (size_t i = begin; i < begin + count && i < pcm.size(); ++i) {
+        sum += double(pcm[i]) * double(pcm[i]);
+        ++n;
+    }
+    return n ? std::sqrt(sum / double(n)) : 0.0;
+}
+
 AudioNodeInfo node(const std::string& cls) {
     AudioNodeInfo n;
     n.cls = cls;
@@ -284,4 +312,238 @@ TEST(audio_capture_and_instance_volume) {
     CHECK(std::fabs(double(mixer.instance_volume(id)) - 0.8) < 1e-5);
     mixer.adjust_volume(id, 0.0f, 0.4f);
     CHECK(std::fabs(double(mixer.instance_volume(id)) - 0.4) < 1e-5);
+}
+
+TEST(audio_mixer_ima_block_boundary_does_not_read_the_next_block) {
+    // 24 kHz source at 48 kHz output: step 0.5. Output frame 1023 has cursor
+    // 511.5, the last fractional position of block 0; frame 1024 is the first
+    // sample of block 1. Block 0 holds +8000, block 1 -8000, so reading block 1
+    // early at frame 1023 would flip the interpolated sign.
+    std::vector<int16_t> pcm = block_constants({8000, -8000}, 1);
+    std::vector<uint8_t> enc;
+    CHECK(ima_encode(pcm.data(), 1024, 1, &enc));
+    AudioAsset asset = make_asset("P", "boundary", 24000, 1, 1024);
+    AudioMixer mixer;
+    mixer.set_output_rate(48000);
+    mixer.add_asset(asset, enc);
+    AudioPlan plan;
+    plan.leaves.push_back(leaf_for(asset));
+    const uint32_t id = mixer.play(plan, "cue", "Default", nullptr, 1.0f, 1.0f);
+    CHECK(id != 0);
+    mixer.tick(0.05f);
+    const std::vector<int16_t>& out = mixer.block();
+    CHECK(out.size() >= size_t(1026) * 2);
+    CHECK(out[size_t(1023) * 2] > 0);
+    CHECK(out[size_t(1024) * 2] < 0);
+    CHECK(out[size_t(1025) * 2] < 0);
+    CHECK(!mixer.playing(id));
+}
+
+TEST(audio_mixer_ima_partial_and_truncated_blocks_finish_cleanly) {
+    // A partial last block must not read past its frames, and a truncated
+    // encoded asset must end the voice when the next block cannot be decoded.
+    std::vector<int16_t> pcm = block_constants({8000, -8000}, 1);
+    std::vector<uint8_t> enc;
+    CHECK(ima_encode(pcm.data(), 513, 1, &enc));
+    AudioAsset asset = make_asset("P", "partial", 24000, 1, 513);
+    {
+        AudioMixer mixer;
+        mixer.add_asset(asset, enc);
+        int finishes = 0;
+        mixer.set_event_sink([&](const AudioMixer::Event& e) {
+            if (e.kind == AudioMixer::Event::Kind::Finish && e.leaf < 0) ++finishes;
+        });
+        AudioPlan plan;
+        plan.leaves.push_back(leaf_for(asset));
+        const uint32_t id = mixer.play(plan, "cue", "Default", nullptr, 1.0f, 1.0f);
+        mixer.tick(0.05f);
+        CHECK(!mixer.playing(id));
+        CHECK_EQ(finishes, 1);
+        const std::vector<int16_t>& out = mixer.block();
+        CHECK(out.size() > size_t(1025) * 2);
+        CHECK(out[size_t(1023) * 2] > 0);   // still block 0
+        CHECK(out[size_t(1024) * 2] < 0);   // block 1 first sample
+        CHECK(out[size_t(1025) * 2] < 0);   // block 1 has no second frame
+    }
+    {
+        std::vector<uint8_t> truncated(enc.begin(), enc.begin() + 300);  // one block and change
+        AudioMixer mixer;
+        mixer.add_asset(asset, std::move(truncated));
+        int finishes = 0;
+        mixer.set_event_sink([&](const AudioMixer::Event& e) {
+            if (e.kind == AudioMixer::Event::Kind::Finish && e.leaf < 0) ++finishes;
+        });
+        AudioPlan plan;
+        plan.leaves.push_back(leaf_for(asset));
+        const uint32_t id = mixer.play(plan, "cue", "Default", nullptr, 1.0f, 1.0f);
+        mixer.tick(0.05f);
+        CHECK(!mixer.playing(id));
+        CHECK_EQ(finishes, 1);
+        const std::vector<int16_t>& out = mixer.block();
+        CHECK(out.size() > size_t(1025) * 2);
+        CHECK(out[size_t(1023) * 2] > 0);
+        CHECK_EQ(int(out[size_t(1024) * 2]), 0);
+    }
+}
+
+TEST(audio_mixer_ima_loop_wrap_reloads_the_earlier_block) {
+    // 48 kHz source: step 1, integer cursors. The loop starts at block 1, so a
+    // wrap must switch the cached block back from block 2 to block 1.
+    std::vector<int16_t> pcm = block_constants({8000, -8000, 0}, 1);
+    std::vector<uint8_t> enc;
+    CHECK(ima_encode(pcm.data(), 1536, 1, &enc));
+    AudioAsset asset = make_asset("P", "loop", 48000, 1, 1536);
+    asset.loop_begin = 512;
+    asset.loop_length = 512;
+    AudioMixer mixer;
+    mixer.add_asset(asset, enc);
+    int finishes = 0;
+    mixer.set_event_sink([&](const AudioMixer::Event& e) {
+        if (e.kind == AudioMixer::Event::Kind::Finish && e.leaf < 0) ++finishes;
+    });
+    AudioPlan plan;
+    AudioLeaf leaf = leaf_for(asset);
+    leaf.loop_count = 3;
+    plan.leaves.push_back(leaf);
+    const uint32_t id = mixer.play(plan, "cue", "Default", nullptr, 1.0f, 1.0f);
+    mixer.tick(0.06f);
+    CHECK(!mixer.playing(id));
+    CHECK_EQ(finishes, 1);
+    const std::vector<int16_t>& out = mixer.block();
+    CHECK(out.size() >= size_t(2049) * 2);
+    CHECK(out[size_t(100) * 2] > 0);    // block 0
+    CHECK(out[size_t(600) * 2] < 0);    // block 1, first pass
+    for (size_t i = 0; i < 512; ++i) {
+        CHECK_EQ(int(out[(size_t(512) + i) * 2]), int(out[(size_t(1024) + i) * 2]));
+        CHECK_EQ(int(out[(size_t(512) + i) * 2]), int(out[(size_t(1536) + i) * 2]));
+    }
+    CHECK_EQ(int(out[size_t(2048) * 2]), 0);  // finished loop is silent
+}
+
+TEST(audio_mixer_delay_offsets_pcm_without_changing_it) {
+    // Delay only postpones the first rendered frame; the cursor, interpolation
+    // and gain sequence from that frame on must match an undelayed run.
+    const uint32_t frames = 4000;
+    std::vector<int16_t> pcm = tone(22050, frames, 1, 300.0, 9000);
+    std::vector<uint8_t> enc;
+    CHECK(ima_encode(pcm.data(), frames, 1, &enc));
+    AudioAsset asset = make_asset("P", "delayed", 22050, 1, frames);
+    auto run = [&](double delay, std::vector<int16_t>* captured) {
+        AudioMixer mixer;
+        mixer.set_output_rate(48000);
+        mixer.add_asset(asset, enc);
+        mixer.set_capture(true);
+        AudioPlan plan;
+        AudioLeaf leaf = leaf_for(asset);
+        leaf.delay = delay;
+        plan.leaves.push_back(leaf);
+        CHECK(mixer.play(plan, "cue", "Default", nullptr, 1.0f, 1.0f) != 0);
+        for (int i = 0; i < 6; ++i) mixer.tick(0.01f);
+        *captured = mixer.captured();
+    };
+    std::vector<int16_t> delayed, plain;
+    run(0.001, &delayed);
+    run(0.0, &plain);
+    const size_t skip = 48 * 2;  // 0.001 s at 48 kHz, stereo interleaved
+    CHECK(delayed.size() > skip);
+    CHECK_EQ(int(plain.size()), int(delayed.size()));
+    for (size_t i = 0; i < skip; ++i) CHECK_EQ(int(delayed[i]), 0);
+    for (size_t i = 0; i + skip < plain.size(); ++i)
+        CHECK_EQ(int(delayed[skip + i]), int(plain[i]));
+}
+
+TEST(audio_mixer_ima_stereo_and_quad_channel_paths) {
+    // Stereo keeps the two channels independent; four channels add the rear
+    // pair at 0.7071 into left and right.
+    {
+        std::vector<int16_t> pcm(512 * 2);
+        for (size_t i = 0; i < 512; ++i) {
+            pcm[i * 2] = 8000;
+            pcm[i * 2 + 1] = -8000;
+        }
+        std::vector<uint8_t> enc;
+        CHECK(ima_encode(pcm.data(), 512, 2, &enc));
+        AudioAsset asset = make_asset("P", "stereo", 48000, 2, 512);
+        AudioMixer mixer;
+        mixer.add_asset(asset, enc);
+        AudioPlan plan;
+        plan.leaves.push_back(leaf_for(asset));
+        CHECK(mixer.play(plan, "cue", "Default", nullptr, 1.0f, 1.0f) != 0);
+        mixer.tick(0.05f);
+        const std::vector<int16_t>& out = mixer.block();
+        CHECK(out.size() >= size_t(512) * 2);
+        for (size_t i = 0; i < 512; ++i) {
+            CHECK(out[i * 2] > 0);
+            CHECK(out[i * 2 + 1] < 0);
+        }
+    }
+    {
+        std::vector<int16_t> pcm(512 * 4);
+        for (size_t i = 0; i < 512; ++i) {
+            pcm[i * 4] = 8000;
+            pcm[i * 4 + 1] = -8000;
+            pcm[i * 4 + 2] = 4000;
+            pcm[i * 4 + 3] = -4000;
+        }
+        std::vector<uint8_t> enc;
+        CHECK(ima_encode(pcm.data(), 512, 4, &enc));
+        AudioAsset asset = make_asset("P", "quad", 48000, 4, 512);
+        AudioMixer mixer;
+        mixer.add_asset(asset, enc);
+        AudioPlan plan;
+        plan.leaves.push_back(leaf_for(asset));
+        CHECK(mixer.play(plan, "cue", "Default", nullptr, 1.0f, 1.0f) != 0);
+        mixer.tick(0.05f);
+        const std::vector<int16_t>& out = mixer.block();
+        CHECK(out.size() >= size_t(512) * 2);
+        for (size_t i = 0; i < 480; ++i) {
+            CHECK(out[i * 2] > 0);
+            CHECK(out[i * 2 + 1] < 0);
+        }
+    }
+}
+
+TEST(audio_mixer_spatial_attenuation_and_pan) {
+    const uint32_t frames = 4800;
+    std::vector<int16_t> pcm = tone(48000, frames, 1, 200.0, 12000);
+    std::vector<uint8_t> enc;
+    CHECK(ima_encode(pcm.data(), frames, 1, &enc));
+    AudioAsset asset = make_asset("P", "spatial", 48000, 1, frames);
+    auto render = [&](int distance_model, const Vec3& source, std::vector<int16_t>* out) {
+        AudioMixer mixer;
+        mixer.set_output_rate(48000);
+        mixer.add_asset(asset, enc);
+        mixer.set_listener(Vec3{0, 0, 0}, 0.0f, 0.0f);
+        AudioPlan plan;
+        AudioLeaf leaf = leaf_for(asset);
+        leaf.spatial = true;
+        leaf.attenuate = true;
+        leaf.radius_min = 100.0f;
+        leaf.radius_max = 2000.0f;
+        leaf.db_at_max = -20.0f;
+        leaf.distance_model = distance_model;
+        plan.leaves.push_back(leaf);
+        CHECK(mixer.play(plan, "cue", "Ambient", &source, 1.0f, 1.0f) != 0);
+        mixer.tick(0.05f);
+        *out = mixer.block();
+    };
+    std::vector<int16_t> near_out, far0, far1, far2;
+    render(0, Vec3{-50, 0, 0}, &near_out);
+    render(0, Vec3{-1500, 0, 0}, &far0);
+    render(1, Vec3{-1500, 0, 0}, &far1);
+    render(2, Vec3{-1500, 0, 0}, &far2);
+    double nl = 0, nr = 0;
+    for (size_t i = 0; i < near_out.size() / 2; ++i) {
+        nl += double(near_out[i * 2]) * double(near_out[i * 2]);
+        nr += double(near_out[i * 2 + 1]) * double(near_out[i * 2 + 1]);
+    }
+    nl = std::sqrt(nl);
+    nr = std::sqrt(nr);
+    CHECK(nl > nr * 2.0);  // source to the left of the listener
+    CHECK(rms_of(near_out, 0, near_out.size()) > rms_of(far0, 0, far0.size()) * 2.0);
+    CHECK(rms_of(far1, 0, far1.size()) < rms_of(near_out, 0, near_out.size()));
+    CHECK(rms_of(far2, 0, far2.size()) < rms_of(near_out, 0, near_out.size()));
+    CHECK(rms_of(far0, 0, far0.size()) > 0.0);
+    CHECK(rms_of(far1, 0, far1.size()) > 0.0);
+    CHECK(rms_of(far2, 0, far2.size()) > 0.0);
 }

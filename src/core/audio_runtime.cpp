@@ -560,6 +560,9 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const uint32_t frames_total = a.frames;
     const uint32_t loop_end = v.loop_end > v.loop_begin ? v.loop_end : frames_total;
     const uint32_t loop_len = loop_end > v.loop_begin ? loop_end - v.loop_begin : frames_total;
+    const int ch = std::max(1, a.channels);
+    const uint32_t block_frames = uint32_t(kImaSamplesPerBlock);
+    const float fade_step = float(1.0 / double(rate_));
     for (size_t i = start; i < frames; ++i) {
         if (!v.started) {
             v.started = true;
@@ -574,40 +577,74 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             e.spatial = v.spatial;
             emit(e);
         }
-        if (a.codec == "ima") {
-            if (!ensure_block(v, uint32_t(v.cursor))) {
-                v.finished = true;
-                break;
-            }
-        } else if (v.vorbis) {
-            if (!ensure_vorbis(v, v.cursor)) {
-                v.finished = true;
-                break;
-            }
-        }
         const uint32_t f0 = uint32_t(v.cursor);
         const float frac = float(v.cursor - double(f0));
-        const int ch = std::max(1, a.channels);
-        auto s = [&](int c) {
-            if (a.codec == "vorbis") {
+        float l = 0.0f;
+        float r = 0.0f;
+        if (v.is_ima) {
+            // Decode at most once per block, then read the cached s16 block.
+            // `source_sample` used to branch on the codec name and call
+            // ima_samples_per_block() four times per output frame; the block
+            // transition is the only state the loop needs.
+            if (v.block_index != f0 / block_frames) {
+                if (!ensure_block(v, f0)) {
+                    v.finished = true;
+                    break;
+                }
+            }
+            const int16_t* pcm = v.block.data();
+            const size_t pcm_size = v.block.size();
+            const size_t channels = size_t(std::max(1, a.channels));
+            const size_t base = size_t(f0 % block_frames) * channels;
+            const size_t next_base = size_t((f0 + 1) % block_frames) * channels;
+            // Interpolation across a block boundary reads the next block as
+            // silence until the next iteration loads it, as before.
+            const bool next_in_block = (f0 + 1) / block_frames == v.block_index;
+            auto raw = [&](size_t at, int c) -> float {
+                const size_t idx = at + size_t(c);
+                return idx < pcm_size ? float(pcm[idx]) / 32768.0f : 0.0f;
+            };
+            if (a.channels > 0) {
+                const float x0 = raw(base, 0);
+                const float y0 = next_in_block ? raw(next_base, 0) : 0.0f;
+                l = x0 + (y0 - x0) * frac;
+                if (ch >= 2) {
+                    const float x1 = raw(base, 1);
+                    const float y1 = next_in_block ? raw(next_base, 1) : 0.0f;
+                    r = x1 + (y1 - x1) * frac;
+                } else {
+                    r = l;
+                }
+                if (ch >= 4) {
+                    const float x2 = raw(base, 2);
+                    const float y2 = next_in_block ? raw(next_base, 2) : 0.0f;
+                    const float x3 = raw(base, 3);
+                    const float y3 = next_in_block ? raw(next_base, 3) : 0.0f;
+                    l += 0.7071f * (x2 + (y2 - x2) * frac);
+                    r += 0.7071f * (x3 + (y3 - x3) * frac);
+                }
+            }
+        } else {
+            if (v.vorbis && !ensure_vorbis(v, v.cursor)) {
+                v.finished = true;
+                break;
+            }
+            auto s = [&](int c) {
                 if (!ensure_vorbis(v, v.cursor + 1.0)) return source_sample(v, f0, c);
                 const float x = source_sample(v, f0, c);
                 const float y = source_sample(v, f0 + 1, c);
                 return x + (y - x) * frac;
+            };
+            l = s(0);
+            r = ch >= 2 ? s(1) : l;
+            if (ch >= 4) {
+                l += 0.7071f * s(2);
+                r += 0.7071f * s(3);
             }
-            const float x = source_sample(v, f0, c);
-            const float y = source_sample(v, f0 + 1, c);
-            return x + (y - x) * frac;
-        };
-        float l = s(0);
-        float r = ch >= 2 ? s(1) : l;
-        if (ch >= 4) {
-            l += 0.7071f * s(2);
-            r += 0.7071f * s(3);
         }
         float env = 1.0f;
         if (v.fade_time > 0.0) {
-            v.fade_t += float(1.0 / double(rate_));
+            v.fade_t += fade_step;
             const float t = clampf(v.fade_t / v.fade_time, 0.0f, 1.0f);
             env = v.fade_from + (v.fade_to - v.fade_from) * t;
             if (v.fade_t >= v.fade_time) {

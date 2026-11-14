@@ -259,6 +259,8 @@ std::string audio_category_for_class(const std::string& sound_class);
 // IMA ADPCM: 4-bit differential, 4-byte header per block per channel
 // (little-endian predictor int16, step index u8, zero u8), 512 sample frames per
 // block. Channel blocks are stored channel-major. 4:1 against s16 PCM.
+// The mixer keeps its own pointer to this constant in the per-sample loop.
+constexpr size_t kImaSamplesPerBlock = 512;
 size_t ima_samples_per_block();
 size_t ima_encoded_size(size_t frames, int channels);
 bool ima_encode(const int16_t* pcm, size_t frames, int channels, std::vector<uint8_t>* out);

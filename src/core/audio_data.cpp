@@ -421,7 +421,7 @@ int ima_best_nibble(int16_t predictor, int index, int16_t target) {
 }
 }  // namespace
 
-size_t ima_samples_per_block() { return 512; }
+size_t ima_samples_per_block() { return kImaSamplesPerBlock; }
 
 size_t ima_encoded_size(size_t frames, int channels) {
     if (frames == 0 || channels <= 0) return 0;
@@ -477,21 +477,21 @@ bool ima_decode(const uint8_t* data, size_t bytes, int channels, size_t frames,
         pcm->clear();
         return true;
     }
-    const size_t blocks = (frames + 511) / 512;
+    const size_t blocks = (frames + kImaSamplesPerBlock - 1) / kImaSamplesPerBlock;
     if (bytes < blocks * size_t(channels) * 260) return false;
     pcm->assign(frames * size_t(channels), 0);
     size_t at = 0;
     for (int c = 0; c < channels; ++c) {
         for (size_t b = 0; b < blocks; ++b) {
-            const size_t start = b * 512;
-            const size_t count = std::min<size_t>(512, frames - start);
+            const size_t start = b * kImaSamplesPerBlock;
+            const size_t count = std::min<size_t>(kImaSamplesPerBlock, frames - start);
             if (count == 0) break;
             int16_t predictor = int16_t(le16(data + at));
             int index = data[at + 2];
             if (index > 88) return false;
             at += 4;
             (*pcm)[start * size_t(channels) + size_t(c)] = predictor;
-            for (size_t i = 1; i < 512; ++i) {
+            for (size_t i = 1; i < kImaSamplesPerBlock; ++i) {
                 const uint8_t packed = data[at + (i - 1) / 2];
                 const int nibble = ((i - 1) & 1) ? (packed >> 4) : (packed & 15);
                 int next = index;
