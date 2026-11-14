@@ -199,7 +199,11 @@ Exact later read-back checklist for the coordinator:
 3. `LIST` each directory again and compare the remote names and sizes with the
    plan totals. A listing alone is not a content check.
 4. `RETR` the twelve `readback_samples`, compute SHA256 locally and compare
-   with the plan. Record the listings, sample hashes, server and time.
+   with the plan. This is a sampled check, not verification of all payloads.
+   Before calling a newly deployed acceptance candidate fully hash-verified,
+   read back every changed runtime file and compare its manifest hash. Record
+   the listings, checked file set, hashes, server and time; do not promote twelve
+   samples into a claim about all 1,083 files.
 5. Keep the plan at `remote_state: unknown` until that receipt exists. A host
    pack cannot declare the remote tree valid.
 

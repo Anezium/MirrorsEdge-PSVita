@@ -240,34 +240,30 @@ does not substitute `Use` or direct Kismet activation when the script gate fails
 |---:|---|---|---|---|
 | 1 | `Doctor_Ins` `Trigger_0` (35765.06, 1687.00) | `SeqEvent_Touch_0` -> `SeqAct_ToggleHidden_0` input 1 | `InterpActor_0` unhidden; `Out` unlinked | fired f0 |
 | 2 | `LSP_DocUp` `Trigger_4` (35298.72, 2068.48) | `SeqEvent_Touch_4` -> `SeqAct_Switch_1` | `Link 2` (Indices `[1]`) -> `SeqAct_PlaySound_3` (1.726 s) -> `SeqAct_Speak_1` (1.012 s) | fired f108 and again f277 (`ReTriggerDelay` 3 s) |
-| 3 | `Doctor_S` `Trigger_2` / `ContextActor_0` (34828.66, 2078.42) | Context press through the controller script | Expected downstream: `SeqAct_ToggleUI_1` and `SeqAct_SetCameraTargetAdvanced_0` | blocked: press accepted and script returns, but context does not start; the earlier f215 event came from the removed diagnostic fallback |
+| 3 | `Doctor_S` `Trigger_2` / `ContextActor_0` (34828.66, 2078.42) | Context press through the controller script | `SeqAct_ToggleUI_1` and `SeqAct_SetCameraTargetAdvanced_0` | natural event verified on host at f216 after intrinsic-property/native-argument fixes; visible UI/camera effects remain unimplemented |
 | 4 | `LSP_DocUp` `Trigger_3` (34916.08, 1457.87) | `SeqEvent_Touch_6` -> `SeqAct_PlaySound_8` | `SeqAct_Speak` (cue duration) | fired f349 |
 
-The AM before/after run reports 16/16 geometric stops and 6 touch activations.
-Removing the diagnostic context activation changes 31 events / 66 operations
-to 30 events / 64 operations, with zero script-error groups and the same final
-position `(34985.15, 1453.82, 116783.00)`. There is one accepted context press,
-zero observed context starts and zero synchronous context event activations.
-Geometric arrival is not interaction completion. Actor counts and timing must
-be compared on the same streaming configuration and source revision.
-`Engine.WorldInfo.GetLocalPlayerPawn` and `Engine.Pawn.IsAliveAndWell` implement
-some required checks (Alice's `Health` is the int 10000, not Engine.Pawn's float),
-but do not establish that the full context-start gate passes. Manual equivalence
-also remains unproven: the route still overrides collision selection and writes
-heading directly. See `../REPORT-AM.md` for the measured policy differences.
+Removing the earlier diagnostic rescue exposed a missing event (AM: 30 events /
+64 operations). The AP fix restores the natural event through public button input;
+the coordinator's combined Matinee/context check reports 31 events / 67 operations,
+including the newly restored named Matinee sound output. The route still reaches
+16 geometric stops with 6 touch activations and zero script-error groups, ending
+at `(34985.15, 1453.82, 116783.00)`. Post-call `context_started == false` does not
+mean failure: this non-blending action starts and ends synchronously. Its real
+event TriggerCount and downstream operation states are the acceptance checks.
+Manual equivalence remains unproven because the route overrides collision
+selection and heading. See `../REPORT-AM.md` and `../REPORT-AP.md`.
 
-### What the cooked code returns early
+### Corrected diagnosis of the context lifecycle
 
-`ContextActor.StartContextAction` sets `Alice.bIsDoingContextAction` and
-`bContextActionStarted` only after its property gate; on this world the gate
-returns before those writes (the cooked `Alice`, `Physics`, `bEnabled`,
-`MaxTriggerTimers` and `CanStartContext` values all read back as the pass
-conditions, so the remaining term is not reproduced). The route now reports
-this failure without clearing the context actor or forcing its event. The old
-`Kismet::player_use` rescue has been removed from gameplay replay; its historical
-output count was diagnostic coverage, not proof of the shipped lifecycle.
-Resolve the script gate and observe the real lifecycle before claiming this
-interaction works from replay or the manual pad adapter.
+The earlier inference that StartContextAction returned before its flag writes
+was incorrect. AP traced the cooked operands: the gates pass, both flags are set,
+then the action's own EndContextAction clears them synchronously. The first
+divergence occurred later in Actor.ActivateEventClass, where Core.Object.Class
+was incorrectly read from an empty serialized slot instead of the object header.
+Intrinsic Class/Name reads and CheckActivate index/optional-argument handling are
+now corrected. Required-data tests observe the actual event and linked operations
+without direct Kismet rescue, forced flags or premature host lifecycle calls.
 
 ### Ranked remaining stops
 
