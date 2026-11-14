@@ -1,0 +1,585 @@
+// Animation decoder: see anim.h for the layout and docs/SKELETAL.md for the
+// inventory. The native field layout follows UE Viewer's UAnimSequence decoder
+// (MIT, Unreal/UnrealMesh/UnAnim3.cpp) for package version 690.
+#include "core/anim.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <limits>
+
+#include "core/linker.h"
+#include "core/props.h"
+
+namespace amr {
+namespace {
+
+inline uint32_t be32(const uint8_t* p) {
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
+inline int32_t bei32(const uint8_t* p) { return int32_t(be32(p)); }
+inline uint16_t be16(const uint8_t* p) { return uint16_t((uint16_t(p[0]) << 8) | p[1]); }
+inline float bef32(const uint8_t* p) {
+    const uint32_t v = be32(p);
+    float f;
+    std::memcpy(&f, &v, 4);
+    return f;
+}
+inline Vec3 bevec(const uint8_t* p) { return Vec3{bef32(p), bef32(p + 4), bef32(p + 8)}; }
+inline bool in_range(size_t pos, size_t need, size_t size) {
+    return pos <= size && need <= size - pos;
+}
+
+Property* find_prop(Object* o, const char* name) {
+    return o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
+}
+bool get_int(Object* o, const char* name, int32_t* out) {
+    Property* p = find_prop(o, name);
+    if (!p || !o->props) return false;
+    if (p->pk == PropKind::Int) {
+        std::memcpy(out, o->props + p->offset, 4);
+        return true;
+    }
+    if (p->pk == PropKind::Byte) {
+        *out = int32_t(*(o->props + p->offset));
+        return true;
+    }
+    return false;
+}
+bool get_float(Object* o, const char* name, float* out) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Float || !o->props) return false;
+    std::memcpy(out, o->props + p->offset, 4);
+    return true;
+}
+bool get_bool(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    return p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset);
+}
+Name get_name(Object* o, const char* name) {
+    Name n;
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Name || !o->props) return n;
+    std::memcpy(&n, o->props + p->offset, sizeof n);
+    return n;
+}
+ScriptArray* get_array(Object* o, const char* name) {
+    Property* p = find_prop(o, name);
+    if (!p || p->pk != PropKind::Array || !o->props) return nullptr;
+    return reinterpret_cast<ScriptArray*>(o->props + p->offset);
+}
+
+// Aligns a cursor to four bytes the way UE3's key arrays do.
+inline size_t align4(size_t p) { return (p + 3) & ~size_t(3); }
+
+bool read_stream_vec(const uint8_t* s, size_t n, size_t pos, int32_t format, const Vec3& mins,
+                     const Vec3& ranges, Vec3* out) {
+    switch (format) {
+        case kAcfNone:
+        case kAcfFloat96NoW:
+            if (!in_range(pos, 12, n)) return false;
+            *out = decode_vec_float96(s + pos);
+            return true;
+        case kAcfFixed48NoW:
+            if (!in_range(pos, 6, n)) return false;
+            *out = decode_vec_fixed48(s + pos);
+            return true;
+        case kAcfIntervalFixed32NoW:
+            if (!in_range(pos, 4, n)) return false;
+            *out = decode_vec_interval_fixed32(be32(s + pos), mins, ranges);
+            return true;
+        case kAcfIdentity:
+            *out = Vec3{0, 0, 0};
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool read_stream_quat(const uint8_t* s, size_t n, size_t pos, int32_t format, const Vec3& mins,
+                      const Vec3& ranges, Quat* out) {
+    switch (format) {
+        case kAcfNone:
+            if (!in_range(pos, 16, n)) return false;
+            *out = Quat{bef32(s + pos), bef32(s + pos + 4), bef32(s + pos + 8), bef32(s + pos + 12)};
+            return true;
+        case kAcfFloat96NoW:
+            if (!in_range(pos, 12, n)) return false;
+            *out = decode_quat_float96no(bef32(s + pos), bef32(s + pos + 4), bef32(s + pos + 8));
+            return true;
+        case kAcfFixed48NoW:
+            if (!in_range(pos, 6, n)) return false;
+            *out = decode_quat_fixed48no(be16(s + pos), be16(s + pos + 2), be16(s + pos + 4));
+            return true;
+        case kAcfFixed32NoW:
+            if (!in_range(pos, 4, n)) return false;
+            *out = decode_quat_fixed32no(be32(s + pos));
+            return true;
+        case kAcfIntervalFixed32NoW:
+            if (!in_range(pos, 4, n)) return false;
+            *out = decode_quat_interval_fixed32no(be32(s + pos), mins, ranges);
+            return true;
+        case kAcfFloat32NoW:
+            if (!in_range(pos, 4, n)) return false;
+            *out = decode_quat_float32no(be32(s + pos));
+            return true;
+        case kAcfIdentity:
+            *out = Quat{};
+            return true;
+        default:
+            return false;
+    }
+}
+
+int32_t key_size(int32_t format, bool quat) {
+    switch (format) {
+        case kAcfNone: return quat ? 16 : 12;
+        case kAcfFloat96NoW: return 12;
+        case kAcfFixed48NoW: return 6;
+        case kAcfIntervalFixed32NoW: return 4;
+        case kAcfFixed32NoW: return quat ? 4 : -1;
+        case kAcfFloat32NoW: return quat ? 4 : -1;
+        case kAcfIdentity: return 0;
+        default: return -1;
+    }
+}
+
+}  // namespace
+
+// --- generic cooked body ----------------------------------------------------
+bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out) {
+    out->ok = false;
+    out->owned.clear();
+    out->data = nullptr;
+    out->size = 0;
+    out->tail = 0;
+    if (export_index >= pkg.exports().size()) {
+        out->error = "export index out of range";
+        return false;
+    }
+    const ExportEntry& ex = pkg.exports()[export_index];
+    if (ex.serial_size <= 0 || ex.serial_offset < 0) {
+        out->error = "empty export body";
+        return false;
+    }
+    out->owned.resize(size_t(ex.serial_size));
+    if (!pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), out->owned.size())) {
+        out->error = "short package read";
+        return false;
+    }
+    const uint8_t* d = out->owned.data();
+    const size_t n = out->owned.size();
+    out->data = d;
+    out->size = n;
+
+    size_t base = 0;
+    if (ex.object_flags & RF_HasStack) {
+        if (!in_range(0, 22, n)) {
+            out->error = "truncated stack prefix";
+            return false;
+        }
+        const int32_t node = bei32(d);
+        const int32_t count = bei32(d + 18);
+        base = 22;
+        if (count < 0 || count > 4096 || !in_range(base, size_t(count) * 12, n)) {
+            out->error = "bad stack prefix";
+            return false;
+        }
+        base += size_t(count) * 12;
+        if (node != 0) base += 4;
+    }
+    if (!in_range(base, 4, n)) {
+        out->error = "truncated net index";
+        return false;
+    }
+    base += 4;  // NetIndex
+
+    // A subobject export may carry the template record between NetIndex and
+    // the tag list. Try the start right after NetIndex first: every mesh and
+    // every AnimSequence in this cook has its tags there, and a wrong offset
+    // can parse a few values as a shorter, bogus tag list.
+    const size_t offsets[] = {0, 4, 8, 12, 16};
+    size_t best_end = 0;
+    bool found = false;
+    for (size_t k = 0; k < 5; ++k) {
+        const size_t start = base + offsets[k];
+        if (start > n) continue;
+        Reader r(d, n, true);
+        r.seek(start);
+        size_t tags = 0;
+        bool ended = false;
+        for (int guard = 0; guard < 65536; ++guard) {
+            const Name name = pkg.read_name(r);
+            if (!r.ok()) break;
+            if (name.none() && name.number == 0) {
+                ended = true;
+                break;
+            }
+            const Name type = pkg.read_name(r);
+            if (!r.ok()) break;
+            const int32_t size = r.i32();
+            r.i32();  // array index
+            if (!r.ok()) break;
+            if (type == names().make("StructProperty")) {
+                pkg.read_name(r);
+            } else if (type == names().make("BoolProperty")) {
+                r.u8();
+            } else if (type == names().make("ByteProperty")) {
+                pkg.read_name(r);
+            }
+            if (!r.ok() || size < 0) break;
+            r.skip(size_t(size));
+            if (!r.ok()) break;
+            ++tags;
+        }
+        if (ended && tags > 0) {
+            best_end = r.pos();
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        out->error = "tagged property list did not end";
+        return false;
+    }
+    out->tail = best_end;
+    out->ok = true;
+    return true;
+}
+
+// --- key decoders -----------------------------------------------------------
+Vec3 decode_vec_float96(const uint8_t* p) { return bevec(p); }
+
+Vec3 decode_vec_fixed48(const uint8_t* p) {
+    // UE3's fixed-48 vector covers -128..128 units.
+    const float scale = 128.0f / 32767.0f;
+    return Vec3{(float(be16(p)) - 32767.0f) * scale,
+                (float(be16(p + 2)) - 32767.0f) * scale,
+                (float(be16(p + 4)) - 32767.0f) * scale};
+}
+
+Vec3 decode_vec_interval_fixed32(uint32_t bits, const Vec3& mins, const Vec3& ranges) {
+    const uint32_t x = bits & 0x3FFu;
+    const uint32_t y = (bits >> 10) & 0x7FFu;
+    const uint32_t z = (bits >> 21) & 0x7FFu;
+    return Vec3{(float(x) / 511.0f - 1.0f) * ranges.x + mins.x,
+                (float(y) / 1023.0f - 1.0f) * ranges.y + mins.y,
+                (float(z) / 1023.0f - 1.0f) * ranges.z + mins.z};
+}
+
+Quat decode_quat_float96no(float x, float y, float z) {
+    const float w2 = 1.0f - (x * x + y * y + z * z);
+    return quat_normalize(Quat{x, y, z, w2 > 0.0f ? std::sqrt(w2) : 0.0f});
+}
+
+Quat decode_quat_fixed48no(uint16_t x, uint16_t y, uint16_t z) {
+    return decode_quat_float96no((float(x) - 32767.0f) / 32767.0f,
+                                 (float(y) - 32767.0f) / 32767.0f,
+                                 (float(z) - 32767.0f) / 32767.0f);
+}
+
+Quat decode_quat_fixed32no(uint32_t bits) {
+    // X:11, Y:11, Z:10, each mapped -1..1.
+    const int32_t qx = int32_t(bits >> 21) & 0x7FF;
+    const int32_t qy = int32_t(bits >> 10) & 0x7FF;
+    const int32_t qz = int32_t(bits) & 0x3FF;
+    return decode_quat_float96no(float(qx) / 1023.0f - 1.0f, float(qy) / 1023.0f - 1.0f,
+                                 float(qz) / 511.0f - 1.0f);
+}
+
+Quat decode_quat_interval_fixed32no(uint32_t bits, const Vec3& mins, const Vec3& ranges) {
+    const int32_t qx = int32_t(bits >> 21) & 0x7FF;
+    const int32_t qy = int32_t(bits >> 10) & 0x7FF;
+    const int32_t qz = int32_t(bits) & 0x3FF;
+    return decode_quat_float96no((float(qx) / 1023.0f - 1.0f) * ranges.x + mins.x,
+                                 (float(qy) / 1023.0f - 1.0f) * ranges.y + mins.y,
+                                 (float(qz) / 511.0f - 1.0f) * ranges.z + mins.z);
+}
+
+Quat decode_quat_float32no(uint32_t bits) {
+    // The 11-bit X/Y and 10-bit Z are custom mini-floats: three exponent bits
+    // biased by 123 and 7/6 mantissa bits, as in UE Viewer's converter.
+    const uint32_t ix = bits >> 21;
+    const uint32_t iy = (bits >> 10) & 0x7FF;
+    const uint32_t iz = bits & 0x3FF;
+    auto make = [](uint32_t v, int mant_bits) {
+        const uint32_t exp = ((v >> (mant_bits + 1)) & 7) + 123;
+        const uint32_t mant = (v & ((1u << (mant_bits + 1)) - 1u)) << (23 - (mant_bits + 1));
+        const uint32_t pattern = (exp << 23) | mant;
+        float f;
+        std::memcpy(&f, &pattern, 4);
+        return f;
+    };
+    float x = make(ix, 7);
+    float y = make(iy, 7);
+    float z = make(iz, 6);
+    return decode_quat_float96no(x, y, z);
+}
+
+// --- sequence decoder -------------------------------------------------------
+bool read_anim_sequence(Linker& lk, Object* sequence, AnimSequence* out, std::string* error) {
+    (void)lk;
+    out->ok = false;
+    auto fail = [&](const std::string& why) {
+        out->error = why;
+        if (error) *error = why;
+        return false;
+    };
+    if (!sequence || !sequence->package || sequence->export_index < 0)
+        return fail("not a package export");
+    out->object = sequence;
+    out->object_name = names().str(sequence->name);
+    out->name = names().str(get_name(sequence, "SequenceName"));
+    int32_t value = 0;
+    if (get_int(sequence, "NumFrames", &value)) out->num_frames = value;
+    if (get_float(sequence, "SequenceLength", &out->length)) {
+    } else {
+        out->length = out->num_frames > 0 ? float(out->num_frames) / 30.0f : 0.0f;
+    }
+    if (get_float(sequence, "RateScale", &out->rate_scale)) {
+    } else {
+        out->rate_scale = 1.0f;
+    }
+    out->additive = get_bool(sequence, "bIsAdditive");
+    out->additive_built_looping = get_bool(sequence, "bAdditiveBuiltLooping");
+    out->no_looping_interpolation = get_bool(sequence, "bNoLoopingInterpolation");
+    if (get_int(sequence, "TranslationCompressionFormat", &value)) out->trans_format = value;
+    if (get_int(sequence, "RotationCompressionFormat", &value)) out->rot_format = value;
+    if (get_int(sequence, "KeyEncodingFormat", &value)) out->key_format = value;
+    if (out->num_frames <= 0) return fail("no frames");
+    if (out->key_format != 0) return fail("key encoding " + std::to_string(out->key_format) +
+                                          " (only uniform AKF_None is implemented)");
+
+    ScriptArray* offsets = get_array(sequence, "CompressedTrackOffsets");
+    if (!offsets || offsets->num <= 0) return fail("no compressed track offsets");
+    if (offsets->num % 4 != 0) return fail("track offset count is not 4 per bone");
+    out->track_count = offsets->num / 4;
+    std::vector<int32_t> track_offsets;
+    track_offsets.reserve(size_t(offsets->num));
+    for (int32_t i = 0; i < offsets->num; ++i) {
+        int32_t v = 0;
+        std::memcpy(&v, static_cast<uint8_t*>(offsets->data) + size_t(i) * 4, 4);
+        track_offsets.push_back(v);
+    }
+
+    CookedBody body;
+    if (!read_cooked_body(*sequence->package, size_t(sequence->export_index), &body))
+        return fail(body.error);
+    size_t pos = body.tail;
+    const uint8_t* d = body.data;
+    const size_t n = body.size;
+    if (!in_range(pos, 4, n)) return fail("truncated raw animation count");
+    const int32_t raw_count = bei32(d + pos);
+    pos += 4;
+    if (raw_count != 0) return fail("RawAnimData tracks (unsupported) count " +
+                                    std::to_string(raw_count));
+    if (!in_range(pos, 4, n)) return fail("truncated compressed stream count");
+    const int32_t stream_size = bei32(d + pos);
+    pos += 4;
+    if (stream_size < 0 || !in_range(pos, size_t(stream_size), n))
+        return fail("truncated compressed byte stream");
+    const uint8_t* stream = d + pos;
+    const size_t stream_len = size_t(stream_size);
+    out->compressed_bytes = stream_len;
+
+    out->tracks.resize(size_t(out->track_count));
+    size_t key_bytes = 0;
+    for (int32_t track = 0; track < out->track_count; ++track) {
+        AnimTrack& t = out->tracks[size_t(track)];
+        const int32_t trans_offset = track_offsets[size_t(track) * 4 + 0];
+        const int32_t trans_keys = track_offsets[size_t(track) * 4 + 1];
+        const int32_t rot_offset = track_offsets[size_t(track) * 4 + 2];
+        const int32_t rot_keys = track_offsets[size_t(track) * 4 + 3];
+        if (trans_keys > 0 && trans_offset >= 0) {
+            const int32_t format = trans_keys == 1 ? kAcfNone : out->trans_format;
+            Vec3 mins{0, 0, 0}, ranges{0, 0, 0};
+            size_t p = size_t(trans_offset);
+            if (format == kAcfIntervalFixed32NoW) {
+                if (!in_range(p, 24, stream_len)) return fail("truncated translation range");
+                mins = bevec(stream + p);
+                ranges = bevec(stream + p + 12);
+                p += 24;
+            }
+            const int32_t size = key_size(format, false);
+            if (size < 0) return fail("translation format " + std::to_string(format));
+            if (!in_range(p, size_t(size) * size_t(trans_keys), stream_len))
+                return fail("truncated translation keys");
+            t.pos.reserve(size_t(trans_keys));
+            for (int32_t k = 0; k < trans_keys; ++k) {
+                Vec3 v;
+                if (!read_stream_vec(stream, stream_len, p, format, mins, ranges, &v))
+                    return fail("bad translation key");
+                t.pos.push_back(v);
+                p += size_t(size);
+            }
+            key_bytes += size_t(size) * size_t(trans_keys);
+        }
+        if (rot_keys > 0 && rot_offset >= 0) {
+            const int32_t format = rot_keys == 1 ? kAcfFloat96NoW : out->rot_format;
+            Vec3 mins{0, 0, 0}, ranges{0, 0, 0};
+            size_t p = size_t(rot_offset);
+            // Package version 690 is below 761: every rotation track with more
+            // than one key carries a 24-byte mins/ranges pair before the keys,
+            // whatever its compression format. Reading the keys at the offset
+            // directly shifts them by two 12-byte keys.
+            const int32_t package_version = sequence->package->summary().version;
+            if (format == kAcfIntervalFixed32NoW || (package_version < 761 && rot_keys > 1)) {
+                if (!in_range(p, 24, stream_len)) return fail("truncated rotation range");
+                mins = bevec(stream + p);
+                ranges = bevec(stream + p + 12);
+                p += 24;
+            }
+            const int32_t size = key_size(format, true);
+            if (size < 0) return fail("rotation format " + std::to_string(format));
+            if (!in_range(p, size_t(size) * size_t(rot_keys), stream_len))
+                return fail("truncated rotation keys");
+            t.rot.reserve(size_t(rot_keys));
+            for (int32_t k = 0; k < rot_keys; ++k) {
+                Quat q;
+                if (!read_stream_quat(stream, stream_len, p, format, mins, ranges, &q))
+                    return fail("bad rotation key");
+                t.rot.push_back(quat_normalize(q));
+                p += size_t(size);
+            }
+            key_bytes += size_t(size) * size_t(rot_keys);
+        }
+    }
+    out->key_bytes = key_bytes;
+    out->ok = true;
+    return true;
+}
+
+bool load_anim_set(Linker& lk, Object* set, AnimSet* out, std::string* error) {
+    out->name = set ? names().str(set->name) : std::string();
+    if (!set || !set->cls || !set->props) {
+        if (error) *error = "not an AnimSet instance";
+        return false;
+    }
+    ScriptArray* bones = get_array(set, "TrackBoneNames");
+    if (bones) {
+        out->bone_names.reserve(size_t(std::max(0, bones->num)));
+        for (int32_t i = 0; i < bones->num; ++i) {
+            Name n;
+            std::memcpy(&n, static_cast<uint8_t*>(bones->data) + size_t(i) * 8, sizeof n);
+            out->bone_names.push_back(names().str(n));
+        }
+    }
+    ScriptArray* seqs = get_array(set, "Sequences");
+    if (!seqs) {
+        if (error) *error = "AnimSet has no Sequences array";
+        return false;
+    }
+    out->sequences.resize(size_t(std::max(0, seqs->num)));
+    int failures = 0;
+    std::string first_error;
+    for (int32_t i = 0; i < seqs->num; ++i) {
+        Object* seq = nullptr;
+        std::memcpy(&seq, static_cast<uint8_t*>(seqs->data) + size_t(i) * 8, sizeof seq);
+        AnimSequence& dst = out->sequences[size_t(i)];
+        std::string err;
+        if (!read_anim_sequence(lk, seq, &dst, &err)) {
+            ++failures;
+            if (first_error.empty()) first_error = err;
+        }
+    }
+    if (failures && error)
+        *error = std::to_string(failures) + " of " + std::to_string(seqs->num) +
+                 " sequences failed: " + first_error;
+    return failures == 0;
+}
+
+// --- sampling ---------------------------------------------------------------
+void sample_track(const AnimTrack& track, float time, float duration, bool loop, Vec3* pos,
+                  Quat* rot) {
+    auto index = [&](size_t keys, float* frac) -> size_t {
+        if (keys <= 1) {
+            *frac = 0.0f;
+            return 0;
+        }
+        if (duration <= 1e-9f) {
+            *frac = 0.0f;
+            return 0;
+        }
+        float u = time / duration * float(keys);
+        if (loop) {
+            u -= std::floor(u / float(keys)) * float(keys);
+        } else {
+            u = std::max(0.0f, std::min(u, float(keys) - 1e-6f));
+        }
+        size_t k = size_t(std::floor(u));
+        if (k >= keys) k = keys - 1;
+        *frac = u - float(k);
+        return k;
+    };
+    if (!track.pos.empty()) {
+        float f = 0.0f;
+        const size_t k0 = index(track.pos.size(), &f);
+        size_t k1 = k0 + 1;
+        if (k1 >= track.pos.size()) k1 = loop ? 0 : k0;
+        const Vec3 a = track.pos[k0];
+        const Vec3 b = track.pos[k1];
+        *pos = Vec3{a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f};
+    }
+    if (!track.rot.empty()) {
+        float f = 0.0f;
+        const size_t k0 = index(track.rot.size(), &f);
+        size_t k1 = k0 + 1;
+        if (k1 >= track.rot.size()) k1 = loop ? 0 : k0;
+        const Quat q = quat_slerp(track.rot[k0], track.rot[k1], f);
+        // The cooked animation keys store the inverse of the local rotation
+        // (the ref skeleton is stored in the other convention). Conjugating
+        // here is what makes an idle frame stand upright; it is a no-op for
+        // the identity root track and for slerp on two negated inputs.
+        *rot = Quat{-q.x, -q.y, -q.z, q.w};
+    }
+}
+
+bool sample_sequence(const AnimSequence& sequence, float time, bool loop,
+                     std::vector<BoneXform>* out) {
+    if (!sequence.ok) return false;
+    out->assign(sequence.tracks.size(), BoneXform{});
+    for (size_t i = 0; i < sequence.tracks.size(); ++i)
+        sample_track(sequence.tracks[i], time, sequence.length, loop, &(*out)[i].pos,
+                     &(*out)[i].rot);
+    return true;
+}
+
+QuantisedTrack quantise_track(const AnimTrack& track) {
+    QuantisedTrack q;
+    if (!track.pos.empty()) {
+        Vec3 mins = track.pos[0];
+        Vec3 maxs = track.pos[0];
+        for (const Vec3& p : track.pos) {
+            mins.x = std::min(mins.x, p.x);
+            mins.y = std::min(mins.y, p.y);
+            mins.z = std::min(mins.z, p.z);
+            maxs.x = std::max(maxs.x, p.x);
+            maxs.y = std::max(maxs.y, p.y);
+            maxs.z = std::max(maxs.z, p.z);
+        }
+        q.pos_mins = mins;
+        q.pos_ranges = Vec3{maxs.x - mins.x, maxs.y - mins.y, maxs.z - mins.z};
+        q.pos.reserve(track.pos.size() * 3);
+        for (const Vec3& p : track.pos) {
+            auto enc = [](float v, float lo, float range) -> int16_t {
+                if (range < 1e-9f) return 0;
+                const float f = std::max(0.0f, std::min(1.0f, (v - lo) / range));
+                return int16_t(std::lround(f * 65535.0f) - 32768);
+            };
+            q.pos.push_back(enc(p.x, mins.x, q.pos_ranges.x));
+            q.pos.push_back(enc(p.y, mins.y, q.pos_ranges.y));
+            q.pos.push_back(enc(p.z, mins.z, q.pos_ranges.z));
+        }
+    }
+    q.rot.reserve(track.rot.size() * 4);
+    for (const Quat& r : track.rot) {
+        const Quat n = quat_normalize(r);
+        q.rot.push_back(int16_t(std::lround(n.x * 32767.0f)));
+        q.rot.push_back(int16_t(std::lround(n.y * 32767.0f)));
+        q.rot.push_back(int16_t(std::lround(n.z * 32767.0f)));
+        q.rot.push_back(int16_t(std::lround(n.w * 32767.0f)));
+    }
+    return q;
+}
+
+}  // namespace amr
