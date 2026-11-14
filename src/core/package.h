@@ -1,9 +1,21 @@
 // UE3 package file (version 690, licensee 0, big-endian, already decompressed
 // by tools/amr_unpack.py). Reads the summary, name, import and export maps.
-// Object bodies are parsed by the linker.
+// Object bodies are parsed by the linker and by instantiation.
+//
+// Bodies come from one of two loaders:
+//   kWhole   keeps the file image in memory (the pre-streaming path, kept for
+//            comparison and used by tests that build a package in memory).
+//   kStream  reads the summary and the three tables at open, then each export
+//            body the first time a parser asks for it. A field body (class,
+//            function, state, struct, enum, const, property) is read whole:
+//            the linker parses it to its end. An instance body is read only up
+//            to the end of its tagged property list; the cooked native data
+//            after it (texture pixels, sound data, mesh data, animation
+//            curves) is never touched by the runtime, so it stays on disk.
 #pragma once
 
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -56,12 +68,45 @@ struct ExportEntry {
     uint32_t export_flags = 0;
 };
 
+// One open package file, read at explicit offsets. stdio is enough on both
+// targets: the host libc and the Vita's newlib on top of SceIofilemgr both
+// implement fopen/fseek/fread on the paths the app uses.
+class PackageFile {
+public:
+    static std::unique_ptr<PackageFile> open(const std::string& path, std::string* error);
+    ~PackageFile();
+    PackageFile(const PackageFile&) = delete;
+    PackageFile& operator=(const PackageFile&) = delete;
+
+    uint64_t size() const { return size_; }
+    // Bytes handed to fread so far, including a read that came up short.
+    uint64_t bytes_read() const { return read_; }
+    // Reads exactly n bytes at offset into dst. False on a short read.
+    bool read(uint64_t offset, void* dst, size_t n);
+
+private:
+    PackageFile() = default;
+    std::FILE* file_ = nullptr;
+    uint64_t size_ = 0;
+    uint64_t read_ = 0;
+};
+
 class Package {
 public:
+    enum class Mode { kWhole, kStream };
+
+    // Mode load_file() uses when the caller does not name one. The environment
+    // variable AMR_PACKAGE_MODE=whole|stream overrides the default (stream),
+    // so host tools that only call load_file() can be run both ways.
+    static Mode default_mode();
+    static const char* mode_name(Mode m);
+
     // Takes ownership of the bytes. Returns nullptr and sets *error on failure.
     static std::unique_ptr<Package> load(const std::string& name, std::vector<uint8_t> bytes,
                                          std::string* error);
     static std::unique_ptr<Package> load_file(const std::string& path, std::string* error);
+    static std::unique_ptr<Package> load_file(const std::string& path, Mode mode,
+                                              std::string* error);
 
     const std::string& name() const { return name_; }
     Name fname() const { return fname_; }
@@ -70,16 +115,46 @@ public:
     const std::vector<ImportEntry>& imports() const { return imports_; }
     const std::vector<ExportEntry>& exports() const { return exports_; }
     const std::vector<uint8_t>& bytes() const { return bytes_; }
+    Mode mode() const { return mode_; }
 
-    // A reader positioned over one export's serialized body.
+    // A reader positioned over one export's serialized body. In kStream mode
+    // the body is read on the first call; the reader stays valid as long as the
+    // package holds the cached body (until release_bytes()). size() is always
+    // the full serial size; loaded() may be less because the cooked native tail
+    // was not read, and reads past it fail instead of touching stale bytes.
     Reader export_reader(size_t export_index) const;
 
-    // Releases the in-memory file image. Only the name, import and export maps
-    // and the linker's own copies (field graph, transcoded bytecode, property
-    // values) remain, so this is safe once linking and instantiation are done.
-    // Used on the Vita, where the nine packages' 100 MB of raw bytes would
-    // otherwise stay in the 256 MiB newlib heap for the whole run.
+    // Releases the file image / cached bodies and closes the file. Only the
+    // name, import and export maps and the linker's own copies (field graph,
+    // transcoded bytecode, property values) remain, so this is safe once
+    // linking and instantiation are done. Used on the Vita, where the nine
+    // packages would otherwise keep their images or bodies in the heap.
     void release_bytes();
+
+    // Read accounting for the loader. `export_bytes_read` is the serialised
+    // size of every export whose body was asked for at least once;
+    // `export_body_bytes_used` is how far into those bodies the parsers
+    // actually reached (available when read stats are on).
+    static void set_read_stats(bool on);
+    static bool read_stats();
+    size_t export_read_count(size_t export_index) const;  // calls, capped at 255
+    size_t exports_read() const;                          // distinct exports opened
+    uint64_t export_bytes_read() const;
+    uint64_t export_bytes_total() const;
+    uint64_t export_body_bytes_used() const;
+    // Bytes of one export body that are resident (kWhole: the serialised size).
+    size_t body_bytes_loaded(size_t export_index) const;
+    // How far the parse into that body reached (needs read stats).
+    size_t export_body_bytes_used(size_t export_index) const;
+    // True when a parse asked for bytes past the loaded prefix (streaming).
+    bool export_overrun(size_t export_index) const;
+    // Bytes fetched from the file: the whole image in kWhole mode, the summary,
+    // tables and every body prefix in kStream mode.
+    uint64_t file_bytes_read() const;
+    uint64_t file_size() const { return file_size_; }
+    uint64_t table_bytes_read() const { return table_bytes_; }
+    const std::string& io_error() const { return io_error_; }
+
     // Reads an on-disk FName (int32 index into this package's name map, int32 number).
     Name read_name(Reader& r) const;
     // Name of the object a package index points at (export or import), "None" for 0.
@@ -90,6 +165,27 @@ public:
     std::string class_name_of_export(size_t export_index) const;
 
 private:
+    enum class MapStatus { kOk, kTruncated, kInvalid };
+
+    // A cached export body: pointer into an arena block and the bytes kept.
+    struct BodyRef {
+        const uint8_t* data = nullptr;
+        uint32_t size = 0;
+    };
+
+    static std::unique_ptr<Package> open_stream(const std::string& name, const std::string& path,
+                                                std::string* error);
+    MapStatus parse_maps(Reader& r, uint64_t base, int32_t limit, std::string* error);
+    const BodyRef& body(size_t export_index) const;
+    // Copies n bytes into the body arena and returns their stable address.
+    const uint8_t* arena_store(const uint8_t* src, size_t n) const;
+    // Reads the prefix of an instance body up to the end of its tagged
+    // property list and returns false when it has to be read whole.
+    bool read_instance_prefix(size_t export_index, std::vector<uint8_t>* bytes) const;
+    // True when the export's class is one of the field meta-classes, whose
+    // bodies the linker parses from the first byte to the last.
+    bool export_is_field(size_t export_index) const;
+
     std::string name_;
     Name fname_;
     PackageSummary summary_;
@@ -97,6 +193,21 @@ private:
     std::vector<Name> names_;
     std::vector<ImportEntry> imports_;
     std::vector<ExportEntry> exports_;
+    Mode mode_ = Mode::kWhole;
+    uint64_t file_size_ = 0;
+    uint64_t table_bytes_ = 0;
+    std::unique_ptr<PackageFile> file_;
+    // Bodies read so far, one entry per export. The bytes live in large arena
+    // blocks: the heap then sees a few hundred allocations instead of one per
+    // export, which keeps releasing them cheap and leaves no long free lists.
+    mutable std::vector<BodyRef> bodies_;
+    mutable std::vector<std::unique_ptr<uint8_t[]>> body_blocks_;
+    mutable size_t body_block_used_ = 0;
+    mutable std::vector<uint8_t> scratch_;
+    // Per-export access counts and the reach of the parses into each body.
+    mutable std::vector<uint8_t> reads_;
+    mutable std::vector<ReaderTrace> traces_;
+    mutable std::string io_error_;
 };
 
 }  // namespace amr

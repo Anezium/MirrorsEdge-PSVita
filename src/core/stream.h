@@ -9,21 +9,41 @@
 
 namespace amr {
 
+// How far into a buffer a parse reaches: the largest end position any read or
+// seek asked for. A loader that reads export bodies from disk uses it to tell
+// which part of a body the runtime needs (the tagged prefix) and which part it
+// never touches (the cooked native data after the tags).
+struct ReaderTrace {
+    size_t max_pos = 0;
+    // Set when a read asked for bytes that were not loaded (a streaming body
+    // that was read only up to its tag list). The read fails; a nonzero count
+    // means a parse needed more of the body than the loader kept.
+    bool overrun = false;
+};
+
 class Reader {
 public:
     Reader() = default;
     Reader(const uint8_t* data, size_t size, bool big_endian = true)
-        : d_(data), n_(size), be_(big_endian) {}
+        : d_(data), n_(size), be_(big_endian), loaded_(size) {}
 
     bool ok() const { return ok_; }
     size_t pos() const { return p_; }
     size_t size() const { return n_; }
     size_t remaining() const { return p_ <= n_ ? n_ - p_ : 0; }
+    // Bytes that are backed by real data. A streamed body may hold only its
+    // tagged prefix while size() still reports the full serial size.
+    size_t loaded() const { return loaded_; }
+    void set_loaded(size_t n) { loaded_ = n < n_ ? n : n_; }
     const uint8_t* data() const { return d_; }
     const uint8_t* here() const { return d_ + p_; }
+    // Copies of a reader share the trace, so a value parsed through a
+    // sub-reader still counts towards the enclosing body.
+    void trace(ReaderTrace* t) { trace_ = t; }
     void seek(size_t p) {
         if (p > n_) { fail(); return; }
         p_ = p;
+        if (trace_ && p_ > trace_->max_pos) trace_->max_pos = p_;
     }
     void skip(size_t k) { seek(p_ + k); }
     void fail() { ok_ = false; p_ = n_; }
@@ -87,6 +107,12 @@ public:
 private:
     bool need(size_t k) {
         if (!ok_ || k > n_ || p_ > n_ - k) { fail(); return false; }
+        if (p_ + k > loaded_) {
+            if (trace_) trace_->overrun = true;
+            fail();
+            return false;
+        }
+        if (trace_ && p_ + k > trace_->max_pos) trace_->max_pos = p_ + k;
         return true;
     }
     const uint8_t* d_ = nullptr;
@@ -94,6 +120,8 @@ private:
     size_t p_ = 0;
     bool be_ = true;
     bool ok_ = true;
+    size_t loaded_ = 0;
+    ReaderTrace* trace_ = nullptr;
 };
 
 }  // namespace amr

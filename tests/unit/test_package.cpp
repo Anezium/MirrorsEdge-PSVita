@@ -1,5 +1,7 @@
 #include <cstring>
+#include <filesystem>
 
+#include "core/instance.h"
 #include "core/linker.h"
 #include "core/script.h"
 #include "pkg_builder.h"
@@ -8,6 +10,80 @@
 
 using namespace amr;
 using namespace amrtest;
+
+namespace {
+
+// A package file in the system temp directory, removed when the test ends.
+class TempPackage {
+public:
+    TempPackage(const std::string& stem, const std::vector<uint8_t>& bytes) {
+        path_ = std::filesystem::temp_directory_path() / (stem + ".upk");
+        std::FILE* f = std::fopen(path_.string().c_str(), "wb");
+        if (f) {
+            std::fwrite(bytes.data(), 1, bytes.size(), f);
+            std::fclose(f);
+        }
+    }
+    ~TempPackage() {
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+    }
+    std::string path() const { return path_.string(); }
+
+private:
+    std::filesystem::path path_;
+};
+
+// Class Thing with one Int property Count and instance Thing0:
+//   [NetIndex][Count = 7][None][tail]  -- the tail stands in for the cooked
+// native data (texture pixels, sound) the runtime never reads.
+std::vector<uint8_t> build_instance_package(size_t tail) {
+    PkgBuilder b;
+    const int32_t core = b.import("Core", "Package", 0, "Core");
+    const int32_t intp = b.import("Core", "Class", core, "IntProperty");
+    const int32_t thing = b.add_export(0, 0, 0, "Thing");  // class_index 0 = Class
+    const int32_t count = b.add_export(intp, 0, thing, "Count");
+    const int32_t inst = b.add_export(thing, 0, 0, "Thing0");
+
+    Bytes& pc = b.body(count);
+    pc.i32(0);
+    b.put_name(pc, "None");
+    pc.i32(0).i32(0).i32(1).u64(0x1);  // SuperField, Next, ArrayDim, CPF_Edit
+
+    Bytes& cl = b.body(thing);
+    cl.i32(0).i32(0).i32(0).i32(count).i32(0).i32(0);  // NetIndex, SuperField,
+                                                       // Next, Children, sizes
+    cl.u64(0).u64(0).u16(0xFFFF).u32(0).i32(0);        // masks, labels, FuncMap
+    cl.u32(0).i32(0);                                  // ClassFlags, Within
+    b.put_name(cl, "None");                            // ConfigName
+    cl.i32(0).i32(0);                                   // component map, interfaces
+    b.put_name(cl, "None");                             // DLLBindName
+    cl.i32(0);                                          // CDO
+
+    Bytes& ib = b.body(inst);
+    ib.i32(0);  // NetIndex
+    b.put_name(ib, "Count");
+    b.put_name(ib, "IntProperty");
+    ib.i32(4).i32(0).i32(7);  // Size, ArrayIndex, value
+    b.put_name(ib, "None");
+    for (size_t i = 0; i < tail; ++i) ib.u8(uint8_t(i * 37 + 11));
+    return b.build();
+}
+
+int32_t instance_count(const Linker& lk) {
+    Object* o = nullptr;
+    for (Object* c : lk.objects())
+        if (c && c->path().size() >= 7 && c->path().compare(c->path().size() - 7, 7, ".Thing0") == 0)
+            o = c;
+    if (!o || !o->props || !o->cls) return -1;
+    Property* p = o->cls->find_prop(names().make("Count"));
+    if (!p) return -2;
+    int32_t v = 0;
+    std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+
+}  // namespace
 
 TEST(package_rejects_bad_tag) {
     std::vector<uint8_t> junk(64, 0);
@@ -76,4 +152,90 @@ TEST(transcoder_rejects_unknown_token) {
     bool found = false;
     for (const auto& e : lk.errors()) found |= e.find("unknown token 0x4C") != std::string::npos;
     CHECK(found);
+}
+
+TEST(package_stream_matches_whole_tables_and_bodies) {
+    auto bytes = build_addone_package();
+    TempPackage file("amr_stream_test", bytes);
+    std::string err;
+    auto whole = Package::load_file(file.path(), Package::Mode::kWhole, &err);
+    CHECK(whole != nullptr);
+    if (!whole) { std::printf("    %s\n", err.c_str()); return; }
+    auto stream = Package::load_file(file.path(), Package::Mode::kStream, &err);
+    CHECK(stream != nullptr);
+    if (!stream) { std::printf("    %s\n", err.c_str()); return; }
+    CHECK_EQ(stream->name_map().size(), whole->name_map().size());
+    CHECK_EQ(stream->imports().size(), whole->imports().size());
+    CHECK_EQ(stream->exports().size(), whole->exports().size());
+    CHECK_EQ(stream->summary().export_count, whole->summary().export_count);
+    CHECK(whole->file_bytes_read() == whole->file_size());
+    CHECK(stream->file_bytes_read() > 0);
+    // Every body is byte-identical and every field body is read whole: the
+    // linker parses those to the last byte.
+    for (size_t e = 0; e < whole->exports().size(); ++e) {
+        Reader a = whole->export_reader(e);
+        Reader b = stream->export_reader(e);
+        CHECK_EQ(b.size(), a.size());
+        CHECK(b.loaded() == b.size());
+        CHECK_EQ(stream->body_bytes_loaded(e), size_t(whole->exports()[e].serial_size));
+        CHECK(a.ok());
+        CHECK(b.ok());
+        if (a.size() == b.size() && a.size() > 0) CHECK(std::memcmp(a.data(), b.data(), a.size()) == 0);
+    }
+    // Both link and run the same.
+    Linker lk;
+    lk.add_package(Package::load_file(file.path(), Package::Mode::kStream, &err));
+    lk.link();
+    CHECK_EQ(lk.stats().fields_failed, 0);
+    CHECK_EQ(lk.stats().scripts_ok, 1);
+}
+
+TEST(package_stream_reads_only_the_tagged_prefix) {
+    const size_t tail = 4096;
+    auto bytes = build_instance_package(tail);
+    const size_t instance = 3;  // Thing, Count, Thing0
+    TempPackage file("amr_stream_inst", bytes);
+    std::string err;
+    auto whole = Package::load_file(file.path(), Package::Mode::kWhole, &err);
+    auto stream = Package::load_file(file.path(), Package::Mode::kStream, &err);
+    CHECK(whole != nullptr);
+    CHECK(stream != nullptr);
+    if (!whole || !stream) { std::printf("    %s\n", err.c_str()); return; }
+    CHECK_EQ(whole->exports()[instance - 1].serial_size, int32_t(40 + tail));
+    Linker a;
+    a.add_package(Package::load_file(file.path(), Package::Mode::kWhole, &err));
+    a.link();
+    InstanceStats sa;
+    instantiate_all(a, &sa);
+    Linker b;
+    b.add_package(Package::load_file(file.path(), Package::Mode::kStream, &err));
+    b.link();
+    InstanceStats sb;
+    instantiate_all(b, &sb);
+    CHECK_EQ(instance_count(a), 7);
+    CHECK_EQ(instance_count(b), 7);
+    CHECK_EQ(sa.tags_parsed, sb.tags_parsed);
+    CHECK_EQ(sa.native_bytes, sb.native_bytes);  // still counts the tail
+    // The instance body stops after its None tag (40 bytes) plus the 40-byte
+    // floor that covers the subobject layout probes.
+    CHECK_EQ(b.packages()[0]->body_bytes_loaded(instance - 1), size_t(44));
+    CHECK_EQ(b.packages()[0]->export_bytes_total(), uint64_t(118 + 40 + tail));
+    CHECK_EQ(b.packages()[0]->export_bytes_read(), uint64_t(118 + 40 + tail));
+}
+
+TEST(package_release_drops_streamed_bodies) {
+    auto bytes = build_instance_package(64);
+    TempPackage file("amr_stream_rel", bytes);
+    std::string err;
+    auto p = Package::load_file(file.path(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    Reader r = p->export_reader(2);
+    CHECK_EQ(r.size(), size_t(104));
+    CHECK(p->body_bytes_loaded(2) > 0);
+    p->release_bytes();
+    CHECK_EQ(p->body_bytes_loaded(2), size_t(0));
+    Reader after = p->export_reader(2);
+    CHECK_EQ(after.size(), size_t(104));  // size is still the serial size
+    CHECK_EQ(after.loaded(), size_t(0));  // but there is nothing to read
 }

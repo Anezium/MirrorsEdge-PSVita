@@ -1,8 +1,19 @@
 #include "package.h"
 
-#include <cstdio>
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
 
 namespace amr {
+
+namespace {
+bool g_read_stats = false;
+
+// First read of a summary; grown only for a folder string longer than this.
+constexpr uint64_t kSummaryBytes = 4096;
+// Tag list scan guard, the same order as the parsers' own limits.
+constexpr int kTagScanLimit = 100000;
+}  // namespace
 
 NameTable& names() {
     static NameTable table;
@@ -45,6 +56,43 @@ static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
     return true;
 }
 
+std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::string* error) {
+    std::string dummy;
+    std::string* err = error ? error : &dummy;
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        *err = "cannot open " + path;
+        return nullptr;
+    }
+    std::fseek(f, 0, SEEK_END);
+    const long n = std::ftell(f);
+    std::fseek(f, 0, SEEK_SET);
+    if (n <= 0) {
+        std::fclose(f);
+        *err = "empty or unseekable " + path;
+        return nullptr;
+    }
+    auto pf = std::unique_ptr<PackageFile>(new PackageFile());
+    pf->file_ = f;
+    pf->size_ = uint64_t(n);
+    return pf;
+}
+
+PackageFile::~PackageFile() {
+    if (file_) std::fclose(file_);
+}
+
+bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
+    if (n == 0) return true;
+    if (!file_ || offset > size_ || n > size_ - offset) return false;
+    // The game's packages are far below 2 GiB, so long holds the offset on the
+    // Vita as well (32-bit long, no large-file offsets needed).
+    if (std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
+    const size_t got = std::fread(dst, 1, n, file_);
+    read_ += uint64_t(got);
+    return got == n;
+}
+
 std::unique_ptr<Package> Package::load(const std::string& name, std::vector<uint8_t> bytes,
                                        std::string* error) {
     std::string dummy;
@@ -52,44 +100,63 @@ std::unique_ptr<Package> Package::load(const std::string& name, std::vector<uint
     auto p = std::unique_ptr<Package>(new Package());
     p->name_ = name;
     p->fname_ = names().make(name);
+    p->mode_ = Mode::kWhole;
     p->bytes_ = std::move(bytes);
+    p->file_size_ = p->bytes_.size();
     Reader r(p->bytes_.data(), p->bytes_.size(), true);
-    PackageSummary& s = p->summary_;
-    if (!parse_summary(r, s, err)) return nullptr;
-
+    if (!parse_summary(r, p->summary_, err)) return nullptr;
     const int32_t limit = int32_t(p->bytes_.size());
-    if (s.name_count < 0 || s.import_count < 0 || s.export_count < 0 || s.name_offset > limit ||
+    if (p->parse_maps(r, 0, limit, err) != MapStatus::kOk) return nullptr;
+    return p;
+}
+
+// Summary, then the name, import and export maps. `r` covers the file from
+// `base` and the offsets in the summary are absolute, so both loaders share
+// this code: the whole-image one passes base 0 and the file itself, the
+// streaming one passes the table window.
+Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
+                                       std::string* err) {
+    PackageSummary& s = summary_;
+    if (s.name_count < 0 || s.import_count < 0 || s.export_count < 0 || s.name_offset < 0 ||
+        s.import_offset < 0 || s.export_offset < 0 || s.name_offset > limit ||
         s.import_offset > limit || s.export_offset > limit) {
         *err = "bad table counts/offsets";
-        return nullptr;
+        return MapStatus::kInvalid;
     }
+    auto seek_table = [&](int32_t off) {
+        if (uint64_t(off) < base) { r.fail(); return; }
+        r.seek(size_t(uint64_t(off) - base));
+    };
+    names_.clear();
+    imports_.clear();
+    exports_.clear();
 
-    r.seek(size_t(s.name_offset));
-    p->names_.reserve(size_t(s.name_count));
+    seek_table(s.name_offset);
+    names_.reserve(size_t(s.name_count));
     for (int32_t i = 0; i < s.name_count; ++i) {
         std::string t = r.fstring();
         r.u64();  // name flags
-        p->names_.push_back(Name{names().intern(t), 0});
+        names_.push_back(Name{names().intern(t), 0});
     }
-    if (!r.ok()) { *err = "truncated name map"; return nullptr; }
+    if (!r.ok()) { *err = "truncated name map"; return MapStatus::kTruncated; }
 
-    r.seek(size_t(s.import_offset));
-    p->imports_.resize(size_t(s.import_count));
-    for (auto& im : p->imports_) {
-        im.class_package = p->read_name(r);
-        im.class_name = p->read_name(r);
+    seek_table(s.import_offset);
+    imports_.resize(size_t(s.import_count));
+    for (auto& im : imports_) {
+        im.class_package = read_name(r);
+        im.class_name = read_name(r);
         im.outer = r.i32();
-        im.name = p->read_name(r);
+        im.name = read_name(r);
     }
-    if (!r.ok()) { *err = "truncated import map"; return nullptr; }
+    if (!r.ok()) { *err = "truncated import map"; return MapStatus::kTruncated; }
 
-    r.seek(size_t(s.export_offset));
-    p->exports_.resize(size_t(s.export_count));
-    for (auto& ex : p->exports_) {
+    seek_table(s.export_offset);
+    exports_.resize(size_t(s.export_count));
+    for (auto& ex : exports_) {
         ex.class_index = r.i32();
         ex.super_index = r.i32();
         ex.outer = r.i32();
-        ex.name = p->read_name(r);
+        ex.name = read_name(r);
         ex.archetype = r.i32();
         ex.object_flags = r.u64();
         ex.serial_size = r.i32();
@@ -100,53 +167,460 @@ std::unique_ptr<Package> Package::load(const std::string& name, std::vector<uint
         r.skip(size_t(net) * 4);
         r.skip(16);  // package guid (forced exports)
         r.skip(4);   // package flags (forced exports)
-        if (ex.serial_size < 0 || ex.serial_offset < 0 ||
+        if (!r.ok() || ex.serial_size < 0 || ex.serial_offset < 0 ||
             int64_t(ex.serial_offset) + ex.serial_size > limit) {
             r.fail();
             break;
         }
     }
-    if (!r.ok()) { *err = "truncated or invalid export map"; return nullptr; }
-    for (const auto& ex : p->exports_) {
+    if (!r.ok()) { *err = "truncated or invalid export map"; return MapStatus::kTruncated; }
+    for (const auto& ex : exports_) {
         auto bad = [&](int32_t i) { return i > s.export_count || -i > s.import_count; };
         if (bad(ex.class_index) || bad(ex.super_index) || bad(ex.outer) || bad(ex.archetype)) {
             *err = "export references an index out of range";
-            return nullptr;
+            return MapStatus::kInvalid;
         }
     }
-    return p;
+    return MapStatus::kOk;
+}
+
+Package::Mode Package::default_mode() {
+    static const Mode mode = [] {
+        const char* v = std::getenv("AMR_PACKAGE_MODE");
+        if (v && (v[0] == 'w' || v[0] == 'W')) return Mode::kWhole;
+        return Mode::kStream;
+    }();
+    return mode;
+}
+
+const char* Package::mode_name(Mode m) {
+    return m == Mode::kWhole ? "whole" : "stream";
 }
 
 std::unique_ptr<Package> Package::load_file(const std::string& path, std::string* error) {
-    FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) {
-        if (error) *error = "cannot open " + path;
-        return nullptr;
-    }
-    std::fseek(f, 0, SEEK_END);
-    long n = std::ftell(f);
-    std::fseek(f, 0, SEEK_SET);
-    std::vector<uint8_t> bytes(n > 0 ? size_t(n) : 0);
-    size_t got = bytes.empty() ? 0 : std::fread(bytes.data(), 1, bytes.size(), f);
-    std::fclose(f);
-    if (got != bytes.size()) {
-        if (error) *error = "short read " + path;
-        return nullptr;
-    }
+    return load_file(path, default_mode(), error);
+}
+
+std::unique_ptr<Package> Package::load_file(const std::string& path, Mode mode,
+                                            std::string* error) {
+    std::string dummy;
+    std::string* err = error ? error : &dummy;
     std::string base = path;
     size_t slash = base.find_last_of("/\\:");
     if (slash != std::string::npos) base = base.substr(slash + 1);
     size_t dot = base.find('.');
     if (dot != std::string::npos) base = base.substr(0, dot);
-    return load(base, std::move(bytes), error);
+    if (mode == Mode::kStream) return open_stream(base, path, err);
+
+    auto f = PackageFile::open(path, err);
+    if (!f) return nullptr;
+    std::vector<uint8_t> bytes(size_t(f->size()));
+    if (!bytes.empty() && !f->read(0, bytes.data(), bytes.size())) {
+        *err = "short read " + path;
+        return nullptr;
+    }
+    return load(base, std::move(bytes), err);
+}
+
+// Streams the summary and the three tables, leaving the export bodies on disk.
+std::unique_ptr<Package> Package::open_stream(const std::string& name, const std::string& path,
+                                              std::string* err) {
+    auto file = PackageFile::open(path, err);
+    if (!file) return nullptr;
+    auto p = std::unique_ptr<Package>(new Package());
+    p->name_ = name;
+    p->fname_ = names().make(name);
+    p->mode_ = Mode::kStream;
+    p->file_size_ = file->size();
+    p->file_ = std::move(file);
+
+    uint64_t head = std::min<uint64_t>(p->file_size_, kSummaryBytes);
+    std::vector<uint8_t> buf;
+    for (;;) {
+        buf.resize(size_t(head));
+        if (!p->file_->read(0, buf.data(), buf.size())) {
+            *err = "short read " + path;
+            return nullptr;
+        }
+        p->table_bytes_ += head;
+        Reader r(buf.data(), buf.size(), true);
+        std::string why;
+        if (parse_summary(r, p->summary_, &why)) break;
+        if (why != "truncated summary" || head >= p->file_size_) {
+            *err = why;
+            return nullptr;
+        }
+        head = std::min<uint64_t>(p->file_size_, head * 2);
+    }
+
+    // The name, import and export tables are laid out in one run; its end is
+    // the next section above the last table (the depends table in the game's
+    // files). Grow and retry if the guess is short or the order differs.
+    const PackageSummary& s = p->summary_;
+    const int32_t min_off = std::min({s.name_offset, s.import_offset, s.export_offset});
+    const int32_t max_off = std::max({s.name_offset, s.import_offset, s.export_offset});
+    uint64_t base = uint64_t(std::max(min_off, 0));
+    uint64_t end = p->file_size_;
+    for (int32_t o : {s.name_offset, s.import_offset, s.export_offset, s.depends_offset})
+        if (o > max_off && uint64_t(o) < end) end = uint64_t(o);
+    uint64_t want = end > base ? end - base : 0;
+    if (want == 0) want = std::min<uint64_t>(p->file_size_, 4096);
+    for (;;) {
+        std::vector<uint8_t> tab;
+        tab.resize(size_t(want));
+        if (!p->file_->read(base, tab.data(), tab.size())) {
+            *err = "short read " + path;
+            return nullptr;
+        }
+        p->table_bytes_ += want;
+        Reader r(tab.data(), tab.size(), true);
+        std::string why;
+        const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
+        if (st == MapStatus::kOk) break;
+        if (st == MapStatus::kInvalid || base + want >= p->file_size_) {
+            *err = why;
+            return nullptr;
+        }
+        want = std::min<uint64_t>(p->file_size_ - base, want * 2);
+    }
+    p->reads_.assign(p->exports_.size(), 0);
+    p->bodies_.assign(p->exports_.size(), BodyRef{});
+    return p;
+}
+
+// Field bodies (class, function, state, struct, enum, const, property) are
+// parsed from the first byte to the last: the linker's parse_field reads the
+// whole body and requires that nothing is left. Everything else is an
+// instance: a tagged property list followed by cooked native data.
+bool Package::export_is_field(size_t e) const {
+    const std::string c = class_name_of_export(e);
+    static const char* const kField[] = {
+        "Class", "Function", "State", "ScriptStruct", "Struct", "Enum", "Const", "Package",
+        "Field", "Property", "ByteProperty", "IntProperty", "BoolProperty", "FloatProperty",
+        "ObjectProperty", "ClassProperty", "ComponentProperty", "NameProperty", "StrProperty",
+        "StructProperty", "ArrayProperty", "MapProperty", "DelegateProperty",
+        "InterfaceProperty",
+    };
+    for (const char* k : kField)
+        if (c == k) return true;
+    return false;
+}
+
+// The prefix of an instance body: [state frame][NetIndex][tagged list]. The
+// scan walks tag headers only (name, type, size, array index, the struct or
+// enum name a struct/byte tag carries) and steps over each value by its Size,
+// so the native data after the list is never read. It mirrors the header read
+// and the 4/8/12/16-byte template-record candidates of Instancer::parse_body.
+bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const {
+    const ExportEntry& ex = exports_[e];
+    const uint64_t size = uint64_t(ex.serial_size > 0 ? ex.serial_size : 0);
+    if (size == 0) return false;
+    bytes->clear();
+
+    auto ensure = [&](uint64_t end) {
+        if (end > size) return false;
+        if (end <= bytes->size()) return true;
+        // Append in small fixed steps: the read-ahead bandwidth is the startup
+        // cost on the console, so a body is never fetched further than a step
+        // past the part its tag list needs.
+        const uint64_t step = 256;
+        const uint64_t grow = std::min<uint64_t>(size, std::max(end, bytes->size() + step));
+        const size_t old = bytes->size();
+        bytes->resize(size_t(grow));
+        if (!file_->read(uint64_t(ex.serial_offset) + old, bytes->data() + old,
+                         size_t(grow - old))) {
+            io_error_ = "short read of " + name_ + " export " + std::to_string(e);
+            return false;
+        }
+        return true;
+    };
+    auto u32_at = [&](uint64_t off, uint32_t* v) {
+        if (!ensure(off + 4)) return false;
+        const uint8_t* b = bytes->data() + off;
+        *v = (uint32_t(b[0]) << 24 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 8 | b[3]);
+        return true;
+    };
+    auto i32_at = [&](uint64_t off, int32_t* v) {
+        uint32_t u = 0;
+        if (!u32_at(off, &u)) return false;
+        *v = int32_t(u);
+        return true;
+    };
+
+    // Body header, as Instancer::parse_body reads it.
+    uint64_t after = 0;
+    if (ex.object_flags & RF_HasStack) {
+        int32_t node = 0, stack = 0;
+        uint32_t probe = 0;
+        if (!i32_at(0, &node) || !u32_at(16, &probe) || !i32_at(18, &stack)) return false;
+        (void)probe;
+        if (stack < 0 || stack > 4096) return false;
+        after = 22 + uint64_t(stack) * 12;
+        if (node != 0) after += 4;
+    }
+    after += 4;  // NetIndex
+    if (!ensure(after)) return false;
+
+    const uint32_t none_index = names().find("None");
+    const Name struct_name = names().make("StructProperty");
+    const Name bool_name = names().make("BoolProperty");
+    const Name byte_name = names().make("ByteProperty");
+    auto same = [&](uint32_t idx, uint32_t num, const Name& want) {
+        return idx < names_.size() && Name{names_[size_t(idx)].index, int32_t(num)} == want;
+    };
+    // The tag types a real tagged list can carry. A template record misread as
+    // a tag has an arbitrary name here, which is how the scan rejects it.
+    static const char* const kTagTypes[] = {
+        "ByteProperty", "IntProperty", "BoolProperty", "FloatProperty", "ObjectProperty",
+        "ClassProperty", "ComponentProperty", "NameProperty", "StrProperty", "StructProperty",
+        "ArrayProperty", "MapProperty", "DelegateProperty", "InterfaceProperty"};
+    uint32_t tag_types[sizeof(kTagTypes) / sizeof(kTagTypes[0])];
+    size_t tag_type_count = 0;
+    for (const char* t : kTagTypes) {
+        const uint32_t idx = names().find(t);
+        if (idx != UINT32_MAX) tag_types[tag_type_count++] = idx;
+    }
+    auto known_type = [&](uint32_t idx, uint32_t num) {
+        if (num != 0 || idx >= names_.size()) return false;
+        const uint32_t g = names_[size_t(idx)].index;
+        for (size_t i = 0; i < tag_type_count; ++i)
+            if (tag_types[i] == g) return true;
+        return false;
+    };
+    struct Walk {
+        uint64_t end = 0;   // bytes walked: the list end or where the walk stopped
+        bool terminated = false;  // ended on the None name
+        bool typed = true;        // every tag had a known property type
+    };
+    // Walks one candidate tag list. `end` is how far the walk reached even when
+    // it did not find the terminating None: a failed attempt in the instancer
+    // reads that far, so the body must hold it. The reach counts the tag header
+    // fields the parser would have read successfully. `read` supplies one
+    // big-endian word; the plain layout reads through the prefix buffer, the
+    // template-record probes through a small window that is thrown away.
+    auto walk = [&](uint64_t start, auto&& read) {
+        Walk w;
+        uint64_t p = start;
+        uint64_t reach = start;
+        for (int guard = 0; guard < kTagScanLimit; ++guard) {
+            // read_name() consumes both words before it checks the index, so a
+            // bad index still leaves the parser 8 bytes further in.
+            uint32_t name_idx = 0, name_num = 0;
+            if (!read(p, &name_idx)) break;
+            reach = std::max(reach, p + 4);
+            if (!read(p + 4, &name_num)) break;
+            reach = std::max(reach, p + 8);
+            if (name_idx >= names_.size()) break;
+            const Name tag{names_[size_t(name_idx)].index, int32_t(name_num)};
+            if (tag.index == none_index && tag.number == 0) {
+                w.end = p + 8;
+                w.terminated = true;
+                return w;
+            }
+            uint32_t type_idx = 0, type_num = 0, size_bits = 0, array_bits = 0;
+            if (!read(p + 8, &type_idx)) break;
+            reach = std::max(reach, p + 12);
+            if (!read(p + 12, &type_num)) break;
+            reach = std::max(reach, p + 16);
+            if (type_idx >= names_.size()) break;
+            if (!read(p + 16, &size_bits)) break;
+            reach = std::max(reach, p + 20);
+            if (!read(p + 20, &array_bits)) break;
+            (void)array_bits;
+            reach = std::max(reach, p + 24);
+            if (!known_type(type_idx, type_num)) w.typed = false;
+            const int32_t vsize = int32_t(size_bits);
+            uint64_t vstart = p + 24;
+            // The parser reads the struct or enum type name, or the bool value.
+            uint64_t extra = 0;
+            if (same(type_idx, type_num, struct_name)) extra = 8;
+            else if (same(type_idx, type_num, bool_name)) extra = 1;
+            else if (same(type_idx, type_num, byte_name)) extra = 8;
+            if (extra > 0) {
+                if (vstart + extra > size) break;
+                vstart += extra;
+                reach = std::max(reach, vstart);
+            }
+            if (vsize < 0 || uint64_t(vsize) > size - vstart) break;
+            p = vstart + uint64_t(vsize);
+            reach = p;
+        }
+        w.end = reach;
+        return w;
+    };
+    // Probe window: a wrong layout can walk into the cooked native data, and
+    // those bytes must not be pulled into the body prefix.
+    std::vector<uint8_t> win;
+    uint64_t win_off = 0;
+    auto u32_win = [&](uint64_t off, uint32_t* v) {
+        if (win.empty() || off < win_off || off + 4 > win_off + win.size()) {
+            if (off + 4 > size) return false;
+            const uint64_t n = std::min<uint64_t>(512, size - off);
+            win.resize(size_t(n));
+            win_off = off;
+            if (!file_->read(uint64_t(ex.serial_offset) + off, win.data(), win.size()))
+                return false;
+        }
+        const uint8_t* b = win.data() + (off - win_off);
+        *v = (uint32_t(b[0]) << 24 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 8 | b[3]);
+        return true;
+    };
+
+    // The plain layout is always tried first, so its walk always counts. The
+    // instancer tries the 4/8/12/16-byte template-record offsets only for an
+    // export whose outer is another export, and only accepts a list that opens
+    // on a property of the class and parses cleanly; such a list carries only
+    // property names and known property types, so a probe that ends on None with
+    // every type a property kind covers it.
+    // The floor covers the opens_on_property name probes (after+16+8) and the
+    // header of a failed probe at the deepest offset.
+    uint64_t prefix = std::min<uint64_t>(size, after + 40);
+    const Walk plain = walk(after, u32_at);
+    if (plain.end > prefix) prefix = plain.end;
+    if (ex.outer > 0 && !(plain.terminated && plain.typed)) {
+        for (uint64_t off : {uint64_t(4), uint64_t(8), uint64_t(12), uint64_t(16)}) {
+            if (after + off + 8 > size) break;
+            const Walk w = walk(after + off, u32_win);
+            if (w.terminated && w.typed && w.end > prefix) prefix = w.end;
+        }
+    }
+    if (prefix <= after) return false;  // no tag list at all
+    if (!ensure(prefix)) return false;
+    bytes->resize(size_t(prefix));
+    return true;
+}
+
+const Package::BodyRef& Package::body(size_t e) const {
+    static const BodyRef kNone;
+    if (e >= bodies_.size()) return kNone;
+    BodyRef& ref = bodies_[e];
+    if (ref.data) return ref;
+    const ExportEntry& ex = exports_[e];
+    if (mode_ == Mode::kWhole) {
+        // Only reachable through export_reader, which handles the image.
+        return ref;
+    }
+    if (!file_) {
+        io_error_ = "read after release: " + name_ + " export " + std::to_string(e);
+        return ref;
+    }
+    scratch_.clear();
+    const size_t want = size_t(ex.serial_size > 0 ? ex.serial_size : 0);
+    if (export_is_field(e) || !read_instance_prefix(e, &scratch_)) {
+        // Whole body: a field (the linker parses all of it) or an instance
+        // whose tag list the scan could not walk.
+        scratch_.resize(want);
+        if (want > 0 && !file_->read(uint64_t(ex.serial_offset), scratch_.data(), want)) {
+            io_error_ = "short read of " + name_ + " export " + std::to_string(e);
+            scratch_.clear();
+        }
+    }
+    static const uint8_t kEmpty = 0;
+    ref.data = scratch_.empty() ? &kEmpty : arena_store(scratch_.data(), scratch_.size());
+    ref.size = uint32_t(scratch_.size());
+    return ref;
+}
+
+const uint8_t* Package::arena_store(const uint8_t* src, size_t n) const {
+    constexpr size_t kBlock = 256 * 1024;
+    if (n > kBlock) {
+        // A body larger than a block gets its own allocation.
+        std::unique_ptr<uint8_t[]> big(new uint8_t[n]);
+        std::memcpy(big.get(), src, n);
+        const uint8_t* out = big.get();
+        body_blocks_.push_back(std::move(big));
+        return out;
+    }
+    if (body_blocks_.empty() || body_block_used_ + n > kBlock) {
+        body_blocks_.push_back(std::unique_ptr<uint8_t[]>(new uint8_t[kBlock]));
+        body_block_used_ = 0;
+    }
+    uint8_t* block = body_blocks_.back().get();
+    std::memcpy(block + body_block_used_, src, n);
+    const uint8_t* out = block + body_block_used_;
+    body_block_used_ += n;
+    return out;
 }
 
 Reader Package::export_reader(size_t i) const {
+    if (i >= exports_.size()) return Reader();
+    if (reads_.empty()) reads_.assign(exports_.size(), 0);
+    if (reads_[i] != 0xFF) ++reads_[i];
+    if (g_read_stats && traces_.empty()) traces_.assign(exports_.size(), ReaderTrace{});
+    ReaderTrace* trace = traces_.empty() ? nullptr : &traces_[i];
     const ExportEntry& e = exports_[i];
-    return Reader(bytes_.data() + e.serial_offset, size_t(e.serial_size), true);
+    Reader r;
+    if (mode_ == Mode::kWhole) {
+        if (int64_t(e.serial_offset) + e.serial_size <= int64_t(bytes_.size()))
+            r = Reader(bytes_.data() + e.serial_offset, size_t(e.serial_size), true);
+    } else {
+        const BodyRef& b = body(i);
+        r = Reader(b.data, size_t(e.serial_size > 0 ? e.serial_size : 0), true);
+        r.set_loaded(b.size);
+    }
+    if (trace) r.trace(trace);
+    return r;
 }
 
-void Package::release_bytes() { std::vector<uint8_t>().swap(bytes_); }
+void Package::set_read_stats(bool on) { g_read_stats = on; }
+bool Package::read_stats() { return g_read_stats; }
+
+size_t Package::export_read_count(size_t i) const {
+    return i < reads_.size() ? size_t(reads_[i]) : 0;
+}
+
+size_t Package::exports_read() const {
+    size_t n = 0;
+    for (uint8_t c : reads_)
+        if (c) ++n;
+    return n;
+}
+
+uint64_t Package::export_bytes_read() const {
+    uint64_t n = 0;
+    const size_t k = std::min(reads_.size(), exports_.size());
+    for (size_t i = 0; i < k; ++i)
+        if (reads_[i]) n += uint64_t(exports_[i].serial_size > 0 ? exports_[i].serial_size : 0);
+    return n;
+}
+
+uint64_t Package::export_bytes_total() const {
+    uint64_t n = 0;
+    for (const auto& e : exports_) n += uint64_t(e.serial_size > 0 ? e.serial_size : 0);
+    return n;
+}
+
+uint64_t Package::export_body_bytes_used() const {
+    uint64_t n = 0;
+    for (const ReaderTrace& t : traces_) n += uint64_t(t.max_pos);
+    return n;
+}
+
+size_t Package::body_bytes_loaded(size_t i) const {
+    if (mode_ == Mode::kWhole) return i < exports_.size() ? size_t(exports_[i].serial_size) : 0;
+    return i < bodies_.size() ? size_t(bodies_[i].size) : 0;
+}
+
+bool Package::export_overrun(size_t i) const {
+    return i < traces_.size() && traces_[i].overrun;
+}
+
+size_t Package::export_body_bytes_used(size_t i) const {
+    return i < traces_.size() ? traces_[i].max_pos : 0;
+}
+
+uint64_t Package::file_bytes_read() const {
+    return file_ ? file_->bytes_read() : file_size_;
+}
+
+void Package::release_bytes() {
+    std::vector<uint8_t>().swap(bytes_);
+    std::vector<BodyRef>().swap(bodies_);
+    body_blocks_.clear();
+    body_block_used_ = 0;
+    std::vector<uint8_t>().swap(scratch_);
+    file_.reset();
+}
 
 Name Package::read_name(Reader& r) const {
     int32_t idx = r.i32();
