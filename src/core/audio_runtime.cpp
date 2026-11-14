@@ -365,7 +365,10 @@ struct AudioMixer::VorbisState {
 };
 
 AudioMixer::AudioMixer() { set_sound_class_volume("Default", 1.0f); }
-AudioMixer::~AudioMixer() = default;
+AudioMixer::~AudioMixer() {
+    for (auto& kv : instances_)
+        for (Voice& v : kv.second.voices) close_vorbis(v);
+}
 
 void AudioMixer::set_sound_class_volume(const std::string& name, float volume) {
     class_volume_[name] = volume;

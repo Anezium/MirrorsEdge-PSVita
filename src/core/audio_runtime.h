@@ -224,7 +224,6 @@ private:
     float distance_gain(const Voice& v) const;
     float pan_of(const Voice& v) const;
     void emit(const Event& e);
-    void finish_instance(uint32_t id);
 
     int rate_ = 48000;
     int max_voices_ = 32;

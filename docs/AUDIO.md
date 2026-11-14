@@ -498,7 +498,7 @@ for music. No ATRAC9 decode or hardware codec path is used.
 `tests/unit/test_audio_runtime.cpp` adds nine cases: deterministic random,
 weighted no-repeat selection, modulator/random plan, mixer+concatenator
 offsets, looping+delay, a full IMA play to the instance finish event, fade and
-stop, WAV round trip, capture and instance volume. `amr_unit_tests` reports 216
+stop, WAV round trip, capture and instance volume. `amr_unit_tests` reports 226
 cases, 0 failed.
 
 ### The Matinee event-track regression (checked, not edited)

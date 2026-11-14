@@ -176,6 +176,7 @@ void n_SeqActPlaySoundActivated(Vm& vm, Frame& f, Object* self, uint8_t*) {
 std::unique_ptr<Class> g_play_sound_class;  // copy of SeqAct_PlaySound without SeqAct_Latent
 std::map<Object*, int32_t> g_activate_counts;
 std::vector<Object*> g_poll_ops;
+size_t g_poll_object_count = 0;
 
 void copy_signature(Function* dst, const Function* src) {
     dst->own_props = src->own_props;
@@ -269,7 +270,9 @@ void audio_poll_kismet() {
     // changes once per input pulse, and their Out fires at activation as the
     // engine does. PlaySound goes through its Activated override instead.
     Linker& lk = a->linker();
-    if (g_poll_ops.empty()) {
+    if (g_poll_ops.empty() || g_poll_object_count != lk.objects().size()) {
+        g_poll_ops.clear();
+        g_poll_object_count = lk.objects().size();
         for (Object* o : lk.objects()) {
             if (!o || !o->cls || !o->props || o->kind != ObjKind::Object) continue;
             const std::string cls = o->cls->path();
