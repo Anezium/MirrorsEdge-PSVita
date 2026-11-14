@@ -45,8 +45,8 @@ in this build.
 | `Chapter1_L1_Roof_01_S` | `LevelStreamingKismet_26` | `_12` | - | never |
 | `Chapter1_L1_Cin_117` | `LevelStreamingKismet_19` | `_12`,`_0` | - | never |
 | `Chapter1_L1_Roof_02` | `LevelStreamingKismet_12` | `_0` | - | never |
-| `Chapter1_L1_Sound_01` | `LevelStreamingKismet_2` | - | 85 | Kismet (f1) |
-| `Chapter1_L1_Music_01` | `LevelStreamingKismet_13` | - | 2 | Kismet (f1) |
+| `Chapter1_L1_Sound_01` | `LevelStreamingKismet_2` | - | 85 | checkpoint flags (f58), Kismet (f1) |
+| `Chapter1_L1_Music_01` | `LevelStreamingKismet_13` | - | 2 | checkpoint flags (f60), Kismet (f1) |
 | 7 `*_PhysX` packages | `_28`..`_34` | - | - | never |
 
 The 24 non-CDO `Engine.LevelStreamingVolume` objects (`_0`..`_24`, no `_17`)
@@ -56,7 +56,7 @@ and `StreamingUsage` is 1 (`SVB_LoadingAndVisibility` from the game's
 `FacePlaneData` is the half-space set used below (6 planes for a box, 8/14 for
 the two shaped volumes). Thirteen volumes contain the `PlayerStart` point
 `(36633, 2159, 116785.54)` and therefore request their levels at map load;
-twelve contain the checkpoint view at `PathNode_9` (all of those except
+twelve contain the checkpoint view at `PathNode_9` (the same set minus
 `Volume_13`, the office). `LSP_Pubs`'s `Volume_22` contains neither point, so
 its load comes from the checkpoint's saved flag, not coverage.
 
@@ -156,19 +156,21 @@ lifetime now follows the readers:
 
 What stays resident is the object graph and property storage (the actors and
 their script values), the transcoded bytecode, the interned names, the path
-index and the collision triangles. On Vita3K the streamed-set bodies were
-8,650,752 B plus 489,906 B of scratch; releasing them and compacting the linker
-containers took the heap after startup from 212,152,128 B to 196,742,936 B and
-the 900-tick peak from 214,596,184 B to 198,115,720 B. Counts, read totals,
-steps per tick and the pawn's final point are unchanged
-(`docs/VITA_BUILD.md`, "Memory choices").
+index and the collision triangles. In the checkpoint start the streamed set is
+larger than the old PlayerStart set (104,407,775 B of packages instead of
+93,229,063 B: `LSP_Pubs` replaces `Doctor_Office`), but its bodies are released
+the same way; the Vita3K forward run reports 103,482,416 B used after startup
+and a 106,830,424 B peak during the ticks, with the counts, read totals, steps
+per tick and the pawn's final point unchanged from the host (see "Vita result"
+below). The category budget and release rules are in `docs/VITA_BUILD.md`,
+"Memory choices".
 
 ## Engine order from the game's classes and recompiled code
 
 | Step | Function | Evidence / effect |
 |---|---|---|
 | Level list | `AWorldInfo::WorldInfo.StreamingLevels`, `ULevelStreaming::PackageName` | 34 `LevelStreamingKismet` exports in `Chapter1_L1_P`, each with `PackageName`, `LoadedLevel`, `bShouldBeLoaded`, `bShouldBeVisible`, `bIsVisible`, `bHasLoadRequestPending`; the cooked values are all false/None. |
-| Volume coverage | `ULevelStreamingVolume::StreamingLevels`, `StreamingUsage`, `bDisabled`; `ULevelStreaming::ShouldBeLoaded( ViewLocation )` / `ShouldBeVisible( ViewLocation )` | 24 volumes; each points at `LevelStreaming` objects and uses `SVB_LoadingAndVisibility`. The volume brush's convex `FacePlaneData` is the point test. The view location is the player camera POV, or the `PlayerStart` before the local player exists. |
+| Volume coverage | `ULevelStreamingVolume::StreamingLevels`, `StreamingUsage`, `bDisabled`; `ULevelStreaming::ShouldBeLoaded( ViewLocation )` / `ShouldBeVisible( ViewLocation )` | 24 volumes; each points at `LevelStreaming` objects and uses `SVB_LoadingAndVisibility`. The volume brush's convex `FacePlaneData` is the point test. The view location is the player camera POV, or the checkpoint start view before the local player exists (12 volumes; `PlayerStart` covers 13). |
 | Kismet request | `USeqAct_LevelStreamingBase::ActivateLevel`, `USeqAct_MultiLevelStreaming::Activated`/`UpdateOp`/`UpdateStatus`, `USeqAct_LevelStreaming::Activated`/`UpdateOp` | `SeqAct_MultiLevelStreaming.Levels` is an array of `LevelStreamingNameCombo {LevelStreaming Level; Name LevelName}`; the cooked `Level` pointers are None, the names are the payload. The start action `Main_Sequence.SeqAct_MultiLevelStreaming_6` names `Chapter1_L1_Sound_01` and `Chapter1_L1_Music_01`, `bMakeVisibleAfterLoad=true`, `bShouldBlockOnLoad=false`. |
 | Latent wait | `USeqAct_WaitForLevelsVisible::CheckLevelsVisible`/`UpdateOp` | `LevelNames` array; the action completes when every named level is loaded and visible. |
 | Per-frame update | `UWorld::UpdateLevelStreaming`, `ULevelStreaming::UpdateStreamingStatus`, `RequestLevel`, `SetLoaded`, `SetShouldBeLoaded`, `SetShouldBeVisible` | `bShouldBeLoaded` starts a package load and `bHasLoadRequestPending` stays set; `SetLoaded` attaches the new `ULevel`, routes `ULevel::RouteBeginPlay`, and `bIsVisible` follows `bShouldBeVisible` once loaded. `ClientUpdateLevelStreamingStatus` (`SUB_82577138`) is the client-side copy of the same three flags by package name. |
@@ -306,26 +308,39 @@ Divergences (also in `docs/KNOWN_DIVERGENCES.md`):
 
 ## Vita result
 
-Vita3K run `20261114T063510` (emulator, not a Vita measurement). The same
-scenario reports the same counts:
+Vita3K run `20261114T113442` (headless, no movement, 900 ticks),
+`20261114T112637` (headless, forward:30-150, 900 ticks) and
+`20261114T113027` (route `chapter1_first_event`, 1800 ticks); emulator, not a
+Vita measurement. The same scenario reports the same counts:
 
 | item | host | Vita3K |
 | --- | ---: | ---: |
 | streaming levels / loaded / failed | 34 / 14 / 0 | same |
-| streaming events / requests | 30 / 2 | same |
-| actors added / live after startup / final | 405 / 440 / 527 | same |
-| streamed objects / tags parsed | 10,664 / 166,576 | same |
-| streamed bytes read / package bytes | 26,623,085 / 93,229,063 | same |
-| export bodies opened | 79,556,915 | same |
+| streaming events / requests | 15 / 2 | same |
+| actors added / live after startup / final | 448 / 116 / 570 | same |
+| streamed objects / tags parsed | 11,185 / 170,753 | same |
+| streamed bytes read / package bytes | 25,411,256 / 104,407,775 | same |
+| export bodies opened | 91,563,439 | same |
 | script error groups | 0 | 0 |
-| collision trace / movement triangles | 899,376 / 113,764 | 899,376 / 113,764 |
-| pawn final point | (36470.95, 1512.07, 116782.99) | same |
-| steps per tick | 3,808 | 3,808 |
+| collision trace / movement triangles | 859,143 / 113,764 | same |
+| pawn final (default) | (35915.65, 1735.99, 116783.00) | same |
+| pawn final (forward run) | (35832.86, 1584.69, 116783.00) | same |
+| pawn final (route run) | (35799.21, 1584.69, 116783.00) | same |
+| steps per tick (default / forward / route) | 3,899 / 3,924 / 3,895 | same |
 
-The Vita heap (`mallinfo`, bytes): 196,742,936 used after startup,
-198,115,720 peak during the ticks, 166,613,960 at the end; arena
-268,034,048 B of the 256 MiB request. The trace world is 121.74 MB of that on
-the 32-bit build (host: 133.74 MB); that difference is the 2-triangle delta in
-the collision data and is owned by the collision module.
+The host figures above are the `--release-packages` run, which matches the Vita's
+release mode byte for byte on the read accounting. The default host run (no
+release) reads 25,848,344 B; the package set and actor/object counts are
+identical.
 
-Run folder: `../amr-data/vita3k-runs/20261114T071634`.
+The Vita heap (`mallinfo`, bytes): 103,482,416 used after startup,
+106,827,928 peak in the default run (106,830,424 with forward input),
+75,236,616 at the end; arena 190,107,648 B. The route run peaks at
+104,199,072 B. These are below the older numbers in `docs/VITA_BUILD.md`
+because the collision storage changed in the same working tree; the delta
+against `--start playerstart` is the set: `LSP_Pubs` (18,175,462 B) replaces
+`Doctor_Office` (6,996,750 B).
+
+Run folders: `../amr-data/vita3k-runs/20261114T113442` (default),
+`../amr-data/vita3k-runs/20261114T112637` (forward) and
+`../amr-data/vita3k-runs-ah/20261114T113027` (route).
