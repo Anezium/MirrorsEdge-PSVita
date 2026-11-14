@@ -332,6 +332,29 @@ Function* Vm::find_function(Object* self, Name name, bool global_only) const {
     return fn;
 }
 
+Vm::TickTarget Vm::tick_target(Object* self) const {
+    if (!self || !self->cls) return {};
+    const StateFrame* sf = state_frame_of(self);
+    const State* state = sf && sf->state != self->cls ? sf->state : nullptr;
+    auto& e = tick_cache_[((reinterpret_cast<uintptr_t>(self->cls) >> 4) ^
+                          (reinterpret_cast<uintptr_t>(state) >> 4)) & 127];
+    if (e.cls == self->cls && e.state == state) return e.target;
+    static const Name tick = names().make("Tick");
+    Function* fn = find_function(self, tick);
+    // Cooked Engine.Actor.Tick is a void script event, not a native. Only
+    // this exact body/signature is safe to omit: no expressions, out parms,
+    // owned values, return storage or optional-parameter defaults to process.
+    const bool empty = fn && !(fn->func_flags & FUNC_Native) &&
+        !fn->return_prop && fn->props_size == 4 && fn->own_props.size() == 1 &&
+        fn->own_props[0]->pk == PropKind::Float && fn->own_props[0]->offset == 0 &&
+        fn->own_props[0]->array_dim == 1 &&
+        fn->own_props[0]->prop_flags == CPF_Parm &&
+        fn->script.size() == 3 && fn->script[0] == EX_Return &&
+        fn->script[1] == EX_Nothing && fn->script[2] == EX_EndOfScript;
+    e = {self->cls, state, {fn, empty}};
+    return e.target;
+}
+
 namespace {
 
 State* find_state(Object* self, Name state_name) {
@@ -516,6 +539,7 @@ void Vm::process_state(Object* self, float dt) {
     for (int guard = 0; guard < 1000000; ++guard) {
         if (sf.latent || !sf.node || sf.code_offset < 0) return;
         Frame f;
+        if (perf::on) perf::bump(perf::kVmFrames);
         f.node = sf.node;
         f.object = self;
         f.code = sf.node->script.data();
@@ -548,6 +572,7 @@ void Vm::process_state(Object* self, float dt) {
 void Vm::call(Object* self, Function* fn, uint8_t* parms) {
     if (!fn) fail(nullptr, "call: null function");
     ++stats_.calls;
+    if (perf::on) perf::bump(perf::kVmCalls);
     if (fn->func_flags & FUNC_Native) {
         NativeFn nf = native_of(fn);
         if (!nf) {
@@ -555,6 +580,7 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
             fail(nullptr, "native not implemented: " + fn->path());
         }
         Frame f;
+        if (perf::on) perf::bump(perf::kVmFrames);
         f.node = fn;
         f.object = self;
         f.locals = parms;
@@ -572,11 +598,13 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
         }
         uint8_t* ret = fn->return_prop ? parms + fn->return_prop->offset : nullptr;
         ++stats_.native_calls;
+        if (perf::on) perf::bump(perf::kNativeCalls);
         run_native(fn, nf, f, self, ret);
         return;
     }
     auto call_scope = perf::make_call_scope(fn, [fn] { return fn->path(); });
     Frame f;
+    if (perf::on) perf::bump(perf::kVmFrames);
     f.node = fn;
     f.object = self;
     f.code = fn->script.data();
@@ -614,6 +642,7 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
         fail(&caller, "native not implemented: " + fn->path());
     }
     ++stats_.native_calls;
+    if (perf::on) perf::bump(perf::kNativeCalls);
     // Natives read their parameters from the caller's code, evaluated in the
     // caller's context (caller.object); `self` is the object the call targets.
     run_native(fn, nf, caller, self, result);
@@ -621,6 +650,7 @@ void Vm::call_native(Frame& caller, Object* self, Function* fn, uint8_t* result)
 
 void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* result) {
     ++stats_.calls;
+    if (perf::on) perf::bump(perf::kVmCalls);
     if (fn->func_flags & FUNC_Native) {
         call_native(caller, self, fn, result);
         return;
@@ -645,6 +675,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
     auto call_scope = perf::make_call_scope(fn, [fn] { return fn->path(); });
     uint8_t* locals = alloc_locals(fn->props_size);
     Frame nf;
+    if (perf::on) perf::bump(perf::kVmFrames);
     nf.node = fn;
     nf.object = self;
     nf.code = fn->script.data();
@@ -822,6 +853,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             fail(&f, "native not implemented: " + what);
         }
         ++stats_.native_calls;
+        if (perf::on) perf::bump(perf::kNativeCalls);
         const Function* nfn = idx < int(native_fn_by_index_.size())
                                   ? native_fn_by_index_[size_t(idx)]
                                   : static_cast<const Function*>(f.node);

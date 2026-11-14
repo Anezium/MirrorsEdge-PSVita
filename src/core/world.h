@@ -146,6 +146,8 @@ private:
         Property* prop = nullptr;
     };
     std::vector<PropOfEntry> prop_of_cache_ = std::vector<PropOfEntry>(256);
+    bool dispatch_event(Object* o, Function* fn, const char* name,
+                        void (*fill)(Function*, uint8_t*, const void*), const void* arg);
     std::vector<Object*> tick_list_;  // per-tick actor snapshot, kept for reuse
     std::unordered_map<const Class*, bool> is_pawn_;  // per-class Pawn test
     // The Engine.Actor properties the tick loop and lifetime checks read.

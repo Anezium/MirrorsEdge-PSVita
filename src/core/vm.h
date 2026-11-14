@@ -108,6 +108,14 @@ public:
     // Finds the function by name on self (state first, then class chain).
     Function* find_function(Object* self, Name name, bool global_only = false) const;
 
+    struct TickTarget {
+        Function* fn = nullptr;
+        bool empty = false;
+    };
+    // Specialized event cache; the current class/state pointers are checked
+    // on every access, including after GotoState, PushState and PopState.
+    TickTarget tick_target(Object* self) const;
+
     // Object creation for EX_New and tests: allocates property storage and
     // copies the class defaults.
     Object* new_object(Class* cls, Object* outer, Name name);
@@ -233,6 +241,12 @@ private:
     };
     static constexpr size_t kFunctionCacheSize = 1024;  // power of two
     mutable FunctionCache function_cache_[kFunctionCacheSize];
+    struct TickCache {
+        const Class* cls = nullptr;
+        const State* state = nullptr;
+        TickTarget target;
+    };
+    mutable TickCache tick_cache_[128];
     // Per-native call counts and time, only filled when perf::on. A slot is
     // allocated on the first call of that Function.
     // Per-native call counts and time live in perf.h: they outlive the linker

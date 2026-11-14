@@ -29,6 +29,9 @@ namespace perf {
     X(AnimTree, "anim tree")       \
     X(Kismet, "kismet")            \
     X(Matinee, "matinee")          \
+    X(VmCalls, "vm calls")         \
+    X(NativeCalls, "native calls") \
+    X(VmFrames, "vm frames built") \
     X(Vm, "vm call")               \
     X(FindFunction, "find_function") \
     X(FindProp, "find_prop")       \

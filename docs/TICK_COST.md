@@ -80,3 +80,25 @@ measure executed instructions, cache misses or the console's timing. In
 particular Cortex-A9 is an out-of-order core, despite the older performance
 document's in-order description. The newlib/libstdc++ ABI also differs from
 the host's libc++; a host allocation count cannot be assumed equal on Vita.
+
+Actor Tick dispatch uses a dedicated class/state pointer cache. Every access
+checks the live state pointer, so GotoState, PushState, PopState and class
+changes select another entry without retaining an actor-specific target.
+The VM currently parses probe/ignore masks but does not apply them to events;
+this optimization preserves that policy and the existing Tick/state/timer order.
+
+The cooked Engine.Actor.Tick is **script**, flags 0x20800, inative 0,
+float DeltaTime only, bytes `04 0b 53` (Return Nothing; EndOfScript).
+The profiler's per-function table also includes script calls; its label does
+not establish that Tick is native. Only that exact empty body with a single
+plain float parameter and no return is omitted from World::tick. Other targets
+use the same parameter packing, destruction and error handling as World::event.
+ParmBuf already stores small parameter blocks inline; no heap pool is needed.
+
+With --profile, the probe now reports `vm calls`, `native calls` and
+`vm frames built` categories. These count all named VM calls, actual native
+invocations (including indexed bytecode natives), and newly constructed
+execution frames respectively. Native calls reading the caller's bytecode
+reuse that frame. State-code frames count too. Divide totals by ticks; startup
+is excluded by the probe's existing frame hooks. Omitting empty script events
+reduces VM calls, frames and EX_Nothing steps; actual native calls stay fixed.

@@ -606,3 +606,76 @@ TEST(vm_intrinsic_name_reads_header_without_property_storage) {
     vm.step(f, cls, reinterpret_cast<uint8_t*>(&result));
     CHECK(result == cls->name);
 }
+
+TEST(vm_tick_cache_state_override_and_goto_state) {
+    TestWorld w(build_world());
+    const Name tick = names().make("Tick");
+    w.thing->funcs[name_key(tick)] = w.fn("AddOne");
+    auto base = w.vm.tick_target(w.self);
+    CHECK(base.fn == w.fn("AddOne"));
+    CHECK(!base.empty);
+    w.vm.goto_state(w.self, names().make("Waiting"), Name{}, false, false);
+    State* state = w.vm.state_of(w.self).state;
+    CHECK(state != nullptr);
+    Function* override = w.vm.find_function(w.self, names().make("BeginState"));
+    state->funcs[name_key(tick)] = override;
+    CHECK(w.vm.tick_target(w.self).fn == override);
+    uint8_t parms[16]{};
+    w.vm.call(w.self, w.vm.tick_target(w.self).fn, parms);
+    auto* counter = w.thing->find_prop(names().make("Counter"));
+    int32_t value = 0;
+    std::memcpy(&value, w.self->props + counter->offset, 4);
+    CHECK_EQ(value, 42);
+    w.vm.goto_state(w.self, Name{}, Name{}, false, false);
+    CHECK(w.vm.tick_target(w.self).fn == base.fn);
+    w.vm.goto_state(w.self, names().make("Waiting"), Name{}, false, false);
+    CHECK(w.vm.tick_target(w.self).fn == override);
+}
+
+TEST(vm_tick_cache_class_override_executes_script) {
+    TestWorld w(build_world());
+    const auto key = name_key(names().make("Tick"));
+    CHECK(w.vm.tick_target(w.self).fn == nullptr);
+    Class derived;
+    derived.kind = ObjKind::Class;
+    derived.super = w.thing;
+    derived.funcs[key] = w.fn("AddOne");
+    w.self->cls = &derived;
+    auto target = w.vm.tick_target(w.self);
+    CHECK(target.fn == w.fn("AddOne"));
+    CHECK(!target.empty);
+    uint8_t parms[16]{};
+    put_int(parms + target.fn->own_props[0]->offset, 41);
+    w.vm.call(w.self, target.fn, parms);
+    int32_t value = 0;
+    std::memcpy(&value, parms + target.fn->return_prop->offset, 4);
+    CHECK_EQ(value, 42);
+    w.self->cls = w.thing;
+    CHECK(w.vm.tick_target(w.self).fn == nullptr);
+}
+
+TEST(vm_tick_empty_body_requires_exact_signature) {
+    Linker lk;
+    Vm vm(lk);
+    Class cls;
+    Object self;
+    self.cls = &cls;
+    Function tick;
+    Property dt;
+    dt.pk = PropKind::Float;
+    dt.prop_flags = CPF_Parm;
+    dt.array_dim = 1;
+    tick.own_props = {&dt};
+    tick.props_size = 4;
+    tick.script = {EX_Return, EX_Nothing, EX_EndOfScript};
+    cls.funcs[name_key(names().make("Tick"))] = &tick;
+    CHECK(vm.tick_target(&self).empty);
+    // A separate VM models immutable linked metadata with an out parameter.
+    Vm other(lk);
+    dt.prop_flags |= CPF_OutParm;
+    CHECK(!other.tick_target(&self).empty);
+    Vm native(lk);
+    dt.prop_flags = CPF_Parm;
+    tick.func_flags = FUNC_Native;
+    CHECK(!native.tick_target(&self).empty);
+}

@@ -191,6 +191,11 @@ bool World::event(Object* o, const char* name, void (*fill)(Function*, uint8_t*,
     if (!o) return false;
     Function* fn = vm_.find_function(o, names().make(name));
     if (!fn) return false;
+    return dispatch_event(o, fn, name, fill, arg);
+}
+
+bool World::dispatch_event(Object* o, Function* fn, const char* name,
+                           void (*fill)(Function*, uint8_t*, const void*), const void* arg) {
     ParmBuf parms(fn->props_size);
     if (fill) fill(fn, parms.data, arg);
     bool ok = true;
@@ -437,7 +442,9 @@ void World::tick(float dt) {
                                bool_get(tick_disabled_, a->props + tick_disabled_->offset));
         if (ticking) {
             perf::Zone z(perf::kActorEvents);
-            event(a, "Tick", fill_first_float, &dt);
+            const auto target = vm_.tick_target(a);
+            if (target.fn && !target.empty)
+                dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
         }
         if (!is_live(a)) continue;
         // APawn's Tick override runs the pawn physics after the script Tick
