@@ -296,9 +296,10 @@ renderer consumes the scene file and the `.vtex` containers.
   (`DirectionalMaxComponent` and its ScaleVector) is carried but not sampled; the
   pass multiplies by the NormalizedAverageColor channel only. The scene preview
   and the Vita pass use the same multiply, with a small ambient floor.
-* The three unresolved materials above are drawn with a flat default material;
-  the light-beam material's texture is now staged from `AliceGame` and the shaft
-  is additive.
+* The unresolved `DefaultMaterial` faces are drawn dark (or skipped where they
+  are structural); the light-beam/transparence/lamp/mirror materials whose
+  opacity graph is not in the diffuse picker are omitted so they cannot draw as
+  white sheets. Their textures are still available for a later opaque pass.
 * BSP texture/lightmap basis indices are empirical (the editor vectors are
   cooked away); the UV formula was checked visually, not against a renderer.
 * `amr_meshes` loads both level packages whole (about 1 s and 3.2 MB of scene
