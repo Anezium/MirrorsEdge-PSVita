@@ -214,6 +214,7 @@ TEST(audio_ring_spsc_stress_with_forced_full) {
     AudioRing<kCapacity> ring;
 
     std::atomic<bool> consumer_started{false};
+    std::atomic<bool> initially_full{false};
     std::atomic<bool> producer_done{false};
     std::atomic<bool> pair_or_order_error{false};
     std::atomic<bool> first_error{false};
@@ -242,6 +243,7 @@ TEST(audio_ring_spsc_stress_with_forced_full) {
         // Two blocks fill the 64-frame ring and reject the tail of the second.
         push_block();
         push_block();
+        initially_full.store(true, std::memory_order_release);
         while (!consumer_started.load(std::memory_order_acquire))
             std::this_thread::sleep_for(std::chrono::microseconds(50));
 
@@ -258,6 +260,10 @@ TEST(audio_ring_spsc_stress_with_forced_full) {
         int16_t out[kPop * 2];
         uint32_t last = 0;
         bool first = true;
+        // Do not drain before the producer has actually forced the full-ring
+        // path; thread scheduling alone does not establish that precondition.
+        while (!initially_full.load(std::memory_order_acquire))
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
         consumer_started.store(true, std::memory_order_release);
         for (;;) {
             size_t padded = 0;

@@ -55,8 +55,8 @@ int drain_thread(SceSize, void*) {
             primed = true;
         }
         // With no queued content, do not submit an endless stream of silent
-        // grains or poll without sleeping. The port resumes from a full grain
-        // when the mixer pushes again.
+        // grains or poll without sleeping. After the initial prefill, the next
+        // available content may resume as a partial, explicitly padded grain.
         if (g_ring.queued_frames() == 0) {
             sceKernelDelayThread(kEmptyWaitUs);
             continue;
