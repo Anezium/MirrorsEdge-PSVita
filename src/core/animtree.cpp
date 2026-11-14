@@ -1287,16 +1287,21 @@ bool skin_pose(AnimTreeRuntime::Impl* im, std::vector<SkelVertex>* out, Vec3* bm
     return true;
 }
 
-bool compose_component_bones(AnimTreeRuntime::Impl* im, std::vector<BoneXform>* out) {
+bool compose_component_bones(AnimTreeRuntime::Impl* im, std::vector<BoneXform>* out, bool in_place = false) {
     const SkelMesh& mesh = im->mesh_entry->mesh;
     if (im->local_pose.size() != mesh.bones.size()) return false;
     out->assign(mesh.bones.size(), BoneXform{});
     for (size_t i = 0; i < mesh.bones.size(); ++i) {
         const int parent = mesh.bones[i].parent;
+        BoneXform local = im->local_pose[i];
+        // Ordinary locomotion is already supplied by pawn physics. The cooked
+        // run carries forward travel in Bip01.Y and wraps it every cycle.
+        // Match the .van renderer's in-place policy; preserve sway and bob.
+        if (in_place && mesh.bones[i].name == "Bip01") local.pos.y = mesh.bones[i].ref.pos.y;
         if (parent >= 0 && size_t(parent) < i)
-            (*out)[i] = xform_mul((*out)[size_t(parent)], im->local_pose[i]);
+            (*out)[i] = xform_mul((*out)[size_t(parent)], local);
         else
-            (*out)[i] = im->local_pose[i];
+            (*out)[i] = local;
     }
     return true;
 }
@@ -1573,10 +1578,10 @@ bool AnimTreeRuntime::set_control_strength(Object* control, float strength, floa
     return true;
 }
 
-bool AnimTreeRuntime::render_bones(std::vector<BoneXform>* out) {
+bool AnimTreeRuntime::render_bones(std::vector<BoneXform>* out, bool in_place) {
     if (!init_runtime(impl_)) return false;
     if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) build_pose(impl_);
-    return compose_component_bones(impl_, out);
+    return compose_component_bones(impl_, out, in_place);
 }
 
 bool AnimTreeRuntime::component_bones(std::vector<BoneXform>* out) {

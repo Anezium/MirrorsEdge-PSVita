@@ -34,6 +34,7 @@ set(AMR_CORE_SOURCES
   src/core/natives_core.cpp
   src/core/natives_engine.cpp
   src/core/player.cpp
+  src/core/live_camera.cpp
   src/core/detmath.cpp
   src/core/movement.cpp
   src/core/collision.cpp
@@ -204,6 +205,7 @@ else()
     tests/unit/test_w1_natives.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_collision_cook.cpp)
   if(AMR_DET_BASELINE)
     target_compile_definitions(amr_unit_tests PRIVATE AMR_DETMATH_STDLIB)
@@ -222,6 +224,7 @@ else()
     tests/unit/test_player_replay_data.cpp)
   target_include_directories(amr_player_replay_tests PRIVATE tests/unit)
   target_link_libraries(amr_player_replay_tests amr_core)
+  target_sources(amr_player_replay_tests PRIVATE tests/unit/test_live_pad_data.cpp)
   add_test(NAME player_replay_required_data COMMAND amr_player_replay_tests)
   set_tests_properties(player_replay_required_data PROPERTIES LABELS "private-data")
 

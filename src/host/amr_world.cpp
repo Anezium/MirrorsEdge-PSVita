@@ -26,6 +26,10 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <sstream>
+#include "core/player.h"
+#include "core/world.h"
 #include <memory>
 #include <set>
 #include <string>
@@ -170,7 +174,7 @@ int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
-                     "[--input A:F-L[:V],...] [--every N] [--coalesced FILE] "
+                     "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
                      "[--start checkpoint|playerstart] "
                      "[--stream-view X,Y,Z] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]\n",
@@ -187,6 +191,8 @@ int main(int argc, char** argv) {
     bool memory = false;
     bool profile = false;
     std::string input_text;
+    std::string pad_script;
+    bool pad_trace = false;
     std::string anim_trace_dir;
     int anim_every = 10;
     std::set<int> anim_pose_frames;
@@ -219,6 +225,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--level") && i + 1 < argc) opt.levels.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) opt.max_errors = std::stoul(argv[++i]);
         else if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--pad-script") && i + 1 < argc) pad_script = argv[++i];
+        else if (!std::strcmp(argv[i], "--pad-trace")) pad_trace = true;
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
         else if (!std::strcmp(argv[i], "--route") && i + 1 < argc) opt.route = argv[++i];
         else if (!std::strcmp(argv[i], "--start") && i + 1 < argc) opt.start = argv[++i];
@@ -267,6 +275,40 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "--input: %s\n", why.c_str());
             return 2;
         }
+    }
+
+    std::vector<PadSample> pads;
+    if (!pad_script.empty()) {
+        if (!input_text.empty() || !opt.route.empty()) {
+            std::fprintf(stderr, "--pad-script cannot be combined with --input or --route\n");
+            return 2;
+        }
+        std::ifstream file(pad_script);
+        std::ostringstream text;
+        text << file.rdbuf();
+        std::string why;
+        if (!file || !parse_pad_script(text.str(), &pads, &why)) {
+            std::fprintf(stderr, "--pad-script %s: %s\n", pad_script.c_str(), why.c_str());
+            return 2;
+        }
+        opt.ticks = int(pads.size());
+        opt.inputs.clear();
+        opt.live_pad = true;
+        opt.frames.begin = [&](const ScenarioFrame& frame, float* dt) {
+            const auto& pad = pads[size_t(frame.frame)];
+            *dt = pad.dt;
+            frame.player->apply_pad(pad);
+            return true;
+        };
+        opt.frames.end = [&](const ScenarioFrame& frame, double) {
+            // All rows with --pad-trace; once per simulated second otherwise.
+            static double next = 0;
+            if (pad_trace || frame.world->time() >= next) {
+                std::puts(frame.player->pad_diagnostic(frame.frame, pads[size_t(frame.frame)]).c_str());
+                next = frame.world->time() + 1.;
+            }
+            return true;
+        };
     }
 
     std::set<int> pose_frames;

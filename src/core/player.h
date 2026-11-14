@@ -14,12 +14,25 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 #include "vm.h"
 
 namespace amr {
 
 class World;
+
+// One physical sample; Vita bytes (centre 128, up 0), and the clamped
+// simulation delta. Host transcripts use: dt lx ly rx ry context_down.
+struct PadSample {
+    float dt = 1.f / 30.f;
+    int lx = 128, ly = 128, rx = 128, ry = 128;
+    bool context_down = false;
+};
+bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std::string* why);
+float pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f);
+struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
+void register_live_camera_natives(Vm& vm);
 
 // A context-button sample, not a generic Use command. Shipped Xe-AliceInput.ini
 // Engine.PlayerInput.Bindings (XboxTypeS_X/C) executes StartContextAction on
@@ -71,6 +84,10 @@ public:
     ContextActionResult apply_input(const LocalInputSample& sample);
     // Zeroes every axis, the state of the input device at the start of a frame.
     void begin_frame();
+    ContextActionResult apply_pad(const PadSample& sample);
+    // Same CameraCache.POV read by the cooked GetCameraViewPoint.
+    bool camera_pov(PlayerCameraPOV* out) const;
+    std::string pad_diagnostic(int frame, const PadSample& sample) const;
 
     // Supply down every frame from either replay or a pad adapter. Holds never
     // retrigger; release rearms only (EndContextAction is a script lifecycle
@@ -84,10 +101,8 @@ public:
     void tick(float dt);
 
 private:
-    // The camera has no viewport; the engine's UpdateCamera would fill
-    // CameraCache.POV each frame. The input projection reads it
-    // (PlayerController.GetPlayerViewPoint -> Camera.GetCameraViewPoint), so
-    // keep the POV on the pawn's eye and facing before PlayerTick runs.
+    // Legacy fixed-step probe POV. Live pad uses the cooked UpdateCamera
+    // instead; both movement projection and rendering read CameraCache.POV.
     void sync_camera();
 
     World& world_;
@@ -98,6 +113,7 @@ private:
     Object* camera_ = nullptr;
     int ticks_ = 0;
     bool context_down_ = false;
+    bool live_pad_ = false;
 };
 
 }  // namespace amr

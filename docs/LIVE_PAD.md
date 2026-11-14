@@ -1,0 +1,96 @@
+# Live pad and host replay
+
+The Vita game frontend and `amr_world --pad-script FILE` share
+`LocalPlayer::apply_pad`, the cooked `PlayerTick`, loaded-world collision, and
+`AlicePlayerCamera.UpdateCamera`. This mode is opt-in (`ScenarioOptions.live_pad`)
+before startup. Fixed-step `--input`/routes retain the baseline native registrations
+and camera cache so their pawn/controller/route bit rows remain comparable.
+
+A transcript has one sample per frame, comments starting with `#`, no header:
+
+```
+# dt(seconds) lx ly rx ry context_down
+0.02 128 128 128 128 0
+0.04 128 0 128 128 0
+```
+
+Stick values are physical bytes: centre 128, up/left 0, down/right 255. The
+simulation delta is the same clamped value used live, in [1/240, 0.1] seconds;
+nine significant decimal digits round-trip a recorded float. Every row runs
+once; the file determines the tick count. `--input` and `--route` are rejected
+with a pad script. `--pad-trace` prints raw bytes/dt, processed axes, RawJoy axes
+and camera POV every frame. Without it the diagnostic prints once per simulated
+second, as it does in live game mode.
+
+On the Vita, explicit `pad_record 1` in `run.cfg` enables a per-frame transcript
+at `ux0:data/amr/pad.txt`; it is off by default. Opening failure stops the run
+with a message. The transcript closes at normal game-loop shutdown. A later
+host replay consumes that file directly. This change was built on the host;
+no deployment, console, FTP, capture or hardware lock was used.
+
+Run the repeatable host proof (private data remains outside git):
+
+```
+python3 tools/prove_live_pad.py --build build/host-bi \
+  --packages /path/to/amr-data/packages --out /path/to/amr-data/bi-pad-proof
+```
+
+It writes synthetic corridor and steering byte samples, runs each twice with
+variable dt, checks monotonic corridor movement and steering, and compares all
+per-frame pad/camera/pose/bit rows. These samples do not reconstruct the attended
+session, whose raw pad samples were not recorded. The required-data CTest also
+checks the rendered in-place bone palette and script GetCameraViewPoint identity.
+
+## Evidence and changes
+
+* `Xe-AliceInput.ini` in `Coalesced_INT.bin`, `[Engine.PlayerInput]`, binds
+  XboxTypeS_LeftX/LeftY to aStrafe/aBaseY (speed 1, dead zone .3), RightX to
+  aTurn (1, .2), RightY to aLookUp (.8, .2). The shared byte adapter follows
+  these values and normalizes each side of 128 separately. The cooked
+  `AlicePlayerInput.PlayerInput` first copies these axes into RawJoy* itself,
+  then applies its 2*4800 movement and dt-scaled look processing. Feeding RawJoy*
+  directly would be overwritten. The previous direct-axis choice was valid;
+  the scene-camera dead zone of .18 and missing pitch multiplier were not the
+  cooked binding policy. Right Y stays down-positive: LookUpScale=-250 then
+  makes stick-up produce positive camera pitch, fixing the previous double
+  inversion. This adapter covers these four bindings and context,
+  not the full command interpreter or user remapping.
+* The previous renderer faced the pawn, while movement used controller yaw in
+  an eye-only cache. Strafing turned the pawn and therefore the displayed view,
+  without turning the movement basis the same way. Live mode now obtains the
+  rendered position/rotation/FOV from CameraCache.POV, runs the cooked
+  AlicePawn.CalcCamera/CalcCamera3D and camera interpolation/penetration scripts,
+  and lets the next input projection read that same cache. Near/far remain
+  16/20000. The frontend honors script bAliceHidden and bHidden rather than
+  extending a clipped camera back through a wall to satisfy a minimum distance.
+* Existing SetCurAbilityCamera/SetCurCameraPreset stubs zero the referenced
+  input struct. Script SetAliceAbilityCamera passes a cooked camera preset by
+  reference, so this erased camera properties before they could be applied.
+  Live mode installs preserving setters and current-preset getters/comparison
+  before startup, initializes the pawn view target, and calls the script camera
+  reset once. Wrapper evidence: SUB_82AADB28, SUB_82AADCB0, SUB_82AADF18;
+  signatures in `tests/golden/native_inventory.csv`. No recompiled code copied.
+* The AnimTree render palette retained baked Bip01 forward travel. A run cycle
+  moved the visible body away from the collision pawn and then reset it.
+  `render_bones(..., true)` now locks local Bip01.Y to bind while retaining X/Z
+  sway/bob, matching the existing VAN fallback. Both body and outfit use that
+  palette. Raw bone queries and physics remain separate; this is an in-place
+  locomotion render policy, not general animation-root-motion extraction.
+
+## Qualified scope
+
+L1 ordinary third-person locomotion is covered. Camera native glue supplies
+view location/rotation and the shared world/actor penetration query. It excludes
+the controlled pawn from actor traces. The cooked script owns closest distance,
+collision offset, interpolation and hide decisions. The native default
+third-person solver preserves AlicePawn's already-calculated POV; a non-Alice
+target errors rather than pretending to implement a generic solver. Post-process
+and shake modifiers, moving-base transforms, complex-material collision and
+obstruction translucency fades remain unimplemented and emit runtime notes.
+Active stacked presets, previous-ability restore, combat/cinematics and nonzero
+camera roll are not qualified. The GXM camera still supports yaw/pitch only.
+
+The preserved autopilot render camera is not evidence for the live script-camera
+path. The autopilot bit comparator covers pawn/controller/route fields only,
+not rendered vertices or the complete VM. Host motion and camera assertions do
+not replace an attended hardware usability check.

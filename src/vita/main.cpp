@@ -157,7 +157,7 @@ std::string trim(const std::string& s) {
 // run.cfg's `mode` and `autopilot` keys are consumed here and removed from the
 // text handed to parse_run_config: scene mode does not start the world, and the
 // headless keys stay exactly the ones the shared parser knows.
-std::string take_run_mode(std::string* text, std::string* autopilot, bool* profile, bool* pmu) {
+std::string take_run_mode(std::string* text, std::string* autopilot, bool* profile, bool* pmu, bool* pad_record) {
     std::string mode;
     std::string kept;
     size_t at = 0;
@@ -176,6 +176,11 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
         }
         if (key == "autopilot") {
             *autopilot = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
+            continue;
+        }
+        if (key == "pad_record") {
+            const std::string v = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
+            *pad_record = !(v == "0" || v == "no" || v == "off");
             continue;
         }
         if (key == "profile") {
@@ -460,11 +465,12 @@ int main() {
     std::string cfg_text;
     std::string run_mode;
     std::string run_autopilot;
+    bool run_pad_record = false;
     bool run_profile = false;
     bool run_pmu = false;
     const bool have_run_config = read_text_file(kRunConfigPath, &cfg_text);
     if (have_run_config) {
-        run_mode = take_run_mode(&cfg_text, &run_autopilot, &run_profile, &run_pmu);
+        run_mode = take_run_mode(&cfg_text, &run_autopilot, &run_profile, &run_pmu, &run_pad_record);
         std::string why;
         if (amr::parse_run_config(cfg_text, &run, &why))
             log_line("run config %s: ticks %d, dt %.6f, every %d, input %s, route %s, start %s",
@@ -537,6 +543,7 @@ int main() {
                                run_autopilot != "off" && run_autopilot != "no";
         amr::vita::GameAppOptions game_opt;
         game_opt.autopilot = autopilot;
+        game_opt.pad_record = run_pad_record;
         game_opt.pace_autopilot = run_autopilot == "paced";
         game_opt.autoexit = file_present(kAutoExitPath);
         game_opt.scenario.package_dir = kPackageDir;

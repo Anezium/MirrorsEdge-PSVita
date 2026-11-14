@@ -154,7 +154,9 @@ public:
     bool component_bones(std::vector<BoneXform>* out);
     // Main-thread snapshot for rendering; workers must never enter the runtime.
     // Like skinned_vertices(), builds a missing pose, without caching skin data.
-    bool render_bones(std::vector<BoneXform>* out);
+    // in_place suppresses baked Bip01 forward travel for physics locomotion,
+    // preserving sway/bob and leaving script bone queries unchanged.
+    bool render_bones(std::vector<BoneXform>* out, bool in_place = false);
     bool bone_transform(Name bone_name, int space, Vec3* location, Quat* rotation) const;
     bool socket_transform(Name socket_name, int space, Vec3* location, Rot3* rotation) const;
     bool skinned_vertices(std::vector<SkelVertex>* out, Vec3* bounds_min, Vec3* bounds_max);

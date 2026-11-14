@@ -33,12 +33,10 @@ namespace {
 //   left stick up/down    aBaseY   MoveForward/Backward   (forward = -Y)
 //   left stick left/right aStrafe  MoveRight/Left          (right = +X)
 //   right stick left/right aTurn   gamepad look yaw        (right = +)
-//   right stick up/down   aLookUp  gamepad look pitch       (up = +; the
-//                                 script's LookUpScale=-250 applies the sign)
-// Dead zone 18% of the 0..255 range, the scene camera's value. START quits a
-// live run; the buttons otherwise stay with the script (no bindings exist for
-// them in this runtime).
-constexpr float kDeadzone = 0.18f;
+//   right stick up/down   aLookUp  gamepad look pitch       (up = -; the
+//                                 script's LookUpScale=-250 supplies pitch up)
+// Shared physical binding conversion is in LocalPlayer::apply_pad. START quits;
+// SQUARE dispatches the shared context-action press/release path.
 // Engine frame-time clamp: the scene loop and UE3's MaxDeltaTime both fall back
 // to a slow frame; the lower bound keeps a duplicated frame from stalling the
 // world. Fixed-step autopilot uses run.cfg's dt instead.
@@ -78,15 +76,6 @@ void log_line(LogFn log, const char* fmt, ...) {
     std::vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     log(buf);
-}
-
-float pad_axis(unsigned char value) {
-    float v = (float(value) - 128.0f) / 127.0f;
-    if (std::fabs(v) < kDeadzone) return 0.0f;
-    // Rescale the remainder so the axis still reaches 1 at full deflection.
-    const float sign = v < 0.0f ? -1.0f : 1.0f;
-    const float magnitude = (std::fabs(v) - kDeadzone) / (1.0f - kDeadzone);
-    return sign * (magnitude > 1.0f ? 1.0f : magnitude);
 }
 
 struct Percentiles {
@@ -246,6 +235,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     if (!options.autopilot) {
         opt.route.clear();
         opt.inputs.clear();
+        opt.live_pad = true;
     }
     if (options.max_frames > 0) opt.ticks = std::min(opt.ticks, options.max_frames);
     const int frame_cap = opt.ticks;
@@ -260,6 +250,16 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     bool camera_ready = false;
     float first_fov_horizontal = kDefaultFovHorizontal;
     float simulation_dt = opt.dt;
+    PadSample live_sample;
+    double next_pad_log = 0.;
+    std::unique_ptr<FILE, decltype(&std::fclose)> pad_record(
+        options.pad_record && !options.autopilot ? std::fopen("ux0:data/amr/pad.txt", "wb") : nullptr,
+        &std::fclose);
+    if (options.pad_record && !options.autopilot && !pad_record) {
+        log_line(log, "game: could not open requested pad transcript");
+        renderer.shutdown();
+        return 1;
+    }
     unsigned long long replay_epoch_us = 0;
 
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
@@ -293,12 +293,12 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 return false;
             }
             if (frame.player) {
-                frame.player->set_axis("aBaseY", -pad_axis(pad.ly));
-                frame.player->set_axis("aStrafe", pad_axis(pad.lx));
-                frame.player->set_axis("aTurn", pad_axis(pad.rx));
-                frame.player->set_axis("aLookUp", -pad_axis(pad.ry));
-                const auto action = frame.player->set_context_button(
-                    (pad.buttons & SCE_CTRL_SQUARE) != 0);
+                live_sample = PadSample{*dt, pad.lx, pad.ly, pad.rx, pad.ry,
+                    (pad.buttons & SCE_CTRL_SQUARE) != 0};
+                const auto action = frame.player->apply_pad(live_sample);
+                if (pad_record) std::fprintf(pad_record.get(), "%.9g %d %d %d %d %d\n",
+                    double(*dt), live_sample.lx,live_sample.ly,live_sample.rx,live_sample.ry,
+                    int(live_sample.context_down));
                 if (action.changed)
                     log_line(log, "game: context %s accepted %d dispatched %d script_ok %d started %d",
                              action.pressed ? "press" : "release", action.accepted,
@@ -316,92 +316,117 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         const unsigned long long frame_start = now_us();
         tick_ms.push_back(tick_ms_value);
 
-        // Camera: the control rotation and the pawn's eye, then the preset
-        // offset pulled in by a level trace so walls are never crossed.
-        float yaw = 0.0f, pitch = 0.0f;
-        float eye = 64.0f;
-        float fov_horizontal = kDefaultFovHorizontal;
-        float closest = kDefaultClosest;
-        if (pawn) {
-            eye = world.get_float(pawn, "BaseEyeHeight");
-            if (!(eye > 0.0f)) eye = 64.0f;
-            const Rot3 prot = world.get_rot(pawn, "Rotation");
-            yaw = ue_rotator_to_radians(prot.yaw);
-            int view_pitch_min = int(world.get_float(pawn, "ViewPitchMin"));
-            int view_pitch_max = int(world.get_float(pawn, "ViewPitchMax"));
-            if (view_pitch_max <= view_pitch_min) {
-                view_pitch_min = kDefaultViewPitchMin;
-                view_pitch_max = kDefaultViewPitchMax;
+        if (!options.autopilot && frame.player) {
+            PlayerCameraPOV pov;
+            if (!frame.player->camera_pov(&pov)) {
+                log_line(log, "game: invalid script camera POV at frame %d", frame.frame);
+                return false;
             }
-            int pitch_rot = 0;
-            if (frame.game->player_controller) {
-                pitch_rot = world.get_rot(frame.game->player_controller, "Rotation").pitch;
-            }
-            if (pitch_rot < view_pitch_min) pitch_rot = view_pitch_min;
-            if (pitch_rot > view_pitch_max) pitch_rot = view_pitch_max;
-            pitch = ue_rotator_to_radians(pitch_rot);
-        }
-        if (frame.game && frame.game->player_camera) {
-            Object* cam = frame.game->player_camera;
-            const float f = world.get_float(cam, "DefaultFOV");
-            if (f > 1.0f) fov_horizontal = f;
-            const float c = world.get_float(cam, "ClosestCameraThreshold");
-            if (c > 1.0f) closest = c;
-        }
-        first_fov_horizontal = fov_horizontal;
-        if (pawn) {
-            const Vec3 loc = world.get_vec(pawn, "Location");
-            const Vec3 pivot{loc.x, loc.y, loc.z + eye};
-            Vec3 desired = camera_offset_position(pivot, yaw, pitch, kViewOffsetBack,
-                                                   kViewOffsetRight, kViewOffsetUp);
-            if (CollisionWorld* cw = movement_collision_for(pivot)) {
-                SweepHit hit;
-                if (cw->line_trace(pivot, desired, Vec3{0, 0, 0}, &hit)) {
-                    float t = hit.time - 0.03f;
-                    if (t < 0.0f) t = 0.0f;
-                    desired = Vec3{pivot.x + (desired.x - pivot.x) * t,
-                                   pivot.y + (desired.y - pivot.y) * t,
-                                   pivot.z + (desired.z - pivot.z) * t};
-                    if (camera_pulls == 0)
-                        log_line(log,
-                                 "game camera first pull at frame %d: t %.3f at "
-                                 "(%.1f %.1f %.1f) normal (%.2f %.2f %.2f) %s; "
-                                 "pivot (%.1f %.1f %.1f)",
-                                 frame.frame, double(hit.time), hit.location.x, hit.location.y,
-                                 hit.location.z, double(hit.normal.x), double(hit.normal.y),
-                                 double(hit.normal.z), collision_source_name(hit.source),
-                                 pivot.x, pivot.y, pivot.z);
-                    ++camera_pulls;
-                }
-            }
-            // ClosestCameraThreshold keeps the near plane out of the character.
-            const float dx = desired.x - pivot.x, dy = desired.y - pivot.y,
-                        dz = desired.z - pivot.z;
-            const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist > 1e-3f && dist < closest) {
-                const float s = closest / dist;
-                desired = Vec3{pivot.x + dx * s, pivot.y + dy * s, pivot.z + dz * s};
-            }
-            camera.x = desired.x;
-            camera.y = desired.y;
-            camera.z = desired.z;
-            camera.yaw = yaw;
-            camera.pitch = pitch;
-            camera.fov_y = camera_vertical_fov(fov_horizontal, 960.0f / 544.0f);
-            camera.znear = 16.0f;
-            camera.zfar = 20000.0f;
+            camera.x = pov.location.x; camera.y = pov.location.y; camera.z = pov.location.z;
+            camera.yaw = ue_rotator_to_radians(pov.rotation.yaw);
+            camera.pitch = ue_rotator_to_radians(pov.rotation.pitch);
+            camera.fov_y = camera_vertical_fov(pov.fov, 960.f / 544.f);
+            camera.znear = 16.f; camera.zfar = 20000.f;
+            first_fov_horizontal = pov.fov;
             camera_ready = true;
-            // Stable frame IDs make a timed capture comparable to host replay.
-            if (frame.frame == 0 || (frame.frame + 1) % 30 == 0) {
-                const Vec3 offset{camera.x - pivot.x, camera.y - pivot.y, camera.z - pivot.z};
-                log_line(log, "render pose f%d pawn (%.2f %.2f %.2f) camera (%.2f %.2f %.2f) "
-                         "yaw/pitch (%.6f %.6f) fovy %.6f near/far %.1f/%.1f boom %.2f",
-                         frame.frame, loc.x, loc.y, loc.z, camera.x, camera.y, camera.z,
-                         camera.yaw, camera.pitch, camera.fov_y, camera.znear, camera.zfar,
-                         std::sqrt(offset.x*offset.x + offset.y*offset.y + offset.z*offset.z));
+            Object* cam = frame.player->player_camera();
+            renderer.set_character_visible(!world.get_bool(pawn, "bHidden") &&
+                                           !world.get_bool(cam, "bAliceHidden"));
+            if (world.time() >= next_pad_log) {
+                log(frame.player->pad_diagnostic(frame.frame, live_sample).c_str());
+                next_pad_log = world.time() + 1.;
             }
             if (AudioRuntime* audio = audio_instance())
-                audio->set_listener(Vec3{camera.x, camera.y, camera.z}, camera.yaw, camera.pitch);
+                audio->set_listener(pov.location, camera.yaw, camera.pitch);
+        } else {
+            // Camera: the control rotation and the pawn's eye, then the preset
+            // offset pulled in by a level trace so walls are never crossed.
+            float yaw = 0.0f, pitch = 0.0f;
+            float eye = 64.0f;
+            float fov_horizontal = kDefaultFovHorizontal;
+            float closest = kDefaultClosest;
+            if (pawn) {
+                eye = world.get_float(pawn, "BaseEyeHeight");
+                if (!(eye > 0.0f)) eye = 64.0f;
+                const Rot3 prot = world.get_rot(pawn, "Rotation");
+                yaw = ue_rotator_to_radians(prot.yaw);
+                int view_pitch_min = int(world.get_float(pawn, "ViewPitchMin"));
+                int view_pitch_max = int(world.get_float(pawn, "ViewPitchMax"));
+                if (view_pitch_max <= view_pitch_min) {
+                    view_pitch_min = kDefaultViewPitchMin;
+                    view_pitch_max = kDefaultViewPitchMax;
+                }
+                int pitch_rot = 0;
+                if (frame.game->player_controller) {
+                    pitch_rot = world.get_rot(frame.game->player_controller, "Rotation").pitch;
+                }
+                if (pitch_rot < view_pitch_min) pitch_rot = view_pitch_min;
+                if (pitch_rot > view_pitch_max) pitch_rot = view_pitch_max;
+                pitch = ue_rotator_to_radians(pitch_rot);
+            }
+            if (frame.game && frame.game->player_camera) {
+                Object* cam = frame.game->player_camera;
+                const float f = world.get_float(cam, "DefaultFOV");
+                if (f > 1.0f) fov_horizontal = f;
+                const float c = world.get_float(cam, "ClosestCameraThreshold");
+                if (c > 1.0f) closest = c;
+            }
+            first_fov_horizontal = fov_horizontal;
+            if (pawn) {
+                const Vec3 loc = world.get_vec(pawn, "Location");
+                const Vec3 pivot{loc.x, loc.y, loc.z + eye};
+                Vec3 desired = camera_offset_position(pivot, yaw, pitch, kViewOffsetBack,
+                                                       kViewOffsetRight, kViewOffsetUp);
+                if (CollisionWorld* cw = movement_collision_for(pivot)) {
+                    SweepHit hit;
+                    if (cw->line_trace(pivot, desired, Vec3{0, 0, 0}, &hit)) {
+                        float t = hit.time - 0.03f;
+                        if (t < 0.0f) t = 0.0f;
+                        desired = Vec3{pivot.x + (desired.x - pivot.x) * t,
+                                       pivot.y + (desired.y - pivot.y) * t,
+                                       pivot.z + (desired.z - pivot.z) * t};
+                        if (camera_pulls == 0)
+                            log_line(log,
+                                     "game camera first pull at frame %d: t %.3f at "
+                                     "(%.1f %.1f %.1f) normal (%.2f %.2f %.2f) %s; "
+                                     "pivot (%.1f %.1f %.1f)",
+                                     frame.frame, double(hit.time), hit.location.x, hit.location.y,
+                                     hit.location.z, double(hit.normal.x), double(hit.normal.y),
+                                     double(hit.normal.z), collision_source_name(hit.source),
+                                     pivot.x, pivot.y, pivot.z);
+                        ++camera_pulls;
+                    }
+                }
+                // ClosestCameraThreshold keeps the near plane out of the character.
+                const float dx = desired.x - pivot.x, dy = desired.y - pivot.y,
+                            dz = desired.z - pivot.z;
+                const float dist = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (dist > 1e-3f && dist < closest) {
+                    const float s = closest / dist;
+                    desired = Vec3{pivot.x + dx * s, pivot.y + dy * s, pivot.z + dz * s};
+                }
+                camera.x = desired.x;
+                camera.y = desired.y;
+                camera.z = desired.z;
+                camera.yaw = yaw;
+                camera.pitch = pitch;
+                camera.fov_y = camera_vertical_fov(fov_horizontal, 960.0f / 544.0f);
+                camera.znear = 16.0f;
+                camera.zfar = 20000.0f;
+                camera_ready = true;
+                // Stable frame IDs make a timed capture comparable to host replay.
+                if (frame.frame == 0 || (frame.frame + 1) % 30 == 0) {
+                    const Vec3 offset{camera.x - pivot.x, camera.y - pivot.y, camera.z - pivot.z};
+                    log_line(log, "render pose f%d pawn (%.2f %.2f %.2f) camera (%.2f %.2f %.2f) "
+                             "yaw/pitch (%.6f %.6f) fovy %.6f near/far %.1f/%.1f boom %.2f",
+                             frame.frame, loc.x, loc.y, loc.z, camera.x, camera.y, camera.z,
+                             camera.yaw, camera.pitch, camera.fov_y, camera.znear, camera.zfar,
+                             std::sqrt(offset.x*offset.x + offset.y*offset.y + offset.z*offset.z));
+                }
+                if (AudioRuntime* audio = audio_instance())
+                    audio->set_listener(Vec3{camera.x, camera.y, camera.z}, camera.yaw, camera.pitch);
+            }
+
         }
 
         // Pose: the live AnimTree first, the .van fallback otherwise. Both
@@ -441,7 +466,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 }
             }
             if (alice.tree && std::strcmp(alice.active, "animtree") == 0) {
-                if (alice.tree->render_bones(&alice.body_pose) && alice.tree->mesh() &&
+                if (alice.tree->render_bones(&alice.body_pose, true) && alice.tree->mesh() &&
                     alice.tree->mesh()->vertices.size() == alice.mesh.vertices.size()) {
                     drawn = true;
                     ++out->pose_animtree_frames;

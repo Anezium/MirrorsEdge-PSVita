@@ -28,6 +28,7 @@ struct GameAppOptions {
     // Keep fixed-step replay aligned to wall time for audio/device checks.
     bool pace_autopilot = false;
     bool autoexit = false;
+    bool pad_record = false; // explicit per-frame transcript at ux0:data/amr/pad.txt
     // 0 = ScenarioOptions::ticks; otherwise cap the frame count (the Vita3K
     // functional check uses the run file's ticks).
     int max_frames = 0;

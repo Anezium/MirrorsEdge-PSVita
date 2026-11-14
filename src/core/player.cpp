@@ -2,6 +2,9 @@
 #include "player.h"
 
 #include <cstring>
+#include <cmath>
+#include <cstdio>
+#include <sstream>
 
 #include "linker.h"
 #include "props.h"
@@ -218,9 +221,110 @@ void LocalPlayer::sync_camera() {
 
 void LocalPlayer::tick(float dt) {
     if (!controller_) return;
-    sync_camera();
+    if (!live_pad_) sync_camera();
     ++ticks_;
     world_.event(controller_, "PlayerTick", fill_dt, &dt);
+    if (live_pad_) world_.event(camera_, "UpdateCamera", fill_dt, &dt);
+}
+
+float pad_binding_axis(int value, bool invert, float deadzone, float speed) {
+    // Normalize the two halves separately: 0 and 255 both reach full travel.
+    float v = float(value - 128) / (value < 128 ? 128.f : 127.f);
+    if (invert) v = -v;
+    if (std::fabs(v) <= deadzone) return 0.f;
+    return std::copysign((std::fabs(v) - deadzone) / (1.f - deadzone), v) * speed;
+}
+
+bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std::string* why) {
+    std::vector<PadSample> rows;
+    std::istringstream file(text);
+    std::string line;
+    int n = 0;
+    while (std::getline(file, line)) {
+        ++n;
+        line = line.substr(0, line.find('#'));
+        std::istringstream in(line);
+        in >> std::ws;
+        if (in.eof()) continue;
+        PadSample row;
+        int context;
+        std::string extra;
+        if (!(in >> row.dt >> row.lx >> row.ly >> row.rx >> row.ry >> context) ||
+            (in >> extra) || !std::isfinite(row.dt) || row.dt < 1.f/240.f || row.dt > .1f ||
+            row.lx < 0 || row.lx > 255 || row.ly < 0 || row.ly > 255 ||
+            row.rx < 0 || row.rx > 255 || row.ry < 0 || row.ry > 255 ||
+            (context != 0 && context != 1)) {
+            if (why) *why = "line " + std::to_string(n) + ": expected dt[1/240..0.1] lx ly rx ry[0..255] context[0|1]";
+            return false;
+        }
+        row.context_down = context != 0;
+        rows.push_back(row);
+    }
+    if (rows.empty()) { if (why) *why = "empty pad script"; return false; }
+    *out = std::move(rows);
+    return true;
+}
+
+ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
+    if (!live_pad_) {
+        live_pad_ = true;
+        Object* pawn = get_object_on(controller_, "Pawn");
+        Property* vt = prop_on(camera_, "ViewTarget");
+        if (vt && vt->ref) {
+            Property* target = static_cast<Struct*>(vt->ref)->find_prop(names().make("Target"));
+            if (target) std::memcpy(camera_->props + vt->offset + target->offset, &pawn, sizeof pawn);
+        }
+        world_.set_name(camera_, "CameraStyle", names().make("ThirdPerson"));
+        world_.event(pawn, "ResetAliceCameraProperties");
+        set_float_on(camera_, "DefaultFOV", get_float_on(pawn, "AliceCameraFOV"));
+        sync_camera();
+        // Build the initial POV before the first camera-relative PlayerMove.
+        float zero = 0.f;
+        world_.event(camera_, "UpdateCamera", fill_dt, &zero);
+    }
+    // Xe-AliceInput.ini's XboxTypeS bindings feed these axes. The cooked
+    // AlicePlayerInput copies them into RawJoy*; writing RawJoy* is discarded.
+    set_axis("aBaseY", pad_binding_axis(sample.ly, true, .3f));
+    set_axis("aStrafe", pad_binding_axis(sample.lx, false, .3f));
+    set_axis("aTurn", pad_binding_axis(sample.rx, false, .2f));
+    // Device Y is down-positive; cooked LookUpScale=-250 supplies the inversion.
+    set_axis("aLookUp", pad_binding_axis(sample.ry, false, .2f, .8f));
+    return set_context_button(sample.context_down);
+}
+
+bool LocalPlayer::camera_pov(PlayerCameraPOV* out) const {
+    if (!out) return false;
+    *out = {};
+    Property* cc = prop_on(camera_, "CameraCache");
+    if (!cc || !cc->ref || !camera_->props) return false;
+    Property* pp = static_cast<Struct*>(cc->ref)->find_prop(names().make("POV"));
+    if (!pp || !pp->ref) return false;
+    Struct* st = static_cast<Struct*>(pp->ref);
+    const uint8_t* data = camera_->props + cc->offset + pp->offset;
+    auto copy = [&](const char* name, void* dest, size_t size) {
+        Property* p = st->find_prop(names().make(name));
+        if (p && size_t(p->size()) >= size) std::memcpy(dest, data + p->offset, size);
+    };
+    copy("Location", &out->location, sizeof out->location);
+    copy("Rotation", &out->rotation, sizeof out->rotation);
+    copy("FOV", &out->fov, sizeof out->fov);
+    return out->fov > 1.f && out->fov < 179.f && std::isfinite(out->location.x) &&
+        std::isfinite(out->location.y) && std::isfinite(out->location.z);
+}
+
+std::string LocalPlayer::pad_diagnostic(int frame, const PadSample& s) const {
+    char line[768];
+    PlayerCameraPOV pov;
+    camera_pov(&pov);
+    std::snprintf(line, sizeof line,
+        "pad f%d %.9g %d %d %d %d %d axes forward/strafe/turn/look %.6g %.6g %.6g %.6g raw %.6g %.6g %.6g %.6g camera (%.3f %.3f %.3f) rot (%d %d %d) fov %.3f",
+        frame, double(s.dt), s.lx,s.ly,s.rx,s.ry,int(s.context_down),
+        double(get_float_on(input_, "aForward")),double(axis("aStrafe")),double(axis("aTurn")),double(axis("aLookUp")),
+        double(get_float_on(input_, "RawJoyUp")),double(get_float_on(input_, "RawJoyRight")),
+        double(get_float_on(input_, "RawJoyLookRight")),double(get_float_on(input_, "RawJoyLookUp")),
+        double(pov.location.x),double(pov.location.y),double(pov.location.z),
+        pov.rotation.pitch,pov.rotation.yaw,pov.rotation.roll,double(pov.fov));
+    return line;
 }
 
 }  // namespace amr

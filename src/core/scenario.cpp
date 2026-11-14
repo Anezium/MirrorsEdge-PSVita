@@ -511,6 +511,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_anim_natives(vm, world);
     register_gfx_natives(vm);
     register_audio_natives(vm, world);
+    if (opt.live_pad) register_live_camera_natives(vm);
     Streaming* streaming = streaming_instance();
     CheckpointStart checkpoint;
     if (streaming) {

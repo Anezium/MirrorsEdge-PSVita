@@ -1,0 +1,120 @@
+// Real cooked camera + raw physical pad proof. Forked to isolate the engine's
+// process-lifetime subsystem registries, like the existing replay fixture.
+#include "core/scenario.h"
+#include "core/game.h"
+#include "core/player.h"
+#include "core/world.h"
+#include "core/package.h"
+#include "core/animtree.h"
+#include "core/props.h"
+#include "test.h"
+#include <cstdlib>
+#include <cstring>
+#include <sys/wait.h>
+#include <unistd.h>
+using namespace amr;
+namespace {
+class PadHost : public ScenarioHost {
+public:
+    double now_ms() override { return 0; }
+    bool file_exists(const std::string& p) override {
+        FILE* f = std::fopen(p.c_str(), "rb"); if (!f) return false; std::fclose(f); return true;
+    }
+    std::unique_ptr<Package> load_package(const std::string& p, bool, std::string* e) override {
+        return Package::load_file(p, e);
+    }
+    void log(const std::string&) override {}
+    void error(const std::string& text) override { std::printf("    %s\n", text.c_str()); }
+};
+int live_proof() {
+    PadHost host;
+    ScenarioOptions opt;
+    const char* data = std::getenv("AMR_PACKAGE_DIR");
+    opt.package_dir = data ? data : "../amr-data/packages";
+    opt.live_pad = true;
+    opt.ticks = 240;
+    CHECK(host.file_exists(opt.package_dir + "/AliceGame.upk"));
+    if (!host.file_exists(opt.package_dir + "/AliceGame.upk")) return 1;
+    Vec3 start{}, previous{};
+    float raw_max = 0.f, raw_previous = 0.f, root_reset = 0.f, min_boom = 1e9f;
+    int moving = 0, root_frames = 0, camera_hidden = 0;
+    opt.frames.begin = [&](const ScenarioFrame& f, float* dt) {
+        if (f.frame == 0) start = previous = f.world->get_vec(f.game->pawn, "Location");
+        const float sequence[] = {.02f, .04f, .025f, .035f};
+        *dt = sequence[f.frame % 4];
+        PadSample pad; pad.dt = *dt;
+        pad.ly = f.frame >= 30 && f.frame < 170 ? 0 : 128;
+        f.player->apply_pad(pad);
+        return true;
+    };
+    opt.frames.end = [&](const ScenarioFrame& f, double) {
+        auto& w = *f.world;
+        auto* pawn = f.game->pawn;
+        Vec3 pos = w.get_vec(pawn, "Location");
+        CHECK(pos.x <= previous.x + .01f); // west-facing corridor: never roll back
+        const float dx = pos.x - previous.x, dy = pos.y - previous.y;
+        CHECK(std::sqrt(dx*dx + dy*dy) <= 585.f * .04f + .1f);
+        if (dx < -.1f) ++moving;
+        previous = pos;
+        PlayerCameraPOV pov;
+        CHECK(f.player->camera_pov(&pov));
+        CHECK(pov.fov >= 60.f && pov.fov <= 120.f);
+        // Script GetCameraViewPoint and rendering share these exact cache bits.
+        int viewpoint_fields = 0;
+        w.event_parms(f.player->player_camera(), "GetCameraViewPoint", {},
+            [&](Function* fn, const uint8_t* p) {
+                for (auto* field : fn->own_props) {
+                    if (names().str(field->name) == "OutCamLoc") {
+                        ++viewpoint_fields; CHECK(!std::memcmp(&pov.location, p + field->offset, sizeof(Vec3))); }
+                    if (names().str(field->name) == "OutCamRot") {
+                        ++viewpoint_fields; CHECK(!std::memcmp(&pov.rotation, p + field->offset, sizeof(Rot3))); }
+                }
+            });
+        CHECK_EQ(viewpoint_fields, 2);
+        float ex = pov.location.x-pos.x, ey=pov.location.y-pos.y;
+        const float boom = std::sqrt(ex*ex+ey*ey);
+        min_boom = std::min(boom, min_boom);
+        bool hidden = w.get_bool(f.player->player_camera(), "bAliceHidden");
+        camera_hidden += hidden;
+        if (!hidden) CHECK(boom > 34.f); // camera outside Alice's collision cylinder
+        Object* mesh = nullptr;
+        auto* mp = w.prop_of(pawn, "Mesh");
+        if (mp) std::memcpy(&mesh, pawn->props + mp->offset, sizeof mesh);
+        auto* tree = animtree_runtime(w, mesh);
+        CHECK(tree && tree->valid());
+        if (tree && tree->valid()) {
+            std::vector<BoneXform> raw, locked;
+            CHECK(tree->render_bones(&raw)); CHECK(tree->render_bones(&locked, true));
+            for (size_t i = 0; i < tree->mesh()->bones.size(); ++i) {
+                const auto& bone = tree->mesh()->bones[i];
+                if (bone.name != "Bip01") continue;
+                CHECK_NEAR(locked[i].pos.y, bone.ref.pos.y, 1e-5);
+                CHECK_EQ(raw[i].pos.x, locked[i].pos.x); CHECK_EQ(raw[i].pos.z, locked[i].pos.z);
+                raw_max = std::max(raw_max, std::fabs(raw[i].pos.y-bone.ref.pos.y));
+                if (f.frame > 45 && f.frame < 90) root_reset = std::max(root_reset, raw_previous-raw[i].pos.y);
+                raw_previous = raw[i].pos.y;
+                ++root_frames;
+            }
+        }
+        return true;
+    };
+    ScenarioStats stats;
+    CHECK_EQ(run_scenario(host, opt, &stats), 0);
+    CHECK_EQ(stats.script_error_groups, size_t(0));
+    CHECK_EQ(stats.ticks_done, opt.ticks);
+    CHECK(start.x - previous.x > 1000.f);
+    CHECK(moving > 60); CHECK_EQ(root_frames, opt.ticks);
+    CHECK(raw_max > 200.f); CHECK(root_reset > 100.f);
+    std::printf("    live pad: %d frames, west %.2f uu, moving %d, root drift %.2f reset %.2f locked Y; min camera XY %.2f, hidden %d, script errors %zu\n",
+        stats.ticks_done,start.x-previous.x,moving,raw_max,root_reset,min_boom,camera_hidden,stats.script_error_groups);
+    return amrtest::g_failures ? 1 : 0;
+}
+}
+TEST(live_pad_cooked_camera_and_in_place_locomotion_required_data) {
+    std::fflush(stdout);
+    pid_t child = fork(); CHECK(child >= 0); if (child < 0) return;
+    if (!child) { int rc = live_proof(); std::fflush(stdout); _exit(rc); }
+    int result = 0;
+    CHECK_EQ(waitpid(child, &result, 0), child); CHECK(WIFEXITED(result));
+    if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result), 0);
+}
