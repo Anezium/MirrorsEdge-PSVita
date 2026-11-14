@@ -27,6 +27,7 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <iterator>
@@ -40,11 +41,32 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/power.h>
 
 #include "core/package.h"
+#include "core/perf.h"
 #include "core/scenario.h"
 #include "vita/game_app.h"
 #include "vita/scene_app.h"
+
+// The profile counts every heap allocation by replacing the global operators:
+// newlib's malloc is the allocator the run uses, so these catch std::string,
+// vector growth, map nodes and the explicit new/delete in the core.
+void* operator new(std::size_t n) {
+    if (amr::perf::on) {
+        ++amr::perf::alloc_calls;
+        amr::perf::alloc_bytes += n;
+    }
+    void* p = std::malloc(n ? n : 1);
+    if (!p) throw std::bad_alloc();
+    return p;
+}
+void* operator new[](std::size_t n) { return ::operator new(n); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
 
 namespace {
 
@@ -122,7 +144,7 @@ std::string trim(const std::string& s) {
 // run.cfg's `mode` and `autopilot` keys are consumed here and removed from the
 // text handed to parse_run_config: scene mode does not start the world, and the
 // headless keys stay exactly the ones the shared parser knows.
-std::string take_run_mode(std::string* text, std::string* autopilot) {
+std::string take_run_mode(std::string* text, std::string* autopilot, bool* profile) {
     std::string mode;
     std::string kept;
     size_t at = 0;
@@ -143,6 +165,11 @@ std::string take_run_mode(std::string* text, std::string* autopilot) {
             *autopilot = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
             continue;
         }
+        if (key == "profile") {
+            const std::string v = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
+            *profile = !(v == "0" || v == "no" || v == "off");
+            continue;
+        }
         kept += line;
         kept += '\n';
     }
@@ -156,6 +183,36 @@ bool file_present(const char* path) {
 }
 
 void scene_log(const char* line) { log_line("%s", line); }
+
+// The opt-in profile (run.cfg `profile 1`): one line per category, then the
+// natives that took the most time. Nested sections are inclusive, the counts
+// are exact. The clock reads line prices the instrumentation itself.
+void log_perf_report() {
+    if (!amr::perf::on) return;
+    log_line("perf categories: category ms calls");
+    for (int c = 0; c < amr::perf::kCategoryCount; ++c) {
+        const amr::perf::Row& r = amr::perf::rows[c];
+        if (!r.calls) continue;
+        log_line("perf %-18s %9.2f ms %10llu calls", amr::perf::name(amr::perf::Category(c)),
+                 double(r.us) / 1000.0, static_cast<unsigned long long>(r.calls));
+    }
+    log_line("perf allocations %llu calls %llu bytes; clock reads %llu",
+             static_cast<unsigned long long>(amr::perf::alloc_calls),
+             static_cast<unsigned long long>(amr::perf::alloc_bytes),
+             static_cast<unsigned long long>(amr::perf::now_calls));
+    std::vector<const amr::perf::NativeRow*> sorted;
+    for (const amr::perf::NativeRow& r : amr::perf::natives) sorted.push_back(&r);
+    std::sort(sorted.begin(), sorted.end(), [](const amr::perf::NativeRow* a,
+                                               const amr::perf::NativeRow* b) {
+        return a->us > b->us;
+    });
+    const size_t top = std::min<size_t>(sorted.size(), 20);
+    for (size_t i = 0; i < top; ++i) {
+        const amr::perf::NativeRow& r = *sorted[i];
+        log_line("perf native %8.2f ms %9llu calls %s", double(r.us) / 1000.0,
+                 static_cast<unsigned long long>(r.calls), r.path.c_str());
+    }
+}
 
 std::vector<std::string> default_packages() {
     std::vector<std::string> list;
@@ -315,6 +372,25 @@ int main() {
     log_line("log %s", kLogPath);
     log_kernel_memory("before");
     log_heap("before");
+    {
+        // The app starts at the system's app-mode clocks. The values a game
+        // may use are ARM 444 / bus 222 / GPU 222 MHz; request them explicitly
+        // and log what the kernel reports before and after, so a timing run
+        // can be read against the clock it actually ran at.
+        const int arm0 = scePowerGetArmClockFrequency();
+        const int bus0 = scePowerGetBusClockFrequency();
+        const int gpu0 = scePowerGetGpuClockFrequency();
+        const int xbar0 = scePowerGetGpuXbarClockFrequency();
+        log_line("clock before arm %d bus %d gpu %d gpu_xbar %d MHz", arm0, bus0, gpu0, xbar0);
+        const int ra = scePowerSetArmClockFrequency(444);
+        const int rb = scePowerSetBusClockFrequency(222);
+        const int rg = scePowerSetGpuClockFrequency(222);
+        const int rx = scePowerSetGpuXbarClockFrequency(222);
+        log_line("clock set rc arm %d bus %d gpu %d gpu_xbar %d", ra, rb, rg, rx);
+        log_line("clock after arm %d bus %d gpu %d gpu_xbar %d MHz",
+                 scePowerGetArmClockFrequency(), scePowerGetBusClockFrequency(),
+                 scePowerGetGpuClockFrequency(), scePowerGetGpuXbarClockFrequency());
+    }
 
     std::vector<std::string> names;
     try {
@@ -336,9 +412,10 @@ int main() {
     std::string cfg_text;
     std::string run_mode;
     std::string run_autopilot;
+    bool run_profile = false;
     const bool have_run_config = read_text_file(kRunConfigPath, &cfg_text);
     if (have_run_config) {
-        run_mode = take_run_mode(&cfg_text, &run_autopilot);
+        run_mode = take_run_mode(&cfg_text, &run_autopilot, &run_profile);
         std::string why;
         if (amr::parse_run_config(cfg_text, &run, &why))
             log_line("run config %s: ticks %d, dt %.6f, every %d, input %s, route %s",
@@ -367,6 +444,10 @@ int main() {
             inputs.clear();
         }
     }
+
+    amr::perf::on = run_profile;
+    amr::perf::reset();
+    if (run_profile) log_line("profile on");
 
     VitaPlatform platform;
 
@@ -496,6 +577,9 @@ int main() {
              st.instance_struct_defaults, st.tags_parsed, st.tags_failed);
     log_line("config %d files %d sections %d keys; applied %d inherited %d", st.config_files,
              st.config_sections, st.config_keys, st.config_applied, st.config_inherited);
+    log_line("package disk: %llu B in %llu reads (readahead included)",
+             static_cast<unsigned long long>(amr::package_disk_bytes()),
+             static_cast<unsigned long long>(amr::package_disk_reads()));
     log_line("package reads: files %llu B, read %llu B (summary+tables %llu B, bodies %llu B)",
              st.package_file_bytes, st.package_bytes_read, st.package_table_bytes,
              st.package_bytes_read - st.package_table_bytes);
@@ -534,6 +618,7 @@ int main() {
                  double(st.pawn_ground_speed));
     log_line("vm calls %llu native calls %llu max depth %d", st.vm_calls, st.native_calls,
              st.max_depth);
+    log_perf_report();
     if (rc != 0) log_line("script error groups 0");
 
     log_kernel_memory("after");
