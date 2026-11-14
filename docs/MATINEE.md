@@ -201,14 +201,15 @@ line. The ranked Kismet stops lose the 35 Matinee entries; the remaining are
 20 "Beginning of Level" unlinked outputs, 3 `SeqAct_AttachToActor`, the
 SwitchLand/PlaySound/multi-level outputs.
 
-Vita3K run `20261114T072527` (`tools/vita3k_run.py`, 900 ticks, forward
-30-150, Staging `../amr-data/vita-stage`): identical Matinee line, 527 actors,
+Vita3K run `20261114T073101` (`tools/vita3k_run.py`, 900 ticks, forward
+30-150, staging `../amr-data/vita-stage`): identical Matinee line, 527 actors,
 0 script errors, 3,808 steps/tick, pawn final
-(36470.95, 1512.07, 116782.99). VPK 734,761 B; heap after startup
-196,742,936 B and at end 198,115,760 B (the Matinee state is ~40 B).
+(36470.95, 1512.07, 116782.99); VPK 739,130 B. The 35 Matinee states add a few
+hundred bytes (35 `Play` records, no live track instances), not a measurable
+heap change.
 
 `tests/unit/test_matinee.cpp`: 11 cases (linear/constant/range, cubic and
 clamped tangents, synthetic move + completion, float property track, event
 track, looping wrap, reverse output, pause/change-dir, stop restore, real
 `Cin_114` camera keys, real `LSP_Road` 15.67 s non-looping move whose Completed
-output starts `SeqAct_Interp_9`). Full suite 159 cases, 0 failed.
+output starts `SeqAct_Interp_9`). Full suite 161 cases, 0 failed.
