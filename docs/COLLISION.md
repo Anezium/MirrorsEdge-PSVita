@@ -1,7 +1,8 @@
 # Collision geometry of the first level
 
-Status: host implementation (`src/core/collision.{h,cpp}`, `amr_collision`). The
-movement code owns the wiring; this file and the query interface are the seam.
+Status: host and Vita implementation (`src/core/collision.{h,cpp}`, `amr_collision`,
+`src/core/movement.{h,cpp}`). The movement code owns the wiring: the pawn
+walks on this geometry and the Actor trace natives query it.
 Data: `Chapter1_L1_P` (persistent level) and `Chapter1_L1_Doctor_Ins` (the
 orphanage hallway), package version 690 / engine 6759, big-endian Xenon.
 
@@ -158,28 +159,109 @@ areas, not to the two-package level; the share for the loaded level is 2/2
 Horizontal rays from PlayerStart_0 (2,000 units): E 529.00, SE 529.01, S
 374.07, SW 489.35 (BlockingVolume_21), W 603.22; N, NE, NW miss (open sides).
 
+## Movement and trace wiring
+
+`src/core/movement.{h,cpp}` owns the runtime side. `GeometryCollisionWorld` wraps
+one `CollisionGeometry` and implements the two queries the engine needs:
+
+* `sweep_cylinder(start, end, radius, half_height, hit)` — the pawn move. The
+  `CylinderComponent` is `Engine.Default__Pawn.CollisionCylinder` in the cooked
+  CDOs (`CollisionRadius` 34, `CollisionHeight` 78, the half height). It is
+  approximated by the **axis-aligned box inscribed in the cylinder**, extent
+  `(radius/√2, radius/√2, CollisionHeight)` = (24.04, 24.04, 78), so a box
+  corner never reaches outside the real cylinder. The cooked
+  `Engine.Pawn.MaxStepHeight` (35) and `WalkableFloorZ` (0.7) are read from the
+  pawn; `Engine.WorldInfo.DefaultGravityZ` (-750), the default volume's
+  `GroundFriction` (8), `TerminalVelocity` (3500) and `AirControl` (0.05) are
+  the cooked defaults.
+* `line_trace(..., only_component, min_normal_z, cull_backfaces)` — the trace
+  natives. `only_component` is `TraceComponent`'s filter; `min_normal_z`
+  restricts a floor query to walkable surfaces; `cull_backfaces` drops
+  triangles the sweep moves away from, so a t=0 touch of a surface behind the
+  move cannot pin the box.
+
+`tick_pawn` follows `APawn::physWalking` / `APawn::physFalling`
+(`Engine/Src/UnPhysic.cpp`, docs/UE3_COMPATIBILITY_MATRIX.md): integrate
+`Acceleration` (clamped to `AccelRate`), clamp to `GroundSpeed`, apply
+`GroundFriction` when idle, sweep the move, slide along a wall by removing the
+normal component of the remaining delta and velocity, step up
+`MaxStepHeight` when the raised move is clear and a flat top is within the
+step, snap to a walkable floor up to `MaxStepHeight` below, and fall with
+gravity (terminal velocity clamped) until a walkable floor lands the pawn.
+`Landed(HitNormal, FloorActor)` fires once on the falling-to-walking change;
+`HitWall(HitNormal, Wall, WallComp)` fires on a blocked steep surface;
+`Bump(Other, OtherComp, HitNormal)` only for blocking pawn-like actors (none in
+this level). A walking pawn's `Velocity` is rescaled to the distance actually
+moved, so a blocked pawn reports speed 0.
+
+`install_level_collision(linker, levels, &summary, &err)` builds the geometry
+and installs two worlds: the **trace world** (every level the caller names or
+the streaming hook later adds) and the **movement world** (the first call's
+startup level set). The pawn uses the startup world inside its bounds and the
+full world once it leaves them, which is how a fall off the hallway's edge
+lands on the streamed `Chapter1_L1_Minge_01` floor. `add_level_collision` and
+the streaming hook's rebuild refresh the trace world; the movement world stays
+the startup set so the furniture that overlaps the start room does not trap the
+pawn. `place_pawn_on_floor` does the initial placement.
+
+`src/core/natives_engine.cpp` implements `Engine.Actor.Trace` (SUB_826A70C8),
+`FastTrace` (SUB_826A7C40) and `TraceComponent` (SUB_826A7620) on the trace
+world. `HitLocation` is the contact point of the swept box
+(`hit.location - extent * normal`); the return is the owning actor (the ULevel,
+BlockingVolume or collection actor) and `HitInfo.Actor`/`Component` are filled
+when the struct has them. `FastTrace` returns true when the segment is clear.
+
 ## Build and use
 
 ```
-cmake -S . -B build/host-k && cmake --build build/host-k
-./build/host-k/amr_collision ../amr-data/packages Chapter1_L1_P Chapter1_L1_Doctor_Ins --obj ../amr-data/collision
-./build/host-k/amr_unit_tests
+cmake -S . -B build/host-o && cmake --build build/host-o
+./build/host-o/amr_collision ../amr-data/packages Chapter1_L1_P Chapter1_L1_Doctor_Ins --obj ../amr-data/collision
+./build/host-o/amr_world ../amr-data/packages --ticks 300 --input forward:30-150 --every 30
+./build/host-o/amr_unit_tests
 ```
 
-`amr_collision --obj DIR` writes `collision.obj` (not in git). The movement
-code should call `CollisionGeometry::build(linker, levels, &err)` once after
-`instantiate_all`, keep the object for the level lifetime, and call
-`line_trace`/`point_check`. `sweep_cylinder` can be approximated by a box
-extent `(radius, radius, half_height)` or by a centre trace plus four side
-traces; the hit's `actor`/`component` are already runtime `Object*`s.
+`amr_collision --obj DIR` writes `collision.obj` (not in git). In the scenario
+`install_level_collision` runs once after `adopt_levels` and before
+`start_game`, so the actors' BeginPlay traces see it. The level packages stay
+readable for it (`scenario.cpp` releases every package except the level set);
+a streamed package stays resident until the streaming hook rebuilds the trace
+world.
+
+## Measurements
+
+Two-package level (`Chapter1_L1_P` + `Chapter1_L1_Doctor_Ins`): 113,764
+triangles (393 BSP, 756 brush, 108,601 mesh, 4,014 convex), 63,687 BVH nodes,
+16.77 MB. The streamed set the start room loads (13 more packages): 899,378
+triangles (820 BSP, 3,412 brush, 866,636 mesh, 28,510 convex), 488,035 BVH
+nodes, 133.74 MB. The scenario's `collision worlds:` line prints both.
+
+`amr_world --ticks 300 --input forward:30-150` starts on the floor at
+`(36633.00, 2159.00, 116782.99)` (78 above the BSP contact at 116704.99),
+walks at 585 uu/s, and stops against a wall at `(36470.95, 1512.07,
+116782.99)` after 166 wall hits; Z never leaves the floor. The turning run
+`--input forward:30-150,turn:30-60` walks off the hallway edge at frame 70,
+falls (physics 2), lands once on the streamed floor at `(37120.46, 1985.48,
+116750.50)` (physics 1, `lands 1`) and stops with 0 script errors.
 
 ## Divergences
 
-* Only the two named level packages are built. Streamed sublevels are separate
-  packages; the host only adds the ones named on the command line.
+* The pawn is an inscribed axis-aligned box, not a cylinder, and not the
+  engine's swept capsule: box corners and thin furniture can stop a move the
+  real cylinder would slide past.
+* `AActor::MoveSmooth`'s per-axis retries and its full sweep are not
+  reproduced; the movement uses one box sweep with up to three slide
+  iterations and one step-up retry.
+* Traces hit the level's world geometry only. Other actors' collision
+  cylinders, decals, terrain, per-bone physics and complex-collision flags are
+  not traced (`docs/ENGINE_NATIVES.md` and `docs/KNOWN_DIVERGENCES.md`).
+* Streamed levels contribute to the trace world, but the pawn's walking world
+  is the startup level set inside its bounds: the start room's streamed
+  furniture overlaps the spawn and would trap the box (measured: the straight
+  run stops at `(36632.91, 2086.98)` with the full set).
 * `LevelStreamingVolume` brushes are deliberately excluded; they are streaming
   trigger volumes, not world collision.
 * The `LightmassImportanceVolume` brush and the actors' `CylinderComponent`s
   are not world collision either.
-* `sweep_cylinder` is not provided as such: an axis-aligned box extent is the
-  primitive the query implements.
+* `sweep_cylinder` is an axis-aligned box extent, the primitive the query
+  implements; the box is inscribed in the cylinder as stated above.
+

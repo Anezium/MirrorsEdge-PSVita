@@ -66,7 +66,9 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.Actor.AllOwnedComponents | SUB_826A9360 | `Vm::iterate` over the actor's `Components` array, filtered by `BaseClass` | partial: subobject components do not exist |
 | Engine.Actor.TouchingActors | SUB_826A9578 | runs the loop skeleton and yields nothing | partial: no collision or touch hash |
 | Engine.Actor.AttachComponent | SUB_8258A5D8 | writes the component's `Owner` and `bAttached` | partial: no component scene |
-| Engine.Actor.Trace | SUB_826A70C8 | reads every parameter; writes `HitLocation = TraceEnd`, zero `HitNormal`, zero `HitInfo`; returns None | partial: no collision geometry, every trace misses |
+| Engine.Actor.Trace | SUB_826A70C8 | sweeps the segment/extent against the level collision; writes `HitLocation` (the contact point), `HitNormal` and `HitInfo.Actor`/`Component`; returns the owning level actor, or `HitLocation = TraceEnd`/None on a miss | partial: world geometry only (BSP, brushes, placed static meshes); other actors' collision cylinders, decals, terrain and complex collision are not traced |
+| Engine.Actor.FastTrace | SUB_826A7C40 | the same query, returns true when the segment is clear | partial, as Trace |
+| Engine.Actor.TraceComponent | SUB_826A7620 | the same query limited to the named component's triangles; returns true on a hit | partial, as Trace |
 | Engine.Actor.MakeNoise | SUB_8258BB78 | reads both parameters, logs once | partial: no AI or hearing |
 | Engine.Actor.EnableForceTranslucency | SUB_8258BDE8 | writes `bForceTranslucency` and `ForceTranslucencyAlpha` | partial: no renderer |
 | Engine.PlayerController.SetViewTarget | SUB_82576F30 | writes `ViewTarget` | partial: no camera or viewport blend |
@@ -199,19 +201,46 @@ that POV on the pawn's eye location and the controller's yaw before every
 `PlayerTick`, which is what `ProjectInputToCameraSpace` reads to turn the raw
 forward axis into a world direction.
 
-## Pawn movement on the host
+## Pawn movement over the level collision
 
-`src/core/movement.cpp` implements the part of `APawn`'s native tick the cooked
-script cannot: `PHYS_Walking` integrates `Acceleration` (clamped to
-`AccelRate`), clamps horizontal speed to `GroundSpeed`, and when no
-acceleration is set decays the speed with the default physics volume's
-`GroundFriction` (8 s^-1, `Engine.PhysicsVolume.GroundFriction` in the cooked
-CDO; the level has no `PhysicsVolume` actor). `PHYS_Falling` stays on the same
-plane. `DesiredRotation` is interpolated at `RotationRate` (the cooked CDO's
-20,000 units/s on each axis), clearing `bDesiredRotationSet` and
-`bUnlockWhenReached` when reached. There is no collision geometry; the one
-seam for it is `amr::CollisionWorld::sweep_cylinder`, called once per move from
-`tick_pawn`, with no world installed today.
+`src/core/movement.cpp` reproduces `APawn::physWalking` and
+`APawn::physFalling` (`Engine/Src/UnPhysic.cpp` in `docs/UE3_COMPATIBILITY_
+MATRIX.md`) over the geometry of `docs/COLLISION.md`. The pawn cylinder is
+`Engine.Default__Pawn.CollisionCylinder` (`CollisionRadius` 34,
+`CollisionHeight` 78, the half height) from the cooked CDOs and is approximated
+by the axis-aligned box inscribed in it, extent
+`(34/√2, 34/√2, 78)` = `(24.04, 24.04, 78)`. The cooked
+`Engine.Pawn.MaxStepHeight` (35) and `WalkableFloorZ` (0.7),
+`Engine.PhysicsVolume.GroundFriction` (8 s^-1), `TerminalVelocity` (3500) and
+`AirControl` (0.05), and `Engine.WorldInfo.DefaultGravityZ` (-750) are read
+from the packages (the level has no `PhysicsVolume` actor, so the default
+volume's values apply).
+
+`PHYS_Walking` integrates `Acceleration` (clamped to `AccelRate`), clamps the
+horizontal speed to `GroundSpeed`, decays it with `GroundFriction` when no
+acceleration is set, sweeps the move, slides along a wall, steps up
+`MaxStepHeight` when the raised move is clear and the top is flat, and snaps
+to a walkable floor up to `MaxStepHeight` below (or switches to
+`PHYS_Falling` when none is there). `PHYS_Falling` adds gravity, clamps the
+fall to `TerminalVelocity`, steers with `AirControl`, sweeps the move, and
+lands on a walkable floor: physics returns to `PHYS_Walking` and `Landed` is
+sent. A blocked steep surface sends `HitWall`; `Bump` is sent only for a
+blocking pawn-like actor (this level has none). The walking velocity is
+rescaled to the distance actually moved, so a stopped pawn reports speed 0.
+`DesiredRotation` is interpolated at `RotationRate` (the cooked CDO's 20,000
+units/s on each axis), clearing `bDesiredRotationSet` and
+`bUnlockWhenReached` when reached.
+
+The level collision is built once after `adopt_levels` and installed before
+`start_game`; `install_level_collision` also keeps the startup level set as
+the pawn's walking world, while the trace world grows with the streamed
+levels. `place_pawn_on_floor` snaps the spawned pawn onto the walkable floor
+below it (the spawn is a few units above the floor).
+
+The event names the script expects are the cooked `Engine.Actor.Landed`
+(`HitNormal`, `FloorActor`), `Engine.Actor.HitWall` (`HitNormal`, `Wall`,
+`WallComp`) and `Engine.Actor.Bump` (`Other`, `OtherComp`, `HitNormal`);
+positions in the script's own events use the same parameter names.
 
 In the first level the controller's `UpdateAccel` sets `Pawn.GroundSpeed` from
 `MaxRunningSpeed` (585) while moving and `MaxWalkingSpeed` (150) when idle; the
@@ -223,7 +252,12 @@ no `Tick` and `Engine.Actor.Tick` is empty). The natives the path does reach
 are the transform and direction ones: `Engine.Actor.SetRotation`,
 `Engine.Pawn.SetDesiredRotation`, `Engine.Pawn.SetRemoteViewPitch`,
 `Engine.Actor.SetPhysics` (called by index from `Pawn.SetMovementPhysics`) and
-the input axes. `movement.cpp` is the C++ tick those natives feed.
+the input axes. `movement.cpp` is the C++ tick those natives feed. The
+recompiled/native names this pass follows: `APawn::physWalking`,
+`APawn::physFalling`, `AActor::MoveSmooth` (`SUB_82672DA0`),
+`UPhysicsVolume::GetGravityZ` (`SUB_8258BF78`), `AActor::Trace`
+(`SUB_826A70C8`), `AActor::FastTrace` (`SUB_826A7C40`) and
+`AActor::TraceComponent` (`SUB_826A7620`).
 
 ## Effect on the first level
 
@@ -264,10 +298,18 @@ and the matching setters. Engine natives also need:
 `LocalPlayer::create` sets `Player`, calls `InitInputSystem` then
 `SpawnPlayerCamera`, and the input axes are written and cleared;
 `World::tick` runs actor ticks before the player tick and the pawn physics
-between them; `tick_pawn` accelerates to `GroundSpeed`, keeps Z on the walking
-plane, decelerates with the friction and interpolates `DesiredRotation`;
-`SetRemoteViewPitch` and `IsDoingASpecialMove` are called through the VM with
-parameter buffers.
+between them; `tick_pawn` accelerates to `GroundSpeed`, decelerates with the
+friction and interpolates `DesiredRotation`; `SetRemoteViewPitch` and
+`IsDoingASpecialMove` are called through the VM with parameter buffers. The
+collision cases use `GeometryCollisionWorld` with synthetic boxes and
+triangles: step up a 20-unit step, slide along a wall while the tangential
+motion continues, fall under gravity and land with one `Landed`, accept a 30°
+walkable slope, reject a 63° slope as falling, and snap the initial placement
+onto a floor.
+`tests/unit/test_collision.cpp` adds the `TraceComponent` component filter and
+the floor/backface filters (a downward-wound ceiling is skipped by
+`min_normal_z` 0.7; a surface the move leaves is culled).
+
 
 `tests/unit/test_world_data.cpp` loads the nine packages, links and
 instantiates them, adopts `Chapter1_L1_P` and `Chapter1_L1_Doctor_Ins` and
