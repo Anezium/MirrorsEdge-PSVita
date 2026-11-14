@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "props.h"
+#include "movement.h"
 #include "vm.h"
 #include "world.h"
 
@@ -820,9 +821,40 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "written and the attachment transform is dropped");
 }
 
-// AActor::Trace (SUB_8258xxxx, native 277): a line/volume trace against the
-// collision world. No collision geometry exists, so every trace misses: the
-// hit location is the end point, the normal is zero and the result is None.
+// AActor::Trace (SUB_826A70C8, native 277): the line/volume trace against the
+// level collision geometry. Actor hits are limited to world geometry for now:
+// the collision world holds the BSP, BlockingVolume brushes and placed static
+// meshes, not the other actors' collision cylinders. The result is the owning
+// level actor / component; HitLocation is the contact point of the swept box.
+void fill_trace_hit(uint8_t* info, Property* info_prop, const CollisionHit& hit) {
+    if (!info || !info_prop || info_prop->pk != PropKind::Struct || !info_prop->ref) return;
+    Struct* s = static_cast<Struct*>(info_prop->ref);
+    if (Property* p = s->find_prop(names().make("Actor"))) {
+        if (p->pk == PropKind::Object || p->pk == PropKind::Component)
+            std::memcpy(info + p->offset, &hit.actor, sizeof(Object*));
+    }
+    if (Property* p = s->find_prop(names().make("Component"))) {
+        if (p->pk == PropKind::Object || p->pk == PropKind::Component)
+            std::memcpy(info + p->offset, &hit.component, sizeof(Object*));
+    }
+}
+
+bool trace_geometry(CollisionHit* hit, const Vec3& start, const Vec3& end, const Vec3& extent,
+                    const Object* only_component = nullptr) {
+    CollisionWorld* cw = collision_world();
+    if (!cw) return false;
+    return cw->line_trace(start, end, extent, hit, only_component);
+}
+
+void log_trace_gap(Vm& vm, const char* native) {
+    if (collision_world())
+        log_once(vm, native,
+                 "traces hit the level's world geometry (BSP, brushes, static meshes) only; "
+                 "other actors' collision, decals and terrain are not traced");
+    else
+        log_once(vm, native, "no collision world is installed; every trace misses");
+}
+
 void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t loc_tmp[16] = {0}, norm_tmp[16] = {0};
     Property* loc_prop = nullptr;
@@ -844,16 +876,88 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     int32_t extra = vm.get_int(f);
     if (!vm.last_parm_given()) extra = 0;
     vm.finish(f);
-    (void)start;
     (void)trace_actors;
-    (void)extent;
     (void)extra;
-    if (loc) std::memcpy(loc, &end, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
-    if (norm) std::memset(norm, 0, size_t(norm_prop ? norm_prop->size() : 12));
-    if (info) std::memset(info, 0, size_t(info_prop ? info_prop->size() : 0));
-    log_once(vm, "Engine.Actor.Trace",
-             "collision geometry is not simulated; every trace misses (HitLocation = TraceEnd)");
-    if (r) put_object(r, nullptr);
+
+    CollisionHit hit;
+    const bool found = trace_geometry(&hit, start, end, extent);
+    Object* hit_actor = nullptr;
+    if (found) {
+        hit_actor = hit.actor;
+        const Vec3 contact{hit.location.x - extent.x * hit.normal.x,
+                           hit.location.y - extent.y * hit.normal.y,
+                           hit.location.z - extent.z * hit.normal.z};
+        if (loc) std::memcpy(loc, &contact, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
+        if (norm) std::memcpy(norm, &hit.normal, std::min<size_t>(12, size_t(norm_prop ? norm_prop->size() : 12)));
+    } else {
+        if (loc) std::memcpy(loc, &end, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
+        if (norm) std::memset(norm, 0, size_t(norm_prop ? norm_prop->size() : 12));
+    }
+    if (info)
+        for (size_t i = 0; i < size_t(info_prop ? info_prop->size() : 0); ++i) info[i] = 0;
+    if (found) fill_trace_hit(info, info_prop, hit);
+    log_trace_gap(vm, "Engine.Actor.Trace");
+    if (r) put_object(r, hit_actor);
+}
+
+// AActor::FastTrace (SUB_826A7C40, native 548): true when the trace is clear.
+void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Vec3 end{};
+    vm.get_struct(f, &end, sizeof end);
+    Vec3 start{};
+    vm.get_struct(f, &start, sizeof start);
+    if (!vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
+    Vec3 extent{};
+    vm.get_struct(f, &extent, sizeof extent);
+    const bool bullet = vm.get_bool(f);
+    if (!vm.last_parm_given()) (void)bullet;
+    vm.finish(f);
+    CollisionHit hit;
+    const bool blocked = trace_geometry(&hit, start, end, extent);
+    log_trace_gap(vm, "Engine.Actor.FastTrace");
+    if (r) put_bool(r, !blocked);
+}
+
+// AActor::TraceComponent (SUB_826A7620): a trace against one component's
+// triangles. Returns true on a hit; HitLocation/HitNormal receive the contact.
+void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    uint8_t loc_tmp[16] = {0}, norm_tmp[16] = {0};
+    Property* loc_prop = nullptr;
+    Property* norm_prop = nullptr;
+    uint8_t* loc = vm.get_ref(f, loc_tmp, &loc_prop);
+    uint8_t* norm = vm.get_ref(f, norm_tmp, &norm_prop);
+    Object* component = vm.get_object(f);
+    Vec3 end{};
+    vm.get_struct(f, &end, sizeof end);
+    Vec3 start{};
+    vm.get_struct(f, &start, sizeof start);
+    if (!vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
+    Vec3 extent{};
+    vm.get_struct(f, &extent, sizeof extent);
+    uint8_t info_tmp[64] = {0};
+    Property* info_prop = nullptr;
+    uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
+    const bool complex_collision = vm.get_bool(f);
+    if (!vm.last_parm_given()) (void)complex_collision;
+    vm.finish(f);
+
+    CollisionHit hit;
+    const bool found = trace_geometry(&hit, start, end, extent, component);
+    if (found) {
+        const Vec3 contact{hit.location.x - extent.x * hit.normal.x,
+                           hit.location.y - extent.y * hit.normal.y,
+                           hit.location.z - extent.z * hit.normal.z};
+        if (loc) std::memcpy(loc, &contact, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
+        if (norm) std::memcpy(norm, &hit.normal, std::min<size_t>(12, size_t(norm_prop ? norm_prop->size() : 12)));
+    } else {
+        if (loc) std::memcpy(loc, &end, std::min<size_t>(12, size_t(loc_prop ? loc_prop->size() : 12)));
+        if (norm) std::memset(norm, 0, size_t(norm_prop ? norm_prop->size() : 12));
+    }
+    if (info)
+        for (size_t i = 0; i < size_t(info_prop ? info_prop->size() : 0); ++i) info[i] = 0;
+    if (found) fill_trace_hit(info, info_prop, hit);
+    log_trace_gap(vm, "Engine.Actor.TraceComponent");
+    if (r) put_bool(r, found);
 }
 
 // AActor::MakeNoise (SUB_8258xxxx, native 512): tells the AI hearing system.
@@ -1670,6 +1774,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PrimitiveComponent.SetTranslation", n_SetTranslation),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
+        NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),
+        NATIVE_CASE("Engine.Actor.TraceComponent", n_TraceComponent),
         NATIVE_CASE("Engine.Actor.MakeNoise", n_MakeNoise),
         NATIVE_CASE("Engine.SkeletalMeshComponent.SetParentAnimComponent",
                     n_SetParentAnimComponent),

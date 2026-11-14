@@ -138,3 +138,40 @@ TEST(collision_degenerate_triangle_is_ignored) {
     g.finalize();
     CHECK_EQ(g.triangle_count(), size_t(0));
 }
+
+TEST(collision_component_filter) {
+    CollisionGeometry g;
+    Object a, b, c;
+    g.add_triangle(v(-5, -5, 5), v(5, -5, 5), v(0, 5, 5), &a, &a);
+    g.add_triangle(v(-5, -5, 2), v(5, -5, 2), v(0, 5, 2), &a, &b);
+    g.finalize();
+    const CollisionHit all = g.line_trace(v(0, 0, 10), v(0, 0, -10));
+    CHECK(all.hit);
+    CHECK_NEAR(all.location.z, 5.0, 1e-4);
+    const CollisionHit only_b = g.line_trace(v(0, 0, 10), v(0, 0, -10), v(0, 0, 0), &b);
+    CHECK(only_b.hit);
+    CHECK_NEAR(only_b.location.z, 2.0, 1e-4);
+    CHECK(only_b.component == &b);
+    CHECK(!g.line_trace(v(0, 0, 10), v(0, 0, -10), v(0, 0, 0), &c).hit);
+}
+
+TEST(collision_normal_filter_and_backface_cull) {
+    CollisionGeometry g;
+    // A ceiling wound downward (normal -Z) above a +Z floor.
+    g.add_triangle(v(-5, 5, 5), v(5, 5, 5), v(0, -5, 5));
+    g.add_triangle(v(-5, -5, 0), v(5, -5, 0), v(0, 5, 0));
+    g.finalize();
+    const CollisionHit all = g.line_trace(v(0, 0, 10), v(0, 0, -10));
+    CHECK(all.hit);
+    CHECK_NEAR(all.location.z, 5.0, 1e-4);
+    CHECK(all.normal.z < -0.9f);
+    // A floor query only accepts normals above WalkableFloorZ (0.7).
+    const CollisionHit floor = g.line_trace(v(0, 0, 10), v(0, 0, -10), v(0, 0, 0), nullptr, 0.7f);
+    CHECK(floor.hit);
+    CHECK_NEAR(floor.location.z, 0.0, 1e-4);
+    CHECK(floor.normal.z > 0.9f);
+    // The pawn sweeps cull a surface the move points away from: from below,
+    // the +Z floor is a backface, so a culled upward trace misses it.
+    CHECK(g.line_trace(v(0, 0, -1), v(0, 0, 1)).hit);
+    CHECK(!g.line_trace(v(0, 0, -1), v(0, 0, 1), v(0, 0, 0), nullptr, -2.0f, true).hit);
+}

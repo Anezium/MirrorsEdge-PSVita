@@ -27,6 +27,7 @@ using namespace amrtest;
 namespace {
 
 constexpr uint64_t PARM = CPF_Parm;
+constexpr uint64_t OPT = CPF_Parm | CPF_OptionalParm;
 constexpr uint64_t OUT = CPF_Parm | CPF_OutParm;
 constexpr uint64_t RET = CPF_Parm | CPF_OutParm | CPF_ReturnParm;
 constexpr uint64_t CDO_FLAG = 0x0000000000000200ull;
@@ -224,8 +225,50 @@ struct Synth {
                 {"bUnlockWhenReached", eng.boolp},
                 {"RemoteViewPitch", eng.bytep},
                 {"SpecialMove", eng.bytep},
+                {"Floor", eng.structp, 0, vec},
+                {"Base", eng.objp},
+                {"PhysicsVolume", eng.objp},
+                {"CollisionComponent", eng.compp},
+                {"MaxStepHeight", eng.floatp},
+                {"WalkableFloorZ", eng.floatp},
+                {"EyeHeight", eng.floatp},
             },
-            {{"Tick", {{"DeltaTime", eng.floatp, PARM}}}});
+            {{"Tick", {{"DeltaTime", eng.floatp, PARM}}},
+             {"Landed", {{"HitNormal", eng.structp, PARM, vec}, {"FloorActor", eng.objp, PARM}}},
+             {"HitWall",
+              {{"HitNormal", eng.structp, PARM, vec},
+               {"Wall", eng.objp, PARM},
+               {"WallComp", eng.compp, PARM}}},
+             {"Bump",
+              {{"Other", eng.objp, PARM},
+               {"OtherComp", eng.compp, PARM},
+               {"HitNormal", eng.structp, PARM, vec}}},
+             {"Trace",
+              {{"HitLocation", eng.structp, OUT, vec},
+               {"HitNormal", eng.structp, OUT, vec},
+               {"TraceEnd", eng.structp, PARM, vec},
+               {"TraceStart", eng.structp, OPT, vec},
+               {"bTraceActors", eng.boolp, OPT},
+               {"Extent", eng.structp, OPT, vec},
+               {"HitInfo", eng.structp, OPT | CPF_OutParm, vec},
+               {"ExtraTraceFlags", eng.intp, OPT},
+               {"ReturnValue", eng.objp, RET}}},
+             {"FastTrace",
+              {{"TraceEnd", eng.structp, PARM, vec},
+               {"TraceStart", eng.structp, OPT, vec},
+               {"BoxExtent", eng.structp, OPT, vec},
+               {"bTraceBullet", eng.boolp, OPT},
+               {"ReturnValue", eng.boolp, RET}}},
+             {"TraceComponent",
+              {{"HitLocation", eng.structp, OUT, vec},
+               {"HitNormal", eng.structp, OUT, vec},
+               {"InComponent", eng.compp, PARM},
+               {"TraceEnd", eng.structp, PARM, vec},
+               {"TraceStart", eng.structp, OPT, vec},
+               {"Extent", eng.structp, OPT, vec},
+               {"HitInfo", eng.structp, OPT | CPF_OutParm, vec},
+               {"bComplexCollision", eng.boolp, OPT},
+               {"ReturnValue", eng.boolp, RET}}}});
         pawn = eng.add_class("Pawn", actor, {},
                              {{"SetRemoteViewPitch",
                                {{"NewRemoteViewPitch", eng.intp, PARM}}},
@@ -304,6 +347,39 @@ void n_actor_tick(Vm& vm, Frame& f, Object*, uint8_t*) {
     g_order.push_back("actor_tick");
 }
 
+// Movement events the collision tests observe. The parameter readers consume
+// the buffer in declaration order (HitNormal then the actors), as a script call
+// would read its arguments.
+int g_landed = 0;
+int g_hit_wall = 0;
+int g_bump = 0;
+Vec3 g_landed_normal{};
+Vec3 g_wall_normal{};
+Object* g_landed_actor = nullptr;
+Object* g_wall_actor = nullptr;
+
+void n_landed(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_struct(f, &g_landed_normal, sizeof g_landed_normal);
+    g_landed_actor = vm.get_object(f);
+    vm.finish(f);
+    ++g_landed;
+}
+void n_hit_wall(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_struct(f, &g_wall_normal, sizeof g_wall_normal);
+    g_wall_actor = vm.get_object(f);
+    vm.get_object(f);  // WallComp
+    vm.finish(f);
+    ++g_hit_wall;
+}
+void n_bump(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.get_object(f);  // Other
+    vm.get_object(f);  // OtherComp
+    Vec3 n{};
+    vm.get_struct(f, &n, sizeof n);
+    vm.finish(f);
+    ++g_bump;
+}
+
 struct Fixture {
     Synth s;
     Linker lk;
@@ -323,6 +399,9 @@ struct Fixture {
         world->register_natives();
         register_engine_actor_natives(vm, *world);
         vm.register_native("Engine.Actor.Tick", n_actor_tick);
+        vm.register_native("Engine.Actor.Landed", n_landed);
+        vm.register_native("Engine.Actor.HitWall", n_hit_wall);
+        vm.register_native("Engine.Actor.Bump", n_bump);
         vm.register_native("Engine.PlayerController.InitInputSystem", n_init_input);
         vm.register_native("Engine.PlayerController.SpawnPlayerCamera", n_spawn_camera);
         vm.register_native("Engine.PlayerController.PlayerTick", n_player_tick);
@@ -553,4 +632,293 @@ TEST(pawn_natives_remote_view_and_special_move) {
     std::vector<uint8_t> b3(size_t(std::max(doing->props_size, 16)), 0);
     f.vm.call(pawn, doing, b3.data());
     CHECK(bool_get(doing->return_prop, b3.data() + doing->return_prop->offset));
+}
+
+// ---------------------------------------------------------------------------
+// Pawn physics over synthetic collision geometry: step up, wall slide, fall
+// and Landed, the walkable slope limit and the initial floor placement.
+// ---------------------------------------------------------------------------
+namespace {
+
+void reset_pawn(Object* pawn, const Vec3& loc, uint8_t physics) {
+    put_vec_prop(pawn, "Location", loc);
+    put_vec_prop(pawn, "Velocity", Vec3{0.f, 0.f, 0.f});
+    put_vec_prop(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
+    put_float_prop(pawn, "GroundSpeed", 585.f);
+    put_float_prop(pawn, "AccelRate", 2048.f);
+    put_float_prop(pawn, "MaxStepHeight", 35.f);
+    put_float_prop(pawn, "WalkableFloorZ", 0.7f);
+    put_byte_prop(pawn, "Physics", physics);
+}
+
+}  // namespace
+
+TEST(movement_collision_step_up) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    GeometryCollisionWorld cw;
+    cw.geometry.add_box(Vec3{0.f, 0.f, -10.f}, Vec3{2000.f, 1000.f, 10.f});  // floor top 0
+    cw.geometry.add_box(Vec3{590.f, 0.f, 10.f}, Vec3{500.f, 1000.f, 10.f});  // step top 20
+    cw.geometry.finalize();
+    set_collision_world(&cw);
+    reset_pawn(pawn, Vec3{0.f, 0.f, 78.f}, PHYS_Walking);
+    put_vec_prop(pawn, "Acceleration", Vec3{400.f, 0.f, 0.f});
+    for (int i = 0; i < 10; ++i) tick_pawn(*f.world, pawn, 0.1f);
+    const Vec3 loc = vec_prop(pawn, "Location");
+    CHECK(loc.x > 180.f);
+    CHECK_NEAR(loc.z, 98.f, 1.5f);  // 78 + the 20-unit step
+    CHECK(pawn_movement_info(pawn).on_floor);
+    CHECK_NEAR(pawn_movement_info(pawn).floor_normal.z, 1.f, 1e-3);
+    set_collision_world(nullptr);
+}
+
+TEST(movement_collision_wall_slide) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    GeometryCollisionWorld cw;
+    cw.geometry.add_box(Vec3{0.f, 0.f, -10.f}, Vec3{2000.f, 2000.f, 10.f});  // floor top 0
+    cw.geometry.add_box(Vec3{200.f, 0.f, 100.f}, Vec3{10.f, 2000.f, 100.f}); // wall x 190..210
+    cw.geometry.finalize();
+    set_collision_world(&cw);
+    g_hit_wall = 0;
+    g_wall_normal = Vec3{0.f, 0.f, 0.f};
+    reset_pawn(pawn, Vec3{0.f, 0.f, 78.f}, PHYS_Walking);
+    put_vec_prop(pawn, "Acceleration", Vec3{2048.f, 2048.f, 0.f});
+    for (int i = 0; i < 20; ++i) tick_pawn(*f.world, pawn, 0.1f);
+    const Vec3 loc = vec_prop(pawn, "Location");
+    // Stopped at the wall (its -X face is at 190; the inscribed box's half
+    // width is 34/sqrt(2) = 24.04) and still moving along +Y.
+    CHECK_NEAR(loc.x, 166.f, 2.f);
+    CHECK(loc.y > 300.f);
+    CHECK(g_hit_wall > 0);
+    CHECK(g_wall_normal.x < -0.9f);
+    CHECK(pawn_movement_info(pawn).on_floor);
+    set_collision_world(nullptr);
+}
+
+TEST(movement_collision_fall_and_land) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    GeometryCollisionWorld cw;
+    cw.geometry.add_box(Vec3{0.f, 0.f, -10.f}, Vec3{1000.f, 1000.f, 10.f});  // floor top 0
+    cw.geometry.finalize();
+    set_collision_world(&cw);
+    g_landed = 0;
+    g_landed_normal = Vec3{0.f, 0.f, 0.f};
+    reset_pawn(pawn, Vec3{0.f, 0.f, 500.f}, PHYS_Falling);
+    int ticks = 0;
+    while (byte_prop(pawn, "Physics") == PHYS_Falling && ticks < 100) {
+        tick_pawn(*f.world, pawn, 0.1f);
+        ++ticks;
+    }
+    const Vec3 loc = vec_prop(pawn, "Location");
+    CHECK(ticks > 5 && ticks < 30);
+    CHECK_NEAR(loc.z, 78.f, 0.5f);
+    CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Walking));
+    CHECK_EQ(g_landed, 1);
+    CHECK_NEAR(g_landed_normal.z, 1.f, 1e-3);
+    CHECK_NEAR(vec_prop(pawn, "Velocity").z, 0.f, 1e-3);
+    CHECK(pawn_movement_info(pawn).landings == 1);
+    set_collision_world(nullptr);
+}
+
+TEST(movement_collision_walkable_slope) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    GeometryCollisionWorld cw;
+    // z = 0.577x (30 degrees), normal (-0.5, 0, 0.866): above WalkableFloorZ.
+    cw.geometry.add_triangle(Vec3{0.f, -500.f, 0.f}, Vec3{2000.f, 0.f, 1154.7f},
+                             Vec3{0.f, 500.f, 0.f});
+    cw.geometry.finalize();
+    set_collision_world(&cw);
+    reset_pawn(pawn, Vec3{500.f, 0.f, 500.f}, PHYS_Walking);
+    // The initial placement accepts the walkable slope and puts the box on it.
+    CHECK(place_pawn_on_floor(*f.world, pawn));
+    const Vec3 loc = vec_prop(pawn, "Location");
+    CHECK(loc.z < 500.f);
+    CHECK(loc.z > 280.f);  // the ramp at x=500 is z=288.7
+    CHECK(pawn_movement_info(pawn).on_floor);
+    CHECK(pawn_movement_info(pawn).floor_normal.z > 0.8f);
+    CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Walking));
+    // A small horizontal move up the slope keeps the pawn grounded and raises
+    // its centre with the surface (the floor pass follows the ramp).
+    put_vec_prop(pawn, "Velocity", Vec3{100.f, 0.f, 0.f});
+    put_vec_prop(pawn, "Acceleration", Vec3{100.f, 0.f, 0.f});
+    for (int i = 0; i < 5; ++i) tick_pawn(*f.world, pawn, 0.1f);
+    const Vec3 after = vec_prop(pawn, "Location");
+    CHECK(after.x > loc.x + 20.f);
+    CHECK(after.z > loc.z);
+    CHECK(pawn_movement_info(pawn).on_floor);
+    set_collision_world(nullptr);
+}
+
+TEST(movement_collision_steep_slope_falls) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    GeometryCollisionWorld cw;
+    // z = 2x, normal (-2, 0, 1)/sqrt(5): Z 0.447, below WalkableFloorZ.
+    cw.geometry.add_triangle(Vec3{0.f, -500.f, 0.f}, Vec3{500.f, 0.f, 1000.f},
+                             Vec3{0.f, 500.f, 0.f});
+    cw.geometry.finalize();
+    set_collision_world(&cw);
+    reset_pawn(pawn, Vec3{-50.f, 0.f, 78.f}, PHYS_Walking);
+    put_vec_prop(pawn, "Velocity", Vec3{300.f, 0.f, 0.f});
+    put_vec_prop(pawn, "Acceleration", Vec3{300.f, 0.f, 0.f});
+    for (int i = 0; i < 6; ++i) tick_pawn(*f.world, pawn, 0.1f);
+    const Vec3 loc = vec_prop(pawn, "Location");
+    CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Falling));
+    CHECK(loc.z < 80.f);  // it did not walk up the 63-degree slope
+    CHECK(!pawn_movement_info(pawn).on_floor);
+    set_collision_world(nullptr);
+}
+
+TEST(movement_collision_place_on_floor) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    GeometryCollisionWorld cw;
+    cw.geometry.add_box(Vec3{0.f, 0.f, -10.f}, Vec3{1000.f, 1000.f, 10.f});  // floor top 0
+    cw.geometry.finalize();
+    set_collision_world(&cw);
+    reset_pawn(pawn, Vec3{0.f, 0.f, 96.f}, PHYS_Walking);
+    CHECK(place_pawn_on_floor(*f.world, pawn));
+    CHECK_NEAR(vec_prop(pawn, "Location").z, 78.f, 0.5f);
+    CHECK_NEAR(vec_prop(pawn, "Floor").z, 0.f, 0.5f);
+    CHECK(pawn_movement_info(pawn).on_floor);
+    set_collision_world(nullptr);
+}
+
+TEST(movement_collision_trace_natives) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    Object actor;
+    Object component;
+    GeometryCollisionWorld cw;
+    cw.geometry.add_box(Vec3{0.f, 0.f, -10.f}, Vec3{100.f, 100.f, 10.f}, &actor, &component);
+    cw.geometry.finalize();
+    set_collision_world(&cw);
+
+    auto find = [](Function* fn, const char* n) { return fn->find_prop(names().make(n)); };
+    auto put_vec = [&](Function* fn, uint8_t* p, const char* n, const Vec3& v) {
+        if (Property* pr = find(fn, n))
+            if (pr->pk == PropKind::Struct) std::memcpy(p + pr->offset, &v, 12);
+    };
+    auto put_obj = [&](Function* fn, uint8_t* p, const char* n, Object* o) {
+        if (Property* pr = find(fn, n))
+            if (pr->pk == PropKind::Object || pr->pk == PropKind::Component)
+                std::memcpy(p + pr->offset, &o, sizeof o);
+    };
+    auto put_bool = [&](Function* fn, uint8_t* p, const char* n, bool v) {
+        if (Property* pr = find(fn, n))
+            if (pr->pk == PropKind::Bool) bool_set(pr, p + pr->offset, v);
+    };
+    auto put_int = [&](Function* fn, uint8_t* p, const char* n, int32_t v) {
+        if (Property* pr = find(fn, n))
+            if (pr->pk == PropKind::Int) std::memcpy(p + pr->offset, &v, 4);
+    };
+
+    // Engine.Actor.Trace down onto the box top: hit at z=0, normal +Z, the
+    // box's actor as the return.
+    Vec3 hit_loc{}, hit_norm{};
+    Object* hit_actor = nullptr;
+    CHECK(f.world->event_parms(
+        pawn, "Trace",
+        [&](Function* fn, uint8_t* p) {
+            put_vec(fn, p, "TraceEnd", Vec3{0.f, 0.f, -100.f});
+            put_vec(fn, p, "TraceStart", Vec3{0.f, 0.f, 100.f});
+            put_bool(fn, p, "bTraceActors", true);
+            put_vec(fn, p, "Extent", Vec3{0.f, 0.f, 0.f});
+            put_int(fn, p, "ExtraTraceFlags", 0);
+        },
+        [&](Function* fn, const uint8_t* p) {
+            if (Property* pr = find(fn, "HitLocation")) std::memcpy(&hit_loc, p + pr->offset, 12);
+            if (Property* pr = find(fn, "HitNormal")) std::memcpy(&hit_norm, p + pr->offset, 12);
+            if (Property* pr = find(fn, "ReturnValue"))
+                std::memcpy(&hit_actor, p + pr->offset, sizeof hit_actor);
+        }));
+    CHECK_NEAR(hit_loc.z, 0.f, 0.01f);
+    CHECK_NEAR(hit_norm.z, 1.f, 0.01f);
+    CHECK(hit_actor == &actor);
+
+    // FastTrace: blocked downward, clear upward.
+    bool clear = true;
+    auto fast = [&](const Vec3& start, const Vec3& end) {
+        CHECK(f.world->event_parms(
+            pawn, "FastTrace",
+            [&](Function* fn, uint8_t* p) {
+                put_vec(fn, p, "TraceEnd", end);
+                put_vec(fn, p, "TraceStart", start);
+                put_vec(fn, p, "BoxExtent", Vec3{0.f, 0.f, 0.f});
+                put_bool(fn, p, "bTraceBullet", false);
+            },
+            [&](Function* fn, const uint8_t* p) {
+                if (Property* pr = find(fn, "ReturnValue")) clear = bool_get(pr, p + pr->offset);
+            }));
+        return clear;
+    };
+    CHECK(!fast(Vec3{0.f, 0.f, 100.f}, Vec3{0.f, 0.f, -100.f}));
+    CHECK(fast(Vec3{0.f, 0.f, 100.f}, Vec3{0.f, 0.f, 200.f}));
+
+    // TraceComponent: only the named component's triangles block.
+    bool component_hit = false;
+    Object* other = &actor;  // a component that owns no triangle here
+    CHECK(f.world->event_parms(
+        pawn, "TraceComponent",
+        [&](Function* fn, uint8_t* p) {
+            put_obj(fn, p, "InComponent", &component);
+            put_vec(fn, p, "TraceEnd", Vec3{0.f, 0.f, -100.f});
+            put_vec(fn, p, "TraceStart", Vec3{0.f, 0.f, 100.f});
+            put_vec(fn, p, "Extent", Vec3{0.f, 0.f, 0.f});
+            put_bool(fn, p, "bComplexCollision", false);
+        },
+        [&](Function* fn, const uint8_t* p) {
+            if (Property* pr = find(fn, "ReturnValue"))
+                component_hit = bool_get(pr, p + pr->offset);
+        }));
+    CHECK(component_hit);
+    component_hit = true;
+    CHECK(f.world->event_parms(
+        pawn, "TraceComponent",
+        [&](Function* fn, uint8_t* p) {
+            put_obj(fn, p, "InComponent", other == &actor ? &component : &actor);
+            // A different component: swap to an object with no triangles.
+            put_obj(fn, p, "InComponent", &actor);
+            put_vec(fn, p, "TraceEnd", Vec3{0.f, 0.f, -100.f});
+            put_vec(fn, p, "TraceStart", Vec3{0.f, 0.f, 100.f});
+            put_vec(fn, p, "Extent", Vec3{0.f, 0.f, 0.f});
+            put_bool(fn, p, "bComplexCollision", false);
+        },
+        [&](Function* fn, const uint8_t* p) {
+            if (Property* pr = find(fn, "ReturnValue"))
+                component_hit = bool_get(pr, p + pr->offset);
+        }) == false || component_hit == false);
+    CHECK(!component_hit);
+    set_collision_world(nullptr);
 }
