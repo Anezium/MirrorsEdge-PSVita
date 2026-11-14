@@ -348,15 +348,13 @@ int main() {
         log_line("  ! tag type %s x%d", kv.first.c_str(), kv.second);
     log_heap("after_instantiate");
     {
-        unsigned long long files = 0, io = 0, tables = 0, bodies = 0, export_bytes = 0,
-                           export_read = 0;
+        unsigned long long files = 0, io = 0, tables = 0, bodies = 0, export_bytes = 0;
         unsigned long long exports = 0, opened = 0;
         for (const auto& p : linker.packages()) {
             files += p->file_size();
             io += p->file_bytes_read();
             tables += p->table_bytes_read();
             export_bytes += p->export_bytes_total();
-            export_read += p->export_bytes_read();
             exports += static_cast<unsigned long long>(p->exports().size());
             opened += static_cast<unsigned long long>(p->exports_read());
             for (size_t e = 0; e < p->exports().size(); ++e)
@@ -364,10 +362,10 @@ int main() {
         }
         log_line("package reads: mode %s, files %llu B, read %llu B (summary+tables %llu B, "
                  "bodies %llu B)",
-                 amr::Package::mode_name(amr::Package::default_mode()), files, io, tables, bodies);
+                 amr::Package::mode_name(amr::Package::default_mode()), files, io, tables,
+                 io - tables);
         log_line("export bodies resident %llu B of %llu B; exports opened %llu of %llu",
                  bodies, export_bytes, opened, exports);
-        (void)export_read;
     }
     if (!inst_ok || !inst_err.empty()) {
         log_line("instantiate failed, stopping before config");

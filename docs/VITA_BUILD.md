@@ -83,10 +83,11 @@ export data = the serialised bodies of all exports):
 | Chapter1_L1_Doctor_Ins | 12,036,821 | 11,881,428 | 12,036,821 | 1,308,417 | 5,696,637 |
 | total | 104,508,066 | 96,752,422 | 104,508,066 | 23,851,716 | 15,012,837 |
 
-Stream reads are 7,442,855 B of summary and tables plus 15,443,970 B of bodies,
-of which the parsers reach 15,442,698 B. 86,178 of 86,903 exports are opened;
-the 725 never opened are exports whose class is intrinsic or not linked
-(ShaderCache 5,976,471 B, StaticMesh 4,091,593 B, Level 3,121,832 B,
+Stream reads are 7,442,855 B of summary and tables plus 16,408,861 B of body
+reads, of which 15,443,970 B are kept (the rest is read-ahead and layout-probe
+windows); the parsers reach 15,442,698 B of the kept bodies. 86,178 of 86,903
+exports are opened; the 725 never opened are exports whose class is intrinsic or
+not linked (ShaderCache 5,976,471 B, StaticMesh 4,091,593 B, Level 3,121,832 B,
 LightMapTexture2D 1,510,122 B, ...). The large instance classes are opened but
 their native tails are not read: Texture2D is 38,661,525 B of bodies with a
 345,589 B tag prefix, AnimSequence 16,180,733 B with 965,201 B, SoundNodeWave
