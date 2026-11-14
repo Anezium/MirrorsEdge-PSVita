@@ -108,6 +108,12 @@ if(AMR_VITA)
     SceAudio_stub ScePower_stub m)
   target_link_libraries(amr_vita amr_skin)
   target_link_libraries(amr_vita ScePerf_stub)
+  # vita-elf-create appends its SCE data (module info, exports, relocations)
+  # to the end of segment 0 and fails if it runs into segment 1. The default
+  # script leaves only the gap to the next 64 KiB boundary, which can shrink
+  # to a few bytes as code grows. Reserve a full page before the RW segment;
+  # the VitaSDK linker script reads __sce_headroom (armvita.x:132).
+  target_link_options(amr_vita PRIVATE -Wl,--defsym=__sce_headroom=0x10000)
   # ATTRIBUTE2=12 is the community convention for the extended-memory budget
   # (365 MiB instead of 256 MiB); the SDK headers do not document the field.
   # Written to the cache so CMake 3.16 and newer both pass it to mksfoex.
