@@ -18,9 +18,10 @@ const SceGxmFragmentProgram* fp;
 float matrix[16];
 int draws, lit_draws, unlit_draws;
 bool vertex_reserved, fragment_reserved;
-const SceGxmTexture *samplers[2], *diffuse, *lightmap, *white;
+const SceGxmTexture *samplers[3], *diffuse, *lightmap, *directional, *white;
 unsigned expected_phase;
 float alpha_cutoff;
+float lm_uniform[4], dir_uniform[4];
 }
 extern "C" {
 void sceGxmSetVertexProgram(SceGxmContext*,const SceGxmVertexProgram* p) { vp=p; vertex_reserved=false; }
@@ -35,8 +36,10 @@ int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsig
     } else {
         check(fragment_reserved);
         const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
-        check(lit ? (id==33 || id==34 || id==36) : (id==32 || id==35));
+        check(lit ? (id==33 || id==34 || id==37 || id==36) : (id==32 || id==35));
         if(id==35 || id==36) alpha_cutoff=*data;
+        if(id==34) std::memcpy(lm_uniform,data,sizeof lm_uniform);
+        if(id==37) std::memcpy(dir_uniform,data,sizeof dir_uniform);
     }
     return 0;
 }
@@ -47,6 +50,13 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
     if (lit) {
         check(samplers[0]==(expected_phase==2 ? white : diffuse));
         check(samplers[1]==(expected_phase==1 || expected_phase==2 ? white : lightmap));
+        check(samplers[2]==(expected_phase==1 || expected_phase==2 ? white : directional));
+        const bool audit=expected_phase==1 || expected_phase==2;
+        check(lm_uniform[0]==(audit?1:2) && lm_uniform[3]==1);
+        check(std::fabs(dir_uniform[0]-(audit?1.f/3:1))<1e-6f);
+        check(std::fabs(dir_uniform[1]-(audit?1.f/3:2))<1e-6f);
+        check(std::fabs(dir_uniform[2]-(audit?1.f/3:3))<1e-6f);
+        check(dir_uniform[3]==(audit?0:1));
     }
     ++draws; if(lit) ++lit_draws; else ++unlit_draws; return 0;
 }
@@ -57,7 +67,7 @@ void sceGxmSetCullMode(SceGxmContext*,SceGxmCullMode) {}
 void sceGxmSetTwoSidedEnable(SceGxmContext*,SceGxmTwoSidedMode) {}
 void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc) {}
 void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode) {}
-int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { check(unit<2); samplers[unit]=t; return 0; }
+int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { check(unit<3); samplers[unit]=t; return 0; }
 int sceGxmSetVertexStream(SceGxmContext*,unsigned,const void*) { return 0; }
 int sceGxmDisplayQueueAddEntry(SceGxmSyncObject*,SceGxmSyncObject*,const void*) { return 0; }
 int sceGxmDisplayQueueFinish() { return 0; }
@@ -87,6 +97,7 @@ int main() {
     r.fragment_blend_=token<SceGxmFragmentProgram>(22); r.fragment_lit_blend_=token<SceGxmFragmentProgram>(23);
     r.wvp_param_=token<SceGxmProgramParameter>(30); r.lit_wvp_param_=token<SceGxmProgramParameter>(31);
     r.tint_param_=token<SceGxmProgramParameter>(32); r.lit_tint_param_=token<SceGxmProgramParameter>(33); r.lm_tint_param_=token<SceGxmProgramParameter>(34);
+    r.dir_tint_param_=token<SceGxmProgramParameter>(37);
     r.alpha_param_=token<SceGxmProgramParameter>(35); r.lit_alpha_param_=token<SceGxmProgramParameter>(36);
     uint16_t indices[6]{}; SceneVertex vertices[3]{};
     r.vertex_base_=vertices; r.index_base_=indices;
@@ -94,10 +105,13 @@ int main() {
     r.scene_draws_={d,d}; r.scene_draws_[1].material_index=1;
     r.scene_materials_.resize(2); r.scene_materials_[1].flags=kMaterialTranslucent;
     r.draw_centroid_.resize(6);
-    r.texture_unit_=0; r.lm_texture_unit_=1;
-    r.textures_.resize(2); r.material_texture_={0,0}; r.lightmap_texture_={1}; r.scene_lightmaps_.resize(1);
+    r.texture_unit_=0; r.lm_texture_unit_=1; r.dir_texture_unit_=2;
+    r.textures_.resize(3); r.directional_texture_={2}; r.material_texture_={0,0}; r.lightmap_texture_={1}; r.scene_lightmaps_.resize(1);
+    r.textures_[0].srgb=true;
+    r.scene_lightmaps_[0].color_scale[0]=2;
+    for(int k=0;k<3;++k)r.scene_lightmaps_[0].directional_scale[k]=3.f*(k+1);
     r.scene_draws_[0].lightmap_index=r.scene_draws_[1].lightmap_index=0;
-    diffuse=&r.textures_[0].gxm; lightmap=&r.textures_[1].gxm; white=&r.white_texture_;
+    directional=&r.textures_[2].gxm; diffuse=&r.textures_[0].gxm; lightmap=&r.textures_[1].gxm; white=&r.white_texture_;
     r.character_vertex_base_=vertices; r.character_index_base_=indices; r.character_visible_=true;
     AliceSection section; section.index_count=3; section.material=0;
     r.character_sections_={section}; r.character_materials_.resize(1);
@@ -120,8 +134,8 @@ int main() {
     }
     const float tint[4]={1,1,1,1};
     sceGxmSetFragmentProgram(r.context_,r.fragment_lit_opaque_);
-    r.set_fragment_tints(tint,tint,false); check(alpha_cutoff<0 && !(0.f<alpha_cutoff));
-    r.set_fragment_tints(tint,tint,true); check(alpha_cutoff==.5f && .25f<alpha_cutoff);
+    r.set_fragment_tints(tint,tint,tint,false); check(alpha_cutoff<0 && !(0.f<alpha_cutoff));
+    r.set_fragment_tints(tint,tint,tint,true); check(alpha_cutoff==.5f && .25f<alpha_cutoff);
     sceGxmSetFragmentProgram(r.context_,r.fragment_opaque_);
     r.set_fragment_tint(tint,false); check(alpha_cutoff<0);
     r.set_fragment_tint(tint,true); check(alpha_cutoff==.5f);

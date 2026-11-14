@@ -26,6 +26,7 @@
 #include "core/linker.h"
 #include "core/material.h"
 #include "core/mesh.h"
+#include "vita/lightmap_math.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/scene_binding.h"
@@ -52,6 +53,7 @@ struct Options {
     int height = 360;
     bool obj = true;
     bool render = true;
+    bool lighting_before = false; // reproduce the pre-BN Vita shader, not old preview shading
     // Optional extra view: the camera of a hardware capture, in world units
     // and degrees, so a host preview can be compared with a console frame.
     bool camera = false;
@@ -871,6 +873,7 @@ bool export_obj(const Scene& scene, const std::string& dir, const std::string& t
 struct Image {
     int w = 0;
     int h = 0;
+    bool srgb = false;
     std::vector<uint8_t> rgba;
 };
 
@@ -882,6 +885,7 @@ bool load_image(const std::string& tex_dir, const std::string& name, Image* out)
     if (tex.mips.empty()) return false;
     std::vector<uint8_t> rgba;
     if (!decode_texture_mip(tex.mips[0], tex.format, &rgba, &err)) return false;
+    out->srgb = tex.srgb;
     out->w = tex.mips[0].width;
     out->h = tex.mips[0].height;
     out->rgba = std::move(rgba);
@@ -892,7 +896,7 @@ struct Camera {
     Vec3 eye, fwd, right, up;
     float focal = 320.0f;
     int width = 640, height = 360;
-    float near = 8.0f;
+    float near = 16.0f; // same near plane as the Vita camera
 };
 
 struct ClipV {
@@ -913,8 +917,27 @@ ClipV lerp(const ClipV& a, const ClipV& b, float t) {
     return r;
 }
 
+void sample_image(const std::vector<Image>& images, int texture, float u, float v, float out[4], bool linear) {
+    if (texture < 0 || size_t(texture) >= images.size() || images[size_t(texture)].rgba.empty()) {
+        out[0] = out[1] = out[2] = out[3] = 1;
+        return;
+    }
+    const Image& img = images[size_t(texture)];
+    auto texel = [&](int x, int y, int k) {
+        x = (x % img.w + img.w) % img.w; y = (y % img.h + img.h) % img.h;
+        return float(img.rgba[(size_t(y)*img.w+x)*4+k])/255;
+    };
+    const float x = (u-std::floor(u))*img.w, y = (v-std::floor(v))*img.h;
+    const int ix = int(std::floor(x-.5f)), iy = int(std::floor(y-.5f));
+    const float fx = x-.5f-ix, fy = y-.5f-iy;
+    for (int k=0;k<4;++k)
+        out[k] = linear ? (1-fy)*((1-fx)*texel(ix,iy,k)+fx*texel(ix+1,iy,k)) +
+                                  fy*((1-fx)*texel(ix,iy+1,k)+fx*texel(ix+1,iy+1,k))
+                        : texel(int(x),int(y),k);
+}
+
 void render_view(const Scene& scene, const std::vector<Image>& images, const Camera& cam,
-                 const std::string& path, bool cut_ceiling = false) {
+                 const std::string& path, bool cut_ceiling = false, bool lighting_before = false) {
     const int w = cam.width, h = cam.height;
     std::vector<uint8_t> color(size_t(w) * size_t(h) * 4);
     std::vector<float> depth(size_t(w) * size_t(h), 1e30f);
@@ -927,28 +950,6 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
             p[0] = r; p[1] = g; p[2] = b; p[3] = 255;
         }
     }
-    const Vec3 light = normalize(v3(-0.35f, -0.55f, 0.75f));
-    auto sample = [&](int texture, float u, float v, uint8_t out[4]) {
-        if (texture < 0 || size_t(texture) >= images.size()) {
-            out[0] = out[1] = out[2] = 25;
-            out[3] = 255;
-            return;
-        }
-        const Image& img = images[size_t(texture)];
-        if (img.w <= 0 || img.h <= 0 || img.rgba.empty()) {
-            out[0] = out[1] = out[2] = 25;
-            out[3] = 255;
-            return;
-        }
-        float fu = u - std::floor(u);
-        float fv = v - std::floor(v);
-        int x = int(fu * float(img.w));
-        int y = int(fv * float(img.h));
-        x = std::max(0, std::min(img.w - 1, x));
-        y = std::max(0, std::min(img.h - 1, y));
-        const uint8_t* p = &img.rgba[(size_t(y) * size_t(img.w) + size_t(x)) * 4];
-        out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = p[3];
-    };
     auto project = [&](const ClipV& c, float* sx, float* sy, float* iw) {
         *sx = float(w) * 0.5f + (c.vy / c.vx) * cam.focal;
         *sy = float(h) * 0.5f - (c.vz / c.vx) * cam.focal;
@@ -966,12 +967,16 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
             for (size_t t = 0; t < scene.textures.size(); ++t)
                 if (scene.textures[t] == m.texture) texture = int(t);
         }
-        int lightmap_texture = -1;
+        int lightmap_texture = -1, direction_texture = -1;
+        float dir_scale[3] = {1,1,1};
         float lm_tint[3] = {1, 1, 1};
         if (draw.lightmap >= 0 && size_t(draw.lightmap) < scene.lightmaps.size()) {
             const SceneLightmap& lm = scene.lightmaps[size_t(draw.lightmap)];
             for (size_t t = 0; t < scene.textures.size(); ++t)
                 if (scene.textures[t] == lm.texture) lightmap_texture = int(t);
+            for (size_t t = 0; t < scene.textures.size(); ++t)
+                if (scene.textures[t] == lm.directional_texture) direction_texture = int(t);
+            for (int k=0;k<3;++k) dir_scale[k] = lm.directional_scale[k];
             // UV2 is already baked per component; no table transform here.
             for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k];
         }
@@ -988,10 +993,10 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                 cv[k].vx = dot(rel, cam.fwd);
                 cv[k].vy = dot(rel, cam.right);
                 cv[k].vz = dot(rel, cam.up);
-                cv[k].u = scene.vertices[vi[k]].u;
-                cv[k].v = scene.vertices[vi[k]].v;
-                cv[k].u2 = scene.vertices[vi[k]].u2;
-                cv[k].v2 = scene.vertices[vi[k]].v2;
+                cv[k].u = half_to_float(float_to_half(scene.vertices[vi[k]].u));
+                cv[k].v = half_to_float(float_to_half(scene.vertices[vi[k]].v));
+                cv[k].u2 = half_to_float(float_to_half(scene.vertices[vi[k]].u2));
+                cv[k].v2 = half_to_float(float_to_half(scene.vertices[vi[k]].v2));
             }
             if (!ok) continue;
             // Clip against the near plane in view space.
@@ -1015,8 +1020,6 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                 const float midz = (scene.bmin.z + scene.bmax.z) * 0.5f;
                 if (std::fabs(face.z) > 0.7f && avgz > midz) continue;
             }
-            const float ndotl = std::fabs(dot(face, light));
-            const float shade = 0.46f + 0.54f * ndotl;
             for (int tri = 1; tri + 1 < n; ++tri) {
                 const ClipV* v[3] = {&poly[0], &poly[tri], &poly[tri + 1]};
                 float sx[3], sy[3], iw[3];
@@ -1043,31 +1046,31 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                                          w2 * v[2]->u * iw[2]) / invw;
                         const float vv = (w0 * v[0]->v * iw[0] + w1 * v[1]->v * iw[1] +
                                           w2 * v[2]->v * iw[2]) / invw;
-                        uint8_t tex[4];
-                        sample(texture, u, vv, tex);
-                        if (masked && tex[3] < 128) continue;
+                        float tex[4];
+                        sample_image(images, texture, u, vv, tex, true);
+                        if (masked && tex[3] < .5f) continue;
+                        if (texture < 0) tex[0] = tex[1] = tex[2] = .1f;
+                        if (!lighting_before && texture >= 0 && images[size_t(texture)].srgb)
+                            for (int k=0;k<3;++k) tex[k] = vita::xbox_gamma_to_linear(tex[k]);
                         float lm_rgb[3] = {1.0f, 1.0f, 1.0f};
                         if (lightmap_texture >= 0) {
                             const float lu = (w0 * v[0]->u2 * iw[0] + w1 * v[1]->u2 * iw[1] +
                                               w2 * v[2]->u2 * iw[2]) / invw;
                             const float lv = (w0 * v[0]->v2 * iw[0] + w1 * v[1]->v2 * iw[1] +
                                               w2 * v[2]->v2 * iw[2]) / invw;
-                            uint8_t lmt[4];
-                            sample(lightmap_texture, lu, lv, lmt);
-                            for (int k = 0; k < 3; ++k) {
-                                // The cooked NormalizedAverageColor is a
-                                // normalized colour; UE3 applies it with a
-                                // small ambient floor so shadowed texels keep
-                                // the material's detail.
-                                float e = float(lmt[k]) / 255.0f * lm_tint[k] * 2.0f + 0.06f;
-                                lm_rgb[k] = std::min(1.0f, e);
-                            }
+                            float lmt[4], direction[4];
+                            sample_image(images, lightmap_texture, lu, lv, lmt, !lighting_before);
+                            sample_image(images, direction_texture, lu, lv, direction, true);
+                            const float intensity = direction_texture >= 0 ?
+                                vita::flat_directional_light(direction, dir_scale) : 1;
+                            for (int k=0;k<3;++k)
+                                lm_rgb[k] = lighting_before ? std::max(.12f, lmt[k]*lm_tint[k]*2) :
+                                                             lmt[k]*lm_tint[k]*intensity;
                         }
-                        const float fog = std::min(0.72f, std::max(0.0f, (z - 2500.0f) / 26000.0f));
-                        auto shade_byte = [&](uint8_t c, int channel) {
-                            float f = float(c) * shade * lm_rgb[channel];
-                            f = f * (1.0f - fog) + 34.0f * fog;
-                            return uint8_t(std::max(0.0f, std::min(255.0f, f)));
+                        auto shade_byte = [&](float c, int channel) {
+                            float f = c * lm_rgb[channel];
+                            if (!lighting_before) f = vita::xbox_linear_to_gamma(f);
+                            return uint8_t(std::clamp(f*255, 0.0f, 255.0f));
                         };
                         uint8_t* px4 = &color[(size_t(y) * size_t(w) + size_t(x)) * 4];
                         const uint8_t r = shade_byte(tex[0], 0), g = shade_byte(tex[1], 1),
@@ -1122,6 +1125,7 @@ int main(int argc, char** argv) {
         else if (a == "--width") opt.width = std::stoi(next());
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-obj") opt.obj = false;
+        else if (a == "--lighting-before") opt.lighting_before = true;
         else if (a == "--no-render") opt.render = false;
         else if (a == "--level") opt.levels.push_back(next());
         else if (a == "--scene-name") opt.scene_name = next();
@@ -1245,10 +1249,12 @@ int main(int argc, char** argv) {
                 component_lightmaps.emplace(component, bind);
                 std::string key = color_name;
                 key += "|" + dir_name;
-                for (int k = 0; k < 3; ++k) key += "|" + std::to_string(bind.color_scale[k]);
+                key.append(reinterpret_cast<const char*>(bind.color_scale), sizeof bind.color_scale);
+                if (!opt.lighting_before)
+                    key.append(reinterpret_cast<const char*>(bind.directional_scale), sizeof bind.directional_scale);
                 // The UV transform is baked into the scene vertices, so two
                 // components can share one table entry (and one draw) when
-                // their texture and colour scale agree.
+                // both textures and both scale vectors agree.
                 auto it = scene.lightmap_keys.find(key);
                 if (it != scene.lightmap_keys.end()) {
                     id = it->second;
@@ -1609,7 +1615,7 @@ int main(int argc, char** argv) {
                         std::tan(opt.cam_hfov * 3.14159265358979f / 360.0f);
             std::printf("camera textures: %d/%zu loaded\n", camera_loaded, scene.textures.size());
             std::filesystem::create_directories(opt.preview, ec);
-            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png");
+            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png", false, opt.lighting_before);
             std::printf("view %s/%s.png\n", opt.preview.c_str(), opt.cam_name.c_str());
         }
         Object* player_start = nullptr;
@@ -1642,7 +1648,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png");
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before);
                 std::printf("view %s\n", (opt.preview + "/" + name + ".png").c_str());
             };
             if (opt.views >= 1) make_view(rot.yaw, "playerstart_0");
@@ -1659,7 +1665,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png");
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before);
                 std::printf("view %s/%s.png\n", opt.preview.c_str(), name.c_str());
             };
             if (opt.views >= 5) make_center_view(32768, "hallway_center");
@@ -1675,7 +1681,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.75f;
-                render_view(scene, images, cam, opt.preview + "/overhead.png", true);
+                render_view(scene, images, cam, opt.preview + "/overhead.png", true, opt.lighting_before);
                 std::printf("view %s/overhead.png\n", opt.preview.c_str());
             }
         } else {

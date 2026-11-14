@@ -169,8 +169,8 @@ texture folder and adds it to the scene's texture table.
 `_25` and `_100`. The suffix is the lightmap page. Their pixels are the cooked
 directional lightmap: `NormalizedAverageColor` is the normalized light colour
 (warm where lit, blue where shadowed) and `DirectionalMaxComponent` stores the
-three directionality values (decoded as `rgb * 2 - 1`; average length 1.07 for
-`_25`). `amr_textures` already converts all six to `.vtex`.
+three unsigned per-basis maximum-component coefficients. BN uses both scale
+vectors and flat tangent-normal RNM weights; see [LIGHTING.md](LIGHTING.md). `amr_textures` already converts all six to `.vtex`.
 
 A `StaticMeshComponent` carries the binding in its cooked native tail:
 `LODData[0]` has two empty object arrays (shadow maps and shadow vertex
@@ -182,20 +182,18 @@ decodes it. Of the 249 placed components, 242 bind a lightmap pair; the other
 seven have no cooked lightmap (the three collection components whose native tail
 uses a different layout are counted here).
 
-The engine's vertex factory transforms the mesh's second UV set as
-`lightmap_uv = uv2 * CoordinateScale + CoordinateBias` and samples the
-NormalizedAverageColor channel; the scale vector is applied to the sample. This
-is the public UE3 directional-lightmap contract (the two textures and their
-ScaleVectors are what the cooked `FLightMap2D` stores; UE Viewer and UDK
-material documentation describe the same). The Vita pass bakes the affine
-transform into the scene vertex's second UV and multiplies the diffuse sample by
-`lightmap.rgb * ScaleVector * exposure`, with a small ambient floor. The
-`DirectionalMaxComponent` texture and its scale vector are carried in the scene
-lightmap table for a later normal-modulated pass; the current pass does not read
-the normal, because the renderer has an unlit vertex stream.
+The second UV is transformed as `uv2 * CoordinateScale + CoordinateBias`
+per component, once, at conversion. The current lit pass bilinearly samples
+both coefficient textures, applies both scale vectors, and uses squared RNM
+weights for a flat tangent normal. Batch identity includes the directional
+scale vector: 77 table entries and 150 draws in Chapter1_L1, with the same
+106,318 vertices and 108,887 triangles. Xbox PWL transfer replaces the old
+encoded-space multiply; the arbitrary 2x exposure and ambient floor are gone.
+[LIGHTING.md](LIGHTING.md) gives sources, cost and the remaining normal-map,
+SH, BSP and final tone/LUT limitations. Rebuild both VSC and shader/binary.
 
-The BSP (`Model_17`) remains unlit in this pass: its 68 surfaces store a
-lightmap page index and world-space lightmap vectors but not the per-surface
+The BSP (`Model_17`) remains unlit in this pass: its 68 surfaces store
+world-space lightmap vectors but not a recovered per-surface
 atlas rectangle the cooked renderer would have; the six surfaces per room are
 still drawn with the diffuse texture. The static meshes are the lit surfaces in
 the hallway (98% of the placed sections).

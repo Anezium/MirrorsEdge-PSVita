@@ -92,6 +92,7 @@ private:
         int width = 0;
         int height = 0;
         uint32_t bytes = 0;
+        bool srgb = false;
     };
     struct CharacterPart {
         AliceDrawVertex* vertices = nullptr;
@@ -120,7 +121,7 @@ private:
     void set_ui_wvp();
     void set_vertex_matrix(const float m[16], bool lit = false);
     void set_fragment_tint(const float c[4], bool masked = true);
-    void set_fragment_tints(const float c[4], const float lm[4], bool masked);
+    void set_fragment_tints(const float c[4], const float lm[4], const float direction[4], bool masked);
     void log_gxm(int rc, const char* what, LogFn log);
 
     int width_ = 0;
@@ -175,12 +176,14 @@ private:
     const SceGxmProgramParameter* tint_param_ = nullptr;
     const SceGxmProgramParameter* lit_tint_param_ = nullptr;
     const SceGxmProgramParameter* lm_tint_param_ = nullptr;
+    const SceGxmProgramParameter* dir_tint_param_ = nullptr;
     const SceGxmProgramParameter* alpha_param_ = nullptr;
     const SceGxmProgramParameter* lit_alpha_param_ = nullptr;
     const SceGxmProgramParameter* texture_param_ = nullptr;
     const SceGxmProgramParameter* lm_texture_param_ = nullptr;
     unsigned int texture_unit_ = 0;
     unsigned int lm_texture_unit_ = 1;
+    unsigned int dir_texture_unit_ = 2;
 
     MemBlock vertex_mem_;
     MemBlock index_mem_;
@@ -195,6 +198,7 @@ private:
     std::vector<SceneDraw> scene_draws_;
     std::vector<SceneMaterial> scene_materials_;
     std::vector<SceneLightmap> scene_lightmaps_;
+    std::vector<int> directional_texture_;
     std::vector<int> lightmap_texture_;  // lightmap -> texture slot, -1 none
     std::vector<float> draw_centroid_;   // 3 floats per draw, for blending order
     SceGxmTexture white_texture_{};

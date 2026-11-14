@@ -89,12 +89,14 @@ pass, used by the clear quad, the debug overlay and Alice. `shaders/tex_lit_v.cg
 and `tex_lit_f.cg` are the level pass: the vertex program takes `aPosition`
 (F32x3), `aTexcoord` (F16x2), `aLightmap` (F16x2, the baked atlas UV) and a
 `wvp` F32x4x4, and writes the two UV sets. The fragment program samples the
-diffuse texture and the cooked lightmap (`texLm`, the FLightMap2D
-NormalizedAverageColor channel), multiplies the diffuse by
-`lightmap.rgb * uLmTint.rgb` with a 0.12 ambient floor, and applies the 0.5
-alpha test. `uLmTint` is the cooked ScaleVector times 2.0 exposure. An unlit
-draw binds the 8x8 white texel at the second sampler (factor 1). There is still
-no fog and no dynamic light. `tex_vc_v.cg` is the optional vertex-colour
+diffuse texture and both cooked lightmap coefficient atlases (`texLm` and
+`texDir`) bilinearly at the baked UV2. Both cooked scale vectors are applied;
+the flat tangent-normal RNM basis has squared weights 1/3 each. Xbox PWL
+transfer is explicit in the lit fragment; the surface remains GAMMA_NONE.
+The earlier 2x exposure and 0.12 shadow floor are removed. Neutral white
+coefficient textures serve unbound draws. See [LIGHTING.md](LIGHTING.md) for
+sources, extra cost and unimplemented BSP/SH/normal-map/final post-process work.
+`tex_vc_v.cg` is the optional vertex-colour
 variant; the converted level has no colour stream, so it is registered but not
 drawn.
 

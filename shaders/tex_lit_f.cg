@@ -1,23 +1,42 @@
-// Fragment program: diffuse texture times the cooked lightmap colour. The
-// lightmap texture is the game's NormalizedAverageColor FLightMap2D channel
-// sampled at the baked atlas UV; uLmTint carries the cooked ScaleVector (and
-// the renderer's exposure). An unlit draw binds the white texel and gets
-// lightmap 1. Alpha test at 0.5 for the masked materials.
+// Two-texture UE3 directional lightmap, flat tangent normal (0,0,1).
+// RNM squared weights are (1/3,1/3,1/3); no signed direction decode.
+// uLmTint.rgb = cooked colour scale, .w = diffuse SRGB flag.
+// uDirTint.rgb = cooked directional scale / 3, .w = transfer enabled.
+// Unbound draws use white at both atlas samplers and neutral scales.
+// Xbox PWL transfer constants: docs/LIGHTING.md (not a tone mapper).
+float3 decodeXbox(float3 x) {
+    x = saturate(x);
+    float3 a = step(64.0/255.0, x), b = step(96.0/255.0, x), d = step(192.0/255.0, x);
+    float3 slope = 1.0 + a + 2.0*b + 4.0*d;
+    float3 v = x * (255.0*slope) - 64.0*a - 192.0*b - 768.0*d;
+    return (v + floor(v * (slope/1024.0))) / 1023.0;
+}
+float3 encodeXbox(float3 x) {
+    x = saturate(x);
+    float3 a = step(64.0/1023.0, x), b = step(128.0/1023.0, x), d = step(512.0/1023.0, x);
+    float3 slope = 1023.0 * (1.0 - .5*a - .25*b - .125*d);
+    return (floor(x * slope) + 32.0*a + 32.0*b + 64.0*d) / 255.0;
+}
 float4 main(float2 vTexcoord : TEXCOORD0,
             float2 vLightmap : TEXCOORD1,
             float4 vColor : COLOR0,
             uniform sampler2D tex,
             uniform sampler2D texLm,
+            uniform sampler2D texDir,
             uniform float4 uTint,
             uniform float4 uLmTint,
+            uniform float4 uDirTint,
             uniform float uAlphaCutoff)
 {
-    float4 c = tex2D(tex, vTexcoord) * uTint * vColor;
-    float3 lm = tex2D(texLm, vLightmap).rgb * uLmTint.rgb;
-    // The cooked NormalizedAverageColor reaches zero in deep shadow; keep the
-    // material's texture readable there, as the game's ambient term does.
-    lm = max(lm, float3(0.12f, 0.12f, 0.12f));
-    c.rgb *= lm;
-    if (c.a < uAlphaCutoff) discard;
+    float4 c = tex2D(tex, vTexcoord);
+    if (c.a * uTint.a * vColor.a < uAlphaCutoff) discard;
+    if (uLmTint.w > 0.0 && uDirTint.w > 0.0)
+        c.rgb = decodeXbox(c.rgb);
+    c *= uTint * vColor;
+    float3 color = tex2D(texLm, vLightmap).rgb * uLmTint.rgb;
+    float intensity = dot(tex2D(texDir, vLightmap).rgb, uDirTint.rgb);
+    c.rgb *= color * intensity;
+    if (uDirTint.w > 0.0)
+        c.rgb = encodeXbox(c.rgb);
     return c;
 }

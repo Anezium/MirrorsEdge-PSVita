@@ -10,12 +10,14 @@ Two Cg program pairs draw the level:
 | `tex_f.cg` | fragment | `vTexcoord`, `vColor`, `tex` (sampler2D), `uTint` (F32x4), alpha test at 0.5 |
 | `tex_lit_f.cg` | fragment | the same plus `vLightmap`, `texLm` (sampler2D) and `uLmTint` (F32x4) |
 
-The lit pair samples the diffuse texture and the cooked lightmap atlas in one
-draw: `c = diffuse * uTint; c.rgb *= lightmap.rgb * uLmTint.rgb`. An unlit draw
-(the BSP and the additive light shafts) binds the white texel at the second
-sampler, so the factor is 1. `uLmTint` carries the cooked `FLightMap2D`
-ScaleVector times the renderer's exposure. The alpha test is inside the
-fragment program, so masked materials cut out in both program variants.
+The lit pair samples diffuse plus both coefficient atlases in one draw.
+`uLmTint.rgb` holds the colour scale; `.w` is the diffuse SRGB flag.
+`uDirTint.rgb` holds the directional scale times the flat-normal squared
+RNM weights (1/3 each); `.w` enables transfer (disabled for audit controls).
+`texDir` is the third sampler. Both atlases are bilinear linear UNORM.
+The arbitrary 2x exposure and shadow floor are gone; see
+[LIGHTING.md](../docs/LIGHTING.md) for the Xbox PWL transfer constants,
+provenance, reconstruction, compile cost and remaining fidelity limits.
 
 ## The GXP files
 
@@ -69,3 +71,11 @@ it must not punch holes in those draws. Both fragment GXP files were regenerated
 with the existing firmware compiler in a private emulator copy; new sizes are
 456 (`tex_f`) and 568 (`tex_lit_f`) bytes. Deploy both together with the binary;
 a stale shader now fails parameter validation instead of silently running.
+
+## BN directional shader
+
+`tex_lit_f.gxp` is now 1296 bytes, regenerated with the same SDK3.0.0/shacc
+r13225 compiler in a private emulator (host only). The new texDir/uDirTint
+parameters are required at load, so the old 568-byte image fails validation.
+Deploy it with the executable and regenerate the VSC to preserve all 77
+cooked directional scale states. Other GXP images are unchanged.

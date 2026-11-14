@@ -44,10 +44,10 @@ enum : uint32_t {
     kMaterialModulate = 16,
 };
 
-// One cooked FLightMap2D binding. The renderer multiplies the diffuse pass by
-// the colour texture sampled at `uv_lm * uv_scale + uv_bias`, scaled by
-// color_scale (the game's ScaleVector). The directional texture is carried for
-// the documentation and a later normal-modulated pass; it is not sampled yet.
+// One cooked FLightMap2D binding. UV2 is already transformed per component;
+// the table UV scale/bias are retained metadata, never applied twice. The
+// renderer bilinearly samples both coefficient textures and applies both scale
+// vectors (flat tangent-normal basis weights); see docs/LIGHTING.md.
 struct SceneLightmap {
     int32_t texture_index = -1;              // NormalizedAverageColor .vtex
     int32_t directional_texture_index = -1;  // DirectionalMaxComponent .vtex

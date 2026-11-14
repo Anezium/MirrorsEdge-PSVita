@@ -109,10 +109,9 @@ TEST(scene_lightmap_cooked_components_end_to_end) {
     CHECK(vita::load_scene_file(baseline_env,&baseline,&error));
     CHECK_EQ(converted.vertices.size(),baseline.vertices.size());
     CHECK_EQ(converted.indices.size(),baseline.indices.size());
-    CHECK_EQ(converted.draws.size(),baseline.draws.size());
-    CHECK_EQ(converted.materials.size(),baseline.materials.size());
-    CHECK_EQ(converted.lightmaps.size(),baseline.lightmaps.size());
-    CHECK(converted.indices==baseline.indices); CHECK(converted.textures==baseline.textures);
+    // Directional scales split the former colour-only batches. Compare the
+    // geometry canonically below, rather than requiring obsolete draw order.
+    CHECK(converted.textures==baseline.textures);
     Linker lk;
     for(const char* n:kBasePackages) {auto p=Package::load_file(dir+"/"+n+".upk",&error);CHECK(p);if(!p)return;lk.add_package(std::move(p));}
     for(const char* n:{"Chapter1_L1_P","Chapter1_L1_Doctor_Ins"}) {
@@ -134,29 +133,72 @@ TEST(scene_lightmap_cooked_components_end_to_end) {
             uv_scale[n]={mi.uv_scale[0],mi.uv_scale[1]};
         }
     }
-    for(size_t i=0;i<std::min(converted.draws.size(),baseline.draws.size());++i) {
-        const auto&a=converted.draws[i];const auto&b=baseline.draws[i];
-        CHECK(a.binding_index==b.binding_index && a.first_index==b.first_index &&
-            a.index_count==b.index_count && a.first_vertex==b.first_vertex &&
-            a.vertex_count==b.vertex_count && a.material_index==b.material_index &&
-            a.flags==b.flags && a.lightmap_index==b.lightmap_index);
-        float su=1,sv=1;
-        if(a.material_index>=0&&size_t(a.material_index)<converted.materials.size()) {
-            auto it=uv_scale.find(converted.materials[size_t(a.material_index)].name);
-            if(it!=uv_scale.end()){su=it->second[0];sv=it->second[1];}
+    auto vertices_by_material = [&](const vita::SceneData& scene, bool scale_uv) {
+        std::map<std::string,std::vector<vita::SceneVertex>> result;
+        for (const auto& d:scene.draws) {
+            const auto& m=scene.materials.at(size_t(d.material_index));
+            const auto scale=uv_scale.at(m.name);
+            const std::string key=m.name+"|"+std::to_string(m.flags)+"|"+
+                std::to_string(d.flags)+"|"+std::to_string(d.binding_index);
+            auto& v=result[key];
+            for (uint32_t k=0;k<d.vertex_count;++k) {
+                auto x=scene.vertices.at(size_t(d.first_vertex)+k);
+                if (scale_uv) {x.u=float_to_half(half_to_float(x.u)*scale[0]);
+                               x.v=float_to_half(half_to_float(x.v)*scale[1]);}
+                v.push_back(x);
+            }
         }
-        for(uint32_t k=0;k<a.vertex_count;++k) {
-            const size_t vi=size_t(a.first_vertex)+k;
-            if(vi>=converted.vertices.size()||vi>=baseline.vertices.size())break;
-            const auto&va=converted.vertices[vi];const auto&vb=baseline.vertices[vi];
-            CHECK(std::memcmp(&va,&vb,12)==0);         // position unchanged
-            CHECK(std::memcmp(&va.nx,&vb.nx,4)==0);    // normal bytes unchanged
-            const double eu=double(half_to_float(vb.u))*double(su);
-            const double ev=double(half_to_float(vb.v))*double(sv);
-            CHECK_NEAR(double(half_to_float(va.u)),eu,1e-3+3e-3*std::fabs(eu));
-            CHECK_NEAR(double(half_to_float(va.v)),ev,1e-3+3e-3*std::fabs(ev));
+        for(auto& group:result) std::sort(group.second.begin(),group.second.end(),[](const auto& a,const auto& b) {
+            int c=std::memcmp(&a,&b,12); if(c)return c<0;
+            c=std::memcmp(&a.nx,&b.nx,4);if(c)return c<0;
+            if(a.u!=b.u)return half_to_float(a.u)<half_to_float(b.u);
+            return half_to_float(a.v)<half_to_float(b.v);
+        });
+        return result;
+    };
+    auto actual=vertices_by_material(converted,false),expected=vertices_by_material(baseline,true);
+    CHECK_EQ(actual.size(),expected.size());
+    for(const auto& group:expected) {
+        CHECK(actual.count(group.first));if(!actual.count(group.first))continue;
+        const auto& a=actual.at(group.first);const auto& b=group.second;
+        CHECK_EQ(a.size(),b.size());
+        for(size_t k=0;k<std::min(a.size(),b.size());++k) {
+            CHECK(std::memcmp(&a[k],&b[k],12)==0);
+            CHECK(std::memcmp(&a[k].nx,&b[k].nx,4)==0);
+            const double eu=half_to_float(b[k].u),ev=half_to_float(b[k].v);
+            CHECK_NEAR(double(half_to_float(a[k].u)),eu,1e-3+3e-3*std::fabs(eu));
+            CHECK_NEAR(double(half_to_float(a[k].v)),ev,1e-3+3e-3*std::fabs(ev));
         }
     }
+    auto triangles = [](const vita::SceneData& scene) {
+        std::vector<std::string> out;
+        for(const auto& d:scene.draws) for(uint32_t j=0;j<d.index_count;j+=3) {
+            std::string sig=scene.materials.at(size_t(d.material_index)).name+"|";
+            for(uint32_t k=0;k<3;++k) {
+                const auto& v=scene.vertices.at(size_t(d.first_vertex)+scene.indices.at(size_t(d.first_index)+j+k));
+                sig.append(reinterpret_cast<const char*>(&v),12);
+                sig.append(reinterpret_cast<const char*>(&v.nx),4);
+            }
+            out.push_back(sig);
+        }
+        std::sort(out.begin(),out.end());return out;
+    };
+    CHECK(triangles(converted)==triangles(baseline));
+    // Every cooked directional scale must survive batching, including values
+    // shared by the same two atlas names. This fails the old colour-only key.
+    size_t checked_scales=0;
+    for(Object* o:lk.objects()) if(o && class_named(o,"StaticMeshComponent") && o->package &&
+                                 o->package->name()=="Chapter1_L1_Doctor_Ins") {
+        LightMapBinding binding;
+        if(!read_static_mesh_component_lightmap(lk,o,&binding,&error)||!binding.valid)continue;
+        bool found=false;
+        for(const auto& lm:converted.lightmaps)
+            if(std::memcmp(lm.color_scale,binding.color_scale,sizeof binding.color_scale)==0 &&
+               std::memcmp(lm.directional_scale,binding.directional_scale,sizeof binding.directional_scale)==0)
+                found=true;
+        CHECK(found);++checked_scales;
+    }
+    CHECK_EQ(checked_scales,242u);
     Object* collection=lk.find("Chapter1_L1_Doctor_Ins.TheWorld.PersistentLevel.StaticMeshCollectionActor_13");
     CHECK(collection);if(!collection)return;
     ScriptArray* components=prop_array(collection,"StaticMeshComponents");
@@ -195,4 +237,45 @@ TEST(scene_lightmap_cooked_components_end_to_end) {
     CHECK(bindings[0].uv_bias[0]!=bindings[1].uv_bias[0]);
     CHECK(total_checked>0);
     if(!candidate)unlink(scene_path.c_str());rmdir(output);
+}
+
+TEST(lightmap_directional_coefficients_are_unsigned_and_scaled) {
+    const float color[3] = {1,1,1};
+    const float zero[3] = {0,0,0}, unit[3] = {1,1,1}, scale[3] = {3,6,9};
+    const float red[3] = {1,0,0};
+    CHECK_NEAR(vita::flat_directional_light(zero,scale),0,0);
+    CHECK_NEAR(vita::flat_directional_light(unit,unit),1,1e-7);
+    CHECK_NEAR(vita::flat_directional_light(red,scale),1,1e-7);
+    CHECK_NEAR(vita::flat_directional_light(color,scale),6,1e-7);
+}
+TEST(lightmap_xbox_transfer_anchors_and_monotonicity) {
+    CHECK_NEAR(vita::xbox_gamma_to_linear(0),0,0);
+    CHECK_NEAR(vita::xbox_gamma_to_linear(1),1,0);
+    CHECK_NEAR(vita::xbox_gamma_to_linear(64.0f/255),64.0f/1023,1e-7);
+    CHECK_NEAR(vita::xbox_gamma_to_linear(96.0f/255),128.0f/1023,1e-7);
+    CHECK_NEAR(vita::xbox_gamma_to_linear(192.0f/255),516.0f/1023,1e-7);
+    float last=-1;
+    for (int i=0;i<256;++i) {
+        const float x=i/255.0f, linear=vita::xbox_gamma_to_linear(x);
+        CHECK(linear>=last); last=linear;
+        CHECK_NEAR(vita::xbox_linear_to_gamma(linear),x,1.01/255);
+    }
+    CHECK_NEAR(vita::xbox_linear_to_gamma(0),0,0);
+    CHECK_NEAR(vita::xbox_linear_to_gamma(1),1,0);
+    CHECK_NEAR(vita::xbox_linear_to_gamma(8),1,0); // display clamps, not a tone map
+}
+
+TEST(lightmap_preview_sampler_filters_at_texel_centres) {
+    Image im; im.w=im.h=2;
+    im.rgba={255,0,0,255, 0,255,0,255, 0,0,255,255, 0,0,0,255};
+    std::vector<Image> images{im};float c[4];
+    sample_image(images,0,.25f,.25f,c,true);
+    CHECK_NEAR(c[0],1,0); CHECK_NEAR(c[1],0,0);
+    sample_image(images,0,.5f,.5f,c,true);
+    for(int k=0;k<3;++k)CHECK_NEAR(c[k],.25f,1e-7);
+    CHECK_NEAR(c[3],1,0);
+    sample_image(images,0,1.25f,-.75f,c,true);
+    CHECK_NEAR(c[0],1,0);CHECK_NEAR(c[2],0,0);
+    sample_image(images,0,.5f,.5f,c,false);
+    CHECK_NEAR(c[0],0,0);CHECK_NEAR(c[1],0,0);CHECK_NEAR(c[2],0,0);
 }

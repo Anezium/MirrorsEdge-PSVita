@@ -2,6 +2,7 @@
 // Pixel centers use the production camera basis and a horizontal FOV. Bound
 // draws are reported as skipped: their live transform/visibility is unknown.
 #include "vita/scene_file.h"
+#include "vita/lightmap_math.h"
 #include "core/mesh.h"
 #include "core/texture.h"
 #include <algorithm>
@@ -101,8 +102,15 @@ int main(int argc,char** argv) {
             std::printf(" draw %u triangle %u first-index %u local-indices %u,%u,%u depth %.6f determinant %+.6f material %s flags %u diffuse %s uv %.9f %.9f linear-rgba %.3f %.3f %.3f %.3f masked-reject %d lightmap %d atlas-uv %.9f %.9f",
                 h.draw,h.triangle,d.first_index+h.triangle*3,s.indices[d.first_index+h.triangle*3],s.indices[d.first_index+h.triangle*3+1],s.indices[d.first_index+h.triangle*3+2],h.z,h.det,m?m->name.c_str():"none",m?m->flags:0,texture_name(ti),uv[0],uv[1],c[0],c[1],c[2],c[3],int(reject),d.lightmap_index,uv[2],uv[3]);
             if(d.lightmap_index>=0) {
-                const auto& lm=s.lightmaps[d.lightmap_index];auto l=sample(image_at(lm.texture_index),uv[2],uv[3],false);
-                std::printf(" %s point-rgb %.0f %.0f %.0f scale %.9f %.9f %.9f reconstructed-lm %.6f %.6f %.6f",texture_name(lm.texture_index),l[0],l[1],l[2],lm.color_scale[0],lm.color_scale[1],lm.color_scale[2],std::max(.12,l[0]/255*lm.color_scale[0]*2),std::max(.12,l[1]/255*lm.color_scale[1]*2),std::max(.12,l[2]/255*lm.color_scale[2]*2));
+                const auto& lm=s.lightmaps[d.lightmap_index];
+                auto l=sample(image_at(lm.texture_index),uv[2],uv[3],true);
+                auto direction=sample(image_at(lm.directional_texture_index),uv[2],uv[3],true);
+                float coeff[3];for(int k=0;k<3;++k)coeff[k]=float(direction[k]/255);
+                const float intensity=lm.directional_texture_index<0 ? 1 : vita::flat_directional_light(coeff,lm.directional_scale);
+                std::printf(" %s bilinear-rgb %.3f %.3f %.3f scale %.9f %.9f %.9f direction %s rgb %.3f %.3f %.3f scale %.9f %.9f %.9f flat-intensity %.6f reconstructed-linear-lm %.6f %.6f %.6f",
+                    texture_name(lm.texture_index),l[0],l[1],l[2],lm.color_scale[0],lm.color_scale[1],lm.color_scale[2],
+                    texture_name(lm.directional_texture_index),direction[0],direction[1],direction[2],lm.directional_scale[0],lm.directional_scale[1],lm.directional_scale[2],
+                    intensity,l[0]/255*lm.color_scale[0]*intensity,l[1]/255*lm.color_scale[1]*intensity,l[2]/255*lm.color_scale[2]*intensity);
             }
             std::puts("");
         }

@@ -565,6 +565,14 @@ bool Renderer::create_pipelines(LogFn log) {
     lm_texture_param_ = sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "texLm");
     if (lm_texture_param_)
         lm_texture_unit_ = sceGxmProgramParameterGetResourceIndex(lm_texture_param_);
+    dir_tint_param_ = sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "uDirTint");
+    const auto* dir_sampler = sceGxmProgramFindParameterByName(prog_tex_lit_f_.gxm, "texDir");
+    if (dir_sampler) dir_texture_unit_ = sceGxmProgramParameterGetResourceIndex(dir_sampler);
+    if (!dir_sampler || !dir_tint_param_) {
+        error_ = "directional shader parameter missing (rebuild tex_lit_f.gxp)";
+        if (log) log(error_.c_str());
+        return false;
+    }
     if (!lit_pos || !lit_uv || !lit_lm || !lit_wvp || !lit_tint || !lit_tex ||
         !lm_tint_param_ || !lm_texture_param_ || !lit_alpha_param_) {
         error_ = "lit shader parameter missing";
@@ -874,13 +882,9 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             continue;
         sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
         sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        // Preserve point sampling for lightmap atlases: linear sampling picks
-        // up the pale padding at chart edges regardless of the upload layout.
-        if (names[i].find("NormalizedAverageColor") != std::string::npos ||
-            names[i].find("DirectionalMaxComponent") != std::string::npos) {
-            sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_POINT);
-            sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_POINT);
-        }
+        // Cooked chart UVs include texel-centre bias/padding. Both coefficient
+        // atlases must be bilinear, in their stored linear UNORM domain.
+        tex.srgb = data.srgb;
         sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
         sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
@@ -910,6 +914,13 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
         }
     }
     scene_lightmaps_ = scene.lightmaps;
+    directional_texture_.assign(scene.lightmaps.size(), -1);
+    for (size_t l = 0; l < scene.lightmaps.size(); ++l) {
+        const int ti = scene.lightmaps[l].directional_texture_index;
+        if (ti < 0 || size_t(ti) >= scene.textures.size()) continue;
+        for (size_t n = 0; n < names.size(); ++n)
+            if (names[n] == scene.textures[size_t(ti)]) directional_texture_[l] = slot_of_name[n];
+    }
     lightmap_texture_.assign(scene.lightmaps.size(), -1);
     for (size_t l = 0; l < scene.lightmaps.size(); ++l) {
         const int ti = scene.lightmaps[l].texture_index;
@@ -1310,11 +1321,12 @@ void Renderer::set_fragment_tint(const float c[4], bool masked) {
     sceGxmSetUniformDataF(buffer, alpha_param_, 0, 1, &cutoff);
 }
 
-void Renderer::set_fragment_tints(const float c[4], const float lm[4], bool masked) {
+void Renderer::set_fragment_tints(const float c[4], const float lm[4], const float direction[4], bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     sceGxmSetUniformDataF(buffer, lit_tint_param_, 0, 4, c);
     sceGxmSetUniformDataF(buffer, lm_tint_param_, 0, 4, lm);
+    sceGxmSetUniformDataF(buffer, dir_tint_param_, 0, 4, direction);
     const float cutoff = masked ? 0.5f : -1.0f;
     sceGxmSetUniformDataF(buffer, lit_alpha_param_, 0, 1, &cutoff);
 }
@@ -1457,24 +1469,36 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             size_t(draw.material_index) < material_texture_.size())
             slot = material_texture_[size_t(draw.material_index)];
         int lm_slot = -1;
-        float lm_tint[4] = {1, 1, 1, 1};
+        int dir_slot = -1;
+        float lm_tint[4] = {1, 1, 1, slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
+        float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
         if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
             size_t(draw.lightmap_index) < lightmap_texture_.size()) {
             lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
             const SceneLightmap& lm = scene_lightmaps_[size_t(draw.lightmap_index)];
-            for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k] * 2.0f;
+            for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k];
+            if (size_t(draw.lightmap_index) < directional_texture_.size())
+                dir_slot = directional_texture_[size_t(draw.lightmap_index)];
+            if (dir_slot >= 0)
+                for (int k = 0; k < 3; ++k) dir_tint[k] = lm.directional_scale[k] / 3.0f;
         }
-        if (audit_no_lightmap) lm_tint[0] = lm_tint[1] = lm_tint[2] = 1.0f;
+        if (audit_no_lightmap) {
+            lm_tint[0] = lm_tint[1] = lm_tint[2] = 1.0f;
+            dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
+        }
         const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
                                slot >= 0 ? 1.0f : 0.10f, 1.0f};
         draw_matrix(draw);
-        set_fragment_tints(tint, lm_tint, (flags & kMaterialMasked) != 0);
+        set_fragment_tints(tint, lm_tint, dir_tint, (flags & kMaterialMasked) != 0);
         sceGxmSetFragmentTexture(context_, texture_unit_,
                                  !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm
                                            : &white_texture_);
         sceGxmSetFragmentTexture(context_, lm_texture_unit_,
                                  !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
                                               : &white_texture_);
+        sceGxmSetFragmentTexture(context_, dir_texture_unit_,
+                                 !audit_no_lightmap && dir_slot >= 0 ? &textures_[size_t(dir_slot)].gxm
+                                                                   : &white_texture_);
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
@@ -1531,25 +1555,37 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             size_t(draw.material_index) < material_texture_.size())
             slot = material_texture_[size_t(draw.material_index)];
         int lm_slot = -1;
-        float lm_tint[4] = {1, 1, 1, 1};
+        int dir_slot = -1;
+        float lm_tint[4] = {1, 1, 1, slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
+        float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
         if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
             size_t(draw.lightmap_index) < lightmap_texture_.size()) {
             lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
             const SceneLightmap& lm = scene_lightmaps_[size_t(draw.lightmap_index)];
-            for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k] * 2.0f;
+            for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k];
+            if (size_t(draw.lightmap_index) < directional_texture_.size())
+                dir_slot = directional_texture_[size_t(draw.lightmap_index)];
+            if (dir_slot >= 0)
+                for (int k = 0; k < 3; ++k) dir_tint[k] = lm.directional_scale[k] / 3.0f;
         }
-        if (audit_no_lightmap) lm_tint[0] = lm_tint[1] = lm_tint[2] = 1.0f;
+        if (audit_no_lightmap) {
+            lm_tint[0] = lm_tint[1] = lm_tint[2] = 1.0f;
+            dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
+        }
         const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
                                slot >= 0 ? 1.0f : 0.10f, 1.0f};
         const float additive_tint[4] = {0.12f, 0.12f, 0.12f, 1.0f};
         draw_matrix(draw);
-        set_fragment_tints((flags & kMaterialAdditive) ? additive_tint : tint, lm_tint,
+        set_fragment_tints((flags & kMaterialAdditive) ? additive_tint : tint, lm_tint, dir_tint,
                            (flags & kMaterialMasked) != 0);
         sceGxmSetFragmentTexture(context_, texture_unit_,
                                  !audit_white_diffuse && slot >= 0 ? &textures_[size_t(slot)].gxm : &white_texture_);
         sceGxmSetFragmentTexture(context_, lm_texture_unit_,
                                  !audit_no_lightmap && lm_slot >= 0 ? &textures_[size_t(lm_slot)].gxm
                                               : &white_texture_);
+        sceGxmSetFragmentTexture(context_, dir_texture_unit_,
+                                 !audit_no_lightmap && dir_slot >= 0 ? &textures_[size_t(dir_slot)].gxm
+                                                                   : &white_texture_);
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
