@@ -180,6 +180,7 @@ bool bounds_shape(Object* actor, Object* model, ActorShape* out) {
 // ---------------------------------------------------------------------------
 std::map<Object*, std::set<Object*>> g_touching;  // pawn -> actors it touches
 std::map<Object*, std::set<Object*>> g_volumes;   // pawn -> volumes it is inside
+std::map<Object*, ActorShape> g_volume_shapes;    // static volume primitives
 Class* g_volume_class = nullptr;
 Class* g_physics_volume_class = nullptr;
 Class* g_trigger_volume_class = nullptr;
@@ -357,6 +358,14 @@ struct ActorHit {
     CollisionHit hit;
 };
 
+ActorShape cached_volume_shape(World& w, Object* volume) {
+    auto it = g_volume_shapes.find(volume);
+    if (it != g_volume_shapes.end()) return it->second;
+    const ActorShape s = actor_shape(w, volume);
+    g_volume_shapes[volume] = s;
+    return s;
+}
+
 bool shape_sweep(const ActorShape& shape, const Vec3& start, const Vec3& end,
                  const Vec3& extent, CollisionHit* out) {
     if (!shape.valid()) return false;
@@ -446,6 +455,7 @@ bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
 void actor_collision_reset() {
     g_touching.clear();
     g_volumes.clear();
+    g_volume_shapes.clear();
     g_volume_class = nullptr;
     g_physics_volume_class = nullptr;
     g_trigger_volume_class = nullptr;
@@ -541,7 +551,7 @@ void tick_actor_collision(World& w, Object* pawn) {
 }
 
 bool volume_encompasses(World& w, Object* volume, Object* actor) {
-    const ActorShape vs = actor_shape(w, volume);
+    const ActorShape vs = cached_volume_shape(w, volume);
     const ActorShape as = actor_shape(w, actor);
     if (!vs.valid() || !as.valid()) return false;
     return std::fabs(vs.location.x - as.location.x) <= vs.half_extent.x + as.half_extent.x &&
