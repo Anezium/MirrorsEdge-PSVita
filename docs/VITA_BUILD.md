@@ -21,7 +21,7 @@ Output: `build/vita/amr_vita.vpk` (about 370 KiB; 373,007 bytes as built with th
 game startup file in the link); `build/vita/eboot.bin`
 and `build/vita/amr_vita.velf` are intermediates. The Vita target now links the
 whole core (`AMR_CORE_SOURCES`: package, linker, script, props, instance,
-config, vm, natives_core, natives_engine, world). Every file compiles with
+config, vm, natives_core, natives_engine, world, and game once that file is in the list). Every file compiles with
 `arm-vita-eabi-g++ -std=c++17` with no portability fix; the one libc difference
 that matters is printf: newlib prints `%zu` literally and does not consume the
 argument, so the Vita program uses `%llu` with explicit casts.
