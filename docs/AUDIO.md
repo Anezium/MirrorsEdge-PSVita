@@ -476,7 +476,7 @@ mix took 2,263.51 ms, 2.515 ms per tick, and the encoded ambience resident was
 a PSP2 measurement.
 
 The `mode=game` run `20261114T112913` (120 autopilot frames, the follow camera
-feeding the listener) reports `game result ok`, the same seven trace lines and
+feeding the listener) reports `game result ok`, the same six ambient starts at frame 57 and
 1.506 ms per tick of mixing; its `audio out` line shows the port opened and
 108,671 frames played. The runner reports "end marker not reached" because the
 game branch exits with `sceKernelExitProcess` before the headless
