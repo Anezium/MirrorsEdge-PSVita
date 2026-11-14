@@ -31,8 +31,8 @@ runner's functional check); without it the loop runs until START is pressed.
       cdram 8650752 B, user 10481664 B, shaders 1172 B, draws/frame 67,
       triangles 108995
     camera start (36633 2159 116786) yaw -104.06 deg pitch 0.00 deg
-    scene frames 300 in 5.00 s, frame ms min 10.81 median 16.65 p99 20.81
-      max 20.82, 60.0 fps
+    scene frames 300 in 4.99 s, frame ms min 5.89 median 16.29 p99 24.96
+      max 25.18, 60.1 fps
 
 These numbers are from the final Vita3K run; the heap lines (`mallinfo`) are in
 `amr.log`.
@@ -163,10 +163,10 @@ vblank in the display callback. The debug overlay uses a generated 128x32
 not appear in the Vita3K window capture (see Limits), so the frame times below
 come from `amr.log`:
 
-    scene frame 60 15.21 ms (interval 16.82 ms, 59.5 fps)
+    scene frame 60 16.2 ms (interval 16.7 ms, 59.9 fps)
     ...
-    scene frames 300 in 5.00 s, frame ms min 10.81 median 16.65 p99 20.81
-      max 20.82, 60.0 fps
+    scene frames 300 in 4.99 s, frame ms min 5.89 median 16.29 p99 24.96
+      max 25.18, 60.1 fps
 
 ## Visual check
 
