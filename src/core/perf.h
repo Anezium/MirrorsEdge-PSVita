@@ -1,0 +1,171 @@
+// Cheap per-category counters and timers for the console runs.
+//
+// Every site is a no-op unless `perf::on` is set, which the Vita app does when
+// ux0:data/amr/run.cfg contains `profile 1`. The clocks are the C library's
+// process clock (microseconds on newlib and on the host), so a category is a
+// sum of wall time inside that section, nested sections included. The counts
+// are exact: they are incremented once per site visit either way.
+#pragma once
+
+#include <cstdint>
+#include <ctime>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace amr {
+namespace perf {
+
+// Kept in one list so the report and the reset walk the same order.
+#define AMR_PERF_CATEGORIES(X)     \
+    X(Tick, "world tick")          \
+    X(Streaming, "streaming")      \
+    X(Io, "package read")          \
+    X(ActorEvents, "actor Tick")   \
+    X(Pawn, "pawn physics")        \
+    X(State, "state code")         \
+    X(Timers, "actor timers")      \
+    X(Player, "player tick")       \
+    X(AnimTree, "anim tree")       \
+    X(Kismet, "kismet")            \
+    X(Matinee, "matinee")          \
+    X(Vm, "vm call")               \
+    X(FindFunction, "find_function") \
+    X(FindProp, "find_prop")       \
+    X(PropOf, "prop_of")           \
+    X(Collision, "collision query") \
+    X(MoveFloor, "move floor")     \
+    X(MoveSlide, "move slide")     \
+    X(MoveActors, "move actors")   \
+    X(TraceBody, "trace body")     \
+    X(Load, "package load")        \
+    X(Link, "link")                \
+    X(Instantiate, "instantiate")  \
+    X(CollisionBuild, "collision build") \
+    X(CollisionFinalize, "collision finalize") \
+    X(MeshParse, "mesh parse")     \
+    X(InstanceBody, "instance body") \
+    X(InstanceTags, "instance tags") \
+    X(InstanceDefaults, "struct defaults") \
+    X(InstanceCopy, "instance copy")
+
+enum Category : int {
+#define AMR_PERF_ENUM(name, text) k##name,
+    AMR_PERF_CATEGORIES(AMR_PERF_ENUM)
+#undef AMR_PERF_ENUM
+    kCategoryCount
+};
+
+struct Row {
+    uint64_t calls = 0;
+    uint64_t us = 0;
+};
+
+inline bool on = false;
+inline Row rows[kCategoryCount];
+inline uint64_t alloc_calls = 0;
+inline uint64_t alloc_bytes = 0;
+inline uint64_t now_calls = 0;  // clock reads, to price the instrumentation itself
+
+inline uint64_t now_us() {
+    ++now_calls;
+    return uint64_t(clock()) * (1000000ull / uint64_t(CLOCKS_PER_SEC));
+}
+
+inline void bump(Category c) { ++rows[c].calls; }
+
+inline void add_us(Category c, uint64_t us) {
+    Row& r = rows[c];
+    ++r.calls;
+    r.us += us;
+}
+
+// Times its scope when profiling is on; free otherwise.
+struct Zone {
+    Category c;
+    uint64_t t0;
+    explicit Zone(Category cat) : c(cat), t0(on ? now_us() : 0) {}
+    ~Zone() {
+        if (on) add_us(c, now_us() - t0);
+    }
+};
+
+// One native function's share of the tick, keyed by the function pointer (the
+// path text is copied once, so the report outlives the linker).
+struct NativeRow {
+    const void* key = nullptr;
+    std::string path;
+    uint64_t calls = 0;
+    uint64_t us = 0;
+};
+inline std::vector<NativeRow> natives;
+inline std::unordered_map<const void*, size_t> native_slot;
+
+// One entry per running native, so a native's time is its own body: the time
+// its nested natives took is subtracted before it is recorded. Without this,
+// an operator whose operand calls a function is credited with the whole call.
+struct NativeFrame {
+    uint64_t t0 = 0;
+    uint64_t child_us = 0;
+};
+inline std::vector<NativeFrame> native_stack;
+
+// Called with the time a native took, microseconds; `path` is only built when
+// the function is seen for the first time.
+template <class PathFn>
+inline void note_native(const void* key, PathFn path, uint64_t us) {
+    auto it = native_slot.find(key);
+    if (it == native_slot.end()) {
+        it = native_slot.emplace(key, natives.size()).first;
+        natives.push_back(NativeRow{key, path(), 0, 0});
+    }
+    NativeRow& r = natives[it->second];
+    ++r.calls;
+    r.us += us;
+}
+
+inline void reset() {
+    for (Row& r : rows) r = Row{};
+    natives.clear();
+    native_slot.clear();
+    native_stack.clear();
+    alloc_calls = alloc_bytes = now_calls = 0;
+}
+
+// Times one script-function or native call and records its self time (nested
+// calls of either kind are subtracted). Used by Vm::call and Vm::call_function
+// for script bodies, and by Vm::run_native.
+template <class PathFn>
+struct CallScope {
+    const void* key;
+    PathFn path;
+    bool active;
+    explicit CallScope(const void* k, PathFn p) : key(k), path(p), active(on) {
+        if (active) native_stack.push_back(NativeFrame{now_us(), 0});
+    }
+    ~CallScope() {
+        if (!active) return;
+        const NativeFrame top = native_stack.back();
+        native_stack.pop_back();
+        const uint64_t total = now_us() - top.t0;
+        note_native(key, path, total - top.child_us);
+        if (!native_stack.empty()) native_stack.back().child_us += total;
+    }
+};
+
+template <class PathFn>
+inline CallScope<PathFn> make_call_scope(const void* key, PathFn path) {
+    return CallScope<PathFn>(key, path);
+}
+
+inline const char* name(Category c) {
+    static const char* const kNames[] = {
+#define AMR_PERF_NAME(name, text) text,
+        AMR_PERF_CATEGORIES(AMR_PERF_NAME)
+#undef AMR_PERF_NAME
+    };
+    return kNames[c];
+}
+
+}  // namespace perf
+}  // namespace amr
