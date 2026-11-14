@@ -106,7 +106,7 @@ Console against host `amr_world` and Vita3K on the same commit (a/b values):
 
 The route run also matches exactly: pawn (35798.38, 1584.69, 116783.00), 3,427,807 VM steps,
 Kismet 1 touch / 22 events / 43 ops. Only the console's package body reads differ, by
-1,851,000 B.
+1,850,946 B.
 
 Console timings (ms), run a against Vita3K: load 3,062.3 vs 103.6, link 5,240.0 vs 601.3,
 config load/apply 252.4/327.0 vs 7.4/61.0, instantiate 19,159.7 vs 1,439.0, collision 35,416.8
