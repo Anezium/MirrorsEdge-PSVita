@@ -159,6 +159,13 @@ int main(int argc, char** argv) {
                 std::chrono::duration<double, std::milli>(t_build1 - t_build0).count(),
                 double(s.bytes) / (1024.0 * 1024.0), peak_rss_mb(), s.bad_exports,
                 s.missing_meshes);
+    std::printf("  vertices %zu (%.2f MB), triangles %zu (%.2f MB), order %.2f MB, "
+                "BVH %zu nodes/%zu leaves (%.2f MB), groups %zu (%.2f MB)\n",
+                s.vertices, double(s.vertex_bytes) / (1024.0 * 1024.0), s.triangles,
+                double(s.triangle_bytes) / (1024.0 * 1024.0),
+                double(s.order_bytes) / (1024.0 * 1024.0), s.bvh_nodes, s.bvh_leaves,
+                double(s.bvh_bytes) / (1024.0 * 1024.0), s.groups,
+                double(s.group_bytes) / (1024.0 * 1024.0));
     if (!geometry.notes().empty()) {
         std::printf("notes:\n");
         for (const std::string& n : geometry.notes()) std::printf("  | %s\n", n.c_str());

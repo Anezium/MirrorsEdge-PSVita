@@ -155,6 +155,37 @@ TEST(collision_component_filter) {
     CHECK(!g.line_trace(v(0, 0, 10), v(0, 0, -10), v(0, 0, 0), &c).hit);
 }
 
+TEST(collision_vertex_pool_merges_exact_duplicates) {
+    CollisionGeometry g;
+    g.add_triangle(v(-1, -1, 0), v(1, -1, 0), v(0, 1, 0));
+    g.add_triangle(v(1, -1, 0), v(3, -1, 0), v(0, 1, 0));
+    g.finalize();
+    CHECK_EQ(g.triangle_count(), size_t(2));
+    // Two shared corners: six references resolve to four positions.
+    CHECK_EQ(g.stats().vertices, size_t(4));
+    CHECK_EQ(g.stats().triangles, size_t(2));
+    CHECK(g.stats().bytes > 0);
+    const CollisionHit h = g.line_trace(v(0, 0, 10), v(0, 0, -10));
+    CHECK(h.hit);
+    CHECK_NEAR(h.location.z, 0.0, 1e-4);
+}
+
+TEST(collision_groups_share_owner_fields) {
+    CollisionGeometry g;
+    Object actor, comp_a, comp_b;
+    g.add_triangle(v(-5, -5, 0), v(5, -5, 0), v(0, 5, 0), &actor, &comp_a);
+    g.add_triangle(v(-5, -5, 2), v(5, -5, 2), v(0, 5, 2), &actor, &comp_a);
+    g.add_triangle(v(-5, -5, 4), v(5, -5, 4), v(0, 5, 4), &actor, &comp_b);
+    g.finalize();
+    CHECK_EQ(g.stats().groups, size_t(2));
+    const CollisionHit h = g.line_trace(v(0, 0, 10), v(0, 0, -10), v(0, 0, 0), &comp_b);
+    CHECK(h.hit);
+    CHECK_NEAR(h.location.z, 4.0, 1e-4);
+    CHECK(h.actor == &actor);
+    CHECK(h.component == &comp_b);
+    CHECK_EQ(h.triangle, int32_t(2));
+}
+
 TEST(collision_normal_filter_and_backface_cull) {
     CollisionGeometry g;
     // A ceiling wound downward (normal -Z) above a +Z floor.

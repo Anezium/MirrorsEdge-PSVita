@@ -75,8 +75,17 @@ struct CollisionStats {
     size_t missing_meshes = 0;   // placed components whose mesh was not resident
     size_t bad_exports = 0;      // bodies the parsers could not walk
     size_t triangles = 0;        // total stored triangles
+    size_t vertices = 0;         // unique world-space positions
+    size_t groups = 0;           // actor/component/source/flags runs
     size_t bvh_nodes = 0;
-    size_t bytes = 0;            // triangle + BVH + order storage
+    size_t bvh_leaves = 0;
+    size_t bytes = 0;            // vertex + triangle + order + BVH + group storage
+    // The same total split by structure, for the host report.
+    size_t vertex_bytes = 0;
+    size_t triangle_bytes = 0;
+    size_t order_bytes = 0;
+    size_t bvh_bytes = 0;
+    size_t group_bytes = 0;
 };
 
 class CollisionGeometry {
@@ -145,37 +154,59 @@ public:
     bool contains(const Vec3& p, float margin) const;
 
 private:
+    // Triangles store indices into the shared world-space vertex pool. The
+    // unit normal, the triangle bounds and the world bounds are recomputed from
+    // those positions with the same expressions the old per-triangle copy used,
+    // so every query result is bit-identical; only the storage shrinks.
     struct Triangle {
-        Vec3 a, b, c;
-        Vec3 normal;
-        Vec3 bmin, bmax;
+        uint32_t v[3];   // indices into vertices_
+        uint32_t group;  // index into groups_
+    };
+    // One run of triangles that share owner objects and flags (a BSP model, a
+    // brush volume, one placed StaticMesh instance, ...). Groups replace the
+    // two pointers and two bytes the old Triangle carried.
+    struct Group {
         Object* actor = nullptr;
         Object* component = nullptr;
-        uint8_t source = 0;   // CollisionSource
-        uint8_t blocks = 0;   // 1 = zero extent (ray), 2 = non-zero extent (box)
+        uint8_t source = 0;  // CollisionSource
+        uint8_t blocks = 0;  // 1 = zero extent (ray), 2 = non-zero extent (box)
     };
+    // 32 bytes. Leaf: `start` is the first order entry, `count` the number of
+    // triangles (non-zero). Internal: `count` is 0, `start` is the right child
+    // and the left child is the next node (children are built depth first).
     struct BvhNode {
         Vec3 bmin, bmax;
-        uint32_t left = 0, right = 0;  // internal node children
-        uint32_t start = 0, count = 0; // leaf range in order_
+        uint32_t start = 0, count = 0;
     };
+
+    uint32_t vertex_index(const Vec3& p);
+    uint32_t group_index(Object* actor, Object* component, CollisionSource source,
+                         uint8_t blocks);
+    Vec3 triangle_normal(const Triangle& t) const;
+    Vec3 triangle_min(const Triangle& t) const;
+    Vec3 triangle_max(const Triangle& t) const;
 
     void add_transformed(const Vec3& a, const Vec3& b, const Vec3& c, const float* m,
                          const Vec3& scale, Object* actor, Object* component,
                          CollisionSource source, bool blocks_ray, bool blocks_box);
-    void build_bvh();
-    uint32_t build_node(uint32_t start, uint32_t count);
+    uint32_t build_node(uint32_t start, uint32_t count, const std::vector<Vec3>& centroids);
     bool trace_node(uint32_t node, const Vec3& start, const Vec3& dir, const Vec3& extent,
                     float max_time, float* best, CollisionHit* hit,
                     const Object* only_component, float min_normal_z,
                     bool cull_backfaces) const;
     bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out) const;
 
+    std::vector<Vec3> vertices_;
     std::vector<Triangle> triangles_;
+    std::vector<Group> groups_;
     Vec3 bmin_{0, 0, 0};
     Vec3 bmax_{0, 0, 0};
     std::vector<uint32_t> order_;
     std::vector<BvhNode> nodes_;
+    // Build-time only: open-addressed exact-duplicate vertex index, released in
+    // finalize() once every triangle has its three pool indices.
+    std::vector<uint32_t> vertex_table_;
+    size_t vertex_count_ = 0;
     CollisionStats stats_;
     std::vector<std::string> notes_;
 };

@@ -821,16 +821,118 @@ CollisionGeometry::CollisionGeometry() = default;
 CollisionGeometry::~CollisionGeometry() = default;
 
 void CollisionGeometry::clear() {
+    vertices_.clear();
     triangles_.clear();
+    groups_.clear();
     order_.clear();
     nodes_.clear();
+    vertex_table_.clear();
+    vertex_count_ = 0;
     stats_ = CollisionStats{};
     notes_.clear();
+}
+
+namespace {
+
+uint32_t float_bits(float f) {
+    uint32_t u;
+    std::memcpy(&u, &f, sizeof u);
+    return u;
+}
+
+// FNV-style mix of the three position bit patterns. Kept exact: equal
+// positions hash equally, different bit patterns are never assumed equal.
+uint32_t vertex_hash(uint32_t x, uint32_t y, uint32_t z) {
+    uint32_t h = x * 16777619u;
+    h ^= y;
+    h *= 16777619u;
+    h ^= z;
+    h *= 16777619u;
+    h ^= h >> 16;
+    return h;
+}
+
+}  // namespace
+
+// Returns the pool index of `p`, merging an exactly equal position (all three
+// floats bit-identical) and appending a new one otherwise. Exact equality keeps
+// -0.0f and +0.0f apart, so every later expression sees the same bits it would
+// have seen from a per-triangle copy.
+uint32_t CollisionGeometry::vertex_index(const Vec3& p) {
+    if (vertex_table_.empty()) vertex_table_.assign(1024, 0);
+    const uint32_t bx = float_bits(p.x), by = float_bits(p.y), bz = float_bits(p.z);
+    uint32_t slot = vertex_hash(bx, by, bz) & uint32_t(vertex_table_.size() - 1);
+    for (;;) {
+        const uint32_t e = vertex_table_[slot];
+        if (e == 0) break;
+        const Vec3& q = vertices_[e - 1];
+        if (float_bits(q.x) == bx && float_bits(q.y) == by && float_bits(q.z) == bz)
+            return e - 1;
+        slot = (slot + 1) & uint32_t(vertex_table_.size() - 1);
+    }
+    const uint32_t index = uint32_t(vertices_.size());
+    vertices_.push_back(p);
+    vertex_table_[slot] = index + 1;
+    ++vertex_count_;
+    if (vertex_count_ * 4 >= vertex_table_.size() * 3) {
+        std::vector<uint32_t> table(vertex_table_.size() * 2, 0);
+        const uint32_t mask = uint32_t(table.size() - 1);
+        for (size_t i = 0; i < vertices_.size(); ++i) {
+            const Vec3& q = vertices_[i];
+            uint32_t s = vertex_hash(float_bits(q.x), float_bits(q.y), float_bits(q.z)) & mask;
+            while (table[s] != 0) s = (s + 1) & mask;
+            table[s] = uint32_t(i) + 1;
+        }
+        vertex_table_.swap(table);
+    }
+    return index;
+}
+
+// Groups are created in runs (one BSP, one brush volume, one mesh instance),
+// so the last-group check keeps the linear search off the per-triangle path.
+uint32_t CollisionGeometry::group_index(Object* actor, Object* component,
+                                        CollisionSource source, uint8_t blocks) {
+    if (!groups_.empty()) {
+        const Group& g = groups_.back();
+        if (g.actor == actor && g.component == component && g.source == uint8_t(source) &&
+            g.blocks == blocks)
+            return uint32_t(groups_.size() - 1);
+    }
+    for (size_t i = 0; i < groups_.size(); ++i) {
+        const Group& g = groups_[i];
+        if (g.actor == actor && g.component == component && g.source == uint8_t(source) &&
+            g.blocks == blocks)
+            return uint32_t(i);
+    }
+    Group g;
+    g.actor = actor;
+    g.component = component;
+    g.source = uint8_t(source);
+    g.blocks = blocks;
+    groups_.push_back(g);
+    return uint32_t(groups_.size() - 1);
+}
+
+Vec3 CollisionGeometry::triangle_normal(const Triangle& t) const {
+    const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+    return normalize(cross(sub(b, a), sub(c, a)));
+}
+
+Vec3 CollisionGeometry::triangle_min(const Triangle& t) const {
+    const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+    return v3(min3(a.x, b.x, c.x), min3(a.y, b.y, c.y), min3(a.z, b.z, c.z));
+}
+
+Vec3 CollisionGeometry::triangle_max(const Triangle& t) const {
+    const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+    return v3(max3(a.x, b.x, c.x), max3(a.y, b.y, c.y), max3(a.z, b.z, c.z));
 }
 
 void CollisionGeometry::add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor,
                                      Object* component, CollisionSource source, bool blocks_ray,
                                      bool blocks_box) {
+    const uint8_t blocks = uint8_t((blocks_ray ? 1 : 0) | (blocks_box ? 2 : 0));
+    if (!blocks) return;
     const Vec3 ab = sub(b, a), ac = sub(c, a);
     const Vec3 nrm = normalize(cross(ab, ac));
     if (length(nrm) < 0.5f) return;  // degenerate
@@ -840,15 +942,10 @@ void CollisionGeometry::add_triangle(const Vec3& a, const Vec3& b, const Vec3& c
         !std::isfinite(nrm.x) || !std::isfinite(nrm.y) || !std::isfinite(nrm.z))
         return;
     Triangle t;
-    t.a = a; t.b = b; t.c = c;
-    t.normal = nrm;
-    t.bmin = v3(min3(a.x, b.x, c.x), min3(a.y, b.y, c.y), min3(a.z, b.z, c.z));
-    t.bmax = v3(max3(a.x, b.x, c.x), max3(a.y, b.y, c.y), max3(a.z, b.z, c.z));
-    t.actor = actor;
-    t.component = component;
-    t.source = uint8_t(source);
-    t.blocks = uint8_t((blocks_ray ? 1 : 0) | (blocks_box ? 2 : 0));
-    if (!t.blocks) return;
+    t.v[0] = vertex_index(a);
+    t.v[1] = vertex_index(b);
+    t.v[2] = vertex_index(c);
+    t.group = group_index(actor, component, source, blocks);
     triangles_.push_back(t);
 }
 
@@ -886,27 +983,59 @@ void CollisionGeometry::finalize() {
     for (size_t i = 0; i < order_.size(); ++i) order_[i] = uint32_t(i);
     nodes_.clear();
     if (!triangles_.empty()) {
-        nodes_.reserve(triangles_.size() / 2 + 8);
-        build_node(0, uint32_t(triangles_.size()));
+        // A leaf holds at least three triangles, so a median-split tree has at
+        // most 2*ceil(n/3)-1 nodes: reserving that avoids a reallocation (and
+        // its transient copy) while the tree is built.
+        nodes_.reserve(triangles_.size() * 2 / 3 + 8);
+        // The split key of every triangle, computed once: the same
+        // (bounds-min + bounds-max) * 0.5 the old per-triangle copy held, so
+        // the tree shape and the leaf order do not change.
+        std::vector<Vec3> centroids;
+        centroids.reserve(triangles_.size());
+        for (const Triangle& t : triangles_)
+            centroids.push_back(mul(add(triangle_min(t), triangle_max(t)), 0.5f));
+        build_node(0, uint32_t(triangles_.size()), centroids);
+        // `centroids` is released here: it is a build-time split key only.
     }
     if (!triangles_.empty()) {
-        bmin_ = triangles_[0].bmin;
-        bmax_ = triangles_[0].bmax;
+        bmin_ = triangle_min(triangles_[0]);
+        bmax_ = triangle_max(triangles_[0]);
         for (const Triangle& t : triangles_) {
-            bmin_.x = std::min(bmin_.x, t.bmin.x);
-            bmin_.y = std::min(bmin_.y, t.bmin.y);
-            bmin_.z = std::min(bmin_.z, t.bmin.z);
-            bmax_.x = std::max(bmax_.x, t.bmax.x);
-            bmax_.y = std::max(bmax_.y, t.bmax.y);
-            bmax_.z = std::max(bmax_.z, t.bmax.z);
+            const Vec3 lo = triangle_min(t);
+            const Vec3 hi = triangle_max(t);
+            bmin_.x = std::min(bmin_.x, lo.x);
+            bmin_.y = std::min(bmin_.y, lo.y);
+            bmin_.z = std::min(bmin_.z, lo.z);
+            bmax_.x = std::max(bmax_.x, hi.x);
+            bmax_.y = std::max(bmax_.y, hi.y);
+            bmax_.z = std::max(bmax_.z, hi.z);
         }
     } else {
         bmin_ = bmax_ = Vec3{0, 0, 0};
     }
+    // The build-time duplicate table is not part of the resident structure.
+    std::vector<uint32_t>().swap(vertex_table_);
+    vertex_count_ = 0;
+    vertices_.shrink_to_fit();
+    triangles_.shrink_to_fit();
+    groups_.shrink_to_fit();
+    order_.shrink_to_fit();
+    nodes_.shrink_to_fit();
+    size_t leaves = 0;
+    for (const BvhNode& n : nodes_)
+        if (n.count) ++leaves;
     stats_.triangles = triangles_.size();
+    stats_.vertices = vertices_.size();
+    stats_.groups = groups_.size();
     stats_.bvh_nodes = nodes_.size();
-    stats_.bytes = triangles_.capacity() * sizeof(Triangle) + order_.capacity() * sizeof(uint32_t) +
-                   nodes_.capacity() * sizeof(BvhNode);
+    stats_.bvh_leaves = leaves;
+    stats_.vertex_bytes = vertices_.capacity() * sizeof(Vec3);
+    stats_.triangle_bytes = triangles_.capacity() * sizeof(Triangle);
+    stats_.order_bytes = order_.capacity() * sizeof(uint32_t);
+    stats_.bvh_bytes = nodes_.capacity() * sizeof(BvhNode);
+    stats_.group_bytes = groups_.capacity() * sizeof(Group);
+    stats_.bytes = stats_.vertex_bytes + stats_.triangle_bytes + stats_.order_bytes +
+                   stats_.bvh_bytes + stats_.group_bytes;
 }
 
 bool CollisionGeometry::contains(const Vec3& p, float margin) const {
@@ -916,53 +1045,67 @@ bool CollisionGeometry::contains(const Vec3& p, float margin) const {
            p.z >= bmin_.z - margin && p.z <= bmax_.z + margin;
 }
 
-uint32_t CollisionGeometry::build_node(uint32_t start, uint32_t count) {
+uint32_t CollisionGeometry::build_node(uint32_t start, uint32_t count,
+                                       const std::vector<Vec3>& centroids) {
     const uint32_t index = uint32_t(nodes_.size());
     nodes_.push_back(BvhNode{});
     BvhNode node;
-    Triangle& first = triangles_[order_[start]];
-    node.bmin = first.bmin;
-    node.bmax = first.bmax;
-    Vec3 cmin = mul(add(first.bmin, first.bmax), 0.5f);
-    Vec3 cmax = cmin;
-    for (uint32_t i = 1; i < count; ++i) {
-        const Triangle& t = triangles_[order_[start + i]];
-        node.bmin.x = std::min(node.bmin.x, t.bmin.x);
-        node.bmin.y = std::min(node.bmin.y, t.bmin.y);
-        node.bmin.z = std::min(node.bmin.z, t.bmin.z);
-        node.bmax.x = std::max(node.bmax.x, t.bmax.x);
-        node.bmax.y = std::max(node.bmax.y, t.bmax.y);
-        node.bmax.z = std::max(node.bmax.z, t.bmax.z);
-        const Vec3 c = mul(add(t.bmin, t.bmax), 0.5f);
-        cmin.x = std::min(cmin.x, c.x); cmin.y = std::min(cmin.y, c.y); cmin.z = std::min(cmin.z, c.z);
-        cmax.x = std::max(cmax.x, c.x); cmax.y = std::max(cmax.y, c.y); cmax.z = std::max(cmax.z, c.z);
-    }
     if (count <= 6) {
+        const Triangle& first = triangles_[order_[start]];
+        node.bmin = triangle_min(first);
+        node.bmax = triangle_max(first);
+        for (uint32_t i = 1; i < count; ++i) {
+            const Triangle& t = triangles_[order_[start + i]];
+            const Vec3 lo = triangle_min(t);
+            const Vec3 hi = triangle_max(t);
+            node.bmin.x = std::min(node.bmin.x, lo.x);
+            node.bmin.y = std::min(node.bmin.y, lo.y);
+            node.bmin.z = std::min(node.bmin.z, lo.z);
+            node.bmax.x = std::max(node.bmax.x, hi.x);
+            node.bmax.y = std::max(node.bmax.y, hi.y);
+            node.bmax.z = std::max(node.bmax.z, hi.z);
+        }
         node.start = start;
         node.count = count;
         nodes_[index] = node;
         return index;
     }
+    Vec3 cmin = centroids[order_[start]];
+    Vec3 cmax = cmin;
+    for (uint32_t i = 1; i < count; ++i) {
+        const Vec3 c = centroids[order_[start + i]];
+        cmin.x = std::min(cmin.x, c.x);
+        cmin.y = std::min(cmin.y, c.y);
+        cmin.z = std::min(cmin.z, c.z);
+        cmax.x = std::max(cmax.x, c.x);
+        cmax.y = std::max(cmax.y, c.y);
+        cmax.z = std::max(cmax.z, c.z);
+    }
     const Vec3 ext = sub(cmax, cmin);
     int axis = 0;
     if (ext.y > ext.x) axis = 1;
     if (ext.z > (axis == 0 ? ext.x : ext.y)) axis = 2;
-    auto centroid = [axis](const Triangle& t) {
-        const Vec3 c = mul(add(t.bmin, t.bmax), 0.5f);
-        return axis == 0 ? c.x : axis == 1 ? c.y : c.z;
-    };
     const uint32_t mid = start + count / 2;
     std::nth_element(order_.begin() + start, order_.begin() + mid, order_.begin() + start + count,
                      [&](uint32_t a, uint32_t b) {
-                         return centroid(triangles_[a]) < centroid(triangles_[b]);
+                         return (axis == 0 ? centroids[a].x
+                                           : axis == 1 ? centroids[a].y : centroids[a].z) <
+                                (axis == 0 ? centroids[b].x
+                                           : axis == 1 ? centroids[b].y : centroids[b].z);
                      });
-    const uint32_t left = build_node(start, mid - start);
-    const uint32_t right = build_node(mid, start + count - mid);
-    // Re-read the node: the vector may have reallocated during recursion.
-    nodes_[index].bmin = node.bmin;
-    nodes_[index].bmax = node.bmax;
-    nodes_[index].left = left;
-    nodes_[index].right = right;
+    const uint32_t left = build_node(start, mid - start, centroids);
+    const uint32_t right = build_node(mid, start + count - mid, centroids);
+    // The union of the children's boxes is the union of every triangle box in
+    // this range: min/max do not round, so the node boxes keep the old bits.
+    const BvhNode& ln = nodes_[left];
+    const BvhNode& rn = nodes_[right];
+    nodes_[index].bmin = v3(std::min(ln.bmin.x, rn.bmin.x), std::min(ln.bmin.y, rn.bmin.y),
+                            std::min(ln.bmin.z, rn.bmin.z));
+    nodes_[index].bmax = v3(std::max(ln.bmax.x, rn.bmax.x), std::max(ln.bmax.y, rn.bmax.y),
+                            std::max(ln.bmax.z, rn.bmax.z));
+    // Depth-first layout: the left child is the next node, so only the right
+    // child index needs storing. count == 0 marks an internal node.
+    nodes_[index].start = right;
     nodes_[index].count = 0;
     return index;
 }
@@ -1118,22 +1261,29 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
     if (tnear > *best) return false;
     if (node.count) {
         bool found = false;
+        const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
+                         kEpsilon;
+        // The normal is only needed for the filters or for a hit's result; a
+        // plain ray miss does not compute it.
+        const bool filter_normal = cull_backfaces || min_normal_z > -2.0f;
         for (uint32_t i = 0; i < node.count; ++i) {
             const Triangle& t = triangles_[order_[node.start + i]];
-            if (only_component && t.component != only_component) continue;
-            if (t.normal.z < min_normal_z) continue;
-            if (cull_backfaces && dot(t.normal, dir) >= 0.0f) continue;
-            const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
-                             kEpsilon;
-            if (ray && !(t.blocks & 1)) continue;
-            if (!ray && !(t.blocks & 2)) continue;
+            const Group& g = groups_[t.group];
+            if (only_component && g.component != only_component) continue;
+            if (ray && !(g.blocks & 1)) continue;
+            if (!ray && !(g.blocks & 2)) continue;
+            Vec3 normal{0, 0, 0};
+            if (filter_normal || !ray) normal = triangle_normal(t);
+            if (normal.z < min_normal_z) continue;
+            if (cull_backfaces && dot(normal, dir) >= 0.0f) continue;
+            const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
             float tt = 0.0f;
-            Vec3 nrm = t.normal;
+            Vec3 nrm = normal;
             if (ray) {
-                if (!ray_triangle(start, dir, t.a, t.b, t.c, &tt)) continue;
+                if (!ray_triangle(start, dir, a, b, c, &tt)) continue;
+                if (!filter_normal) nrm = triangle_normal(t);
             } else {
-                if (!sweep_triangle(start, dir, extent, t.a, t.b, t.c, t.normal, max_time, &tt,
-                                    &nrm))
+                if (!sweep_triangle(start, dir, extent, a, b, c, normal, max_time, &tt, &nrm))
                     continue;
             }
             if (tt < 0.0f || tt > max_time || tt >= *best) continue;
@@ -1142,17 +1292,18 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             hit->time = tt;
             hit->location = add(start, mul(dir, tt));
             hit->normal = nrm;
-            hit->actor = t.actor;
-            hit->component = t.component;
-            hit->source = CollisionSource(t.source);
+            hit->actor = g.actor;
+            hit->component = g.component;
+            hit->source = CollisionSource(g.source);
             hit->triangle = int32_t(order_[node.start + i]);
             found = true;
         }
         return found;
     }
-    const bool a = trace_node(node.left, start, dir, extent, max_time, best, hit, only_component,
-                              min_normal_z, cull_backfaces);
-    const bool b = trace_node(node.right, start, dir, extent, max_time, best, hit, only_component,
+    // Depth-first layout: the left child is the next node.
+    const bool a = trace_node(node_index + 1, start, dir, extent, max_time, best, hit,
+                              only_component, min_normal_z, cull_backfaces);
+    const bool b = trace_node(node.start, start, dir, extent, max_time, best, hit, only_component,
                               min_normal_z, cull_backfaces);
     return a || b;
 }
@@ -1165,29 +1316,31 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
         node.bmin.z - extent.z > center.z || node.bmax.z + extent.z < center.z)
         return false;
     if (node.count) {
+        const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
+                         kEpsilon;
         for (uint32_t i = 0; i < node.count; ++i) {
             const Triangle& t = triangles_[order_[node.start + i]];
-            const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
-                             kEpsilon;
-            if (ray && !(t.blocks & 1)) continue;
-            if (!ray && !(t.blocks & 2)) continue;
-            if (!triangle_box_overlap(t.a, t.b, t.c, center, extent)) continue;
+            const Group& g = groups_[t.group];
+            if (ray && !(g.blocks & 1)) continue;
+            if (!ray && !(g.blocks & 2)) continue;
+            const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+            if (!triangle_box_overlap(a, b, c, center, extent)) continue;
             if (out) {
                 out->hit = true;
                 out->time = 0.0f;
                 out->location = center;
-                out->normal = t.normal;
-                out->actor = t.actor;
-                out->component = t.component;
-                out->source = CollisionSource(t.source);
+                out->normal = triangle_normal(t);
+                out->actor = g.actor;
+                out->component = g.component;
+                out->source = CollisionSource(g.source);
                 out->triangle = int32_t(order_[node.start + i]);
             }
             return true;
         }
         return false;
     }
-    return point_node(node.left, center, extent, out) ||
-           point_node(node.right, center, extent, out);
+    return point_node(node_index + 1, center, extent, out) ||
+           point_node(node.start, center, extent, out);
 }
 
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
@@ -1222,9 +1375,10 @@ bool CollisionGeometry::write_obj(const std::string& path) const {
     if (!f) return false;
     std::fprintf(f, "# amr collision triangles, Unreal units, Z up\n");
     for (const Triangle& t : triangles_) {
-        std::fprintf(f, "v %.4f %.4f %.4f\n", double(t.a.x), double(t.a.y), double(t.a.z));
-        std::fprintf(f, "v %.4f %.4f %.4f\n", double(t.b.x), double(t.b.y), double(t.b.z));
-        std::fprintf(f, "v %.4f %.4f %.4f\n", double(t.c.x), double(t.c.y), double(t.c.z));
+        const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+        std::fprintf(f, "v %.4f %.4f %.4f\n", double(a.x), double(a.y), double(a.z));
+        std::fprintf(f, "v %.4f %.4f %.4f\n", double(b.x), double(b.y), double(b.z));
+        std::fprintf(f, "v %.4f %.4f %.4f\n", double(c.x), double(c.y), double(c.z));
     }
     for (size_t i = 0; i < triangles_.size(); ++i) {
         const size_t base = i * 3 + 1;
