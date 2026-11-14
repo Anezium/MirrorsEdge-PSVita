@@ -150,9 +150,9 @@ was invoked on), so it does not choose the class in this build.
 
 The PlayerStart used on the first level is
 `Chapter1_L1_P.TheWorld.PersistentLevel.PlayerStart_0`; the pawn spawns at its
-`Location` and `Rotation.Yaw`. With no viewport or input system the camera and
-input do not exist: `SetViewTarget`, `GetPlayerNetworkAddress` and the player
-tick are marked partial in `docs/KNOWN_DIVERGENCES.md`.
+`Location` and `Rotation.Yaw`. The local player and its camera are created
+between Login and PostLogin (next section); there is still no viewport, so the
+camera POV is kept by the host rather than `UpdateCamera`.
 
 ## Local player, input and the player tick (host)
 
