@@ -544,6 +544,7 @@ int main() {
         game_opt.scenario.dt = run.dt;
         game_opt.scenario.every = run.every;
         game_opt.scenario.bit_dump = run.bit_dump;
+        game_opt.scenario.collision_cache_verify = run.collision_verify;
         game_opt.scenario.max_errors = 40;
         game_opt.scenario.stream_packages = true;
         game_opt.scenario.release_packages = true;
@@ -617,6 +618,7 @@ int main() {
     opt.dt = run.dt;
     opt.every = run.every;
     opt.bit_dump = run.bit_dump;
+    opt.collision_cache_verify = run.collision_verify;
     opt.max_errors = 40;
     opt.stream_packages = true;
     opt.release_packages = true;

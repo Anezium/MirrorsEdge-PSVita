@@ -215,16 +215,35 @@ restore path is separate. Existing `docs/VITA_BUILD.md` still describes the
 older copy-only stage script; this document supersedes its staging section for
 data completeness.
 
-## Optional cooked collision
+## Pack identity and optional cooked collision
 
-`stage --collision /absolute/amr-data/collision/world.acc` includes an ACC1 file
-as role `collision.cooked`, destination `data/amr/collision/world.acc`. With no
-argument, staging discovers `assets-root/collision/world.acc` when present;
-absence keeps builder compatibility. An explicitly requested invalid cache is
-a staging error. The manifest records format/revision/source hashes and the
-file's SHA256. Independent preflight validates the ACC1 content hash and every
-source package/config hash against the actual staged files. The deployment
-plan includes the collision directory, upload batch and readback sample.
-The runtime still validates its full key and falls back if its revision,
-loaded package order or placed inputs differ. A ready host pack establishes
-no remote state and performs no upload. Re-cook after core changes.
+Stage always emits `data/amr/pack-id` as required role `config.pack_id`: exactly
+64 lowercase SHA256 hex characters plus newline. It is a normal manifest entry,
+with size/hash verification, a readback sample and a position at the end of the
+plan's ordered file list. The verifier rejects a different marker, an unexpected
+role/path, or a plan that does not publish it last. The deployment driver must
+verify every changed upload before publishing this marker and must not start the
+app while updating the pack. This tool still performs no hardware actions.
+
+`--collision /absolute/amr-data/collision/draft.acc` includes an ACC1 v2 world
+as optional role `collision.cooked`, destination `data/amr/collision/world.acc`.
+Without the argument stage discovers assets-root/collision/world.acc if present;
+absence preserves builder compatibility. Stage first checks embedded source
+sizes/SHA256s against the actual copied packages and config, then binds the
+cache to the completed pack id and updates only its id/checksum bytes. No source
+mismatch can produce a ready cache. Independent verification rechecks all source
+SHA256s, the embedded pack id, and both identity carrier file hashes.
+
+The configuration labels the algorithm `sha256-content-entries-v2`. The id hashes
+sorted manifest path/NUL/file-SHA256/newline records excluding identity carrier
+roles config.pack_id and collision.cooked; including them is self-referential.
+This also allows future per-sublevel caches to carry the same content id. Their
+own SHA256s remain in the manifest and deployment plan. Rebinding a cache is
+allowed only when its full embedded source identities match the staged content.
+
+Trust model: packages under data/amr change exclusively through this verified
+staging/deploy flow, which rewrites the marker and cache together. Default
+runtime validation checks package existence/size, config SHA256, marker and core
+revision, with zero package-body reads. Use host --collision-cache-verify or
+run.cfg collision_verify 1 to detect same-size out-of-flow source mutations;
+the expensive full source check is off by default. See docs/COLLISION.md.

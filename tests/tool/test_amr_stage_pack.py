@@ -304,18 +304,22 @@ def stage_cmd(src, out, *extra):
 
 def make_acc(src):
     from collision_cook_format import cache_hash
+    import hashlib
     def text(s):
         raw = s.encode('utf-8')
         return struct.pack('<I', len(raw)) + raw
     source = (src / 'packages/Core.upk').read_bytes()
     config = (src / 'Coalesced_INT.bin').read_bytes()
-    key = (text('0'*64) + struct.pack('<I', 1) + text('Chapter1_L1_P') +
+    key = (text('0'*64) + text('0'*64) + struct.pack('<I', 1) + text('Chapter1_L1_P') +
            struct.pack('<I', 1) + text('Core') +
-           struct.pack('<QQQQ', len(source), cache_hash(source), len(config), cache_hash(config)))
+           struct.pack('<Q', len(source)) + hashlib.sha256(source).digest() +
+           struct.pack('<Q', len(config)) + hashlib.sha256(config).digest())
+    identity_size = len(key)
     key += b'\0' * (-len(key) % 4)
     header = bytearray(144)
     header[:4] = b'ACC1'
-    struct.pack_into('<9I', header, 4, 1, 144, 144+len(key), len(key), 0, 0, 0, 0, 0)
+    struct.pack_into('<9I', header, 4, 2, 144, 144+len(key), len(key), 0, 0, 0, 0, 0)
+    struct.pack_into('<I', header, 136, identity_size)
     struct.pack_into('<Q', header, 128, cache_hash(header[:128]+header[136:]+key))
     path = src / 'collision/world.acc'
     path.parent.mkdir()
@@ -363,6 +367,76 @@ class StagePackTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('ACC1 payload hash mismatch', result.stdout+result.stderr)
 
+    def test_pack_id_is_manifest_role_and_last_publish_file(self):
+        root = fresh_root('pack-id')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        make_acc(src)
+        result = stage_cmd(src, out)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        manifest = json.loads((out / 'manifest.json').read_text())
+        plan = json.loads((out / 'deployment-plan.json').read_text())
+        stamp = out / 'data/amr/pack-id'
+        self.assertEqual(stamp.read_text(), manifest['pack_id']+'\n')
+        entry = next(e for e in manifest['entries'] if e['role']=='config.pack_id')
+        self.assertEqual(entry['sha256'], pack.sha256_file(stamp))
+        self.assertEqual(plan['files'][-1]['role'], 'config.pack_id')
+        from collision_cook_format import parse_acc
+        info = parse_acc(out/'data/amr/collision/world.acc')
+        self.assertEqual(info['pack_id'], manifest['pack_id'])
+        for source in info['sources']:
+            staged = next(e for e in manifest['entries']
+                          if e['path']=='data/amr/packages/'+source['name']+'.upk')
+            self.assertEqual(source['size'], staged['size'])
+            self.assertEqual(source['sha256'], staged['sha256'])
+
+    def test_pack_id_content_cannot_be_laundered_by_manifest_hash(self):
+        root = fresh_root('wrong-stamp')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        self.assertEqual(stage_cmd(src, out).returncode, 0)
+        stamp = out / 'data/amr/pack-id'
+        stamp.write_text('0'*64+'\n')
+        mpath = out/'manifest.json'
+        manifest = json.loads(mpath.read_text())
+        next(e for e in manifest['entries'] if e['role']=='config.pack_id')['sha256'] = pack.sha256_file(stamp)
+        mpath.write_text(json.dumps(manifest))
+        result = run_cli('verify', '--pack', out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('pack-id content does not match', result.stdout+result.stderr)
+
+    def test_bound_cache_cannot_name_another_pack(self):
+        root = fresh_root('wrong-cache-id')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        make_acc(src)
+        self.assertEqual(stage_cmd(src, out).returncode, 0)
+        from collision_cook_format import bind_acc
+        cache = out/'data/amr/collision/world.acc'
+        fmt = bind_acc(cache, cache, '1'*64, out/'data/amr/packages', out/'data/amr/Coalesced_INT.bin')
+        mpath = out/'manifest.json'
+        manifest = json.loads(mpath.read_text())
+        entry = next(e for e in manifest['entries'] if e['role']=='collision.cooked')
+        entry['sha256'] = pack.sha256_file(cache)
+        entry['format'] = fmt
+        mpath.write_text(json.dumps(manifest))
+        result = run_cli('verify', '--pack', out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ACC1 pack-id mismatch', result.stdout+result.stderr)
+
+    def test_plan_cannot_publish_pack_id_first(self):
+        root = fresh_root('early-stamp')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        self.assertEqual(stage_cmd(src, out).returncode, 0)
+        path = out/'deployment-plan.json'
+        plan = json.loads(path.read_text())
+        plan['files'].insert(0, plan['files'].pop())
+        path.write_text(json.dumps(plan))
+        result = run_cli('verify', '--pack', out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('publish pack-id last', result.stdout+result.stderr)
+
     def test_success_stage_and_independent_verify(self):
         root = fresh_root("ok")
         src = root / "src"
@@ -375,14 +449,14 @@ class StagePackTests(unittest.TestCase):
         v = run_cli("verify", "--pack", out)
         self.assertEqual(v.returncode, 0, v.stdout + v.stderr)
         m = json.loads((out / "manifest.json").read_text())
-        self.assertEqual(len(m["entries"]), 51)
+        self.assertEqual(len(m["entries"]), 52)
         self.assertEqual(m["identity"]["scene"]["version"], 3)
         self.assertEqual(m["identity"]["packages"]["count"], 24)
         self.assertEqual(m["identity"]["audio"]["waves"], 2)
         self.assertEqual(m["identity"]["scene_textures"]["count"], 2)
         self.assertEqual(m["identity"]["alice"]["texture_count"], 4)
         plan = json.loads((out / "deployment-plan.json").read_text())
-        self.assertEqual(plan["totals"]["files"], 51)
+        self.assertEqual(plan["totals"]["files"], 52)
         self.assertEqual(plan["remote_state"], "unknown")
         self.assertFalse(plan["mkdir"]["assumed"])
         self.assertEqual(plan["device_actions"], [])

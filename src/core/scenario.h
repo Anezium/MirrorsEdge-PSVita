@@ -43,6 +43,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
 // The short run file the Vita app reads from ux0:data/amr/run.cfg:
 //
 //     # comments and blank lines are ignored
+//     collision_verify 0 (optional: full source SHA256 check, off by default)
 //     ticks 900
 //     input forward:30-150
 //     every 30        (optional: print the pawn every N frames)
@@ -64,6 +65,7 @@ struct RunConfig {
     std::string start = "checkpoint";
     // Print the pawn/controller float bits every frame (the determinism diff).
     bool bit_dump = false;
+    bool collision_verify = false;
 };
 
 bool parse_run_config(const std::string& text, RunConfig* out, std::string* why);
@@ -138,6 +140,7 @@ struct ScenarioOptions {
     std::string collision_cache_file;
     std::string collision_cook_file;
     bool collision_cache_disabled = false;
+    bool collision_cache_verify = false;
     // Keep loading after a package fails (the Vita app reports every failure);
     // the host probe stops at the first one.
     bool continue_on_package_error = false;

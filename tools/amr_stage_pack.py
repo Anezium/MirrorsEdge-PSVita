@@ -26,7 +26,7 @@ installer. It is not a substitute for reading back the remote tree.
 """
 import argparse
 import hashlib
-from collision_cook_format import parse_acc
+from collision_cook_format import parse_acc, bind_acc
 import json
 import os
 import re
@@ -121,6 +121,7 @@ ROLE_RULES = {
     "config.coalesced": (True, False),
     "config.packages_list": (True, False),
     "config.run": (True, False),
+    "config.pack_id": (True, False),
     "scene.vsc": (True, False),
     "collision.cooked": (False, False),
     "scene.texture": (True, False),
@@ -143,6 +144,7 @@ ROLE_LABEL = {
     "config.coalesced": "coalesced config",
     "config.packages_list": "package list",
     "config.run": "run config",
+    "config.pack_id": "verified payload pack id",
     "scene.vsc": "level scene",
     "collision.cooked": "offline collision world",
     "scene.texture": "scene texture",
@@ -841,6 +843,8 @@ def _role_path(role, name=None):
         return DATA_PREFIX + "Coalesced_INT.bin"
     if role == "config.packages_list":
         return DATA_PREFIX + "packages.txt"
+    if role == "config.pack_id":
+        return DATA_PREFIX + "pack-id"
     if role == "config.run":
         return DATA_PREFIX + "run.cfg"
     if role == "collision.cooked":
@@ -1042,18 +1046,6 @@ def stage(args):
     _copy_generated(result, _role_path("config.run"), run_text, "config.run")
 
     # Scene and its textures are derived from the file's texture table.
-    # Optional acceleration data; absent retains the runtime builder. An
-    # explicitly supplied invalid cache is an error, never silently omitted.
-    collision = args.collision or args.assets_root / "collision" / "world.acc"
-    if collision.is_file() or args.collision is not None:
-        try:
-            fmt = parse_acc(collision, args.out / DATA_PREFIX / "packages",
-                            args.out / DATA_PREFIX / "Coalesced_INT.bin")
-            _copy_entry(result, "collision.cooked", collision,
-                        source=source_label(collision, repo, assets), fmt=fmt)
-        except (OSError, ValueError) as e:
-            result.errors.append("collision: %s" % e)
-
     scene = args.scene
     scene_info = None
     try:
@@ -1244,6 +1236,24 @@ def stage(args):
         if entry:
             shader_infos.append(fmt)
 
+    # The content id excludes its two carriers to avoid self-reference. Both
+    # carriers are still individually SHA256-verified manifest entries.
+    payload_id = pack_id(result.entries)
+    _copy_generated(result, _role_path("config.pack_id"),
+                    (payload_id + "\n").encode("ascii"), "config.pack_id")
+    collision = args.collision or args.assets_root / "collision" / "world.acc"
+    if collision.is_file() or args.collision is not None:
+        try:
+            path = _role_path("collision.cooked")
+            destination = args.out / path
+            fmt = bind_acc(collision, destination, payload_id,
+                           args.out / DATA_PREFIX / "packages",
+                           args.out / DATA_PREFIX / "Coalesced_INT.bin")
+            result.entries.append(_entry(path, "data", "collision.cooked",
+                source_label(collision, repo, assets), destination, fmt, generated=True))
+        except (OSError, ValueError) as e:
+            result.errors.append("collision: %s" % e)
+
     result.identity = build_identity(
         result.configuration, scene_info, package_infos, config_fmt,
         scene_texture_infos, alice_infos, alice_texture_infos, audio_info,
@@ -1310,6 +1320,7 @@ def build_configuration(args):
         "audio_dir": "vita-audio",
         "audio_manifest": AUDIO_MANIFEST,
         "shader_files": [name for name, _ in SHADERS],
+        "pack_id_algorithm": "sha256-content-entries-v2",
         "remote_data_root": DATA_ROOT_REMOTE,
         "remote_app_root": APP_ROOT_REMOTE,
     }
@@ -1493,6 +1504,7 @@ def verify_pack(pack, args, manifest=None, warn_missing_plan=True):
         "audio_dir": "vita-audio",
         "audio_manifest": AUDIO_MANIFEST,
         "shader_files": [name for name, _ in SHADERS],
+        "pack_id_algorithm": "sha256-content-entries-v2",
         "remote_data_root": DATA_ROOT_REMOTE,
         "remote_app_root": APP_ROOT_REMOTE,
     }
@@ -1611,6 +1623,22 @@ def verify_pack(pack, args, manifest=None, warn_missing_plan=True):
         full = resolve_under(pack, path, "entry path")
         return full
 
+    expected_payload_id = pack_id(entries)
+    stamp_path = DATA_PREFIX + "pack-id"
+    stamp_entry = entry_map.get(stamp_path)
+    if not stamp_entry or stamp_entry.get("role") != "config.pack_id":
+        err("pack-id file/role missing")
+    else:
+        try:
+            if read_entry(stamp_path).read_bytes() != (expected_payload_id+"\n").encode("ascii"):
+                err("pack-id content does not match payload entries")
+            if stamp_entry.get("format") != {"kind": "text"}:
+                err("pack-id format record mismatch")
+        except OSError as e:
+            err("pack-id: %s" % e)
+    if any(e.get("role")=="config.pack_id" and p!=stamp_path for p,e in entry_map.items()):
+        err("pack-id role has unexpected path")
+
     collision_path = DATA_PREFIX + "collision/world.acc"
     collision_entries = [p for p, e in entry_map.items() if e.get("role") == "collision.cooked"]
     if collision_entries and collision_entries != [collision_path]:
@@ -1618,7 +1646,7 @@ def verify_pack(pack, args, manifest=None, warn_missing_plan=True):
     if collision_path in entry_map:
         try:
             fmt = parse_acc(read_entry(collision_path), pack / DATA_PREFIX / "packages",
-                            pack / DATA_PREFIX / "Coalesced_INT.bin")
+                            pack / DATA_PREFIX / "Coalesced_INT.bin", expected_payload_id)
             if entry_map[collision_path].get("role") != "collision.cooked":
                 err("collision role mismatch")
             if entry_map[collision_path].get("format") != fmt:
@@ -2027,6 +2055,8 @@ def pack_id(entries):
     h = hashlib.sha256()
     for entry in sorted(entries, key=lambda e: e.get("path", "")):
         path = entry.get("path", "")
+        if entry.get("role") in ("config.pack_id", "collision.cooked"):
+            continue
         digest = entry.get("sha256", "")
         if not isinstance(path, str) or not isinstance(digest, str):
             continue
@@ -2078,6 +2108,10 @@ def check_plan(plan, manifest, entry_map, pack, errors):
             errors.append("deployment plan size mismatch for %s" % local)
         if item.get("sha256") != entry.get("sha256"):
             errors.append("deployment plan hash mismatch for %s" % local)
+        if item.get("role") != entry.get("role"):
+            errors.append("deployment plan role mismatch for %s" % local)
+    if not files or files[-1].get("local") != DATA_PREFIX + "pack-id":
+        errors.append("deployment plan must publish pack-id last")
     missing = set(entry_map) - set(planned)
     # Diagnostic omissions are allowed to be absent from the upload plan.
     for path in sorted(missing):
@@ -2129,7 +2163,7 @@ def build_plan(pack, manifest, verification, args):
                    APP_ROOT_REMOTE):
         directories.setdefault(remote, {"remote": remote, "files": 0, "bytes": 0})
     samples = []
-    for role in ("package.checkpoint", "config.coalesced", "config.packages_list",
+    for role in ("package.checkpoint", "config.coalesced", "config.packages_list", "config.pack_id",
                  "collision.cooked", "scene.vsc", "scene.texture", "alice.body", "alice.outfit",
                  "alice.animation.required", "alice.texture", "audio.manifest",
                  "audio.payload", "shader.app"):
@@ -2156,7 +2190,7 @@ def build_plan(pack, manifest, verification, args):
         "Before upload, LIST each required directory below. MKD support is "
         "unknown and is not assumed; create missing directories only after "
         "confirming the server accepts MKD, then LIST again.",
-        "Upload exactly the files listed, in the six batches; do not delete or "
+        "Upload exactly the files listed, in the listed batches; do not delete or "
         "replace unrelated files.",
         "After upload, LIST each remote directory and compare the name set and "
         "byte sizes with this plan.",
@@ -2166,6 +2200,7 @@ def build_plan(pack, manifest, verification, args):
         "and time) in the run receipt. Leave remote_state unknown in this plan "
         "until that receipt exists.",
     ]
+    files.sort(key=lambda item: (item["role"] == "config.pack_id", item["local"]))
     return {
         "plan_format": PLAN_FORMAT,
         "manifest_sha256": sha256_file(pack / "manifest.json"),
@@ -2188,7 +2223,7 @@ def build_plan(pack, manifest, verification, args):
             "config_scene": {"remote": DATA_ROOT_REMOTE, "files": sum(
                 1 for f in files if f["local"] in (
                     DATA_PREFIX + "Coalesced_INT.bin", DATA_PREFIX + "packages.txt",
-                    DATA_PREFIX + "run.cfg", DATA_PREFIX + SCENE_FILE))},
+                    DATA_PREFIX + "run.cfg", DATA_PREFIX + "pack-id", DATA_PREFIX + SCENE_FILE))},
             "collision": {"remote": DATA_ROOT_REMOTE + "/collision", "files": sum(
                 1 for f in files if f["role"] == "collision.cooked")},
             "textures": {"remote": DATA_ROOT_REMOTE + "/vita-textures", "files": sum(

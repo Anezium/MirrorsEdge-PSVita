@@ -346,72 +346,87 @@ falls (physics 2), lands once on the streamed floor at `(37120.46, 1985.48,
   implements; the box is inscribed in the cylinder as stated above.
 
 
-## Offline final-world cache (ACC1)
+## Offline final-world cache (ACC1 v2)
 
-`amr_world` is also the collision cooker. It uses the real config, instantiation,
-checkpoint/eager streaming order and both original finalizations, then writes and
-reloads the final arrays and checks every byte before reporting cook success:
+`amr_world --cook-collision FILE --ticks 0` uses the real config,
+instantiation, checkpoint/eager streaming and both original finalizations. It
+writes a draft, reloads it and compares every final array byte, bound, group
+reference/Property binding/flag, semantic counter and note before success.
+Cooking and instantiation semantics are unchanged. Game payloads stay outside git.
 
 ```
-mkdir -p /absolute/amr-data/collision
 build/host/amr_world /absolute/amr-data/packages --ticks 0 --start checkpoint \
-  --cook-collision /absolute/amr-data/collision/world.acc
-build/host/amr_world /absolute/amr-data/packages --ticks 900 --start checkpoint
+  --cook-collision /absolute/amr-data/collision/draft.acc
+python3 tools/amr_stage_pack.py stage --assets-root /absolute/amr-data \
+  --collision /absolute/amr-data/collision/draft.acc --out /absolute/amr-data/pack
 ```
 
-The runtime probes `<data>/collision/world.acc`; `--collision-cache FILE` overrides
-it on the host and `--no-collision-cache` forces the original builder. An absent,
-truncated, corrupt, wrong-version or stale file logs `path build fallback (...)`.
-A successful load logs `path cooked ...`, performs no mesh parsing, vertex
-hashing or BVH finalization, and preserves live collision eligibility queries.
-Cooking does not change instantiation or save any game data in the repository.
+Stage validates every draft source SHA256 against the copied package/config
+files and binds its identity to the completed content pack. The runtime probes
+`<data>/collision/world.acc`, logging `path cooked ...` or `path build fallback
+(...)`. Host `--collision-cache FILE` selects another file and
+`--no-collision-cache` forces the builder. Drafts have an all-zero unbound id;
+they are host proof artifacts, not deployment caches. V1 caches safely miss.
 
-ACC1 v1 is little-endian, IEEE float32, pointer-free, limited to INT32_MAX bytes.
-The 144-byte header contains magic/version/header/total/key sizes; vertex,
-triangle, group and node counts; note size; six bounds float bits; sixteen
-semantic counters; a 64-bit content hash and eight reserved bytes. The hash
-covers the header except its own eight bytes and every following byte.
-Sections follow contiguously: key (padded to four bytes), 12-byte vertices,
-16-byte triangles, 4-byte triangle-order entries, 32-byte BVH nodes, 20-byte
-relocatable groups, length-prefixed notes. Groups hold two package-ordinal /
-export-index pairs (UINT32_MAX/0 means null) and source/extent flag bits.
-Object pointers and cached Property pointers are reconstructed, never serialized.
-The final arrays are read directly into exact-sized vectors with sequential
-fread calls; no whole-file scratch copy or build intermediates are retained.
-This layout also permits mapping the immutable arrays in a future storage layer.
+V2 keeps the 144-byte little-endian, pointer-free header, contiguous final
+arrays and 32-bit offsets/counts, limited to INT32_MAX bytes. Header bytes
+136..139 give the source identity prefix length; 140..143 are reserved. The
+key prefix is length-prefixed core revision and pack_id strings (64 lowercase
+hex characters each), ordered level names, ordered package name/uint64 size/
+32-byte SHA256 records, and config uint64 size/32-byte SHA256. The revision is
+SHA256 over every core source/header content digest and is identical across
+host/Vita builds. After the prefix come placed transforms, mesh/brush/component
+references and extent flags, padded to four bytes. Sections then contain
+12-byte positions, 16-byte triangles, 4-byte order entries, 32-byte BVH nodes,
+20-byte groups and notes. Group owner/component references use the local source
+package ordinal and export index; no process pointer is serialized.
+The existing two-lane XXH32 envelope checksum still covers the header except its
+own eight bytes and the whole payload. Runtime structural validation and direct
+reads into final vectors are unchanged; no whole-file copy or finalize is needed.
 
-The key includes the SHA256 revision of all core source/header contents,
-ordered level and loaded-package lists, actual full source-file sizes and
-64-bit content hashes, config size/hash and a snapshot of placed transforms,
-mesh/brush/component references and extent flags. The content hash is two
-XXH32 lanes (seeds 0 and 0x9e3779b1), using only 32-bit arithmetic. It is a
-non-cryptographic cache identity, not an authenticity check; pack integrity
-continues to use SHA256. Files are hashed afresh, not trusted by mtime or name.
-A core edit causes CMake to regenerate the revision; host and Vita builds from
-the same core produce the same revision. Package order changes safely miss.
-A file cooked for checkpoint startup cannot serve eager PlayerStart or another
-level set. An unmatched file is never rewritten automatically by the runtime.
+### Default validation and trust model
 
-`CollisionGeometry::byte_identical` compares the vertex/triangle/order/BVH
-arrays and bounds byte for byte; every relocated group pointer, Property
-pointer, source and block flag; semantic counters and notes. Group padding is
-not data. Tests exercise relocation into a distinct linker, signed-zero
-roundtrip, source/config/order mismatch, corrupt/truncated files and invalid
-triangle/BVH references. Real-data cooking invokes this same proof on the
-complete level set before success. `AMR_BITDUMP=1` supplies the gameplay check.
+Default startup reads only the small identity prefix, hashes the small config,
+reads exactly 65 bytes of `<data>/pack-id`, checks the compiled core revision,
+and stats each ordered source package for existence, regular-file type and exact
+size. It does **not open/read/hash any package body for cache validation**.
+It also compares the actual placed-input snapshot before using the final arrays.
+The `collision identity` log reports package stat count, bytes read, package bytes
+read and elapsed time, separately from the complete collision phase.
 
-The cached world subsumes `collision.cpp`'s MeshData parsing, including kDOP,
-LOD positions and BodySetup primitives (404 L1 startup parses). Render VSC
-conversion and Alice/animation preloading are different pipelines and remain
-unchanged. A future instance cache must relocate object/class/name/property
-references and preserve CDO -> config -> archetype -> level ordering, deep
-array/string copies and transient live state; raw property-memory dumps are
-not portable between the 64-bit host and 32-bit Vita.
+Packages under data/amr change only through the staging/deploy flow. That flow
+verifies uploaded file SHA256s and publishes matching world.acc and pack-id,
+with pack-id last after all files verify; do not launch a partially updated pack.
+The content id is SHA256 over sorted path/NUL/file-SHA256/newline records,
+excluding identity carrier roles `config.pack_id` and `collision.cooked` to
+avoid self-reference (currently pack-id and world.acc; future sublevel caches
+use the same excluded cache role). Both carriers retain required/optional manifest roles and
+individual SHA256 verification. An out-of-flow same-size package mutation is
+intentionally not detected by the default check. This is the deployment trust
+boundary, not a content-authenticity guarantee.
 
-Full source validation reads additional bytes: L1 checkpoint currently hashes
-208,915,841 package bytes plus config before reading the ~35 MiB cache. Host
-load time is not a prediction of Vita storage throughput. The CPU build work
-and its temporary allocations disappear, but a few-second hardware collision
-phase is not established without a sequential I/O measurement. W1 eager's
-~361 MiB cache alone exceeds the current 256 MiB heap; it still needs bounded
-streaming/content selection. No hardware action is part of cooking.
+For diagnostics, host `--collision-cache-verify` and run.cfg
+`collision_verify 1` additionally SHA256-hash every complete source package.
+Both default to off; `collision_verify 0` states that explicitly. Config hashing,
+pack-id/revision checking and cache envelope/structure checks stay on in both
+modes. A source mismatch uses the unchanged builder, with the reason logged.
+
+The loaded world subsumes all collision MeshData parsing: kDOP/LOD positions,
+BodySetup primitives, transformed triangles and both BVH finalizations. Render
+VSC conversion and Alice/animation preloading remain separate. An instance
+cache would need portable reference relocation, deep arrays/strings, and the
+CDO -> config -> archetype -> level ordering; raw property dumps are insufficient.
+
+### Future per-sublevel files
+
+W1 eager's ~379 MB world is still unsuitable for a resident Vita allocation;
+this change does not implement partitioning or new streaming semantics. Each
+ACC1 file has local tables, local array indices, a named level set and relocatable
+package ordinals, with no references into another cache file. Thus the layout
+permits one file per streaming sublevel. A future cooker must partition by owning
+level, emit each local BVH/order/group set, and retain a stable global triangle
+identity/tie order. Runtime would resolve each file's local package ordinals by
+name against the shared linker (instead of requiring the whole loaded-package
+order), attach/detach its geometry with streaming, and query the active BVHs in
+the old global order. Cross-file nearest-hit/tie behaviour and all 900 bit rows
+would need fresh proof. This is not achieved by loading the existing W1 file.

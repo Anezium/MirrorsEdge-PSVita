@@ -8,6 +8,7 @@
 //             [--input "axis:first-last[:value],..."] [--every N]
 //             [--route NAME] [--start checkpoint|playerstart] [--coalesced FILE]
 //             [--kismet-trace] [--release-packages] [--memory] [--profile]
+//             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -228,6 +229,7 @@ int main(int argc, char** argv) {
             opt.collision_cache_file = argv[++i];
         else if (!std::strcmp(argv[i], "--cook-collision") && i + 1 < argc)
             opt.collision_cook_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--collision-cache-verify")) opt.collision_cache_verify = true;
         else if (!std::strcmp(argv[i], "--no-collision-cache")) opt.collision_cache_disabled = true;
         else if (!std::strcmp(argv[i], "--profile")) profile = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];

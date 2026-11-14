@@ -12,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <sys/stat.h>
 
 namespace amr {
 namespace {
@@ -35,40 +36,118 @@ std::string errtext(const char* s) { return std::string("ACC1: ")+s; }
  X(sphyls) X(missing_meshes) X(bad_exports)
 }
 
+namespace {
+struct SourceIdentity { std::string name; uint64_t size; Sha256Digest hash; };
+struct Identity {
+    std::string revision, pack_id;
+    std::vector<std::string> levels;
+    std::vector<SourceIdentity> sources;
+    uint64_t config_size = 0;
+    Sha256Digest config_hash{};
+};
+bool parse_identity(const std::vector<uint8_t>& data, Identity* id, size_t* used) {
+    size_t at=0; bool ok=true;
+    auto u32=[&]() { if (data.size()-at<4) {ok=false;return 0u;}
+        uint32_t n=get32(data.data()+at);at+=4;return n; };
+    auto str=[&]() {uint32_t n=u32();if(n>data.size()-at) {ok=false;return std::string();}
+        std::string v(reinterpret_cast<const char*>(data.data()+at),n);at+=n;return v;};
+    auto digest=[&](uint64_t* size,Sha256Digest* hash) {
+        if(data.size()-at<40) {ok=false;return;}
+        *size=uint64_t(get32(data.data()+at))|(uint64_t(get32(data.data()+at+4))<<32);
+        at+=8;std::memcpy(hash->data(),data.data()+at,32);at+=32;
+    };
+    auto hex=[](const std::string& t) { return t.size()==64 &&
+        t.find_first_not_of("0123456789abcdef")==std::string::npos; };
+    id->revision=str();id->pack_id=str();
+    if(!ok || !hex(id->revision) || !hex(id->pack_id)) return false;
+    uint32_t count=u32();if(count>data.size()/4) return false;
+    for(uint32_t i=0;i<count && ok;++i) id->levels.push_back(str());
+    count=u32();if(count>data.size()/44) return false;
+    for(uint32_t i=0;i<count && ok;++i) {
+        SourceIdentity source;source.name=str();digest(&source.size,&source.hash);
+        if(source.name.empty() || source.name.find_first_of("/\\:")!=std::string::npos ||
+           source.name.find("..")!=std::string::npos) return false;
+        id->sources.push_back(source);
+    }
+    digest(&id->config_size,&id->config_hash);*used=at;return ok;
+}
+void source_digest(std::vector<uint8_t>& out,uint64_t size,const Sha256Digest& hash) {
+    put64(out,size);out.insert(out.end(),hash.begin(),hash.end());
+}
+}
+
 bool collision_cache_key(Linker& lk, const std::vector<std::string>& levels,
                          const std::string& coalesced, std::vector<uint8_t>* out,
-                         std::string* error) {
-    out->clear();
-    text(*out,AMR_COLLISION_REVISION);
-    put32(*out,uint32_t(levels.size()));
-    for (const auto& s:levels) text(*out,s);
-    put32(*out,uint32_t(lk.packages().size()));
-    for (const auto& p:lk.packages()) {
-        uint64_t size=0, hash=0;
-        if (!p->source_path().empty()) {
-            if (!cache_hash_file(p->source_path(),&size,&hash)) {
-                if (error) *error="cannot hash package "+p->name();
-                return false;
-            }
-        } else {
-            size=p->bytes().size(); CacheHash h; h.update(p->bytes().data(),size); hash=h.digest();
-            if (size!=p->file_size()) {
-                if (error) *error="no source identity for "+p->name();
-                return false;
+                         std::string* error, const std::string& cache_file,
+                         const std::string& pack_id_file, bool verify,
+                         CollisionIdentityCost* cost) {
+    CollisionIdentityCost local; if(!cost) cost=&local; *cost={};out->clear();
+    auto fail=[&](const std::string& why) {if(error) *error=why;out->clear();return false;};
+    uint64_t config_size=0; Sha256 empty; Sha256Digest config_hash=empty.digest();
+    // Config is small and may change independently of package deployment.
+    if(!coalesced.empty()) {
+        if(!sha256_file(coalesced,&config_size,&config_hash)) return fail("cannot hash config");
+        cost->bytes_read+=config_size;
+    }
+    if(!cache_file.empty()) {
+        std::unique_ptr<std::FILE,decltype(&std::fclose)> f(std::fopen(cache_file.c_str(),"rb"),std::fclose);
+        uint8_t h[kHeader];
+        if(!f || std::fread(h,1,kHeader,f.get())!=kHeader) return fail("cache identity header absent/truncated");
+        cost->bytes_read+=kHeader;
+        const uint32_t n=get32(h+136);
+        if(std::memcmp(h,"ACC1",4) || get32(h+4)!=2 || get32(h+8)!=kHeader ||
+           n>get32(h+16) || n>1024*1024 || !n) return fail("cache identity header/version");
+        std::vector<uint8_t> prefix(n);
+        if(std::fread(prefix.data(),1,n,f.get())!=n) return fail("cache identity truncated");
+        cost->bytes_read+=n;
+        Identity identity;size_t used=0;
+        if(!parse_identity(prefix,&identity,&used) || used!=n) return fail("malformed source identity");
+        if(identity.revision!=AMR_COLLISION_REVISION) return fail("core revision mismatch");
+        if(identity.levels!=levels || identity.sources.size()!=lk.packages().size())
+            return fail("ordered level/package set mismatch");
+        if(identity.config_size!=config_size || identity.config_hash!=config_hash) return fail("config identity mismatch");
+        std::unique_ptr<std::FILE,decltype(&std::fclose)> stamp(std::fopen(pack_id_file.c_str(),"rb"),std::fclose);
+        char pack[66];size_t got=stamp ? std::fread(pack,1,sizeof pack,stamp.get()):0;
+        cost->bytes_read+=got;
+        if(got!=65 || pack[64]!='\n' || std::string(pack,64)!=identity.pack_id)
+            return fail("pack-id absent/mismatch");
+        for(size_t i=0;i<identity.sources.size();++i) {
+            const SourceIdentity& source=identity.sources[i];const auto& p=lk.packages()[i];
+            if(source.name!=p->name()) return fail("ordered package identity mismatch");
+            struct stat st{};++cost->package_stats;
+            if(p->source_path().empty() || ::stat(p->source_path().c_str(),&st) ||
+               !S_ISREG(st.st_mode) || st.st_size<0 || uint64_t(st.st_size)!=source.size)
+                return fail("source package size/exists mismatch: "+source.name);
+            if(verify) {
+                uint64_t size=0;Sha256Digest hash{};
+                if(!sha256_file(p->source_path(),&size,&hash)) return fail("cannot verify source "+source.name);
+                cost->bytes_read+=size;cost->package_bytes_read+=size;
+                if(size!=source.size || hash!=source.hash) return fail("source SHA256 mismatch: "+source.name);
             }
         }
-        text(*out,p->name()); put64(*out,size); put64(*out,hash);
+        *out=std::move(prefix);
+    } else {
+        // Drafts are deliberately unbound. Stage verifies these SHA256s against
+        // copied files, supplies the pack id, and rehashes the ACC1 envelope.
+        text(*out,AMR_COLLISION_REVISION);text(*out,std::string(64,'0'));
+        put32(*out,uint32_t(levels.size()));for(const auto& s:levels) text(*out,s);
+        put32(*out,uint32_t(lk.packages().size()));
+        for(const auto& p:lk.packages()) {
+            uint64_t size=0;Sha256Digest hash{};
+            if(!p->source_path().empty()) {
+                if(!sha256_file(p->source_path(),&size,&hash)) return fail("cannot hash package "+p->name());
+                cost->bytes_read+=size;cost->package_bytes_read+=size;
+            } else {
+                size=p->bytes().size();Sha256 sha;sha.update(p->bytes().data(),size);hash=sha.digest();
+            }
+            if(size!=p->file_size()) return fail("source size changed: "+p->name());
+            text(*out,p->name());source_digest(*out,size,hash);
+        }
+        source_digest(*out,config_size,config_hash);
     }
-    uint64_t size=0, hash=0;
-    if (!coalesced.empty() && !cache_hash_file(coalesced,&size,&hash)) {
-        if (error) *error="cannot hash config";
-        return false;
-    }
-    put64(*out,size); put64(*out,hash);
     collision_cache_inputs(lk,levels,out);
-    while (out->size()%4) out->push_back(0);
-    if (error) error->clear();
-    return true;
+    while(out->size()%4) out->push_back(0);
+    if(error) error->clear();return true;
 }
 
 bool CollisionGeometry::save_cooked(const std::string& path, Linker& lk,
@@ -94,7 +173,7 @@ bool CollisionGeometry::save_cooked(const std::string& path, Linker& lk,
         triangles_.size()*20ull+nodes_.size()*32ull+groups.size()+notes.size();
     if (total>uint64_t(INT32_MAX)) return fail("file exceeds 32-bit budget");
     std::vector<uint8_t> header{'A','C','C','1'};
-    for (uint32_t n:{1u,kHeader,uint32_t(total),uint32_t(key.size()),uint32_t(vertices_.size()),
+    for (uint32_t n:{2u,kHeader,uint32_t(total),uint32_t(key.size()),uint32_t(vertices_.size()),
                     uint32_t(triangles_.size()),uint32_t(groups_.size()),uint32_t(nodes_.size()),
                     uint32_t(notes.size())}) put32(header,n);
     const auto* bounds=reinterpret_cast<const uint8_t*>(&bmin_);
@@ -104,6 +183,9 @@ bool CollisionGeometry::save_cooked(const std::string& path, Linker& lk,
     COOK_COUNTERS(WRITE_COUNTER)
 #undef WRITE_COUNTER
     header.resize(kHeader,0);
+    Identity identity;size_t identity_size=0;
+    if(parse_identity(key,&identity,&identity_size))
+        for(int i=0;i<4;++i) header[136+i]=uint8_t(identity_size>>(i*8));
     std::unique_ptr<std::FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"wb"),std::fclose);
     if (!f) return fail("cannot create file (parent directory must exist)");
     bool ok=std::fwrite(header.data(),1,header.size(),f.get())==header.size();
@@ -136,7 +218,7 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
     if (!f) return fail("file absent");
     uint8_t h[kHeader];
     if (!little_endian() || std::fread(h,1,kHeader,f.get())!=kHeader ||
-        std::memcmp(h,"ACC1",4) || get32(h+4)!=1 || get32(h+8)!=kHeader)
+        std::memcmp(h,"ACC1",4) || get32(h+4)!=2 || get32(h+8)!=kHeader)
         return fail("header/version mismatch");
     const uint32_t total=get32(h+12), nk=get32(h+16), nv=get32(h+20), nt=get32(h+24),
         ng=get32(h+28), nn=get32(h+32), ns=get32(h+36);

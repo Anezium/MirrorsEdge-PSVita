@@ -554,16 +554,26 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const std::vector<std::string> collision_levels =
         streaming ? streaming->loaded_levels() : opt.levels;
     const double t_collision = host.now_ms();
+    const size_t data_slash=opt.package_dir.find_last_of("/:");
+    const std::string data_root=data_slash==std::string::npos ? "." : opt.package_dir.substr(0,data_slash);
     std::string cache_file = opt.collision_cache_file;
     if (cache_file.empty()) {
-        const size_t slash = opt.package_dir.find_last_of("/:");
-        cache_file = opt.package_dir.substr(0, slash) + "/collision/world.acc";
+        cache_file = data_root + "/collision/world.acc";
     }
     if (opt.collision_cache_disabled) cache_file.clear();
     std::vector<uint8_t> cache_key;
     if (!opt.collision_cook_file.empty() || (!cache_file.empty() && host.file_exists(cache_file))) {
-        if (!collision_cache_key(lk, collision_levels, have_config ? opt.coalesced : "",
-                                 &cache_key, &collision_error)) {
+        CollisionIdentityCost check_cost;
+        const double t_check=host.now_ms();
+        const bool key_ok=collision_cache_key(lk, collision_levels, have_config ? opt.coalesced : "",
+            &cache_key, &collision_error, opt.collision_cook_file.empty() ? cache_file : "",
+            data_root+"/pack-id", opt.collision_cache_verify, &check_cost);
+        host.log(format("collision identity: %s %s, %llu stats, %llu bytes read, %llu package bytes, %.3f ms",
+            opt.collision_cook_file.empty() ? (opt.collision_cache_verify ? "full" : "default") : "cook",
+            key_ok ? "PASS" : "MISS", (unsigned long long)check_cost.package_stats,
+            (unsigned long long)check_cost.bytes_read, (unsigned long long)check_cost.package_bytes_read,
+            host.now_ms()-t_check));
+        if (!key_ok) {
             host.log("collision cache key unavailable: " + collision_error);
             cache_file.clear();
             if (!opt.collision_cook_file.empty()) return stop(host, st, 1, collision_error);
@@ -1086,6 +1096,12 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 cfg.input = (value == "none" || value == "off") ? std::string() : value;
             } else if (key == "route") {
                 cfg.route = value;
+            } else if (key == "collision_verify") {
+                if (value != "0" && value != "1") {
+                    *why = "line " + std::to_string(line_no) + ": collision_verify must be 0 or 1";
+                    return false;
+                }
+                cfg.collision_verify = value == "1";
             } else if (key == "bitdump") {
                 if (value != "0" && value != "1") {
                     *why = "line " + std::to_string(line_no) + ": bitdump must be 0 or 1";

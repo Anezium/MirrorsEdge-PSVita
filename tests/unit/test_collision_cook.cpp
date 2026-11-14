@@ -71,7 +71,7 @@ TEST(collision_cook_reject_key) {
     CHECK(a.save_cooked(f.path,lk,key,&err)); auto other=key; other[0]^=1;
     CHECK(!b.load_cooked(f.path,lk,other,&err)); CHECK(err.find("key mismatch")!=std::string::npos);
 }
-TEST(collision_cook_reject_version) { invalid(4,2,false); }
+TEST(collision_cook_reject_version) { invalid(4,99,false); }
 TEST(collision_cook_reject_oversized_counts) { invalid(20,UINT32_MAX,false); }
 TEST(collision_cook_reject_truncation) {
     Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
@@ -126,4 +126,68 @@ TEST(collision_cook_key_rejects_same_size_source_mutation) {
     CollisionGeometry original,loaded; fill(original); File f;
     CHECK(original.save_cooked(f.path,a,x,&err)); CHECK(!loaded.load_cooked(f.path,b,y,&err));
     CHECK(err.find("key mismatch")!=std::string::npos);
+}
+
+TEST(collision_cook_sha256_standard_vectors) {
+    Sha256 empty; CHECK(sha256_hex(empty.digest())=="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    Sha256 abc; abc.update("a",1); abc.update("bc",2);
+    CHECK(sha256_hex(abc.digest())=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    std::vector<uint8_t> million(1000000,'a'); Sha256 long_hash;
+    long_hash.update(million.data(),million.size());
+    CHECK(sha256_hex(long_hash.digest())=="cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+    File f; f.write(million); uint64_t size; Sha256Digest digest;
+    CHECK(sha256_file(f.path,&size,&digest)); CHECK_EQ(size,million.size()); CHECK(digest==long_hash.digest());
+}
+
+namespace {
+struct IdentityFixture {
+    File package,cache,stamp,config;
+    Linker lk;
+    CollisionGeometry original;
+    std::vector<uint8_t> key;
+    std::vector<std::string> levels;
+    std::string error;
+    IdentityFixture() {
+        amrtest::PkgBuilder builder; builder.add_export(0,0,0,"Owner");
+        package.write(builder.build()); config.write({1,2,3,4});
+        auto pkg=Package::load_file(package.path,&error);
+        CHECK(bool(pkg)); if(!pkg) return;
+        levels={pkg->name()};lk.add_package(std::move(pkg));
+        std::vector<uint8_t> marker(64,'0');marker.push_back('\n');stamp.write(marker);
+        CHECK(collision_cache_key(lk,levels,config.path,&key,&error));
+        fill(original);CHECK(original.save_cooked(cache.path,lk,key,&error));
+    }
+    bool check(bool verify, CollisionIdentityCost* cost=nullptr) {
+        std::vector<uint8_t> actual;
+        bool ok=collision_cache_key(lk,levels,config.path,&actual,&error,cache.path,stamp.path,verify,cost);
+        if(ok) CHECK(actual==key);
+        return ok;
+    }
+};
+}
+TEST(collision_cook_default_stats_without_package_reads_and_opt_in_hash) {
+    IdentityFixture f;CollisionIdentityCost cost;
+    CHECK(f.check(false,&cost));CHECK_EQ(cost.package_stats,1u);CHECK_EQ(cost.package_bytes_read,0u);
+    CHECK(f.check(true,&cost));CHECK_EQ(cost.package_stats,1u);
+    CHECK_EQ(cost.package_bytes_read,f.package.read().size());
+    auto bytes=f.package.read();bytes.back()^=1;f.package.write(bytes);
+    // Same-size out-of-flow mutations are deliberately trusted by default.
+    CHECK(f.check(false,&cost));CHECK_EQ(cost.package_bytes_read,0u);
+    CHECK(!f.check(true,&cost));CHECK(f.error.find("SHA256 mismatch")!=std::string::npos);
+}
+TEST(collision_cook_default_rejects_package_size_or_absence) {
+    IdentityFixture f;auto bytes=f.package.read();bytes.push_back(0);f.package.write(bytes);
+    CHECK(!f.check(false));CHECK(f.error.find("size/exists")!=std::string::npos);
+    std::remove(f.package.path.c_str());CHECK(!f.check(false));
+}
+TEST(collision_cook_default_rejects_config_hash_and_pack_id) {
+    IdentityFixture f;f.config.write({1,2,3,5});CHECK(!f.check(false));
+    CHECK(f.error.find("config identity")!=std::string::npos);
+    f.config.write({1,2,3,4});auto stamp=f.stamp.read();stamp[0]='1';f.stamp.write(stamp);
+    CHECK(!f.check(false));CHECK(f.error.find("pack-id")!=std::string::npos);
+}
+TEST(collision_cook_default_rejects_core_revision) {
+    IdentityFixture f;auto bytes=f.cache.read();bytes[148]=bytes[148]=='0'?'1':'0';
+    rehash(bytes);f.cache.write(bytes);CHECK(!f.check(false));
+    CHECK(f.error.find("core revision")!=std::string::npos);
 }

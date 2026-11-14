@@ -120,3 +120,11 @@ TEST(scenario_reports_every_failed_package) {
     if (!host.errors.empty())
         CHECK(host.errors.back() == "no package loaded");
 }
+
+TEST(run_config_collision_verify_is_explicit_and_off_by_default) {
+    RunConfig cfg;std::string why;
+    CHECK(parse_run_config("",&cfg,&why));CHECK(!cfg.collision_verify);
+    CHECK(parse_run_config("collision_verify 1\n",&cfg,&why));CHECK(cfg.collision_verify);
+    CHECK(parse_run_config("collision_verify 0\n",&cfg,&why));CHECK(!cfg.collision_verify);
+    CHECK(!parse_run_config("collision_verify 2\n",&cfg,&why));
+}

@@ -1,4 +1,5 @@
 """ACC1 pack preflight. Hashes are two seeded XXH32 lanes, not signatures."""
+import hashlib
 import struct
 from pathlib import Path
 
@@ -39,18 +40,19 @@ def xxh32(data, seed=0):
 def cache_hash(data):
     return xxh32(data) | (xxh32(data, 0x9e3779b1) << 32)
 
-def parse_acc(path, package_dir=None, coalesced=None):
+def parse_acc(path, package_dir=None, coalesced=None, expected_pack_id=None):
     data = Path(path).read_bytes()
     if len(data)<144 or data[:4]!=b'ACC1':
         raise ValueError('not an ACC1 collision world')
     version, header, size, nk, nv, nt, ng, nn, ns = struct.unpack_from('<9I', data, 4)
-    if version!=1 or header!=144 or size!=len(data) or size>0x7fffffff:
+    ni = struct.unpack_from('<I', data, 136)[0]
+    if version!=2 or header!=144 or size!=len(data) or size>0x7fffffff:
         raise ValueError('ACC1 header/version/length')
-    if nk%4 or not nk or header+nk+nv*12+nt*20+nn*32+ng*20+ns!=size:
+    if nk%4 or not nk or not 0<ni<=nk or header+nk+nv*12+nt*20+nn*32+ng*20+ns!=size:
         raise ValueError('ACC1 section lengths')
     if cache_hash(data[:128]+data[136:])!=struct.unpack_from('<Q', data, 128)[0]:
         raise ValueError('ACC1 payload hash mismatch')
-    key = memoryview(data)[144:144+nk]
+    key = memoryview(data)[144:144+ni]
     at = 0
     def u32():
         nonlocal at
@@ -65,31 +67,61 @@ def parse_acc(path, package_dir=None, coalesced=None):
         s = bytes(key[at:at+n]).decode('utf-8')
         at += n
         return s
+    def source():
+        nonlocal at
+        n = struct.unpack_from('<Q', key, at)[0]
+        at += 8
+        if at+32>len(key):
+            raise ValueError('ACC1 SHA256 length')
+        digest = bytes(key[at:at+32]).hex()
+        at += 32
+        return n, digest
+    def hex64(s):
+        return len(s)==64 and all(c in '0123456789abcdef' for c in s)
     try:
         revision = text()
-        if len(revision)!=64 or any(c not in '0123456789abcdef' for c in revision):
+        if not hex64(revision):
             raise ValueError('ACC1 converter revision')
+        pack_offset = 144+at+4
+        pack_id = text()
+        if not hex64(pack_id) or (expected_pack_id is not None and pack_id!=expected_pack_id):
+            raise ValueError('ACC1 pack-id mismatch')
         levels = [text() for _ in range(u32())]
         sources = []
         for _ in range(u32()):
             name = text()
             if not name or '/' in name or '\\' in name or ':' in name or '..' in name:
                 raise ValueError('ACC1 unsafe source name')
-            source_size, source_hash = struct.unpack_from('<QQ', key, at)
-            at += 16
+            source_size, source_hash = source()
             if package_dir is not None:
-                source = (Path(package_dir)/(name+'.upk')).read_bytes()
-                if len(source)!=source_size or cache_hash(source)!=source_hash:
+                blob = (Path(package_dir)/(name+'.upk')).read_bytes()
+                if len(blob)!=source_size or hashlib.sha256(blob).hexdigest()!=source_hash:
                     raise ValueError('ACC1 source mismatch: '+name)
-            sources.append({'name': name, 'size': source_size, 'hash': '%016x'%source_hash})
-        cfg_size, cfg_hash = struct.unpack_from('<QQ', key, at)
+            sources.append({'name': name, 'size': source_size, 'sha256': source_hash})
+        cfg_size, cfg_hash = source()
         if coalesced is not None:
-            config = Path(coalesced).read_bytes() if cfg_size else b''
-            if len(config)!=cfg_size or (cache_hash(config) if cfg_size else 0)!=cfg_hash:
+            config = Path(coalesced).read_bytes()
+            if len(config)!=cfg_size or hashlib.sha256(config).hexdigest()!=cfg_hash:
                 raise ValueError('ACC1 config mismatch')
+        if at!=ni:
+            raise ValueError('ACC1 source identity length')
     except (struct.error, UnicodeError, IndexError) as e:
         raise ValueError('malformed ACC1 key') from e
     return {'magic': 'ACC1', 'version': version, 'converter_revision': revision,
-            'vertices': nv, 'triangles': nt, 'groups': ng, 'bvh_nodes': nn,
-            'levels': levels, 'sources': sources, 'key_bytes': nk,
-            'config_size': cfg_size, 'config_hash': '%016x'%cfg_hash}
+            'pack_id': pack_id, 'pack_id_offset': pack_offset,
+            'source_identity_bytes': ni, 'vertices': nv, 'triangles': nt,
+            'groups': ng, 'bvh_nodes': nn, 'levels': levels, 'sources': sources,
+            'key_bytes': nk, 'config_size': cfg_size, 'config_sha256': cfg_hash}
+
+
+def bind_acc(source, destination, pack_id, package_dir, coalesced):
+    # Validate the draft's complete source SHA256s BEFORE emitting a cache.
+    info = parse_acc(source, package_dir, coalesced)
+    data = bytearray(Path(source).read_bytes())
+    at = info['pack_id_offset']
+    data[at:at+64] = pack_id.encode('ascii')
+    struct.pack_into('<Q', data, 128, cache_hash(data[:128]+data[136:]))
+    Path(destination).parent.mkdir(parents=True, exist_ok=True)
+    Path(destination).write_bytes(data)
+    info['pack_id'] = pack_id
+    return info
