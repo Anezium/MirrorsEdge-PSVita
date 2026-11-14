@@ -73,6 +73,13 @@ public:
 
     // A reader positioned over one export's serialized body.
     Reader export_reader(size_t export_index) const;
+
+    // Releases the in-memory file image. Only the name, import and export maps
+    // and the linker's own copies (field graph, transcoded bytecode, property
+    // values) remain, so this is safe once linking and instantiation are done.
+    // Used on the Vita, where the nine packages' 100 MB of raw bytes would
+    // otherwise stay in the 256 MiB newlib heap for the whole run.
+    void release_bytes();
     // Reads an on-disk FName (int32 index into this package's name map, int32 number).
     Name read_name(Reader& r) const;
     // Name of the object a package index points at (export or import), "None" for 0.

@@ -39,22 +39,11 @@ if(NOT MSVC)
 endif()
 
 if(AMR_VITA)
-  # M0 only needs the package reader, the linker and the bytecode transcoder.
-  # The other core files are still being written, and vm.cpp does not compile
-  # with arm-vita-eabi-g++ yet, so the subset gets its own library and amr_core
-  # stays out of the default Vita build (nothing here links it).
-  add_library(amr_core_vita STATIC
-    src/core/package.cpp
-    src/core/linker.cpp
-    src/core/script.cpp
-  )
-  target_include_directories(amr_core_vita PUBLIC src)
-  target_compile_options(amr_core_vita PRIVATE -Wall -Wextra -Wno-unused-parameter)
-  set_target_properties(amr_core PROPERTIES EXCLUDE_FROM_ALL TRUE)
-
+  # The Vita app runs the whole core: package reader, linker, instance
+  # properties, config, VM, natives and world.
   include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
   add_executable(amr_vita src/vita/main.cpp)
-  target_link_libraries(amr_vita amr_core_vita
+  target_link_libraries(amr_vita amr_core
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub m)
   # ATTRIBUTE2=12 is the community convention for the extended-memory budget

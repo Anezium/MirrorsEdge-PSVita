@@ -146,6 +146,8 @@ Reader Package::export_reader(size_t i) const {
     return Reader(bytes_.data() + e.serial_offset, size_t(e.serial_size), true);
 }
 
+void Package::release_bytes() { std::vector<uint8_t>().swap(bytes_); }
+
 Name Package::read_name(Reader& r) const {
     int32_t idx = r.i32();
     int32_t num = r.i32();
