@@ -1,0 +1,198 @@
+// One complete run of the engine world: load the packages, link, instantiate,
+// apply Coalesced_INT.bin, adopt the level, start the game, create the local
+// player and run N ticks with scripted input. The host probe (amr_world) and
+// the Vita app both call run_scenario; everything platform-specific (file
+// reads, clock, heap counters, the log sink) comes in through ScenarioHost.
+//
+// The summary lines written through ScenarioHost::log are the host probe's
+// lines, unchanged, so a host log and a Vita log can be diffed. The platform
+// may add its own lines from ScenarioHost::phase_done and from the returned
+// ScenarioStats (timings, heap, counts, the pawn's final pose).
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vm.h"
+
+namespace amr {
+
+class Package;
+
+// One axis deflection over an inclusive frame range ("forward:30-150").
+struct InputRange {
+    std::string axis;  // aBaseY, aStrafe, aTurn, aLookUp, aUp, aMouseX, aMouseY
+    int first = 0;
+    int last = 0;
+    float value = 1.f;
+};
+
+// Parses "forward:30-150", "forward:30-150:0.5", comma separated (the --input
+// grammar). The axis names follow the cooked Engine.PlayerInput bindings:
+// forward/back are aBaseY (MoveForward/Backward), strafe aStrafe, turnkey
+// aBaseX (TurnLeft/Right), lookup aLookUp, up aUp, mousex/y aMouseX/Y; turn is
+// the gamepad look axis aTurn. On failure sets *why and returns false.
+bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why);
+
+// The short run file the Vita app reads from ux0:data/amr/run.cfg:
+//
+//     # comments and blank lines are ignored
+//     ticks 900
+//     input forward:30-150
+//     every 30        (optional: print the pawn every N frames)
+//     dt 0.0333333    (optional: seconds per tick)
+//
+// keys and values are separated by spaces or '='. Unknown keys are an error so
+// a typo cannot silently fall back to the default.
+struct RunConfig {
+    int ticks = 900;
+    float dt = 1.f / 30.f;
+    int every = 0;
+    std::string input = "forward:30-150";
+};
+
+bool parse_run_config(const std::string& text, RunConfig* out, std::string* why);
+
+struct HeapSample {
+    bool valid = false;
+    unsigned long long arena = 0;
+    unsigned long long used = 0;
+    unsigned long long free = 0;
+};
+
+struct ScenarioOptions {
+    std::string package_dir;
+    // Full load order. Empty means the seven script packages followed by the
+    // level packages. The levels must be among them.
+    std::vector<std::string> packages;
+    std::vector<std::string> levels;  // empty -> Chapter1_L1_P, Chapter1_L1_Doctor_Ins
+    // Explicit Coalesced_INT.bin; empty probes <dir>/Coalesced_INT.bin and
+    // <dir>/../Coalesced_INT.bin, as the host probe always did.
+    std::string coalesced;
+    std::vector<InputRange> inputs;
+    std::string game_options = "?Name=Player";
+    int ticks = 900;
+    float dt = 1.f / 30.f;
+    int every = 0;         // print the pawn pose every N frames, 0 = final only
+    size_t max_errors = 40;
+    bool kismet_trace = false;
+    bool stream_packages = false;   // false -> Package::load_file's default mode
+    bool release_packages = false;  // free export bodies and close files after instantiate
+    // Keep loading after a package fails (the Vita app reports every failure);
+    // the host probe stops at the first one.
+    bool continue_on_package_error = false;
+};
+
+// Counts and trajectories the platform logs after the run. Filled even when the
+// run stops early (as far as the phases reached).
+struct ScenarioStats {
+    int exit_code = 0;
+    std::string error;
+
+    int packages_loaded = 0;
+    int packages_failed = 0;
+    int linked_objects = 0;
+    int exports = 0;
+    int imports = 0;
+    int imports_unresolved = 0;
+    int imports_synthesized = 0;
+    int fields_parsed = 0;
+    int fields_failed = 0;
+    int scripts = 0;
+    int scripts_ok = 0;
+    int scripts_failed = 0;
+
+    int instance_objects = 0;
+    int instance_cdos = 0;
+    int instance_archetypes = 0;
+    int instance_struct_defaults = 0;
+    int tags_parsed = 0;
+    int tags_failed = 0;
+
+    int config_files = 0;
+    int config_sections = 0;
+    int config_keys = 0;
+    int config_applied = 0;
+    int config_inherited = 0;
+
+    // Package read accounting, sampled before the bodies are released.
+    uint64_t package_file_bytes = 0;
+    uint64_t package_bytes_read = 0;
+    uint64_t package_table_bytes = 0;
+    uint64_t export_bytes_total = 0;
+    uint64_t bodies_resident = 0;
+    uint64_t exports_total = 0;
+    uint64_t exports_opened = 0;
+
+    int controllers = 0;
+    int pawns = 0;
+    size_t actors_live = 0;
+    int in_state = 0;
+    int running_code = 0;
+    int with_timers = 0;
+    double game_time = 0.0;
+
+    int ticks_done = 0;
+    std::vector<double> tick_ms;  // one entry per tick that ran
+    double tick_total_ms = 0.0;
+    uint64_t steps_begin_play = 0;
+    uint64_t steps_ticks = 0;
+    uint64_t steps_total = 0;
+
+    uint64_t vm_calls = 0;
+    uint64_t native_calls = 0;
+    int max_depth = 0;
+    size_t script_error_groups = 0;
+    size_t runtime_notes = 0;
+    size_t vm_log_lines = 0;
+
+    bool have_pawn = false;
+    Vec3 pawn_location{0.f, 0.f, 0.f};
+    Vec3 pawn_velocity{0.f, 0.f, 0.f};
+    Rot3 pawn_rotation{0, 0, 0};
+    float pawn_speed = 0.f;
+    float pawn_ground_speed = 0.f;
+};
+
+// Platform services.
+class ScenarioHost {
+public:
+    virtual ~ScenarioHost() = default;
+
+    // Monotonic clock in milliseconds.
+    virtual double now_ms() = 0;
+    // Allocator statistics; the host returns an invalid sample.
+    virtual HeapSample heap() { return {}; }
+    // Opens one package. `stream` asks for Package::Mode::kStream.
+    virtual std::unique_ptr<Package> load_package(const std::string& path, bool stream,
+                                                  std::string* error) = 0;
+    virtual bool file_exists(const std::string& path) = 0;
+    // Reads a whole text file (the Vita run config). False when it cannot.
+    virtual bool read_text(const std::string& path, std::string* out) {
+        (void)path;
+        (void)out;
+        return false;
+    }
+    // One output line, without the trailing newline.
+    virtual void log(const std::string& line) = 0;
+    // A phase finished: name ("load", "link", "config_load", "config_apply",
+    // "instantiate", "release", "adopt", "startup", "ticks"), its wall time and
+    // the heap sample taken after it. The host probe ignores these.
+    virtual void phase_done(const char* name, double ms, const HeapSample& heap) {
+        (void)name;
+        (void)ms;
+        (void)heap;
+    }
+    // A fatal setup error (host: stderr).
+    virtual void error(const std::string& text) = 0;
+};
+
+// Runs the whole sequence. Returns stats->exit_code: 0 ok, 1 setup failure,
+// 2 unusable input schedule. The summary lines go through host.log() in the
+// same text the host probe has always printed.
+int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioStats* stats);
+
+}  // namespace amr

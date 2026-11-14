@@ -1,0 +1,494 @@
+// The shared engine scenario (scenario.h).
+#include "scenario.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <exception>
+#include <new>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "config.h"
+#include "game.h"
+#include "instance.h"
+#include "kismet.h"
+#include "linker.h"
+#include "natives_engine.h"
+#include "package.h"
+#include "player.h"
+#include "props.h"
+#include "world.h"
+
+namespace amr {
+namespace {
+
+const char* const kDefaultScriptPackages[] = {
+    "Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame",
+};
+const char* const kDefaultLevels[] = {"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
+
+// printf into a std::string. The first pass uses a stack buffer; a longer line
+// is formatted again into a heap buffer of the size vsnprintf reported, so no
+// line is truncated (the host printed with printf and never truncated).
+std::string format(const char* fmt, ...) {
+    char stack[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    const int n = std::vsnprintf(stack, sizeof stack, fmt, ap);
+    va_end(ap);
+    if (n < 0) return std::string();
+    if (size_t(n) < sizeof stack) return std::string(stack, size_t(n));
+    std::vector<char> buf(size_t(n) + 1);
+    va_start(ap, fmt);
+    std::vsnprintf(buf.data(), buf.size(), fmt, ap);
+    va_end(ap);
+    return std::string(buf.data(), size_t(n));
+}
+
+std::string trim(const std::string& s) {
+    size_t b = 0, e = s.size();
+    while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r')) ++b;
+    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '\r')) --e;
+    return s.substr(b, e - b);
+}
+
+std::string pose_line(World& world, Object* pawn, const char* label, int frame, float time) {
+    if (!pawn) return format("%s frame %d t %.3f: no pawn", label, frame, double(time));
+    const Vec3 loc = world.get_vec(pawn, "Location");
+    const Vec3 vel = world.get_vec(pawn, "Velocity");
+    const Vec3 acc = world.get_vec(pawn, "Acceleration");
+    const Rot3 rot = world.get_rot(pawn, "Rotation");
+    const float speed = std::sqrt(vel.x * vel.x + vel.y * vel.y + vel.z * vel.z);
+    return format("%s frame %d t %.3f loc (%.2f, %.2f, %.2f) vel (%.2f, %.2f, %.2f) speed %.2f "
+                  "acc (%.2f, %.2f, %.2f) rot (%d, %d, %d) physics %u ground %.2f",
+                  label, frame, double(time), loc.x, loc.y, loc.z, vel.x, vel.y, vel.z,
+                  double(speed), acc.x, acc.y, acc.z, rot.pitch, rot.yaw, rot.roll,
+                  unsigned(world.get_byte(pawn, "Physics")), double(world.get_float(pawn, "GroundSpeed")));
+}
+
+int stop(ScenarioHost& host, ScenarioStats* st, int code, const std::string& text) {
+    st->exit_code = code;
+    st->error = text;
+    host.error(text);
+    return code;
+}
+
+int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
+    if (opt.levels.empty())
+        opt.levels.assign(std::begin(kDefaultLevels), std::end(kDefaultLevels));
+    if (opt.packages.empty()) {
+        for (const char* n : kDefaultScriptPackages) opt.packages.push_back(n);
+        opt.packages.insert(opt.packages.end(), opt.levels.begin(), opt.levels.end());
+    }
+    if (opt.coalesced.empty()) {
+        for (const std::string& guess :
+             {opt.package_dir + "/Coalesced_INT.bin", opt.package_dir + "/../Coalesced_INT.bin"}) {
+            if (host.file_exists(guess)) {
+                opt.coalesced = guess;
+                break;
+            }
+        }
+    }
+
+    // Load.
+    const double t_load = host.now_ms();
+    Linker lk;
+    for (const std::string& name : opt.packages) {
+        std::string err;
+        std::unique_ptr<Package> pkg;
+        try {
+            pkg = host.load_package(opt.package_dir + "/" + name + ".upk", opt.stream_packages, &err);
+        } catch (const std::bad_alloc&) {
+            err = "out of memory";
+        } catch (const std::exception& e) {
+            err = e.what();
+        }
+        if (!pkg) {
+            ++st->packages_failed;
+            if (!opt.continue_on_package_error) return stop(host, st, 1, name + ": " + err);
+            host.error(name + ": " + err);
+            continue;
+        }
+        ++st->packages_loaded;
+        lk.add_package(std::move(pkg));
+    }
+    host.phase_done("load", host.now_ms() - t_load, host.heap());
+    if (lk.packages().empty()) return stop(host, st, 1, "no package loaded");
+
+    // Link.
+    const double t_link = host.now_ms();
+    const bool link_ok = lk.link();
+    host.phase_done("link", host.now_ms() - t_link, host.heap());
+    if (!link_ok) return stop(host, st, 1, "link failed");
+    {
+        const LinkStats& ls = lk.stats();
+        st->exports = ls.exports;
+        st->imports = ls.imports;
+        st->imports_unresolved = ls.imports_unresolved;
+        st->imports_synthesized = ls.imports_synthesized;
+        st->fields_parsed = ls.fields_parsed;
+        st->fields_failed = ls.fields_failed;
+        st->scripts = ls.scripts;
+        st->scripts_ok = ls.scripts_ok;
+        st->scripts_failed = ls.scripts_failed;
+        st->linked_objects = lk.objects().empty() ? 0 : int(lk.objects().size() - 1);
+    }
+
+    // Config: the coalesced container holds both the ini and the .int files.
+    ConfigDb config;
+    bool have_config = false;
+    std::string config_error;
+    const double t_config = host.now_ms();
+    if (!opt.coalesced.empty()) have_config = load_coalesced(opt.coalesced, &config, &config_error);
+    host.phase_done("config_load", host.now_ms() - t_config, host.heap());
+
+    // Instantiate every object's property storage; config is applied after the
+    // class defaults exist and before the level objects are built.
+    InstanceStats ist;
+    ConfigStats cfg_stats;
+    const double t_inst = host.now_ms();
+    const bool inst_ok = instantiate_all(lk, &ist, [&] {
+        if (!have_config) return;
+        const double t_apply = host.now_ms();
+        cfg_stats = apply_config(lk, config, config);
+        host.phase_done("config_apply", host.now_ms() - t_apply, host.heap());
+    });
+    host.phase_done("instantiate", host.now_ms() - t_inst, host.heap());
+    if (!inst_ok) return stop(host, st, 1, "instantiate failed");
+    st->instance_objects = ist.objects;
+    st->instance_cdos = ist.cdos;
+    st->instance_archetypes = ist.archetypes;
+    st->instance_struct_defaults = ist.struct_defaults;
+    st->tags_parsed = ist.tags_parsed;
+    st->tags_failed = ist.tags_failed;
+    st->config_files = int(config.files.size());
+    st->config_sections = config.sections;
+    st->config_keys = config.keys;
+    st->config_applied = cfg_stats.props_applied;
+    st->config_inherited = cfg_stats.props_inherited;
+
+    if (have_config)
+        host.log(format("config %s: %d keys, %d properties applied, %d inherited; applied before "
+                        "the level objects",
+                        opt.coalesced.c_str(), config.keys, cfg_stats.props_applied,
+                        cfg_stats.props_inherited));
+    else if (!opt.coalesced.empty())
+        host.log(format("config %s not readable (%s); level objects use cooked defaults",
+                        opt.coalesced.c_str(), config_error.c_str()));
+    else
+        host.log("config: no Coalesced_INT.bin found; level objects use cooked defaults");
+
+    // Package read accounting, sampled before any release. The streamed bodies
+    // are only read for linking and instantiation; free them before the world
+    // starts so the heap holds only live data.
+    for (const auto& p : lk.packages()) {
+        st->package_file_bytes += p->file_size();
+        st->package_bytes_read += p->file_bytes_read();
+        st->package_table_bytes += p->table_bytes_read();
+        st->export_bytes_total += p->export_bytes_total();
+        st->exports_total += static_cast<uint64_t>(p->exports().size());
+        st->exports_opened += static_cast<uint64_t>(p->exports_read());
+        for (size_t e = 0; e < p->exports().size(); ++e)
+            st->bodies_resident += static_cast<uint64_t>(p->body_bytes_loaded(e));
+    }
+    if (opt.release_packages) {
+        const double t_rel = host.now_ms();
+        for (const auto& p : lk.packages()) p->release_bytes();
+        host.phase_done("release", host.now_ms() - t_rel, host.heap());
+    }
+
+    // World and natives.
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    register_engine_actor_natives(vm, world);
+    register_kismet_natives(vm, world, opt.kismet_trace);
+
+    std::string adopt_err;
+    const double t_adopt = host.now_ms();
+    const bool adopted = world.adopt_levels(opt.levels, &adopt_err);
+    host.phase_done("adopt", host.now_ms() - t_adopt, host.heap());
+    if (!adopted) return stop(host, st, 1, "adopt_levels: " + adopt_err);
+    host.log(format("level actors %llu, WorldInfo %s",
+                    static_cast<unsigned long long>(world.actors().size()),
+                    world.world_info()->path().c_str()));
+
+    // Game startup: the local player exists between Login and PostLogin.
+    const double t0 = host.now_ms();
+    LocalPlayer local_player(world, vm);
+    GameStartup game = start_game(world, vm, opt.game_options, &local_player);
+    const double t1 = host.now_ms();
+    host.phase_done("startup", t1 - t0, host.heap());
+    st->steps_begin_play = vm.stats().steps;
+
+    host.log(format("game class %s", game.game_class.c_str()));
+    if (game.game)
+        host.log(format("WorldInfo.Game %s (class %s)", game.game->path().c_str(),
+                        game.game->cls ? game.game->cls->path().c_str() : "?"));
+    else
+        host.log(format("WorldInfo.Game None (%s)", game.error.c_str()));
+    Class* pc_class = lk.find_class("Engine.PlayerController");
+    Class* pawn_class = lk.find_class("Engine.Pawn");
+    int controllers = 0, pawns = 0;
+    for (Object* a : world.actors()) {
+        if (!world.is_live(a) || !a->cls) continue;
+        if (pc_class && a->is_a(pc_class)) ++controllers;
+        if (pawn_class && a->is_a(pawn_class)) ++pawns;
+    }
+    st->controllers = controllers;
+    st->pawns = pawns;
+    if (game.player_controller)
+        host.log(format("player controller %s (class %s); controllers in the world %d",
+                        game.player_controller->path().c_str(),
+                        game.player_controller->cls ? game.player_controller->cls->path().c_str() : "?",
+                        controllers));
+    else
+        host.log(format("player controller None (%s); controllers in the world %d",
+                        game.error.c_str(), controllers));
+    if (game.local_player)
+        host.log(format("local player %s: input %s, camera %s", game.local_player->path().c_str(),
+                        game.player_input ? game.player_input->path().c_str() : "None",
+                        game.player_camera ? game.player_camera->path().c_str() : "None"));
+    else
+        host.log(format("local player None (%s)", game.error.c_str()));
+    if (game.pawn) {
+        const Vec3 loc = world.get_vec(game.pawn, "Location");
+        const Rot3 rot = world.get_rot(game.pawn, "Rotation");
+        host.log(format("pawn %s (class %s) at (%.2f, %.2f, %.2f) rotation (%d, %d, %d); pawns %d",
+                        game.pawn->path().c_str(),
+                        game.pawn->cls ? game.pawn->cls->path().c_str() : "?", loc.x, loc.y, loc.z,
+                        rot.pitch, rot.yaw, rot.roll, pawns));
+        host.log(format("pawn ground speed %.2f, accel rate %.2f, rotation rate (%d, %d, %d), "
+                        "physics %u",
+                        world.get_float(game.pawn, "GroundSpeed"),
+                        world.get_float(game.pawn, "AccelRate"),
+                        world.get_rot(game.pawn, "RotationRate").pitch,
+                        world.get_rot(game.pawn, "RotationRate").yaw,
+                        world.get_rot(game.pawn, "RotationRate").roll,
+                        unsigned(world.get_byte(game.pawn, "Physics"))));
+    } else {
+        host.log(format("pawn None; pawns %d", pawns));
+    }
+    if (game.player_start)
+        host.log(format("player start %s at PlayerStart location (%.2f, %.2f, %.2f)",
+                        game.player_start->path().c_str(),
+                        world.get_vec(game.player_start, "Location").x,
+                        world.get_vec(game.player_start, "Location").y,
+                        world.get_vec(game.player_start, "Location").z));
+    else
+        host.log("player start None");
+    host.log(format("startup: %.1f ms, %llu steps, %llu actors live, %llu steps recorded",
+                    t1 - t0, static_cast<unsigned long long>(st->steps_begin_play),
+                    static_cast<unsigned long long>(world.actors().size()),
+                    static_cast<unsigned long long>(game.steps.size())));
+    for (const std::string& s : game.steps) host.log("  | " + s);
+
+    if (!opt.inputs.empty()) {
+        std::string line = "input:";
+        for (const InputRange& r : opt.inputs)
+            line += format(" %s[%d..%d]=%.3f", r.axis.c_str(), r.first, r.last, double(r.value));
+        host.log(line);
+    }
+    if (opt.every > 0 && game.pawn)
+        host.log(pose_line(world, game.pawn, "pose", 0, float(world.time())));
+    const double t_ticks = host.now_ms();
+    for (int i = 0; i < opt.ticks; ++i) {
+        // The input device state at the start of the frame: every axis zeroed,
+        // then the schedule's current values written on PlayerInput.
+        local_player.begin_frame();
+        for (const InputRange& r : opt.inputs)
+            if (i >= r.first && i <= r.last) local_player.set_axis(r.axis.c_str(), r.value);
+        const double ti = host.now_ms();
+        world.tick(opt.dt);
+        st->tick_ms.push_back(host.now_ms() - ti);
+        ++st->ticks_done;
+        if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
+            host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
+    }
+    st->tick_total_ms = host.now_ms() - t_ticks;
+    host.phase_done("ticks", st->tick_total_ms, host.heap());
+    st->steps_ticks = vm.stats().steps - st->steps_begin_play;
+
+    if (game.pawn) {
+        host.log(pose_line(world, game.pawn, "final", opt.ticks, float(world.time())));
+        st->have_pawn = true;
+        st->pawn_location = world.get_vec(game.pawn, "Location");
+        st->pawn_velocity = world.get_vec(game.pawn, "Velocity");
+        st->pawn_rotation = world.get_rot(game.pawn, "Rotation");
+        st->pawn_speed = std::sqrt(st->pawn_velocity.x * st->pawn_velocity.x +
+                                   st->pawn_velocity.y * st->pawn_velocity.y +
+                                   st->pawn_velocity.z * st->pawn_velocity.z);
+        st->pawn_ground_speed = world.get_float(game.pawn, "GroundSpeed");
+    } else {
+        host.log(pose_line(world, nullptr, "final", opt.ticks, float(world.time())));
+    }
+    if (local_player.object())
+        host.log(format("player ticks %d, last frame axes: forward %.3f turn %.3f strafe %.3f",
+                        local_player.ticks(), double(local_player.axis("aBaseY")),
+                        double(local_player.axis("aTurn")), double(local_player.axis("aStrafe"))));
+    host.log(format("%d ticks of %.4f s: %.1f ms total, %.3f ms per tick, %llu steps per tick",
+                    opt.ticks, double(opt.dt), st->tick_total_ms,
+                    opt.ticks ? st->tick_total_ms / opt.ticks : 0.0,
+                    static_cast<unsigned long long>(
+                        opt.ticks ? st->steps_ticks / uint64_t(opt.ticks) : 0)));
+
+    int in_state = 0, running_code = 0, with_timers = 0;
+    for (Object* a : world.actors()) {
+        StateFrame& sf = vm.state_of(a);
+        if (sf.state) ++in_state;
+        if (sf.code_offset >= 0 || sf.latent) ++running_code;
+        Property* tp = world.prop("Timers");
+        if (tp && reinterpret_cast<ScriptArray*>(a->props + tp->offset)->num > 0) ++with_timers;
+    }
+    st->actors_live = world.actors().size();
+    st->in_state = in_state;
+    st->running_code = running_code;
+    st->with_timers = with_timers;
+    st->game_time = world.time();
+    host.log(format("actors %llu: in a state %d, state code pending %d, with timers %d; game time "
+                    "%.3f s",
+                    static_cast<unsigned long long>(world.actors().size()), in_state, running_code,
+                    with_timers, world.time()));
+
+    std::vector<std::pair<int, std::string>> errs;
+    for (const auto& kv : world.event_errors()) errs.emplace_back(kv.second, kv.first);
+    std::sort(errs.rbegin(), errs.rend());
+    st->script_error_groups = errs.size();
+    host.log(format("script error groups %llu", static_cast<unsigned long long>(errs.size())));
+    for (size_t i = 0; i < errs.size() && i < opt.max_errors; ++i)
+        host.log(format("  %6d  %s", errs[i].first, errs[i].second.c_str()));
+    if (!vm.missing_natives().empty()) {
+        host.log(format("unimplemented natives %llu",
+                        static_cast<unsigned long long>(vm.missing_natives().size())));
+        for (const std::string& n : vm.missing_natives()) host.log("  ! " + n);
+    }
+    st->runtime_notes = world.notes().size();
+    host.log(format("runtime notes %llu", static_cast<unsigned long long>(world.notes().size())));
+    for (const std::string& n : world.notes()) host.log("  | " + n);
+    if (opt.kismet_trace) kismet_print_summary();
+    st->vm_log_lines = vm.log().size();
+    host.log(format("vm log lines %llu", static_cast<unsigned long long>(vm.log().size())));
+    for (size_t i = 0; i < vm.log().size() && i < 60; ++i) host.log("  | " + vm.log()[i]);
+
+    st->steps_total = vm.stats().steps;
+    st->vm_calls = vm.stats().calls;
+    st->native_calls = vm.stats().native_calls;
+    st->max_depth = vm.stats().max_depth;
+    return 0;
+}
+
+}  // namespace
+
+bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why) {
+    InputRange range;
+    size_t at = 0;
+    while (at < text.size()) {
+        size_t comma = text.find(',', at);
+        std::string item = text.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        at = comma == std::string::npos ? text.size() : comma + 1;
+        if (item.empty()) continue;
+        size_t c1 = item.find(':');
+        if (c1 == std::string::npos) {
+            *why = "input '" + item + "' has no frame range";
+            return false;
+        }
+        std::string name = item.substr(0, c1);
+        std::string rest = item.substr(c1 + 1);
+        size_t c2 = rest.find(':');
+        float value = 1.f;
+        if (c2 != std::string::npos) {
+            value = std::stof(rest.substr(c2 + 1));
+            rest = rest.substr(0, c2);
+        }
+        size_t dash = rest.find('-');
+        if (dash == std::string::npos) {
+            *why = "input '" + item + "' has no frame range";
+            return false;
+        }
+        range.first = std::stoi(rest.substr(0, dash));
+        range.last = std::stoi(rest.substr(dash + 1));
+        if (name == "forward") range.axis = "aBaseY";
+        else if (name == "back") { range.axis = "aBaseY"; value = -value; }
+        else if (name == "strafe") range.axis = "aStrafe";
+        else if (name == "turn") range.axis = "aTurn";
+        else if (name == "turnkey") range.axis = "aBaseX";
+        else if (name == "lookup") range.axis = "aLookUp";
+        else if (name == "up") range.axis = "aUp";
+        else if (name == "mousex") range.axis = "aMouseX";
+        else if (name == "mousey") range.axis = "aMouseY";
+        else {
+            *why = "unknown input axis '" + name + "'";
+            return false;
+        }
+        range.value = value;
+        out->push_back(range);
+    }
+    return true;
+}
+
+bool parse_run_config(const std::string& text, RunConfig* out, std::string* why) {
+    RunConfig cfg;
+    size_t at = 0;
+    int line_no = 0;
+    while (at <= text.size()) {
+        size_t nl = text.find('\n', at);
+        std::string line = text.substr(at, nl == std::string::npos ? std::string::npos : nl - at);
+        at = nl == std::string::npos ? text.size() + 1 : nl + 1;
+        ++line_no;
+        line = trim(line);
+        if (line.empty() || line[0] == '#') continue;
+        size_t sep = line.find('=');
+        if (sep == std::string::npos) sep = line.find_first_of(" \t");
+        std::string key = trim(line.substr(0, sep));
+        std::string value = sep == std::string::npos ? "" : trim(line.substr(sep + 1));
+        if (key.empty() || value.empty()) {
+            *why = "line " + std::to_string(line_no) + ": expected 'key value'";
+            return false;
+        }
+        try {
+            if (key == "ticks") {
+                cfg.ticks = std::stoi(value);
+                if (cfg.ticks < 0) throw std::out_of_range("negative");
+            } else if (key == "dt") {
+                cfg.dt = std::stof(value);
+                if (!(cfg.dt > 0.f)) throw std::out_of_range("not positive");
+            } else if (key == "every") {
+                cfg.every = std::stoi(value);
+                if (cfg.every < 0) throw std::out_of_range("negative");
+            } else if (key == "input") {
+                cfg.input = value;
+            } else {
+                *why = "line " + std::to_string(line_no) + ": unknown key '" + key + "'";
+                return false;
+            }
+        } catch (const std::exception&) {
+            *why = "line " + std::to_string(line_no) + ": bad value for '" + key + "': " + value;
+            return false;
+        }
+    }
+    *out = cfg;
+    return true;
+}
+
+int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioStats* stats) {
+    ScenarioStats local;
+    ScenarioStats* st = stats ? stats : &local;
+    *st = ScenarioStats{};
+    try {
+        return run(host, options, st);
+    } catch (const VmError& e) {
+        return stop(host, st, 1, "script error " + e.message);
+    } catch (const std::bad_alloc&) {
+        return stop(host, st, 1, "out of memory");
+    } catch (const std::exception& e) {
+        return stop(host, st, 1, e.what());
+    }
+}
+
+}  // namespace amr
