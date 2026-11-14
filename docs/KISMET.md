@@ -142,12 +142,12 @@ The order this runtime implements, matching those functions:
 
 ## Runtime mapping and divergences
 
-`src/core/kismet.cpp` implements steps 1-5, 25 `Sequence`, `SequenceOp`,
-`SequenceEvent`, `SeqVar_Player` and `SeqAct_*` natives (`register_natives` in
-that file: 11 on `SequenceOp`, 3 on `Sequence`, 2 on `SequenceObject` minus the
-world-owned `GetWorldInfo`, 2 on `SeqVar_Player` plus `UpdatePlayersList`, and
-the `SeqAct_*`/`SeqEvent_*` actions), and the `RegisterEvent`/`Activated`/
-`Update`/`Deactivated` script calls. Actions that need a system this runtime
+`src/core/kismet.cpp` implements steps 1-5 and registers 24 Kismet natives
+(11 on `SequenceOp`, 3 on `Sequence`, `SequenceObject.ScriptLog`, 1 on
+`SequenceEvent`, 2 on `SeqEvent_Touch`, `SeqVar_Player.UpdatePlayersList`, and
+`SeqAct_Delay`/`SeqAct_Latent`/`SeqAct_Interp`; `SequenceObject.GetWorldInfo`
+is registered by `World`), plus the `RegisterEvent`/`Activated`/`Update`/
+`Deactivated` script calls. Actions that need a system this runtime
 does not have are activated, logged once and listed in
 `docs/KNOWN_DIVERGENCES.md`; the level-loaded path and its stops are in the
 `REPORT-J.md` trace.
