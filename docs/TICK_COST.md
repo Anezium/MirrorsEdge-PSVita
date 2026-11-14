@@ -129,3 +129,27 @@ execution frames respectively. Native calls reading the caller's bytecode
 reuse that frame. State-code frames count too. Divide totals by ticks; startup
 is excluded by the probe's existing frame hooks. Omitting empty script events
 reduces VM calls, frames and EX_Nothing steps; actual native calls stay fixed.
+
+## Actor Trace: where the two callers' time goes
+
+On the 900-tick route `Engine.Actor.Trace` runs twice per tick from
+`AliceGame.AlicePawn.UpdateBlobShadow` and
+`AliceGame.AlicePlayerController.IsOnSlidePlatform`. `AMR_TRACE_RECORD=FILE`
+makes the host write one line per call with the caller, the parameters as raw
+float bits and every output byte; the hook, its stdio and its string code are
+compiled out on the Vita. Both callers pass `bTraceActors` true and hit a
+trigger volume in the streamed level; the record of e81d824, of 14d1707 and of
+5214c41 is byte-identical, so the class binding and the early out below change
+no observable output.
+
+`shape_sweep` returns the entry fraction of the swept box, which always lies in
+[0, 1], and the single-hit loop keeps the first actor that reaches the smallest
+fraction (a tie never replaces an earlier actor). An actor entered at 0 is
+therefore unbeatable and untieable, and the pass stops there. With the class
+binding in place the candidate count on this route falls from 989,962 to
+309,159 visits for the 1800 calls (550 to 172 per call) and the actor pass
+from about 3.7 to 1.3 us per call on the host; the remaining per-call cost is
+the world geometry trace (about 2.7 us). A further cut needs a spatial index
+over actors whose entries are invalidated by every property write that moves,
+resizes or re-flags an actor; nothing cheaper is sound, because every value the
+filter reads can be written by script between two traces of the same tick.
