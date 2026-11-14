@@ -33,6 +33,7 @@ set(AMR_CORE_SOURCES
   src/core/player.cpp
   src/core/movement.cpp
   src/core/collision.cpp
+  src/core/actor_collision.cpp
   src/core/world.cpp
   src/core/kismet.cpp
   src/core/matinee.cpp
@@ -43,6 +44,8 @@ set(AMR_CORE_SOURCES
   src/core/material.cpp
   src/core/skelmesh.cpp
   src/core/anim.cpp
+  src/core/animtree.cpp
+  src/core/natives_anim.cpp
 )
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES})
@@ -105,7 +108,7 @@ else()
     tests/unit/test_streaming.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
-    tests/unit/test_anim.cpp)
+    tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp)
   target_link_libraries(amr_unit_tests amr_core)
   add_test(NAME unit COMMAND amr_unit_tests)
 endif()

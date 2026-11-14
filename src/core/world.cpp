@@ -1,4 +1,5 @@
 #include "world.h"
+#include "animtree.h"
 #include "kismet.h"
 #include "streaming.h"
 
@@ -464,6 +465,7 @@ void World::tick(float dt) {
     // next frame's pawn physics. Engine.PlayerController.PlayerTick reads the
     // input and writes Pawn.Acceleration through PlayerMove/ProcessMove.
     if (local_player_) local_player_->tick(dt);
+    animtree_world_tick(*this, dt);
     kismet_tick(dt);
 }
 

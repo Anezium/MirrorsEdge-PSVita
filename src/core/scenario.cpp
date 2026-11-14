@@ -14,12 +14,14 @@
 #include <utility>
 #include <vector>
 
+#include "animtree.h"
 #include "config.h"
 #include "game.h"
 #include "instance.h"
 #include "kismet.h"
 #include "linker.h"
 #include "movement.h"
+#include "names.h"
 #include "natives_engine.h"
 #include "package.h"
 #include "player.h"
@@ -251,6 +253,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                         opt.coalesced.c_str(), config_error.c_str()));
     else
         host.log("config: no Coalesced_INT.bin found; level objects use cooked defaults");
+    // Decode Alice's mesh and the sequences her tree names while the package
+    // bodies are still resident (the Vita run releases them below).
+    animtree_preload(lk);
 
     // Package read accounting, sampled before any release. The streamed bodies
     // are only read for linking and instantiation; free them before the world
@@ -291,6 +296,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     world.register_natives();
     register_engine_actor_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);
+    if (!opt.route.empty()) {
+        if (Kismet* k = kismet_instance()) k->set_trace(true);
+    }
 
     std::string adopt_err;
     const double t_adopt = host.now_ms();
@@ -310,6 +318,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         return host.load_package(package_dir + "/" + name + ".upk", stream_mode, err);
     };
     register_streaming(vm, world, loader, opt.release_packages);
+    // After the engine and streaming natives so these definitions win.
+    register_anim_natives(vm, world);
     Streaming* streaming = streaming_instance();
     if (streaming) {
         streaming->set_event_sink([&host](const StreamingEvent& e) {
@@ -359,6 +369,49 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // Initial placement: the pawn spawns at PlayerStart, a little above the
     // floor. Snap it onto the walkable floor (CollisionHeight above it) so the
     // run starts standing; later frames follow the floor and fall off edges.
+    // The chapter1_first_event route starts where the intro cinematic leaves
+    // Alice: the level's first checkpoint PathNode_9, in the Doctor_Ins
+    // hallway. The cinematic and the checkpoint loader are engine-native
+    // systems this runtime does not have (docs/KNOWN_DIVERGENCES.md), so the
+    // route reproduces that handoff explicitly and then walks the hallway.
+    if (opt.route == "chapter1_first_event") {
+        Object* node = nullptr;
+        for (Object* a : world.actors())
+            if (a && a->props && !a->name.none() && names().str(a->name) == "PathNode_9")
+                node = a;
+        opt.inputs.clear();
+        InputRange walk;
+        walk.axis = "aBaseY";
+        walk.first = 5;
+        walk.last = 45;
+        walk.value = 1.f;
+        opt.inputs.push_back(walk);
+        InputRange turn;
+        turn.axis = "aTurn";
+        turn.first = 5;
+        turn.last = 10;
+        turn.value = -0.75f;
+        opt.inputs.push_back(turn);
+        if (node && game.pawn) {
+            Vec3 loc = world.get_vec(node, "Location");
+            loc.z += 78.f;  // CollisionHeight: let place_pawn_on_floor drop onto the floor
+            world.set_vec(game.pawn, "Location", loc);
+            Rot3 rot = world.get_rot(node, "Rotation");
+            rot.yaw = -30000;  // face west-southwest, the turn below straightens it
+            rot.pitch = 0;
+            rot.roll = 0;
+            world.set_rot(game.pawn, "Rotation", rot);
+            host.log(format("route chapter1_first_event: start PathNode_9 (%.2f, %.2f, %.2f) "
+                            "yaw %d; the intro cinematic/checkpoint handoff is reproduced here "
+                            "(the trigger covers the checkpoint), then 40 frames west through the "
+                            "Doctor_Ins hallway",
+                            loc.x, loc.y, loc.z, int(rot.yaw)));
+        } else {
+            host.log("route chapter1_first_event: PathNode_9 or the pawn is missing");
+        }
+    } else if (!opt.route.empty()) {
+        return stop(host, st, 2, "unknown route '" + opt.route + "'");
+    }
     if (game.pawn) place_pawn_on_floor(world, game.pawn);
 
     host.log(format("game class %s", game.game_class.c_str()));
@@ -431,6 +484,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     if (opt.every > 0 && game.pawn)
         host.log(pose_line(world, game.pawn, "pose", 0, float(world.time())));
+    if (opt.every > 0 && !animtree_has_frame_observer()) {
+        animtree_set_trace_options(false, opt.every);
+        animtree_set_frame_observer(
+            [&host](const AnimFrameTrace& t) { host.log(animtree_trace_line(t)); });
+    }
     const double t_ticks = host.now_ms();
     for (int i = 0; i < opt.ticks; ++i) {
         // The input device state at the start of the frame: every axis zeroed,
@@ -438,10 +496,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         local_player.begin_frame();
         for (const InputRange& r : opt.inputs)
             if (i >= r.first && i <= r.last) local_player.set_axis(r.axis.c_str(), r.value);
+        // The interactive frame hook replaces the fixed delta (the Vita game
+        // loop passes the measured frame time) and can stop before the tick.
+        float dt = opt.dt;
+        const ScenarioFrame frame{&world, &local_player, &game, i};
+        if (opt.frames.begin && !opt.frames.begin(frame, &dt)) break;
+        if (!(dt > 0.f)) dt = opt.dt;
         const double ti = host.now_ms();
-        world.tick(opt.dt);
-        st->tick_ms.push_back(host.now_ms() - ti);
+        world.tick(dt);
+        const double tick_ms = host.now_ms() - ti;
+        st->tick_ms.push_back(tick_ms);
         ++st->ticks_done;
+        if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
     }
@@ -467,7 +533,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
 
     if (game.pawn) {
-        host.log(pose_line(world, game.pawn, "final", opt.ticks, float(world.time())));
+        host.log(pose_line(world, game.pawn, "final", st->ticks_done, float(world.time())));
         st->have_pawn = true;
         st->pawn_location = world.get_vec(game.pawn, "Location");
         st->pawn_velocity = world.get_vec(game.pawn, "Velocity");
@@ -477,17 +543,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                                    st->pawn_velocity.z * st->pawn_velocity.z);
         st->pawn_ground_speed = world.get_float(game.pawn, "GroundSpeed");
     } else {
-        host.log(pose_line(world, nullptr, "final", opt.ticks, float(world.time())));
+        host.log(pose_line(world, nullptr, "final", st->ticks_done, float(world.time())));
     }
     if (local_player.object())
         host.log(format("player ticks %d, last frame axes: forward %.3f turn %.3f strafe %.3f",
                         local_player.ticks(), double(local_player.axis("aBaseY")),
                         double(local_player.axis("aTurn")), double(local_player.axis("aStrafe"))));
     host.log(format("%d ticks of %.4f s: %.1f ms total, %.3f ms per tick, %llu steps per tick",
-                    opt.ticks, double(opt.dt), st->tick_total_ms,
-                    opt.ticks ? st->tick_total_ms / opt.ticks : 0.0,
+                    st->ticks_done, double(opt.dt), st->tick_total_ms,
+                    st->ticks_done ? st->tick_total_ms / st->ticks_done : 0.0,
                     static_cast<unsigned long long>(
-                        opt.ticks ? st->steps_ticks / uint64_t(opt.ticks) : 0)));
+                        st->ticks_done ? st->steps_ticks / uint64_t(st->ticks_done) : 0)));
 
     int in_state = 0, running_code = 0, with_timers = 0;
     for (Object* a : world.actors()) {
@@ -553,6 +619,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (!matinee_report.empty()) host.log(matinee_report);
     }
     if (opt.kismet_trace) kismet_print_summary();
+    if (!opt.route.empty()) {
+        if (const Kismet* k = kismet_instance()) {
+            host.log(format("route %s kismet: %d touch firings, %d event activations, %d op "
+                            "activations",
+                            opt.route.c_str(), k->touch_activations(), k->event_activations(),
+                            k->activations()));
+            for (const std::string& line : k->touch_trace()) host.log("  t " + line);
+        } else {
+            host.log("route " + opt.route + " kismet: no instance");
+        }
+    }
     st->vm_log_lines = vm.log().size();
     host.log(format("vm log lines %llu", static_cast<unsigned long long>(vm.log().size())));
     for (size_t i = 0; i < vm.log().size() && i < 60; ++i) host.log("  | " + vm.log()[i]);
@@ -644,6 +721,8 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 if (cfg.every < 0) throw std::out_of_range("negative");
             } else if (key == "input") {
                 cfg.input = value;
+            } else if (key == "route") {
+                cfg.route = value;
             } else {
                 *why = "line " + std::to_string(line_no) + ": unknown key '" + key + "'";
                 return false;

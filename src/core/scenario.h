@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -21,6 +22,8 @@
 namespace amr {
 
 class Package;
+class LocalPlayer;
+struct GameStartup;
 
 // One axis deflection over an inclusive frame range ("forward:30-150").
 struct InputRange {
@@ -52,9 +55,33 @@ struct RunConfig {
     float dt = 1.f / 30.f;
     int every = 0;
     std::string input = "forward:30-150";
+    // Optional named route preset ("chapter1_first_event"); it sets the start
+    // point and its own inputs, which replace the default walking range.
+    std::string route;
 };
 
 bool parse_run_config(const std::string& text, RunConfig* out, std::string* why);
+
+// The state the per-frame hooks see: the live world, the local player whose
+// PlayerTick runs inside World::tick, and the startup objects. The Vita game
+// loop drives the same scenario with these and draws after each tick; the host
+// tools leave the hooks empty and get the scripted-input loop unchanged.
+struct ScenarioFrame {
+    World* world = nullptr;
+    LocalPlayer* player = nullptr;
+    GameStartup* game = nullptr;
+    int frame = 0;  // tick index about to run (begin) or that ran (end)
+};
+
+// Per-frame callbacks around World::tick. `begin` runs after the scripted input
+// schedule is written and may replace *dt (the value starts at
+// ScenarioOptions::dt); it returns false to stop the run before the tick.
+// `end` runs after the tick and its measured wall time; it returns false to
+// stop after that frame. Both are optional.
+struct ScenarioFrameHooks {
+    std::function<bool(const ScenarioFrame&, float* dt)> begin;
+    std::function<bool(const ScenarioFrame&, double tick_ms)> end;
+};
 
 struct HeapSample {
     bool valid = false;
@@ -73,6 +100,15 @@ struct ScenarioOptions {
     // <dir>/../Coalesced_INT.bin, as the host probe always did.
     std::string coalesced;
     std::vector<InputRange> inputs;
+    // Named scripted route preset. "chapter1_first_event" starts at the level's
+    // first checkpoint (PathNode_9, where the intro cinematic leaves Alice),
+    // walks west through the Doctor_Ins hallway trigger and lets its
+    // SeqEvent_Touch fire; the route adds its own input ranges.
+    std::string route;
+    // Per-frame callbacks for an interactive run (the Vita game mode). Empty
+    // keeps the host loop: the same scripted input written before every tick,
+    // ticks at options.dt, no drawing.
+    ScenarioFrameHooks frames;
     std::string game_options = "?Name=Player";
     int ticks = 900;
     float dt = 1.f / 30.f;
