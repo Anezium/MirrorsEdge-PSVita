@@ -56,12 +56,13 @@ endif()
 
 if(AMR_VITA)
   # The Vita app runs the whole core: package reader, linker, instance
-  # properties, config, VM, natives and world.
+  # properties, config, VM, natives and world, plus the M3 GXM scene renderer.
   include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
-  add_executable(amr_vita src/vita/main.cpp)
+  add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp
+    src/vita/scene_file.cpp src/vita/camera.cpp)
   target_link_libraries(amr_vita amr_core
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
-    SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub m)
+    SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub m)
   # ATTRIBUTE2=12 is the community convention for the extended-memory budget
   # (365 MiB instead of 256 MiB); the SDK headers do not document the field.
   # Written to the cache so CMake 3.16 and newer both pass it to mksfoex.
@@ -70,7 +71,10 @@ if(AMR_VITA)
         CACHE STRING "vita-mksfoex flags" FORCE)
   endif()
   vita_create_self(eboot.bin amr_vita UNSAFE)
-  vita_create_vpk(amr_vita.vpk AMRV00001 eboot.bin VERSION 01.00 NAME "AMR runtime probe")
+  vita_create_vpk(amr_vita.vpk AMRV00001 eboot.bin VERSION 01.00 NAME "AMR runtime probe"
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_v.gxp shaders/tex_v.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_vc_v.gxp shaders/tex_vc_v.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f.gxp shaders/tex_f.gxp)
 else()
   add_executable(amr_inspect src/host/amr_inspect.cpp)
   target_link_libraries(amr_inspect amr_core)

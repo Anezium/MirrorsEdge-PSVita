@@ -1,0 +1,157 @@
+// GXM renderer for the converted level: one depth-tested, alpha-tested,
+// unlit textured pass over the .vsc draw list, plus a debug text overlay.
+//
+// Memory: display buffers, the depth surface and the texture arena live in
+// CDRAM; the vertex/index blobs, shader patcher buffers and the dynamic UI
+// buffer live in user RW uncached main memory. Sizes are logged at start-up.
+//
+// Shaders: shaders/tex_v.cg and shaders/tex_f.cg, compiled offline to GXP (see
+// shaders/README.md) and loaded from app0:shaders or ux0:data/amr/shaders.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include <psp2/gxm.h>
+#include <psp2/kernel/sysmem.h>
+
+#include "vita/camera.h"
+#include "vita/scene_file.h"
+
+namespace amr {
+namespace vita {
+
+using LogFn = void (*)(const char*);
+
+struct RenderStats {
+    int draws = 0;
+    int triangles = 0;
+    int textures = 0;
+    size_t texture_bytes = 0;
+    size_t vertex_bytes = 0;
+    size_t index_bytes = 0;
+    size_t cdram_bytes = 0;
+    size_t user_bytes = 0;
+    int shader_bytes = 0;
+};
+
+class Renderer {
+public:
+    Renderer() = default;
+    ~Renderer() { shutdown(); }
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+
+    bool init(int width, int height, LogFn log);
+    bool upload_scene(const SceneData& scene, const std::string& texture_dir, LogFn log);
+    void draw_frame(const Camera& camera, const char* overlay_text);
+    void shutdown();
+
+    const RenderStats& stats() const { return stats_; }
+    const char* error() const { return error_.c_str(); }
+
+private:
+    struct MemBlock {
+        SceUID uid = -1;
+        void* base = nullptr;
+        size_t size = 0;
+        bool mapped = false;
+    };
+    struct Program {
+        void* data = nullptr;
+        uint32_t size = 0;
+        const SceGxmProgram* gxm = nullptr;
+        SceGxmShaderPatcherId id = nullptr;
+    };
+    struct Texture {
+        SceGxmTexture gxm{};
+        int width = 0;
+        int height = 0;
+        uint32_t bytes = 0;
+    };
+
+    bool alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType type,
+                     unsigned int attribs, const char* name, LogFn log);
+    void free_block(MemBlock* block);
+    bool load_program(const char* name, const std::string& shader_dir, bool vertex,
+                      Program* out, LogFn log);
+    bool create_pipelines(LogFn log);
+    bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
+    bool build_ui(LogFn log);
+    void draw_text(float x, float y, float scale, const char* text, float r, float g, float b);
+    void set_identity_wvp();
+    void set_ui_wvp();
+    void set_vertex_matrix(const float m[16]);
+    void set_fragment_tint(const float c[4]);
+    void log_gxm(int rc, const char* what, LogFn log);
+
+    int width_ = 0;
+    int height_ = 0;
+    LogFn log_ = nullptr;
+    std::string error_;
+    RenderStats stats_;
+
+    SceGxmContext* context_ = nullptr;
+    SceGxmRenderTarget* render_target_ = nullptr;
+    SceGxmColorSurface color_surface_[2]{};
+    SceGxmDepthStencilSurface depth_surface_{};
+    SceGxmSyncObject* display_sync_[2]{};
+    void* display_buffer_[2]{};
+    MemBlock display_mem_[2];
+    MemBlock depth_mem_;
+    MemBlock stencil_mem_;
+    MemBlock vdm_ring_;
+    MemBlock vertex_ring_;
+    MemBlock fragment_ring_;
+    MemBlock fragment_usse_ring_;
+    MemBlock patcher_buffer_;
+    MemBlock patcher_vertex_usse_;
+    MemBlock patcher_fragment_usse_;
+    SceGxmShaderPatcher* patcher_ = nullptr;
+    int front_ = 0;
+    int back_ = 0;
+
+    Program prog_tex_v_;
+    Program prog_tex_vc_v_;
+    Program prog_tex_f_;
+    SceGxmVertexProgram* vertex_program_ = nullptr;
+    SceGxmVertexProgram* vertex_program_vc_ = nullptr;
+    SceGxmFragmentProgram* fragment_opaque_ = nullptr;
+    SceGxmFragmentProgram* fragment_blend_ = nullptr;
+    SceGxmFragmentProgram* fragment_vc_ = nullptr;
+    const SceGxmProgramParameter* wvp_param_ = nullptr;
+    const SceGxmProgramParameter* tint_param_ = nullptr;
+    const SceGxmProgramParameter* texture_param_ = nullptr;
+    unsigned int texture_unit_ = 0;
+
+    MemBlock vertex_mem_;
+    MemBlock index_mem_;
+    void* vertex_base_ = nullptr;
+    uint16_t* index_base_ = nullptr;
+
+    MemBlock texture_mem_;
+    std::vector<Texture> textures_;
+    std::vector<int> material_texture_;  // material -> texture slot, -1 none
+    std::vector<SceneDraw> scene_draws_;
+    std::vector<SceneMaterial> scene_materials_;
+    SceGxmTexture white_texture_{};
+    void* white_data_ = nullptr;
+
+    MemBlock ui_mem_;
+    SceGxmTexture font_texture_{};
+    void* font_data_ = nullptr;
+    void* clear_vertices_ = nullptr;
+    void* ui_vertices_[2] = {nullptr, nullptr};
+    uint16_t* ui_indices_ = nullptr;
+    uint16_t* clear_indices_ = nullptr;
+    int ui_frame_ = 0;
+    int draw_calls_ = 0;
+    bool gxm_initialized_ = false;
+    bool shutdown_done_ = false;
+
+};
+
+}  // namespace vita
+}  // namespace amr

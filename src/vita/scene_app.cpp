@@ -1,0 +1,181 @@
+#include "vita/scene_app.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+#include <psp2/ctrl.h>
+#include <psp2/kernel/processmgr.h>
+
+#include "vita/camera.h"
+#include "vita/render.h"
+#include "vita/scene_file.h"
+
+namespace amr {
+namespace vita {
+namespace {
+
+constexpr float kDeadzone = 0.18f;
+constexpr float kMoveSpeed = 800.0f;   // UE units (cm) per second
+constexpr float kLookSpeed = 2.4f;     // radians per second at full deflection
+constexpr float kPi = 3.14159265358979323846f;
+
+
+unsigned long long now_us() {
+    return static_cast<unsigned long long>(sceKernelGetProcessTimeWide());
+}
+
+float axis(unsigned char value) {
+    float v = (float(value) - 128.0f) / 127.0f;
+    if (std::fabs(v) < kDeadzone) return 0.0f;
+    return v;
+}
+
+void log_line(LogFn log, const char* fmt, ...) {
+    if (!log) return;
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    log(buf);
+}
+
+}  // namespace
+
+int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stats) {
+    SceneData scene;
+    std::string why;
+    const unsigned long long load_start = now_us();
+    if (!load_scene_file(options.scene_path, &scene, &why)) {
+        log_line(log, "scene: %s", why.c_str());
+        return 1;
+    }
+    const double load_ms = double(now_us() - load_start) / 1000.0;
+    log_line(log,
+             "scene %s: %u vertices %u indices %u draws %u materials %u textures; "
+             "baked %s, Z-up %s",
+             options.scene_path.c_str(), unsigned(scene.vertices.size()),
+             unsigned(scene.indices.size()), unsigned(scene.draws.size()),
+             unsigned(scene.materials.size()), unsigned(scene.textures.size()),
+             (scene.flags & kSceneBakedWorldTransforms) ? "yes" : "no",
+             (scene.flags & kSceneZUp) ? "yes" : "no");
+    log_line(log, "scene bounds (%.0f %.0f %.0f)..(%.0f %.0f %.0f), load %.1f ms",
+             scene.bounds_min[0], scene.bounds_min[1], scene.bounds_min[2],
+             scene.bounds_max[0], scene.bounds_max[1], scene.bounds_max[2], load_ms);
+    log_line(log, "scene materials: %u two-sided, %u masked, %u translucent",
+             unsigned(scene.two_sided_draws()), unsigned(scene.masked_draws()),
+             unsigned(scene.translucent_draws()));
+
+    Renderer renderer;
+    if (!renderer.init(960, 544, log)) {
+        log_line(log, "scene: renderer init failed: %s", renderer.error());
+        return 1;
+    }
+    if (!renderer.upload_scene(scene, options.texture_dir, log)) {
+        log_line(log, "scene: upload failed: %s", renderer.error());
+        renderer.shutdown();
+        return 1;
+    }
+    const RenderStats& rs = renderer.stats();
+    log_line(log,
+             "render totals: %d textures %u B, vertex %u B, index %u B, cdram %u B, "
+             "user %u B, shaders %d B, draws/frame %d, triangles %d",
+             rs.textures, unsigned(rs.texture_bytes), unsigned(rs.vertex_bytes),
+             unsigned(rs.index_bytes), unsigned(rs.cdram_bytes), unsigned(rs.user_bytes),
+             rs.shader_bytes, rs.draws, rs.triangles);
+
+    Camera camera;
+    camera_at_player_start(&camera);
+    log_line(log, "camera start (%.0f %.0f %.0f) yaw %.2f deg pitch %.2f deg, fov %.0f, "
+                  "near %.0f far %.0f UE units",
+             camera.x, camera.y, camera.z, camera.yaw * 180.0f / kPi,
+             camera.pitch * 180.0f / kPi, camera.fov_y * 180.0f / kPi, camera.znear,
+             camera.zfar);
+
+    sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
+    std::vector<double> frame_ms;
+    frame_ms.reserve(options.autoexit && options.max_frames > 0 ? size_t(options.max_frames)
+                                                               : 4096);
+    unsigned long long last = now_us();
+    const unsigned long long start = last;
+    double interval_ms = 16.7;
+    int frames = 0;
+    int pad_errors = 0;
+    bool done = false;
+    while (!done) {
+        SceCtrlData pad{};
+        const int n = sceCtrlPeekBufferPositive(0, &pad, 1);
+        if (n <= 0) {
+            ++pad_errors;
+            std::memset(&pad, 0, sizeof pad);
+            pad.lx = pad.ly = pad.rx = pad.ry = 128;
+        }
+        if (pad.buttons & SCE_CTRL_START) {
+            log_line(log, "scene: START pressed, stopping");
+            break;
+        }
+        const unsigned long long tick = now_us();
+        float dt = float(double(tick - last) / 1.0e6);
+        if (dt > 0.1f) dt = 0.1f;
+        if (dt < 0.0005f) dt = 0.0005f;
+        last = tick;
+
+        const float look_x = axis(pad.rx) * kLookSpeed * dt;
+        const float look_y = axis(pad.ry) * kLookSpeed * dt;
+        camera_look(&camera, look_x, look_y);
+        const float up = ((pad.buttons & SCE_CTRL_R1) ? 1.0f : 0.0f) -
+                         ((pad.buttons & SCE_CTRL_L1) ? 1.0f : 0.0f);
+        camera_move(&camera, axis(pad.ly), axis(pad.lx), up, dt, kMoveSpeed);
+
+        interval_ms = interval_ms * 0.9 + double(dt) * 1000.0 * 0.1;
+        const double fps = interval_ms > 0.0 ? 1000.0 / interval_ms : 0.0;
+
+        char overlay[192];
+        std::snprintf(overlay, sizeof overlay,
+                      "FPS %.1f %.1fMS\nX %.0f Y %.0f Z %.0f\nDRAWS %d TRIS %d", fps,
+                      interval_ms, camera.x, camera.y, camera.z, rs.draws, rs.triangles);
+        const unsigned long long draw_start = now_us();
+        renderer.draw_frame(camera, overlay);
+        const double drawn_ms = double(now_us() - draw_start) / 1000.0;
+        frame_ms.push_back(drawn_ms);
+        ++frames;
+
+        if ((frames % 60) == 0) {
+            log_line(log, "scene frame %d %.2f ms (interval %.2f ms, %.1f fps) pos "
+                          "(%.0f %.0f %.0f)",
+                     frames, drawn_ms, interval_ms, fps, camera.x, camera.y, camera.z);
+        }
+        if (options.autoexit && frames >= options.max_frames) done = true;
+    }
+
+    const double seconds = double(now_us() - start) / 1.0e6;
+    std::sort(frame_ms.begin(), frame_ms.end());
+    if (!frame_ms.empty()) {
+        const double median = frame_ms[frame_ms.size() / 2];
+        size_t p99i = size_t(std::ceil(0.99 * double(frame_ms.size())));
+        if (p99i == 0) p99i = 1;
+        if (p99i > frame_ms.size()) p99i = frame_ms.size();
+        log_line(log, "scene frames %d in %.2f s, frame ms min %.2f median %.2f p99 %.2f "
+                      "max %.2f, %.1f fps; pad errors %d",
+                 frames, seconds, frame_ms.front(), median, frame_ms[p99i - 1],
+                 frame_ms.back(), seconds > 0.0 ? double(frames) / seconds : 0.0, pad_errors);
+        if (stats) {
+            stats->frames = frames;
+            stats->seconds = seconds;
+            stats->min_ms = frame_ms.front();
+            stats->median_ms = median;
+            stats->p99_ms = frame_ms[p99i - 1];
+            stats->max_ms = frame_ms.back();
+            stats->fps = seconds > 0.0 ? double(frames) / seconds : 0.0;
+        }
+    }
+    renderer.shutdown();
+    return 0;
+}
+
+}  // namespace vita
+}  // namespace amr

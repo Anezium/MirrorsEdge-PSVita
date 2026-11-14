@@ -1,0 +1,1088 @@
+#include "vita/render.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include <malloc.h>
+#include <psp2/display.h>
+
+#include "core/texture.h"
+
+namespace amr {
+namespace vita {
+namespace {
+
+constexpr int kVertexStride = 24;       // SceneVertex, and the UI vertex copy
+constexpr int kVcVertexStride = 40;     // future colour vertices (pos/uv/color)
+constexpr int kMaxUiQuads = 512;
+constexpr size_t kPatcherBufferBytes = 64 * 1024;
+constexpr size_t kPatcherVertexUsseBytes = 64 * 1024;
+constexpr size_t kPatcherFragmentUsseBytes = 64 * 1024;
+constexpr float kSkyR = 0.12f, kSkyG = 0.14f, kSkyB = 0.18f;
+constexpr float kPi = 3.14159265358979323846f;
+
+struct DisplayData {
+    void* address;
+};
+
+void display_callback(const void* callback_data) {
+    const DisplayData* data = static_cast<const DisplayData*>(callback_data);
+    SceDisplayFrameBuf framebuffer{};
+    framebuffer.size = sizeof framebuffer;
+    framebuffer.base = data->address;
+    framebuffer.pitch = 960;
+    framebuffer.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
+    framebuffer.width = 960;
+    framebuffer.height = 544;
+    if (sceDisplaySetFrameBuf(&framebuffer, SCE_DISPLAY_SETBUF_NEXTFRAME) == 0)
+        sceDisplayWaitVblankStart();
+}
+
+// IEEE half bits for a float; the scene file stores UVs as half floats and the
+// GXM F16 attribute stream takes the same representation.
+uint16_t half_bits(float f) {
+    uint32_t x = 0;
+    std::memcpy(&x, &f, sizeof x);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    int32_t exp = int32_t((x >> 23) & 0xff) - 127;
+    uint32_t mant = x & 0x7fffffu;
+    if (exp > 15) return uint16_t(sign | 0x7c00u);          // overflow
+    if (exp < -24) return uint16_t(sign);                    // underflow
+    if (exp < -14) {
+        // Subnormal: shift the implicit bit in and round to the 10-bit field.
+        mant |= 0x800000u;
+        const int shift = -14 - exp;
+        uint32_t h = mant >> (13 + shift);
+        if ((mant >> (12 + shift)) & 1u) ++h;
+        return uint16_t(sign | h);
+    }
+    uint32_t h = (uint32_t(exp + 15) << 10) | (mant >> 13);
+    if ((mant >> 12) & 1u) ++h;
+    return uint16_t(sign | h);
+}
+
+void* patcher_host_alloc(void* user_data, unsigned int size) {
+    (void)user_data;
+    return std::malloc(size);
+}
+
+void patcher_host_free(void* user_data, void* mem) {
+    (void)user_data;
+    std::free(mem);
+}
+
+uint32_t align_up(uint32_t v, uint32_t a) { return (v + a - 1) / a * a; }
+
+
+// 5x7 pixel font for the debug overlay. One byte per row, low five bits are
+// the columns left to right. ASCII 32..90 is stored; lower case is folded to
+// upper case by the caller.
+struct Glyph {
+    uint8_t rows[7];
+};
+
+const Glyph kGlyphs[] = {
+    {{0, 0, 0, 0, 0, 0, 0}},                             // space
+    {{0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}},        // !
+    {{0, 0, 0, 0, 0, 0, 0}},                             // " (unused)
+    {{0, 0, 0, 0, 0, 0, 0}},                             // # (unused)
+    {{0, 0, 0, 0, 0, 0, 0}}, {{0, 0, 0, 0, 0, 0, 0}}, {{0, 0, 0, 0, 0, 0, 0}},
+    {{0, 0, 0, 0, 0, 0, 0}}, {{0, 0, 0, 0, 0, 0, 0}}, {{0, 0, 0, 0, 0, 0, 0}},
+    {{0, 0, 0, 0, 0, 0, 0}}, {{0, 0, 0, 0, 0, 0, 0}},    // ' ( ) * unused
+    {{0, 0, 0, 0, 0, 0, 0}},                             // + unused
+    {{0, 0, 0, 0, 0, 0, 0}},                             // , unused
+    {{0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}},        // -
+    {{0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}},        // .
+    {{0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10}},        // /
+    {{0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}},        // 0
+    {{0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}},        // 1
+    {{0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}},        // 2
+    {{0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}},        // 3
+    {{0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}},        // 4
+    {{0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}},        // 5
+    {{0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}},        // 6
+    {{0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}},        // 7
+    {{0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}},        // 8
+    {{0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}},        // 9
+    {{0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00}},        // :
+    {{0, 0, 0, 0, 0, 0, 0}},                             // ; unused
+    {{0, 0, 0, 0, 0, 0, 0}},                             // < unused
+    {{0, 0, 0, 0, 0, 0, 0}},                             // = unused
+    {{0, 0, 0, 0, 0, 0, 0}},                             // > unused
+    {{0, 0, 0, 0, 0, 0, 0}},                             // ? unused
+    {{0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},        // A
+    {{0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}},        // B
+    {{0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}},        // C
+    {{0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C}},        // D
+    {{0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}},        // E
+    {{0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}},        // F
+    {{0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}},        // G
+    {{0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}},        // H
+    {{0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}},        // I
+    {{0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C}},        // J
+    {{0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}},        // K
+    {{0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}},        // L
+    {{0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}},        // M
+    {{0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}},        // N
+    {{0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},        // O
+    {{0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}},        // P
+    {{0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}},        // Q
+    {{0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}},        // R
+    {{0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}},        // S
+    {{0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}},        // T
+    {{0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}},        // U
+    {{0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}},        // V
+    {{0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}},        // W
+    {{0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}},        // X
+    {{0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}},        // Y
+    {{0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}},        // Z
+};
+
+constexpr int kGlyphFirst = 32;
+constexpr int kGlyphLast = 90;
+constexpr int kAtlasCols = 16;
+constexpr int kAtlasRows = 4;
+constexpr int kAtlasW = kAtlasCols * 8;
+constexpr int kAtlasH = kAtlasRows * 8;
+
+struct UiVertex {
+    float x, y, z;
+    uint16_t u, v;
+    uint8_t nx, ny, nz, reserved;
+    uint16_t u2, v2;
+};
+static_assert(sizeof(UiVertex) == 24, "UI vertex shares the scene vertex layout");
+
+SceGxmTextureFormat vtex_format(uint8_t format, bool* known) {
+    *known = true;
+    switch (format) {
+        case 1: return SCE_GXM_TEXTURE_FORMAT_UBC1;
+        case 2: return SCE_GXM_TEXTURE_FORMAT_UBC2;
+        case 3: return SCE_GXM_TEXTURE_FORMAT_UBC3;
+        // A8R8G8B8 in the container is the 32-bit word ARGB (memory A,R,G,B):
+        // the GXM format with the same byte order is named BGRA.
+        case 4: return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_BGRA;
+        // B8G8R8A8 is the word ABGR (memory B,G,R,A), GXM's ARGB alias.
+        case 5: return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ARGB;
+        case 6: return SCE_GXM_TEXTURE_FORMAT_L8;
+        default:
+            *known = false;
+            return SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR;
+    }
+}
+
+size_t vtex_level_bytes(uint8_t format, int width, int height) {
+    switch (format) {
+        case 1: return size_t((width + 3) / 4) * size_t((height + 3) / 4) * 8;
+        case 2:
+        case 3: return size_t((width + 3) / 4) * size_t((height + 3) / 4) * 16;
+        case 4:
+        case 5: return size_t(width) * size_t(height) * 4;
+        case 6: return size_t(width) * size_t(height);
+        default: return 0;
+    }
+}
+
+struct VtexHeader {
+    uint8_t format = 0;
+    uint8_t flags = 0;
+    int width = 0;
+    int height = 0;
+    uint32_t base_offset = 0;
+    uint32_t base_size = 0;
+};
+
+bool read_vtex_header(const std::string& path, VtexHeader* out, std::string* err) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        if (err) *err = "cannot open " + path;
+        return false;
+    }
+    uint8_t h[24];
+    if (std::fread(h, 1, sizeof h, f) != sizeof h || std::memcmp(h, "VTX1", 4) != 0) {
+        std::fclose(f);
+        if (err) *err = "not a VTX1 file: " + path;
+        return false;
+    }
+    const uint16_t name_len = uint16_t(h[14] | (h[15] << 8));
+    uint8_t mip[16];
+    if (std::fseek(f, 24 + long(name_len), SEEK_SET) != 0 ||
+        std::fread(mip, 1, sizeof mip, f) != sizeof mip) {
+        std::fclose(f);
+        if (err) *err = "short VTX1 mip table: " + path;
+        return false;
+    }
+    std::fclose(f);
+    out->format = h[6];
+    out->flags = h[7];
+    out->base_offset =
+        uint32_t(mip[0]) | (uint32_t(mip[1]) << 8) | (uint32_t(mip[2]) << 16) |
+        (uint32_t(mip[3]) << 24);
+    out->base_size =
+        uint32_t(mip[4]) | (uint32_t(mip[5]) << 8) | (uint32_t(mip[6]) << 16) |
+        (uint32_t(mip[7]) << 24);
+    out->width = int(mip[8] | (mip[9] << 8));
+    out->height = int(mip[10] | (mip[11] << 8));
+    const size_t expect = vtex_level_bytes(out->format, out->width, out->height);
+    if (out->width <= 0 || out->height <= 0 || out->base_size == 0 ||
+        (expect != 0 && expect != out->base_size)) {
+        if (err) {
+            *err = "bad VTX1 base level " + path + " " + std::to_string(out->width) + "x" +
+                   std::to_string(out->height) + " " + std::to_string(out->base_size) + " B";
+        }
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool Renderer::alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType type,
+                           unsigned int attribs, const char* name, LogFn log) {
+    const bool cdram = (type == SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW);
+    const uint32_t aligned = align_up(uint32_t(size), cdram ? 256u * 1024u : 4096u);
+    block->uid = sceKernelAllocMemBlock(name, type, aligned, nullptr);
+    if (block->uid < 0) {
+        char line[160];
+        std::snprintf(line, sizeof line, "render: %s alloc %u B failed 0x%08X", name,
+                      unsigned(aligned), unsigned(block->uid));
+        if (log) log(line);
+        block->uid = -1;
+        return false;
+    }
+    if (sceKernelGetMemBlockBase(block->uid, &block->base) < 0) {
+        if (log) log("render: memblock base failed");
+        sceKernelFreeMemBlock(block->uid);
+        block->uid = -1;
+        return false;
+    }
+    block->size = aligned;
+    if (attribs != 0) {
+        if (sceGxmMapMemory(block->base, aligned, static_cast<SceGxmMemoryAttribFlags>(attribs)) < 0) {
+            if (log) log("render: sceGxmMapMemory failed");
+            sceKernelFreeMemBlock(block->uid);
+            block->uid = -1;
+            block->base = nullptr;
+            return false;
+        }
+        block->mapped = true;
+    }
+    return true;
+}
+
+void Renderer::free_block(MemBlock* block) {
+    if (block->uid < 0) return;
+    if (block->mapped) sceGxmUnmapMemory(block->base);
+    sceKernelFreeMemBlock(block->uid);
+    *block = MemBlock{};
+}
+
+void Renderer::log_gxm(int rc, const char* what, LogFn log) {
+    if (rc < 0) {
+        char line[160];
+        std::snprintf(line, sizeof line, "render: %s failed 0x%08X", what, unsigned(rc));
+        if (log) log(line);
+    }
+}
+
+bool Renderer::init(int width, int height, LogFn log) {
+    log_ = log;
+    width_ = width;
+    height_ = height;
+    if (width != 960 || height != 544) error_ = "unsupported display size";
+    if (!error_.empty()) return false;
+
+    SceGxmInitializeParams init_params{};
+    init_params.flags = 0;
+    init_params.displayQueueMaxPendingCount = 1;
+    init_params.displayQueueCallback = display_callback;
+    init_params.displayQueueCallbackDataSize = sizeof(DisplayData);
+    init_params.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
+    int rc = sceGxmInitialize(&init_params);
+    log_gxm(rc, "sceGxmInitialize", log);
+    if (rc < 0) return false;
+    gxm_initialized_ = true;
+
+    for (int i = 0; i < 2; ++i) {
+        if (!alloc_block(&display_mem_[i], size_t(width) * height * 4,
+                         SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                         SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
+                         "amr_display", log))
+            return false;
+        display_buffer_[i] = display_mem_[i].base;
+        std::memset(display_buffer_[i], 0, size_t(width) * height * 4);
+        rc = sceGxmColorSurfaceInit(&color_surface_[i], SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+                                    SCE_GXM_COLOR_SURFACE_LINEAR,
+                                    SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, width, height, width,
+                                    display_buffer_[i]);
+        log_gxm(rc, "sceGxmColorSurfaceInit", log);
+        rc = sceGxmSyncObjectCreate(&display_sync_[i]);
+        log_gxm(rc, "sceGxmSyncObjectCreate", log);
+        if (rc < 0) return false;
+    }
+
+    SceGxmRenderTargetParams rt_params{};
+    rt_params.flags = 0;
+    rt_params.width = width;
+    rt_params.height = height;
+    rt_params.scenesPerFrame = 1;
+    rt_params.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+    rt_params.multisampleLocations = 0;
+    rt_params.driverMemBlock = -1;
+    rc = sceGxmCreateRenderTarget(&rt_params, &render_target_);
+    log_gxm(rc, "sceGxmCreateRenderTarget", log);
+    if (rc < 0) return false;
+
+    const uint32_t aligned_w = align_up(uint32_t(width), SCE_GXM_TILE_SIZEX);
+    const uint32_t aligned_h = align_up(uint32_t(height), SCE_GXM_TILE_SIZEY);
+    const size_t depth_samples = size_t(aligned_w) * aligned_h;
+    if (!alloc_block(&depth_mem_, depth_samples * 4,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                     SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "amr_depth",
+                     log))
+        return false;
+    if (!alloc_block(&stencil_mem_, depth_samples * 4,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                     SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "amr_stencil",
+                     log))
+        return false;
+    rc = sceGxmDepthStencilSurfaceInit(&depth_surface_, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
+                                       SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, aligned_w,
+                                       depth_mem_.base, stencil_mem_.base);
+    log_gxm(rc, "sceGxmDepthStencilSurfaceInit", log);
+    if (rc < 0) return false;
+    sceGxmDepthStencilSurfaceSetBackgroundDepth(&depth_surface_, 1.0f);
+    sceGxmDepthStencilSurfaceSetBackgroundStencil(&depth_surface_, 0);
+
+    if (!alloc_block(&vdm_ring_, SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_MEMORY_ATTRIB_READ,
+                     "amr_vdm", log) ||
+        !alloc_block(&vertex_ring_, SCE_GXM_DEFAULT_VERTEX_RING_BUFFER_SIZE,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_MEMORY_ATTRIB_READ,
+                     "amr_vring", log) ||
+        !alloc_block(&fragment_ring_, SCE_GXM_DEFAULT_FRAGMENT_RING_BUFFER_SIZE,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_MEMORY_ATTRIB_READ,
+                     "amr_fring", log))
+        return false;
+
+    // The context's fragment USSE ring needs USSE mapping, not sceGxmMapMemory.
+    if (!alloc_block(&fragment_usse_ring_, SCE_GXM_DEFAULT_FRAGMENT_USSE_RING_BUFFER_SIZE,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 0, "amr_fusse", log))
+        return false;
+    unsigned int fragment_usse_offset = 0;
+    rc = sceGxmMapFragmentUsseMemory(fragment_usse_ring_.base, fragment_usse_ring_.size,
+                                     &fragment_usse_offset);
+    log_gxm(rc, "sceGxmMapFragmentUsseMemory(ring)", log);
+    if (rc < 0) return false;
+
+    SceGxmContextParams ctx_params{};
+    ctx_params.hostMem = std::malloc(SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE);
+    ctx_params.hostMemSize = SCE_GXM_MINIMUM_CONTEXT_HOST_MEM_SIZE;
+    ctx_params.vdmRingBufferMem = vdm_ring_.base;
+    ctx_params.vdmRingBufferMemSize = vdm_ring_.size;
+    ctx_params.vertexRingBufferMem = vertex_ring_.base;
+    ctx_params.vertexRingBufferMemSize = vertex_ring_.size;
+    ctx_params.fragmentRingBufferMem = fragment_ring_.base;
+    ctx_params.fragmentRingBufferMemSize = fragment_ring_.size;
+    ctx_params.fragmentUsseRingBufferMem = fragment_usse_ring_.base;
+    ctx_params.fragmentUsseRingBufferMemSize = fragment_usse_ring_.size;
+    ctx_params.fragmentUsseRingBufferOffset = fragment_usse_offset;
+    rc = sceGxmCreateContext(&ctx_params, &context_);
+    log_gxm(rc, "sceGxmCreateContext", log);
+    if (rc < 0) return false;
+
+    if (!alloc_block(&patcher_buffer_, kPatcherBufferBytes,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                     SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE, "amr_patch",
+                     log))
+        return false;
+    if (!alloc_block(&patcher_vertex_usse_, kPatcherVertexUsseBytes,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 0, "amr_patch_v", log))
+        return false;
+    if (!alloc_block(&patcher_fragment_usse_, kPatcherFragmentUsseBytes,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, 0, "amr_patch_f", log))
+        return false;
+    unsigned int patcher_v_offset = 0, patcher_f_offset = 0;
+    rc = sceGxmMapVertexUsseMemory(patcher_vertex_usse_.base, patcher_vertex_usse_.size,
+                                   &patcher_v_offset);
+    log_gxm(rc, "sceGxmMapVertexUsseMemory(patcher)", log);
+    if (rc < 0) return false;
+    rc = sceGxmMapFragmentUsseMemory(patcher_fragment_usse_.base, patcher_fragment_usse_.size,
+                                     &patcher_f_offset);
+    log_gxm(rc, "sceGxmMapFragmentUsseMemory(patcher)", log);
+    if (rc < 0) return false;
+
+    SceGxmShaderPatcherParams patcher_params{};
+    patcher_params.userData = nullptr;
+    patcher_params.hostAllocCallback = patcher_host_alloc;
+    patcher_params.hostFreeCallback = patcher_host_free;
+    patcher_params.bufferAllocCallback = nullptr;
+    patcher_params.bufferFreeCallback = nullptr;
+    patcher_params.bufferMem = patcher_buffer_.base;
+    patcher_params.bufferMemSize = patcher_buffer_.size;
+    patcher_params.vertexUsseAllocCallback = nullptr;
+    patcher_params.vertexUsseFreeCallback = nullptr;
+    patcher_params.vertexUsseMem = patcher_vertex_usse_.base;
+    patcher_params.vertexUsseMemSize = patcher_vertex_usse_.size;
+    patcher_params.vertexUsseOffset = patcher_v_offset;
+    patcher_params.fragmentUsseAllocCallback = nullptr;
+    patcher_params.fragmentUsseFreeCallback = nullptr;
+    patcher_params.fragmentUsseMem = patcher_fragment_usse_.base;
+    patcher_params.fragmentUsseMemSize = patcher_fragment_usse_.size;
+    patcher_params.fragmentUsseOffset = patcher_f_offset;
+    rc = sceGxmShaderPatcherCreate(&patcher_params, &patcher_);
+    log_gxm(rc, "sceGxmShaderPatcherCreate", log);
+    if (rc < 0) return false;
+
+    stats_.cdram_bytes = display_mem_[0].size + display_mem_[1].size;
+    stats_.user_bytes = depth_mem_.size + stencil_mem_.size + vdm_ring_.size +
+                        vertex_ring_.size + fragment_ring_.size +
+                        fragment_usse_ring_.size + patcher_buffer_.size +
+                        patcher_vertex_usse_.size + patcher_fragment_usse_.size;
+    char line[160];
+    std::snprintf(line, sizeof line, "render: gxm init %dx%d, cdram %u B, user %u B", width,
+                  height, unsigned(stats_.cdram_bytes), unsigned(stats_.user_bytes));
+    if (log) log(line);
+    return true;
+}
+
+bool Renderer::load_program(const char* name, const std::string& shader_dir, bool vertex,
+                            Program* out, LogFn log) {
+    std::string paths[2] = {shader_dir + "/" + name + ".gxp",
+                            std::string("ux0:data/amr/shaders/") + name + ".gxp"};
+    std::FILE* f = nullptr;
+    std::string path;
+    for (const std::string& p : paths) {
+        f = std::fopen(p.c_str(), "rb");
+        if (f) {
+            path = p;
+            break;
+        }
+    }
+    if (!f) {
+        error_ = std::string("shader not found: ") + name + ".gxp";
+        if (log) log(error_.c_str());
+        return false;
+    }
+    std::fseek(f, 0, SEEK_END);
+    const long size = std::ftell(f);
+    std::rewind(f);
+    if (size <= 0 || size > 64 * 1024) {
+        std::fclose(f);
+        error_ = std::string("bad shader size: ") + path;
+        if (log) log(error_.c_str());
+        return false;
+    }
+    void* data = memalign(16, size_t(size));
+    if (!data || std::fread(data, 1, size_t(size), f) != size_t(size)) {
+        std::fclose(f);
+        std::free(data);
+        error_ = std::string("cannot read shader: ") + path;
+        if (log) log(error_.c_str());
+        return false;
+    }
+    std::fclose(f);
+    out->data = data;
+    out->size = uint32_t(size);
+    out->gxm = static_cast<const SceGxmProgram*>(data);
+    int rc = sceGxmProgramCheck(out->gxm);
+    if (rc < 0) {
+        error_ = std::string("sceGxmProgramCheck failed: ") + name;
+        if (log) log(error_.c_str());
+        return false;
+    }
+    const SceGxmProgramType type = sceGxmProgramGetType(out->gxm);
+    if ((vertex && type != SCE_GXM_VERTEX_PROGRAM) ||
+        (!vertex && type != SCE_GXM_FRAGMENT_PROGRAM)) {
+        error_ = std::string("wrong shader stage: ") + name;
+        if (log) log(error_.c_str());
+        return false;
+    }
+    char line[192];
+    std::snprintf(line, sizeof line, "render: shader %-10s %u B, discard %s", name,
+                  out->size, sceGxmProgramIsDiscardUsed(out->gxm) ? "yes" : "no");
+    if (log) log(line);
+    stats_.shader_bytes += int(out->size);
+    rc = sceGxmShaderPatcherRegisterProgram(patcher_, out->gxm, &out->id);
+    if (rc < 0) {
+        error_ = std::string("register shader failed: ") + name;
+        if (log) log(error_.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool Renderer::create_pipelines(LogFn log) {
+    if (!load_program("tex_v", "app0:shaders", true, &prog_tex_v_, log) ||
+        !load_program("tex_f", "app0:shaders", false, &prog_tex_f_, log))
+        return false;
+    // The vertex-colour variant is part of the shipped pair; the level has no
+    // colour stream, so it is registered but not drawn.
+    if (!load_program("tex_vc_v", "app0:shaders", true, &prog_tex_vc_v_, log)) return false;
+
+    const SceGxmProgramParameter* pos =
+        sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "aPosition");
+    const SceGxmProgramParameter* uv =
+        sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "aTexcoord");
+    wvp_param_ = sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "wvp");
+    tint_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "uTint");
+    texture_param_ = sceGxmProgramFindParameterByName(prog_tex_f_.gxm, "tex");
+    if (texture_param_)
+        texture_unit_ = sceGxmProgramParameterGetResourceIndex(texture_param_);
+    if (!pos || !uv || !wvp_param_ || !tint_param_ || !texture_param_) {
+        error_ = "shader parameter missing (aPosition/aTexcoord/wvp/uTint/tex)";
+        if (log) log(error_.c_str());
+        return false;
+    }
+
+    SceGxmVertexAttribute attributes[2]{};
+    attributes[0].streamIndex = 0;
+    attributes[0].offset = 0;
+    attributes[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    attributes[0].componentCount = 3;
+    attributes[0].regIndex = sceGxmProgramParameterGetResourceIndex(pos);
+    attributes[1].streamIndex = 0;
+    attributes[1].offset = 12;
+    attributes[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
+    attributes[1].componentCount = 2;
+    attributes[1].regIndex = sceGxmProgramParameterGetResourceIndex(uv);
+    SceGxmVertexStream stream{};
+    stream.stride = kVertexStride;
+    stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    int rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_v_.id, attributes, 2,
+                                                    &stream, 1, &vertex_program_);
+    log_gxm(rc, "CreateVertexProgram(tex)", log);
+    if (rc < 0) return false;
+
+    // Optional colour path: a 40-byte vertex carrying a normalized U8 colour.
+    const SceGxmProgramParameter* vc_pos =
+        sceGxmProgramFindParameterByName(prog_tex_vc_v_.gxm, "aPosition");
+    const SceGxmProgramParameter* vc_uv =
+        sceGxmProgramFindParameterByName(prog_tex_vc_v_.gxm, "aTexcoord");
+    const SceGxmProgramParameter* vc_color =
+        sceGxmProgramFindParameterByName(prog_tex_vc_v_.gxm, "aColor");
+    if (vc_pos && vc_uv && vc_color) {
+        SceGxmVertexAttribute vc_attrs[3]{};
+        vc_attrs[0].streamIndex = 0;
+        vc_attrs[0].offset = 0;
+        vc_attrs[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+        vc_attrs[0].componentCount = 3;
+        vc_attrs[0].regIndex = sceGxmProgramParameterGetResourceIndex(vc_pos);
+        vc_attrs[1].streamIndex = 0;
+        vc_attrs[1].offset = 12;
+        vc_attrs[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
+        vc_attrs[1].componentCount = 2;
+        vc_attrs[1].regIndex = sceGxmProgramParameterGetResourceIndex(vc_uv);
+        vc_attrs[2].streamIndex = 0;
+        vc_attrs[2].offset = 24;        vc_attrs[2].format = SCE_GXM_ATTRIBUTE_FORMAT_U8N;
+        vc_attrs[2].componentCount = 4;
+        vc_attrs[2].regIndex = sceGxmProgramParameterGetResourceIndex(vc_color);
+        SceGxmVertexStream vc_stream{};
+        vc_stream.stride = kVcVertexStride;
+        vc_stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+        rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_vc_v_.id, vc_attrs, 3,
+                                                    &vc_stream, 1, &vertex_program_vc_);
+        log_gxm(rc, "CreateVertexProgram(tex_vc)", log);
+        if (rc < 0) return false;
+    }
+
+    SceGxmBlendInfo blend{};
+    blend.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
+    blend.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
+    blend.colorSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    blend.colorDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.alphaSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    blend.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    blend.colorMask = SCE_GXM_COLOR_MASK_ALL;
+
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_v_.gxm, &fragment_opaque_);
+    log_gxm(rc, "CreateFragmentProgram(opaque)", log);
+    if (rc < 0) return false;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, &blend, prog_tex_v_.gxm, &fragment_blend_);
+    log_gxm(rc, "CreateFragmentProgram(blend)", log);
+    if (rc < 0) return false;
+    if (vertex_program_vc_) {
+        rc = sceGxmShaderPatcherCreateFragmentProgram(
+            patcher_, prog_tex_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+            SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_vc_v_.gxm, &fragment_vc_);
+        log_gxm(rc, "CreateFragmentProgram(vc)", log);
+        if (rc < 0) return false;
+    }
+
+    // Default uniform blocks are reserved per draw from GXM's parameter
+    // buffer; these sizes are recorded for the memory accounting only.
+    const unsigned int vertex_uniform_size =
+        sceGxmProgramGetDefaultUniformBufferSize(prog_tex_v_.gxm);
+    const unsigned int fragment_uniform_size =
+        sceGxmProgramGetDefaultUniformBufferSize(prog_tex_f_.gxm);
+    char line[160];
+    std::snprintf(line, sizeof line,
+                  "render: default uniform blocks vertex %u B, fragment %u B",
+                  vertex_uniform_size, fragment_uniform_size);
+    if (log) log(line);
+    return true;
+}
+
+bool Renderer::build_textures(const SceneData& scene, const std::string& texture_dir,
+                              LogFn log) {
+    const char* log_prefix = "render: texture";
+    (void)log_prefix;
+    // Unique file names, with the header of the base level.
+    std::vector<std::string> names;
+    std::vector<VtexHeader> headers;
+    size_t total = 0;
+    size_t missing = 0;
+    for (const std::string& name : scene.textures) {
+        bool seen = false;
+        for (const std::string& n : names) {
+            if (n == name) {
+                seen = true;
+                break;
+            }
+        }
+        if (seen) continue;
+        VtexHeader h;
+        std::string err;
+        if (!read_vtex_header(texture_dir + "/" + name, &h, &err)) {
+            ++missing;
+            char line[192];
+            std::snprintf(line, sizeof line, "render: texture %s skipped: %s", name.c_str(),
+                          err.c_str());
+            if (log) log(line);
+            names.push_back(name);
+            headers.push_back(VtexHeader{});
+            continue;
+        }
+        names.push_back(name);
+        headers.push_back(h);
+        total += align_up(h.base_size, 16);
+    }
+    if (!alloc_block(&texture_mem_, total + 16, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_tex", log))
+        return false;
+    stats_.cdram_bytes += texture_mem_.size;
+
+    std::vector<int> slot_of_name(names.size(), -1);
+    uint8_t* cursor = static_cast<uint8_t*>(texture_mem_.base);
+    uint8_t* const end = cursor + texture_mem_.size;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (headers[i].base_size == 0) continue;
+        TextureData data;
+        std::string err;
+        if (!amr::read_vita_texture(texture_dir + "/" + names[i], &data, &err) ||
+            data.mips.empty()) {
+            char line[192];
+            std::snprintf(line, sizeof line, "render: texture %s read failed: %s",
+                          names[i].c_str(), err.c_str());
+            if (log) log(line);
+            continue;
+        }
+        const TextureMip& mip = data.mips.front();
+        if (size_t(headers[i].base_size) > size_t(end - cursor)) {
+            if (log) log("render: texture arena exhausted");
+            break;
+        }
+        std::memcpy(cursor, mip.data.data(), headers[i].base_size);
+        bool known = false;
+        const SceGxmTextureFormat format = vtex_format(data.format == TextureFormat::Unknown
+                                                           ? headers[i].format
+                                                           : uint8_t(data.format),
+                                                       &known);
+        if (!known) {
+            char line[160];
+            std::snprintf(line, sizeof line, "render: texture %s unsupported format %u",
+                          names[i].c_str(), unsigned(data.format));
+            if (log) log(line);
+            continue;
+        }
+        Texture tex;
+        int rc = sceGxmTextureInitLinear(&tex.gxm, cursor, format, unsigned(mip.width),
+                                         unsigned(mip.height), 1);
+        if (rc < 0) {
+            char line[160];
+            std::snprintf(line, sizeof line, "render: texture %s init failed 0x%08X",
+                          names[i].c_str(), unsigned(rc));
+            if (log) log(line);
+            continue;
+        }
+        sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+        sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        tex.width = mip.width;
+        tex.height = mip.height;
+        tex.bytes = headers[i].base_size;
+        textures_.push_back(tex);
+        slot_of_name[i] = int(textures_.size()) - 1;
+        stats_.texture_bytes += tex.bytes;
+        cursor += align_up(headers[i].base_size, 16);
+    }
+    stats_.textures = int(textures_.size());
+    stats_.triangles = int(scene.triangle_count());
+    char line[192];
+    std::snprintf(line, sizeof line,
+                  "render: textures %d loaded, %u B base levels, %u B arena, %u missing",
+                  stats_.textures, unsigned(stats_.texture_bytes),
+                  unsigned(texture_mem_.size), unsigned(missing));
+    if (log) log(line);
+
+    material_texture_.assign(scene.materials.size(), -1);
+    for (size_t m = 0; m < scene.materials.size(); ++m) {
+        const int ti = scene.materials[m].texture_index;
+        if (ti < 0 || size_t(ti) >= scene.textures.size()) continue;
+        for (size_t n = 0; n < names.size(); ++n) {
+            if (names[n] == scene.textures[size_t(ti)]) {
+                material_texture_[m] = slot_of_name[n];
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+bool Renderer::build_ui(LogFn log) {
+    const size_t font_bytes = size_t(kAtlasW) * kAtlasH * 4;
+    const size_t ui_vertices = size_t(kMaxUiQuads) * 4 * sizeof(UiVertex) * 2;
+    const size_t ui_indices = size_t(kMaxUiQuads) * 6 * sizeof(uint16_t);
+    const size_t clear_indices = 6 * sizeof(uint16_t);
+    const size_t clear_vertices = 4 * sizeof(UiVertex);
+    const size_t white_bytes = 8 * 8 * 4;
+    const size_t block = font_bytes + ui_vertices + ui_indices + clear_indices +
+                         clear_vertices + white_bytes + 64;
+    if (!alloc_block(&ui_mem_, block, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_ui", log))
+        return false;
+    stats_.user_bytes += ui_mem_.size;
+    uint8_t* cursor = static_cast<uint8_t*>(ui_mem_.base);
+    font_data_ = cursor;
+    cursor += align_up(font_bytes, 16);
+    ui_vertices_[0] = cursor;
+    cursor += align_up(ui_vertices / 2, 16);
+    ui_vertices_[1] = cursor;
+    cursor += align_up(ui_vertices / 2, 16);
+    ui_indices_ = reinterpret_cast<uint16_t*>(cursor);
+    cursor += align_up(ui_indices, 16);
+    clear_indices_ = reinterpret_cast<uint16_t*>(cursor);
+    cursor += align_up(clear_indices, 16);
+    clear_vertices_ = cursor;
+    cursor += align_up(clear_vertices, 16);
+    white_data_ = cursor;
+    std::memset(white_data_, 255, white_bytes);
+
+    // Font atlas: one 8x8 cell per ASCII 32..90, 5x7 glyph at +1,+0.
+    uint8_t* atlas = static_cast<uint8_t*>(font_data_);
+    std::memset(atlas, 0, font_bytes);
+    for (int ch = kGlyphFirst; ch <= kGlyphLast; ++ch) {
+        const int index = ch - kGlyphFirst;
+        if (index >= int(sizeof kGlyphs / sizeof kGlyphs[0])) break;
+        const int cx = (index % kAtlasCols) * 8;
+        const int cy = (index / kAtlasCols) * 8;
+        const Glyph& g = kGlyphs[index];
+        for (int row = 0; row < 7; ++row) {
+            for (int col = 0; col < 5; ++col) {
+                if (g.rows[row] & (1u << (4 - col))) {
+                    uint8_t* p = atlas + ((cy + row) * kAtlasW + cx + 1 + col) * 4;
+                    p[0] = p[1] = p[2] = p[3] = 255;
+                }
+            }
+        }
+    }
+    int rc = sceGxmTextureInitLinear(&font_texture_, font_data_,
+                                     SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, kAtlasW, kAtlasH, 1);
+    log_gxm(rc, "sceGxmTextureInitLinear(font)", log);
+    if (rc < 0) return false;
+    sceGxmTextureSetMinFilter(&font_texture_, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetMagFilter(&font_texture_, SCE_GXM_TEXTURE_FILTER_POINT);
+    sceGxmTextureSetUAddrMode(&font_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&font_texture_, SCE_GXM_TEXTURE_ADDR_CLAMP);
+
+    rc = sceGxmTextureInitLinear(&white_texture_, white_data_,
+                                 SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, 8, 8, 1);
+    log_gxm(rc, "sceGxmTextureInitLinear(white)", log);
+    if (rc < 0) return false;
+
+    UiVertex* clear = static_cast<UiVertex*>(clear_vertices_);
+    const float z = 1.0f;
+    clear[0] = {-1, -1, z, 0, 1, 0, 0, 0, 0, 0, 0};
+    clear[1] = {1, -1, z, 1, 1, 0, 0, 0, 0, 0, 0};
+    clear[2] = {1, 1, z, 1, 0, 0, 0, 0, 0, 0, 0};
+    clear[3] = {-1, 1, z, 0, 0, 0, 0, 0, 0, 0, 0};
+    clear_indices_[0] = 0;
+    clear_indices_[1] = 1;
+    clear_indices_[2] = 2;
+    clear_indices_[3] = 0;
+    clear_indices_[4] = 2;
+    clear_indices_[5] = 3;
+    for (int q = 0; q < kMaxUiQuads; ++q) {
+        uint16_t* idx = ui_indices_ + q * 6;
+        idx[0] = uint16_t(q * 4 + 0);
+        idx[1] = uint16_t(q * 4 + 1);
+        idx[2] = uint16_t(q * 4 + 2);
+        idx[3] = uint16_t(q * 4 + 0);
+        idx[4] = uint16_t(q * 4 + 2);
+        idx[5] = uint16_t(q * 4 + 3);
+    }
+    return true;
+}
+
+bool Renderer::upload_scene(const SceneData& scene, const std::string& texture_dir,
+                            LogFn log) {
+    log_ = log;
+    scene_draws_ = scene.draws;
+    scene_materials_ = scene.materials;
+    if (!create_pipelines(log)) return false;
+    stats_.vertex_bytes = scene.vertices.size() * sizeof(SceneVertex);
+    stats_.index_bytes = scene.indices.size() * sizeof(uint16_t);
+    if (!alloc_block(&vertex_mem_, stats_.vertex_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_vertices", log))
+        return false;
+    if (!alloc_block(&index_mem_, stats_.index_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_indices", log))
+        return false;
+    stats_.user_bytes += vertex_mem_.size + index_mem_.size;
+    vertex_base_ = vertex_mem_.base;
+    index_base_ = static_cast<uint16_t*>(index_mem_.base);
+    std::memcpy(vertex_base_, scene.vertices.data(), stats_.vertex_bytes);
+    std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
+    if (!build_textures(scene, texture_dir, log)) return false;
+    if (!build_ui(log)) return false;
+
+    char line[192];
+    std::snprintf(line, sizeof line,
+                  "render: scene upload vertices %u B, indices %u B, draws %u, triangles %u",
+                  unsigned(stats_.vertex_bytes), unsigned(stats_.index_bytes),
+                  unsigned(scene.draws.size()), unsigned(scene.triangle_count()));
+    if (log) log(line);
+    return true;
+}
+
+void Renderer::set_vertex_matrix(const float m[16]) {
+    void* buffer = nullptr;
+    if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
+    sceGxmSetUniformDataF(buffer, wvp_param_, 0, 16, m);
+}
+
+void Renderer::set_fragment_tint(const float c[4]) {
+    void* buffer = nullptr;
+    if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
+    sceGxmSetUniformDataF(buffer, tint_param_, 0, 4, c);
+}
+
+void Renderer::set_identity_wvp() {
+    const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    set_vertex_matrix(identity);
+}
+
+void Renderer::set_ui_wvp() {
+    const float w = float(width_), h = float(height_);
+    const float ortho[16] = {
+        2.0f / w, 0, 0, -1,
+        0, -2.0f / h, 0, 1,
+        0, 0, 1, 0,
+        0, 0, 0, 1,
+    };
+    set_vertex_matrix(ortho);
+}
+
+void Renderer::draw_text(float x, float y, float scale, const char* text, float r, float g,
+                         float b) {
+    if (!text || !ui_vertices_[ui_frame_]) return;
+    UiVertex* out = static_cast<UiVertex*>(ui_vertices_[ui_frame_]);
+    int quads = 0;
+    float cx = x;
+    float cy = y;
+    for (const char* p = text; *p && quads < kMaxUiQuads; ++p) {
+        char ch = *p;
+        if (ch == '\n') {
+            cx = x;
+            cy += 10.0f * scale;
+            continue;
+        }
+        if (ch >= 'a' && ch <= 'z') ch = char(ch - 'a' + 'A');
+        if (ch < kGlyphFirst || ch > kGlyphLast) ch = ' ';
+        const int index = ch - kGlyphFirst;
+        const float u0 = float((index % kAtlasCols) * 8) / kAtlasW;
+        const float v0 = float((index / kAtlasCols) * 8) / kAtlasH;
+        const float u1 = u0 + 8.0f / kAtlasW;
+        const float v1 = v0 + 8.0f / kAtlasH;
+        const float x0 = cx, x1 = cx + 8.0f * scale;
+        const float y0 = cy, y1 = cy + 8.0f * scale;
+        UiVertex* q = out + quads * 4;
+        q[0] = {x0, y0, 0, half_bits(u0), half_bits(v0), 0, 0, 0, 0, 0, 0};
+        q[1] = {x1, y0, 0, half_bits(u1), half_bits(v0), 0, 0, 0, 0, 0, 0};
+        q[2] = {x1, y1, 0, half_bits(u1), half_bits(v1), 0, 0, 0, 0, 0, 0};
+        q[3] = {x0, y1, 0, half_bits(u0), half_bits(v1), 0, 0, 0, 0, 0, 0};
+        cx = x1;
+        ++quads;
+    }
+    if (quads > 0) {
+        const float tint[4] = {r, g, b, 1.0f};
+        set_fragment_tint(tint);
+        sceGxmSetFragmentTexture(context_, texture_unit_, &font_texture_);
+        sceGxmSetVertexStream(context_, 0, out);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                   ui_indices_, unsigned(quads) * 6);
+        ++draw_calls_;
+    }
+}
+
+void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
+    if (!context_ || !render_target_) return;
+    draw_calls_ = 0;
+    sceGxmDisplayQueueFinish();
+    if (context_) sceGxmFinish(context_);
+
+    const int current = back_;
+    sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, nullptr,
+                     &color_surface_[current], &depth_surface_);
+    sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
+    // Clear pass: a full-screen textured quad at NDC z=1 writes both the sky
+    // colour and depth 1.0, which is the depth test's background value.
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    sceGxmSetFragmentProgram(context_, fragment_opaque_);
+    set_identity_wvp();
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+    const float sky[4] = {kSkyR, kSkyG, kSkyB, 1.0f};
+    set_fragment_tint(sky);
+    sceGxmSetFragmentTexture(context_, texture_unit_, &white_texture_);
+    sceGxmSetVertexStream(context_, 0, clear_vertices_);
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+               clear_indices_, 6);
+    ++draw_calls_;
+
+    // Scene pass.
+    float wvp[16];
+    camera_view_projection(camera, float(width_) / float(height_), wvp);
+    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
+
+    for (int pass = 0; pass < 2; ++pass) {
+        for (const SceneDraw& draw : scene_draws_) {
+            const SceneMaterial* material = nullptr;
+            if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
+                material = &scene_materials_[size_t(draw.material_index)];
+            const uint32_t flags = material ? material->flags : 0;
+            const bool translucent = (flags & kMaterialTranslucent) != 0;
+            if ((pass == 0) == translucent) continue;
+            const bool two_sided = (flags & kMaterialTwoSided) != 0;
+            // Two-sided materials draw both faces by disabling culling. The
+            // GXM two-sided fragment state only affects back-face lighting and
+            // is left disabled for this unlit pass.
+            sceGxmSetCullMode(context_, two_sided ? SCE_GXM_CULL_NONE : SCE_GXM_CULL_CCW);
+            sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+            sceGxmSetFragmentProgram(context_, translucent ? fragment_blend_ : fragment_opaque_);
+            sceGxmSetFrontDepthWriteEnable(context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
+                                                                 : SCE_GXM_DEPTH_WRITE_ENABLED);
+            int slot = -1;
+            if (material && draw.material_index >= 0 &&
+                size_t(draw.material_index) < material_texture_.size())
+                slot = material_texture_[size_t(draw.material_index)];
+            const float tint[4] = {slot >= 0 ? 1.0f : 0.55f, slot >= 0 ? 1.0f : 0.55f,
+                                   slot >= 0 ? 1.0f : 0.55f, 1.0f};
+            set_vertex_matrix(wvp);
+            set_fragment_tint(tint);
+            sceGxmSetFragmentTexture(context_, texture_unit_,
+                                     slot >= 0 ? &textures_[size_t(slot)].gxm
+                                               : &white_texture_);
+            sceGxmSetVertexStream(context_, 0,
+                                  static_cast<uint8_t*>(vertex_base_) +
+                                      size_t(draw.first_vertex) * kVertexStride);
+            sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                       index_base_ + draw.first_index, draw.index_count);
+            ++draw_calls_;
+        }
+    }
+
+    // Debug overlay: no depth, no culling, point-sampled font atlas.
+    if (overlay_text && overlay_text[0]) {
+        set_ui_wvp();
+        sceGxmSetFragmentProgram(context_, fragment_opaque_);
+        sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+        sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+        draw_text(8.0f, 8.0f, 2.0f, overlay_text, 1.0f, 1.0f, 1.0f);
+        ui_frame_ ^= 1;
+    }
+
+    sceGxmEndScene(context_, nullptr, nullptr);
+    DisplayData data{display_buffer_[back_]};
+    sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
+    front_ = back_;
+    back_ = (back_ + 1) % 2;
+    stats_.draws = draw_calls_;
+}
+
+void Renderer::shutdown() {
+    if (shutdown_done_) return;
+    shutdown_done_ = true;
+    if (context_) {
+        sceGxmFinish(context_);
+        sceGxmDisplayQueueFinish();
+    }
+    if (patcher_) {
+        if (fragment_opaque_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_opaque_);
+        if (fragment_blend_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_blend_);
+        if (fragment_vc_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_vc_);
+        if (vertex_program_) sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_);
+        if (vertex_program_vc_) sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_vc_);
+        if (prog_tex_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_v_.id);
+        if (prog_tex_vc_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_vc_v_.id);
+        if (prog_tex_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_f_.id);
+        sceGxmShaderPatcherDestroy(patcher_);
+        patcher_ = nullptr;
+    }
+    std::free(prog_tex_v_.data);
+    std::free(prog_tex_vc_v_.data);
+    std::free(prog_tex_f_.data);
+    prog_tex_v_ = Program{};
+    prog_tex_vc_v_ = Program{};
+    prog_tex_f_ = Program{};
+    if (context_) {
+        sceGxmDestroyContext(context_);
+        context_ = nullptr;
+    }
+    if (render_target_) {
+        sceGxmDestroyRenderTarget(render_target_);
+        render_target_ = nullptr;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (display_sync_[i]) {
+            sceGxmSyncObjectDestroy(display_sync_[i]);
+            display_sync_[i] = nullptr;
+        }
+    }
+    free_block(&ui_mem_);
+    free_block(&texture_mem_);
+    free_block(&index_mem_);
+    free_block(&vertex_mem_);
+    free_block(&patcher_fragment_usse_);
+    free_block(&patcher_vertex_usse_);
+    free_block(&patcher_buffer_);
+    free_block(&fragment_usse_ring_);
+    free_block(&fragment_ring_);
+    free_block(&vertex_ring_);
+    free_block(&vdm_ring_);
+    free_block(&stencil_mem_);
+    free_block(&depth_mem_);
+    free_block(&display_mem_[0]);
+    free_block(&display_mem_[1]);
+    if (gxm_initialized_) {
+        sceGxmTerminate();
+        gxm_initialized_ = false;
+    }
+}
+
+}  // namespace vita
+}  // namespace amr

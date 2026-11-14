@@ -1,0 +1,35 @@
+// Scene mode: read the converted level, start the free camera at PlayerStart_0
+// and run the GXM draw loop. This is the M3 path; the headless world run in the
+// same executable is unchanged when run.cfg does not ask for scene mode.
+#pragma once
+
+#include <string>
+
+namespace amr {
+namespace vita {
+
+using LogFn = void (*)(const char*);
+
+struct SceneAppOptions {
+    std::string scene_path = "ux0:data/amr/Chapter1_L1.vsc";
+    std::string texture_dir = "ux0:data/amr/vita-textures";
+    std::string shader_dir = "app0:shaders";
+    bool autoexit = false;   // exit after max_frames instead of waiting for START
+    int max_frames = 300;    // used only with autoexit
+};
+
+struct SceneAppStats {
+    int frames = 0;
+    double seconds = 0.0;
+    double min_ms = 0.0;
+    double median_ms = 0.0;
+    double p99_ms = 0.0;
+    double max_ms = 0.0;
+    double fps = 0.0;
+};
+
+// Returns 0 on success, 1 on a setup/render failure.
+int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stats);
+
+}  // namespace vita
+}  // namespace amr
