@@ -291,16 +291,158 @@ the layers that select those slots, and the seven skeleton controls are the
 procedural pass (foot placement, look-at, spine/neck single-bone, hand
 placement).
 
-`AliceW_Idle`, `AliceW_Walk` and `AliceW_Run` are not baked into the tree: they
-are exactly the names script selects for the movement slots. To play them on
-the Vita, either implement the slot/`PlayAnim` name lookup and the blend nodes
-(a general AnimTree evaluator), or start with the shortcut the converter takes:
-sample the named `AnimSequence` directly and use the mesh's ref pose for bones
-without tracks. The remaining tree work is, in order: (1) `AnimNodeSequence`
-state (SeqName, position, rate, looping, root motion), (2) the slot and
-`BlendByMovement` layers, (3) additive blending for the 24 combat sequences,
-(4) the `AnimNodeScaleRateBySpeed` and `Is*` switches, (5) the seven
-`SkelControl` nodes.
+`AliceW_Idle`, `AliceW_Walk` and `AliceW_Run` are not baked into the tree as
+`SeqName` selectors: `AliceW_Run`/`AliceW_Walk` are sequence children of
+`IsShrunk`, while the idle comes from `AliceAnimNodeRandom`. The next section
+describes the runtime evaluator that now ticks this graph in `amr_world`; the
+list below is kept as the design note that led to it.
+
+
+## AnimTree runtime in the world
+
+`src/core/animtree.{h,cpp}` instantiates `CH_Alice.Alice_AnimTree` on the pawn's
+`AlicePawnSkeletalMeshComponent`, ticks it with the world and evaluates the pose;
+`src/core/natives_anim.cpp` registers the AnimNode/AnimTree/SkeletalMeshComponent
+natives after the engine natives, replacing the logged stubs. The scenario calls
+`animtree_preload()` before the Vita run releases package bodies and
+`register_anim_natives()` after the streaming natives; `World::tick` calls
+`animtree_world_tick()` once per frame. The tree follows UE3's
+`USkeletalMeshComponent::UpdateAnimations` / `AnimNode::TickAnim` order as seen in
+the recompiled game.
+
+### Graph and selectors
+
+The root `AnimTree` has one child, `BlendBySlot_Alice_1`
+(`NodeName=Slot_FullBody_Main`): child 0 is the static tree, children 1-3 are the
+empty `Sequence_Slot_Alice` nodes used for full-body custom anims. The static path
+is `BlendPerBone_0` (`PerBone_BlendUpperLower_Main`) -> child 0 `BlendByStance_1`
+(`Stances`, 8 children) -> `Stand` -> `IsClockBombCountingDown_1` -> false ->
+`BlendByMovement_0` (`Movement`, 4 children). Its Idle child is
+`BlendByAliceWeaponType_14` -> `None` (no weapon) -> `IsInLondon_0` ->
+`Wonderland` -> `AliceAnimNodeRandom_0` -> `AliceW_Idle_Random_1`. Its Running
+child is `BlendByAliceWeaponType_12` -> `None` -> `IsInLondon_2` ->
+`Wonderland` -> `IsShrunk_1` -> false -> `Sequence_5` (`AliceW_Run`). The
+BlendPerBone child 1 is the upper-body slot tree (`BlendBySlot_Alice_0`) with
+`Child2Weight=0.5095` and `BranchStartBoneName[0]=Bip01-Spine`; with no upper
+slot active it evaluates the same stance tree, so the per-bone merge is a no-op.
+
+The selectors read the owning Pawn each tick:
+
+| Node class | Input |
+|---|---|
+| `AliceGameAnimNode_BlendByMovement` | `BasicMovementState` (`EMovementState`: Idle 0, Walk 1, Run 2, Sprint 3); the velocity/flags fallback picks Run when a full move has no state yet, and Idle below 5 uu/s |
+| `AliceGameAnimNode_BlendByStance` | `PawnStance` (`EBasePawnStance`: Stand, Combat, Attached, Climb, Swim, Slide, Float, Frozen) |
+| `AliceGameAnimNode_BlendByAliceWeaponType` | current `Weapon` class -> `EAWT_None`/`VorpalBlade`/`HobbyHorse`/`EyeStaff`/`TeapotCannon` |
+| `IsInLondon`, `IsShrunk`, `IsClockBombCountingDown`, `IsShieldBlocking`, `IsTeapotCharging` | `bInLondon`, `bShrinkingModeActive`, `bClockBombCountingDown`, block flag, `bDoingTeapotCannonFireSpecialMove` |
+| `BlendBySlide`, `BlendByFloat` | `bSlidingToTarget`/`bSlideJump`; float stays on `F_Idle` |
+
+`AliceAnimNodeRandom` uses the cooked `ActiveChildIndex` (1,
+`AliceW_Idle_Random_1`) and marks it looping/playing: the child's cooked
+`bLooping`/`bPlaying` are false, but the random node starts it. The game
+re-randomises the idle variant; a world run stays on the first choice.
+
+### Tick, blend and sequence math
+
+- `TickAnimNodes` starts at the component's `Animations` object. Every blend node
+  (`AnimNodeBlendBase`/`AnimNodeBlendList` and the game subclasses) picks a target
+  child, starts a linear cross-fade from its current child weights to one-hot over
+  its `BlendTimes`/`BlendTime` (0.4 s on the movement, stance and weapon nodes),
+  then calls each child with `weight * child weight`; only children with non-zero
+  weight are visited. The target switch happens before the fade advance, so a
+  rapid Idle/Run/Idle change never restarts a completed fade.
+- `AnimNodeSequence` advances `CurrentTime += DeltaSeconds * Rate * RateScale *
+  GlobalAnimRateScale`. Looping wraps into `[0, SequenceLength)`; a non-looping
+  sequence clamps at the length, sets `bPlaying=false` and, when
+  `bCauseActorAnimEnd` is set, calls `Owner.OnAnimEnd(SeqNode, PlayedTime,
+  ExcessTime)`. Alice's `AliceW_Run` has two notifies (`RightSole` at 0.34 s,
+  `LeftSole` at 0.75 s); a crossed `AnimNotifyEvent` calls
+  `Notify(Owner, AnimNodeSequence)` on the notify object.
+- `AnimNodeSlot.PlayCustomAnim` starts the slot's sequence child at `Rate`,
+  blends it in over `BlendInTime` and returns the playback length;
+  `StopCustomAnim` blends back to the base child; `GetCustomAnimNodeSeq` and
+  `GetPlayedAnimation` report the child. `AnimNodeBlendList.SetActiveChild` uses
+  the same cross-fade; `Sequence_Slot_Alice` nodes are `AnimNodeSequence`
+  subclasses, so script `SetAnim`/`PlayAnim` drives them directly.
+- Relevance: `World::tick` runs the tree after every actor tick and the local
+  player's `PlayerTick`, before Kismet. Nodes tick regardless of render
+  relevance; `bRelevant`/`bJustBecameRelevant`, `OnBecomeRelevant`/
+  `OnCeaseRelevant` and `bSkipBlendWhenNotRendered` are not simulated because
+  there is no renderer. `RootBoneOption` is kept as data; the baked root
+  translation is not extracted.
+- `AnimNodeAdditiveBlending` adds its second child with `Child2Weight`;
+  `AnimNodeScaleRateBySpeed` scales the child rate by `speed/BaseSpeed`;
+  `AliceGameAnimNode_BlendAnimsByDir` is a directional `AnimNodeSequenceBlendBase`
+  and is sampled as its `AnimSeqName`. The combat-only additive and strafe paths
+  are implemented as weighted blends; they are not exercised by the orphanage run.
+
+### Pose, controls and queries
+
+The pose pass starts from the mesh's ref local transforms, samples every active
+sequence per bone (tracks map to bones by the AnimSet's `TrackBoneNames`), and
+blends positions and quaternions by the effective node weights; the
+`BlendPerBone` node applies its per-bone `Child2PerBoneWeight` between its two
+children. `GetBoneLocation`/`GetBoneQuaternion`/`GetBoneMatrix` and
+`GetSocketWorldLocationAndRotation` read the current pose (the mesh has 46
+sockets); component-space and world-space are both available.
+
+The seven skeleton controls found in the tree (`SkelControlFootPlacement` x2,
+`SkelControlSingleBone` x2, `SkelCtrl_AliceHand_Placement` x2,
+`SkelControlLookAt`) need the engine's IK/procedural pass. Their
+`SetSkelControlActive`/`SetSkelControlStrength`/`SetLookAtAlpha` calls are
+stored, but the controls do not rotate bones; the runtime logs one divergence.
+The baked Bip01 root translation stays in the pose and the pawn's physics moves
+the actor; `SetFakeRootMotionPara`/`ActiveFakeRootMotion` are stored, not applied.
+
+### Outfit: why the preview shows no skirt or apron
+
+The body mesh is only `SK_AliceW`. The pawn's other components are separate:
+
+| Component | Mesh | Bones / vertices | AnimTree |
+|---|---|---:|---|
+| `AliceSkirt` | `AliceW_Skirt` | 37 / 449 | `AliceW_Skirt_AnimTree` |
+| `AliceBow` | `AliceW_Bow` | 16 / 248 | `AliceW_Bow_AnimTree` |
+| `AliceRibbon` | `AliceW_Ribbon` | 19 / 342 | `AliceW_Ribbon_AnimTree` |
+| `AliceEar` | none | - | `AliceW_Ribbon_AnimTree` |
+| `AliceHairComponent` (`Engine.HairComponent`) | `Template=None` at cook | physics asset `SK_AliceW_HairPhysics` | hair system |
+
+So the waist-to-thigh gap is the missing `AliceW_Skirt`, the bow/ribbon are the
+separate cloth meshes, and the short black bob is the scalp modelled in
+`SK_AliceW`; the long hair strands would come from the hair component, whose
+`Template` is None in this cooked CDO (the game assigns a hair archetype at
+runtime; the archetype package is not loaded here). The white apron is not a
+separate mesh: it is the `AliceW_Cloth_DM` section of `SK_AliceW` (the same
+section that shows the blood marks). `SK_AliceW` has no morph sets; the outfit is
+not completed by morph targets. None of these cloth/hair meshes are posed or
+drawn by this runtime; they are listed under Limits.
+
+### Measured world run
+
+`amr_world ../amr-data/packages --ticks 900 --input forward:30-150 --every 30`
+on host and Vita3K `20261114T085809` produce identical 31 `anim` lines:
+
+```
+anim f1   move Idle  leaves AliceW_Idle_Random_1 w=1000pm t=1635/7367ms loop
+anim f60  move Run   leaves AliceW_Run w=1000pm t=514/767ms loop
+anim f90  move Idle  leaves AliceW_Idle_Random_1 w=1000pm t=3701/7367ms loop
+...
+```
+
+(frame 30 is still Idle, 60 Run, 90 Idle; the wall at frame ~70 stops the pawn
+and the 0.4 s cross-fade returns to Idle). Both: 3808 steps/tick, 0 script error
+groups, final pawn `(36470.95, 1512.07, 116782.99)`. Host tick 0.195 ms (900
+ticks, no pose export) and 0.466 ms when every frame is skinned for the preview;
+Vita3K 3.211 ms mean (min 2.830, median 3.025, p99 4.024, max 72.058), the same
+range as the 3.009 ms median before animation. Vita heap after startup
+105,375,496 B, at end 106,829,984 B (before this work: 98,212,248 / 68,082,824
+B), still under the 120 MB target.
+
+`../amr-data/anim-world-preview/` holds `pose_f020/050/070/120.obj` (component
+space, 4,757 vertices), the matching `*_front.png`/`*_side.png` rendered by
+`amr_skel --obj`, and `trace.txt`: f20 is the idle stance (hands clasped, level
+head), f50 is the run (forward lean, opposed bent arms, one knee lifted), f70 is
+the 92%/8% Run/Idle transition (no stretched joints), f120 is idle again. The
+mesh's 104-bone pose and all four sections are intact; the skirt gap is the
+separate `AliceW_Skirt` mentioned above.
 
 ## Limits
 
@@ -325,8 +467,14 @@ state (SeqName, position, rate, looping, root motion), (2) the slot and
   names them. Converting them to `.vtex` and staging them with the character is
   the next asset step.
 - Animation sampling places keys at `i/N` of the duration (UE Viewer's
-  convention) and wraps the last interval for looping playback; UE3's
-  `AnimNodeSequence` also applies game-side rate scaling, not yet modelled.
+  convention) and wraps the last interval for looping playback; the world
+  runtime additionally advances `CurrentTime` with `Rate`, `RateScale` and
+  `GlobalAnimRateScale`.
+- The world runtime does not rotate bones for the seven skeleton controls (foot
+  placement, look-at, hand placement, spine/neck); their native/IK pass is a
+  logged divergence. `AliceAnimNodeRandom` stays on its cooked
+  `ActiveChildIndex` (the idle does not re-randomise), and the combat-only
+  additive/strafe nodes are evaluated as weighted blends.
 
 ## Reproduction
 
@@ -335,10 +483,15 @@ cmake -S . -B build/host-s && cmake --build build/host-s
 ./build/host-s/amr_skel                    # inventory, previews, Vita files
 ./build/host-s/amr_skel --no-export        # inventory only
 ./build/host-s/amr_unit_tests anim         # the 13 animation/mesh cases
+./build/host-s/amr_unit_tests animtree     # the 10 AnimTree cases
+./build/host-x/amr_world ../amr-data/packages --ticks 180 --input forward:30-150 \
+    --anim-trace ../amr-data/anim-world-preview --anim-poses 20,50,70,120
+./build/host-x/amr_skel --obj ../amr-data/anim-world-preview/pose_f050.obj \
+    --render-dir ../amr-data/anim-world-preview --render-name world_f050
 ```
 
 `amr_skel` links and instantiates the seven base packages (AliceGame is read
 whole so the cooked native tails are resident), decodes the mesh and all 285
 sequences in about 0.1 s after the 0.85 s link, then writes the preview and Vita
-files. Nothing here is used by `amr_world`/`amr_run`; the runtime path is
-unchanged.
+files. `amr_world` uses the same decoded mesh and sequences through
+`animtree.{h,cpp}`; `amr_run` leaves the tree untouched.
