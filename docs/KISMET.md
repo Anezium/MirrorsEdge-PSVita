@@ -155,13 +155,31 @@ does not have are activated, logged once and listed in
 ## Host results
 
     ./build/host-j/amr_world ../amr-data/packages --ticks 900 --kismet-trace
-
-The 900-frame trace has 15 registered events, the two level-loaded events at
-frame 0, and two op activations at frame 1:
+The pre-streaming 900-frame trace has 15 registered events, the two
+level-loaded events at frame 0, and two op activations at frame 1:
 `AliceGame.SeqAct_SwitchLand SeqAct_SwitchLand_0` (from
 `SeqEvent_LevelLoaded_0`'s "Loaded and Visible") and
 `Engine.SeqAct_MultiLevelStreaming SeqAct_MultiLevelStreaming_6` (from
-`SeqEvent_LevelLoaded_1`). Both stop because the level does not link their
-outputs and because their systems are not simulated; the ranked stop list is
-printed by `--kismet-trace`. `kismet.cpp` adds no script error to
-`World::event_errors`.
+`SeqEvent_LevelLoaded_1`). Before streaming existed both completed at once;
+that paragraph is superseded by the next section.
+
+## Streamed levels
+
+`src/core/streaming.cpp` (docs/STREAMING.md) loads the sublevels the starting
+LevelStreamingVolumes request before `World::begin_play` routes the actors and
+before Kismet's level-start scan. The scan therefore finds the `Engine.Sequence`
+objects of every loaded sublevel, not only the two startup packages: the
+`--kismet-trace` run with 900 frames reports 28 sequences (16 roots), 895
+objects and 128 registered events (15 at the pre-streaming run). The level's
+own Kismet is unchanged; the extra events are the sublevels' LevelLoaded,
+Touch, RemoteEvent, SequenceActivated and ContextAction events.
+
+`SeqAct_MultiLevelStreaming_6` requests `Chapter1_L1_Sound_01` and
+`Chapter1_L1_Music_01` at frame 1 and now waits for them:
+`stream f2` loads both, `stream f3` makes them visible, the action finishes at
+f3 and its `Finished` output fires at f4 (no linked op, the one remaining
+streaming stop). A level loaded after `Kismet::initialize` goes through
+`Kismet::add_level_package`, which adds its sequences/events and fires its
+`SeqEvent_LevelLoaded` output 0. The old `MultiLevelStreaming`/`WaitForLevelsVisible`
+"count the loaded packages as visible" stop is gone; `Engine.SeqAct_Interp`
+still completes at once (no Matinee).

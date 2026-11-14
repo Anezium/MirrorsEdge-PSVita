@@ -29,11 +29,37 @@ Both programs call `amr::run_scenario`:
 `read_text`, `log` (one line), `phase_done(name, ms, heap)` and `error`. The
 scenario never prints directly (except the optional Kismet trace, host only) and
 uses `%llu` with explicit casts because newlib prints `%zu` literally.
+`Streaming` (docs/STREAMING.md) loads the sublevels the starting volumes and
+Kismet request through the same `load_package` seam: the 14 packages are not in
+`packages.txt`, the app finds them by `PackageName` in `ux0:data/amr/packages`.
 
 Host/Vita compatibility check: every one of the host's 122 lines for
 `--ticks 900 --input forward:30-150 --every 30` appears in the Vita3K log in the
 same order; only the timing values and the absolute `Coalesced_INT.bin` path
 differ.
+
+## Level streaming in the Vita run
+
+The scenario primes the starting LevelStreamingVolumes before building
+collision and before `World::begin_play`; the 13 sublevel packages therefore
+load through the same streamed loader and linker as the startup set. The 14th
+package pair (`Chapter1_L1_Sound_01`, `Chapter1_L1_Music_01`) is requested by
+`SeqAct_MultiLevelStreaming` at frame 1 and loads at frame 2.
+
+Run `20261114T063510` (Vita3K, functional check) reports 34 streaming levels,
+14 loaded, 0 failed, 30 events, 405 actors added, 10,664 objects and 166,576
+tags parsed, with 0 script errors and 527 live actors. The host reports the same
+numbers, the same pawn final point `(36470.95, 1512.07, 116782.99)` and 3,808
+steps per tick. The streamed packages read 26,623,085 B of their 93,229,063 B
+(79,556,915 B of export bodies were opened); startup packages read
+23,851,716 B.
+
+Heap (`mallinfo`, bytes): 212,151,688 used after startup, 214,590,816 peak
+during the ticks, 166,580,496 at the end; arena 245,383,168 B. The collision
+trace world is 121.74 MB of it on the 32-bit build (host 133.74 MB) and the
+pawn's movement world is 15.27 MB. The run folder is
+`../amr-data/vita3k-runs/20261114T063510`; the staging copy holds all 23 `.upk`
+files (189 MB).
 
 ## Prerequisites
 
@@ -47,13 +73,14 @@ VitaSDK at `/Users/anezium/vitasdk` (GCC 15.2), CMake 3.16+, Ninja.
     cmake -S . -B build/vita -G Ninja -DAMR_VITA=ON -DCMAKE_BUILD_TYPE=Release
     cmake --build build/vita
 
-Output: `build/vita/amr_vita.vpk` (507,102 bytes as built on 2026-11-14 with the
-scenario, player, movement and Kismet in the link); `build/vita/eboot.bin` and
-`build/vita/amr_vita.velf` are intermediates. `AMR_CORE_SOURCES` now includes
-`scenario.cpp` next to package, linker, script, props, instance, config, vm,
-natives_core, natives_engine, world, player, movement, game and kismet. The
-whole core compiles with `arm-vita-eabi-g++ -std=c++17`; the only libc
-difference that matters is printf (see above).
+Output: `build/vita/amr_vita.vpk` (594,242 bytes as built on 2026-11-14 with
+the scenario, player, movement, collision, streaming and Kismet in the link);
+`build/vita/eboot.bin` and `build/vita/amr_vita.velf` are intermediates.
+`AMR_CORE_SOURCES` now includes `scenario.cpp` and `streaming.cpp` next to
+package, linker, script, props, instance, config, vm, natives_core,
+natives_engine, world, player, movement, collision, game and kismet. The whole
+core compiles with `arm-vita-eabi-g++ -std=c++17`; the only libc difference that
+matters is printf (see above).
 
 Host build (tests and the same scenario), separate directory:
 
@@ -234,9 +261,10 @@ every line, mirrored to stdout (Vita3K copies TTY output into its own log).
   import and export counts, heap used.
 - `phase <name> <ms> ms, heap arena/used/free` after load, link, config load,
   config apply, instantiate, release, adopt, startup and ticks.
-- the host `amr_world` summary lines: config, level actors, startup, the
-  startup steps, input, `pose frame` lines, `final`, player ticks, tick total,
-  actor summary, script error groups, runtime notes, VM log lines.
+- the host `amr_world` summary lines: config, level actors, collision, `stream
+  fN` events, startup, the startup steps, input, `pose frame` lines, `final`,
+  player ticks, tick total, actor summary, streaming summary, script error
+  groups, runtime notes, VM log lines.
 - `scenario result`, count summary (`counts`, `fields`, `instances`, `config`,
   `package reads`, `export bodies resident`), `tick ms min/median/p99/max`,
   `tick steps`, `pawn final location`, `vm calls`, then kernel memory and heap
@@ -248,9 +276,10 @@ and logged; the program then stops the run instead of crashing.
 ## Memory choices
 
 - `_newlib_heap_size_user = 256 MiB` (`src/vita/main.cpp`). The SDK default is
-  128 MiB. The streamed loader reads 23,851,716 B of the 104,508,066 B on disk
-  and keeps 15,443,970 B of bodies, so the load phase no longer needs the whole
-  set resident.
+  128 MiB. The streamed loader reads 23,851,716 B of the startup packages'
+  104,508,066 B on disk and keeps 15,443,970 B of bodies; the streamed run adds
+  26,623,085 B of reads for 14 sublevels. Peak heap after streaming and the
+  collision worlds is 214,590,816 B of the 256 MiB request.
 - `sceUserMainThreadStackSize = 1 MiB`, above the SDK default, because linking
   and instantiation recurse.
 - `ATTRIBUTE2=12` in the generated `param.sfo` (read back from the VPK), the
