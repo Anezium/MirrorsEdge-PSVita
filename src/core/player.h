@@ -20,6 +20,19 @@ namespace amr {
 
 class World;
 
+// A context-button sample, not a generic Use command. Shipped Xe-AliceInput.ini
+// Engine.PlayerInput.Bindings (XboxTypeS_X/C) executes StartContextAction on
+// press, with no context release command. Other commands on those keys are out
+// of this bounded adapter's scope. Vita's proposed binding is SQUARE.
+struct ContextActionResult {
+    bool accepted = false;      // usable local controller; sample was consumed
+    bool changed = false;       // press/release edge, not a repeated hold
+    bool pressed = false;
+    bool dispatched = false;    // a press called the state-resolved script event
+    bool script_ok = false;     // event returned without VM error, NOT event success
+    bool context_started = false; // observed bContextActionStarted after dispatch
+};
+
 class LocalPlayer {
 public:
     LocalPlayer(World& world, Vm& vm);
@@ -47,6 +60,12 @@ public:
     // Zeroes every axis, the state of the input device at the start of a frame.
     void begin_frame();
 
+    // Supply down every frame from either replay or a pad adapter. Holds never
+    // retrigger; release rearms only (EndContextAction is a script lifecycle
+    // event, not the button-up handler). begin_frame clears axes, not buttons.
+    // A failed press is consumed until release, just like a physical edge.
+    ContextActionResult set_context_button(bool down);
+
     // Engine.PlayerController.PlayerTick(DeltaTime) through the script event,
     // which dispatches to the controller state's PlayerTick (AlicePlayerController
     // overrides it and calls its super).
@@ -66,6 +85,7 @@ private:
     Object* input_ = nullptr;
     Object* camera_ = nullptr;
     int ticks_ = 0;
+    bool context_down_ = false;
 };
 
 }  // namespace amr

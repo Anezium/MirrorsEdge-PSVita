@@ -296,6 +296,7 @@ struct Synth {
              {"InputClass", eng.classp}, {"CameraClass", eng.classp}, {"Pawn", eng.objp}},
             {{"InitInputSystem", {}},
              {"SpawnPlayerCamera", {}},
+             {"StartContextAction", {}},
              {"PlayerTick", {{"DeltaTime", eng.floatp, PARM}}},
              {"IsLocalPlayerController", {{"ReturnValue", eng.boolp, RET}}}});
 
@@ -921,4 +922,45 @@ TEST(movement_collision_trace_natives) {
         }) == false || component_hit == false);
     CHECK(!component_hit);
     set_collision_world(nullptr);
+}
+
+// The context adapter must consume one press, not one event per held frame.
+TEST(player_context_button_edges_and_failed_script) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    LocalPlayer player(*f.world, f.vm);
+    CHECK(!player.set_context_button(true).accepted);
+    std::string why;
+    CHECK(player.create(f.make("Engine.PlayerController"), &why));
+    static int calls;
+    calls = 0;
+    f.vm.register_native("Engine.PlayerController.StartContextAction",
+        [](Vm& vm, Frame& frame, Object*, uint8_t*) { vm.finish(frame); ++calls; });
+    auto first = player.set_context_button(true);
+    CHECK(first.accepted && first.changed && first.pressed && first.dispatched && first.script_ok);
+    CHECK(!first.context_started); // returning successfully is not an interaction
+    player.begin_frame();
+    for (int i = 0; i < 20; ++i) {
+        auto held = player.set_context_button(true);
+        CHECK(held.accepted && !held.changed && !held.dispatched);
+    }
+    CHECK_EQ(calls, 1);
+    auto released = player.set_context_button(false);
+    CHECK(released.accepted && released.changed && !released.pressed && !released.dispatched);
+    CHECK(!player.set_context_button(false).changed);
+    CHECK(player.set_context_button(true).script_ok);
+    CHECK_EQ(calls, 2);
+    player.set_context_button(false);
+    f.vm.register_native("Engine.PlayerController.StartContextAction",
+        [](Vm& vm, Frame& frame, Object*, uint8_t*) {
+            vm.finish(frame); ++calls; throw VmError{"context test failure"};
+        });
+    auto failed = player.set_context_button(true);
+    CHECK(failed.accepted && failed.dispatched && !failed.script_ok);
+    CHECK(!player.set_context_button(true).dispatched);
+    CHECK_EQ(calls, 3);
+    player.set_context_button(false);
+    CHECK(player.set_context_button(true).dispatched);
+    CHECK_EQ(calls, 4);
 }

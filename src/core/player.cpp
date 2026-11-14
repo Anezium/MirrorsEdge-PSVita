@@ -149,6 +149,27 @@ void LocalPlayer::begin_frame() {
     for (const char* name : kFrameAxes) set_float_on(input_, name, 0.f);
 }
 
+ContextActionResult LocalPlayer::set_context_button(bool down) {
+    ContextActionResult result;
+    result.pressed = down;
+    if (!world_.is_live(controller_)) return result;
+    result.accepted = true;
+    result.changed = down != context_down_;
+    context_down_ = down;
+    if (!result.changed || !down) return result;
+    // World::event resolves the active PlayerController state. A successful
+    // call can return early at a cooked property gate; never rescue it with Use
+    // or direct Kismet activation.
+    result.dispatched = true;
+    result.script_ok = world_.event(controller_, "StartContextAction");
+    Object* pawn = get_object_on(controller_, "Pawn");
+    Object* context = get_object_on(pawn, "CurrentContextActor");
+    Property* started = prop_on(context, "bContextActionStarted");
+    result.context_started = started && started->pk == PropKind::Bool && context->props &&
+                             bool_get(started, context->props + started->offset);
+    return result;
+}
+
 void LocalPlayer::sync_camera() {
     if (!camera_ || !camera_->props || !controller_) return;
     Property* cc = prop_on(camera_, "CameraCache");
