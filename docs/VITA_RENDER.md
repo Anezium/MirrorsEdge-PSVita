@@ -90,7 +90,7 @@ and `tex_lit_f.cg` are the level pass: the vertex program takes `aPosition`
 (F32x3), `aTexcoord` (F16x2), `aLightmap` (F16x2, the baked atlas UV) and a
 `wvp` F32x4x4, and writes the two UV sets. The fragment program samples the
 diffuse texture and both cooked lightmap coefficient atlases (`texLm` and
-`texDir`) bilinearly at the baked UV2. Both cooked scale vectors are applied;
+`texDir`) bilinearly at the baked UV2. Both cooked scale vectors arrive through a second float32 vertex stream;
 the flat tangent-normal RNM basis has squared weights 1/3 each. Xbox PWL
 transfer is explicit in the lit fragment; the surface remains GAMMA_NONE.
 The earlier 2x exposure and 0.12 shadow floor are removed. Neutral white

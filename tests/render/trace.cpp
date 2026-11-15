@@ -7,6 +7,7 @@
 #include <vector>
 #define private public
 #include "vita/render.h"
+#include "vita/scene_batch.h"
 #undef private
 using namespace amr;
 using namespace amr::vita;
@@ -22,6 +23,7 @@ const SceGxmTexture *samplers[3], *diffuse, *lightmap, *directional, *white;
 unsigned expected_phase;
 float alpha_cutoff;
 float lm_uniform[4], dir_uniform[4];
+const void* scale_stream_seen=nullptr;
 }
 extern "C" {
 void sceGxmSetVertexProgram(SceGxmContext*,const SceGxmVertexProgram* p) { vp=p; vertex_reserved=false; }
@@ -48,14 +50,12 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
     const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
     check(vp==token<SceGxmVertexProgram>(lit?11:10));
     if (lit) {
+        check(scale_stream_seen!=nullptr);
         check(samplers[0]==(expected_phase==2 ? white : diffuse));
         check(samplers[1]==(expected_phase==1 || expected_phase==2 ? white : lightmap));
         check(samplers[2]==(expected_phase==1 || expected_phase==2 ? white : directional));
         const bool audit=expected_phase==1 || expected_phase==2;
-        check(lm_uniform[0]==(audit?1:2) && lm_uniform[3]==1);
-        check(std::fabs(dir_uniform[0]-(audit?1.f/3:1))<1e-6f);
-        check(std::fabs(dir_uniform[1]-(audit?1.f/3:2))<1e-6f);
-        check(std::fabs(dir_uniform[2]-(audit?1.f/3:3))<1e-6f);
+        check(lm_uniform[3]==1);
         check(dir_uniform[3]==(audit?0:1));
     }
     ++draws; if(lit) ++lit_draws; else ++unlit_draws; return 0;
@@ -68,7 +68,7 @@ void sceGxmSetTwoSidedEnable(SceGxmContext*,SceGxmTwoSidedMode) {}
 void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc) {}
 void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode) {}
 int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { check(unit<3); samplers[unit]=t; return 0; }
-int sceGxmSetVertexStream(SceGxmContext*,unsigned,const void*) { return 0; }
+int sceGxmSetVertexStream(SceGxmContext*,unsigned stream,const void* data) { if(stream==1)scale_stream_seen=data;return 0; }
 int sceGxmDisplayQueueAddEntry(SceGxmSyncObject*,SceGxmSyncObject*,const void*) { return 0; }
 int sceGxmDisplayQueueFinish() { return 0; }
 void sceGxmFinish(SceGxmContext*) {}
@@ -100,6 +100,7 @@ int main() {
     r.dir_tint_param_=token<SceGxmProgramParameter>(37);
     r.alpha_param_=token<SceGxmProgramParameter>(35); r.lit_alpha_param_=token<SceGxmProgramParameter>(36);
     uint16_t indices[6]{}; SceneVertex vertices[3]{};
+    vita::SceneLightScale scale_stream[3];r.light_scale_base_=scale_stream;
     r.vertex_base_=vertices; r.index_base_=indices;
     SceneDraw d; d.index_count=3; d.vertex_count=3; d.material_index=0;
     r.scene_draws_={d,d}; r.scene_draws_[1].material_index=1;

@@ -185,6 +185,8 @@ private:
     unsigned int lm_texture_unit_ = 1;
     unsigned int dir_texture_unit_ = 2;
 
+    MemBlock light_scale_mem_;
+    void* light_scale_base_ = nullptr;
     MemBlock vertex_mem_;
     MemBlock index_mem_;
     void* vertex_base_ = nullptr;

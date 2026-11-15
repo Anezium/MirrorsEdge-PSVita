@@ -1,6 +1,7 @@
 # Directional lightmaps: bounded diffuse reconstruction
 
 BN implements the two-coefficient **flat tangent-normal** static diffuse path.
+The cost follow-up at the end records the current batching/transfer path.
 It fixes the bright colour-only approximation; it does not certify the full
 original material/post-process pipeline or hardware appearance/performance.
 
@@ -100,3 +101,54 @@ multisets despite batch reorder, chart UV placement, unsigned directional
 weights, Xbox transfer anchors/monotonicity, third sampler and scale uniforms,
 and unchanged audit phase boundaries. See REPORT-BN.md for artifact paths,
 commands, region metrics and before/after gameplay identity.
+
+## Cost follow-up from ff8b4f3
+
+This section supersedes the initial uniform-scale batch and integer-transfer
+implementation above. The on-disk VSC and VTEX files stay byte-identical.
+`batch_lit_scene` expands both float32 cooked scale vectors into a second
+24-byte vertex stream at upload, folds direction / 3 once, and combines
+compatible opaque/masked draws. Atlas pages, material flags, live bindings and
+uint16 index limits remain boundaries. Translucent draws retain their original
+vertex/index ranges and centroids for sorting: 150 -> **83** submitted draws,
+64 opaque/masked plus 19 translucent, rather than 69 with unsafe alpha merging.
+The 106,318 vertices and all 108,887 triangles plus scale values pass a canonical
+bitwise comparison. The scale stream adds 2,551,632 bytes (about 2.44 MiB).
+Varyings are float32 (`texcoord_pack_format=0`), not half or byte scale indices.
+
+Lighting still uses three native bilinear DXT texture reads, unchanged texture
+bytes and unchanged filtering order. Predecoding diffuse texels was deliberately
+avoided: decode-before-bilinear differs from BN's decode-after-bilinear at edges.
+The cost path instead replaces expensive integer PWL operations with four-piece
+max/min expressions. Decode interpolates the exact 0,64,96,192,255 input anchors,
+using 515/1023 at 192 (midpoint of the original discontinuity); its dense float32
+sweep bound is 2.01/1023. Encode removes explicit floor and lets the UNORM display
+quantize; its pre-quantization difference from the reference is <1.01/255.
+These are explicit bounded approximations, not a new exposure or tone curve.
+The exact original transfer functions remain as test/reference functions.
+
+Compiled firmware GXP counts (not estimates from Cg source): fragment primary
+79 -> **59**, secondary 5 -> **0**; vertex stays **12** primary / 0 secondary.
+Fragment size 1296 -> 1080 B; vertex 396 -> 448 B. Both have three texture reads:
+one nondependent prefetch plus two explicit USSE SMP instructions. Three bilinear
+reads still mean 12 logical taps. `tools/gxp_cost.py` reproduces the counts;
+header offsets/opcode provenance is the public Vita3K `gxm/types.h` and
+`usse_translator_entry.cpp`. Instruction counts are not cycle measurements.
+
+Host proof at the four original BN viewpoints has max **1/255 per RGB channel**,
+mean absolute error 0.0298–0.0523 byte values. Batching with the exact transfer
+also has max 1, from interpolation/operation-order rounding near integer output
+steps. No triangle or scale is dropped. The preview now draws opaque first and
+sorts translucent draws without writing depth, matching production ordering;
+both reference and candidate use this fix. The previous preview interleaved
+glass and opaque draws and produced an artificial 84-byte window discrepancy.
+That diagnostic failure is not used as a fidelity result. Host raster/quantizer
+checks do not certify a hardware pixel bound; output rounding on GXM remains a
+qualification limit. Rebuild both lit GXPs with the executable; no data rebuild
+is required. See REPORT-BN.md / amr-data/bn-cost-proof for the measured artifacts.
+
+Calibration from the supplied 31.95 ms frame / 11.39 ms wait: a planning estimate
+is **25–28 ms/frame**, **4–8 ms GPU wait** (about 10–13 ms of the former 16 ms
+increment remaining). This extrapolates reduced fragment work and batching;
+texture/interpolator/bandwidth cost is not linear in instruction count. The
+same paced hardware route must measure the actual saving; no device was used.

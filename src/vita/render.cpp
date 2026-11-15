@@ -1,4 +1,5 @@
 #include "vita/render.h"
+#include "vita/scene_batch.h"
 
 #include <algorithm>
 #include <cmath>
@@ -600,8 +601,14 @@ bool Renderer::create_pipelines(LogFn log) {
     if (rc < 0) return false;
 
     // Level lit pass: position, diffuse UV and the second UV as the lightmap
-    // atlas UV. One 24-byte vertex stream feeds all three attributes.
-    SceGxmVertexAttribute lit_attributes[3]{};
+    // atlas UV, plus a second float32 stream for cooked light scales.
+    const auto* lit_color_scale = sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "aLmColor");
+    const auto* lit_dir_scale = sceGxmProgramFindParameterByName(prog_tex_lit_v_.gxm, "aLmDirection");
+    if (!lit_color_scale || !lit_dir_scale) {
+        error_ = "missing per-vertex lightmap scales (rebuild lit vertex shader)";
+        return false;
+    }
+    SceGxmVertexAttribute lit_attributes[5]{};
     lit_attributes[0].streamIndex = 0;
     lit_attributes[0].offset = 0;
     lit_attributes[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
@@ -617,11 +624,19 @@ bool Renderer::create_pipelines(LogFn log) {
     lit_attributes[2].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
     lit_attributes[2].componentCount = 2;
     lit_attributes[2].regIndex = sceGxmProgramParameterGetResourceIndex(lit_lm);
-    SceGxmVertexStream lit_stream{};
-    lit_stream.stride = kVertexStride;
-    lit_stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
-    rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_lit_v_.id, lit_attributes, 3,
-                                                &lit_stream, 1, &vertex_program_lit_);
+    for (int k = 3; k < 5; ++k) {
+        lit_attributes[k].streamIndex = 1;
+        lit_attributes[k].offset = (k-3)*12;
+        lit_attributes[k].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+        lit_attributes[k].componentCount = 3;
+        lit_attributes[k].regIndex = sceGxmProgramParameterGetResourceIndex(k==3 ? lit_color_scale : lit_dir_scale);
+    }
+    SceGxmVertexStream lit_stream[2]{};
+    lit_stream[0].stride = kVertexStride;
+    lit_stream[1].stride = sizeof(SceneLightScale);
+    lit_stream[0].indexSource = lit_stream[1].indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_lit_v_.id, lit_attributes, 5,
+                                                lit_stream, 2, &vertex_program_lit_);
     log_gxm(rc, "CreateVertexProgram(tex_lit)", log);
     if (rc < 0) return false;
 
@@ -1040,8 +1055,14 @@ void Renderer::synchronize_scene(World& world, const StreamingState* streaming) 
     scene_binding_states_ = sync_scene_bindings(scene_bindings_, world, streaming);
 }
 
-bool Renderer::upload_scene(const SceneData& scene, const std::string& texture_dir,
+bool Renderer::upload_scene(const SceneData& input, const std::string& texture_dir,
                             LogFn log) {
+    SceneData scene;
+    std::vector<SceneLightScale> scales;
+    if (!batch_lit_scene(input, &scene, &scales, &error_)) {
+        if (log) log(error_.c_str());
+        return false;
+    }
     log_ = log;
     if (std::FILE* marker = std::fopen("ux0:data/amr/render-audit", "rb")) {
         audit_enabled_ = true;
@@ -1066,6 +1087,13 @@ bool Renderer::upload_scene(const SceneData& scene, const std::string& texture_d
     index_base_ = static_cast<uint16_t*>(index_mem_.base);
     std::memcpy(vertex_base_, scene.vertices.data(), stats_.vertex_bytes);
     std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
+    if (!alloc_block(&light_scale_mem_, scales.size()*sizeof(SceneLightScale),
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_MEMORY_ATTRIB_READ,
+                     "amr_light_scales", log)) return false;
+    light_scale_base_ = light_scale_mem_.base;
+    std::memcpy(light_scale_base_, scales.data(), scales.size()*sizeof(SceneLightScale));
+    stats_.vertex_bytes += scales.size()*sizeof(SceneLightScale);
+    stats_.user_bytes += light_scale_mem_.size;
     if (!build_textures(scene, texture_dir, log)) return false;
     if (!build_ui(log)) return false;
 
@@ -1475,15 +1503,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
             size_t(draw.lightmap_index) < lightmap_texture_.size()) {
             lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
-            const SceneLightmap& lm = scene_lightmaps_[size_t(draw.lightmap_index)];
-            for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k];
+
             if (size_t(draw.lightmap_index) < directional_texture_.size())
                 dir_slot = directional_texture_[size_t(draw.lightmap_index)];
-            if (dir_slot >= 0)
-                for (int k = 0; k < 3; ++k) dir_tint[k] = lm.directional_scale[k] / 3.0f;
+
         }
         if (audit_no_lightmap) {
-            lm_tint[0] = lm_tint[1] = lm_tint[2] = 1.0f;
+            lm_tint[0] = lm_tint[1] = lm_tint[2] = 0.0f;
             dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
         }
         const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
@@ -1499,6 +1525,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetFragmentTexture(context_, dir_texture_unit_,
                                  !audit_no_lightmap && dir_slot >= 0 ? &textures_[size_t(dir_slot)].gxm
                                                                    : &white_texture_);
+        sceGxmSetVertexStream(context_, 1,
+                              static_cast<uint8_t*>(light_scale_base_) +
+                                  size_t(draw.first_vertex) * sizeof(SceneLightScale));
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
@@ -1561,15 +1590,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
             size_t(draw.lightmap_index) < lightmap_texture_.size()) {
             lm_slot = lightmap_texture_[size_t(draw.lightmap_index)];
-            const SceneLightmap& lm = scene_lightmaps_[size_t(draw.lightmap_index)];
-            for (int k = 0; k < 3; ++k) lm_tint[k] = lm.color_scale[k];
+
             if (size_t(draw.lightmap_index) < directional_texture_.size())
                 dir_slot = directional_texture_[size_t(draw.lightmap_index)];
-            if (dir_slot >= 0)
-                for (int k = 0; k < 3; ++k) dir_tint[k] = lm.directional_scale[k] / 3.0f;
+
         }
         if (audit_no_lightmap) {
-            lm_tint[0] = lm_tint[1] = lm_tint[2] = 1.0f;
+            lm_tint[0] = lm_tint[1] = lm_tint[2] = 0.0f;
             dir_tint[0] = dir_tint[1] = dir_tint[2] = 1.0f/3;
         }
         const float tint[4] = {slot >= 0 ? 1.0f : 0.10f, slot >= 0 ? 1.0f : 0.10f,
@@ -1586,6 +1613,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetFragmentTexture(context_, dir_texture_unit_,
                                  !audit_no_lightmap && dir_slot >= 0 ? &textures_[size_t(dir_slot)].gxm
                                                                    : &white_texture_);
+        sceGxmSetVertexStream(context_, 1,
+                              static_cast<uint8_t*>(light_scale_base_) +
+                                  size_t(draw.first_vertex) * sizeof(SceneLightScale));
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
@@ -1760,6 +1790,7 @@ void Renderer::shutdown() {
     free_block(&texture_mem_);
     free_block(&index_mem_);
     free_block(&vertex_mem_);
+    free_block(&light_scale_mem_);
     free_block(&patcher_fragment_usse_);
     free_block(&patcher_vertex_usse_);
     free_block(&patcher_buffer_);

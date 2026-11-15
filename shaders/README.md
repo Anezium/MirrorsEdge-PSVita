@@ -11,9 +11,9 @@ Two Cg program pairs draw the level:
 | `tex_lit_f.cg` | fragment | the same plus `vLightmap`, `texLm` (sampler2D) and `uLmTint` (F32x4) |
 
 The lit pair samples diffuse plus both coefficient atlases in one draw.
-`uLmTint.rgb` holds the colour scale; `.w` is the diffuse SRGB flag.
-`uDirTint.rgb` holds the directional scale times the flat-normal squared
-RNM weights (1/3 each); `.w` enables transfer (disabled for audit controls).
+Cooked colour and direction/3 scales arrive as float32 TEXCOORD2/3 varyings
+from a second vertex stream. `uLmTint.w` is the diffuse SRGB flag and
+`uDirTint.w` enables the normal transfer path (zero selects raw audit output).
 `texDir` is the third sampler. Both atlases are bilinear linear UNORM.
 The arbitrary 2x exposure and shadow floor are gone; see
 [LIGHTING.md](../docs/LIGHTING.md) for the Xbox PWL transfer constants,
@@ -79,3 +79,11 @@ r13225 compiler in a private emulator (host only). The new texDir/uDirTint
 parameters are required at load, so the old 568-byte image fails validation.
 Deploy it with the executable and regenerate the VSC to preserve all 77
 cooked directional scale states. Other GXP images are unchanged.
+
+## BN cost follow-up
+
+The current lit fragment is 1080 B (59 primary / 0 secondary instructions),
+and the lit vertex is 448 B (12 / 0). Regenerate/deploy both lit GXPs together.
+The source uses bounded continuous PWL max/min expressions; the four BK host
+views differ by at most one RGB code per channel. See LIGHTING.md's Cost section
+for precision, batching, texture-read counts and hardware qualification limits.

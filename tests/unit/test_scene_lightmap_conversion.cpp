@@ -279,3 +279,94 @@ TEST(lightmap_preview_sampler_filters_at_texel_centres) {
     sample_image(images,0,.5f,.5f,c,false);
     CHECK_NEAR(c[0],0,0);CHECK_NEAR(c[1],0,0);CHECK_NEAR(c[2],0,0);
 }
+
+TEST(lightmap_batch_preserves_float_scales_and_draw_ownership) {
+    vita::SceneData input;input.materials.resize(1);input.materials[0].texture_index=0;
+    input.lightmaps.resize(2);
+    for(auto& lm:input.lightmaps){lm.texture_index=1;lm.directional_texture_index=2;}
+    input.lightmaps[0].color_scale[0]=.123456789f;
+    input.lightmaps[1].color_scale[0]=.987654321f;
+    input.lightmaps[1].directional_scale[2]=13.095625877f;
+    for(int j=0;j<2;++j) {
+        vita::SceneDraw d;d.first_vertex=j*3;d.first_index=j*3;
+        d.vertex_count=d.index_count=3;d.material_index=0;d.lightmap_index=j;
+        input.draws.push_back(d);
+        for(int k=0;k<3;++k){vita::SceneVertex v;v.x=float(j*3+k);input.vertices.push_back(v);input.indices.push_back(k);}
+    }
+    vita::SceneData out;std::vector<vita::SceneLightScale> scales;std::string error;
+    CHECK(vita::batch_lit_scene(input,&out,&scales,&error));
+    CHECK_EQ(out.draws.size(),1u);CHECK_EQ(out.vertices.size(),6u);
+    CHECK_NEAR(scales[0].color[0],input.lightmaps[0].color_scale[0],0);
+    CHECK_NEAR(scales[3].color[0],input.lightmaps[1].color_scale[0],0);
+    CHECK_NEAR(scales[3].direction[2],input.lightmaps[1].directional_scale[2]/3,0);
+    CHECK_EQ(out.indices[3],3);CHECK_EQ(out.indices[5],5);
+    input.draws[1].binding_index=0;
+    CHECK(vita::batch_lit_scene(input,&out,&scales,&error));CHECK_EQ(out.draws.size(),2u);
+    input.draws[1].binding_index=-1;input.lightmaps[1].texture_index=3;
+    CHECK(vita::batch_lit_scene(input,&out,&scales,&error));CHECK_EQ(out.draws.size(),2u);
+    input.lightmaps[1].texture_index=1;input.materials[0].flags=vita::kMaterialTranslucent;
+    CHECK(vita::batch_lit_scene(input,&out,&scales,&error));CHECK_EQ(out.draws.size(),2u);
+    input.indices[3]=3;CHECK(!vita::batch_lit_scene(input,&out,&scales,&error));
+    CHECK_EQ(out.draws.size(),2u); // failure is transactional
+}
+TEST(lightmap_batch_caps_local_indices) {
+    vita::SceneData input;input.vertices.resize(65538);input.indices={0,1,65534,0,1,2};
+    vita::SceneDraw a;a.vertex_count=65535;a.index_count=3;
+    vita::SceneDraw b;b.first_vertex=65535;b.first_index=3;b.vertex_count=b.index_count=3;
+    input.draws={a,b};vita::SceneData out;std::vector<vita::SceneLightScale> scales;std::string error;
+    CHECK(vita::batch_lit_scene(input,&out,&scales,&error));CHECK_EQ(out.draws.size(),2u);
+    CHECK_EQ(out.indices[2],65534);CHECK_EQ(out.indices[5],2);
+}
+TEST(lightmap_cost_transfer_error_bounds) {
+    double worst_decode=0,worst_encode=0;
+    for(int i=0;i<=1048576;++i) {
+        float x=float(i)/1048576;
+        worst_decode=std::max(worst_decode,double(std::fabs(vita::xbox_gamma_to_linear_fast(x)-vita::xbox_gamma_to_linear(x))));
+        worst_encode=std::max(worst_encode,double(std::fabs(vita::xbox_linear_to_gamma_fast(x)-vita::xbox_linear_to_gamma(x))));
+    }
+    std::printf("    transfer maxima decode %.9f encode %.9f\n",worst_decode,worst_encode);
+    CHECK(worst_decode<=2.01/1023);CHECK(worst_encode<=1.01/255);
+}
+TEST(lightmap_cooked_upload_batch_retains_every_triangle_and_scale) {
+    const char* p=std::getenv("AMR_COST_SCENE");
+    std::string generated;
+    if(!p) {
+        const char* packages=std::getenv("AMR_PACKAGE_DIR");
+        const char* textures=std::getenv("AMR_TEXTURE_DIR");
+        CHECK(packages && textures);if(!packages||!textures)return;
+        char temp[]="/tmp/amr-cost-scene-XXXXXX";const char* dir=mkdtemp(temp);
+        CHECK(dir);if(!dir)return;
+        std::vector<std::string> args={"amr_meshes","--packages",packages,"--textures",textures,
+            "--scene",dir,"--no-obj","--no-render"};
+        std::vector<char*> argv;for(auto& a:args)argv.push_back(a.data());
+        CHECK_EQ(amr_meshes_cli_for_test(int(argv.size()),argv.data()),0);
+        generated=std::string(dir)+"/Chapter1_L1.vsc";p=generated.c_str();
+    }
+    vita::SceneData input,out;std::string err;std::vector<vita::SceneLightScale> scales;
+    CHECK(vita::load_scene_file(p,&input,&err));
+    CHECK(vita::batch_lit_scene(input,&out,&scales,&err));
+    CHECK_EQ(input.draws.size(),150u);CHECK_EQ(out.draws.size(),83u);
+    CHECK_EQ(out.vertices.size(),input.vertices.size());CHECK_EQ(out.indices.size(),input.indices.size());
+    auto canonical=[&](const vita::SceneData& scene,const std::vector<vita::SceneLightScale>* stream) {
+        std::vector<std::string> triangles;
+        for(const auto& d:scene.draws)for(uint32_t i=0;i<d.index_count;i+=3) {
+            const auto& m=scene.materials.at(size_t(d.material_index));
+            const auto* lm=d.lightmap_index<0?nullptr:&scene.lightmaps[size_t(d.lightmap_index)];
+            std::string sig=std::to_string(m.texture_index)+"|"+std::to_string(m.flags)+"|"+
+                std::to_string(d.binding_index)+"|"+std::to_string(d.flags)+"|"+
+                std::to_string(lm?lm->texture_index:-1)+"|"+std::to_string(lm?lm->directional_texture_index:-1)+"|";
+            for(uint32_t k=0;k<3;++k) {
+                size_t vi=d.first_vertex+scene.indices[d.first_index+i+k];
+                sig.append(reinterpret_cast<const char*>(&scene.vertices[vi]),sizeof(vita::SceneVertex));
+                vita::SceneLightScale s;
+                if(stream)s=stream->at(vi);
+                else if(lm)for(int n=0;n<3;++n){s.color[n]=lm->color_scale[n];if(lm->directional_texture_index>=0)s.direction[n]=lm->directional_scale[n]/3;}
+                sig.append(reinterpret_cast<const char*>(&s),sizeof s);
+            }
+            triangles.push_back(sig);
+        }
+        std::sort(triangles.begin(),triangles.end());return triangles;
+    };
+    CHECK(canonical(input,nullptr)==canonical(out,&scales));
+    std::printf("    batching %zu -> %zu draws; %zu vertices / %zu triangles bit-exact with scales\n",input.draws.size(),out.draws.size(),out.vertices.size(),out.indices.size()/3);
+}

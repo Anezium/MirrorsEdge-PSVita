@@ -119,6 +119,7 @@ if(AMR_VITA)
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
     src/vita/game_app.cpp src/vita/audio_out.cpp)
   target_compile_options(amr_vita PRIVATE -mcpu=cortex-a9)
+  target_sources(amr_vita PRIVATE src/vita/scene_batch.cpp)
   target_link_libraries(amr_vita amr_core
     SceDisplay_stub SceCtrl_stub SceSysmodule_stub SceKernelThreadMgr_stub
     SceAppMgr_stub SceIofilemgr_stub SceSysmem_stub SceLibKernel_stub SceGxm_stub
@@ -163,6 +164,7 @@ else()
   add_executable(amr_textures src/host/amr_textures.cpp)
   target_link_libraries(amr_textures amr_core)
   add_executable(amr_meshes src/host/amr_meshes.cpp)
+  target_sources(amr_meshes PRIVATE src/vita/scene_file.cpp src/vita/scene_batch.cpp)
   target_link_libraries(amr_meshes amr_core)
   add_executable(amr_streamwalk tools/streamwalk.cpp)
   target_link_libraries(amr_streamwalk amr_core)
@@ -237,6 +239,7 @@ else()
   set_tests_properties(scene_binding_required_data PROPERTIES LABELS "private-data")
   add_executable(amr_scene_lightmap_tests tests/unit/test_main.cpp tests/unit/test_scene_lightmap_conversion.cpp src/vita/scene_file.cpp)
   target_include_directories(amr_scene_lightmap_tests PRIVATE tests/unit)
+  target_sources(amr_scene_lightmap_tests PRIVATE src/vita/scene_batch.cpp)
   target_link_libraries(amr_scene_lightmap_tests amr_core)
   add_test(NAME scene_lightmap_conversion COMMAND amr_scene_lightmap_tests)
   set_tests_properties(scene_lightmap_conversion PROPERTIES LABELS "private-data")

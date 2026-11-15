@@ -27,6 +27,7 @@
 #include "core/material.h"
 #include "core/mesh.h"
 #include "vita/lightmap_math.h"
+#include "vita/scene_batch.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/scene_binding.h"
@@ -53,6 +54,8 @@ struct Options {
     int height = 360;
     bool obj = true;
     bool render = true;
+    bool lighting_reference = false; // integrated BN, before cost optimization
+    bool lighting_reference_batch = false; // isolate batching error
     bool lighting_before = false; // reproduce the pre-BN Vita shader, not old preview shading
     // Optional extra view: the camera of a hardware capture, in world units
     // and degrees, so a host preview can be compared with a console frame.
@@ -903,6 +906,7 @@ struct ClipV {
     float vx = 0, vy = 0, vz = 0;
     float u = 0, v = 0;
     float u2 = 0, v2 = 0;
+    vita::SceneLightScale light_scale;
 };
 
 ClipV lerp(const ClipV& a, const ClipV& b, float t) {
@@ -914,6 +918,10 @@ ClipV lerp(const ClipV& a, const ClipV& b, float t) {
     r.v = a.v + (b.v - a.v) * t;
     r.u2 = a.u2 + (b.u2 - a.u2) * t;
     r.v2 = a.v2 + (b.v2 - a.v2) * t;
+    for(int k=0;k<3;++k) {
+        r.light_scale.color[k]=a.light_scale.color[k]+(b.light_scale.color[k]-a.light_scale.color[k])*t;
+        r.light_scale.direction[k]=a.light_scale.direction[k]+(b.light_scale.direction[k]-a.light_scale.direction[k])*t;
+    }
     return r;
 }
 
@@ -937,7 +945,8 @@ void sample_image(const std::vector<Image>& images, int texture, float u, float 
 }
 
 void render_view(const Scene& scene, const std::vector<Image>& images, const Camera& cam,
-                 const std::string& path, bool cut_ceiling = false, bool lighting_before = false) {
+                 const std::string& path, bool cut_ceiling = false, bool lighting_before = false,
+                 const std::vector<vita::SceneLightScale>* scales = nullptr, bool reference = false) {
     const int w = cam.width, h = cam.height;
     std::vector<uint8_t> color(size_t(w) * size_t(h) * 4);
     std::vector<float> depth(size_t(w) * size_t(h), 1e30f);
@@ -955,7 +964,27 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
         *sy = float(h) * 0.5f - (c.vz / c.vx) * cam.focal;
         *iw = 1.0f / c.vx;
     };
-    for (const SceneDraw& draw : scene.draws) {
+    // Match production ordering: opaque/masked depth first, then original
+    // blended draws sorted by centroid distance. The old preview interleaved
+    // glass with opaque draws, making batching appear to change window pixels.
+    std::vector<const SceneDraw*> ordered;
+    std::vector<std::pair<float,size_t>> blended;
+    for(size_t di=0;di<scene.draws.size();++di) {
+        const auto& draw=scene.draws[di];
+        const auto* m=draw.material<0?nullptr:&scene.materials[size_t(draw.material)];
+        if(!m||!(m->translucent||m->additive||m->modulate)) {ordered.push_back(&draw);continue;}
+        double cx=0,cy=0,cz=0;
+        for(uint32_t k=0;k<draw.vertex_count;++k) {
+            const auto& v=scene.vertices[size_t(draw.first_vertex)+k];cx+=v.pos.x;cy+=v.pos.y;cz+=v.pos.z;
+        }
+        if(draw.vertex_count){cx/=draw.vertex_count;cy/=draw.vertex_count;cz/=draw.vertex_count;}
+        const float dx=float(cx)-cam.eye.x,dy=float(cy)-cam.eye.y,dz=float(cz)-cam.eye.z;
+        blended.push_back({dx*dx+dy*dy+dz*dz,di});
+    }
+    std::sort(blended.begin(),blended.end(),[](const auto& a,const auto& b){return a.first>b.first;});
+    for(const auto& item:blended)ordered.push_back(&scene.draws[item.second]);
+    for (const SceneDraw* draw_ptr : ordered) {
+        const SceneDraw& draw=*draw_ptr;
         int texture = -1;
         bool masked = false, translucent = false, additive = false, modulate = false;
         if (draw.material >= 0 && size_t(draw.material) < scene.materials.size()) {
@@ -997,6 +1026,7 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                 cv[k].v = half_to_float(float_to_half(scene.vertices[vi[k]].v));
                 cv[k].u2 = half_to_float(float_to_half(scene.vertices[vi[k]].u2));
                 cv[k].v2 = half_to_float(float_to_half(scene.vertices[vi[k]].v2));
+                if(scales)cv[k].light_scale=scales->at(vi[k]);
             }
             if (!ok) continue;
             // Clip against the near plane in view space.
@@ -1051,7 +1081,7 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                         if (masked && tex[3] < .5f) continue;
                         if (texture < 0) tex[0] = tex[1] = tex[2] = .1f;
                         if (!lighting_before && texture >= 0 && images[size_t(texture)].srgb)
-                            for (int k=0;k<3;++k) tex[k] = vita::xbox_gamma_to_linear(tex[k]);
+                            for (int k=0;k<3;++k) tex[k] = reference ? vita::xbox_gamma_to_linear(tex[k]) : vita::xbox_gamma_to_linear_fast(tex[k]);
                         float lm_rgb[3] = {1.0f, 1.0f, 1.0f};
                         if (lightmap_texture >= 0) {
                             const float lu = (w0 * v[0]->u2 * iw[0] + w1 * v[1]->u2 * iw[1] +
@@ -1061,15 +1091,24 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                             float lmt[4], direction[4];
                             sample_image(images, lightmap_texture, lu, lv, lmt, !lighting_before);
                             sample_image(images, direction_texture, lu, lv, direction, true);
-                            const float intensity = direction_texture >= 0 ?
+                            float intensity = direction_texture >= 0 ?
                                 vita::flat_directional_light(direction, dir_scale) : 1;
+                            float color_scale[3]={lm_tint[0],lm_tint[1],lm_tint[2]};
+                            if(scales) {
+                                intensity=0;
+                                for(int k=0;k<3;++k) {
+                                    const float ds=(w0*v[0]->light_scale.direction[k]*iw[0] + w1*v[1]->light_scale.direction[k]*iw[1] + w2*v[2]->light_scale.direction[k]*iw[2])/invw;
+                                    color_scale[k]=(w0*v[0]->light_scale.color[k]*iw[0] + w1*v[1]->light_scale.color[k]*iw[1] + w2*v[2]->light_scale.color[k]*iw[2])/invw;
+                                    intensity+=direction[k]*ds;
+                                }
+                            }
                             for (int k=0;k<3;++k)
                                 lm_rgb[k] = lighting_before ? std::max(.12f, lmt[k]*lm_tint[k]*2) :
-                                                             lmt[k]*lm_tint[k]*intensity;
+                                                             lmt[k]*color_scale[k]*intensity;
                         }
                         auto shade_byte = [&](float c, int channel) {
                             float f = c * lm_rgb[channel];
-                            if (!lighting_before) f = vita::xbox_linear_to_gamma(f);
+                            if (!lighting_before) f = reference ? vita::xbox_linear_to_gamma(f) : vita::xbox_linear_to_gamma_fast(f);
                             return uint8_t(std::clamp(f*255, 0.0f, 255.0f));
                         };
                         uint8_t* px4 = &color[(size_t(y) * size_t(w) + size_t(x)) * 4];
@@ -1092,7 +1131,7 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                             px4[0] = r; px4[1] = g; px4[2] = b;
                         }
                         px4[3] = 255;
-                        if (!additive && !modulate)
+                        if (!additive && !modulate && !translucent)
                             depth[size_t(y) * size_t(w) + size_t(x)] = z;
                     }
                 }
@@ -1125,6 +1164,8 @@ int main(int argc, char** argv) {
         else if (a == "--width") opt.width = std::stoi(next());
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-obj") opt.obj = false;
+        else if (a == "--lighting-reference") opt.lighting_reference = true;
+        else if (a == "--lighting-reference-batch") opt.lighting_reference_batch = true;
         else if (a == "--lighting-before") opt.lighting_before = true;
         else if (a == "--no-render") opt.render = false;
         else if (a == "--level") opt.levels.push_back(next());
@@ -1592,6 +1633,29 @@ int main(int argc, char** argv) {
             std::printf("obj failed: %s\n", oerr.c_str());
     }
 
+    std::vector<vita::SceneLightScale> vertex_scales;
+    if(opt.render && !opt.lighting_before && !opt.lighting_reference) {
+        vita::SceneData input,batched;
+        std::string why;
+        if(!vita::load_scene_file(opt.scene+"/"+opt.scene_name+".vsc",&input,&why) ||
+           !vita::batch_lit_scene(input,&batched,&vertex_scales,&why)) {
+            std::fprintf(stderr,"preview batching: %s\n",why.c_str());return 1;
+        }
+        scene.vertices.clear();scene.draws.clear();scene.indices=batched.indices;
+        for(const auto& v:batched.vertices) {
+            RenderVertex out;out.pos={v.x,v.y,v.z};out.u=half_to_float(v.u);out.v=half_to_float(v.v);
+            out.u2=half_to_float(v.u2);out.v2=half_to_float(v.v2);
+            out.normal={v.nx/127.5f-1,v.ny/127.5f-1,v.nz/127.5f-1};
+            scene.vertices.push_back(out);
+        }
+        for(const auto& d:batched.draws) {
+            SceneDraw out;out.first_index=d.first_index;out.index_count=d.index_count;
+            out.first_vertex=d.first_vertex;out.vertex_count=d.vertex_count;
+            out.material=d.material_index;out.lightmap=d.lightmap_index;
+            out.binding=d.binding_index;out.source=d.flags;scene.draws.push_back(out);
+        }
+        std::printf("runtime batching: %zu -> %zu draws, %zu scale bytes\n",input.draws.size(),batched.draws.size(),vertex_scales.size()*sizeof(vita::SceneLightScale));
+    }
     if (opt.render) {
         std::vector<Image> camera_images(scene.textures.size());
         int camera_loaded = 0;
@@ -1615,7 +1679,7 @@ int main(int argc, char** argv) {
                         std::tan(opt.cam_hfov * 3.14159265358979f / 360.0f);
             std::printf("camera textures: %d/%zu loaded\n", camera_loaded, scene.textures.size());
             std::filesystem::create_directories(opt.preview, ec);
-            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png", false, opt.lighting_before);
+            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch);
             std::printf("view %s/%s.png\n", opt.preview.c_str(), opt.cam_name.c_str());
         }
         Object* player_start = nullptr;
@@ -1648,7 +1712,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before);
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch);
                 std::printf("view %s\n", (opt.preview + "/" + name + ".png").c_str());
             };
             if (opt.views >= 1) make_view(rot.yaw, "playerstart_0");
@@ -1665,7 +1729,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before);
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch);
                 std::printf("view %s/%s.png\n", opt.preview.c_str(), name.c_str());
             };
             if (opt.views >= 5) make_center_view(32768, "hallway_center");
@@ -1681,7 +1745,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.75f;
-                render_view(scene, images, cam, opt.preview + "/overhead.png", true, opt.lighting_before);
+                render_view(scene, images, cam, opt.preview + "/overhead.png", true, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch);
                 std::printf("view %s/overhead.png\n", opt.preview.c_str());
             }
         } else {
