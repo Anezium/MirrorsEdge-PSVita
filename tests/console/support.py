@@ -440,7 +440,11 @@ class FakeSocketModule:
     SHUT_WR = 1
 
     @staticmethod
-    def create_connection(*a, **k):
+    def create_connection(address, timeout=None, source_address=None):
+        # Same signature as socket.create_connection: the address is one
+        # (host, port) tuple. A (host, port, timeout=) call must fail here, as it
+        # did on the real device at att16.
+        assert isinstance(address, tuple) and len(address) == 2, address
         return LaunchSocket()
 
 

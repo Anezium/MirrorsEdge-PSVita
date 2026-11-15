@@ -1038,7 +1038,7 @@ def run(arm: str) -> dict:
             if video:
                 time.sleep(2)
                 assert video.poll() is None, "capture failed before launch"
-            with CONNECT(s.device["host"], int(s.device["launch_port"]),
+            with CONNECT((s.device["host"], int(s.device["launch_port"])),
                          timeout=5) as sock:
                 sock.sendall(("launch %s\n" % s.device["app"]).encode())
                 sock.shutdown(socket.SHUT_WR)
