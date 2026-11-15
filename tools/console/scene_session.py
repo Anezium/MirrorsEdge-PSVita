@@ -23,7 +23,8 @@ def verify(s):
     if info['source']!=s.data['candidate']['revision']:raise ValueError('scene source mismatch')
     for key,rel in [('eboot_sha256','vita/eboot.bin'),('self_sha256','vita/amr_vita.velf')]:
         if digest(s.archive()/rel)!=info[key] or info[key]!=s.data['candidate'][key]:raise ValueError('scene candidate changed')
-    if not 1<=len(s.arms)<=6:raise ValueError('scene slot needs 1..6 arms')
+    if not 1<=len(s.arms)<=8:raise ValueError('scene slot needs 1..8 arms')
+    if s.data.get('expected_files',len(m['entries']))!=len(m['entries']):raise ValueError('scene expected_files mismatch')
     for a in s.arms:
         if a.kind!='scene' or not a.paced or a.get('run_window',0)>240:raise ValueError('unbounded scene arm')
     return {'files':len(m['entries']),'candidate':info['source']}
@@ -88,6 +89,7 @@ def make(args,template,driver):
     info=dict(source=revision,eboot_sha256=digest(vita/'eboot.bin'),self_sha256=digest(vita/'amr_vita.velf'))
     (out/'build/result.json').write_text(json.dumps(info,indent=2)+'\n')
     data=template.copy();data.update(base=str(base),out=str(out),session=args.session_name,candidate=dict(info,revision=revision,archive='build'),pack=dict(root='pack',manifest='manifest.json',revision=revision,pack_id=identity,pack_id_file=dict(path='data/amr/pack-id.txt',sha256=digest(marker))),trees=[])
+    data['expected_files']=len(entries) # exactly Session.entries(), as prepare verifies
     path=out/(args.session_name+'.json');session.write_session(path,data)
     s=session.Session.load(path);checked=s.verify();bindings=s.bindings()
     (out/"bindings.json").write_text(json.dumps(bindings,indent=2)+"\n")

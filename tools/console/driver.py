@@ -62,6 +62,11 @@ SESSION: "sessions.Session | None" = None
 SESSION_FACTORY = _FtpSession
 CONNECT = socket.create_connection
 
+# A dry run works on a copy of the receipt.  While it is open, `state()` hands
+# out that copy and `save()` updates only the copy, so neither the plans it
+# walks nor the rows for backups it never made can reach the file on disk.
+DRY_RUN_RECEIPT: "dict | None" = None
+
 
 # ---------------------------------------------------------------------------
 # session and receipt plumbing
@@ -84,18 +89,38 @@ def sha(path) -> str:
     return sessions.sha256(Path(path))
 
 
-def state() -> dict:
+def _read_state() -> dict:
     p = state_path()
     return json.loads(p.read_text()) if p.exists() else \
         {"changes": [], "verified": {}, "results": {}}
 
 
+def state() -> dict:
+    return DRY_RUN_RECEIPT if DRY_RUN_RECEIPT is not None else _read_state()
+
+
 def save(r: dict) -> None:
+    # A dry run's receipt is the copy in memory; the file keeps its exact bytes.
+    if DRY_RUN_RECEIPT is not None:
+        return
     p = state_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(".tmp")
     tmp.write_text(json.dumps(r, indent=2))
     tmp.replace(p)
+
+
+@contextlib.contextmanager
+def dry_run_receipt():
+    """The receipt a dry run may edit: a copy seeded from the file, discarded
+    when the plan ends."""
+    global DRY_RUN_RECEIPT
+    assert DRY_RUN_RECEIPT is None, "a dry run is already open"
+    DRY_RUN_RECEIPT = _read_state()
+    try:
+        yield DRY_RUN_RECEIPT
+    finally:
+        DRY_RUN_RECEIPT = None
 
 
 def guard(start: bool = False) -> dict:
@@ -358,7 +383,23 @@ def prepare(dry_run: bool = False) -> dict:
     every uploaded file in place, so this path costs the marker read plus one
     read per small file (shaders and tree files) and uploads only what differs:
     seconds, not the quarter-hour a full re-upload needs.
+
+    `dry_run` walks that same plan (same order, same remotes, same hashes) with
+    the byte transfers recorded instead of made, on a copy of the receipt: the
+    receipt file is never written, so a later real prepare compares the device
+    against what is actually there rather than against a plan that never ran.
     """
+    if not dry_run:
+        return _prepare()
+    with dry_run_receipt():
+        result = _prepare(dry_run=True)
+        # The transfer record still leaves the dry run (plan prints it); it just
+        # never lands in the receipt on disk.
+        result["dry_run_ops"] = state().get("dry_run_ops", [])
+    return result
+
+
+def _prepare(dry_run: bool = False) -> dict:
     s = S()
     guard(start=True)
     started = time.time()
@@ -1410,8 +1451,8 @@ def plan(dry_run: bool = False) -> dict:
     s.verify()
     if dry_run:
         result = prepare(dry_run=True)
+        p["dry_run_ops"] = result.pop("dry_run_ops", [])
         p["dry_run"] = result
-        p["dry_run_ops"] = state().get("dry_run_ops", [])
     print(json.dumps({"session": p["session"], "files": p["files"],
                       "bytes": p["bytes"], "directories": p["directories"],
                       "dry_run": p.get("dry_run")}, indent=1))
