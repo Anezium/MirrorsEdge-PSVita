@@ -9,6 +9,7 @@
 
 #include <malloc.h>
 #include <psp2/display.h>
+#include <psp2/kernel/processmgr.h>
 
 #include "core/gxm_swizzle.h"
 #include "core/texture.h"
@@ -534,6 +535,10 @@ bool Renderer::init(int width, int height, LogFn log) {
     std::snprintf(line, sizeof line, "render: gxm init %dx%d, cdram %u B, user %u B", width,
                   height, unsigned(stats_.cdram_bytes), unsigned(stats_.user_bytes));
     if (log) log(line);
+    const bool timing_ready = gpu_timing_.init();
+    if (log) log(timing_ready ?
+        "render: GPU notification observer enabled; submit-start to vertex/fragment completion (CPU observed, scheduling upper bound; not GPU execution duration)" :
+        "render: GPU notification observer unavailable");
     return true;
 }
 
@@ -610,7 +615,7 @@ bool Renderer::create_pipelines(LogFn log) {
     // The level's lit pair samples a second texture (the cooked lightmap) at
     // the second UV set. It is one draw per material, not a second pass.
     if (!load_program("tex_lit_v", "app0:shaders", true, &prog_tex_lit_v_, log) ||
-        !load_program("tex_lit_f", "app0:shaders", false, &prog_tex_lit_f_, log))
+        !load_program(grade_ ? "tex_lit_f" : "tex_lit_f_nograde", "app0:shaders", false, &prog_tex_lit_f_, log))
         return false;
     // The vertex-colour variant is part of the shipped pair; the level has no
     // colour stream, so it is registered but not drawn.
@@ -619,7 +624,7 @@ bool Renderer::create_pipelines(LogFn log) {
     // baked-irradiance probe light from a vertex uniform and apply the same
     // Xbox transfer as the level pass.
     if (!load_program("tex_char_v", "app0:shaders", true, &prog_tex_char_v_, log) ||
-        !load_program("tex_char_f", "app0:shaders", false, &prog_tex_char_f_, log))
+        !load_program(grade_ ? "tex_char_f" : "tex_char_f_nograde", "app0:shaders", false, &prog_tex_char_f_, log))
         return false;
 
     const SceGxmProgramParameter* pos =
@@ -1639,8 +1644,14 @@ void Renderer::set_npc_visible(const std::vector<uint8_t>& visible) {
 
 void Renderer::wait_previous_frame() {
     if (!context_) return;
+    const uint64_t start = sceKernelGetProcessTimeWide();
     sceGxmDisplayQueueFinish();
+    const uint64_t display_done = sceKernelGetProcessTimeWide();
     sceGxmFinish(context_);
+    const uint64_t finish_done = sceKernelGetProcessTimeWide();
+    display_wait_ms_ = double(display_done - start) / 1000.0;
+    finish_wait_ms_ = double(finish_done - display_done) / 1000.0;
+    gpu_timing_.collect();
     waited_previous_frame_ = true;
 }
 
@@ -1659,6 +1670,7 @@ void Renderer::set_fragment_tint(const float c[4], bool masked) {
 }
 
 void Renderer::set_character_uniforms(const float m[16], const CharacterLight& light) {
+    if (!char_light_) { set_vertex_matrix(m, false); return; }
     void* buffer = nullptr;
     if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     sceGxmSetUniformDataF(buffer, char_wvp_param_, 0, 16, m);
@@ -1670,6 +1682,10 @@ void Renderer::set_character_uniforms(const float m[16], const CharacterLight& l
 }
 
 void Renderer::set_character_fragment(float tint, bool srgb, bool masked) {
+    if (!char_light_) {
+        const float c[4] = {tint, tint, tint, 1.0f};
+        set_fragment_tint(c, masked); return;
+    }
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     const float c[4] = {tint, tint, tint, 1.0f};
@@ -1834,6 +1850,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
 
+    gpu_timing_.begin();
     const int current = back_;
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
     // upscale quad and the overlay then draw on the display target.
@@ -2011,10 +2028,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
     // sections, drawn with the lit character program: her probe light comes
     // from the baked irradiance around her skinned bounds (docs/NPC.md).
-    if (character_visible_ && character_vertex_base_ && character_index_base_) {
-        if (!probes_.empty()) update_character_light(character_vertices(), character_vertex_count_);
+    if (alice_draw_ && character_visible_ && character_vertex_base_ && character_index_base_) {
+        if (char_light_ && !probes_.empty()) update_character_light(character_vertices(), character_vertex_count_);
         // Bind both programs before reserving the per-draw default uniforms.
-        sceGxmSetVertexProgram(context_, vertex_program_char_);
+        sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetVertexStream(context_, 0, character_vertex_base_);
@@ -2033,7 +2050,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                     slot = character_material_texture_[size_t(section.material)];
                 const float tint = slot >= 0 ? 1.0f : 0.55f;
                 sceGxmSetFragmentProgram(context_,
-                                         translucent ? fragment_char_blend_ : fragment_char_opaque_);
+                                         char_light_ ? (translucent ? fragment_char_blend_ : fragment_char_opaque_)
+                                             : (translucent ? fragment_blend_ : fragment_opaque_));
                 set_character_uniforms(wvp, character_light_);
                 set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                        (flags & kAliceMasked) != 0);
@@ -2041,7 +2059,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                     context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                           : SCE_GXM_DEPTH_WRITE_ENABLED);
                 sceGxmSetFragmentTexture(
-                    context_, char_texture_unit_,
+                    context_, char_light_ ? char_texture_unit_ : texture_unit_,
                     slot >= 0 ? &character_textures_[size_t(slot)].gxm : &white_texture_);
                 sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                            character_index_base_ + section.first_index, section.index_count);
@@ -2068,7 +2086,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                         slot = part.material_texture[size_t(section.material)];
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
                     sceGxmSetFragmentProgram(context_,
-                                             translucent ? fragment_char_blend_ : fragment_char_opaque_);
+                                             char_light_ ? (translucent ? fragment_char_blend_ : fragment_char_opaque_)
+                                             : (translucent ? fragment_blend_ : fragment_opaque_));
                     set_character_uniforms(wvp, character_light_);
                     set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                            (flags & kAliceMasked) != 0);
@@ -2076,7 +2095,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                         context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                               : SCE_GXM_DEPTH_WRITE_ENABLED);
                     sceGxmSetFragmentTexture(
-                        context_, char_texture_unit_,
+                        context_, char_light_ ? char_texture_unit_ : texture_unit_,
                         slot >= 0 ? &character_textures_[size_t(slot)].gxm : &white_texture_);
                     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES,
                                SCE_GXM_INDEX_FORMAT_U16, part.indices + section.first_index,
@@ -2091,8 +2110,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
 
     // The level's skeletal actors: per-instance CPU-skinned vertex streams, one
     // index buffer per converted mesh. Drawn whether or not Alice is visible.
-    if (!npc_instance_vertices_.empty() && vertex_program_char_ && !npc_meshes_.empty()) {
-        sceGxmSetVertexProgram(context_, vertex_program_char_);
+    if (npc_draw_ && !npc_instance_vertices_.empty() && vertex_program_char_ && !npc_meshes_.empty()) {
+        sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         for (size_t instance = 0; instance < npc_instance_vertices_.size(); ++instance) {
@@ -2103,7 +2122,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             if (!nm.indices || !npc_instance_vertices_[instance]) continue;
             // A placed actor's probe light is sampled once, on the first frame
             // it is drawn; its normals arrive with the skin (skin_workers).
-            if (!probes_.empty() && instance < npc_lights_ready_.size() &&
+            if (char_light_ && !probes_.empty() && instance < npc_lights_ready_.size() &&
                 !npc_lights_ready_[instance]) {
                 update_npc_light(instance);
             }
@@ -2124,7 +2143,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                         slot = nm.material_texture[size_t(section.material)];
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
                     sceGxmSetFragmentProgram(context_,
-                                             translucent ? fragment_char_blend_ : fragment_char_opaque_);
+                                             char_light_ ? (translucent ? fragment_char_blend_ : fragment_char_opaque_)
+                                             : (translucent ? fragment_blend_ : fragment_opaque_));
                     set_character_uniforms(wvp, light);
                     set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                            (flags & kAliceMasked) != 0);
@@ -2132,7 +2152,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                                                                   ? SCE_GXM_DEPTH_WRITE_DISABLED
                                                                   : SCE_GXM_DEPTH_WRITE_ENABLED);
                     sceGxmSetFragmentTexture(
-                        context_, char_texture_unit_,
+                        context_, char_light_ ? char_texture_unit_ : texture_unit_,
                         slot >= 0 ? &character_textures_[size_t(slot)].gxm : &white_texture_);
                     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                                nm.indices + section.first_index, section.index_count);
@@ -2169,7 +2189,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         ui_frame_ ^= 1;
     }
 
-    sceGxmEndScene(context_, nullptr, nullptr);
+    sceGxmEndScene(context_, gpu_timing_.vertex(), gpu_timing_.fragment());
+    gpu_timing_.submitted();
     DisplayData data{display_buffer_[back_]};
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     front_ = back_;
@@ -2181,6 +2202,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
 void Renderer::shutdown() {
     if (shutdown_done_) return;
     shutdown_done_ = true;
+    gpu_timing_.shutdown();
     if (context_) {
         sceGxmFinish(context_);
         sceGxmDisplayQueueFinish();

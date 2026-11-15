@@ -121,6 +121,7 @@ if(AMR_VITA)
     src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp
     src/vita/npc_light.cpp)
   target_sources(amr_vita PRIVATE src/vita/npc_cull.cpp)
+  target_sources(amr_vita PRIVATE src/vita/gpu_timing.cpp)
   target_compile_options(amr_vita PRIVATE -mcpu=cortex-a9)
   target_sources(amr_vita PRIVATE src/vita/scene_batch.cpp)
   target_link_libraries(amr_vita amr_core
@@ -150,6 +151,8 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_v.gxp shaders/tex_lit_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f.gxp shaders/tex_lit_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_v.gxp shaders/tex_char_v.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_nograde.gxp shaders/tex_lit_f_nograde.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_nograde.gxp shaders/tex_char_f_nograde.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f.gxp shaders/tex_char_f.gxp)
 else()
   add_executable(amr_inspect src/host/amr_inspect.cpp)

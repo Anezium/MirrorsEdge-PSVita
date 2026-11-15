@@ -41,6 +41,8 @@ struct GameAppOptions {
     // upscaled once to 960x544; the overlay stays full resolution. 1.0 (the
     // default) draws straight to the display, unchanged.
     float render_scale = 1.0f;
+    bool char_light = true, grade = true, npc_draw = true, alice_draw = true;
+    bool skin_normals = true, wait_before_skin = false;
     bool pad_record = false; // explicit per-frame transcript at ux0:data/amr/pad.txt
     // 0 = ScenarioOptions::ticks; otherwise cap the frame count (the Vita3K
     // functional check uses the run file's ticks).

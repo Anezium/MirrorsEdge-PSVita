@@ -98,6 +98,7 @@ void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode) {}
 int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { check(unit<3); samplers[unit]=t; return 0; }
 int sceGxmSetVertexStream(SceGxmContext*,unsigned stream,const void* data) { if(stream==1)scale_stream_seen=data;return 0; }
 int sceGxmDisplayQueueAddEntry(SceGxmSyncObject*,SceGxmSyncObject*,const void*) { return 0; }
+uint64_t sceKernelGetProcessTimeWide() { static uint64_t us=0; return ++us; }
 int sceGxmDisplayQueueFinish() { return 0; }
 void sceGxmFinish(SceGxmContext*) {}
 }
@@ -106,6 +107,11 @@ void scene_matrix_multiply(const float a[16],const float b[16],float out[16]) {
     for(int c=0;c<4;++c) for(int r=0;r<4;++r) { out[c*4+r]=0; for(int k=0;k<4;++k) out[c*4+r]+=a[k*4+r]*b[c*4+k]; }
 }
 namespace vita {
+bool GpuTiming::init() { return false; }
+void GpuTiming::begin() {}
+void GpuTiming::submitted() {}
+void GpuTiming::collect() {}
+void GpuTiming::shutdown() {}
 namespace {
 constexpr int kMaxUiQuads=512,kGlyphFirst=32,kGlyphLast=90,kAtlasCols=16,kAtlasW=128,kAtlasH=32,kVertexStride=24;
 constexpr float kSkyR=.12f,kSkyG=.14f,kSkyB=.10f;
@@ -167,6 +173,23 @@ int main() {
     check(std::fabs(matrix[12]+1)<1e-6 && std::fabs(matrix[13]-1)<1e-6);
     check(std::fabs(960*matrix[0]+matrix[12]-1)<1e-6);
     check(std::fabs(544*matrix[5]+matrix[13]+1)<1e-6 && matrix[15]==1);
+    // A real NPC row exercises its independent draw gate, including every
+    // combination of the unlit fallback and Alice/NPC omission switches.
+    Renderer::NpcMesh npc;
+    npc.indices=indices; npc.vertex_count=3; npc.sections={section}; npc.materials.resize(1);
+    r.npc_meshes_={npc};
+    r.npc_instance_vertices_={reinterpret_cast<AliceDrawVertex*>(vertices)};
+    r.npc_instance_mesh_={0}; r.npc_instance_visible_={1};
+    for (bool light : {false,true}) for (bool alice : {false,true})
+        for (bool npcs : {false,true}) {
+            r.set_bisect(light,true,npcs,alice);
+            draws=lit_draws=unlit_draws=0;
+            r.draw_frame(camera,"A");
+            check(draws==4+(alice?2:0)+(npcs?1:0) && lit_draws==2);
+        }
+    r.set_bisect(true,true,true,true);
+    r.npc_instance_vertices_.clear();
+    std::puts("PASS all character program/draw gate combinations (NPC/body/outfit)");
     r.character_visible_=false; draws=lit_draws=unlit_draws=0;
     r.draw_frame(camera,"A"); check(draws==4 && lit_draws==2 && unlit_draws==2);
     r.audit_enabled_=true;

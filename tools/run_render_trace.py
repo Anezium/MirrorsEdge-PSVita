@@ -37,3 +37,9 @@ subprocess.run(['clang++', '-std=c++17', '-Isrc', '-I' + str(build), '-idirafter
                 'src/vita/camera.cpp', 'src/vita/npc_light.cpp',
                 '-o', str(build / 'render_trace')], cwd=root, check=True)
 subprocess.run([str(build / 'render_trace')], cwd=root, check=True)
+
+subprocess.run(['clang++', '-std=c++17', '-pthread', '-Isrc', '-idirafter',
+                a.sdk + '/arm-vita-eabi/include', 'tests/render/gpu_timing.cpp',
+                'src/vita/gpu_timing.cpp', '-o', str(build / 'gpu_timing_test')],
+               cwd=root, check=True)
+subprocess.run([str(build / 'gpu_timing_test')], cwd=root, check=True, timeout=15)

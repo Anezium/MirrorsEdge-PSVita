@@ -193,6 +193,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
     Renderer renderer;
     renderer.set_render_scale(options.render_scale);
+    renderer.set_bisect(options.char_light, options.grade, options.npc_draw, options.alice_draw);
+    if (!options.char_light) log_line(log, "render bisect char_light 0 (BQ unlit programs)");
+    if (!options.grade) log_line(log, "render bisect grade 0 (BS pre-grade GXPs)");
+    if (!options.npc_draw) log_line(log, "render bisect npc_draw 0 (skin retained)");
+    if (!options.alice_draw) log_line(log, "render bisect alice_draw 0 (body/outfit skin retained)");
+    if (!options.skin_normals) log_line(log, "render bisect skin_normals 0 (normal writes disabled)");
+    if (options.wait_before_skin) log_line(log, "render bisect wait_before_skin 1 (single-buffer ownership)");
     if (!renderer.init(960, 544, log)) {
         log_line(log, "game: renderer init failed: %s", renderer.error());
         return 1;
@@ -410,6 +417,31 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     };
 
     std::vector<double> tick_ms, skin_ms, submit_ms, wait_ms, frame_ms;
+    std::vector<double> display_wait, finish_wait, vertex_done, fragment_done;
+    auto timing_log = [&](const char* label, size_t from, size_t to) {
+        const auto d = percentiles(display_wait, from, to);
+        const auto g = percentiles(finish_wait, from, to);
+        const auto v = percentiles(vertex_done, from, to);
+        const auto f = percentiles(fragment_done, from, to);
+        log_line(log, "game GPU %s frames %u..%u: display_queue_finish ms %.2f/%.2f/%.2f "
+            "gxm_finish %.2f/%.2f/%.2f submit_to_vertex_done %.2f/%.2f/%.2f "
+            "submit_to_fragment_done %.2f/%.2f/%.2f (min/median/p99; CPU-observed "
+            "notification latency, not hardware GPU duration; unavailable=-1)", label, unsigned(from + 1),
+            unsigned(to), d.min,d.median,d.p99,g.min,g.median,g.p99,
+            v.min,v.median,v.p99,f.min,f.median,f.p99);
+    };
+    uint32_t last_timing_serial = 0;
+    auto collect_timing = [&]() {
+        if (renderer.submitted_frames() == last_timing_serial) return;
+        last_timing_serial = renderer.submitted_frames();
+        display_wait.push_back(renderer.display_wait_ms());
+        finish_wait.push_back(renderer.finish_wait_ms());
+        vertex_done.push_back(renderer.gpu_timing().valid() ? renderer.gpu_timing().vertex_ms() : -1);
+        fragment_done.push_back(renderer.gpu_timing().valid() ? renderer.gpu_timing().fragment_ms() : -1);
+        if (fragment_done.size() % 300 == 0)
+            timing_log("window", fragment_done.size() - 300, fragment_done.size());
+    };
+
     tick_ms.reserve(4096);
     skin_ms.reserve(4096);
     submit_ms.reserve(4096);
@@ -703,13 +735,20 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         // Pose: the live AnimTree first, the .van fallback otherwise. Both
         // produce component-space vertices; the actor matrix places them at the
         // feet with the mesh's own -90 degree RotOrigin.
+        double early_wait_ms = 0;
+        if (options.wait_before_skin) {
+            const auto start = now_us();
+            renderer.wait_previous_frame();
+            early_wait_ms = double(now_us() - start) / 1000.0;
+            collect_timing();
+        }
         const unsigned long long skin_start = now_us();
         // Normals are the expensive half of a skinned vertex on the Vita. They
         // rotate on alternate frames per instance (the positions are written
         // every frame), which halves the per-frame cost and spreads it over the
         // instances; the first frame of an instance and the frame after a clip
         // change always write them, and a frame is at most one tick behind.
-        const bool alice_normal_turn = (frame.frame & 1) == 0 || frame.frame < 2;
+        const bool alice_normal_turn = options.skin_normals && ((frame.frame & 1) == 0 || frame.frame < 2);
         if (pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices()) {
             const Vec3 loc = world.get_vec(pawn, "Location");
             const Rot3 prot = world.get_rot(pawn, "Rotation");
@@ -752,9 +791,19 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     alice.time += simulation_dt * rate;
                     alice_pose(alice.mesh, *anim, alice.time, true, true, &alice.pose);
                     alice_skin_palette(alice.mesh, alice.pose, world_matrix, &alice.palette);
-                    alice_skin_vertices(alice.mesh, alice.palette, &alice.fallback_vertices);
+                    alice.fallback_vertices.resize(alice.mesh.vertices.size());
+                    std::vector<float> normal_rot;
+                    if (options.skin_normals && alice.mesh.bind_normals.size() >= alice.mesh.vertices.size() * 4)
+                        alice_normal_palette(alice.palette, &normal_rot);
+                    alice_skin_vertices_range(alice.mesh, alice.palette, normal_rot,
+                        alice.fallback_vertices.data(), 0, alice.mesh.vertices.size(), options.skin_normals);
                     for (size_t i = 0; i < count && i < alice.fallback_vertices.size(); ++i)
-                        out_verts[i] = alice.fallback_vertices[i];
+                        if (options.skin_normals) out_verts[i] = alice.fallback_vertices[i];
+                        else {
+                            std::memcpy(&out_verts[i], &alice.fallback_vertices[i], 16);
+                            std::memcpy(reinterpret_cast<char*>(&out_verts[i]) + 20,
+                                        reinterpret_cast<const char*>(&alice.fallback_vertices[i]) + 20, 4);
+                        }
                     ++out->pose_van_frames;
                 }
             }
@@ -773,7 +822,14 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 AliceDrawVertex* dst = renderer.character_part_vertices(part);
                 if (!dst) continue;
                 const size_t n = std::min(outfit.vertices.size(), renderer.character_part_capacity(part));
-                for (size_t i = 0; i < n; ++i) dst[i] = outfit.vertices[i];
+                for (size_t i = 0; i < n; ++i) {
+                    if (options.skin_normals) dst[i] = outfit.vertices[i];
+                    else {
+                        std::memcpy(&dst[i], &outfit.vertices[i], 16);
+                        std::memcpy(reinterpret_cast<char*>(&dst[i]) + 20,
+                                    reinterpret_cast<const char*>(&outfit.vertices[i]) + 20, 4);
+                    }
+                }
             }
         }
         // NPC actors: skin each bound instance into its own dynamic buffer. The
@@ -834,7 +890,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 // A row that was not drawn last frame, or that switched clip,
                 // has stale normal bytes: write them whatever the turn is.
                 const bool fresh = npcs.visible_prev[i] == 0 || npcs.last_clip[i] != inst.anim;
-                job.write_normals = fresh || ((frame.frame + int(i)) & 1) == 0;
+                job.write_normals = options.skin_normals && (fresh || ((frame.frame + int(i)) & 1) == 0);
                 npcs.visible[i] = 1;
                 npcs.jobs.push_back(job);
             }
@@ -883,8 +939,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                           wait_ms.empty() ? 0.0 : wait_ms.back(), camera.x, camera.y, camera.z,
                           double(speed), pose, renderer.stats().draws);
             const unsigned long long wait_start = now_us();
-            renderer.wait_previous_frame();
-            wait_value = double(now_us() - wait_start) / 1000.0;
+            if (!options.wait_before_skin) { renderer.wait_previous_frame(); collect_timing(); }
+            wait_value = early_wait_ms + double(now_us() - wait_start) / 1000.0;
             const unsigned long long submit_start = now_us();
             const Streaming* stream = streaming_instance();
             renderer.synchronize_scene(world, stream ? &stream->state() : nullptr);
@@ -925,6 +981,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     ScenarioStats scenario_stats;
     int rc = run_scenario(host, opt, &scenario_stats);
     const double seconds = double(now_us() - run_start) / 1.0e6;
+    renderer.wait_previous_frame();
+    collect_timing(); // drain final frame once; no stale/first-frame zero sample
+    if (!fragment_done.empty()) timing_log("summary", 0, fragment_done.size());
 
     const Percentiles t = percentiles(tick_ms, 0, tick_ms.size());
     const Percentiles s = percentiles(skin_ms, 0, skin_ms.size());

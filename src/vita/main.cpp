@@ -158,7 +158,8 @@ std::string trim(const std::string& s) {
 // text handed to parse_run_config: scene mode does not start the world, and the
 // headless keys stay exactly the ones the shared parser knows.
 std::string take_run_mode(std::string* text, std::string* autopilot, bool* profile, bool* pmu,
-                          bool* pad_record, float* render_scale, float* read_window) {
+                          bool* pad_record, float* render_scale, float* read_window,
+                          amr::vita::GameAppOptions* bisect) {
     std::string mode;
     std::string kept;
     size_t at = 0;
@@ -187,6 +188,16 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
         if (key == "profile") {
             const std::string v = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
             *profile = !(v == "0" || v == "no" || v == "off");
+            continue;
+        }
+        bool* toggle = key == "char_light" ? &bisect->char_light :
+            key == "grade" ? &bisect->grade : key == "npc_draw" ? &bisect->npc_draw :
+            key == "alice_draw" ? &bisect->alice_draw :
+            key == "skin_normals" ? &bisect->skin_normals :
+            key == "wait_before_skin" ? &bisect->wait_before_skin : nullptr;
+        if (toggle) {
+            const std::string v = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
+            *toggle = !(v == "0" || v == "no" || v == "off");
             continue;
         }
         if (key == "render_scale") {
@@ -509,10 +520,11 @@ int main() {
     bool run_pmu = false;
     float run_render_scale = 1.0f;
     float run_read_window_kib = 0.0f;
+    amr::vita::GameAppOptions run_bisect;
     const bool have_run_config = read_text_file(kRunConfigPath, &cfg_text);
     if (have_run_config) {
         run_mode = take_run_mode(&cfg_text, &run_autopilot, &run_profile, &run_pmu, &run_pad_record,
-                                 &run_render_scale, &run_read_window_kib);
+                                 &run_render_scale, &run_read_window_kib, &run_bisect);
         std::string why;
         if (amr::parse_run_config(cfg_text, &run, &why))
             log_line("run config %s: ticks %d, dt %.6f, every %d, input %s, route %s, start %s",
@@ -591,7 +603,7 @@ int main() {
         // pawn location can be compared with the headless run.
         const bool autopilot = !run_autopilot.empty() && run_autopilot != "0" &&
                                run_autopilot != "off" && run_autopilot != "no";
-        amr::vita::GameAppOptions game_opt;
+        amr::vita::GameAppOptions game_opt = run_bisect;
         game_opt.autopilot = autopilot;
         game_opt.pad_record = run_pad_record;
         game_opt.pace_autopilot = run_autopilot == "paced";

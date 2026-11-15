@@ -20,6 +20,7 @@
 #include "core/texture.h"
 #include "vita/alice_file.h"
 #include "vita/camera.h"
+#include "vita/gpu_timing.h"
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
 
@@ -52,6 +53,13 @@ public:
     // colour+depth target and upscaled once to the display; the overlay text
     // stays at the display resolution. Must be called before init(); 1.0 keeps
     // the direct path (no target, no upscale), which is the default.
+    void set_bisect(bool char_light, bool grade, bool npc_draw, bool alice_draw) {
+        char_light_ = char_light; grade_ = grade; npc_draw_ = npc_draw; alice_draw_ = alice_draw;
+    }
+    unsigned submitted_frames() const { return frame_index_; }
+    const GpuTiming& gpu_timing() const { return gpu_timing_; }
+    double display_wait_ms() const { return display_wait_ms_; }
+    double finish_wait_ms() const { return finish_wait_ms_; }
     void set_render_scale(float scale) { render_scale_ = scale; }
     float render_scale() const { return render_scale_; }
     void synchronize_scene(World& world, const StreamingState* streaming);
@@ -102,6 +110,9 @@ public:
     const char* error() const { return error_.c_str(); }
 
 private:
+    GpuTiming gpu_timing_;
+    bool char_light_ = true, grade_ = true, npc_draw_ = true, alice_draw_ = true;
+    double display_wait_ms_ = 0, finish_wait_ms_ = 0;
     struct MemBlock {
         SceUID uid = -1;
         void* base = nullptr;
