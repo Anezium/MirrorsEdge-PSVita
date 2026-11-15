@@ -211,6 +211,12 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             else log_line("run config invalid grade_mode %s; retaining default", v.c_str());
             continue;
         }
+        if (key == "present_sync" || key == "present_log") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (!bisect->presentation.set(key, v))
+                log_line("run config invalid %s %s; retaining current value", key.c_str(), v.c_str());
+            continue;
+        }
         if (key == "vsync" || key == "display_buffers") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (key == "vsync" && (v == "0" || v == "1")) bisect->vsync = v == "1";
@@ -712,6 +718,7 @@ int main() {
         amr::vita::SceneAppOptions scene_opt;
         scene_opt.vsync = run_bisect.vsync;
         scene_opt.display_buffers = run_bisect.display_buffers;
+        scene_opt.presentation = run_bisect.presentation;
         scene_opt.autoexit = file_present(kAutoExitPath);
         log_line("scene mode: scene %s, textures %s, shaders %s, autoexit %s",
                  scene_opt.scene_path.c_str(), scene_opt.texture_dir.c_str(),

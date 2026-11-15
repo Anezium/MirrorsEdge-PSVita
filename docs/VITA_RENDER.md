@@ -657,7 +657,7 @@ static host model: no character occlusion, live door synchronization, GXM
 texture fetch or hardware raster rounding. No complete list of hardware-black
 surfaces can be certified without new hardware captures.
 
-### Presentation controls and CS host contract
+### Presentation controls and CS/DC host contract
 
 `run.cfg`: `vsync 0|1` (default 1), `display_buffers 2|3` (default 3), in
 both game and scene modes. Invalid values retain the default/current value.
@@ -666,26 +666,64 @@ objects; maxQueuedSwaps is buffers minus one. Only the scene writing the
 physical display target binds its fragment sync (the final upscale/UI scene
 when render_scale/post uses two scenes). This makes GXM wait for the target's
 scanout ownership before writing it. Offscreen scene targets have no display sync.
-The GPU finish remains for existing single-buffer dynamic streams; presentation
-is not drained per frame. Shutdown drains the queue before releasing buffers.
+The GPU finish remains for existing single-buffer dynamic streams.
+`present_sync queue|gpu` selects the wait placement: `queue` (default) restores
+the pre-CS DisplayQueueFinish-before-Finish retirement; `gpu` reproduces CS's
+asynchronous display queue and Finish-only wait. Both retain the final-scene
+fragment sync, distinct old/new objects, and the corrected callback below.
+Thus the queue arm restores the earlier CPU wait policy without restoring the
+unsafe missing display-target sync. A drained queue leaves the rotated back
+buffer distinct from the current scanout. Shutdown always drains before freeing.
 
 The callback requests NEXTFRAME and uses WaitSetFrameBuf, whose wait is relative
 to that framebuffer update; NEXTFRAME itself is asynchronous. `vsync 0` requests
-IMMEDIATE with no vblank wait and deliberately permits tearing for the A/B.
-The callback writes a bounded SPSC timing ring; the main thread logs it, avoiding
-file flushes on the display thread. `render present` includes frame, buffer,
+IMMEDIATE with no vblank wait. In att18 **all 900** SetFrameBuf calls in each
+vsync0 arm return `0x80290006`; those arms are failed presentation controls,
+not proof of successful vsync-off scanout or tearing behaviour.
+The callback writes a bounded SPSC timing ring, without allocation or file I/O.
+`present_log deferred|immediate|summary` controls main-thread consumption:
+`deferred` preallocates 4096 records (128 KiB) before the frame loop
+and writes them at shutdown, after the game/scene cost and run-duration counters.
+It never allocates or flushes during collection. `summary` (default) keeps just counts,
+errors and interval bins; `immediate` reproduces CS's per-frame flush cost for
+the diagnostic arm. Invalid values retain the current setting in both modes.
+`render present` includes frame, buffer,
 vcount, delta, valid (first delta is invalid), vsync and set/wait return codes.
 The final `render present dropped` must be zero; reject an arm with lost rows or
 nonzero display return codes. Delta counts observed vblanks between callbacks,
-not GPU duration or sub-vblank hardware latch timestamps. The former
-`display_queue_finish` timing is zero by construction now (no frame-loop drain).
+not GPU duration or sub-vblank hardware latch timestamps. Overflow of either
+the callback ring or deferred storage counts in `render present dropped`; the
+summary still counts consumed events after deferred storage fills. Uncapped runs
+longer than 4096 frames should use summary mode unless truncated rows are wanted.
+`display_queue_finish` is timed in queue mode, zero by construction in gpu mode.
+Shutdown's `render wait accounting` separates total observer collection and
+present collection cost (including synchronous output only in immediate mode).
 `tools/present_histogram.py LOG --first 301 --last 900` reports interval and
 presents-per-vblank histograms including empty vblanks within that window.
 The first/last histogram bins cover partial vblanks. Compare all four arms with
-identical route, grade, scale and data, and repeat with telemetry enabled in each.
+identical route, grade, scale and data. Deferred preserves the old row format
+and histogram tool; summary mode deliberately has no individual frame rows.
 
-Host command trace checks direct/scaled display sync, rotation and callback API
-ordering. It cannot establish hardware tearing removal or sustained frame rate.
+The `frame` interval is the end hook's wall time plus tick duration; it excludes
+pacing sleep and scenario bit/pose logging between tick and end. `gpu wait`
+times wait_previous_frame **plus** timing collection, including present output.
+`gxm_finish` times only Finish; observer collection and present output follow it.
+CS changed the contents of `gpu wait`, not the frame/tick timer boundaries.
+Att17/18 fixed have nearly identical observed fragment latency (26.44/26.45 ms),
+but wait medians 0.02/7.86 and Finish medians 0.00/2.30 ms. The roughly 5.5 ms
+gap within att18 is consistent with present logging (900 extra file/stdout
+flushes); percentile differences are not paired per-frame measurements. In the
+valid vsync1/two-buffer arm Finish is 0.01 ms, wait 5.83 ms, submit 4.40 ms:
+queue pressure relocates a wait into AddEntry, and cannot explain the whole gap.
+Tick-phase wall times are 31.7625/32.3066 s (28.34/27.86 actual fps); the
+54.32/54.96 s game durations include scenario startup. The logged 55.9/38.8 fps
+figures invert the median measured work interval, not sustained throughput.
+The <=18 ms work-median target and tear-free hardware acceptance require console
+A/B; host tests cannot establish the exact logging/observer/sync cost split.
+
+Host command trace checks direct/scaled display sync, delayed callback ownership,
+rotation, both retirement modes, callback ordering, and 900 deferred records with
+a simulated slow log sink. It cannot establish hardware tearing removal or rate.
 The third colour buffer is 2,088,960 payload bytes, rounded to 2,097,152 CDRAM
 bytes by the 256 KiB allocator (2 MiB); no extra depth target is needed.
 ## BSP surfaces sample the cooked lightmap (CV, host only)

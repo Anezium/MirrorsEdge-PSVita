@@ -195,6 +195,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     Renderer renderer;
     renderer.set_render_scale(options.render_scale);
     renderer.set_presentation(options.vsync, options.display_buffers);
+    renderer.set_present_options(options.presentation);
     renderer.set_scene_audit(options.render_audit, options.scene_cull, options.scene_cull_flip);
     log_line(log, "render: render_audit %s scene_cull %d scene_cull_flip %d", options.render_audit.c_str(), int(options.scene_cull), int(options.scene_cull_flip));
     renderer.set_grade_mode(options.grade ? options.grade_mode : "off");

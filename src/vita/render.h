@@ -22,6 +22,7 @@
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
 #include "vita/present_timing.h"
+#include "vita/presentation_options.h"
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
 
@@ -61,6 +62,7 @@ public:
     void set_presentation(bool vsync, int buffers) {
         vsync_ = vsync; display_buffers_ = buffers == 2 ? 2 : 3;
     }
+    void set_present_options(const PresentationOptions& options) { present_options_ = options; }
     unsigned submitted_frames() const { return frame_index_; }
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
     double display_wait_ms() const { return display_wait_ms_; }
@@ -111,8 +113,8 @@ public:
     // The baked-irradiance probe grid the character lights sample, or null when
     // the deploy has no irradiance.probes file.
     const LightProbeGrid* light_probes() const { return probes_.empty() ? nullptr : &probes_; }
-    // Waits for the previous frame's display and GPU before the caller times
-    // its own submit; draw_frame then skips its own wait this frame.
+    // Retires the previous GPU use of the single dynamic streams; queue mode
+    // also drains display callbacks. draw_frame skips its own wait this frame.
     void wait_previous_frame();
     void draw_frame(const Camera& camera, const char* overlay_text);
     void shutdown();
@@ -241,6 +243,16 @@ private:
     SceGxmShaderPatcher* patcher_ = nullptr;
     PresentTiming present_timing_;
     void collect_presents();
+    void log_present(const PresentSample& sample);
+    void report_presents();
+    PresentationOptions present_options_;
+    // Preallocated before the frame loop, bounded even in an uncapped live run.
+    static constexpr size_t kDeferredPresents = 4096;
+    std::vector<PresentSample> deferred_presents_;
+    unsigned present_count_ = 0, present_errors_ = 0, deferred_dropped_ = 0;
+    unsigned present_deltas_[6]{}; // 0..4, >=5; first interval excluded.
+    unsigned wait_calls_ = 0;
+    double observer_collect_ms_ = 0, present_collect_ms_ = 0;
     int front_ = 0;
     int back_ = 1;
     bool vsync_ = true;

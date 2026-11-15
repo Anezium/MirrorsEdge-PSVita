@@ -34,6 +34,15 @@ void (*present_callback)(const void*);
 SceGxmSyncObject* expected_display_sync;
 const SceGxmColorSurface* expected_display_surface;
 unsigned vcount=100, set_calls=0, wait_calls=0;
+unsigned queue_drains=0, gpu_finishes=0;
+uint64_t clock_us=0;
+std::vector<std::string> present_lines;
+void slow_log(const char* line) { present_lines.emplace_back(line); clock_us += 5000; }
+bool delay_callbacks=false;
+void enqueue_callback(SceGxmSyncObject*, SceGxmSyncObject*, const void*);
+void drain_callbacks();
+SceGxmSyncObject* scanning=nullptr;
+std::vector<char> retirement_order;
 SceDisplaySetBufSync last_mode;
 void* last_address;
 
@@ -110,6 +119,12 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
 int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const SceGxmValidRegion*,SceGxmSyncObject* vertex,SceGxmSyncObject* fragment,const SceGxmColorSurface* color,const SceGxmDepthStencilSurface*) {
     check(!vertex);
     check(fragment == (color == expected_display_surface ? expected_display_sync : nullptr));
+    if (delay_callbacks && fragment) {
+        // Model the final-scene sync waiting for queued callbacks to release
+        // this target. The offscreen scene must not acquire a display owner.
+        drain_callbacks();
+        check(fragment != scanning);
+    }
     ++begins; return 0;
 }
 int sceGxmEndScene(SceGxmContext*,const SceGxmNotification*,const SceGxmNotification*) { ++ends; return 0; }
@@ -123,7 +138,9 @@ int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t
 int sceGxmSetVertexStream(SceGxmContext*,unsigned stream,const void* data) { if(stream==1)scale_stream_seen=data;return 0; }
 int sceGxmDisplayQueueAddEntry(SceGxmSyncObject* old,SceGxmSyncObject* next,const void* data) {
     check(old != next && next == expected_display_sync);
-    present_callback(data); return 0;
+    if (delay_callbacks) enqueue_callback(old, next, data);
+    else present_callback(data);
+    return 0;
 }
 int sceDisplaySetFrameBuf(const SceDisplayFrameBuf* fb,SceDisplaySetBufSync mode) {
     check(fb->pitch==960 && fb->width==960 && fb->height==544);
@@ -131,9 +148,9 @@ int sceDisplaySetFrameBuf(const SceDisplayFrameBuf* fb,SceDisplaySetBufSync mode
 }
 int sceDisplayWaitSetFrameBuf() { check(last_mode==SCE_DISPLAY_SETBUF_NEXTFRAME); ++wait_calls; ++vcount; return 0; }
 int sceDisplayGetVcount() { return int(vcount); }
-uint64_t sceKernelGetProcessTimeWide() { static uint64_t us=0; return ++us; }
-int sceGxmDisplayQueueFinish() { return 0; }
-void sceGxmFinish(SceGxmContext*) {}
+uint64_t sceKernelGetProcessTimeWide() { return ++clock_us; }
+int sceGxmDisplayQueueFinish() { ++queue_drains; retirement_order.push_back('D'); drain_callbacks(); return 0; }
+void sceGxmFinish(SceGxmContext*) { ++gpu_finishes; retirement_order.push_back('G'); }
 }
 namespace amr {
 void scene_matrix_multiply(const float a[16],const float b[16],float out[16]) {
@@ -143,7 +160,7 @@ namespace vita {
 bool GpuTiming::init() { return false; }
 void GpuTiming::begin() {}
 void GpuTiming::submitted() {}
-void GpuTiming::collect() {}
+void GpuTiming::collect() { clock_us += 100; }
 void GpuTiming::shutdown() {}
 namespace {
 constexpr int kMaxUiQuads=512,kGlyphFirst=32,kGlyphLast=90,kAtlasCols=16,kAtlasW=128,kAtlasH=32,kVertexStride=24;
@@ -158,7 +175,31 @@ void mesh_smooth_normals(const float*, size_t, const uint16_t*, const std::vecto
                          float*) {}
 #include "render_methods.inc"
 }}
+namespace {
+struct PendingPresent {
+    SceGxmSyncObject *old, *next;
+    amr::vita::DisplayData data;
+};
+std::vector<PendingPresent> pending_presents;
+void enqueue_callback(SceGxmSyncObject* old, SceGxmSyncObject* next, const void* data) {
+    pending_presents.push_back({old, next, *static_cast<const amr::vita::DisplayData*>(data)});
+}
+void drain_callbacks() {
+    for (const auto& pending : pending_presents) {
+        check(pending.old == scanning);
+        present_callback(&pending.data);
+        scanning = pending.next;
+    }
+    pending_presents.clear();
+}
+}
 int main() {
+    PresentationOptions options;
+    check(options.sync==PresentationOptions::Sync::Queue && options.log==PresentationOptions::Log::Summary);
+    check(options.set("present_sync","gpu") && options.set("present_log","summary"));
+    check(!options.set("present_sync","0") && !options.set("present_log","") && !options.set("other","gpu"));
+    check(options.sync==PresentationOptions::Sync::Gpu && options.log==PresentationOptions::Log::Summary);
+    std::puts("PASS strict presentation options, defaults and invalid-value retention");
     PresentTiming timing;
     for (unsigned i=1;i<=17;++i) timing.record(i,i%3,100+i,true,0,0);
     check(timing.dropped()==1);
@@ -174,6 +215,7 @@ int main() {
     // Leak this inert fixture deliberately: shutdown would free fake SDK handles.
     auto& r=*new Renderer;
     r.context_=token<SceGxmContext>(1); r.render_target_=token<SceGxmRenderTarget>(2);
+    r.deferred_presents_.reserve(Renderer::kDeferredPresents); // init() normally does this.
     r.width_=960; r.height_=544;
     r.vertex_program_=token<SceGxmVertexProgram>(10); r.vertex_program_lit_=token<SceGxmVertexProgram>(11);
     r.fragment_opaque_=token<SceGxmFragmentProgram>(20); r.fragment_lit_opaque_=token<SceGxmFragmentProgram>(21);
@@ -297,6 +339,67 @@ int main() {
         check(set_calls==12 && wait_calls==(vsync?12u:0u));
     }
     std::puts("PASS 2/3 buffer rotation, distinct old/new sync, final-scene scanout sync, NEXTFRAME/update-relative wait and IMMEDIATE/no wait");
+    // Delayed display completion: compare CPU queue retirement with the GPU
+    // sync protecting reuse. Exercise direct and scaled/post display writes.
+    delay_callbacks=true;
+    for (int buffers : {2,3}) for (bool scaled : {false,true})
+        for (const char* sync : {"queue","gpu"}) {
+            r.set_presentation(true,buffers); r.front_=0; r.back_=1;
+            r.present_options_.set("present_sync",sync);
+            r.scene_target_=scaled?token<SceGxmRenderTarget>(3):nullptr;
+            scanning=r.display_sync_[0]; queue_drains=gpu_finishes=0;
+            r.waited_previous_frame_=false; retirement_order.clear();
+            for (int i=0;i<12;++i) draw(camera,"A");
+            check(gpu_finishes==12 && queue_drains==(std::string(sync)=="queue"?12u:0u));
+            if (queue_drains) for (unsigned i=0;i<12;++i)
+                check(retirement_order[2*i]=='D' && retirement_order[2*i+1]=='G');
+            drain_callbacks(); r.collect_presents();
+        }
+    delay_callbacks=false; r.scene_target_=nullptr;
+    std::puts("PASS delayed scanout ownership, both sync modes, queue-before-GPU order, direct/scaled and 2/3 buffers");
+    // The real collect/report methods, with a 5 ms log sink: no file/stdout
+    // calls during deferred/summary collection. Bounded recording cannot grow.
+    for (const char* mode : {"immediate","deferred","summary"}) {
+        auto& telemetry=*new Renderer;
+        telemetry.context_=token<SceGxmContext>(1); telemetry.log_=slow_log;
+        telemetry.present_options_.set("present_log",mode);
+        telemetry.deferred_presents_.reserve(Renderer::kDeferredPresents);
+        const auto capacity=telemetry.deferred_presents_.capacity();
+        present_lines.clear();
+        for (unsigned i=1;i<=900;++i) {
+            telemetry.present_timing_.record(i,i%3,100+i*2,true,0,0);
+            telemetry.wait_previous_frame();
+        }
+        const bool immediate=std::string(mode)=="immediate", summary=std::string(mode)=="summary";
+        check(present_lines.size()==(immediate?900u:0u));
+        check(std::fabs(telemetry.present_collect_ms_-(immediate?4500.9:.9))<1.e-6);
+        check(telemetry.observer_collect_ms_>90 && telemetry.observer_collect_ms_<92);
+        check(telemetry.present_count_==900 && telemetry.present_deltas_[2]==899);
+        check(telemetry.deferred_presents_.capacity()==capacity);
+        check(telemetry.deferred_presents_.size()==(!immediate&&!summary?900u:0u));
+        telemetry.report_presents();
+        check(present_lines.size()==(summary?3u:903u));
+        if (!summary) {
+            check(present_lines.front().find("render present frame 1 buffer")==0);
+            check(present_lines[899].find("render present frame 900 buffer")==0);
+        }
+        if (!immediate&&!summary) {
+            // Optional production-format artifact for the histogram contract.
+            if (const char* path=std::getenv("AMR_TRACE_PRESENT_LOG")) {
+                std::FILE* output=std::fopen(path,"w"); check(output);
+                for (const auto& line : present_lines) std::fprintf(output,"%s\n",line.c_str());
+                check(std::fclose(output)==0);
+            }
+            for (unsigned i=901;i<=4100;++i) {
+                telemetry.present_timing_.record(i,0,100+i*2,true,i==4100?-1:0,0);
+                telemetry.collect_presents();
+            }
+            check(telemetry.deferred_presents_.size()==Renderer::kDeferredPresents);
+            check(telemetry.deferred_dropped_==4 && telemetry.present_errors_==1);
+            check(telemetry.deferred_presents_.capacity()==capacity);
+        }
+    }
+    std::puts("PASS 900 deferred presents, summary/immediate controls, measured logging cost, errors and bounded overflow");
     const float tint[4]={1,1,1,1};
     sceGxmSetFragmentProgram(r.context_,r.fragment_lit_opaque_);
     r.set_fragment_tints(tint,tint,tint,false); check(alpha_cutoff<0 && !(0.f<alpha_cutoff));

@@ -481,6 +481,11 @@ bool Renderer::init(int width, int height, LogFn log) {
     std::snprintf(line, sizeof line, "render: vsync %u display_buffers %d maxQueuedSwaps %d",
                   unsigned(vsync_), display_buffers_, display_buffers_ - 1);
     if (log) log(line);
+    if (present_options_.log == PresentationOptions::Log::Deferred)
+        deferred_presents_.reserve(kDeferredPresents);
+    std::snprintf(line, sizeof line, "render: present_sync %s present_log %s (final-scene fragment sync retained)",
+                  present_options_.sync_name(), present_options_.log_name());
+    if (log) log(line);
     const bool timing_ready = gpu_timing_.init();
     if (log) log(timing_ready ?
         "render: GPU notification observer enabled; submit-start to vertex/fragment completion (CPU observed, scheduling upper bound; not GPU execution duration)" :
@@ -1776,27 +1781,66 @@ void Renderer::set_npc_visible(const std::vector<uint8_t>& visible) {
 void Renderer::collect_presents() {
     PresentSample sample;
     while (present_timing_.take(sample)) {
-        if (!log_) continue;
-        char line[192];
-        std::snprintf(line, sizeof line,
-            "render present frame %u buffer %u vcount %u delta %u valid %u vsync %u set %d wait %d",
-            sample.frame, sample.buffer, sample.vcount, sample.delta, sample.valid,
-            sample.vsync, sample.set_rc, sample.wait_rc);
-        log_(line);
+        ++present_count_;
+        if (sample.set_rc || sample.wait_rc) ++present_errors_;
+        if (sample.valid) ++present_deltas_[std::min(sample.delta, 5u)];
+        if (present_options_.log == PresentationOptions::Log::Immediate) log_present(sample);
+        else if (present_options_.log == PresentationOptions::Log::Deferred) {
+            if (deferred_presents_.size() < kDeferredPresents &&
+                deferred_presents_.size() < deferred_presents_.capacity())
+                deferred_presents_.push_back(sample);
+            else ++deferred_dropped_;
+        }
     }
+}
+
+void Renderer::log_present(const PresentSample& sample) {
+    if (!log_) return;
+    char line[192];
+    std::snprintf(line, sizeof line,
+        "render present frame %u buffer %u vcount %u delta %u valid %u vsync %u set %d wait %d",
+        sample.frame, sample.buffer, sample.vcount, sample.delta, sample.valid,
+        sample.vsync, sample.set_rc, sample.wait_rc);
+    log_(line);
+}
+
+void Renderer::report_presents() {
+    // Called only after GPU/display drain at shutdown, outside all frame/run
+    // measurements. Preserve the histogram tool's existing per-frame format.
+    for (const auto& sample : deferred_presents_) log_present(sample);
+    if (!log_) return;
+    char line[256];
+    std::snprintf(line, sizeof line, "render present summary count %u errors %u delta 0:%u 1:%u 2:%u 3:%u 4:%u 5plus:%u",
+        present_count_, present_errors_, present_deltas_[0], present_deltas_[1], present_deltas_[2],
+        present_deltas_[3], present_deltas_[4], present_deltas_[5]);
+    log_(line);
+    std::snprintf(line, sizeof line, "render present dropped %u", present_timing_.dropped() + deferred_dropped_);
+    log_(line);
+    std::snprintf(line, sizeof line, "render wait accounting calls %u observer_collect_ms %.3f present_collect_ms %.3f (totals; deferred output excluded)",
+                  wait_calls_, observer_collect_ms_, present_collect_ms_);
+    log_(line);
 }
 
 void Renderer::wait_previous_frame() {
     if (!context_) return;
-    // Do not drain presentation here: the next spare buffer can render while
-    // the callback waits. BeginScene's fragment sync protects its scanout owner.
+    // A/B pre-CS queue retirement versus CS's asynchronous display queue.
+    // Neither mode removes the final-scene sync: it protects both readiness
+    // for display and ownership when this physical buffer is reused.
+    const uint64_t start = sceKernelGetProcessTimeWide();
+    if (present_options_.sync == PresentationOptions::Sync::Queue) sceGxmDisplayQueueFinish();
     const uint64_t display_done = sceKernelGetProcessTimeWide();
     sceGxmFinish(context_);
     const uint64_t finish_done = sceKernelGetProcessTimeWide();
-    display_wait_ms_ = 0; // Presentation is asynchronous; no queue drain here.
+    display_wait_ms_ = present_options_.sync == PresentationOptions::Sync::Queue ?
+        double(display_done - start) / 1000.0 : 0;
     finish_wait_ms_ = double(finish_done - display_done) / 1000.0;
     gpu_timing_.collect();
+    const uint64_t observed = sceKernelGetProcessTimeWide();
     collect_presents();
+    const uint64_t collected = sceKernelGetProcessTimeWide();
+    ++wait_calls_;
+    observer_collect_ms_ += double(observed - finish_done) / 1000.0;
+    present_collect_ms_ += double(collected - observed) / 1000.0;
     waited_previous_frame_ = true;
 }
 
@@ -2362,11 +2406,7 @@ void Renderer::shutdown() {
         sceGxmFinish(context_);
         sceGxmDisplayQueueFinish();
         collect_presents();
-        if (log_) {
-            char line[96];
-            std::snprintf(line, sizeof line, "render present dropped %u", present_timing_.dropped());
-            log_(line);
-        }
+        report_presents();
     }
     if (patcher_) {
         if (fragment_post_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_post_);

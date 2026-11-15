@@ -16,7 +16,7 @@ root = Path(__file__).resolve().parents[1]
 build = (root / a.build).resolve()
 build.mkdir(parents=True, exist_ok=True)
 s = (root / 'src/vita/render.cpp').read_text()
-names = ['collect_presents', 'wait_previous_frame', 'set_vertex_matrix', 'set_fragment_tint', 'set_fragment_tints',
+names = ['collect_presents', 'log_present', 'report_presents', 'wait_previous_frame', 'set_vertex_matrix', 'set_fragment_tint', 'set_fragment_tints',
          'set_identity_wvp', 'set_ui_wvp', 'draw_text', 'draw_frame',
          'set_character_uniforms', 'set_character_fragment', 'character_bounds',
          'update_character_light', 'update_npc_light', 'character_vertices', 'draw_upscale_quad']
@@ -37,7 +37,10 @@ subprocess.run(['clang++', '-std=c++17', '-Isrc', '-I' + str(build), '-idirafter
                 a.sdk + '/arm-vita-eabi/include', 'tests/render/trace.cpp',
                 'src/vita/camera.cpp', 'src/vita/npc_light.cpp',
                 '-o', str(build / 'render_trace')], cwd=root, check=True)
-subprocess.run([str(build / 'render_trace')], cwd=root, check=True)
+subprocess.run([str(build / 'render_trace')], cwd=root, check=True,
+               env={**os.environ, 'AMR_TRACE_PRESENT_LOG': str(build / 'present_trace.log')})
+subprocess.run(['python3', 'tools/present_histogram.py', str(build / 'present_trace.log'),
+                '--first', '301', '--last', '900'], cwd=root, check=True)
 
 subprocess.run(['clang++', '-std=c++17', '-pthread', '-Isrc', '-idirafter',
                 a.sdk + '/arm-vita-eabi/include', 'tests/render/gpu_timing.cpp',
