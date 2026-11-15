@@ -45,8 +45,11 @@ def load_att14_driver():
     return module
 
 
-@unittest.skipUnless((ATT14 / "driver.py").exists() and SESSION_FILE.exists(),
-                     "the att14 session or the new session file is missing")
+# The staged pack was archived to BLS12 on 2026-11-15 (REPORT-HK1); the driver
+# and logs stay local, so the plan comparison needs the pack back to run.
+@unittest.skipUnless((ATT14 / "driver.py").exists() and (ATT14 / "pack").is_dir()
+                     and SESSION_FILE.exists(),
+                     "the att14 session, its staged pack or the new session file is missing")
 class Att14PlanTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
