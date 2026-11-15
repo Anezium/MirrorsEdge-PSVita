@@ -181,11 +181,12 @@ the chain to the levels that are. Each set logs
 For the bedroom NPC set that is 42 levels: 916,992 B uploaded against 688,128 B
 of base levels, the eight `.vtex` files being 918,048 B (their 993 B headers and
 63 B of level-start padding are not uploaded). Alice's tree mesh is 742,528 B
-of chain (17 levels, 557,056 B base) and the three outfit pieces 440,832 B
-(13 levels, 331,776 B base). `amr_vtex_chain` prints the same totals on the
-host from the same reader. The chain upload has not run on the console or in
-Vita3K yet; the multi-level swizzled layout is written to GXM's rule (levels
-contiguous, 16 B apart, base level first) and needs that hardware check.
+of chain (17 levels, 557,056 B base) and the outfit pieces 440,832 B (12 levels,
+331,776 B base, the hair map carrying a single level). `amr_vtex_chain` prints
+the same totals on the host from the same reader. The chain upload has not run
+on the console or in Vita3K yet; the multi-level swizzled layout is written to
+GXM's rule (levels contiguous, 16 B apart, base level first) and needs that
+hardware check.
 
 ## Camera
 
