@@ -228,10 +228,10 @@ int run_trace() {
     std::puts("PASS pipeline ring: disjoint body/outfit/NPC slots, Finish before reuse, 0/1 rotation on GXM owner");
     }
     PresentationOptions options;
-    check(options.sync==PresentationOptions::Sync::Queue && options.log==PresentationOptions::Log::Summary);
-    check(options.set("present_sync","gpu") && options.set("present_log","summary"));
-    check(!options.set("present_sync","0") && !options.set("present_log","") && !options.set("other","gpu"));
     check(options.sync==PresentationOptions::Sync::Gpu && options.log==PresentationOptions::Log::Summary);
+    check(options.set("present_sync","queue") && options.set("present_log","summary"));
+    check(!options.set("present_sync","0") && !options.set("present_log","") && !options.set("other","gpu"));
+    check(options.sync==PresentationOptions::Sync::Queue && options.log==PresentationOptions::Log::Summary);
     std::puts("PASS strict presentation options, defaults and invalid-value retention");
     PresentTiming timing;
     for (unsigned i=1;i<=17;++i) timing.record(i,i%3,100+i,true,0,0);

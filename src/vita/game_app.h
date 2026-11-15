@@ -54,7 +54,7 @@ struct GameAppOptions {
     // so one console slot can A/B the GPU time and the image.
     bool scene_mips = true;
     bool skin_normals = true, wait_before_skin = false;
-    bool pipeline = false; // opt-in; one snapshot of render latency
+    bool pipeline = true; // default since att19 (wall cycle 24.4 -> 18.0 ms); `pipeline 0` opts out
     // run.cfg `skin_lanes 1..3`: skinning participants, main/render thread included.
     // 0 keeps the default: 3 lanes, or 2 under `pipeline 1` so the render
     // thread, two lanes and the game thread fit the three user cores.

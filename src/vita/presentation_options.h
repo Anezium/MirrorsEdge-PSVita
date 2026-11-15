@@ -2,12 +2,14 @@
 #include <string>
 
 namespace amr { namespace vita {
-// Queue restores the pre-CS CPU wait placement. Both modes retain the CS
-// final-scene fragment sync and update-relative callback wait for scanout safety.
+// Gpu (default since att19) retires with sceGxmFinish only; Queue also drains the
+// display queue first, which waits for the flip and pins paced frames to 2 vblanks
+// (att19: 33.37 ms wall cycle). Both keep CS's final-scene fragment sync and the
+// update-relative callback wait for scanout safety.
 struct PresentationOptions {
     enum class Sync { Queue, Gpu };
     enum class Log { Deferred, Immediate, Summary };
-    Sync sync = Sync::Queue;
+    Sync sync = Sync::Gpu;
     Log log = Log::Summary;
     bool set(const std::string& key, const std::string& value) {
         if (key == "present_sync") {

@@ -1,6 +1,6 @@
 # Opt-in frame pipeline (DA)
 
-`run.cfg pipeline 0|1` is strict; absent means 0. Invalid values retain the
+`run.cfg pipeline 0|1` is strict; absent means 1 since att19. Invalid values retain the
 current/default value. Console acceptance is outstanding. Pipeline 0 runs the
 original synchronous end hook, skin cadence, command ordering and presentation.
 The disabled executor calls functions directly and allocates no queue or thread.
@@ -174,3 +174,14 @@ Required arms, all on the same DC presentation key:
   cores at equal priority.
 - **`skin_normals 0` pair**, so the skin column compares like with like.
   Pipeline 1 refreshes normals every frame; pipeline 0 alternates.
+
+## att19 acceptance (2026-11-15, Vita, 9fa72b4)
+
+Paced L1 route, vsync 1, 3 buffers, `present_sync gpu`, `present_log summary`:
+| arm | wall cycle median / p99 | presents at ≥3 vblanks (of 600) | bit rows |
+|---|---|---|---|
+| pipeline 0 (gpusum) | 24.41 / 46.54 ms | 56 | 900 |
+| pipeline 1, 2 lanes (pipe1g) | 17.98 / 39.13 ms | 28 | 900 |
+| pipeline 1, 3 lanes (pipe1gl3) | 18.04 / 42.56 ms | 32 | 900 |
+With `present_sync queue` every arm sits at 33.37 ms (drain waits for the flip).
+Defaults from then on: `pipeline 1`, `present_sync gpu`, 2 skin lanes.
