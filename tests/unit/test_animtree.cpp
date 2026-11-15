@@ -139,25 +139,19 @@ TEST(animtree_sequence_rate_scales_anim_ratescale) {
     CHECK(!scaled);
     // Wonderland run bakes Rate 1.1 into the node and RateScale 1.0. The
     // speed sync still lands on the clip's 340.6 uu/s at rate 1.0.
-    CHECK_NEAR(animtree_sequence_rate(1.1f, 1.0f, 261.1f, 0.7667f, 340.6f, true, &scaled), 1.0f,
+    CHECK_NEAR(animtree_sequence_rate(1.1f, 1.0f, 261.1f, 0.7667f, 340.6f, true, &scaled), 1.1f,
                0.02f);
 }
 
-TEST(animtree_sequence_rate_matches_ground_speed) {
-    // London run: 179.985 uu per 0.7333 s cycle. At the pawn's 585 uu/s the
-    // planted foot needs 585 * 0.7333 / 179.985 = 2.383x, not 1.0.
-    bool scaled = false;
-    const float rate =
-        animtree_sequence_rate(1.0f, 1.1f, 179.985f, 0.7333f, 585.0f, true, &scaled);
-    CHECK(scaled);
-    CHECK_NEAR(rate, 2.3834f, 0.01f);
-    // The clip's travel at that rate is the ground speed: no slide.
-    const float foot = 179.985f / 0.7333f * rate;
-    CHECK_NEAR(foot, 585.0f, 1.0f);
-    // RateScale no longer changes the synced result: speed defines the feet.
-    const float rate2 =
-        animtree_sequence_rate(1.0f, 1.0f, 179.985f, 0.7333f, 585.0f, true, &scaled);
-    CHECK_NEAR(rate2, rate, 1e-4f);
+TEST(animtree_sequence_rate_keeps_original_cadence_at_any_ground_speed) {
+    bool scaled = true;
+    for (float speed : {40.f, 150.f, 400.f, 585.f}) {
+        CHECK_NEAR(animtree_sequence_rate(1.f, 1.1f, 179.985f, .733333f, speed,
+                                         true, &scaled), 1.1f, 1e-5f);
+        CHECK(!scaled);
+        CHECK_NEAR(animtree_sequence_rate(1.f, 1.2f, 146.278f, 1.233333f, speed,
+                                         true, &scaled), 1.2f, 1e-5f);
+    }
 }
 
 TEST(animtree_sequence_rate_leaves_idle_and_stopped) {
@@ -176,14 +170,13 @@ TEST(animtree_sequence_rate_leaves_idle_and_stopped) {
     CHECK(!scaled);
 }
 
-TEST(animtree_sequence_rate_is_clamped) {
-    bool scaled = false;
-    // A crawl speed cannot stall the cycle, and a runaway speed cannot make it
-    // arbitrarily fast.
-    const float slow = animtree_sequence_rate(1.0f, 1.0f, 180.0f, 0.7333f, 6.0f, true, &scaled);
-    CHECK_NEAR(slow, 0.05f, 1e-4f);
-    const float fast = animtree_sequence_rate(1.0f, 1.0f, 180.0f, 0.7333f, 58500.0f, true, &scaled);
-    CHECK_NEAR(fast, 4.0f, 1e-4f);
+TEST(animtree_sequence_rate_preserves_authored_direction_and_scale) {
+    bool scaled = true;
+    CHECK_NEAR(animtree_sequence_rate(-2.f, 1.1f, 180.f, .7333f, 58500.f,
+                                     true, &scaled), -2.2f, 1e-5f);
+    CHECK(!scaled);
+    CHECK_NEAR(animtree_sequence_rate(0.f, 1.1f, 180.f, .7333f, 6.f,
+                                     true, &scaled), 0.f, 1e-5f);
 }
 
 TEST(animtree_slot_activate_and_return) {

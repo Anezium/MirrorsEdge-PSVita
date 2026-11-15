@@ -563,24 +563,14 @@ float animtree_loop_travel(const std::vector<Vec3>& keys) {
     return detmath::sqrt(dx * dx + dy * dy);
 }
 
-float animtree_sequence_rate(float node_rate, float rate_scale, float root_travel,
-                             float length, float ground_speed, bool scale_by_speed,
+float animtree_sequence_rate(float node_rate, float rate_scale, float /*root_travel*/,
+                             float /*length*/, float /*ground_speed*/, bool /*scale_by_speed*/,
                              bool* scaled) {
-    float rate = node_rate * rate_scale;
+    // SUB_82470458 multiplies node Rate, sequence RateScale and component
+    // GlobalAnimRateScale. Ground velocity is used only by explicit cooked
+    // AnimNodeScaleRateBySpeed nodes, handled separately in advance_sequences.
     if (scaled) *scaled = false;
-    if (!scale_by_speed || rate == 0.0f || length <= 1e-6f) return rate;
-    // Only a clip with real baked travel is locomotion: idles and in-place
-    // clips have a few units of sway, never a stride.
-    if (root_travel <= 20.0f || ground_speed <= 5.0f) return rate;
-    // Root travel per cycle is the distance the planted foot covers; make it
-    // cover `ground_speed` uu per second at the applied playback rate. This is
-    // independent of the authored Rate/RateScale, so both the London and the
-    // Wonderland clips use the same rule.
-    const float want = ground_speed * length / root_travel;
-    float factor = want / rate;
-    factor = std::max(0.05f, std::min(4.0f, factor));
-    if (scaled) *scaled = true;
-    return rate * factor;
+    return node_rate * rate_scale;
 }
 
 void AnimBlendState::reset(int children, int active) {

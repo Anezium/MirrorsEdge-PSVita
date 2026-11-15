@@ -84,14 +84,10 @@ struct AnimSequenceState {
 // A clip authored in place (or one without root position keys) returns 0.
 float animtree_loop_travel(const std::vector<Vec3>& keys);
 
-// Playback rate for one sequence node, from the cooked data and the owning
-// pawn. AnimNodeSequence advances by Rate * AnimSequence.RateScale *
-// GlobalAnimRateScale; the game's AnimNodeScaleRateBySpeed nodes additionally
-// replace the child rate by Velocity/BaseSpeed * ScaleByValue. For the ground
-// locomotion clips, which have no such node, the planted foot is kept in step
-// with the pawn by scaling the rate so that the clip's baked root travel per
-// second equals the horizontal ground speed. `scale_by_speed` is the host's
-// A/B switch; `scaled` reports whether the speed term was used.
+// Authored sequence rate (node Rate * AnimSequence.RateScale). The caller
+// applies GlobalAnimRateScale and explicit cooked ScaleRateBySpeed nodes.
+// Root travel/velocity never define cadence; retained arguments support old
+// proof callers. `scaled` is false for this ordinary sequence path.
 float animtree_sequence_rate(float node_rate, float rate_scale, float root_travel,
                              float length, float ground_speed, bool scale_by_speed,
                              bool* scaled);
