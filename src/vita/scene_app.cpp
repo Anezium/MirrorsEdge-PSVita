@@ -71,6 +71,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
              unsigned(scene.translucent_draws()));
 
     Renderer renderer;
+    renderer.set_presentation(options.vsync, options.display_buffers);
     if (!renderer.init(960, 544, log)) {
         log_line(log, "scene: renderer init failed: %s", renderer.error());
         return 1;

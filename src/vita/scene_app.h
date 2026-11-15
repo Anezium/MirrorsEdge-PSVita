@@ -11,6 +11,8 @@ namespace vita {
 using LogFn = void (*)(const char*);
 
 struct SceneAppOptions {
+    bool vsync = true;
+    int display_buffers = 3;
     std::string scene_path = "ux0:data/amr/Chapter1_L1.vsc";
     std::string texture_dir = "ux0:data/amr/vita-textures";
     std::string shader_dir = "app0:shaders";

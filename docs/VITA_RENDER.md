@@ -656,3 +656,35 @@ triangle index sidecar to attribute each qualifying pixel to a source draw. This
 static host model: no character occlusion, live door synchronization, GXM
 texture fetch or hardware raster rounding. No complete list of hardware-black
 surfaces can be certified without new hardware captures.
+
+### Presentation controls and CS host contract
+
+`run.cfg`: `vsync 0|1` (default 1), `display_buffers 2|3` (default 3), in
+both game and scene modes. Invalid values retain the default/current value.
+Three 960x544 ABGR buffers rotate 1,2,0 with distinct old/new display sync
+objects; maxQueuedSwaps is buffers minus one. Only the scene writing the
+physical display target binds its fragment sync (the final upscale/UI scene
+when render_scale/post uses two scenes). This makes GXM wait for the target's
+scanout ownership before writing it. Offscreen scene targets have no display sync.
+The GPU finish remains for existing single-buffer dynamic streams; presentation
+is not drained per frame. Shutdown drains the queue before releasing buffers.
+
+The callback requests NEXTFRAME and uses WaitSetFrameBuf, whose wait is relative
+to that framebuffer update; NEXTFRAME itself is asynchronous. `vsync 0` requests
+IMMEDIATE with no vblank wait and deliberately permits tearing for the A/B.
+The callback writes a bounded SPSC timing ring; the main thread logs it, avoiding
+file flushes on the display thread. `render present` includes frame, buffer,
+vcount, delta, valid (first delta is invalid), vsync and set/wait return codes.
+The final `render present dropped` must be zero; reject an arm with lost rows or
+nonzero display return codes. Delta counts observed vblanks between callbacks,
+not GPU duration or sub-vblank hardware latch timestamps. The former
+`display_queue_finish` timing is zero by construction now (no frame-loop drain).
+`tools/present_histogram.py LOG --first 301 --last 900` reports interval and
+presents-per-vblank histograms including empty vblanks within that window.
+The first/last histogram bins cover partial vblanks. Compare all four arms with
+identical route, grade, scale and data, and repeat with telemetry enabled in each.
+
+Host command trace checks direct/scaled display sync, rotation and callback API
+ordering. It cannot establish hardware tearing removal or sustained frame rate.
+The third colour buffer is 2,088,960 payload bytes, rounded to 2,097,152 CDRAM
+bytes by the 256 KiB allocator (2 MiB); no extra depth target is needed.

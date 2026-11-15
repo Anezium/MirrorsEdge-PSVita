@@ -21,6 +21,7 @@
 #include "vita/alice_file.h"
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
+#include "vita/present_timing.h"
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
 
@@ -55,6 +56,10 @@ public:
     // the direct path (no target, no upscale), which is the default.
     void set_bisect(bool char_light, bool grade, bool npc_draw, bool alice_draw) {
         char_light_ = char_light; grade_ = grade; npc_draw_ = npc_draw; alice_draw_ = alice_draw;
+    }
+    // Call before init. Two buffers are retained only for the controlled A/B.
+    void set_presentation(bool vsync, int buffers) {
+        vsync_ = vsync; display_buffers_ = buffers == 2 ? 2 : 3;
     }
     unsigned submitted_frames() const { return frame_index_; }
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
@@ -217,11 +222,11 @@ private:
 
     SceGxmContext* context_ = nullptr;
     SceGxmRenderTarget* render_target_ = nullptr;
-    SceGxmColorSurface color_surface_[2]{};
+    SceGxmColorSurface color_surface_[3]{};
     SceGxmDepthStencilSurface depth_surface_{};
-    SceGxmSyncObject* display_sync_[2]{};
-    void* display_buffer_[2]{};
-    MemBlock display_mem_[2];
+    SceGxmSyncObject* display_sync_[3]{};
+    void* display_buffer_[3]{};
+    MemBlock display_mem_[3];
     MemBlock depth_mem_;
     MemBlock stencil_mem_;
     MemBlock vdm_ring_;
@@ -232,8 +237,12 @@ private:
     MemBlock patcher_vertex_usse_;
     MemBlock patcher_fragment_usse_;
     SceGxmShaderPatcher* patcher_ = nullptr;
+    PresentTiming present_timing_;
+    void collect_presents();
     int front_ = 0;
-    int back_ = 0;
+    int back_ = 1;
+    bool vsync_ = true;
+    int display_buffers_ = 3;
 
     Program prog_tex_v_;
     Program prog_tex_vc_v_;

@@ -41,6 +41,8 @@ struct GameAppOptions {
     // upscaled once to 960x544; the overlay stays full resolution. 1.0 (the
     // default) draws straight to the display, unchanged.
     float render_scale = 1.0f;
+    bool vsync = true;
+    int display_buffers = 3;
     std::string grade_mode = "post";  // default since 2026-11-15 (att12); run.cfg grade_mode overrides
     std::string render_audit = "normal";
     bool scene_cull = true, scene_cull_flip = false;

@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <psp2/display.h>
 #define private public
 #include "vita/render.h"
 #include "vita/scene_batch.h"
@@ -29,6 +30,13 @@ float lm_uniform[4], dir_uniform[4];
 float char_ambient[4], char_dir[4], char_tint[4], char_transfer[4];
 float char_alpha;
 const void* scale_stream_seen=nullptr;
+void (*present_callback)(const void*);
+SceGxmSyncObject* expected_display_sync;
+const SceGxmColorSurface* expected_display_surface;
+unsigned vcount=100, set_calls=0, wait_calls=0;
+SceDisplaySetBufSync last_mode;
+void* last_address;
+
 }
 extern "C" {
 void sceGxmSetVertexProgram(SceGxmContext*,const SceGxmVertexProgram* p) { vp=p; vertex_reserved=false; }
@@ -96,7 +104,11 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
     }
     ++draws; if(lit) ++lit_draws; else ++unlit_draws; return 0;
 }
-int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const SceGxmValidRegion*,SceGxmSyncObject*,SceGxmSyncObject*,const SceGxmColorSurface*,const SceGxmDepthStencilSurface*) { ++begins; return 0; }
+int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const SceGxmValidRegion*,SceGxmSyncObject* vertex,SceGxmSyncObject* fragment,const SceGxmColorSurface* color,const SceGxmDepthStencilSurface*) {
+    check(!vertex);
+    check(fragment == (color == expected_display_surface ? expected_display_sync : nullptr));
+    ++begins; return 0;
+}
 int sceGxmEndScene(SceGxmContext*,const SceGxmNotification*,const SceGxmNotification*) { ++ends; return 0; }
 int sceGxmMidSceneFlush(SceGxmContext*,unsigned,SceGxmSyncObject*,const SceGxmNotification*) { return 0; }
 void sceGxmSetDefaultRegionClipAndViewport(SceGxmContext*,unsigned,unsigned) {}
@@ -106,7 +118,16 @@ void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc) {}
 void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode) {}
 int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { check(unit<3); samplers[unit]=t; return 0; }
 int sceGxmSetVertexStream(SceGxmContext*,unsigned stream,const void* data) { if(stream==1)scale_stream_seen=data;return 0; }
-int sceGxmDisplayQueueAddEntry(SceGxmSyncObject*,SceGxmSyncObject*,const void*) { return 0; }
+int sceGxmDisplayQueueAddEntry(SceGxmSyncObject* old,SceGxmSyncObject* next,const void* data) {
+    check(old != next && next == expected_display_sync);
+    present_callback(data); return 0;
+}
+int sceDisplaySetFrameBuf(const SceDisplayFrameBuf* fb,SceDisplaySetBufSync mode) {
+    check(fb->pitch==960 && fb->width==960 && fb->height==544);
+    last_address=fb->base; last_mode=mode; ++set_calls; return 0;
+}
+int sceDisplayWaitSetFrameBuf() { check(last_mode==SCE_DISPLAY_SETBUF_NEXTFRAME); ++wait_calls; ++vcount; return 0; }
+int sceDisplayGetVcount() { return int(vcount); }
 uint64_t sceKernelGetProcessTimeWide() { static uint64_t us=0; return ++us; }
 int sceGxmDisplayQueueFinish() { return 0; }
 void sceGxmFinish(SceGxmContext*) {}
@@ -125,7 +146,7 @@ namespace {
 constexpr int kMaxUiQuads=512,kGlyphFirst=32,kGlyphLast=90,kAtlasCols=16,kAtlasW=128,kAtlasH=32,kVertexStride=24;
 constexpr float kSkyR=.12f,kSkyG=.14f,kSkyB=.10f;
 struct UiVertex { float x,y,z; uint16_t u,v; uint8_t a,b,c,d; uint16_t e,f; };
-struct DisplayData { void* address; };
+#include "display_contract.inc"
 uint16_t half_bits(float) { return 0; } // Font UV content is outside this command contract.
 }
 // The skinned-normal rule lives in alice_file.cpp (core-linked); the trace draws no
@@ -135,6 +156,18 @@ void mesh_smooth_normals(const float*, size_t, const uint16_t*, const std::vecto
 #include "render_methods.inc"
 }}
 int main() {
+    PresentTiming timing;
+    for (unsigned i=1;i<=17;++i) timing.record(i,i%3,100+i,true,0,0);
+    check(timing.dropped()==1);
+    PresentSample sample;
+    for (unsigned i=1;i<=16;++i) {
+        check(timing.take(sample) && sample.frame==i && sample.vcount==100+i);
+        check(sample.valid==unsigned(i!=1) && sample.delta==(i==1?0u:1u));
+    }
+    check(!timing.take(sample));
+    timing.record(18,0,118,false,0,0);
+    check(timing.take(sample) && sample.frame==18 && sample.delta==1 && sample.vsync==0);
+    std::puts("PASS present ring order, first sample, wrap, overflow and interval continuity");
     // Leak this inert fixture deliberately: shutdown would free fake SDK handles.
     auto& r=*new Renderer;
     r.context_=token<SceGxmContext>(1); r.render_target_=token<SceGxmRenderTarget>(2);
@@ -176,8 +209,18 @@ int main() {
     Renderer::CharacterPart part; part.vertices=reinterpret_cast<AliceDrawVertex*>(vertices); part.indices=indices; part.sections={section}; part.materials.resize(1);
     r.character_parts_={part};
     unsigned char ui[512*4*24]{}; r.ui_vertices_[0]=ui; r.ui_vertices_[1]=ui; r.ui_indices_=indices;
+    present_callback=display_callback;
+    for (int i=0;i<3;++i) {
+        r.display_sync_[i]=token<SceGxmSyncObject>(100+i);
+        r.display_buffer_[i]=token<void>(200+i);
+    }
+    auto draw=[&](const Camera& c,const char* overlay) {
+        expected_display_sync=r.display_sync_[r.back_];
+        expected_display_surface=&r.color_surface_[r.back_];
+        r.draw_frame(c,overlay);
+    };
     Camera camera; camera_at_player_start(&camera);
-    r.draw_frame(camera,"A"); check(draws==6 && lit_draws==2 && unlit_draws==4);
+    draw(camera,"A"); check(draws==6 && lit_draws==2 && unlit_draws==4);
     // Row-vector ortho maps top-left and bottom-right exactly, with w=1.
     check(std::fabs(matrix[12]+1)<1e-6 && std::fabs(matrix[13]-1)<1e-6);
     check(std::fabs(960*matrix[0]+matrix[12]-1)<1e-6);
@@ -193,19 +236,19 @@ int main() {
         for (bool npcs : {false,true}) {
             r.set_bisect(light,true,npcs,alice);
             draws=lit_draws=unlit_draws=0;
-            r.draw_frame(camera,"A");
+            draw(camera,"A");
             check(draws==4+(alice?2:0)+(npcs?1:0) && lit_draws==2);
         }
     r.set_bisect(true,true,true,true);
     r.npc_instance_vertices_.clear();
     std::puts("PASS all character program/draw gate combinations (NPC/body/outfit)");
     r.character_visible_=false; draws=lit_draws=unlit_draws=0;
-    r.draw_frame(camera,"A"); check(draws==4 && lit_draws==2 && unlit_draws==2);
+    draw(camera,"A"); check(draws==4 && lit_draws==2 && unlit_draws==2);
     r.audit_enabled_=true;
     for (unsigned frame : {179u,180u,239u,240u,299u,300u,359u,360u}) {
         r.audit_frame_=frame;
         expected_phase=frame>=180 && frame<360 ? (frame-180)/60+1 : 0;
-        r.draw_frame(camera,"A");
+        draw(camera,"A");
     }
     r.audit_enabled_=false;
     for (const std::string mode : {"normal", "diffuse", "light", "white"})
@@ -213,7 +256,7 @@ int main() {
             expected_phase=mode=="diffuse"?1:mode=="white"?2:mode=="light"?4:0;
             expect_cull=cull; expect_flip=flip;
             r.set_scene_audit(mode,cull,flip);
-            r.draw_frame(camera,"A");
+            draw(camera,"A");
         }
     r.set_scene_audit("normal",true); expect_cull=true; expect_flip=false;
     std::puts("PASS persistent normal/diffuse/light/white and scene culling controls");
@@ -226,12 +269,28 @@ int main() {
     for (float scale : {1.f,.85f}) {
         r.render_scale_=scale; r.scene_width_=int(960*scale); r.scene_height_=int(544*scale);
         draws=post_draws=begins=ends=0;
-        r.draw_frame(camera,"A");
+        draw(camera,"A");
         check(post_draws==1 && begins==2 && ends==2 && draws==5);
         check(fp==r.fragment_opaque_); // Overlay follows post, never graded.
     }
     r.scene_target_=nullptr; r.fragment_post_=nullptr;
     std::puts("PASS post at scale1/.85: two scenes, one quad, sampler and overlay ownership");
+    // Both direct and scaled final scenes protect the rotating display target.
+    for (int buffers : {2,3}) for (bool vsync : {false,true}) {
+        r.set_presentation(vsync,buffers); r.front_=0; r.back_=1;
+        set_calls=wait_calls=0;
+        for (int i=0;i<12;++i) {
+            const int target=(i+1)%buffers;
+            check(r.back_==target && r.front_!=target);
+            draw(camera,"A");
+            check(last_address==r.display_buffer_[target]);
+            check(last_mode==(vsync?SCE_DISPLAY_SETBUF_NEXTFRAME:SCE_DISPLAY_SETBUF_IMMEDIATE));
+        }
+        r.collect_presents();
+        check(r.present_timing_.dropped()==0);
+        check(set_calls==12 && wait_calls==(vsync?12u:0u));
+    }
+    std::puts("PASS 2/3 buffer rotation, distinct old/new sync, final-scene scanout sync, NEXTFRAME/update-relative wait and IMMEDIATE/no wait");
     const float tint[4]={1,1,1,1};
     sceGxmSetFragmentProgram(r.context_,r.fragment_lit_opaque_);
     r.set_fragment_tints(tint,tint,tint,false); check(alpha_cutoff<0 && !(0.f<alpha_cutoff));

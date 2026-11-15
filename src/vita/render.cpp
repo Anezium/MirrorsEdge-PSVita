@@ -29,6 +29,9 @@ constexpr float kPi = 3.14159265358979323846f;
 
 struct DisplayData {
     void* address;
+    bool vsync;
+    unsigned frame, buffer;
+    PresentTiming* timing;
 };
 
 void display_callback(const void* callback_data) {
@@ -40,8 +43,13 @@ void display_callback(const void* callback_data) {
     framebuffer.pixelformat = SCE_DISPLAY_PIXELFORMAT_A8B8G8R8;
     framebuffer.width = 960;
     framebuffer.height = 544;
-    if (sceDisplaySetFrameBuf(&framebuffer, SCE_DISPLAY_SETBUF_NEXTFRAME) == 0)
-        sceDisplayWaitVblankStart();
+    // NEXTFRAME schedules a flip; it does not block. Wait relative to that
+    // framebuffer update, including when this callback runs inside vblank.
+    const int set_rc = sceDisplaySetFrameBuf(&framebuffer, data->vsync ?
+        SCE_DISPLAY_SETBUF_NEXTFRAME : SCE_DISPLAY_SETBUF_IMMEDIATE);
+    const int wait_rc = set_rc == 0 && data->vsync ? sceDisplayWaitSetFrameBuf() : 0;
+    const unsigned vcount = unsigned(sceDisplayGetVcount());
+    data->timing->record(data->frame, data->buffer, vcount, data->vsync, set_rc, wait_rc);
 }
 
 // IEEE half bits for a float; the scene file stores UVs as half floats and the
@@ -239,7 +247,7 @@ bool Renderer::init(int width, int height, LogFn log) {
 
     SceGxmInitializeParams init_params{};
     init_params.flags = 0;
-    init_params.displayQueueMaxPendingCount = 1;
+    init_params.displayQueueMaxPendingCount = display_buffers_ - 1;
     init_params.displayQueueCallback = display_callback;
     init_params.displayQueueCallbackDataSize = sizeof(DisplayData);
     init_params.parameterBufferSize = SCE_GXM_DEFAULT_PARAMETER_BUFFER_SIZE;
@@ -248,7 +256,7 @@ bool Renderer::init(int width, int height, LogFn log) {
     if (rc < 0) return false;
     gxm_initialized_ = true;
 
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < display_buffers_; ++i) {
         if (!alloc_block(&display_mem_[i], size_t(width) * height * 4,
                          SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                          SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
@@ -460,7 +468,8 @@ bool Renderer::init(int width, int height, LogFn log) {
     log_gxm(rc, "sceGxmShaderPatcherCreate", log);
     if (rc < 0) return false;
 
-    stats_.cdram_bytes = display_mem_[0].size + display_mem_[1].size;
+    stats_.cdram_bytes = 0;
+    for (int i = 0; i < display_buffers_; ++i) stats_.cdram_bytes += display_mem_[i].size;
     stats_.user_bytes = depth_mem_.size + stencil_mem_.size + vdm_ring_.size +
                         vertex_ring_.size + fragment_ring_.size +
                         fragment_usse_ring_.size + patcher_buffer_.size +
@@ -468,6 +477,9 @@ bool Renderer::init(int width, int height, LogFn log) {
     char line[160];
     std::snprintf(line, sizeof line, "render: gxm init %dx%d, cdram %u B, user %u B", width,
                   height, unsigned(stats_.cdram_bytes), unsigned(stats_.user_bytes));
+    if (log) log(line);
+    std::snprintf(line, sizeof line, "render: vsync %u display_buffers %d maxQueuedSwaps %d",
+                  unsigned(vsync_), display_buffers_, display_buffers_ - 1);
     if (log) log(line);
     const bool timing_ready = gpu_timing_.init();
     if (log) log(timing_ready ?
@@ -1760,16 +1772,30 @@ void Renderer::set_npc_visible(const std::vector<uint8_t>& visible) {
     for (size_t i = 0; i < n; ++i) npc_instance_visible_[i] = visible[i] ? 1 : 0;
 }
 
+void Renderer::collect_presents() {
+    PresentSample sample;
+    while (present_timing_.take(sample)) {
+        if (!log_) continue;
+        char line[192];
+        std::snprintf(line, sizeof line,
+            "render present frame %u buffer %u vcount %u delta %u valid %u vsync %u set %d wait %d",
+            sample.frame, sample.buffer, sample.vcount, sample.delta, sample.valid,
+            sample.vsync, sample.set_rc, sample.wait_rc);
+        log_(line);
+    }
+}
+
 void Renderer::wait_previous_frame() {
     if (!context_) return;
-    const uint64_t start = sceKernelGetProcessTimeWide();
-    sceGxmDisplayQueueFinish();
+    // Do not drain presentation here: the next spare buffer can render while
+    // the callback waits. BeginScene's fragment sync protects its scanout owner.
     const uint64_t display_done = sceKernelGetProcessTimeWide();
     sceGxmFinish(context_);
     const uint64_t finish_done = sceKernelGetProcessTimeWide();
-    display_wait_ms_ = double(display_done - start) / 1000.0;
+    display_wait_ms_ = 0; // Presentation is asynchronous; no queue drain here.
     finish_wait_ms_ = double(finish_done - display_done) / 1000.0;
     gpu_timing_.collect();
+    collect_presents();
     waited_previous_frame_ = true;
 }
 
@@ -1976,7 +2002,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     // upscale quad and the overlay then draw on the display target.
     const bool scaled = scene_target_ != nullptr;
     sceGxmBeginScene(context_, 0, scaled ? scene_target_ : render_target_, nullptr, nullptr,
-                     nullptr, scaled ? &scene_color_ : &color_surface_[current],
+                     scaled ? nullptr : display_sync_[current], scaled ? &scene_color_ : &color_surface_[current],
                      scaled ? &scene_depth_ : &depth_surface_);
     sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(scaled ? scene_width_ : width_),
                                           unsigned(scaled ? scene_height_ : height_));
@@ -2292,7 +2318,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     if (scaled) {
         sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
         sceGxmEndScene(context_, nullptr, nullptr);
-        sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, nullptr,
+        sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, display_sync_[current],
                          &color_surface_[current], nullptr);
         sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
         draw_upscale_quad();
@@ -2313,10 +2339,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
 
     sceGxmEndScene(context_, gpu_timing_.vertex(), gpu_timing_.fragment());
     gpu_timing_.submitted();
-    DisplayData data{display_buffer_[back_]};
+    DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_};
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);
     front_ = back_;
-    back_ = (back_ + 1) % 2;
+    back_ = (back_ + 1) % display_buffers_;
     stats_.draws = draw_calls_;
     ++frame_index_;
 }
@@ -2328,6 +2354,12 @@ void Renderer::shutdown() {
     if (context_) {
         sceGxmFinish(context_);
         sceGxmDisplayQueueFinish();
+        collect_presents();
+        if (log_) {
+            char line[96];
+            std::snprintf(line, sizeof line, "render present dropped %u", present_timing_.dropped());
+            log_(line);
+        }
     }
     if (patcher_) {
         if (fragment_post_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_post_);
@@ -2397,7 +2429,7 @@ void Renderer::shutdown() {
         sceGxmDestroyRenderTarget(render_target_);
         render_target_ = nullptr;
     }
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < display_buffers_; ++i) {
         if (display_sync_[i]) {
             sceGxmSyncObjectDestroy(display_sync_[i]);
             display_sync_[i] = nullptr;
@@ -2424,6 +2456,7 @@ void Renderer::shutdown() {
     free_block(&depth_mem_);
     free_block(&display_mem_[0]);
     free_block(&display_mem_[1]);
+    free_block(&display_mem_[2]);
     if (gxm_initialized_) {
         sceGxmTerminate();
         gxm_initialized_ = false;
