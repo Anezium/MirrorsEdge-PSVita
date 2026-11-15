@@ -248,6 +248,18 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
                 log_line("run config invalid %s %s; retaining current value", key.c_str(), v.c_str());
             continue;
         }
+        if (key == "scene_gpu_log") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v == "deferred" || v == "immediate") scene->gpu_deferred = v == "deferred";
+            else log_line("run config invalid scene_gpu_log %s; retaining current value", v.c_str());
+            continue;
+        }
+        if (key == "hsr_opaque") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v == "0" || v == "1") bisect->hsr_opaque = v == "1";
+            else log_line("run config invalid hsr_opaque %s; retaining current value", v.c_str());
+            continue;
+        }
         if (key == "pipeline") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (v == "0" || v == "1") bisect->pipeline = v == "1";
@@ -793,6 +805,7 @@ int main() {
         scene_opt.vsync = run_bisect.vsync;
         scene_opt.display_buffers = run_bisect.display_buffers;
         scene_opt.presentation = run_bisect.presentation;
+        scene_opt.hsr_opaque = run_bisect.hsr_opaque;
         scene_opt.autoexit = file_present(kAutoExitPath);
         log_line("scene mode: scene %s, textures %s, shaders %s, autoexit %s",
                  scene_opt.scene_path.c_str(), scene_opt.texture_dir.c_str(),

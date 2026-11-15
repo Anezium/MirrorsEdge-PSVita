@@ -32,6 +32,17 @@ def verify(s):
 def evaluate(spec,text,row):
     if 'scene result ok' not in text:raise AssertionError('scene did not exit normally')
     n=spec.get('views'); hold=spec.get('hold'); warmup=spec.get('warmup')
+    expected_hsr=(spec.get('expect') or {}).get('hsr_opaque')
+    if expected_hsr is not None:
+        if re.findall(r'render: hsr_opaque ([01])',text)!=[str(expected_hsr)]:raise AssertionError('HSR identity missing/mismatched')
+        ids=[int(x) for x in re.findall(r'scene gpu frame (\d+) submit_to_vertex_done',text)]
+        if ids!=list(range(1,n*hold+1)):raise AssertionError('GPU frame coverage incomplete')
+        for i in range(n):
+            for metric in ('vertex_latency_ms','fragment_latency_ms'):
+                if not re.search(r'scene view %d %s samples %d '%(i,metric,hold-warmup),text):raise AssertionError('GPU summary missing')
+        if expected_hsr:
+            for shader in ('tex_f_opaque','tex_lit_f_post_opaque','tex_char_f_post_opaque'):
+                if not re.search(r'render: shader '+shader+r'\s+\d+ B, discard no',text):raise AssertionError('no-discard program missing')
     counts=re.findall(r'scene view (\d+) counts draws (\d+) batches (\d+) triangles (\d+) frame_end (\d+)',text)
     if len(counts)!=n:raise AssertionError('scene view count missing')
     for i,c in enumerate(counts):
@@ -98,5 +109,5 @@ def make(args,template,driver):
     checks={name:(proof/name).read_text() for name in ['unit.log','ctest.log','render-trace.log','console-scene-tests.log']}
     ready=('0 failed' in checks['unit.log'] and bool(re.search(r'100% tests passed(?:, 0 tests failed)? out of 7',checks['ctest.log'])) and 'FAIL' not in checks['render-trace.log'] and 'PASS actual draw_frame' in checks['render-trace.log'] and '\nOK\n' in checks['console-scene-tests.log'])
     total=sum(e['size'] for e in entries)
-    (out/'READY.json').write_text(json.dumps(dict(ready=ready,session=str(path),candidate=info,verified=checked,upload_bytes=total,upload_seconds_at_3_8_MB_s=total/3800000,checks={name:digest(proof/name) for name in checks},unverified=['device timing, memory ledger and banding; coordinator slot required']),indent=2)+'\n')
+    (out/'READY.json').write_text(json.dumps(dict(ready=ready,expected_files=data["expected_files"],session=str(path),candidate=info,verified=checked,upload_bytes=total,upload_seconds_at_3_8_MB_s=total/3800000,checks={name:digest(proof/name) for name in checks},unverified=['device timing, memory ledger and banding; coordinator slot required']),indent=2)+'\n')
     print('wrote',path,'ready='+str(ready));return path

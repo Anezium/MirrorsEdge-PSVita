@@ -12,7 +12,7 @@ project(amr_shadertool C)
 
 include("$ENV{VITASDK}/share/vita.cmake" REQUIRED)
 add_executable(amr_shadertool main.c)
-target_link_libraries(amr_shadertool vitashark SceShaccCgExt taihen_stub SceShaccCg_stub
+target_link_libraries(amr_shadertool SceGxm_stub vitashark SceShaccCgExt taihen_stub SceShaccCg_stub
   SceLibKernel_stub SceIofilemgr_stub m)
 vita_create_self(eboot.bin amr_shadertool UNSAFE)
 vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR shader tool"
@@ -27,4 +27,13 @@ vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR s
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_lean.cg shaders/tex_char_f_lean.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_post.cg shaders/tex_lit_f_post.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_post.cg shaders/tex_char_f_post.cg
-  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_post_f.cg shaders/grade_post_f.cg)
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../grade_post_f.cg shaders/grade_post_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_f_opaque.cg shaders/tex_f_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_opaque.cg shaders/tex_lit_f_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_lean_opaque.cg shaders/tex_lit_f_lean_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_post_opaque.cg shaders/tex_lit_f_post_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_lit_f_nograde_opaque.cg shaders/tex_lit_f_nograde_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_opaque.cg shaders/tex_char_f_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_lean_opaque.cg shaders/tex_char_f_lean_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_post_opaque.cg shaders/tex_char_f_post_opaque.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_char_f_nograde_opaque.cg shaders/tex_char_f_nograde_opaque.cg)

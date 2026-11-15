@@ -810,6 +810,12 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
     skin = parsed.first("skin_start")
     _check(skin is not None, "game skin participants line missing")
     row["skin_participants"] = int(skin.group(1))
+    expected_hsr=(spec.get("expect") or {}).get("hsr_opaque")
+    if expected_hsr is not None:
+        _check(re.findall(r"render: hsr_opaque ([01])", text)==[str(expected_hsr)], "HSR identity missing/mismatched")
+        if expected_hsr:
+            for shader in ("tex_f_opaque", "tex_lit_f_post_opaque", "tex_char_f_post_opaque"):
+                _check(parsed.shaders.get(shader, {}).get("discard") is False, "no-discard shader missing: " + shader)
     bits = len(parsed.bit_rows)
     if spec.get("bitdump"):
         _check(bits == spec.ticks, "bit dump rows missing: %d" % bits)

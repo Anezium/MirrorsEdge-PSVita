@@ -1239,11 +1239,19 @@ void grade_lean_preview(float c[3]) {
     for(int k=0;k<3;++k) c[k] = std::clamp(h(n+h(.65f)*(q[k]-n)),0.f,1.f);
 }
 
+// Optional host proof counters, measured before early depth rejection.
+struct OverdrawProof {
+    uint64_t samples[3]{};
+    std::vector<uint8_t> masked_union;
+    uint64_t final_pixels[3]{};
+};
+OverdrawProof* overdraw_proof = nullptr;
+
 void render_view(const Scene& scene, const std::vector<Image>& images, const Camera& cam,
                  const std::string& path, bool cut_ceiling = false, bool lighting_before = false,
                  const std::vector<vita::SceneLightScale>* scales = nullptr,
                  bool reference = false, bool grade_before = false,
-                 const std::string& grade_mode = "fragment", float display_gamma = 2.2f) {
+                 const std::string& grade_mode = "fragment", float display_gamma = 2.2f, bool hsr_opaque = false) {
     const int w = cam.width, h = cam.height;
     std::vector<uint8_t> color(size_t(w) * size_t(h) * 4);
     std::vector<int> owners(size_t(w) * size_t(h), -1);
@@ -1291,7 +1299,11 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
         blended.push_back({dx*dx+dy*dy+dz*dz,di});
     }
     std::sort(blended.begin(),blended.end(),[](const auto& a,const auto& b){return a.first>b.first;});
+    if (hsr_opaque) std::stable_partition(ordered.begin(),ordered.end(),[&](const auto* d) {
+        return d->material < 0 || !scene.materials[size_t(d->material)].masked;
+    });
     for(const auto& item:blended)ordered.push_back(&scene.draws[item.second]);
+    if (overdraw_proof) { *overdraw_proof = OverdrawProof{}; overdraw_proof->masked_union.resize(size_t(w)*h); }
     for (const SceneDraw* draw_ptr : ordered) {
         const SceneDraw& draw=*draw_ptr;
         int texture = -1;
@@ -1387,6 +1399,11 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                         const float invw = w0 * iw[0] + w1 * iw[1] + w2 * iw[2];
                         if (invw <= 0.0f) continue;
                         const float z = 1.0f / invw;
+                        if (overdraw_proof) {
+                            const int cls = (translucent || additive || modulate) ? 2 : masked ? 1 : 0;
+                            ++overdraw_proof->samples[cls];
+                            if (masked) overdraw_proof->masked_union[size_t(y)*w+x] = 1;
+                        }
                         if (z >= depth[size_t(y) * size_t(w) + size_t(x)]) continue;
                         const float u = (w0 * v[0]->u * iw[0] + w1 * v[1]->u * iw[1] +
                                          w2 * v[2]->u * iw[2]) / invw;
@@ -1484,6 +1501,11 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
             vita::pc_post(c, c, display_gamma);
             for(int k=0;k<3;++k) color[i+k] = uint8_t(std::clamp(c[k]*255.f,0.f,255.f));
         }
+    }
+    if (overdraw_proof) for (int owner : owners) if (owner >= 0) {
+        const auto& d = scene.draws[size_t(owner)];
+        const auto* m = d.material < 0 ? nullptr : &scene.materials[size_t(d.material)];
+        ++overdraw_proof->final_pixels[m && (m->translucent || m->additive || m->modulate) ? 2 : m && m->masked ? 1 : 0];
     }
     write_png(path, color.data(), w, h);
     if (grade_mode == "fragment") write_png(path + ".blend.png", blend_mask.data(), w, h);

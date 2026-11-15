@@ -23,6 +23,10 @@ float matrix[16];
 int draws, lit_draws, unlit_draws, post_draws, begins, ends;
 const SceGxmTexture* scene_texture;
 bool vertex_reserved, fragment_reserved;
+bool current_no_discard = false, trace_hsr = false;
+SceGxmDepthFunc depth_func;
+SceGxmDepthWriteMode depth_write;
+std::vector<int> material_classes;
 const SceGxmTexture *samplers[3], *diffuse, *lightmap, *directional, *white;
 unsigned expected_phase;
 float alpha_cutoff;
@@ -54,11 +58,21 @@ void* last_address;
 }
 extern "C" {
 void sceGxmSetVertexProgram(SceGxmContext*,const SceGxmVertexProgram* p) { context_owned(); vp=p; vertex_reserved=false; }
-void sceGxmSetFragmentProgram(SceGxmContext*,const SceGxmFragmentProgram* p) { context_owned(); fp=p; fragment_reserved=false; }
+void sceGxmSetFragmentProgram(SceGxmContext*,const SceGxmFragmentProgram* p) { context_owned(); current_no_discard = uintptr_t(p) >= 120 && uintptr_t(p) < 132;
+    if (current_no_discard) {
+        const int family=(uintptr_t(p)-120)/4, blend=(uintptr_t(p)-120)%4;
+        p=token<SceGxmFragmentProgram>(family==0?(blend?22:20):family==1?(blend?23:21):(blend?25:24));
+    }
+    fp=p; fragment_reserved=false; }
 int sceGxmReserveVertexDefaultUniformBuffer(SceGxmContext*,void** b) { context_owned(); *b=token<void>(1); vertex_reserved=true; return 0; }
 int sceGxmReserveFragmentDefaultUniformBuffer(SceGxmContext*,void** b) { context_owned(); *b=token<void>(2); fragment_reserved=true; return 0; }
 int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsigned n,const float* data) {
-    const uintptr_t id=reinterpret_cast<uintptr_t>(p);
+    uintptr_t id=reinterpret_cast<uintptr_t>(p);
+    if (b==token<void>(2) && fp!=token<SceGxmFragmentProgram>(26)) {
+        check(current_no_discard == (id>=100));
+        if (id>=100) id-=100;
+        check(!current_no_discard || (id!=35 && id!=36 && id!=45));
+    }
     if(b==token<void>(1)) {
         check(vertex_reserved);
         if (vp==token<SceGxmVertexProgram>(12)) {
@@ -99,6 +113,13 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
     }
     check(vertex_reserved && fragment_reserved);
     const bool chr=fp==token<SceGxmFragmentProgram>(24) || fp==token<SceGxmFragmentProgram>(25);
+    if (trace_hsr && (chr || fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23))) {
+        check(depth_func==SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+        const bool blended=depth_write==SCE_GXM_DEPTH_WRITE_DISABLED;
+        material_classes.push_back(blended?2:current_no_discard?0:1);
+        if (!blended && !current_no_discard) check(chr?char_alpha==.5f:alpha_cutoff==.5f);
+        if (blended) check(current_no_discard);
+    }
     if (chr) {
         // Character draws: the probe-light program pair, one sampler, no
         // lightmap, and the ambient/direction uniforms written before the draw.
@@ -137,8 +158,8 @@ int sceGxmMidSceneFlush(SceGxmContext*,unsigned,SceGxmSyncObject*,const SceGxmNo
 void sceGxmSetDefaultRegionClipAndViewport(SceGxmContext*,unsigned,unsigned) { context_owned();}
 void sceGxmSetCullMode(SceGxmContext*,SceGxmCullMode mode) { context_owned(); current_cull=mode; }
 void sceGxmSetTwoSidedEnable(SceGxmContext*,SceGxmTwoSidedMode) { context_owned();}
-void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc) { context_owned();}
-void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode) { context_owned();}
+void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc f) { context_owned(); depth_func=f; }
+void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode m) { context_owned(); depth_write=m; }
 int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { context_owned(); check(unit<3); samplers[unit]=t; return 0; }
 int sceGxmSetVertexStream(SceGxmContext*,unsigned stream,const void* data) { context_owned(); if(stream==1)scale_stream_seen=data;return 0; }
 int sceGxmDisplayQueueAddEntry(SceGxmSyncObject* old,SceGxmSyncObject* next,const void* data) {
@@ -453,6 +474,36 @@ int run_trace() {
     check(std::fabs(project(camera.znear)+1)<.003f);
     check(std::fabs(project(camera.zfar)-1)<.0001f);
     std::puts("PASS audit sampler boundaries and camera near/far/translated center");
+    // HSR fixtures deliberately interleave masked/opaque/blended materials;
+    // all families use different uniform handles from their legacy programs.
+    for (int f=0;f<3;++f) {
+        for(int b=0;b<4;++b) r.hsr_[f].patched[b]=token<SceGxmFragmentProgram>(120+f*4+b);
+        r.hsr_[f].tint=token<SceGxmProgramParameter>(100+(f==0?32:f==1?33:43));
+    }
+    r.hsr_[1].lm=token<SceGxmProgramParameter>(134);
+    r.hsr_[1].direction=token<SceGxmProgramParameter>(137);
+    r.hsr_[2].transfer=token<SceGxmProgramParameter>(144);
+    r.scene_materials_.push_back(r.scene_materials_[0]);r.scene_materials_.back().flags=kMaterialMasked;
+    r.scene_draws_.insert(r.scene_draws_.begin(),r.scene_draws_[0]);r.scene_draws_[0].material_index=2;
+    r.material_texture_.push_back(0);r.draw_centroid_.resize(9);
+    r.character_visible_=true;
+    r.character_materials_.resize(3);r.character_materials_[1].flags=kAliceMasked;r.character_materials_[2].flags=kAliceTranslucent;
+    r.character_sections_={section,section,section};
+    for(int i=0;i<3;++i)r.character_sections_[i].material=i;
+    r.character_parts_[0].materials=r.character_materials_;r.character_parts_[0].sections=r.character_sections_;
+    r.npc_meshes_[0].materials=r.character_materials_;r.npc_meshes_[0].sections=r.character_sections_;
+    r.npc_instance_vertices_={reinterpret_cast<AliceDrawVertex*>(vertices)};
+    r.set_hsr_opaque(true); trace_hsr=true;material_classes.clear();
+    expected_phase=0;expect_cull=true;expect_flip=false;
+    r.set_scene_audit("normal",true,false);
+    draw(camera,"A");
+    check(material_classes==std::vector<int>({0,0,0,0,1,1,1,1,2,2,2,2}));
+    trace_hsr=false;
+    // Also exercise the unlit fallback and the copy quad under the switch.
+    r.set_bisect(false,true,true,true);draw(camera,"A");
+    r.fragment_post_=nullptr;r.scene_target_=token<SceGxmRenderTarget>(3);
+    draw(camera,"A");
+    std::puts("PASS HSR draw_frame: scene/body/outfit/NPC opaque -> masked -> blended, own uniform handles, depth, font, plain/copy");
     std::puts("PASS actual draw_frame: lit/static/blended, body/outfit, overlay, second-frame transitions and row-vector ortho");
     return 0;
 }

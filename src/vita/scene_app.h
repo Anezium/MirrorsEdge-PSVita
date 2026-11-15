@@ -20,6 +20,8 @@ struct SceneAppOptions {
     bool spatial_cull = true;
     int draw_percent = 100;
     float render_scale = 1.f, display_gamma = 2.2f;
+    bool hsr_opaque = false;
+    bool gpu_deferred = false;
     std::string grade_mode = "fragment";
     bool qualification = false;
     bool vsync = true;

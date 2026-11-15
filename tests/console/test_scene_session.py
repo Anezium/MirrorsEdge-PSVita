@@ -21,4 +21,18 @@ class SceneSessionTests(unittest.TestCase):
         with self.assertRaises(AssertionError):scene_session.evaluate(self.spec(),self.log().replace('samples 240','samples 300'),{})
     def test_reject_failed_exit(self):
         with self.assertRaises(AssertionError):scene_session.evaluate(self.spec(),self.log().replace('scene result ok','scene result failed'),{})
+    def hsr_spec(self):return Arm('hsr','scene',dict(views=1,hold=3,warmup=1,expect=dict(hsr_opaque=1)))
+    def hsr_log(self):
+        return self.log().replace('samples 240','samples 2').replace('samples 239','samples 1').replace('frame_end 300','frame_end 3')+'\n'+ '\n'.join([
+          'render: hsr_opaque 1',
+          *['render: shader '+s+' 100 B, discard no' for s in ('tex_f_opaque','tex_lit_f_post_opaque','tex_char_f_post_opaque')],
+          *['scene gpu frame %d submit_to_vertex_done 1 submit_to_fragment_done 2'%i for i in range(1,4)],
+          'scene view 0 vertex_latency_ms samples 2 ', 'scene view 0 fragment_latency_ms samples 2 '])
+    def test_hsr_complete(self):self.assertTrue(scene_session.evaluate(self.hsr_spec(),self.hsr_log(),{})['normal_exit'])
+    def test_hsr_wrong_identity(self):
+        with self.assertRaises(AssertionError):scene_session.evaluate(self.hsr_spec(),self.hsr_log().replace('hsr_opaque 1','hsr_opaque 0'),{})
+    def test_hsr_missing_final_observation(self):
+        with self.assertRaises(AssertionError):scene_session.evaluate(self.hsr_spec(),self.hsr_log().replace('scene gpu frame 3 submit_to_vertex_done','lost final'),{})
+    def test_hsr_discard_binary(self):
+        with self.assertRaises(AssertionError):scene_session.evaluate(self.hsr_spec(),self.hsr_log().replace('discard no','discard yes'),{})
 if __name__=='__main__':unittest.main()

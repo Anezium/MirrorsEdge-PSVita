@@ -180,3 +180,13 @@ programs are unchanged. Deploy the new `grade_post_f.gxp` with its executable:
 3.2752 is the current PC profile control. Legacy fragment/lean/off paths retain
 the historical model. See LIGHTING.md's CX section for the encoded RGBA8
 storage/quantization, uncaptured exposure/bloom and hardware cost limitations.
+
+## Opt-in opaque HSR
+
+`hsr_opaque 1` uses the nine `*_opaque.cg/.gxp` variants; they differ only by
+removing alpha rejection. The firmware compiler removes the unused cutoff
+uniform. Opaque and blended draws use those variants, while masked materials
+and the font keep the original programs. Default is 0 pending a console A/B.
+The offline tool packages/compiles all nine and logs the actual discard flag.
+See [OPAQUE_HSR.md](../docs/OPAQUE_HSR.md) for sizes, instructions, state,
+class/coverage census, image-parity limits and coordinator-only session kits.
