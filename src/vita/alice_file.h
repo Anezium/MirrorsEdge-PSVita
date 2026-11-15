@@ -21,6 +21,7 @@
 #include "core/skelmesh.h"  // Vec3, Quat, BoneXform, Mat4 (core build, no psp2)
 
 namespace amr {
+class Linker;
 namespace vita {
 
 // VSK1 material flags (same values as the level scene file).
@@ -76,6 +77,13 @@ struct AliceMesh {
 
 // Reads and validates one VSK1 file. On failure sets *error and returns false.
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error);
+
+// Builds the runtime mesh from the live AnimTree's SkelMesh: bones, vertices,
+// indices and sections as decoded, and each material resolved to its diffuse
+// texture and blend flags through the linker. Used by the game loop so the
+// drawn body is the tree's mesh, not a separately chosen file.
+bool alice_mesh_from_skel(Linker& linker, const SkelMesh& mesh, AliceMesh* out,
+                          std::string* error);
 
 struct AliceTrack {
     uint16_t bone = 0;

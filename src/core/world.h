@@ -15,6 +15,7 @@
 namespace amr {
 
 class LocalPlayer;
+class Linker;
 
 // True when `cls` is `base` or derives from it, with the walk bound per
 // (class, base) pair. Classes are immutable after linking, so the answer is a
@@ -74,6 +75,9 @@ public:
     // ever disagree; classes never change, so that only costs one pass.
     const std::vector<Class*>& actor_classes() const;
     Object* world_info() const { return world_info_; }
+    // The cooked object graph (the checkpoint restore picks the archetype
+    // component by path); the runtime otherwise only holds the reference.
+    Linker& linker() { return lk_; }
     double time() const { return time_; }
     int frame() const { return frame_; }
     Class* actor_class() const { return actor_class_; }

@@ -42,9 +42,11 @@
 #endif
 
 #include "core/animtree.h"
+#include "core/game.h"
 #include "core/audio_runtime.h"
 #include "core/package.h"
 #include "core/perf.h"
+#include "core/props.h"
 #include "core/scenario.h"
 #include "core/skelmesh.h"
 
@@ -208,6 +210,7 @@ int main(int argc, char** argv) {
     Vec3 audio_listener{0,0,0};
     bool audio_request = false;
     bool no_audio = false;
+    bool alice_tree_proof = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--ticks") && i + 1 < argc) opt.ticks = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--dt") && i + 1 < argc) {
@@ -273,6 +276,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--audio-wav") && i + 1 < argc) audio_wav = argv[++i];
         else if (!std::strcmp(argv[i], "--audio-test") && i + 1 < argc) audio_test = argv[++i];
         else if (!std::strcmp(argv[i], "--audio-request")) audio_request = true;
+        else if (!std::strcmp(argv[i], "--alice-tree-proof")) alice_tree_proof = true;
         else if (!std::strcmp(argv[i], "--no-audio")) no_audio = true;
     }
     opt.every = every;
@@ -358,6 +362,37 @@ int main(int argc, char** argv) {
         };
     }
 
+    int proof_animtree = 0, proof_van = 0;
+    int proof_in_london = -1, proof_arch = -1;
+    std::string proof_mesh;
+    if (alice_tree_proof) {
+        const auto previous = opt.frames.end;
+        opt.frames.end = [&, previous](const ScenarioFrame& f, double ms) {
+            Object* pawn = f.game ? f.game->pawn : nullptr;
+            Object* component = nullptr;
+            if (pawn && f.world) {
+                Property* mp = f.world->prop_of(pawn, "Mesh");
+                if (mp && (mp->pk == PropKind::Component || mp->pk == PropKind::Object) &&
+                    pawn->props)
+                    std::memcpy(&component, pawn->props + mp->offset, sizeof component);
+                proof_in_london = f.world->get_bool(pawn, "bInLondon") ? 1 : 0;
+                if (f.game && f.game->game)
+                    proof_arch = int(f.world->get_byte(f.game->game, "AliceArcheTypeID"));
+            }
+            AnimTreeRuntime* tree =
+                component && f.world ? animtree_runtime(*f.world, component) : nullptr;
+            std::vector<BoneXform> pose;
+            if (tree && tree->valid() && tree->mesh()) {
+                proof_mesh = tree->mesh()->name;
+                if (tree->render_bones(&pose, true)) ++proof_animtree;
+                else ++proof_van;
+            } else {
+                ++proof_van;
+            }
+            return !previous || previous(f, ms);
+        };
+    }
+
     HostPlatform platform;
     platform.print_memory = memory;
     if (profile) {
@@ -409,5 +444,11 @@ int main(int argc, char** argv) {
         for (const std::string& line : stats.memory_end) std::printf("%s\n", line.c_str());
     }
     if (profile) print_perf_report(opt.ticks);
+    if (alice_tree_proof) {
+        std::printf("alice tree %s\n", proof_mesh.empty() ? "none" : proof_mesh.c_str());
+        std::printf("alice pose frames animtree %d van %d\n", proof_animtree, proof_van);
+        std::printf("alice archetype AliceArcheTypeID %d, bInLondon %d\n", proof_arch,
+                    proof_in_london);
+    }
     return rc == 2 ? 2 : (rc == 0 ? 0 : 1);
 }

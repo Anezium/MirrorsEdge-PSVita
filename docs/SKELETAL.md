@@ -533,12 +533,17 @@ London and the log line about the missing profile is expected.
 
 `src/core/alice_outfit.{h,cpp}` carries this rule
 (`alice_select_outfit(bInLondon, AliceArchetypeID)`; London for id 0 or 8, or a
-true flag). `checkpoint_place_pawn` writes the saved id into the game info;
-the Vita game loop reads it on the first tick and loads
-`ux0:data/amr/alice-london` instead of `ux0:data/amr/alice`. The
-`SwitchAliceArchetypePointer` native itself (component/archetype pointer swap)
-and the AnimTree's London `AliceL_Idle/Walk/Run` branch are not simulated, so
-the world keeps the wonderland tree; this is recorded in
+true flag). `checkpoint_place_pawn` applies the same state the switch writes:
+it stores the saved id in the game info, sets the pawn's `bInLondon` and
+`ArcheTypeID`, and points the pawn's `Mesh` at
+`CHAR_ArcheTypes.Archetype_AliceLondon.AlicePawnSkeletalMeshComponent`. That
+component carries `SK_AliceL` and `AS_AliceL_Movement_MB`, so the AnimTree ticks
+and poses the London mesh; its `IsInLondon` nodes play `AliceL_Idle`,
+`AliceL_Walk` and `AliceL_Run`. The Vita game loop builds the drawn body from
+that tree mesh (vertices, indices, sections and resolved materials), and uses
+`vita-skel-london/alice.vsk` only as the `.van` fallback when no tree runs.
+The VM entry point of `SwitchAliceArchetypePointer` is still not registered;
+the restore path reproduces its post-state, which is recorded in
 `docs/KNOWN_DIVERGENCES.md`.
 
 ### Conversion and proof

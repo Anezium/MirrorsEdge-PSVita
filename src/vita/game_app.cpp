@@ -99,12 +99,16 @@ Percentiles percentiles(std::vector<double> values, size_t begin, size_t end) {
 }
 
 struct AliceState {
-    AliceMesh mesh;
+    AliceMesh mesh;        // the .van/fallback file (same cooked body)
+    AliceMesh render_body; // the uploaded body: the tree mesh when it runs
     AliceAnim idle;
     AliceAnim run;
     bool have_mesh = false;
     bool have_idle = false;
     bool have_run = false;
+    bool body_uploaded = false;
+    bool tree_body = false;
+    std::string texture_dir;
     AnimTreeRuntime* tree = nullptr;
     bool tree_checked = false;
     const char* active = "none";  // "animtree" or "van"
@@ -184,12 +188,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             return false;
         }
         alice.have_mesh = true;
-        if (!renderer.upload_character(alice.mesh, texdir, log)) {
-            log_line(log, "game: character upload failed: %s", renderer.error());
-            return false;
-        }
-        renderer.set_character_visible(true);
-        log_line(log, "game alice %s outfit: %llu vertices, %llu indices, %llu sections, "
+        alice.texture_dir = texdir;
+        log_line(log, "game alice %s file: %llu vertices, %llu indices, %llu sections, "
                       "%llu textures",
                  london ? "London" : "Wonderland",
                  static_cast<unsigned long long>(alice.mesh.vertices.size()),
@@ -286,6 +286,62 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     bool alice_load_attempted = false;
     bool alice_is_london = false;
 
+    // Choose the drawn body once, after the world exists: the live AnimTree's
+    // mesh (SK_AliceL for the London checkpoint) is uploaded and drawn, and the
+    // .vsk file only supplies the .van fallback when the tree really fails.
+    auto choose_body = [&](const ScenarioFrame& frame) {
+        if (alice.body_uploaded || !alice.have_mesh) return;
+        Object* mesh_component = nullptr;
+        if (frame.game && frame.game->pawn) {
+            Property* mesh_prop = frame.world->prop_of(frame.game->pawn, "Mesh");
+            if (mesh_prop && (mesh_prop->pk == PropKind::Component ||
+                              mesh_prop->pk == PropKind::Object) &&
+                frame.game->pawn->props)
+                std::memcpy(&mesh_component, frame.game->pawn->props + mesh_prop->offset,
+                            sizeof mesh_component);
+        }
+        if (mesh_component) alice.tree = animtree_runtime(*frame.world, mesh_component);
+        if (alice.tree && alice.tree->valid() && alice.tree->mesh() && frame.linker) {
+            AliceMesh tree_mesh;
+            std::string err;
+            if (alice_mesh_from_skel(*frame.linker, *alice.tree->mesh(), &tree_mesh, &err) &&
+                renderer.upload_character(tree_mesh, alice.texture_dir, log)) {
+                alice.render_body = std::move(tree_mesh);
+                alice.tree_body = true;
+                alice.active = "animtree";
+            } else {
+                log_line(log, "game: AnimTree mesh upload failed: %s", err.c_str());
+            }
+        }
+        if (!alice.tree_body) {
+            if (!renderer.upload_character(alice.mesh, alice.texture_dir, log)) {
+                log_line(log, "game: character upload failed: %s", renderer.error());
+                return;
+            }
+            alice.render_body = alice.mesh;
+            alice.active = "van";
+            alice.tree = nullptr;
+        }
+        alice.body_uploaded = true;
+        renderer.set_character_visible(true);
+        // The outfit bind maps must use the body actually drawn.
+        for (OutfitState& outfit : alice.outfits) outfit_attach(alice.render_body, &outfit);
+        if (alice.tree_body) {
+            const SkelMesh* m = alice.tree->mesh();
+            log_line(log, "game alice pose source animtree: %s, idles %s, runs %s, "
+                          "%llu vertices, %llu indices, %llu materials",
+                     m ? m->name.c_str() : "?",
+                     alice.have_idle ? "loaded" : "no", alice.have_run ? "loaded" : "no",
+                     static_cast<unsigned long long>(alice.render_body.vertices.size()),
+                     static_cast<unsigned long long>(alice.render_body.indices.size()),
+                     static_cast<unsigned long long>(alice.render_body.materials.size()));
+        } else {
+            log_line(log, "game alice pose source van: no AnimTree runtime; "
+                          "AliceW_Idle/AliceW_Run chosen by speed");
+        }
+        alice.tree_checked = true;
+    };
+
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
         if (frame.frame >= frame_cap) return false;
         if (!alice_load_attempted) {
@@ -306,6 +362,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 alice_is_london = false;
                 load_alice(false);
             }
+            choose_body(frame);
         }
         if (options.autopilot && options.pace_autopilot) {
             if (frame.frame == 0) replay_epoch_us = now_us();
@@ -476,49 +533,26 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         // produce component-space vertices; the actor matrix places them at the
         // feet with the mesh's own -90 degree RotOrigin.
         const unsigned long long skin_start = now_us();
-        if (pawn && alice.have_mesh && renderer.character_vertices()) {
+        if (pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices()) {
             const Vec3 loc = world.get_vec(pawn, "Location");
             const Rot3 prot = world.get_rot(pawn, "Rotation");
             const Vec3 feet{loc.x, loc.y, loc.z - kDefaultCollisionHalfHeight};
             const Mat4 world_matrix = alice_actor_matrix(feet, prot.yaw);
             AliceDrawVertex* out_verts = renderer.character_vertices();
-            const size_t count = std::min(alice.mesh.vertices.size(),
+            const size_t count = std::min(alice.render_body.vertices.size(),
                                           renderer.character_vertex_capacity());
             bool drawn = false;
-            if (!alice.tree_checked) {
-                alice.tree_checked = true;
-                // The same component the world's AnimTree tick uses:
-                // Pawn.Mesh (a ComponentProperty, so read it through prop_of).
-                Object* mesh_component = nullptr;
-                Property* mesh_prop = world.prop_of(pawn, "Mesh");
-                if (mesh_prop && (mesh_prop->pk == PropKind::Component ||
-                                  mesh_prop->pk == PropKind::Object) &&
-                    pawn->props)
-                    std::memcpy(&mesh_component, pawn->props + mesh_prop->offset,
-                                sizeof mesh_component);
-                if (mesh_component) alice.tree = animtree_runtime(world, mesh_component);
-                if (alice.tree && alice.tree->valid()) {
-                    alice.active = "animtree";
-                    log_line(log, "game alice pose source animtree: %s, idles %s, runs %s",
-                             alice.tree->mesh() ? alice.tree->mesh()->name.c_str() : "?",
-                             alice.have_idle ? "loaded" : "no", alice.have_run ? "loaded" : "no");
-                } else {
-                    alice.active = "van";
-                    log_line(log, "game alice pose source van: no AnimTree runtime; "
-                                  "AliceW_Idle/AliceW_Run chosen by speed");
-                }
-            }
-            if (alice.tree && std::strcmp(alice.active, "animtree") == 0) {
-                if (alice.tree->render_bones(&alice.body_pose, true) && alice.tree->mesh() &&
-                    alice.tree->mesh()->vertices.size() == alice.mesh.vertices.size()) {
-                    drawn = true;
-                    ++out->pose_animtree_frames;
-                } else {
-                    log_line(log, "game alice: AnimTree pose failed at frame %d; "
-                                  "using the .van fallback",
-                             frame.frame);
-                    alice.active = "van";
-                }
+            if (alice.tree_body && alice.tree &&
+                alice.tree->render_bones(&alice.body_pose, true)) {
+                drawn = true;
+                alice.active = "animtree";
+                ++out->pose_animtree_frames;
+            } else if (alice.tree_body) {
+                log_line(log, "game alice: AnimTree pose failed at frame %d; "
+                              "using the .van fallback",
+                         frame.frame);
+                alice.active = "van";
+                alice.tree_body = false;
             }
             if (!drawn && alice.have_mesh) {
                 const Vec3 vel = world.get_vec(pawn, "Velocity");
@@ -555,7 +589,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     alice.body_pose.clear();
             }
             alice.skin_workers.draw(drawn ? alice.tree->mesh() : nullptr, alice.body_pose,
-                                    alice.mesh, world_matrix, out_verts, count, &alice.outfits);
+                                    alice.render_body, world_matrix, out_verts, count,
+                                    &alice.outfits);
             for (size_t part = 0; part < alice.outfits.size(); ++part) {
                 OutfitState& outfit = alice.outfits[part];
                 AliceDrawVertex* dst = renderer.character_part_vertices(part);

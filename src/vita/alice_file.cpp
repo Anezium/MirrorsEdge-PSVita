@@ -5,6 +5,11 @@
 #include <cstdio>
 #include <cstring>
 
+#include "core/linker.h"
+#include "core/material.h"
+#include "core/mesh.h"
+#include "core/names.h"
+
 namespace amr {
 namespace vita {
 namespace {
@@ -223,8 +228,93 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
     return true;
 }
 
-bool load_alice_anim(const std::string& path, AliceAnim* out, std::string* error) {
-    *out = AliceAnim{};
+bool alice_mesh_from_skel(Linker& linker, const SkelMesh& mesh, AliceMesh* out,
+                          std::string* error) {
+    *out = AliceMesh{};
+    if (mesh.bones.empty() || mesh.vertices.empty() || mesh.indices.empty()) {
+        if (error) *error = "tree mesh has no geometry";
+        return false;
+    }
+    if (mesh.bones.size() > 255 || mesh.vertices.size() > 200000 ||
+        mesh.indices.size() > 2000000) {
+        if (error) *error = "tree mesh exceeds the VSK1 limits";
+        return false;
+    }
+    out->bones.resize(mesh.bones.size());
+    for (size_t i = 0; i < mesh.bones.size(); ++i) {
+        AliceBone& b = out->bones[i];
+        b.name = mesh.bones[i].name;
+        b.parent = int16_t(mesh.bones[i].parent);
+        b.flags = 0;
+        b.ref = mesh.bones[i].ref;
+        if (b.name == "Bip01") out->root_bone = int(i);
+    }
+    out->bind_world.resize(mesh.bones.size());
+    for (size_t i = 0; i < mesh.bones.size(); ++i) {
+        const AliceBone& b = out->bones[i];
+        out->bind_world[i] =
+            b.parent < 0 ? b.ref : xform_mul(out->bind_world[size_t(b.parent)], b.ref);
+    }
+    for (size_t i = 0; i < mesh.bones.size(); ++i)
+        out->bones[i].inv_bind = mat4_rigid_inverse(mat4_from_xform(out->bind_world[i]));
+
+    out->vertices.resize(mesh.vertices.size());
+    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const SkelVertex& src = mesh.vertices[i];
+        AliceVertex& v = out->vertices[i];
+        v.pos = src.pos;
+        v.normal = src.normal;
+        v.u = float_to_half(src.u);
+        v.v = float_to_half(src.v);
+        for (int k = 0; k < 4; ++k) {
+            v.bone[k] = src.bone[k];
+            v.weight[k] = src.weight[k];
+        }
+    }
+    out->indices = mesh.indices;
+    out->sections.resize(mesh.sections.size());
+    out->materials.resize(mesh.materials.size());
+    std::vector<std::string> texture_names;
+    for (size_t i = 0; i < mesh.materials.size(); ++i) {
+        AliceMaterial& m = out->materials[i];
+        m.name = mesh.materials[i] ? names().str(mesh.materials[i]->name) : std::string();
+        if (mesh.materials[i]) {
+            const MaterialInfo info = resolve_material(linker, mesh.materials[i]);
+            m.texture = -1;
+            if (!info.texture_name.empty()) {
+                auto it = std::find(texture_names.begin(), texture_names.end(), info.texture_name);
+                if (it == texture_names.end()) {
+                    texture_names.push_back(info.texture_name);
+                    it = texture_names.end() - 1;
+                }
+                m.texture = int(it - texture_names.begin());
+            }
+            if (info.blend == MaterialBlend::Masked) m.flags |= kAliceMasked;
+            if (info.blend == MaterialBlend::Translucent) m.flags |= kAliceTranslucent;
+            if (info.two_sided) m.flags |= kAliceTwoSided;
+        }
+    }
+    out->textures = texture_names;
+    for (size_t i = 0; i < mesh.sections.size(); ++i) {
+        AliceSection& s = out->sections[i];
+        s.material = mesh.sections[i].material_index;
+        s.first_index = mesh.sections[i].first_index;
+        s.index_count = mesh.sections[i].index_count;
+        s.flags = 0;
+    }
+    Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    for (const AliceVertex& v : out->vertices) {
+        lo.x = std::min(lo.x, v.pos.x); lo.y = std::min(lo.y, v.pos.y); lo.z = std::min(lo.z, v.pos.z);
+        hi.x = std::max(hi.x, v.pos.x); hi.y = std::max(hi.y, v.pos.y); hi.z = std::max(hi.z, v.pos.z);
+    }
+    out->bounds_min = lo;
+    out->bounds_max = hi;
+    out->file_bytes = 0;
+    out->ok = true;
+    return true;
+}
+
+bool load_alice_anim(const std::string& path, AliceAnim* out, std::string* error) {    *out = AliceAnim{};
     std::vector<uint8_t> d;
     if (!read_all(path, &d, error)) return false;
     const size_t size = d.size();

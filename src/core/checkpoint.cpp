@@ -4,9 +4,13 @@
 #include "checkpoint.h"
 
 #include <cmath>
+#include <cstring>
 
 #include "alice_outfit.h"
+#include "linker.h"
 #include "names.h"
+#include "objects.h"
+#include "props.h"
 #include "streaming.h"
 #include "world.h"
 
@@ -145,12 +149,32 @@ bool checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* p
     world.set_vec(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
     // The saved CheckpointRecord.AliceArchetypeID is AType_London (0). The
     // game's LoadCheckpoint applies it through PostLoadCheckPointChangeArcheType
-    // -> SwitchToArchetype, which writes this game info id and then calls the
-    // SwitchAliceArchetypePointer native to swap the pawn's archetype. That
-    // native is not implemented, so this id is the state the runtime keeps; the
-    // costume rule (alice_outfit.h) reads it exactly as the game passes it.
+    // -> SwitchToArchetype, which writes the game info id, sets bInLondon for
+    // the London ids and calls the SwitchAliceArchetypePointer native to swap
+    // the pawn's archetype. The native is not implemented as a VM entry point,
+    // so apply the same state here: the archetype id, the pawn flag and the
+    // London component template (SK_AliceL + AS_AliceL_Movement_MB) the
+    // AnimTree must run on.
     if (Object* game = world.get_object(world.world_info(), "Game"))
         world.set_byte(game, "AliceArcheTypeID", uint8_t(kChapter1CheckpointArchetype));
+    const bool london = alice_archetype_is_london(kChapter1CheckpointArchetype);
+    world.set_bool(pawn, "bInLondon", london);
+    world.set_byte(pawn, "ArcheTypeID", uint8_t(kChapter1CheckpointArchetype));
+    if (london) {
+        Object* london_component = world.linker().find(
+            "CHAR_ArcheTypes.Archetype_AliceLondon.AlicePawnSkeletalMeshComponent");
+        if (!london_component) {
+            if (why) *why = "London archetype component is not linked";
+            return false;
+        }
+        Property* mesh = world.prop_of(pawn, "Mesh");
+        if (!mesh || !pawn->props ||
+            (mesh->pk != PropKind::Component && mesh->pk != PropKind::Object)) {
+            if (why) *why = "the pawn has no Mesh component property";
+            return false;
+        }
+        std::memcpy(pawn->props + mesh->offset, &london_component, sizeof london_component);
+    }
     return true;
 }
 
