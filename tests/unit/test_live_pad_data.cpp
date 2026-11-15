@@ -238,13 +238,15 @@ int instant_turn_proof(int lx, int ly, int yaw) {
         if (f.frame == 1) {
             CHECK_NEAR(f.world->get_float(f.game->pawn, "MaxRunningSpeed"), 400.f, 1e-5f);
             CHECK_NEAR(f.world->get_float(f.game->pawn, "MaxWalkingSpeed"), 150.f, 1e-5f);
+            CHECK_EQ(f.world->get_byte(f.game->pawn, "CamBehaviorStyle"),1);
+            CHECK_NEAR(f.world->get_float(f.game->pawn, "AliceCameraFOV"),70.f,1e-5f);
         }
         if (f.frame < 60) return true;
         const int actual = f.world->get_rot(f.game->pawn, "Rotation").yaw;
         int delta = (actual - yaw) & 65535; if (delta > 32767) delta -= 65536;
         if (f.frame == 60) CHECK(std::abs(delta) <= 2); // original: full requested yaw in one update
         PlayerCameraPOV pov; CHECK(f.player->camera_pov(&pov));
-        if (f.frame == 60) CHECK_EQ(pov.rotation.yaw, -32768); // stationary turn keeps input/view basis
+        CHECK_EQ(pov.rotation.yaw, -32768); // stationary turn keeps input/view basis
         Vec3 pos = f.world->get_vec(f.game->pawn, "Location");
         const float distance = std::hypot(pos.x-start.x, pos.y-start.y);
         if (f.frame == 60) CHECK_NEAR(distance, 0.f, 1e-5f);

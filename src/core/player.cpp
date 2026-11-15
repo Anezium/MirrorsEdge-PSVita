@@ -308,7 +308,10 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
         // locomotion caps for live input too (original guest: run 400, walk150).
         if (world_.get_bool(pawn, "bInLondon")) {
             Object* archetype = world_.linker().find("CHAR_ArcheTypes.Archetype_AliceLondon");
-            if (archetype && archetype->props) pawn->archetype = archetype;
+            if (archetype && archetype->props) {
+                pawn->archetype = archetype;
+
+            }
             for (const char* field : {"MaxRunningSpeed", "MaxWalkingSpeed"}) {
                 const float value = get_float_on(archetype, field);
                 if (value > 0.f) set_float_on(pawn, field, value);
@@ -321,6 +324,12 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
         }
         world_.set_name(camera_, "CameraStyle", names().make("ThirdPerson"));
         world_.event(pawn, "ResetAliceCameraProperties");
+        if (world_.get_bool(pawn, "bInLondon")) {
+            // Original L1 checkpoint/profile observation (CR): style 1, HFOV70.
+            // Apply after the reset, which reinstates the spawn camera settings.
+            world_.set_byte(pawn, "CamBehaviorStyle", 1);
+            set_float_on(pawn, "AliceCameraFOV", 70.f);
+        }
         set_float_on(camera_, "DefaultFOV", get_float_on(pawn, "AliceCameraFOV"));
         sync_camera();
         // Build the initial POV before the first camera-relative PlayerMove.
