@@ -37,6 +37,10 @@ struct InstanceStats {
     int64_t native_bytes = 0;   // bytes after the terminating None tag
     int failures = 0;
 
+    // Wall time of the three instantiate passes, in microseconds. Zero unless
+    // the caller turns perf timing on for the phase (the scenario does).
+    uint64_t us_struct_defaults = 0, us_class_defaults = 0, us_objects = 0;
+
     // Per-package histograms for the host instancing report. The runtime looks
     // the slot up once per instance body, not once per tag list.
     struct PackageStats {

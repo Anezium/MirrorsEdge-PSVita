@@ -501,6 +501,10 @@ bool Instancer::ensure(Object* o, int depth) {
 }
 
 bool Instancer::build(Object* o, int depth) {
+    // Everything before the body parse: the property buffer, and the CDO and
+    // archetype chain that supplies its starting value. Scoped by hand so it
+    // stops where the body parse starts; Zone would cover that too.
+    const uint64_t t_floor = perf::on ? perf::now_us() : 0;
     Class* cls = o->cls;
     if (!cls || !cls->linked || cls->intrinsic) {
         ++st_->skipped_class;
@@ -546,6 +550,7 @@ bool Instancer::build(Object* o, int depth) {
     // parse_body's first tag-list attempt resets the buffer to the same
     // starting value; doing it here as well destroyed and deep-copied every
     // property twice per object.
+    if (perf::on) perf::add_us(perf::kInstanceFloor, perf::now_us() - t_floor);
     o->props = buf;
     if (!parse_body(o, buf, src_cls, src)) return false;
     if (is_cdo || cls->cdo == o) ++st_->cdos;
@@ -554,6 +559,7 @@ bool Instancer::build(Object* o, int depth) {
 }
 
 void Instancer::reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, const uint8_t* src) {
+    perf::Zone zone(perf::kInstanceReset);
     struct_destroy(cls, buf);
     if (src) copy_from(src_cls, cls, buf, src);
     else fill_struct_members(cls, buf);
@@ -657,6 +663,8 @@ bool instantiate_all(Linker& lk, InstanceStats* st, const std::function<void()>&
     InstanceStats local;
     InstanceStats* s = st ? st : &local;
     Instancer inst(lk, s);
+    const auto now = [] { return perf::on ? perf::now_us() : 0; };
+    uint64_t t = now();
     // ScriptStruct defaults first: they are the initial value of every
     // struct-typed property.
     for (Object* o : lk.objects()) {
@@ -665,19 +673,24 @@ bool instantiate_all(Linker& lk, InstanceStats* st, const std::function<void()>&
         if (!ss->linked || ss->synthesized) continue;
         inst.defaults_for(ss);
     }
+    s->us_struct_defaults = now() - t;
+    t = now();
     // Class default objects, including ones nothing references.
     for (Object* o : lk.objects()) {
         if (!o || o->kind != ObjKind::Class) continue;
         auto* c = static_cast<Class*>(o);
         if (c->cdo && c->cdo->kind == ObjKind::Object) inst.ensure(c->cdo, 0);
     }
+    s->us_class_defaults = now() - t;
     // Config belongs here: the CDOs exist, the level objects do not yet.
     if (after_defaults) after_defaults();
+    t = now();
     // Archetypes and level objects (each pulls in the archetype it inherits from).
     for (Object* o : lk.objects()) {
         if (!o || o->kind != ObjKind::Object) continue;
         inst.ensure(o, 0);
     }
+    s->us_objects = now() - t;
     return s->failures == 0;
 }
 

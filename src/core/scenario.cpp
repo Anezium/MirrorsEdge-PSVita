@@ -412,13 +412,32 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     InstanceStats ist;
     ConfigStats cfg_stats;
     const double t_inst = host.now_ms();
+    // The phase's own sub-timers: the perf zones are per object, so they are
+    // switched on for this phase only and the clock-read count is logged with
+    // the line so the instrumentation's own cost is visible.
+    const bool perf_was_on = perf::on;
+    const uint64_t clock_reads_before = perf::now_calls;
+    perf::on = true;
     const bool inst_ok = instantiate_all(lk, &ist, [&] {
         if (!have_config) return;
         const double t_apply = host.now_ms();
         cfg_stats = apply_config(lk, config, config);
         host.phase_done("config_apply", host.now_ms() - t_apply, host.heap());
     });
+    perf::on = perf_was_on;
     host.phase_done("instantiate", host.now_ms() - t_inst, host.heap());
+    auto us_ms = [](uint64_t us) { return double(us) / 1000.0; };
+    auto cat_ms = [](perf::Category c) { return double(perf::rows[c].us) / 1000.0; };
+    host.log(format("instantiate sub: passes struct defaults %.1f / class defaults %.1f / "
+                    "level objects %.1f ms; inside: object setup %.1f, body parse %.1f, "
+                    "tagged list %.1f, buffer reset %.1f, deep copy %.1f, struct defaults %.1f ms "
+                    "(nested perf sums, %llu clock reads)",
+                    us_ms(ist.us_struct_defaults), us_ms(ist.us_class_defaults),
+                    us_ms(ist.us_objects), cat_ms(perf::kInstanceFloor),
+                    cat_ms(perf::kInstanceBody), cat_ms(perf::kInstanceTags),
+                    cat_ms(perf::kInstanceReset), cat_ms(perf::kInstanceCopy),
+                    cat_ms(perf::kInstanceDefaults),
+                    static_cast<unsigned long long>(perf::now_calls - clock_reads_before)));
     if (!inst_ok) return stop(host, st, 1, "instantiate failed");
     st->instance_objects = ist.objects;
     st->instance_cdos = ist.cdos;
@@ -568,6 +587,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     if (opt.collision_cache_disabled) cache_file.clear();
     std::vector<uint8_t> cache_key;
+    double t_identity = 0.0;
     if (!opt.collision_cook_file.empty() || (!cache_file.empty() && host.file_exists(cache_file))) {
         CollisionIdentityCost check_cost;
         const double t_check=host.now_ms();
@@ -579,17 +599,49 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             key_ok ? "PASS" : "MISS", (unsigned long long)check_cost.package_stats,
             (unsigned long long)check_cost.bytes_read, (unsigned long long)check_cost.package_bytes_read,
             host.now_ms()-t_check));
+        t_identity = host.now_ms() - t_check;
         if (!key_ok) {
             host.log("collision cache key unavailable: " + collision_error);
             cache_file.clear();
             if (!opt.collision_cook_file.empty()) return stop(host, st, 1, collision_error);
         }
     }
+    // Where the collision phase's time goes: the card read and its hash, the
+    // LZ4 blocks, the byte-plane de-plane, the group reference fix-up, the
+    // validation/adopt passes and the identity check that runs before them. One
+    // line, no behaviour change; the next console run shows which one to attack.
+    CollisionDecodeCost decode_cost;
     if (install_level_collision(lk, collision_levels, &collision_summary, &collision_error,
-                                cache_file, cache_key, opt.collision_cook_file))
+                                cache_file, cache_key, opt.collision_cook_file, &decode_cost)) {
+        // load_cooked resets the struct, so the identity time goes in after it.
+        decode_cost.identity_us = uint64_t(std::max(0.0, t_identity) * 1000.0);
         host.log(collision_summary);
-    else
+        auto ms = [](uint64_t us) { return double(us) / 1000.0; };
+        const uint64_t cache = decode_cost.open_us + decode_cost.io_us + decode_cost.hash_us +
+                               decode_cost.alloc_us + decode_cost.decode_us +
+                               decode_cost.deplane_us + decode_cost.groups_us +
+                               decode_cost.verify_us + decode_cost.adopt_us;
+        host.log(format("collision sub: cache decode %.1f ms = open %.1f + card read %.1f "
+                        "(%.2f MB, %.2f MB/s) + hash %.1f + alloc %.1f + lz4 %.1f (%.2f MB decode) "
+                        "+ deplane %.1f (%.2f MB) + groups %.1f + verify %.1f + adopt %.1f; "
+                        "identity check %.1f ms; fallback build %.1f ms",
+                        ms(cache), ms(decode_cost.open_us), ms(decode_cost.io_us),
+                        double(decode_cost.read_bytes) / (1024.0 * 1024.0),
+                        decode_cost.io_us
+                            ? double(decode_cost.read_bytes) / 1048576.0 /
+                                  (double(decode_cost.io_us) / 1e6)
+                            : 0.0,
+                        ms(decode_cost.hash_us), ms(decode_cost.alloc_us),
+                        ms(decode_cost.decode_us),
+                        double(decode_cost.raw_bytes) / (1024.0 * 1024.0),
+                        ms(decode_cost.deplane_us),
+                        double(decode_cost.deplane_bytes) / (1024.0 * 1024.0),
+                        ms(decode_cost.groups_us), ms(decode_cost.verify_us),
+                        ms(decode_cost.adopt_us), ms(decode_cost.identity_us),
+                        ms(decode_cost.build_us)));
+    } else {
         host.log("collision: none (" + collision_error + "); pawns stay on the walking plane");
+    }
     if (!opt.collision_cook_file.empty() && !collision_error.empty())
         return stop(host, st, 1, collision_error);
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());

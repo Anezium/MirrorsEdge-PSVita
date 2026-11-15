@@ -93,7 +93,8 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
                              std::string* summary, std::string* error,
                              const std::string& cache_file = "",
                              const std::vector<uint8_t>& cache_key = {},
-                             const std::string& cook_file = "");
+                             const std::string& cook_file = "",
+                             CollisionDecodeCost* cost = nullptr);
 // Rebuilds the installed world from a larger level set (a streamed level has
 // joined). Not wired to the streaming hook until that module exists.
 bool add_level_collision(Linker& lk, const std::string& level, std::string* error);

@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <sys/stat.h>
 #include "lz_block.h"
+#include "perf.h"
 
 namespace amr {
 namespace {
@@ -62,9 +63,20 @@ void to_planes(const uint8_t* src,size_t n,size_t record,std::vector<uint8_t>& o
 }
 void from_planes(const uint8_t* src,size_t n,size_t record,uint8_t* dst) {
     const size_t count=n/record;
-    for(size_t k=0;k<record;++k) {
-        const uint8_t* s=src+k*count;
-        for(size_t i=0;i<count;++i) dst[i*record+k]=s[i];
+    // Row chunks that fit one L1 line set at a time: a whole-array pass writes
+    // every destination cache line once per byte plane (12-32 times for these
+    // records), which on the console is most of the collision phase. With the
+    // destination chunk resident the writes coalesce and each source plane is
+    // still one sequential stream.
+    const size_t rows = record ? (32*1024)/record : 0;
+    if (rows == 0) return;
+    for(size_t base=0;base<count;base+=rows) {
+        const size_t end = count < base+rows ? count : base+rows;
+        for(size_t k=0;k<record;++k) {
+            const uint8_t* s=src+k*count+base;
+            uint8_t* d=dst+base*record+k;
+            for(size_t i=base;i<end;++i, d+=record) *d=s[i-base];
+        }
     }
 }
 bool pack_bytes(const uint8_t* src,size_t n,std::vector<uint8_t>& out) {
@@ -295,7 +307,13 @@ bool CollisionGeometry::save_cooked(const std::string& path, Linker& lk,
 }
 
 bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
-                                   const std::vector<uint8_t>& key, std::string* error) {
+                                   const std::vector<uint8_t>& key, std::string* error,
+                                   CollisionDecodeCost* cost) {
+    CollisionDecodeCost local;
+    CollisionDecodeCost* c = cost ? cost : &local;
+    *c = CollisionDecodeCost{};
+    const auto us = [] { return perf::now_us(); };
+    const uint64_t t_open = us();
     auto fail=[&](const char* s) {
         clear();
         // Do not retain a rejected file's allocations before the fallback build.
@@ -325,6 +343,7 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
     const size_t records[kBlocks]={12,16,4,32,20,1};
     std::vector<uint8_t> stored_key(nk);
     CacheHash hash; hash.update(h,128); hash.update(h+136,8);
+    c->open_us = us() - t_open;
     // 64 KiB pieces, the same shape PackageFile uses for package bodies: on the
     // console a single multi-megabyte fread runs at about 3-4 MB/s, while the
     // windowed package reads sustain several times that. The hash still covers
@@ -333,10 +352,15 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
         uint8_t* out=static_cast<uint8_t*>(p);
         while(n) {
             const size_t piece=n<kReadChunk ? n : kReadChunk;
+            const uint64_t t_io = us();
             if (std::fread(out,1,piece,f.get())!=piece) return false;
+            c->io_us += us() - t_io;
+            const uint64_t t_hash = us();
             hash.update(out,piece);
+            c->hash_us += us() - t_hash;
             out+=piece;
             n-=piece;
+            c->read_bytes += piece;
         }
         return true;
     };
@@ -363,16 +387,33 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
         if(method==kMethodRaw) return read(dst,n);
         stored_block.resize(n);
         if(!read(stored_block.data(),n)) return false;
-        if(method==kMethodLz4)
-            return unpack_bytes(stored_block.data(),n,static_cast<uint8_t*>(dst),raw);
+        if(method==kMethodLz4) {
+            const uint64_t t = us();
+            const bool ok = unpack_bytes(stored_block.data(),n,static_cast<uint8_t*>(dst),raw);
+            c->decode_us += us() - t;
+            c->raw_bytes += raw;
+            return ok;
+        }
         if(raw%records[b]) return false;
         planes.resize(raw);
-        if(!unpack_bytes(stored_block.data(),n,planes.data(),raw)) return false;
+        const uint64_t t = us();
+        if(!unpack_bytes(stored_block.data(),n,planes.data(),raw)) {
+            c->decode_us += us() - t;
+            return false;
+        }
+        c->decode_us += us() - t;
+        c->raw_bytes += raw;
+        // Byte-plane to record order, in row chunks: see from_planes.
+        const uint64_t td = us();
         from_planes(planes.data(),raw,records[b],static_cast<uint8_t*>(dst));
+        c->deplane_us += us() - td;
+        c->deplane_bytes += raw;
         return true;
     };
     try {
+        const uint64_t t_alloc = us();
         vertices_.resize(nv); triangles_.resize(nt); order_.resize(nt); nodes_.resize(nn); groups_.reserve(ng);
+        c->alloc_us += us() - t_alloc;
         if (!load_block(0,vertices_.data()) || !load_block(1,triangles_.data()) ||
             !load_block(2,order_.data()) || !load_block(3,nodes_.data()))
             return fail("truncated or corrupt arrays");
@@ -387,6 +428,7 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
             if (!o) valid=false;
             return o;
         };
+        const uint64_t t_groups = us();
         for (uint32_t i=0;i<ng;++i) {
             const uint8_t* row=group_bytes.data()+size_t(i)*20;
             Group g; g.actor=ref(row); g.component=ref(row+8);
@@ -398,6 +440,7 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
             g.component_collision=g.component && g.component->cls ? g.component->cls->find_prop(names().make("CollideActors")):nullptr;
             groups_.push_back(g);
         }
+        c->groups_us += us() - t_groups;
         std::vector<uint8_t> notes(ns);
         if(!load_block(5,notes.data())) return fail("truncated or corrupt notes");
         for (size_t at=0;at<ns;) {
@@ -407,6 +450,7 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
             notes_.emplace_back(reinterpret_cast<const char*>(notes.data()+at),n); at+=n;
         }
     } catch (const std::exception&) { return fail("allocation failed"); }
+    const uint64_t t_verify = us();
     uint64_t expected=uint64_t(get32(h+128))|(uint64_t(get32(h+132))<<32);
     if (hash.digest()!=expected) return fail("payload hash mismatch");
     // Validate every reference once before queries can dereference it.
@@ -434,6 +478,8 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
             stack.push_back({f0.index+1,n.start,f0.begin,left,f0.depth+1});
         }
     }
+    c->verify_us += us() - t_verify;
+    const uint64_t t_adopt = us();
     std::memcpy(&bmin_,h+40,12); std::memcpy(&bmax_,h+52,12);
     size_t counter=64;
 #define READ_COUNTER(n) stats_.n=get32(h+counter); counter+=4;
@@ -444,6 +490,7 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
     stats_.order_bytes=order_.capacity()*4; stats_.bvh_bytes=nodes_.capacity()*sizeof(BvhNode);
     stats_.group_bytes=groups_.capacity()*sizeof(Group);
     stats_.bytes=stats_.vertex_bytes+stats_.triangle_bytes+stats_.order_bytes+stats_.bvh_bytes+stats_.group_bytes;
+    c->adopt_us += us() - t_adopt;
     if (error) error->clear();
     return true;
 }

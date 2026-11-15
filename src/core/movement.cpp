@@ -548,7 +548,8 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
                              std::string* summary, std::string* error,
                              const std::string& cache_file,
                              const std::vector<uint8_t>& cache_key,
-                             const std::string& cook_file) {
+                             const std::string& cook_file,
+                             CollisionDecodeCost* cost) {
     if (levels.empty()) {
         if (error) *error = "no level packages named";
         return false;
@@ -558,13 +559,15 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
     actor_collision_reset();
     actor_collision_bind(lk);
     const bool loaded = cook_file.empty() && !cache_file.empty() &&
-        world->geometry.load_cooked(cache_file, lk, cache_key, &err);
+        world->geometry.load_cooked(cache_file, lk, cache_key, &err, cost);
     const std::string cache_status = loaded ? "cooked " + cache_file :
         "build fallback (" + (err.empty() ? std::string("cache absent/disabled") : err) + ")";
+    const double t_build = perf::now_us() / 1000.0;
     if (!loaded && !world->geometry.build(lk, levels, &err)) {
         if (error) *error = err.empty() ? "collision build failed" : err;
         return false;
     }
+    if (cost) cost->build_us = uint64_t((perf::now_us() / 1000.0 - t_build) * 1000.0);
     if (!loaded) world->geometry.finalize();
     if (!cook_file.empty()) {
         CollisionGeometry check;

@@ -63,7 +63,9 @@ namespace perf {
     X(InstanceBody, "instance body") \
     X(InstanceTags, "instance tags") \
     X(InstanceDefaults, "struct defaults") \
-    X(InstanceCopy, "instance copy")
+    X(InstanceCopy, "instance copy") \
+    X(InstanceReset, "instance reset") \
+    X(InstanceFloor, "instance floor")
 
 enum Category : int {
 #define AMR_PERF_ENUM(name, text) k##name,

@@ -88,6 +88,26 @@ struct CollisionStats {
     size_t group_bytes = 0;
 };
 
+// Where the cooked container's load time goes. A console run prints one line per
+// phase; the fields are wall time inside that section of load_cooked, so `read`
+// includes the container hash it computes on the way in.
+struct CollisionDecodeCost {
+    uint64_t open_us = 0;       // fopen, header, version and length checks
+    uint64_t io_us = 0;         // card reads of the key, block table and stored blocks
+    uint64_t hash_us = 0;       // the container hash, computed on the way in
+    uint64_t alloc_us = 0;      // the four final arrays' allocation
+    uint64_t decode_us = 0;     // LZ4 block decode into the scratch image
+    uint64_t deplane_us = 0;    // byte-plane image to record order
+    uint64_t groups_us = 0;     // group rows: object reference fix-up
+    uint64_t verify_us = 0;     // payload hash, triangle/order/BVH validation
+    uint64_t adopt_us = 0;      // bounds, stats and the BVH's metadata
+    uint64_t identity_us = 0;   // the key/identity check that runs before the decode
+    uint64_t build_us = 0;      // the package build, when the cache misses
+    uint64_t read_bytes = 0;    // stored bytes read from the card
+    uint64_t raw_bytes = 0;     // decoded bytes
+    uint64_t deplane_bytes = 0; // bytes written through the de-plane scratch
+};
+
 class CollisionGeometry {
 public:
     CollisionGeometry();
@@ -107,7 +127,7 @@ public:
     bool save_cooked(const std::string& path, Linker& lk, const std::vector<uint8_t>& key,
                      std::string* error) const;
     bool load_cooked(const std::string& path, Linker& lk, const std::vector<uint8_t>& key,
-                     std::string* error);
+                     std::string* error, CollisionDecodeCost* cost = nullptr);
     // Compares all array bytes and every relocated group/metadata field.
     bool byte_identical(const CollisionGeometry& other, std::string* error) const;
 
