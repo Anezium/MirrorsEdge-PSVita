@@ -41,6 +41,8 @@ int main(int argc, char** argv) {
     if (argc<3) { std::fprintf(stderr,"usage: amr_pipeline_proof DATA 0|1 [ticks] [paced|fast]\n"); return 2; }
     std::string data=argv[1];
     GameAppOptions opt;
+    opt.skin_neon=argc>5 && std::string(argv[5])=="neon";
+    opt.skin_stress=argc>6 ? std::atoi(argv[6]) : 0;
     opt.pipeline=std::string(argv[2])=="1";
     opt.autopilot=true; opt.pace_autopilot=argc>4 && std::string(argv[4])=="paced";
     opt.autoexit=true;

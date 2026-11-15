@@ -162,6 +162,7 @@ struct AliceState {
     std::vector<Mat4> palette;
     std::vector<AliceDrawVertex> fallback_vertices;
     SkinWorkers skin_workers;
+    std::vector<std::vector<AliceDrawVertex>> stress_vertices;
     std::vector<BoneXform> body_pose;
     std::vector<OutfitState> outfits;
     SkelMesh render_skel; // immutable copy: outlives scenario/AnimTree teardown
@@ -242,6 +243,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // load waits for the world (see the `begin` hook).
     const unsigned skin_lanes = options.skin_lanes > 0 ? unsigned(options.skin_lanes)
         : options.pipeline ? 2u : unsigned(AMR_SKIN_WORKERS);
+    set_skin_impl(options.skin_neon ? SkinImpl::Neon : SkinImpl::Scalar);
+    log_line(log, "game skin_impl %s", options.skin_neon ? "neon" : "scalar");
     AliceState alice(skin_lanes);
     NpcState npcs;
     log_line(log, "game skin: %u participants (main included), synchronous",
@@ -904,6 +907,23 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 double wait = double(now_us()-render_start)/1000.;
                 const auto skin_start = now_us();
                 for (size_t i=0; i<s.jobs.size(); ++i) s.jobs[i].dst = renderer.npc_vertices(s.rows[i]);
+                // Synthetic compute only: immutable NPC mesh, disjoint cached
+                // destinations, same dispatch/barrier, no actor or draw added.
+                const size_t real_jobs=s.jobs.size();
+                const int copies=std::max(0,std::min(32,options.skin_stress));
+                if(copies && !npcs.meshes.empty()) {
+                    const auto& mesh=npcs.meshes.front();
+                    alice.stress_vertices.resize(size_t(copies));
+                    for(auto& vertices:alice.stress_vertices) {
+                        vertices.resize(mesh.vertices.size());
+                        NpcSkinJob job; job.mesh=&mesh; job.world=alice_actor_matrix({0,0,0},0);
+                        job.dst=vertices.data(); job.write_normals=options.skin_normals;
+                        if(!npcs.anims.empty()) { job.clip=&npcs.anims.front(); job.time=float(s.frame)/30.f; }
+                        s.jobs.push_back(job);
+                    }
+                    if(s.frame==1) log_line(log,"skin stress: %d copies, %u extra vertices, cached output, not drawn",
+                        copies,unsigned(mesh.vertices.size()*copies));
+                }
                 bool dispatched = false;
                 if (s.body) {
                     auto dst = renderer.character_vertices();
@@ -929,7 +949,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 }
                 if (!dispatched && !s.jobs.empty()) alice.skin_workers.skin_npcs(s.jobs);
                 renderer.set_npc_visible(s.visible);
-                const int skinned = int(s.jobs.size());
+                const int skinned = int(real_jobs);
                 if (!npcs.instances.empty()) {
                     if (skinned) ++out->npc_draw_frames;
                     ++npcs.stat_frames; npcs.stat_skinned += skinned; npcs.stat_culled += s.culled;
@@ -939,9 +959,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     if (skinned<16) ++npcs.hist_skinned[skinned];
                     if (s.culled<16) ++npcs.hist_culled[s.culled];
                 }
-                for (const auto& job : s.jobs) {
+                for (size_t i=0;i<s.jobs.size();++i) {
+                    const auto& job=s.jobs[i];
                     skin_row_vertices += double(job.mesh->vertices.size());
-                    if (job.write_normals) ++npcs.normal_frames;
+                    if (i<real_jobs && job.write_normals) ++npcs.normal_frames;
                 }
                 if (s.body) {
                     skin_body_vertices += double(renderer.character_vertex_capacity());

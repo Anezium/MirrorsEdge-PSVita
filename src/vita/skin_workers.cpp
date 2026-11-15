@@ -178,7 +178,12 @@ struct SkinWorkers::Impl {
         const AliceMesh* body = body_normals ? body_mesh : nullptr;
         const bool normals = body && write_normals && !body_normal_rot.empty();
         const size_t bones = body_normal_rot.size() / 9;
-        for (size_t i = begin; i < std::min(end, body_count); ++i) {
+        const bool neon = skin_impl()==SkinImpl::Neon && body_mesh &&
+            body_mesh->skin_stream.size()==body_count;
+        if (neon && begin<std::min(end,body_count))
+            alice_skin_neon_range(*body_mesh,palette,body_normal_rot,dst,begin,
+                std::min(end,body_count),write_normals,&world);
+        for (size_t i = begin; !neon && i < std::min(end, body_count); ++i) {
             const SkelVertex& v = mesh->vertices[i];
             // Keep the two transforms separate: precombining matrices changes rounding.
             const Vec3 p = mat4_point(world, alice_skin_position(v, palette));

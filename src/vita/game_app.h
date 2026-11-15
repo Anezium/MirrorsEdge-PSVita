@@ -59,6 +59,8 @@ struct GameAppOptions {
     // 0 keeps the default: 3 lanes, or 2 under `pipeline 1` so the render
     // thread, two lanes and the game thread fit the three user cores.
     int skin_lanes = 0;
+    bool skin_neon = false;
+    int skin_stress = 0; // pipeline-only render benchmark: extra NPC copies, never drawn
     bool pad_record = false; // explicit per-frame transcript at ux0:data/amr/pad.txt
     // 0 = ScenarioOptions::ticks; otherwise cap the frame count (the Vita3K
     // functional check uses the run file's ticks).
