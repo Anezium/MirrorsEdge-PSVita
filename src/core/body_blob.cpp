@@ -5,7 +5,6 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "cache_hash.h"
 #include "collision_revision.h"
 #include "lz_block.h"
 #include "perf.h"
@@ -53,6 +52,27 @@ void note_miss(const std::string& name, const std::string& why) {
     g_blob.misses += name + "(" + why + ")";
 }
 
+// Slicing-by-8 tables: the same CRC-32 as zlib, about three times the byte-at-
+// a-time loop on the A9 and no pass over the payload beyond the one the decode
+// already makes.
+uint32_t g_crc_table[8][256];
+bool g_crc_ready = false;
+
+void init_crc() {
+    if (g_crc_ready) return;
+    g_crc_ready = true;
+    for (uint32_t i = 0; i < 256; ++i) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        g_crc_table[0][i] = c;
+    }
+    for (int t = 1; t < 8; ++t)
+        for (uint32_t i = 0; i < 256; ++i) {
+            const uint32_t prev = g_crc_table[t - 1][i];
+            g_crc_table[t][i] = g_crc_table[0][prev & 0xFF] ^ (prev >> 8);
+        }
+}
+
 // Varint (LEB128) over the index stream.
 bool read_varint(const std::vector<uint8_t>& raw, size_t* at, uint64_t* out) {
     uint64_t value = 0;
@@ -69,6 +89,26 @@ bool read_varint(const std::vector<uint8_t>& raw, size_t* at, uint64_t* out) {
 }
 
 }  // namespace
+
+uint32_t body_blob_crc32(const void* data, size_t n, uint32_t seed) {
+    init_crc();
+    const uint8_t* p = static_cast<const uint8_t*>(data);
+    uint32_t crc = ~seed;
+    while (n >= 8) {
+        const uint32_t one = crc ^ (uint32_t(p[0]) | uint32_t(p[1]) << 8 |
+                                    uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24);
+        const uint32_t two = uint32_t(p[4]) | uint32_t(p[5]) << 8 | uint32_t(p[6]) << 16 |
+                             uint32_t(p[7]) << 24;
+        crc = g_crc_table[7][one & 0xFF] ^ g_crc_table[6][(one >> 8) & 0xFF] ^
+              g_crc_table[5][(one >> 16) & 0xFF] ^ g_crc_table[4][one >> 24] ^
+              g_crc_table[3][two & 0xFF] ^ g_crc_table[2][(two >> 8) & 0xFF] ^
+              g_crc_table[1][(two >> 16) & 0xFF] ^ g_crc_table[0][two >> 24];
+        p += 8;
+        n -= 8;
+    }
+    while (n--) crc = g_crc_table[0][(crc ^ *p++) & 0xFF] ^ (crc >> 8);
+    return ~crc;
+}
 
 BodyBlobCounters body_blob_counters() { return g_blob; }
 
@@ -185,9 +225,7 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
     blob->block_count_ = block_count;
     blob->header_bytes_ = header_bytes;
     blob->source_size_ = source_size;
-    std::memcpy(blob->source_sha256_, head + kOffSourceSha, 32);
-    for (int s = 0; s < kBlobSections; ++s)
-        std::memcpy(blob->section_sha256_[s], head + kOffSectionSha + size_t(s) * 32, 32);
+    blob->source_crc_ = get32(head + kOffSourceCrc);
     blob->file_ = std::move(file);
     // The block table: one descriptor per 64 KiB raw block, in file order.
     std::vector<uint8_t> table(size_t(block_count) * kBlockDesc);
@@ -199,12 +237,22 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
         Block blk;
         blk.raw = get32(table.data() + size_t(b) * kBlockDesc);
         blk.stored = get32(table.data() + size_t(b) * kBlockDesc + 4);
+        blk.crc = get32(table.data() + size_t(b) * kBlockDesc + 8);
         if (blk.raw == 0 || blk.raw > kBlobBlockBytes || blk.stored == 0 || blk.stored > blk.raw)
             return fail("block table");
         stored_total += blk.stored;
         blob->blocks_[b] = blk;
     }
     if (uint64_t(header_bytes) + stored_total != file_bytes) return fail("block total");
+    // The header CRC covers the identity fields and the block table, so a card
+    // error in either is caught before a section is decoded.
+    {
+        std::vector<uint8_t> header(head, head + kHeaderBase);
+        header.insert(header.end(), table.begin(), table.end());
+        const uint32_t want = get32(head + kOffHeaderCrc);
+        for (size_t i = 0; i < 4; ++i) header[kOffHeaderCrc + i] = 0;
+        if (body_blob_crc32(header.data(), header.size()) != want) return fail("header crc");
+    }
     // Sections: contiguous blocks, one stored run each, raw sums exact.
     uint32_t expect_block = 0;
     uint32_t expect_off = header_bytes;
@@ -250,21 +298,22 @@ bool BodyBlob::decode_section(int index) {
     const uint64_t t_read = perf::now_us();
     if (!file_->read(uint64_t(sec.payload_off), stored.data(), stored.size())) return false;
     g_blob.read_us[index] += perf::now_us() - t_read;
-    // The section's stored bytes are verified before any of them is decoded, so
-    // a damaged file never serves a byte to a parser.
-    {
-        Sha256 sha;
-        sha.update(stored.data(), stored.size());
-        if (std::memcmp(sha.digest().data(), section_sha256_[index], 32) != 0) return false;
-    }
     const uint64_t t_decode = perf::now_us();
     sec.data.resize(sec.raw_len);
     size_t at = 0;
     uint32_t raw_off = 0;
     for (uint32_t b = 0; b < sec.nblocks; ++b) {
         const Block& blk = blocks_[sec.first_block + b];
-        if (!lz4_block_decode(stored.data() + at, blk.stored, sec.data.data() + raw_off, blk.raw))
+        // Each block is checked as it is decoded, so a damaged file never
+        // serves a byte to a parser and no second pass over the payload is
+        // needed. `stored == raw` is a block LZ4 could not shrink.
+        if (body_blob_crc32(stored.data() + at, blk.stored) != blk.crc) return false;
+        if (blk.stored == blk.raw) {
+            std::memcpy(sec.data.data() + raw_off, stored.data() + at, blk.raw);
+        } else if (!lz4_block_decode(stored.data() + at, blk.stored, sec.data.data() + raw_off,
+                                     blk.raw)) {
             return false;
+        }
         at += blk.stored;
         raw_off += blk.raw;
     }

@@ -31,19 +31,21 @@ namespace amr {
 class PackageFile;
 
 constexpr uint32_t kBlobMagic = 0x31424d41u;  // "AMB1" little-endian
-constexpr uint32_t kBlobVersion = 1;
+constexpr uint32_t kBlobVersion = 2;
 constexpr int kBlobSections = 3;
 constexpr uint32_t kBlobBlockBytes = 64 * 1024;
 
 // Header layout, little-endian. The cook writes it and the reader checks it, so
-// the offsets live in one place:
+// the offsets live in one place. Integrity is two CRCs, not a hash pass: one
+// over the header (which carries the identity), one per stored block, verified
+// as the block is decoded:
 //
 //   +0    "AMB1", u32 version, 64 core revision (hex), 64 pack id (hex)
 //   +136  u32 export_count, u32 index bytes, u32 section count, u32 block count
-//   +152  u32 header bytes, u32 file bytes, u64 source bytes, 32 source SHA256
-//   +200  3 x 32 section SHA256 (of the stored bytes)
-//   +296  3 x { u32 raw_len, u32 nblocks, u32 ncomp, u32 first_block, u32 off }
-//         u32 block table: { u32 raw, u32 stored }, one per 64 KiB raw block
+//   +152  u32 header bytes, u32 file bytes, u64 source bytes, u32 source CRC
+//   +172  u32 header CRC (over this header with the CRC field zeroed)
+//   +176  3 x { u32 raw_len, u32 nblocks, u32 ncomp, u32 first_block, u32 off }
+//         block table: { u32 raw, u32 stored, u32 CRC }, one per 64 KiB block
 //         the stored block bytes, sections and blocks in file order
 namespace blobfmt {
 constexpr size_t kOffMagic = 0;
@@ -57,11 +59,11 @@ constexpr size_t kOffBlockCount = 148;
 constexpr size_t kOffHeaderBytes = 152;
 constexpr size_t kOffFileBytes = 156;
 constexpr size_t kOffSourceSize = 160;
-constexpr size_t kOffSourceSha = 168;   // 32 bytes
-constexpr size_t kOffSectionSha = 200;  // 3 x 32 bytes
-constexpr size_t kOffSections = 296;
+constexpr size_t kOffSourceCrc = 168;
+constexpr size_t kOffHeaderCrc = 172;
+constexpr size_t kOffSections = 176;
 constexpr size_t kSectionDesc = 20;     // raw_len, nblocks, ncomp, first_block, payload_off
-constexpr size_t kBlockDesc = 8;        // raw, stored (equal means stored raw)
+constexpr size_t kBlockDesc = 12;       // raw, stored (equal means stored raw), CRC
 constexpr size_t kHeaderBase = kOffSections + size_t(kBlobSections) * kSectionDesc;
 }  // namespace blobfmt
 
@@ -85,8 +87,12 @@ struct BodyBlobCounters {
 BodyBlobCounters body_blob_counters();
 BodyBlobCounters body_blob_delta(const BodyBlobCounters& before);
 const char* body_blob_section_name(int index);  // "tables", "fields", "prefixes"
-// The compiled core revision the blob identity is checked against (32 hex).
+// The compiled core revision the blob identity is checked against (64 hex).
 const char* body_blob_revision();
+// CRC-32 (the zlib polynomial, same bytes as Python's zlib.crc32): the cook's
+// source identity and the per-block payload check. A table loop at C speed on
+// both targets, where a SHA256 pass costs the A9 ~0.15 s per startup.
+uint32_t body_blob_crc32(const void* data, size_t n, uint32_t seed = 0);
 // One line: which path the load took (blob or package file) and why.
 std::string body_blob_path_line();
 
@@ -144,7 +150,8 @@ private:
     };
     struct Block {
         uint32_t raw = 0;
-        uint32_t stored = 0;
+        uint32_t stored = 0;  // equal to raw when the block is stored whole
+        uint32_t crc = 0;     // CRC-32 of the stored bytes
     };
     struct Entry {
         uint32_t section = 0;  // 0 = no entry, 1 = whole body, 2 = prefix
@@ -164,8 +171,7 @@ private:
     uint32_t block_count_ = 0;
     uint32_t header_bytes_ = 0;
     uint64_t source_size_ = 0;
-    uint8_t source_sha256_[32] = {};
-    uint8_t section_sha256_[kBlobSections][32] = {};
+    uint32_t source_crc_ = 0;
     Section sections_[kBlobSections];
     std::vector<Block> blocks_;
     std::vector<Entry> entries_;

@@ -51,12 +51,14 @@ struct Encoded {
     std::vector<uint8_t> stored;
     std::vector<uint32_t> raw_sizes;
     std::vector<uint32_t> stored_sizes;
+    std::vector<uint32_t> crcs;
 };
 
 bool encode_section(const std::vector<uint8_t>& raw, Encoded* out, std::string* error) {
     out->stored.clear();
     out->raw_sizes.clear();
     out->stored_sizes.clear();
+    out->crcs.clear();
     out->stored.reserve(raw.size());
     std::vector<uint8_t> packed;
     for (size_t at = 0; at < raw.size(); at += kBlobBlockBytes) {
@@ -73,7 +75,32 @@ bool encode_section(const std::vector<uint8_t>& raw, Encoded* out, std::string* 
         }
         out->raw_sizes.push_back(uint32_t(n));
         out->stored_sizes.push_back(uint32_t(smaller ? packed.size() : n));
+        out->crcs.push_back(body_blob_crc32(smaller ? packed.data() : raw.data() + at,
+                                           smaller ? packed.size() : n));
     }
+    return true;
+}
+
+// Size and CRC-32 of a whole file: the source identity the stage tool checks.
+bool crc32_file(const std::string& path, uint64_t* size, uint32_t* crc) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::vector<uint8_t> chunk(1 << 16);
+    uint64_t total = 0;
+    uint32_t value = 0;
+    for (;;) {
+        const size_t got = std::fread(chunk.data(), 1, chunk.size(), f);
+        if (got) {
+            value = body_blob_crc32(chunk.data(), got, value);
+            total += got;
+        }
+        if (got < chunk.size()) break;
+    }
+    const bool bad = std::ferror(f) != 0;
+    std::fclose(f);
+    if (bad) return false;
+    if (size) *size = total;
+    if (crc) *crc = value;
     return true;
 }
 
@@ -169,11 +196,12 @@ bool body_cook_package(const std::string& upk_path, const std::string& pack_id,
     const uint64_t file_bytes = uint64_t(header_bytes) + stored_total;
     if (file_bytes > 0x7FFFFFFFull) return fail("file exceeds the 32-bit budget");
 
-    // Source identity: the exact .upk bytes this blob was cooked from, so the
-    // stage tool can refuse a stale draft with one hash of the package.
+    // Source identity: a CRC-32 of the exact .upk bytes this blob was cooked
+    // from, so the stage tool can refuse a stale draft with one C-speed pass
+    // over the package (the same primitive as the per-block check).
     uint64_t source_bytes = 0;
-    Sha256Digest source_hash{};
-    if (!sha256_file(upk_path, &source_bytes, &source_hash)) return fail("hash source");
+    uint32_t source_crc = 0;
+    if (!crc32_file(upk_path, &source_bytes, &source_crc)) return fail("hash source");
     if (source_bytes != pkg->file_size()) return fail("source size changed");
 
     std::vector<uint8_t> file;
@@ -189,13 +217,7 @@ bool body_cook_package(const std::string& upk_path, const std::string& pack_id,
     write32(file.data() + kOffHeaderBytes, header_bytes);
     write32(file.data() + kOffFileBytes, uint32_t(file_bytes));
     write64(file.data() + kOffSourceSize, source_bytes);
-    std::memcpy(file.data() + kOffSourceSha, source_hash.data(), 32);
-    for (int s = 0; s < kBlobSections; ++s) {
-        Sha256 sha;
-        sha.update(enc[s].stored.data(), enc[s].stored.size());
-        const Sha256Digest digest = sha.digest();
-        std::memcpy(file.data() + kOffSectionSha + size_t(s) * 32, digest.data(), 32);
-    }
+    write32(file.data() + kOffSourceCrc, source_crc);
     // Sections in file order: contiguous blocks, stored bytes back to back.
     uint32_t first = 0;
     uint32_t off = header_bytes;
@@ -215,8 +237,13 @@ bool body_cook_package(const std::string& upk_path, const std::string& pack_id,
         for (size_t b = 0; b < enc[s].stored_sizes.size(); ++b) {
             put32(table, enc[s].raw_sizes[b]);
             put32(table, enc[s].stored_sizes[b]);
+            put32(table, enc[s].crcs[b]);
         }
     put_bytes(file, table.data(), table.size());
+    // The header CRC covers the identity fields and the block table; it is
+    // written last, over the header with its own field zeroed.
+    write32(file.data() + kOffHeaderCrc,
+            body_blob_crc32(file.data(), size_t(header_bytes)));
     for (int s = 0; s < kBlobSections; ++s) put_bytes(file, enc[s].stored.data(), enc[s].stored.size());
 
     Sha256 whole;

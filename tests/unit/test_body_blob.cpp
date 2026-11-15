@@ -357,3 +357,17 @@ TEST(body_blob_cook_rejects_a_bad_pack_id) {
                              &info, &err));
     CHECK(err.find("64 lowercase hex") != std::string::npos);
 }
+
+TEST(body_blob_crc32_matches_the_stage_tool) {
+    // Python's zlib.crc32 is what tools/body_blob_format.py uses to check the
+    // same identity and block bytes, so the two must agree exactly.
+    CHECK_EQ(body_blob_crc32("123456789", 9), uint32_t(0xCBF43926u));
+    CHECK_EQ(body_blob_crc32("", 0), uint32_t(0u));
+    const char data[] = "The quick brown fox jumps over the lazy dog";
+    // crc32 over a 43-byte string, computed with zlib.crc32 in Python.
+    CHECK_EQ(body_blob_crc32(data, sizeof data - 1), uint32_t(0x414FA339u));
+    // Chained calls (the cook hashes a file in 64 KiB pieces) equal one call.
+    const uint32_t whole = body_blob_crc32(data, sizeof data - 1);
+    const uint32_t part = body_blob_crc32(data + 10, sizeof data - 1 - 10, body_blob_crc32(data, 10));
+    CHECK_EQ(part, whole);
+}
