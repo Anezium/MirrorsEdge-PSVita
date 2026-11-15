@@ -1,5 +1,6 @@
 // Texture unit tests: synthetic Xenos-tiled buffers, endian swaps, DXT block
 // decoding and the offline container round-trip. No game data is read.
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -7,6 +8,7 @@
 
 #include "core/texture.h"
 #include "test.h"
+#include <unistd.h>
 
 using namespace amr;
 
@@ -270,4 +272,45 @@ TEST(texture_lzx_rejects_truncated_input) {
     const uint8_t byte = 0;
     CHECK(!lzx_decompress(&byte, 1, 16, &out, &err));
     CHECK(!decompress_bulk_chunk(&byte, 1, 16, &out, &err));
+}
+
+TEST(texture_rgba16f_preserves_hdr_and_rejects_nonfinite) {
+    TextureData tex;tex.name="hdr";tex.format=TextureFormat::RGBA16F;tex.width=tex.height=1;
+    TextureMip mip;mip.width=mip.height=1;
+    // IEEE half values: 0, 0.5, 16, 1, little endian; no gamma conversion.
+    mip.data={0,0,0,0x38,0,0x4c,0,0x3c};tex.mips.push_back(mip);
+    char path[]="/tmp/amr-hdr-vtex-XXXXXX";int fd=mkstemp(path);CHECK(fd>=0);if(fd<0)return;close(fd);
+    std::string error;CHECK(write_vita_texture(tex,path,&error));TextureData decoded;
+    CHECK(read_vita_texture(path,&decoded,&error));unlink(path);
+    CHECK(decoded.format==TextureFormat::RGBA16F);CHECK(!decoded.srgb);
+    std::vector<float> values;CHECK(decode_texture_mip_float(decoded.mips[0],decoded.format,&values,&error));
+    CHECK_EQ(values.size(),4u);CHECK_NEAR(values[0],0,0);CHECK_NEAR(values[1],.5,0);
+    CHECK_NEAR(values[2],16,0);CHECK_NEAR(values[3],1,0);
+    auto bad=mip;bad.data.resize(7);CHECK(!decode_texture_mip_float(bad,tex.format,&values,&error));
+    bad=mip;bad.data[1]=0x7c;CHECK(!decode_texture_mip_float(bad,tex.format,&values,&error));
+}
+
+TEST(texture_rgb9e5_reference_bits_hdr_range_and_rounding) {
+    // EXT_texture_shared_exponent: decoded R,G,B = mantissa * 2^(E-24).
+    CHECK_EQ(encode_rgb9e5(0,0,0),0u);
+    CHECK_EQ(encode_rgb9e5(1,.5f,.25f),(16u<<27)|(64u<<18)|(128u<<9)|256u);
+    CHECK_EQ(encode_rgb9e5(65408,65408,65408),0xffffffffu);
+    float rgb[3];decode_rgb9e5(encode_rgb9e5(1.999f,1,.5f),rgb);
+    CHECK_NEAR(rgb[0],2,0);CHECK_NEAR(rgb[1],1,0);CHECK_NEAR(rgb[2],.5,0);
+    decode_rgb9e5(1,rgb);CHECK_NEAR(rgb[0],std::ldexp(1.0,-24),0);
+    for(float peak: {0.00001f,.001f,.1f,1.0f,13.730959f,100.0f,65408.0f}) {
+        float input[3]={peak,peak*.2f,peak*.01f};uint32_t word=encode_rgb9e5(input[0],input[1],input[2]);decode_rgb9e5(word,rgb);
+        const float half_step=std::ldexp(.5f,int(word>>27)-24);
+        for(int k=0;k<3;++k)CHECK_NEAR(rgb[k],input[k],half_step+peak*1e-7);
+    }
+    TextureData tex;tex.name="shared";tex.format=TextureFormat::RGB9E5;tex.width=tex.height=1;
+    TextureMip mip;mip.width=mip.height=1;uint32_t word=encode_rgb9e5(16,1,.5f);
+    for(int k=0;k<4;++k)mip.data.push_back(uint8_t(word>>(k*8)));tex.mips.push_back(mip);
+    char path[]="/tmp/amr-rgb9e5-vtex-XXXXXX";int fd=mkstemp(path);CHECK(fd>=0);if(fd<0)return;close(fd);
+    std::string error;CHECK(write_vita_texture(tex,path,&error));TextureData decoded;
+    CHECK(read_vita_texture(path,&decoded,&error));unlink(path);
+    CHECK(decoded.format==TextureFormat::RGB9E5);std::vector<float> values;
+    CHECK(decode_texture_mip_float(decoded.mips[0],decoded.format,&values,&error));
+    CHECK_NEAR(values[0],16,0);CHECK_NEAR(values[1],1,0);CHECK_NEAR(values[2],.5,0);CHECK_NEAR(values[3],1,0);
+    auto short_mip=mip;short_mip.data.resize(3);CHECK(!decode_texture_mip_float(short_mip,tex.format,&values,&error));
 }

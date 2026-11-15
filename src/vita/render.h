@@ -202,10 +202,7 @@ private:
     const SceGxmProgramParameter* lm_texture_param_ = nullptr;
     unsigned int texture_unit_ = 0;
     unsigned int lm_texture_unit_ = 1;
-    unsigned int dir_texture_unit_ = 2;
 
-    MemBlock light_scale_mem_;
-    void* light_scale_base_ = nullptr;
     MemBlock vertex_mem_;
     MemBlock index_mem_;
     void* vertex_base_ = nullptr;
@@ -219,7 +216,6 @@ private:
     std::vector<SceneDraw> scene_draws_;
     std::vector<SceneMaterial> scene_materials_;
     std::vector<SceneLightmap> scene_lightmaps_;
-    std::vector<int> directional_texture_;
     std::vector<int> lightmap_texture_;  // lightmap -> texture slot, -1 none
     std::vector<float> draw_centroid_;   // 3 floats per draw, for blending order
     SceGxmTexture white_texture_{};

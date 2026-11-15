@@ -87,15 +87,16 @@ arena one at a time and the `TextureData` is released.
 `shaders/tex_v.cg` (vertex) and `shaders/tex_f.cg` (fragment) are the unlit
 pass, used by the clear quad, the debug overlay and Alice. `shaders/tex_lit_v.cg`
 and `tex_lit_f.cg` are the level pass: the vertex program takes `aPosition`
-(F32x3), `aTexcoord` (F16x2), `aLightmap` (F16x2, the baked atlas UV) and a
-`wvp` F32x4x4, and writes the two UV sets. The fragment program samples the
-diffuse texture and both cooked lightmap coefficient atlases (`texLm` and
-`texDir`) bilinearly at the baked UV2. Both cooked scale vectors arrive through a second float32 vertex stream;
-the flat tangent-normal RNM basis has squared weights 1/3 each. Xbox PWL
-transfer is explicit in the lit fragment; the surface remains GAMMA_NONE.
-The earlier 2x exposure and 0.12 shadow floor are removed. Neutral white
-coefficient textures serve unbound draws. See [LIGHTING.md](LIGHTING.md) for
-sources, extra cost and unimplemented BSP/SH/normal-map/final post-process work.
+(F32x3), `aTexcoord` (F16x2), `aLightmap` (F32x2) and `wvp` F32x4x4.
+Upload repacks the irradiance UV into offsets 16/20 of the same 24-byte stream;
+the unused packed normal is replaced. No scale stream remains. The fragment
+samples diffuse and a pre-baked linear RGB9E5 irradiance atlas bilinearly,
+multiplies and applies the existing Xbox PWL transfer. The surface remains
+GAMMA_NONE. Neutral white irradiance serves unbound draws. The converter's
+`--bake-irradiance` mode is required by this device pipeline; deploy the VSC,
+its generated texture folder and both lit GXPs with the executable. See
+[LIGHTING.md](LIGHTING.md) for the equation, chart isolation, measured pixel
+error, memory cost and remaining BSP/SH/material-normal/tone limitations.
 `tex_vc_v.cg` is the optional vertex-colour
 variant; the converted level has no colour stream, so it is registered but not
 drawn.
@@ -111,8 +112,8 @@ discard:
 
     render: shader tex_v      360 B, discard no
     render: shader tex_f      428 B, discard yes
-    render: shader tex_lit_v  396 B, discard no
-    render: shader tex_lit_f  520 B, discard yes
+    render: shader tex_lit_v  380 B, discard no
+    render: shader tex_lit_f  960 B, discard yes
     render: shader tex_vc_v   384 B, discard no
 
 The fragment programs are patched into blend variants at start-up: blending
@@ -140,9 +141,12 @@ Morton/Z-order 4x4 blocks (the same layout Vita3K's
 512x128 and the round trip. Linear GXM layout has no twiddle pass and accepts
 the 1024x512/512x128 sizes; swizzled layout requires power-of-two dimensions,
 which every stored level satisfies. Min/mag filters are linear, mip filter
-disabled, U/V address mode repeat. The level's 60 used textures are 4,530,176 B
-of base levels (43 DXT1, 13 DXT5, plus the four lightmap pages). The 56 old
-diffuse textures were 4,202,496 B; the four lightmap pages add 327,680 B.
+disabled, U/V address mode repeat. The irradiance scene references 57 textures:
+56 unchanged diffuse pages (4,202,496 B) plus one 2048x1024 RGB9E5 atlas
+(8,388,608 B), 12,591,104 B total. The native SE5M9M9M9_BGR format uses linear
+layout and hardware decode before bilinear filtering. No shader decode is
+needed. The old four coefficient DXT1 pages were 327,680 B; the removed scale
+stream was 2,551,632 B. See LIGHTING.md for allocation-rounded memory deltas.
 
 This swizzled DXT path has not been run on the console yet (another agent holds
 it); Vita3K renders the swizzled uploads, but the hardware check is the next

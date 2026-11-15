@@ -28,6 +28,7 @@
 #include "core/mesh.h"
 #include "vita/lightmap_math.h"
 #include "vita/scene_batch.h"
+#include "host/irradiance_bake.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/scene_binding.h"
@@ -55,6 +56,9 @@ struct Options {
     int height = 360;
     bool obj = true;
     bool render = true;
+    bool bake_irradiance = false;
+    int irradiance_samples = 2;
+    std::string irradiance_textures;
     bool lighting_reference = false; // integrated BN, before cost optimization
     bool lighting_reference_batch = false; // isolate batching error
     bool lighting_before = false; // reproduce the pre-BN Vita shader, not old preview shading
@@ -210,6 +214,7 @@ struct SceneLightmap {
     float uv_scale[2] = {1, 1};
     float uv_bias[2] = {0, 0};
     bool directional = false;
+    bool irradiance = false;
 };
 
 struct SceneDraw {
@@ -253,6 +258,7 @@ struct Scene {
     Vec3 bmin{1e30f, 1e30f, 1e30f};
     Vec3 bmax{-1e30f, -1e30f, -1e30f};
     size_t bytes = 0;
+    bool irradiance = false;
 };
 
 struct Stats {
@@ -703,7 +709,7 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
         put_f32le(&lightmap_data, lm.uv_scale[1]);
         put_f32le(&lightmap_data, lm.uv_bias[0]);
         put_f32le(&lightmap_data, lm.uv_bias[1]);
-        put_u32le(&lightmap_data, lm.directional ? 1u : 0u);
+        put_u32le(&lightmap_data, (lm.directional ? 1u : 0u) | (lm.irradiance ? 2u : 0u));
         put_u32le(&lightmap_data, name_off);
     }
     std::vector<uint8_t> texture_data;
@@ -743,7 +749,7 @@ bool write_scene_file(Scene* scene, const std::string& path, std::string* error)
     file.push_back('1');
     put_u16le(&file, 3);       // version
     put_u16le(&file, uint16_t(header_size));
-    put_u32le(&file, 1u | 2u | 4u);  // 16-bit local indices, Z up, baked transforms
+    put_u32le(&file, 1u | 2u | 4u | (scene->irradiance ? 8u : 0u));  // 16-bit local indices, Z up, baked transforms
     put_u32le(&file, uint32_t(scene->vertices.size()));
     put_u32le(&file, uint32_t(scene->indices.size()));
     put_u32le(&file, uint32_t(scene->draws.size()));
@@ -1041,6 +1047,7 @@ struct Image {
     int h = 0;
     bool srgb = false;
     std::vector<uint8_t> rgba;
+    std::vector<float> hdr;
 };
 
 bool load_image(const std::string& tex_dir, const std::string& name, Image* out) {
@@ -1051,6 +1058,7 @@ bool load_image(const std::string& tex_dir, const std::string& name, Image* out)
     if (tex.mips.empty()) return false;
     std::vector<uint8_t> rgba;
     if (!decode_texture_mip(tex.mips[0], tex.format, &rgba, &err)) return false;
+    if((tex.format==TextureFormat::RGBA16F || tex.format==TextureFormat::RGB9E5) && !decode_texture_mip_float(tex.mips[0],tex.format,&out->hdr,&err))return false;
     out->srgb = tex.srgb;
     out->w = tex.mips[0].width;
     out->h = tex.mips[0].height;
@@ -1103,7 +1111,7 @@ void sample_image(const std::vector<Image>& images, int texture, float u, float 
     const Image& img = images[size_t(texture)];
     auto texel = [&](int x, int y, int k) {
         x = (x % img.w + img.w) % img.w; y = (y % img.h + img.h) % img.h;
-        return float(img.rgba[(size_t(y)*img.w+x)*4+k])/255;
+        return img.hdr.empty()?float(img.rgba[(size_t(y)*img.w+x)*4+k])/255:img.hdr[(size_t(y)*img.w+x)*4+k];
     };
     const float x = (u-std::floor(u))*img.w, y = (v-std::floor(v))*img.h;
     const int ix = int(std::floor(x-.5f)), iy = int(std::floor(y-.5f));
@@ -1194,8 +1202,8 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                 cv[k].vz = dot(rel, cam.up);
                 cv[k].u = half_to_float(float_to_half(scene.vertices[vi[k]].u));
                 cv[k].v = half_to_float(float_to_half(scene.vertices[vi[k]].v));
-                cv[k].u2 = half_to_float(float_to_half(scene.vertices[vi[k]].u2));
-                cv[k].v2 = half_to_float(float_to_half(scene.vertices[vi[k]].v2));
+                cv[k].u2 = scene.irradiance ? scene.vertices[vi[k]].u2 : half_to_float(float_to_half(scene.vertices[vi[k]].u2));
+                cv[k].v2 = scene.irradiance ? scene.vertices[vi[k]].v2 : half_to_float(float_to_half(scene.vertices[vi[k]].v2));
                 if(scales)cv[k].light_scale=scales->at(vi[k]);
             }
             if (!ok) continue;
@@ -1336,6 +1344,9 @@ int main(int argc, char** argv) {
         else if (a == "--width") opt.width = std::stoi(next());
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-obj") opt.obj = false;
+        else if (a == "--bake-irradiance") opt.bake_irradiance = true;
+        else if (a == "--irradiance-samples") opt.irradiance_samples = std::stoi(next());
+        else if (a == "--irradiance-textures") opt.irradiance_textures = next();
         else if (a == "--lighting-reference") opt.lighting_reference = true;
         else if (a == "--lighting-reference-batch") opt.lighting_reference_batch = true;
         else if (a == "--lighting-before") opt.lighting_before = true;
@@ -1462,6 +1473,7 @@ int main(int argc, char** argv) {
                 component_lightmaps.emplace(component, bind);
                 std::string key = color_name;
                 key += "|" + dir_name;
+                if(opt.bake_irradiance)key += "|chart:"+component->path();
                 key.append(reinterpret_cast<const char*>(bind.color_scale), sizeof bind.color_scale);
                 if (!opt.lighting_before)
                     key.append(reinterpret_cast<const char*>(bind.directional_scale), sizeof bind.directional_scale);
@@ -1724,6 +1736,55 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(opt.scene, ec);
     const std::string scene_path = opt.scene + "/" + opt.scene_name + ".vsc";
     std::string err;
+    if(opt.bake_irradiance) {
+        if(opt.irradiance_textures.empty())opt.irradiance_textures=opt.scene+"/textures";
+        std::vector<IrradianceChart> charts(scene.lightmaps.size());
+        std::vector<bool> used(scene.lightmaps.size(),false);
+        for(size_t i=0;i<scene.lightmaps.size();++i) {
+            const auto& lm=scene.lightmaps[i];auto& chart=charts[i];
+            chart.color_texture=lm.texture;chart.direction_texture=lm.directional_texture;
+            for(int k=0;k<3;++k){chart.color_scale[k]=lm.color_scale[k];chart.direction_scale[k]=lm.directional_scale[k];}
+        }
+        for(const auto& draw:scene.draws)if(draw.lightmap>=0) {
+            auto& chart=charts[size_t(draw.lightmap)];used[size_t(draw.lightmap)]=true;
+            for(uint32_t j=0;j<draw.vertex_count;++j) {
+                const auto& v=scene.vertices[size_t(draw.first_vertex)+j];
+                float uv[2]={half_to_float(float_to_half(v.u2)),half_to_float(float_to_half(v.v2))};
+                for(int k=0;k<2;++k){chart.min_uv[k]=std::min(chart.min_uv[k],uv[k]);chart.max_uv[k]=std::max(chart.max_uv[k],uv[k]);}
+            }
+        }
+        std::vector<IrradianceChart> active;std::vector<size_t> indices;
+        for(size_t i=0;i<charts.size();++i)if(used[i]){active.push_back(charts[i]);indices.push_back(i);}
+        IrradianceBake baked;std::string why;
+        if(!bake_irradiance(active,opt.textures,opt.scene_name,opt.irradiance_samples,&baked,&why)) {
+            std::fprintf(stderr,"irradiance bake: %s\n",why.c_str());return 1;
+        }
+        std::filesystem::create_directories(opt.irradiance_textures);
+        for(const auto& tex:baked.pages)
+            if(!write_vita_texture(tex,opt.irradiance_textures+"/"+tex.name+".vtex",&why)) {
+                std::fprintf(stderr,"irradiance write: %s\n",why.c_str());return 1;
+            }
+        for(size_t j=0;j<indices.size();++j) {
+            auto& lm=scene.lightmaps[indices[j]];const auto& placement=baked.placements[j];
+            lm.texture=baked.pages[size_t(placement.page)].name;lm.directional_texture.clear();
+            lm.directional=false;lm.irradiance=true;
+            for(int k=0;k<3;++k)lm.color_scale[k]=lm.directional_scale[k]=1;
+            for(int k=0;k<2;++k){lm.uv_scale[k]=placement.scale[k];lm.uv_bias[k]=placement.bias[k];}
+        }
+        // Unused records have no draws; do not retain coefficient atlases in
+        // the referenced texture table merely for unused metadata.
+        for(size_t i=0;i<used.size();++i)if(!used[i]&&!indices.empty())scene.lightmaps[i]=scene.lightmaps[indices[0]];
+        for(const auto& material:scene.materials)if(!material.texture.empty()) {
+            const auto source=texture_path(opt,material.texture);
+            const auto dest=opt.irradiance_textures+"/"+material.texture+".vtex";
+            if(std::filesystem::absolute(source)!=std::filesystem::absolute(dest))
+                std::filesystem::copy_file(source,dest,std::filesystem::copy_options::overwrite_existing);
+        }
+        std::printf("irradiance: %zu charts, %zu pages, factor %d, source %zu B, baked %zu B, peak %.6f; shared source footprint %zu texels (%zu differing scales), private gutters\n",
+            active.size(),baked.pages.size(),opt.irradiance_samples,baked.source_bytes,baked.output_bytes,baked.peak,baked.shared_source_texels,baked.different_scale_shared_texels);
+        std::printf("irradiance factors: 1x %zu, 2x %zu, 4x %zu charts\n",baked.factor_charts[0],baked.factor_charts[1],baked.factor_charts[2]);
+        opt.textures=opt.irradiance_textures;scene.irradiance=true;
+    }
     if (!write_scene_file(&scene, scene_path, &err)) {
         std::fprintf(stderr, "scene: %s\n", err.c_str());
         return 1;
@@ -1814,13 +1875,15 @@ int main(int argc, char** argv) {
         vita::SceneData input,batched;
         std::string why;
         if(!vita::load_scene_file(opt.scene+"/"+opt.scene_name+".vsc",&input,&why) ||
-           !vita::batch_lit_scene(input,&batched,&vertex_scales,&why)) {
+           !(scene.irradiance ? vita::batch_irradiance_scene(input,&batched,&why) :
+                                 vita::batch_lit_scene(input,&batched,&vertex_scales,&why))) {
             std::fprintf(stderr,"preview batching: %s\n",why.c_str());return 1;
         }
         scene.vertices.clear();scene.draws.clear();scene.indices=batched.indices;
         for(const auto& v:batched.vertices) {
             RenderVertex out;out.pos={v.x,v.y,v.z};out.u=half_to_float(v.u);out.v=half_to_float(v.v);
-            out.u2=half_to_float(v.u2);out.v2=half_to_float(v.v2);
+            if(scene.irradiance)vita::irradiance_vertex_uv(v,&out.u2,&out.v2);
+            else {out.u2=half_to_float(v.u2);out.v2=half_to_float(v.v2);}
             out.normal={v.nx/127.5f-1,v.ny/127.5f-1,v.nz/127.5f-1};
             scene.vertices.push_back(out);
         }

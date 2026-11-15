@@ -50,10 +50,9 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
     const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
     check(vp==token<SceGxmVertexProgram>(lit?11:10));
     if (lit) {
-        check(scale_stream_seen!=nullptr);
+        check(scale_stream_seen==nullptr);
         check(samplers[0]==(expected_phase==2 ? white : diffuse));
         check(samplers[1]==(expected_phase==1 || expected_phase==2 ? white : lightmap));
-        check(samplers[2]==(expected_phase==1 || expected_phase==2 ? white : directional));
         const bool audit=expected_phase==1 || expected_phase==2;
         check(lm_uniform[3]==1);
         check(dir_uniform[3]==(audit?0:1));
@@ -100,14 +99,13 @@ int main() {
     r.dir_tint_param_=token<SceGxmProgramParameter>(37);
     r.alpha_param_=token<SceGxmProgramParameter>(35); r.lit_alpha_param_=token<SceGxmProgramParameter>(36);
     uint16_t indices[6]{}; SceneVertex vertices[3]{};
-    vita::SceneLightScale scale_stream[3];r.light_scale_base_=scale_stream;
     r.vertex_base_=vertices; r.index_base_=indices;
     SceneDraw d; d.index_count=3; d.vertex_count=3; d.material_index=0;
     r.scene_draws_={d,d}; r.scene_draws_[1].material_index=1;
     r.scene_materials_.resize(2); r.scene_materials_[1].flags=kMaterialTranslucent;
     r.draw_centroid_.resize(6);
-    r.texture_unit_=0; r.lm_texture_unit_=1; r.dir_texture_unit_=2;
-    r.textures_.resize(3); r.directional_texture_={2}; r.material_texture_={0,0}; r.lightmap_texture_={1}; r.scene_lightmaps_.resize(1);
+    r.texture_unit_=0; r.lm_texture_unit_=1;
+    r.textures_.resize(3); r.material_texture_={0,0}; r.lightmap_texture_={1}; r.scene_lightmaps_.resize(1);
     r.textures_[0].srgb=true;
     r.scene_lightmaps_[0].color_scale[0]=2;
     for(int k=0;k<3;++k)r.scene_lightmaps_[0].directional_scale[k]=3.f*(k+1);

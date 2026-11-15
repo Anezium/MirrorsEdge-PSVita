@@ -183,7 +183,7 @@ seven have no cooked lightmap (the three collection components whose native tail
 uses a different layout are counted here).
 
 The second UV is transformed as `uv2 * CoordinateScale + CoordinateBias`
-per component, once, at conversion. The current lit pass bilinearly samples
+per component, once, at conversion. The coefficient reference pass bilinearly samples
 both coefficient textures, applies both scale vectors, and uses squared RNM
 weights for a flat tangent normal. Batch identity includes the directional
 scale vector: 77 table entries and 150 draws in Chapter1_L1, with the same
@@ -191,6 +191,22 @@ scale vector: 77 table entries and 150 draws in Chapter1_L1, with the same
 encoded-space multiply; the arbitrary 2x exposure and ambient floor are gone.
 [LIGHTING.md](LIGHTING.md) gives sources, cost and the remaining normal-map,
 SH, BSP and final tone/LUT limitations. Rebuild both VSC and shader/binary.
+
+The device renderer now requires the `--bake-irradiance` conversion described in
+[LIGHTING.md](LIGHTING.md#irradiance-bake-from-f5935ea). It evaluates both filtered
+coefficient atlases with each component's scales on a 2x grid and packs private
+chart rectangles/gutters into one linear RGB9E5 atlas. VSC v3 header flag 8
+marks this representation; lightmap flag 2 makes `uv_scale`/`uv_bias` an affine
+from the unchanged source half UV2 to the new atlas. The directional texture
+is -1 and both scales are unity. The file has 242 chart entries / 285 draws;
+upload remaps UV2 into float32 at bytes 16/20 of the same 24-byte vertex,
+replacing unused normals, and batches to 78 submissions (including 19 preserved
+translucent boundaries). Runtime-only flag 16 marks remapped vertices; those
+must not be written back as the on-disk half-UV layout. All 106,318 on-disk
+vertices and 108,887 triangles preserve source bytes and ownership. Old VSC
+versions remain readable by host diagnostics, but the new device pipeline fails
+closed on coefficient data. Rebuild/deploy the data and both lit shader images.
+The legacy format/count descriptions below describe coefficient scenes.
 
 The BSP (`Model_17`) remains unlit in this pass: its 68 surfaces store
 world-space lightmap vectors but not a recovered per-surface

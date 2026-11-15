@@ -44,18 +44,18 @@ enum : uint32_t {
     kMaterialModulate = 16,
 };
 
-// One cooked FLightMap2D binding. UV2 is already transformed per component;
-// the table UV scale/bias are retained metadata, never applied twice. The
-// renderer bilinearly samples both coefficient textures and applies both scale
-// vectors (flat tangent-normal basis weights); see docs/LIGHTING.md.
+// Coefficient scenes retain the cooked binding/affine as metadata: source UV2
+// is already transformed. With flag 2, this is a baked irradiance chart; scales
+// are unity and the affine maps source half UV2 to the new atlas once at upload.
+// See docs/LIGHTING.md for the flat-normal bake and filtering qualification.
 struct SceneLightmap {
-    int32_t texture_index = -1;              // NormalizedAverageColor .vtex
+    int32_t texture_index = -1;              // colour coefficient or baked irradiance .vtex
     int32_t directional_texture_index = -1;  // DirectionalMaxComponent .vtex
     float color_scale[3] = {1, 1, 1};
     float directional_scale[3] = {1, 1, 1};
     float uv_scale[2] = {1, 1};
     float uv_bias[2] = {0, 0};
-    uint32_t flags = 0;  // 1: two-texture directional pair
+    uint32_t flags = 0;  // 1: directional pair; 2: baked irradiance chart
     std::string name;
 };
 
@@ -70,6 +70,8 @@ enum : uint32_t {
     kScene16BitLocalIndices = 1,
     kSceneZUp = 2,
     kSceneBakedWorldTransforms = 4,
+    kSceneBakedIrradiance = 8, // LM UV scale/bias remaps the original half UV2
+    kSceneGpuIrradianceUv = 16, // runtime only: offsets 16/20 are float32 UV2
 };
 
 struct SceneData {

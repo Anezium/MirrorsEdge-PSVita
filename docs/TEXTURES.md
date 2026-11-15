@@ -114,7 +114,8 @@ One file per texture, little-endian, in `../amr-data/vita-textures/`:
 ```
 0   "VTX1"
 4   u16 version = 1
-6   u8  format (1 DXT1, 2 DXT3, 3 DXT5, 4 A8R8G8B8, 5 B8G8R8A8, 6 G8)
+6   u8  format (1 DXT1, 2 DXT3, 3 DXT5, 4 A8R8G8B8, 5 B8G8R8A8, 6 G8,
+               7 RGBA16F, 8 RGB9E5)
 7   u8  flags (bit 0 sRGB)
 8   u16 base width, u16 base height       (mips[0])
 12  u16 mip count, u16 name length
@@ -124,6 +125,14 @@ One file per texture, little-endian, in `../amr-data/vita-textures/`:
     mip table, 16 bytes per level: u32 offset, u32 size, u16 width, u16 height, u32 reserved
     level data, each 16-byte aligned
 ```
+
+Formats 7/8 are offline linear HDR textures, not cooked UE3 formats. RGBA16F
+stores little-endian IEEE half R,G,B,A (8 bytes/texel). RGB9E5 stores R in the
+low 9 bits, G in bits 9..17, B in 18..26 and the biased shared exponent in
+27..31 (4 bytes/texel, implicit alpha 1). `decode_texture_mip_float` preserves
+HDR values; the RGBA8 preview decoder clips to [0,1]. The irradiance converter
+uses RGB9E5 with SRGB=false; GXM samples SE5M9M9M9_BGR with native linear
+layout and bilinear filtering. See LIGHTING.md for measured precision and cost.
 
 `index.txt` lists name, format, original/base size, first level, mip count, decoded bytes and file.
 The header and table cost 24,272 B over all 194 full-mip files.

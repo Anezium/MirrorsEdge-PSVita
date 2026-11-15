@@ -152,3 +152,79 @@ is **25–28 ms/frame**, **4–8 ms GPU wait** (about 10–13 ms of the former 1
 increment remaining). This extrapolates reduced fragment work and batching;
 texture/interpolator/bandwidth cost is not linear in instruction count. The
 same paced hardware route must measure the actual saving; no device was used.
+
+
+## Irradiance bake from f5935ea
+
+This path supersedes runtime coefficient sampling and the extra scale stream.
+Convert with `amr_meshes --bake-irradiance --irradiance-samples 2` plus the usual
+`--packages`, `--textures`, `--scene` and preview arguments. The output texture
+folder defaults to `<scene>/textures`; `--irradiance-textures` overrides it.
+The converter copies the diffuse VTEX files unchanged and replaces the four
+referenced coefficient pages with one irradiance atlas. Deploy this VSC, that
+texture folder, the executable and both lit GXPs together. The new device
+renderer rejects coefficient scenes with an explicit conversion instruction;
+the converter still emits them by default for reference/diagnostic comparisons.
+
+For each component, the bake evaluates the equation above using its own scales.
+Chart bounds come from the source half-quantized UV2 values actually submitted.
+The rectangle includes the complete bilinear source footprint, including the
+original padding/bleed texels. Each component gets a private output rectangle
+and a duplicated one-texel gutter. Shared source padding is sampled separately
+with each owner's scales; it never gets last-writer scale contamination. This
+level has 16 shared footprint texels, none with differing scales; synthetic
+conflicting-scale overlaps and edge samples are tested.
+
+A single bilinearly sampled product cannot exactly reproduce the product of two
+bilinear samples: along an edge the latter is quadratic. Sampling the original
+filtered equation on a 2x grid reduces that error. This choice is explicit,
+not a claim of unchanged pixels. The same four 960x544 BK host views against
+integrated f5935ea have maximum RGB-channel differences 12, 3, 5 and 7/255
+(hall, bedroom, wardrobe, window), mean absolute errors 0.02062, 0.01808,
+0.01625 and 0.01756 byte values. At least 99.9% of channels differ by <=2.
+The transfer and diffuse sampling are unchanged. Native-format quantization
+adds at most 1/255 relative to the tested RGBA16F bake at these views; the
+filter/product order accounts for the large isolated errors. These are host
+software measurements, not a hardware pixel bound.
+
+The selected 2048x1024 atlas uses **RGB9E5**, linear, one base mip, 4 B/texel.
+Its 9-bit unsigned mantissas and 5-bit shared exponent retain the measured
+irradiance peak 13.730959 (ordinary RGBA8 would clip). GXM uses native
+`SCE_GXM_TEXTURE_FORMAT_SE5M9M9M9_BGR`, linear layout, bilinear min/mag and no
+mip filter. R occupies the low 9 bits, then G, B and exponent; decoding occurs
+before filtering, with no shader unpack or exponent interpolation. Encoding
+follows [EXT_texture_shared_exponent](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_shared_exponent.txt);
+the format/swizzle is in VitaSDK `psp2/gxm.h`, and the BGR convention is visible
+in [Vita3K's format translation](https://github.com/Vita3K/Vita3K/blob/master/vita3k/renderer/src/gl/color_formats.cpp).
+The RGBA16F control costs 16 MiB at the same grid and does not reduce the
+observed worst-case error; RGB9E5 costs **8 MiB**. Against the four old DXT1
+pages (327,680 B), atlas payload grows 8,060,928 B / **7.6875 MiB**. Against
+the two logical atlases decoded to RGBA8 (2,621,440 B), growth is 5.5 MiB.
+Removing the 2,551,632 B scale stream leaves net payload growth 5,509,296 B /
+**5.2541 MiB**. Allocation granularity makes net resident growth 5,574,656 B /
+**5.3164 MiB** (CDRAM texture arena +7.75 MiB, user scale block removed).
+
+VSC v3 flag 8 marks the bake. Lightmap flag 2 changes its affine fields to
+source-half-UV2 -> irradiance-atlas UV. Original on-disk vertices, triangles,
+material flags and live binding ownership are preserved. Upload applies the
+mapping once in float32, then batches per material/atlas/state/binding. It
+reuses the unused packed-normal bytes at offsets 16/20 for float32 UV2, keeping
+one 24-byte stream and avoiding new half-UV repacking error. Runtime-only flag
+16 prevents double mapping. The file has 242 chart records / 285 draws;
+submission has **78 draws: 59 opaque/masked + 19 translucent**. Translucent
+boundaries remain for correct sorting. All 106,318 source vertices and 108,887
+triangles pass the canonical on-disk byte comparison.
+
+Compiled GXP: fragment **59 -> 53 primary**, 0 secondary; **3 -> 2 total texture
+reads** (one nondependent prefetch plus one explicit SMP), 1080 -> 960 B.
+Vertex **12 -> 10 primary**, 0 secondary, 448 -> 380 B. Counts come from the
+firmware compiler, not Cg source estimates. The fragment now fetches diffuse
+and irradiance, multiplies, and applies the existing transfer/audit/alpha path.
+
+The supplied integrated hardware baseline is 27.55 ms/frame, 8.46 ms GPU wait,
+83 draws, tick 15.7 ms. A planning estimate is **23–26 ms/frame / 4–7 ms wait**;
+this is not a GPU timer measurement. Fewer texture operations and varyings help,
+but the larger uncompressed atlas increases traffic. A paced hardware run must
+measure the saving; no console, FTP or capture was used. Proof, pixel JSON,
+cameras, format comparison, memory census and compiled counts are under
+`amr-data/bn-irradiance-proof/`; the sheet is `before-baked-difference.png`.

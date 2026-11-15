@@ -370,3 +370,119 @@ TEST(lightmap_cooked_upload_batch_retains_every_triangle_and_scale) {
     CHECK(canonical(input,nullptr)==canonical(out,&scales));
     std::printf("    batching %zu -> %zu draws; %zu vertices / %zu triangles bit-exact with scales\n",input.draws.size(),out.draws.size(),out.vertices.size(),out.indices.size()/3);
 }
+
+namespace {
+TextureData bake_fixture_texture(const std::string& name,bool gradient,bool direction) {
+    TextureData t;t.name=name;t.format=TextureFormat::RGBA16F;t.width=t.height=4;
+    TextureMip m;m.width=m.height=4;m.data.resize(4*4*8);
+    for(int y=0;y<4;++y)for(int x=0;x<4;++x)for(int k=0;k<4;++k) {
+        float v=k==3?1:gradient?float(x>=1):direction?.25f:.5f;
+        uint16_t h=float_to_half(v);size_t at=(size_t(y)*4+x)*8+k*2;m.data[at]=uint8_t(h);m.data[at+1]=uint8_t(h>>8);
+    }
+    t.mips.push_back(std::move(m));return t;
+}
+float baked_sample(const IrradianceBake& bake,size_t chart,float u,float v,int channel=0) {
+    const auto& p=bake.placements.at(chart);const auto& tex=bake.pages.at(size_t(p.page));
+    Image image;image.w=tex.mips[0].width;image.h=tex.mips[0].height;
+    std::string err;decode_texture_mip_float(tex.mips[0],tex.format,&image.hdr,&err);image.rgba.resize(image.hdr.size());
+    float sample[4];sample_image({image},0,u*p.scale[0]+p.bias[0],v*p.scale[1]+p.bias[1],sample,true);return sample[channel];
+}
+}
+TEST(irradiance_bake_keeps_shared_footprints_and_gutters_private) {
+    char path[]="/tmp/amr-bake-private-XXXXXX";const char* dir=mkdtemp(path);CHECK(dir);if(!dir)return;
+    std::string error;auto color=bake_fixture_texture("c",false,false),direction=bake_fixture_texture("d",false,true);
+    CHECK(write_vita_texture(color,std::string(dir)+"/c.vtex",&error));CHECK(write_vita_texture(direction,std::string(dir)+"/d.vtex",&error));
+    IrradianceChart a;a.color_texture="c";a.direction_texture="d";
+    for(int k=0;k<2;++k){a.min_uv[k]=.125f;a.max_uv[k]=.625f;}
+    for(int k=0;k<3;++k)a.direction_scale[k]=3;
+    auto b=a;for(int k=0;k<3;++k){b.direction_scale[k]=6;b.color_scale[k]=2;}
+    IrradianceBake out;CHECK(bake_irradiance({a,b},dir,"synthetic",1,&out,&error));
+    CHECK_EQ(out.pages.size(),1u);CHECK(out.shared_source_texels>0);CHECK(out.different_scale_shared_texels>0);
+    CHECK_NEAR(baked_sample(out,0,.25f,.25f),.375,1e-6);
+    CHECK_NEAR(baked_sample(out,1,.25f,.25f),1.5,1e-6);
+    CHECK(out.placements[0].bias[0]!=out.placements[1].bias[0] || out.placements[0].bias[1]!=out.placements[1].bias[1]);
+    CHECK_NEAR(baked_sample(out,0,.125f,.125f),.375,1e-6);
+    // Sample the private duplicated gutter, beyond the source chart's minimum.
+    CHECK_NEAR(baked_sample(out,0,0,0),.375,1e-6);
+    CHECK_NEAR(baked_sample(out,1,0,0),1.5,1e-6);
+    CHECK(out.pages[0].format==TextureFormat::RGB9E5);CHECK(!out.pages[0].srgb);
+    CHECK(out.output_bytes==out.pages[0].mips[0].data.size());
+    CHECK(!bake_irradiance({a},dir,"bad_factor",0,&out,&error));
+}
+TEST(irradiance_bake_supersampling_controls_product_filter_error) {
+    char path[]="/tmp/amr-bake-filter-XXXXXX";const char* dir=mkdtemp(path);CHECK(dir);if(!dir)return;
+    std::string error;auto c=bake_fixture_texture("c",true,false),d=bake_fixture_texture("d",true,true);
+    CHECK(write_vita_texture(c,std::string(dir)+"/c.vtex",&error));CHECK(write_vita_texture(d,std::string(dir)+"/d.vtex",&error));
+    IrradianceChart chart;chart.color_texture="c";chart.direction_texture="d";
+    for(int k=0;k<2;++k){chart.min_uv[k]=.125f;chart.max_uv[k]=.375f;}
+    IrradianceBake one,two;
+    CHECK(bake_irradiance({chart},dir,"one",1,&one,&error));CHECK_NEAR(baked_sample(one,0,.25f,.25f),.5,1e-6);
+    CHECK(bake_irradiance({chart},dir,"two",2,&two,&error));CHECK_NEAR(baked_sample(two,0,.25f,.25f),.25,1e-6);
+}
+TEST(irradiance_upload_remaps_uvs_as_float32_without_scale_stream) {
+    vita::SceneData scene;scene.flags=vita::kSceneBakedIrradiance;
+    scene.vertices.resize(6);scene.indices={0,1,2,0,1,2};scene.materials.resize(1);scene.lightmaps.resize(2);
+    for(auto& lm:scene.lightmaps){lm.flags=2;lm.texture_index=1;lm.uv_scale[0]=2;lm.uv_scale[1]=.5f;}
+    scene.lightmaps[1].uv_bias[0]=.125f;
+    for(auto& v:scene.vertices){v.u2=float_to_half(.333251953125f);v.v2=float_to_half(.75f);}
+    for(int i=0;i<2;++i){vita::SceneDraw d;d.first_vertex=d.first_index=i*3;d.vertex_count=d.index_count=3;d.material_index=0;d.lightmap_index=i;scene.draws.push_back(d);}
+    vita::SceneData out;std::string error;CHECK(vita::batch_irradiance_scene(scene,&out,&error));CHECK_EQ(out.draws.size(),1u);
+    float u,v;vita::irradiance_vertex_uv(out.vertices[0],&u,&v);CHECK_NEAR(u,.66650390625,0);CHECK_NEAR(v,.375,0);
+    vita::irradiance_vertex_uv(out.vertices[3],&u,&v);CHECK_NEAR(u,.79150390625,0);
+    CHECK((out.flags&vita::kSceneGpuIrradianceUv)!=0);
+    CHECK(!vita::batch_irradiance_scene(out,&scene,&error)); // no double remap
+    scene.flags=0;CHECK(!vita::batch_irradiance_scene(scene,&out,&error));
+}
+
+TEST(irradiance_cooked_scene_preserves_geometry_and_upload_uvs) {
+    const char* candidate=std::getenv("AMR_IRRADIANCE_SCENE");
+    const char* source=std::getenv("AMR_COST_SCENE");
+    std::string generated;
+    if(!candidate) {
+        const char* packages=std::getenv("AMR_PACKAGE_DIR"),*textures=std::getenv("AMR_TEXTURE_DIR");
+        CHECK(packages && textures);if(!packages||!textures)return;
+        char temp[]="/tmp/amr-irradiance-data-XXXXXX";const char* dir=mkdtemp(temp);CHECK(dir);if(!dir)return;
+        std::vector<std::string> args={"amr_meshes","--packages",packages,"--textures",textures,
+            "--scene",dir,"--no-obj","--no-render","--bake-irradiance"};
+        std::vector<char*> argv;for(auto& a:args)argv.push_back(a.data());
+        CHECK_EQ(amr_meshes_cli_for_test(int(argv.size()),argv.data()),0);
+        generated=std::string(dir)+"/Chapter1_L1.vsc";candidate=generated.c_str();
+    }
+    vita::SceneData baked,gpu;std::string error;
+    CHECK(vita::load_scene_file(candidate,&baked,&error));CHECK(baked.flags&vita::kSceneBakedIrradiance);
+    for(const auto& name:baked.textures) {
+        CHECK(name.find("NormalizedAverageColor")==std::string::npos);
+        CHECK(name.find("DirectionalMaxComponent")==std::string::npos);
+    }
+    CHECK(vita::batch_irradiance_scene(baked,&gpu,&error));CHECK_EQ(gpu.draws.size(),78u);
+    CHECK_EQ(gpu.vertices.size(),106318u);CHECK_EQ(gpu.indices.size()/3,108887u);
+    size_t checked=0;
+    for(const auto& draw:baked.draws)if(draw.lightmap_index>=0) {
+        const auto& lm=baked.lightmaps[size_t(draw.lightmap_index)];CHECK(lm.flags&2);CHECK_EQ(lm.directional_texture_index,-1);
+        for(uint32_t j=0;j<draw.vertex_count;++j) {
+            const auto& v=baked.vertices[draw.first_vertex+j];
+            float u=half_to_float(v.u2)*lm.uv_scale[0]+lm.uv_bias[0];
+            float w=half_to_float(v.v2)*lm.uv_scale[1]+lm.uv_bias[1];
+            CHECK(u>0 && u<1 && w>0 && w<1);++checked;
+        }
+    }
+    CHECK(checked>100000);
+    if(source) {
+        vita::SceneData original;CHECK(vita::load_scene_file(source,&original,&error));
+        auto triangles=[](const vita::SceneData& scene) {
+            std::vector<std::string> out;
+            for(const auto& draw:scene.draws)for(uint32_t j=0;j<draw.index_count;j+=3) {
+                const auto& m=scene.materials[size_t(draw.material_index)];
+                std::string sig=scene.textures[size_t(m.texture_index)]+"|"+std::to_string(m.flags)+"|"+std::to_string(draw.binding_index)+"|"+std::to_string(draw.flags)+"|";
+                for(uint32_t k=0;k<3;++k) {
+                    const auto& v=scene.vertices[draw.first_vertex+scene.indices[draw.first_index+j+k]];
+                    sig.append(reinterpret_cast<const char*>(&v),sizeof v);
+                }
+                out.push_back(sig);
+            }
+            std::sort(out.begin(),out.end());return out;
+        };
+        CHECK(triangles(original)==triangles(baked));
+    }
+    std::printf("    irradiance upload %zu -> %zu draws; %zu source UVs validated; no scale stream\n",baked.draws.size(),gpu.draws.size(),checked);
+}

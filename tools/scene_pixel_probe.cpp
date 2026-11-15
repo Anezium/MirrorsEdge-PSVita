@@ -2,6 +2,7 @@
 // Pixel centers use the production camera basis and a horizontal FOV. Bound
 // draws are reported as skipped: their live transform/visibility is unknown.
 #include "vita/scene_file.h"
+#include "vita/scene_batch.h"
 #include "vita/lightmap_math.h"
 #include "core/mesh.h"
 #include "core/texture.h"
@@ -21,12 +22,12 @@ double dot(V a,V b) { return a[0]*b[0]+a[1]*b[1]+a[2]*b[2]; }
 bool number(const char* s,double* n) {
     char* end=nullptr; *n=std::strtod(s,&end); return end!=s && !*end && std::isfinite(*n);
 }
-struct Image { int w=0,h=0; std::vector<uint8_t> rgba; };
+struct Image { int w=0,h=0; std::vector<uint8_t> rgba;std::vector<float> hdr; };
 std::array<double,4> sample(const Image* im,double u,double v,bool linear) {
     if(!im) return {255,255,255,255};
     auto texel=[&](int x,int y,int k) {
         x=(x%im->w+im->w)%im->w; y=(y%im->h+im->h)%im->h;
-        return double(im->rgba[4*(size_t(y)*im->w+x)+k]);
+        return im->hdr.empty()?double(im->rgba[4*(size_t(y)*im->w+x)+k]):double(im->hdr[4*(size_t(y)*im->w+x)+k])*255;
     };
     u-=std::floor(u); v-=std::floor(v);
     std::array<double,4> out{};
@@ -57,6 +58,11 @@ int main(int argc,char** argv) {
     if(!have_camera||pixels.empty()||hfov<=0||hfov>=180||std::fabs(pitch)>=90){usage();return 2;}
     vita::SceneData s;std::string err;
     if(!vita::load_scene_file(argv[1],&s,&err)){std::fprintf(stderr,"%s\n",err.c_str());return 1;}
+    if(s.flags&vita::kSceneBakedIrradiance) {
+        vita::SceneData uploaded;
+        if(!vita::batch_irradiance_scene(s,&uploaded,&err)){std::fprintf(stderr,"%s\n",err.c_str());return 1;}
+        s=std::move(uploaded);
+    }
     std::vector<Image> images(s.textures.size());
     for(size_t i=0;i<images.size();++i) {
         TextureData t;
@@ -64,6 +70,7 @@ int main(int argc,char** argv) {
            !decode_texture_mip(t.mips[0],t.format,&images[i].rgba,&err)) {
             std::fprintf(stderr,"%s: %s\n",s.textures[i].c_str(),err.c_str());return 1;
         }
+        if((t.format==TextureFormat::RGBA16F || t.format==TextureFormat::RGB9E5) && !decode_texture_mip_float(t.mips[0],t.format,&images[i].hdr,&err)){std::fprintf(stderr,"%s\n",err.c_str());return 1;}
         images[i].w=t.mips[0].width;images[i].h=t.mips[0].height;
     }
     auto image_at=[&](int i)->const Image* {return i<0?nullptr:&images[size_t(i)];};
@@ -96,7 +103,9 @@ int main(int argc,char** argv) {
             double uv[4]={},bary[3]={1-h.b-h.c,h.b,h.c};
             for(int k=0;k<3;++k){const auto& v=s.vertices[d.first_vertex+s.indices[d.first_index+h.triangle*3+k]];
                 uv[0]+=bary[k]*half_to_float(v.u);uv[1]+=bary[k]*half_to_float(v.v);
-                uv[2]+=bary[k]*half_to_float(v.u2);uv[3]+=bary[k]*half_to_float(v.v2);}
+                float lu=half_to_float(v.u2),lv=half_to_float(v.v2);
+                if(s.flags&vita::kSceneGpuIrradianceUv)vita::irradiance_vertex_uv(v,&lu,&lv);
+                uv[2]+=bary[k]*lu;uv[3]+=bary[k]*lv;}
             int ti=m?m->texture_index:-1;auto c=sample(image_at(ti),uv[0],uv[1],true);
             bool reject=m&&(m->flags&vita::kMaterialMasked)&&c[3]<127.5;
             std::printf(" draw %u triangle %u first-index %u local-indices %u,%u,%u depth %.6f determinant %+.6f material %s flags %u diffuse %s uv %.9f %.9f linear-rgba %.3f %.3f %.3f %.3f masked-reject %d lightmap %d atlas-uv %.9f %.9f",

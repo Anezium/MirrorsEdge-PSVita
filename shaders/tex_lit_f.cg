@@ -1,5 +1,5 @@
-// Flat-normal lighting with float32 per-vertex cooked scales, both linear
-// bilinear coefficient atlases, and a bounded continuous Xbox PWL transfer.
+// Pre-baked linear HDR irradiance, sampled natively with bilinear filtering.
+// One diffuse + one irradiance fetch; transfer matches the integrated cost path.
 // uLmTint.w = diffuse SRGB flag; uDirTint.w = normal vs raw audit phase.
 // Integer floors are removed; host BK error and transfer bounds: LIGHTING.md.
 float3 decodeXbox(float3 x) {
@@ -17,11 +17,8 @@ float3 encodeXbox(float3 x) {
 }
 float4 main(float2 vTexcoord : TEXCOORD0,
             float2 vLightmap : TEXCOORD1,
-            float3 vLmColor : TEXCOORD2,
-            float3 vLmDirection : TEXCOORD3,
             uniform sampler2D tex,
             uniform sampler2D texLm,
-            uniform sampler2D texDir,
             uniform float4 uTint,
             uniform float4 uLmTint,
             uniform float4 uDirTint,
@@ -33,9 +30,7 @@ float4 main(float2 vTexcoord : TEXCOORD0,
     if (uLmTint.w > 0.0)
         c.rgb = decodeXbox(c.rgb);
     c *= uTint;
-    float3 color = tex2D(texLm, vLightmap).rgb * vLmColor;
-    float intensity = dot(tex2D(texDir, vLightmap).rgb, vLmDirection);
-    c.rgb *= color * intensity;
+    c.rgb *= tex2D(texLm, vLightmap).rgb;
     c.rgb = encodeXbox(c.rgb);
     return c;
 }

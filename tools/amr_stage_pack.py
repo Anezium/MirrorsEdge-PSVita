@@ -638,10 +638,12 @@ def _vtex_level_bytes(fmt, width, height):
         return ((width + 3) // 4) * ((height + 3) // 4) * 8
     if fmt in (2, 3):
         return ((width + 3) // 4) * ((height + 3) // 4) * 16
-    if fmt in (4, 5):
+    if fmt in (4, 5, 8):
         return width * height * 4
     if fmt == 6:
         return width * height
+    if fmt == 7:
+        return width * height * 8
     return 0
 
 
@@ -659,7 +661,7 @@ def parse_vtex(path):
     width, height = struct.unpack_from("<HH", d, mip_at + 8)
     expected = _vtex_level_bytes(fmt, width, height)
     if (
-        fmt not in (1, 2, 3, 4, 5, 6)
+        fmt not in (1, 2, 3, 4, 5, 6, 7, 8)
         or width == 0
         or height == 0
         or base_size == 0

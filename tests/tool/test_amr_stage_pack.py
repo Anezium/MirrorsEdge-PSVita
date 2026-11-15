@@ -328,6 +328,38 @@ def make_acc(src):
 
 
 class StagePackTests(unittest.TestCase):
+    def test_native_rgba16f_texture_size(self):
+        path = fresh_root('rgba16f') / 'HDR.vtex'
+        name = b'HDR'
+        header = bytearray(24)
+        struct.pack_into('<4sHBBHHHHHHHH', header, 0, b'VTX1', 1, 7, 0,
+                         2, 1, 1, len(name), 2, 1, 0, 0)
+        offset = 24 + len(name) + 16
+        payload = struct.pack('<8e', 0, .5, 16, 1, 0, 1, 32, 1)
+        path.write_bytes(bytes(header) + name + struct.pack('<IIHHI', offset, len(payload), 2, 1, 0) + payload)
+        info = pack.parse_vtex(path)
+        self.assertEqual(info['format'], 7)
+        self.assertEqual((info['width'], info['height']), (2, 1))
+        bad = bytearray(path.read_bytes())
+        struct.pack_into('<I', bad, 24 + len(name) + 4, 8)
+        path.write_bytes(bad)
+        with self.assertRaises(pack.PackError):
+            pack.parse_vtex(path)
+
+    def test_rgb9e5_lightmap_native_payload_size(self):
+        root = Path(tempfile.mkdtemp(prefix="amr-stage-shared-"))
+        path = root / "shared.vtex"
+        name = b"shared"
+        offset = (24 + len(name) + 16 + 15) // 16 * 16
+        data = bytearray(offset + 8 * 8 * 4)
+        struct.pack_into("<4sHBB8H", data, 0, b"VTX1", 1, 8, 0, 8, 8, 1, len(name), 8, 8, 0, 0)
+        data[24:24+len(name)] = name
+        struct.pack_into("<IIHHI", data, 24+len(name), offset, 8*8*4, 8, 8, 0)
+        path.write_bytes(data)
+        info = pack.parse_vtex(path)
+        self.assertEqual(info['format'], 8)
+        self.assertEqual(info['base_bytes'], 8*8*4)
+
     def test_collision_staged_and_verified(self):
         root = fresh_root('collision-ok')
         src, out = root / 'src', root / 'pack'

@@ -40,6 +40,8 @@ enum class TextureFormat : uint8_t {
     A8R8G8B8,
     B8G8R8A8,
     G8,
+    RGBA16F, // offline linear HDR reference, native GXM F16x4
+    RGB9E5,  // offline shared-exponent irradiance, native GXM SE5M9M9M9
 };
 
 const char* texture_format_name(TextureFormat f);
@@ -98,6 +100,15 @@ bool is_texture_object(const Object* object);
 // Decodes one stored mip into RGBA8, top-down, 4 bytes per pixel.
 bool decode_texture_mip(const TextureMip& mip, TextureFormat format,
                         std::vector<uint8_t>* rgba, std::string* error);
+
+// RGB9_E5: unsigned 9-bit R/G/B mantissas, shared 5-bit exponent, R low.
+// Components are clamped to [0,65408]; nearest rounding, no gamma encoding.
+uint32_t encode_rgb9e5(float r, float g, float b);
+void decode_rgb9e5(uint32_t packed, float* rgb);
+
+// Float decoder preserves the HDR range of offline float textures.
+bool decode_texture_mip_float(const TextureMip& mip, TextureFormat format,
+                              std::vector<float>* rgba, std::string* error);
 
 // Xenos 2D tiling address, in blocks of 2^log2_bpb bytes. x/y are block
 // coordinates, width is the tile width in blocks. Public formula above.

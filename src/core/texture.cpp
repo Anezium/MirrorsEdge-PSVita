@@ -1,6 +1,8 @@
 #include "texture.h"
+#include "mesh.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -44,6 +46,10 @@ FormatInfo format_info(TextureFormat f) {
         return {1, 1, 4, 32, 32};
     case TextureFormat::G8:
         return {1, 1, 1, 64, 64};
+    case TextureFormat::RGBA16F:
+        return {1, 1, 8, 8, 8};
+    case TextureFormat::RGB9E5:
+        return {1, 1, 4, 8, 8};
     default:
         return {};
     }
@@ -256,6 +262,8 @@ const char* texture_format_name(TextureFormat f) {
     case TextureFormat::A8R8G8B8: return "PF_A8R8G8B8";
     case TextureFormat::B8G8R8A8: return "PF_B8G8R8A8";
     case TextureFormat::G8: return "PF_G8";
+    case TextureFormat::RGBA16F: return "RGBA16F";
+    case TextureFormat::RGB9E5: return "RGB9E5";
     default: return "PF_Unknown";
     }
 }
@@ -267,6 +275,8 @@ TextureFormat texture_format_from_name(const std::string& name) {
     if (name == "PF_A8R8G8B8") return TextureFormat::A8R8G8B8;
     if (name == "PF_B8G8R8A8") return TextureFormat::B8G8R8A8;
     if (name == "PF_G8") return TextureFormat::G8;
+    if (name == "RGBA16F") return TextureFormat::RGBA16F;
+    if (name == "RGB9E5") return TextureFormat::RGB9E5;
     return TextureFormat::Unknown;
 }
 
@@ -1060,11 +1070,67 @@ bool load_texture(Object* object, TextureCacheSet& caches, int max_dim, TextureD
     return true;
 }
 
+// EXT_texture_shared_exponent conversion: decoded before native filtering.
+uint32_t encode_rgb9e5(float r, float g, float b) {
+    auto finite_range=[](float v) { return !(v>=0) ? 0.0f : std::min(v,65408.0f); };
+    float values[3]={finite_range(r),finite_range(g),finite_range(b)};
+    const float peak=std::max({values[0],values[1],values[2]});
+    if(peak==0)return 0;
+    int exponent=0;
+    std::frexp(peak,&exponent);
+    exponent=std::max(0,exponent+15);
+    float step=std::ldexp(1.0f,exponent-24);
+    if(std::floor(peak/step+.5f)>=512) { ++exponent;step*=2; }
+    uint32_t packed=uint32_t(exponent)<<27;
+    for(int k=0;k<3;++k)packed|=uint32_t(std::floor(values[k]/step+.5f))<<(k*9);
+    return packed;
+}
+void decode_rgb9e5(uint32_t packed,float* rgb) {
+    const float step=std::ldexp(1.0f,int(packed>>27)-24);
+    for(int k=0;k<3;++k)rgb[k]=float((packed>>(k*9))&511)*step;
+}
+
+bool decode_texture_mip_float(const TextureMip& mip, TextureFormat format,
+                              std::vector<float>* rgba, std::string* error) {
+    if(!rgba || mip.width<=0 || mip.height<=0)return false;
+    const uint64_t count=uint64_t(mip.width)*mip.height*4;
+    if(count>SIZE_MAX/sizeof(float))return false;
+    const bool half=format==TextureFormat::RGBA16F, shared=format==TextureFormat::RGB9E5;
+    if((half && count>mip.data.size()/2) || (shared && count>mip.data.size())) {
+        if(error)*error="HDR mip is short";
+        return false;
+    }
+    std::vector<float> result(size_t(count),0);
+    if(format==TextureFormat::RGBA16F) {
+        for(size_t i=0;i<size_t(count);++i) {
+            result[i]=half_to_float(uint16_t(mip.data[i*2])|(uint16_t(mip.data[i*2+1])<<8));
+            if(!std::isfinite(result[i])){if(error)*error="nonfinite RGBA16F texel";return false;}
+        }
+    } else if(shared) {
+        for(size_t i=0;i<size_t(count)/4;++i) {
+            const uint8_t* p=mip.data.data()+i*4;
+            const uint32_t word=uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);
+            decode_rgb9e5(word,result.data()+i*4);result[i*4+3]=1;
+        }
+    } else {
+        std::vector<uint8_t> bytes;
+        if(!decode_texture_mip(mip,format,&bytes,error))return false;
+        for(size_t i=0;i<bytes.size();++i)result[i]=bytes[i]/255.0f;
+    }
+    *rgba=std::move(result);return true;
+}
+
 bool decode_texture_mip(const TextureMip& mip, TextureFormat format,
                         std::vector<uint8_t>* rgba, std::string* error) {
     if (!rgba || mip.width <= 0 || mip.height <= 0) return false;
     const size_t pixels = size_t(mip.width) * size_t(mip.height);
     rgba->assign(pixels * 4, 255);
+    if (format == TextureFormat::RGBA16F || format == TextureFormat::RGB9E5) {
+        std::vector<float> values;
+        if(!decode_texture_mip_float(mip,format,&values,error))return false;
+        for(size_t i=0;i<values.size();++i)(*rgba)[i]=uint8_t(std::clamp(values[i]*255.0f,0.0f,255.0f));
+        return true;
+    }
     if (format == TextureFormat::G8) {
         if (mip.data.size() < pixels) {
             if (error) *error = "G8 mip is short";
@@ -1275,7 +1341,7 @@ bool read_vita_texture(const std::string& path, TextureData* tex, std::string* e
     const uint16_t version = get_u16(&d[4]);
     const uint16_t name_len = get_u16(&d[14]);
     const uint16_t mip_count = get_u16(&d[12]);
-    if (version != 1 || mip_count == 0 || mip_count > 64 || d[6] < 1 || d[6] > 6 ||
+    if (version != 1 || mip_count == 0 || mip_count > 64 || d[6] < 1 || d[6] > 8 ||
         24 + size_t(name_len) + size_t(mip_count) * 16 > d.size()) {
         if (error) *error = "bad VTX1 fields";
         return false;
