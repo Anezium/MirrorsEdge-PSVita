@@ -1,5 +1,6 @@
 #include "package.h"
 
+#include "body_blob.h"
 #include "perf.h"
 
 #include <algorithm>
@@ -383,6 +384,22 @@ std::unique_ptr<Package> Package::load_file(const std::string& path, Mode mode,
     return p;
 }
 
+// The name, import and export tables are laid out in one run; its end is the
+// next section above the last table (the depends table in the game's files).
+// The AMB1 cook writes these bytes as section 0, so the blob and the file path
+// feed parse_maps the same window.
+void Package::table_region(uint64_t file_size, const PackageSummary& s, uint64_t* base,
+                           uint64_t* end) {
+    const int32_t min_off = std::min({s.name_offset, s.import_offset, s.export_offset});
+    const int32_t max_off = std::max({s.name_offset, s.import_offset, s.export_offset});
+    *base = uint64_t(std::max(min_off, 0));
+    uint64_t stop = file_size;
+    for (int32_t o : {s.name_offset, s.import_offset, s.export_offset, s.depends_offset})
+        if (o > max_off && uint64_t(o) < stop) stop = uint64_t(o);
+    if (stop <= *base) stop = file_size;
+    *end = stop;
+}
+
 // Streams the summary and the three tables, leaving the export bodies on disk.
 std::unique_ptr<Package> Package::open_stream(const std::string& name, const std::string& path,
                                               std::string* err) {
@@ -415,35 +432,54 @@ std::unique_ptr<Package> Package::open_stream(const std::string& name, const std
         head = std::min<uint64_t>(p->file_size_, head * 2);
     }
 
-    // The name, import and export tables are laid out in one run; its end is
-    // the next section above the last table (the depends table in the game's
-    // files). Grow and retry if the guess is short or the order differs.
-    const PackageSummary& s = p->summary_;
-    const int32_t min_off = std::min({s.name_offset, s.import_offset, s.export_offset});
-    const int32_t max_off = std::max({s.name_offset, s.import_offset, s.export_offset});
-    uint64_t base = uint64_t(std::max(min_off, 0));
-    uint64_t end = p->file_size_;
-    for (int32_t o : {s.name_offset, s.import_offset, s.export_offset, s.depends_offset})
-        if (o > max_off && uint64_t(o) < end) end = uint64_t(o);
-    uint64_t want = end > base ? end - base : 0;
-    if (want == 0) want = std::min<uint64_t>(p->file_size_, 4096);
-    for (;;) {
-        std::vector<uint8_t> tab;
-        tab.resize(size_t(want));
-        if (!p->file_->read(base, tab.data(), tab.size())) {
-            *err = "short read " + path;
-            return nullptr;
-        }
-        p->table_bytes_ += want;
-        Reader r(tab.data(), tab.size(), true);
+    uint64_t base = 0, end = 0;
+    table_region(p->file_size_, p->summary_, &base, &end);
+
+    // AMB1: the cooked tables and bodies, when this package has a blob that
+    // passes the identity check. The tables come from section 0, so the table
+    // read below does not happen; the parsers see the same bytes as before.
+    if (package_body_blob_enabled() && !package_body_pack_id().empty()) {
         std::string why;
-        const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
-        if (st == MapStatus::kOk) break;
-        if (st == MapStatus::kInvalid || base + want >= p->file_size_) {
-            *err = why;
-            return nullptr;
+        std::unique_ptr<BodyBlob> blob =
+            BodyBlob::open(name, body_blob_path(path), p->file_size_, &why);
+        if (blob) {
+            size_t table = 0;
+            const uint8_t* tab = blob->tables(&table);
+            if (tab && table > 0) {
+                Reader r(tab, table, true);
+                const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
+                if (st == MapStatus::kOk && blob->bind(p->exports_, &why)) {
+                    p->table_bytes_ += uint64_t(table);
+                    p->blob_ = std::move(blob);
+                }
+            }
         }
-        want = std::min<uint64_t>(p->file_size_ - base, want * 2);
+        // A rejected blob is logged once by the load phase line (the counters
+        // carry the reason); the loader then takes today's path, so a stale or
+        // damaged file costs nothing but its header read.
+    }
+
+    if (!p->blob_) {
+        uint64_t want = end > base ? end - base : 0;
+        if (want == 0) want = std::min<uint64_t>(p->file_size_, 4096);
+        for (;;) {
+            std::vector<uint8_t> tab;
+            tab.resize(size_t(want));
+            if (!p->file_->read(base, tab.data(), tab.size())) {
+                *err = "short read " + path;
+                return nullptr;
+            }
+            p->table_bytes_ += want;
+            Reader r(tab.data(), tab.size(), true);
+            std::string why;
+            const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
+            if (st == MapStatus::kOk) break;
+            if (st == MapStatus::kInvalid || base + want >= p->file_size_) {
+                *err = why;
+                return nullptr;
+            }
+            want = std::min<uint64_t>(p->file_size_ - base, want * 2);
+        }
     }
     p->reads_.assign(p->exports_.size(), 0);
     p->bodies_.assign(p->exports_.size(), BodyRef{});
@@ -652,8 +688,39 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     return true;
 }
 
+// Cook support: the bytes body() serves for export e. A field body is read
+// whole (the linker parses it to its end); an instance body is the prefix the
+// loader's own scan finds, or the whole body when that scan does not walk. The
+// cook runs this exact decision, so the blob's entries and the file path always
+// agree about which of the two a reader gets.
+bool Package::cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole) const {
+    if (!bytes) return false;
+    bytes->clear();
+    if (whole) *whole = true;
+    if (e >= exports_.size()) return false;
+    const ExportEntry& ex = exports_[e];
+    const size_t want = size_t(ex.serial_size > 0 ? ex.serial_size : 0);
+    if (mode_ == Mode::kStream) {
+        if (want > 0 && !export_is_field(e) && read_instance_prefix(e, bytes)) {
+            if (whole) *whole = false;
+            return true;
+        }
+        bytes->resize(want);
+        if (want > 0 && (!file_ || !file_->read(uint64_t(ex.serial_offset), bytes->data(), want))) {
+            io_error_ = "short read of " + name_ + " export " + std::to_string(e);
+            bytes->clear();
+            return false;
+        }
+        return true;
+    }
+    if (int64_t(ex.serial_offset) + ex.serial_size > int64_t(bytes_.size())) return false;
+    bytes->assign(bytes_.begin() + ex.serial_offset, bytes_.begin() + ex.serial_offset + ex.serial_size);
+    return true;
+}
+
 const Package::BodyRef& Package::body(size_t e) const {
     static const BodyRef kNone;
+    static const uint8_t kEmpty = 0;
     if (e >= bodies_.size()) return kNone;
     BodyRef& ref = bodies_[e];
     // A released body's ref points into the one shared scratch buffer, so it is
@@ -663,6 +730,28 @@ const Package::BodyRef& Package::body(size_t e) const {
     if (mode_ == Mode::kWhole) {
         // Only reachable through export_reader, which handles the image.
         return ref;
+    }
+    // AMB1: the cook ran the same field/prefix decision body() makes below and
+    // stored exactly the bytes this reader would have fetched. They live in the
+    // package's decoded section, so the ref points straight at them: no copy,
+    // no per-export arena. After release_bodies() the sections are gone and the
+    // file path serves the collision build as it did before.
+    if (blob_ && !bodies_released_) {
+        const uint8_t* data = nullptr;
+        uint32_t bytes = 0;
+        if (blob_->body(e, &data, &bytes)) {
+            ref.size = bytes;
+            ref.data = bytes ? data : &kEmpty;
+            if (blob_->section_of(e) == 2) {
+                ++g_body_io.prefix_reads;
+                g_body_io.prefix_bytes += bytes;
+                g_body_io.prefix_serial += uint64_t(ex.serial_size > 0 ? ex.serial_size : 0);
+            } else {
+                ++g_body_io.whole_reads;
+                g_body_io.whole_bytes += bytes;
+            }
+            return ref;
+        }
     }
     if (!file_) {
         io_error_ = "read after release: " + name_ + " export " + std::to_string(e);
@@ -700,14 +789,14 @@ const Package::BodyRef& Package::body(size_t e) const {
             reread_known_[e] = 1;
         }
     }
-    static const uint8_t kEmpty = 0;
+    static const uint8_t kEmptyLocal = 0;
     ref.size = uint32_t(scratch_.size());
     if (bodies_released_) {
         // No per-export arena any more: the one scratch buffer is the body.
-        ref.data = scratch_.empty() ? &kEmpty : scratch_.data();
+        ref.data = scratch_.empty() ? &kEmptyLocal : scratch_.data();
         return ref;
     }
-    ref.data = scratch_.empty() ? &kEmpty : arena_store(scratch_.data(), scratch_.size());
+    ref.data = scratch_.empty() ? &kEmptyLocal : arena_store(scratch_.data(), scratch_.size());
     return ref;
 }
 
@@ -815,6 +904,7 @@ void Package::release_bytes() {
     std::vector<uint32_t>().swap(body_block_bytes_);
     body_block_used_ = 0;
     std::vector<uint8_t>().swap(scratch_);
+    blob_.reset();
     file_.reset();
     released_ = true;
 }
@@ -824,14 +914,15 @@ void Package::release_bodies() {
     std::vector<uint32_t>().swap(body_block_bytes_);
     body_block_used_ = 0;
     bodies_released_ = true;
-    // An export read before the release had its bytes counted then; the
-    // collision pass re-reads that prefix only to serve a cached body it no
-    // longer holds, so the re-read is not counted a second time.
+    // The cooked sections are the bulk of a blob's heap; the collision build
+    // re-reads the prefixes from the package file, exactly as it does for a
+    // package without a blob.
+    if (blob_) blob_->release();
+    if (bodies_.size() != exports_.size()) bodies_.assign(exports_.size(), BodyRef{});
+    for (BodyRef& ref : bodies_) ref = BodyRef{};
     reread_known_.assign(exports_.size(), 0);
     for (size_t i = 0; i < exports_.size() && i < reads_.size(); ++i)
         if (reads_[i]) reread_known_[i] = 1;
-    if (bodies_.size() != exports_.size()) bodies_.assign(exports_.size(), BodyRef{});
-    for (BodyRef& ref : bodies_) ref = BodyRef{};
 }
 
 void Package::remember_bytes_read() {
@@ -847,8 +938,11 @@ Package::Memory Package::memory() const {
     for (uint32_t n : body_block_bytes_) m.bodies += n;
     m.body_slots = bodies_.capacity() * sizeof(BodyRef) + body_blocks_.capacity() * sizeof(void*);
     m.scratch = scratch_.capacity();
+    if (blob_) m.blob = blob_->resident();
     return m;
 }
+
+Package::~Package() = default;
 
 Name Package::read_name(Reader& r) const {
     int32_t idx = r.i32();

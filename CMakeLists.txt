@@ -24,6 +24,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 set(AMR_CORE_SOURCES
   src/core/package.cpp
+  src/core/body_blob.cpp
+  src/core/body_blob_cook.cpp
   src/core/linker.cpp
   src/core/script.cpp
   src/core/props.cpp
@@ -176,6 +178,8 @@ else()
   target_link_libraries(amr_config amr_core)
   add_executable(amr_collision src/host/amr_collision.cpp)
   target_link_libraries(amr_collision amr_core)
+  add_executable(amr_body_cook src/host/amr_body_cook.cpp)
+  target_link_libraries(amr_body_cook amr_core)
   add_executable(amr_textures src/host/amr_textures.cpp)
   target_link_libraries(amr_textures amr_core)
   add_executable(amr_meshes src/host/amr_meshes.cpp src/vita/alice_file.cpp)
@@ -247,6 +251,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_collision_cook.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_body_blob.cpp)
   if(AMR_DET_BASELINE)
     target_compile_definitions(amr_unit_tests PRIVATE AMR_DETMATH_STDLIB)
   endif()

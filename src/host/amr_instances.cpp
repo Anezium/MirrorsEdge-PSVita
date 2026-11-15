@@ -93,6 +93,58 @@ void dump_object(Object* o) {
     }
 }
 
+// One line per instantiated object: its property buffer size and a digest of
+// its property values, rendered the way dump_object renders them (object
+// references as paths, names as text), so the digest does not depend on where
+// the objects were allocated. Two runs that differ only in where the bodies
+// came from (the package file or the cooked AMB1 blob) must print the same
+// census: that is the per-object half of the "same world" proof.
+void print_census(const Linker& lk) {
+    struct Row {
+        std::string path;
+        uint32_t id;
+        uint32_t bytes;
+        uint64_t hash;
+    };
+    std::vector<Row> rows;
+    uint64_t total = 0;
+    uint64_t digest = 1469598103934665603ull;
+    for (const Object* o : lk.objects()) {
+        if (!o || !o->props || !o->cls) continue;
+        const uint32_t n = uint32_t(o->cls->props_size > 0 ? o->cls->props_size : 1);
+        uint64_t h = 1469598103934665603ull;
+        for (Property* p : o->cls->all_props) {
+            if (!p) continue;
+            const std::string text =
+                names().str(p->name) + "=" + value_text(p, o->props + p->offset, 0);
+            for (char c : text) {
+                h ^= uint8_t(c);
+                h *= 1099511628211ull;
+            }
+            h ^= 0xff;
+            h *= 1099511628211ull;
+        }
+        Row row;
+        row.path = o->path();
+        row.id = o->id;
+        row.bytes = n;
+        row.hash = h;
+        total += n;
+        digest = (digest ^ h) * 1099511628211ull;
+        rows.push_back(std::move(row));
+    }
+    std::sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+        if (a.path != b.path) return a.path < b.path;
+        return a.id < b.id;
+    });
+    for (const Row& r : rows)
+        std::printf("census %8u %016llx %s\n", r.bytes, static_cast<unsigned long long>(r.hash),
+                    r.path.c_str());
+    std::printf("census objects %zu, property buffer bytes %llu, digest %016llx\n", rows.size(),
+                static_cast<unsigned long long>(total),
+                static_cast<unsigned long long>(digest));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -103,9 +155,11 @@ int main(int argc, char** argv) {
     std::string dir = argv[1];
     std::vector<std::string> pkgs, dumps;
     size_t max_errors = 20;
+    bool census = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--dump") && i + 1 < argc) dumps.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) max_errors = std::stoul(argv[++i]);
+        else if (!std::strcmp(argv[i], "--census")) census = true;
         else pkgs.push_back(argv[i]);
     }
     Linker lk;
@@ -177,6 +231,7 @@ int main(int argc, char** argv) {
         if (st.errors.size() > max_errors)
             std::printf("  ... %zu more\n", st.errors.size() - max_errors);
     }
+    if (census) print_census(lk);
     for (const auto& path : dumps) {
         std::printf("\n");
         dump_object(lk.find(path));

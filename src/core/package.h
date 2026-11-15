@@ -25,6 +25,8 @@
 
 namespace amr {
 
+class BodyBlob;
+
 constexpr uint32_t kPackageTag = 0x9E2A83C1u;
 constexpr int kSupportedVersion = 690;
 
@@ -158,6 +160,8 @@ class Package {
 public:
     enum class Mode { kWhole, kStream };
 
+    ~Package();
+
     // Mode load_file() uses when the caller does not name one. The environment
     // variable AMR_PACKAGE_MODE=whole|stream overrides the default (stream),
     // so host tools that only call load_file() can be run both ways.
@@ -235,7 +239,8 @@ public:
         uint64_t bodies = 0;
         uint64_t body_slots = 0;
         uint64_t scratch = 0;
-        uint64_t total() const { return image + tables + bodies + body_slots + scratch; }
+        uint64_t blob = 0;  // decoded AMB1 sections, header, index
+        uint64_t total() const { return image + tables + bodies + body_slots + scratch + blob; }
     };
     Memory memory() const;
 
@@ -252,6 +257,25 @@ public:
     // with the package name first for exports.
     std::string path_of(int32_t package_index) const;
     std::string class_name_of_export(size_t export_index) const;
+
+    // The bytes open_stream() reads for the name/import/export tables: from the
+    // lowest table offset to the first section above the last table (or the end
+    // of the file). The AMB1 cook writes exactly these bytes as section 0, so
+    // the blob and the file path hand parse_maps the same input.
+    static void table_region(uint64_t file_size, const PackageSummary& s, uint64_t* base,
+                             uint64_t* end);
+
+    // Cook support (host): the bytes body() would serve for export e, i.e. the
+    // whole serial body of a field (or of an instance whose tagged list does
+    // not walk) or the instance prefix the loader's scan found. *whole says
+    // which of the two, so the cook can put them in the right section.
+    bool cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole) const;
+
+    // AMB1 state: the cooked body blob serving this package's tables and bodies,
+    // or null when the package takes the file path (no blob, identity mismatch,
+    // a corrupt section or a released cache). See body_blob.h.
+    bool has_body_blob() const { return blob_ != nullptr; }
+    const BodyBlob* body_blob() const { return blob_.get(); }
 
 private:
     enum class MapStatus { kOk, kTruncated, kInvalid };
@@ -293,6 +317,8 @@ private:
     uint64_t released_bytes_read_ = 0;
     bool released_ = false;
     std::unique_ptr<PackageFile> file_;
+    // The cooked body blob, when this package has one (src/core/body_blob.h).
+    std::unique_ptr<BodyBlob> blob_;
     // Bodies read so far, one entry per export. The bytes live in large arena
     // blocks: the heap then sees a few hundred allocations instead of one per
     // export, which keeps releasing them cheap and leaves no long free lists.

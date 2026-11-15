@@ -16,6 +16,7 @@
 
 #include "animtree.h"
 #include "audio_runtime.h"
+#include "body_blob.h"
 #include "config.h"
 #include "game.h"
 #include "instance.h"
@@ -61,6 +62,21 @@ std::string format(const char* fmt, ...) {
     return std::string(buf.data(), size_t(n));
 }
 
+// The pack-id stamp: 64 lowercase hex digits and a newline. Empty when the file
+// is absent or malformed, which means no cooked cache can be identified (the
+// loader and the collision builder then take their fallback paths).
+std::string read_pack_stamp(const std::string& path) {
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) return std::string();
+    char buf[66];
+    const size_t got = std::fread(buf, 1, sizeof buf, f);
+    std::fclose(f);
+    if (got != 65 || buf[64] != '\n') return std::string();
+    const std::string id(buf, 64);
+    if (id.find_first_not_of("0123456789abcdef") != std::string::npos) return std::string();
+    return id;
+}
+
 std::string trim(const std::string& s) {
     size_t b = 0, e = s.size();
     while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '\r')) ++b;
@@ -85,6 +101,28 @@ void log_io(ScenarioHost& host, const char* phase, const IoCounters& before) {
                     d.read_us ? double(d.disk_bytes) / mb / (double(d.read_us) / 1e6) : 0.0,
                     static_cast<unsigned long long>(d.window_hits),
                     static_cast<unsigned long long>(d.jump_reads), io_histogram(d).c_str()));
+}
+
+// One startup phase's AMB1 work: the sections it decoded (one sequential read
+// each) and the export bodies it served from them. A phase that used no blob
+// prints nothing.
+void log_blob(ScenarioHost& host, const char* phase, const BodyBlobCounters& before) {
+    const BodyBlobCounters d = body_blob_delta(before);
+    std::string sections;
+    for (int s = 0; s < kBlobSections; ++s) {
+        if (!d.sections[s]) continue;
+        if (!sections.empty()) sections += ", ";
+        sections += format("%s %llu reads %.2f MB stored %.2f MB raw, %.1f + %.1f ms",
+                           body_blob_section_name(s),
+                           static_cast<unsigned long long>(d.sections[s]),
+                           double(d.stored[s]) / 1048576.0, double(d.raw[s]) / 1048576.0,
+                           double(d.read_us[s]) / 1000.0, double(d.decode_us[s]) / 1000.0);
+    }
+    if (sections.empty() && d.bodies == 0) return;
+    host.log(format("body blob  %-11s %s%s%llu bodies, %.2f MB served", phase,
+                    sections.c_str(), sections.empty() ? "" : "; ",
+                    static_cast<unsigned long long>(d.bodies),
+                    double(d.body_bytes) / 1048576.0));
 }
 
 void log_bodies(ScenarioHost& host, const char* phase, const BodyIoCounters& before) {
@@ -385,6 +423,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             }
         }
     }
+    // The deployed pack's data root: the directory above the packages. Both the
+    // collision cache and the cooked body blobs are identified against its
+    // pack-id stamp, so the stamp is read once before anything loads.
+    const size_t data_slash = opt.package_dir.find_last_of("/:");
+    const std::string data_root =
+        data_slash == std::string::npos ? std::string(".") : opt.package_dir.substr(0, data_slash);
+    package_body_pack_id(read_pack_stamp(data_root + "/pack-id"));
 
     // Load.
     // Startup read accounting is on for every phase up to the first tick: the
@@ -397,6 +442,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const double t_load = host.now_ms();
     const IoCounters io_load = io_counters();
     const BodyIoCounters bodies_load = body_io_counters();
+    const BodyBlobCounters blobs_load = body_blob_counters();
     Linker lk;
     for (const std::string& name : opt.packages) {
         std::string err;
@@ -420,16 +466,20 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     host.phase_done("load", host.now_ms() - t_load, host.heap());
     log_io(host, "load", io_load);
     log_bodies(host, "load", bodies_load);
+    host.log(body_blob_path_line());
+    log_blob(host, "load", blobs_load);
     if (lk.packages().empty()) return stop(host, st, 1, "no package loaded");
 
     // Link.
     const double t_link = host.now_ms();
     const IoCounters io_link = io_counters();
     const BodyIoCounters bodies_link = body_io_counters();
+    const BodyBlobCounters blobs_link = body_blob_counters();
     const bool link_ok = lk.link();
     host.phase_done("link", host.now_ms() - t_link, host.heap());
     log_io(host, "link", io_link);
     log_bodies(host, "link", bodies_link);
+    log_blob(host, "link", blobs_link);
     if (!link_ok) return stop(host, st, 1, "link failed");
     {
         const LinkStats& ls = lk.stats();
@@ -462,6 +512,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const double t_inst = host.now_ms();
     const IoCounters io_inst = io_counters();
     const BodyIoCounters bodies_inst = body_io_counters();
+    const BodyBlobCounters blobs_inst = body_blob_counters();
     // The phase's own sub-timers: the perf zones are on since the load phase,
     // and the clock-read count is logged with the line so the instrumentation's
     // own cost is visible.
@@ -500,6 +551,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     log_io(host, "instantiate", io_inst);
     log_bodies(host, "instantiate", bodies_inst);
+    log_blob(host, "instantiate", blobs_inst);
     if (!inst_ok) return stop(host, st, 1, "instantiate failed");
     st->instance_objects = ist.objects;
     st->instance_cdos = ist.cdos;
@@ -644,8 +696,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         streaming ? streaming->loaded_levels() : opt.levels;
     const double t_collision = host.now_ms();
     const IoCounters io_collision = io_counters();
-    const size_t data_slash=opt.package_dir.find_last_of("/:");
-    const std::string data_root=data_slash==std::string::npos ? "." : opt.package_dir.substr(0,data_slash);
     std::string cache_file = opt.collision_cache_file;
     if (cache_file.empty()) {
         cache_file = data_root + "/collision/world.acc";

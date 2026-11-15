@@ -1,0 +1,359 @@
+// AMB1 body blob: the cook is deterministic, the blob serves exactly the bytes
+// the file path serves, and every mismatch, corrupt block or release drops the
+// blob and falls back to the package file.
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "core/body_blob.h"
+#include "core/body_blob_cook.h"
+#include "core/instance.h"
+#include "core/linker.h"
+#include "core/package.h"
+#include "pkg_builder.h"
+#include "test.h"
+
+using namespace amr;
+using namespace amrtest;
+
+namespace {
+
+// A package file plus its cooked blob in a fresh temp directory. The blob is
+// cooked with the pack id the tests set on the loader, and the directory is
+// removed when the object goes away.
+class TempBlobPackage {
+public:
+    TempBlobPackage(const std::string& stem, const std::vector<uint8_t>& upk,
+                    const std::string& pack_id, bool cook = true) {
+        std::error_code ec;
+        dir_ = std::filesystem::temp_directory_path(ec) / ("amr_blob_" + stem);
+        std::filesystem::create_directories(dir_, ec);
+        upk_ = dir_ / (stem + ".upk");
+        amb_ = dir_ / (stem + ".amb");
+        std::FILE* f = std::fopen(upk_.string().c_str(), "wb");
+        if (f) {
+            std::fwrite(upk.data(), 1, upk.size(), f);
+            std::fclose(f);
+        }
+        if (cook) {
+            std::string err;
+            cooked_ = body_cook_package(upk_.string(), pack_id, "", amb_.string(), true, &info_, &err);
+            if (!cooked_) err_ = err;
+        }
+    }
+    ~TempBlobPackage() {
+        std::error_code ec;
+        std::filesystem::remove(amb_, ec);
+        std::filesystem::remove(upk_, ec);
+        std::filesystem::remove(dir_, ec);
+    }
+    std::string upk() const { return upk_.string(); }
+    std::string amb() const { return amb_.string(); }
+    const BodyCookInfo& info() const { return info_; }
+    bool cooked() const { return cooked_; }
+    const std::string& error() const { return err_; }
+
+private:
+    std::filesystem::path dir_, upk_, amb_;
+    bool cooked_ = false;
+    std::string err_;
+    BodyCookInfo info_;
+};
+
+// Class Thing with one Int property Count, the class and property bodies as
+// fields, and instance Thing0 carrying [NetIndex][Count = 7][None][tail]; the
+// tail stands in for the cooked native data the runtime never reads.
+std::vector<uint8_t> build_instance_fixture(size_t tail) {
+    PkgBuilder b;
+    const int32_t core = b.import("Core", "Package", 0, "Core");
+    const int32_t intp = b.import("Core", "Class", core, "IntProperty");
+    const int32_t thing = b.add_export(0, 0, 0, "Thing");  // class_index 0 = Class
+    const int32_t count = b.add_export(intp, 0, thing, "Count");
+    const int32_t inst = b.add_export(thing, 0, 0, "Thing0");
+
+    Bytes& pc = b.body(count);
+    pc.i32(0);
+    b.put_name(pc, "None");
+    pc.i32(0).i32(0).i32(1).u64(0x1);  // SuperField, Next, ArrayDim, CPF_Edit
+
+    Bytes& cl = b.body(thing);
+    cl.i32(0).i32(0).i32(0).i32(count).i32(0).i32(0);
+    cl.u64(0).u64(0).u16(0xFFFF).u32(0).i32(0);
+    cl.u32(0).i32(0);
+    b.put_name(cl, "None");
+    cl.i32(0).i32(0);
+    b.put_name(cl, "None");
+    cl.i32(0);
+
+    Bytes& ib = b.body(inst);
+    ib.i32(0);  // NetIndex
+    b.put_name(ib, "Count");
+    b.put_name(ib, "IntProperty");
+    ib.i32(4).i32(0).i32(7);
+    b.put_name(ib, "None");
+    for (size_t i = 0; i < tail; ++i) ib.u8(uint8_t(i * 37 + 11));
+    return b.build();
+}
+
+std::string blob_pack_id() { return std::string(64, 'a'); }
+
+// Every export's served bytes, as text: "e:<size>/<loaded>:<fnv>".
+std::vector<std::string> body_fingerprints(Package& p) {
+    std::vector<std::string> out;
+    for (size_t e = 0; e < p.exports().size(); ++e) {
+        Reader r = p.export_reader(e);
+        uint64_t h = 1469598103934665603ull;
+        for (size_t i = 0; i < r.loaded(); ++i) {
+            h ^= r.data()[i];
+            h *= 1099511628211ull;
+        }
+        out.push_back(std::to_string(e) + ":" + std::to_string(r.size()) + "/" +
+                      std::to_string(r.loaded()) + ":" + std::to_string(h));
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST(body_blob_cook_is_deterministic) {
+    const std::string id = blob_pack_id();
+    TempBlobPackage pkg("det", build_instance_fixture(4096), id);
+    CHECK(pkg.cooked());
+    if (!pkg.cooked()) std::printf("    %s\n", pkg.error().c_str());
+    CHECK(pkg.info().prefixes == 1);   // Thing0
+    CHECK(pkg.info().wholes >= 2);     // class and property bodies
+    // A second cook of the same source bytes, revision and pack id is the same
+    // file byte for byte.
+    BodyCookInfo again;
+    std::string err;
+    const std::string second = pkg.amb() + ".2";
+    CHECK(body_cook_package(pkg.upk(), id, "", second, true, &again, &err));
+    CHECK(again.sha256 == pkg.info().sha256);
+    CHECK_EQ(again.file_bytes, pkg.info().file_bytes);
+    std::FILE* a = std::fopen(pkg.amb().c_str(), "rb");
+    std::FILE* b = std::fopen(second.c_str(), "rb");
+    CHECK(a != nullptr && b != nullptr);
+    if (a && b) {
+        std::vector<uint8_t> x(pkg.info().file_bytes), y(pkg.info().file_bytes);
+        CHECK_EQ(std::fread(x.data(), 1, x.size(), a), x.size());
+        CHECK_EQ(std::fread(y.data(), 1, y.size(), b), y.size());
+        CHECK(std::memcmp(x.data(), y.data(), x.size()) == 0);
+    }
+    if (a) std::fclose(a);
+    if (b) std::fclose(b);
+    std::error_code ec;
+    std::filesystem::remove(second, ec);
+}
+
+TEST(body_blob_serves_the_same_bodies_as_the_package_file) {
+    TempBlobPackage pkg("same", build_instance_fixture(4096), blob_pack_id());
+    CHECK(pkg.cooked());
+    if (!pkg.cooked()) return;
+    package_body_pack_id(blob_pack_id());
+    package_body_blob_enabled(true);
+    std::string err;
+    auto blob = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    CHECK(blob != nullptr);
+    if (!blob) { std::printf("    %s\n", err.c_str()); return; }
+    CHECK(blob->has_body_blob());
+    const std::vector<std::string> from_blob = body_fingerprints(*blob);
+
+    package_body_blob_enabled(false);
+    auto file = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    package_body_blob_enabled(true);
+    CHECK(file != nullptr);
+    if (!file) return;
+    CHECK(!file->has_body_blob());
+    const std::vector<std::string> from_file = body_fingerprints(*file);
+    CHECK_EQ(from_blob.size(), from_file.size());
+    for (size_t i = 0; i < from_blob.size() && i < from_file.size(); ++i)
+        CHECK(from_blob[i] == from_file[i]);
+    // The instance body is still served as a prefix: the cooked tail stays out.
+    CHECK(blob->body_bytes_loaded(2) < size_t(blob->exports()[2].serial_size));
+    // The tables come from section 0: the map is the same as the file's.
+    CHECK_EQ(blob->name_map().size(), file->name_map().size());
+    CHECK_EQ(blob->exports().size(), file->exports().size());
+    CHECK_EQ(blob->table_bytes_read(), file->table_bytes_read());
+}
+
+TEST(body_blob_entries_match_the_loader_scan) {
+    TempBlobPackage pkg("scan", build_instance_fixture(2048), blob_pack_id());
+    CHECK(pkg.cooked());
+    if (!pkg.cooked()) return;
+    package_body_pack_id(blob_pack_id());
+    package_body_blob_enabled(true);
+    std::string err;
+    auto blob = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    CHECK(blob != nullptr && blob->has_body_blob());
+    if (!blob || !blob->has_body_blob()) return;
+    package_body_blob_enabled(false);
+    auto file = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    package_body_blob_enabled(true);
+    CHECK(file != nullptr);
+    if (!file) return;
+    // cooked_body() is the cook's and the runtime's shared decision; the blob
+    // must agree with it export by export, byte for byte.
+    for (size_t e = 0; e < blob->exports().size(); ++e) {
+        std::vector<uint8_t> want;
+        bool whole = false;
+        CHECK(file->cooked_body(e, &want, &whole));
+        const uint8_t* data = nullptr;
+        uint32_t bytes = 0;
+        const bool served = blob->body_blob()->body(e, &data, &bytes);
+        CHECK(served);
+        if (!served) continue;
+        CHECK_EQ(int(blob->body_blob()->section_of(e)), whole ? 1 : 2);
+        CHECK_EQ(size_t(bytes), want.size());
+        if (size_t(bytes) == want.size())
+            CHECK(std::memcmp(data, want.data(), want.size()) == 0);
+    }
+}
+
+TEST(body_blob_pack_id_mismatch_falls_back) {
+    TempBlobPackage pkg("id", build_instance_fixture(512), blob_pack_id());
+    CHECK(pkg.cooked());
+    if (!pkg.cooked()) return;
+    std::string err;
+    package_body_pack_id(std::string(64, 'b'));
+    package_body_blob_enabled(true);
+    auto p = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    CHECK(!p->has_body_blob());
+    const BodyBlobCounters counters = body_blob_counters();
+    CHECK(counters.misses.find("pack id") != std::string::npos);
+    // The plain path still serves every body.
+    CHECK(p->export_reader(2).loaded() > 0);
+    package_body_pack_id(blob_pack_id());
+}
+
+TEST(body_blob_corrupt_sections_fall_back) {
+    const std::string id = blob_pack_id();
+    TempBlobPackage pkg("corrupt", build_instance_fixture(4096), id);
+    CHECK(pkg.cooked());
+    if (!pkg.cooked()) return;
+    std::FILE* f = std::fopen(pkg.amb().c_str(), "r+b");
+    CHECK(f != nullptr);
+    if (!f) return;
+    // Flip one byte of the last stored block (section 2, the instance prefix):
+    // the header and the index still parse, so the section itself must fail and
+    // that body must come from the package file.
+    const uint64_t at = pkg.info().file_bytes - 8;
+    CHECK_EQ(std::fseek(f, long(at), SEEK_SET), 0);
+    uint8_t byte = 0;
+    CHECK_EQ(std::fread(&byte, 1, 1, f), size_t(1));
+    byte ^= 0x5A;
+    CHECK_EQ(std::fseek(f, long(at), SEEK_SET), 0);
+    CHECK_EQ(std::fwrite(&byte, 1, 1, f), size_t(1));
+    std::fclose(f);
+
+    package_body_pack_id(id);
+    package_body_blob_enabled(true);
+    std::string err;
+    auto p = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    CHECK(p->has_body_blob());
+    CHECK_EQ(p->export_reader(2).loaded(), size_t(44));
+    // The served bytes are still the file's.
+    package_body_blob_enabled(false);
+    auto plain = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    package_body_blob_enabled(true);
+    CHECK(plain != nullptr);
+    if (plain) {
+        const std::vector<std::string> a = body_fingerprints(*p);
+        const std::vector<std::string> b = body_fingerprints(*plain);
+        for (size_t i = 0; i < a.size() && i < b.size(); ++i) CHECK(a[i] == b[i]);
+    }
+}
+
+TEST(body_blob_corrupt_tables_fall_back) {
+    const std::string id = blob_pack_id();
+    TempBlobPackage pkg("tables", build_instance_fixture(64), id);
+    CHECK(pkg.cooked());
+    if (!pkg.cooked()) return;
+    std::FILE* f = std::fopen(pkg.amb().c_str(), "r+b");
+    CHECK(f != nullptr);
+    if (!f) return;
+    // Section 0 is decoded at open: a damaged table section must reject the
+    // blob before any parser sees a byte of it.
+    const uint64_t at = pkg.info().file_bytes - 300;
+    CHECK_EQ(std::fseek(f, long(at), SEEK_SET), 0);
+    uint8_t byte = 0;
+    CHECK_EQ(std::fread(&byte, 1, 1, f), size_t(1));
+    byte ^= 0xFF;
+    CHECK_EQ(std::fseek(f, long(at), SEEK_SET), 0);
+    CHECK_EQ(std::fwrite(&byte, 1, 1, f), size_t(1));
+    std::fclose(f);
+    package_body_pack_id(id);
+    package_body_blob_enabled(true);
+    std::string err;
+    auto p = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    CHECK(!p->has_body_blob());
+    CHECK_EQ(p->exports().size(), size_t(3));
+}
+
+TEST(body_blob_release_serves_the_collision_build_from_the_file) {
+    TempBlobPackage pkg("release", build_instance_fixture(1024), blob_pack_id());
+    CHECK(pkg.cooked());
+    if (!pkg.cooked()) return;
+    package_body_pack_id(blob_pack_id());
+    package_body_blob_enabled(true);
+    std::string err;
+    auto p = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    CHECK(p->has_body_blob());
+    Reader first = p->export_reader(2);
+    CHECK(first.ok());
+    CHECK(first.loaded() > 0);
+    // The blob's bytes live in the section the release frees, so keep a copy
+    // before dropping it.
+    std::vector<uint8_t> want(first.data(), first.data() + first.loaded());
+    const uint64_t read_after_first = p->file_bytes_read();
+    p->release_bodies();
+    CHECK_EQ(p->body_bytes_loaded(2), size_t(0));
+    // After the release the prefix is re-read from the package file, exactly as
+    // it is for a package without a blob, and the repeat is not counted twice.
+    Reader again = p->export_reader(2);
+    CHECK(again.ok());
+    CHECK_EQ(again.loaded(), want.size());
+    CHECK(std::memcmp(again.data(), want.data(), want.size()) == 0);
+    CHECK_EQ(p->file_bytes_read(), read_after_first);
+}
+
+TEST(body_blob_rejects_a_revision_or_version_mismatch) {
+    TempBlobPackage pkg("rev", build_instance_fixture(64), blob_pack_id());
+    CHECK(pkg.cooked());
+    if (!pkg.cooked()) return;
+    package_body_pack_id(blob_pack_id());
+    package_body_blob_enabled(true);
+    std::string err;
+    {
+        // Cooked for another build: the header revision is the only difference
+        // the reader can see, so this is the check that keeps a stale console
+        // pack from serving the wrong bytes.
+        BodyCookInfo info;
+        const std::string other = pkg.amb() + ".rev";
+        CHECK(body_cook_package(pkg.upk(), blob_pack_id(), std::string(64, 'c'), other, true, &info,
+                                &err));
+        std::error_code ec;
+        std::filesystem::rename(other, pkg.amb(), ec);
+    }
+    auto p = Package::load_file(pkg.upk(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (p) CHECK(!p->has_body_blob());
+    const BodyBlobCounters counters = body_blob_counters();
+    CHECK(counters.misses.find("core revision") != std::string::npos);
+}
+
+TEST(body_blob_cook_rejects_a_bad_pack_id) {
+    BodyCookInfo info;
+    std::string err;
+    CHECK(!body_cook_package("/nonexistent/Core.upk", "not-a-pack-id", "", "/tmp/x.amb", false,
+                             &info, &err));
+    CHECK(err.find("64 lowercase hex") != std::string::npos);
+}
