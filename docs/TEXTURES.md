@@ -167,6 +167,14 @@ separate records; `load_texture` stops at 16x16 and the tail levels are not in t
 The six lightmap atlases are included like ordinary textures; the renderer decides how to sample
 them.
 
+The irradiance level's 57 scene textures are 12,591,104 B of base levels and
+13,988,736 B of stored chains (57 files, 13,996,000 B; 282 levels).
+`Renderer::build_textures` reserves the chains rounded to 256 KiB memblocks:
+14,155,776 B against 12,845,056 B for base levels. The 56 diffuse pages are
+4,202,496 B base and 5,600,128 B chain (5,767,168 against 4,456,448 B arena).
+The one-level RGB9E5 atlas (8,388,608 B) stays base level; see VITA_RENDER.md
+Textures. `amr_vtex_chain <dir>` prints the same per-level and arena figures.
+
 ## 7. Reproduction
 
 ```

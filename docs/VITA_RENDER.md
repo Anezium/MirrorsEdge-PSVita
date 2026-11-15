@@ -64,7 +64,7 @@ mapped with `sceGxmMapMemory` (except the two USSE regions, which use
 | block | type | bytes | use |
 | --- | --- | ---: | --- |
 | `amr_display` x2 | USER_CDRAM_RW | 2,097,152 each | 960x544 A8B8G8R8 color surfaces, double buffer |
-| `amr_tex` | USER_CDRAM_RW | 4,456,448 | 56 DXT1/DXT5 base levels, 16-byte aligned |
+| `amr_tex` | USER_CDRAM_RW | 5,767,168 scene app; 14,155,776 game | 56 DXT1/DXT5 scene mip chains, 16-byte aligned; the game adds the irradiance atlas |
 | `amr_alice_tex` | USER_CDRAM_RW | 786,432 | 3 Alice mip chains (742,544 B used), game mode only |
 | `amr_alice_parts_tex` | USER_CDRAM_RW | 524,288 | 3 outfit mip chains (440,848 B used), game mode only |
 | `amr_npc_tex` | USER_CDRAM_RW | 1,048,576 | 8 NPC mip chains, 42 levels (917,008 B used), game mode only |
@@ -77,11 +77,18 @@ mapped with `sceGxmMapMemory` (except the two USSE regions, which use
 | `amr_vdm`, `amr_vring`, `amr_fring`, `amr_fusse` | USER_RW_UNCACHE | 65,536 each | GXM context rings |
 | `amr_patch`, `amr_patch_v`, `amr_patch_f` | USER_RW_UNCACHE | 65,536 each | shader patcher buffer and USSE code |
 
-CDRAM is 8,650,752 B; user RW uncached is 10,481,664 B. Game mode adds the
+CDRAM is 8,650,752 B in the pre-scene-mip scene app (56 base levels); the
+scene-app chains add 1,310,720 B to `amr_tex` (5,767,168 B). Game mode adds the
 character texture blocks `amr_alice_tex` (786,432 B CDRAM, 742,544 B used),
 `amr_alice_parts_tex` (524,288 B, 440,848 B used) and `amr_npc_tex` (1,048,576 B,
 917,008 B used) plus the `amr_alice`, `amr_alice_parts` and `amr_npc` user
-blocks, the only additional GXM memory it uses. The scene file (3.2 MB)
+blocks, the only additional GXM memory it uses. With `render_scale 0.85` the
+game also allocates `amr_scene` (1,572,864 B CDRAM); the 816x462 depth and
+stencil are USER_RW_UNCACHE. The game's CDRAM blocks total 22,282,240 B —
+20,971,520 B before the scene mips — against the 117,440,512 B CDRAM free at
+startup, so the chains use 19.0% of it and leave 95,158,272 B. No cap, LOD bias
+or dropped top level is needed for this level; one would only appear if a
+scene's chains outgrew that headroom. The scene file (3.2 MB)
 and the `.vtex` reads use the newlib heap only while loading; the vertex/index
 vectors are freed after the copy. Texture chains are copied into their CDRAM
 arena one level at a time and the `TextureData` is released.
@@ -139,10 +146,9 @@ the default block).
 
 ## Textures
 
-`.vtex` containers (docs/TEXTURES.md) are read by `read_vita_texture`; the
-**scene's** textures upload only the **base mip**. GXM linear layout is used for
-the G8/L8 mask; **compressed DXT base mips are uploaded with
-`sceGxmTextureInitSwizzled`**,
+`.vtex` containers (docs/TEXTURES.md) are read by `read_vita_texture`. GXM
+linear layout is used for the G8/L8 mask; **compressed DXT levels are uploaded
+with `sceGxmTextureInitSwizzled`**,
 because the console rejects `sceGxmTextureInitLinear` for DXT
 (`0x805B0009 SCE_GXM_ERROR_UNSUPPORTED`, seen on the first console runs while
 Vita3K accepted them). `src/core/gxm_swizzle.*` rearranges each DXT mip as
@@ -151,9 +157,8 @@ Morton/Z-order 4x4 blocks (the same layout Vita3K's
 `test_gxm_swizzle` covers the permutation, the 4x4 block order, rectangular
 512x128 and the round trip. Linear GXM layout has no twiddle pass and accepts
 the 1024x512/512x128 sizes; swizzled layout requires power-of-two dimensions,
-which every stored level satisfies. For the scene's base levels min/mag filters
-are linear, mip filter disabled, U/V address mode repeat. The irradiance scene
-references 57 textures:
+which every stored level satisfies. The irradiance scene references 57
+textures:
 56 unchanged diffuse pages (4,202,496 B) plus one 2048x1024 RGB9E5 atlas
 (8,388,608 B), 12,591,104 B total. The native SE5M9M9M9_BGR format uses linear
 layout and hardware decode before bilinear filtering. No shader decode is
@@ -164,9 +169,26 @@ This swizzled DXT path has not been run on the console yet (another agent holds
 it); Vita3K renders the swizzled uploads, but the hardware check is the next
 step because Vita3K accepted the old linear DXT uploads too.
 
-Scene textures stay base-level only: GXM's linear mip chain layout differs from
-the container's level padding, and the base level is enough for this check. The
-cost is aliasing at distance.
+The scene textures upload their whole stored chain through the same
+`scan_vita_texture_chain` / `upload_texture_chain` path as the character sets:
+each DXT level swizzled on its own, levels 16 B apart, `mipCount` = stored
+levels, min/mag linear and `MIP_FILTER_ENABLED` (trilinear). `run.cfg
+scene_mips 0` (default 1) keeps the base levels and disables the mip filter, for
+a one-slot A/B of the GPU time and the image. The irradiance atlas stays a base
+level by format (`vita_texture_mip_capable`: DXT1/3/5, A8R8G8B8, B8G8R8A8 and
+G8 only): it is a 2048x1024 chart pack whose 242 component rectangles each carry
+a private one-texel gutter of their owner's scale (REPORT-BN), so any filtered
+level would average across chart owners, and the converter stores a single
+level anyway. Scene sets log
+`render: scene texture chain <N> levels, <B> uploaded, <B> base, <B> containers,
+<k> base-level` and `render: textures <n> loaded, <B> levels, <B> arena, <n>
+missing, mip filter on|off`. For the irradiance scene that is 282 levels,
+13,988,736 B uploaded against 12,591,104 B of base levels; the 57 files are
+13,996,000 B. The arena block goes 12,845,056 → 14,155,776 B. The scene alone
+(56 diffuse pages, no atlas) is 5,600,128 B against 4,202,496 B of base levels,
+arena 4,456,448 → 5,767,168 B. `amr_vtex_chain` prints both sets' level/byte and
+arena totals on the host from the same reader. The multi-level swizzled layout
+still awaits a console or Vita3K check.
 
 The character sets upload their whole stored chain: Alice's live tree mesh, the
 outfit pieces and the NPC rows. `scan_vita_texture_chain` (src/core/texture.cpp)
@@ -588,9 +610,13 @@ marker during coordinator restoration. No console was accessed for this change.
 ## Persistent static-scene audit (CF, host only until coordinator capture)
 
 Game-mode `run.cfg` accepts `render_audit normal|diffuse|light|white` (normal
-by default), `scene_cull 0|1` (1), and `scene_cull_flip 0|1` (0). They log at
+by default), `scene_cull 0|1` (1), `scene_cull_flip 0|1` (0) and
+`scene_mips 0|1` (1). They log at
 startup and affect both opaque/masked and blended level draws, including the
-bound door. Characters retain their own policy. Light substitutes white diffuse
+bound door. Characters retain their own policy. `scene_mips 0` is the base-level
+control for the same slot: scene-only allocations and upload bytes fall back,
+the mip filter turns off, and the character/NPC chains keep theirs. Light
+substitutes white diffuse
 with SRGB decode disabled; diffuse substitutes white irradiance and selects the
 existing raw-audit shader path. White substitutes both. Alpha masking therefore
 uses the substitute diffuse alpha in light/white, deliberately exposing coverage.
