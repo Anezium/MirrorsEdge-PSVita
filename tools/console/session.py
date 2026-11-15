@@ -267,6 +267,9 @@ class Session:
         Raises SessionError with a named reason; returns a summary the bind
         command prints and stores.
         """
+        if self.data.get("scene_qualification"):
+            import scene_session
+            return scene_session.verify(self)
         m = self.manifest()
         p = self.pack
         self.pack_source()

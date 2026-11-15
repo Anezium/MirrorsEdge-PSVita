@@ -25,6 +25,7 @@
 #include "vita/presentation_options.h"
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
+#include "vita/scene_qualification.h"
 
 namespace amr {
 namespace vita {
@@ -32,6 +33,7 @@ namespace vita {
 using LogFn = void (*)(const char*);
 
 struct RenderStats {
+    int scene_draws = 0, scene_triangles = 0;
     int draws = 0;
     int triangles = 0;
     int textures = 0;
@@ -67,6 +69,7 @@ public:
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
     double display_wait_ms() const { return display_wait_ms_; }
     double finish_wait_ms() const { return finish_wait_ms_; }
+    void set_qualification(bool on, bool cull, int percent, bool global_batch = false) { global_batch_=global_batch; qualification_=on; spatial_cull_=cull; draw_percent_=percent; }
     void set_scene_audit(const std::string& mode, bool cull, bool flip = false) { scene_audit_ = mode; scene_cull_ = cull; scene_cull_flip_ = flip; }
     void set_grade_mode(const std::string& mode) { grade_mode_ = mode; }
     void set_display_gamma(float gamma) { if (gamma >= 1.f && gamma <= 4.f) display_gamma_ = gamma; }
@@ -131,6 +134,9 @@ public:
     const char* error() const { return error_.c_str(); }
 
 private:
+    bool qualification_=false, spatial_cull_=true, global_batch_=false;
+    int draw_percent_=100;
+    std::vector<SceneBounds> scene_bounds_;
     GpuTiming gpu_timing_;
     std::string scene_audit_ = "normal";
     bool scene_cull_ = true, scene_cull_flip_ = false;

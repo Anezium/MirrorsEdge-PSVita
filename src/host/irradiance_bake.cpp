@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <cstdio>
 #include <map>
 #include <numeric>
 #include <set>
@@ -20,9 +21,9 @@ std::array<float,4> sample(const FloatImage& im,float x,float y) {
 int power2(int x){int n=1;while(n<x)n*=2;return n;}
 }
 bool bake_irradiance(const std::vector<IrradianceChart>& charts,const std::string& dir,
-                     const std::string& name,int factor,IrradianceBake* out,std::string* error) {
+                     const std::string& name,int factor,IrradianceBake* out,std::string* error,int divisor) {
     auto fail=[&](const std::string& why){if(error)*error=why;return false;};
-    if(!out || (factor!=1 && factor!=2 && factor!=4))return fail("bake factor must be 1, 2 or 4");
+    if(!out || (divisor!=1 && divisor!=2 && divisor!=4) || (factor!=1 && factor!=2 && factor!=4))return fail("bake factor must be 1, 2 or 4");
     IrradianceBake result;result.placements.resize(charts.size());
     std::map<std::string,FloatImage> images;
     auto load=[&](const std::string& name)->bool {
@@ -34,7 +35,7 @@ bool bake_irradiance(const std::vector<IrradianceChart>& charts,const std::strin
         if(!decode_texture_mip_float(texture.mips[0],texture.format,&im.pixels,&why))return fail(why);
         result.source_bytes+=texture.mips[0].data.size();images.emplace(name,std::move(im));return true;
     };
-    struct Rect {int left,top,cols,rows,w,h,factor=1,page=-1,x=0,y=0;};
+    struct Rect {int left,top,cols,rows,w,h,page=-1,x=0,y=0;float factor=1;};
     std::vector<Rect> rects(charts.size());
     std::map<std::pair<std::string,size_t>,size_t> owner;
     std::set<std::pair<std::string,size_t>> shared,conflicted;
@@ -53,8 +54,8 @@ bool bake_irradiance(const std::vector<IrradianceChart>& charts,const std::strin
         const int bottom=int(std::floor(double(c.max_uv[1])*im.h-.5))+1;
         r.cols=right-r.left+1;r.rows=bottom-r.top+1;
         if(r.cols<1||r.rows<1||r.cols>4096||r.rows>4096)return fail("unbounded lightmap chart footprint");
-        r.factor=factor;
-        r.w=(r.cols-1)*r.factor+3;r.h=(r.rows-1)*r.factor+3;rects[i]=r;
+        r.factor=float(factor)/divisor;
+        r.w=int(std::ceil((r.cols-1)*r.factor))+3;r.h=int(std::ceil((r.rows-1)*r.factor))+3;rects[i]=r;
         for(int y=r.top;y<=bottom;++y)for(int x=r.left;x<=right;++x) {
             const int xx=(x%im.w+im.w)%im.w,yy=(y%im.h+im.h)%im.h;
             auto key=std::make_pair(c.color_texture,size_t(yy)*im.w+xx);
@@ -67,9 +68,13 @@ bool bake_irradiance(const std::vector<IrradianceChart>& charts,const std::strin
     }
     result.shared_source_texels=shared.size();result.different_scale_shared_texels=conflicted.size();
     for(const auto& r:rects) {
-        int bucket=0;for(int f=r.factor;f>1;f/=2)++bucket;++result.factor_charts[size_t(bucket)];
+        int bucket=0;for(int f=int(r.factor);f>1;f/=2)++bucket;++result.factor_charts[size_t(bucket)];
     }
-    const int width=1024*factor;
+    int width=std::max(256,1024*factor/divisor);
+    for(const auto& r:rects) width=std::max(width,power2(std::max(r.w,r.h)));
+    size_t area=0;int maxw=0,maxh=0;for(const auto& r:rects){area+=size_t(r.w)*r.h;maxw=std::max(maxw,r.w);maxh=std::max(maxh,r.h);}
+    std::printf("irradiance census: factor %d charts %u padded area %llu texels RGB9E5 lower bound %llu B largest %dx%d atlas width %d\n",factor,unsigned(rects.size()),static_cast<unsigned long long>(area),static_cast<unsigned long long>(area*4),maxw,maxh,width);
+    if(width>4096)return fail("chart exceeds GXM 4096 atlas limit");
     struct Page {int x=0,y=0,row=0,used=0;};std::vector<Page> pages;
     std::vector<size_t> order(charts.size());std::iota(order.begin(),order.end(),0);
     std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return rects[a].h>rects[b].h;});

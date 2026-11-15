@@ -444,6 +444,12 @@ TEST(irradiance_bake_keeps_shared_footprints_and_gutters_private) {
     CHECK_NEAR(baked_sample(out,1,0,0),1.5,1e-6);
     CHECK(out.pages[0].format==TextureFormat::RGB9E5);CHECK(!out.pages[0].srgb);
     CHECK(out.output_bytes==out.pages[0].mips[0].data.size());
+    IrradianceBake half;
+    CHECK(bake_irradiance({a,b},dir,"half",1,&half,&error,2));
+    CHECK(half.output_bytes < out.output_bytes);
+    CHECK_NEAR(baked_sample(half,0,.25f,.25f),.375,1e-6);
+    CHECK_NEAR(baked_sample(half,1,.25f,.25f),1.5,1e-6);
+    CHECK(!bake_irradiance({a},dir,"bad_divisor",1,&half,&error,3));
     CHECK(!bake_irradiance({a},dir,"bad_factor",0,&out,&error));
 }
 TEST(irradiance_bake_supersampling_controls_product_filter_error) {

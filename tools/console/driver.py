@@ -741,6 +741,9 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
     spec = s.arm(arm)
     expect = dict(s.expect)
     expect.update(spec.get("expect", {}))
+    if spec.kind == "scene":
+        import scene_session
+        return scene_session.evaluate(spec, text, row)
     parsed = logparse.parse_log(text)
 
     # Unknown lines are evidence, never a failure: a new diagnostic line must
@@ -1170,7 +1173,7 @@ def run(arm: str) -> dict:
                 failure = str(e) or e.__class__.__name__
                 row["result"] = "failed"
                 row["failure"] = failure
-                row["normal_exit"] = "game result ok" in text
+                row["normal_exit"] = ("scene result ok" if spec.kind == "scene" else "game result ok") in text
                 row["binary"] = s.data["candidate"]["revision"]
                 row["kind"] = spec.kind
         finally:
@@ -1991,6 +1994,9 @@ def make_session(args) -> Path:
     repo = Path(args.repo).resolve() if args.repo else HERE.parents[1]
     template = Path(args.template) if args.template else None
     data = json.loads(template.read_text()) if template else {}
+    if data.get("scene_qualification"):
+        import scene_session
+        return scene_session.make(args, data, sys.modules[__name__])
     rev = None
     worktree = None
     host = None

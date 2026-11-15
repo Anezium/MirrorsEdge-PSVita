@@ -65,6 +65,7 @@ struct Options {
     bool render = true;
     bool bake_irradiance = false;
     int irradiance_samples = 2;
+    int irradiance_divisor = 1;
     std::string irradiance_textures;
     bool lighting_reference = false; // integrated BN, before cost optimization
     bool lighting_reference_batch = false; // isolate batching error
@@ -1529,6 +1530,7 @@ int main(int argc, char** argv) {
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-obj") opt.obj = false;
         else if (a == "--bake-irradiance") opt.bake_irradiance = true;
+        else if (a == "--irradiance-divisor") opt.irradiance_divisor = std::stoi(next());
         else if (a == "--irradiance-samples") opt.irradiance_samples = std::stoi(next());
         else if (a == "--irradiance-textures") opt.irradiance_textures = next();
         else if (a == "--lighting-reference") opt.lighting_reference = true;
@@ -2051,7 +2053,7 @@ int main(int argc, char** argv) {
         std::vector<IrradianceChart> active;std::vector<size_t> indices;
         for(size_t i=0;i<charts.size();++i)if(used[i]){active.push_back(charts[i]);indices.push_back(i);}
         IrradianceBake baked;std::string why;
-        if(!bake_irradiance(active,opt.textures,opt.scene_name,opt.irradiance_samples,&baked,&why)) {
+        if(!bake_irradiance(active,opt.textures,opt.scene_name,opt.irradiance_samples,&baked,&why,opt.irradiance_divisor)) {
             std::fprintf(stderr,"irradiance bake: %s\n",why.c_str());return 1;
         }
         std::filesystem::create_directories(opt.irradiance_textures);

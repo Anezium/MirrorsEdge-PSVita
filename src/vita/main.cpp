@@ -170,7 +170,7 @@ std::string trim(const std::string& s) {
 // headless keys stay exactly the ones the shared parser knows.
 std::string take_run_mode(std::string* text, std::string* autopilot, bool* profile, bool* pmu,
                           bool* pad_record, float* render_scale, float* read_window,
-                          amr::vita::GameAppOptions* bisect) {
+                          amr::vita::GameAppOptions* bisect, amr::vita::SceneAppOptions* scene) {
     std::string mode;
     std::string kept;
     size_t at = 0;
@@ -183,6 +183,26 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
         size_t sep = t.find('=');
         if (sep == std::string::npos) sep = t.find_first_of(" \t");
         const std::string key = trim(t.substr(0, sep));
+        if (key == "scene_view" || key == "scene_view_frames" || key == "scene_warmup" ||
+            key == "scene_draw_percent" || key == "scene_global_batch" || key == "scene_path") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            scene->qualification = true;
+            if (key == "scene_view") {
+                amr::vita::ScenePose pose;
+                if (!amr::vita::parse_scene_pose(v, pose) || scene->views.size() >= 32)
+                    throw std::runtime_error("invalid scene_view");
+                scene->views.push_back(pose);
+            } else if (key == "scene_path") scene->scene_path = v;
+            else {
+                char* end=nullptr; long n=std::strtol(v.c_str(),&end,10);
+                if(end==v.c_str() || *end || n<0 || n>10000) throw std::runtime_error("invalid scene view count");
+                if(key=="scene_global_batch") {if(n>1) throw std::runtime_error("invalid scene_global_batch");scene->global_batch=n==1;}
+                if(key=="scene_view_frames") scene->view_frames=int(n);
+                if(key=="scene_warmup") scene->warmup_frames=int(n);
+                if(key=="scene_draw_percent") {if(n<1||n>100) throw std::runtime_error("invalid scene_draw_percent");scene->draw_percent=int(n);}
+            }
+            continue;
+        }
         if (key == "mode") {
             mode = sep == std::string::npos ? std::string() : trim(t.substr(sep + 1));
             continue;
@@ -590,13 +610,14 @@ int main() {
     bool run_pmu = false;
     // Default 0.85 with the post grade (att12: 22.8 ms with the full grade vs 28.4 at
     // 1.0 with the per-fragment grade; the owner chose it on 2026-11-15).
+    amr::vita::SceneAppOptions run_scene;
     float run_render_scale = 0.85f;
     float run_read_window_kib = 0.0f;
     amr::vita::GameAppOptions run_bisect;
     const bool have_run_config = read_text_file(kRunConfigPath, &cfg_text);
     if (have_run_config) {
         run_mode = take_run_mode(&cfg_text, &run_autopilot, &run_profile, &run_pmu, &run_pad_record,
-                                 &run_render_scale, &run_read_window_kib, &run_bisect);
+                                 &run_render_scale, &run_read_window_kib, &run_bisect, &run_scene);
         std::string why;
         if (amr::parse_run_config(cfg_text, &run, &why))
             log_line("run config %s: ticks %d, dt %.6f, every %d, input %s, route %s, start %s",
@@ -674,7 +695,7 @@ int main() {
     audio_opt.trace = true;
     audio_opt.capture = false;
     amr::audio_set_options(audio_opt);
-    if (amr::vita::audio_out_open(48000, audio_log))
+    if ((run_mode != "scene" || !run_scene.qualification) && amr::vita::audio_out_open(48000, audio_log))
         amr::audio_set_output_sink(amr::vita::audio_out_push);
 
     if (run_mode == "game") {
@@ -750,7 +771,13 @@ int main() {
     }
 
     if (run_mode == "scene") {
-        amr::vita::SceneAppOptions scene_opt;
+        amr::vita::SceneAppOptions scene_opt = run_scene;
+        if (scene_opt.qualification) {
+            scene_opt.render_scale = run_render_scale;
+            scene_opt.grade_mode = run_bisect.grade_mode;
+            scene_opt.display_gamma = run_bisect.display_gamma;
+            scene_opt.spatial_cull = run_bisect.scene_cull;
+        }
         scene_opt.vsync = run_bisect.vsync;
         scene_opt.display_buffers = run_bisect.display_buffers;
         scene_opt.presentation = run_bisect.presentation;
