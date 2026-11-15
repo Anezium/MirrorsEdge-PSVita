@@ -89,6 +89,7 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
 }
 int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const SceGxmValidRegion*,SceGxmSyncObject*,SceGxmSyncObject*,const SceGxmColorSurface*,const SceGxmDepthStencilSurface*) { return 0; }
 int sceGxmEndScene(SceGxmContext*,const SceGxmNotification*,const SceGxmNotification*) { return 0; }
+int sceGxmMidSceneFlush(SceGxmContext*,unsigned,SceGxmSyncObject*,const SceGxmNotification*) { return 0; }
 void sceGxmSetDefaultRegionClipAndViewport(SceGxmContext*,unsigned,unsigned) {}
 void sceGxmSetCullMode(SceGxmContext*,SceGxmCullMode) {}
 void sceGxmSetTwoSidedEnable(SceGxmContext*,SceGxmTwoSidedMode) {}
@@ -112,6 +113,10 @@ struct UiVertex { float x,y,z; uint16_t u,v; uint8_t a,b,c,d; uint16_t e,f; };
 struct DisplayData { void* address; };
 uint16_t half_bits(float) { return 0; } // Font UV content is outside this command contract.
 }
+// The skinned-normal rule lives in alice_file.cpp (core-linked); the trace draws no
+// normals of its own, so the reference rule npc_light.cpp names is inert here.
+void mesh_smooth_normals(const float*, size_t, const uint16_t*, const std::vector<AliceSection>&,
+                         float*) {}
 #include "render_methods.inc"
 }}
 int main() {

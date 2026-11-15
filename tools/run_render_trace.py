@@ -19,7 +19,7 @@ s = (root / 'src/vita/render.cpp').read_text()
 names = ['wait_previous_frame', 'set_vertex_matrix', 'set_fragment_tint', 'set_fragment_tints',
          'set_identity_wvp', 'set_ui_wvp', 'draw_text', 'draw_frame',
          'set_character_uniforms', 'set_character_fragment', 'character_bounds',
-         'update_character_light', 'update_npc_light', 'compute_world_normals', 'character_vertices']
+         'update_character_light', 'update_npc_light', 'character_vertices', 'draw_upscale_quad']
 parts = []
 for name in names:
     # Any return type: the method starts on the line that carries its name.
