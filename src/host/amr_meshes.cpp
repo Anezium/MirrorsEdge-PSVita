@@ -311,6 +311,10 @@ struct Stats {
     int lightmap_components_missing = 0;
     int lightmaps = 0;
     int lightmapped_draws = 0;
+    // Unlit draws bind the neutral white irradiance, so their brightness does
+    // not follow the cooked light: the corridor step in REPORT-CT is one of
+    // them. Record what they are, not just how many.
+    std::map<std::string, int> unlit_draws;  // "kind material" -> triangles
     std::map<std::string, int> failures;
     std::vector<std::string> notes;
 };
@@ -1721,6 +1725,7 @@ int main(int argc, char** argv) {
                     ++stats.failures["bsp draw"];
                 } else {
                     ++stats.bsp_draws;
+                    stats.unlit_draws["bsp  " + info.name] += int(bd.index_count / 3);
                     census_row(census, o->package ? o->package->name().c_str() : "",
                                o->path(), "bsp", "bsp", info, texture, slot.material_id, box,
                                tris, 0.f);
@@ -1798,6 +1803,7 @@ int main(int argc, char** argv) {
                     ++stats.failures["mesh section"];
                 } else {
                     ++stats.sections_drawn;
+                    if (lightmap < 0) stats.unlit_draws["mesh " + info.name] += int(tris);
                     float cull = prop_float(comp, "CullDistance", 0.f);
                     if (cull <= 0.f) cull = prop_float(comp, "MaxDrawDistance", 0.f);
                     census_row(census, comp->package ? comp->package->name().c_str() : "",
@@ -1875,6 +1881,7 @@ int main(int argc, char** argv) {
                 ++stats.failures["mesh section"];
             } else {
                 ++stats.sections_drawn;
+                if (lightmap < 0) stats.unlit_draws["mesh " + info.name] += int(tris);
                 float cull = prop_float(o, "CullDistance", 0.f);
                 if (cull <= 0.f) cull = prop_float(o, "MaxDrawDistance", 0.f);
                 census_row(census, o->package ? o->package->name().c_str() : "",
@@ -2058,6 +2065,17 @@ int main(int argc, char** argv) {
                 scene.lightmaps.size(), stats.lightmapped_components,
                 stats.lightmapped_components + stats.lightmap_components_missing,
                 lightmapped_draws, scene.draws.size(), stats.lightmap_components_missing);
+    if (!stats.unlit_draws.empty()) {
+        // These bind the neutral white irradiance instead of a chart: their
+        // brightness is not the cooked light, and a run.cfg arm cannot change
+        // it. The BSP path has no per-surface lightmap rectangle yet.
+        int unlit_tris = 0;
+        for (const auto& kv : stats.unlit_draws) unlit_tris += kv.second;
+        std::printf("unlit draws: %zu sources, %d triangles bind the white irradiance\n",
+                    stats.unlit_draws.size(), unlit_tris);
+        for (const auto& kv : stats.unlit_draws)
+            std::printf("  unlit %-44s %6d tris\n", kv.first.c_str(), kv.second);
+    }
     for (const auto& kv : material_cache) {
         const MaterialInfo& info = kv.second;
         if (info.unresolved)

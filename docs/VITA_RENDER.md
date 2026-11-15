@@ -688,3 +688,22 @@ Host command trace checks direct/scaled display sync, rotation and callback API
 ordering. It cannot establish hardware tearing removal or sustained frame rate.
 The third colour buffer is 2,088,960 payload bytes, rounded to 2,097,152 CDRAM
 bytes by the 256 KiB allocator (2 MiB); no extra depth target is needed.
+## BSP surfaces and the corridor step (CT, host only)
+
+The converter draws every BSP node surface with the neutral white irradiance:
+`add_bsp_draw` has no lightmap argument, because the cooked per-surface BSP
+lightmap rectangle is not recovered. The checkpoint corridor is BSP (`WoodFloor`
+floor, `Short_IntWallSet_A` walls) and also carries a lightmapped static-mesh
+copy of the same walls, so its first metres step down by 3.5:1 to the chart-lit
+surfaces beyond. `amr_meshes` now prints, after the lightmap summary,
+
+    unlit draws: 9 sources, 777 triangles bind the white irradiance
+      unlit bsp  Short_IntWallSet_A_Mat_INST                174 tris
+      unlit bsp  WoodFloor_Mat                               78 tris
+      ...
+
+which names the surfaces whose brightness a `render_audit` arm cannot change.
+`scene_mips 0|1` does not affect this: one checkpoint frame captured with the
+stored level chains (att17 f35) and with base levels only (att15 f23, same
+camera 36191 1736 116845) differs by 0-7% per region. Reported numbers and the
+three-panel sheet: REPORT-CT.md, `amr-data/ct-proof-20261115T172201/`.
