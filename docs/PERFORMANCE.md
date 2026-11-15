@@ -249,3 +249,46 @@ Vita build and emulator run (Vita3K, not a console):
 
 Vita3K figures are recorded in `REPORT-V.md`; they are emulator numbers and say nothing about
 the console's frame time.
+
+## The tick's audio share: the mix runs inside the tick
+
+`run_scenario` calls `audio_tick(dt)` between `world.tick` and the frame timer, so the whole mixer
+is billed to `tick ms`. On the console that is not a rounding error: att12 (`bc00ca6`, frames
+601..900) reports `tick 16.04 ms` with `audio mix: ... 6.161 ms per tick`, i.e. **38% of the tick
+is the software mixer**, 9.9 ms is the world. The host agrees on the share (`amr_world --audio-trace`
+with the checkpoint route: 0.067 ms of a 0.151 ms tick, 44%), which is why the two ends calibrate
+per zone: host tick 0.151 ms <-> console 16.04 ms is about 106x, host mix 0.067 <-> 6.161 is 92x.
+
+Most of that mix was silence. In this level every distance-attenuated emitter sits outside its
+`radius_max` for the whole paced route: 7 of the 8 voices, 90% of all voice-frames, have
+`distance_gain == 0` exactly (`--audio-levels`: 5,913 of 6,529 voice-ticks `attenuation=0`). The
+mixer resampled 1,600 frames of it per voice per tick anyway. A zero-gain voice now skips the
+decode, the interpolation and the accumulate, while still advancing its cursor one `step` per
+output frame and running the loop wrap, so the source position, `frames_played` and the Finish
+event are unchanged; Vorbis is excluded because its cursor advance also consumes the decoder ring,
+which one refill cannot skip a long silent stretch of. The two per-tick float scratch buffers are
+also reused instead of allocated.
+
+Proof (`bc00ca6` + this work, `amr_world ... --audio-wav`, the same cue activation as the console:
+13 cues, 26 nodes, 976 assets, 9 requests): 20,000 ticks of mixed PCM are **byte-identical**
+(`b03faafd...`, 128,000,048 B WAV) and so is every `audio` trace line; mix 0.0667 -> 0.0479 ms per
+tick on the host (-28%), tick 0.151 -> 0.130 ms. The console estimate is the mixer's own split from
+att12: IMA voices and their block decodes are 3.27 s of the 5.54 s total (59%), so ~2.5-3.6 ms of
+the tick goes away. `game` logs `audio mix voices:` with the silent share so the next run settles it.
+
+## One skin dispatch per frame
+
+The game loop ran Alice (body split over the lanes) and then the level's rows (whole rows) as two
+dispatches, each with its own wake and barrier, and copied every skinned outfit vertex into the
+renderer's buffer afterwards. Both now share one item list - Alice's stream in 256-vertex chunks
+plus one item per visible row - assigned largest first to the least loaded lane, with a single
+barrier and no copy (an outfit skins straight into the renderer's part buffer). Positions stay
+byte-identical: the body's `255/total` divide became a `constexpr` table that holds the same
+correctly rounded value (`tests/unit/test_skin_normals.cpp` checks all 1,020 sums against the
+core's division and both loops against each other).
+
+`amr_skin_cost` prints the frame attribution the device total calibrates to (5.53 ms of skin at
+att12): Alice's body 3.12 ms (56%), her four London outfit pieces 0.43 ms (8%), the kept level rows
+1.98 ms (36%), from 49.2 us of host Release work per frame (89x). The body is the expensive half
+because its positions take the actor matrix after the palette (two `mat4_point`s per vertex, which
+the byte-identity rule keeps separate); precombining them would halve it but changes the rounding.
