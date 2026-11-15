@@ -468,9 +468,10 @@ bool Renderer::init(int width, int height, LogFn log) {
     log_gxm(rc, "sceGxmShaderPatcherCreate", log);
     if (rc < 0) return false;
 
-    stats_.cdram_bytes = 0;
+    stats_.cdram_bytes = scene_color_mem_.size;
     for (int i = 0; i < display_buffers_; ++i) stats_.cdram_bytes += display_mem_[i].size;
-    stats_.user_bytes = depth_mem_.size + stencil_mem_.size + vdm_ring_.size +
+    stats_.user_bytes = scene_depth_mem_.size + scene_stencil_mem_.size +
+                        depth_mem_.size + stencil_mem_.size + vdm_ring_.size +
                         vertex_ring_.size + fragment_ring_.size +
                         fragment_usse_ring_.size + patcher_buffer_.size +
                         patcher_vertex_usse_.size + patcher_fragment_usse_.size;
@@ -1305,7 +1306,7 @@ void Renderer::synchronize_scene(World& world, const StreamingState* streaming) 
 bool Renderer::upload_scene(const SceneData& input, const std::string& texture_dir,
                             LogFn log) {
     SceneData scene;
-    if (!batch_irradiance_scene(input, &scene, &error_)) {
+    if (!batch_irradiance_scene(input, &scene, &error_, qualification_ && !global_batch_)) {
         if (log) log(error_.c_str());
         return false;
     }
@@ -1318,6 +1319,8 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     scene_bindings_ = scene.bindings;
     scene_binding_states_.assign(scene.bindings.size(), SceneBindingState{});
     scene_draws_ = scene.draws;
+    scene_bounds_.clear();
+    if(qualification_) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
     scene_materials_ = scene.materials;
     if (!create_pipelines(log)) return false;
     stats_.vertex_bytes = scene.vertices.size() * sizeof(SceneVertex);
@@ -2036,13 +2039,29 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
 
+    stats_.scene_draws = stats_.scene_triangles = 0;
+    std::vector<unsigned char> keep(scene_draws_.size(),1);
+    if(qualification_) {
+        std::vector<std::pair<float,size_t>> ranked;
+        for(size_t i=0;i<scene_draws_.size();++i) {
+            if(spatial_cull_ && !scene_bounds_visible(scene_bounds_[i],wvp)){keep[i]=0;continue;}
+            const auto& b=scene_bounds_[i]; float q[3]={camera.x,camera.y,camera.z},dist=0;
+            for(int k=0;k<3;++k){float d=(b.lo[k]+b.hi[k])*0.5f-q[k];dist+=d*d;}
+            ranked.emplace_back(dist,i);
+        }
+        std::sort(ranked.begin(),ranked.end());
+        size_t n=(ranked.size()*size_t(draw_percent_)+99)/100;
+        for(size_t i=n;i<ranked.size();++i)keep[ranked[i].second]=0;
+    }
     auto visible = [&](const SceneDraw& d) {
+        if(!keep[size_t(&d-scene_draws_.data())]) return false;
+        if(qualification_) return true;
         return d.binding_index < 0 || (size_t(d.binding_index) < scene_binding_states_.size() &&
             scene_binding_states_[size_t(d.binding_index)].visible);
     };
     auto draw_matrix = [&](const SceneDraw& d) {
         float m[16];
-        if (d.binding_index >= 0) {
+        if (!qualification_ && d.binding_index >= 0) {
             scene_matrix_multiply(wvp, scene_binding_states_[size_t(d.binding_index)].delta, m);
             set_vertex_matrix(m, true);
         } else set_vertex_matrix(wvp, true);
@@ -2097,6 +2116,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                                   size_t(draw.first_vertex) * kVertexStride);
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                    index_base_ + draw.first_index, draw.index_count);
+        ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
         ++draw_calls_;
     }
 
@@ -2114,7 +2134,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         if (!(flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate))) continue;
         const float* c = &draw_centroid_[i * 3];
         float moved[3];
-        if (draw.binding_index >= 0) {
+        if (!qualification_ && draw.binding_index >= 0) {
             const float* m=scene_binding_states_[size_t(draw.binding_index)].delta;
             for(int r=0;r<3;++r) moved[r]=m[r]*c[0]+m[4+r]*c[1]+m[8+r]*c[2]+m[12+r];
             c=moved;
@@ -2177,6 +2197,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                                   size_t(draw.first_vertex) * kVertexStride);
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                    index_base_ + draw.first_index, draw.index_count);
+        ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
         ++draw_calls_;
     }
 

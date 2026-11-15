@@ -47,6 +47,10 @@ void log_line(LogFn log, const char* fmt, ...) {
 }  // namespace
 
 int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stats) {
+    const bool scripted = !options.views.empty();
+    if (options.view_frames <= options.warmup_frames || options.view_frames > 10000 || options.warmup_frames < 0) {
+        log_line(log,"scene: invalid hold/warmup counts"); return 1;
+    }
     SceneData scene;
     std::string why;
     const unsigned long long load_start = now_us();
@@ -71,6 +75,10 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
              unsigned(scene.translucent_draws()));
 
     Renderer renderer;
+    renderer.set_qualification(options.qualification, options.spatial_cull, options.draw_percent, options.global_batch);
+    renderer.set_render_scale(options.render_scale);
+    renderer.set_grade_mode(options.grade_mode);
+    renderer.set_display_gamma(options.display_gamma);
     renderer.set_presentation(options.vsync, options.display_buffers);
     if (!renderer.init(960, 544, log)) {
         log_line(log, "scene: renderer init failed: %s", renderer.error());
@@ -81,6 +89,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         renderer.shutdown();
         return 1;
     }
+    if(options.qualification) scene = SceneData{}; // CPU source is no longer needed after upload.
     const RenderStats& rs = renderer.stats();
     log_line(log,
              "render totals: %d textures %u B, vertex %u B, index %u B, cdram %u B, "
@@ -101,13 +110,25 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     std::vector<double> frame_ms;
     frame_ms.reserve(options.autoexit && options.max_frames > 0 ? size_t(options.max_frames)
                                                                : 4096);
-    unsigned long long last = now_us();
+    unsigned long long last = now_us(), last_tick = last;
     const unsigned long long start = last;
     double interval_ms = 16.7;
     int frames = 0;
     int pad_errors = 0;
+    std::vector<double> view_ms, intervals;
+    size_t view=0;
+    auto summary = [&](const char* name, std::vector<double> values) {
+        if(values.empty()) return;
+        std::sort(values.begin(),values.end());
+        log_line(log,"scene view %u %s samples %u min %.3f median %.3f p99 %.3f max %.3f",
+            unsigned(view), name, unsigned(values.size()),values.front(),values[values.size()/2],
+            values[size_t(std::ceil(values.size()*.99))-1],values.back());
+    };
     bool done = false;
     while (!done) {
+        if(options.qualification && now_us()-load_start > 210000000ULL) {
+            log_line(log,"scene: qualification exceeded 210 s wall cap");renderer.shutdown();return 1;
+        }
         SceCtrlData pad{};
         const int n = sceCtrlPeekBufferPositive(0, &pad, 1);
         if (n <= 0) {
@@ -125,6 +146,18 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         if (dt < 0.0005f) dt = 0.0005f;
         last = tick;
 
+        if(scripted) {
+            view=size_t(frames/options.view_frames);
+            const auto& p=options.views[view];
+            camera.x=p.x;camera.y=p.y;camera.z=p.z;
+            camera.yaw=p.yaw*kPi/180;camera.pitch=p.pitch*kPi/180;
+            camera.fov_y=camera_vertical_fov(p.hfov,960.f/544.f);
+            if(frames%options.view_frames==0) {
+                log_line(log,"scene view %u begin frame %d hold %d warmup %d pose %.2f %.2f %.2f %.5f %.5f %.1f",
+                    unsigned(view),frames+1,options.view_frames,options.warmup_frames,p.x,p.y,p.z,p.yaw,p.pitch,p.hfov);
+                view_ms.clear();intervals.clear();
+            }
+        } else {
         const float look_x = axis(pad.rx) * kLookSpeed * dt;
         const float look_y = axis(pad.ry) * kLookSpeed * dt;
         camera_look(&camera, look_x, look_y);
@@ -132,6 +165,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                          ((pad.buttons & SCE_CTRL_L1) ? 1.0f : 0.0f);
         camera_move(&camera, axis(pad.ly), axis(pad.lx), up, dt, kMoveSpeed);
 
+        }
         interval_ms = interval_ms * 0.9 + double(dt) * 1000.0 * 0.1;
         const double fps = interval_ms > 0.0 ? 1000.0 / interval_ms : 0.0;
 
@@ -140,17 +174,33 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                       "FPS %.1f %.1fMS\nX %.0f Y %.0f Z %.0f\nDRAWS %d TRIS %d", fps,
                       interval_ms, camera.x, camera.y, camera.z, rs.draws, rs.triangles);
         const unsigned long long draw_start = now_us();
+        renderer.wait_previous_frame();
+        const auto& gpu=renderer.gpu_timing();
+        if(options.qualification && gpu.valid())
+            log_line(log,"scene gpu frame %u submit_to_vertex_done %.3f submit_to_fragment_done %.3f ms CPU-observed notification latency",
+                gpu.serial(),gpu.vertex_ms(),gpu.fragment_ms());
         renderer.draw_frame(camera, overlay);
         const double drawn_ms = double(now_us() - draw_start) / 1000.0;
         frame_ms.push_back(drawn_ms);
+        if(scripted && frames%options.view_frames>=options.warmup_frames) {
+            view_ms.push_back(drawn_ms);
+            if(frames%options.view_frames>options.warmup_frames) intervals.push_back(double(tick-last_tick)/1000.0);
+        }
+        last_tick=tick;
         ++frames;
+        if(scripted && frames%options.view_frames==0) {
+            summary("frame_ms",view_ms);summary("interval_ms",intervals);
+            log_line(log,"scene view %u counts draws %d batches %d triangles %d frame_end %d",
+                unsigned(view),rs.scene_draws,rs.scene_draws,rs.scene_triangles,frames);
+            if(view+1==options.views.size()) done=true;
+        }
 
         if ((frames % 60) == 0) {
             log_line(log, "scene frame %d %.2f ms (interval %.2f ms, %.1f fps) pos "
                           "(%.0f %.0f %.0f)",
                      frames, drawn_ms, interval_ms, fps, camera.x, camera.y, camera.z);
         }
-        if (options.autoexit && frames >= options.max_frames) done = true;
+        if (!scripted && options.autoexit && frames >= options.max_frames) done = true;
     }
 
     const double seconds = double(now_us() - start) / 1.0e6;

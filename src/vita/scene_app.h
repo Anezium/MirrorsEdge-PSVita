@@ -4,6 +4,8 @@
 #pragma once
 
 #include <string>
+#include <vector>
+#include "vita/scene_qualification.h"
 
 namespace amr {
 namespace vita {
@@ -11,6 +13,14 @@ namespace vita {
 using LogFn = void (*)(const char*);
 
 struct SceneAppOptions {
+    std::vector<ScenePose> views;
+    int view_frames = 300, warmup_frames = 60;
+    bool global_batch = false;
+    bool spatial_cull = true;
+    int draw_percent = 100;
+    float render_scale = 1.f, display_gamma = 2.2f;
+    std::string grade_mode = "fragment";
+    bool qualification = false;
     bool vsync = true;
     int display_buffers = 3;
     std::string scene_path = "ux0:data/amr/Chapter1_L1.vsc";

@@ -76,7 +76,7 @@ void irradiance_vertex_uv(const SceneVertex& v,float* u,float* w) {
     const auto* bytes=reinterpret_cast<const uint8_t*>(&v);
     std::memcpy(u,bytes+16,4);std::memcpy(w,bytes+20,4);
 }
-bool batch_irradiance_scene(const SceneData& input,SceneData* output,std::string* error) {
+bool batch_irradiance_scene(const SceneData& input,SceneData* output,std::string* error,bool preserve_draws) {
     auto fail=[&](const char* why){if(error)*error=why;return false;};
     if(!(input.flags & kSceneBakedIrradiance) || (input.flags & kSceneGpuIrradianceUv))
         return fail("renderer requires a --bake-irradiance scene (unmapped UV2)");
@@ -102,6 +102,7 @@ bool batch_irradiance_scene(const SceneData& input,SceneData* output,std::string
         }
     }
     mapped.flags|=kSceneGpuIrradianceUv;
+    if(preserve_draws){*output=std::move(mapped);return true;}
     return batch_lit_scene(mapped,output,nullptr,error);
 }
 
