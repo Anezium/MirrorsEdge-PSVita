@@ -9,6 +9,8 @@ Two Cg program pairs draw the level:
 | `tex_vc_v.cg` | vertex | `tex_v` plus `aColor` (U8Nx4), used by the optional vertex-colour path |
 | `tex_f.cg` | fragment | `vTexcoord`, `vColor`, `tex` (sampler2D), `uTint` (F32x4), alpha test at 0.5 |
 | `tex_lit_f.cg` | fragment | the same plus `vLightmap`, `texLm` (sampler2D) and `uLmTint` (F32x4) |
+| `tex_char_v.cg` | vertex | `tex_v` plus `aNormal` (U8Nx4 at offset 16), `uAmbient`/`uCharDir` (F32x4): per-vertex half-Lambert wrap light |
+| `tex_char_f.cg` | fragment | `tex_f` plus `uTransfer` (F32x4, `.w` = SRGB flag) and the level pass's Xbox PWL transfer |
 
 The lit pair samples diffuse plus both coefficient atlases in one draw.
 Cooked colour and direction/3 scales arrive as float32 TEXCOORD2/3 varyings
@@ -79,6 +81,18 @@ r13225 compiler in a private emulator (host only). The new texDir/uDirTint
 parameters are required at load, so the old 568-byte image fails validation.
 Deploy it with the executable and regenerate the VSC to preserve all 77
 cooked directional scale states. Other GXP images are unchanged.
+
+## BS character pair
+
+`tex_char_v.gxp` (652 B, 28 primary instructions) and `tex_char_f.gxp` (828 B,
+44 primary instructions, one texture read) light Alice, the outfit and the
+placed skeletal actors from the baked-irradiance probe grid: the vertex program
+evaluates the instance's ambient plus one dominant direction on the packed
+normal, the fragment applies the level's transfer to SRGB diffuse. They are
+linked as one pair (the fragment is patched into opaque and source-alpha
+variants only). Compile them with the same tool and deploy both with the
+executable; the character pass fails parameter validation without them.
+See docs/NPC.md "Character light".
 
 ## BN cost follow-up
 

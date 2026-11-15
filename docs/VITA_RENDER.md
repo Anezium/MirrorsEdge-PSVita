@@ -85,7 +85,11 @@ arena one at a time and the `TextureData` is released.
 ## Shaders
 
 `shaders/tex_v.cg` (vertex) and `shaders/tex_f.cg` (fragment) are the unlit
-pass, used by the clear quad, the debug overlay and Alice. `shaders/tex_lit_v.cg`
+pass, used by the clear quad and the debug overlay. Characters use
+`shaders/tex_char_v.cg` and `tex_char_f.cg`: the same 24-byte stream with the
+packed world normal at offset 16, a per-vertex half-Lambert wrap of the
+instance's probe light, and the level pass's Xbox PWL transfer. See "Character
+light" in docs/NPC.md. `shaders/tex_lit_v.cg`
 and `tex_lit_f.cg` are the level pass: the vertex program takes `aPosition`
 (F32x3), `aTexcoord` (F16x2), `aLightmap` (F32x2) and `wvp` F32x4x4.
 Upload repacks the irradiance UV into offsets 16/20 of the same 24-byte stream;
@@ -115,6 +119,8 @@ discard:
     render: shader tex_lit_v  380 B, discard no
     render: shader tex_lit_f  960 B, discard yes
     render: shader tex_vc_v   384 B, discard no
+    render: shader tex_char_v 652 B, discard no
+    render: shader tex_char_f 828 B, discard yes
 
 The fragment programs are patched into blend variants at start-up: blending
 disabled (opaque and masked), source-alpha (translucent), `ONE/ONE` (additive)
@@ -318,9 +324,10 @@ actor matrix (origin at `Location - CollisionHeight` because
 cooked mesh's `RotOrigin` is (0,-16384,0), which confirms the -90) and written
 into a GXM-visible 4,757 x 24 B RW-uncached buffer (114,168 B); the 23,727
 uint16 indices (47,454 B) are static. The four sections are drawn with the
-level's `tex_v`/`tex_f` pair, cull none, alpha test for the three masked
-materials, source-alpha blending for `AliceW_FakeEyeShadow`; the unlit shader
-ignores normals. Cost in the final run: skinning (AnimTree pose + transform +
+`tex_char_v`/`tex_char_f` pair, cull none, alpha test for the three masked
+materials, source-alpha blending for `AliceW_FakeEyeShadow`. Her light comes
+from the baked-irradiance probe grid sampled around her skinned bounds every
+frame; her normals are re-derived from the pose every 8th frame (docs/NPC.md). Cost in the final run: skinning (AnimTree pose + transform +
 upload) 3.42 / 3.56 / 4.27 ms min/median/p99. No GPU skinning: 104 bone
 matrices would not fit the default uniform block, and a palette texture was not
 needed.
@@ -341,7 +348,8 @@ body's live `component_bones()` pose:
 `palette = actor * body_anim * inverse(body_bind)`. No cloth simulation is run;
 the skirt follows the pelvis/legs rigidly. The three pieces are uploaded as
 three extra 24-byte vertex streams (1,039 vertices, 4,944 indices) in one
-`amr_alice_parts` block and drawn with the unlit character shader. The apron is
+`amr_alice_parts` block and drawn with the lit character shader, with the body's
+probe light. The apron is
 the `AliceW_Cloth_DM` section of `SK_AliceW`, not a separate mesh.
 
 ### Placed skeletal actors (NPCs)
@@ -355,9 +363,10 @@ skins it every frame with `alice_actor_matrix_scaled(live Location,
 Rotation.yaw, DrawScale)` into one 24-byte vertex stream per row. Two extra
 memblocks hold them: `amr_npc` (idx + dynamic vertices, user RW) and
 `amr_npc_tex` (their diffuse levels, CDRAM). For the bedroom set that is 24
-unlit draws, 18,537 vertices, 106,002 B of indices and 918,048 B of CDRAM
-textures, drawn independently of Alice's visibility and skipped when the row's
-streaming level is invisible.
+draws, 18,537 vertices, 106,002 B of indices and 918,048 B of CDRAM textures,
+drawn independently of Alice's visibility and skipped when the row's streaming
+level is invisible. Each row's light and normals are taken once, on the first
+frame it is drawn, from the baked-irradiance probes (docs/NPC.md).
 
 ### Camera
 
@@ -467,9 +476,10 @@ the emulator); `../amr-data/vita3k-runs/ad-final/` holds the before/after pair:
   160 units the 1.62 m character does not fit the 43.6 degree vertical frame, so
   the view shows head-to-hips and the lower body is cropped. There is no
   shoulder switch or camera fade when the boom is pulled in.
-* Alice has no shadow or dynamic lighting (the level pass is unlit for her), no
-  mipmaps on her textures, and the cloth pieces are rigidly attached to the
-  nearest body bone rather than simulated. The long hair strands are still
+* Alice has no shadow and no per-pixel dynamic lighting: her light is one probe
+  ambient plus one dominant direction with a per-vertex wrap term. No mipmaps on
+  her textures, and the cloth pieces are rigidly attached to the nearest body
+  bone rather than simulated. The long hair strands are still
   absent (`AliceHairComponent.Template=None` at cook).
 * The camera trace uses the pawn's walking collision world, not every streamed
   sublevel: streamed furniture overlaps the hallway and put phantom walls inside

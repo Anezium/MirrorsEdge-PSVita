@@ -133,9 +133,9 @@ palette = actor_matrix(live Location, Rotation.yaw, DrawScale) * pose * inverse(
 The pose samples the row's clip at `world_time * rate + phase * duration`,
 looping, with the root translation kept (the Matinee plays these clips with
 `bDiscardRootMotion`; the clips themselves are in place). Rows are drawn after
-Alice as `24` unlit draws with the same program, sections and texture slots as
-the character pass, and are skipped when their streaming level is not visible
-or the actor is hidden.
+Alice as `24` draws with the lit character program (`tex_char_v`/`tex_char_f`),
+the same sections and texture slots as the character pass, and are skipped when
+their streaming level is not visible or the actor is hidden.
 
 ### Culling and lanes (BR)
 
@@ -166,6 +166,54 @@ dynamic vertex buffers), 106,002 B of indices, 918,048 B of CDRAM textures,
 18,537 vertices x 4 influences per frame on top of Alice's 4,757; with culling
 it is 5,541 on the checkpoint route.
 
+## Character light from the baked irradiance
+
+The original lights these actors with each actor's own
+`DynamicLightEnvironmentComponent` (`bIsCharacterLightEnvironment` true,
+`bSynthesizeDirectionalLight` and `bSynthesizeSHLight` true, black
+`AmbientGlow`/`AmbientShadowColor`, `BouncedLightingFactor` 1): the engine
+synthesizes a directional light plus SH ambient at the actor and lights the
+skeletal mesh per bone, which is why the children sit in the room's dim, warm
+exposure in the original. Those update passes are engine natives, not script:
+they are absent from this build (no compat-matrix entry), so the renderer
+approximates them.
+
+`amr_meshes --bake-irradiance` also writes `irradiance.probes` next to the
+atlas: the baked irradiance of every lit level vertex scattered onto a
+world-space grid with 96 uu cells (41x17x9 for Chapter1_L1, 1,424 occupied
+cells, 81,549 B). It is the same value the level shader shows at that vertex,
+so a character lit from it sits in the room's units.
+
+Per draw the renderer samples seven points at room scale (the actor's centre
+and six axis offsets of one cell half-extent plus a cell, i.e. at least 192 uu),
+rejects samples above twice the median luminance (one cell can hold a bright
+emissive or window texel), and derives an ambient colour plus one dominant
+direction from the gradient across those points:
+
+```
+light(n) = ambient * (1 + strength * (2 * (0.5 * dot(n, dir) + 0.5) - 1))
+```
+
+with `strength` = 0.6 x |gradient|/mean luminance, clamped to 0.55. The vertex
+program (`tex_char_v.cg`) evaluates that half-Lambert wrap per vertex and the
+fragment program (`tex_char_f.cg`) applies the same Xbox PWL transfer as the
+level pass to textures the cook tagged SRGB. No extra texture fetch (one
+diffuse read); compiled: vertex 652 B / 28 instructions, fragment 828 B / 44
+instructions / 1 texture read (the level's lit fragment is 53 / 2).
+
+Normals: the CPU skin path writes positions and UVs only. The renderer derives
+smooth world-space normals from the skinned triangles (area-weighted face
+normals, oriented outward by a centroid vote) into the packed normal bytes of
+the same 24-byte stream; the children's are computed once on the first frame
+they are drawn (static actors), Alice's every 8th frame. A zero normal word
+falls back to +Z in the shader. The cost is one extra per-triangle pass over
+4,400-2,700 vertices once per actor, and Alice's 7,909 triangles every 8 frames.
+
+The children's light is sampled once, not per frame; Alice's follows her
+skinned bounds every frame (24 strided vertex reads and 7 grid samples). Draw
+counts are unchanged: 24 NPC draws, four Alice sections and three outfit
+pieces.
+
 ## Host preview
 
 `amr_meshes --npc <dir>` appends the manifest's actors to the software scene as
@@ -193,9 +241,12 @@ textures) so a preview shows the level and the children together:
 * The Matinee's actor binding is inferred (see above), and Matinee playback
   (movement tracks, fades, `MAT_SetAnimPosition`) is not simulated: the runtime
   always plays the group's steady clip.
-* The MAT actors' dynamic light environment is not reproduced; the unlit draw
-  uses the diffuse texture at full tint, so the children are brighter than the
-  lightmapped room (visible in the REPORT-BQ pairs).
+* The MAT actors' dynamic light environment is approximated (see "Character
+  light"): one probe ambient plus one dominant direction per actor, not per-bone
+  adaptive lighting, no SH and no shadowing. The probe cannot tell an actor in
+  shadow from one standing on a brightly lit surface, and it has no occlusion
+  test, so a sample can come from behind a wall. `amr_meshes --character-unlit`
+  reproduces the previous full-tint draw for comparison.
 * The AnimTree is not ticked for these actors; `SkelControlLookAt` and the
   Matinee-driven slot weights are ignored.
 * No cloth/hair simulation: the meshes have none.

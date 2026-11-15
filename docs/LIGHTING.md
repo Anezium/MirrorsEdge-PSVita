@@ -166,6 +166,13 @@ texture folder, the executable and both lit GXPs together. The new device
 renderer rejects coefficient scenes with an explicit conversion instruction;
 the converter still emits them by default for reference/diagnostic comparisons.
 
+The bake also writes `irradiance.probes` beside the atlas (96 uu cells): the
+same irradiance at every lit vertex, binned in world space, so characters can be
+lit without a lightmap UV. `amr_meshes --character-unlit` renders the placed
+actors at full tint instead, for the before/after comparison. See docs/NPC.md
+"Character light" for the sampling rule, the transfer and the remaining
+difference from the original per-bone light environment.
+
 For each component, the bake evaluates the equation above using its own scales.
 Chart bounds come from the source half-quantized UV2 values actually submitted.
 The rectangle includes the complete bilinear source footprint, including the
