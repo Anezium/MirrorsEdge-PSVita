@@ -181,8 +181,9 @@ approximates them.
 `amr_meshes --bake-irradiance` also writes `irradiance.probes` next to the
 atlas: the baked irradiance of every lit level vertex scattered onto a
 world-space grid with 96 uu cells (41x17x9 for Chapter1_L1, 1,424 occupied
-cells, 81,549 B). It is the same value the level shader shows at that vertex,
-so a character lit from it sits in the room's units.
+cells; 25,692 B on disk as a sparse list, 81,549 B dense in memory). It is the
+same value the level shader shows at that vertex, so a character lit from it
+sits in the room's units.
 
 Per draw the renderer samples seven points at room scale (the actor's centre
 and six axis offsets of one cell half-extent plus a cell, i.e. at least 192 uu),
