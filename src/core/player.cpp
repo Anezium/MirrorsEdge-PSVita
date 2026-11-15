@@ -231,7 +231,7 @@ void LocalPlayer::tick(float dt) {
         // UpdateAccel deliberately cancels translation for a stationary fast
         // turn. The native turn/root-rotation pass is not otherwise simulated;
         // UpdateDeltaRotation cannot turn either, since it receives zero accel.
-        // Supply only the in-place yaw, leaving script movement and collision
+        // Supply the instantaneous yaw, leaving script movement and collision
         // in charge of translation. Keep the fixed-step route path untouched.
         Object* pawn = get_object_on(controller_, "Pawn");
         const Vec3 input = world_.get_vec(input_, "InputVector");
@@ -249,16 +249,13 @@ void LocalPlayer::tick(float dt) {
             accel.x == 0.f && accel.y == 0.f &&
             input.x * input.x + input.y * input.y > 1.f &&
             threshold > 0.f && std::fabs(angle) > threshold) {
+            // The original's stopped turn commits the input yaw in one game
+            // update (CR guest snapshots), rather than using RotationRate.
+            // Keep the controller/view rotation and the cancelled acceleration:
+            // the next cooked UpdateAccel releases translation on its own.
             Rot3 rot = world_.get_rot(pawn, "Rotation");
-            const int want = int(detmath::atan2(input.y, input.x) * (65536.f / 6.283185307179586f));
-            int delta = (want - rot.yaw) & 65535;
-            if (delta > 32767) delta -= 65536;
-            const int step = int(std::fabs(float(world_.get_rot(pawn, "RotationRate").yaw)) * dt);
-            if (step > 0) {
-                world_.note_once("live pad: stationary fast-turn yaw uses RotationRate; native turn animation/root rotation is not simulated");
-                rot.yaw += std::max(-step, std::min(step, delta));
-                world_.set_rot(pawn, "Rotation", rot);
-            }
+            rot.yaw = int(detmath::atan2(input.y, input.x) * (65536.f / 6.283185307179586f));
+            world_.set_rot(pawn, "Rotation", rot);
         }
         world_.event(camera_, "UpdateCamera", fill_dt, &dt);
     }

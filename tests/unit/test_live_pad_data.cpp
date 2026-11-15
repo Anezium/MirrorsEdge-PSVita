@@ -221,6 +221,37 @@ int wall_turn_proof() {
     return amrtest::g_failures ? 1 : 0;
 }
 
+int instant_turn_proof(int lx, int ly, int yaw) {
+    PadHost host; ScenarioOptions opt;
+    const char* data = std::getenv("AMR_PACKAGE_DIR");
+    opt.package_dir = data ? data : "../amr-data/packages";
+    opt.live_pad = true; opt.ticks = 64;
+    Vec3 start{};
+    opt.frames.begin = [&](const ScenarioFrame& f, float* dt) {
+        *dt = 1.f / 30.f;
+        if (f.frame == 60) start = f.world->get_vec(f.game->pawn, "Location");
+        PadSample p; p.dt = *dt;
+        if (f.frame >= 60) { p.lx = lx; p.ly = ly; }
+        f.player->apply_pad(p); return true;
+    };
+    opt.frames.end = [&](const ScenarioFrame& f, double) {
+        if (f.frame < 60) return true;
+        const int actual = f.world->get_rot(f.game->pawn, "Rotation").yaw;
+        int delta = (actual - yaw) & 65535; if (delta > 32767) delta -= 65536;
+        if (f.frame == 60) CHECK(std::abs(delta) <= 2); // original: full requested yaw in one update
+        PlayerCameraPOV pov; CHECK(f.player->camera_pov(&pov));
+        if (f.frame == 60) CHECK_EQ(pov.rotation.yaw, -32768); // stationary turn keeps input/view basis
+        Vec3 pos = f.world->get_vec(f.game->pawn, "Location");
+        const float distance = std::hypot(pos.x-start.x, pos.y-start.y);
+        if (f.frame == 60) CHECK_NEAR(distance, 0.f, 1e-5f);
+        if (f.frame == 62) CHECK(distance > .1f); // cooked gate releases next update
+        return true;
+    };
+    ScenarioStats stats; CHECK_EQ(run_scenario(host,opt,&stats),0);
+    CHECK_EQ(stats.script_error_groups,size_t(0));
+    return amrtest::g_failures ? 1 : 0;
+}
+
 }
 TEST(live_pad_cooked_camera_and_in_place_locomotion_required_data) {
     std::fflush(stdout);
@@ -247,4 +278,15 @@ TEST(live_pad_stationary_fast_turn_escapes_recorded_corner_required_data) {
     int result = 0;
     CHECK_EQ(waitpid(child, &result, 0), child); CHECK(WIFEXITED(result));
     if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result), 0);
+}
+
+TEST(live_pad_original_instant_turn_90_135_180_required_data) {
+    const int cases[][3] = {{255,128,-16384},{255,255,-8192},{128,255,0}};
+    for (const auto& c : cases) {
+        std::fflush(stdout); pid_t child = fork(); CHECK(child >= 0);
+        if (child < 0) return;
+        if (!child) { int rc = instant_turn_proof(c[0],c[1],c[2]); std::fflush(stdout); _exit(rc); }
+        int result = 0; CHECK_EQ(waitpid(child,&result,0),child); CHECK(WIFEXITED(result));
+        if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result),0);
+    }
 }
