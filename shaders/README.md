@@ -112,3 +112,18 @@ the PWL transfer. The constants are literals, so no new parameter or uniform is
 read at start-up; the reference implementation is `src/core/post_grade.h` and the
 evidence is in [LIGHTING.md](../docs/LIGHTING.md). Redeploy both GXPs together;
 their texture reads (2 and 1) are unchanged.
+
+## CA shader diet
+
+The graded pair is now `tex_lit_f.gxp` 1064 B (54 primary / 0 secondary) and
+`tex_char_f.gxp` 940 B (46 / 0); texture reads stay at 2 and 1. The arithmetic
+is unchanged - only how it is evaluated is. Three flags are exactly 0 or 1
+(`uLmTint.w` SRGB diffuse, `uDirTint.w` raw audit phase, `uTransfer.w` on the
+character path), so the raw-audit early return and both SRGB branches became
+lerps: the level program saves 10 instructions for the two register-state joins
+and 1 for a clamp its UNORM input never needs, the character program 5 and 2.
+The character transfer additionally runs in `half` (constants, sums and its
+saturate are 16-bit-safe at an 8-bit output), which the compiler pairs for 5.
+`uTint`, every constant and the draw/parameter contract are untouched, so this
+is a GXP-only redeploy. The four BK host views change by at most one code unit
+on 44-196 pixels per view (characters only). See REPORT-CA.md.

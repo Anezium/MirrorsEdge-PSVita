@@ -304,3 +304,27 @@ this volume) needs an HDR target and a per-frame luminance average; bloom
 composite. A fixed-exposure tonemap would be an invented curve; both are left
 out and logged in `docs/KNOWN_DIVERGENCES.md`. Cost if added later: one
 full-screen pass each plus the bloom chain's 5-6 mips.
+
+## Evaluating the graded fragments cheaper (CA)
+
+The grade's arithmetic is unchanged; its evaluation is not. `uLmTint.w` (SRGB
+diffuse), `uDirTint.w` (raw audit phase) and `uTransfer.w` (character path) are
+always exactly 0 or 1 in `render.cpp`, so the unconditional-read audit return
+and both SRGB branches are lerps on those words. The early return and the SRGB
+branch were joining two register states: 10 primary instructions in
+`tex_lit_f`, 5 in `tex_char_f`. Neither decode helper clamps its input any more
+- it is a UNORM sample; the host reference keeps its clamp because tests and
+diagnostics call it with unclamped values. The character transfer runs in
+`half`: constants, sums and its saturate stay well inside 16 bits for an 8-bit
+output, and the compiler pairs them for 5 instructions. The grade itself stays
+float32 in both programs.
+
+Compiled with the firmware compiler: `tex_lit_f` 1152 -> 1064 B, **65 -> 54**
+primary instructions; `tex_char_f` 1036 -> 940 B, **58 -> 46**; texture reads
+unchanged (2 and 1), no new parameter, uniform, pass or texture. The level
+program's chain is float-identical to the previous form on a dense
+(diffuse x multiplier) grid; the character chain's fp16 transfer differs by at
+most 1 code unit. On the four BK host views at 960x544 that is 44-196 pixels
+per view changed by 1/255 and nothing else, i.e. character pixels only. All 900
+gameplay bit rows match `console-att8-73707eb`. These are host measurements;
+GXM output rounding remains a hardware qualification limit.
