@@ -199,6 +199,8 @@ else()
   target_link_libraries(amr_ui amr_core)
   add_executable(amr_alice_assets src/vita/alice_assets.cpp src/vita/alice_file.cpp)
   target_link_libraries(amr_alice_assets amr_core)
+  add_executable(amr_vtex_chain tools/vtex_chain_audit.cpp)
+  target_link_libraries(amr_vtex_chain amr_core)
   add_executable(amr_game_probe src/vita/game_camera_probe.cpp src/vita/camera.cpp)
   target_link_libraries(amr_game_probe amr_core)
 

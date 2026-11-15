@@ -97,7 +97,8 @@ Writes, under `../amr-data/vita-npc/` (game data, never in git):
 * one `VAN1` per (mesh, clip): 8 files, 401,169 B, named
   `<Mesh>_<Clip>.van`; `write_vita_anim` maps the AnimSet's tracks to the mesh
   skeleton by bone name, as for Alice;
-* `textures/*.vtex`: the eight diffuse maps, 918,048 B of container files;
+* `textures/*.vtex`: the eight diffuse maps, 918,048 B of container files
+  (916,992 B of mip payload the Vita uploads, 42 levels);
 * `npc.manifest`: one `|`-separated row per actor:
 
 ```
@@ -161,7 +162,8 @@ vertices stay within 0.70 of the cull sphere radius, and every vertex of a
 culled row is outside the frustum on 759,605 checks.
 
 Measured for the bedroom set: 24 draws/frame, 18,537 vertices (444,888 B of
-dynamic vertex buffers), 106,002 B of indices, 918,048 B of CDRAM textures,
+dynamic vertex buffers), 106,002 B of indices, 916,992 B of CDRAM mip chains
+(918,048 B of `.vtex` containers),
 1,781,027 B of data files (1.70 MiB) plus the 1,821 B manifest. The skinning is
 18,537 vertices x 4 influences per frame on top of Alice's 4,757; with culling
 it is 5,541 on the checkpoint route.

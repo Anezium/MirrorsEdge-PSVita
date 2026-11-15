@@ -140,4 +140,31 @@ bool lzx_decompress(const uint8_t* src, size_t src_size, size_t out_size,
 bool write_vita_texture(const TextureData& tex, const std::string& path, std::string* error);
 bool read_vita_texture(const std::string& path, TextureData* tex, std::string* error);
 
+// Payload bytes of one container level from its format and dimensions, or 0
+// for a format the container never carries.
+size_t vita_texture_level_bytes(uint8_t format, int width, int height);
+
+// One stored level of a container: what the GPU must receive as one mip.
+struct VitaTextureLevel {
+    int width = 0;
+    int height = 0;
+    uint32_t bytes = 0;
+};
+
+// A container's stored chain as an uploader needs it, from the header and mip
+// table alone (no payload read): the levels largest first, the chain size with
+// every level on a 16-byte boundary (the alignment write_vita_texture pads
+// level starts to), and the bytes the file itself occupies.
+struct VitaTextureChain {
+    uint8_t format = 0;
+    uint8_t flags = 0;
+    std::vector<VitaTextureLevel> levels;
+    size_t payload_bytes = 0;  // sum of the level payloads
+    size_t chain_bytes = 0;    // payloads, each rounded up to 16 B
+    size_t file_bytes = 0;     // header, level-start padding and payload
+};
+
+bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
+                             std::string* error);
+
 }  // namespace amr

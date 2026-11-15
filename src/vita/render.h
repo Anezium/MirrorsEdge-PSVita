@@ -134,6 +134,7 @@ private:
         SceGxmTexture gxm{};
         int width = 0;
         int height = 0;
+        int mips = 0;
         uint32_t bytes = 0;
         bool srgb = false;
     };
@@ -167,6 +168,13 @@ private:
     bool init_texture(const TextureMip& mip, uint8_t container_format,
                       const uint8_t* src, size_t src_bytes, void* dst, size_t dst_size,
                       Texture* out, const char* label, LogFn log);
+    // Uploads every level of a container's stored chain at `dst`: each DXT
+    // level is swizzled on its own, levels follow each other on 16-byte
+    // boundaries, and the sampler is built with the chain's level count and the
+    // mip filter. *used receives the bytes written.
+    bool upload_texture_chain(const TextureData& data, const VitaTextureChain& chain, void* dst,
+                              size_t dst_size, size_t* used, Texture* out, const char* label,
+                              LogFn log);
     void draw_text(float x, float y, float scale, const char* text, float r, float g, float b);
     // One textured quad over the whole display, sampling the scene target with
     // linear filtering (the render-scale upscale). Reuses the UI stream.

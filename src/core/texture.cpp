@@ -1373,4 +1373,87 @@ bool read_vita_texture(const std::string& path, TextureData* tex, std::string* e
     return true;
 }
 
+size_t vita_texture_level_bytes(uint8_t format, int width, int height) {
+    if (width <= 0 || height <= 0) return 0;
+    const size_t block_w = size_t((width + 3) / 4);
+    const size_t block_h = size_t((height + 3) / 4);
+    switch (format) {
+        case 1: return block_w * block_h * 8;
+        case 2:
+        case 3: return block_w * block_h * 16;
+        case 4:
+        case 5: return size_t(width) * size_t(height) * 4;
+        case 6: return size_t(width) * size_t(height);
+        case 7: return size_t(width) * size_t(height) * 8;
+        case 8: return size_t(width) * size_t(height) * 4;
+        default: return 0;
+    }
+}
+
+bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
+                             std::string* error) {
+    if (!chain) return false;
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        if (error) *error = "cannot open " + path;
+        return false;
+    }
+    uint8_t h[24];
+    if (std::fread(h, 1, sizeof h, f) != sizeof h || std::memcmp(h, "VTX1", 4) != 0) {
+        std::fclose(f);
+        if (error) *error = "not a VTX1 file: " + path;
+        return false;
+    }
+    const uint16_t version = get_u16(&h[4]);
+    const uint16_t mip_count = get_u16(&h[12]);
+    const uint16_t name_len = get_u16(&h[14]);
+    const uint8_t format = h[6];
+    if (version != 1 || mip_count == 0 || mip_count > 64 || format < 1 || format > 8) {
+        std::fclose(f);
+        if (error) *error = "bad VTX1 fields: " + path;
+        return false;
+    }
+    const long table = 24 + long(name_len);
+    std::vector<uint8_t> entries(size_t(mip_count) * 16);
+    long file_size = 0;
+    bool read_ok = std::fseek(f, table, SEEK_SET) == 0 &&
+                   std::fread(entries.data(), 1, entries.size(), f) == entries.size() &&
+                   std::fseek(f, 0, SEEK_END) == 0 && (file_size = std::ftell(f)) > 0;
+    std::fclose(f);
+    if (!read_ok || file_size < table + long(entries.size())) {
+        if (error) *error = "short VTX1 mip table: " + path;
+        return false;
+    }
+    VitaTextureChain c;
+    c.format = format;
+    c.flags = h[7];
+    size_t previous_end = size_t(table) + entries.size();
+    for (size_t i = 0; i < size_t(mip_count); ++i) {
+        const uint8_t* e = entries.data() + i * 16;
+        VitaTextureLevel level;
+        level.width = int(get_u16(e + 8));
+        level.height = int(get_u16(e + 10));
+        level.bytes = get_u32(e + 4);
+        const size_t at = size_t(get_u32(e));
+        const size_t expect = vita_texture_level_bytes(format, level.width, level.height);
+        if (level.width <= 0 || level.height <= 0 || level.bytes == 0 ||
+            (expect != 0 && expect != level.bytes) || at % 16 != 0 || at < previous_end ||
+            at + size_t(level.bytes) > size_t(file_size)) {
+            if (error) {
+                *error = "bad VTX1 mip level " + std::to_string(i) + " " +
+                         std::to_string(level.width) + "x" + std::to_string(level.height) +
+                         " " + std::to_string(level.bytes) + " B in " + path;
+            }
+            return false;
+        }
+        previous_end = at + size_t(level.bytes);
+        c.payload_bytes += size_t(level.bytes);
+        c.chain_bytes += (size_t(level.bytes) + 15) / 16 * 16;
+        c.levels.push_back(level);
+    }
+    c.file_bytes = previous_end;
+    *chain = std::move(c);
+    return true;
+}
+
 }  // namespace amr

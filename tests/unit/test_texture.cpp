@@ -265,6 +265,49 @@ TEST(texture_format_names) {
     CHECK(texture_format_from_name("PF_Bogus") == TextureFormat::Unknown);
 }
 
+TEST(texture_chain_scan_reports_the_uploadable_chain) {
+    // 16x16 DXT1 with two levels: the payloads are 128 + 32 B and the container
+    // places the second level on the next 16-byte boundary (128 stays aligned).
+    TextureData tex;
+    tex.name = "Chain";
+    tex.format = TextureFormat::DXT1;
+    tex.width = 16;
+    tex.height = 16;
+    for (int size : {16, 8}) {
+        TextureMip mip;
+        mip.width = size;
+        mip.height = size;
+        mip.data.assign(vita_texture_level_bytes(1, size, size), uint8_t(size));
+        tex.mips.push_back(mip);
+    }
+    char path[] = "/tmp/amr-chain-vtex-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    std::string error;
+    CHECK(write_vita_texture(tex, path, &error));
+    VitaTextureChain chain;
+    CHECK(scan_vita_texture_chain(path, &chain, &error));
+    std::remove(path);
+    CHECK_EQ(int(chain.format), 1);
+    CHECK_EQ(chain.levels.size(), 2u);
+    CHECK_EQ(chain.levels[0].width, 16);
+    CHECK_EQ(chain.levels[1].height, 8);
+    CHECK_EQ(chain.levels[0].bytes, 128u);
+    CHECK_EQ(chain.levels[1].bytes, 32u);
+    CHECK_EQ(chain.payload_bytes, 160u);
+    CHECK_EQ(chain.chain_bytes, 160u);
+    CHECK_EQ(chain.file_bytes, 224u);
+    // The core level sizes are the container's block rules, and a truncated
+    // container is refused rather than uploaded.
+    CHECK_EQ(vita_texture_level_bytes(3, 512, 256), 131072u);
+    CHECK_EQ(vita_texture_level_bytes(6, 128, 64), 8192u);
+    CHECK_EQ(vita_texture_level_bytes(4, 33, 7), 924u);
+    CHECK_EQ(vita_texture_level_bytes(9, 8, 8), 0u);
+    CHECK(!scan_vita_texture_chain("/nonexistent/Chain.vtex", &chain, &error));
+}
+
 TEST(texture_lzx_rejects_truncated_input) {
     std::vector<uint8_t> out;
     std::string err;

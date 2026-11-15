@@ -180,72 +180,6 @@ SceGxmTextureFormat vtex_format(uint8_t format, bool* known) {
     }
 }
 
-size_t vtex_level_bytes(uint8_t format, int width, int height) {
-    switch (format) {
-        case 1: return size_t((width + 3) / 4) * size_t((height + 3) / 4) * 8;
-        case 2:
-        case 3: return size_t((width + 3) / 4) * size_t((height + 3) / 4) * 16;
-        case 4:
-        case 5: return size_t(width) * size_t(height) * 4;
-        case 6: return size_t(width) * size_t(height);
-        case 7: return size_t(width) * size_t(height) * 8;
-        case 8: return size_t(width) * size_t(height) * 4;
-        default: return 0;
-    }
-}
-
-struct VtexHeader {
-    uint8_t format = 0;
-    uint8_t flags = 0;
-    int width = 0;
-    int height = 0;
-    uint32_t base_offset = 0;
-    uint32_t base_size = 0;
-};
-
-bool read_vtex_header(const std::string& path, VtexHeader* out, std::string* err) {
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) {
-        if (err) *err = "cannot open " + path;
-        return false;
-    }
-    uint8_t h[24];
-    if (std::fread(h, 1, sizeof h, f) != sizeof h || std::memcmp(h, "VTX1", 4) != 0) {
-        std::fclose(f);
-        if (err) *err = "not a VTX1 file: " + path;
-        return false;
-    }
-    const uint16_t name_len = uint16_t(h[14] | (h[15] << 8));
-    uint8_t mip[16];
-    if (std::fseek(f, 24 + long(name_len), SEEK_SET) != 0 ||
-        std::fread(mip, 1, sizeof mip, f) != sizeof mip) {
-        std::fclose(f);
-        if (err) *err = "short VTX1 mip table: " + path;
-        return false;
-    }
-    std::fclose(f);
-    out->format = h[6];
-    out->flags = h[7];
-    out->base_offset =
-        uint32_t(mip[0]) | (uint32_t(mip[1]) << 8) | (uint32_t(mip[2]) << 16) |
-        (uint32_t(mip[3]) << 24);
-    out->base_size =
-        uint32_t(mip[4]) | (uint32_t(mip[5]) << 8) | (uint32_t(mip[6]) << 16) |
-        (uint32_t(mip[7]) << 24);
-    out->width = int(mip[8] | (mip[9] << 8));
-    out->height = int(mip[10] | (mip[11] << 8));
-    const size_t expect = vtex_level_bytes(out->format, out->width, out->height);
-    if (out->width <= 0 || out->height <= 0 || out->base_size == 0 ||
-        (expect != 0 && expect != out->base_size)) {
-        if (err) {
-            *err = "bad VTX1 base level " + path + " " + std::to_string(out->width) + "x" +
-                   std::to_string(out->height) + " " + std::to_string(out->base_size) + " B";
-        }
-        return false;
-    }
-    return true;
-}
-
 }  // namespace
 
 bool Renderer::alloc_block(MemBlock* block, size_t size, SceKernelMemBlockType type,
@@ -973,7 +907,122 @@ bool Renderer::init_texture(const TextureMip& mip, uint8_t container_format,
     }
     out->width = mip.width;
     out->height = mip.height;
+    out->mips = 1;
     out->bytes = uint32_t(upload_bytes);
+    return true;
+}
+
+bool Renderer::upload_texture_chain(const TextureData& data, const VitaTextureChain& chain,
+                                    void* dst, size_t dst_size, size_t* used, Texture* out,
+                                    const char* label, LogFn log) {
+    if (used) *used = 0;
+    if (!dst || !out || data.mips.empty() || chain.levels.empty()) return false;
+    bool known = false;
+    const SceGxmTextureFormat format = vtex_format(chain.format, &known);
+    if (!known) {
+        char line[192];
+        std::snprintf(line, sizeof line, "render: texture %s unsupported format %u", label,
+                      unsigned(chain.format));
+        if (log) log(line);
+        return false;
+    }
+    const bool compressed = chain.format >= 1 && chain.format <= 3;
+    const uint32_t element_bytes = chain.format == 1 ? 8u : 16u;
+    const size_t stored = std::min(data.mips.size(), chain.levels.size());
+    auto level_ok = [&](size_t i) {
+        const uint32_t block_w = unsigned((data.mips[i].width + 3) / 4);
+        const uint32_t block_h = unsigned((data.mips[i].height + 3) / 4);
+        return gxm_pot_size(block_w) && gxm_pot_size(block_h);
+    };
+    // GXM's swizzled layout takes power-of-two level sizes only; a container
+    // that breaks that (a hand-made one) uploads the levels that fit.
+    size_t levels = stored;
+    if (compressed) {
+        for (size_t i = 0; i < stored; ++i) {
+            if (level_ok(i)) continue;
+            levels = i > 0 ? i : 1;
+            char line[192];
+            std::snprintf(line, sizeof line,
+                          "render: texture %s mip chain %u of %u levels: level %u is not a "
+                          "power of two",
+                          label, unsigned(levels), unsigned(stored), unsigned(i));
+            if (log) log(line);
+            break;
+        }
+    }
+    bool swizzle = compressed;
+    for (size_t i = 0; i < levels && swizzle; ++i) swizzle = level_ok(i);
+    size_t need = 0;
+    for (size_t i = 0; i < levels; ++i) {
+        if (data.mips[i].data.size() != size_t(chain.levels[i].bytes)) {
+            char line[192];
+            std::snprintf(line, sizeof line,
+                          "render: texture %s level %u is %llu B, container %u B", label,
+                          unsigned(i),
+                          static_cast<unsigned long long>(data.mips[i].data.size()),
+                          unsigned(chain.levels[i].bytes));
+            if (log) log(line);
+            return false;
+        }
+        need += align_up(uint32_t(data.mips[i].data.size()), 16);
+    }
+    if (need > dst_size) {
+        char line[192];
+        std::snprintf(line, sizeof line, "render: texture %s is %llu B, arena slot %llu B", label,
+                      static_cast<unsigned long long>(need),
+                      static_cast<unsigned long long>(dst_size));
+        if (log) log(line);
+        return false;
+    }
+    uint8_t* cursor = static_cast<uint8_t*>(dst);
+    std::vector<uint8_t> swizzled;
+    for (size_t i = 0; i < levels; ++i) {
+        const TextureMip& mip = data.mips[i];
+        const uint8_t* upload = mip.data.data();
+        size_t upload_bytes = mip.data.size();
+        if (swizzle) {
+            std::string error;
+            if (!gxm_swizzle_mip(mip.data.data(), mip.data.size(),
+                                 unsigned((mip.width + 3) / 4), unsigned((mip.height + 3) / 4),
+                                 element_bytes, &swizzled, &error)) {
+                char line[224];
+                std::snprintf(line, sizeof line, "render: texture %s level %u swizzle failed: %s",
+                              label, unsigned(i), error.c_str());
+                if (log) log(line);
+                return false;
+            }
+            upload = swizzled.data();
+            upload_bytes = swizzled.size();
+        }
+        std::memcpy(cursor, upload, upload_bytes);
+        const size_t padded = align_up(uint32_t(upload_bytes), 16);
+        if (padded > upload_bytes) std::memset(cursor + upload_bytes, 0, padded - upload_bytes);
+        cursor += padded;
+    }
+    const unsigned width = unsigned(data.mips.front().width);
+    const unsigned height = unsigned(data.mips.front().height);
+    const int rc = swizzle ? sceGxmTextureInitSwizzled(&out->gxm, dst, format, width, height,
+                                                       unsigned(levels))
+                           : sceGxmTextureInitLinear(&out->gxm, dst, format, width, height,
+                                                     unsigned(levels));
+    if (rc < 0) {
+        char line[192];
+        std::snprintf(line, sizeof line, "render: texture %s %s init failed 0x%08X", label,
+                      swizzle ? "swizzled" : "linear", unsigned(rc));
+        if (log) log(line);
+        return false;
+    }
+    sceGxmTextureSetMinFilter(&out->gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(&out->gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMipFilter(&out->gxm, levels > 1 ? SCE_GXM_TEXTURE_MIP_FILTER_ENABLED
+                                                    : SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+    sceGxmTextureSetUAddrMode(&out->gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+    sceGxmTextureSetVAddrMode(&out->gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+    out->width = data.mips.front().width;
+    out->height = data.mips.front().height;
+    out->mips = int(levels);
+    out->bytes = uint32_t(need);
+    if (used) *used = need;
     return true;
 }
 
@@ -981,9 +1030,9 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
                               LogFn log) {
     const char* log_prefix = "render: texture";
     (void)log_prefix;
-    // Unique file names, with the header of the base level.
+    // Unique file names, with the chain scan of each container.
     std::vector<std::string> names;
-    std::vector<VtexHeader> headers;
+    std::vector<VitaTextureChain> headers;
     size_t total = 0;
     size_t missing = 0;
     for (const std::string& name : scene.textures) {
@@ -995,21 +1044,21 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             }
         }
         if (seen) continue;
-        VtexHeader h;
+        VitaTextureChain h;
         std::string err;
-        if (!read_vtex_header(texture_dir + "/" + name, &h, &err)) {
+        if (!scan_vita_texture_chain(texture_dir + "/" + name, &h, &err)) {
             ++missing;
             char line[192];
             std::snprintf(line, sizeof line, "render: texture %s skipped: %s", name.c_str(),
                           err.c_str());
             if (log) log(line);
             names.push_back(name);
-            headers.push_back(VtexHeader{});
+            headers.push_back(VitaTextureChain{});
             continue;
         }
         names.push_back(name);
-        headers.push_back(h);
-        total += align_up(h.base_size, 16);
+        total += align_up(h.levels.front().bytes, 16);
+        headers.push_back(std::move(h));
     }
     if (!alloc_block(&texture_mem_, total + 16, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_tex", log))
@@ -1020,7 +1069,7 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
     uint8_t* cursor = static_cast<uint8_t*>(texture_mem_.base);
     uint8_t* const end = cursor + texture_mem_.size;
     for (size_t i = 0; i < names.size(); ++i) {
-        if (headers[i].base_size == 0) continue;
+        if (headers[i].levels.empty()) continue;
         TextureData data;
         std::string err;
         if (!amr::read_vita_texture(texture_dir + "/" + names[i], &data, &err) ||
@@ -1032,7 +1081,7 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             continue;
         }
         const TextureMip& mip = data.mips.front();
-        if (size_t(headers[i].base_size) > size_t(end - cursor)) {
+        if (size_t(headers[i].levels.front().bytes) > size_t(end - cursor)) {
             if (log) log("render: texture arena exhausted");
             break;
         }
@@ -1053,7 +1102,7 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
         textures_.push_back(tex);
         slot_of_name[i] = int(textures_.size()) - 1;
         stats_.texture_bytes += tex.bytes;
-        cursor += align_up(headers[i].base_size, 16);
+        cursor += align_up(headers[i].levels.front().bytes, 16);
     }
     stats_.textures = int(textures_.size());
     stats_.triangles = int(scene.triangle_count());
@@ -1292,18 +1341,18 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
     character_index_base_ = reinterpret_cast<uint16_t*>(cursor);
     std::memcpy(character_index_base_, mesh.indices.data(), index_bytes);
 
-    // One CDRAM block holds the base level of every .vtex the mesh names.
+    // One CDRAM block holds every stored mip level of every .vtex the mesh names.
     std::vector<std::string> names;
     for (const std::string& name : mesh.textures) {
         if (name.empty()) continue;
         if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
     }
     size_t total = 16;
-    std::vector<VtexHeader> headers(names.size());
+    std::vector<VitaTextureChain> headers(names.size());
     int missing = 0;
     for (size_t i = 0; i < names.size(); ++i) {
         std::string err;
-        if (!read_vtex_header(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
+        if (!scan_vita_texture_chain(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
             ++missing;
             char line[192];
             std::snprintf(line, sizeof line, "render: alice texture %s skipped: %s",
@@ -1311,7 +1360,7 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
             if (log) log(line);
             continue;
         }
-        total += align_up(headers[i].base_size, 16);
+        total += headers[i].chain_bytes;
     }
     if (!alloc_block(&character_tex_mem_, total, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_alice_tex", log))
@@ -1321,8 +1370,11 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
     uint8_t* const end = cursor + character_tex_mem_.size;
     std::vector<int> slot_of_name(names.size(), -1);
     size_t alice_tex_bytes = 0;
+    size_t alice_base_bytes = 0;
+    size_t alice_levels = 0;
+    size_t alice_file_bytes = 0;
     for (size_t i = 0; i < names.size(); ++i) {
-        if (headers[i].base_size == 0) continue;
+        if (headers[i].levels.empty()) continue;
         TextureData data;
         std::string err;
         if (!read_vita_texture(texture_dir + "/" + names[i] + ".vtex", &data, &err) ||
@@ -1333,25 +1385,30 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
             if (log) log(line);
             continue;
         }
-        if (size_t(headers[i].base_size) > size_t(end - cursor)) break;
+        if (size_t(headers[i].chain_bytes) > size_t(end - cursor)) break;
         Texture tex;
-        const uint8_t container_format =
-            data.format == TextureFormat::Unknown ? headers[i].format : uint8_t(data.format);
-        if (!init_texture(data.mips.front(), container_format, data.mips.front().data.data(),
-                          data.mips.front().data.size(), cursor, size_t(end - cursor), &tex,
-                          names[i].c_str(), log))
+        size_t used = 0;
+        if (!upload_texture_chain(data, headers[i], cursor, size_t(end - cursor), &used, &tex,
+                                  names[i].c_str(), log))
             continue;
-        sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
-        sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
-        sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         // Kept for the character transfer flag (uTransfer.w).
         tex.srgb = data.srgb;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
-        alice_tex_bytes += tex.bytes;
-        cursor += align_up(headers[i].base_size, 16);
+        alice_tex_bytes += used;
+        alice_base_bytes += size_t(headers[i].levels.front().bytes);
+        alice_levels += size_t(headers[i].levels.size());
+        alice_file_bytes += headers[i].file_bytes;
+        cursor += align_up(uint32_t(used), 16);
+    }
+    {
+        char chain[192];
+        std::snprintf(chain, sizeof chain,
+                      "render: alice texture chain %u levels, %u B uploaded, %u B base, %u B "
+                      "containers",
+                      unsigned(alice_levels), unsigned(alice_tex_bytes),
+                      unsigned(alice_base_bytes), unsigned(alice_file_bytes));
+        if (log) log(chain);
     }
     character_material_texture_.assign(character_materials_.size(), -1);
     for (size_t m = 0; m < character_materials_.size(); ++m) {
@@ -1405,18 +1462,18 @@ bool Renderer::upload_character_parts(const std::vector<AliceMesh>& meshes,
             if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
         }
     }
-    std::vector<VtexHeader> headers(names.size());
+    std::vector<VitaTextureChain> headers(names.size());
     size_t total = 16;
     for (size_t i = 0; i < names.size(); ++i) {
         std::string err;
-        if (!read_vtex_header(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
+        if (!scan_vita_texture_chain(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
             char line[192];
             std::snprintf(line, sizeof line, "render: outfit texture %s skipped: %s",
                           names[i].c_str(), err.c_str());
             if (log) log(line);
             continue;
         }
-        total += align_up(headers[i].base_size, 16);
+        total += headers[i].chain_bytes;
     }
     if (!alloc_block(&character_parts_tex_mem_, total, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_alice_parts_tex", log))
@@ -1426,32 +1483,40 @@ bool Renderer::upload_character_parts(const std::vector<AliceMesh>& meshes,
     uint8_t* const tend = tcur + character_parts_tex_mem_.size;
     std::vector<int> slot_of_name(names.size(), -1);
     size_t tex_bytes = 0;
+    size_t base_bytes = 0;
+    size_t levels = 0;
+    size_t file_bytes = 0;
     for (size_t i = 0; i < names.size(); ++i) {
-        if (headers[i].base_size == 0) continue;
+        if (headers[i].levels.empty()) continue;
         TextureData data;
         std::string err;
         if (!read_vita_texture(texture_dir + "/" + names[i] + ".vtex", &data, &err) ||
             data.mips.empty())
             continue;
-        if (size_t(headers[i].base_size) > size_t(tend - tcur)) break;
+        if (size_t(headers[i].chain_bytes) > size_t(tend - tcur)) break;
         Texture tex;
-        const uint8_t container_format =
-            data.format == TextureFormat::Unknown ? headers[i].format : uint8_t(data.format);
-        if (!init_texture(data.mips.front(), container_format, data.mips.front().data.data(),
-                          data.mips.front().data.size(), tcur, size_t(tend - tcur), &tex,
-                          names[i].c_str(), log))
+        size_t used = 0;
+        if (!upload_texture_chain(data, headers[i], tcur, size_t(tend - tcur), &used, &tex,
+                                  names[i].c_str(), log))
             continue;
-        sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
-        sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
-        sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         // Kept for the character transfer flag (uTransfer.w).
         tex.srgb = data.srgb;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
-        tex_bytes += tex.bytes;
-        tcur += align_up(headers[i].base_size, 16);
+        tex_bytes += used;
+        base_bytes += size_t(headers[i].levels.front().bytes);
+        levels += size_t(headers[i].levels.size());
+        file_bytes += headers[i].file_bytes;
+        tcur += align_up(uint32_t(used), 16);
+    }
+    {
+        char chain[192];
+        std::snprintf(chain, sizeof chain,
+                      "render: outfit texture chain %u levels, %u B uploaded, %u B base, %u B "
+                      "containers",
+                      unsigned(levels), unsigned(tex_bytes), unsigned(base_bytes),
+                      unsigned(file_bytes));
+        if (log) log(chain);
     }
 
     character_parts_.clear();
@@ -1526,11 +1591,11 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
             if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
         }
     size_t total = 16;
-    std::vector<VtexHeader> headers(names.size());
+    std::vector<VitaTextureChain> headers(names.size());
     for (size_t i = 0; i < names.size(); ++i) {
         std::string err;
-        if (read_vtex_header(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
-            total += align_up(headers[i].base_size, 16);
+        if (scan_vita_texture_chain(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
+            total += headers[i].chain_bytes;
         } else {
             char line[192];
             std::snprintf(line, sizeof line, "render: npc texture %s skipped: %s",
@@ -1546,33 +1611,42 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     uint8_t* const tend = tcur + npc_tex_mem_.size;
     std::vector<int> slot_of_name(names.size(), -1);
     size_t tex_bytes = 0;
+    size_t tex_base_bytes = 0;
+    size_t tex_levels = 0;
+    size_t tex_file_bytes = 0;
     for (size_t i = 0; i < names.size(); ++i) {
-        if (headers[i].base_size == 0) continue;
+        if (headers[i].levels.empty()) continue;
         TextureData data;
         std::string err;
         if (!read_vita_texture(texture_dir + "/" + names[i] + ".vtex", &data, &err) ||
             data.mips.empty())
             continue;
-        if (size_t(headers[i].base_size) > size_t(tend - tcur)) break;
+        if (size_t(headers[i].chain_bytes) > size_t(tend - tcur)) break;
         Texture tex;
-        const uint8_t container_format = data.format == TextureFormat::Unknown
-                                             ? headers[i].format
-                                             : uint8_t(data.format);
-        if (!init_texture(data.mips.front(), container_format, data.mips.front().data.data(),
-                          data.mips.front().data.size(), tcur, size_t(tend - tcur), &tex,
-                          names[i].c_str(), log))
+        size_t used = 0;
+        if (!upload_texture_chain(data, headers[i], tcur, size_t(tend - tcur), &used, &tex,
+                                  names[i].c_str(), log))
             continue;
-        sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
-        sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
-        sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         // Kept for the character transfer flag (uTransfer.w).
         tex.srgb = data.srgb;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
-        tex_bytes += tex.bytes;
-        tcur += align_up(headers[i].base_size, 16);
+        tex_bytes += used;
+        tex_base_bytes += size_t(headers[i].levels.front().bytes);
+        tex_levels += size_t(headers[i].levels.size());
+        tex_file_bytes += headers[i].file_bytes;
+        tcur += align_up(uint32_t(used), 16);
+    }
+    {
+        // The fixture sums whole .vtex files; the uploaded chain leaves their
+        // headers and level-start padding behind, so both are printed.
+        char chain[224];
+        std::snprintf(chain, sizeof chain,
+                      "render: npc texture chain %u levels, %u B uploaded, %u B base, %u B "
+                      "containers",
+                      unsigned(tex_levels), unsigned(tex_bytes), unsigned(tex_base_bytes),
+                      unsigned(tex_file_bytes));
+        if (log) log(chain);
     }
 
     npc_meshes_.clear();

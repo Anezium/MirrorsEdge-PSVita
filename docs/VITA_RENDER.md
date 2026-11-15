@@ -65,7 +65,9 @@ mapped with `sceGxmMapMemory` (except the two USSE regions, which use
 | --- | --- | ---: | --- |
 | `amr_display` x2 | USER_CDRAM_RW | 2,097,152 each | 960x544 A8B8G8R8 color surfaces, double buffer |
 | `amr_tex` | USER_CDRAM_RW | 4,456,448 | 56 DXT1/DXT5 base levels, 16-byte aligned |
-| `amr_alice_tex` | USER_CDRAM_RW | 786,432 | 3 Alice base levels (557,056 B used), game mode only |
+| `amr_alice_tex` | USER_CDRAM_RW | 786,432 | 3 Alice mip chains (742,544 B used), game mode only |
+| `amr_alice_parts_tex` | USER_CDRAM_RW | 524,288 | 3 outfit mip chains (440,848 B used), game mode only |
+| `amr_npc_tex` | USER_CDRAM_RW | 1,048,576 | 8 NPC mip chains, 42 levels (917,008 B used), game mode only |
 | `amr_depth` | USER_RW_UNCACHE | 2,093,056 | S8D24 depth, tiled, 960 samples/row |
 | `amr_stencil` | USER_RW_UNCACHE | 2,093,056 | S8D24 stencil |
 | `amr_vertices` | USER_RW_UNCACHE | 2,560,000 | scene vertices, 24-byte stride |
@@ -76,11 +78,13 @@ mapped with `sceGxmMapMemory` (except the two USSE regions, which use
 | `amr_patch`, `amr_patch_v`, `amr_patch_f` | USER_RW_UNCACHE | 65,536 each | shader patcher buffer and USSE code |
 
 CDRAM is 8,650,752 B; user RW uncached is 10,481,664 B. Game mode adds the
-`amr_alice_tex` (786,432 B CDRAM) and `amr_alice` (163,840 B user) blocks, the
-only additional GXM memory it uses. The scene file (3.2 MB)
+character texture blocks `amr_alice_tex` (786,432 B CDRAM, 742,544 B used),
+`amr_alice_parts_tex` (524,288 B, 440,848 B used) and `amr_npc_tex` (1,048,576 B,
+917,008 B used) plus the `amr_alice`, `amr_alice_parts` and `amr_npc` user
+blocks, the only additional GXM memory it uses. The scene file (3.2 MB)
 and the `.vtex` reads use the newlib heap only while loading; the vertex/index
-vectors are freed after the copy. Texture base levels are copied into the CDRAM
-arena one at a time and the `TextureData` is released.
+vectors are freed after the copy. Texture chains are copied into their CDRAM
+arena one level at a time and the `TextureData` is released.
 
 ## Shaders
 
@@ -135,9 +139,10 @@ the default block).
 
 ## Textures
 
-`.vtex` containers (docs/TEXTURES.md) are read by `read_vita_texture` and only
-the **base mip** is uploaded. GXM linear layout is used for the G8/L8 mask;
-**compressed DXT base mips are uploaded with `sceGxmTextureInitSwizzled`**,
+`.vtex` containers (docs/TEXTURES.md) are read by `read_vita_texture`; the
+**scene's** textures upload only the **base mip**. GXM linear layout is used for
+the G8/L8 mask; **compressed DXT base mips are uploaded with
+`sceGxmTextureInitSwizzled`**,
 because the console rejects `sceGxmTextureInitLinear` for DXT
 (`0x805B0009 SCE_GXM_ERROR_UNSUPPORTED`, seen on the first console runs while
 Vita3K accepted them). `src/core/gxm_swizzle.*` rearranges each DXT mip as
@@ -146,8 +151,9 @@ Morton/Z-order 4x4 blocks (the same layout Vita3K's
 `test_gxm_swizzle` covers the permutation, the 4x4 block order, rectangular
 512x128 and the round trip. Linear GXM layout has no twiddle pass and accepts
 the 1024x512/512x128 sizes; swizzled layout requires power-of-two dimensions,
-which every stored level satisfies. Min/mag filters are linear, mip filter
-disabled, U/V address mode repeat. The irradiance scene references 57 textures:
+which every stored level satisfies. For the scene's base levels min/mag filters
+are linear, mip filter disabled, U/V address mode repeat. The irradiance scene
+references 57 textures:
 56 unchanged diffuse pages (4,202,496 B) plus one 2048x1024 RGB9E5 atlas
 (8,388,608 B), 12,591,104 B total. The native SE5M9M9M9_BGR format uses linear
 layout and hardware decode before bilinear filtering. No shader decode is
@@ -158,10 +164,28 @@ This swizzled DXT path has not been run on the console yet (another agent holds
 it); Vita3K renders the swizzled uploads, but the hardware check is the next
 step because Vita3K accepted the old linear DXT uploads too.
 
-Mipmaps are not uploaded: GXM's linear mip chain layout differs from the
-container's level padding, and the base level is enough for this check. The
-cost is aliasing at distance; a later step can repack the chain or use swizzled
-power-of-two textures.
+Scene textures stay base-level only: GXM's linear mip chain layout differs from
+the container's level padding, and the base level is enough for this check. The
+cost is aliasing at distance.
+
+The character sets upload their whole stored chain: Alice's live tree mesh, the
+outfit pieces and the NPC rows. `scan_vita_texture_chain` (src/core/texture.cpp)
+reads a container's header and mip table without its payload, and
+`Renderer::upload_texture_chain` swizzles each DXT level on its own, places the
+levels one 16-byte boundary after another (the alignment `write_vita_texture`
+pads level starts to), then creates the sampler with `mipCount = levels` and
+`SCE_GXM_TEXTURE_MIP_FILTER_ENABLED` (`..._DISABLED` when a container carries a
+single level). A level that is not a power of two in its block counts truncates
+the chain to the levels that are. Each set logs
+`render: <set> texture chain <N> levels, <B> uploaded, <B> base, <B> containers`.
+For the bedroom NPC set that is 42 levels: 916,992 B uploaded against 688,128 B
+of base levels, the eight `.vtex` files being 918,048 B (their 993 B headers and
+63 B of level-start padding are not uploaded). Alice's tree mesh is 742,528 B
+of chain (17 levels, 557,056 B base) and the three outfit pieces 440,832 B
+(13 levels, 331,776 B base). `amr_vtex_chain` prints the same totals on the
+host from the same reader. The chain upload has not run on the console or in
+Vita3K yet; the multi-level swizzled layout is written to GXM's rule (levels
+contiguous, 16 B apart, base level first) and needs that hardware check.
 
 ## Camera
 
@@ -362,8 +386,10 @@ loads the named `VSK1`/`VAN1` files, resolves each row's actor by path, and
 skins it every frame with `alice_actor_matrix_scaled(live Location,
 Rotation.yaw, DrawScale)` into one 24-byte vertex stream per row. Two extra
 memblocks hold them: `amr_npc` (idx + dynamic vertices, user RW) and
-`amr_npc_tex` (their diffuse levels, CDRAM). For the bedroom set that is 24
-draws, 18,537 vertices, 106,002 B of indices and 918,048 B of CDRAM textures,
+`amr_npc_tex` (their diffuse mip chains, CDRAM). For the bedroom set that is 24
+draws, 18,537 vertices, 106,002 B of indices and 916,992 B of CDRAM mip chains
+(918,048 B of `.vtex` containers; the headers and level-start padding are not
+uploaded),
 drawn independently of Alice's visibility and skipped when the row's streaming
 level is invisible. Each row's light and normals are taken once, on the first
 frame it is drawn, from the baked-irradiance probes (docs/NPC.md).
@@ -467,7 +493,9 @@ the emulator); `../amr-data/vita3k-runs/ad-final/` holds the before/after pair:
   BSP stays unlit because its per-surface atlas rectangle is not recovered. The
   `DirectionalMaxComponent` channel is carried but not sampled; the pass uses
   the normalized light colour only. No fog.
-* Base mip only; linear (non-swizzled) textures; no MSAA.
+* Scene textures: base mip only; linear (non-swizzled) textures; no MSAA.
+  Character and NPC textures upload their stored chain with the mip filter on,
+  which no console run has exercised yet.
 * The debug overlay is drawn but was not visible in the Vita3K window capture;
   frame times are logged instead.
 * Translucent, additive and modulate draws are sorted back to front by centroid;
@@ -477,8 +505,9 @@ the emulator); `../amr-data/vita3k-runs/ad-final/` holds the before/after pair:
   the view shows head-to-hips and the lower body is cropped. There is no
   shoulder switch or camera fade when the boom is pulled in.
 * Alice has no shadow and no per-pixel dynamic lighting: her light is one probe
-  ambient plus one dominant direction with a per-vertex wrap term. No mipmaps on
-  her textures, and the cloth pieces are rigidly attached to the nearest body
+  ambient plus one dominant direction with a per-vertex wrap term. Her textures
+  and the NPCs' now sample their stored mip chains, but no console run has shown
+  the filter change, and the cloth pieces are rigidly attached to the nearest body
   bone rather than simulated. The long hair strands are still
   absent (`AliceHairComponent.Template=None` at cook).
 * The camera trace uses the pawn's walking collision world, not every streamed
