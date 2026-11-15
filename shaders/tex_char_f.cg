@@ -12,6 +12,16 @@ float3 encodeXbox(float3 x) {
     return saturate(min(min(x*(1023.0/255.0), x*(511.5/255.0)+32.0/255.0),
                         min(x*(255.75/255.0)+64.0/255.0, x*(127.875/255.0)+128.0/255.0)));
 }
+// Same three-way scene grade as tex_lit_f so characters and room share it.
+float3 gradeScene(float3 c) {
+    float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float l2 = l * l;
+    float3 g = float3(1.0, 1.0, 1.0) + l * float3(0.5, 0.5, 0.3)
+             + l2 * float3(-1.0, -1.0, -0.3);
+    c = c * g + (1.0 - l) * (1.0 - l) * float3(0.0015, 0.0005, -0.00005);
+    float n = dot(c, float3(0.2126, 0.7152, 0.0722));
+    return saturate(lerp(float3(n, n, n), c, 0.65));
+}
 float4 main(float2 vTexcoord : TEXCOORD0,
             float4 vColor : COLOR0,
             uniform sampler2D tex,
@@ -27,5 +37,6 @@ float4 main(float2 vTexcoord : TEXCOORD0,
     } else {
         c.rgb *= vColor.rgb * uTint.rgb;
     }
+    c.rgb = gradeScene(c.rgb);
     return c;
 }

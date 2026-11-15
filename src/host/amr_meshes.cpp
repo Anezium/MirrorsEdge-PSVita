@@ -26,6 +26,7 @@
 #include "core/linker.h"
 #include "core/material.h"
 #include "core/mesh.h"
+#include "core/post_grade.h"
 #include "vita/lightmap_math.h"
 #include "vita/npc_light.h"
 #include "vita/scene_batch.h"
@@ -66,6 +67,9 @@ struct Options {
     // Before/after control: draw the placed actors at full tint (the 1b0d4e9
     // device state) instead of applying the baked-irradiance probe light.
     bool character_unlit = false;
+    // Faithful scene grade of the PostProcessVolume covering this level
+    // (src/core/post_grade.h); --grade-before reproduces the ungraded control.
+    bool grade_before = false;
     // Optional extra view: the camera of a hardware capture, in world units
     // and degrees, so a host preview can be compared with a console frame.
     bool camera = false;
@@ -1172,14 +1176,21 @@ void sample_image(const std::vector<Image>& images, int texture, float u, float 
 
 void render_view(const Scene& scene, const std::vector<Image>& images, const Camera& cam,
                  const std::string& path, bool cut_ceiling = false, bool lighting_before = false,
-                 const std::vector<vita::SceneLightScale>* scales = nullptr, bool reference = false) {
+                 const std::vector<vita::SceneLightScale>* scales = nullptr,
+                 bool reference = false, bool grade_before = false) {
     const int w = cam.width, h = cam.height;
     std::vector<uint8_t> color(size_t(w) * size_t(h) * 4);
     std::vector<float> depth(size_t(w) * size_t(h), 1e30f);
-    // Background: a cool vertical gradient.
+    // Background: a cool vertical gradient. The engine's post-process grades the
+    // cleared colour as well, so it takes the same grade as the scene.
     for (int y = 0; y < h; ++y) {
         const float t = float(y) / float(h);
-        const uint8_t r = uint8_t(20 + 18 * t), g = uint8_t(22 + 20 * t), b = uint8_t(28 + 26 * t);
+        float sky[3] = {(20.0f + 18.0f * t) / 255.0f, (22.0f + 20.0f * t) / 255.0f,
+                        (28.0f + 26.0f * t) / 255.0f};
+        if (!lighting_before && !grade_before) amr::grade::apply_chapter1_l1(sky, sky);
+        const uint8_t r = uint8_t(std::clamp(sky[0] * 255.0f, 0.0f, 255.0f));
+        const uint8_t g = uint8_t(std::clamp(sky[1] * 255.0f, 0.0f, 255.0f));
+        const uint8_t b = uint8_t(std::clamp(sky[2] * 255.0f, 0.0f, 255.0f));
         for (int x = 0; x < w; ++x) {
             uint8_t* p = &color[(size_t(y) * size_t(w) + size_t(x)) * 4];
             p[0] = r; p[1] = g; p[2] = b; p[3] = 255;
@@ -1344,14 +1355,22 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                             char_light[k] = (w0 * v[0]->light[k] * iw[0] +
                                              w1 * v[1]->light[k] * iw[1] +
                                              w2 * v[2]->light[k] * iw[2]) / invw;
-                        auto shade_byte = [&](float c, int channel) {
-                            float f = c * lm_rgb[channel] * char_light[channel];
-                            if (!lighting_before) f = reference ? vita::xbox_linear_to_gamma(f) : vita::xbox_linear_to_gamma_fast(f);
-                            return uint8_t(std::clamp(f*255, 0.0f, 255.0f));
-                        };
+                        float shaded[3];
+                        for (int k = 0; k < 3; ++k) {
+                            float f = tex[k] * lm_rgb[k] * char_light[k];
+                            if (!lighting_before)
+                                f = reference ? vita::xbox_linear_to_gamma(f)
+                                              : vita::xbox_linear_to_gamma_fast(f);
+                            shaded[k] = std::clamp(f, 0.0f, 1.0f);
+                        }
+                        // The lit and character fragment programs apply this
+                        // grade to their encoded output (shaders/*.cg).
+                        if (!lighting_before && !grade_before)
+                            amr::grade::apply_chapter1_l1(shaded, shaded);
                         uint8_t* px4 = &color[(size_t(y) * size_t(w) + size_t(x)) * 4];
-                        const uint8_t r = shade_byte(tex[0], 0), g = shade_byte(tex[1], 1),
-                                      b = shade_byte(tex[2], 2);
+                        const uint8_t r = uint8_t(std::clamp(shaded[0]*255.0f, 0.0f, 255.0f));
+                        const uint8_t g = uint8_t(std::clamp(shaded[1]*255.0f, 0.0f, 255.0f));
+                        const uint8_t b = uint8_t(std::clamp(shaded[2]*255.0f, 0.0f, 255.0f));
                         if (additive) {
                             const float k = 0.12f;
                             px4[0] = uint8_t(std::min(255.0f, float(px4[0]) + float(r) * k));
@@ -1411,6 +1430,7 @@ int main(int argc, char** argv) {
         else if (a == "--lighting-reference-batch") opt.lighting_reference_batch = true;
         else if (a == "--lighting-before") opt.lighting_before = true;
         else if (a == "--character-unlit") opt.character_unlit = true;
+        else if (a == "--grade-before") opt.grade_before = true;
         else if (a == "--no-render") opt.render = false;
         else if (a == "--level") opt.levels.push_back(next());
         else if (a == "--scene-name") opt.scene_name = next();
@@ -1965,6 +1985,13 @@ int main(int argc, char** argv) {
     std::printf("wrote %s\n", scene_path.c_str());
 
     std::vector<vita::SceneLightScale> vertex_scales;
+    if(opt.render) {
+        if (opt.grade_before)
+            std::printf("scene grade: off (--grade-before control)\n");
+        else if (!opt.lighting_before)
+            std::printf("scene grade: Chapter1_L1_Minge_World.PostProcessVolume_1 "
+                        "desat 0.35 mid 1.25 1.25 1.15 high 0.50 0.50 1.00\n");
+    }
     if(opt.render && !opt.lighting_before && !opt.lighting_reference) {
         vita::SceneData input,batched;
         std::string why;
@@ -2029,7 +2056,7 @@ int main(int argc, char** argv) {
                         std::tan(opt.cam_hfov * 3.14159265358979f / 360.0f);
             std::printf("camera textures: %d/%zu loaded\n", camera_loaded, scene.textures.size());
             std::filesystem::create_directories(opt.preview, ec);
-            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch);
+            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before);
             std::printf("view %s/%s.png\n", opt.preview.c_str(), opt.cam_name.c_str());
         }
         Object* player_start = nullptr;
@@ -2063,7 +2090,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch);
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before);
                 std::printf("view %s\n", (opt.preview + "/" + name + ".png").c_str());
             };
             if (opt.views >= 1) make_view(rot.yaw, "playerstart_0");
@@ -2080,7 +2107,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch);
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before);
                 std::printf("view %s/%s.png\n", opt.preview.c_str(), name.c_str());
             };
             if (opt.views >= 5) make_center_view(32768, "hallway_center");
@@ -2096,7 +2123,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.75f;
-                render_view(scene, images, cam, opt.preview + "/overhead.png", true, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch);
+                render_view(scene, images, cam, opt.preview + "/overhead.png", true, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before);
                 std::printf("view %s/overhead.png\n", opt.preview.c_str());
             }
         } else {

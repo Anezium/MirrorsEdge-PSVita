@@ -153,6 +153,8 @@ if(AMR_VITA)
 else()
   add_executable(amr_inspect src/host/amr_inspect.cpp)
   target_link_libraries(amr_inspect amr_core)
+  add_executable(amr_post_grade src/host/amr_post_grade.cpp)
+  target_link_libraries(amr_post_grade amr_core)
   add_executable(amr_natives src/host/amr_natives.cpp)
   target_link_libraries(amr_natives amr_core)
   add_executable(amr_world src/host/amr_world.cpp src/vita/npc_file.cpp)
@@ -220,6 +222,7 @@ else()
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp
+    tests/unit/test_post_grade.cpp
     tests/unit/test_npc_light.cpp src/vita/npc_light.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
   target_link_libraries(amr_unit_tests amr_skin)

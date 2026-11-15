@@ -15,6 +15,22 @@ float3 encodeXbox(float3 x) {
     return saturate(min(min(x*(1023.0/255.0), x*(511.5/255.0)+32.0/255.0),
                         min(x*(255.75/255.0)+64.0/255.0, x*(127.875/255.0)+128.0/255.0)));
 }
+// Three-way scene grade of the PostProcessVolume that covers this level
+// (Chapter1_L1_Minge_World PostProcessVolume_1: desaturation 0.35, midtones
+// 1.25/1.25/1.15, highlights 0.5/0.5/1.0, shadow offset 0.0015/0.0005/-0.00005).
+// Applied to the encoded value, i.e. after the PWL transfer. Constants and the
+// reference implementation: src/core/post_grade.h and docs/LIGHTING.md.
+// gain = (1-l)^2 + 2l(1-l)*MT + l^2*HL is written as its expansion
+// 1 + l*2(MT-1) + l^2*(1-2MT+HL) to keep the fragment cheap.
+float3 gradeScene(float3 c) {
+    float l = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float l2 = l * l;
+    float3 g = float3(1.0, 1.0, 1.0) + l * float3(0.5, 0.5, 0.3)
+             + l2 * float3(-1.0, -1.0, -0.3);
+    c = c * g + (1.0 - l) * (1.0 - l) * float3(0.0015, 0.0005, -0.00005);
+    float n = dot(c, float3(0.2126, 0.7152, 0.0722));
+    return saturate(lerp(float3(n, n, n), c, 0.65));
+}
 float4 main(float2 vTexcoord : TEXCOORD0,
             float2 vLightmap : TEXCOORD1,
             uniform sampler2D tex,
@@ -31,6 +47,6 @@ float4 main(float2 vTexcoord : TEXCOORD0,
         c.rgb = decodeXbox(c.rgb);
     c *= uTint;
     c.rgb *= tex2D(texLm, vLightmap).rgb;
-    c.rgb = encodeXbox(c.rgb);
+    c.rgb = gradeScene(encodeXbox(c.rgb));
     return c;
 }
