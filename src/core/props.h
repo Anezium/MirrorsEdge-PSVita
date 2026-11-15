@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <unordered_set>
 
 #include "objects.h"
 
@@ -57,6 +58,9 @@ inline bool prop_owns_memory(const Property* p) {
 // Whole structs (all_props), value points at the struct's first byte.
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src);
 void struct_destroy(const Struct* s, uint8_t* value);
+// GC reference fixup, including nested structs, arrays, interfaces and delegates.
+void struct_clear_references(const Struct* s, uint8_t* value,
+                             const std::unordered_set<Object*>& removed);
 bool struct_identical(const Struct* s, const uint8_t* a, const uint8_t* b);
 
 // Bool helpers. A Bool property's storage is a uint32 shared with its packed

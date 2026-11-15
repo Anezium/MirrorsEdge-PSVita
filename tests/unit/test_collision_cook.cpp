@@ -191,3 +191,19 @@ TEST(collision_cook_default_rejects_core_revision) {
     rehash(bytes);f.cache.write(bytes);CHECK(!f.check(false));
     CHECK(f.error.find("core revision")!=std::string::npos);
 }
+
+TEST(collision_unload_removes_only_owned_groups_and_compacts_vertices) {
+    Linker lk; Object a,b,component; CollisionGeometry g;
+    g.add_box({0,0,0},{2,2,2},&a); g.add_box({20,0,0},{2,2,2},&b,&component); g.finalize();
+    const uint64_t before=g.stats().bytes;
+    g.remove_objects({&a});
+    CHECK_EQ(g.triangle_count(),12u); CHECK_EQ(g.stats().vertices,8u); CHECK(g.stats().bytes<before);
+    CHECK(!g.line_trace({0,0,10},{0,0,-10}).hit);
+    CHECK(g.line_trace({20,0,10},{20,0,-10}).actor==&b);
+    g.remove_objects({&component}); CHECK_EQ(g.triangle_count(),0u); CHECK_EQ(g.stats().bytes,0u);
+}
+TEST(collision_unload_unrelated_keeps_cooked_arrays_identical) {
+    Linker lk; CollisionGeometry a,b; fill(a); File f; std::string error;
+    CHECK(a.save_cooked(f.path,lk,key,&error)); CHECK(b.load_cooked(f.path,lk,key,&error));
+    Object unrelated; b.remove_objects({&unrelated}); CHECK(a.byte_identical(b,&error));
+}

@@ -752,4 +752,34 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     return found;
 }
 
+
+void actor_collision_remove(World& world, const std::unordered_set<Object*>& removed) {
+    const auto touching = g_touching;
+    for (const auto& kv : touching)
+        for (Object* other : kv.second)
+            if (removed.count(kv.first) || removed.count(other))
+                touch_end(world, kv.first, other, actor_shape(world, kv.first), actor_shape(world, other));
+    for (auto it = g_touching.begin(); it != g_touching.end(); )
+        if (removed.count(it->first)) it = g_touching.erase(it); else ++it;
+    const auto volumes = g_volumes;
+    for (const auto& kv : volumes) {
+        Object* pawn = kv.first;
+        for (Object* vol : kv.second) {
+            if (!removed.count(pawn) && !removed.count(vol)) continue;
+            world.event_parms(vol, "ActorLeavingVolume", [&](Function* fn, uint8_t* p) {
+                fill_object(fn, p, "Other", pawn);
+            });
+            if (world.get_object(pawn, "PhysicsVolume") == vol) {
+                world.set_object(pawn, "PhysicsVolume", nullptr);
+                world.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
+                    fill_object(fn, p, "NewVolume", nullptr);
+                });
+            }
+            touching_remove(pawn, vol); touching_remove(vol, pawn);
+            g_volumes[pawn].erase(vol);
+        }
+    }
+    for (Object* o : removed) { g_volumes.erase(o); g_volume_shapes.erase(o); }
+}
+
 }  // namespace amr

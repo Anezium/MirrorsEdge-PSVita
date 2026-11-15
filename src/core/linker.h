@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "objects.h"
@@ -35,6 +36,7 @@ public:
     // Gives the backing stores back their spare capacity (after a burst of
     // level packages has been indexed); the slot table keeps its load factor.
     void compact();
+    void remove(const std::unordered_set<Object*>& objects);
     struct Memory {
         uint64_t text = 0;
         uint64_t entries = 0;
@@ -142,6 +144,9 @@ public:
     // in streaming.cpp so the streamed path shares this linker's object table.
     bool link_package(std::unique_ptr<Package> p, std::vector<Object*>* exports,
                       std::string* error);
+    // Streaming packages contain instances only; field/code packages cannot be unloaded.
+    bool can_unload_package(const std::string& name) const;
+    bool unload_package(const std::string& name, const std::unordered_set<Object*>& removed);
 
     const LinkStats& stats() const { return stats_; }
     const std::vector<std::string>& errors() const { return errors_; }
@@ -192,6 +197,7 @@ private:
     std::vector<PackageLinks> links_;
     std::vector<std::unique_ptr<Object>> owned_;
     std::vector<Object*> objects_;
+    std::vector<uint32_t> free_object_ids_;
     PathIndex by_path_;
     std::unordered_map<std::string, Object*> package_objects_;
     std::unordered_map<int, Function*> natives_;

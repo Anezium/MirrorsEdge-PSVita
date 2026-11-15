@@ -1738,4 +1738,39 @@ void Vm::primitive_cast(Frame& f, Object* ctx, uint8_t kind, uint8_t* result) {
     }
 }
 
+
+std::unordered_set<Object*> Vm::unload_candidates(const std::unordered_set<Object*>& exports) const {
+    auto removed = exports;
+    // Runtime subobjects inherit the lifetime of their outer, transitively.
+    bool changed;
+    do {
+        changed = false;
+        for (const auto& o : created_)
+            if (removed.count(o->outer)) changed |= removed.insert(o.get()).second;
+    } while (changed);
+    return removed;
+}
+
+std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>& exports) {
+    auto removed = unload_candidates(exports);
+    for (auto it = states_.begin(); it != states_.end(); ) {
+        if (removed.count(const_cast<Object*>(it->first))) it = states_.erase(it);
+        else ++it;
+    }
+    state_cache_obj_ = nullptr;
+    state_cache_frame_ = nullptr;
+    prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
+    for (auto& o : created_) {
+        if (removed.count(o.get())) {
+            if (o->props) { struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; }
+        } else {
+            struct_clear_references(o->cls, o->props, removed);
+            if (removed.count(o->archetype)) o->archetype = nullptr;
+        }
+    }
+    created_.erase(std::remove_if(created_.begin(), created_.end(),
+        [&](const auto& o) { return removed.count(o.get()); }), created_.end());
+    return removed;
+}
+
 }  // namespace amr

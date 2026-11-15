@@ -860,4 +860,56 @@ void World::register_natives() {
         if (!vm_.register_native(e.path, e.fn)) vm_.log().push_back(std::string("world native not found: ") + e.path);
 }
 
+
+void World::remove_level(const std::unordered_set<Object*>& removed) {
+    const auto list = actors_;
+    for (Object* a : list) {
+        Object* base = get_object(a, "Base");
+        if (base && (removed.count(a) || removed.count(base))) {
+            event(base, "Detach", fill_first_object, &a);
+            Property* attached = prop_of(base, "Attached");
+            if (attached && attached->pk == PropKind::Array && base->props) {
+                auto& list = *reinterpret_cast<ScriptArray*>(base->props + attached->offset);
+                const Property* inner = prop_inner(attached);
+                const int32_t stride = inner ? prop_element_stride(inner) : 0;
+                if (stride == sizeof(Object*)) {
+                    auto** items = static_cast<Object**>(list.data);
+                    int32_t count = 0;
+                    for (int32_t i = 0; i < list.num; ++i) if (items[i] != a) items[count++] = items[i];
+                    array_resize(list, count, stride);
+                }
+            }
+            set_object(a, "Base", nullptr);
+            event(a, "BaseChange");
+        }
+        if (!removed.count(a)) continue;
+        // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
+        event(a, "Destroyed");
+        if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
+        set_bool(a, "bDeleteMe", true);
+        clear_all_timers(a, nullptr);
+        Property* components = prop_of(a, "Components");
+        if (components && components->pk == PropKind::Array) {
+            auto& list = *reinterpret_cast<ScriptArray*>(a->props + components->offset);
+            const Property* inner = prop_inner(components);
+            const int32_t stride = inner ? prop_element_stride(inner) : 0;
+            std::vector<Object*> detach;
+            if (stride == sizeof(Object*) && list.num > 0) {
+                auto** items = static_cast<Object**>(list.data); detach.assign(items, items + list.num);
+            }
+            // This is a final native operation, not a script event. Apply its
+            // Owner/bAttached/Components effects directly (n_DetachComponent).
+            for (Object* component : detach) {
+                set_object(component, "Owner", nullptr);
+                set_bool(component, "bAttached", false);
+            }
+            array_free(list);
+        }
+    }
+    actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
+        [&](Object* a) { return removed.count(a); }), actors_.end());
+    actor_classes_.clear();
+    tick_list_.clear();
+}
+
 }  // namespace amr

@@ -15,6 +15,47 @@
 namespace amr {
 
 namespace {
+void clear_reference(const Property* p, uint8_t* value,
+                     const std::unordered_set<Object*>& removed) {
+    for (int32_t i = 0; i < p->array_dim; ++i) {
+        uint8_t* v = value + size_t(i) * prop_element_stride(p);
+        switch (p->pk) {
+        case PropKind::Object: case PropKind::Component: case PropKind::Class:
+        case PropKind::Delegate: case PropKind::Interface: {
+            Object* o = nullptr;
+            std::memcpy(&o, v, sizeof o);
+            if (removed.count(o)) {
+                if (p->pk == PropKind::Delegate) std::memset(v, 0, sizeof(ScriptDelegate));
+                else if (p->pk == PropKind::Interface) std::memset(v, 0, sizeof(ScriptInterface));
+                else { o = nullptr; std::memcpy(v, &o, sizeof o); }
+            }
+            break;
+        }
+        case PropKind::Struct:
+            struct_clear_references(prop_struct_type(p), v, removed);
+            break;
+        case PropKind::Array: {
+            auto& a = *reinterpret_cast<ScriptArray*>(v);
+            Property* inner = prop_inner(p);
+            const int32_t stride = inner ? prop_element_stride(inner) : 0;
+            if (stride > 0)
+                for (int32_t j = 0; j < a.num; ++j)
+                    clear_reference(inner, static_cast<uint8_t*>(a.data) + size_t(j)*stride, removed);
+            break;
+        }
+        default: break;
+        }
+    }
+}
+}
+
+void struct_clear_references(const Struct* s, uint8_t* value,
+                             const std::unordered_set<Object*>& removed) {
+    if (!s || !value) return;
+    for (Property* p : s->all_props) clear_reference(p, value + p->offset, removed);
+}
+
+namespace {
 
 constexpr int32_t P = int32_t(sizeof(void*));
 

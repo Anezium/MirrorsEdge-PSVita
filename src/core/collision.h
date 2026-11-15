@@ -143,6 +143,8 @@ public:
     // Synthetic geometry for tests and tools. finalize() must be called after
     // the last add_* and before a query; build() calls it itself.
     void clear();
+    void remove_objects(const std::unordered_set<Object*>& removed);
+    bool append_level(Linker& lk, const std::string& level, std::string* error);
     void add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor = nullptr,
                       Object* component = nullptr, CollisionSource source = CollisionSource::Synthetic,
                       bool blocks_ray = true, bool blocks_box = true);

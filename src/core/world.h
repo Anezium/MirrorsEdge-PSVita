@@ -49,6 +49,7 @@ public:
                   Object* actor_template, std::string* why);
     // UWorld::DestroyActor. Returns false for bStatic/bNoDelete actors.
     bool destroy(Object* actor);
+    void remove_level(const std::unordered_set<Object*>& removed);
     bool is_live(const Object* actor) const;
 
     // AActor timers, stored in the actor's script-visible Timers array.

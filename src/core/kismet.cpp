@@ -2415,4 +2415,34 @@ void Kismet::print_summary() const {
     for (const std::string& l : log_) std::printf("  | %s\n", l.c_str());
 }
 
+
+void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
+    auto prune = [&](auto& list) {
+        list.erase(std::remove_if(list.begin(), list.end(),
+            [&](Object* o) { return removed.count(o); }), list.end());
+    };
+    matinee_->remove_level(removed);
+    prune(sequences_); prune(roots_); prune(events_);
+    for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
+        if (removed.count(it->first)) it = objects_of_.erase(it);
+        else { prune(it->second); ++it; }
+    }
+    for (auto it = active_ops_.begin(); it != active_ops_.end(); ) {
+        if (removed.count(it->first)) it = active_ops_.erase(it);
+        else {
+            auto& ops = it->second;
+            ops.erase(std::remove_if(ops.begin(), ops.end(),
+                [&](const ActiveOp& op) { return removed.count(op.op); }), ops.end());
+            ++it;
+        }
+    }
+    for (auto it = initialized_seq_.begin(); it != initialized_seq_.end(); )
+        if (removed.count(it->first)) it = initialized_seq_.erase(it); else ++it;
+    for (auto& kv : remote_events_) prune(kv.second);
+    for (auto it = touch_events_.begin(); it != touch_events_.end(); ) {
+        if (removed.count(it->first)) it = touch_events_.erase(it);
+        else { prune(it->second); ++it; }
+    }
+}
+
 }  // namespace amr

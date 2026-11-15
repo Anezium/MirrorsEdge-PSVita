@@ -15,8 +15,8 @@
 //
 // The host and the Vita load the package synchronously on the request frame
 // (Package::load_file, the same linker and tagged-property instantiation as the
-// startup packages); the divergence is logged. Unloading is not implemented:
-// the first 900 frames never leave the starting volumes (docs/STREAMING.md).
+// startup packages); the divergence is logged. Unwanted levels leave the
+// world and are collected at the next pre-actor-tick streaming update.
 #pragma once
 
 #include <cstdint>
@@ -55,6 +55,7 @@ class StreamingQueue {
 public:
     static constexpr size_t kNone = size_t(-1);
     void reset();
+    void cancel(size_t index);
     void push(size_t index, int frames);
     size_t tick();
     bool busy() const { return active_ != kNone || !jobs_.empty(); }
@@ -82,13 +83,13 @@ public:
         bool visible = false;
         bool pending = false;  // a load is in flight
         bool failed = false;
-        bool initial = false;  // loaded with the map, never unloaded
+        bool initial = false;  // loaded with the map; an initial request can be released
         bool kismet_load = false;
         bool kismet_visible = false;
         bool volume_load = false;
         bool volume_visible = false;
     };
-    enum class ActionKind { kLoad, kShow, kHide };
+    enum class ActionKind { kLoad, kShow, kHide, kUnload };
     struct Action {
         size_t index = 0;
         ActionKind kind = ActionKind::kLoad;
@@ -99,7 +100,7 @@ public:
     size_t add_level(const std::string& name, const std::string& package, bool initial = false);
     // Kismet request: SetShouldBeLoaded, plus SetShouldBeVisible when visible.
     bool request(const std::string& name, bool visible);
-    // Clears a Kismet request (no unload yet; the volume state can keep it).
+    // Clears a Kismet/startup request; volume coverage can still keep it loaded.
     bool release_request(const std::string& name);
     // Per-frame volume coverage. clear_volume_requests() runs first.
     void clear_volume_requests();
@@ -109,6 +110,7 @@ public:
     // perform. kLoad leaves the level pending until loaded()/failed().
     std::vector<Action> update();
     void loaded(size_t index);
+    void unloaded(size_t index);
     void failed(size_t index);
     // Applies the current desired visibility to one level without producing a
     // kLoad action; used when a deferred load completes between update passes.
@@ -274,6 +276,7 @@ private:
     bool adopt_preloaded(size_t index);
     void finish_load(size_t index);
     void load_level(size_t index);
+    void unload_level(size_t index);
     void apply_visibility(size_t index, bool visible);
     void write_flags(size_t index);
     void emit(int frame, size_t index, bool loaded, bool visible);

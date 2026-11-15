@@ -1390,4 +1390,24 @@ void Matinee::print_summary() const {
     for (const std::string& l : log_) std::printf("  | %s\n", l.c_str());
 }
 
+
+void Matinee::remove_level(const std::unordered_set<Object*>& removed) {
+    for (auto it = plays_.begin(); it != plays_.end(); ) {
+        auto& p = it->second;
+        bool discard = removed.count(p.op) || removed.count(p.data);
+        for (const auto& gi : p.groups) {
+            discard |= removed.count(gi.group) != 0;
+            for (const auto& ti : gi.tracks) discard |= removed.count(ti.track) != 0;
+        }
+        if (discard) it = plays_.erase(it);
+        else {
+            for (auto& gi : p.groups) {
+                if (removed.count(gi.actor)) gi.actor = nullptr;
+                for (auto& ti : gi.tracks) if (removed.count(ti.actor)) ti.actor = nullptr;
+            }
+            ++it;
+        }
+    }
+}
+
 }  // namespace amr

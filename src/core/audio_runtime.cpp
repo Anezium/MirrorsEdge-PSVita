@@ -2283,4 +2283,29 @@ bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int*
     return true;
 }
 
+
+void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
+    std::vector<uint32_t> stop;
+    for (auto& kv : bindings_) {
+        auto& b = kv.second;
+        if (removed.count(b.cue) || removed.count(b.component) || removed.count(b.op) || removed.count(b.owner)) {
+            b.op = nullptr; // unloading must never fire a stopped output into this sequence
+            stop.push_back(kv.first);
+        }
+    }
+    for (uint32_t id : stop) { mixer_.stop(id); stop_binding(id, false); }
+    for (auto it = components_.begin(); it != components_.end(); ) {
+        if (removed.count(it->first)) it = components_.erase(it);
+        else {
+            auto& c = it->second;
+            if (removed.count(c.cue)) c.cue = nullptr;
+            if (removed.count(c.owner)) c.owner = nullptr;
+            for (auto& kv : c.wave_parameters) if (removed.count(kv.second)) kv.second = nullptr;
+            ++it;
+        }
+    }
+    for (Object* o : removed) cues_.erase(o);
+    scanned_ambients_ = false;
+}
+
 }  // namespace amr

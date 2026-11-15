@@ -345,6 +345,7 @@ public:
     void kismet_sound_mode(Object* op);
 
     void tick(float dt);
+    void remove_level(const std::unordered_set<Object*>& removed);
     void set_listener(const Vec3& position, float yaw, float pitch);
     void set_output_sink(std::function<void(const int16_t*, size_t)> sink) {
         sink_ = std::move(sink);
@@ -451,6 +452,7 @@ private:
 // audio_tick(dt).
 void register_audio_runtime(Vm& vm, World& world);  // audio_runtime.cpp
 void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
+void audio_remove_level(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();
 void audio_tick(float dt);

@@ -1646,4 +1646,57 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
     return count;
 }
 
+
+void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& removed) {
+    std::vector<uint32_t> group_map(groups_.size(), UINT32_MAX);
+    std::vector<Group> groups;
+    for (size_t i = 0; i < groups_.size(); ++i) {
+        const auto& g = groups_[i];
+        if (removed.count(g.actor) || removed.count(g.component)) continue;
+        group_map[i] = uint32_t(groups.size()); groups.push_back(g);
+    }
+    if (groups.size() == groups_.size()) return; // no mutation: cached bytes stay identical
+    std::vector<uint32_t> vertex_map(vertices_.size(), UINT32_MAX);
+    std::vector<Vec3> vertices;
+    std::vector<Triangle> triangles;
+    stats_ = CollisionStats{};
+    for (Triangle t : triangles_) {
+        if (group_map[t.group] == UINT32_MAX) continue;
+        t.group = group_map[t.group];
+        for (uint32_t& v : t.v) {
+            if (vertex_map[v] == UINT32_MAX) {
+                vertex_map[v] = uint32_t(vertices.size()); vertices.push_back(vertices_[v]);
+            }
+            v = vertex_map[v];
+        }
+        switch (CollisionSource(groups[t.group].source)) {
+        case CollisionSource::Bsp: ++stats_.bsp_triangles; break;
+        case CollisionSource::Brush: ++stats_.brush_triangles; break;
+        case CollisionSource::StaticMesh: ++stats_.mesh_triangles; break;
+        default: ++stats_.convex_triangles; break;
+        }
+        triangles.push_back(t);
+    }
+    vertices_.swap(vertices); triangles_.swap(triangles); groups_.swap(groups);
+    finalize();
+}
+
+bool CollisionGeometry::append_level(Linker& lk, const std::string& level, std::string* error) {
+    CollisionGeometry next;
+    if (!next.build(lk, {level}, error)) return false;
+    const uint32_t vb = uint32_t(vertices_.size()), gb = uint32_t(groups_.size());
+    vertices_.insert(vertices_.end(), next.vertices_.begin(), next.vertices_.end());
+    groups_.insert(groups_.end(), next.groups_.begin(), next.groups_.end());
+    for (Triangle t : next.triangles_) {
+        for (uint32_t& v : t.v) v += vb;
+        t.group += gb; triangles_.push_back(t);
+    }
+    stats_.bsp_triangles += next.stats_.bsp_triangles;
+    stats_.brush_triangles += next.stats_.brush_triangles;
+    stats_.mesh_triangles += next.stats_.mesh_triangles;
+    stats_.convex_triangles += next.stats_.convex_triangles;
+    finalize();
+    return true;
+}
+
 }  // namespace amr

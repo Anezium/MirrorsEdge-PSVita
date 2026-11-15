@@ -84,6 +84,7 @@ public:
     void populate_variables(Object* op);
     void publish_variables(Object* op);
     void abort_for(Object* actor);
+    void remove_level(const std::unordered_set<Object*>& removed);
     void update_players_list(Object* var);
     Object* root_sequence() const { return roots_.empty() ? nullptr : roots_.front(); }
     Matinee* matinee() const { return matinee_.get(); }

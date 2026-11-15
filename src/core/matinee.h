@@ -34,6 +34,7 @@ public:
     void detach(Object* op);
     void abort_for(Object* actor);
     void remove_actor(Object* actor);
+    void remove_level(const std::unordered_set<Object*>& removed);
 
     // Engine.SeqAct_Interp natives.
     void set_position(Object* op, float position, bool jump);

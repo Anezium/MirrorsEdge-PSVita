@@ -260,10 +260,9 @@ Divergences (also in `docs/KNOWN_DIVERGENCES.md`):
 - **Lighting is not requested.** The renderer's shared `Lighting` texture
   package is not a streaming level; this runtime has no texture streamer, so it
   never opens the (missing) file. See the checkpoint section above.
-- **No unload.** The first 900 frames never need it. Leaving a volume hides a
-  level (`bShouldBeVisible`/`bIsVisible` false), but the level's objects and
-  actors stay resident; only the package bytes are released (see "Package
-  lifetime" above). `bIsRequestingUnloadAndRemoval` is never set.
+- **Unload qualification.** Unwanted levels are now removed and collected (see
+  below). The exact original engine's RemoveFromWorld/event/GC tick schedule
+  remains unqualified; immediate collection is a deterministic runtime policy.
 - **Volume geometry** is the cooked convex element, not the BSP brush; the
   convex hull matches the boxes and wedges in this level (the point tests agree
   with the 13 volumes at `PlayerStart` and 12 at the checkpoint).
@@ -344,3 +343,66 @@ against `--start playerstart` is the set: `LSP_Pubs` (18,175,462 B) replaces
 Run folders: `../amr-data/vita3k-runs/20261114T113442` (default),
 `../amr-data/vita3k-runs/20261114T112637` (forward) and
 `../amr-data/vita3k-runs-ah/20261114T113027` (route).
+
+## Streaming unload (BP)
+
+The cooked `Engine.Actor.Destroyed` and `Detach` events have empty 3-byte base
+bodies, so subclasses can override them; they do not establish their native
+call order. `Actor.Destroy`, `Actor.DetachComponent` and
+`PlayerController.ClientUpdateLevelStreamingStatus` have native parameter
+prologues. `LevelStreamingKismet.ShouldBeLoaded`, `ShouldBeVisible`,
+`Actor.RemoveFromWorld` and `SeqAct_LevelStreaming.Activated` have no cooked
+script bodies here. The existing cpptext inventory describes the C++ virtuals;
+it is not executable evidence of their tick schedule.
+
+Recompiled entries inspected: `sub_826A84C8` (Destroy wrapper) calls
+`sub_825DC7E8`; `sub_8258A660` (DetachComponent) removes a component from the
+actor array before `sub_82465D70`; `sub_826A64D8` (SetBase wrapper) consumes
+base/floor/skeletal arguments; `sub_82577138` consumes a package name and three
+streaming flags. These corroborate native lifetime/attachment/status work.
+They do **not** identify UWorld::RemoveFromWorld, establish whether streaming
+removal emits Destroyed for every static actor, or prove the original GC tick.
+No original-game execution was performed for BP. Exact parity of those details
+is an open acceptance item, rather than a claim based on the empty scripts.
+
+Runtime policy, at the pre-actor-tick streaming update:
+
+1. Union volume and explicit Kismet/checkpoint/startup requests. A false union
+   emits Hide then Unload; a hidden but still load-requested level stays resident.
+   Startup `--level` entries are explicit requests, released by release_request;
+   initial adoption is not an irrevocable pin. Pending FIFO jobs can be cancelled.
+2. Disable that level's Kismet roots, events, delayed/latent ops and Matinee
+   plays. End touch/volume relationships while both endpoints are valid.
+3. Detach bases (Detach/BaseChange), invoke Destroyed and owner LostChild,
+   mark bDeleteMe, clear timers and detach Components. Static/no-delete actors
+   participate: this is engine removal, not a script Destroy() request.
+4. Stop associated audio, drop native animation bindings, remove collision
+   groups and unused vertices, rebuild the surviving BVH. Later loads append
+   geometry before releasing cooked bytes; existing released files are not needed.
+5. Clear persistent/VM object, component, delegate and interface references,
+   recursively through structs and arrays, and bytecode object constants.
+   Free level exports and their property payloads, VM outer-owned subobjects,
+   script states, path entries, link tables and Package/file buffers. Recycle
+   object IDs only after clearing bytecode constants, preventing stale-ID aliasing.
+6. Clear LoadedLevel and pending flags and emit loaded=0. Preserve the streaming
+   descriptor: normal unload is different from removing the descriptor itself;
+   bIsRequestingUnloadAndRemoval is not a normal unload indicator. Re-entry
+   loads a fresh package, actors, sequence registration and collision geometry.
+
+Reference policy is **None**, not package retention: the collected level closure
+is treated as pending-kill. This deliberately includes level-owned nonactor
+objects; ordinary UE3 strong-reference reachability for assets is not implemented.
+Code/field-export packages are retained instead of invalidating class layouts.
+The process name table and shared import/package placeholders remain interned;
+slots are reused, so revisiting does not append an unbounded object-ID array.
+The independent baked VSC/GXM buffers have no per-sublevel asset residency
+manager; this work frees runtime scene objects, not those static renderer buffers.
+Animation bindings rebuild lazily after collection, including surviving pawns;
+original animation phase continuity across collection remains unqualified.
+
+`amr_stream_unload_probe DIR --level P --view X,Y,Z --view X,Y,Z ... --hold 120`
+uses the shared scenario and advances actual world/Kismet/collision ticks. Views
+come from streamwalk/--stream-view coordinates, not a claim that physical input
+traversed the gaps. It checks wanted/resident equality, actor ownership and zero
+script-error groups, and prints allocator bytes and accounted graph/collision
+bytes per step. REPORT-BP records the retained proof paths and measurements.

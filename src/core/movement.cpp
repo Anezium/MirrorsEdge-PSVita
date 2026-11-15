@@ -595,9 +595,11 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
 }
 
 bool add_level_collision(Linker& lk, const std::string& level, std::string* error) {
-    std::vector<std::string> levels = g_level_names;
-    if (std::find(levels.begin(), levels.end(), level) == levels.end()) levels.push_back(level);
-    return install_level_collision(lk, levels, nullptr, error);
+    if (!g_level_world) return true; // initial startup builds the full set once
+    if (std::find(g_level_names.begin(), g_level_names.end(), level) != g_level_names.end()) return true;
+    if (!g_level_world->geometry.append_level(lk, level, error)) return false;
+    g_level_names.push_back(level);
+    return true;
 }
 
 void uninstall_level_collision() {
@@ -694,6 +696,19 @@ std::string movement_pose_suffix(const Object* pawn) {
                   m.on_floor ? 1 : 0, double(m.last_wall_normal.x), double(m.last_wall_normal.y),
                   double(m.last_wall_normal.z), m.wall_hit_total, m.landings);
     return line;
+}
+
+
+void remove_level_collision(const std::string& level, const std::unordered_set<Object*>& removed) {
+    if (g_level_world) g_level_world->geometry.remove_objects(removed);
+    g_level_names.erase(std::remove(g_level_names.begin(), g_level_names.end(), level), g_level_names.end());
+    for (auto it = g_pawn_info.begin(); it != g_pawn_info.end(); ) {
+        if (removed.count(const_cast<Object*>(it->first))) it = g_pawn_info.erase(it);
+        else {
+            if (removed.count(it->second.last_wall_actor)) it->second.last_wall_actor = nullptr;
+            ++it;
+        }
+    }
 }
 
 }  // namespace amr

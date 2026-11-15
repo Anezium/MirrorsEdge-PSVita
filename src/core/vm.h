@@ -119,6 +119,8 @@ public:
     // Object creation for EX_New and tests: allocates property storage and
     // copies the class defaults.
     Object* new_object(Class* cls, Object* outer, Name name);
+    std::unordered_set<Object*> unload_candidates(const std::unordered_set<Object*>& exports) const;
+    std::unordered_set<Object*> unload_objects(const std::unordered_set<Object*>& exports);
 
     // State support used by GotoState / IsInState natives.
     StateFrame& state_of(Object* o);

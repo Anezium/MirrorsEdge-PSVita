@@ -1,5 +1,9 @@
 // Level streaming (streaming.h).
 #include "streaming.h"
+#include "actor_collision.h"
+#include "audio_runtime.h"
+#include "animtree.h"
+#include "movement.h"
 
 #include <algorithm>
 #include <cmath>
@@ -294,6 +298,8 @@ size_t StreamingState::add_level(const std::string& name, const std::string& pac
     l.initial = initial;
     l.loaded = initial;
     l.visible = initial;
+    l.kismet_load = initial;
+    l.kismet_visible = initial;
     by_name_[name] = levels_.size();
     levels_.push_back(l);
     return levels_.size() - 1;
@@ -337,8 +343,8 @@ std::vector<StreamingState::Action> StreamingState::update() {
     std::vector<Action> actions;
     for (size_t i = 0; i < levels_.size(); ++i) {
         Level& l = levels_[i];
-        const bool want_load = l.initial || l.kismet_load || l.volume_load;
-        const bool want_visible = l.initial || l.kismet_visible || l.volume_visible;
+        const bool want_load = l.kismet_load || l.volume_load;
+        const bool want_visible = l.kismet_visible || l.volume_visible;
         if (want_load && !l.loaded && !l.pending && !l.failed) {
             l.pending = true;
             actions.push_back({i, ActionKind::kLoad});
@@ -347,6 +353,7 @@ std::vector<StreamingState::Action> StreamingState::update() {
             l.visible = want_visible;
             actions.push_back({i, want_visible ? ActionKind::kShow : ActionKind::kHide});
         }
+        if (!want_load && (l.loaded || l.pending)) actions.push_back({i, ActionKind::kUnload});
     }
     return actions;
 }
@@ -354,7 +361,7 @@ std::vector<StreamingState::Action> StreamingState::update() {
 bool StreamingState::sync_visibility(size_t index) {
     if (index >= levels_.size()) return false;
     Level& l = levels_[index];
-    const bool want_visible = l.initial || l.kismet_visible || l.volume_visible;
+    const bool want_visible = l.kismet_visible || l.volume_visible;
     if (!l.loaded || want_visible == l.visible) return false;
     l.visible = want_visible;
     return true;
@@ -383,11 +390,11 @@ bool StreamingState::is_visible(const std::string& name) const {
 }
 bool StreamingState::wants_loaded(const std::string& name) const {
     const Level* l = find(name);
-    return l && (l->initial || l->kismet_load || l->volume_load);
+    return l && (l->kismet_load || l->volume_load);
 }
 bool StreamingState::wants_visible(const std::string& name) const {
     const Level* l = find(name);
-    return l && (l->initial || l->kismet_visible || l->volume_visible);
+    return l && (l->kismet_visible || l->volume_visible);
 }
 bool StreamingState::all_loaded(const std::vector<std::string>& names) const {
     for (const std::string& n : names)
@@ -488,7 +495,6 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         o->package = pkg;
         o->export_index = int32_t(e);
         L.exports[e] = o;
-        by_path_.add(NameTable::lower(o->path()), o);
         if (exports) exports->push_back(o);
         ++stats_.exports;
     }
@@ -506,6 +512,10 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         else
             o->outer = pkg_obj;
     }
+
+    for (size_t e = 0; e < L.exports.size(); ++e)
+        if (pkg->exports()[e].outer >= 0)
+            by_path_.add(NameTable::lower(L.exports[e]->path()), L.exports[e]);
 
     // Imports resolve against every package already linked, including this
     // package's own exports (registered above).
@@ -562,7 +572,10 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     }
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
         const int32_t outer = pkg->exports()[e].outer;
-        if (outer < 0) L.exports[e]->outer = L.imports[size_t(-outer - 1)];
+        if (outer < 0) {
+            L.exports[e]->outer = L.imports[size_t(-outer - 1)];
+            by_path_.add(NameTable::lower(L.exports[e]->path()), L.exports[e]);
+        }
     }
 
     // Classes and archetypes.
@@ -957,6 +970,8 @@ void Streaming::tick(int frame) {
                     bytes = o->package->file_size();
             }
             queue_.push(a.index, stream_load_frames(bytes));
+        } else if (a.kind == StreamingState::ActionKind::kUnload) {
+            unload_level(a.index);
         } else {
             apply_visibility(a.index, a.kind == StreamingState::ActionKind::kShow);
         }
@@ -979,7 +994,7 @@ void Streaming::write_flags(size_t index) {
     set_bool(o, "bHasLoadRequestPending", l.pending);
     set_bool(o, "bHasUnloadRequestPending", false);
     set_bool(o, "bIsRequestingUnloadAndRemoval", false);
-    if (it->second.level) set_object(o, "LoadedLevel", it->second.level);
+    set_object(o, "LoadedLevel", it->second.level);
 }
 
 void Streaming::apply_visibility(size_t index, bool visible) {
@@ -1025,6 +1040,7 @@ bool Streaming::preload_level(size_t index) {
     StreamInstancer inst(lk_, &stats_);
     for (Object* o : objects)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
+    if (!add_level_collision(lk_, l.package, &err)) note("streaming collision: " + err);
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
 
     Preload pre;
@@ -1103,6 +1119,7 @@ void Streaming::load_level(size_t index) {
     StreamInstancer inst(lk_, &stats_);
     for (Object* o : objects)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
+    if (!add_level_collision(lk_, l.package, &err)) note("streaming collision: " + err);
     // From here the collision build is the only later reader of this package's
     // bytes; keep the file open but drop the per-export prefixes.
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
@@ -1313,6 +1330,56 @@ void streaming_tick(int frame) {
 }
 void streaming_print_summary() {
     if (g_streaming) g_streaming->print_summary();
+}
+
+
+void StreamingState::unloaded(size_t index) {
+    if (index >= levels_.size()) return;
+    auto& l = levels_[index];
+    l.loaded = l.visible = l.pending = l.failed = false;
+}
+
+void StreamingQueue::cancel(size_t index) {
+    jobs_.erase(std::remove_if(jobs_.begin(), jobs_.end(),
+        [&](const Job& job) { return job.index == index; }), jobs_.end());
+    if (active_ == index) { active_ = kNone; frames_left_ = 0; }
+}
+
+void Streaming::unload_level(size_t index) {
+    const auto l = state_.levels()[index];
+    if (!lk_.can_unload_package(l.package)) {
+        note("streaming: retain code package " + l.package);
+        return;
+    }
+    auto& entry = objects_[l.name];
+    if (entry.streaming) set_bool(entry.streaming, "bHasUnloadRequestPending", true);
+    queue_.cancel(index);
+    std::unordered_set<Object*> exports;
+    for (Object* o : lk_.objects())
+        if (o && o->package && o->package->name() == l.package) exports.insert(o);
+    auto removed = vm_.unload_candidates(exports);
+    // No actor tick or script stack is active here. All notifications run
+    // while the object graph is still valid; collection follows callbacks.
+    if (Kismet* k = kismet_instance()) k->remove_level(removed);
+    actor_collision_remove(world_, removed);
+    world_.remove_level(removed);
+    // Destroyed can construct level-owned subobjects; include those too.
+    removed = vm_.unload_candidates(removed);
+    if (Kismet* k = kismet_instance()) k->remove_level(removed);
+    audio_remove_level(removed);
+    animtree_remove_level(removed);
+    remove_level_collision(l.package, removed);
+    volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
+        [&](const Volume& v) { return removed.count(v.actor); }), volumes_.end());
+    preloaded_.erase(l.name);
+    entry.level = nullptr;
+    if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
+    vm_.unload_objects(removed);
+    lk_.unload_package(l.package, removed);
+    state_.unloaded(index);
+    startup_levels_.erase(std::remove(startup_levels_.begin(), startup_levels_.end(), l.package), startup_levels_.end());
+    write_flags(index);
+    emit(frame_, index, false, false);
 }
 
 }  // namespace amr

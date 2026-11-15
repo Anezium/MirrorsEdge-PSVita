@@ -264,10 +264,13 @@ Object* Linker::make_object(ObjKind kind, PropKind pk) {
     default: o.reset(new Object()); break;
     }
     o->kind = kind;
-    o->id = uint32_t(objects_.size());
-    objects_.push_back(o.get());
+    if (free_object_ids_.empty()) {
+        o->id = uint32_t(objects_.size()); objects_.push_back(o.get());
+    } else {
+        o->id = free_object_ids_.back(); free_object_ids_.pop_back(); objects_[o->id] = o.get();
+    }
     owned_.push_back(std::move(o));
-    return objects_.back();
+    return owned_.back().get();
 }
 
 static ObjKind kind_from_class_name(const std::string& c, PropKind* pk) {
@@ -1034,7 +1037,7 @@ MemoryReport Linker::memory_report() const {
     }
 
     r.object_slots = owned_.capacity() * sizeof(std::unique_ptr<Object>) +
-                     objects_.capacity() * sizeof(Object*);
+                     objects_.capacity() * sizeof(Object*) + free_object_ids_.capacity() * sizeof(uint32_t);
     {
         const PathIndex::Memory m = by_path_.memory();
         r.path_text = m.text;
@@ -1046,6 +1049,84 @@ MemoryReport Linker::memory_report() const {
 
     for (auto& kv : rows) r.rows.push_back(kv.second);
     return r;
+}
+
+
+void PathIndex::remove(const std::unordered_set<Object*>& removed) {
+    PathIndex fresh;
+    for (const Entry& e : entries_) {
+        const std::string path(text_.data() + e.text);
+        for (uint32_t i = 0; i < e.count; ++i) {
+            Object* o = e.count == 1 ? e.first : e.more[i];
+            if (!removed.count(o)) fresh.add(path, o);
+        }
+    }
+    entries_.swap(fresh.entries_);
+    text_.swap(fresh.text_);
+    slots_.swap(fresh.slots_);
+    compact();
+}
+
+bool Linker::can_unload_package(const std::string& name) const {
+    bool found = false;
+    for (Object* o : objects_) {
+        if (!o || !o->package || o->package->name() != name) continue;
+        found = true;
+        if (o->kind != ObjKind::Object && o->kind != ObjKind::Package) return false;
+    }
+    return found;
+}
+
+bool Linker::unload_package(const std::string& name, const std::unordered_set<Object*>& removed) {
+    if (!can_unload_package(name)) return false;
+    by_path_.remove(removed);
+    for (Object* o : objects_) {
+        if (!o || removed.count(o)) continue;
+        struct_clear_references(o->cls, o->props, removed);
+        if (removed.count(o->outer)) o->outer = nullptr;
+        if (removed.count(o->archetype)) o->archetype = nullptr;
+    }
+    // Memory bytecode holds object IDs, not pointers. Clear constants before
+    // recycling slots so a stale constant cannot resolve to a reloaded object.
+    std::unordered_set<uint32_t> dead_ids;
+    for (Object* o : objects_) if (removed.count(o)) dead_ids.insert(o->id);
+    for (Object* o : objects_) {
+        if (!o || removed.count(o)) continue;
+        if (o->kind != ObjKind::Class && o->kind != ObjKind::State &&
+            o->kind != ObjKind::Function && o->kind != ObjKind::ScriptStruct) continue;
+        auto* s = static_cast<Struct*>(o);
+        ScriptVisitor visitor;
+        visitor.on_token = [&](int32_t at, uint8_t token) {
+            if (token == EX_ObjectConst && dead_ids.count(mem_u32(s->script.data() + at + 1)))
+                std::memset(s->script.data() + at + 1, 0, kScriptPtrSize);
+        };
+        walk_script(s->script, visitor, nullptr);
+        if (o->kind == ObjKind::ScriptStruct) {
+            auto* ss = static_cast<ScriptStruct*>(o);
+            if (!ss->defaults.empty()) struct_clear_references(ss, ss->defaults.data(), removed);
+        }
+    }
+    for (Object*& o : objects_) if (removed.count(o)) {
+        free_object_ids_.push_back(o->id); o = nullptr;
+    }
+    for (auto& l : links_) {
+        for (Object*& o : l.imports) if (removed.count(o)) o = nullptr;
+        for (Object*& o : l.exports) if (removed.count(o)) o = nullptr;
+    }
+    for (auto& o : owned_)
+        if (removed.count(o.get()) && o->props) {
+            struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr;
+        }
+    owned_.erase(std::remove_if(owned_.begin(), owned_.end(),
+        [&](const auto& o) { return removed.count(o.get()); }), owned_.end());
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        if (packages_[i]->name() != name) continue;
+        links_.erase(links_.begin() + i);
+        packages_.erase(packages_.begin() + i);
+        break;
+    }
+    ++g_linker_generation;
+    return true;
 }
 
 }  // namespace amr

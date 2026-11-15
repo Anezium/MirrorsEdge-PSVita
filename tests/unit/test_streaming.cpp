@@ -9,6 +9,8 @@
 #include "core/checkpoint.h"
 #include "core/streaming.h"
 #include "test.h"
+#include "pkg_builder.h"
+#include "core/script.h"
 
 using namespace amr;
 using namespace amrtest;
@@ -78,7 +80,7 @@ TEST(streaming_volume_coverage_requests_load_and_visibility) {
     CHECK(has_action(a, i, StreamingState::ActionKind::kShow));
     CHECK(s.is_visible("Chapter1_L1_Roof_01"));
 
-    // Leaving the volume hides the level but does not unload it.
+    // Hiding is applied immediately; collection waits for the caller to service kUnload.
     s.clear_volume_requests();
     a = s.update();
     CHECK(has_action(a, i, StreamingState::ActionKind::kHide));
@@ -211,4 +213,85 @@ TEST(streaming_checkpoint_record_is_the_measured_chapter_start) {
     CHECK(checkpoint_start_mode("playerstart"));
     CHECK(!checkpoint_start_mode(""));
     CHECK(!checkpoint_start_mode("continue"));
+}
+
+TEST(streaming_unload_then_reenter_reloads) {
+    StreamingState s;
+    size_t i=s.add_level("Room","Room");
+    s.volume_request("Room",true,true); s.update(); s.loaded(i); s.update();
+    s.clear_volume_requests();
+    auto a=s.update();
+    CHECK(has_action(a,i,StreamingState::ActionKind::kHide));
+    CHECK(has_action(a,i,StreamingState::ActionKind::kUnload));
+    s.unloaded(i);
+    CHECK(!s.is_loaded("Room")); CHECK(s.update().empty());
+    s.volume_request("Room",true,true);
+    CHECK(has_action(s.update(),i,StreamingState::ActionKind::kLoad));
+    s.loaded(i); s.sync_visibility(i); CHECK(s.is_visible("Room"));
+}
+TEST(streaming_cancel_pending_and_reenter) {
+    StreamingState s; size_t i=s.add_level("Room","Room");
+    s.request("Room",true); s.update(); s.release_request("Room");
+    CHECK(has_action(s.update(),i,StreamingState::ActionKind::kUnload));
+    s.unloaded(i); s.request("Room",true);
+    CHECK(has_action(s.update(),i,StreamingState::ActionKind::kLoad));
+}
+TEST(streaming_initial_request_can_be_released) {
+    StreamingState s; size_t i=s.add_level("Room","Room",true);
+    s.release_request("Room"); CHECK(!s.wants_loaded("Room"));
+    CHECK(has_action(s.update(),i,StreamingState::ActionKind::kUnload));
+}
+TEST(streaming_queue_cancel_active_and_queued) {
+    StreamingQueue q; q.push(0,5);q.push(1,3);q.push(2,2);
+    CHECK_EQ(q.tick(),StreamingQueue::kNone); q.cancel(0); q.cancel(1);
+    CHECK_EQ(q.size(),size_t(1)); CHECK_EQ(q.tick(),StreamingQueue::kNone); CHECK_EQ(q.tick(),size_t(2));
+    CHECK(!q.busy());
+}
+
+TEST(streaming_path_index_collects_duplicates_and_allows_same_path_reload) {
+    PathIndex p; Object a,b,c;
+    p.add("pkg.room.actor",&a);p.add("pkg.room.actor",&b);p.add("other",&c);
+    p.remove({&a});size_t n=0;auto refs=p.lookup("pkg.room.actor",&n);
+    CHECK_EQ(n,size_t(1));CHECK(refs && refs[0]==&b);
+    p.remove({&b});CHECK(!p.contains("pkg.room.actor"));CHECK(p.contains("other"));
+    p.add("pkg.room.actor",&a);refs=p.lookup("pkg.room.actor",&n);CHECK_EQ(n,size_t(1));CHECK(refs[0]==&a);
+}
+
+TEST(streaming_linker_unload_reuses_slots_and_clears_bytecode_constants) {
+    Linker lk; CHECK(lk.link());
+    amrtest::PkgBuilder b;
+    int core=b.import("Core","Package",0,"Core");
+    int cls=b.import("Core","Class",core,"Object");
+    int exp=b.add_export(cls,0,0,"Item"); b.body(exp).i32(0); b.put_name(b.body(exp),"None");
+    const auto bytes=b.build(); std::string error; std::vector<Object*> exports;
+    CHECK(lk.link_package(Package::load("Room",bytes,&error),&exports,&error));
+    CHECK_EQ(exports.size(),size_t(1)); auto* dead=exports[0]; uint32_t id=dead->id;
+    CHECK(lk.find("Room.Item")==dead);
+    Class* script=lk.find_class("Core.Class"); CHECK(script);
+    script->script.assign(10,0); script->script[0]=EX_ObjectConst;
+    std::memcpy(script->script.data()+1,&id,4);script->script[9]=EX_EndOfScript;
+    CHECK(lk.unload_package("Room",{dead})); CHECK(!lk.object(id));CHECK(!lk.find("Room.Item"));
+    CHECK_EQ(mem_u32(script->script.data()+1),0u);
+    size_t slots=lk.objects().size();
+    for(int i=0;i<20;++i) {
+        exports.clear(); CHECK(lk.link_package(Package::load("Room",bytes,&error),&exports,&error));
+        CHECK_EQ(lk.objects().size(),slots); CHECK(lk.find("Room.Item")==exports[0]);
+        CHECK(lk.unload_package("Room",{exports[0]}));
+    }
+}
+
+TEST(streaming_vm_collects_outer_closure_and_fixes_survivors) {
+    Linker lk; Vm vm(lk); Object level;
+    Property ref; ref.pk=PropKind::Object;ref.array_dim=1;ref.elem_size=sizeof(Object*);ref.offset=0;
+    Class cls; cls.linked=true;cls.props_size=sizeof(Object*);cls.all_props={&ref};
+    Object* child=vm.new_object(&cls,&level,Name{});
+    Object* grandchild=vm.new_object(&cls,child,Name{});
+    Object* keeper=vm.new_object(&cls,nullptr,Name{});
+    std::memcpy(keeper->props,&grandchild,sizeof grandchild);
+    vm.state_of(grandchild).code_offset=123;
+    auto removed=vm.unload_candidates({&level}); CHECK(removed.count(child));CHECK(removed.count(grandchild));CHECK(!removed.count(keeper));
+    vm.unload_objects(removed);Object* out=keeper;
+    std::memcpy(&out,keeper->props,sizeof out);CHECK(out==nullptr);
+    Object* replacement=vm.new_object(&cls,nullptr,Name{});CHECK_EQ(vm.state_of(replacement).code_offset,-1);
+    vm.unload_objects({keeper,replacement});
 }

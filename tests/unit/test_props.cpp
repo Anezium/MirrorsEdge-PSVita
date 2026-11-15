@@ -605,3 +605,25 @@ TEST(instance_fills_struct_defaults_without_archetype) {
     }
     struct_destroy(o->cls, o->props);
 }
+
+TEST(props_gc_clears_nested_arrays_delegates_interfaces_and_static_refs) {
+    Object dead, live;
+    struct Values { Object* refs[2]; ScriptDelegate delegate; ScriptInterface iface; };
+    Values v{{&dead,&live},{&dead,names().make("Callback")},{&dead,&live}};
+    Property refs=make_prop("Refs",PropKind::Object,sizeof(Object*),offsetof(Values,refs)); refs.array_dim=2;
+    Property delegate=make_prop("Callback",PropKind::Delegate,sizeof(ScriptDelegate),offsetof(Values,delegate));
+    Property iface=make_prop("Interface",PropKind::Interface,sizeof(ScriptInterface),offsetof(Values,iface));
+    ScriptStruct inner; inner.kind=ObjKind::ScriptStruct; inner.props_size=sizeof(Values); inner.all_props={&refs,&delegate,&iface};
+    Property record=make_prop("Record",PropKind::Struct,sizeof(Values),0); record.ref=&inner;
+    Property arr=make_prop("Records",PropKind::Array,sizeof(ScriptArray),0); arr.ref=&record;
+    ScriptStruct root; root.all_props={&arr}; ScriptArray a;
+    array_resize(a,2,sizeof(Values)); std::memcpy(a.data,&v,sizeof v); std::memcpy(static_cast<uint8_t*>(a.data)+sizeof v,&v,sizeof v);
+    struct_clear_references(&root,reinterpret_cast<uint8_t*>(&a),{&dead});
+    for(int i=0;i<2;++i) {
+        const auto& out=static_cast<Values*>(a.data)[i];
+        CHECK(out.refs[0]==nullptr); CHECK(out.refs[1]==&live);
+        CHECK(out.delegate.object==nullptr); CHECK(out.delegate.function.none());
+        CHECK(out.iface.object==nullptr); CHECK(out.iface.iface==nullptr);
+    }
+    struct_destroy(&root,reinterpret_cast<uint8_t*>(&a));
+}

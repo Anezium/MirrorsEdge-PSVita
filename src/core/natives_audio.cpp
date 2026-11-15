@@ -295,4 +295,11 @@ void audio_poll_kismet() {
     }
 }
 
+
+void audio_remove_level(const std::unordered_set<Object*>& removed) {
+    if (AudioRuntime* a = audio_instance()) a->remove_level(removed);
+    for (Object* o : removed) g_activate_counts.erase(o);
+    g_poll_ops.clear(); g_poll_object_count = 0;
+}
+
 }  // namespace amr

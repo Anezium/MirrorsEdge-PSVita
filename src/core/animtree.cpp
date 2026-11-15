@@ -1835,4 +1835,17 @@ void animtree_world_tick(World& world, float dt) {
     }
 }
 
+
+void animtree_remove_level(const std::unordered_set<Object*>& removed) {
+    // Runtimes can bind tracks/sequences in another package. Rebuild lazily
+    // after a collection, retaining only the independent decoded base assets.
+    registry().clear();
+    auto& c = cache();
+    for (Object* o : removed) {
+        c.meshes.erase(o); c.sequences.erase(o); c.set_bones.erase(o); c.seq_set.erase(o);
+    }
+    for (auto it = c.seq_set.begin(); it != c.seq_set.end(); )
+        if (removed.count(it->second)) it = c.seq_set.erase(it); else ++it;
+}
+
 }  // namespace amr
