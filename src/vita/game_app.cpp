@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <vector>
 
 #include <psp2/ctrl.h>
@@ -21,6 +22,7 @@
 #include "core/world.h"
 #include "core/streaming.h"
 #include "vita/alice_file.h"
+#include "vita/npc_file.h"
 #include "vita/skin_workers.h"
 #include "vita/camera.h"
 #include "vita/scene_file.h"
@@ -98,6 +100,33 @@ Percentiles percentiles(std::vector<double> values, size_t begin, size_t end) {
     return p;
 }
 
+// The level's skeletal actors the .vsc does not contain (the orphanage
+// children): the converter wrote npc.manifest, one VSK1 per mesh and a VAN1 per
+// actor animation; the loop finds the same actors in the world by path and
+// skins each instance into its own dynamic vertex buffer (docs/NPC.md).
+struct NpcActorState {
+    Object* actor = nullptr;
+    std::string actor_path;  // manifest key; the actor appears when its level streams
+    int mesh = -1;
+    int anim = -1;
+    float phase = 0.0f;
+    float rate = 1.0f;
+    std::string level;  // streaming level the actor's package names
+};
+
+struct NpcState {
+    bool attempted = false;
+    bool bind_logged = false;
+    std::vector<AliceMesh> meshes;
+    std::vector<AliceAnim> anims;
+    std::vector<NpcActorState> instances;
+    std::vector<BoneXform> pose;
+    std::vector<Mat4> palette;
+    std::vector<BoneXform> bind_pose;
+    size_t vertices = 0;
+    size_t triangles = 0;
+};
+
 struct AliceState {
     AliceMesh mesh;        // the .van/fallback file (same cooked body)
     AliceMesh render_body; // the uploaded body: the tree mesh when it runs
@@ -167,6 +196,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // The costume is chosen from the live archetype at the first tick, so the
     // load waits for the world (see the `begin` hook).
     AliceState alice;
+    NpcState npcs;
     log_line(log, "game skin: %u participants (main included), synchronous",
              alice.skin_workers.participants());
     auto load_alice = [&](bool london) -> bool {
@@ -241,6 +271,119 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         else
             log_line(log, "game: alice run %s", why.c_str());
         return true;
+    };
+
+    // NPC actors: read the converter's manifest and load the unique meshes and
+    // clips. The actors themselves only enter the world when their level
+    // streams in, so the rows are bound lazily (see `bind_npcs`).
+    auto load_npcs = [&]() {
+        if (options.npc_dir.empty()) return;
+        const std::string manifest = options.npc_dir + "/npc.manifest";
+        if (!host.file_exists(manifest)) {
+            log_line(log, "game npc: no manifest at %s, path disabled", manifest.c_str());
+            return;
+        }
+        std::vector<NpcEntry> entries;
+        std::string err;
+        int skipped = 0;
+        if (!read_npc_manifest(manifest, &entries, &err, &skipped)) {
+            log_line(log, "game npc: %s", err.c_str());
+            return;
+        }
+        std::map<std::string, int> mesh_index;
+        std::map<std::string, int> anim_index;
+        std::vector<int> instance_mesh;
+        npcs.instances.reserve(entries.size());
+        instance_mesh.reserve(entries.size());
+        for (const NpcEntry& entry : entries) {
+            auto it = mesh_index.find(entry.mesh_file);
+            if (it == mesh_index.end()) {
+                AliceMesh mesh;
+                std::string merr;
+                if (!load_alice_mesh(options.npc_dir + "/" + entry.mesh_file, &mesh, &merr)) {
+                    log_line(log, "game npc: %s: %s", entry.mesh_file.c_str(), merr.c_str());
+                    continue;
+                }
+                npcs.vertices += mesh.vertices.size();
+                npcs.triangles += mesh.indices.size() / 3;
+                it = mesh_index.emplace(entry.mesh_file, int(npcs.meshes.size())).first;
+                npcs.meshes.push_back(std::move(mesh));
+            }
+            int anim = -1;
+            if (!entry.anim_file.empty()) {
+                auto ai = anim_index.find(entry.anim_file);
+                if (ai == anim_index.end()) {
+                    AliceAnim clip;
+                    std::string aerr;
+                    if (load_alice_anim(options.npc_dir + "/" + entry.anim_file, &clip, &aerr)) {
+                        ai = anim_index.emplace(entry.anim_file, int(npcs.anims.size())).first;
+                        npcs.anims.push_back(std::move(clip));
+                    } else {
+                        log_line(log, "game npc: %s: %s", entry.anim_file.c_str(), aerr.c_str());
+                    }
+                }
+                if (ai != anim_index.end()) anim = ai->second;
+            }
+            NpcActorState inst;
+            inst.actor_path = entry.actor_path;
+            inst.mesh = it->second;
+            inst.anim = anim;
+            inst.phase = entry.phase;
+            inst.rate = entry.rate;
+            inst.level = npc_level_of(entry.actor_path);
+            npcs.instances.push_back(std::move(inst));
+            instance_mesh.push_back(it->second);
+        }
+        if (npcs.meshes.empty()) {
+            log_line(log, "game npc: no mesh loaded");
+            return;
+        }
+        if (!renderer.upload_npc_meshes(npcs.meshes, instance_mesh,
+                                        options.npc_dir + "/textures", log)) {
+            log_line(log, "game npc: upload failed: %s", renderer.error());
+            npcs.meshes.clear();
+            npcs.instances.clear();
+            return;
+        }
+        const AliceMesh& first = npcs.meshes.front();
+        npcs.bind_pose.resize(first.bones.size());
+        for (size_t i = 0; i < npcs.bind_pose.size(); ++i)
+            npcs.bind_pose[i] = first.bones[i].ref;
+        log_line(log,
+                 "game npc: manifest %zu rows (%d skipped), %zu meshes, %zu clips, "
+                 "%zu vertices, %zu triangles; actors bind when their level streams",
+                 entries.size(), skipped, npcs.meshes.size(), npcs.anims.size(),
+                 npcs.vertices, npcs.triangles);
+        st->npc_instances = int(npcs.instances.size());
+    };
+
+    // Looks up the manifest rows' actors in the live world. Cheap enough to run
+    // until every row is bound (the streamed levels adopt their actors by frame
+    // ~120 on the checkpoint route); then it stays off.
+    auto bind_npcs = [&](World& world, int frame) {
+        if (npcs.instances.empty() || npcs.bind_logged) return;
+        if (frame % 30 != 0 || frame > 6000) return;
+        int bound = 0;
+        std::map<std::string, Object*> by_path;
+        for (NpcActorState& inst : npcs.instances) {
+            if (!inst.actor) {
+                if (by_path.empty()) {
+                    for (Object* candidate : world.actors())
+                        if (candidate) by_path[candidate->path()] = candidate;
+                }
+                auto it = by_path.find(inst.actor_path);
+                if (it != by_path.end()) inst.actor = it->second;
+            }
+            if (inst.actor) ++bound;
+        }
+        if (bound == int(npcs.instances.size())) {
+            npcs.bind_logged = true;
+            log_line(log, "game npc: %d/%zu actors bound at frame %d", bound,
+                     npcs.instances.size(), frame);
+        } else if (frame % 300 == 0) {
+            log_line(log, "game npc: %d/%zu actors bound at frame %d", bound,
+                     npcs.instances.size(), frame);
+        }
     };
 
     std::vector<double> tick_ms, skin_ms, submit_ms, wait_ms, frame_ms;
@@ -364,6 +507,11 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             }
             choose_body(frame);
         }
+        if (!npcs.attempted) {
+            npcs.attempted = true;
+            load_npcs();
+        }
+        if (frame.world) bind_npcs(*frame.world, frame.frame);
         if (options.autopilot && options.pace_autopilot) {
             if (frame.frame == 0) replay_epoch_us = now_us();
             const auto target = replay_epoch_us + static_cast<unsigned long long>(
@@ -599,6 +747,45 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 for (size_t i = 0; i < n; ++i) dst[i] = outfit.vertices[i];
             }
         }
+        // NPC actors: skin each bound instance into its own dynamic buffer. The
+        // actor transform is read live; the clip is sampled on the world clock
+        // with the manifest's phase, so the room is animated, not a static pose.
+        if (!npcs.instances.empty()) {
+            const Streaming* stream = streaming_instance();
+            const StreamingState* streaming = stream ? &stream->state() : nullptr;
+            int drawn = 0;
+            for (size_t i = 0; i < npcs.instances.size(); ++i) {
+                const NpcActorState& inst = npcs.instances[i];
+                if (!inst.actor || inst.mesh < 0) continue;
+                if (streaming && !inst.level.empty() && !streaming->is_visible(inst.level)) continue;
+                if (world.get_bool(inst.actor, "bHidden") ||
+                    world.get_bool(inst.actor, "bHiddenGame"))
+                    continue;
+                AliceDrawVertex* dst = renderer.npc_vertices(i);
+                const size_t cap = renderer.npc_vertex_capacity(i);
+                if (!dst || cap == 0) continue;
+                const AliceMesh& mesh = npcs.meshes[size_t(inst.mesh)];
+                if (cap < mesh.vertices.size()) continue;
+                float scale = world.get_float(inst.actor, "DrawScale");
+                if (!(scale > 0.0f)) scale = 1.0f;
+                const Vec3 loc = world.get_vec(inst.actor, "Location");
+                const Rot3 rot = world.get_rot(inst.actor, "Rotation");
+                const Mat4 world_matrix = alice_actor_matrix_scaled(loc, rot.yaw, scale);
+                const std::vector<BoneXform>* pose = &npcs.bind_pose;
+                if (inst.anim >= 0 && size_t(inst.anim) < npcs.anims.size()) {
+                    const AliceAnim& anim = npcs.anims[size_t(inst.anim)];
+                    float t = float(world.time()) * inst.rate;
+                    if (anim.duration > 1e-4f) t += inst.phase * anim.duration;
+                    alice_pose(mesh, anim, t, true, false, &npcs.pose);
+                    if (npcs.pose.size() == mesh.bones.size()) pose = &npcs.pose;
+                }
+                alice_skin_palette(mesh, *pose, world_matrix, &npcs.palette);
+                alice_skin_vertices_range(mesh, npcs.palette, dst, 0, mesh.vertices.size());
+                ++drawn;
+            }
+            if (drawn > 0) ++out->npc_draw_frames;
+        }
+
         skin_ms.push_back(double(now_us() - skin_start) / 1000.0);
 
         // Render: wait for the previous frame, then submit the scene, Alice and

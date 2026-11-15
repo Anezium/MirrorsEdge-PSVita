@@ -510,5 +510,12 @@ Mat4 alice_actor_matrix(const Vec3& feet, int pawn_yaw) {
     return mat4_from_xform(xform);
 }
 
+Mat4 alice_actor_matrix_scaled(const Vec3& feet, int pawn_yaw, float scale) {
+    Mat4 m = alice_actor_matrix(feet, pawn_yaw);
+    for (int axis = 0; axis < 3; ++axis)
+        for (int row = 0; row < 3; ++row) m.m[axis * 4 + row] *= scale;
+    return m;
+}
+
 }  // namespace vita
 }  // namespace amr

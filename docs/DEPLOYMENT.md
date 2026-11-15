@@ -23,6 +23,9 @@ device or writes an automatic installer.
 | `ux0:data/amr/alice/alice_{idle,run}.van` | `src/vita/game_app.cpp` | VAN1 animations loaded at gameplay startup |
 | `ux0:data/amr/alice/alice_{skirt,bow,ribbon}.vsk` | `src/vita/game_app.cpp` | VSK1 outfit meshes |
 | `ux0:data/amr/alice/textures/*.vtex` | `src/vita/game_app.cpp` | VTX1 textures named by the VSK1 files |
+| `ux0:data/amr/vita-npc/npc.manifest` | `src/vita/npc_file.cpp` | one row per placed skeletal actor (docs/NPC.md) |
+| `ux0:data/amr/vita-npc/*.vsk`, `*.van` | `src/vita/game_app.cpp` | VSK1/VAN1 NPC meshes and clips |
+| `ux0:data/amr/vita-npc/textures/*.vtex` | `src/vita/render.cpp` | NPC textures named by the VSK1 files |
 | `ux0:data/amr/vita-audio/audio-manifest.txt` + `files/*` | `src/core/audio_runtime.cpp` | tab-separated wave rows and their payloads |
 | `ux0:app/AMRV00001/shaders/*.gxp` | `src/vita/render.cpp` | five GXP programs; `ux0:data/amr/shaders` is only a fallback |
 
@@ -247,6 +250,14 @@ runtime validation checks package existence/size, config SHA256, marker and core
 revision, with zero package-body reads. Use host --collision-cache-verify or
 run.cfg collision_verify 1 to detect same-size out-of-flow source mutations;
 the expensive full source check is off by default. See docs/COLLISION.md.
+
+## Placed skeletal actors (optional)
+
+The orphanage children are `ux0:data/amr/vita-npc/{npc.manifest,*.vsk,*.van,
+textures/*.vtex}` from `amr_npc --convert` (docs/NPC.md). The staging tool has
+no NPC role yet, so copy a converted `amr-data/vita-npc/` directory there. When
+the manifest is absent the game logs `game npc: no manifest at ...` and draws
+only Alice and the level.
 
 ## London costume data (optional)
 

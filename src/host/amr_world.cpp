@@ -9,7 +9,7 @@
 //             [--route NAME] [--start checkpoint|playerstart] [--coalesced FILE]
 //             [--kismet-trace] [--release-packages] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
-//             [--audio-activation-audit FILE]
+//             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -33,6 +33,7 @@
 #include "core/player.h"
 #include "core/world.h"
 #include <memory>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -49,8 +50,11 @@
 #include "core/props.h"
 #include "core/scenario.h"
 #include "core/skelmesh.h"
+#include "core/streaming.h"
+#include "vita/npc_file.h"
 
 using namespace amr;
+using amr::vita::npc_level_of;
 
 namespace {
 
@@ -197,6 +201,7 @@ int main(int argc, char** argv) {
     std::string input_text;
     std::string pad_script;
     std::string audio_activation_audit;
+    std::vector<std::string> actor_paths;
     bool pad_trace = false;
     std::string anim_trace_dir;
     int anim_every = 10;
@@ -264,6 +269,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--anim-poses") && i + 1 < argc) anim_poses = argv[++i];
         else if (!std::strcmp(argv[i], "--audio-trace")) audio_trace = true;
+        else if (!std::strcmp(argv[i], "--actor-paths") && i + 1 < argc)
+            actor_paths.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--audio-activation-audit") && i + 1 < argc)
             audio_activation_audit = argv[++i];
         else if (!std::strcmp(argv[i], "--audio-levels")) audio_trace = audio_levels = true;
@@ -346,6 +353,51 @@ int main(int argc, char** argv) {
                 write_pose_obj(anim_trace_dir + name, t.vertices);
             }
         });
+    }
+
+    if (!actor_paths.empty()) {
+        // Print the live actors whose path or skeletal mesh name contains the
+        // filter, at frame 2 (after the level and game startup). This is the
+        // same lookup the Vita NPC path does with npc.manifest rows.
+        const auto previous = opt.frames.end;
+        opt.frames.end = [&, previous](const ScenarioFrame& f, double ms) {
+            if (f.frame == 120 && f.world) {
+                World& world = *f.world;
+                int matches = 0;
+                for (Object* a : world.actors()) {
+                    if (!a) continue;
+                    Property* p = world.prop_of(a, "SkeletalMeshComponent");
+                    Object* comp = nullptr;
+                    if (p && (p->pk == PropKind::Component || p->pk == PropKind::Object))
+                        std::memcpy(&comp, a->props + p->offset, sizeof comp);
+                    if (!comp) continue;
+                    Property* mp = world.prop_of(comp, "SkeletalMesh");
+                    Object* mesh = nullptr;
+                    if (mp && (mp->pk == PropKind::Component || mp->pk == PropKind::Object))
+                        std::memcpy(&mesh, comp->props + mp->offset, sizeof mesh);
+                    const std::string mesh_path = mesh ? mesh->path() : std::string("None");
+                    bool hit = false;
+                    for (const std::string& f2 : actor_paths) {
+                        if (a->path().find(f2) != std::string::npos ||
+                            mesh_path.find(f2) != std::string::npos) hit = true;
+                    }
+                    if (!hit) continue;
+                    const Vec3 loc = world.get_vec(a, "Location");
+                    const Rot3 rot = world.get_rot(a, "Rotation");
+                    std::printf("actor %s | mesh %s | loc (%.2f %.2f %.2f) yaw %d "
+                                "scale %.3f hidden %d/%d | level %s\n",
+                                a->path().c_str(), mesh_path.c_str(), double(loc.x),
+                                double(loc.y), double(loc.z), rot.yaw,
+                                double(world.get_float(a, "DrawScale")),
+                                world.get_bool(a, "bHidden") ? 1 : 0,
+                                world.get_bool(a, "bHiddenGame") ? 1 : 0,
+                                npc_level_of(a->path()).c_str());
+                    ++matches;
+                }
+                std::printf("actor-paths: %d matches at frame %d\n", matches, f.frame);
+            }
+            return !previous || previous(f, ms);
+        };
     }
 
     std::unique_ptr<AudioActivationAudit> activation_audit;

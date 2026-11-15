@@ -27,6 +27,10 @@ struct GameAppOptions {
     // directory above stays the fallback when this one is not staged.
     std::string alice_dir_london = "ux0:data/amr/alice-london";
     std::string alice_texture_dir_london = "ux0:data/amr/alice-london/textures";
+    // The level's skeletal actors (the orphanage children): npc.manifest, the
+    // converted VSK1/VAN1 files and their textures (docs/NPC.md). Empty disables
+    // the path; a missing manifest is logged and skipped.
+    std::string npc_dir = "ux0:data/amr/vita-npc";
     // Read the pad and tick with the frame time (false), or replay the
     // scenario's input schedule at ScenarioOptions::dt (true).
     bool autopilot = false;
@@ -51,6 +55,8 @@ struct GameAppStats {
     Rot3 pawn_rotation{0, 0, 0};
     int pose_animtree_frames = 0;
     int pose_van_frames = 0;
+    int npc_instances = 0;
+    int npc_draw_frames = 0;
 };
 
 // Runs the whole game mode on top of the platform host the caller supplies.

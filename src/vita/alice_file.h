@@ -143,5 +143,9 @@ void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& p
 // +Y bind pose faces the pawn's +X forward. `pawn_yaw` is a UE rotator.
 Mat4 alice_actor_matrix(const Vec3& feet, int pawn_yaw);
 
+// The same transform with a uniform actor scale on the mesh basis (the level's
+// SkeletalMeshActors carry DrawScale 1.25).
+Mat4 alice_actor_matrix_scaled(const Vec3& feet, int pawn_yaw, float scale);
+
 }  // namespace vita
 }  // namespace amr

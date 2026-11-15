@@ -1328,6 +1328,148 @@ size_t Renderer::character_part_capacity(size_t part) const {
     return part < character_parts_.size() ? character_parts_[part].vertex_count : 0;
 }
 
+bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
+                                 const std::vector<int>& instance_mesh,
+                                 const std::string& texture_dir, LogFn log) {
+    if (meshes.empty() || instance_mesh.empty()) return true;
+    size_t index_bytes = 0;
+    size_t instance_bytes = 0;
+    for (const AliceMesh& mesh : meshes)
+        index_bytes += align_up(uint32_t(mesh.indices.size() * sizeof(uint16_t)), 16);
+    for (int m : instance_mesh)
+        if (m >= 0 && size_t(m) < meshes.size())
+            instance_bytes += align_up(
+                uint32_t(meshes[size_t(m)].vertices.size() * sizeof(AliceDrawVertex)), 16);
+    if (index_bytes + instance_bytes == 0) return true;
+    if (!alloc_block(&npc_mem_, index_bytes + instance_bytes,
+                     SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_MEMORY_ATTRIB_READ,
+                     "amr_npc", log))
+        return false;
+    stats_.user_bytes += npc_mem_.size;
+    uint8_t* cursor = static_cast<uint8_t*>(npc_mem_.base);
+    uint8_t* const end = cursor + npc_mem_.size;
+
+    // All of the scene's NPC textures share one CDRAM block; a name that two
+    // meshes use is uploaded once.
+    std::vector<std::string> names;
+    for (const AliceMesh& mesh : meshes)
+        for (const std::string& name : mesh.textures) {
+            if (name.empty()) continue;
+            if (std::find(names.begin(), names.end(), name) == names.end()) names.push_back(name);
+        }
+    size_t total = 16;
+    std::vector<VtexHeader> headers(names.size());
+    for (size_t i = 0; i < names.size(); ++i) {
+        std::string err;
+        if (read_vtex_header(texture_dir + "/" + names[i] + ".vtex", &headers[i], &err)) {
+            total += align_up(headers[i].base_size, 16);
+        } else {
+            char line[192];
+            std::snprintf(line, sizeof line, "render: npc texture %s skipped: %s",
+                          names[i].c_str(), err.c_str());
+            if (log) log(line);
+        }
+    }
+    if (!alloc_block(&npc_tex_mem_, total, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_npc_tex", log))
+        return false;
+    stats_.cdram_bytes += npc_tex_mem_.size;
+    uint8_t* tcur = static_cast<uint8_t*>(npc_tex_mem_.base);
+    uint8_t* const tend = tcur + npc_tex_mem_.size;
+    std::vector<int> slot_of_name(names.size(), -1);
+    size_t tex_bytes = 0;
+    for (size_t i = 0; i < names.size(); ++i) {
+        if (headers[i].base_size == 0) continue;
+        TextureData data;
+        std::string err;
+        if (!read_vita_texture(texture_dir + "/" + names[i] + ".vtex", &data, &err) ||
+            data.mips.empty())
+            continue;
+        if (size_t(headers[i].base_size) > size_t(tend - tcur)) break;
+        Texture tex;
+        const uint8_t container_format = data.format == TextureFormat::Unknown
+                                             ? headers[i].format
+                                             : uint8_t(data.format);
+        if (!init_texture(data.mips.front(), container_format, data.mips.front().data.data(),
+                          data.mips.front().data.size(), tcur, size_t(tend - tcur), &tex,
+                          names[i].c_str(), log))
+            continue;
+        sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+        sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        character_textures_.push_back(tex);
+        slot_of_name[i] = int(character_textures_.size()) - 1;
+        tex_bytes += tex.bytes;
+        tcur += align_up(headers[i].base_size, 16);
+    }
+
+    npc_meshes_.clear();
+    npc_instance_vertices_.clear();
+    npc_instance_mesh_.clear();
+    npc_vertex_bytes_ = 0;
+    for (size_t m = 0; m < meshes.size(); ++m) {
+        const AliceMesh& mesh = meshes[m];
+        NpcMesh nm;
+        nm.index_count = mesh.indices.size();
+        nm.vertex_count = mesh.vertices.size();
+        nm.indices = reinterpret_cast<uint16_t*>(cursor);
+        std::memcpy(nm.indices, mesh.indices.data(), nm.index_count * sizeof(uint16_t));
+        cursor += align_up(uint32_t(nm.index_count * sizeof(uint16_t)), 16);
+        nm.sections = mesh.sections;
+        nm.materials = mesh.materials;
+        nm.material_texture.assign(mesh.materials.size(), -1);
+        for (size_t mm = 0; mm < mesh.materials.size(); ++mm) {
+            const int ti = mesh.materials[mm].texture;
+            if (ti < 0 || size_t(ti) >= mesh.textures.size()) continue;
+            for (size_t n = 0; n < names.size(); ++n)
+                if (names[n] == mesh.textures[size_t(ti)]) {
+                    nm.material_texture[mm] = slot_of_name[n];
+                    break;
+                }
+        }
+        npc_meshes_.push_back(std::move(nm));
+    }
+    for (int m : instance_mesh) {
+        if (m < 0 || size_t(m) >= meshes.size()) {
+            npc_instance_vertices_.push_back(nullptr);
+            npc_instance_mesh_.push_back(0);
+            continue;
+        }
+        const size_t stride =
+            align_up(uint32_t(meshes[size_t(m)].vertices.size() * sizeof(AliceDrawVertex)), 16);
+        if (size_t(end - cursor) < stride) {
+            npc_instance_vertices_.push_back(nullptr);
+            npc_instance_mesh_.push_back(0);
+            continue;
+        }
+        npc_instance_vertices_.push_back(reinterpret_cast<AliceDrawVertex*>(cursor));
+        npc_instance_mesh_.push_back(uint8_t(m));
+        cursor += stride;
+        npc_vertex_bytes_ += stride;
+    }
+    char line[256];
+    std::snprintf(line, sizeof line,
+                  "render: npc upload meshes %u, instances %u, indices %u B, vertices %u B, "
+                  "textures %u (%u B)",
+                  unsigned(npc_meshes_.size()), unsigned(npc_instance_vertices_.size()),
+                  unsigned(index_bytes), unsigned(npc_vertex_bytes_), unsigned(names.size()),
+                  unsigned(tex_bytes));
+    if (log) log(line);
+    return true;
+}
+
+AliceDrawVertex* Renderer::npc_vertices(size_t instance) {
+    return instance < npc_instance_vertices_.size() ? npc_instance_vertices_[instance] : nullptr;
+}
+
+size_t Renderer::npc_vertex_capacity(size_t instance) const {
+    if (instance >= npc_instance_mesh_.size()) return 0;
+    const size_t mesh = npc_instance_mesh_[instance];
+    return mesh < npc_meshes_.size() ? npc_meshes_[mesh].vertex_count : 0;
+}
+
 void Renderer::wait_previous_frame() {
     if (!context_) return;
     sceGxmDisplayQueueFinish();
@@ -1704,6 +1846,50 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     }
 
+    // The level's skeletal actors: per-instance CPU-skinned vertex streams, one
+    // index buffer per converted mesh. Drawn whether or not Alice is visible.
+    if (!npc_instance_vertices_.empty() && vertex_program_ && npc_meshes_.size() > 0) {
+        sceGxmSetVertexProgram(context_, vertex_program_);
+        set_vertex_matrix(wvp);
+        sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+        sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+        for (size_t instance = 0; instance < npc_instance_vertices_.size(); ++instance) {
+            if (instance >= npc_instance_mesh_.size()) break;
+            const NpcMesh& nm = npc_meshes_[size_t(npc_instance_mesh_[instance])];
+            if (!nm.indices || !npc_instance_vertices_[instance]) continue;
+            sceGxmSetVertexStream(context_, 0, npc_instance_vertices_[instance]);
+            for (int pass = 0; pass < 2; ++pass) {
+                for (const AliceSection& section : nm.sections) {
+                    const AliceMaterial* material = nullptr;
+                    if (section.material >= 0 && size_t(section.material) < nm.materials.size())
+                        material = &nm.materials[size_t(section.material)];
+                    const uint32_t flags = material ? material->flags : 0;
+                    const bool translucent = (flags & kAliceTranslucent) != 0;
+                    if ((pass == 0) == translucent) continue;
+                    int slot = -1;
+                    if (section.material >= 0 &&
+                        size_t(section.material) < nm.material_texture.size())
+                        slot = nm.material_texture[size_t(section.material)];
+                    const float tint[4] = {slot >= 0 ? 1.0f : 0.55f, slot >= 0 ? 1.0f : 0.55f,
+                                           slot >= 0 ? 1.0f : 0.55f, 1.0f};
+                    sceGxmSetFragmentProgram(context_,
+                                             translucent ? fragment_blend_ : fragment_opaque_);
+                    set_fragment_tint(tint, (flags & kAliceMasked) != 0);
+                    sceGxmSetFrontDepthWriteEnable(context_, translucent
+                                                                  ? SCE_GXM_DEPTH_WRITE_DISABLED
+                                                                  : SCE_GXM_DEPTH_WRITE_ENABLED);
+                    sceGxmSetFragmentTexture(
+                        context_, texture_unit_,
+                        slot >= 0 ? &character_textures_[size_t(slot)].gxm : &white_texture_);
+                    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                               nm.indices + section.first_index, section.index_count);
+                    ++draw_calls_;
+                }
+            }
+        }
+        sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+    }
+
     // Debug overlay: no depth, no culling, point-sampled font atlas.
     if (overlay_text && overlay_text[0]) {
         sceGxmSetVertexProgram(context_, vertex_program_);
@@ -1787,6 +1973,8 @@ void Renderer::shutdown() {
     free_block(&character_mem_);
     free_block(&character_parts_tex_mem_);
     free_block(&character_parts_mem_);
+    free_block(&npc_tex_mem_);
+    free_block(&npc_mem_);
     free_block(&texture_mem_);
     free_block(&index_mem_);
     free_block(&vertex_mem_);

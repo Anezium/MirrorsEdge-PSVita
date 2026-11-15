@@ -32,6 +32,7 @@
 #include "core/props.h"
 #include "core/scene_binding.h"
 #include "core/texture.h"
+#include "vita/alice_file.h"
 
 using namespace amr;
 
@@ -63,6 +64,10 @@ struct Options {
     float cam_eye[3] = {0, 0, 0};
     float cam_yaw = 0, cam_pitch = 0, cam_hfov = 70;
     std::string cam_name = "camera";
+    // Optional skeletal actors the level package holds but the .vsc does not:
+    // their converted VSK1/VAN1 files and npc.manifest (amr_npc --convert).
+    std::string npc_dir;
+    float npc_time = -1.0f;  // <0: each actor's manifest phase
 };
 
 bool file_exists(const std::string& path) {
@@ -872,6 +877,164 @@ bool export_obj(const Scene& scene, const std::string& dir, const std::string& t
     return true;
 }
 
+// --- skeletal actors from the level package (amr_npc --convert) -------------
+// The MAT children live in a streamed package that the .vsc bake skips (it has
+// no BSP or static mesh collections). They are appended here as world-space
+// draws from the same VSK1/VAN1 files and the same CPU skinning the Vita runs,
+// so the preview shows what the Vita would draw.
+struct NpcEntry {
+    std::string vsk;
+    std::string van;
+    float phase = 0.0f;
+    float rate = 1.0f;
+    float scale = 1.0f;
+    float x = 0, y = 0, z = 0;
+    int yaw = 0;
+    std::string actor;
+    std::string mesh;
+};
+
+std::vector<NpcEntry> read_npc_manifest(const std::string& dir, std::string* error) {
+    std::vector<NpcEntry> out;
+    const std::string path = dir + "/npc.manifest";
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) {
+        *error = "cannot read " + path;
+        return out;
+    }
+    char line[1024];
+    while (std::fgets(line, sizeof line, f)) {
+        std::string text(line);
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+        if (text.empty() || text[0] == '#') continue;
+        std::vector<std::string> f2;
+        size_t at = 0;
+        while (at <= text.size()) {
+            const size_t bar = text.find('|', at);
+            f2.push_back(text.substr(at, bar == std::string::npos ? std::string::npos : bar - at));
+            if (bar == std::string::npos) break;
+            at = bar + 1;
+        }
+        if (f2.size() < 12 || f2[0] != "npc") continue;
+        NpcEntry e;
+        e.vsk = f2[1];
+        e.van = f2[2];
+        e.phase = std::stof(f2[3]);
+        e.rate = std::stof(f2[4]);
+        e.scale = std::stof(f2[5]);
+        e.x = std::stof(f2[6]);
+        e.y = std::stof(f2[7]);
+        e.z = std::stof(f2[8]);
+        e.yaw = std::stoi(f2[9]);
+        e.actor = f2[10];
+        e.mesh = f2[11];
+        out.push_back(std::move(e));
+    }
+    std::fclose(f);
+    if (out.empty()) *error = "no npc rows in " + path;
+    return out;
+}
+
+size_t append_npc_scene(Scene* scene, const std::string& dir, float forced_time) {
+    std::string err;
+    const std::vector<NpcEntry> entries = read_npc_manifest(dir, &err);
+    if (entries.empty()) {
+        std::printf("npc: %s\n", err.c_str());
+        return 0;
+    }
+    std::map<std::string, vita::AliceMesh> meshes;
+    std::map<std::string, vita::AliceAnim> anims;
+    std::map<std::string, int> texture_slot;
+    size_t draws = 0, verts = 0, tris = 0, actors = 0;
+    for (const NpcEntry& e : entries) {
+        auto cached = meshes.find(e.vsk);
+        if (cached == meshes.end()) {
+            vita::AliceMesh mesh;
+            std::string merr;
+            if (!vita::load_alice_mesh(dir + "/" + e.vsk, &mesh, &merr)) {
+                std::printf("npc: %s: %s\n", e.vsk.c_str(), merr.c_str());
+                continue;
+            }
+            cached = meshes.emplace(e.vsk, std::move(mesh)).first;
+        }
+        const vita::AliceMesh& mesh = cached->second;
+        std::vector<BoneXform> pose;
+        if (!e.van.empty() && e.van != "-") {
+            auto anim = anims.find(e.van);
+            if (anim == anims.end()) {
+                vita::AliceAnim a;
+                std::string aerr;
+                if (vita::load_alice_anim(dir + "/" + e.van, &a, &aerr))
+                    anim = anims.emplace(e.van, std::move(a)).first;
+                else
+                    std::printf("npc: %s: %s\n", e.van.c_str(), aerr.c_str());
+            }
+            if (anim != anims.end()) {
+                const float t = forced_time >= 0.0f ? forced_time
+                                                    : e.phase * anim->second.duration;
+                vita::alice_pose(mesh, anim->second, t, true, false, &pose);
+            }
+        }
+        if (pose.size() != mesh.bones.size()) {
+            pose.resize(mesh.bones.size());
+            for (size_t i = 0; i < mesh.bones.size(); ++i) pose[i] = mesh.bones[i].ref;
+        }
+        const Mat4 world =
+            vita::alice_actor_matrix_scaled(Vec3{e.x, e.y, e.z}, e.yaw, e.scale);
+        std::vector<Mat4> palette;
+        vita::alice_skin_palette(mesh, pose, world, &palette);
+        std::vector<vita::AliceDrawVertex> skinned;
+        vita::alice_skin_vertices(mesh, palette, &skinned);
+        const uint32_t first_vertex = uint32_t(scene->vertices.size());
+        for (const vita::AliceDrawVertex& v : skinned) {
+            RenderVertex rv;
+            rv.pos = Vec3{v.x, v.y, v.z};
+            rv.normal = Vec3{0, 0, 1};
+            rv.u = half_to_float(v.u);
+            rv.v = half_to_float(v.v);
+            scene->vertices.push_back(rv);
+            grow_bounds(scene, rv.pos);
+        }
+        for (const vita::AliceSection& sec : mesh.sections) {
+            int mat = -1;
+            if (sec.material >= 0 && size_t(sec.material) < mesh.materials.size()) {
+                const vita::AliceMaterial& m = mesh.materials[size_t(sec.material)];
+                SceneMaterial sm;
+                sm.name = m.name;
+                sm.two_sided = (m.flags & vita::kAliceTwoSided) != 0;
+                sm.masked = (m.flags & vita::kAliceMasked) != 0;
+                sm.translucent = (m.flags & vita::kAliceTranslucent) != 0;
+                if (m.texture >= 0 && size_t(m.texture) < mesh.textures.size())
+                    sm.texture = mesh.textures[size_t(m.texture)];
+                mat = int(scene->materials.size());
+                scene->materials.push_back(std::move(sm));
+                const SceneMaterial& added = scene->materials.back();
+                if (!added.texture.empty() && !texture_slot.count(added.texture)) {
+                    texture_slot[added.texture] = int(scene->textures.size());
+                    scene->textures.push_back(added.texture);
+                }
+            }
+            SceneDraw d;
+            d.first_vertex = first_vertex;
+            d.vertex_count = uint32_t(skinned.size());
+            d.first_index = uint32_t(scene->indices.size());
+            d.index_count = sec.index_count;
+            d.material = mat;
+            for (uint32_t i = 0; i < sec.index_count; ++i)
+                scene->indices.push_back(mesh.indices[sec.first_index + i]);
+            scene->draws.push_back(d);
+            ++draws;
+            tris += sec.index_count / 3;
+        }
+        verts += skinned.size();
+        ++actors;
+    }
+    std::printf("npc: %zu actors, %zu draws, %zu vertices, %zu triangles, %zu textures "
+                "from %s\n",
+                actors, draws, verts, tris, scene->textures.size(), dir.c_str());
+    return draws;
+}
+
 // --- software renderer -----------------------------------------------------
 struct Image {
     int w = 0;
@@ -893,6 +1056,13 @@ bool load_image(const std::string& tex_dir, const std::string& name, Image* out)
     out->h = tex.mips[0].height;
     out->rgba = std::move(rgba);
     return true;
+}
+
+bool load_image_dirs(const std::string& tex_dir, const std::string& npc_dir,
+                     const std::string& name, Image* out) {
+    if (load_image(tex_dir, name, out)) return true;
+    if (!npc_dir.empty() && load_image(npc_dir + "/textures", name, out)) return true;
+    return false;
 }
 
 struct Camera {
@@ -1161,6 +1331,8 @@ int main(int argc, char** argv) {
             opt.cam_hfov = std::stof(next());
             opt.camera = true;
         } else if (a == "--camera-name") opt.cam_name = next();
+        else if (a == "--npc") opt.npc_dir = next();
+        else if (a == "--npc-time") opt.npc_time = std::stof(next());
         else if (a == "--width") opt.width = std::stoi(next());
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-obj") opt.obj = false;
@@ -1623,6 +1795,10 @@ int main(int argc, char** argv) {
     for (const std::string& n : stats.notes) std::printf("note: %s\n", n.c_str());
     std::printf("wrote %s\n", scene_path.c_str());
 
+    // The level's skeletal actors (amr_npc --convert): appended after the .vsc
+    // is written, since the Vita draws them from their own dynamic stream.
+    if (!opt.npc_dir.empty()) append_npc_scene(&scene, opt.npc_dir, opt.npc_time);
+
     if (opt.obj) {
         int textures_written = 0;
         std::string oerr;
@@ -1660,7 +1836,8 @@ int main(int argc, char** argv) {
         std::vector<Image> camera_images(scene.textures.size());
         int camera_loaded = 0;
         for (size_t t = 0; t < scene.textures.size(); ++t)
-            if (load_image(opt.textures, scene.textures[t], &camera_images[t])) ++camera_loaded;
+            if (load_image_dirs(opt.textures, opt.npc_dir, scene.textures[t], &camera_images[t]))
+                ++camera_loaded;
         if (opt.camera) {
             const float yaw = opt.cam_yaw * 3.14159265358979f / 180.0f;
             const float pitch = opt.cam_pitch * 3.14159265358979f / 180.0f;
@@ -1698,7 +1875,8 @@ int main(int argc, char** argv) {
             std::vector<Image> images(scene.textures.size());
             int loaded_images = 0;
             for (size_t t = 0; t < scene.textures.size(); ++t)
-                if (load_image(opt.textures, scene.textures[t], &images[t])) ++loaded_images;
+                if (load_image_dirs(opt.textures, opt.npc_dir, scene.textures[t], &images[t]))
+                    ++loaded_images;
             std::printf("render textures: %d/%zu loaded\n", loaded_images, scene.textures.size());
             std::filesystem::create_directories(opt.preview, ec);
             float x[3], y[3], z[3];

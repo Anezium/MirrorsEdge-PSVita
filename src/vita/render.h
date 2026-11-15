@@ -64,6 +64,17 @@ public:
     AliceDrawVertex* character_part_vertices(size_t part);
     size_t character_part_capacity(size_t part) const;
     size_t character_part_count() const { return character_parts_.size(); }
+    // The level's skeletal actors (`amr_npc --convert`, docs/NPC.md): their own
+    // index buffers, sections, materials and textures, plus one dynamic vertex
+    // buffer per manifest row (`instance_mesh[i]` names the mesh of row i). The
+    // game loop skins into npc_vertices(i) every frame;
+    // they are drawn after Alice and independently of her visibility.
+    bool upload_npc_meshes(const std::vector<AliceMesh>& meshes,
+                           const std::vector<int>& instance_mesh,
+                           const std::string& texture_dir, LogFn log);
+    AliceDrawVertex* npc_vertices(size_t instance);
+    size_t npc_vertex_capacity(size_t instance) const;
+    size_t npc_instance_count() const { return npc_instance_vertices_.size(); }
     void set_character_visible(bool visible) { character_visible_ = visible; }
     // Waits for the previous frame's display and GPU before the caller times
     // its own submit; draw_frame then skips its own wait this frame.
@@ -97,6 +108,14 @@ private:
     struct CharacterPart {
         AliceDrawVertex* vertices = nullptr;
         uint16_t* indices = nullptr;
+        size_t vertex_count = 0;
+        std::vector<AliceSection> sections;
+        std::vector<AliceMaterial> materials;
+        std::vector<int> material_texture;
+    };
+    struct NpcMesh {
+        uint16_t* indices = nullptr;
+        size_t index_count = 0;
         size_t vertex_count = 0;
         std::vector<AliceSection> sections;
         std::vector<AliceMaterial> materials;
@@ -220,6 +239,12 @@ private:
     std::vector<CharacterPart> character_parts_;
     MemBlock character_parts_mem_;
     MemBlock character_parts_tex_mem_;
+    MemBlock npc_mem_;
+    MemBlock npc_tex_mem_;
+    std::vector<NpcMesh> npc_meshes_;
+    std::vector<AliceDrawVertex*> npc_instance_vertices_;
+    std::vector<uint8_t> npc_instance_mesh_;
+    size_t npc_vertex_bytes_ = 0;
     bool character_visible_ = false;
     bool waited_previous_frame_ = false;
 

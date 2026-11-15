@@ -340,6 +340,21 @@ three extra 24-byte vertex streams (1,039 vertices, 4,944 indices) in one
 `amr_alice_parts` block and drawn with the unlit character shader. The apron is
 the `AliceW_Cloth_DM` section of `SK_AliceW`, not a separate mesh.
 
+### Placed skeletal actors (NPCs)
+
+The level's `SkeletalMeshActorMAT` actors (the orphanage children) live in
+streamed packages with no BSP or static mesh collections, so the .vsc bake
+cannot carry them. `src/vita/npc_file.cpp` reads `ux0:data/amr/vita-npc/
+npc.manifest` (produced by `amr_npc --convert`, docs/NPC.md), the game loop
+loads the named `VSK1`/`VAN1` files, resolves each row's actor by path, and
+skins it every frame with `alice_actor_matrix_scaled(live Location,
+Rotation.yaw, DrawScale)` into one 24-byte vertex stream per row. Two extra
+memblocks hold them: `amr_npc` (idx + dynamic vertices, user RW) and
+`amr_npc_tex` (their diffuse levels, CDRAM). For the bedroom set that is 24
+unlit draws, 18,537 vertices, 106,002 B of indices and 918,048 B of CDRAM
+textures, drawn independently of Alice's visibility and skipped when the row's
+streaming level is invisible.
+
 ### Camera
 
 The camera uses the game's own values where an object exposes them: the live

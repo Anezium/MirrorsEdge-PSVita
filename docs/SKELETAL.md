@@ -4,7 +4,8 @@ Status: host implementation (`src/core/skelmesh.{h,cpp}`, `src/core/anim.{h,cpp}
 `src/host/amr_skel.cpp`, tests in `tests/unit/test_anim.cpp`). Data: the Xbox 360
 cook of *Alice: Madness Returns* (package version 690, engine 6759, licensee 0).
 The Vita renderer consumes the `VSK1`/`VAN1` files described below; it does not
-link the UE3 readers.
+link the UE3 readers. The level's own skeletal actors use the same files and
+the same CPU skinning (`docs/NPC.md`).
 
 ## Inventory
 
