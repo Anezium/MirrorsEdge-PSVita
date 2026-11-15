@@ -74,6 +74,14 @@ public:
     void set_render_scale(float scale) { render_scale_ = scale; }
     float render_scale() const { return render_scale_; }
     void synchronize_scene(World& world, const StreamingState* streaming);
+    std::vector<SceneBindingState> capture_scene(World& world, const StreamingState* streaming) const {
+        return sync_scene_bindings(scene_bindings_, world, streaming);
+    }
+    void apply_scene_snapshot(const std::vector<SceneBindingState>& states) { scene_binding_states_ = states; }
+    // Owner thread only. A slot is writable only after its last submission
+    // finished. Skin may overlap the other slot's GPU work; Finish is still
+    // required before draw_frame rewrites the single UI/scene streams.
+    bool prepare_skin_slot(unsigned slot);
     // Uploads the scene and reads "<texture_dir>/irradiance.probes" (written by
     // `amr_meshes --bake-irradiance`). Without that file the characters draw
     // unlit, exactly as before the character light existed.
@@ -317,6 +325,10 @@ private:
     // Alice: a static index buffer, a per-frame CPU-skinned vertex buffer and
     // the three material textures in their own CDRAM block.
     MemBlock character_mem_;
+    MemBlock skin_ring_mem_;
+    std::vector<AliceDrawVertex*> skin_slots_[2]; // body, parts, NPC rows
+    unsigned skin_slot_serial_[2] = {0, 0};
+    unsigned finished_frames_ = 0;
     MemBlock character_tex_mem_;
     void* character_vertex_base_ = nullptr;
     uint16_t* character_index_base_ = nullptr;

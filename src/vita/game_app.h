@@ -53,6 +53,7 @@ struct GameAppOptions {
     // so one console slot can A/B the GPU time and the image.
     bool scene_mips = true;
     bool skin_normals = true, wait_before_skin = false;
+    bool pipeline = false; // opt-in; one snapshot of render latency
     bool pad_record = false; // explicit per-frame transcript at ux0:data/amr/pad.txt
     // 0 = ScenarioOptions::ticks; otherwise cap the frame count (the Vita3K
     // functional check uses the run file's ticks).

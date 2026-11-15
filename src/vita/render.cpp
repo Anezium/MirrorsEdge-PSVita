@@ -1792,6 +1792,7 @@ void Renderer::wait_previous_frame() {
     // the callback waits. BeginScene's fragment sync protects its scanout owner.
     const uint64_t display_done = sceKernelGetProcessTimeWide();
     sceGxmFinish(context_);
+    finished_frames_ = frame_index_;
     const uint64_t finish_done = sceKernelGetProcessTimeWide();
     display_wait_ms_ = 0; // Presentation is asynchronous; no queue drain here.
     finish_wait_ms_ = double(finish_done - display_done) / 1000.0;
@@ -2447,6 +2448,7 @@ void Renderer::shutdown() {
     free_block(&character_mem_);
     free_block(&character_parts_tex_mem_);
     free_block(&character_parts_mem_);
+    free_block(&skin_ring_mem_);
     free_block(&npc_tex_mem_);
     free_block(&npc_mem_);
     free_block(&texture_mem_);
