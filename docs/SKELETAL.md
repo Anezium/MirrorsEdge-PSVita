@@ -573,3 +573,20 @@ stride; its generated 32x32 A8R8G8B8 strand texture is
 ../amr-data/vita-skel-london` writes the `AliceL_*` diffuse `.vtex` files.
 Previews: `../amr-data/bo-proof-20261115T000519/london-preview/*_{front,side,back,three}.png`
 and the labelled comparison `london-contact-sheet.png`.
+
+### CR cadence qualification
+
+Supersedes CN's velocity/root-travel synchronization: original GetGlobalPlayRate
+(sub_82470458; exec wrapper sub_824E4C80) multiplies node Rate, sequence RateScale
+and component GlobalAnimRateScale. London run/walk clocks measured about 1.06/1.18
+seconds of clip time per wall second in debugger-sampled moving windows, consistent
+with authored 1.1/1.2 within sampling noise. Their periods are 0.667/1.028 seconds
+(3.00/1.95 alternating footfalls per second, inferred from two contacts per loop).
+The ordinary ground branch now keeps these rates regardless of ground velocity;
+explicit cooked ScaleRateBySpeed nodes retain their own existing rules. Live London
+also restores the archetype pointer that supplies its 400/150 uu/s caps. Remaining
+root-motion/foot-plant/IK differences must not be hidden by accelerating the clips.
+The face comparison uses the original SK_AliceL geometry and skin/eye materials;
+FakeEyeShadow names an authored eye overlay, not a replacement face. The Mac
+reference has turquoise rendering artifacts; the host proof uses diffuse preview
+lighting, not the production light-probe/shader path. No colour parity is asserted.

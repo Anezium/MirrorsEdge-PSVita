@@ -308,10 +308,7 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
         // locomotion caps for live input too (original guest: run 400, walk150).
         if (world_.get_bool(pawn, "bInLondon")) {
             Object* archetype = world_.linker().find("CHAR_ArcheTypes.Archetype_AliceLondon");
-            if (archetype && archetype->props) {
-                pawn->archetype = archetype;
-
-            }
+            if (archetype && archetype->props) pawn->archetype = archetype;
             for (const char* field : {"MaxRunningSpeed", "MaxWalkingSpeed"}) {
                 const float value = get_float_on(archetype, field);
                 if (value > 0.f) set_float_on(pawn, field, value);

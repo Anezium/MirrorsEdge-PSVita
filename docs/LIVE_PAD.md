@@ -112,3 +112,37 @@ reported once at runtime. Fixed-step public input and routes retain their old
 turn path. The required-data corner fixture checks movement from the attended
 wall position, separately from a full transcript replay whose trajectory changes
 as soon as previously suppressed stationary turns become possible.
+
+## Original stationary turns and London defaults (CR)
+
+Supersedes the BL RotationRate bridge above: the original Mac game's native
+view-rotation/pawn/camera snapshots show a 90/135/180-degree stopped turn in
+one observed update; translation follows in one or two swaps. Live input now
+commits the projected InputVector yaw directly, preserving cooked acceleration
+cancellation and all existing special-mode guards. Camera/input projection stays
+script-owned. The host first moves at 0.067 s at 30 Hz (formerly 0.833/1.233/1.633).
+The original's camera stays steady during the stationary turn; camera changes
+once moving or while right-stick input is present are not suppressed.
+
+On the first live sample the checkpoint London pawn also receives its actual
+archetype defaults pointer and authored walking/running caps. Cooked UpdateAccel
+reads `Pawn.default.MaxRunningSpeed` every tick, so changing only its current
+value cannot restore London's 400 uu/s instead of Wonderland's 585. Walking is
+150. Fixed-step route startup retains its established path (900 bit rows unchanged).
+
+Evidence: REPORT-CR.md and amr-data/cr-capture-20261115T180100/. The hook observes
+GetViewRotation, SetDesiredRotation, PlayerUpdateCamera and CameraPenetrationCheck;
+controller injection replaces only XamInputGetState's controller result. Per-frame
+binary records and polls are retained. Original pose matching for the face uses
+104 SpaceBases atoms and CameraCache.POV in a private copy of the host mesh
+rasterizer. It is a geometry/diffuse comparison, not final live-shader parity.
+
+The measured L1 profile/checkpoint also has CamBehaviorStyle=1 and HFOV70.
+ResetAliceCameraProperties had reinstated the spawn values 0/90, enabling the
+cooked AliceCamMod_BackOfPlayer behavior and rotating the input basis during
+sideways movement. Restore the observed 1/70 *after* reset. This is the same
+bounded checkpoint/profile projection as the saved start, not a general profile
+loader or a blanket suppression of camera updates. Raw look input still works.
+The missing basic-state fallback also uses the cooked requested GroundSpeed cap
+to distinguish Walk from Run; the script does not set UE's bIsWalking flag for
+analogue walking. Original and final host now select AliceL_Walk at 1.2.
