@@ -137,7 +137,16 @@ int main(int argc, char** argv) {
     const int repeats = argc > 1 ? std::atoi(argv[1]) : 0;
     Host host;
     AliceMesh body; std::string error;
-    const auto dir = env("AMR_ALICE_DIR", "../amr-data/vita-skel");
+    // The Chapter1_L1 checkpoint is AType_London: the live AnimTree runs on
+    // SK_AliceL, so compare against the London set when it is present.
+    const std::string base_dir = env("AMR_ALICE_DIR", "../amr-data/vita-skel");
+    std::string dir = env("AMR_ALICE_LONDON_DIR", "");
+    if (dir.empty()) {
+        const std::string sibling = base_dir + "-london";
+        AliceMesh probe; std::string probe_error;
+        dir = load_alice_mesh(sibling + "/alice.vsk", &probe, &probe_error) ? sibling : base_dir;
+    }
+    std::printf("skin proof: body set %s\n", dir.c_str());
     require(load_alice_mesh(dir + "/alice.vsk", &body, &error), error.c_str());
     std::vector<OutfitState> reference;
     for (const char* file : {"alice_skirt.vsk", "alice_bow.vsk", "alice_ribbon.vsk"}) {
