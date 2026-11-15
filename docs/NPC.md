@@ -202,13 +202,16 @@ level pass to textures the cook tagged SRGB. No extra texture fetch (one
 diffuse read); compiled: vertex 652 B / 28 instructions, fragment 828 B / 44
 instructions / 1 texture read (the level's lit fragment is 53 / 2).
 
-Normals: the CPU skin path writes positions and UVs only. The renderer derives
-smooth world-space normals from the skinned triangles (area-weighted face
-normals, oriented outward by a centroid vote) into the packed normal bytes of
-the same 24-byte stream; the children's are computed once on the first frame
-they are drawn (static actors), Alice's every 8th frame. A zero normal word
-falls back to +Z in the shader. The cost is one extra per-triangle pass over
-4,400-2,700 vertices once per actor, and Alice's 7,909 triangles every 8 frames.
+Normals: every character mesh caches smooth bind-space normals at load (the
+same area-weighted face normals, oriented outward by a centroid vote, applied to
+its own vertices; 4 bytes per vertex next to the 24-byte stream). The CPU skin
+rotates each one by the palette rotation of the weights that moved the vertex,
+normalizes, and writes the packed byte with the position, so the vertex buffer
+is only ever written: nothing reads the skinned stream back or walks its
+triangles. The children's normals follow their clips and Alice's follow her
+pose, every frame, on the same lanes as the positions. A zero normal word still
+falls back to +Z in the shader. `character_world_normals` remains in
+`npc_light.cpp` as the reference rule the unit test measures against.
 
 The children's light is sampled once, not per frame; Alice's follows her
 skinned bounds every frame (24 strided vertex reads and 7 grid samples). Draw
