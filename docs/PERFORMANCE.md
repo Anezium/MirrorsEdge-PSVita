@@ -192,6 +192,44 @@ The host figures say which work was removed, not what the console will cost:
 5. The actor collision tick allocates about 1,100 times per frame on the current tree (the
    remaining dominant allocation source); a per-actor scratch shape would remove most of it.
 
+## Startup: load, link, instantiate and collision
+
+The console startup (34.8 s to the first tick, `REPORT-CONSOLE-att6-9550f10.md`) is card-I/O bound
+in the collision phase and allocation bound in instantiation, not tick bound. Host Release,
+`amr_world --start checkpoint --release-packages --ticks 1`, medians of eight alternating pairs
+against the same tree with these commits reverted:
+
+| host phase | before | after | change |
+|---|---:|---:|---:|
+| load | 6.5 ms | 6.8 ms | noise |
+| link | 56.1 ms | 50.1 ms | -11% |
+| config load / apply | 0.9 / 4.2 ms | 0.9 / 4.0 ms | -5% |
+| instantiate | 88.2 ms | 55.2 ms | -37% |
+| collision (cooked L1 world) | 11.7 ms | 42.5 ms | +31 ms of decode for 23.0 MB less transfer |
+| startup (game start) | 1.1 ms | 1.0 ms | - |
+| whole process CPU | 0.30 s | 0.24 s | -20% |
+
+Instantiation destroyed and deep-copied every property buffer twice per object (the body parser
+resets the same buffer), interned a two-name diagnostic key for every tag, interned the property
+kind's Name per tag, and rebuilt each object path through one new string per outer level. Per run
+the deep copies drop 62,240 -> 32,081 and name interning 709,197 -> 242,845; the instantiated
+world is unchanged (900 raw bit rows identical).
+
+The collision cache is now an LZ4 block container (ACC1 v3, `docs/COLLISION.md`): 36,599,676 ->
+13,588,143 bytes for L1. The device reads multi-megabyte `fread`s from ux0 at 3-4 MB/s (M0's
+whole-file package read 3.06, the scene load 3.7, the v2 cache 3.9), so those 23.0 MB are the
+phase. Host CPU rises by 31 ms for the decode; at the A9's memcpy-scale LZ4 decode speed that is
+well under a second there. The loader also reads in 64 KiB pieces, the shape `PackageFile` uses
+for package bodies, which measures several times faster per byte than one huge read on this
+device (config apply reads 3.94 MB of bodies in 250 ms).
+
+Device I/O volumes per phase, measured on the host through the same package reader: load 0.59 MB,
+link 5.17 MB, config apply 3.94 MB, instantiate 24.17 MB, collision 21.08 MB (13.59 MB cache +
+7.43 MB streamed level bodies). Expected console effect: instantiate 17.1 s -> about 11 s (its
+console/host ratio is ~177x, dominated by newlib allocation), collision 10.3 s -> 3-5 s
+(22.9 MB less transfer at 3-4 MB/s minus the decode), link 4.3 s -> about 4 s. That is roughly
+34.8 s -> 23-25 s to the first tick, a host-model estimate, not a console measurement.
+
 ## Reproduction
 
     cmake -S . -B build/host-v -DCMAKE_BUILD_TYPE=Release && cmake --build build/host-v
