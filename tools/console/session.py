@@ -15,12 +15,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import struct
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 __all__ = ["Session", "SessionError", "sha256", "remote_for", "config_text",
-           "ATTENDED_WINDOW"]
+           "acc1_identity", "ATTENDED_WINDOW"]
 
 # The attended session's poll window: the owner plays for minutes and START (or
 # the 40000-tick cap) ends the run (AW18).
@@ -52,6 +53,30 @@ def remote_for(path: str, device: Dict[str, str]) -> str:
     if path.startswith("app/"):
         return device["app_root"] + "/" + path[len("app/"):]
     raise SessionError("path has no declared destination: %s" % path)
+
+
+def acc1_identity(raw: bytes):
+    """The (core revision, pack id) an ACC1 v3 header carries.
+
+    They sit at offset 144 as two length-prefixed lowercase-hex strings, ahead
+    of the ordered level names.  (CM's make-session read from 152 - eight bytes
+    into the first prefix - and recorded the *pack id* as the core revision, so
+    the collision pin never proved which core cooked the file.)
+    """
+    if raw[:4] != b"ACC1":
+        return "", ""
+    at = 144
+    out = []
+    for _ in range(2):
+        if at + 4 > len(raw):
+            return "", ""
+        n = struct.unpack_from("<I", raw, at)[0]
+        at += 4
+        if n > 128 or at + n > len(raw):
+            return "", ""
+        out.append(raw[at:at + n].decode("ascii", "replace"))
+        at += n
+    return out[0], out[1]
 
 
 @dataclass
@@ -323,13 +348,47 @@ class Session:
         raw = (pack_root / coll["path"]).read_bytes()
         if raw[:4] != b"ACC1":
             raise SessionError("the staged collision cache is not an ACC1 container")
-        import struct
         if struct.unpack_from("<I", raw, 4)[0] != coll["version"]:
             raise SessionError("the staged collision cache has the wrong version")
-        if coll["pack_id"].encode() not in raw:
-            raise SessionError("the staged collision cache is not bound to this pack id")
-        if coll["core_revision"].encode() not in raw:
-            raise SessionError("the staged collision cache was cooked with another core")
+        rev, bound = acc1_identity(raw)
+        if len(rev) != 64 or bound != p["pack_id"]:
+            raise SessionError("the staged collision cache is not bound to this "
+                               "pack id / core revision")
+        # The AMB1 body blobs carry the same two identity fields as world.acc:
+        # a stale cook (the revision moved) or an unbound draft must not reach a slot.
+        core = p.get("core_revision") or ""
+        if core and (coll.get("core_revision") != core or rev != core):
+            raise SessionError("the collision cache was cooked with another core")
+        bodies = p.get("bodies")
+        if bodies:
+            blobs = [e for e in pack_entries if e["role"] == "cache.body"]
+            if len(blobs) != bodies["count"]:
+                raise SessionError("the pack carries %d body blobs, the session pins %d"
+                                   % (len(blobs), bodies["count"]))
+            if sum(e["size"] for e in blobs) != bodies["bytes"]:
+                raise SessionError("the staged body blobs changed size")
+            stems = sorted(e["path"].rsplit("/", 1)[1][:-4] for e in blobs)
+            if stems != sorted(bodies["packages"]):
+                raise SessionError("the staged body blobs are not the pinned package set")
+            if bodies.get("core_revision") != core:
+                raise SessionError("the body blobs and the collision cache disagree on "
+                                   "the core revision")
+            startup = sorted(e["path"].rsplit("/", 1)[1][:-4] for e in pack_entries
+                             if e["role"] == "package.startup")
+            missing = sorted(set(startup) - set(stems))
+            if missing:
+                raise SessionError("the pack has no AMB1 blob for the startup "
+                                   "package(s) %s" % ", ".join(missing))
+            for e in blobs:
+                head = (pack_root / e["path"]).read_bytes()[:136]
+                if head[:4] != b"AMB1":
+                    raise SessionError("a staged body blob is not AMB1: %s" % e["path"])
+                if head[8:72].decode("ascii", "replace") != core:
+                    raise SessionError("a staged body blob was cooked with another "
+                                       "core revision: %s" % e["path"])
+                if head[72:136].decode("ascii", "replace") != p["pack_id"]:
+                    raise SessionError("a staged body blob is not bound to this pack id: "
+                                       "%s" % e["path"])
         # The extra trees.
         for tree in self.trees:
             tm = self.tree_manifest(tree)

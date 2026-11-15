@@ -125,7 +125,7 @@ def ftp_session(timeout: int = 25):
 # device primitives (unchanged semantics from att14)
 # ---------------------------------------------------------------------------
 def _assert_owned(path: str) -> None:
-    owned = {S().device["log"], S().device["marker"],
+    owned = {S().device["log"], S().device["marker"], S().device["config"],
              S().device["data_root"] + "/render-audit"}
     assert path in owned, "refusing to delete a file this driver does not own: " + path
 
@@ -192,6 +192,11 @@ class Deploy:
         self.s, self.r, self.dry_run = s, r, dry_run
         self.ops = r.setdefault("dry_run_ops", []) if dry_run else None
         self.stats = {"put": 0, "get": 0, "delete": 0}
+        # A retained install may have been changed on the device between slots
+        # (an interrupted upload, a file the operator replaced).  A whole-file
+        # difference that prepare already found is replaced, not fatal; the
+        # original backup stays the one restore --full would put back.
+        self.allow = set()
 
     def _record(self, op, **fields):
         self.stats[op] = self.stats.get(op, 0) + 1
@@ -218,13 +223,16 @@ class Deploy:
             if row:
                 restored = row.get("restored") in (True, "originally absent marker removed")
                 if actual is not None:
-                    assert actual == row["deployed_sha256"] or (
-                        restored and actual == row.get("before_sha256")), \
-                        "unexpected changed device file " + dest
+                    if dest not in self.allow:
+                        assert actual == row["deployed_sha256"] or (
+                            restored and actual == row.get("before_sha256")), \
+                            "unexpected changed device file " + dest
                     if restored and actual != row["deployed_sha256"]:
                         row["absent_now"] = False
             if actual == wanted:
                 row and row.update(deployed_sha256=wanted, restored=False)
+                row and row.update(source=str(local))
+                row and row.pop("retained", None)
                 self.r["verified"][dest] = wanted
                 save(self.r)
                 self._record("present", remote=dest, sha256=wanted)
@@ -240,6 +248,8 @@ class Deploy:
             self.r["changes"].append(row)
         row["deployed_sha256"] = wanted
         row["restored"] = False
+        row["source"] = str(local)
+        row.pop("retained", None)
         save(self.r)
         self._record("put", remote=dest, sha256=wanted, local=str(local))
         if not self.dry_run:
@@ -337,15 +347,21 @@ def bind(write: bool = True) -> dict:
 # prepare
 # ---------------------------------------------------------------------------
 def prepare(dry_run: bool = False) -> dict:
-    """Upload every pack entry plus the London and NPC trees, or resume.
+    """Upload every pack entry plus the declared trees, or resume.
 
     A resume (phase 'restored') reuses the receipt's verification map only when
     the device's pack-id marker reads back as the pinned id; the shaders, the
     London set and the NPC set are re-hashed from the device either way.  A
     mismatch trusts nothing and reads every file back.
+
+    A restore that kept the install (`install_retained`) leaves the pack id and
+    every uploaded file in place, so this path costs the marker read plus one
+    read per small file (shaders and tree files) and uploads only what differs:
+    seconds, not the quarter-hour a full re-upload needs.
     """
     s = S()
     guard(start=True)
+    started = time.time()
     r = state()
     assert r.get("phase") in (None, "", "assets-verified", "restored"), \
         "prepare refused in phase %r; finish or restore the open arm first" % r.get("phase")
@@ -367,9 +383,12 @@ def prepare(dry_run: bool = False) -> dict:
     resumed = r.get("phase") == "restored"
     r.update(phase="preparing", pack_id=m["pack_id"], pack_source=m["source"],
              assets_expected=len(entries))
+    r.pop("resume_replaced", None)
+    r.pop("resume_small_changed", None)
     save(r)
     with signal_safe(), ftp_session() as sock:
         d = Deploy(sock, r, dry_run=dry_run)
+        reads = 0
         listing: dict = {}
         r["created_dirs"] = [dest for dest in required if ensure_dir(sock, dest)]
         save(r)
@@ -379,12 +398,16 @@ def prepare(dry_run: bool = False) -> dict:
             if not dry_run:
                 try:
                     sock.execute("get", s.device["data_root"] + "/pack-id", str(probe))
+                    reads += 1
                     have = probe.read_text().strip() == p["pack_id"]
                 except Exception:
                     have = False
             else:
                 have = p["pack_id"] in prior.get(s.device["data_root"] + "/pack-id", "")
             r["resume_marker"] = "match" if have else "mismatch"
+            retained = r.get("install_retained") or {}
+            r["resume_from"] = ("install_retained" if have and retained.get("files")
+                                else "pack-id marker" if have else "nothing")
             own = {e.remote: e.sha256 for e in entries}
             if have:
                 prior.update({k: v for k, v in r.get("verified", {}).items()
@@ -393,14 +416,29 @@ def prepare(dry_run: bool = False) -> dict:
                 prior = {}
             save(r)
             small = _small_resume_set(entries)
+            replaced = []
             for e in small:
                 check = out() / "current-readback.bin"
                 if not dry_run:
                     sock.execute("get", e.remote, str(check))
-                    assert sha(check) == e.sha256, \
-                        "a retained shader/tree file changed: " + e.remote
+                    reads += 1
+                    same = sha(check) == e.sha256
                 else:
+                    same = prior.get(e.remote) == e.sha256
                     d._record("get", remote=e.remote, why="resume re-hash")
+                if not same:
+                    # The file differs from the staged one: upload it (with a
+                    # read-back) instead of refusing the resume; the receipt
+                    # records which files needed it.
+                    replaced.append({"remote": e.remote,
+                                     "staged_sha256": e.sha256})
+                    prior.pop(e.remote, None)
+                    r.get("verified", {}).pop(e.remote, None)
+                    d.allow.add(e.remote)
+            r["resume_small_changed"] = len(replaced)
+            if replaced:
+                r["resume_replaced"] = replaced
+            save(r)
         for e in entries:
             assert sha(e.local) == e.sha256, "a staged file changed: " + str(e.local)
             parent, filename = e.remote.rsplit("/", 1)
@@ -415,10 +453,15 @@ def prepare(dry_run: bool = False) -> dict:
     r["phase"] = "assets-verified"
     r["after_exit_observed"] = False
     r["assets_verified"] = len(entries)
+    r["resume_stats"] = {"puts": d.stats["put"], "gets": d.stats["get"] + reads,
+                         "reads": reads,
+                         "files": len(entries),
+                         "seconds": round(time.time() - started, 3)}
     save(r)
     print("ASSETS VERIFIED", len(entries), flush=True)
     return {"phase": r["phase"], "files": len(entries), "puts": d.stats["put"],
-            "gets": d.stats["get"]}
+            "gets": d.stats["get"] + reads, "resume": r.get("resume_from"),
+            "seconds": r["resume_stats"]["seconds"]}
 
 
 # ---------------------------------------------------------------------------
@@ -731,6 +774,14 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
     measure(parsed, row)
     _check(not row["measure_failures"],
            "measure failed after exit: " + "; ".join(row["measure_failures"]))
+    # The startup phase lines the slot wants on the record (load, link,
+    # instantiate, collision, startup): an arm that names them fails when the
+    # log lacked one, so a startup regression is never silently unmeasured.
+    want_phases = expect.get("startup_phases")
+    if want_phases:
+        have = row.get("startup_phases_ms") or {}
+        missing = [p for p in want_phases if p not in have]
+        _check(not missing, "the startup phase lines are missing: %s" % ", ".join(missing))
 
     # The scene and NPC counts every arm shares.
     if "scene_textures" in expect:
@@ -1188,25 +1239,57 @@ def record(arm: str, log=None) -> dict:
 # ---------------------------------------------------------------------------
 # restore / summary
 # ---------------------------------------------------------------------------
-def restore() -> dict:
-    """Put back every file this driver changed and that is still deployed.
+def restore(full: bool = False) -> dict:
+    """Return the slot: the marker and run.cfg, and keep the verified install.
 
-    Additive AMR assets are retained; the owned markers this driver added are
-    removed; rows restored earlier are skipped so restore may run once per
-    slot.  A slot that hit the time guard has no after-exit image, so restore is
-    allowed from a `<arm>-refused` phase without the coordinator flag."""
+    Coordinator policy (2026-11-15) for AMR's own app (AMRV00001, ux0:/data/amr;
+    never ALICELG01): a plain `restore` puts back the run.cfg and the autoexit
+    marker (removing or restoring it) with a read-back and *leaves the verified
+    install in place* - eboot, shaders, scene, caches, trees and the pack-id
+    marker.  It records that state as `install_retained` with the hashes it
+    already read back, so the next `prepare` resumes against it instead of
+    re-uploading the pack.  `restore --full` is today's full revert, for when
+    the owner wants the old install back.
+
+    Additive AMR assets are retained in full mode too; the owned markers this
+    driver added are removed; rows restored earlier are skipped so restore may
+    run once per slot.  A slot that hit the time guard has no after-exit image,
+    so restore is allowed from a `<arm>-refused` phase without the coordinator
+    flag.
+    """
     s = S()
     guard()
     r = state()
+    dev = s.device
+    if not full:
+        # The retained-install policy was granted for AMR's own app only; another
+        # app on the card (ALICELG01) would get today's full revert instead.
+        assert dev.get("app") == "AMRV00001" and dev["data_root"] == "ux0:/data/amr", \
+            ("the retained-install restore covers AMR's own app only "
+             "(AMRV00001, ux0:/data/amr); pass --full for %r"
+             % (dev.get("app"),))
     if not (str(r.get("phase", "")).endswith("-refused") and r.get("time_refusals")):
         assert r.get("after_exit_observed"), "root must inspect after-exit image first"
+    # run.cfg and the autoexit marker always go back; the render-audit marker is
+    # the driver's own and is removed.  Everything else is the install.
+    owned = {s.device["config"], s.device["marker"],
+             s.device["data_root"] + "/render-audit"}
     pending = [row for row in reversed(r["changes"])
                if row.get("restored") is not True
-               and row.get("restored") != "originally absent marker removed"]
+               and row.get("restored") != "originally absent marker removed"
+               and (full or not row.get("retained"))]
     assert pending, "nothing to restore; install an arm first"
+    kept: dict = {}
     with signal_safe(), ftp_session() as sock:
         for i, row in enumerate(pending):
             dest = row["remote"]
+            if not full and dest not in owned:
+                # Leave the verified file where it is; its hash is the one the
+                # upload read back, so no extra card read is needed here.
+                row["retained"] = True
+                kept[dest] = row.get("deployed_sha256")
+                save(r)
+                continue
             parent, filename = dest.rsplit("/", 1)
             present = filename in names(sock, parent + "/")
             check = out() / ("restore-%03d.bin" % i)
@@ -1221,18 +1304,35 @@ def restore() -> dict:
                 sock.execute("get", dest, str(check))
                 assert sha(check) == row["before_sha256"]
                 row["restored"] = True
-            elif dest in (s.device["marker"], s.device["data_root"] + "/render-audit"):
+            elif dest in owned:
                 if present:
                     remove_owned(sock, dest)
                 row["restored"] = "originally absent marker removed"
             else:
                 row["restored"] = "new additive AMR asset retained"
+            row.pop("retained", None)
             save(r)
+    if kept:
+        r["install_retained"] = {
+            "mode": "retained",
+            "pack_id": r.get("pack_id"),
+            "candidate": (r.get("installed") or {}).get("binary"),
+            "eboot_sha256": (r.get("installed") or {}).get("eboot_sha256"),
+            "files": kept,
+            "count": len(kept),
+            "note": ("the verified install stays on the device; only run.cfg and "
+                     "the autoexit marker were returned. `restore --full` puts the "
+                     "old install back."),
+        }
+    else:
+        r.pop("install_retained", None)
+    r["restore_mode"] = "full" if full else "install-retained"
     r["phase"] = "restored"
     r["after_exit_observed"] = False
     r["restored_rounds"] = r.get("restored_rounds", 0) + 1
     save(r)
-    print("RESTORED", r["restored_rounds"], flush=True)
+    print("RESTORED", r["restored_rounds"], r["restore_mode"],
+          "%d file(s) retained" % len(kept), flush=True)
     return r
 
 
@@ -1564,6 +1664,97 @@ def _log_grab(path: Path, pattern: str, group: int = 1):
     return m.group(group) if m else None
 
 
+def _acc1_revision(raw: bytes) -> str:
+    """The core revision an ACC1 v3 header carries (its identity prefix)."""
+    return sessions.acc1_identity(raw)[0]
+
+
+def cook_caches(out_dir: Path, base: Path, host: Path, packages: Path) -> dict:
+    """Cook the two caches whose identity carries the core revision.
+
+    `collision/world.acc` (ACC1 v3) and the AMB1 body blobs (`<pack>.amb`) are
+    both refused by the candidate when they were cooked for another revision,
+    and the app then takes the slow path (the collision builder, the package
+    file) instead of failing loudly.  att16 failed on exactly this: CK moved
+    src/core, make-session did not re-cook, and every run logged `path build
+    fallback`.  The candidate's own host tools cook here, so the drafts carry
+    the revision the eboot was built with; they are unbound drafts and
+    tools/amr_stage_pack.py stamps the staged content id, as att15 did by hand.
+    """
+    logs = out_dir / "build"
+    cook = out_dir / "cook"
+    cook.mkdir(parents=True, exist_ok=True)
+    draft = cook / "draft.acc"
+    bodies = cook / "body-cache"
+    for tool in ("amr_world", "amr_body_cook"):
+        if not (host / tool).exists():
+            raise SystemExit("the candidate host build has no %s: %s (build it first)"
+                             % (tool, host / tool))
+    env = host_env(base)
+    _step([host / "amr_world", packages, "--ticks", "0", "--start", "checkpoint",
+           "--cook-collision", draft], logs / "collision-cook.log", env)
+    raw = draft.read_bytes()
+    revision = _acc1_revision(raw)
+    version = struct.unpack_from("<I", raw, 4)[0] if raw[:4] == b"ACC1" else 0
+    if version != 3 or not revision:
+        raise SystemExit("the collision cook is not an ACC1 v3 draft: %s (v%d, "
+                         "revision %r)" % (draft, version, revision))
+    _step([host / "amr_body_cook", "--packages", packages, "--out", bodies],
+          logs / "body-cook.log", env)
+    cooked = sorted(p.name for p in bodies.glob("*.amb"))
+    if not cooked:
+        raise SystemExit("the body cook wrote nothing under %s" % bodies)
+    for name in cooked:
+        head = (bodies / name).read_bytes()[:136]
+        if head[:4] != b"AMB1" or head[8:72].decode("ascii", "replace") != revision:
+            raise SystemExit("the body draft %s was cooked for another core revision"
+                             % name)
+    summary = _log_grab(logs / "body-cook.log", r"(cooked [^\n]*)") or ""
+    print("cooked caches: ACC1 v3 revision %s (%d B), %d AMB1 draft(s)"
+          % (revision[:12], len(raw), len(cooked)), flush=True)
+    return {"collision": draft, "bodies": bodies, "core_revision": revision,
+            "collision_bytes": len(raw), "blobs": len(cooked),
+            "body_summary": summary}
+
+
+def check_staged_caches(out_dir: Path, host: Path, base: Path) -> dict:
+    """Run the candidate's own game path against the staged pack.
+
+    The staged tree is a device data root (`<pack>/data/amr` with `pack-id`,
+    `collision/world.acc` and `packages/*.upk` + `*.amb`), so the host reads it
+    exactly as the device does: the collision cache must log `path cooked` and
+    the loader must log the AMB1 path line with every startup package using its
+    blob and no fallback.  This is the offline half of att16's lesson; the arm
+    assertions still re-check the same two lines on the device.
+    """
+    log = out_dir / "build/cache-check.log"
+    packages = out_dir / "pack/data/amr/packages"
+    _step([host / "amr_world", packages, "--ticks", "0"], log, host_env(base))
+    text = log.read_text(errors="replace")
+    cooked = re.search(r"; path cooked (\S+)", text)
+    blob = re.search(r"body blob: (\d+)/(\d+) packages use AMB1 \(pack id ([0-9a-f]{8}), "
+                     r"core revision ([0-9a-f]{8})\)(.*)", text)
+    if not cooked:
+        raise SystemExit("the candidate did not accept the staged collision cache "
+                         "(%s); att16 failed exactly here" % log)
+    if not blob:
+        raise SystemExit("the staged pack has no AMB1 path line (%s)" % log)
+    used, total = int(blob.group(1)), int(blob.group(2))
+    if used != total or "no fallbacks" not in blob.group(5):
+        raise SystemExit("not every startup package used its AMB1 blob: %s"
+                         % blob.group(0))
+    if total < 9:
+        raise SystemExit("the staged check loaded %d packages, the startup set is 9"
+                         % total)
+    revision = _acc1_revision((out_dir / "pack/data/amr/collision/world.acc").read_bytes())
+    out = {"collision": cooked.group(1), "body_blob": blob.group(0),
+            "blob_used": used, "blob_packages": total,
+            "core_revision": revision, "log": str(log)}
+    print("staged caches accepted: path cooked, body blob %d/%d, revision %s"
+          % (used, total, revision[:12]), flush=True)
+    return out
+
+
 def write_result(out_dir: Path, worktree: Path, rev: str, base: Path,
                  repo: Path) -> dict:
     """The archive record the session pins and the installs read.
@@ -1659,7 +1850,10 @@ def operator_sequence(session_rel: str, arms) -> list:
         else:
             out.append("root inspects %s-after-exit.png and %s"
                        % (arm, "attended-pad.txt"))
-    out += ["set receipt.json after_exit_observed = true",
+    out += ["# restore keeps the verified install for the next slot and returns "
+            "run.cfg and autoexit; `restore --full` puts the old install back. "
+            "The startup phase lines are in receipt.json startup_phases_ms",
+            "set receipt.json after_exit_observed = true",
             run + " restore",
             run + " summary"]
     return out
@@ -1689,9 +1883,18 @@ def write_ready(out_dir: Path, session_path: Path, data: dict, checks: dict,
         "amr_run": info.get("amr_run"),
         "bit_frames": info.get("bit_frames"),
         "host_bit_identity": info.get("host_bit_identity"),
+        "cache_identity": info.get("cache_identity"),
         "console_tests": checks.get("console_tests"),
         "bind": checks.get("bind"),
     }
+    cache = info.get("cache_identity") or {}
+    identity = info.get("host_bit_identity") or {}
+    # The 900-row dump is the arm's in-slot reference; a reference log is extra
+    # evidence when one is given (a candidate that moved movement, like CO's
+    # door-jamb slide, has no earlier row set to match and says so here).
+    bit_ok = info.get("bit_frames") == 900
+    if identity.get("against"):
+        bit_ok = bit_ok and identity.get("identical", False)
     ready = bool(
         info.get("eboot_sha256") and info.get("unit_failures") == "0"
         and info.get("ctest_passed") == str(len(info.get("ctest_targets") or []))
@@ -1699,7 +1902,9 @@ def write_ready(out_dir: Path, session_path: Path, data: dict, checks: dict,
         and str(info.get("amr_run") or "").startswith("two runs identical")
         and checks.get("console_tests", {}).get("failed") == 0
         and checks.get("bind")
-        and (info.get("host_bit_identity") or {}).get("identical", False))
+        and bit_ok
+        and cache.get("collision")
+        and cache.get("blob_used") == cache.get("blob_packages") > 0)
     # About four minutes of prepare, two and a half per paced arm, the attended
     # session's own 900 s window and one restore.
     slot_seconds = 300 + sum(int(a.get("slot_reserve", 0))
@@ -1734,6 +1939,12 @@ def write_ready(out_dir: Path, session_path: Path, data: dict, checks: dict,
         "one_slot": {
             "sequence": operator_sequence(rel_session,
                                           [a["name"] for a in data.get("arms", [])]),
+            "restore_policy": ("restore returns run.cfg and the autoexit marker with a "
+                               "read-back and keeps the verified install (eboot, "
+                               "shaders, scene, caches, trees, pack-id); it records "
+                               "`install_retained` with the hashes, so the next "
+                               "prepare resumes in seconds. `restore --full` is the "
+                               "old full revert."),
             "time_guard_seconds": data.get("time_guard"),
             "time_guard": ("run() refuses to launch when fewer than %s s remain "
                            "before slot.json deadline_epoch, records the refusal "
@@ -1745,13 +1956,18 @@ def write_ready(out_dir: Path, session_path: Path, data: dict, checks: dict,
         },
         "unverified": [
             "the three stills, their landed frames and the after-exit images",
-            "whether the scene level chains remove the remaining black furniture "
-            "on the device: fixed and nomips A/B the same slot",
+            "that the device accepts the two staged caches the host already "
+            "accepted (arms assert `path cooked` and the `body blob n/n` line)",
             "the attended session and the owner's pad transcript",
             "device-side split waits and notification latencies (-1 means "
             "unavailable)",
         ],
     }
+    if not identity.get("against"):
+        doc["unverified"].append(
+            "the 900 bit rows as a new reference: no earlier device log shares this "
+            "candidate's movement, so the slot compares the device against "
+            "build/bit-run.log (the arm's own host dump)")
     path = out_dir / "READY.json"
     path.write_text(json.dumps(doc, indent=1) + "\n")
     print("wrote", path, "ready=%s" % ready, flush=True)
@@ -1777,7 +1993,10 @@ def make_session(args) -> Path:
     data = json.loads(template.read_text()) if template else {}
     rev = None
     worktree = None
+    host = None
+    cooks = None
     scene_path = None
+    assets_root = Path(args.assets_root).resolve() if args.assets_root else base / "amr-data"
     if args.candidate:
         rev = _git(repo, "rev-parse", args.candidate)
         worktree = Path(args.worktree).resolve() if args.worktree else \
@@ -1796,6 +2015,12 @@ def make_session(args) -> Path:
         else:
             vita = build_candidate(worktree, out_dir, base, args.jobs)
         _copy_vita_archive(vita, out_dir)
+        host = Path(args.host_build).resolve() if args.host_build else \
+            worktree / "build/session-host"
+        if not args.no_cook:
+            # Both caches carry the core revision in their identity; a candidate
+            # that moved src/core must re-cook them with its own tools.
+            cooks = cook_caches(out_dir, base, host, assets_root / "packages")
     else:
         # No candidate: the caller already built the archive (the tests).
         if not args.archive:
@@ -1810,6 +2035,7 @@ def make_session(args) -> Path:
         # The staging tool imports its sibling module; the session directory is
         # self-contained, so the module travels with it.
         for sibling in (tool.parent / "collision_cook_format.py",
+                        tool.parent / "body_blob_format.py",
                         tool.parent / "amr_unpack.py"):
             if sibling.exists():
                 shutil.copyfile(sibling, out_dir / sibling.name)
@@ -1820,11 +2046,10 @@ def make_session(args) -> Path:
             if not scene_path:
                 raise SystemExit("--candidate needs --scene (or a scene in the "
                                  "template) so the pack is not staged from a guess")
-            collision = args.collision or (data.get("collision") or {}).get("draft")
+            collision = args.collision or (cooks or {}).get("collision") or \
+                (data.get("collision") or {}).get("draft")
             cmd += ["stage", "--out", str(out_dir / args.pack_root),
-                    "--assets-root", str(Path(args.assets_root).resolve()
-                                         if args.assets_root
-                                         else base / "amr-data"),
+                    "--assets-root", str(assets_root),
                     "--scene", str(scene_path),
                     "--textures-dir", str(base / "amr-data/vita-textures"),
                     "--shaders-dir", str(worktree / "shaders"),
@@ -1837,6 +2062,15 @@ def make_session(args) -> Path:
                     raise SystemExit("the collision draft is missing: %s"
                                      % collision_path)
                 cmd += ["--collision", str(collision_path)]
+            bodies = args.bodies_dir or (cooks or {}).get("bodies")
+            if bodies:
+                bodies_path = Path(bodies)
+                if not bodies_path.is_absolute():
+                    bodies_path = base / bodies_path
+                if not bodies_path.is_dir():
+                    raise SystemExit("the AMB1 draft directory is missing: %s"
+                                     % bodies_path)
+                cmd += ["--bodies-dir", str(bodies_path)]
         print("+ " + " ".join(cmd), flush=True)
         subprocess.run(cmd, check=True)
     if args.stage_trees:
@@ -1844,6 +2078,12 @@ def make_session(args) -> Path:
             stage_tree(out_dir, base, name.strip(), rev or "unstated", worktree)
     if rev:
         info = write_result(out_dir, worktree, rev, base, repo)
+        if cooks and (out_dir / "pack/data/amr/packages").is_dir():
+            # att16's lesson, offline: the candidate must accept the staged
+            # caches itself before a slot opens.
+            info["cache_identity"] = check_staged_caches(out_dir, host, base)
+            (out_dir / "build/result.json").write_text(
+                json.dumps(info, indent=1) + "\n")
         if args.bit_ref:
             ref = Path(args.bit_ref)
             if not ref.is_absolute():
@@ -1881,13 +2121,24 @@ def make_session(args) -> Path:
     raw = (pack_root / coll["path"]).read_bytes()
     core = None
     if raw[:4] == b"ACC1":
-        key = struct.unpack_from("<I", raw, 16)[0]
-        ident = raw[152:152 + key]
-        core = next((t.decode() for t in re.findall(rb"[0-9a-f]{64}", ident)), None)
+        core, bound = sessions.acc1_identity(raw)
+        if bound != manifest["pack_id"]:
+            raise SystemExit("the staged collision cache is bound to %r, not the "
+                             "staged pack id" % bound)
     shaders = {e["path"]: {"sha256": e["sha256"], "bytes": e["size"]}
                for e in entries if e["role"] == "shader.app"}
     atlas = by_role.get("scene.texture", [None])[0]
     probes = by_role.get("scene.probes", [None])[0]
+    blobs = by_role.get("cache.body", [])
+    bodies = None
+    if blobs:
+        # One AMB1 draft per staged package, bound to this pack id and cooked
+        # for this core revision; a missing or stale one never reaches a slot.
+        bodies = {"count": len(blobs),
+                  "bytes": sum(e["size"] for e in blobs),
+                  "core_revision": core or "",
+                  "packages": sorted(e["path"].rsplit("/", 1)[1][:-4]
+                                     for e in blobs)}
     trees = []
     for spec in args.tree or []:
         # --tree name=root[:manifest.json]; the manifest defaults to
@@ -1932,6 +2183,7 @@ def make_session(args) -> Path:
         "pack": {"root": args.pack_root, "manifest": "manifest.json",
                  "revision": manifest["source"]["revision"],
                  "pack_id": manifest["pack_id"], "verified": len(entries),
+                 "core_revision": core or "",
                  "scene": {"sha256": scene["sha256"], "bytes": scene["size"]},
                  "shaders": shaders, "shader_entries": len(shaders),
                  "pack_id_file": {"path": pid["path"], "sha256": pid["sha256"]},
@@ -1943,6 +2195,8 @@ def make_session(args) -> Path:
                                if raw[:4] == b"ACC1" else 0}},
         "trees": trees,
     })
+    if bodies:
+        data["pack"]["bodies"] = bodies
     if atlas:
         data["pack"]["atlas"] = {"path": atlas["path"], "sha256": atlas["sha256"],
                                  "bytes": atlas["size"]}
@@ -2048,12 +2302,20 @@ def main(argv=None) -> int:
         p.add_argument("--no-build", action="store_true",
                        help="reuse an existing Vita build instead of building")
         p.add_argument("--vita-build", help="the Vita build directory (--no-build)")
+        p.add_argument("--host-build",
+                       help="the candidate host build the cooks run (default "
+                            "<worktree>/build/session-host)")
+        p.add_argument("--no-cook", action="store_true",
+                       help="stage a given --collision/--bodies-dir instead of "
+                            "re-cooking the revision-bound caches")
         p.add_argument("--jobs", type=int, default=8)
         p.add_argument("--archive", help="a pre-built archive (without --candidate)")
         p.add_argument("--assets-root", help="default: <base>/amr-data")
         p.add_argument("--scene", help="the scene to stage (after --candidate)")
         p.add_argument("--collision",
-                       help="the ACC1 draft the tool re-binds to this pack id")
+                       help="an ACC1 v3 draft to re-bind instead of cooking one")
+        p.add_argument("--bodies-dir",
+                       help="AMB1 drafts to re-bind instead of cooking them")
         p.add_argument("--pack-root", default="pack")
         p.add_argument("--tree", action="append")
         p.add_argument("--stage-pack", action="store_true")
@@ -2099,7 +2361,7 @@ def main(argv=None) -> int:
     elif action == "capture":
         capture(rest[0])
     elif action == "restore":
-        restore()
+        restore(full="--full" in rest)
     elif action == "summary":
         summary()
     elif action == "plan":

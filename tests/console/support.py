@@ -55,21 +55,24 @@ def set_id(entries) -> str:
 
 
 def acc1(blocks=6, version=3, revision=CORE_REVISION, pack_id="p" * 64) -> bytes:
-    ident = revision.encode() + pack_id.encode()
-    key = 8 + len(ident)
-    total = 144 + key + blocks * 12 + blocks
+    """An ACC1 v3 header as the cook writes it: the identity at 144 is two
+    length-prefixed strings (core revision, then content id), then the ordered
+    level names; six block descriptors follow."""
+    rev = revision.encode()
+    pid = pack_id.encode()
+    ident = (struct.pack("<I", len(rev)) + rev + struct.pack("<I", len(pid)) + pid)
+    total = 144 + len(ident) + blocks * 12 + blocks
     raw = bytearray(total)
     raw[:4] = b"ACC1"
     struct.pack_into("<I", raw, 4, version)
     struct.pack_into("<I", raw, 8, 144)
     struct.pack_into("<I", raw, 12, total)
-    struct.pack_into("<I", raw, 16, key)
+    struct.pack_into("<I", raw, 16, len(ident))
     struct.pack_into("<I", raw, 136, len(ident))
     struct.pack_into("<I", raw, 140, blocks)
-    struct.pack_into("<I", raw, 144, 0)
-    raw[152:152 + len(ident)] = ident
+    raw[144:144 + len(ident)] = ident
     for i in range(blocks):
-        struct.pack_into("<3I", raw, 144 + key + i * 12, 1, 1, 0)
+        struct.pack_into("<3I", raw, 144 + len(ident) + i * 12, 1, 1, 0)
     return bytes(raw)
 
 

@@ -24,6 +24,7 @@ import session as sessions  # noqa: E402
 import support  # noqa: E402
 
 TEMPLATE = REPO / "tools" / "console" / "sessions" / "att16.json"
+TEMPLATE_17 = REPO / "tools" / "console" / "sessions" / "att17.json"
 
 
 class MakeSessionTemplateTest(unittest.TestCase):
@@ -172,6 +173,271 @@ def vsk(texture: bytes) -> bytes:
     return bytes(data)
 
 
+REVISION = "9f" * 32
+PACK_ID = "a" * 64
+
+
+def fake_host(root: Path, mode: str = "good") -> Path:
+    """A stand-in for the candidate's host build: `amr_world` and the body cook.
+
+    `mode` picks what the game path prints: `good` accepts both caches,
+    `fallback` builds the collision world, `blob-miss` reads one package from
+    its file."""
+    host = Path(root) / "host"
+    host.mkdir(parents=True, exist_ok=True)
+    head = '''#!__PY__
+import struct, sys
+REV = "__REV__"
+PACK = "__PACK__"
+argv = sys.argv[1:]
+if "--cook-collision" in argv:
+    dest = argv[argv.index("--cook-collision") + 1]
+    rev = REV.encode()
+    pid = PACK.encode()
+    ident = struct.pack("<I", len(rev)) + rev + struct.pack("<I", len(pid)) + pid
+    blocks = 6
+    total = 144 + len(ident) + blocks * 12 + blocks
+    raw = bytearray(total)
+    raw[:4] = b"ACC1"
+    struct.pack_into("<I", raw, 4, 3)
+    struct.pack_into("<I", raw, 8, 144)
+    struct.pack_into("<I", raw, 12, total)
+    struct.pack_into("<I", raw, 16, len(ident))
+    struct.pack_into("<I", raw, 136, len(ident))
+    struct.pack_into("<I", raw, 140, blocks)
+    raw[144:144 + len(ident)] = ident
+    for i in range(blocks):
+        struct.pack_into("<3I", raw, 144 + len(ident) + i * 12, 1, 1, 0)
+    open(dest, "wb").write(raw)
+    print("collision: 1 triangles, 1 BVH nodes, 0.00 MB; path build fallback (cook)")
+    sys.exit(0)
+packages = argv[0]
+'''
+    modes = {
+        "good": '''
+print("collision: 1 triangles, 1 BVH nodes, 0.00 MB; path cooked "
+      + packages + "/../collision/world.acc")
+print("body blob: 9/9 packages use AMB1 (pack id aaaaaaaa, core revision "
+      + REV[:8] + "), no fallbacks")
+''',
+        "fallback": '''
+print("collision: 1 triangles, 1 BVH nodes, 0.00 MB; path build fallback "
+      "(cache absent)")
+print("body blob: 9/9 packages use AMB1 (pack id aaaaaaaa, core revision "
+      + REV[:8] + "), no fallbacks")
+''',
+        "blob-miss": '''
+print("collision: 1 triangles, 1 BVH nodes, 0.00 MB; path cooked "
+      + packages + "/../collision/world.acc")
+print("body blob: 8/9 packages use AMB1 (pack id aaaaaaaa, core revision "
+      + REV[:8] + "), package file for Engine(absent)")
+''',
+    }
+    world = (head + modes[mode]).replace("__PY__", sys.executable) \
+        .replace("__REV__", REVISION).replace("__PACK__", PACK_ID)
+    (host / "amr_world").write_text(world)
+    cook = '''#!__PY__
+import os, struct, sys
+REV = "__REV__"
+PACK = "__PACK__"
+argv = sys.argv[1:]
+out = argv[argv.index("--out") + 1]
+os.makedirs(out, exist_ok=True)
+ident = (REV + PACK).encode()
+for name in ("Core", "Engine", "AliceGame"):
+    raw = bytearray(144 + 8 + len(ident))
+    raw[:4] = b"AMB1"
+    struct.pack_into("<I", raw, 4, 2)
+    raw[8:72] = REV.encode()
+    raw[72:136] = PACK.encode()
+    open(out + "/" + name + ".amb", "wb").write(raw)
+print("cooked 3 package(s), 0 failed: 1 exports (1 field bodies, 0 prefixes), "
+      "1.00 MB raw -> 1.00 MB stored (100.0%), written")
+'''.replace("__PY__", sys.executable).replace("__REV__", REVISION) \
+        .replace("__PACK__", PACK_ID)
+    (host / "amr_body_cook").write_text(cook)
+    for name in ("amr_world", "amr_body_cook"):
+        (host / name).chmod(0o755)
+    return host
+
+
+class CacheCookTest(unittest.TestCase):
+    """The two caches whose identity includes the core revision (att16's miss)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="amr-cache-cook."))
+        self.base = self.root
+        self.out = self.root / "session"
+        self.out.mkdir()
+        self.packages = self.root / "amr-data" / "packages"
+        self.packages.mkdir(parents=True)
+        for name in ("Core", "Engine", "AliceGame"):
+            (self.packages / (name + ".upk")).write_bytes(b"upk-" + name.encode())
+
+    def test_the_cook_writes_a_v3_draft_and_revision_bound_blobs(self):
+        host = fake_host(self.root)
+        cooks = driver.cook_caches(self.out, self.base, host, self.packages)
+        self.assertEqual(cooks["core_revision"], REVISION)
+        self.assertEqual(cooks["blobs"], 3)
+        raw = (self.out / "cook/draft.acc").read_bytes()
+        self.assertEqual(raw[:4], b"ACC1")
+        self.assertEqual(struct.unpack_from("<I", raw, 4)[0], 3)
+        self.assertIn(REVISION.encode(), raw)
+        for name in ("Core", "Engine", "AliceGame"):
+            head = (self.out / "cook/body-cache" / (name + ".amb")).read_bytes()[:136]
+            self.assertEqual(head[:4], b"AMB1")
+            self.assertEqual(head[8:72].decode(), REVISION)
+        self.assertTrue((self.out / "build/collision-cook.log").exists())
+        self.assertTrue((self.out / "build/body-cook.log").exists())
+
+    def test_the_staged_check_accepts_a_cooked_pack(self):
+        host = fake_host(self.root, "good")
+        (self.out / "pack/data/amr/collision").mkdir(parents=True)
+        (self.out / "pack/data/amr/packages").mkdir(parents=True)
+        (self.out / "pack/data/amr/collision/world.acc").write_bytes(
+            support.acc1(version=3, revision=REVISION, pack_id=PACK_ID))
+        result = driver.check_staged_caches(self.out, host, self.base)
+        self.assertTrue(result["collision"].endswith("collision/world.acc"))
+        self.assertEqual((result["blob_used"], result["blob_packages"]), (9, 9))
+        self.assertEqual(result["core_revision"], REVISION)
+
+    def test_the_staged_check_refuses_the_builder_path(self):
+        host = fake_host(self.root, "fallback")
+        (self.out / "pack/data/amr/collision").mkdir(parents=True)
+        (self.out / "pack/data/amr/packages").mkdir(parents=True)
+        (self.out / "pack/data/amr/collision/world.acc").write_bytes(
+            support.acc1(version=3, revision=REVISION, pack_id=PACK_ID))
+        with self.assertRaises(SystemExit) as caught:
+            driver.check_staged_caches(self.out, host, self.base)
+        self.assertIn("collision cache", str(caught.exception))
+
+    def test_the_staged_check_refuses_a_package_file_fallback(self):
+        host = fake_host(self.root, "blob-miss")
+        (self.out / "pack/data/amr/collision").mkdir(parents=True)
+        (self.out / "pack/data/amr/packages").mkdir(parents=True)
+        (self.out / "pack/data/amr/collision/world.acc").write_bytes(
+            support.acc1(version=3, revision=REVISION, pack_id=PACK_ID))
+        with self.assertRaises(SystemExit) as caught:
+            driver.check_staged_caches(self.out, host, self.base)
+        self.assertIn("AMB1", str(caught.exception))
+
+    def test_a_blob_cooked_for_another_revision_is_refused(self):
+        host = fake_host(self.root)
+        # A body cook that stamps a different revision: the pin would catch it
+        # at bind, but make-session refuses it before the pack is staged.
+        script = (host / "amr_body_cook").read_text().replace(REVISION, "11" * 32)
+        (host / "amr_body_cook").write_text(script)
+        with self.assertRaises(SystemExit) as caught:
+            driver.cook_caches(self.out, self.base, host, self.packages)
+        self.assertIn("core revision", str(caught.exception))
+
+
+class BodyPinTest(unittest.TestCase):
+    """The AMB1 pins: identity, the startup coverage, and a stale cook."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="amr-body-pin."))
+        self.tree = support.Tree(self.root)
+
+    def session(self, blobs=(("Core", "ab" * 32),), startup=("Core",),
+                pin_revision=None):
+        pack = self.tree.pack
+        manifest = json.loads((pack / "manifest.json").read_text())
+        for name, revision in blobs:
+            rel = "data/amr/packages/" + name + ".amb"
+            ident = (revision + self.tree.pack_id).encode()
+            data = bytearray(152 + len(ident))
+            data[:4] = b"AMB1"
+            data[8:72] = revision.encode()
+            data[72:136] = self.tree.pack_id.encode()
+            rec = support.write_file(pack / rel, bytes(data))
+            rec.update({"path": rel, "role": "cache.body", "required": False,
+                        "diagnostic": False, "generated": True,
+                        "source": "cook"})
+            manifest["entries"].append(rec)
+        for name in startup:
+            rel = "data/amr/packages/" + name + ".upk"
+            rec = support.write_file(pack / rel, b"upk-" + name.encode())
+            rec.update({"path": rel, "role": "package.startup", "required": True,
+                        "diagnostic": False, "generated": False, "source": "game"})
+            manifest["entries"].append(rec)
+        (pack / "manifest.json").write_text(json.dumps(manifest))
+        data = json.loads(json.dumps(self.tree.session.data))
+        data["pack"]["verified"] = len(
+            [e for e in manifest["entries"] if e["role"] != "config.run"])
+        data["pack"]["bodies"] = {
+            "count": len(blobs),
+            "bytes": sum((pack / "data/amr/packages" / (n + ".amb")).stat().st_size
+                         for n, _ in blobs),
+            "core_revision": pin_revision if pin_revision is not None else
+            (blobs[0][1] if blobs else ""),
+            "packages": sorted(n for n, _ in blobs),
+        }
+        data["pack"]["core_revision"] = support.CORE_REVISION
+        s = sessions.Session(sessions.normalise(data), self.tree.out / "session.json")
+        data["expected_files"] = len(s.entries())
+        return sessions.Session(sessions.normalise(data), self.tree.out / "session.json")
+
+    def test_a_bound_blob_set_verifies(self):
+        s = self.session(blobs=[("Core", support.CORE_REVISION)])
+        s.data["pack"]["core_revision"] = support.CORE_REVISION
+        summary = s.verify()
+        self.assertEqual(summary["files"], len(s.entries()))
+
+    def test_a_blob_from_another_revision_is_refused(self):
+        s = self.session(blobs=[("Core", "11" * 32)],
+                         pin_revision="11" * 32)
+        # The two caches must agree on the core revision.
+        with self.assertRaises(sessions.SessionError) as caught:
+            s.verify()
+        self.assertIn("core revision", str(caught.exception))
+
+    def test_a_startup_package_without_a_blob_is_refused(self):
+        s = self.session(blobs=[("Core", support.CORE_REVISION)],
+                         startup=("Core", "Engine"),
+                         pin_revision=support.CORE_REVISION)
+        with self.assertRaises(sessions.SessionError) as caught:
+            s.verify()
+        self.assertIn("Engine", str(caught.exception))
+
+
+class MakeSessionAtt17Test(unittest.TestCase):
+    """The att17 template: one measured arm plus the attended session, and no
+    prebuilt collision draft (make-session cooks both caches)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="amr-att17-session."))
+        self.tree = support.Tree(self.root)
+        self.out = self.tree.out
+
+    def make(self):
+        return driver.main([
+            "make-session", "--base", str(self.root), "--out", str(self.out),
+            "--session-name", "att17", "--archive", str(self.out / "build"),
+            "--tree", "london=london:london-manifest.json",
+            "--tree", "npc=npc:npc-manifest.json",
+            "--template", str(TEMPLATE_17)])
+
+    def test_the_two_arms_and_the_startup_phases_are_pinned(self):
+        self.make()
+        data = json.loads((self.out / "att17.json").read_text())
+        self.assertEqual([a["name"] for a in data["arms"]], ["fixed", "attended"])
+        self.assertEqual(data["expect"]["startup_phases"],
+                         ["load", "link", "instantiate", "collision", "startup"])
+        self.assertTrue(data["expect"]["require_scene_mips"])
+        # The template carries no draft: the caches come from the candidate.
+        self.assertNotIn("collision", {k for k in data if k != "pack"})
+        self.assertNotIn("draft", json.dumps(data["pack"]["collision"]))
+        self.assertEqual(data["pack"]["pack_id"], self.tree.pack_id)
+        ready = json.loads((self.out / "READY.json").read_text())
+        sequence = ready["one_slot"]["sequence"]
+        self.assertIn("install fixed", " ".join(sequence))
+        self.assertIn("install attended", " ".join(sequence))
+        self.assertNotIn("nomips", " ".join(sequence))
+        self.assertIn("restore --full", " ".join(sequence))
+        self.assertIn("restore_policy", ready["one_slot"])
+
+
 class MakeSessionTest(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="amr-make-session."))
@@ -207,14 +473,27 @@ class MakeSessionTest(unittest.TestCase):
 
     def test_stage_pack_copies_and_runs_the_tool(self):
         out = self.tree.out
+        tools = self.root / "tools"
+        tools.mkdir()
+        stub = tools / "stage-stub.py"
+        stub.write_text(self.stub.read_text())
+        for name in ("collision_cook_format.py", "body_blob_format.py",
+                     "amr_unpack.py"):
+            (tools / name).write_text("# sibling module %s\n" % name)
         driver.main([
             "make-session", "--base", str(self.root), "--out", str(out),
             "--session-name", "staged", "--archive", str(out / "build"),
-            "--stage-pack", "--stage-tool", str(self.stub),
+            "--stage-pack", "--stage-tool", str(stub),
             "--tree", "london=london:london-manifest.json",
         ])
         self.assertTrue((out / "stage-pack.py").exists())
-        self.assertEqual((out / "stage-pack.py").read_text(), self.stub.read_text())
+        self.assertEqual((out / "stage-pack.py").read_text(), stub.read_text())
+        # The staging tool imports its siblings (the ACC1 and AMB1 formats); the
+        # session directory is self-contained, so they travel with it.
+        for name in ("collision_cook_format.py", "body_blob_format.py",
+                     "amr_unpack.py"):
+            self.assertEqual((out / name).read_text(),
+                             "# sibling module %s\n" % name)
         data = json.loads((out / "staged.json").read_text())
         self.assertEqual(data["pack"]["pack_id"], self.tree.pack_id)
         # The archive's three records were copied, and nothing else.

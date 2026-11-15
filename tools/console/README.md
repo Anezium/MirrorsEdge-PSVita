@@ -5,7 +5,8 @@ The AW slots between att9 and att15 each copied the previous session's
 on N of M row-frames` on the NPC skin line at att9, `submit_to_vertex_done` in
 the GPU window lines at att11) and the coordinator had to patch it mid-slot.
 This directory replaces the copies: the driver is shared, and a new slot is a
-new JSON file. `sessions/att16.json` is the first slot written that way.
+new JSON file. `sessions/att16.json` was the first slot written that way and
+`sessions/att17.json` is the current one.
 
 | File | What it is |
 | --- | --- |
@@ -14,6 +15,7 @@ new JSON file. `sessions/att16.json` is the first slot written that way.
 | `logparse.py` | one tolerant parser for `ux0:data:amr/amr.log` |
 | `sessions/att14.json` | att14's six-arm session (plus the attended session) as data |
 | `sessions/att16.json` | the att16 slot template: `fixed`, `nomips`, `attended` |
+| `sessions/att17.json` | the att17 slot template: `fixed`, `attended`; no draft pinned (make-session cooks) |
 
 Host-side only: nothing here opens a session unless a command is run against a
 session whose `device` block names a console.
@@ -75,7 +77,7 @@ python3 tools/console/driver.py <session.json> install <arm>
 python3 tools/console/driver.py <session.json> run <arm>
 python3 tools/console/driver.py <session.json> record <arm> [log]
 python3 tools/console/driver.py <session.json> capture <label>
-python3 tools/console/driver.py <session.json> restore
+python3 tools/console/driver.py <session.json> restore [--full]
 python3 tools/console/driver.py <session.json> summary
 python3 tools/console/driver.py <session.json> plan [--dry-run]
 ```
@@ -89,7 +91,8 @@ walks prepare against the injected session factory with transfers recorded.
 
 Everything below runs from the main checkout and uses only this directory. The
 session file is the one `make-session` wrote; `<session>` stands for
-`amr-data/console-att16-d505ea1/att16.json`.
+`amr-data/console-att17-d740a26/att17.json` (att16's `nomips` A/B arm was the
+same slot shape with one extra paced arm).
 
 ```
 # 0. the coordinator grants the slot (owner AMR, alice_return_verified, deadline)
@@ -97,14 +100,12 @@ python3 tools/console/driver.py <session> bind          # pins -> run.cfg + bind
 python3 tools/console/driver.py <session> plan          # what prepare will upload, no device
 python3 tools/console/driver.py <session> prepare       # pack + trees, every hash read back
 
-# 1. the measured arm, then the mip A/B on the same paced arm
+# 1. the measured arm
 python3 tools/console/driver.py <session> install fixed
 python3 tools/console/driver.py <session> run fixed
 #    root: fixed-s1/s2/s3.png (frames in receipt.json, same F<n> on each overlay)
-#          and fixed-after-exit.png
-python3 tools/console/driver.py <session> install nomips
-python3 tools/console/driver.py <session> run nomips
-#    root: nomips-s1/s2/s3.png beside fixed's at the same witness frames
+#          and fixed-after-exit.png; receipt.json fixed startup_phases_ms has the
+#          load / link / instantiate / collision / startup lines
 
 # 2. the owner's attended session (post / 0.85)
 python3 tools/console/driver.py <session> install attended
@@ -116,6 +117,15 @@ python3 tools/console/driver.py <session> run attended
 python3 tools/console/driver.py <session> restore
 python3 tools/console/driver.py <session> summary
 ```
+
+`restore` follows the coordinator policy for AMR's own app (AMRV00001,
+`ux0:/data/amr`): it returns `run.cfg` and the autoexit marker (removing or
+restoring it) with a read-back and **keeps the verified install** - eboot,
+shaders, scene, caches, trees and the pack-id marker. It records that state as
+`install_retained` with the hashes, so the next `prepare` reads the pack-id
+marker plus one read per small file and uploads only what differs: seconds, not
+the quarter-hour att16 spent re-uploading the pack. `restore --full` is the old
+full revert, for when the owner wants the previous install back.
 
 A paced arm that failed a measurement but exited normally does not block the
 next install; `record <arm>` re-applies the same checks to a fetched log when a
@@ -139,20 +149,33 @@ It does the work the AW tasks did by hand: a private detached worktree at the
 candidate sha, the host build with its unit tests, CTest, the 900-tick world,
 the two-run determinism check and the 900-row bit dump, the Vita build
 (`eboot.bin`, `amr_vita.velf`, the vpk), the pack tool run against that
-worktree's shaders and the pinned scene and collision draft, the four trees,
+worktree's shaders and the pinned scene, the two caches and the four trees,
 then the session JSON with every pin derived from what was staged, the arm
 configs and `bindings.json`, the offline tests of this directory, and
 `READY.json` (what is staged, what was checked, the slot to run). Logs and the
 archive land in `<out>/build`; `--reuse-pack` keeps an already verified pack.
+
+Both caches whose identity includes the core revision are cooked first, with the
+candidate's own host tools: `world.acc` (ACC1 v3, `amr_world --cook-collision`)
+and the AMB1 body blobs (`amr_body_cook`) into `<out>/cook/`, as unbound drafts
+the pack tool stamps with the staged content id. A candidate that moves
+`src/core` therefore never ships a stale cache - att16 failed exactly there,
+with every run logging `path build fallback`. make-session then runs the
+candidate's own game path against the staged pack, which is a device data root
+(`<pack>/data/amr` with `pack-id`, `collision/` and `packages/*.upk` + `*.amb`),
+and requires `path cooked` plus the AMB1 line with every startup package on its
+blob and no fallback (`build/cache-check.log`); the result is
+`checks.cache_identity` in `READY.json` and a precondition of `ready`.
 
 Without `--candidate` it stages nothing new: it takes `--archive` (a built
 directory), copies the pack and tree manifests in `--out` and writes the session
 from them. That is the offline path the tests use.
 
 The template holds the slot's own facts (arms, stills, expectations) and may
-pin the inputs by name: `scene.path` is the scene to stage (`--scene` overrides)
-and `collision.draft` the ACC1 world the pack tool re-binds to the new content
-id (`--collision` overrides). A template's per-arm `expected_shader_sizes` is
+pin the inputs by name: `scene.path` is the scene to stage (`--scene` overrides).
+A prebuilt ACC1 world or AMB1 draft set can still be staged with `--no-cook
+--collision <file> --bodies-dir <dir>` (or a template `collision.draft`). A
+template's per-arm `expected_shader_sizes` is
 checked against the staged bytes, so a candidate that changed a pinned program
 is refused before a slot opens.
 
@@ -161,7 +184,7 @@ is refused before a slot opens.
 - the `slot.json` guard on every device action, and the time guard that refuses
   (does not fail) a launch with less than `time_guard` seconds left;
 - a read-back of every upload, one backup per replaced file, and a restore that
-  puts the backup back and reads it back;
+  puts the backup back and reads it back (the install stays, see above);
 - autoexit handling: paced arms keep the marker, so the run exits by itself at
   its tick cap; the attended arm acquires it (one backup of the operator's own
   file) and removes it, because START quits the run and START is ignored while
@@ -215,5 +238,7 @@ AMR_DATA=<checkout>/amr-data python3 -m unittest tests.console.test_logparse -v
 
 The tests use a fake FTP/1338 device (`tests/console/support.py`) and log
 excerpts in `tests/console/fixtures/`; no console, no capture device, no game
-data. `tests/console/test_att16_plan.py` runs the produced att16 session against
-the fake (skipped when the session directory is not on this host).
+data. `tests/console/test_att16_plan.py` and `test_att17_plan.py` run the
+produced sessions against the fake (skipped when the session directory is not on
+this host). The restore modes, the retained-install resume and the two cache
+cooks each have their own cases (`test_driver.py`, `test_make_session.py`).

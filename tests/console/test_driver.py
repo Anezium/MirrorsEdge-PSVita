@@ -166,17 +166,19 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(row2["bit_match"]["against"], "normal")
         self.assertEqual(row2["render_audit"]["scene_cull"], 0)
 
-        # Restore puts the original eboot back and reads it back.
+        # A full restore puts the original eboot back and reads it back.
         store["files"]["ux0:/app/AMRV00001/eboot.bin"] = b"ORIGINAL-EBOOT"
         store["files"]["ux0:/data/amr/autoexit"] = b"ORIGINAL-MARKER"
         st = json.loads(driver.state_path().read_text())
         st["after_exit_observed"] = True
         driver.save(st)
-        driver.restore()
+        driver.restore(full=True)
         self.assertEqual(store["files"]["ux0:/app/AMRV00001/eboot.bin"], b"ORIGINAL-EBOOT")
         self.assertEqual(store["files"]["ux0:/data/amr/autoexit"], b"ORIGINAL-MARKER")
         st = json.loads(driver.state_path().read_text())
         self.assertEqual(st["phase"], "restored")
+        self.assertEqual(st["restore_mode"], "full")
+        self.assertNotIn("install_retained", st)
         self.assertEqual(st["restored_rounds"], 1)
         with self.assertRaises(AssertionError):
             driver.restore()  # nothing left to restore
@@ -285,18 +287,136 @@ class ConsoleTest(unittest.TestCase):
         st = json.loads(driver.state_path().read_text())
         self.assertEqual(st["resume_marker"], "mismatch")
 
-    def test_resume_refuses_a_changed_tree_file(self):
+    def test_resume_reuploads_a_changed_small_file(self):
         self.slot()
         driver.bind()
         driver.prepare()
         store = driver.SESSION_FACTORY.store
+        staged = (self.s.pack_root() / "app/shaders/tex_lit_f.gxp").read_bytes()
         store["files"]["ux0:/data/amr/alice-london/alice.vsk"] = b"changed"
         st = json.loads(driver.state_path().read_text())
         st["phase"] = "restored"
+        for row in st["changes"]:
+            row["restored"] = True
         driver.save(st)
-        with self.assertRaises(AssertionError) as caught:
-            driver.prepare()
-        self.assertIn("changed", str(caught.exception))
+        result = driver.prepare()
+        # Only the file that differs is uploaded, and it is read back.
+        self.assertEqual(result["puts"], 1)
+        self.assertEqual(store["files"]["ux0:/data/amr/alice-london/alice.vsk"],
+                         (self.tree.london / "data/amr/alice-london/alice.vsk").read_bytes())
+        self.assertEqual(store["files"]["ux0:/app/AMRV00001/shaders/tex_lit_f.gxp"], staged)
+        st = json.loads(driver.state_path().read_text())
+        self.assertEqual(st["resume_marker"], "match")
+        self.assertEqual(st["resume_small_changed"], 1)
+        self.assertEqual([r["remote"] for r in st["resume_replaced"]],
+                         ["ux0:/data/amr/alice-london/alice.vsk"])
+
+    def test_restore_keeps_the_verified_install_and_returns_the_marker(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        store = driver.SESSION_FACTORY.store
+        store["files"]["ux0:/data/amr/autoexit"] = b"ORIGINAL-MARKER"
+        store["files"]["ux0:/data/amr/run.cfg"] = b"operator cfg\n"
+        driver.install("normal")
+        pack_id = store["files"]["ux0:/data/amr/pack-id"]
+        st = json.loads(driver.state_path().read_text())
+        st["after_exit_observed"] = True
+        driver.save(st)
+        driver.restore()  # the coordinator's default: keep the install
+        # The verified install is still on the device, byte for byte.
+        self.assertEqual(store["files"]["ux0:/app/AMRV00001/eboot.bin"], self.tree.eboot)
+        self.assertEqual(store["files"]["ux0:/data/amr/pack-id"], pack_id)
+        self.assertEqual(store["files"]["ux0:/data/amr/collision/world.acc"],
+                         self.tree.collision)
+        self.assertIn("ux0:/data/amr/alice-london/alice.vsk", store["files"])
+        self.assertIn("ux0:/data/amr/vita-npc/npc.manifest", store["files"])
+        self.assertIn("ux0:/app/AMRV00001/shaders/tex_lit_f.gxp", store["files"])
+        # Only the operator's two small files came back, and were read back.
+        self.assertEqual(store["files"]["ux0:/data/amr/autoexit"], b"ORIGINAL-MARKER")
+        self.assertEqual(store["files"]["ux0:/data/amr/run.cfg"], b"operator cfg\n")
+        st = json.loads(driver.state_path().read_text())
+        self.assertEqual(st["phase"], "restored")
+        self.assertEqual(st["restore_mode"], "install-retained")
+        retained = st["install_retained"]
+        self.assertEqual(retained["pack_id"], self.tree.pack_id)
+        self.assertEqual(retained["eboot_sha256"], support.sha(self.tree.eboot))
+        self.assertEqual(retained["files"]["ux0:/app/AMRV00001/eboot.bin"],
+                         support.sha(self.tree.eboot))
+        self.assertEqual(retained["files"]["ux0:/data/amr/collision/world.acc"],
+                         support.sha(self.tree.collision))
+        self.assertIn("ux0:/data/amr/vita-npc/npc.manifest", retained["files"])
+        self.assertNotIn("ux0:/data/amr/autoexit", retained["files"])
+        self.assertNotIn("ux0:/data/amr/run.cfg", retained["files"])
+
+    def test_restore_full_puts_the_old_install_back(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        store = driver.SESSION_FACTORY.store
+        store["files"]["ux0:/app/AMRV00001/eboot.bin"] = b"ORIGINAL-EBOOT"
+        store["files"]["ux0:/data/amr/autoexit"] = b"ORIGINAL-MARKER"
+        driver.install("normal")
+        self.assertEqual(store["files"]["ux0:/app/AMRV00001/eboot.bin"], self.tree.eboot)
+        st = json.loads(driver.state_path().read_text())
+        st["after_exit_observed"] = True
+        driver.save(st)
+        driver.restore(full=True)
+        self.assertEqual(store["files"]["ux0:/app/AMRV00001/eboot.bin"], b"ORIGINAL-EBOOT")
+        self.assertEqual(store["files"]["ux0:/data/amr/autoexit"], b"ORIGINAL-MARKER")
+        st = json.loads(driver.state_path().read_text())
+        self.assertEqual(st["restore_mode"], "full")
+        self.assertNotIn("install_retained", st)
+
+    def test_the_retained_restore_is_refused_for_another_app(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        driver.install("normal")
+        st = json.loads(driver.state_path().read_text())
+        st["after_exit_observed"] = True
+        driver.save(st)
+        data = json.loads(json.dumps(self.s.data))
+        data["device"]["app"] = "ALICELG01"
+        driver.SESSION = sessions.Session(sessions.normalise(data), self.s.path)
+        try:
+            with self.assertRaises(AssertionError) as caught:
+                driver.restore()
+        finally:
+            driver.SESSION = self.s
+        self.assertIn("AMRV00001", str(caught.exception))
+        # The full revert still covers that app.
+        driver.SESSION = sessions.Session(sessions.normalise(data), self.s.path)
+        try:
+            driver.restore(full=True)
+        finally:
+            driver.SESSION = self.s
+        self.assertEqual(json.loads(driver.state_path().read_text())["restore_mode"],
+                         "full")
+
+    def test_prepare_resumes_on_a_retained_install(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        driver.install("normal")
+        st = json.loads(driver.state_path().read_text())
+        st["after_exit_observed"] = True
+        st["results"]["normal"] = {"result": "ok", "normal_exit": True}
+        st["phase"] = "normal-complete"
+        driver.save(st)
+        driver.restore()  # retained: the pack id and every install file stay
+        result = driver.prepare()
+        small = [e for e in self.s.entries() if e.role == "shader.app" or e.tree]
+        # No pack body is uploaded or read: the marker plus one read per small
+        # file, seconds instead of the quarter-hour att16 spent.
+        self.assertEqual(result["puts"], 0)
+        self.assertEqual(result["gets"], len(small) + 1)
+        self.assertEqual(result["resume"], "install_retained")
+        st = json.loads(driver.state_path().read_text())
+        self.assertEqual(st["resume_marker"], "match")
+        self.assertEqual(st["resume_small_changed"], 0)
+        self.assertEqual(st["resume_stats"]["puts"], 0)
+        self.assertGreater(len(self.s.entries()) - len(small), 0)
 
     # -- record -----------------------------------------------------------
     def test_record_reapplies_the_checks_without_the_device(self):
@@ -320,6 +440,23 @@ class ConsoleTest(unittest.TestCase):
         self.assertIsNotNone(row["recorded_by"])
         st = json.loads(driver.state_path().read_text())
         self.assertEqual(st["phase"], "normal-complete")
+
+    def test_the_startup_phase_lines_are_required_when_the_session_names_them(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        self.s.expect["startup_phases"] = ["load", "link", "instantiate",
+                                          "collision", "startup"]
+        row = self.install_and_run("normal")
+        for phase in ("load", "link", "instantiate", "collision", "startup"):
+            self.assertIn(phase, row["startup_phases_ms"])
+        # A phase the log lacks fails that arm by name, not silently.
+        self.s.expect["startup_phases"] = ["load", "warmup"]
+        self.streams("nocull")
+        driver.install("nocull")
+        with self.assertRaises(AssertionError) as caught:
+            driver.run("nocull")
+        self.assertIn("warmup", str(caught.exception))
 
     def test_an_unknown_log_line_is_recorded_not_fatal(self):
         self.slot()
