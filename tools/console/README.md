@@ -1,18 +1,19 @@
 # tools/console — one console driver, one log parser, one session file
 
-The AW slots between att9 and att14 each copied the previous session's
+The AW slots between att9 and att15 each copied the previous session's
 `driver.py` and edited it. Twice the copy rejected a valid run (`; normal word
 on N of M row-frames` on the NPC skin line at att9, `submit_to_vertex_done` in
 the GPU window lines at att11) and the coordinator had to patch it mid-slot.
 This directory replaces the copies: the driver is shared, and a new slot is a
-new JSON file.
+new JSON file. `sessions/att16.json` is the first slot written that way.
 
 | File | What it is |
 | --- | --- |
 | `driver.py` | bind / prepare / install / run / capture / restore / summary / record / plan / make-session |
 | `session.py` | loads and validates a session file; computes the plan, the remote paths, the `run.cfg` text and the bindings |
-| `logparse.py` | one tolerant parser for `ux0:data/amr/amr.log` |
+| `logparse.py` | one tolerant parser for `ux0:data:amr/amr.log` |
 | `sessions/att14.json` | att14's six-arm session (plus the attended session) as data |
+| `sessions/att16.json` | the att16 slot template: `fixed`, `nomips`, `attended` |
 
 Host-side only: nothing here opens a session unless a command is run against a
 session whose `device` block names a console.
@@ -21,16 +22,16 @@ session whose `device` block names a console.
 
 ```json
 {
-  "session": "att14",
+  "session": "att16",
   "base": "/Users/anezium/vita-j0/madness-spike",
-  "out": "amr-data/console-att14-17a25d2",
+  "out": "amr-data/console-att16-d505ea1",
   "device": {"host": "...", "ftp_port": 1337, "launch_port": 1338,
              "data_root": "ux0:/data/amr", "app_root": "ux0:/app/AMRV00001",
              "log": "ux0:/data/amr/amr.log", "config": "ux0:/data/amr/run.cfg",
              "marker": "ux0:/data/amr/autoexit"},
   "candidate": {"revision": "<sha>", "archive": "build"},
   "pack": {"root": "pack", "manifest": "manifest.json", "revision": "<sha>",
-           "pack_id": "<sha>", "verified": 1091, "scene": {...}, "shaders": {...},
+           "pack_id": "<sha>", "verified": 1081, "scene": {...}, "shaders": {...},
            "pack_id_file": {...}, "collision": {...}, "atlas": {...},
            "probes": {...}},
   "trees": [{"name": "london", "root": "london", "manifest": "london-manifest.json",
@@ -38,21 +39,32 @@ session whose `device` block names a console.
              "files": 13, "bytes": 1159170}],
   "defaults": {"cfg": "mode game\nautopilot paced\n..."},
   "stills": [{"name": "s1", "witness": "route chapter1_progress stop 4/16 corner",
-              "frame": 89}],
-  "bit": {"ref_arm": "normal", "rows": 900, "host_ref": "build/bit-run.log"},
+              "frame": 89, "fast_lead": 200, "fast_poll": 0.5}],
+  "bit": {"ref_arm": "fixed", "rows": 900, "host_ref": "build/bit-run.log"},
   "time_guard": 240,
-  "expect": {"still_tolerance": 150, "scene_textures": 57, "submitted_draws": 78,
-             "npc_rows": 8, "read_window": 16384},
-  "arms": [{"name": "normal", "kind": "paced", "ticks": 900, "bitdump": 1,
+  "expect": {"still_tolerance": 150, "fast_poll": 0.5, "fast_lead": 200,
+             "require_scene_mips": true},
+  "arms": [{"name": "fixed", "kind": "game", "ticks": 900, "bitdump": 1,
             "autopilot": "paced", "route": "chapter1_progress", "dt": "1/30",
             "grade_mode": "post", "scale": 0.85, "audit": ["normal", 1, 0],
             "stills": true, "keys": [], "end_marker": ["game result"],
-            "expect": {"expected_shader_sizes": {"tex_lit_f_post": 872}}}]
+            "run_window": 240, "poll_interval": 5.0,
+            "expect": {"scene_mips": 1, "bisect": {}}}]
 }
 ```
 
-A paced arm's `run.cfg` is `defaults.cfg` plus exactly its own `keys`; the
-attended arm has no autopilot and no route and carries `pad_record 1`.
+A paced arm's `run.cfg` is `defaults.cfg` plus exactly its own `keys`. A
+non-paced (attended) arm has no autopilot and no route; it carries
+`pad_record 1`, a 900 s window and no bit dump, and the session refuses one
+without them.
+
+Trees are declared sets the pack tool has no role for: `london` (the five
+meshes, three clips and only the textures the meshes name), `npc` (the converter
+output whole), `shaders` (the application programs the tracked
+`tools/amr_stage_pack.py` does not stage — it knows the five base ones, and the
+runtime also loads the character, pre-grade, lean and post programs) and
+`probes` (the baked `irradiance.probes` grid). Each has its own manifest with a
+set id; prepare uploads them after the pack and verifies every hash.
 
 ## Commands
 
@@ -66,40 +78,133 @@ python3 tools/console/driver.py <session.json> capture <label>
 python3 tools/console/driver.py <session.json> restore
 python3 tools/console/driver.py <session.json> summary
 python3 tools/console/driver.py <session.json> plan [--dry-run]
-
-python3 tools/console/driver.py make-session --out amr-data/console-attNN-<rev> \
-    --session-name attNN --archive <candidate worktree>/build \
-    [--stage-pack --stage-tool tools/amr_stage_pack.py] \
-    [--tree london=london:london-manifest.json] [--template old-session.json]
 ```
 
 `bind` checks every pin (pack id, scene, shaders, cache, trees, candidate) and
-writes the arm configs; `prepare` uploads and reads back the pack and trees;
+writes the arm configs; `prepare` uploads and reads back the pack and the trees;
 `plan` prints the same list without touching the device, and `plan --dry-run`
 walks prepare against the injected session factory with transfers recorded.
 
-## What the driver keeps from att14
+## One slot, start to finish
+
+Everything below runs from the main checkout and uses only this directory. The
+session file is the one `make-session` wrote; `<session>` stands for
+`amr-data/console-att16-d505ea1/att16.json`.
+
+```
+# 0. the coordinator grants the slot (owner AMR, alice_return_verified, deadline)
+python3 tools/console/driver.py <session> bind          # pins -> run.cfg + bindings.json
+python3 tools/console/driver.py <session> plan          # what prepare will upload, no device
+python3 tools/console/driver.py <session> prepare       # pack + trees, every hash read back
+
+# 1. the measured arm, then the mip A/B on the same paced arm
+python3 tools/console/driver.py <session> install fixed
+python3 tools/console/driver.py <session> run fixed
+#    root: fixed-s1/s2/s3.png (frames in receipt.json, same F<n> on each overlay)
+#          and fixed-after-exit.png
+python3 tools/console/driver.py <session> install nomips
+python3 tools/console/driver.py <session> run nomips
+#    root: nomips-s1/s2/s3.png beside fixed's at the same witness frames
+
+# 2. the owner's attended session (post / 0.85)
+python3 tools/console/driver.py <session> install attended
+python3 tools/console/driver.py <session> run attended
+#    root: attended-after-exit.png and attended-pad.txt
+
+# 3. one restore, then the summary
+#    set receipt.json after_exit_observed = true (the root's inspection above)
+python3 tools/console/driver.py <session> restore
+python3 tools/console/driver.py <session> summary
+```
+
+A paced arm that failed a measurement but exited normally does not block the
+next install; `record <arm>` re-applies the same checks to a fetched log when a
+parser finding rejected a good run. A run without its end marker blocks the rest
+of the slot: stop, inspect, restore.
+
+## make-session
+
+```
+python3 tools/console/driver.py make-session \
+    --out amr-data/console-att16-<cand> --session-name att16 \
+    --template tools/console/sessions/att16.json \
+    --candidate <sha> --repo <main checkout> \
+    --stage-pack --stage-trees london,npc,shaders,probes \
+    --bit-ref <a device log with the same 900 paced rows> \
+    --tree london=london:london-manifest.json --tree npc=npc:npc-manifest.json \
+    --tree shaders=shaders:shaders-manifest.json --tree probes=probes:probes-manifest.json
+```
+
+It does the work the AW tasks did by hand: a private detached worktree at the
+candidate sha, the host build with its unit tests, CTest, the 900-tick world,
+the two-run determinism check and the 900-row bit dump, the Vita build
+(`eboot.bin`, `amr_vita.velf`, the vpk), the pack tool run against that
+worktree's shaders and the pinned scene and collision draft, the four trees,
+then the session JSON with every pin derived from what was staged, the arm
+configs and `bindings.json`, the offline tests of this directory, and
+`READY.json` (what is staged, what was checked, the slot to run). Logs and the
+archive land in `<out>/build`; `--reuse-pack` keeps an already verified pack.
+
+Without `--candidate` it stages nothing new: it takes `--archive` (a built
+directory), copies the pack and tree manifests in `--out` and writes the session
+from them. That is the offline path the tests use.
+
+The template holds the slot's own facts (arms, stills, expectations) and may
+pin the inputs by name: `scene.path` is the scene to stage (`--scene` overrides)
+and `collision.draft` the ACC1 world the pack tool re-binds to the new content
+id (`--collision` overrides). A template's per-arm `expected_shader_sizes` is
+checked against the staged bytes, so a candidate that changed a pinned program
+is refused before a slot opens.
+
+## What the driver keeps from att14 and AW18
 
 - the `slot.json` guard on every device action, and the time guard that refuses
   (does not fail) a launch with less than `time_guard` seconds left;
 - a read-back of every upload, one backup per replaced file, and a restore that
   puts the backup back and reads it back;
-- autoexit handling: paced arms keep the marker, the attended session acquires
-  and removes it, restore puts the original back;
+- autoexit handling: paced arms keep the marker, so the run exits by itself at
+  its tick cap; the attended arm acquires it (one backup of the operator's own
+  file) and removes it, because START quits the run and START is ignored while
+  the file exists. Restore puts the original back and reads it back, including
+  after a failed attended run;
+- the attended arm's live-pad evidence: `pad.txt` fetched GET-only (never
+  written, moved or removed), every row validated (six columns, float dt, bytes
+  0..255) before it is recorded, `autopilot no`, `pad errors 0`, and
+  `stopped_by_start`;
 - the after-exit image for every arm that reached its end marker, taken before a
   failed arm raises;
 - a recorded non-safety failure does not strand the next arm; an abnormal exit
-  does;
+  does. The attended arm may follow any arm that exited normally in the same
+  slot, or run alone after a fresh prepare;
 - `record` re-applies the live checks to a log already on the host, no session;
 - GET-only fetches for logs and pad transcripts.
+
+## The stills
+
+Each still names the log line it waits for and the frame that line is printed
+at. The paced arms hold one FTP session for the whole poll loop and poll at
+their `poll_interval` (5 s), but from `fast_from` — or `frame - fast_lead` when
+that key is absent — until the still fires they poll at `fast_poll` (0.5 s), so
+a grab lands a few frames after its witness instead of up to a base interval
+later (att15's s1 landed at F253 that way, outside 89..239). The cadence is
+measured from the start of each poll, so a slow fetch never stacks on the sleep.
+
+Every grab is recorded before it is judged: the landed frame, the bracket, the
+`while_running` flag and whether the end marker was already in the log. A still
+that lands outside its window still leaves its frame in `receipt.json`, and the
+PNG overlay prints the same `F<n>`. A still may also declare `min_frame` and
+`max_frame`; s3 uses 750 and 860, and its grab must not have seen the exit
+marker (att14's s3 landed on frame 861, after the cap, and came out black).
 
 ## Log parser
 
 `logparse.parse_log(text)` returns the records by family, the structured views
 (`summary`, `windows`, `gpu`, `npc`, `audio`, `shaders`, `scale`, `audit`,
-`result`, ...), the lines no rule matched in `unknown`, and the known lines that
-carried a suffix in `extras`. A known line may grow a suffix; an unknown line is
-recorded in the row and never fails a run.
+`textures`, `scene_chain`, `scene_mips`, `result`, ...), the lines no rule
+matched in `unknown`, and the known lines that carried a suffix in `extras`. A
+known line may grow a suffix; an unknown line is recorded in the row and never
+fails a run. The textures line matches both the pre-CH form (`B base levels`)
+and the level-chain form (`B levels ... mip filter on|off`).
 
 ## Tests
 
@@ -110,4 +215,5 @@ AMR_DATA=<checkout>/amr-data python3 -m unittest tests.console.test_logparse -v
 
 The tests use a fake FTP/1338 device (`tests/console/support.py`) and log
 excerpts in `tests/console/fixtures/`; no console, no capture device, no game
-data.
+data. `tests/console/test_att16_plan.py` runs the produced att16 session against
+the fake (skipped when the session directory is not on this host).

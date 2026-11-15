@@ -27,7 +27,9 @@ invoked with a session whose `device` block names one, and no test does.
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import os
 import re
 import shutil
 import signal
@@ -35,6 +37,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -348,15 +351,18 @@ def prepare(dry_run: bool = False) -> dict:
         "prepare refused in phase %r; finish or restore the open arm first" % r.get("phase")
     m = s.manifest()
     p = s.pack
-    assert m["source"] == {"revision": p["revision"], "revision_source": "git",
-                           "worktree_dirty": False}
+    s.pack_source()
     assert m["pack_id"] == p["pack_id"]
     entries = s.entries()
     assert len(entries) == s.data["expected_files"], \
         "staged file count changed: %d" % len(entries)
     required = list(s.data.get("required_directories", []))
     for tree in s.trees:
-        required += [tree["destination"], tree["destination"] + "/textures"]
+        required.append(tree["destination"])
+        # Only a set that carries textures needs its textures/ directory.
+        if any(e["path"].split("/")[-2:-1] == ["textures"]
+               for e in s.tree_manifest(tree)["entries"]):
+            required.append(tree["destination"] + "/textures")
     prior = _prior(s.data.get("prior_receipts", []))
     resumed = r.get("phase") == "restored"
     r.update(phase="preparing", pack_id=m["pack_id"], pack_source=m["source"],
@@ -446,8 +452,14 @@ def install(arm: str) -> dict:
                     prev, arm, r["phase"],
                     (r.get("results") or {}).get(prev, {}).get("result"))
     else:
-        assert r["phase"] in ("assets-verified", "restored"), \
-            "the attended session needs a verified prepare (phase %r)" % r["phase"]
+        # The attended session runs alone after a fresh prepare, or in the same
+        # slot right after an arm that exited normally (its install replaces the
+        # eboot and run.cfg and re-acquires the autoexit marker).
+        if r["phase"] not in ("assets-verified", "restored"):
+            installed = (r.get("installed") or {}).get("arm")
+            assert installed and paced_row(r, installed).get("normal_exit") is True, \
+                "the attended session needs a verified prepare or the previous arm " \
+                "(%s) with a normal exit (phase %r)" % (installed, r["phase"])
 
     snap = s.archive()
     info = json.loads((snap / "result.json").read_text())
@@ -604,6 +616,23 @@ def measure(parsed, row: dict) -> None:
     else:
         row["textures_loaded"] = tex["loaded"]
         row["textures_missing"] = tex["missing"]
+        if "mip_filter" in tex:
+            row["mip_filter"] = tex["mip_filter"]
+        if S().expect.get("require_scene_mips") and "mip_filter" not in tex:
+            missing("render texture mip filter line missing")
+    # CK's scene level chains: the line that says which chain policy ran, and the
+    # chain upload totals.  A log from before CK has neither and only fails a
+    # session that asks for them.
+    mips = parsed.scene_mips
+    if mips:
+        row["scene_mips"] = mips
+    elif S().expect.get("require_scene_mips"):
+        missing("render scene_mips line missing")
+    chain = parsed.scene_chain
+    if chain:
+        row["scene_chain"] = chain
+    elif S().expect.get("require_scene_mips"):
+        missing("render scene texture chain line missing")
     row["npc"] = parsed.npc
     if "manifest" not in row["npc"]:
         missing("game npc manifest line missing")
@@ -750,6 +779,25 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
             _check(got.get(name) == size,
                    "the %s arm loaded %s at %r B, expected %d" % (
                        arm, name, got.get(name), size))
+    # CK: the scene level-chain policy is the arm's identity alongside the audit
+    # triple.  `fixed` runs the default 1, `nomips` the A/B 0, and an arm that
+    # asked for 0 must also have logged its bisect line.
+    want_mips = expect.get("scene_mips")
+    if want_mips is not None:
+        got_mips = (row.get("scene_mips") or {}).get("value")
+        _check(got_mips == int(want_mips),
+               "the %s arm reports scene_mips %r, expected %r" % (
+                   arm, got_mips, int(want_mips)))
+        want_filter = "on" if int(want_mips) else "off"
+        _check(row.get("mip_filter") == want_filter,
+               "the %s arm reports mip filter %r, expected %r" % (
+                   arm, row.get("mip_filter"), want_filter))
+    if "bisect" in expect:
+        want_bisect = {k: str(v) for k, v in (expect["bisect"] or {}).items()}
+        got_bisect = row.get("bisect") or {}
+        _check(got_bisect == want_bisect,
+               "the %s arm logged the bisect set %r, expected %r" % (
+                   arm, got_bisect, want_bisect))
 
     # The 900 bit rows: the first paced arm against the host dump, every other
     # paced arm against the first one in the same slot.
@@ -1263,28 +1311,320 @@ def plan(dry_run: bool = False) -> dict:
     return p
 
 
-def make_session(args) -> Path:
-    """Build a session file and stage the pack from a candidate.
+def _git(repo: Path, *args) -> str:
+    done = subprocess.run(["git", "-C", str(repo)] + [str(a) for a in args],
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise SystemExit("git %s failed: %s" % (" ".join(str(a) for a in args),
+                                                done.stderr.strip()))
+    return done.stdout.strip()
 
-    This is the work the AW tasks did by hand: copy the staging tool, run it
-    against the candidate worktree's build, copy the candidate archive's three
-    records, read the staged manifests, and write the session JSON with every
-    pin derived from what was actually staged."""
-    base = Path(args.base).resolve()
-    out_dir = (base / args.out).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if args.stage_pack:
-        tool = base / "amr-vita/tools/amr_stage_pack.py"
-        if args.stage_tool:
-            tool = Path(args.stage_tool)
-        staged_tool = out_dir / "stage-pack.py"
-        shutil.copyfile(tool, staged_tool)
-        cmd = ["python3", str(staged_tool)]
-        if args.stage_args:
-            cmd += args.stage_args.split()
-        print("+ " + " ".join(cmd), flush=True)
-        subprocess.run(cmd, check=True)
-    archive_src = Path(args.archive)
+
+def _step(cmd, log_path: Path, env=None, cwd=None) -> Path:
+    """Run one build or check command, log it, and fail loudly with the log."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    print("+ " + " ".join(str(c) for c in cmd), flush=True)
+    with log_path.open("w") as f:
+        done = subprocess.run([str(c) for c in cmd], stdout=f,
+                              stderr=subprocess.STDOUT, env=env, cwd=cwd)
+    if done.returncode:
+        raise SystemExit("%s failed (%d): see %s" % (
+            Path(str(cmd[0])).name, done.returncode, log_path))
+    return log_path
+
+
+def candidate_worktree(repo: Path, rev: str) -> Path:
+    """A private detached worktree at `rev`; never the shared checkout."""
+    stamp = time.strftime("%Y%m%dT%H%M%S")
+    where = Path(tempfile.gettempdir()) / ("amr-cand-%s-%s" % (rev[:8], stamp))
+    if where.exists():
+        raise SystemExit("the worktree path already exists: %s" % where)
+    _git(repo, "worktree", "add", "--detach", where, rev)
+    return where
+
+
+def host_env(base: Path) -> dict:
+    """The environment the required-data host checks read their assets from.
+
+    `AMR_BOUND_SCENE` and `AMR_OLD_SCENE` are the converter regression pair the
+    scene tests were written against (the bound scene with its one binding, the
+    earlier one without); they are not the scene this session stages, which the
+    pack pins by hash instead.
+    """
+    assets = base / "amr-data"
+    return dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
+                AMR_PACKAGE_DIR=str(assets / "packages"),
+                AMR_TEXTURE_DIR=str(assets / "vita-textures"),
+                AMR_ALICE_DIR=str(assets / "vita-skel"),
+                AMR_BOUND_SCENE=str(assets / "vita-scene-an" / "Chapter1_L1.vsc"),
+                AMR_OLD_SCENE=str(assets / "vita-scene-an-v2" / "Chapter1_L1.vsc"))
+
+
+def build_candidate(worktree: Path, out_dir: Path, base: Path,
+                    jobs: int = 8) -> Path:
+    """Build the candidate in its own worktree and run the host checks.
+
+    The host build then runs the unit tests, CTest, the 900-tick world, the
+    two-run determinism check and the 900-row bit dump the measured arm is
+    compared with in-slot.  The Vita build produces the eboot/velf/vpk the
+    installs upload.  Every log lands in `<out>/build`, next to the archive.
+    """
+    logs = out_dir / "build"
+    env = host_env(base)
+    host = worktree / "build/session-host"
+    _step(["cmake", "-S", worktree, "-B", host, "-DCMAKE_BUILD_TYPE=Release"],
+          logs / "host-config.log", env)
+    _step(["cmake", "--build", host, "-j", jobs], logs / "host-build.log", env)
+    _step([host / "amr_unit_tests"], logs / "unit.log", env)
+    _step(["ctest", "--test-dir", host, "--output-on-failure"],
+          logs / "ctest.log", env)
+    packages = base / "amr-data/packages"
+    _step([host / "amr_world", packages, "--ticks", "900"],
+          logs / "world-900.log", env)
+    _step([host / "amr_run", packages, "Core", "Engine", "GameFramework", "IpDrv",
+           "GFxUI", "Kynapse", "AliceGame", "Chapter1_L1_P",
+           "Chapter1_L1_Doctor_Ins"], logs / "amr-run.log", env)
+    # The 900-row dump of the paced default config: same route, every 30, dt
+    # 1/30 and the build's default input window, which is what the device's
+    # run.cfg leaves in place (att15's fixed.log is bit-identical to this).
+    bits = dict(env, AMR_BITDUMP="1")
+    _step([host / "amr_world", packages, "--ticks", "900", "--start", "checkpoint",
+           "--route", "chapter1_progress", "--input", "forward:30-150",
+           "--every", "30", "--dt", "1/30", "--release-packages"],
+          logs / "bit-run.log", bits)
+    vita = worktree / "build/session-vita"
+    venv = dict(env, VITASDK=os.environ.get("VITASDK") or str(Path.home() / "vitasdk"))
+    _step(["cmake", "-S", worktree, "-B", vita, "-DAMR_VITA=ON",
+           "-DCMAKE_BUILD_TYPE=Release"], logs / "vita-config.log", venv)
+    _step(["cmake", "--build", vita, "-j", jobs], logs / "vita-build.log", venv)
+    return vita
+
+
+LONDON_MESHES = ("alice.vsk", "alice_skirt.vsk", "alice_bow.vsk",
+                 "alice_ribbon.vsk", "alice_hair.vsk")
+LONDON_ANIMS = ("alice_idle.van", "alice_run.van", "alice_walk.van")
+
+
+def _vsk_textures(path: Path) -> list:
+    """The texture names a VSK1 mesh carries (header offset table only)."""
+    data = Path(path).read_bytes()
+    if data[:4] != b"VSK1":
+        raise SystemExit("%s is not a VSK1 mesh" % path)
+    u32 = lambda at: struct.unpack_from("<I", data, at)[0]
+    count, table, pool = u32(32), u32(80), u32(84)
+    names = []
+    for i in range(count):
+        at = pool + u32(table + 4 * i)
+        names.append(data[at:data.find(b"\0", at)].decode("ascii", "replace"))
+    return names
+
+
+def _set_id(entries) -> str:
+    """The content id the pack tool uses: sorted path, NUL, hash, newline."""
+    h = hashlib.sha256()
+    for e in sorted(entries, key=lambda x: x["path"]):
+        h.update(e["path"].encode("ascii") + b"\0" +
+                 bytes.fromhex(e["sha256"]) + b"\n")
+    return h.hexdigest()
+
+
+def _tree_role(rel: str) -> str:
+    if rel.endswith(".vsk"):
+        return "mesh.vsk"
+    if rel.endswith(".van"):
+        return "anim.van"
+    if rel.endswith(".vtex"):
+        return "texture.vtex"
+    return "manifest"
+
+
+def stage_tree(out_dir: Path, base: Path, name: str, revision: str,
+               worktree: Path = None) -> dict:
+    """Stage one declared set the pack tool has no role for.
+
+    Four sets ride beside the pack, each with one manifest record per file and a
+    set id, the shape the session verifies:
+
+    * `london` — the five meshes, the three clips and only the textures the
+      meshes name (docs/DEPLOYMENT.md "London costume data");
+    * `npc` — the converter output whole (npc.manifest, meshes, clips, textures);
+    * `shaders` — the application shaders the tracked `amr_stage_pack.py` does
+      not stage (it knows the five base ones; the console runtime also loads the
+      character, pre-grade, lean and post programs, and refuses to start without
+      them).  They are the candidate's own `shaders/*.gxp`, so a candidate that
+      changed a program uploads it;
+    * `probes` — the baked `irradiance.probes` character light grid that sits
+      beside the irradiance atlas (src/vita/npc_light.cpp reads it from the
+      texture directory).
+
+    Every file is read from the checkout or from the shared read-only game data
+    and copied into `<out>/<name>/`; nothing is written outside the session.
+    """
+    if name == "london":
+        src = base / "amr-data/vita-skel-london"
+        prefix, destination = "data/amr/alice-london/", "ux0:/data/amr/alice-london"
+        role = "alice.london"
+    elif name == "npc":
+        src = base / "amr-data/vita-npc"
+        prefix, destination = "data/amr/vita-npc/", "ux0:/data/amr/vita-npc"
+        role = "npc"
+    elif name == "shaders":
+        if worktree is None:
+            raise SystemExit("the shaders set needs the candidate worktree")
+        src = Path(worktree) / "shaders"
+        prefix, destination = "app/shaders/", "ux0:/app/AMRV00001/shaders"
+        role = "shader.app"
+    elif name == "probes":
+        src = base / "amr-data/vita-textures"
+        prefix, destination = "data/amr/vita-textures/", "ux0:/data/amr/vita-textures"
+        role = "scene.probes"
+    else:
+        raise SystemExit("unknown tree %r (london, npc, shaders, probes)" % name)
+    if not src.is_dir():
+        raise SystemExit("the %s source is missing: %s" % (name, src))
+    root = out_dir / name
+    dest = root / prefix
+    dest.mkdir(parents=True, exist_ok=True)
+    omitted = []
+    if name == "london":
+        (dest / "textures").mkdir(parents=True, exist_ok=True)
+        for rel in LONDON_MESHES + LONDON_ANIMS:
+            if not (src / rel).is_file():
+                raise SystemExit("missing London file: %s" % (src / rel))
+        named = set()
+        for mesh in LONDON_MESHES:
+            named.update(n for n in _vsk_textures(src / mesh) if n)
+        files = list(LONDON_MESHES + LONDON_ANIMS)
+        present = sorted(p.name for p in (src / "textures").glob("*.vtex"))
+        textures = [t for t in present if t[:-5] in named]
+        omitted = [t for t in present if t[:-5] not in named]
+        missing = sorted(named - {t[:-5] for t in textures})
+        if missing:
+            raise SystemExit("a London mesh names a texture that is not staged: %s"
+                             % missing)
+        files += ["textures/" + t for t in textures]
+    elif name == "npc":
+        (dest / "textures").mkdir(parents=True, exist_ok=True)
+        files = sorted(p.name for p in src.glob("*")
+                       if p.is_file() and not p.name.startswith("."))
+        files += ["textures/" + p.name
+                  for p in sorted((src / "textures").glob("*.vtex"))]
+    elif name == "shaders":
+        # Only the programs the pack does not already carry: the tool's own five
+        # stay pack entries (they are pinned there), and prepare uploads both.
+        staged = set()
+        manifest_path = out_dir / "pack/manifest.json"
+        if manifest_path.exists():
+            staged = {e["path"].rsplit("/", 1)[1]
+                      for e in json.loads(manifest_path.read_text())["entries"]
+                      if e["role"] == "shader.app"}
+        files = [p.name for p in sorted(src.glob("*.gxp"))
+                 if p.name not in staged]
+        if not files:
+            raise SystemExit("every staged shader is already a pack entry")
+    else:  # probes
+        files = ["irradiance.probes"]
+        if not (src / files[0]).is_file():
+            raise SystemExit("the probe grid is missing: %s" % (src / files[0]))
+    for rel in files:
+        (dest / rel).parent.mkdir(parents=True, exist_ok=True)
+        (dest / rel).write_bytes((src / rel).read_bytes())
+    entries = []
+    for rel in files:
+        local = dest / rel
+        entries.append({"path": prefix + rel,
+                        "remote": destination + "/" + rel,
+                        "role": (role if name != "npc" else "npc." + _tree_role(rel)),
+                        "size": local.stat().st_size,
+                        "sha256": sessions.sha256(local)})
+    manifest = {
+        "generated": time.strftime("%Y-%m-%d"),
+        "source": {"directory": str(src), "revision_source": "git",
+                   "revision": revision, "worktree_dirty": False},
+        "destination": destination,
+        "note": ("staged outside tools/amr_stage_pack.py because that tool has no "
+                 "%s role (docs/DEPLOYMENT.md)" % name),
+        "files": len(entries), "bytes": sum(e["size"] for e in entries),
+        "set_id": _set_id(entries), "entries": entries,
+    }
+    if name == "london":
+        manifest["omitted"] = omitted
+        manifest["textures"] = [e["path"].rsplit("/", 1)[1] for e in entries
+                                if e["path"].endswith(".vtex")]
+    (root / (name + "-manifest.json")).write_text(json.dumps(manifest, indent=1))
+    print("staged %s: %d files, %d B, set %s" % (
+        name, manifest["files"], manifest["bytes"], manifest["set_id"][:12]))
+    return manifest
+
+
+def _log_grab(path: Path, pattern: str, group: int = 1):
+    if not path.exists():
+        return None
+    m = re.search(pattern, path.read_text(errors="replace"), re.M)
+    return m.group(group) if m else None
+
+
+def write_result(out_dir: Path, worktree: Path, rev: str, base: Path,
+                 repo: Path) -> dict:
+    """The archive record the session pins and the installs read.
+
+    Every value is read from the build logs and the built files, never typed in:
+    the candidate sha, the eboot/velf/vpk digests, the unit/CTest counts, the
+    world's script error groups and steps per tick, and the two-run determinism
+    line.  A missing log leaves the field null rather than a guess.
+    """
+    logs = out_dir / "build"
+    vita = logs / "vita"
+    eboot = vita / "eboot.bin"
+    velf = vita / "amr_vita.velf"
+    vpk = vita / "amr_vita.vpk"
+    shaders = sorted((worktree / "shaders").glob("*.gxp")) if worktree else []
+    subjects = _git(repo, "log", "-1", "--format=%s", rev).splitlines()
+    parents = _git(repo, "log", "-1", "--format=%h %s", rev + "^").splitlines() \
+        if _git(repo, "rev-parse", rev + "^") else []
+    info = {
+        "source": rev,
+        "snapshot": str(worktree) if worktree else None,
+        "worktree": ("git worktree add --detach %s %s" % (worktree, rev[:7])
+                     if worktree else None),
+        "subject": subjects[0] if subjects else None,
+        "parent": parents[0] if parents else None,
+        "eboot_sha256": sessions.sha256(eboot) if eboot.exists() else None,
+        "eboot_bytes": eboot.stat().st_size if eboot.exists() else None,
+        "self_sha256": sessions.sha256(velf) if velf.exists() else None,
+        "self_bytes": velf.stat().st_size if velf.exists() else None,
+        "vpk_sha256": sessions.sha256(vpk) if vpk.exists() else None,
+        "vpk_bytes": vpk.stat().st_size if vpk.exists() else None,
+        "vpk_shaders": len(shaders) if shaders else None,
+        "host_build_type": "Release",
+        "vita_build_type": "Release",
+        "unit_case_count": _log_grab(logs / "unit.log",
+                                     r"(\d+) cases, \d+ failed"),
+        "unit_failures": _log_grab(logs / "unit.log",
+                                   r"\d+ cases, (\d+) failed"),
+        "ctest_passed": _log_grab(logs / "ctest.log",
+                                  r"(\d+)% tests passed out of (\d+)", 2),
+        "ctest_targets": re.findall(r"Test\s+#\d+: (\S+) \.+",
+                                    (logs / "ctest.log").read_text(
+                                        errors="replace")
+                                    if (logs / "ctest.log").exists() else ""),
+        "world_900_script_error_groups": _log_grab(
+            logs / "world-900.log", r"script error groups (\d+)"),
+        "world_900_steps_per_tick": _log_grab(
+            logs / "world-900.log",
+            r"\d+ ticks of [\d.]+ s: [\d.]+ ms total, [\d.]+ ms per tick, "
+            r"(\d+) steps per tick"),
+        "amr_run": _log_grab(logs / "amr-run.log", r"determinism: (.+)$"),
+        "bit_frames": len([l for l in (logs / "bit-run.log").read_text(
+            errors="replace").splitlines() if l.startswith("bits ")])
+        if (logs / "bit-run.log").exists() else None,
+    }
+    (logs / "result.json").write_text(json.dumps(info, indent=1) + "\n")
+    return info
+
+
+def _copy_archive(archive_src: Path, out_dir: Path) -> None:
+    """Copy the three archive records the installs read into <out>/build."""
     dest = out_dir / "build"
     (dest / "vita").mkdir(parents=True, exist_ok=True)
     for rel in ("result.json", "vita/eboot.bin", "vita/amr_vita.velf"):
@@ -1293,15 +1633,242 @@ def make_session(args) -> Path:
             raise SystemExit("the candidate archive has no %s: %s" % (rel, src))
         if src.resolve() != (dest / rel).resolve():
             shutil.copyfile(src, dest / rel)
+
+
+def _copy_vita_archive(vita: Path, out_dir: Path) -> None:
+    """The Vita build directory -> the archive layout install() reads."""
+    dest = out_dir / "build/vita"
+    dest.mkdir(parents=True, exist_ok=True)
+    for rel in ("eboot.bin", "amr_vita.velf", "amr_vita.vpk"):
+        src = vita / rel
+        if src.exists():
+            shutil.copyfile(src, dest / rel)
+
+
+def operator_sequence(session_rel: str, arms) -> list:
+    """One slot with tools/console only, in the session's arm order."""
+    run = "python3 tools/console/driver.py %s" % session_rel
+    out = [run + " bind",
+           run + " prepare"]
+    for arm in arms:
+        out += [run + " install " + arm, run + " run " + arm]
+        if arm in ("fixed", "nomips"):
+            out.append("root inspects %s-s1/s2/s3.png (the landed frame is in "
+                       "receipt.json and on each overlay) and %s-after-exit.png"
+                       % (arm, arm))
+        else:
+            out.append("root inspects %s-after-exit.png and %s"
+                       % (arm, "attended-pad.txt"))
+    out += ["set receipt.json after_exit_observed = true",
+            run + " restore",
+            run + " summary"]
+    return out
+
+
+def _as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return value
+
+
+def write_ready(out_dir: Path, session_path: Path, data: dict, checks: dict,
+                bindings: dict, base: Path) -> dict:
+    """READY.json: what is staged, what was checked, and the slot to run."""
+    info = json.loads((out_dir / "build/result.json").read_text()) \
+        if (out_dir / "build/result.json").exists() else {}
+    checks = {
+        "unit_case_count": _as_int(info.get("unit_case_count")),
+        "unit_failures": _as_int(info.get("unit_failures")),
+        "ctest_passed": _as_int(info.get("ctest_passed")),
+        "ctest_targets": info.get("ctest_targets"),
+        "world_900_script_error_groups": _as_int(
+            info.get("world_900_script_error_groups")),
+        "world_900_steps_per_tick": _as_int(
+            info.get("world_900_steps_per_tick")),
+        "amr_run": info.get("amr_run"),
+        "bit_frames": info.get("bit_frames"),
+        "host_bit_identity": info.get("host_bit_identity"),
+        "console_tests": checks.get("console_tests"),
+        "bind": checks.get("bind"),
+    }
+    ready = bool(
+        info.get("eboot_sha256") and info.get("unit_failures") == "0"
+        and info.get("ctest_passed") == str(len(info.get("ctest_targets") or []))
+        and info.get("world_900_script_error_groups") == "0"
+        and str(info.get("amr_run") or "").startswith("two runs identical")
+        and checks.get("console_tests", {}).get("failed") == 0
+        and checks.get("bind")
+        and (info.get("host_bit_identity") or {}).get("identical", False))
+    # About four minutes of prepare, two and a half per paced arm, the attended
+    # session's own 900 s window and one restore.
+    slot_seconds = 300 + sum(int(a.get("slot_reserve", 0))
+                             for a in data.get("arms", [])) + 180
+    arms = {name: {"kind": b["kind"], "ticks": b["ticks"],
+                   "bitdump": b["bitdump"],
+                   "config": name + "-run.cfg",
+                   "config_sha256": b["config_sha256"],
+                   "keys": b["keys"], "grade_mode": b["grade_mode"],
+                   "render_scale": b["render_scale"],
+                   "audit": b["audit"], "stills": b["stills"],
+                   "expected_shader_sizes": b["expected_shader_sizes"]}
+            for name, b in (bindings or {}).items()}
+    rel_session = str(session_path.resolve().relative_to(base.resolve()))
+    doc = {
+        "ready": ready,
+        "session": rel_session,
+        "candidate": {k: info.get(k) for k in (
+            "source", "snapshot", "worktree", "subject", "parent",
+            "eboot_sha256", "eboot_bytes", "self_sha256", "self_bytes",
+            "vpk_sha256", "vpk_bytes", "vpk_shaders")},
+        "checks": checks,
+        "pack": {k: v for k, v in (data.get("pack") or {}).items()
+                 if k not in ("shaders", "mode_fragments", "shader_sizes")},
+        "sets": {t["name"]: {"destination": t["destination"],
+                             "files": t["files"], "bytes": t["bytes"],
+                             "set_id": t["set_id"]}
+                 for t in data.get("trees", [])},
+        "arms": arms,
+        "arm_order": [a["name"] for a in data.get("arms", [])],
+        "stills": data.get("stills", []),
+        "one_slot": {
+            "sequence": operator_sequence(rel_session,
+                                          [a["name"] for a in data.get("arms", [])]),
+            "time_guard_seconds": data.get("time_guard"),
+            "time_guard": ("run() refuses to launch when fewer than %s s remain "
+                           "before slot.json deadline_epoch, records the refusal "
+                           "and goes straight to restore"
+                           % data.get("time_guard")),
+            "record_fallback": "python3 tools/console/driver.py %s record <arm>"
+                               % rel_session,
+            "slot_seconds": slot_seconds,
+        },
+        "unverified": [
+            "the three stills, their landed frames and the after-exit images",
+            "whether the scene level chains remove the remaining black furniture "
+            "on the device: fixed and nomips A/B the same slot",
+            "the attended session and the owner's pad transcript",
+            "device-side split waits and notification latencies (-1 means "
+            "unavailable)",
+        ],
+    }
+    path = out_dir / "READY.json"
+    path.write_text(json.dumps(doc, indent=1) + "\n")
+    print("wrote", path, "ready=%s" % ready, flush=True)
+    return doc
+
+
+
+def make_session(args) -> Path:
+    """Build a session file from a candidate and stage everything it pins.
+
+    This is the work the AW tasks did by hand: a private worktree at the
+    candidate sha, the host and Vita builds with their checks, the pack tool run
+    against the candidate's shaders, the London and NPC trees, then the session
+    JSON and READY.json with every pin derived from what was actually staged.
+    Without --candidate the staged tree is taken as it stands (the offline tests
+    use that path with a stub tool).
+    """
+    base = Path(args.base).resolve()
+    out_dir = (base / args.out).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    repo = Path(args.repo).resolve() if args.repo else HERE.parents[1]
+    template = Path(args.template) if args.template else None
+    data = json.loads(template.read_text()) if template else {}
+    rev = None
+    worktree = None
+    scene_path = None
+    if args.candidate:
+        rev = _git(repo, "rev-parse", args.candidate)
+        worktree = Path(args.worktree).resolve() if args.worktree else \
+            candidate_worktree(repo, rev)
+        print("candidate %s in %s" % (rev, worktree), flush=True)
+        scene = args.scene or (data.get("scene") or {}).get("path")
+        if scene:
+            scene_path = Path(scene)
+            if not scene_path.is_absolute():
+                scene_path = base / scene_path
+            if not scene_path.is_file():
+                raise SystemExit("the scene to stage is missing: %s" % scene_path)
+        if args.no_build:
+            vita = Path(args.vita_build).resolve() if args.vita_build else \
+                worktree / "build/session-vita"
+        else:
+            vita = build_candidate(worktree, out_dir, base, args.jobs)
+        _copy_vita_archive(vita, out_dir)
+    else:
+        # No candidate: the caller already built the archive (the tests).
+        if not args.archive:
+            raise SystemExit("pass --candidate <sha> or --archive <built dir>")
+        _copy_archive(Path(args.archive).resolve(), out_dir)
+    if args.stage_pack and not (args.reuse_pack and
+                                (out_dir / args.pack_root / "manifest.json").exists()):
+        tool = Path(args.stage_tool) if args.stage_tool else \
+            repo / "tools" / "amr_stage_pack.py"
+        staged_tool = out_dir / "stage-pack.py"
+        shutil.copyfile(tool, staged_tool)
+        # The staging tool imports its sibling module; the session directory is
+        # self-contained, so the module travels with it.
+        for sibling in (tool.parent / "collision_cook_format.py",
+                        tool.parent / "amr_unpack.py"):
+            if sibling.exists():
+                shutil.copyfile(sibling, out_dir / sibling.name)
+        cmd = ["python3", str(staged_tool)]
+        if args.stage_args:
+            cmd += args.stage_args.split()
+        elif rev:
+            if not scene_path:
+                raise SystemExit("--candidate needs --scene (or a scene in the "
+                                 "template) so the pack is not staged from a guess")
+            collision = args.collision or (data.get("collision") or {}).get("draft")
+            cmd += ["stage", "--out", str(out_dir / args.pack_root),
+                    "--assets-root", str(Path(args.assets_root).resolve()
+                                         if args.assets_root
+                                         else base / "amr-data"),
+                    "--scene", str(scene_path),
+                    "--textures-dir", str(base / "amr-data/vita-textures"),
+                    "--shaders-dir", str(worktree / "shaders"),
+                    "--revision", rev]
+            if collision:
+                collision_path = Path(collision)
+                if not collision_path.is_absolute():
+                    collision_path = base / collision_path
+                if not collision_path.is_file():
+                    raise SystemExit("the collision draft is missing: %s"
+                                     % collision_path)
+                cmd += ["--collision", str(collision_path)]
+        print("+ " + " ".join(cmd), flush=True)
+        subprocess.run(cmd, check=True)
+    if args.stage_trees:
+        for name in args.stage_trees.split(","):
+            stage_tree(out_dir, base, name.strip(), rev or "unstated", worktree)
+    if rev:
+        info = write_result(out_dir, worktree, rev, base, repo)
+        if args.bit_ref:
+            ref = Path(args.bit_ref)
+            if not ref.is_absolute():
+                ref = base / ref
+            host = [l for l in (out_dir / "build/bit-run.log").read_text(
+                errors="replace").splitlines() if l.startswith("bits ")]
+            device = [l for l in ref.read_text(errors="replace").splitlines()
+                      if l.startswith("bits ")]
+            info["host_bit_identity"] = {
+                "against": str(ref), "frames": len(host),
+                "reference_frames": len(device), "identical": host == device}
+            (out_dir / "build/result.json").write_text(
+                json.dumps(info, indent=1) + "\n")
+            print("host bit rows vs %s: %s (%d frames)" % (
+                ref.name, "identical" if host == device else "DIFFER", len(host)),
+                flush=True)
     pack_root = out_dir / args.pack_root
     if not (pack_root / "manifest.json").exists():
         if not args.stage_pack:
             raise SystemExit("no staged pack at %s (pass --stage-pack)" % pack_root)
     manifest = json.loads((pack_root / "manifest.json").read_text())
-    info = json.loads((dest / "result.json").read_text())
+    info = json.loads((out_dir / "build/result.json").read_text())
     # Candidate digests, straight from the archive the installs upload.
     candidate = {"revision": info["source"], "archive": "build",
-                 "eboot_sha256": sessions.sha256(dest / "vita/eboot.bin"),
+                 "eboot_sha256": sessions.sha256(out_dir / "build/vita/eboot.bin"),
                  "self_sha256": info["self_sha256"]}
     # Pack pins: the staged content id, the scene, the shaders, the cache.
     entries = [e for e in manifest["entries"] if e["role"] != "config.run"]
@@ -1337,10 +1904,8 @@ def make_session(args) -> Path:
         trees.append({"name": name, "root": root, "manifest": manifest_name,
                       "destination": tm["destination"], "set_id": tm["set_id"],
                       "files": tm["files"], "bytes": tm["bytes"]})
-    data = json.loads(Path(args.template).read_text()) if args.template else {}
-    # The console layout does not change between AW slots; a generated session
-    # is valid as it stands, and the caller adds the arms, stills and the
-    # expectations that are specific to the slot.
+    # The console layout does not change between AW slots; a template supplies
+    # the arms, stills and expectations that are specific to the slot.
     data.setdefault("device", {
         "host": "192.168.1.23", "ftp_port": 1337, "launch_port": 1338,
         "app": "AMRV00001", "data_root": "ux0:/data/amr",
@@ -1358,6 +1923,7 @@ def make_session(args) -> Path:
     data.setdefault("expect", {"still_tolerance": 150})
     data.setdefault("arms", [])
     data.setdefault("prior_receipts", [])
+    data.pop("scene", None)  # the pin below is the staged file, not the intent
     data.update({
         "session": args.session_name,
         "base": str(base),
@@ -1383,11 +1949,76 @@ def make_session(args) -> Path:
     if probes:
         data["pack"]["probes"] = {"path": probes["path"], "sha256": probes["sha256"],
                                   "bytes": probes["size"]}
+    elif "probes" in (args.stage_trees or "").split(","):
+        # The tracked pack tool has no scene.probes role, so the baked probe grid
+        # rides in the declared probes tree; the pin names the tree it lives in.
+        doc = json.loads((out_dir / "probes/probes-manifest.json").read_text())
+        grid = next((e for e in doc["entries"]
+                     if e["path"].endswith("/irradiance.probes")), None)
+        if grid is None:
+            raise SystemExit("the probes tree has no irradiance.probes entry")
+        data["pack"]["probes"] = {"path": grid["path"], "sha256": grid["sha256"],
+                                  "bytes": grid["size"], "tree": "probes"}
+    # A template's per-arm shader sizes are a claim about the staged bytes: a
+    # candidate that changed a pinned shader must not reach a slot silently. The
+    # five base programs live in the pack and the rest in the shaders tree, so
+    # both are searched.
+    staged_shaders = {e["path"].rsplit("/", 1)[1]: e["size"] for e in entries
+                      if e["role"] == "shader.app"}
+    for tree in data["trees"]:
+        if tree.get("root") and (out_dir / tree["root"] / tree["manifest"]).exists():
+            for e in json.loads((out_dir / tree["root"] / tree["manifest"]).read_text())["entries"]:
+                if e["path"].endswith(".gxp"):
+                    staged_shaders[e["path"].rsplit("/", 1)[1]] = e["size"]
+    for arm in data["arms"]:
+        for path, want in ((arm.get("expect") or {}).get("expected_shader_sizes")
+                           or {}).items():
+            got = staged_shaders.get(path + ".gxp")
+            if got is None:
+                raise SystemExit("arm %s expects shader %s, nothing staged it"
+                                 % (arm["name"], path))
+            if got != want:
+                raise SystemExit("arm %s expects %s at %d B, the staged shader is "
+                                 "%d B" % (arm["name"], path, want, got))
     data["expected_files"] = data.get("expected_files") or (
         len(entries) + sum(t["files"] for t in trees))
     path = sessions.write_session(out_dir / (args.session_name + ".json"),
                                   sessions.normalise(data))
     print("wrote", path, flush=True)
+    checks = {}
+    # The offline tests run for a real candidate only; the tests themselves call
+    # make-session, so the env guard keeps one run from starting another.
+    run_tests = args.tests if args.tests is not None else bool(args.candidate)
+    if run_tests and not os.environ.get("AMR_CONSOLE_TESTS"):
+        # The offline driver tests, on the tree this make-session came from.
+        tests = HERE.parents[1] / "tests" / "console"
+        log = out_dir / "build/console-tests.log"
+        ok = True
+        try:
+            _step([sys.executable, "-m", "unittest", "discover", "-s", tests],
+                  log, dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
+                            AMR_CONSOLE_TESTS="1"))
+        except SystemExit:
+            ok = False
+        text = log.read_text(errors="replace") if log.exists() else ""
+        m = re.search(r"Ran (\d+) tests?", text)
+        checks["console_tests"] = {"ran": int(m.group(1)) if m else None,
+                                   "failed": 0 if ok else 1,
+                                   "log": str(log), "ok": ok}
+    if data["arms"]:
+        global SESSION
+        SESSION = sessions.Session.load(path)
+        try:
+            summary = bind(write=True)
+            checks["bind"] = {"files": summary["files"], "shaders": summary["shaders"],
+                              "trees": summary["trees"], "ok": True}
+        except AssertionError as e:
+            checks["bind"] = {"ok": False, "why": str(e)}
+            print("BIND REFUSED:", e, flush=True)
+    if args.ready:
+        write_ready(out_dir, path, data, checks,
+                    json.loads((out_dir / "bindings.json").read_text())
+                    if (out_dir / "bindings.json").exists() else {}, base)
     return path
 
 
@@ -1404,13 +2035,37 @@ def main(argv=None) -> int:
         p.add_argument("--base", default="/Users/anezium/vita-j0/madness-spike")
         p.add_argument("--out", required=True)
         p.add_argument("--session-name", required=True)
-        p.add_argument("--archive", required=True)
+        p.add_argument("--candidate",
+                       help="a sha to build in a private worktree (make-session "
+                            "does the build, the checks and the staging)")
+        p.add_argument("--repo", help="the checkout to branch the worktree from")
+        p.add_argument("--worktree", help="an existing build worktree to reuse")
+        p.add_argument("--no-build", action="store_true",
+                       help="reuse an existing Vita build instead of building")
+        p.add_argument("--vita-build", help="the Vita build directory (--no-build)")
+        p.add_argument("--jobs", type=int, default=8)
+        p.add_argument("--archive", help="a pre-built archive (without --candidate)")
+        p.add_argument("--assets-root", help="default: <base>/amr-data")
+        p.add_argument("--scene", help="the scene to stage (after --candidate)")
+        p.add_argument("--collision",
+                       help="the ACC1 draft the tool re-binds to this pack id")
         p.add_argument("--pack-root", default="pack")
         p.add_argument("--tree", action="append")
         p.add_argument("--stage-pack", action="store_true")
+        p.add_argument("--reuse-pack", action="store_true",
+                       help="keep an already staged (verified) pack in --out")
+        p.add_argument("--stage-trees", help="e.g. london,npc: stage those trees")
+        p.add_argument("--bit-ref",
+                       help="a device log whose 900 bit rows the host dump must match")
         p.add_argument("--stage-tool")
         p.add_argument("--stage-args")
         p.add_argument("--template")
+        p.add_argument("--no-tests", dest="tests", action="store_false",
+                       help="skip the offline tools/console tests")
+        p.set_defaults(tests=None)
+        p.add_argument("--no-ready", dest="ready", action="store_false",
+                       help="skip READY.json")
+        p.set_defaults(ready=True)
         make_session(p.parse_args(argv[1:]))
         return 0
     # Both orders are accepted: `<action> <session.json>` reads like the per

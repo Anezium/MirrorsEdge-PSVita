@@ -171,6 +171,26 @@ class Session:
     def manifest(self) -> dict:
         return json.loads((self.pack_root() / self.pack["manifest"]).read_text())
 
+    def pack_source(self) -> dict:
+        """The staged pack's source block, checked against the session pins.
+
+        The staging tool records `revision_source: git` when it derives the
+        revision itself and `explicit` when make-session passes `--revision`
+        (the tool then runs outside the checkout and cannot read git); both are
+        accepted, but the revision must be the pinned one and a dirty worktree
+        is never accepted.
+        """
+        src = self.manifest().get("source") or {}
+        if src.get("revision") != self.pack["revision"]:
+            raise SessionError("the staged pack was built from %s, the session pins %s"
+                               % (src.get("revision"), self.pack["revision"]))
+        if src.get("worktree_dirty"):
+            raise SessionError("the staged pack was built from a dirty worktree")
+        if src.get("revision_source") not in ("git", "explicit"):
+            raise SessionError("the staged pack does not record where its revision "
+                               "came from (%r)" % src.get("revision_source"))
+        return src
+
     def tree_manifest(self, tree: dict) -> dict:
         return json.loads((self.tree_root(tree) / tree["manifest"]).read_text())
 
@@ -224,11 +244,7 @@ class Session:
         """
         m = self.manifest()
         p = self.pack
-        if m["source"]["revision"] != p["revision"]:
-            raise SessionError("the staged pack was built from %s, the session pins %s"
-                               % (m["source"]["revision"], p["revision"]))
-        if m["source"].get("worktree_dirty"):
-            raise SessionError("the staged pack was built from a dirty worktree")
+        self.pack_source()
         if m["pack_id"] != p["pack_id"]:
             raise SessionError("the staged pack id is %s, the session pins %s"
                                % (m["pack_id"], p["pack_id"]))
@@ -270,6 +286,21 @@ class Session:
         for key, role in (("probes", "scene.probes"), ("atlas", "scene.texture")):
             want = p[key]
             got = by_path.get(want["path"])
+            if got is None and want.get("tree"):
+                # The tracked pack tool has no role for this file; a declared
+                # tree carries it instead and the pin names that tree.
+                tree = next((t for t in self.trees if t["name"] == want["tree"]), None)
+                if tree is None:
+                    raise SessionError("the session pins the %s in the %s tree, "
+                                       "which it does not declare" % (key, want["tree"]))
+                te = {e["path"]: e for e in self.tree_manifest(tree)["entries"]}.get(
+                    want["path"])
+                if te is None:
+                    raise SessionError("the %s tree does not carry the pinned %s"
+                                       % (want["tree"], key))
+                if te["sha256"] != want["sha256"] or te["size"] != want["bytes"]:
+                    raise SessionError("the staged %s is not the pinned one" % key)
+                continue
             if got is None or got["role"] != role:
                 raise SessionError("the pack does not carry the pinned %s" % key)
             if got["sha256"] != want["sha256"] or got["size"] != want["bytes"]:
