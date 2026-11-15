@@ -47,6 +47,7 @@ set(AMR_CORE_SOURCES
   src/core/streaming.cpp
   src/core/scenario.cpp
   src/core/checkpoint.cpp
+  src/core/alice_outfit.cpp
   src/core/texture.cpp
   src/core/gxm_swizzle.cpp
   src/core/scene_binding.cpp
@@ -202,7 +203,7 @@ else()
     tests/unit/test_audio_runtime.cpp
     tests/unit/test_audio_ring.cpp
     tests/unit/test_gfx.cpp
-    tests/unit/test_w1_natives.cpp)
+    tests/unit/test_w1_natives.cpp tests/unit/test_alice_outfit.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp)

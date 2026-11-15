@@ -51,6 +51,10 @@ struct Options {
     int height = 820;
     bool export_files = true;
     std::string mesh_path;
+    // "AliceW" (Wonderland) or "AliceL" (London); empty derives it from the
+    // mesh name. The set chooses the idle/walk/run clips, the outfit objects
+    // and the London hair.
+    std::string set_prefix;
     std::string obj_path;      // render one amr_world pose instead of the previews
     std::string render_dir;
     std::string render_name = "world";
@@ -293,7 +297,8 @@ void skin_mesh(const SkelMesh& mesh, const std::vector<BoneXform>* local, Pose* 
 // Builds per-bone local transforms from an animation; bones without a track
 // keep their bind local transform.
 bool pose_from_animation(const SkelMesh& mesh, const AnimSet& set, const AnimSequence& sequence,
-                         float time, Pose* pose, std::string* error) {
+                         float time, Pose* pose, std::string* error,
+                         std::vector<BoneXform>* local_out = nullptr) {
     if (!sequence.ok) {
         if (error) *error = sequence.error;
         return false;
@@ -323,7 +328,317 @@ bool pose_from_animation(const SkelMesh& mesh, const AnimSet& set, const AnimSeq
         return false;
     }
     skin_mesh(mesh, &local, pose);
+    if (local_out) *local_out = std::move(local);
     return true;
+}
+
+// --- software render --------------------------------------------------------
+struct Camera {
+    Vec3 eye, fwd, right, up;
+    float focal = 700.0f;
+    int width = 620, height = 820;
+    float near = 8.0f;
+};
+
+Vec3 v3(float x, float y, float z) { return Vec3{x, y, z}; }
+Vec3 vadd(const Vec3& a, const Vec3& b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
+Vec3 vsub(const Vec3& a, const Vec3& b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
+Vec3 vmul(const Vec3& a, float s) { return v3(a.x * s, a.y * s, a.z * s); }
+float vdot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 vcross(const Vec3& a, const Vec3& b) {
+    return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
+}
+Vec3 vnorm(const Vec3& a) {
+    const float l = std::sqrt(vdot(a, a));
+    return l > 1e-9f ? vmul(a, 1.0f / l) : v3(0, 0, 1);
+}
+
+Camera make_camera(const Bounds& b, int width, int height, int view) {
+    Camera cam;
+    cam.width = width;
+    cam.height = height;
+    cam.focal = float(height) * 0.90f;
+    const Vec3 center = b.center();
+    const Vec3 size = b.size();
+    const float dist = std::max({size.x, size.y, size.z}) * 1.15f + 30.0f;
+    Vec3 eye, fwd;
+    if (view == 1) {
+        eye = vadd(center, v3(0, dist, 0));
+        fwd = vnorm(vsub(center, eye));
+        cam.up = v3(0, 0, 1);
+    } else if (view == 2) {
+        eye = vadd(center, v3(dist * 0.75f, dist * 0.75f, dist * 0.18f));
+        fwd = vnorm(vsub(center, eye));
+        cam.up = v3(0, 0, 1);
+    } else if (view == 3) {
+        // The bind pose faces +Y, so -Y is its back.
+        eye = vadd(center, v3(0, -dist, 0));
+        fwd = vnorm(vsub(center, eye));
+        cam.up = v3(0, 0, 1);
+    } else {
+        eye = vadd(center, v3(dist, 0, 0));
+        fwd = vnorm(vsub(center, eye));
+        cam.up = v3(0, 0, 1);
+    }
+    cam.eye = eye;
+    cam.fwd = fwd;
+    cam.right = vnorm(vcross(fwd, cam.up));
+    cam.up = vnorm(vcross(cam.right, fwd));
+    return cam;
+}
+
+// --- London hair ------------------------------------------------------------
+// The cooked AliceLHair asset is a guide mesh: 118 scalp vertices and a 397-bone
+// strand skeleton whose chains leave the head and end around chest height. The
+// Engine.Hair actor tessellates ribbons along those chains at render time
+// (TessellationStep 2, StrandWidth 2) with material AliceLHair_Mat_INST; the
+// Vita runtime has no hair simulation, so the converter bakes each chain into a
+// flat two-sided ribbon at the same stride and keeps the cooked translucent
+// material. The scalp triangles are kept as the second section.
+SkelMesh build_hair_strands(const SkelMesh& guide, float width, float v_step) {
+    SkelMesh out;
+    out.name = guide.name;
+    out.skeletal_depth = guide.skeletal_depth;
+    out.num_uv_sets = 1;
+    // The cooked skeleton has 397 strand bones; VSK1 stores a u8 bone index, so
+    // keep the scalp root plus one bone per strand chain (the chain root, next
+    // to the head). The ribbons still use every cooked chain point for their
+    // shape and are weighted to that chain root.
+    out.bones.push_back(guide.bones.empty() ? SkelBone{} : guide.bones[0]);
+    std::vector<int> chain_bone(guide.bones.size(), -1);
+    if (!chain_bone.empty()) chain_bone[0] = 0;
+    std::vector<BoneXform> bind;
+    skel_bind_world(guide, &bind);
+    Vec3 lo{1e30f, 1e30f, 1e30f}, hi{-1e30f, -1e30f, -1e30f};
+    auto add_vertex = [&](const Vec3& p, const Vec3& n, float u, float v, int bone) {
+        SkelVertex sv;
+        sv.pos = p;
+        sv.normal = n;
+        sv.u = u;
+        sv.v = v;
+        sv.bone[0] = uint8_t(bone);
+        sv.weight[0] = 255;
+        out.vertices.push_back(sv);
+        lo.x = std::min(lo.x, p.x); lo.y = std::min(lo.y, p.y); lo.z = std::min(lo.z, p.z);
+        hi.x = std::max(hi.x, p.x); hi.y = std::max(hi.y, p.y); hi.z = std::max(hi.z, p.z);
+    };
+    const Vec3 head{0.f, 0.f, 160.f};
+    // One chain per child of Root_Hair; each continues through its single child.
+    for (size_t b = 0; b < guide.bones.size(); ++b) {
+        if (guide.bones[b].parent != 0) continue;
+        std::vector<int> chain;
+        int at = int(b);
+        while (at >= 0 && chain.size() < 64) {
+            chain.push_back(at);
+            int next = -1;
+            for (size_t c = 0; c < guide.bones.size(); ++c)
+                if (guide.bones[c].parent == at) { next = int(c); break; }
+            at = next;
+        }
+        if (chain.size() < 2) continue;
+        // Up to five skin samples per chain keeps the whole hair mesh within the
+        // u8 bone-index limit (49 chains * 5 + root = 246) while letting the
+        // strands follow the body along their length.
+        const int samples = std::min<int>(5, int(chain.size()));
+        std::vector<int> sample_bone(chain.size(), 0);
+        for (int s = 0; s < samples; ++s) {
+            const size_t at_k = size_t(s) * (chain.size() - 1) / size_t(samples > 1 ? samples - 1 : 1);
+            const int hair_bone = int(out.bones.size());
+            out.bones.push_back(guide.bones[size_t(chain[at_k])]);
+            out.bones[size_t(hair_bone)].parent = 0;
+            sample_bone[at_k] = hair_bone;
+        }
+        for (size_t k = 0; k < chain.size(); ++k) {
+            if (sample_bone[k]) continue;
+            // Nearest sampled chain point.
+            size_t best = 0;
+            size_t best_d = size_t(-1);
+            for (size_t s = 0; s < chain.size(); ++s) {
+                if (!sample_bone[s]) continue;
+                const size_t d = s > k ? s - k : k - s;
+                if (d < best_d) { best_d = d; best = s; }
+            }
+            sample_bone[k] = sample_bone[best];
+        }
+        const uint32_t first = uint32_t(out.vertices.size());
+        for (size_t k = 0; k < chain.size(); ++k) {
+            const Vec3 p = bind[size_t(chain[k])].pos;
+            const Vec3 prev = bind[size_t(chain[k == 0 ? 0 : k - 1])].pos;
+            const Vec3 next = bind[size_t(chain[k + 1 < chain.size() ? k + 1 : k])].pos;
+            Vec3 tangent = vsub(next, prev);
+            if (vdot(tangent, tangent) < 1e-8f) tangent = v3(0, 0, -1);
+            Vec3 radial = vsub(p, head);
+            if (vdot(radial, radial) < 1e-6f) radial = v3(0, 1, 0);
+            Vec3 side = vcross(tangent, radial);
+            const float len = std::sqrt(vdot(side, side));
+            side = len > 1e-6f ? vmul(side, width * 0.5f / len) : v3(width * 0.5f, 0, 0);
+            const Vec3 n = vnorm(radial);
+            add_vertex(vadd(p, side), n, 0.0f, float(k) * v_step, sample_bone[k]);
+            add_vertex(vsub(p, side), n, 1.0f, float(k) * v_step, sample_bone[k]);
+        }
+        for (size_t k = 0; k + 1 < chain.size(); ++k) {
+            const uint32_t a = first + uint32_t(k) * 2;
+            out.indices.push_back(uint16_t(a));
+            out.indices.push_back(uint16_t(a + 1));
+            out.indices.push_back(uint16_t(a + 2));
+            out.indices.push_back(uint16_t(a + 1));
+            out.indices.push_back(uint16_t(a + 3));
+            out.indices.push_back(uint16_t(a + 2));
+        }
+    }
+    SkelSection strands;
+    strands.first_index = 0;
+    strands.index_count = uint32_t(out.indices.size());
+    strands.material_index = 0;
+    out.sections.push_back(strands);
+    // The cooked scalp: original vertices/indices, its own UVs, all on bone 0.
+    const uint32_t scalp_first = uint32_t(out.indices.size());
+    const uint32_t scalp_base = uint32_t(out.vertices.size());
+    for (const SkelVertex& sv : guide.vertices) {
+        SkelVertex v = sv;
+        for (int k = 0; k < 4; ++k) {
+            const int mapped = chain_bone[sv.bone[k]];
+            v.bone[k] = uint8_t(mapped < 0 ? 0 : mapped);
+            if (mapped < 0) v.weight[k] = 0;
+        }
+        int total = 0;
+        for (int k = 0; k < 4; ++k) total += v.weight[k];
+        if (total == 0) { v.bone[0] = 0; v.weight[0] = 255; }
+        out.vertices.push_back(v);
+    }
+    for (uint16_t i : guide.indices) out.indices.push_back(uint16_t(i + scalp_base));
+    SkelSection scalp;
+    scalp.first_index = scalp_first;
+    scalp.index_count = uint32_t(guide.indices.size());
+    scalp.material_index = 0;
+    out.sections.push_back(scalp);
+    for (const SkelVertex& sv : guide.vertices) {
+        lo.x = std::min(lo.x, sv.pos.x); lo.y = std::min(lo.y, sv.pos.y); lo.z = std::min(lo.z, sv.pos.z);
+        hi.x = std::max(hi.x, sv.pos.x); hi.y = std::max(hi.y, sv.pos.y); hi.z = std::max(hi.z, sv.pos.z);
+    }
+    out.bounds_origin = Vec3{(lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f};
+    out.bounds_extent = Vec3{(hi.x - lo.x) * 0.5f, (hi.y - lo.y) * 0.5f, (hi.z - lo.z) * 0.5f};
+    out.bounds_radius = std::max({out.bounds_extent.x, out.bounds_extent.y, out.bounds_extent.z});
+    out.ok = true;
+    return out;
+}
+
+// A small dark strand texture for the cooked hair material, which has no
+// diffuse parameter (its DiffuseColor vector parameter is 0.011). Format 4 is
+// A8R8G8B8 in the Vita container; alpha varies across the ribbon width so the
+// two-sided translucent hair reads as separate strands.
+void make_hair_image(int size, Image* image) {
+    image->w = size;
+    image->h = size;
+    image->rgba.assign(size_t(size) * size_t(size) * 4, 0);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const float u = (float(x) + 0.5f) / float(size);
+            float edge = std::sin(3.14159265f * u);
+            if (edge < 0.0f) edge = 0.0f;
+            const int strand = (x * 5) % size;
+            const float gap = strand < size / 8 ? 0.25f : 1.0f;
+            const uint8_t a = uint8_t(std::max(0.0f, std::min(255.0f, 250.0f * edge * gap)));
+            const uint8_t v = uint8_t(22 + ((x * 7 + y * 3) % 11));
+            uint8_t* p = &image->rgba[(size_t(y) * size_t(size) + size_t(x)) * 4];
+            p[0] = v; p[1] = uint8_t(v * 0.82f); p[2] = uint8_t(v * 0.66f); p[3] = a;
+        }
+    }
+}
+
+bool write_hair_texture(const std::string& path, int size, std::string* error) {
+    Image img;
+    make_hair_image(size, &img);
+    TextureData tex;
+    tex.name = "AliceLHair_DM";
+    tex.width = tex.height = size;
+    tex.format = TextureFormat::A8R8G8B8;
+    tex.srgb = true;
+    TextureMip mip;
+    mip.width = mip.height = size;
+    mip.data.resize(size_t(size) * size_t(size) * 4);
+    for (int y = 0; y < size; ++y) {
+        for (int x = 0; x < size; ++x) {
+            const uint8_t* p = &img.rgba[(size_t(y) * size_t(size) + size_t(x)) * 4];
+            uint8_t* q = &mip.data[(size_t(y) * size_t(size) + size_t(x)) * 4];
+            q[0] = p[3];  // A8R8G8B8 memory order: A, R, G, B
+            q[1] = p[0];
+            q[2] = p[1];
+            q[3] = p[2];
+        }
+    }
+    tex.mips.push_back(std::move(mip));
+    return write_vita_texture(tex, path, error);
+}
+
+// --- preview composition ----------------------------------------------------
+struct ExtraPiece {
+    std::string file;
+    SkelMesh mesh;
+    std::vector<MaterialView> materials;
+    std::vector<int> attach;
+};
+
+std::vector<int> attach_to_body(const SkelMesh& body, const SkelMesh& piece) {
+    std::vector<BoneXform> body_bind, piece_bind;
+    skel_bind_world(body, &body_bind);
+    skel_bind_world(piece, &piece_bind);
+    std::vector<int> attach(piece.bones.size(), -1);
+    for (size_t i = 0; i < piece.bones.size(); ++i) {
+        int best = -1;
+        float best_d2 = 1e30f;
+        for (size_t j = 0; j < body.bones.size(); ++j) {
+            const Vec3 d = vsub(piece_bind[i].pos, body_bind[j].pos);
+            const float d2 = vdot(d, d);
+            if (d2 < best_d2) { best_d2 = d2; best = int(j); }
+        }
+        attach[i] = best;
+    }
+    return attach;
+}
+
+// Appends one rigidly bound piece to a body pose and to the render mesh, using
+// the same nearest-bone substitution as the Vita outfit path.
+void append_piece(const SkelMesh& body, const std::vector<BoneXform>* body_local,
+                  const ExtraPiece& piece, Pose* pose, SkelMesh* cmesh,
+                  std::vector<MaterialView>* cmats) {
+    std::vector<BoneXform> body_bind;
+    skel_bind_world(body, &body_bind);
+    std::vector<BoneXform> body_world(body.bones.size());
+    for (size_t i = 0; i < body.bones.size(); ++i) {
+        if (!body_local) body_world[i] = body_bind[i];
+        else if (body.bones[i].parent >= 0)
+            body_world[i] = xform_mul(body_world[size_t(body.bones[i].parent)], (*body_local)[i]);
+        else
+            body_world[i] = (*body_local)[i];
+    }
+    std::vector<Mat4> skin(piece.mesh.bones.size());
+    for (size_t i = 0; i < piece.mesh.bones.size(); ++i) {
+        const int j = piece.attach[i];
+        if (j < 0 || size_t(j) >= body_world.size()) {
+            skin[i] = Mat4{};
+            continue;
+        }
+        skin[i] = mat4_mul(mat4_from_xform(body_world[size_t(j)]),
+                           mat4_rigid_inverse(mat4_from_xform(body_bind[size_t(j)])));
+    }
+    const uint32_t vertex_base = uint32_t(pose->vertices.size());
+    for (const SkelVertex& sv : piece.mesh.vertices) {
+        SkelVertex out = sv;
+        skin_vertex(sv, skin, &out.pos, &out.normal);
+        pose->vertices.push_back(out);
+        pose->bounds.add(out.pos);
+    }
+    const uint32_t index_base = uint32_t(cmesh->indices.size());
+    for (uint16_t i : piece.mesh.indices) cmesh->indices.push_back(uint16_t(i + vertex_base));
+    const int material_base = int(cmats->size());
+    for (const MaterialView& mv : piece.materials) cmats->push_back(mv);
+    for (const SkelSection& sec : piece.mesh.sections) {
+        SkelSection s = sec;
+        s.first_index = index_base + sec.first_index;
+        s.material_index = sec.material_index >= 0 ? material_base + sec.material_index : -1;
+        cmesh->sections.push_back(s);
+    }
 }
 
 // --- OBJ/MTL ----------------------------------------------------------------
@@ -384,55 +699,6 @@ bool export_obj(const Pose& pose, const SkelMesh& mesh,
     return true;
 }
 
-// --- software render --------------------------------------------------------
-struct Camera {
-    Vec3 eye, fwd, right, up;
-    float focal = 700.0f;
-    int width = 620, height = 820;
-    float near = 8.0f;
-};
-
-Vec3 v3(float x, float y, float z) { return Vec3{x, y, z}; }
-Vec3 vadd(const Vec3& a, const Vec3& b) { return v3(a.x + b.x, a.y + b.y, a.z + b.z); }
-Vec3 vsub(const Vec3& a, const Vec3& b) { return v3(a.x - b.x, a.y - b.y, a.z - b.z); }
-Vec3 vmul(const Vec3& a, float s) { return v3(a.x * s, a.y * s, a.z * s); }
-float vdot(const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-Vec3 vcross(const Vec3& a, const Vec3& b) {
-    return v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
-}
-Vec3 vnorm(const Vec3& a) {
-    const float l = std::sqrt(vdot(a, a));
-    return l > 1e-9f ? vmul(a, 1.0f / l) : v3(0, 0, 1);
-}
-
-Camera make_camera(const Bounds& b, int width, int height, int view) {
-    Camera cam;
-    cam.width = width;
-    cam.height = height;
-    cam.focal = float(height) * 0.90f;
-    const Vec3 center = b.center();
-    const Vec3 size = b.size();
-    const float dist = std::max({size.x, size.y, size.z}) * 1.15f + 30.0f;
-    Vec3 eye, fwd;
-    if (view == 1) {
-        eye = vadd(center, v3(0, dist, 0));
-        fwd = vnorm(vsub(center, eye));
-        cam.up = v3(0, 0, 1);
-    } else if (view == 2) {
-        eye = vadd(center, v3(dist * 0.75f, dist * 0.75f, dist * 0.18f));
-        fwd = vnorm(vsub(center, eye));
-        cam.up = v3(0, 0, 1);
-    } else {
-        eye = vadd(center, v3(dist, 0, 0));
-        fwd = vnorm(vsub(center, eye));
-        cam.up = v3(0, 0, 1);
-    }
-    cam.eye = eye;
-    cam.fwd = fwd;
-    cam.right = vnorm(vcross(fwd, cam.up));
-    cam.up = vnorm(vcross(cam.right, fwd));
-    return cam;
-}
 
 struct ClipV {
     float vx = 0, vy = 0, vz = 0, u = 0, v = 0;
@@ -908,6 +1174,7 @@ int main(int argc, char** argv) {
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-export") opt.export_files = false;
         else if (a == "--mesh") opt.mesh_path = next();
+        else if (a == "--set-prefix") opt.set_prefix = next();
         else if (a == "--obj") opt.obj_path = next();
         else if (a == "--render-dir") opt.render_dir = next();
         else if (a == "--render-name") opt.render_name = next();
@@ -969,6 +1236,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "mesh decode failed: %s\n", err.c_str());
         return 1;
     }
+    // AliceW (Wonderland) and AliceL (London) are different cooked meshes with
+    // the same skeleton; their AnimSets and outfit objects follow the family.
+    std::string prefix = opt.set_prefix;
+    if (prefix.empty())
+        prefix = mesh.name.find("AliceL") != std::string::npos ? "AliceL" : "AliceW";
+    const bool london = prefix == "AliceL";
+    std::printf("mesh family %s (%s)\n", prefix.c_str(), london ? "London" : "Wonderland");
     size_t triangles = 0;
     for (const SkelSection& s : mesh.sections) triangles += s.index_count / 3;
     std::printf("mesh %s: %zu bones, %zu vertices, %zu indices (%zu triangles), %zu sections, "
@@ -1002,7 +1276,7 @@ int main(int argc, char** argv) {
         for (const auto& kv : inv.classes)
             std::printf("  node class %-42s %d\n", kv.first.c_str(), kv.second);
         std::printf("  sequence nodes %zu\n", inv.sequences.size());
-        for (size_t i = 0; i < inv.sequences.size() && i < 40; ++i)
+        for (size_t i = 0; i < inv.sequences.size(); ++i)
             std::printf("    %-34s -> %s\n", inv.sequences[i].first.c_str(),
                         inv.sequences[i].second.c_str());
         std::printf("  skel controls %zu\n", inv.controls.size());
@@ -1099,6 +1373,103 @@ int main(int argc, char** argv) {
         materials.push_back(std::move(mv));
     }
 
+    // London pieces: the same separate ClothComponents the London archetype
+    // names, plus the hair strands. They are loaded here so the previews show
+    // the whole costume; the export block writes them as their own .vsk files.
+    std::vector<ExtraPiece> pieces;
+    SkelMesh hair_mesh;
+    MaterialView hair_material;
+    if (london) {
+        struct PieceSpec {
+            const char* component;
+            const char* file;
+        };
+        const PieceSpec specs[] = {
+            {"CHAR_ArcheTypes.Archetype_AliceLondon.AliceSkirt", "alice_skirt.vsk"},
+            {"CHAR_ArcheTypes.Archetype_AliceLondon.AliceBow", "alice_bow.vsk"},
+            {"CHAR_ArcheTypes.Archetype_AliceLondon.AliceRibbon", "alice_ribbon.vsk"},
+        };
+        for (const PieceSpec& spec : specs) {
+            Object* comp = lk.find(spec.component);
+            Object* obj = comp ? prop_object(comp, "SkeletalMesh") : nullptr;
+            if (!obj) continue;
+            ExtraPiece piece;
+            piece.file = spec.file;
+            std::string perr;
+            if (!load_skeletal_mesh(lk, obj, &piece.mesh, &perr)) {
+                std::printf("piece %s: %s\n", spec.component, perr.c_str());
+                continue;
+            }
+            for (Object* m : piece.mesh.materials) {
+                MaterialView mv;
+                mv.object = m;
+                if (m) {
+                    auto it = material_cache.find(m);
+                    if (it == material_cache.end())
+                        it = material_cache.emplace(m, resolve_material(lk, m)).first;
+                    mv.info = it->second;
+                }
+                mv.masked = mv.info.blend == MaterialBlend::Masked;
+                mv.translucent = mv.info.blend == MaterialBlend::Translucent;
+                if (mv.info.texture && !mv.info.texture_name.empty()) {
+                    auto it = image_of.find(mv.info.texture);
+                    if (it != image_of.end()) mv.image = it->second;
+                    else {
+                        Image img;
+                        std::string terr;
+                        if (load_texture_image(mv.info.texture, caches, 512, &img, &terr)) {
+                            images.push_back(std::move(img));
+                            mv.image = int(images.size()) - 1;
+                            image_of[mv.info.texture] = mv.image;
+                        }
+                    }
+                }
+                piece.materials.push_back(std::move(mv));
+            }
+            piece.attach = attach_to_body(mesh, piece.mesh);
+            std::printf("piece %s: %zu bones, %zu vertices, %zu triangles\n", spec.file,
+                        piece.mesh.bones.size(), piece.mesh.vertices.size(),
+                        piece.mesh.indices.size() / 3);
+            pieces.push_back(std::move(piece));
+        }
+        // Hair: the London archetype's Hair actor names CH_Alice_Graphic.AliceL.AliceLHair;
+        // HairComponent.Material is the cooked strand material.
+        Object* hair_actor = lk.find("CHAR_ArcheTypes.Archetype_AliceLondon.Hair_1");
+        Object* hair_object = hair_actor ? prop_object(hair_actor, "SkeletalMesh") : nullptr;
+        ExtraPiece hair_piece;
+        std::string herr;
+        if (hair_object && load_skeletal_mesh(lk, hair_object, &hair_piece.mesh, &herr)) {
+            Object* hair_comp = lk.find("CHAR_ArcheTypes.Archetype_AliceLondon.AliceHairComponent");
+            Object* hair_mat = hair_comp ? prop_object(hair_comp, "Material") : nullptr;
+            hair_mesh = build_hair_strands(hair_piece.mesh, 2.0f, 0.35f);
+            hair_material.object = hair_mat;
+            if (hair_mat) hair_material.info = resolve_material(lk, hair_mat);
+            hair_material.info.name = hair_mat ? names().str(hair_mat->name)
+                                               : "AliceLHair_Mat_INST";
+            hair_material.info.texture_name = "AliceLHair_DM";
+            hair_material.info.blend = MaterialBlend::Translucent;
+            hair_material.info.two_sided = true;
+            hair_material.info.unresolved = false;
+            hair_material.translucent = true;
+            Image hair_img;
+            make_hair_image(32, &hair_img);
+            images.push_back(std::move(hair_img));
+            hair_material.image = int(images.size()) - 1;
+            hair_piece.mesh = hair_mesh;
+            hair_piece.file = "alice_hair.vsk";
+            hair_piece.materials.clear();
+            hair_piece.materials.push_back(hair_material);
+            hair_piece.attach = attach_to_body(mesh, hair_mesh);
+            std::printf("hair: %zu bones, %zu vertices, %zu triangles, material %s (translucent, "
+                        "two-sided)\n",
+                        hair_mesh.bones.size(), hair_mesh.vertices.size(),
+                        hair_mesh.indices.size() / 3, hair_material.info.name.c_str());
+            pieces.push_back(std::move(hair_piece));
+        } else {
+            std::printf("hair: %s\n", herr.c_str());
+        }
+    }
+
     // --obj: re-render one pose dumped by amr_world --anim-trace with the same
     // materials, textures and rasteriser as the previews.
     if (!opt.obj_path.empty()) {
@@ -1162,6 +1533,8 @@ int main(int argc, char** argv) {
     struct NamedPose {
         std::string label;
         Pose pose;
+        std::vector<BoneXform> local;
+        bool has_local = false;
         bool ok = false;
     };
     std::vector<NamedPose> poses;
@@ -1172,10 +1545,13 @@ int main(int argc, char** argv) {
         bind.ok = true;
         poses.push_back(std::move(bind));
     }
+    const std::string idle_name = prefix + "_Idle";
+    const std::string walk_name = prefix + "_Walk";
+    const std::string run_name = prefix + "_Run";
     const AnimSet* set = nullptr;
     for (const AnimSet& s : sets)
         for (const AnimSequence& q : s.sequences)
-            if (q.name == "AliceW_Idle" || q.name == "AliceW_Run") set = &s;
+            if (q.name == idle_name || q.name == run_name) set = &s;
     if (set) {
         int positional = 0, by_name = 0;
         std::unordered_map<std::string, int> mesh_bones;
@@ -1191,18 +1567,19 @@ int main(int argc, char** argv) {
             NamedPose p;
             p.label = label;
             std::string perr;
-            if (pose_from_animation(mesh, *set, seq, time, &p.pose, &perr)) {
+            if (pose_from_animation(mesh, *set, seq, time, &p.pose, &perr, &p.local)) {
                 p.ok = true;
+                p.has_local = true;
                 poses.push_back(std::move(p));
             } else {
                 std::printf("pose %s failed: %s\n", label.c_str(), perr.c_str());
             }
         };
         for (const AnimSequence& q : set->sequences) {
-            if (q.name == "AliceW_Idle") {
+            if (q.name == idle_name) {
                 add(q, "idle_f27", q.length * 0.18f);
                 add(q, "idle_f90", q.length * 0.60f);
-            } else if (q.name == "AliceW_Run") {
+            } else if (q.name == run_name) {
                 add(q, "run_f5", q.length * 0.22f);
                 add(q, "run_f14", q.length * 0.61f);
             }
@@ -1233,19 +1610,31 @@ int main(int argc, char** argv) {
         int textures_written = 0;
         for (const NamedPose& p : poses) {
             if (!p.ok) continue;
-            export_obj(p.pose, mesh, materials, opt.preview, "alice_" + p.label, &textures_written,
-                       &err);
+            SkelMesh render_mesh = mesh;
+            std::vector<MaterialView> render_mats = materials;
+            Pose render_data = p.pose;
+            if (!pieces.empty()) {
+                for (const ExtraPiece& piece : pieces)
+                    append_piece(mesh, p.has_local ? &p.local : nullptr, piece, &render_data,
+                                 &render_mesh, &render_mats);
+            }
+            export_obj(render_data, render_mesh, render_mats, opt.preview, "alice_" + p.label,
+                       &textures_written, &err);
             if (opt.views >= 1) {
-                render_pose(p.pose, mesh, materials, images, 1, opt.preview + "/" + p.label + "_front.png",
-                            opt.width, opt.height);
+                render_pose(render_data, render_mesh, render_mats, images, 1,
+                            opt.preview + "/" + p.label + "_front.png", opt.width, opt.height);
             }
             if (opt.views >= 2) {
-                render_pose(p.pose, mesh, materials, images, 0, opt.preview + "/" + p.label + "_side.png",
-                            opt.width, opt.height);
+                render_pose(render_data, render_mesh, render_mats, images, 0,
+                            opt.preview + "/" + p.label + "_side.png", opt.width, opt.height);
             }
             if (opt.views >= 3) {
-                render_pose(p.pose, mesh, materials, images, 2, opt.preview + "/" + p.label + "_three.png",
-                            opt.width, opt.height);
+                render_pose(render_data, render_mesh, render_mats, images, 2,
+                            opt.preview + "/" + p.label + "_three.png", opt.width, opt.height);
+            }
+            if (opt.views >= 4) {
+                render_pose(render_data, render_mesh, render_mats, images, 3,
+                            opt.preview + "/" + p.label + "_back.png", opt.width, opt.height);
             }
         }
         std::printf("preview: %zu poses, %zu textures, %d texture decode failures\n", poses.size(),
@@ -1255,11 +1644,11 @@ int main(int argc, char** argv) {
         write_vita_mesh(mesh, materials, opt.vita + "/alice.vsk", &err);
         if (set) {
             for (const AnimSequence& q : set->sequences) {
-                if (q.name == "AliceW_Idle")
+                if (q.name == idle_name)
                     write_vita_anim(mesh, *set, q, opt.vita + "/alice_idle.van", &err);
-                else if (q.name == "AliceW_Walk")
+                else if (q.name == walk_name)
                     write_vita_anim(mesh, *set, q, opt.vita + "/alice_walk.van", &err);
-                else if (q.name == "AliceW_Run")
+                else if (q.name == run_name)
                     write_vita_anim(mesh, *set, q, opt.vita + "/alice_run.van", &err);
             }
         }
@@ -1277,41 +1666,65 @@ int main(int argc, char** argv) {
             {"AliceGame.Default__AlicePawn.AliceBow", "alice_bow.vsk"},
             {"AliceGame.Default__AlicePawn.AliceRibbon", "alice_ribbon.vsk"},
         };
-        for (const auto& outfit : outfits) {
-            Object* component = lk.find(outfit.component);
-            Object* outfit_mesh_object =
-                component ? prop_object(component, "SkeletalMesh") : nullptr;
-            if (!outfit_mesh_object) {
-                std::printf("outfit %s: no SkeletalMesh\n", outfit.component);
-                continue;
+        if (london) {
+            // The London pieces were loaded for the previews; write the same
+            // meshes the Vita loop will draw, with their cooked materials.
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                const ExtraPiece& piece = pieces[i];
+                const std::string path = opt.vita + "/" + piece.file;
+                if (!write_vita_mesh(piece.mesh, piece.materials, path, &err))
+                    std::printf("outfit %s: %s\n", path.c_str(), err.c_str());
+                else
+                    std::printf("outfit %s: %zu bones, %zu vertices, %zu triangles, %zu sections\n",
+                                path.c_str(), piece.mesh.bones.size(), piece.mesh.vertices.size(),
+                                piece.mesh.indices.size() / 3, piece.mesh.sections.size());
             }
-            SkelMesh outfit_mesh;
-            std::string outfit_error;
-            if (!load_skeletal_mesh(lk, outfit_mesh_object, &outfit_mesh, &outfit_error)) {
-                std::printf("outfit %s: %s\n", outfit.component, outfit_error.c_str());
-                continue;
+            if (hair_mesh.ok) {
+                std::error_code tec;
+                std::filesystem::create_directories(opt.vita + "/textures", tec);
+                const std::string hair_tex = opt.vita + "/textures/AliceLHair_DM.vtex";
+                if (!write_hair_texture(hair_tex, 32, &err))
+                    std::printf("hair texture %s\n", err.c_str());
+                else
+                    std::printf("hair texture %s: 32x32 A8R8G8B8\n", hair_tex.c_str());
             }
-            std::vector<MaterialView> outfit_materials;
-            for (Object* m : outfit_mesh.materials) {
-                MaterialView mv;
-                mv.object = m;
-                if (m) {
-                    auto it = material_cache.find(m);
-                    if (it == material_cache.end())
-                        it = material_cache.emplace(m, resolve_material(lk, m)).first;
-                    mv.info = it->second;
+        } else {
+            for (const auto& outfit : outfits) {
+                Object* component = lk.find(outfit.component);
+                Object* outfit_mesh_object =
+                    component ? prop_object(component, "SkeletalMesh") : nullptr;
+                if (!outfit_mesh_object) {
+                    std::printf("outfit %s: no SkeletalMesh\n", outfit.component);
+                    continue;
                 }
-                mv.masked = mv.info.blend == MaterialBlend::Masked;
-                mv.translucent = mv.info.blend == MaterialBlend::Translucent;
-                outfit_materials.push_back(std::move(mv));
+                SkelMesh outfit_mesh;
+                std::string outfit_error;
+                if (!load_skeletal_mesh(lk, outfit_mesh_object, &outfit_mesh, &outfit_error)) {
+                    std::printf("outfit %s: %s\n", outfit.component, outfit_error.c_str());
+                    continue;
+                }
+                std::vector<MaterialView> outfit_materials;
+                for (Object* m : outfit_mesh.materials) {
+                    MaterialView mv;
+                    mv.object = m;
+                    if (m) {
+                        auto it = material_cache.find(m);
+                        if (it == material_cache.end())
+                            it = material_cache.emplace(m, resolve_material(lk, m)).first;
+                        mv.info = it->second;
+                    }
+                    mv.masked = mv.info.blend == MaterialBlend::Masked;
+                    mv.translucent = mv.info.blend == MaterialBlend::Translucent;
+                    outfit_materials.push_back(std::move(mv));
+                }
+                const std::string path = opt.vita + "/" + outfit.file;
+                if (!write_vita_mesh(outfit_mesh, outfit_materials, path, &outfit_error))
+                    std::printf("outfit %s: %s\n", outfit.file, outfit_error.c_str());
+                else
+                    std::printf("outfit %s: %zu bones, %zu vertices, %zu triangles, %zu sections\n",
+                                outfit.file, outfit_mesh.bones.size(), outfit_mesh.vertices.size(),
+                                outfit_mesh.indices.size() / 3, outfit_mesh.sections.size());
             }
-            const std::string path = opt.vita + "/" + outfit.file;
-            if (!write_vita_mesh(outfit_mesh, outfit_materials, path, &outfit_error))
-                std::printf("outfit %s: %s\n", outfit.file, outfit_error.c_str());
-            else
-                std::printf("outfit %s: %zu bones, %zu vertices, %zu triangles, %zu sections\n",
-                            outfit.file, outfit_mesh.bones.size(), outfit_mesh.vertices.size(),
-                            outfit_mesh.indices.size() / 3, outfit_mesh.sections.size());
         }
     }
     std::printf("anim decode failures %d\n", anim_failures);

@@ -12,6 +12,7 @@
 #include <psp2/kernel/threadmgr.h>
 
 #include "core/animtree.h"
+#include "core/alice_outfit.h"
 #include "core/audio_runtime.h"
 #include "core/game.h"
 #include "core/movement.h"
@@ -159,38 +160,58 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
     // Alice: the converted mesh provides indices/sections/materials and the
     // .van fallback; the live AnimTree supplies the pose when the world has it.
+    // The costume is chosen from the live archetype at the first tick, so the
+    // load waits for the world (see the `begin` hook).
     AliceState alice;
     log_line(log, "game skin: %u participants (main included), synchronous",
              alice.skin_workers.participants());
-    const std::string mesh_path = options.alice_dir + "/alice.vsk";
-    if (!load_alice_mesh(mesh_path, &alice.mesh, &why)) {
-        log_line(log, "game: alice mesh %s", why.c_str());
-    } else {
+    auto load_alice = [&](bool london) -> bool {
+        std::string dir = london ? options.alice_dir_london : options.alice_dir;
+        std::string texdir =
+            london ? options.alice_texture_dir_london : options.alice_texture_dir;
+        if (london && !host.file_exists(dir + "/alice.vsk")) {
+            // A stage may also place the London set inside the Wonderland
+            // folder; either layout keeps the same file names.
+            const std::string nested = options.alice_dir + "/london";
+            if (host.file_exists(nested + "/alice.vsk")) {
+                dir = nested;
+                texdir = nested + "/textures";
+            }
+        }
+        const std::string mesh_path = dir + "/alice.vsk";
+        if (!load_alice_mesh(mesh_path, &alice.mesh, &why)) {
+            log_line(log, "game: alice mesh %s", why.c_str());
+            return false;
+        }
         alice.have_mesh = true;
-        if (!renderer.upload_character(alice.mesh, options.alice_texture_dir, log)) {
+        if (!renderer.upload_character(alice.mesh, texdir, log)) {
             log_line(log, "game: character upload failed: %s", renderer.error());
-            renderer.shutdown();
-            return 1;
+            return false;
         }
         renderer.set_character_visible(true);
-        log_line(log, "game alice %s: %llu vertices, %llu indices, %llu sections, "
+        log_line(log, "game alice %s outfit: %llu vertices, %llu indices, %llu sections, "
                       "%llu textures",
-                 mesh_path.c_str(),
+                 london ? "London" : "Wonderland",
                  static_cast<unsigned long long>(alice.mesh.vertices.size()),
                  static_cast<unsigned long long>(alice.mesh.indices.size()),
                  static_cast<unsigned long long>(alice.mesh.sections.size()),
                  static_cast<unsigned long long>(alice.mesh.textures.size()));
-    }
-    if (alice.have_mesh) {
-        // Outfit: skirt, bow and ribbon are separate cloth meshes authored in
-        // the body bind space. They are skinned with the body's live pose.
-        const char* kOutfits[] = {"alice_skirt.vsk", "alice_bow.vsk", "alice_ribbon.vsk"};
+        // Outfit: skirt, bow, ribbon and (London) hair are separate meshes
+        // authored in the body bind space. They are skinned with the body's
+        // live pose.
+        const char* kOutfitsWonderland[] = {"alice_skirt.vsk", "alice_bow.vsk",
+                                            "alice_ribbon.vsk"};
+        const char* kOutfitsLondon[] = {"alice_skirt.vsk", "alice_bow.vsk", "alice_ribbon.vsk",
+                                        "alice_hair.vsk"};
+        const char* const* outfit_files =
+            london ? kOutfitsLondon : kOutfitsWonderland;
+        const size_t outfit_count = london ? 4 : 3;
         std::vector<AliceMesh> outfit_meshes;
-        for (const char* file : kOutfits) {
+        for (size_t i = 0; i < outfit_count; ++i) {
             OutfitState outfit;
-            const std::string path = options.alice_dir + "/" + file;
+            const std::string path = dir + "/" + outfit_files[i];
             if (!load_alice_mesh(path, &outfit.mesh, &why)) {
-                log_line(log, "game: outfit %s: %s", file, why.c_str());
+                log_line(log, "game: outfit %s: %s", outfit_files[i], why.c_str());
                 continue;
             }
             outfit.ok = true;
@@ -199,7 +220,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             outfit_meshes.push_back(alice.outfits.back().mesh);
         }
         if (!outfit_meshes.empty()) {
-            if (!renderer.upload_character_parts(outfit_meshes, options.alice_texture_dir, log)) {
+            if (!renderer.upload_character_parts(outfit_meshes, texdir, log)) {
                 log_line(log, "game: outfit upload failed: %s", renderer.error());
             } else {
                 size_t verts = 0, tris = 0;
@@ -211,15 +232,16 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                          unsigned(outfit_meshes.size()), unsigned(verts), unsigned(tris));
             }
         }
-        if (load_alice_anim(options.alice_dir + "/alice_idle.van", &alice.idle, &why))
+        if (load_alice_anim(dir + "/alice_idle.van", &alice.idle, &why))
             alice.have_idle = true;
         else
             log_line(log, "game: alice idle %s", why.c_str());
-        if (load_alice_anim(options.alice_dir + "/alice_run.van", &alice.run, &why))
+        if (load_alice_anim(dir + "/alice_run.van", &alice.run, &why))
             alice.have_run = true;
         else
             log_line(log, "game: alice run %s", why.c_str());
-    }
+        return true;
+    };
 
     std::vector<double> tick_ms, skin_ms, submit_ms, wait_ms, frame_ms;
     tick_ms.reserve(4096);
@@ -261,9 +283,30 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         return 1;
     }
     unsigned long long replay_epoch_us = 0;
+    bool alice_load_attempted = false;
+    bool alice_is_london = false;
 
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
         if (frame.frame >= frame_cap) return false;
+        if (!alice_load_attempted) {
+            alice_load_attempted = true;
+            if (frame.game) {
+                const AliceOutfit outfit = alice_outfit_for_world(
+                    *frame.world, frame.game->pawn, frame.game->game);
+                alice_is_london = outfit == AliceOutfit::London;
+                log_line(log, "game alice costume %s: bInLondon %d, AliceArcheTypeID %d",
+                         alice_outfit_name(outfit),
+                         frame.world->get_bool(frame.game->pawn, "bInLondon") ? 1 : 0,
+                         frame.game->game
+                             ? int(frame.world->get_byte(frame.game->game, "AliceArcheTypeID"))
+                             : -1);
+            }
+            if (!load_alice(alice_is_london) && alice_is_london) {
+                log_line(log, "game: London costume missing, falling back to Wonderland");
+                alice_is_london = false;
+                load_alice(false);
+            }
+        }
         if (options.autopilot && options.pace_autopilot) {
             if (frame.frame == 0) replay_epoch_us = now_us();
             const auto target = replay_epoch_us + static_cast<unsigned long long>(

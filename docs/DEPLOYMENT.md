@@ -247,3 +247,14 @@ runtime validation checks package existence/size, config SHA256, marker and core
 revision, with zero package-body reads. Use host --collision-cache-verify or
 run.cfg collision_verify 1 to detect same-size out-of-flow source mutations;
 the expensive full source check is off by default. See docs/COLLISION.md.
+
+## London costume data (optional)
+
+The game loop selects the London set from the checkpoint archetype and reads
+`ux0:data/amr/alice-london/{alice.vsk,alice_skirt.vsk,alice_bow.vsk,alice_ribbon.vsk,alice_hair.vsk,alice_idle.van,alice_run.van,alice_walk.van}`
+with textures in `ux0:data/amr/alice-london/textures/`. The staging tool's
+current Alice roles cover only the wonderland set, so copy a converted
+`amr-data/vita-skel-london/` directory to that path on the device (or to
+`ux0:data/amr/alice/london/`, which the runtime also probes). Without the
+directory the game logs `game: London costume missing, falling back to
+Wonderland` and continues on the wonderland files.

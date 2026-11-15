@@ -448,7 +448,9 @@ Kind kind_of(Object* node) {
     if (class_name_has(node, "Random")) return Kind::Random;
     if (class_name_has(node, "AnimNodeSlot")) return Kind::Slot;
     if (class_name_has(node, "BlendBy") || class_name_has(node, "AnimNodeBlendList") ||
-        cn.compare(0, 2, "Is") == 0)
+        class_name_has(node, "IsInLondon") || class_name_has(node, "IsShrunk") ||
+        class_name_has(node, "IsClockBombCountingDown") || class_name_has(node, "IsShieldBlocking") ||
+        class_name_has(node, "IsTeapotCharging") || cn.compare(0, 2, "Is") == 0)
         return Kind::BlendList;
     if (class_is(node, "Engine.AnimNodeSequence") || class_name_has(node, "Sequence"))
         return Kind::Sequence;
@@ -749,6 +751,15 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
                               im->kinds[child] == Kind::Directional)) {
                     set_bool(child, "bLooping", true);
                     set_bool(child, "bPlaying", true);
+                    // The sequence state was copied from the cooked properties
+                    // before this start; the London idle variants are cooked
+                    // stopped, so the copy must be started too.
+                    auto sit = im->seq_states.find(child);
+                    if (sit != im->seq_states.end()) {
+                        sit->second.playing = true;
+                        sit->second.looping = true;
+                        sit->second.time = 0.0f;
+                    }
                 }
             }
         }

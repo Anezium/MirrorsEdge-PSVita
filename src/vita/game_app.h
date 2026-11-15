@@ -22,6 +22,11 @@ struct GameAppOptions {
     std::string texture_dir = "ux0:data/amr/vita-textures";
     std::string alice_dir = "ux0:data/amr/alice";
     std::string alice_texture_dir = "ux0:data/amr/alice/textures";
+    // The London costume the checkpoint archetype selects. It is loaded at the
+    // first tick, after the world says which archetype it is; the Wonderland
+    // directory above stays the fallback when this one is not staged.
+    std::string alice_dir_london = "ux0:data/amr/alice-london";
+    std::string alice_texture_dir_london = "ux0:data/amr/alice-london/textures";
     // Read the pad and tick with the frame time (false), or replay the
     // scenario's input schedule at ScenarioOptions::dt (true).
     bool autopilot = false;

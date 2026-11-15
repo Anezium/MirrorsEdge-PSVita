@@ -496,3 +496,61 @@ whole so the cooked native tails are resident), decodes the mesh and all 285
 sequences in about 0.1 s after the 0.85 s link, then writes the preview and Vita
 files. `amr_world` uses the same decoded mesh and sequences through
 `animtree.{h,cpp}`; `amr_run` leaves the tree untouched.
+
+## London costume (Chapter1_L1)
+
+The wonderland pawn CDO is not the London outfit. The cooked
+`CHAR_ArcheTypes.Archetype_AliceLondon` actor (an `AlicePawn` archetype in
+`AliceGame.upk`) overrides the component templates:
+
+| Component | London mesh | Materials |
+|---|---|---|
+| `AlicePawnSkeletalMeshComponent` | `CH_Alice_Graphic.AliceL.SK_AliceL` (104 bones, 4,449 vertices, 22,521 indices, 4 sections) | `AliceL_Skin_ATX_Mat_INST`, `AliceL_FakeEyeShadow`, `AliceW_Eye_XXX_Mat_INST_TV`, `AliceL_Cloth_ALX_Mat_INST` |
+| `AliceSkirt` | `CH_Alice_Graphic.AliceL.AliceL_Skirt` (37 bones, 371 vertices, 602 triangles) | `AliceL_Skirt_ALX_Mat_INST` |
+| `AliceBow` | `CH_Alice_Graphic.AliceL.AliceL_Bow` (7 bones, 295 vertices, 444 triangles) | `AliceL_Cloth_ALX_Mat_INST` |
+| `AliceRibbon` | `CH_Alice_Graphic.AliceL.AliceL_Ribbon` (17 bones, 60 vertices, 56 triangles) | `AliceL_Cloth_ALX_Mat_INST` |
+| `AliceHairComponent` + `Hair` actor | `CH_Alice_Graphic.AliceL.AliceLHair` (397-bone strand skeleton; 118 scalp vertices, 100 scalp triangles) | generated `AliceLHair_DM` with the cooked translucent two-sided `CH_AliceHair.AliceL.AliceLHair_Mat_INST` (DiffuseColor 0.011; the cooked `AliceLHair_MultiChannel` is a grey strand mask, not a colour map) |
+
+`AliceEar` has no mesh in the London archetype either.
+
+### Which set the game selects
+
+`AliceGameInfo.EAliceArcheType` is `0 AType_London`, `1 AType_Wonderland`,
+`2 AType_Transition`, `3 AType_ShadowMode`, `4 AType_GiantMode`,
+`5 AType_RollingMode`, `6 AType_SwimMode`, `7 AType_WaterWalkMode`,
+`8 AType_Asylum`. `AliceGameInfo.SpawnDefaultPawnFor` sets the literal
+PlayerStart spawn to `AType_Wonderland` (the CDO's pawn mesh is `SK_AliceW`).
+The checkpoint path applies the saved id instead:
+`AlicePlayerController.ApplyCheckpointRecord` calls
+`PostLoadCheckPointChangeArcheType(Record.AliceArchetypeID)` ->
+`SwitchToArchetype`, which writes `AliceGameInfo.AliceArchetypeID`, sets the
+pawn's `bInLondon` when the id is 0 or 8, calls
+`AlicePawn.PrepareForSwitchArchetype` and then the native
+`SwitchAliceArchetypePointer`. The Chapter1_L1 save records AType_London (0),
+so the orphanage shows the striped London dress. `GetUserWonderlandDress` is
+only the profile/dress choice for the *wonderland* dress; it does not choose
+London and the log line about the missing profile is expected.
+
+`src/core/alice_outfit.{h,cpp}` carries this rule
+(`alice_select_outfit(bInLondon, AliceArchetypeID)`; London for id 0 or 8, or a
+true flag). `checkpoint_place_pawn` writes the saved id into the game info;
+the Vita game loop reads it on the first tick and loads
+`ux0:data/amr/alice-london` instead of `ux0:data/amr/alice`. The
+`SwitchAliceArchetypePointer` native itself (component/archetype pointer swap)
+and the AnimTree's London `AliceL_Idle/Walk/Run` branch are not simulated, so
+the world keeps the wonderland tree; this is recorded in
+`docs/KNOWN_DIVERGENCES.md`.
+
+### Conversion and proof
+
+`amr_skel --mesh CH_Alice_Graphic.AliceL.SK_AliceL` derives the `AliceL`
+family, writes `../amr-data/vita-skel-london/` (body, skirt, bow, ribbon and
+hair VSK1 files plus `alice_idle/walk/run.van` from `AS_AliceL_Movement_MB`)
+and composes the previews from body + all four pieces using the same
+nearest-body-bone binding as the Vita outfit pass. The hair mesh is the cooked
+guide skeleton with ribbons baked at the cooked `TessellationStep`/`StrandWidth`
+stride; its generated 32x32 A8R8G8B8 strand texture is
+`textures/AliceLHair_DM.vtex`. `amr_alice_assets --skel
+../amr-data/vita-skel-london` writes the `AliceL_*` diffuse `.vtex` files.
+Previews: `../amr-data/bo-proof-20261115T000519/london-preview/*_{front,side,back,three}.png`
+and the labelled comparison `london-contact-sheet.png`.

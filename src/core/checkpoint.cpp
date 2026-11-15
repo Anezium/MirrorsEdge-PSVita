@@ -5,6 +5,7 @@
 
 #include <cmath>
 
+#include "alice_outfit.h"
 #include "names.h"
 #include "streaming.h"
 #include "world.h"
@@ -142,6 +143,14 @@ bool checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* p
     world.set_rot(pawn, "Rotation", Rot3{0, start.yaw, 0});
     world.set_vec(pawn, "Velocity", Vec3{0.f, 0.f, 0.f});
     world.set_vec(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
+    // The saved CheckpointRecord.AliceArchetypeID is AType_London (0). The
+    // game's LoadCheckpoint applies it through PostLoadCheckPointChangeArcheType
+    // -> SwitchToArchetype, which writes this game info id and then calls the
+    // SwitchAliceArchetypePointer native to swap the pawn's archetype. That
+    // native is not implemented, so this id is the state the runtime keeps; the
+    // costume rule (alice_outfit.h) reads it exactly as the game passes it.
+    if (Object* game = world.get_object(world.world_info(), "Game"))
+        world.set_byte(game, "AliceArcheTypeID", uint8_t(kChapter1CheckpointArchetype));
     return true;
 }
 
