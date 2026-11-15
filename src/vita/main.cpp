@@ -9,17 +9,13 @@
 //
 // Memory reservations. Newlib allocates one fixed memblock for malloc at
 // startup; the size comes from this symbol (default 128 MiB in VitaSDK).
-// AliceGame.upk alone is 77,112,250 bytes. The app loads the packages with the
-// streaming loader (Package::load_file with Mode::kStream): the summary and the
-// tables are read at open, and an export body only when a parser asks for it,
-// up to the end of its tagged property list. That keeps the whole set at about
-// 24 MB of reads and 15 MB of resident bodies instead of 104 MB of raw images,
-// so the 256 MiB request is now well above what the load phase needs. The
-// bodies are still released once instantiation is done (Package::release_bytes).
-// The main thread stack is raised from the SDK default to 1 MiB; linking and
-// instantiation recurse and the reservation is cheap next to the heap.
+// ATTRIBUTE2=12 grants the extended main pool. Existing device logs leave
+// 100 MiB outside a 256 MiB heap. Reserve 272 MiB, leaving 84 MiB outside:
+// 72 MiB GXM main cap plus 12 MiB for additional stacks/audio/driver margin.
+// This is a reservation, not the resident-heap target. See docs/DI_MEMORY.md.
+// Main stack remains 1 MiB for recursive linking and instantiation.
 extern "C" {
-unsigned int _newlib_heap_size_user = 256u * 1024u * 1024u;
+unsigned int _newlib_heap_size_user = 272u * 1024u * 1024u;
 unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 }
 
@@ -59,6 +55,15 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 // vector growth, map nodes and the explicit new/delete in the core.
 // With the pipeline, the existing non-atomic allocation profile counts only
 // the game owner. Render/skin allocations cannot race its tick snapshots.
+// Enabled only for the headless memory diagnostic. It has no render worker.
+bool heap_probe_enabled = false;
+unsigned long long heap_probe_peak = 0;
+void sample_heap_peak() {
+    if (heap_probe_enabled) {
+        const auto mi = mallinfo();
+        heap_probe_peak = std::max(heap_probe_peak, static_cast<unsigned long long>(mi.uordblks));
+    }
+}
 bool pipeline_alloc_guard = false;
 SceUID profile_game_thread = -1;
 void* operator new(std::size_t n) {
@@ -67,6 +72,7 @@ void* operator new(std::size_t n) {
         amr::perf::alloc_bytes += n;
     }
     void* p = std::malloc(n ? n : 1);
+    sample_heap_peak();
     if (!p) throw std::bad_alloc();
     return p;
 }
@@ -201,6 +207,12 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
                 if(key=="scene_warmup") scene->warmup_frames=int(n);
                 if(key=="scene_draw_percent") {if(n<1||n>100) throw std::runtime_error("invalid scene_draw_percent");scene->draw_percent=int(n);}
             }
+            continue;
+        }
+        if (key == "heap_high_water") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v != "0" && v != "1") throw std::runtime_error("invalid heap_high_water");
+            heap_probe_enabled = v == "1";
             continue;
         }
         if (key == "mode") {
@@ -837,6 +849,7 @@ int main() {
     // creating ux0:data/amr/memory adds the resident-byte lines to the log.
     opt.memory_report = run.memory_report || platform.file_exists("ux0:data/amr/memory");
 
+    heap_probe_peak = 0;
     amr::ScenarioStats st;
     int rc = 0;
     try {
@@ -850,6 +863,8 @@ int main() {
     }
 
     log_heap("after_run");
+    if (heap_probe_enabled) log_line("heap high_water_cpp_alloc_bytes %llu", heap_probe_peak);
+    heap_probe_enabled = false;
     for (const std::string& line : st.memory_after_startup) log_line("%s", line.c_str());
     for (const std::string& line : st.memory_end) log_line("%s", line.c_str());
     log_line("scenario result %s (exit %d)%s%s", rc == 0 ? "ok" : "failed", rc,
