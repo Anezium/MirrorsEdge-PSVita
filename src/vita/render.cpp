@@ -693,11 +693,7 @@ bool Renderer::create_pipelines(LogFn log) {
         if (log) log(error_.c_str());
         return false;
     }
-    if (sceGxmProgramParameterGetResourceIndex(char_tex) != texture_unit_) {
-        error_ = "character sampler does not match tex_f's unit";
-        if (log) log(error_.c_str());
-        return false;
-    }
+    char_texture_unit_ = sceGxmProgramParameterGetResourceIndex(char_tex);
     SceGxmVertexAttribute char_attributes[3]{};
     char_attributes[0].streamIndex = 0;
     char_attributes[0].offset = 0;
@@ -1960,7 +1956,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                     context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                           : SCE_GXM_DEPTH_WRITE_ENABLED);
                 sceGxmSetFragmentTexture(
-                    context_, texture_unit_,
+                    context_, char_texture_unit_,
                     slot >= 0 ? &character_textures_[size_t(slot)].gxm : &white_texture_);
                 sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                            character_index_base_ + section.first_index, section.index_count);
@@ -1995,7 +1991,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                         context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                               : SCE_GXM_DEPTH_WRITE_ENABLED);
                     sceGxmSetFragmentTexture(
-                        context_, texture_unit_,
+                        context_, char_texture_unit_,
                         slot >= 0 ? &character_textures_[size_t(slot)].gxm : &white_texture_);
                     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES,
                                SCE_GXM_INDEX_FORMAT_U16, part.indices + section.first_index,
@@ -2053,7 +2049,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                                                                   ? SCE_GXM_DEPTH_WRITE_DISABLED
                                                                   : SCE_GXM_DEPTH_WRITE_ENABLED);
                     sceGxmSetFragmentTexture(
-                        context_, texture_unit_,
+                        context_, char_texture_unit_,
                         slot >= 0 ? &character_textures_[size_t(slot)].gxm : &white_texture_);
                     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                                nm.indices + section.first_index, section.index_count);

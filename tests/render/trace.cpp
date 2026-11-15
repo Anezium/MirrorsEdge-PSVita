@@ -132,6 +132,7 @@ int main() {
     r.char_wvp_param_=token<SceGxmProgramParameter>(40); r.char_ambient_param_=token<SceGxmProgramParameter>(41);
     r.char_dir_param_=token<SceGxmProgramParameter>(42); r.char_tint_param_=token<SceGxmProgramParameter>(43);
     r.char_transfer_param_=token<SceGxmProgramParameter>(44); r.char_alpha_param_=token<SceGxmProgramParameter>(45);
+    r.char_texture_unit_=0;
     uint16_t indices[6]{}; SceneVertex vertices[3]{};
     r.vertex_base_=vertices; r.index_base_=indices;
     SceneDraw d; d.index_count=3; d.vertex_count=3; d.material_index=0;

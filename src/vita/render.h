@@ -236,6 +236,7 @@ private:
     const SceGxmProgramParameter* lm_texture_param_ = nullptr;
     unsigned int texture_unit_ = 0;
     unsigned int lm_texture_unit_ = 1;
+    unsigned int char_texture_unit_ = 0;  // tex_char_f's own sampler resource
 
     MemBlock vertex_mem_;
     MemBlock index_mem_;
