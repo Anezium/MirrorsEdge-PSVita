@@ -419,3 +419,77 @@ TEST(texture_rgb9e5_reference_bits_hdr_range_and_rounding) {
     CHECK_NEAR(values[0],16,0);CHECK_NEAR(values[1],1,0);CHECK_NEAR(values[2],.5,0);CHECK_NEAR(values[3],1,0);
     auto short_mip=mip;short_mip.data.resize(3);CHECK(!decode_texture_mip_float(short_mip,tex.format,&values,&error));
 }
+
+TEST(texture_container_drops_the_packed_mip_tail) {
+    // The cooker packs every mip below 16 texels into one last tile and records
+    // it as MipTailBaseIdx. It decodes to black; a GPU that samples it (Alice's
+    // eye at a few pixels, on the console) returns a black eye. Neither the
+    // writer nor either reader may carry it.
+    TextureData tex;
+    tex.name = "Tail";
+    tex.format = TextureFormat::DXT1;
+    tex.width = tex.height = 16;
+    tex.mip_tail_base_idx = 2;
+    for (int size : {16, 8, 4}) {
+        TextureMip mip;
+        mip.width = mip.height = size;
+        mip.data.assign(vita_texture_level_bytes(1, size, size), uint8_t(size == 4 ? 0 : size));
+        tex.mips.push_back(mip);
+    }
+    char path[] = "/tmp/amr-tail-vtex-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    std::string error;
+    CHECK(write_vita_texture(tex, path, &error));
+    TextureData read;
+    CHECK(read_vita_texture(path, &read, &error));
+    CHECK_EQ(read.mips.size(), 2u);
+    CHECK_EQ(read.mips[0].width, 16);
+    CHECK_EQ(read.mips[1].width, 8);
+    VitaTextureChain chain;
+    CHECK(scan_vita_texture_chain(path, &chain, &error));
+    CHECK_EQ(chain.levels.size(), 2u);
+    CHECK_EQ(chain.payload_bytes, 160u);
+    std::remove(path);
+
+    // A container written before the rule still lists the all-zero tail tile;
+    // both readers drop it so the arena and the sampler agree.
+    const size_t levels[3] = {128, 32, 8};
+    std::vector<uint8_t> legacy = {'V', 'T', 'X', '1', 1, 0, 1, 0, 16, 0, 16, 0, 3, 0, 4, 0,
+                                   16, 0, 16, 0, 0, 0, 0, 0, 'T', 'a', 'i', 'l'};
+    const size_t table = legacy.size();
+    legacy.resize(table + 3 * 16, 0);
+    size_t at = (table + 3 * 16 + 15) / 16 * 16;
+    legacy.resize(at, 0);
+    for (int i = 0; i < 3; ++i) {
+        const int size = i == 0 ? 16 : (i == 1 ? 8 : 4);
+        const size_t offset = at;
+        legacy.resize(offset + levels[size_t(i)], 0);
+        for (size_t k = 0; k < levels[size_t(i)]; ++k)
+            legacy[offset + k] = uint8_t(i == 2 ? 0 : size);
+        uint8_t* e = legacy.data() + table + size_t(i) * 16;
+        for (int b = 0; b < 4; ++b) e[b] = uint8_t((offset >> (8 * b)) & 0xFF);
+        for (int b = 0; b < 4; ++b) e[4 + b] = uint8_t((levels[size_t(i)] >> (8 * b)) & 0xFF);
+        e[8] = uint8_t(size);
+        e[9] = 0;
+        e[10] = uint8_t(size);
+        e[11] = 0;
+        at = (offset + levels[size_t(i)] + 15) / 16 * 16;
+        legacy.resize(at, 0);
+    }
+    char legacy_path[] = "/tmp/amr-legacy-tail-XXXXXX";
+    const int lfd = mkstemp(legacy_path);
+    CHECK(lfd >= 0);
+    if (lfd < 0) return;
+    CHECK(write(lfd, legacy.data(), legacy.size()) == long(legacy.size()));
+    close(lfd);
+    TextureData legacy_read;
+    CHECK(read_vita_texture(legacy_path, &legacy_read, &error));
+    CHECK_EQ(legacy_read.mips.size(), 2u);
+    VitaTextureChain legacy_chain;
+    CHECK(scan_vita_texture_chain(legacy_path, &legacy_chain, &error));
+    CHECK_EQ(legacy_chain.levels.size(), 2u);
+    std::remove(legacy_path);
+}

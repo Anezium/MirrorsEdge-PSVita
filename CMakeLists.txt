@@ -306,6 +306,12 @@ else()
   target_link_libraries(amr_npc_cull_replay amr_skin)
   add_executable(amr_bsp_surface_probe tools/bsp_surface_probe.cpp)
   target_link_libraries(amr_bsp_surface_probe amr_core)
+  # CW: read-only face material/mesh probe and the production-path head renderer.
+  add_executable(amr_cw_probe tools/cw_face_probe.cpp)
+  target_link_libraries(amr_cw_probe amr_core)
+  add_executable(amr_cw_face_render tools/cw_face_render.cpp src/vita/camera.cpp
+    src/vita/npc_light.cpp src/vita/alice_file.cpp)
+  target_link_libraries(amr_cw_face_render amr_core)
   add_executable(amr_audio_level_tests tests/unit/test_main.cpp tests/unit/test_audio_level_data.cpp)
   target_include_directories(amr_audio_level_tests PRIVATE tests/unit)
   target_link_libraries(amr_audio_level_tests amr_core)

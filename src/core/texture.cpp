@@ -1239,6 +1239,29 @@ uint32_t get_u32(const uint8_t* p) {
            (uint32_t(p[3]) << 24);
 }
 
+// The cooker stores every mip below 16 texels in one last tile and records its
+// index as MipTailBaseIdx. That tile is not an image: it decodes to flat black
+// (an all-zero payload in this cook), and a GPU that samples it returns black.
+// A real level of a real texture is never all zero, so an all-zero trailing
+// payload identifies the tile in a container written before the container
+// writer below stopped emitting it.
+bool all_zero_payload(const std::vector<uint8_t>& data) {
+    for (uint8_t b : data)
+        if (b) return false;
+    return true;
+}
+
+// Levels a GPU may sample: everything above the packed tail tile.
+size_t usable_mip_levels(const TextureData& tex) {
+    size_t levels = tex.mips.size();
+    if (tex.mip_tail_base_idx >= 0 && tex.first_mip >= 0) {
+        const int relative = tex.mip_tail_base_idx - tex.first_mip;
+        if (relative > 0 && size_t(relative) < levels) levels = size_t(relative);
+    }
+    while (levels > 1 && all_zero_payload(tex.mips[levels - 1].data)) --levels;
+    return levels;
+}
+
 }  // namespace
 
 bool write_vita_texture(const TextureData& tex, const std::string& path,
@@ -1252,6 +1275,10 @@ bool write_vita_texture(const TextureData& tex, const std::string& path,
         if (error) *error = "texture does not fit the container header";
         return false;
     }
+    // Stop before the cooker's packed tail tile (see usable_mip_levels): a GPU
+    // sampling it would read black, which is what made Alice's eyes, and every
+    // distant surface, a dark socket.
+    const size_t levels = usable_mip_levels(tex);
     std::vector<uint8_t> image;
     image.insert(image.end(), {'V', 'T', 'X', '1'});
     put_u16(&image, 1);
@@ -1259,7 +1286,7 @@ bool write_vita_texture(const TextureData& tex, const std::string& path,
     image.push_back(tex.srgb ? 1 : 0);
     put_u16(&image, uint16_t(tex.mips[0].width));
     put_u16(&image, uint16_t(tex.mips[0].height));
-    put_u16(&image, uint16_t(tex.mips.size()));
+    put_u16(&image, uint16_t(levels));
     put_u16(&image, uint16_t(tex.name.size()));
     put_u16(&image, uint16_t(tex.width));
     put_u16(&image, uint16_t(tex.height));
@@ -1268,10 +1295,10 @@ bool write_vita_texture(const TextureData& tex, const std::string& path,
     image.insert(image.end(), tex.name.begin(), tex.name.end());
 
     const size_t table = image.size();
-    const size_t data_start = (table + tex.mips.size() * 16 + 15) / 16 * 16;
+    const size_t data_start = (table + levels * 16 + 15) / 16 * 16;
     size_t data = data_start;
-    std::vector<uint32_t> offsets(tex.mips.size()), sizes(tex.mips.size());
-    for (size_t i = 0; i < tex.mips.size(); ++i) {
+    std::vector<uint32_t> offsets(levels), sizes(levels);
+    for (size_t i = 0; i < levels; ++i) {
         const TextureMip& m = tex.mips[i];
         if (m.width <= 0 || m.height <= 0 || m.data.empty()) {
             if (error) *error = "empty mip in the container";
@@ -1291,7 +1318,7 @@ bool write_vita_texture(const TextureData& tex, const std::string& path,
         return false;
     }
     image.resize(data, 0);
-    for (size_t i = 0; i < tex.mips.size(); ++i) {
+    for (size_t i = 0; i < levels; ++i) {
         const TextureMip& m = tex.mips[i];
         uint8_t* e = image.data() + table + i * 16;
         const uint32_t off = offsets[i], size = sizes[i];
@@ -1369,6 +1396,9 @@ bool read_vita_texture(const std::string& path, TextureData* tex, std::string* e
         m.data.assign(d.begin() + off, d.begin() + off + size);
         t.mips.push_back(std::move(m));
     }
+    // Drop the packed tail tile a container written before the writer skipped
+    // it still lists: the GPU must never sample it (see usable_mip_levels).
+    while (t.mips.size() > 1 && all_zero_payload(t.mips.back().data)) t.mips.pop_back();
     *tex = std::move(t);
     return true;
 }
@@ -1435,6 +1465,21 @@ bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
     bool read_ok = std::fseek(f, table, SEEK_SET) == 0 &&
                    std::fread(entries.data(), 1, entries.size(), f) == entries.size() &&
                    std::fseek(f, 0, SEEK_END) == 0 && (file_size = std::ftell(f)) > 0;
+    // The cooker's packed tail tile is the last level of a container written
+    // before write_vita_texture skipped it: all-zero payload, never sampled.
+    bool drop_tail = false;
+    if (read_ok && mip_count > 1) {
+        const uint8_t* last = entries.data() + size_t(mip_count - 1) * 16;
+        const uint32_t at = get_u32(last);
+        const uint32_t bytes = get_u32(last + 4);
+        std::vector<uint8_t> payload;
+        if (bytes > 0 && size_t(bytes) <= 4096 && size_t(at) + bytes <= size_t(file_size) &&
+            std::fseek(f, long(at), SEEK_SET) == 0) {
+            payload.resize(bytes);
+            if (std::fread(payload.data(), 1, payload.size(), f) == payload.size())
+                drop_tail = all_zero_payload(payload);
+        }
+    }
     std::fclose(f);
     if (!read_ok || file_size < table + long(entries.size())) {
         if (error) *error = "short VTX1 mip table: " + path;
@@ -1444,7 +1489,8 @@ bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
     c.format = format;
     c.flags = h[7];
     size_t previous_end = size_t(table) + entries.size();
-    for (size_t i = 0; i < size_t(mip_count); ++i) {
+    const size_t usable = drop_tail ? size_t(mip_count) - 1 : size_t(mip_count);
+    for (size_t i = 0; i < usable; ++i) {
         const uint8_t* e = entries.data() + i * 16;
         VitaTextureLevel level;
         level.width = int(get_u16(e + 8));
