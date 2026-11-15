@@ -487,3 +487,42 @@ the flush-jamb sweep (fails on the previous commit) and
 stationary-corner fixture's south probe now reports a graze, because the box
 touches the jamb edge in x and -y stays outside the volume. The 900-tick paced
 checkpoint route keeps all 900 pawn/controller/route bit rows and 16/16 stops.
+
+## Stalls on the attended pads: collision stop or fast-turn gate (CU)
+
+`tools/pad_stuck_class.py` splits every stuck interval of a `--pad-trace`
+replay into frames where the stick asks for movement and the pawn does not
+move, by cause: **blocked** (non-zero `Acceleration`, frame moved < 0.5 uu) or
+**gate** (`Acceleration` zero and `|AngleBetweenInputAndPlayer| > 0.1` at zero
+speed, so `AlicePlayerController.PlayerWalking.UpdateAccel` sets
+`bShouldDoInstantTurning`/`bCannotMove` and the script zeroes the translation
+itself). `tools/plot_stuck_spot.py` draws the path and the blocking triangles of
+one window from an `AMR_MOVE_TRACE=1` replay.
+
+Replaying the two attended pads on `d5f025c` (att17 with the device's own pad,
+331/331 printed device poses identical): the eight att17 intervals hold the pawn
+for 13.8 s, of which 19 frames are collision-blocked and 404 are the gate; the
+four att15 intervals hold 13.2 s, 37 blocked and 376 gated. Every collision stop
+is legitimate — the pawn pushes into a corner it cannot pass (att17 f835: the L
+corner of `BlockingVolume_21`, `tri1057` n(-1,0,0) and `tri1075` n(0,-1,0);
+f4006: the nook of `BlockingVolume_10` `tri855` n(-0.722,0.689,-0.058)
+and the `StaticMeshActor_113127` moulding (nearest boundary 3.91 uu inside its
+padding, normal (-1,0,0)); f4689: `BlockingVolume_42` `tri1691`
+n(0.297,-0.955,0)) — and the pawn's own remaining move after the contact is
+either zero or points back into a wall already contacted. The multi-second part
+is the gate: the pawn turns at the cooked `RotationRate` while the camera-relative
+input keeps rotating with it, so `|angle|` stays above 0.1 rad for 0.5-7 s.
+
+Two collision-side mechanisms were measured and left unchanged, because each
+one, alone, moved the session into a worse spot: (1) a tangential remainder that
+re-hits the plane it rides at t=0 (same triangle and normal; 1.68 uu of slide at
+att17 f3550, 0.15 uu at f4693) is dropped by the corner rule, and stepping the
+box 0.05 uu off that plane is what `kContactNudge` was named for; with that
+nudge the att17 replay first differs at f3548 and the pawn then sits in the
+`BlockingVolume_10` nook for 3.1-6.5 s in place of the old 1.4 s. (2) The
+velocity rescale in `phys_walking` squares the tangential speed of a shallow
+slide (the pawn creeps at 24 uu/s along `BlockingVolume_12` at att17 f3635 while
+the velocity it reports is still 50); reporting the moved vector instead keeps
+the speed up, removes the last stops that let the gate turn the pawn, and the
+replay then sits in that same nook for 10 s. Both want the gate's turn to be
+finite first.
