@@ -96,8 +96,8 @@ model's `Points` and `Vectors` arrays. The observed fields are:
 | 12 | normal vector index into `Vectors` |
 | 16 | diffuse TextureU vector index |
 | 20 | diffuse TextureV vector index |
-| 24 | lightmap TextureU vector index |
-| 28 | lightmap TextureV vector index |
+| 24 | `iBrushPoly` (editor brush polygon index) |
+| 28 | brush actor reference (0..15 in this level) |
 | 32 | plane normal (`FVector`, float32 x3) |
 | 44 | plane W (float32) |
 | 48 | lightmap scale (4, 8 or 32 in this level) |
@@ -208,11 +208,15 @@ versions remain readable by host diagnostics, but the new device pipeline fails
 closed on coefficient data. Rebuild/deploy the data and both lit shader images.
 The legacy format/count descriptions below describe coefficient scenes.
 
-The BSP (`Model_17`) remains unlit in this pass: its 68 surfaces store
-world-space lightmap vectors but not a recovered per-surface
-atlas rectangle the cooked renderer would have; the six surfaces per room are
-still drawn with the diffuse texture. The static meshes are the lit surfaces in
-the hallway (98% of the placed sections).
+The BSP (`Model_17`) is lit by its cooked lightmaps (CV). The per-surface
+rectangle is not in the 60-byte surface record -- offsets 24/28 are the editor
+brush fields, and an earlier note read them as lightmap vectors. The cooked
+`UModelComponent` elements hold each zone's `FLightMap2D` (page textures, both
+`ScaleVectors`, `CoordinateScale`/`CoordinateBias`) plus the node list, and the
+`FVert` vertex pool stores each vertex's lightmap group coordinate. The
+converter maps that coordinate with the element's affine and gives every
+(binding, surface) its own chart, so BSP draws bake and batch with the static
+meshes. See [VITA_RENDER.md](VITA_RENDER.md#bsp-surfaces-sample-the-cooked-lightmap-cv-host-only).
 
 ## Scene file
 
@@ -314,11 +318,10 @@ renderer consumes the scene file and the `.vtex` containers.
 
 * Static geometry only; skeletal meshes, particles, decals and fog are not
   converted (skeletal meshes are a separate subsystem).
-* Static mesh lightmaps are applied; BSP lightmaps are not. The six
-  `LightMapTexture2D` are selected per component from its cooked `FLightMap2D`
-  binding and the affine transform is baked into `uv_lm`. The BSP surfaces have
-  a lightmap page index but the per-surface atlas rectangle is not recovered, so
-  the 393 BSP triangles stay unlit.
+* Static mesh and BSP lightmaps are applied. The six `LightMapTexture2D` are
+  selected per component from its cooked `FLightMap2D` binding and the affine
+  transform is baked into `uv_lm`; BSP draws take the same binding from their
+  `UModelComponent` element and the per-vertex coordinate from `FVert`.
 * The directional lightmap's normal-modulated channel
   (`DirectionalMaxComponent` and its ScaleVector) is carried but not sampled; the
   pass multiplies by the NormalizedAverageColor channel only. The scene preview

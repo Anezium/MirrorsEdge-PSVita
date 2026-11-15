@@ -5,6 +5,7 @@
 #undef main
 #include "vita/scene_file.h"
 #include "test.h"
+#include <set>
 #include <unistd.h>
 
 TEST(scene_lightmap_component_charts_share_batch) {
@@ -109,9 +110,37 @@ TEST(scene_lightmap_cooked_components_end_to_end) {
     CHECK(vita::load_scene_file(baseline_env,&baseline,&error));
     CHECK_EQ(converted.vertices.size(),baseline.vertices.size());
     CHECK_EQ(converted.indices.size(),baseline.indices.size());
+    // Every BSP node draw now carries a cooked lightmap binding; none falls
+    // back to the neutral white irradiance.
+    {
+        size_t bsp = 0, bsp_lit = 0;
+        for (const auto& d : converted.draws) {
+            if (!(d.flags & 1)) continue;
+            ++bsp;
+            if (d.lightmap_index >= 0) ++bsp_lit;
+        }
+        CHECK(bsp > 0u);
+        CHECK_EQ(bsp_lit, bsp);
+    }
     // Directional scales split the former colour-only batches. Compare the
     // geometry canonically below, rather than requiring obsolete draw order.
-    CHECK(converted.textures==baseline.textures);
+    // Every baseline texture is still present. The BSP surfaces add their own
+    // cooked lightmap pages to the table (they had none before), so the sets
+    // differ only by those entries.
+    {
+        std::set<std::string> have(converted.textures.begin(), converted.textures.end());
+        size_t missing = 0, added = 0;
+        for (const auto& t : baseline.textures) if (!have.count(t)) ++missing;
+        std::set<std::string> base(baseline.textures.begin(), baseline.textures.end());
+        for (const auto& t : converted.textures) {
+            if (base.count(t)) continue;
+            ++added;
+            CHECK(t.find("NormalizedAverageColor0_") != std::string::npos ||
+                  t.find("DirectionalMaxComponent0_") != std::string::npos);
+        }
+        CHECK_EQ(missing, size_t(0));
+        CHECK(added <= 2);
+    }
     Linker lk;
     for(const char* n:kBasePackages) {auto p=Package::load_file(dir+"/"+n+".upk",&error);CHECK(p);if(!p)return;lk.add_package(std::move(p));}
     for(const char* n:{"Chapter1_L1_P","Chapter1_L1_Doctor_Ins"}) {
@@ -350,7 +379,10 @@ TEST(lightmap_cooked_upload_batch_retains_every_triangle_and_scale) {
     vita::SceneData input,out;std::string err;std::vector<vita::SceneLightScale> scales;
     CHECK(vita::load_scene_file(p,&input,&err));
     CHECK(vita::batch_lit_scene(input,&out,&scales,&err));
-    CHECK_EQ(input.draws.size(),150u);CHECK_EQ(out.draws.size(),83u);
+    // 150 coefficient draw entries before the BSP surfaces joined the lightmap
+    // table; the 48 BSP surface entries make 198, and batching still submits
+    // the same 83 draws because each keeps its own chart identity.
+    CHECK_EQ(input.draws.size(),198u);CHECK_EQ(out.draws.size(),83u);
     CHECK_EQ(out.vertices.size(),input.vertices.size());CHECK_EQ(out.indices.size(),input.indices.size());
     auto canonical=[&](const vita::SceneData& scene,const std::vector<vita::SceneLightScale>* stream) {
         std::vector<std::string> triangles;
@@ -519,7 +551,28 @@ TEST(scene_bsp_fan_matches_cooked_static_face_order) {
     mesh.vertices[0].pos={0,0,0}; mesh.vertices[1].pos={1,0,0}; mesh.vertices[2].pos={0,1,0};
     BspDraw draw; draw.index_count=3;
     Scene scene; Slot slot; float uv[2]={1,1};
-    CHECK(add_bsp_draw(&slot,&scene,mesh,draw,1,uv));
+    CHECK(add_bsp_draw(&slot,&scene,mesh,draw,1,uv,nullptr));
     CHECK_EQ(slot.idx[0],0); CHECK_EQ(slot.idx[1],2); CHECK_EQ(slot.idx[2],1);
     CHECK_NEAR(slot.verts[1].pos.x,1,0); CHECK_NEAR(slot.verts[2].pos.y,1,0);
 }
+
+TEST(scene_bsp_lightmap_uv_uses_element_coordinate_scale_bias) {
+    BspMesh mesh; mesh.vertices.resize(3); mesh.indices={0,1,2};
+    mesh.vertices[0].pos={0,0,0}; mesh.vertices[1].pos={1,0,0}; mesh.vertices[2].pos={0,1,0};
+    mesh.vertices[0].u2=0.25f; mesh.vertices[0].v2=0.5f;
+    mesh.vertices[1].u2=0.5f;  mesh.vertices[1].v2=0.5f;
+    mesh.vertices[2].u2=0.25f; mesh.vertices[2].v2=0.75f;
+    BspDraw draw; draw.index_count=3;
+    BspNodeLightmap bind; bind.valid=true;
+    bind.uv_scale[0]=0.359375f; bind.uv_scale[1]=0.5f;
+    bind.uv_bias[0]=0.0f; bind.uv_bias[1]=0.375f;
+    Scene scene; Slot slot; float uv[2]={1,1};
+    CHECK(add_bsp_draw(&slot,&scene,mesh,draw,1,uv,&bind));
+    // slot.verts[] is in the fan order (0,2,1); the cooked group coordinate is
+    // mapped once, not wrapped, by the element's CoordinateScale/Bias.
+    CHECK_NEAR(slot.verts[0].u2,0.25f*0.359375f,1e-6);
+    CHECK_NEAR(slot.verts[0].v2,0.5f*0.5f+0.375f,1e-6);
+    CHECK_NEAR(slot.verts[1].u2,0.5f*0.359375f,1e-6);
+    CHECK_NEAR(slot.verts[1].v2,0.5f*0.5f+0.375f,1e-6);
+    CHECK_NEAR(slot.verts[2].u2,0.25f*0.359375f,1e-6);
+    CHECK_NEAR(slot.verts[2].v2,0.75f*0.5f+0.375f,1e-6);}

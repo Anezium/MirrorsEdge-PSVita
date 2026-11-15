@@ -615,11 +615,11 @@ bool decode_bsp(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk
         su.normal_vector = bei32(sp + 12);
         su.tex_u_vector = bei32(sp + 16);
         su.tex_v_vector = bei32(sp + 20);
-        su.lm_u_vector = bei32(sp + 24);
-        su.lm_v_vector = bei32(sp + 28);
+        su.brush_poly = bei32(sp + 24);
+        su.brush_actor = bei32(sp + 28);
         su.normal = bevec(sp + 32);
         su.plane_w = bef32(sp + 44);
-        su.lightmap_scale = bef32(sp + 48);
+        su.shadow_map_scale = bef32(sp + 48);
     }
     pos += size_t(surface_count) * 60;
     Bulk verts;
@@ -684,8 +684,6 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
                                               plane_normal.x * fallback_u.z,
                                           plane_normal.x * fallback_u.y -
                                               plane_normal.y * fallback_u.x});
-        const Vec3 lm_u = vector_at(su.lm_u_vector, tex_u);
-        const Vec3 lm_v = vector_at(su.lm_v_vector, tex_v);
         std::vector<RenderVertex> poly(static_cast<size_t>(num_vertices), RenderVertex{});
         bool valid = true;
         for (int k = 0; k < num_vertices; ++k) {
@@ -699,7 +697,18 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
             v.pos = raw.points[size_t(pv)];
             v.normal = normalize3(plane_normal);
             bsp_surface_uv(v.pos, base, tex_u, tex_v, 128.0f, &v.u, &v.v);
-            bsp_surface_uv(v.pos, base, lm_u, lm_v, 128.0f, &v.u2, &v.v2);
+            // The cooked vertex pool stores the vertex's shadow-map coordinate
+            // right after pVertex/iSide. In this engine build lightmass writes
+            // the lightmap group coordinate there (the BSP has no separate
+            // lightmap UV stream), so it is the surface's lightmap UV before
+            // the element's CoordinateScale/Bias. FVert stride is 8 without it.
+            v.u2 = 0.0f;
+            v.v2 = 0.0f;
+            if (raw.vert_stride >= 16) {
+                const uint8_t* uv = vp + 8;
+                v.u2 = bef32(uv);
+                v.v2 = bef32(uv + 4);
+            }
         }
         if (!valid) continue;
         // Texture vectors are world-space directions, so a surface whose base
@@ -708,17 +717,17 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
         // the image is unchanged, and the half-float UVs keep their precision.
         const float u0 = std::floor(poly[0].u);
         const float v0 = std::floor(poly[0].v);
-        const float u20 = std::floor(poly[0].u2);
-        const float v20 = std::floor(poly[0].v2);
         for (RenderVertex& v : poly) {
+            // The lightmap coordinate must not wrap: it addresses a private
+            // rectangle inside the packed page.
             v.u -= u0;
             v.v -= v0;
-            v.u2 -= u20;
-            v.v2 -= v20;
         }
         BspDraw draw;
         draw.material = su.material;
         draw.poly_flags = su.poly_flags;
+        draw.node = ni;
+        draw.surface = i_surf;
         draw.first_index = uint32_t(out->indices.size());
         for (int k = 1; k + 1 < num_vertices; ++k) {
             RenderVertex a = poly[0];
@@ -727,12 +736,9 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
             // A per-triangle integer shift is invisible under texture repeat
             // and keeps half-float UVs small on long surfaces.
             const float su = std::floor(a.u), sv = std::floor(a.v);
-            const float su2 = std::floor(a.u2), sv2 = std::floor(a.v2);
             for (RenderVertex* v : {&a, &b, &c}) {
                 v->u -= su;
                 v->v -= sv;
-                v->u2 -= su2;
-                v->v2 -= sv2;
             }
             // Match the BSP plane orientation: winding is clockwise when seen
             // from the front in UE3, so a fan in vertex order is reversed if
@@ -757,6 +763,111 @@ bool read_bsp_model(const uint8_t* data, size_t size, size_t pos, Package* pkg, 
         if (draw.index_count) out->draws.push_back(draw);
     }
     out->ok = true;
+    return true;
+}
+
+bool read_model_component_lightmaps(Linker& lk, Object* component,
+                                    std::vector<BspNodeLightmap>* out, std::string* error) {
+    if (out) out->clear();
+    if (!component || !component->package || component->export_index < 0) {
+        if (error) *error = "component has no export";
+        return false;
+    }
+    Package& pkg = *component->package;
+    std::vector<uint8_t> owned;
+    const uint8_t* d = nullptr;
+    size_t n = 0;
+    size_t pos = 0;
+    if (!native_tail(pkg, size_t(component->export_index), &owned, &pos, &d, &n)) {
+        if (error) *error = "cannot find the component native tail";
+        return false;
+    }
+    auto resolves_to = [&](int32_t ref, const char* cls) -> Object* {
+        Object* o = resolve_ref(&pkg, &lk, ref);
+        if (!o || !o->cls) return nullptr;
+        const Name want = names().make(cls);
+        for (const Class* c = o->cls; c; c = c->super_class())
+            if (c->name == want) return o;
+        return nullptr;
+    };
+    auto finite = [](float f) { return f == f && f > -1e6f && f < 1e6f; };
+    // The element array has no count of its own in this cook: each element is
+    // an inline FLightMap2D followed by its Component/Material refs and the BSP
+    // nodes it lights. Locate elements by their exact cooked shape and verify
+    // the component reference so a coincidental word pattern cannot match.
+    size_t found = 0;
+    for (size_t o = pos; o + 8 <= n; ++o) {
+        if (bei32(d + o) != 2) continue;  // FLightMap::LMT_2D
+        const int32_t guids = bei32(d + o + 4);
+        if (guids < 0 || guids > 4096) continue;
+        const size_t base = o + 8 + size_t(guids) * 16;
+        if (!in_range(base, 64, n)) continue;
+        BspNodeLightmap hit;
+        bool ok = true;
+        for (int slot = 0; slot < 3 && ok; ++slot) {
+            const size_t at = base + size_t(slot) * 16;
+            const int32_t ref = bei32(d + at);
+            Object* texture = nullptr;
+            if (ref != 0) {
+                texture = resolve_ref(&pkg, &lk, ref);
+                if (!texture || !texture->cls) ok = false;
+            }
+            float scale[3];
+            for (int k = 0; k < 3; ++k) {
+                scale[k] = bef32(d + at + 4 + size_t(k) * 4);
+                if (!finite(scale[k]) || std::fabs(scale[k]) > 1024.0f) ok = false;
+            }
+            if (!texture) continue;
+            const std::string name = names().str(texture->name);
+            const bool directional = name.find("Directional") != std::string::npos;
+            const bool color = name.find("Normalized") != std::string::npos;
+            if (directional && !hit.directional) {
+                hit.directional = texture;
+                for (int k = 0; k < 3; ++k) hit.directional_scale[k] = scale[k];
+            } else if (color && !hit.color) {
+                hit.color = texture;
+                for (int k = 0; k < 3; ++k) hit.color_scale[k] = scale[k];
+            } else if (!hit.color) {
+                hit.color = texture;
+                for (int k = 0; k < 3; ++k) hit.color_scale[k] = scale[k];
+            }
+        }
+        if (!ok || !hit.color) continue;
+        float coord[4];
+        for (int k = 0; k < 4; ++k) {
+            coord[k] = bef32(d + base + 48 + size_t(k) * 4);
+            if (!finite(coord[k])) ok = false;
+        }
+        if (!ok) continue;
+        // CoordinateScale then CoordinateBias; the engine samples the page at
+        // `stored_uv * scale + bias`.
+        if (!(coord[0] > 0.0f && coord[0] <= 1.0f && coord[1] > 0.0f && coord[1] <= 1.0f))
+            continue;
+        if (std::fabs(coord[2]) > 1.0f || std::fabs(coord[3]) > 1.0f) continue;
+        if (!in_range(base + 64, 12, n)) continue;
+        Object* owner = resolves_to(bei32(d + base + 64), "ModelComponent");
+        if (!owner) continue;
+        const int32_t node_count = bei32(d + base + 72);
+        if (node_count <= 0 || node_count > 4096) continue;
+        if (!in_range(base + 76, size_t(node_count) * 2, n)) continue;
+        hit.uv_scale[0] = coord[0];
+        hit.uv_scale[1] = coord[1];
+        hit.uv_bias[0] = coord[2];
+        hit.uv_bias[1] = coord[3];
+        hit.material = resolve_ref(&pkg, &lk, bei32(d + base + 68));
+        hit.valid = true;
+        for (int32_t k = 0; k < node_count; ++k) {
+            BspNodeLightmap one = hit;
+            one.node = int32_t(be16(d + base + 76 + size_t(k) * 2));
+            out->push_back(one);
+        }
+        ++found;
+        o = base + 76 + size_t(node_count) * 2 - 1;  // continue after the node list
+    }
+    if (!found) {
+        if (error) *error = "component has no cooked lightmap element";
+        return false;
+    }
     return true;
 }
 

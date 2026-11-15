@@ -688,22 +688,39 @@ Host command trace checks direct/scaled display sync, rotation and callback API
 ordering. It cannot establish hardware tearing removal or sustained frame rate.
 The third colour buffer is 2,088,960 payload bytes, rounded to 2,097,152 CDRAM
 bytes by the 256 KiB allocator (2 MiB); no extra depth target is needed.
-## BSP surfaces and the corridor step (CT, host only)
+## BSP surfaces sample the cooked lightmap (CV, host only)
 
-The converter draws every BSP node surface with the neutral white irradiance:
-`add_bsp_draw` has no lightmap argument, because the cooked per-surface BSP
-lightmap rectangle is not recovered. The checkpoint corridor is BSP (`WoodFloor`
-floor, `Short_IntWallSet_A` walls) and also carries a lightmapped static-mesh
-copy of the same walls, so its first metres step down by 3.5:1 to the chart-lit
-surfaces beyond. `amr_meshes` now prints, after the lightmap summary,
+The converter gives every BSP node draw its cooked lightmap. Two cooked
+structures supply it, both read from the package, not from a guessed formula:
 
-    unlit draws: 9 sources, 777 triangles bind the white irradiance
-      unlit bsp  Short_IntWallSet_A_Mat_INST                174 tris
-      unlit bsp  WoodFloor_Mat                               78 tris
+* `UModelComponent` elements (one per material in a BSP zone) are an inline
+  `FLightMap2D` followed by the component/material refs and the node indices it
+  lights. The element carries both coefficient page textures, both
+  `ScaleVectors` and the `CoordinateScale`/`CoordinateBias` that place the
+  element's group inside the packed page. `read_model_component_lightmaps`
+  decodes them; this level has 142 node bindings in 5 components.
+* The `FVert` vertex pool (16 bytes: `pVertex`, `iSide`, `ShadowTexCoord`) keeps
+  the vertex's lightmap group coordinate. Lightmass writes that coordinate in
+  place of a shadow map coordinate (this cook ships no shadow-map textures), so
+  the page UV is `stored_uv * CoordinateScale + CoordinateBias`, exactly like a
+  mesh component's `uv2`. `FVert`'s stride is 8 when the coordinate is absent.
+
+The converter groups one scene lightmap entry per (binding, BSP surface): a
+surface is one rectangle inside the element's group, and the page rectangle of
+each recovered surface aligns with the chart it occupies in
+`NormalizedAverageColor0_2`. The surfaces then run through the ordinary chart ->
+bake -> RGB9E5 atlas path, so nothing in the device path changes.
+
+`unlit draws:` now reports no BSP source:
+
+    unlit draws: 4 sources, 462 triangles bind the white irradiance
+      unlit mesh Books_Mat_INST                              52 tris
       ...
 
-which names the surfaces whose brightness a `render_audit` arm cannot change.
-`scene_mips 0|1` does not affect this: one checkpoint frame captured with the
-stored level chains (att17 f35) and with base levels only (att15 f23, same
-camera 36191 1736 116845) differs by 0-7% per region. Reported numbers and the
-three-panel sheet: REPORT-CT.md, `amr-data/ct-proof-20261115T172201/`.
+The four remaining sources are unbound static-mesh components, not BSP. Batching
+is unchanged: the 333 scene draw entries still submit 78 batches (the BSP
+surfaces' own chart identities are already implied by their lightmap entry).
+The checkpoint corridor's near floor drops from 45.8 to 19.7 mean max-RGB (the
+original Mac frame is 14.5) and the near/mid floor profile stops stepping.
+Reported numbers and the sheets: REPORT-CV.md,
+`amr-data/cv-proof-20261115T190149/`.

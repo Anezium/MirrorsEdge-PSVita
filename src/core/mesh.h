@@ -112,6 +112,11 @@ struct BspDraw {
     uint32_t poly_flags = 0;
     uint32_t first_index = 0;
     uint32_t index_count = 0;
+    // Cooked node index (the lightmap binding is stored per node by the
+    // level's ModelComponents) and the surface whose lightmap rectangle the
+    // node belongs to.
+    int32_t node = -1;
+    int32_t surface = -1;
 };
 
 struct BspMesh {
@@ -125,6 +130,28 @@ struct BspMesh {
     bool ok = false;
 };
 
+// One ModelComponent element's cooked FLightMap2D, keyed by the BSP node whose
+// vertices it lights. `uv_scale`/`uv_bias` are the cooked CoordinateScale/Bias
+// that map the node's stored lightmap coordinate into the packed page.
+struct BspNodeLightmap {
+    int32_t node = -1;
+    Object* color = nullptr;        // NormalizedAverageColor page
+    Object* directional = nullptr;  // DirectionalMaxComponent page
+    Object* material = nullptr;     // element material (cross-check only)
+    float color_scale[3] = {1, 1, 1};
+    float directional_scale[3] = {1, 1, 1};
+    float uv_scale[2] = {1, 1};
+    float uv_bias[2] = {0, 0};
+    bool valid = false;
+};
+
+// Decodes the cooked elements of one UModelComponent export: each element is an
+// inline FLightMap2D followed by its component/material references and the BSP
+// node indices it lights. The engine assigns one element per material, so the
+// node list is the surface group's membership.
+bool read_model_component_lightmaps(Linker& lk, Object* component,
+                                    std::vector<BspNodeLightmap>* out, std::string* error);
+
 // One decoded 60-byte BSP surface.
 struct BspSurfaceData {
     Object* material = nullptr;
@@ -133,11 +160,16 @@ struct BspSurfaceData {
     int32_t normal_vector = -1;
     int32_t tex_u_vector = -1;
     int32_t tex_v_vector = -1;
-    int32_t lm_u_vector = -1;
-    int32_t lm_v_vector = -1;
+    // The cooked editor FBspSurf fields after TextureV are `iBrushPoly` and the
+    // owning brush actor, not lightmap texture vectors; the older converter
+    // read them as a lightmap basis, which is why every surface's "V" vector
+    // was index 0. The BSP lightmap coordinate is the cooked FVert
+    // shadow-map coordinate instead (see read_model_component_lightmaps).
+    int32_t brush_poly = -1;
+    int32_t brush_actor = -1;
     Vec3 normal{0, 0, 1};
     float plane_w = 0.0f;
-    float lightmap_scale = 0.0f;
+    float shadow_map_scale = 0.0f;
 };
 
 // Parses the UModel body; `pos` points at its FBoxSphereBounds.

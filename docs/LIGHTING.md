@@ -237,6 +237,19 @@ measure the saving; no console, FTP or capture was used. Proof, pixel JSON,
 cameras, format comparison, memory census and compiled counts are under
 `amr-data/bn-irradiance-proof/`; the sheet is `before-baked-difference.png`.
 
+## BSP surfaces in the bake (CV)
+
+The BSP joins the same path. Each `UModelComponent` element carries an inline
+`FLightMap2D` (the two coefficient pages, both `ScaleVectors`, and the
+`CoordinateScale`/`CoordinateBias` of its group inside the page) plus the model
+nodes it lights; the `FVert` pool carries each vertex's lightmap group
+coordinate, which lightmass writes in place of a shadow-map coordinate. The
+converter maps that coordinate once with the element's affine, gives every
+(binding, BSP surface) one chart, and bakes it like a component chart. This
+level has 142 node bindings in 5 components and 48 BSP surface charts; the
+atlas grows from 242 to 295 charts in the same single RGB9E5 page and the
+submission still batches to 78 draws. No device-path or shader change.
+
 ## Scene grade from the cooked post-process volume (BU)
 
 The last stage of the original's colour is the scene post-process. The cook

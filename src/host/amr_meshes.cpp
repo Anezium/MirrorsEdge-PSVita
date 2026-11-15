@@ -303,6 +303,8 @@ struct Stats {
     int bsp_nodes = 0;
     int bsp_surfaces = 0;
     int bsp_draws = 0;
+    int bsp_lightmapped_draws = 0;
+    int bsp_lightmapped_triangles = 0;
     int model_components = 0;
     int materials_unique = 0;
     int materials_resolved = 0;
@@ -520,7 +522,7 @@ bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
 }
 
 bool add_bsp_draw(Slot* slot, Scene* scene, const BspMesh& mesh, const BspDraw& draw,
-                  uint32_t source, const float uv_scale[2]) {
+                  uint32_t source, const float uv_scale[2], const BspNodeLightmap* lightmap) {
     if (draw.index_count < 3 || draw.first_index >= mesh.indices.size()) return true;
     const uint32_t count = std::min<uint32_t>(draw.index_count,
                                               uint32_t(mesh.indices.size() - draw.first_index));
@@ -537,6 +539,18 @@ bool add_bsp_draw(Slot* slot, Scene* scene, const BspMesh& mesh, const BspDraw& 
                 // coordinate tiling is the missing factor (docs/SCENE.md).
                 v.u *= uv_scale[0];
                 v.v *= uv_scale[1];
+                if (lightmap) {
+                    // The cooked FVert coordinate is the surface group's
+                    // lightmap UV; the element's CoordinateScale/Bias maps it
+                    // into the packed page, exactly like a mesh component's UV2.
+                    const float u = v.u2 * lightmap->uv_scale[0] + lightmap->uv_bias[0];
+                    const float w = v.v2 * lightmap->uv_scale[1] + lightmap->uv_bias[1];
+                    v.u2 = u;
+                    v.v2 = w;
+                } else {
+                    v.u2 = 0.0f;
+                    v.v2 = 0.0f;
+                }
                 slot->verts.push_back(v);
             }
             slot->idx.push_back(uint16_t(remap[vi]));
@@ -1684,6 +1698,69 @@ int main(int argc, char** argv) {
         return id;
     };
 
+    // BSP lightmaps: every level UModelComponent export holds the cooked
+    // elements of one BSP zone. Each element is an inline FLightMap2D (the
+    // packed page, both coefficient ScaleVectors and CoordinateScale/Bias)
+    // followed by the model nodes it lights. The engine writes the node's
+    // lightmap group coordinate into FVert's shadow-map coordinate, so the
+    // draw's page UV is `stored_uv * CoordinateScale + CoordinateBias`.
+    struct ComponentElements {
+        Object* component = nullptr;
+        std::string name;
+        std::vector<BspNodeLightmap> elements;
+    };
+    std::vector<ComponentElements> component_elements;
+    for (Object* o : lk.objects()) {
+        if (!o || !o->package || !level_set.count(o->package->name())) continue;
+        if (!class_named(o, "ModelComponent")) continue;
+        ComponentElements ce;
+        ce.component = o;
+        ce.name = names().str(o->name);
+        std::string why;
+        if (read_model_component_lightmaps(lk, o, &ce.elements, &why) && !ce.elements.empty()) {
+            component_elements.push_back(std::move(ce));
+        } else {
+            note(&stats, "model component without cooked lightmap elements: " + ce.name);
+        }
+    }
+
+    // One scene lightmap record per (cooked binding, BSP surface). The engine
+    // allocates one rectangle per surface inside the group's page, so the
+    // surface is the chart identity.
+    std::unordered_map<std::string, int32_t> bsp_lightmap_keys;
+    auto bsp_lightmap_for = [&](const BspNodeLightmap& bind, int32_t surface) -> int32_t {
+        const std::string color_name = bind.color ? names().str(bind.color->name) : std::string();
+        const std::string dir_name =
+            bind.directional ? names().str(bind.directional->name) : std::string();
+        if (color_name.empty() || texture_path(opt, color_name).empty()) return -1;
+        const bool dir_ok = !dir_name.empty() && !texture_path(opt, dir_name).empty();
+        std::string key = color_name;
+        key += "|" + dir_name;
+        key += "|bsp:" + std::to_string(surface);
+        key.append(reinterpret_cast<const char*>(bind.color_scale), sizeof bind.color_scale);
+        key.append(reinterpret_cast<const char*>(bind.directional_scale),
+                   sizeof bind.directional_scale);
+        key.append(reinterpret_cast<const char*>(bind.uv_scale), sizeof bind.uv_scale);
+        key.append(reinterpret_cast<const char*>(bind.uv_bias), sizeof bind.uv_bias);
+        auto it = bsp_lightmap_keys.find(key);
+        if (it != bsp_lightmap_keys.end()) return it->second;
+        SceneLightmap lm;
+        lm.name = "BSP surface " + std::to_string(surface);
+        lm.texture = color_name;
+        lm.directional_texture = dir_ok ? dir_name : std::string();
+        for (int k = 0; k < 3; ++k) lm.color_scale[k] = bind.color_scale[k];
+        for (int k = 0; k < 3; ++k) lm.directional_scale[k] = bind.directional_scale[k];
+        lm.uv_scale[0] = bind.uv_scale[0];
+        lm.uv_scale[1] = bind.uv_scale[1];
+        lm.uv_bias[0] = bind.uv_bias[0];
+        lm.uv_bias[1] = bind.uv_bias[1];
+        lm.directional = !lm.directional_texture.empty();
+        const int32_t id = int32_t(scene.lightmaps.size());
+        scene.lightmaps.push_back(lm);
+        bsp_lightmap_keys[key] = id;
+        return id;
+    };
+
     // 1. BSP of the level model(s).
     Object* level_model = nullptr;
     for (Object* o : lk.objects()) {
@@ -1702,6 +1779,21 @@ int main(int argc, char** argv) {
             stats.bsp_surfaces += int(bsp.surfaces);
             if (!level_model) level_model = o;
             if (bsp.triangles == 0) continue;
+            // The level's ModelComponent elements list global node indices.
+            // Keep only elements whose material is one of this model's BSP
+            // surfaces and whose nodes exist in this model, so a brush model's
+            // node numbering cannot take another model's binding.
+            std::unordered_set<Object*> model_materials;
+            for (const BspDraw& bd : bsp.draws)
+                if (bd.material) model_materials.insert(bd.material);
+            std::unordered_map<int32_t, BspNodeLightmap> node_lightmap;
+            for (const ComponentElements& ce : component_elements) {
+                for (const BspNodeLightmap& e : ce.elements) {
+                    if (!e.valid || e.node < 0 || size_t(e.node) >= bsp.nodes) continue;
+                    if (e.material && !model_materials.count(e.material)) continue;
+                    node_lightmap.emplace(e.node, e);
+                }
+            }
             for (const BspDraw& bd : bsp.draws) {
                 MaterialInfo info = material_for(bd.material);
                 if (skip_material(info.name) || info.name == "DefaultMaterial") {
@@ -1718,22 +1810,34 @@ int main(int argc, char** argv) {
                     ++stats.bsp_node_draws_resolved;
                     stats.bsp_triangles_resolved += int(bd.index_count / 3);
                 }
-                Slot& slot = get_slot(&slots, &scene, info, texture, name, 1);
+                const BspNodeLightmap* bind = nullptr;
+                auto lit = node_lightmap.find(bd.node);
+                if (lit != node_lightmap.end()) bind = &lit->second;
+                int32_t lightmap = -1;
+                if (bind) lightmap = bsp_lightmap_for(*bind, bd.surface);
+                Slot& slot = get_slot(&slots, &scene, info, texture, name, 1, lightmap);
                 const Box3 box = bsp_draw_bounds(bsp, bd);
                 const uint32_t tris = bd.index_count / 3;
-                if (!add_bsp_draw(&slot, &scene, bsp, bd, 1, info.uv_scale)) {
+                if (!add_bsp_draw(&slot, &scene, bsp, bd, 1, info.uv_scale, bind)) {
                     ++stats.failures["bsp draw"];
                 } else {
                     ++stats.bsp_draws;
-                    stats.unlit_draws["bsp  " + info.name] += int(bd.index_count / 3);
+                    if (lightmap >= 0) {
+                        ++stats.bsp_lightmapped_draws;
+                        stats.bsp_lightmapped_triangles += int(tris);
+                    } else {
+                        stats.unlit_draws["bsp  " + info.name] += int(tris);
+                    }
                     census_row(census, o->package ? o->package->name().c_str() : "",
                                o->path(), "bsp", "bsp", info, texture, slot.material_id, box,
                                tris, 0.f);
                     ++census_rows;
                 }
             }
-            std::printf("bsp %s: %zu nodes, %zu surfaces, %zu triangles\n",
-                        names().str(o->name).c_str(), bsp.nodes, bsp.surfaces, bsp.triangles);
+            std::printf("bsp %s: %zu nodes, %zu surfaces, %zu triangles; "
+                        "%zu node bindings from %zu model components\n",
+                        names().str(o->name).c_str(), bsp.nodes, bsp.surfaces, bsp.triangles,
+                        node_lightmap.size(), component_elements.size());
         }
     }
     if (!level_model) note(&stats, "no level BSP model found");
