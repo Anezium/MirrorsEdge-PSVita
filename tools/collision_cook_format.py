@@ -46,12 +46,25 @@ def parse_acc(path, package_dir=None, coalesced=None, expected_pack_id=None):
         raise ValueError('not an ACC1 collision world')
     version, header, size, nk, nv, nt, ng, nn, ns = struct.unpack_from('<9I', data, 4)
     ni = struct.unpack_from('<I', data, 136)[0]
-    if version!=2 or header!=144 or size!=len(data) or size>0x7fffffff:
+    blocks = struct.unpack_from('<I', data, 140)[0]
+    if version!=3 or header!=144 or size!=len(data) or size>0x7fffffff or blocks!=6:
         raise ValueError('ACC1 header/version/length')
-    if nk%4 or not nk or not 0<ni<=nk or header+nk+nv*12+nt*20+nn*32+ng*20+ns!=size:
+    if nk%4 or not nk or not 0<ni<=nk or header+nk+blocks*12>size:
         raise ValueError('ACC1 section lengths')
+    # Integrity before structure: any flipped byte is a hash mismatch, and only
+    # a file that matches its hash can be checked for a well-formed block table.
     if cache_hash(data[:128]+data[136:])!=struct.unpack_from('<Q', data, 128)[0]:
         raise ValueError('ACC1 payload hash mismatch')
+    raw_sizes = (nv*12, nt*16, nt*4, nn*32, ng*20, ns)
+    table, stored_total = [], 0
+    for i in range(blocks):
+        raw, stored, method = struct.unpack_from('<3I', data, header+nk+i*12)
+        if raw!=raw_sizes[i] or method not in (0,1,2) or stored>raw or (method==0 and stored!=raw):
+            raise ValueError('ACC1 block table')
+        table.append({'raw': raw, 'stored': stored, 'method': method})
+        stored_total += stored
+    if header+nk+blocks*12+stored_total!=size:
+        raise ValueError('ACC1 block total')
     key = memoryview(data)[144:144+ni]
     at = 0
     def u32():
@@ -111,7 +124,9 @@ def parse_acc(path, package_dir=None, coalesced=None, expected_pack_id=None):
             'pack_id': pack_id, 'pack_id_offset': pack_offset,
             'source_identity_bytes': ni, 'vertices': nv, 'triangles': nt,
             'groups': ng, 'bvh_nodes': nn, 'levels': levels, 'sources': sources,
-            'key_bytes': nk, 'config_size': cfg_size, 'config_sha256': cfg_hash}
+            'key_bytes': nk, 'config_size': cfg_size, 'config_sha256': cfg_hash,
+            'blocks': table, 'payload_bytes': stored_total,
+            'uncompressed_bytes': sum(b['raw'] for b in table)}
 
 
 def bind_acc(source, destination, pack_id, package_dir, coalesced):

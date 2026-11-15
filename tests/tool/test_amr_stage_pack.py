@@ -318,12 +318,14 @@ def make_acc(src):
     key += b'\0' * (-len(key) % 4)
     header = bytearray(144)
     header[:4] = b'ACC1'
-    struct.pack_into('<9I', header, 4, 2, 144, 144+len(key), len(key), 0, 0, 0, 0, 0)
+    struct.pack_into('<9I', header, 4, 3, 144, 144+len(key)+72, len(key), 0, 0, 0, 0, 0)
     struct.pack_into('<I', header, 136, identity_size)
-    struct.pack_into('<Q', header, 128, cache_hash(header[:128]+header[136:]+key))
+    struct.pack_into('<I', header, 140, 6)
+    table = b''.join(struct.pack('<3I', 0, 0, 0) for _ in range(6))
+    struct.pack_into('<Q', header, 128, cache_hash(header[:128]+header[136:]+key+table))
     path = src / 'collision/world.acc'
     path.parent.mkdir()
-    path.write_bytes(header+key)
+    path.write_bytes(header+key+table)
     return path
 
 

@@ -13,10 +13,23 @@
 #include <memory>
 #include <stdexcept>
 #include <sys/stat.h>
+#include "lz_block.h"
 
 namespace amr {
 namespace {
 constexpr uint32_t kHeader=144;
+// ACC1 v3 stores the final arrays as LZ4-compressed blocks. The payload used to
+// be 36.6 MB for L1 and the device reads ux0 at about 4 MB/s, so the 10 s
+// collision phase was almost entirely the transfer; the block table makes the
+// same arrays 2-3x smaller on the card and the decode is a memcpy-speed loop.
+// Version 2 (uncompressed) is rejected like any other stale cache: the console
+// pack ships world.acc and eboot.bin together.
+constexpr uint32_t kVersion=3;
+constexpr uint32_t kBlocks=6;   // vertices, triangles, order, nodes, groups, notes
+constexpr uint32_t kDesc=12;    // one block descriptor: raw bytes, stored bytes, method
+constexpr uint32_t kTable=kBlocks*kDesc;
+constexpr uint32_t kMethodRaw=0, kMethodLz4=1, kMethodPlanes=2;
+constexpr size_t kReadChunk=64*1024;  // see the read lambda in load_cooked()
 void put32(std::vector<uint8_t>& v, uint32_t n) {
     for (int i=0;i<4;++i) v.push_back(uint8_t(n>>(8*i)));
 }
@@ -29,6 +42,37 @@ void text(std::vector<uint8_t>& v, const std::string& s) {
 }
 bool little_endian() { uint32_t n=1; return *reinterpret_cast<uint8_t*>(&n)==1; }
 std::string errtext(const char* s) { return std::string("ACC1: ")+s; }
+
+void put_desc(std::vector<uint8_t>& v,uint32_t raw,uint32_t stored,uint32_t method) {
+    put32(v,raw);put32(v,stored);put32(v,method);
+}
+uint32_t get_desc(const uint8_t* p,int field) { return get32(p+size_t(field)*4); }
+
+// Byte-plane (structure-of-arrays) split: for N records of S bytes the output
+// is byte k of every record first, then byte k+1, ... Floats, indices and
+// bounds share their high bytes across a run, so the compressor finds far
+// longer matches this way. Exactly reversible.
+void to_planes(const uint8_t* src,size_t n,size_t record,std::vector<uint8_t>& out) {
+    out.resize(n);
+    const size_t count=n/record;
+    for(size_t k=0;k<record;++k) {
+        uint8_t* d=out.data()+k*count;
+        for(size_t i=0;i<count;++i) d[i]=src[i*record+k];
+    }
+}
+void from_planes(const uint8_t* src,size_t n,size_t record,uint8_t* dst) {
+    const size_t count=n/record;
+    for(size_t k=0;k<record;++k) {
+        const uint8_t* s=src+k*count;
+        for(size_t i=0;i<count;++i) dst[i*record+k]=s[i];
+    }
+}
+bool pack_bytes(const uint8_t* src,size_t n,std::vector<uint8_t>& out) {
+    return lz4_block_encode(src,n,&out);
+}
+bool unpack_bytes(const uint8_t* src,size_t n,uint8_t* dst,size_t raw) {
+    return lz4_block_decode(src,n,dst,raw);
+}
 // Stats are semantic counters only, never native size_t or struct padding.
 #define COOK_COUNTERS(X) X(levels) X(bsp_models) X(bsp_triangles) X(brush_models) \
  X(brush_triangles) X(mesh_instances) X(mesh_triangles) X(convex_hulls) \
@@ -95,7 +139,7 @@ bool collision_cache_key(Linker& lk, const std::vector<std::string>& levels,
         if(!f || std::fread(h,1,kHeader,f.get())!=kHeader) return fail("cache identity header absent/truncated");
         cost->bytes_read+=kHeader;
         const uint32_t n=get32(h+136);
-        if(std::memcmp(h,"ACC1",4) || get32(h+4)!=2 || get32(h+8)!=kHeader ||
+        if(std::memcmp(h,"ACC1",4) || get32(h+4)!=kVersion || get32(h+8)!=kHeader ||
            n>get32(h+16) || n>1024*1024 || !n) return fail("cache identity header/version");
         std::vector<uint8_t> prefix(n);
         if(std::fread(prefix.data(),1,n,f.get())!=n) return fail("cache identity truncated");
@@ -169,13 +213,61 @@ bool CollisionGeometry::save_cooked(const std::string& path, Linker& lk,
         put32(groups,uint32_t(g.source)|(uint32_t(g.blocks)<<8));
     }
     for (const auto& s:notes_) text(notes,s);
-    const uint64_t total=kHeader+uint64_t(key.size())+vertices_.size()*12ull+
-        triangles_.size()*20ull+nodes_.size()*32ull+groups.size()+notes.size();
+    // Encode the six final arrays. Each block picks the smallest of: the raw
+    // bytes, the LZ4 block, and the LZ4 block of the byte-plane split.
+    struct Encoded { std::vector<uint8_t> stored; uint32_t method; };
+    std::vector<uint8_t> raw_order(order_.size()*4), raw_groups=std::move(groups);
+    for(size_t i=0;i<order_.size();++i) {
+        const uint32_t v=order_[i];
+        for(int k=0;k<4;++k) raw_order[i*4+size_t(k)]=uint8_t(v>>(k*8));
+    }
+    std::vector<std::vector<uint8_t>> raws;
+    raws.push_back(std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(vertices_.data()),
+                                        reinterpret_cast<const uint8_t*>(vertices_.data())+vertices_.size()*12));
+    raws.push_back(std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(triangles_.data()),
+                                        reinterpret_cast<const uint8_t*>(triangles_.data())+triangles_.size()*16));
+    raws.push_back(std::move(raw_order));
+    raws.push_back(std::vector<uint8_t>(reinterpret_cast<const uint8_t*>(nodes_.data()),
+                                        reinterpret_cast<const uint8_t*>(nodes_.data())+nodes_.size()*32));
+    raws.push_back(std::move(raw_groups));
+    raws.push_back(std::move(notes));
+    const size_t records[kBlocks]={12,16,4,32,20,1};
+    std::vector<uint8_t> planes, attempt;
+    std::vector<Encoded> blocks;
+    uint64_t payload=0;
+    for(uint32_t b=0;b<kBlocks;++b) {
+        const std::vector<uint8_t>& raw=raws[b];
+        Encoded best;
+        best.stored=raw; best.method=kMethodRaw;
+        if(!raw.empty()) {
+            if(pack_bytes(raw.data(),raw.size(),attempt) && attempt.size()<best.stored.size()) {
+                best.stored.swap(attempt); best.method=kMethodLz4;
+            }
+            if(records[b]>1 && raw.size()%records[b]==0) {
+                to_planes(raw.data(),raw.size(),records[b],planes);
+                if(pack_bytes(planes.data(),planes.size(),attempt) && attempt.size()<best.stored.size()) {
+                    best.stored.swap(attempt); best.method=kMethodPlanes;
+                }
+            }
+            // A block that does not shrink is stored as-is.
+            if(best.method!=kMethodRaw && best.stored.size()>=raw.size()) {
+                best.stored=raw; best.method=kMethodRaw;
+            }
+        }
+        payload+=best.stored.size();
+        blocks.push_back(std::move(best));
+    }
+    std::vector<uint8_t> table;
+    for(uint32_t b=0;b<kBlocks;++b) {
+        const size_t raw=raws[b].size();
+        put_desc(table,uint32_t(raw),uint32_t(blocks[b].stored.size()),blocks[b].method);
+    }
+    const uint64_t total=kHeader+uint64_t(key.size())+kTable+payload;
     if (total>uint64_t(INT32_MAX)) return fail("file exceeds 32-bit budget");
     std::vector<uint8_t> header{'A','C','C','1'};
-    for (uint32_t n:{2u,kHeader,uint32_t(total),uint32_t(key.size()),uint32_t(vertices_.size()),
+    for (uint32_t n:{kVersion,kHeader,uint32_t(total),uint32_t(key.size()),uint32_t(vertices_.size()),
                     uint32_t(triangles_.size()),uint32_t(groups_.size()),uint32_t(nodes_.size()),
-                    uint32_t(notes.size())}) put32(header,n);
+                    uint32_t(raws[kBlocks-1].size())}) put32(header,n);
     const auto* bounds=reinterpret_cast<const uint8_t*>(&bmin_);
     header.insert(header.end(),bounds,bounds+12);
     bounds=reinterpret_cast<const uint8_t*>(&bmax_); header.insert(header.end(),bounds,bounds+12);
@@ -183,6 +275,7 @@ bool CollisionGeometry::save_cooked(const std::string& path, Linker& lk,
     COOK_COUNTERS(WRITE_COUNTER)
 #undef WRITE_COUNTER
     header.resize(kHeader,0);
+    for(int i=0;i<4;++i) header[140+i]=uint8_t(kBlocks>>(i*8));
     Identity identity;size_t identity_size=0;
     if(parse_identity(key,&identity,&identity_size))
         for(int i=0;i<4;++i) header[136+i]=uint8_t(identity_size>>(i*8));
@@ -191,9 +284,8 @@ bool CollisionGeometry::save_cooked(const std::string& path, Linker& lk,
     bool ok=std::fwrite(header.data(),1,header.size(),f.get())==header.size();
     CacheHash hash; hash.update(header.data(),128); hash.update(header.data()+136,8);
     auto write=[&](const void* p,size_t n) { hash.update(p,n); ok=ok && std::fwrite(p,1,n,f.get())==n; };
-    write(key.data(),key.size()); write(vertices_.data(),vertices_.size()*12);
-    write(triangles_.data(),triangles_.size()*16); write(order_.data(),order_.size()*4);
-    write(nodes_.data(),nodes_.size()*32); write(groups.data(),groups.size()); write(notes.data(),notes.size());
+    write(key.data(),key.size()); write(table.data(),table.size());
+    for(const Encoded& b:blocks) write(b.stored.data(),b.stored.size());
     const uint64_t digest=hash.digest();
     ok=ok && std::fseek(f.get(),128,SEEK_SET)==0 && std::fwrite(&digest,1,8,f.get())==8;
     ok=ok && std::fflush(f.get())==0;
@@ -218,28 +310,74 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
     if (!f) return fail("file absent");
     uint8_t h[kHeader];
     if (!little_endian() || std::fread(h,1,kHeader,f.get())!=kHeader ||
-        std::memcmp(h,"ACC1",4) || get32(h+4)!=2 || get32(h+8)!=kHeader)
+        std::memcmp(h,"ACC1",4) || get32(h+4)!=kVersion || get32(h+8)!=kHeader)
         return fail("header/version mismatch");
     const uint32_t total=get32(h+12), nk=get32(h+16), nv=get32(h+20), nt=get32(h+24),
         ng=get32(h+28), nn=get32(h+32), ns=get32(h+36);
-    if (nk!=key.size() || !nk || nk%4 || total>uint32_t(INT32_MAX) ||
-        uint64_t(kHeader)+nk+uint64_t(nv)*12+uint64_t(nt)*20+uint64_t(nn)*32+
-            uint64_t(ng)*20+ns!=total || ns>1024*1024 || (nt && (!nv || !ng || !nn)) || (!nt && (nv || ng || nn)))
+    if (nk!=key.size() || !nk || nk%4 || get32(h+140)!=kBlocks || total>uint32_t(INT32_MAX) ||
+        uint64_t(kHeader)+nk+kTable>total || ns>1024*1024 || (nt && (!nv || !ng || !nn)) ||
+        (!nt && (nv || ng || nn)))
         return fail("invalid lengths/key size");
     if (std::fseek(f.get(),0,SEEK_END) || std::ftell(f.get())!=long(total) ||
         std::fseek(f.get(),kHeader,SEEK_SET)) return fail("file length mismatch");
+    const size_t raw_sizes[kBlocks]={size_t(nv)*12,size_t(nt)*16,size_t(nt)*4,size_t(nn)*32,
+                                     size_t(ng)*20,ns};
+    const size_t records[kBlocks]={12,16,4,32,20,1};
     std::vector<uint8_t> stored_key(nk);
     CacheHash hash; hash.update(h,128); hash.update(h+136,8);
+    // 64 KiB pieces, the same shape PackageFile uses for package bodies: on the
+    // console a single multi-megabyte fread runs at about 3-4 MB/s, while the
+    // windowed package reads sustain several times that. The hash still covers
+    // every byte in file order.
     auto read=[&](void* p,size_t n) {
-        if (std::fread(p,1,n,f.get())!=n) return false;
-        hash.update(p,n); return true;
+        uint8_t* out=static_cast<uint8_t*>(p);
+        while(n) {
+            const size_t piece=n<kReadChunk ? n : kReadChunk;
+            if (std::fread(out,1,piece,f.get())!=piece) return false;
+            hash.update(out,piece);
+            out+=piece;
+            n-=piece;
+        }
+        return true;
     };
     if (!read(stored_key.data(),nk) || stored_key!=key) return fail("source/config/converter key mismatch");
+    uint8_t table[kTable];
+    if (!read(table,kTable)) return fail("truncated block table");
+    uint64_t blocks_total=0;
+    for(uint32_t b=0;b<kBlocks;++b) {
+        const uint32_t raw=get_desc(table+b*kDesc,0), stored=get_desc(table+b*kDesc,1),
+            method=get_desc(table+b*kDesc,2);
+        if(raw!=raw_sizes[b] || (method!=kMethodRaw && method!=kMethodLz4 && method!=kMethodPlanes) ||
+           (method==kMethodRaw && stored!=raw) || stored>raw) return fail("invalid block table");
+        blocks_total+=stored;
+    }
+    if (uint64_t(kHeader)+nk+kTable+blocks_total!=total) return fail("invalid block total");
     clear();
+    // One scratch block at a time: the compressed bytes, or the byte-plane
+    // image of the block being decoded. Both are freed before this returns.
+    std::vector<uint8_t> stored_block, planes;
+    auto load_block=[&](uint32_t b,void* dst) {
+        const uint32_t raw=get_desc(table+b*kDesc,0), n=get_desc(table+b*kDesc,1),
+            method=get_desc(table+b*kDesc,2);
+        if(n==0) return raw==0;
+        if(method==kMethodRaw) return read(dst,n);
+        stored_block.resize(n);
+        if(!read(stored_block.data(),n)) return false;
+        if(method==kMethodLz4)
+            return unpack_bytes(stored_block.data(),n,static_cast<uint8_t*>(dst),raw);
+        if(raw%records[b]) return false;
+        planes.resize(raw);
+        if(!unpack_bytes(stored_block.data(),n,planes.data(),raw)) return false;
+        from_planes(planes.data(),raw,records[b],static_cast<uint8_t*>(dst));
+        return true;
+    };
     try {
         vertices_.resize(nv); triangles_.resize(nt); order_.resize(nt); nodes_.resize(nn); groups_.reserve(ng);
-        if (!read(vertices_.data(),size_t(nv)*12) || !read(triangles_.data(),size_t(nt)*16) ||
-            !read(order_.data(),size_t(nt)*4) || !read(nodes_.data(),size_t(nn)*32)) return fail("truncated arrays");
+        if (!load_block(0,vertices_.data()) || !load_block(1,triangles_.data()) ||
+            !load_block(2,order_.data()) || !load_block(3,nodes_.data()))
+            return fail("truncated or corrupt arrays");
+        std::vector<uint8_t> group_bytes(size_t(ng)*20);
+        if(!load_block(4,group_bytes.data())) return fail("truncated or corrupt groups");
         bool valid=true;
         auto ref=[&](const uint8_t* p)->Object* {
             uint32_t pkg=get32(p), ex=get32(p+4);
@@ -250,7 +388,7 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
             return o;
         };
         for (uint32_t i=0;i<ng;++i) {
-            uint8_t row[20]; if (!read(row,20)) return fail("truncated groups");
+            const uint8_t* row=group_bytes.data()+size_t(i)*20;
             Group g; g.actor=ref(row); g.component=ref(row+8);
             uint32_t flags=get32(row+16);
             if (!valid || flags>>16 || (flags&255)>uint8_t(CollisionSource::Synthetic) ||
@@ -260,7 +398,8 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
             g.component_collision=g.component && g.component->cls ? g.component->cls->find_prop(names().make("CollideActors")):nullptr;
             groups_.push_back(g);
         }
-        std::vector<uint8_t> notes(ns); if (!read(notes.data(),ns)) return fail("truncated notes");
+        std::vector<uint8_t> notes(ns);
+        if(!load_block(5,notes.data())) return fail("truncated or corrupt notes");
         for (size_t at=0;at<ns;) {
             if (ns-at<4) return fail("bad notes");
             uint32_t n=get32(notes.data()+at); at+=4;

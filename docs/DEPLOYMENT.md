@@ -228,7 +228,7 @@ role/path, or a plan that does not publish it last. The deployment driver must
 verify every changed upload before publishing this marker and must not start the
 app while updating the pack. This tool still performs no hardware actions.
 
-`--collision /absolute/amr-data/collision/draft.acc` includes an ACC1 v2 world
+`--collision /absolute/amr-data/collision/draft.acc` includes an ACC1 v3 world
 as optional role `collision.cooked`, destination `data/amr/collision/world.acc`.
 Without the argument stage discovers assets-root/collision/world.acc if present;
 absence preserves builder compatibility. Stage first checks embedded source

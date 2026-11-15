@@ -39,6 +39,7 @@ set(AMR_CORE_SOURCES
   src/core/movement.cpp
   src/core/collision.cpp
   src/core/collision_cook.cpp
+  src/core/lz_block.cpp
   src/core/cache_hash.cpp
   src/core/actor_collision.cpp
   src/core/world.cpp

@@ -346,7 +346,7 @@ falls (physics 2), lands once on the streamed floor at `(37120.46, 1985.48,
   implements; the box is inscribed in the cylinder as stated above.
 
 
-## Offline final-world cache (ACC1 v2)
+## Offline final-world cache (ACC1 v3)
 
 `amr_world --cook-collision FILE --ticks 0` uses the real config,
 instantiation, checkpoint/eager streaming and both original finalizations. It
@@ -368,21 +368,31 @@ files and binds its identity to the completed content pack. The runtime probes
 `--no-collision-cache` forces the builder. Drafts have an all-zero unbound id;
 they are host proof artifacts, not deployment caches. V1 caches safely miss.
 
-V2 keeps the 144-byte little-endian, pointer-free header, contiguous final
-arrays and 32-bit offsets/counts, limited to INT32_MAX bytes. Header bytes
-136..139 give the source identity prefix length; 140..143 are reserved. The
+V3 keeps the 144-byte little-endian, pointer-free header and 32-bit
+offsets/counts, limited to INT32_MAX bytes, and stores the final arrays as six
+compressed blocks. Header bytes 136..139 give the source identity prefix
+length; 140..143 hold the block count (6). The
 key prefix is length-prefixed core revision and pack_id strings (64 lowercase
 hex characters each), ordered level names, ordered package name/uint64 size/
 32-byte SHA256 records, and config uint64 size/32-byte SHA256. The revision is
 SHA256 over every core source/header content digest and is identical across
 host/Vita builds. After the prefix come placed transforms, mesh/brush/component
-references and extent flags, padded to four bytes. Sections then contain
-12-byte positions, 16-byte triangles, 4-byte order entries, 32-byte BVH nodes,
-20-byte groups and notes. Group owner/component references use the local source
-package ordinal and export index; no process pointer is serialized.
-The existing two-lane XXH32 envelope checksum still covers the header except its
-own eight bytes and the whole payload. Runtime structural validation and direct
-reads into final vectors are unchanged; no whole-file copy or finalize is needed.
+references and extent flags, padded to four bytes. Six 12-byte block
+descriptors follow the key: raw bytes, stored bytes and method (0 raw, 1 LZ4,
+2 LZ4 after a byte-plane split), then the stored blocks in the order positions
+(12-byte), triangles (16), order entries (4), BVH nodes (32), groups (20) and
+notes. The encoder keeps the raw bytes whenever they are not larger, and the
+byte-plane split is only used when it compresses better. Group owner/component
+references use the local source package ordinal and export index; no process
+pointer is serialized. L1 packs from 36,599,676 to 13,588,143 bytes (37.1%).
+The two-lane XXH32 envelope checksum covers the header except its own eight
+bytes and the whole payload (key, descriptors and packed blocks), so corruption
+is rejected before any decode. The loader validates every descriptor against
+the header counts and the file length, decodes one block at a time into the
+final vectors through a single scratch buffer, and keeps the previous structural
+validation (triangle indices, order range, BVH shape). No finalize is needed.
+V2 caches safely miss and fall back to the builder; a deployment must ship
+world.acc and eboot.bin from the same build.
 
 ### Default validation and trust model
 

@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <unistd.h>
+#include "core/lz_block.h"
 using namespace amr;
 namespace {
 struct File {
@@ -36,12 +37,90 @@ void rehash(std::vector<uint8_t>& b) {
     CacheHash h; h.update(b.data(),128); h.update(b.data()+136,8); h.update(b.data()+144,b.size()-144);
     uint64_t v=h.digest(); for(int i=0;i<8;++i) b[128+i]=uint8_t(v>>(i*8));
 }
+void put_desc_raw(std::vector<uint8_t>& v,size_t raw) {
+    for(uint32_t n:{uint32_t(raw),uint32_t(raw),0u}) for(int i=0;i<4;++i) v.push_back(uint8_t(n>>(i*8)));
+}
+// Rewrites a saved ACC1 v3 file with every block stored raw, so a test can
+// patch a single array word at a known offset. Returns the payload base.
+size_t store_raw_blocks(std::vector<uint8_t>& b) {
+    const uint32_t nk=u32(b,16);
+    const size_t table=144+nk;
+    std::vector<std::vector<uint8_t>> raws;
+    size_t at=table+72;
+    for(size_t i=0;i<6;++i) {
+        const uint32_t raw=u32(b,table+i*12), stored=u32(b,table+i*12+4), method=u32(b,table+i*12+8);
+        const size_t record[6]={12,16,4,32,20,1};
+        std::vector<uint8_t> block(raw), packed(raw);
+        if(method==0) std::memcpy(block.data(),b.data()+at,stored);
+        else {
+            CHECK(lz4_block_decode(b.data()+at,stored,packed.data(),raw));
+            if(method==2) {
+                const size_t count=raw/record[i];
+                for(size_t k=0;k<record[i];++k)
+                    for(size_t j=0;j<count;++j) block[j*record[i]+k]=packed[k*count+j];
+            } else {
+                block=packed;
+            }
+        }
+        at+=stored;
+        raws.push_back(std::move(block));
+    }
+    std::vector<uint8_t> out(b.begin(),b.begin()+long(table));
+    for(size_t i=0;i<6;++i) put_desc_raw(out,raws[i].size());
+    for(const auto& r:raws) out.insert(out.end(),r.begin(),r.end());
+    set32(out,12,uint32_t(out.size()));
+    b.swap(out);
+    rehash(b);
+    return table+72;
+}
 void invalid(size_t offset,uint32_t value,bool repair_hash) {
     Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
     CHECK(a.save_cooked(f.path,lk,key,&err)); auto bytes=f.read();
     set32(bytes,offset,value); if(repair_hash) rehash(bytes); f.write(bytes);
     CHECK(!b.load_cooked(f.path,lk,key,&err)); CHECK(!err.empty()); CHECK_EQ(b.triangle_count(),0u);
 }
+}
+TEST(lz4_block_roundtrip_patterns) {
+    std::vector<std::vector<uint8_t>> cases;
+    cases.push_back({});
+    cases.push_back({0});
+    cases.push_back(std::vector<uint8_t>(1,0x5a));
+    cases.push_back(std::vector<uint8_t>(70000,0));
+    std::vector<uint8_t> counting(200000);
+    for(size_t i=0;i<counting.size();++i) counting[i]=uint8_t(i*7+i/251);
+    cases.push_back(counting);
+    std::vector<uint8_t> repeated;
+    for(int i=0;i<5000;++i) { repeated.push_back(1); repeated.push_back(2); repeated.push_back(3); repeated.push_back(4); }
+    cases.push_back(repeated);
+    std::vector<uint8_t> noisy(150000);
+    uint32_t x=12345;
+    for(size_t i=0;i<noisy.size();++i) { x=x*1664525u+1013904223u; noisy[i]=uint8_t(x>>24); }
+    cases.push_back(noisy);
+    for(const auto& in:cases) {
+        std::vector<uint8_t> packed; CHECK(amr::lz4_block_encode(in.data(),in.size(),&packed));
+        std::vector<uint8_t> out(in.size()+1);
+        CHECK(amr::lz4_block_decode(packed.data(),packed.size(),out.data(),in.size()));
+        CHECK_EQ(out.size()-1,in.size());
+        CHECK(in.empty() || !std::memcmp(out.data(),in.data(),in.size()));
+        // Incompressible input expands by the block overhead only; the
+        // container falls back to a raw block in that case.
+        CHECK(packed.size()<=in.size()+in.size()/255+16);
+    }
+}
+TEST(lz4_block_rejects_malformed) {
+    const uint8_t good[]={0x40,'a','b','c','d'};  // 4 literals, no match
+    uint8_t out[8];
+    CHECK(amr::lz4_block_decode(good,sizeof good,out,4));
+    // Truncated literal run.
+    CHECK(!amr::lz4_block_decode(good,4,out,4));
+    // Offset beyond the produced output.
+    const uint8_t bad_offset[]={0x40,'a','b','c','d',0x00,0x02,0x00,0x00};
+    CHECK(!amr::lz4_block_decode(bad_offset,sizeof bad_offset,out,8));
+    // Zero offset.
+    const uint8_t zero_offset[]={0x40,'a','b','c','d',0x00,0x00,0x00};
+    CHECK(!amr::lz4_block_decode(zero_offset,sizeof zero_offset,out,8));
+    // The output size must match exactly.
+    CHECK(!amr::lz4_block_decode(good,sizeof good,out,5));
 }
 TEST(collision_cook_hash_known_vectors) {
     CacheHash a; CHECK_EQ(uint32_t(a.digest()),0x02cc5d05u);
@@ -61,6 +140,32 @@ TEST(collision_cook_every_byte_roundtrip) {
     CHECK(a.byte_identical(b,&err)); CHECK_EQ(a.stats().bytes,b.stats().bytes);
     auto x=a.line_trace(Vec3{0,0,10},Vec3{0,0,-10}); auto y=b.line_trace(Vec3{0,0,10},Vec3{0,0,-10});
     CHECK(x.hit && y.hit); CHECK_EQ(x.triangle,y.triangle); CHECK(!std::memcmp(&x.location,&y.location,12));
+}
+TEST(collision_cook_compresses_and_keeps_the_arrays_identical) {
+    Linker lk; CollisionGeometry a,b; File f; std::string err;
+    // A repeated box run deflates well, so the file must use a packed block and
+    // still load back to the same arrays.
+    for(int i=0;i<4000;++i) a.add_box(Vec3{float(i),0,0},Vec3{2,2,2});
+    a.finalize();
+    CHECK(a.save_cooked(f.path,lk,key,&err));
+    auto bytes=f.read();
+    bool packed=false;
+    for(size_t i=0;i<6;++i) if(u32(bytes,144+key.size()+i*12+8)!=0) packed=true;
+    CHECK(packed); CHECK(bytes.size()<a.stats().bytes*2);
+    CHECK(b.load_cooked(f.path,lk,key,&err)); CHECK(a.byte_identical(b,&err));
+}
+TEST(collision_cook_reject_block_total) {
+    Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
+    CHECK(a.save_cooked(f.path,lk,key,&err)); auto bytes=f.read();
+    set32(bytes,12,u32(bytes,12)-1); rehash(bytes); f.write(bytes);
+    CHECK(!b.load_cooked(f.path,lk,key,&err));
+}
+TEST(collision_cook_reject_unpacked_method) {
+    Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
+    CHECK(a.save_cooked(f.path,lk,key,&err)); auto bytes=f.read();
+    const size_t table=144+key.size();
+    set32(bytes,table+8,7); rehash(bytes); f.write(bytes);
+    CHECK(!b.load_cooked(f.path,lk,key,&err)); CHECK(err.find("block table")!=std::string::npos);
 }
 TEST(collision_cook_empty_roundtrip) {
     Linker lk; CollisionGeometry a,b; a.finalize(); File f; std::string err;
@@ -82,13 +187,16 @@ TEST(collision_cook_reject_payload_corruption) { invalid(148,0x12345678u,false);
 TEST(collision_cook_reject_triangle_index) {
     Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
     CHECK(a.save_cooked(f.path,lk,key,&err)); auto bytes=f.read();
-    set32(bytes,148+u32(bytes,20)*12,UINT32_MAX); rehash(bytes); f.write(bytes);
+    const size_t base=store_raw_blocks(bytes);
+    set32(bytes,base+u32(bytes,20)*12,UINT32_MAX); rehash(bytes); f.write(bytes);
     CHECK(!b.load_cooked(f.path,lk,key,&err)); CHECK(err.find("triangle index")!=std::string::npos);
 }
 TEST(collision_cook_reject_bvh_cycle) {
     Linker lk; CollisionGeometry a,b; fill(a); File f; std::string err;
     CHECK(a.save_cooked(f.path,lk,key,&err)); auto bytes=f.read();
-    set32(bytes,148+u32(bytes,20)*12+u32(bytes,24)*20+24,0); rehash(bytes); f.write(bytes);
+    const size_t base=store_raw_blocks(bytes);
+    const size_t nodes=base+u32(bytes,20)*12+u32(bytes,24)*16+u32(bytes,24)*4;
+    set32(bytes,nodes+24,0); rehash(bytes); f.write(bytes);
     CHECK(!b.load_cooked(f.path,lk,key,&err)); CHECK(err.find("BVH child")!=std::string::npos);
 }
 TEST(collision_cook_relocates_exports_into_another_linker) {
