@@ -88,7 +88,8 @@ STILLS = [
     {"name": "s2", "what": "bedroom",
      "witness": "route chapter1_progress stop 9/16 context room", "frame": 218},
     {"name": "s3", "what": "end of route: pawn parked",
-     "witness": "render pose f779", "frame": 780, "min_frame": 750},
+     "witness": "render pose f779", "frame": 780, "min_frame": 750,
+     "max_frame": 860},
 ]
 
 ARMS = [
@@ -470,12 +471,16 @@ def header(arm) -> list:
 
 def identity(arm) -> list:
     mode, cull, flip = arm["audit"]
+    # The device prints `autopilot no` when the live pad drives the game (AW16's
+    # attended arm) and `autopilot paced` on the route.
+    autopilot = "no" if str(arm.get("autopilot")) in ("0", "", "None") \
+        else arm["autopilot"]
     out = ["game: render_scale %.2f from ux0:data:amr/run.cfg "
            "(GPU A/B only; overlay stays full size)" % arm["scale"]
            if arm["scale"] != 1.0 else
            "game: render_scale not set (build default)",
            "game mode: autopilot %s, ticks %d, dt 0.0333, input forward:0-7, "
-           "route %s" % (arm["autopilot"], arm["ticks"], arm["route"] or "-"),
+           "route %s" % (autopilot, arm["ticks"], arm["route"] or "-"),
            "game scene ux0:data:amr/Chapter1_L1.vsc: 106318 vertices, 326661 indices, "
            "285 draws, 57 textures, load 868.8 ms",
            "render: render_audit %s scene_cull %d scene_cull_flip %d" % (mode, cull, flip),
@@ -619,7 +624,8 @@ def tail(arm, ticks=900) -> list:
         "5.90/11.21/22.42 skin 2.01/4.91/6.78 submit 1.04/1.16/1.32 gpu wait "
         "0.01/0.02/12.98 frame 14.92/17.84/31.06 (min/median/p99)" % ticks,
         "game alice: pose frames animtree %d, van 0, clip switches 0; camera pulls 72, "
-        "pad errors 0; normal word on every other frame (positions every frame)" % ticks,
+        "pad errors 0%s; normal word on every other frame (positions every frame)"
+        % (ticks, " (stopped by START)" if str(arm.get("autopilot")) in ("0", "") else ""),
         "game npc skin: 900 frames, skinned/frame 2.33 (median 2, min 0, max 5), "
         "culled/frame 5.41 (median 6, max 8), 8 rows, 3 lanes; normal word on 1061 of "
         "2095 row-frames (alternate frames per row, always on a row's first frame or "
@@ -646,13 +652,20 @@ def tail(arm, ticks=900) -> list:
         "script error groups 0",
         "streaming 34 levels (1 initial), 14 loaded, 0 failed; 2 requests, 15 events, "
         "448 actors added, 11185 objects",
-        "autoexit file present, exiting without START",
-    ]
+    ] + (["autoexit file present, exiting without START"]
+         if str(arm.get("autopilot")) == "paced" else ["START pressed, exiting"])
 
 
 def game_log(arm, ticks=900) -> str:
     lines = header(arm) + identity(arm) + startup() + body(arm, ticks) + tail(arm, ticks)
     return "\n".join(lines) + "\n"
+
+
+# The live pad transcript (ux0:data:amr/pad.txt): one row per sample,
+# `dt lx ly rx ry context_down` (docs/LIVE_PAD.md).
+PAD = ("0.0333333 0 128 128 128 0\n"
+       "0.0333333 12 130 128 127 0\n"
+       "0.0333333 30 131 128 126 0\n")
 
 
 def frames_upto(text: str, limit: int) -> str:

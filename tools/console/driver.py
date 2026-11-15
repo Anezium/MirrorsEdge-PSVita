@@ -468,9 +468,13 @@ def install(arm: str) -> dict:
         d.put(binary, s.device["app_root"] + "/eboot.bin")
         d.put(config, s.device["config"])
         d.put(marker, s.device["marker"])
-        # Paced arms keep the autoexit file so the run exits by itself; the
-        # attended session needs START, which is ignored while it exists.
-        if spec.get("capture"):
+        # Paced arms keep the autoexit file so the run exits by itself at its
+        # tick cap.  The attended session needs START, and START is ignored while
+        # the autoexit file exists, so acquire it (one backup of the operator's
+        # own file) and remove it; restore puts the original back and reads it
+        # back.  A failed attended run leaves the row removed, so restore still
+        # returns the operator's marker.
+        if not spec.paced:
             d.absent_marker(s.device["marker"])
         d.absent_marker(s.device["data_root"] + "/render-audit")
         if "amr.log" in names(sock, s.device["data_root"] + "/"):
@@ -617,6 +621,48 @@ def _check(cond, msg):
     assert cond, msg
 
 
+def pad_path() -> str:
+    """The device path of the live pad transcript (AW18: ux0:data/amr/pad.txt)."""
+    s = S()
+    return s.device.get("pad") or (s.device["data_root"] + "/pad.txt")
+
+
+# A pad row is `dt lx ly rx ry context_down`: one sample per frame while
+# pad_record is on (docs/LIVE_PAD.md).
+PAD_COLUMNS = 6
+
+
+def fetch_pad() -> dict:
+    """GET only: record the live pad transcript the attended arm wrote.
+
+    pad.txt is a new AMR-owned file and stays on the device; nothing here
+    writes, moves or removes it.  The transcript is validated before it is
+    recorded: one row per sample, six columns, a float dt and bytes in 0..255,
+    so a truncated or reordered transcription fails the attended arm by name
+    instead of being filed as evidence.
+    """
+    s = S()
+    remote = pad_path()
+    dest = out() / str(s.data.get("pad_file", "attended-pad.txt"))
+    with signal_safe(), ftp_session() as sock:
+        _check("pad.txt" in names(sock, s.device["data_root"] + "/"),
+               "pad.txt is absent: pad_record did not write it")
+        sock.execute("get", remote, str(dest))
+    text = dest.read_text(errors="replace")
+    lines = text.splitlines()
+    _check(bool(lines), "pad.txt is empty")
+    for line in lines:
+        parts = line.split()
+        _check(len(parts) == PAD_COLUMNS,
+               "pad row is not dt lx ly rx ry context_down: " + line)
+        float(parts[0])
+        _check(all(0 <= int(x) <= 255 for x in parts[1:]),
+               "pad byte out of range: " + line)
+    return {"path": remote, "local": str(dest), "bytes": dest.stat().st_size,
+            "sha256": sha(dest), "samples": len(lines),
+            "first": lines[0], "last": lines[-1]}
+
+
 def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
     """The post-exit checks for one arm, shared by run() and record()."""
     s = S()
@@ -734,15 +780,17 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
                 row["host_bit_match"] = {"against": str(path), "frames": len(host)}
 
     # The matched stills: each grab must land inside the witness frame window.
+    # Every grab is recorded first (witness frame, landed frame, bracket, whether
+    # the end marker was already in the log) and judged afterwards, so a still
+    # that lands outside its window or after the app exited still leaves its
+    # exact frame in the row: the PNG overlay carries the same F<n>.
     if spec.get("stills"):
         live = stills is not None
         got = {st["still"]: st for st in (stills if live else (row.get("stills") or []))}
-        row["stills"] = []
+        recorded = []
         for still in s.stills:
             st = dict(got.get(still["name"]) or {})
             path = out() / (arm + "-" + still["name"] + ".png")
-            _check(path.exists() and path.stat().st_size > 0,
-                   "the %s still is not on disk: %s" % (still["name"], path))
             if live:
                 _check(st, "the %s still did not fire (%s)" % (
                     still["name"], still["witness"]))
@@ -771,6 +819,16 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
             if fb is not None and fa is not None:
                 _check(fa >= fb, "the %s frame bracket is reversed (%r..%r)" % (
                     still["name"], fb, fa))
+            st["frame"] = frame
+            # The overlay in the PNG prints the same frame the log bracket read.
+            st["overlay"] = "F%d" % frame if frame is not None else None
+            recorded.append(st)
+        row["stills"] = recorded
+        for still, st in zip(s.stills, recorded):
+            path = Path(st["image"])
+            frame = st["frame"]
+            _check(path.exists() and path.stat().st_size > 0,
+                   "the %s still is not on disk: %s" % (still["name"], path))
             tol = int(still.get("tolerance", s.expect.get("still_tolerance", 150)))
             _check(still["frame"] <= frame <= still["frame"] + tol,
                    "the %s still landed on frame %d, outside %d..%d of %s" % (
@@ -780,8 +838,20 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
                 _check(frame >= still["min_frame"],
                        "the %s still is frame %d; the session needs >= %d" % (
                            still["name"], frame, still["min_frame"]))
-            st["frame"] = frame
-            row["stills"].append(st)
+            # A still that must be grabbed while the world runs: the end marker
+            # must not be in the polled log yet (att14's s3 landed on frame 861,
+            # after the tick cap, and came out black) and the landing frame must
+            # be inside the run.
+            if st.get("ended_at_grab") is not None:
+                _check(st["ended_at_grab"] is False,
+                       "the %s still was grabbed after the app exited (frame %d)" % (
+                           still["name"], frame))
+                _check(st.get("while_running") is True,
+                       "the %s still was not grabbed while the app ran" % still["name"])
+            if still.get("max_frame"):
+                _check(frame <= still["max_frame"],
+                       "the %s still landed on frame %d, too late to be while the app "
+                       "ran (<= %d)" % (still["name"], frame, still["max_frame"]))
 
     # The route: a paced arm follows the same path and completes every stop.
     if spec.paced:
@@ -808,6 +878,15 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
                    ss["lanes"], row["skin_participants"]))
         _check(ss["spread_max"] >= ss["spread_mean"] >= 0,
                "the lane spread series is inconsistent")
+    else:
+        # The attended session runs on the live pad: no autopilot and no route,
+        # so the route and audio-agreement checks above do not apply.  Its own
+        # evidence is the pad transcript (GET only), whether the operator's START
+        # stopped the run, and the poses/renders of every frame it reports.
+        _check("autopilot no" in text, "the attended run is not on the live pad")
+        _check("pad errors 0" in text, "the live pad reported input errors")
+        row["stopped_by_start"] = "stopped by START" in text
+        row["pad"] = fetch_pad()
 
     row["unknown_lines"] = len(parsed.unknown)
     row.update({"binary": s.data["candidate"]["revision"], "kind": spec.kind,
@@ -826,6 +905,37 @@ def _digest(rows) -> str:
 # ---------------------------------------------------------------------------
 # capture / run
 # ---------------------------------------------------------------------------
+def poll_target(spec: dict, taken, frame) -> float:
+    """The poll interval for this moment of an arm's run.
+
+    The arm's own `poll_interval` is the base cadence (AW18 spared the console
+    with 5 s on the measured arm, 20 s on the attended one).  Just before each
+    still's window the cadence drops to that still's `fast_poll` (0.5 s), because
+    a 5 s poll walks past a witness printed at f89 and the grab lands at f253
+    (att15 s1).  Each still may override `fast_from` (the frame the fast poll
+    starts), `fast_lead` (frames before the witness, when `fast_from` is absent),
+    `fast_until` and `fast_poll` in the session file.
+    """
+    target = float(spec.get("poll_interval", 1.0))
+    if frame is None:
+        return target
+    expect = S().expect
+    default_fast = float(spec.get("fast_poll", expect.get("fast_poll", 0.5)))
+    tol = int(expect.get("still_tolerance", 150))
+    for still in S().stills:
+        if still["name"] in taken:
+            continue
+        start = still.get("fast_from")
+        if start is None:
+            start = int(still["frame"]) - int(
+                still.get("fast_lead", expect.get("fast_lead", 200)))
+        end = still.get("fast_until",
+                        int(still["frame"]) + int(still.get("tolerance", tol)))
+        if int(start) <= frame <= int(end):
+            target = min(target, float(still.get("fast_poll", default_fast)))
+    return target
+
+
 def capture(label: str) -> None:
     """One frame from the capture device (host only; not used by the tests)."""
     guard()
@@ -890,35 +1000,64 @@ def run(arm: str) -> dict:
             ended = False
             stills: list = []
             window = float(spec.get("run_window", 240))
-            poll = float(spec.get("poll_interval", 1.0))
-            while time.monotonic() - started < window:
-                with signal_safe(), ftp_session(timeout=20) as sock:
-                    if "amr.log" in names(sock, s.device["data_root"] + "/"):
-                        sock.execute("get", s.device["log"], str(log))
-                text = log.read_text(errors="replace") if log.exists() else ""
-                parsed_now = logparse.parse_log(text)
-                frame = parsed_now.last_frame
-                for st in stills:
-                    if st.get("frame_after") is None and frame is not None:
-                        st["frame_after"] = frame
-                if spec.get("stills"):
-                    done = {st["still"] for st in stills}
-                    for still in s.stills:
-                        if still["name"] in done or still["witness"] not in text:
-                            continue
-                        label = arm + "-" + still["name"]
-                        capture(label)
-                        stills.append({"still": still["name"], "what": still["what"],
-                                       "image": str(out() / (label + ".png")),
-                                       "trigger": still["witness"],
-                                       "witness_frame": still["frame"],
-                                       "frame_before": frame, "frame_after": None,
-                                       "elapsed_seconds": round(time.monotonic() - started, 2),
-                                       "while_running": True})
-                if all(marker in text for marker in spec.get("end_marker", ["game result"])):
-                    ended = True
-                    break
-                time.sleep(poll)
+            # The paced arms hold one FTP session for the whole poll loop: a
+            # reconnect per poll costs a lock release and two seconds of server
+            # cleanup, which is longer than the 0.5 s cadence a still window
+            # needs.  The attended session opens one per poll (AW16): the owner
+            # may play for many minutes and no session should sit idle that long.
+            with contextlib.ExitStack() as stack:
+                held = None
+                if spec.paced:
+                    stack.enter_context(signal_safe())
+                    held = stack.enter_context(ftp_session())
+                while time.monotonic() - started < window:
+                    iter_start = time.monotonic()
+                    if held is not None:
+                        if "amr.log" in names(held, s.device["data_root"] + "/"):
+                            held.execute("get", s.device["log"], str(log))
+                    else:
+                        with signal_safe(), ftp_session(timeout=20) as sock:
+                            if "amr.log" in names(sock, s.device["data_root"] + "/"):
+                                sock.execute("get", s.device["log"], str(log))
+                    text = log.read_text(errors="replace") if log.exists() else ""
+                    parsed_now = logparse.parse_log(text)
+                    frame = parsed_now.last_frame
+                    for st in stills:
+                        if st.get("frame_after") is None and frame is not None:
+                            st["frame_after"] = frame
+                    if spec.get("stills"):
+                        done = {st["still"] for st in stills}
+                        for still in s.stills:
+                            if still["name"] in done or still["witness"] not in text:
+                                continue
+                            label = arm + "-" + still["name"]
+                            # The grab is taken on the first poll that sees the
+                            # witness; whether the end marker is already in the
+                            # log decides if the app was still running.
+                            ended_at_grab = all(
+                                marker in text
+                                for marker in spec.get("end_marker", ["game result"]))
+                            capture(label)
+                            stills.append({"still": still["name"], "what": still["what"],
+                                           "image": str(out() / (label + ".png")),
+                                           "trigger": still["witness"],
+                                           "witness_frame": still["frame"],
+                                           "frame_before": frame, "frame_after": None,
+                                           "elapsed_seconds": round(
+                                               time.monotonic() - started, 2),
+                                           "while_running": not ended_at_grab,
+                                           "ended_at_grab": ended_at_grab})
+                            print("STILL %s witness F%d landed F%s" % (
+                                label, still["frame"],
+                                "?" if frame is None else frame), flush=True)
+                    if all(marker in text for marker in spec.get("end_marker", ["game result"])):
+                        ended = True
+                        break
+                    # The cadence is measured from the start of the poll, so a
+                    # slow fetch never stacks on the sleep, and it drops to the
+                    # still's fast poll inside that still's window.
+                    target = poll_target(spec, {st["still"] for st in stills}, frame)
+                    time.sleep(max(0.0, target - (time.monotonic() - iter_start)))
             assert ended, \
                 "owned app state uncertain: no bounded end marker; stop and inspect"
             if video:
@@ -1087,7 +1226,14 @@ def summary() -> None:
               (arm.name, row.get("unknown_lines", 0), row.get("extras", 0)))
         if row.get("stills"):
             print("%s stills: %s" % (arm.name, " ".join(
-                "%s@F%s" % (st["still"], st["frame"]) for st in row["stills"])))
+                "%s@%s" % (st["still"], st.get("overlay") or ("F%s" % st["frame"]))
+                for st in row["stills"])))
+        if row.get("pad"):
+            print("%s pad: %d samples, %s B from %s" % (
+                arm.name, row["pad"]["samples"], row["pad"]["bytes"],
+                Path(row["pad"]["local"]).name))
+        if row.get("stopped_by_start") is not None:
+            print("%s stopped by START: %s" % (arm.name, row["stopped_by_start"]))
     if r.get("time_refusals"):
         print("time refusals: %s" % "; ".join(
             "%s at %.1f s remaining" % (x["arm"], x["remaining_s"])

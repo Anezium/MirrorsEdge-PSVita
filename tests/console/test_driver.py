@@ -22,6 +22,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "tools" / "console"))
 
 import driver  # noqa: E402
+import session as sessions  # noqa: E402
 import support  # noqa: E402
 
 
@@ -347,6 +348,8 @@ class ConsoleTest(unittest.TestCase):
         factory = support.StreamingFactory(text, [900, 900])
         factory.store["files"].update(store["files"])
         factory.store["files"]["ux0:/data/amr/amr.log"] = b"previous"
+        # pad_record wrote the live transcript on the device.
+        factory.store["files"]["ux0:/data/amr/pad.txt"] = support.PAD.encode()
         driver.SESSION_FACTORY = factory
         original_popen = driver.subprocess.Popen
         driver.subprocess.Popen = lambda *a, **k: Video()
@@ -359,12 +362,219 @@ class ConsoleTest(unittest.TestCase):
         self.assertEqual(row["result"], "ok")
         self.assertIsNone(row.get("bit_match"))  # no bit dump on the attended arm
         self.assertIn("attended-after-exit", self.captures)
+        # The pad transcript was fetched GET only and validated before it was
+        # recorded: three samples, the first and last row kept.
+        self.assertEqual(row["pad"]["samples"], 3)
+        self.assertEqual(row["pad"]["sha256"], support.sha(support.PAD.encode()))
+        self.assertEqual(row["pad"]["first"], support.PAD.splitlines()[0])
+        self.assertEqual(row["pad"]["last"], support.PAD.splitlines()[-1])
+        self.assertTrue(factory.store["files"]["ux0:/data/amr/pad.txt"])
+        self.assertTrue(row["stopped_by_start"])
         st = json.loads(driver.state_path().read_text())
         st["after_exit_observed"] = True
         driver.save(st)
         driver.restore()
         self.assertEqual(factory.store["files"]["ux0:/data/amr/autoexit"],
                          b"ORIGINAL-MARKER")
+
+    def test_a_failed_attended_run_still_restores_the_operators_marker(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        store = driver.SESSION_FACTORY.store
+        store["files"]["ux0:/data/amr/autoexit"] = b"OPERATOR-MARKER"
+        # A live-pad log that reports pad errors: the attended arm fails after the
+        # app exited normally (a non-safety failure), like a parser finding.
+        spec = self.s.arm("attended").spec
+        text = support.game_log(spec).replace("pad errors 0", "pad errors 3")
+        factory = support.StreamingFactory(text, [900, 900])
+        factory.store["files"].update(store["files"])
+        factory.store["files"]["ux0:/data/amr/amr.log"] = b"previous"
+        factory.store["files"]["ux0:/data/amr/pad.txt"] = support.PAD.encode()
+        driver.SESSION_FACTORY = factory
+        original_popen = driver.subprocess.Popen
+        driver.subprocess.Popen = lambda *a, **k: Video()
+        try:
+            driver.install("attended")
+            with self.assertRaises(AssertionError) as caught:
+                driver.run("attended")
+        finally:
+            driver.subprocess.Popen = original_popen
+        self.assertIn("input errors", str(caught.exception))
+        st = json.loads(driver.state_path().read_text())
+        self.assertEqual(st["phase"], "attended-failed")
+        self.assertIs(st["results"]["attended"]["normal_exit"], True)
+        # The marker the install acquired is still off the device, and restore
+        # puts the operator's own file back and reads it back.
+        self.assertNotIn("ux0:/data/amr/autoexit", factory.store["files"])
+        st["after_exit_observed"] = True
+        driver.save(st)
+        driver.restore()
+        self.assertEqual(factory.store["files"]["ux0:/data/amr/autoexit"],
+                         b"OPERATOR-MARKER")
+        self.assertEqual(json.loads(driver.state_path().read_text())["phase"],
+                         "restored")
+
+    def test_a_bad_pad_transcript_fails_the_attended_arm(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        store = driver.SESSION_FACTORY.store
+        text = support.game_log(self.s.arm("attended").spec)
+        factory = support.StreamingFactory(text, [900, 900])
+        factory.store["files"].update(store["files"])
+        factory.store["files"]["ux0:/data/amr/amr.log"] = b"previous"
+        # Five columns instead of six, and a pad byte past 255.
+        factory.store["files"]["ux0:/data/amr/pad.txt"] = (
+            b"0.0333333 0 128 128 128\n0.0333333 12 300 128 127 0\n")
+        driver.SESSION_FACTORY = factory
+        original_popen = driver.subprocess.Popen
+        driver.subprocess.Popen = lambda *a, **k: Video()
+        try:
+            driver.install("attended")
+            with self.assertRaises(AssertionError) as caught:
+                driver.run("attended")
+        finally:
+            driver.subprocess.Popen = original_popen
+        self.assertIn("pad row is not", str(caught.exception))
+
+    # -- the attended arm's own session rules ----------------------------
+    def test_an_attended_arm_needs_the_pad_transcript_and_the_900_s_window(self):
+        path = self.s.out / "session.json"
+        data = json.loads(path.read_text())
+        for arm in data["arms"]:
+            if arm["name"] == "attended":
+                arm["run_window"] = 240
+        path.write_text(json.dumps(data, indent=1))
+        driver.SESSION = sessions.Session.load(path)
+        self.slot()
+        with self.assertRaises(AssertionError) as caught:
+            driver.bind()
+        self.assertIn("900", str(caught.exception))
+        for arm in data["arms"]:
+            if arm["name"] == "attended":
+                arm["run_window"] = 900
+                arm["pad_record"] = 0
+        path.write_text(json.dumps(data, indent=1))
+        driver.SESSION = sessions.Session.load(path)
+        with self.assertRaises(AssertionError) as caught:
+            driver.bind()
+        self.assertIn("pad_record", str(caught.exception))
+
+    # -- the still windows and their fast poll ---------------------------
+    def paced_session_with(self, **changes):
+        """Reload the fixture session with per-arm changes.  Only keys that do
+        not reach run.cfg can change here (bind has already written it)."""
+        path = self.s.out / "session.json"
+        data = json.loads(path.read_text())
+        for arm in data["arms"]:
+            if arm["name"] in changes:
+                arm.update(changes[arm["name"]])
+        path.write_text(json.dumps(data, indent=1))
+        self.s = sessions.Session.load(path)
+        driver.SESSION = self.s
+        return self.s
+
+    def test_poll_target_drops_to_the_fast_cadence_inside_a_still_window(self):
+        spec = dict(self.s.arm("normal").spec, poll_interval=5.0)
+        # Nothing taken yet: f0 is already inside s1's window (its witness is
+        # f89 and the fast lead is 200 frames), so the very first polls are fast.
+        self.assertEqual(driver.poll_target(spec, set(), 0), 0.5)
+        self.assertEqual(driver.poll_target(spec, set(), 88), 0.5)
+        # s1 and s2 taken: f500 is past s2's window (218+150) and before s3's
+        # lead (780-200), so the base 5 s cadence is back.
+        self.assertEqual(driver.poll_target(spec, {"s1", "s2"}, 500), 5.0)
+        # ... and f580 opens s3's window.
+        self.assertEqual(driver.poll_target(spec, {"s1", "s2"}, 580), 0.5)
+        # A taken s3 stops the fast poll entirely.
+        self.assertEqual(driver.poll_target(spec, {"s1", "s2", "s3"}, 780), 5.0)
+        # The base cadence stands on its own for an arm with no stills.
+        self.assertEqual(driver.poll_target(spec, set(), None), 5.0)
+
+    def test_a_per_still_window_overrides_the_session_default(self):
+        data = json.loads((self.s.out / "session.json").read_text())
+        data["stills"][2].update({"fast_from": 700, "fast_poll": 1.0})
+        self.s = sessions.Session(sessions.normalise(data),
+                                  self.s.out / "session.json")
+        driver.SESSION = self.s
+        spec = dict(self.s.arm("normal").spec, poll_interval=5.0)
+        self.assertEqual(driver.poll_target(spec, {"s1", "s2"}, 690), 5.0)
+        self.assertEqual(driver.poll_target(spec, {"s1", "s2"}, 700), 1.0)
+
+    def test_the_loop_polls_fast_just_before_each_window(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        self.paced_session_with(normal={"poll_interval": 5.0})
+        targets = []
+        real = driver.poll_target
+
+        def spy(spec, taken, frame):
+            target = real(spec, taken, frame)
+            targets.append(round(target, 3))
+            return target
+
+        # install() consumes the first slice; the loop then sees 95 (s1), 230
+        # (s2), 500 (a gap), 620 (s3's window), 790 (s3) and 900 (the exit).
+        self.streams("normal", [0, 95, 230, 500, 620, 790, 900])
+        driver.poll_target = spy
+        try:
+            driver.install("normal")
+            row = driver.run("normal")
+        finally:
+            driver.poll_target = real
+        self.assertEqual(row["result"], "ok")
+        # The first poll is inside s1/s2's windows (0.5 s), the gap between the
+        # grabs is back at the 5 s base cadence, and s3's window opens at f580.
+        self.assertEqual(targets, [0.5, 5.0, 5.0, 0.5, 5.0])
+        self.assertEqual([st["frame"] for st in row["stills"]], [95, 230, 790])
+        self.assertTrue(all(st["while_running"] for st in row["stills"]))
+        # Every grab landed inside its witness window even though the arm's base
+        # cadence is 5 s (att15's s1 landed at f253 that way).
+        for still, got in zip(self.s.stills, row["stills"]):
+            self.assertLessEqual(still["frame"], got["frame"])
+            self.assertLessEqual(got["frame"], still["frame"] + 150)
+
+    def test_s3_is_guarded_by_its_upper_frame(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        # The witness is in the log at f870 but the app has ~1 s left: too late.
+        self.streams("normal", [0, 95, 230, 870, 900])
+        driver.install("normal")
+        with self.assertRaises(AssertionError) as caught:
+            driver.run("normal")
+        self.assertIn("too late", str(caught.exception))
+        # The landed frame is still recorded in the row.
+        row = json.loads(driver.state_path().read_text())["results"]["normal"]
+        self.assertEqual([s["still"] for s in row["stills"]], ["s1", "s2", "s3"])
+        self.assertEqual(row["stills"][2]["frame"], 870)
+        self.assertEqual(row["stills"][2]["overlay"], "F870")
+
+    def test_s3_grabbed_after_the_exit_is_refused(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        # The end marker is in the log on the poll that sees the s3 witness.
+        self.streams("normal", [0, 95, 230, 900, 900])
+        driver.install("normal")
+        with self.assertRaises(AssertionError) as caught:
+            driver.run("normal")
+        self.assertIn("after the app exited", str(caught.exception))
+
+    def test_a_still_that_trails_its_witness_keeps_its_frame(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        # 500 for the first witness only: s1 lands 411 frames late.
+        self.streams("normal", [0, 500, 500, 790, 900])
+        driver.install("normal")
+        with self.assertRaises(AssertionError) as caught:
+            driver.run("normal")
+        self.assertIn("outside 89..239", str(caught.exception))
+        row = json.loads(driver.state_path().read_text())["results"]["normal"]
+        self.assertEqual(row["stills"][0]["frame"], 500)
+        self.assertTrue(row["stills"][0]["while_running"])
 
     # -- dry run ----------------------------------------------------------
     def test_dry_run_walks_the_plan_without_transferring(self):

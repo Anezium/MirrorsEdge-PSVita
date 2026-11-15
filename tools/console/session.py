@@ -19,7 +19,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-__all__ = ["Session", "SessionError", "sha256", "remote_for", "config_text"]
+__all__ = ["Session", "SessionError", "sha256", "remote_for", "config_text",
+           "ATTENDED_WINDOW"]
+
+# The attended session's poll window: the owner plays for minutes and START (or
+# the 40000-tick cap) ends the run (AW18).
+ATTENDED_WINDOW = 900
 
 
 class SessionError(AssertionError):
@@ -332,12 +337,42 @@ class Session:
             want = self.data["candidate"].get(key)
             if want and sha256(snap / rel) != want:
                 raise SessionError("the candidate %s changed" % key)
+        # The stills triggers: each names the log line it waits for and the frame
+        # that line is printed at, and the fast poll before its window is a
+        # positive interval (the driver never polls faster than 0.5 s: that is
+        # the FTP client's own floor).
+        for still in self.stills:
+            name = still.get("name") or "?"
+            if not still.get("witness") or "frame" not in still:
+                raise SessionError("still %s needs a witness line and a frame" % name)
+            if int(still["frame"]) < 0:
+                raise SessionError("still %s has a negative witness frame" % name)
+            for key in ("fast_from", "fast_until", "fast_lead", "min_frame", "max_frame"):
+                if still.get(key) is not None and int(still[key]) < 0:
+                    raise SessionError("still %s has a negative %s (%r)"
+                                       % (name, key, still[key]))
+            if float(still.get("fast_poll", self.expect.get("fast_poll", 0.5))) <= 0:
+                raise SessionError("still %s has a non-positive fast_poll" % name)
         # The arm configs must be the default block plus exactly their own keys.
         for arm in self.arms:
             if arm.paced:
                 if config_text(arm, self.defaults) == self.defaults and arm.keys:
                     raise SessionError("arm %s adds keys but its config equals the default"
                                        % arm.name)
+            else:
+                # The attended session runs on the live pad: it writes the pad
+                # transcript, has no bit dump, and needs the long window (AW18:
+                # 900 s) because the owner plays for minutes, not for 240 s.
+                if not arm.get("pad_record"):
+                    raise SessionError("the attended arm %s does not set pad_record"
+                                       % arm.name)
+                if arm.get("bitdump"):
+                    raise SessionError("the attended arm %s must not dump bits" % arm.name)
+                if int(arm.get("run_window", 0)) < ATTENDED_WINDOW:
+                    raise SessionError(
+                        "the attended arm %s declares a %s s window; the attended "
+                        "session needs %d s" % (arm.name, arm.get("run_window"),
+                                                ATTENDED_WINDOW))
         return {"pack_entries": len(pack_entries), "trees": {t["name"]: t["files"]
                                                              for t in self.trees},
                 "files": len(self.entries()), "shaders": shader_count,
@@ -387,7 +422,8 @@ class Session:
                 "stills": ["%s-%s.png" % (arm.name, s["name"]) for s in self.stills]
                           if arm.get("stills") else [],
                 "grade_fragments": dict(self.pack.get("mode_fragments", {}).get(mode, [])),
-                "expected_shader_sizes": sizes.get(mode) if mode else None,
+                "expected_shader_sizes": ((arm.get("expect") or {}).get(
+                    "expected_shader_sizes") or sizes.get(mode)),
                 "keys": arm.keys,
                 "read_window": self.expect.get("read_window"),
                 "ingame_image": None,
