@@ -45,6 +45,10 @@ struct GameAppOptions {
     std::string render_audit = "normal";
     bool scene_cull = true, scene_cull_flip = false;
     bool char_light = true, grade = true, npc_draw = true, alice_draw = true;
+    // run.cfg `scene_mips`: upload the level's stored scene mip chains and
+    // filter across them (default). 0 keeps the base levels with the filter off
+    // so one console slot can A/B the GPU time and the image.
+    bool scene_mips = true;
     bool skin_normals = true, wait_before_skin = false;
     bool pad_record = false; // explicit per-frame transcript at ux0:data/amr/pad.txt
     // 0 = ScenarioOptions::ticks; otherwise cap the frame count (the Vita3K

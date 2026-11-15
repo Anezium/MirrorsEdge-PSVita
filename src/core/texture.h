@@ -144,6 +144,12 @@ bool read_vita_texture(const std::string& path, TextureData* tex, std::string* e
 // for a format the container never carries.
 size_t vita_texture_level_bytes(uint8_t format, int width, int height);
 
+// True for a container format whose levels are one image and may be sampled as
+// a mip chain. The offline float reference (RGBA16F) and the irradiance atlas
+// (RGB9E5) are charts packed with private one-texel gutters and a single stored
+// level; a filtered level would average across chart owners and their scales.
+bool vita_texture_mip_capable(uint8_t format);
+
 // One stored level of a container: what the GPU must receive as one mip.
 struct VitaTextureLevel {
     int width = 0;
@@ -166,5 +172,13 @@ struct VitaTextureChain {
 
 bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
                              std::string* error);
+
+// The scene uploader's choice for one container: its whole chain when mips are
+// enabled and the format is mip capable, otherwise the base level.
+bool vita_texture_scene_chain(const VitaTextureChain& chain, bool mips);
+
+// Bytes that container reserves in the renderer's arena under that choice: the
+// chain total, or the base level on its 16-byte boundary.
+size_t vita_texture_scene_arena_bytes(const VitaTextureChain& chain, bool mips);
 
 }  // namespace amr

@@ -206,6 +206,7 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
         bool* toggle = key == "scene_cull_flip" ? &bisect->scene_cull_flip : key == "scene_cull" ? &bisect->scene_cull : key == "char_light" ? &bisect->char_light :
             key == "grade" ? &bisect->grade : key == "npc_draw" ? &bisect->npc_draw :
             key == "alice_draw" ? &bisect->alice_draw :
+            key == "scene_mips" ? &bisect->scene_mips :
             key == "skin_normals" ? &bisect->skin_normals :
             key == "wait_before_skin" ? &bisect->wait_before_skin : nullptr;
         if (toggle) {

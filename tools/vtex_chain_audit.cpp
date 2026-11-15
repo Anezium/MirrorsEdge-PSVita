@@ -4,9 +4,10 @@
 //
 // Prints, per file, the levels, the payload, the chain the uploader copies (each
 // level on a 16-byte boundary) and the bytes the container file occupies, then
-// one `set` line per directory. `scan_vita_texture_chain` is the same core
-// reader `Renderer::upload_texture_chain` uses, so these totals are the numbers
-// the console log's "texture chain" lines report.
+// one `set` line per directory and the renderer's 256 KiB `amr_tex` block for
+// base levels vs the `scene_mips 1` chains. `scan_vita_texture_chain` is the
+// same core reader `Renderer::upload_texture_chain` uses, so these totals are
+// the numbers the console log's "scene texture chain" lines report.
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -39,6 +40,7 @@ int main(int argc, char** argv) {
         }
         std::sort(paths.begin(), paths.end());
         size_t files = 0, levels = 0, payload = 0, chain = 0, file_bytes = 0;
+        size_t base_total = 0, chain_total = 0;
         for (const std::string& path : paths) {
             VitaTextureChain c;
             std::string err;
@@ -54,6 +56,8 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(c.payload_bytes),
                         static_cast<unsigned long long>(c.chain_bytes),
                         static_cast<unsigned long long>(c.file_bytes));
+            base_total += (base + 15) / 16 * 16;
+            chain_total += vita_texture_scene_arena_bytes(c, true);
             ++files;
             levels += c.levels.size();
             payload += c.payload_bytes;
@@ -65,6 +69,13 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(payload),
                     static_cast<unsigned long long>(chain),
                     static_cast<unsigned long long>(file_bytes));
+        // Renderer::build_textures' CDRAM block: the reserved slots plus 16 B,
+        // rounded up to the 256 KiB SceKernelMemBlock page, base levels vs the
+        // chain the `scene_mips 1` path uploads (chart atlases stay base level).
+        auto block = [](size_t bytes) { return (bytes + 16 + 0x3FFFFu) / 0x40000u * 0x40000u; };
+        std::printf("arena %s: base %llu B, chain %llu B (256 KiB blocks)\n", dir.c_str(),
+                    static_cast<unsigned long long>(block(base_total)),
+                    static_cast<unsigned long long>(block(chain_total)));
     }
     return failures == 0 ? 0 : 1;
 }

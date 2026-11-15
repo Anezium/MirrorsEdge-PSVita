@@ -1390,6 +1390,22 @@ size_t vita_texture_level_bytes(uint8_t format, int width, int height) {
     }
 }
 
+bool vita_texture_mip_capable(uint8_t format) {
+    // DXT1/DXT3/DXT5, A8R8G8B8, B8G8R8A8 and G8 are plain grids. The RGB9E5 and
+    // RGBA16F containers are per-component chart atlases (docs/LIGHTING.md).
+    return format >= 1 && format <= 6;
+}
+
+bool vita_texture_scene_chain(const VitaTextureChain& chain, bool mips) {
+    return mips && chain.levels.size() > 1 && vita_texture_mip_capable(chain.format);
+}
+
+size_t vita_texture_scene_arena_bytes(const VitaTextureChain& chain, bool mips) {
+    if (chain.levels.empty()) return 0;
+    if (vita_texture_scene_chain(chain, mips)) return chain.chain_bytes;
+    return (size_t(chain.levels.front().bytes) + 15) / 16 * 16;
+}
+
 bool scan_vita_texture_chain(const std::string& path, VitaTextureChain* chain,
                              std::string* error) {
     if (!chain) return false;

@@ -1030,9 +1030,11 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
                               LogFn log) {
     const char* log_prefix = "render: texture";
     (void)log_prefix;
-    // Unique file names, with the chain scan of each container.
+    // Unique file names, with the chain scan of each container. A chain upload
+    // reserves every stored level; the plain path reserves the base level only.
     std::vector<std::string> names;
     std::vector<VitaTextureChain> headers;
+    std::vector<uint8_t> chain_upload;
     size_t total = 0;
     size_t missing = 0;
     for (const std::string& name : scene.textures) {
@@ -1054,11 +1056,16 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             if (log) log(line);
             names.push_back(name);
             headers.push_back(VitaTextureChain{});
+            chain_upload.push_back(0);
             continue;
         }
+        // A single stored level is the base level either way, and the chart
+        // atlases never filter across levels (their gutters are per chart).
+        const bool chain = vita_texture_scene_chain(h, scene_mips_);
         names.push_back(name);
-        total += align_up(h.levels.front().bytes, 16);
+        total += vita_texture_scene_arena_bytes(h, scene_mips_);
         headers.push_back(std::move(h));
+        chain_upload.push_back(chain ? 1 : 0);
     }
     if (!alloc_block(&texture_mem_, total + 16, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_tex", log))
@@ -1068,6 +1075,8 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
     std::vector<int> slot_of_name(names.size(), -1);
     uint8_t* cursor = static_cast<uint8_t*>(texture_mem_.base);
     uint8_t* const end = cursor + texture_mem_.size;
+    size_t scene_levels = 0, scene_uploaded = 0, scene_base = 0, scene_files = 0;
+    int base_only = 0;
     for (size_t i = 0; i < names.size(); ++i) {
         if (headers[i].levels.empty()) continue;
         TextureData data;
@@ -1081,36 +1090,61 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             continue;
         }
         const TextureMip& mip = data.mips.front();
-        if (size_t(headers[i].levels.front().bytes) > size_t(end - cursor)) {
+        const bool chain = chain_upload[i] != 0;
+        const size_t need = chain ? headers[i].chain_bytes
+                                  : align_up(headers[i].levels.front().bytes, 16);
+        if (need > size_t(end - cursor)) {
             if (log) log("render: texture arena exhausted");
             break;
         }
         Texture tex;
-        const uint8_t container_format =
-            data.format == TextureFormat::Unknown ? headers[i].format : uint8_t(data.format);
-        if (!init_texture(mip, container_format, mip.data.data(), mip.data.size(), cursor,
-                          size_t(end - cursor), &tex, names[i].c_str(), log))
-            continue;
-        sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        size_t used = 0;
+        if (chain) {
+            if (!upload_texture_chain(data, headers[i], cursor, need, &used, &tex,
+                                      names[i].c_str(), log))
+                continue;
+        } else {
+            ++base_only;
+            const uint8_t container_format =
+                data.format == TextureFormat::Unknown ? headers[i].format : uint8_t(data.format);
+            if (!init_texture(mip, container_format, mip.data.data(), mip.data.size(), cursor,
+                              need, &tex, names[i].c_str(), log))
+                continue;
+            sceGxmTextureSetMinFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+            sceGxmTextureSetMagFilter(&tex.gxm, SCE_GXM_TEXTURE_FILTER_LINEAR);
+            sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
+            sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+            sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+            used = need;
+        }
         // Irradiance is linear HDR. Native format decode precedes bilinear
         // filtering; private chart gutters keep neighbouring scales apart.
         tex.srgb = data.srgb;
-        sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
-        sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
-        sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         textures_.push_back(tex);
         slot_of_name[i] = int(textures_.size()) - 1;
         stats_.texture_bytes += tex.bytes;
-        cursor += align_up(headers[i].levels.front().bytes, 16);
+        scene_levels += size_t(headers[i].levels.size());
+        scene_uploaded += used;
+        scene_base += size_t(headers[i].levels.front().bytes);
+        scene_files += headers[i].file_bytes;
+        cursor += align_up(uint32_t(used), 16);
     }
     stats_.textures = int(textures_.size());
     stats_.triangles = int(scene.triangle_count());
+    {
+        char chain[224];
+        std::snprintf(chain, sizeof chain,
+                      "render: scene texture chain %u levels, %u B uploaded, %u B base, %u B "
+                      "containers, %d base-level",
+                      unsigned(scene_levels), unsigned(scene_uploaded), unsigned(scene_base),
+                      unsigned(scene_files), base_only);
+        if (log) log(chain);
+    }
     char line[192];
     std::snprintf(line, sizeof line,
-                  "render: textures %d loaded, %u B base levels, %u B arena, %u missing",
-                  stats_.textures, unsigned(stats_.texture_bytes),
-                  unsigned(texture_mem_.size), unsigned(missing));
+                  "render: textures %d loaded, %u B levels, %u B arena, %u missing, mip filter %s",
+                  stats_.textures, unsigned(stats_.texture_bytes), unsigned(texture_mem_.size),
+                  unsigned(missing), scene_mips_ ? "on" : "off");
     if (log) log(line);
 
     material_texture_.assign(scene.materials.size(), -1);

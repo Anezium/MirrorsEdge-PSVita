@@ -199,6 +199,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     renderer.set_grade_mode(options.grade ? options.grade_mode : "off");
     log_line(log, "render: grade_mode %s", options.grade ? options.grade_mode.c_str() : "off");
     renderer.set_bisect(options.char_light, options.grade, options.npc_draw, options.alice_draw);
+    renderer.set_scene_mips(options.scene_mips);
+    log_line(log, "render: scene_mips %d (stored level chains; 0 keeps base levels, filter off)",
+             int(options.scene_mips));
+    if (!options.scene_mips) log_line(log, "render bisect scene_mips 0 (base levels, mip filter off)");
     if (!options.char_light) log_line(log, "render bisect char_light 0 (BQ unlit programs)");
     if (!options.grade) log_line(log, "render bisect grade 0 (BS pre-grade GXPs)");
     if (!options.npc_draw) log_line(log, "render bisect npc_draw 0 (skin retained)");

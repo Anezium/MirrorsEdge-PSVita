@@ -265,6 +265,68 @@ TEST(texture_format_names) {
     CHECK(texture_format_from_name("PF_Bogus") == TextureFormat::Unknown);
 }
 
+TEST(texture_mip_capable_is_the_scene_chain_policy) {
+    for (uint8_t format : {1, 2, 3, 4, 5, 6}) CHECK(vita_texture_mip_capable(format));
+    CHECK(!vita_texture_mip_capable(0));
+    CHECK(!vita_texture_mip_capable(7));
+    CHECK(!vita_texture_mip_capable(8));
+    CHECK(!vita_texture_mip_capable(9));
+    // The irradiance atlas is one RGB9E5 base level: no chain to upload and the
+    // format itself stays excluded, so a future converter cannot add levels.
+    TextureData atlas;
+    atlas.name = "Irradiance";
+    atlas.format = TextureFormat::RGB9E5;
+    atlas.width = 16;
+    atlas.height = 8;
+    TextureMip mip;
+    mip.width = 16;
+    mip.height = 8;
+    mip.data.assign(vita_texture_level_bytes(8, 16, 8), 0);
+    atlas.mips.push_back(mip);
+    char path[] = "/tmp/amr-atlas-vtex-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    std::string error;
+    CHECK(write_vita_texture(atlas, path, &error));
+    VitaTextureChain chain;
+    CHECK(scan_vita_texture_chain(path, &chain, &error));
+    std::remove(path);
+    CHECK_EQ(chain.levels.size(), 1u);
+    CHECK_EQ(chain.chain_bytes, 512u);
+    CHECK_EQ(chain.chain_bytes, size_t(chain.levels.front().bytes));
+    CHECK(!vita_texture_scene_chain(chain, true));
+    CHECK_EQ(vita_texture_scene_arena_bytes(chain, true), 512u);
+}
+
+TEST(texture_scene_arena_reserves_chains_or_base_levels) {
+    // A DXT1 chain of 16x16 and 8x8: 128 + 32 B, 16-byte aligned.
+    VitaTextureChain chain;
+    chain.format = 1;
+    chain.levels = {{16, 16, 128}, {8, 8, 32}};
+    chain.payload_bytes = chain.chain_bytes = 160;
+    CHECK(vita_texture_scene_chain(chain, true));
+    CHECK_EQ(vita_texture_scene_arena_bytes(chain, true), 160u);
+    CHECK(!vita_texture_scene_chain(chain, false));
+    CHECK_EQ(vita_texture_scene_arena_bytes(chain, false), 128u);
+    // One stored level is a base level even with mips on.
+    VitaTextureChain single;
+    single.format = 1;
+    single.levels = {{16, 16, 128}};
+    CHECK(!vita_texture_scene_chain(single, true));
+    CHECK_EQ(vita_texture_scene_arena_bytes(single, true), 128u);
+    // A chart atlas format never chains, whatever the level count or switch.
+    VitaTextureChain atlas;
+    atlas.format = 8;
+    atlas.levels = {{16, 16, 1024}, {8, 8, 256}};
+    atlas.chain_bytes = 1280;
+    CHECK(!vita_texture_scene_chain(atlas, true));
+    CHECK_EQ(vita_texture_scene_arena_bytes(atlas, true), 1024u);
+    // An empty container reserves nothing.
+    CHECK_EQ(vita_texture_scene_arena_bytes(VitaTextureChain{}, true), 0u);
+}
+
 TEST(texture_chain_scan_reports_the_uploadable_chain) {
     // 16x16 DXT1 with two levels: the payloads are 128 + 32 B and the container
     // places the second level on the next 16-byte boundary (128 stays aligned).
