@@ -2,9 +2,11 @@
 // All fixtures remain external; missing required data is a hard failure.
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -15,6 +17,9 @@
 #include "core/props.h"
 #include "core/scenario.h"
 #include "core/world.h"
+#include "vita/camera.h"
+#include "vita/npc_cull.h"
+#include "vita/npc_file.h"
 #include "vita/skin_workers.h"
 using namespace amr;
 using namespace amr::vita;
@@ -234,6 +239,154 @@ int main(int argc, char** argv) {
     std::printf("byte identity PASS: %d real AnimTree poses, body %zu vertices, outfits %zu/%zu/%zu; participants 1/2/3/default=%u; bind fallback PASS\n",
         poses, body.vertices.size(), reference[0].vertices.size(), reference[1].vertices.size(),
         reference[2].vertices.size(), build_default.participants());
+
+    // The level's skeletal actors (docs/NPC.md): the parallel pose/skin path
+    // must be byte-identical to the serial per-instance loop, and the cull
+    // sphere must contain every animated vertex.
+    std::string npc_dir = env("AMR_NPC_DIR", "");
+    if (npc_dir.empty())
+        npc_dir = std::string(env("AMR_PACKAGE_DIR", "../amr-data/packages")) + "/../vita-npc";
+    std::vector<NpcEntry> rows;
+    int skipped = 0;
+    if (!read_npc_manifest(npc_dir + "/npc.manifest", &rows, &error, &skipped)) {
+        // The NPC files are optional fixtures for this suite; the game always
+        // stages them, other checkouts may not.
+        std::printf("npc proof skipped: %s\n", error.c_str());
+    } else {
+    std::vector<AliceMesh> npc_meshes;
+    std::vector<AliceAnim> npc_anims;
+    std::map<std::string, int> mesh_index, anim_index;
+    std::vector<int> row_mesh(rows.size(), -1), row_anim(rows.size(), -1);
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const NpcEntry& entry = rows[i];
+        auto mit = mesh_index.find(entry.mesh_file);
+        if (mit == mesh_index.end()) {
+            AliceMesh mesh;
+            require(load_alice_mesh(npc_dir + "/" + entry.mesh_file, &mesh, &error), error.c_str());
+            mit = mesh_index.emplace(entry.mesh_file, int(npc_meshes.size())).first;
+            npc_meshes.push_back(std::move(mesh));
+        }
+        row_mesh[i] = mit->second;
+        if (entry.anim_file.empty()) continue;
+        auto ait = anim_index.find(entry.anim_file);
+        if (ait == anim_index.end()) {
+            AliceAnim anim;
+            require(load_alice_anim(npc_dir + "/" + entry.anim_file, &anim, &error), error.c_str());
+            ait = anim_index.emplace(entry.anim_file, int(npc_anims.size())).first;
+            npc_anims.push_back(std::move(anim));
+        }
+        row_anim[i] = ait->second;
+    }
+    require(npc_meshes.size() == 5 && npc_anims.size() == 8 && rows.size() == 8,
+            "bedroom NPC set (5 meshes, 8 clips, 8 rows)");
+    std::vector<BoneXform> npc_bind(npc_meshes.front().bones.size());
+    for (size_t i = 0; i < npc_bind.size(); ++i) npc_bind[i] = npc_meshes.front().bones[i].ref;
+    std::vector<NpcSphere> spheres;
+    for (const AliceMesh& mesh : npc_meshes)
+        spheres.push_back(npc_bind_sphere(mesh, kNpcCullMargin, kNpcCullPad));
+
+    // Three clip times per actor: the manifest's phase, plus a third and two
+    // thirds of the clip, which is what the world clock walks through.
+    struct RowJob { NpcSkinJob job; float phase; float duration; Mat4 world; NpcSphere sphere; };
+    std::vector<RowJob> frame_jobs;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const AliceMesh& mesh = npc_meshes[size_t(row_mesh[i])];
+        const float scale = 1.25f;
+        const Mat4 actor = alice_actor_matrix_scaled(
+            Vec3{float(33800 + 100 * int(i)), float(1500 + 100 * int(i)), 116704.0f},
+            int(i) * 2500, scale);
+        const float duration = row_anim[i] >= 0 ? npc_anims[size_t(row_anim[i])].duration : 1.0f;
+        RowJob rj;
+        rj.phase = rows[i].phase;
+        rj.duration = duration;
+        rj.world = actor;
+        rj.sphere = npc_world_sphere(spheres[size_t(row_mesh[i])], actor);
+        frame_jobs.push_back(rj);
+    }
+    std::vector<double> max_ratio_per_instance(rows.size(), 0.0);
+    for (int slice = 0; slice < 3; ++slice) {
+        std::vector<std::vector<AliceDrawVertex>> serial(rows.size());
+        std::vector<std::vector<AliceDrawVertex>> lane(rows.size());
+        std::vector<NpcSkinJob> jobs;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            RowJob& rj = frame_jobs[i];
+            const AliceMesh& mesh = npc_meshes[size_t(row_mesh[i])];
+            serial[i].assign(mesh.vertices.size(), AliceDrawVertex{});
+            lane[i].assign(mesh.vertices.size(), AliceDrawVertex{});
+            NpcSkinJob job = rj.job;
+            job.mesh = &mesh;
+            job.bind = &npc_bind;
+            job.world = rj.world;
+            if (row_anim[i] >= 0) {
+                job.clip = &npc_anims[size_t(row_anim[i])];
+                job.time = rj.phase * rj.duration + float(slice) * rj.duration / 3.0f;
+            }
+            job.dst = nullptr;
+            jobs.push_back(job);
+            // Serial reference: exactly the loop game_app.cpp used before.
+            std::vector<BoneXform> pose;
+            const std::vector<BoneXform>* src = &npc_bind;
+            if (job.clip) { alice_pose(mesh, *job.clip, job.time, true, false, &pose); src = &pose; }
+            std::vector<Mat4> pal;
+            alice_skin_palette(mesh, *src, job.world, &pal);
+            alice_skin_vertices_range(mesh, pal, serial[i].data(), 0, mesh.vertices.size());
+            // The cull sphere must contain every vertex of the animated pose.
+            for (const AliceDrawVertex& d : serial[i]) {
+                const Vec3 p{d.x, d.y, d.z};
+                const Vec3 c = rj.sphere.center;
+                const float dx = p.x - c.x, dy = p.y - c.y, dz = p.z - c.z;
+                const float ratio = std::sqrt(dx * dx + dy * dy + dz * dz) / rj.sphere.radius;
+                if (ratio > max_ratio_per_instance[i]) max_ratio_per_instance[i] = double(ratio);
+            }
+        }
+        for (unsigned lanes = 1; lanes <= 3; ++lanes) {
+            SkinWorkers npc_workers(lanes);
+            std::vector<NpcSkinJob> dispatched = jobs;
+            size_t offset = 0;
+            for (size_t i = 0; i < dispatched.size(); ++i) {
+                dispatched[i].dst = lane[i].data();
+                offset += lane[i].size();
+            }
+            npc_workers.skin_npcs(dispatched);
+            for (size_t i = 0; i < rows.size(); ++i) equal(serial[i], lane[i]);
+        }
+    }
+    double max_ratio = 0.0;
+    for (double r : max_ratio_per_instance) max_ratio = std::max(max_ratio, r);
+    require(max_ratio <= 1.0, "cull sphere contains every animated vertex");
+    // Culling: an actor ahead of the camera is kept, one behind it is dropped,
+    // and a sphere half past the side plane is still kept.
+    const RowJob& probe = frame_jobs[0];
+    Camera camera;
+    camera.fov_y = 60.0f * 3.14159265358979323846f / 180.0f;
+    camera.znear = 16.0f; camera.zfar = 20000.0f;
+    const Vec3 centre = probe.sphere.center;
+    camera.x = centre.x - 1000.0f; camera.y = centre.y; camera.z = centre.z;
+    camera.yaw = 0.0f; camera.pitch = 0.0f;
+    Frustum frustum = frustum_from_camera(camera, 960.0f / 544.0f);
+    require(sphere_in_frustum(frustum, centre, probe.sphere.radius), "in-view actor kept");
+    camera.yaw = 3.14159265358979323846f;
+    frustum = frustum_from_camera(camera, 960.0f / 544.0f);
+    require(!sphere_in_frustum(frustum, centre, probe.sphere.radius), "behind-camera actor culled");
+    camera.yaw = 0.0f;
+    frustum = frustum_from_camera(camera, 960.0f / 544.0f);
+    const float* right = frustum.plane[3];
+    Vec3 on_edge = centre;
+    // Slide along Y until the point sits on the right plane, then step out by
+    // half the sphere radius: the sphere still straddles the edge.
+    const float along = -(right[0] * on_edge.x + right[1] * on_edge.y + right[2] * on_edge.z +
+                          right[3]) / right[1];
+    on_edge.y += along;
+    const Vec3 straddle{on_edge.x - right[0] * probe.sphere.radius * 0.5f,
+                        on_edge.y - right[1] * probe.sphere.radius * 0.5f,
+                        on_edge.z - right[2] * probe.sphere.radius * 0.5f};
+    require(sphere_in_frustum(frustum, straddle, probe.sphere.radius), "straddling actor kept");
+    std::printf("npc proof PASS: %zu rows, %zu meshes, %zu clips, %d slices x lanes "
+                "1/2/3 byte-identical; cull sphere max vertex/radius %.3f; "
+                "in-view kept, behind culled, straddling kept; skipped %d\n",
+                rows.size(), npc_meshes.size(), npc_anims.size(), 3, max_ratio, skipped);
+    }
+
     if (repeats > 0) {
         print_timing("old skin", before);
         for (int n = 0; n < 4; ++n) { const std::string name = "new skin " + std::to_string(workers[n]->participants()); print_timing(name.c_str(), after[n]); }

@@ -1380,6 +1380,7 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
     npc_meshes_.clear();
     npc_instance_vertices_.clear();
     npc_instance_mesh_.clear();
+    npc_instance_visible_.clear();
     npc_vertex_bytes_ = 0;
     for (size_t m = 0; m < meshes.size(); ++m) {
         const AliceMesh& mesh = meshes[m];
@@ -1421,6 +1422,8 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
         cursor += stride;
         npc_vertex_bytes_ += stride;
     }
+    // Nothing is drawn until the game loop has skinned a row this frame.
+    npc_instance_visible_.assign(npc_instance_vertices_.size(), 0);
     char line[256];
     std::snprintf(line, sizeof line,
                   "render: npc upload meshes %u, instances %u, indices %u B, vertices %u B, "
@@ -1440,6 +1443,13 @@ size_t Renderer::npc_vertex_capacity(size_t instance) const {
     if (instance >= npc_instance_mesh_.size()) return 0;
     const size_t mesh = npc_instance_mesh_[instance];
     return mesh < npc_meshes_.size() ? npc_meshes_[mesh].vertex_count : 0;
+}
+
+void Renderer::set_npc_visible(const std::vector<uint8_t>& visible) {
+    // Rows past the supplied flags are hidden: an unskinned row is never drawn.
+    npc_instance_visible_.assign(npc_instance_vertices_.size(), 0);
+    const size_t n = std::min(visible.size(), npc_instance_visible_.size());
+    for (size_t i = 0; i < n; ++i) npc_instance_visible_[i] = visible[i] ? 1 : 0;
 }
 
 void Renderer::wait_previous_frame() {
@@ -1809,6 +1819,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         for (size_t instance = 0; instance < npc_instance_vertices_.size(); ++instance) {
             if (instance >= npc_instance_mesh_.size()) break;
+            if (instance >= npc_instance_visible_.size() || !npc_instance_visible_[instance])
+                continue;
             const NpcMesh& nm = npc_meshes_[size_t(npc_instance_mesh_[instance])];
             if (!nm.indices || !npc_instance_vertices_[instance]) continue;
             sceGxmSetVertexStream(context_, 0, npc_instance_vertices_[instance]);

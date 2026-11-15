@@ -22,6 +22,7 @@
 #include "core/world.h"
 #include "core/streaming.h"
 #include "vita/alice_file.h"
+#include "vita/npc_cull.h"
 #include "vita/npc_file.h"
 #include "vita/skin_workers.h"
 #include "vita/camera.h"
@@ -120,11 +121,18 @@ struct NpcState {
     std::vector<AliceMesh> meshes;
     std::vector<AliceAnim> anims;
     std::vector<NpcActorState> instances;
-    std::vector<BoneXform> pose;
-    std::vector<Mat4> palette;
     std::vector<BoneXform> bind_pose;
+    // Per mesh: the component-space cull sphere (npc_cull.h), and per frame the
+    // jobs handed to the skin lanes and the rows the renderer may draw.
+    std::vector<NpcSphere> bounds;
+    std::vector<NpcSkinJob> jobs;
+    std::vector<uint8_t> visible;
     size_t vertices = 0;
     size_t triangles = 0;
+    // Per-frame skinned/culled counts, summarised at exit.
+    int stat_frames = 0, stat_skinned = 0, stat_culled = 0;
+    int stat_skinned_min = 1 << 30, stat_skinned_max = 0, stat_culled_max = 0;
+    int hist_skinned[16] = {}, hist_culled[16] = {};
 };
 
 struct AliceState {
@@ -349,11 +357,22 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         npcs.bind_pose.resize(first.bones.size());
         for (size_t i = 0; i < npcs.bind_pose.size(); ++i)
             npcs.bind_pose[i] = first.bones[i].ref;
+        // Conservative cull spheres, one per unique mesh (npc_cull.h).
+        npcs.bounds.reserve(npcs.meshes.size());
+        float radius_min = 1e30f, radius_max = 0.0f;
+        for (const AliceMesh& mesh : npcs.meshes) {
+            const NpcSphere sphere = npc_bind_sphere(mesh, kNpcCullMargin, kNpcCullPad);
+            radius_min = std::min(radius_min, sphere.radius);
+            radius_max = std::max(radius_max, sphere.radius);
+            npcs.bounds.push_back(sphere);
+        }
         log_line(log,
-                 "game npc: manifest %zu rows (%d skipped), %zu meshes, %zu clips, "
-                 "%zu vertices, %zu triangles; actors bind when their level streams",
-                 entries.size(), skipped, npcs.meshes.size(), npcs.anims.size(),
-                 npcs.vertices, npcs.triangles);
+                 "game npc: manifest %u rows (%d skipped), %u meshes, %u clips, "
+                 "%u vertices, %u triangles; cull spheres %.1f..%.1f uu; "
+                 "actors bind when their level streams",
+                 unsigned(entries.size()), skipped, unsigned(npcs.meshes.size()),
+                 unsigned(npcs.anims.size()), unsigned(npcs.vertices),
+                 unsigned(npcs.triangles), double(radius_min), double(radius_max));
         st->npc_instances = int(npcs.instances.size());
     };
 
@@ -378,11 +397,11 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         }
         if (bound == int(npcs.instances.size())) {
             npcs.bind_logged = true;
-            log_line(log, "game npc: %d/%zu actors bound at frame %d", bound,
-                     npcs.instances.size(), frame);
+            log_line(log, "game npc: %d/%u actors bound at frame %d", bound,
+                     unsigned(npcs.instances.size()), frame);
         } else if (frame % 300 == 0) {
-            log_line(log, "game npc: %d/%zu actors bound at frame %d", bound,
-                     npcs.instances.size(), frame);
+            log_line(log, "game npc: %d/%u actors bound at frame %d", bound,
+                     unsigned(npcs.instances.size()), frame);
         }
     };
 
@@ -750,10 +769,17 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         // NPC actors: skin each bound instance into its own dynamic buffer. The
         // actor transform is read live; the clip is sampled on the world clock
         // with the manifest's phase, so the room is animated, not a static pose.
+        // Instances whose conservative bind sphere is outside the frame's
+        // frustum are neither posed nor skinned nor drawn this frame (their
+        // buffer keeps last frame's bytes, which no pixel reads; the frame they
+        // come back they are skinned again before the draw).
         if (!npcs.instances.empty()) {
             const Streaming* stream = streaming_instance();
             const StreamingState* streaming = stream ? &stream->state() : nullptr;
-            int drawn = 0;
+            const Frustum frustum = frustum_from_camera(camera, 960.0f / 544.0f);
+            npcs.visible.assign(npcs.instances.size(), 0);
+            npcs.jobs.clear();
+            int culled = 0;
             for (size_t i = 0; i < npcs.instances.size(); ++i) {
                 const NpcActorState& inst = npcs.instances[i];
                 if (!inst.actor || inst.mesh < 0) continue;
@@ -771,19 +797,42 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 const Vec3 loc = world.get_vec(inst.actor, "Location");
                 const Rot3 rot = world.get_rot(inst.actor, "Rotation");
                 const Mat4 world_matrix = alice_actor_matrix_scaled(loc, rot.yaw, scale);
-                const std::vector<BoneXform>* pose = &npcs.bind_pose;
+                if (camera_ready) {
+                    const NpcSphere sphere =
+                        npc_world_sphere(npcs.bounds[size_t(inst.mesh)], world_matrix);
+                    if (!sphere_in_frustum(frustum, sphere.center, sphere.radius)) {
+                        ++culled;
+                        continue;
+                    }
+                }
+                NpcSkinJob job;
+                job.mesh = &mesh;
+                job.world = world_matrix;
+                job.dst = dst;
+                job.bind = &npcs.bind_pose;
                 if (inst.anim >= 0 && size_t(inst.anim) < npcs.anims.size()) {
                     const AliceAnim& anim = npcs.anims[size_t(inst.anim)];
                     float t = float(world.time()) * inst.rate;
                     if (anim.duration > 1e-4f) t += inst.phase * anim.duration;
-                    alice_pose(mesh, anim, t, true, false, &npcs.pose);
-                    if (npcs.pose.size() == mesh.bones.size()) pose = &npcs.pose;
+                    job.clip = &anim;
+                    job.time = t;
                 }
-                alice_skin_palette(mesh, *pose, world_matrix, &npcs.palette);
-                alice_skin_vertices_range(mesh, npcs.palette, dst, 0, mesh.vertices.size());
-                ++drawn;
+                npcs.visible[i] = 1;
+                npcs.jobs.push_back(job);
             }
-            if (drawn > 0) ++out->npc_draw_frames;
+            if (!npcs.jobs.empty()) alice.skin_workers.skin_npcs(npcs.jobs);
+            // The renderer draws exactly the rows skinned above.
+            renderer.set_npc_visible(npcs.visible);
+            const int skinned = int(npcs.jobs.size());
+            if (skinned > 0) ++out->npc_draw_frames;
+            ++npcs.stat_frames;
+            npcs.stat_skinned += skinned;
+            npcs.stat_culled += culled;
+            npcs.stat_skinned_min = std::min(npcs.stat_skinned_min, skinned);
+            npcs.stat_skinned_max = std::max(npcs.stat_skinned_max, skinned);
+            npcs.stat_culled_max = std::max(npcs.stat_culled_max, culled);
+            if (skinned < 16) ++npcs.hist_skinned[skinned];
+            if (culled < 16) ++npcs.hist_culled[culled];
         }
 
         skin_ms.push_back(double(now_us() - skin_start) / 1000.0);
@@ -871,6 +920,24 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
              out->pose_animtree_frames, out->pose_van_frames, alice.switches, camera_pulls,
              pad_errors,
              frames_stopped ? " (stopped by START)" : "");
+    if (npcs.stat_frames > 0) {
+        const int n = npcs.stat_frames;
+        auto median_of = [n](const int* hist) {
+            for (int k = 0, seen = 0; k < 16; ++k) {
+                seen += hist[k];
+                if (seen * 2 >= n) return k;
+            }
+            return 15;
+        };
+        const int median_skinned = median_of(npcs.hist_skinned);
+        const int median_culled = median_of(npcs.hist_culled);
+        log_line(log, "game npc skin: %d frames, skinned/frame %.2f (median %d, min %d, max %d), "
+                      "culled/frame %.2f (median %d, max %d), %u rows, %u lanes",
+                 n, double(npcs.stat_skinned) / n, median_skinned, npcs.stat_skinned_min,
+                 npcs.stat_skinned_max, double(npcs.stat_culled) / n, median_culled,
+                 npcs.stat_culled_max, unsigned(npcs.instances.size()),
+                 alice.skin_workers.participants());
+    }
     log_line(log, "game camera: fov %.0f deg horizontal, offset (%.0f %.0f %.0f), "
                   "last (%.1f %.1f %.1f) yaw %.2f pitch %.2f deg",
              double(first_fov_horizontal), double(kViewOffsetBack), double(kViewOffsetRight),

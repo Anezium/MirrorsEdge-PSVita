@@ -70,12 +70,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "alice.vsk: %s\n", err.c_str());
         return 1;
     }
-    std::printf("alice.vsk %zu B: %zu bones, %zu vertices, %zu indices, %zu sections, "
-                "%zu materials, %zu textures, bounds (%.2f %.2f %.2f)..(%.2f %.2f %.2f), "
+    std::printf("alice.vsk %u B: %u bones, %u vertices, %u indices, %u sections, "
+                "%u materials, %u textures, bounds (%.2f %.2f %.2f)..(%.2f %.2f %.2f), "
                 "root %d\n",
-                mesh.file_bytes, mesh.bones.size(), mesh.vertices.size(),
-                mesh.indices.size(), mesh.sections.size(), mesh.materials.size(),
-                mesh.textures.size(), mesh.bounds_min.x, mesh.bounds_min.y,
+                unsigned(mesh.file_bytes), unsigned(mesh.bones.size()),
+                unsigned(mesh.vertices.size()), unsigned(mesh.indices.size()),
+                unsigned(mesh.sections.size()), unsigned(mesh.materials.size()),
+                unsigned(mesh.textures.size()), mesh.bounds_min.x, mesh.bounds_min.y,
                 mesh.bounds_min.z, mesh.bounds_max.x, mesh.bounds_max.y, mesh.bounds_max.z,
                 mesh.root_bone);
     for (const std::string& name : mesh.textures) std::printf("  texture %s\n", name.c_str());
@@ -86,9 +87,9 @@ int main(int argc, char** argv) {
             std::printf("  %s: %s\n", file, err.c_str());
             continue;
         }
-        std::printf("%s %zu B: %s, %u tracks, %u frames, %.3f s, %zu keys\n", file,
-                    anim.file_bytes, anim.name.c_str(), unsigned(anim.tracks.size()),
-                    anim.frames, double(anim.duration), anim.key_count);
+        std::printf("%s %u B: %s, %u tracks, %u frames, %.3f s, %u keys\n", file,
+                    unsigned(anim.file_bytes), anim.name.c_str(), unsigned(anim.tracks.size()),
+                    anim.frames, double(anim.duration), unsigned(anim.key_count));
     }
 
     // Skin the bind pose and the run clip at t=0 to check that the reader and
@@ -183,10 +184,11 @@ int main(int argc, char** argv) {
             std::printf("%s: %s\n", file, err.c_str());
             continue;
         }
-        std::printf("%s %zu B: %zu bones, %zu vertices, %zu indices, %zu materials, "
-                    "%zu textures\n",
-                    file, outfit.file_bytes, outfit.bones.size(), outfit.vertices.size(),
-                    outfit.indices.size(), outfit.materials.size(), outfit.textures.size());
+        std::printf("%s %u B: %u bones, %u vertices, %u indices, %u materials, "
+                    "%u textures\n",
+                    file, unsigned(outfit.file_bytes), unsigned(outfit.bones.size()),
+                    unsigned(outfit.vertices.size()), unsigned(outfit.indices.size()),
+                    unsigned(outfit.materials.size()), unsigned(outfit.textures.size()));
         for (const std::string& name : outfit.textures) add_texture(name);
     }
     // The London hair is an optional fourth piece; its strand texture is
@@ -194,10 +196,11 @@ int main(int argc, char** argv) {
     {
         vita::AliceMesh hair;
         if (vita::load_alice_mesh(opt.skel + "/alice_hair.vsk", &hair, &err)) {
-            std::printf("alice_hair.vsk %zu B: %zu bones, %zu vertices, %zu indices, "
-                        "%zu materials, %zu textures\n",
-                        hair.file_bytes, hair.bones.size(), hair.vertices.size(),
-                        hair.indices.size(), hair.materials.size(), hair.textures.size());
+            std::printf("alice_hair.vsk %u B: %u bones, %u vertices, %u indices, "
+                        "%u materials, %u textures\n",
+                        unsigned(hair.file_bytes), unsigned(hair.bones.size()),
+                        unsigned(hair.vertices.size()), unsigned(hair.indices.size()),
+                        unsigned(hair.materials.size()), unsigned(hair.textures.size()));
             for (const std::string& name : hair.textures)
                 if (name != "AliceLHair_DM") add_texture(name);
         }

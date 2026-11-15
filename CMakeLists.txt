@@ -118,6 +118,7 @@ if(AMR_VITA)
   add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
     src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp)
+  target_sources(amr_vita PRIVATE src/vita/npc_cull.cpp)
   target_compile_options(amr_vita PRIVATE -mcpu=cortex-a9)
   target_sources(amr_vita PRIVATE src/vita/scene_batch.cpp)
   target_link_libraries(amr_vita amr_core
@@ -193,6 +194,7 @@ else()
     target_link_libraries(amr_tick_cost_probe amr_core ${CMAKE_DL_LIBS})
   endif()
   add_executable(amr_skin_proof tools/skin_proof.cpp)
+  target_sources(amr_skin_proof PRIVATE src/vita/npc_file.cpp src/vita/npc_cull.cpp)
   target_link_libraries(amr_skin_proof amr_skin)
   add_test(NAME skin_required_data COMMAND amr_skin_proof)
   set_tests_properties(skin_required_data PROPERTIES LABELS "private-data")
@@ -211,8 +213,13 @@ else()
     tests/unit/test_audio_ring.cpp
     tests/unit/test_gfx.cpp
     tests/unit/test_w1_natives.cpp tests/unit/test_alice_outfit.cpp
-    tests/unit/test_npc_manifest.cpp src/vita/npc_file.cpp)
+    tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
+    tests/unit/test_vita_printf.cpp
+    src/vita/npc_file.cpp src/vita/npc_cull.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
+  target_link_libraries(amr_unit_tests amr_skin)
+  target_compile_definitions(amr_unit_tests PRIVATE
+    AMR_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   target_sources(amr_unit_tests PRIVATE tests/unit/test_tick_pmu.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_collision_cook.cpp)
@@ -257,6 +264,9 @@ else()
   target_link_libraries(amr_scene_pixel_probe amr_core)
   add_executable(amr_pose_replay tools/pose_replay.cpp src/vita/camera.cpp)
   target_link_libraries(amr_pose_replay amr_core)
+  add_executable(amr_npc_cull_replay tools/npc_cull_replay.cpp src/vita/camera.cpp
+    src/vita/npc_file.cpp src/vita/npc_cull.cpp)
+  target_link_libraries(amr_npc_cull_replay amr_skin)
   add_executable(amr_bsp_surface_probe tools/bsp_surface_probe.cpp)
   target_link_libraries(amr_bsp_surface_probe amr_core)
   add_executable(amr_audio_level_tests tests/unit/test_main.cpp tests/unit/test_audio_level_data.cpp)

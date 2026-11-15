@@ -75,6 +75,9 @@ public:
     AliceDrawVertex* npc_vertices(size_t instance);
     size_t npc_vertex_capacity(size_t instance) const;
     size_t npc_instance_count() const { return npc_instance_vertices_.size(); }
+    // Per-row draw gate, one byte per manifest row: the game loop skins a row
+    // and sets 1, culls it and sets 0. Rows are never drawn stale.
+    void set_npc_visible(const std::vector<uint8_t>& visible);
     void set_character_visible(bool visible) { character_visible_ = visible; }
     // Waits for the previous frame's display and GPU before the caller times
     // its own submit; draw_frame then skips its own wait this frame.
@@ -240,6 +243,7 @@ private:
     std::vector<NpcMesh> npc_meshes_;
     std::vector<AliceDrawVertex*> npc_instance_vertices_;
     std::vector<uint8_t> npc_instance_mesh_;
+    std::vector<uint8_t> npc_instance_visible_;
     size_t npc_vertex_bytes_ = 0;
     bool character_visible_ = false;
     bool waited_previous_frame_ = false;

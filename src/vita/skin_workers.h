@@ -18,6 +18,18 @@ struct OutfitState {
 };
 void outfit_attach(const AliceMesh& body, OutfitState* outfit);
 
+// One level skeletal actor (docs/NPC.md) to pose and skin this frame. `dst`
+// holds mesh->vertices.size() vertices; the caller owns it and must keep it
+// disjoint from every other job's output.
+struct NpcSkinJob {
+    const AliceMesh* mesh = nullptr;
+    const AliceAnim* clip = nullptr;  // nullptr: draw `bind` (or the mesh bind)
+    const std::vector<BoneXform>* bind = nullptr;
+    float time = 0.0f;                // clip time in seconds
+    Mat4 world;                       // actor transform (Location/Rotation/DrawScale)
+    AliceDrawVertex* dst = nullptr;
+};
+
 class SkinWorkers {
 public:
     // Total participants, including the calling thread; clamped to [1, 3].
@@ -32,6 +44,11 @@ public:
     void draw(const SkelMesh* tree_mesh, const std::vector<BoneXform>& pose,
               const AliceMesh& body, const Mat4& world, AliceDrawVertex* dst,
               size_t count, std::vector<OutfitState>* outfits);
+    // Poses and skins the visible level actors across the same lanes: whole
+    // instances are assigned by vertex count, and each lane owns its pose and
+    // palette scratch. Byte-identical to the serial loop for the same inputs.
+    // Joins before returning, like draw().
+    void skin_npcs(const std::vector<NpcSkinJob>& jobs);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
