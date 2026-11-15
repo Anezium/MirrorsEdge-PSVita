@@ -424,7 +424,14 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
                                                   "GroundFriction", kDefaultGroundFriction)
                                    : kDefaultGroundFriction;
         const float speed = vlen_xy(vel);
-        if (speed > 0.0001f) {
+        if (info->native_braking) {
+            vel = brake_walking_velocity(vel, dt, friction);
+            // CalcVelocity also applies the cooked current speed cap while
+            // braking (UpdateAccel changes it to 150 on a half-turn).
+            const float braking_speed = vlen_xy(vel);
+            if (ground_speed > 0.f && braking_speed > ground_speed)
+                vel = vmul(vel, ground_speed / braking_speed);
+        } else if (speed > 0.0001f) {
             const float left = std::max(0.f, speed * (1.f - friction * dt));
             const float k = left / speed;
             vel.x *= k;
@@ -679,6 +686,29 @@ void uninstall_level_collision() {
     g_level_world.reset();
     g_level_names.clear();
     actor_collision_reset();
+}
+
+Vec3 brake_walking_velocity(Vec3 velocity, float dt, float friction) {
+    // sub_82676888: 30-ms substeps, twice friction, time-weighted
+    // post-step velocity, then exact stop below squared speed 100.
+    // Constants read from the original guest image; no turn-angle tolerance.
+    if (dt <= 0.f) return velocity;
+    const Vec3 original = velocity;
+    Vec3 average{};
+    float remaining = dt;
+    while (remaining > 0.f) {
+        const float step = std::min(remaining, .03f);
+        remaining -= step;
+        velocity = vsub(velocity, vmul(vmul(vmul(velocity, 2.f), step), friction));
+        if (vdot(velocity, original) > 0.f)
+            average = vadd(average, vmul(vmul(velocity, step), 1.f / dt));
+    }
+    if (vdot(average, original) < 0.f || vdot(average, average) < 100.f) return {};
+    return average;
+}
+
+void set_pawn_native_braking(Object* pawn, bool enabled) {
+    if (pawn) g_pawn_info[pawn].native_braking = enabled;
 }
 
 void tick_desired_rotation(World& w, Object* pawn, float dt) {

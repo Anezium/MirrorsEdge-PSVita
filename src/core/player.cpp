@@ -77,6 +77,7 @@ void fill_dt(Function* fn, uint8_t* parms, const void* arg) {
 LocalPlayer::LocalPlayer(World& world, Vm& vm) : world_(world), vm_(vm) {}
 
 LocalPlayer::~LocalPlayer() {
+    if (live_pad_) set_pawn_native_braking(get_object_on(controller_, "Pawn"), false);
     if (world_.local_player() == this) world_.set_local_player(nullptr);
 }
 
@@ -303,6 +304,7 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
     if (!live_pad_) {
         live_pad_ = true;
         Object* pawn = get_object_on(controller_, "Pawn");
+        set_pawn_native_braking(pawn, true);
         // Checkpoint restoration selects London's mesh but the native
         // SwitchAliceArcheTypePointer pass is absent. Restore its authored
         // locomotion caps for live input too (original guest: run 400, walk150).

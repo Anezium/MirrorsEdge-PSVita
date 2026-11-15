@@ -1023,3 +1023,20 @@ TEST(player_device_sample_replays_axes_and_button_edges) {
     CHECK(!player.sample_input().context_down);
     CHECK_EQ(calls, 1);
 }
+
+TEST(native_walking_braking_stops_exactly_and_substeps) {
+    // Original sub_82676888: 30-ms steps, double friction and weighted
+    // average. Independent scalar evaluation for 400 uu/s at 1/30 s.
+    const float dt = 1.f / 30.f;
+    const float last = 400.f * (1.f - 16.f * .03f);
+    const float tail = last * (1.f - 16.f * (dt - .03f));
+    const float expected = (last * .03f + tail * (dt - .03f)) / dt;
+    Vec3 v = brake_walking_velocity({400.f, 0.f, 0.f}, dt, 8.f);
+    CHECK_NEAR(v.x, expected, .0001f);
+    for (int i = 0; i < 12; ++i) v = brake_walking_velocity(v, dt, 8.f);
+    CHECK_EQ(v.x, 0.f); CHECK_EQ(v.y, 0.f); CHECK_EQ(v.z, 0.f);
+    for (float residual : {0.f, .00009f, .1f, 9.99f}) {
+        v = brake_walking_velocity({-residual, residual, 0.f}, dt, 8.f);
+        CHECK_EQ(v.x, 0.f); CHECK_EQ(v.y, 0.f);
+    }
+}

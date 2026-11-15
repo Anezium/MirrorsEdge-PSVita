@@ -129,6 +129,11 @@ constexpr float kDefaultCollisionHalfHeight = 78.0f;
 // distance moved.
 float tick_pawn(World& world, Object* pawn, float dt);
 
+// Original finite, substepped zero-acceleration braking (sub_82676888).
+Vec3 brake_walking_velocity(Vec3 velocity, float dt, float friction);
+// Live pawns use native braking; paced route fixtures retain their legacy integrator.
+void set_pawn_native_braking(Object* pawn, bool enabled);
+
 // Rotation interpolation alone, also used by the SetDesiredRotation tests.
 void tick_desired_rotation(World& world, Object* pawn, float dt);
 
@@ -140,6 +145,7 @@ bool place_pawn_on_floor(World& world, Object* pawn);
 // The floor and wall state the last tick produced, for the pose line and the
 // unit tests.
 struct PawnMovementInfo {
+    bool native_braking = false;
     Vec3 floor_normal{0.f, 0.f, 1.f};
     bool on_floor = false;
     int wall_hits = 0;       // this tick

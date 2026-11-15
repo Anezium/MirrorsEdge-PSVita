@@ -146,3 +146,21 @@ loader or a blanket suppression of camera updates. Raw look input still works.
 The missing basic-state fallback also uses the cooked requested GroundSpeed cap
 to distinguish Walk from Run; the script does not set UE's bIsWalking flag for
 analogue walking. Original and final host now select AliceL_Walk at 1.2.
+
+## Finite live braking (DH)
+
+The cooked `PlayerWalking.UpdateAccel` cancels acceleration above 150 degrees,
+then requires exactly zero planar velocity to enter the stationary fast turn.
+Legacy walking friction left a nonzero residual below its own 1e-4 integration
+cutoff. Decimal speed 0.00 therefore concealed a permanently closed turn gate.
+Live pawns now use the original `sub_82676888` braking: steps up to 0.03 s,
+double ground friction, the time-weighted post-step velocity, and an exact zero
+when the final squared speed is below 100. The original constants were read
+from the guest image. No yaw tolerance or forced acceleration is added.
+The existing one-update turn bridge consumes camera-projected InputVector,
+so camera-in-front/forward and camera-behind/back take the same path. Its
+atan2 target is signed; accumulated pawn yaw is reduced by rotator vector
+conversion, and either sign of pi commits the same half-turn orientation.
+Paced routes retain their legacy integrator to preserve the 900-row replay;
+finite native braking is selected when physical pad control first attaches.
+Turn animation/root-rotation parity remains subject to the existing CR limits.

@@ -278,6 +278,66 @@ int walk_cadence_proof() {
     animtree_set_frame_observer({});return amrtest::g_failures?1:0;
 }
 
+int half_turn_proof(bool front, bool running, int lx) {
+    PadHost host; ScenarioOptions opt;
+    const char* data = std::getenv("AMR_PACKAGE_DIR");
+    opt.package_dir = data ? data : "../amr-data/packages";
+    opt.live_pad = true; opt.ticks = 100;
+    int turned = -1, accelerated = -1;
+    opt.frames.begin = [&](const ScenarioFrame& f, float* dt) {
+        auto& w=*f.world; auto* pawn=f.game->pawn;
+        *dt=1.f/30.f;
+        PadSample p; p.dt=*dt;
+        if (running && f.frame>=30 && f.frame<60) p.ly=0;
+        if (f.frame>=60) {p.ly=front?0:255;p.lx=lx;}
+        f.player->apply_pad(p);
+        if (f.frame==59) {
+            // Equal physical facing with multiple complete turns accumulated.
+            Rot3 r=w.get_rot(pawn,"Rotation");r.yaw += 3*65536;
+            w.set_rot(pawn,"Rotation",r);
+            if (!running) w.set_vec(pawn,"Velocity",{.00005f,-.00005f,0.f});
+            if (front) {
+                auto* camera=f.player->player_camera();
+                auto* cc=w.prop_of(camera,"CameraCache");
+                auto* pov=static_cast<Struct*>(cc->ref)->find_prop(names().make("POV"));
+                auto* rot=static_cast<Struct*>(pov->ref)->find_prop(names().make("Rotation"));
+                Rot3 view{0,0,0};
+                std::memcpy(camera->props+cc->offset+pov->offset+rot->offset,&view,sizeof view);
+                w.set_rot(f.game->player_controller,"Rotation",view);
+            }
+        }
+        return true;
+    };
+    opt.frames.end = [&](const ScenarioFrame& f,double) {
+        auto& w=*f.world;auto* pawn=f.game->pawn;
+        if (const char* dir=std::getenv("AMR_HALF_TURN_TRACE_DIR")) {
+            char file[1024];
+            std::snprintf(file,sizeof file,"%s/front%d-running%d-lx%d.csv",dir,front,running,lx);
+            if(FILE* log=std::fopen(file,f.frame==0?"w":"a")) {
+                PlayerCameraPOV camera;f.player->camera_pov(&camera);
+                Vec3 v=w.get_vec(pawn,"Velocity"),a=w.get_vec(pawn,"Acceleration");
+                if(f.frame==0)std::fprintf(log,"frame,yaw,speed,camera_yaw,ax,ay\n");
+                std::fprintf(log,"%d,%d,%.9g,%d,%.9g,%.9g\n",f.frame,
+                    w.get_rot(pawn,"Rotation").yaw,std::hypot(v.x,v.y),camera.rotation.yaw,a.x,a.y);
+                std::fclose(log);
+            }
+        }
+        if(f.frame<60)return true;
+        int yaw=w.get_rot(pawn,"Rotation").yaw & 65535;
+        // Opposite initial west-facing pawn; variants lie within 11 degrees of east.
+        if (yaw<2200 || yaw>65536-2200) {if(turned<0)turned=f.frame;}
+        auto a=w.get_vec(pawn,"Acceleration");
+        if(a.x>100.f && accelerated<0)accelerated=f.frame;
+        return true;
+    };
+    ScenarioStats st;CHECK_EQ(run_scenario(host,opt,&st),0);
+    CHECK_EQ(st.script_error_groups,size_t(0));
+    CHECK(turned>=60 && turned<=70);CHECK(accelerated>turned && accelerated<=72);
+    std::printf("    half turn front=%d running=%d lx=%d turn=%d accel=%d\n",
+                front,running,lx,turned,accelerated);
+    return amrtest::g_failures?1:0;
+}
+
 }
 TEST(live_pad_cooked_camera_and_in_place_locomotion_required_data) {
     std::fflush(stdout);
@@ -322,4 +382,14 @@ TEST(live_pad_original_walk_clip_and_cadence_required_data) {
     if(!child){int rc=walk_cadence_proof();std::fflush(stdout);_exit(rc);}
     int result=0;CHECK_EQ(waitpid(child,&result,0),child);CHECK(WIFEXITED(result));
     if(WIFEXITED(result))CHECK_EQ(WEXITSTATUS(result),0);
+}
+
+TEST(live_pad_half_turn_residual_wrapped_yaw_and_front_camera_required_data) {
+    for (bool front : {false,true}) for (bool running : {false,true})
+        for(int lx : {128,74,182}) {
+            std::fflush(stdout);pid_t child=fork();CHECK(child>=0);if(child<0)return;
+            if(!child){int rc=half_turn_proof(front,running,lx);std::fflush(stdout);_exit(rc);}
+            int result=0;CHECK_EQ(waitpid(child,&result,0),child);CHECK(WIFEXITED(result));
+            if(WIFEXITED(result))CHECK_EQ(WEXITSTATUS(result),0);
+        }
 }
