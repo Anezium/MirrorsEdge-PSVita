@@ -137,10 +137,34 @@ Alice as `24` unlit draws with the same program, sections and texture slots as
 the character pass, and are skipped when their streaming level is not visible
 or the actor is hidden.
 
+### Culling and lanes (BR)
+
+Before posing, each row is tested against the frame's view frustum with a
+sphere built from the mesh's bind-pose vertices (`src/vita/npc_cull.cpp`),
+grown by 25% plus 6 UE units for animation and placed by the live actor matrix
+(uniform `DrawScale`). A row whose sphere is outside every plane is not posed,
+not skinned, and not drawn; it is skinned again on the frame it re-enters the
+view, before the draw, so no stale vertices can be sampled. A sphere that only
+straddles an edge is kept. The remaining rows are posed and skinned across the
+existing three `SkinWorkers` lanes (no new threads, same synchronous join
+before submit): whole rows go to the least-loaded lane, each lane owns its pose
+and palette scratch, and the output is byte-identical to the serial loop. Rows
+with no clip still use the manifest's bind pose.
+
+`game npc skin:` at exit prints the per-frame skinned/culled counts (mean,
+median, min, max) so a hardware run measures the effect.
+
+Host replay of the checkpoint camera path (`amr_npc_cull_replay`): the 8
+bedroom instances are kept 2 (median) of 8 per frame, 5,541 of 18,537 vertices
+(29.9%); per-instance kept frames 177/98/104/202/623/613/177/101. The animated
+vertices stay within 0.70 of the cull sphere radius, and every vertex of a
+culled row is outside the frustum on 759,605 checks.
+
 Measured for the bedroom set: 24 draws/frame, 18,537 vertices (444,888 B of
 dynamic vertex buffers), 106,002 B of indices, 918,048 B of CDRAM textures,
 1,781,027 B of data files (1.70 MiB) plus the 1,821 B manifest. The skinning is
-18,537 vertices x 4 influences per frame on top of Alice's 4,757.
+18,537 vertices x 4 influences per frame on top of Alice's 4,757; with culling
+it is 5,541 on the checkpoint route.
 
 ## Host preview
 
@@ -161,6 +185,11 @@ textures) so a preview shows the level and the children together:
 * Only `Chapter1_L1_LSP_DocUp` is converted. `LSP_DocLow` (5), the crowd
   levels (66) and the cinematic duplicates (30) are identified but not drawn;
   the same command converts them once their clips are chosen.
+* The cull bound is a conservative bind-pose sphere grown by 25% plus 6 UE
+  units, not UE's per-bone or animated component bounds; a row at the very edge
+  of the view can therefore be kept one frame longer than the original. The
+  margin is measured on this set's clips (every animated vertex stays within
+  0.70 of the radius over the route), so it does not drop a visible row here.
 * The Matinee's actor binding is inferred (see above), and Matinee playback
   (movement tracks, fades, `MAT_SetAnimPosition`) is not simulated: the runtime
   always plays the group's steady clip.
