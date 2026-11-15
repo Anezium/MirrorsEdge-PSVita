@@ -134,3 +134,21 @@ Make-session/bind are host-only. Do not call prepare (including --dry-run), acqu
 a device slot, install or run anything as part of this host task. Coordinator
 acceptance needs matched screenshots and p99/max/missed-vblank measurements;
 median improvement alone does not authorize changing the default.
+
+## Console A/B and default (2026-11-16 00:22-00:40, Vita)
+
+Scene kit, GPU fragment-completion medians, hsr_opaque 0 → 1:
+- W1 v0: 67.08 → 38.49 ms;
+- W1 v1: 29.89 → 17.09 ms;
+- L1 control: 29.69 → 16.66 ms, the one-vblank floor.
+Vertex medians are unchanged (24.1/24.8, 6.6/6.9, 4.3/4.5 ms).
+
+Game kit, paced L1, pipeline 1, present_sync gpu:
+- GPU notification `submit_to_fragment_done` median 30.69 → 20.71 ms;
+- gpu_wait p99 28.16 → 11.91 ms;
+- frame p99 33.67 → 19.77 ms;
+- wall cycle median 18.16 → 18.13 ms (now CPU-bound);
+- 900/900 bit rows in both arms.
+The coordinator changed the default to 1 on these tails plus the
+byte-identical host renders. **Open:** a device stills comparison on/off on
+the next game session.
