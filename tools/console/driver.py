@@ -1993,11 +1993,16 @@ def make_session(args) -> Path:
         # The offline driver tests, on the tree this make-session came from.
         tests = HERE.parents[1] / "tests" / "console"
         log = out_dir / "build/console-tests.log"
+        test_env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
+                        AMR_CONSOLE_TESTS="1")
+        # The parser regression reads the five real att9..att14 logs; without
+        # the data root it skips, and a skip is not a pass.
+        if (base / "amr-data").is_dir():
+            test_env["AMR_DATA"] = str(base / "amr-data")
         ok = True
         try:
             _step([sys.executable, "-m", "unittest", "discover", "-s", tests],
-                  log, dict(os.environ, PYTHONDONTWRITEBYTECODE="1",
-                            AMR_CONSOLE_TESTS="1"))
+                  log, test_env)
         except SystemExit:
             ok = False
         text = log.read_text(errors="replace") if log.exists() else ""
