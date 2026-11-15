@@ -68,6 +68,37 @@ std::string trim(const std::string& s) {
     return s.substr(b, e - b);
 }
 
+// One startup phase's package reads: the card bytes (readahead included), the
+// bytes the parsers served from them, the reads' size histogram and the wall
+// time spent inside PackageFile::read(). A phase with no reads prints nothing.
+void log_io(ScenarioHost& host, const char* phase, const IoCounters& before) {
+    const IoCounters d = io_delta(before);
+    if (d.requests == 0) return;
+    const double mb = 1024.0 * 1024.0;
+    host.log(format("io %-11s %6llu reads %8.2f MB card, %8.2f MB served "
+                    "(%4.1f%% of card), %8.1f ms in read (%5.2f MB/s), %llu hits %llu jumps; "
+                    "sizes %s",
+                    phase, static_cast<unsigned long long>(d.reads),
+                    double(d.disk_bytes) / mb, double(d.served_bytes) / mb,
+                    d.disk_bytes ? 100.0 * double(d.served_bytes) / double(d.disk_bytes) : 0.0,
+                    double(d.read_us) / 1000.0,
+                    d.read_us ? double(d.disk_bytes) / mb / (double(d.read_us) / 1e6) : 0.0,
+                    static_cast<unsigned long long>(d.window_hits),
+                    static_cast<unsigned long long>(d.jump_reads), io_histogram(d).c_str()));
+}
+
+void log_bodies(ScenarioHost& host, const char* phase, const BodyIoCounters& before) {
+    const BodyIoCounters d = body_io_delta(before);
+    if (d.prefix_reads == 0 && d.whole_reads == 0) return;
+    const double mb = 1024.0 * 1024.0;
+    host.log(format("io bodies %-11s %6llu prefixes %7.2f MB of %7.2f MB serial (%.1f B each), "
+                    "%6llu whole %7.2f MB",
+                    phase, static_cast<unsigned long long>(d.prefix_reads),
+                    double(d.prefix_bytes) / mb, double(d.prefix_serial) / mb,
+                    d.prefix_reads ? double(d.prefix_bytes) / double(d.prefix_reads) : 0.0,
+                    static_cast<unsigned long long>(d.whole_reads), double(d.whole_bytes) / mb));
+}
+
 std::string pose_line(World& world, Object* pawn, const char* label, int frame, float time) {
     if (!pawn) return format("%s frame %d t %.3f: no pawn", label, frame, double(time));
     const Vec3 loc = world.get_vec(pawn, "Location");
@@ -356,7 +387,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
 
     // Load.
+    // Startup read accounting is on for every phase up to the first tick: the
+    // package loader times each read in perf::kIo, and the phase lines below
+    // report the card bytes, the served bytes and the read-size histogram.
+    // `profile` may already have turned the timers on for the ticks, so the
+    // original state is restored once the world starts.
+    const bool perf_was_on_at_entry = perf::on;
+    perf::on = true;
     const double t_load = host.now_ms();
+    const IoCounters io_load = io_counters();
+    const BodyIoCounters bodies_load = body_io_counters();
     Linker lk;
     for (const std::string& name : opt.packages) {
         std::string err;
@@ -378,12 +418,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         lk.add_package(std::move(pkg));
     }
     host.phase_done("load", host.now_ms() - t_load, host.heap());
+    log_io(host, "load", io_load);
+    log_bodies(host, "load", bodies_load);
     if (lk.packages().empty()) return stop(host, st, 1, "no package loaded");
 
     // Link.
     const double t_link = host.now_ms();
+    const IoCounters io_link = io_counters();
+    const BodyIoCounters bodies_link = body_io_counters();
     const bool link_ok = lk.link();
     host.phase_done("link", host.now_ms() - t_link, host.heap());
+    log_io(host, "link", io_link);
+    log_bodies(host, "link", bodies_link);
     if (!link_ok) return stop(host, st, 1, "link failed");
     {
         const LinkStats& ls = lk.stats();
@@ -404,27 +450,30 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     bool have_config = false;
     std::string config_error;
     const double t_config = host.now_ms();
+    const IoCounters io_config = io_counters();
     if (!opt.coalesced.empty()) have_config = load_coalesced(opt.coalesced, &config, &config_error);
     host.phase_done("config_load", host.now_ms() - t_config, host.heap());
+    log_io(host, "config_load", io_config);
 
     // Instantiate every object's property storage; config is applied after the
     // class defaults exist and before the level objects are built.
     InstanceStats ist;
     ConfigStats cfg_stats;
     const double t_inst = host.now_ms();
-    // The phase's own sub-timers: the perf zones are per object, so they are
-    // switched on for this phase only and the clock-read count is logged with
-    // the line so the instrumentation's own cost is visible.
-    const bool perf_was_on = perf::on;
+    const IoCounters io_inst = io_counters();
+    const BodyIoCounters bodies_inst = body_io_counters();
+    // The phase's own sub-timers: the perf zones are on since the load phase,
+    // and the clock-read count is logged with the line so the instrumentation's
+    // own cost is visible.
     const uint64_t clock_reads_before = perf::now_calls;
-    perf::on = true;
     const bool inst_ok = instantiate_all(lk, &ist, [&] {
         if (!have_config) return;
         const double t_apply = host.now_ms();
+        const IoCounters io_apply = io_counters();
         cfg_stats = apply_config(lk, config, config);
         host.phase_done("config_apply", host.now_ms() - t_apply, host.heap());
+        log_io(host, "config_apply", io_apply);
     });
-    perf::on = perf_was_on;
     host.phase_done("instantiate", host.now_ms() - t_inst, host.heap());
     auto us_ms = [](uint64_t us) { return double(us) / 1000.0; };
     auto cat_ms = [](perf::Category c) { return double(perf::rows[c].us) / 1000.0; };
@@ -438,6 +487,19 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                     cat_ms(perf::kInstanceReset), cat_ms(perf::kInstanceCopy),
                     cat_ms(perf::kInstanceDefaults),
                     static_cast<unsigned long long>(perf::now_calls - clock_reads_before)));
+    {
+        // The body fetch inside `body parse`: the only file read an instance
+        // needs, so the rest of the body time is parse work.
+        const double read_ms = cat_ms(perf::kInstanceBodyRead);
+        const double body_ms = cat_ms(perf::kInstanceBody);
+        const double io_ms = double(io_delta(io_inst).read_us) / 1000.0;
+        host.log(format("instantiate body: %.1f ms of body parse is the body fetch "
+                        "(%.1f%% of it), of which %.1f ms in the read calls; %llu fetches",
+                        read_ms, body_ms > 0.0 ? 100.0 * read_ms / body_ms : 0.0, io_ms,
+                        static_cast<unsigned long long>(perf::rows[perf::kInstanceBodyRead].calls)));
+    }
+    log_io(host, "instantiate", io_inst);
+    log_bodies(host, "instantiate", bodies_inst);
     if (!inst_ok) return stop(host, st, 1, "instantiate failed");
     st->instance_objects = ist.objects;
     st->instance_cdos = ist.cdos;
@@ -510,8 +572,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     std::string adopt_err;
     const double t_adopt = host.now_ms();
+    const IoCounters io_adopt = io_counters();
     const bool adopted = world.adopt_levels(opt.levels, &adopt_err);
     host.phase_done("adopt", host.now_ms() - t_adopt, host.heap());
+    log_io(host, "adopt", io_adopt);
     if (!adopted) return stop(host, st, 1, "adopt_levels: " + adopt_err);
     host.log(format("level actors %llu, WorldInfo %s",
                     static_cast<unsigned long long>(world.actors().size()),
@@ -579,6 +643,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const std::vector<std::string> collision_levels =
         streaming ? streaming->loaded_levels() : opt.levels;
     const double t_collision = host.now_ms();
+    const IoCounters io_collision = io_counters();
     const size_t data_slash=opt.package_dir.find_last_of("/:");
     const std::string data_root=data_slash==std::string::npos ? "." : opt.package_dir.substr(0,data_slash);
     std::string cache_file = opt.collision_cache_file;
@@ -645,6 +710,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (!opt.collision_cook_file.empty() && !collision_error.empty())
         return stop(host, st, 1, collision_error);
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());
+    log_io(host, "collision", io_collision);
     // The collision world is the last reader of the cooked native tails. From
     // here the script, Kismet and the world use their own copies, so the
     // package bodies (the level packages kept them for this build) and files
@@ -653,10 +719,15 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     // Game startup: the local player exists between Login and PostLogin.
     const double t0 = host.now_ms();
+    const IoCounters io_startup = io_counters();
     LocalPlayer local_player(world, vm);
     GameStartup game = start_game(world, vm, opt.game_options, &local_player);
     const double t1 = host.now_ms();
     host.phase_done("startup", t1 - t0, host.heap());
+    log_io(host, "startup", io_startup);
+    // The startup phases are measured; the ticks keep whatever the caller
+    // asked for, so a plain run does not pay a clock read per read.
+    perf::on = perf_was_on_at_entry;
     st->steps_begin_play = vm.stats().steps;
     if (opt.memory_report)
         st->memory_after_startup = memory_report_lines(lk, "after startup", host.heap());

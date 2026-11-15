@@ -427,8 +427,9 @@ private:
     void reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
     // Locates the tagged list and parses it. `after` is the body position the
     // list follows; returns the parse result and the absolute end position.
-    bool parse_list(Object* o, size_t after, uint8_t* buf, const Struct* src_cls, const uint8_t* src,
-                    InstanceStats* out, size_t* ended, InstanceStats::PackageStats* ps);
+    bool parse_list(Object* o, size_t after, const Reader& body, uint8_t* buf,
+                    const Struct* src_cls, const uint8_t* src, InstanceStats* out, size_t* ended,
+                    InstanceStats::PackageStats* ps);
     void copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst, const uint8_t* src);
 
     Linker& lk_;
@@ -565,11 +566,14 @@ void Instancer::reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, co
     else fill_struct_members(cls, buf);
 }
 
-bool Instancer::parse_list(Object* o, size_t after, uint8_t* buf, const Struct* src_cls,
-                           const uint8_t* src, InstanceStats* out, size_t* ended,
-                           InstanceStats::PackageStats* ps) {
+bool Instancer::parse_list(Object* o, size_t after, const Reader& body, uint8_t* buf,
+                           const Struct* src_cls, const uint8_t* src, InstanceStats* out,
+                           size_t* ended, InstanceStats::PackageStats* ps) {
+    // One Reader over the (already fetched) body, copied per attempt: a
+    // subobject may try five layouts, and each export_reader() call is a body
+    // lookup the parser does not need to repeat for bytes it already holds.
     auto parse_at = [&](size_t off, InstanceStats* s, size_t* end) -> int {
-        Reader t = o->package->export_reader(size_t(o->export_index));
+        Reader t = body;
         if (after + off > t.size()) return -1;
         t.seek(after + off);
         reset_value(o->cls, buf, src_cls, src);
@@ -584,7 +588,7 @@ bool Instancer::parse_list(Object* o, size_t after, uint8_t* buf, const Struct* 
     };
     // Evidence that a tag list starts here: it opens with a property of the class.
     auto opens_on_property = [&](size_t off) {
-        Reader t = o->package->export_reader(size_t(o->export_index));
+        Reader t = body;
         if (after + off + 8 > t.size()) return false;
         t.seek(after + off);
         const Name n = o->package->read_name(t);
@@ -618,7 +622,13 @@ bool Instancer::parse_list(Object* o, size_t after, uint8_t* buf, const Struct* 
 
 bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const uint8_t* src) {
     perf::Zone zone(perf::kInstanceBody);
+    // The body fetch is the only file read an instance has: an instance body
+    // keeps its tagged prefix and skips the cooked native tail, so this call
+    // walks the tag headers on disk (one package read per step of the scan).
+    // Timed apart from the parse so a console run separates I/O from parsing.
+    const uint64_t t_read = perf::on ? perf::now_us() : 0;
     Reader r = o->package->export_reader(size_t(o->export_index));
+    if (perf::on) perf::add_us(perf::kInstanceBodyRead, perf::now_us() - t_read);
     InstanceStats::PackageStats& ps = st_->packages[o->package->name()];
     bool header_ok = true;
     if (o->flags & RF_HasStack) {
@@ -645,7 +655,7 @@ bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const
     }
     InstanceStats parsed;
     size_t end = r.pos();
-    parse_list(o, r.pos(), buf, src_cls, src, &parsed, &end, &ps);
+    parse_list(o, r.pos(), r, buf, src_cls, src, &parsed, &end, &ps);
     merge_stats(*st_, parsed);
     const int64_t native = int64_t(r.size()) - int64_t(end);
     if (native > 0) {

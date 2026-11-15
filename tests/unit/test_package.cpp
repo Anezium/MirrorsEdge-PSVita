@@ -276,6 +276,75 @@ TEST(package_release_bodies_rereads_without_double_counting) {
     CHECK_EQ(gone.loaded(), size_t(0));
 }
 
+TEST(package_io_counters_separate_card_bytes_from_served_bytes) {
+    auto bytes = build_instance_package(64 * 1024);
+    TempPackage file("amr_io_counters", bytes);
+    std::string err;
+    auto p = Package::load_file(file.path(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    const IoCounters before = io_counters();
+    const BodyIoCounters bodies_before = body_io_counters();
+    Reader prefix = p->export_reader(2);  // the instance: tagged prefix only
+    CHECK(prefix.ok());
+    CHECK(prefix.loaded() < prefix.size());
+    Reader field = p->export_reader(1);  // the property: read whole
+    CHECK(field.ok());
+    CHECK_EQ(field.loaded(), field.size());
+    const IoCounters d = io_delta(before);
+    // Every request is either a window hit or one card read, and the sizes
+    // histogram covers exactly the reads.
+    CHECK(d.requests >= 2);
+    CHECK_EQ(d.window_hits + d.reads, d.requests);
+    CHECK(d.reads >= 1);
+    CHECK(d.disk_bytes >= d.served_bytes);
+    uint64_t sized = 0;
+    for (int i = 0; i < 8; ++i) sized += d.hist[i];
+    CHECK_EQ(sized, d.reads);
+    CHECK(!io_histogram(d).empty());
+    const BodyIoCounters b = body_io_delta(bodies_before);
+    CHECK_EQ(b.prefix_reads, uint64_t(1));
+    CHECK_EQ(b.whole_reads, uint64_t(1));
+    CHECK(b.prefix_bytes > 0);
+    CHECK(b.prefix_bytes < b.prefix_serial);  // the cooked tail stayed on disk
+}
+
+TEST(package_read_window_is_a_bounded_knob) {
+    const size_t window = package_read_window_bytes();
+    const size_t block = package_read_block_bytes();
+    package_read_window(4096);
+    CHECK_EQ(package_read_window_bytes(), size_t(4096));
+    CHECK_EQ(package_read_block_bytes(), size_t(256));
+    package_read_window(1);  // clamped up
+    CHECK_EQ(package_read_window_bytes(), size_t(1024));
+    package_read_window(64 * 1024 * 1024);  // clamped down
+    CHECK_EQ(package_read_window_bytes(), size_t(256 * 1024));
+    // A body read under a small window never pulls more than the window, and
+    // the bytes handed to the parser are the same as under a large one.
+    auto bytes = build_instance_package(8 * 1024);
+    TempPackage file("amr_io_window", bytes);
+    std::string err;
+    auto p = Package::load_file(file.path(), Package::Mode::kStream, &err);
+    CHECK(p != nullptr);
+    if (!p) return;
+    package_read_window(1024);
+    const IoCounters small_before = io_counters();
+    Reader small = p->export_reader(2);
+    const IoCounters small_d = io_delta(small_before);
+    uint64_t biggest = 0;
+    for (int i = 2; i < 8; ++i) biggest += small_d.hist[i];  // buckets above 16 KiB
+    CHECK_EQ(biggest, uint64_t(0));
+    CHECK(small.ok());
+    package_read_window(window);
+    Reader large = p->export_reader(2);
+    CHECK(large.ok());
+    CHECK_EQ(large.loaded(), small.loaded());
+    CHECK_EQ(std::memcmp(large.data(), small.data(), small.loaded()), 0);
+    package_read_window(window);
+    CHECK_EQ(package_read_window_bytes(), window);
+    CHECK_EQ(package_read_block_bytes(), block);
+}
+
 TEST(linker_path_index_keeps_duplicate_paths) {
     PathIndex index;
     Object a, b, c;

@@ -118,8 +118,8 @@ public:
 
 private:
     bool build(Object* o, int depth);
-    bool parse_list(Object* o, size_t after, uint8_t* buf, const Struct* src_cls,
-                    const uint8_t* src, size_t* ended);
+    bool parse_list(Object* o, size_t after, const Reader& body, uint8_t* buf,
+                    const Struct* src_cls, const uint8_t* src, size_t* ended);
     bool parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
     void reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
     void copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst, const uint8_t* src);
@@ -227,10 +227,10 @@ bool StreamInstancer::build(Object* o, int depth) {
     return true;
 }
 
-bool StreamInstancer::parse_list(Object* o, size_t after, uint8_t* buf, const Struct* src_cls,
-                                 const uint8_t* src, size_t* ended) {
+bool StreamInstancer::parse_list(Object* o, size_t after, const Reader& body, uint8_t* buf,
+                                 const Struct* src_cls, const uint8_t* src, size_t* ended) {
     auto parse_at = [&](size_t off, size_t* end) -> int {
-        Reader t = o->package->export_reader(size_t(o->export_index));
+        Reader t = body;
         if (after + off > t.size()) return -1;
         t.seek(after + off);
         reset_value(o->cls, buf, src_cls, src);
@@ -240,7 +240,7 @@ bool StreamInstancer::parse_list(Object* o, size_t after, uint8_t* buf, const St
     };
     auto clean = [](int tags) { return tags >= 0; };
     auto opens_on_property = [&](size_t off) {
-        Reader t = o->package->export_reader(size_t(o->export_index));
+        Reader t = body;
         if (after + off + 8 > t.size()) return false;
         t.seek(after + off);
         const Name n = o->package->read_name(t);
@@ -264,7 +264,9 @@ bool StreamInstancer::parse_list(Object* o, size_t after, uint8_t* buf, const St
 
 bool StreamInstancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls,
                                  const uint8_t* src) {
+    const uint64_t t_read = perf::on ? perf::now_us() : 0;
     Reader r = o->package->export_reader(size_t(o->export_index));
+    if (perf::on) perf::add_us(perf::kInstanceBodyRead, perf::now_us() - t_read);
     if (o->flags & RF_HasStack) {
         const int32_t node = r.i32();
         r.i32();
@@ -278,7 +280,7 @@ bool StreamInstancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls,
     r.i32();  // NetIndex
     if (!r.ok()) return false;
     size_t end = r.pos();
-    parse_list(o, r.pos(), buf, src_cls, src, &end);
+    parse_list(o, r.pos(), r, buf, src_cls, src, &end);
     return true;
 }
 

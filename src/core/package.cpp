@@ -59,7 +59,12 @@ static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
     return true;
 }
 
+namespace {
+void init_geometry_from_env();
+}
+
 std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::string* error) {
+    init_geometry_from_env();
     std::string dummy;
     std::string* err = error ? error : &dummy;
     std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -86,18 +91,106 @@ PackageFile::~PackageFile() {
 }
 
 namespace {
-constexpr size_t kReadWindow = 64 * 1024;
-constexpr size_t kReadBlock = 4 * 1024;
+// The readahead window. Measured on att9: the card serves 64 KiB freads at
+// 3.8 MB/s and one multi-megabyte fread at 3.0 MB/s, so the read shape buys no
+// throughput; what costs is every byte pulled past what the parsers ask for.
+// The startup body walk asks for ~400-byte tagged prefixes from bodies that
+// sit in runs spread over the file: the 64 KiB window served 41% of the bytes
+// it pulled (host: 27.0 MB pulled for 12.3 MB of prefixes), a 16 KiB one 59%
+// for 1.7x the reads. A jump pulls only the block the scan's first steps reach
+// into instead of a 4 KiB tail. kReadGap is how far past the window a request
+// may sit and still continue it, so a longer prefix turns into a window read.
+// `read_window <KiB>` in run.cfg sets the window (block = window/16); 64
+// reproduces the pre-CB geometry exactly.
+size_t g_read_window = 16 * 1024;
+size_t g_read_block = 1024;
+bool g_geometry_fixed = false;  // set by run.cfg / AMR_READ_WINDOW / tests
+constexpr size_t kReadGap = 4 * 1024;
 uint64_t g_disk_bytes = 0;
 uint64_t g_disk_reads = 0;
+IoCounters g_io;
+BodyIoCounters g_body_io;
+
+// The host tools have no run.cfg: AMR_READ_WINDOW=<KiB> sets the same window
+// there, so a before/after pair can be measured from one build.
+void init_geometry_from_env() {
+    if (g_geometry_fixed) return;
+    g_geometry_fixed = true;
+    const char* v = std::getenv("AMR_READ_WINDOW");
+    if (v && *v) {
+        const double kib = std::atof(v);
+        if (kib >= 1.0 && kib <= 256.0) package_read_window(size_t(kib * 1024.0));
+    }
+}
+
+size_t size_bucket(size_t n) {
+    size_t b = 0;
+    while (b < 7 && n > (size_t(1) << (10 + 2 * b))) ++b;
+    return b;
+}
 }  // namespace
+
+void package_read_window(size_t window_bytes) {
+    g_geometry_fixed = true;
+    const size_t w = std::max<size_t>(1024, std::min<size_t>(window_bytes, 256 * 1024));
+    g_read_window = w;
+    g_read_block = std::max<size_t>(256, w / 16);
+}
+size_t package_read_window_bytes() { return g_read_window; }
+size_t package_read_block_bytes() { return g_read_block; }
+
+const char* const kIoHistLabels[8] = {"<=1K", "<=4K", "<=16K", "<=64K",
+                                      "<=256K", "<=1M", "<=4M", ">4M"};
 
 uint64_t package_disk_bytes() { return g_disk_bytes; }
 uint64_t package_disk_reads() { return g_disk_reads; }
 
+IoCounters io_counters() {
+    IoCounters c = g_io;
+    c.read_us = perf::rows[perf::kIo].us;
+    return c;
+}
+
+IoCounters io_delta(const IoCounters& before) {
+    IoCounters d = io_counters();
+    d.requests -= before.requests;
+    d.reads -= before.reads;
+    d.disk_bytes -= before.disk_bytes;
+    d.served_bytes -= before.served_bytes;
+    d.window_hits -= before.window_hits;
+    d.jump_reads -= before.jump_reads;
+    d.read_us = d.read_us > before.read_us ? d.read_us - before.read_us : 0;
+    for (int i = 0; i < 8; ++i) d.hist[i] -= before.hist[i];
+    return d;
+}
+
+std::string io_histogram(const IoCounters& c) {
+    std::string out;
+    for (int i = 0; i < 8; ++i) {
+        if (!c.hist[i]) continue;
+        if (!out.empty()) out += ' ';
+        out += kIoHistLabels[i];
+        out += ':';
+        out += std::to_string(c.hist[i]);
+    }
+    return out.empty() ? std::string("-") : out;
+}
+
+BodyIoCounters body_io_counters() { return g_body_io; }
+
+BodyIoCounters body_io_delta(const BodyIoCounters& before) {
+    BodyIoCounters d;
+    d.prefix_reads = g_body_io.prefix_reads - before.prefix_reads;
+    d.prefix_bytes = g_body_io.prefix_bytes - before.prefix_bytes;
+    d.prefix_serial = g_body_io.prefix_serial - before.prefix_serial;
+    d.whole_reads = g_body_io.whole_reads - before.whole_reads;
+    d.whole_bytes = g_body_io.whole_bytes - before.whole_bytes;
+    return d;
+}
+
 // Reads one window starting at `offset` into the buffer. False on a short read.
 bool PackageFile::fill(uint64_t offset, size_t n) {
-    window_.resize(kReadWindow);
+    if (window_.size() != g_read_window) window_.resize(g_read_window);
     // The game's packages are far below 2 GiB, so long holds the offset on the
     // Vita as well (32-bit long, no large-file offsets needed).
     if (std::fseek(file_, long(offset), SEEK_SET) != 0) {
@@ -108,6 +201,9 @@ bool PackageFile::fill(uint64_t offset, size_t n) {
     disk_ += uint64_t(got);
     g_disk_bytes += uint64_t(got);
     ++g_disk_reads;
+    g_io.reads += 1;
+    g_io.disk_bytes += uint64_t(got);
+    ++g_io.hist[size_bucket(n)];
     window_off_ = offset;
     window_len_ = got;
     return got == n;
@@ -116,32 +212,43 @@ bool PackageFile::fill(uint64_t offset, size_t n) {
 bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
     if (n == 0) return true;
     perf::Zone zone(perf::kIo);
+    ++g_io.requests;
     if (!file_ || offset > size_ || n > size_ - offset) return false;
-    if (n > kReadWindow) {
+    if (n > g_read_window) {
         // A whole-file or otherwise large read: no benefit in a window.
         window_len_ = 0;
         if (std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
         const size_t got = std::fread(dst, 1, n, file_);
         read_ += uint64_t(got);
         disk_ += uint64_t(got);
+        g_disk_bytes += uint64_t(got);
+        ++g_disk_reads;
+        g_io.reads += 1;
+        g_io.disk_bytes += uint64_t(got);
+        g_io.served_bytes += uint64_t(got);
+        ++g_io.hist[size_bucket(n)];
         return got == n;
     }
     if (n <= window_len_ && offset >= window_off_ && offset + n <= window_off_ + window_len_) {
         std::memcpy(dst, window_.data() + size_t(offset - window_off_), n);
         read_ += n;
+        g_io.served_bytes += n;
+        ++g_io.window_hits;
         return true;
     }
     // A forward read continues a body: pull a whole window, the next 256-byte
     // step is free. A jump (another package or another export area) reads one
-    // card block, so a scattered access pattern does not pay 64 KiB each time.
+    // card block, so a scattered access pattern does not pay a window each time.
     const bool forward =
-        offset >= window_off_ && offset <= window_off_ + window_len_ + kReadBlock;
-    // At least the caller's n, which can be up to kReadWindow after a jump.
-    const size_t pull = std::max(forward ? kReadWindow : kReadBlock, n);
+        offset >= window_off_ && offset <= window_off_ + window_len_ + kReadGap;
+    if (!forward) ++g_io.jump_reads;
+    // At least the caller's n, which can be up to the window after a jump.
+    const size_t pull = std::max(forward ? g_read_window : g_read_block, n);
     const size_t want = size_t(std::min<uint64_t>(pull, size_ - offset));
     if (!fill(offset, want)) return false;
     std::memcpy(dst, window_.data(), n);
     read_ += n;
+    g_io.served_bytes += n;
     return true;
 }
 
@@ -564,7 +671,8 @@ const Package::BodyRef& Package::body(size_t e) const {
     scratch_.clear();
     const size_t want = size_t(ex.serial_size > 0 ? ex.serial_size : 0);
     const uint64_t before = bodies_released_ ? file_->bytes_read() : 0;
-    if (export_is_field(e) || !read_instance_prefix(e, &scratch_)) {
+    const bool whole = export_is_field(e) || !read_instance_prefix(e, &scratch_);
+    if (whole) {
         // Whole body: a field (the linker parses all of it) or an instance
         // whose tag list the scan could not walk.
         scratch_.resize(want);
@@ -572,6 +680,14 @@ const Package::BodyRef& Package::body(size_t e) const {
             io_error_ = "short read of " + name_ + " export " + std::to_string(e);
             scratch_.clear();
         }
+    }
+    if (whole) {
+        ++g_body_io.whole_reads;
+        g_body_io.whole_bytes += scratch_.size();
+    } else {
+        ++g_body_io.prefix_reads;
+        g_body_io.prefix_bytes += scratch_.size();
+        g_body_io.prefix_serial += want;
     }
     if (bodies_released_ && e < reread_known_.size()) {
         if (reread_known_[e]) {

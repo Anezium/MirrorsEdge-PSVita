@@ -61,6 +61,7 @@ namespace perf {
     X(CollisionFinalize, "collision finalize") \
     X(MeshParse, "mesh parse")     \
     X(InstanceBody, "instance body") \
+    X(InstanceBodyRead, "instance body read") \
     X(InstanceTags, "instance tags") \
     X(InstanceDefaults, "struct defaults") \
     X(InstanceCopy, "instance copy") \

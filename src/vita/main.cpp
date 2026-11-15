@@ -158,7 +158,7 @@ std::string trim(const std::string& s) {
 // text handed to parse_run_config: scene mode does not start the world, and the
 // headless keys stay exactly the ones the shared parser knows.
 std::string take_run_mode(std::string* text, std::string* autopilot, bool* profile, bool* pmu,
-                          bool* pad_record, float* render_scale) {
+                          bool* pad_record, float* render_scale, float* read_window) {
     std::string mode;
     std::string kept;
     size_t at = 0;
@@ -208,6 +208,22 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
         if (key == "pmu") {
             const std::string v = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
             *pmu = !(v == "0" || v == "no" || v == "off");
+            continue;
+        }
+        if (key == "read_window") {
+            const std::string v = sep == std::string::npos ? std::string() : trim(t.substr(sep + 1));
+            float kib = 0.0f;
+            try {
+                kib = std::atof(v.c_str());
+            } catch (...) {
+                kib = 0.0f;
+            }
+            if (!(kib >= 1.0f && kib <= 256.0f)) {
+                log_line("run config read_window %s is out of [1, 256] KiB; using the default",
+                         v.c_str());
+                kib = 0.0f;
+            }
+            *read_window = kib;
             continue;
         }
         kept += line;
@@ -492,10 +508,11 @@ int main() {
     bool run_profile = false;
     bool run_pmu = false;
     float run_render_scale = 1.0f;
+    float run_read_window_kib = 0.0f;
     const bool have_run_config = read_text_file(kRunConfigPath, &cfg_text);
     if (have_run_config) {
         run_mode = take_run_mode(&cfg_text, &run_autopilot, &run_profile, &run_pmu, &run_pad_record,
-                                 &run_render_scale);
+                                 &run_render_scale, &run_read_window_kib);
         std::string why;
         if (amr::parse_run_config(cfg_text, &run, &why))
             log_line("run config %s: ticks %d, dt %.6f, every %d, input %s, route %s, start %s",
@@ -509,6 +526,14 @@ int main() {
         log_line("run config %s missing; using ticks %d, dt %.6f, input %s", kRunConfigPath,
                  run.ticks, double(run.dt), run.input.c_str());
     }
+    // Package readahead geometry: 16 KiB by default, overridable per launch so
+    // one console run can price a read against the bytes it saves.
+    if (run_read_window_kib > 0.0f)
+        amr::package_read_window(size_t(run_read_window_kib * 1024.0f));
+    log_line("package read window %llu B, block %llu B%s",
+             static_cast<unsigned long long>(amr::package_read_window_bytes()),
+             static_cast<unsigned long long>(amr::package_read_block_bytes()),
+             run_read_window_kib > 0.0f ? " (run.cfg read_window)" : " (default)");
 
     if (run_mode == "audio-test") {
         log_line("audio test: 1 kHz -12 dBFS stereo for 5.013 s; no world, assets or skin workers");

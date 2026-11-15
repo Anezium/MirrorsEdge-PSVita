@@ -76,6 +76,52 @@ struct ExportEntry {
 uint64_t package_disk_bytes();
 uint64_t package_disk_reads();
 
+// Read accounting for one interval of the run (a startup phase, the collision
+// decode, ...). The same code path runs on the host and the Vita, so the
+// counts are the ones the next console log reports; only read_us differs in
+// meaning (host page cache against the card) because it times the same calls.
+// `reads`, `disk_bytes` and `hist` are what the card actually served (readahead
+// included), `served_bytes` is what the parsers asked for, and the difference
+// is the readahead slack.
+struct IoCounters {
+    uint64_t requests = 0;      // PackageFile::read() calls
+    uint64_t reads = 0;         // card reads issued (one fread each)
+    uint64_t disk_bytes = 0;
+    uint64_t served_bytes = 0;
+    uint64_t window_hits = 0;   // requests served from the readahead window
+    uint64_t jump_reads = 0;    // a pull that did not continue the window
+    uint64_t hist[8] = {};      // card reads by size, see kIoHistLabels
+    uint64_t read_us = 0;       // wall time inside read() (perf kIo total)
+};
+extern const char* const kIoHistLabels[8];
+IoCounters io_counters();
+IoCounters io_delta(const IoCounters& before);
+// "4K:17 64K:340" - only the non-empty buckets.
+std::string io_histogram(const IoCounters& c);
+
+// Per-body accounting for export bodies asked for by export_reader(): a field
+// body (or an instance whose tag list would not walk) is read whole, an
+// instance body keeps only its tagged prefix.
+struct BodyIoCounters {
+    uint64_t prefix_reads = 0;
+    uint64_t prefix_bytes = 0;
+    uint64_t prefix_serial = 0;  // serialised size of those bodies
+    uint64_t whole_reads = 0;
+    uint64_t whole_bytes = 0;
+};
+BodyIoCounters body_io_counters();
+BodyIoCounters body_io_delta(const BodyIoCounters& before);
+
+// Readahead geometry of the package loader: `window` is the size of one card
+// read pulled for a body prefix, `block` the smaller pull that follows a jump
+// (its bytes serve the scan's first steps; the next step of a long body turns
+// into a window). Defaults are in package.cpp; the Vita app sets the window
+// from run.cfg's `read_window <KiB>` so one console launch can A/B it, and the
+// block follows at window/16 (256 B floor). Both are clamped.
+void package_read_window(size_t window_bytes);
+size_t package_read_window_bytes();
+size_t package_read_block_bytes();
+
 class PackageFile {
 public:
     static std::unique_ptr<PackageFile> open(const std::string& path, std::string* error);
