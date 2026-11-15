@@ -63,6 +63,13 @@ struct AnimSequenceState {
     float length = 0.0f;
     bool playing = false;
     bool looping = true;
+    // Diagnostics of the last tick: the rate actually applied (node Rate *
+    // AnimSequence.RateScale * speed scale), the clip's root travel speed at
+    // rate 1 and whether the pawn-speed sync set it. `rate` keeps the authored
+    // value until advance_sequences runs.
+    float applied_rate = 1.0f;
+    float clip_speed = 0.0f;
+    bool speed_scaled = false;
 
     // Advances by dt * rate * global_rate. Returns true when a non-looping
     // sequence reached its end during this tick.
@@ -73,6 +80,22 @@ struct AnimSequenceState {
     void set_position(float t);
 };
 
+// Net horizontal root-bone travel of one loop (first key to last key, uu).
+// A clip authored in place (or one without root position keys) returns 0.
+float animtree_loop_travel(const std::vector<Vec3>& keys);
+
+// Playback rate for one sequence node, from the cooked data and the owning
+// pawn. AnimNodeSequence advances by Rate * AnimSequence.RateScale *
+// GlobalAnimRateScale; the game's AnimNodeScaleRateBySpeed nodes additionally
+// replace the child rate by Velocity/BaseSpeed * ScaleByValue. For the ground
+// locomotion clips, which have no such node, the planted foot is kept in step
+// with the pawn by scaling the rate so that the clip's baked root travel per
+// second equals the horizontal ground speed. `scale_by_speed` is the host's
+// A/B switch; `scaled` reports whether the speed term was used.
+float animtree_sequence_rate(float node_rate, float rate_scale, float root_travel,
+                             float length, float ground_speed, bool scale_by_speed,
+                             bool* scaled);
+
 // One active sequence in a trace frame.
 struct AnimLeaf {
     std::string sequence;
@@ -80,6 +103,13 @@ struct AnimLeaf {
     float time = 0.0f;
     float length = 0.0f;
     bool looping = false;
+    // Rate actually applied this tick, the clip's root speed at rate 1 (uu/s)
+    // and their product: how fast the planted foot would move with the baked
+    // root translation discarded. `speed_scaled` marks the pawn-speed sync.
+    float rate = 1.0f;
+    float clip_speed = 0.0f;
+    float foot_speed = 0.0f;
+    bool speed_scaled = false;
 };
 
 struct AnimFrameTrace {
@@ -103,6 +133,13 @@ bool animtree_has_frame_observer();
 // the two platforms print identical traces.
 std::string animtree_trace_line(const AnimFrameTrace& trace);
 void animtree_set_trace_options(bool want_pose, int every);
+// Host preview control: sample the observer's pose with the baked Bip01
+// forward travel suppressed, exactly like the Vita renderer's in-place draw.
+void animtree_set_trace_in_place(bool in_place);
+// Host A/B control for the slide proof: false restores the previous playback
+// (node Rate only, no AnimSequence.RateScale and no pawn-speed sync).
+void animtree_set_speed_rate(bool enabled);
+bool animtree_speed_rate();
 
 // Decodes the mesh and the sequences the tree references before a Vita run
 // releases the package bodies (scenario calls this before release_packages).

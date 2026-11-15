@@ -163,6 +163,7 @@ Rot3 rot_from_quat(const Quat& q) {
 struct SeqEntry {
     AnimSequence seq;
     std::vector<std::vector<int>> tracks_of_bone;  // mesh bone -> track indices
+    float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
     bool attempted = false;
     bool ok = false;
     std::string error;
@@ -200,6 +201,14 @@ bool& trace_want_pose() {
 }
 int& trace_every() {
     static int v = 10;
+    return v;
+}
+bool& trace_in_place() {
+    static bool v = false;
+    return v;
+}
+bool& speed_rate_enabled() {
+    static bool v = true;
     return v;
 }
 
@@ -396,6 +405,27 @@ bool ensure_sequence(Object* seq_object, Object* set_hint, MeshEntry* mesh, SeqE
                 if (bit == mesh->bone_by_name.end()) continue;
                 e.tracks_of_bone[size_t(bit->second)].push_back(int(t));
             }
+            // The locomotion root's translation track is the clip's baked
+            // travel. Alice's is Bip01 (a child of the skeleton's Root bone);
+            // fall back to the largest travel on any other bone for another
+            // rig.
+            auto travel_of = [&](size_t b) {
+                float travel = 0.0f;
+                for (int t : e.tracks_of_bone[b]) {
+                    if (t < 0 || size_t(t) >= e.seq.tracks.size()) continue;
+                    travel = std::max(travel, animtree_loop_travel(e.seq.tracks[size_t(t)].pos));
+                }
+                return travel;
+            };
+            int pelvis = -1;
+            for (size_t b = 0; b < mesh->mesh.bones.size(); ++b)
+                if (mesh->mesh.bones[b].name == "Bip01") pelvis = int(b);
+            if (pelvis >= 0 && size_t(pelvis) < e.tracks_of_bone.size())
+                e.root_travel = travel_of(size_t(pelvis));
+            if (e.root_travel <= 0.0f) {
+                for (size_t b = 0; b < e.tracks_of_bone.size(); ++b)
+                    e.root_travel = std::max(e.root_travel, travel_of(b));
+            }
         }
     }
     it = c.sequences.emplace(seq_object, std::move(e)).first;
@@ -526,6 +556,33 @@ struct PoseAcc {
 }  // namespace
 
 // --- pure blend/sequence state ---------------------------------------------
+float animtree_loop_travel(const std::vector<Vec3>& keys) {
+    if (keys.size() < 2) return 0.0f;
+    const float dx = keys.back().x - keys.front().x;
+    const float dy = keys.back().y - keys.front().y;
+    return detmath::sqrt(dx * dx + dy * dy);
+}
+
+float animtree_sequence_rate(float node_rate, float rate_scale, float root_travel,
+                             float length, float ground_speed, bool scale_by_speed,
+                             bool* scaled) {
+    float rate = node_rate * rate_scale;
+    if (scaled) *scaled = false;
+    if (!scale_by_speed || rate == 0.0f || length <= 1e-6f) return rate;
+    // Only a clip with real baked travel is locomotion: idles and in-place
+    // clips have a few units of sway, never a stride.
+    if (root_travel <= 20.0f || ground_speed <= 5.0f) return rate;
+    // Root travel per cycle is the distance the planted foot covers; make it
+    // cover `ground_speed` uu per second at the applied playback rate. This is
+    // independent of the authored Rate/RateScale, so both the London and the
+    // Wonderland clips use the same rule.
+    const float want = ground_speed * length / root_travel;
+    float factor = want / rate;
+    factor = std::max(0.05f, std::min(4.0f, factor));
+    if (scaled) *scaled = true;
+    return rate * factor;
+}
+
 void AnimBlendState::reset(int children, int active) {
     child_count = children;
     weight.assign(size_t(std::max(0, children)), 0.0f);
@@ -636,6 +693,9 @@ struct AnimTreeRuntime::Impl {
     std::map<Object*, Object*> slot_sequence;
     std::map<Object*, bool> control_active;
     std::map<Object*, float> control_strength;
+    std::map<Object*, float> scale_rate_base;    // sequence -> BaseSpeed
+    std::map<Object*, float> scale_rate_value;   // sequence -> ScaleByValue
+    std::set<Object*> locomotion_nodes;          // sequence under BlendByMovement
     std::vector<AnimLeaf> leaves;
     std::vector<SkelVertex> skinned;
     std::vector<BoneXform> local_pose;
@@ -647,6 +707,7 @@ struct AnimTreeRuntime::Impl {
     int frame = 0;
     int movement = 0;
     float speed = 0.0f;
+    float ground_speed = 0.0f;
     float global_rate = 1.0f;
     float trace_time = 0.0f;
     float tick_dt = 0.0f;
@@ -666,6 +727,28 @@ const std::vector<Object*>& AnimTreeRuntime::nodes() const { return impl_->nodes
 namespace {
 
 int choose_child(AnimTreeRuntime::Impl* im, Object* node);
+
+// Marks every sequence node below `node` as ground locomotion or as a child of
+// an AnimNodeScaleRateBySpeed, with that node's BaseSpeed/ScaleByValue.
+void mark_subtree(AnimTreeRuntime::Impl* im, Object* node, bool locomotion, bool scale,
+                  float base_speed, float scale_value, int depth) {
+    if (!node || depth > 64) return;
+    const Kind k = im->kinds[node];
+    // Script-driven custom anims (AnimNodeSlot children) are not locomotion:
+    // they play their own clip and rate.
+    if (k == Kind::Slot) return;
+    if (k == Kind::Sequence || k == Kind::Directional) {
+        if (locomotion) im->locomotion_nodes.insert(node);
+        if (scale) {
+            im->scale_rate_base[node] = base_speed;
+            im->scale_rate_value[node] = scale_value;
+        }
+    }
+    auto cit = im->children.find(node);
+    if (cit == im->children.end()) return;
+    for (Object* child : cit->second)
+        mark_subtree(im, child, locomotion, scale, base_speed, scale_value, depth + 1);
+}
 
 bool init_runtime(AnimTreeRuntime::Impl* im) {
     if (im->init_done) return im->init_ok;
@@ -704,6 +787,17 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             st.time = get_float(n, "CurrentTime", 0.0f);
             im->seq_states[n] = st;
             im->node_sequence_name[n] = get_name(n, "AnimSeqName");
+        }
+    }
+    // Ground-locomotion and speed-scaled subtrees, from the cooked classes.
+    for (Object* n : im->nodes) {
+        const std::string cn = n->cls ? names().str(n->cls->name) : std::string();
+        if (cn.find("BlendByMovement") != std::string::npos)
+            mark_subtree(im, n, true, false, 0.0f, 1.0f, 0);
+        if (im->kinds[n] == Kind::ScaleRate) {
+            const float base = get_float(n, "BaseSpeed", 0.0f);
+            const float value = get_float(n, "ScaleByValue", 1.0f);
+            mark_subtree(im, n, false, true, base, value, 0);
         }
     }
     // Blend states, in a stable order.
@@ -776,6 +870,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     if (im->owner) {
         const Vec3 v = get_vec(im->owner, "Velocity");
         im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+        im->ground_speed = detmath::sqrt(v.x * v.x + v.y * v.y);
         int m = int(get_byte(im->owner, "BasicMovementState", 0));
         if (m == 0 && im->speed > 20.0f)
             m = get_bool(im->owner, "bIsSprinting")
@@ -1077,7 +1172,8 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         const float w = wit != im->tick_weights.end() ? wit->second : 0.0f;
         st.playing = get_bool(node, "bPlaying", st.playing);
         st.looping = get_bool(node, "bLooping", st.looping);
-        st.rate = get_float(node, "Rate", 1.0f);
+        const float node_rate = get_float(node, "Rate", 1.0f);
+        st.rate = node_rate;
         if (w <= kEpsilon) continue;
         Object* seq_object = sequence_for_node(im, node);
         if (!seq_object) continue;
@@ -1089,6 +1185,26 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         }
         st.length = entry->seq.length;
         if (st.length <= 0.0f) continue;
+        st.clip_speed = entry->root_travel / st.length;
+        bool scaled = false;
+        float applied = speed_rate_enabled() ? node_rate * entry->seq.rate_scale : node_rate;
+        auto srb = im->scale_rate_base.find(node);
+        if (srb != im->scale_rate_base.end() && srb->second > 1e-3f) {
+            // AnimNodeScaleRateBySpeed replaces the child's rate with
+            // Velocity/BaseSpeed * ScaleByValue (the cooked values are
+            // 290/300/230 * 1.0 on the combat strafe branches).
+            float factor = im->ground_speed / srb->second;
+            auto srv = im->scale_rate_value.find(node);
+            if (srv != im->scale_rate_value.end()) factor *= srv->second;
+            applied = entry->seq.rate_scale * std::max(0.0f, std::min(4.0f, factor));
+        } else if (speed_rate_enabled() && im->movement >= 1 && im->movement <= 3 &&
+                   im->locomotion_nodes.count(node)) {
+            applied = animtree_sequence_rate(node_rate, entry->seq.rate_scale, entry->root_travel,
+                                             st.length, im->ground_speed, true, &scaled);
+        }
+        st.applied_rate = applied;
+        st.speed_scaled = scaled;
+        st.rate = applied;  // AnimSequenceState::tick adds global rate
         const float old = st.time;
         const bool ended = st.tick(dt, im->global_rate);
         set_float(node, "CurrentTime", st.time);
@@ -1236,6 +1352,10 @@ void build_pose(AnimTreeRuntime::Impl* im) {
             leaf.time = sit->second.time;
             leaf.length = sit->second.length;
             leaf.looping = sit->second.looping;
+            leaf.rate = sit->second.applied_rate;
+            leaf.clip_speed = sit->second.clip_speed;
+            leaf.foot_speed = leaf.clip_speed * leaf.rate;
+            leaf.speed_scaled = sit->second.speed_scaled;
         }
         im->leaves.push_back(std::move(leaf));
     }
@@ -1253,6 +1373,7 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
     if (!owner) return;
     const Vec3 v = get_vec(owner, "Velocity");
     im->speed = detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z);
+    im->ground_speed = detmath::sqrt(v.x * v.x + v.y * v.y);
     int m = int(get_byte(owner, "BasicMovementState", 0));
     // The player movement states write BasicMovementState, but the entry
     // transitions of the orphanage run never reach SetPlayerBasicMovementState
@@ -1266,16 +1387,22 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
     im->movement = m;
 }
 
-bool skin_pose(AnimTreeRuntime::Impl* im, std::vector<SkelVertex>* out, Vec3* bmin, Vec3* bmax) {
+bool skin_pose(AnimTreeRuntime::Impl* im, std::vector<SkelVertex>* out, Vec3* bmin, Vec3* bmax,
+               bool in_place = false) {
     const SkelMesh& mesh = im->mesh_entry->mesh;
     std::vector<BoneXform> world(mesh.bones.size());
     for (size_t i = 0; i < mesh.bones.size(); ++i) {
         const BoneXform& l = im->local_pose[i];
         const int parent = mesh.bones[i].parent;
+        BoneXform local = l;
+        // The Vita renderer draws the body in place: the baked Bip01 forward
+        // travel is replaced by pawn physics. Suppress the same translation
+        // here so a host preview strip shows the feet the console shows.
+        if (in_place && mesh.bones[i].name == "Bip01") local.pos.y = mesh.bones[i].ref.pos.y;
         if (parent >= 0 && size_t(parent) < i)
-            world[i] = xform_mul(world[size_t(parent)], l);
+            world[i] = xform_mul(world[size_t(parent)], local);
         else
-            world[i] = l;
+            world[i] = local;
     }
     std::vector<BoneXform> bind;
     skel_bind_world(mesh, &bind);
@@ -1361,7 +1488,7 @@ void AnimTreeRuntime::tick(float dt) {
             t.leaves = impl_->leaves;
             if (trace_want_pose()) {
                 Vec3 lo, hi;
-                skin_pose(impl_, &t.vertices, &lo, &hi);
+                skin_pose(impl_, &t.vertices, &lo, &hi, trace_in_place());
             }
             frame_observer()(t);
         }
@@ -1755,6 +1882,9 @@ void animtree_set_trace_options(bool want_pose, int every) {
     trace_want_pose() = want_pose;
     trace_every() = every;
 }
+void animtree_set_trace_in_place(bool in_place) { trace_in_place() = in_place; }
+void animtree_set_speed_rate(bool enabled) { speed_rate_enabled() = enabled; }
+bool animtree_speed_rate() { return speed_rate_enabled(); }
 
 void animtree_preload(Linker& lk) {
     AnimCache& c = cache();
