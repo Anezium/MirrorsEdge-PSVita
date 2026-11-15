@@ -150,3 +150,27 @@ Finish-before-UI/scene-reuse invariant. Test pipeline0/1 with the **same** DC ke
 asset set and scanout-safe mode. Treat the 12.3ms estimate as conditional CPU
 modelling, never an explanation or prediction for att18. Hardware acceptance
 must use the resolved presentation path; pipeline stays off until then.
+
+## Console acceptance (after REVIEW-DA-FABLE.md)
+
+This is **two skin slots plus `sceGxmFinish` before submit**, not the
+three-slot fenced ring of ARCH-DECISION.md §3. Finish retires frame N-1
+before skin N reuses its slot. The cost is that CPU submission cannot
+overlap the previous frame's GPU work. A third slot buys nothing while
+Finish stays. Moving to fences is a later change, with its own A/B.
+
+The A/B is judged on the `game wall cycle` line (begin-to-begin minus the
+pacing sleep, logged the same way in both modes) and on the present
+intervals. It is not judged on `frame`: in pipeline 1, `frame` holds
+max(tick, render).
+
+Required arms, all on the same DC presentation key:
+- **Paced pair, pipeline 0/1.** Bit rows must match. A paced L1 run sleeps
+  ~15 ms per frame, so this pair cannot show a speedup by itself.
+- **Unpaced pair, pipeline 0/1.** This pair is mandatory; it is the
+  throughput comparison.
+- **`skin_lanes` 2 vs 3 under pipeline 1.** The default under pipeline 1 is
+  2: the render thread, two lanes and the game thread share three user
+  cores at equal priority.
+- **`skin_normals 0` pair**, so the skin column compares like with like.
+  Pipeline 1 refreshes normals every frame; pipeline 0 alternates.

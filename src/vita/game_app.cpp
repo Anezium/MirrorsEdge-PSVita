@@ -141,6 +141,7 @@ struct NpcState {
 };
 
 struct AliceState {
+    explicit AliceState(unsigned lanes) : skin_workers(lanes) {}
     AliceMesh mesh;        // the .van/fallback file (same cooked body)
     AliceMesh render_body; // the uploaded body: the tree mesh when it runs
     AliceAnim idle;
@@ -238,7 +239,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // .van fallback; the live AnimTree supplies the pose when the world has it.
     // The costume is chosen from the live archetype at the first tick, so the
     // load waits for the world (see the `begin` hook).
-    AliceState alice;
+    const unsigned skin_lanes = options.skin_lanes > 0 ? unsigned(options.skin_lanes)
+        : options.pipeline ? 2u : unsigned(AMR_SKIN_WORKERS);
+    AliceState alice(skin_lanes);
     NpcState npcs;
     log_line(log, "game skin: %u participants (main included), synchronous",
              alice.skin_workers.participants());
@@ -576,7 +579,19 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         alice.tree_checked = true;
     };
 
+    // Wall cycle, comparable across pipeline 0/1: begin-to-begin interval minus
+    // the pacing sleep taken inside that interval (REVIEW-DA-FABLE finding 2).
+    std::vector<double> wall_ms;
+    wall_ms.reserve(4096);
+    unsigned long long wall_last_begin_us = 0, wall_last_sleep_us = 0;
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
+        {
+            const unsigned long long t = now_us();
+            if (wall_last_begin_us)
+                wall_ms.push_back(double(t - wall_last_begin_us - wall_last_sleep_us) / 1000.0);
+            wall_last_begin_us = t;
+            wall_last_sleep_us = 0;
+        }
         if (frame.frame >= frame_cap) return false;
         if (!alice_load_attempted) {
             alice_load_attempted = true;
@@ -608,8 +623,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             const auto target = replay_epoch_us + static_cast<unsigned long long>(
                 double(frame.frame) * double(options.scenario.dt) * 1.0e6);
             const auto before = now_us();
-            if (target > before)
+            if (target > before) {
                 sceKernelDelayThread(static_cast<unsigned int>(target - before));
+                wall_last_sleep_us = now_us() - before;
+            }
         }
         const unsigned long long now = now_us();
         if (options.autopilot) {
@@ -858,6 +875,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 if (alice.tree_body && alice.tree && alice.tree->render_bones(&snap.body_pose, true)) {
                     snap.tree = true; alice.active = "animtree"; ++out->pose_animtree_frames;
                 } else {
+                    if (alice.tree_body)
+                        log_line(log, "game alice: AnimTree pose failed at frame %d; "
+                                      "using the .van fallback", frame.frame);
                     alice.tree_body = false; alice.active = "van";
                     const bool running = snap.speed > 20.f;
                     if (running != alice.running) { alice.running = running; alice.time = 0; ++alice.switches; }
@@ -888,10 +908,12 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     auto dst = renderer.character_vertices();
                     const size_t count = std::min(alice.render_body.vertices.size(), renderer.character_vertex_capacity());
                     if (s.fallback) {
+                        // The .van mesh can be smaller than the tree body that sized `count`.
+                        const size_t van_count = std::min(count, alice.mesh.vertices.size());
                         alice_skin_palette(alice.mesh, s.fallback_pose, s.body_world, &alice.palette);
                         std::vector<float> normals;
                         if (options.skin_normals) alice_normal_palette(alice.palette, &normals);
-                        alice_skin_vertices_range(alice.mesh, alice.palette, normals, dst, 0, count, options.skin_normals);
+                        alice_skin_vertices_range(alice.mesh, alice.palette, normals, dst, 0, van_count, options.skin_normals);
                     }
                     for (size_t part=0; part<alice.outfits.size(); ++part) {
                         alice.outfits[part].dst = renderer.character_part_vertices(part);
@@ -1249,6 +1271,14 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     const Percentiles sub = percentiles(submit_ms, 0, submit_ms.size());
     const Percentiles w = percentiles(wait_ms, 0, wait_ms.size());
     const Percentiles f = percentiles(frame_ms, 0, frame_ms.size());
+    {
+        const size_t n = wall_ms.size(), from = n > 300 ? 300 : 0;
+        const Percentiles wc = percentiles(wall_ms, from, n);
+        log_line(log, "game wall cycle frames %u..%u: %.2f/%.2f/%.2f/%.2f ms "
+                      "(min/median/p99/max; begin-to-begin minus pacing sleep; pipeline %d)",
+                 unsigned(from + 1), unsigned(n), wc.min, wc.median, wc.p99, wc.max,
+                 int(options.pipeline));
+    }
     log_line(log, "game frames %d in %.2f s (%.1f fps from the median frame); tick ms "
                   "%.2f/%.2f/%.2f "
                   "skin %.2f/%.2f/%.2f submit %.2f/%.2f/%.2f gpu wait %.2f/%.2f/%.2f "

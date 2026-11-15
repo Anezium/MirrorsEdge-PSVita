@@ -228,6 +228,12 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             else log_line("run config invalid pipeline %s; retaining default", v.c_str());
             continue;
         }
+        if (key == "skin_lanes") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v == "1" || v == "2" || v == "3") bisect->skin_lanes = v[0] - '0';
+            else log_line("run config invalid skin_lanes %s; retaining default", v.c_str());
+            continue;
+        }
         if (key == "vsync" || key == "display_buffers") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (key == "vsync" && (v == "0" || v == "1")) bisect->vsync = v == "1";

@@ -54,6 +54,10 @@ struct GameAppOptions {
     bool scene_mips = true;
     bool skin_normals = true, wait_before_skin = false;
     bool pipeline = false; // opt-in; one snapshot of render latency
+    // run.cfg `skin_lanes 1..3`: skinning participants, main/render thread included.
+    // 0 keeps the default: 3 lanes, or 2 under `pipeline 1` so the render
+    // thread, two lanes and the game thread fit the three user cores.
+    int skin_lanes = 0;
     bool pad_record = false; // explicit per-frame transcript at ux0:data/amr/pad.txt
     // 0 = ScenarioOptions::ticks; otherwise cap the frame count (the Vita3K
     // functional check uses the run file's ticks).
