@@ -91,7 +91,13 @@ struct SkinWorkers::Impl {
     const SkelMesh* bind_mesh = nullptr;
     std::vector<BoneXform> bind;
     std::vector<Mat4> inverse_bind, palette, outfit_inverse_bind;
+    // The body's positions take the actor matrix after the skin; its normals
+    // rotate with it, so they use the palette the actor transform already
+    // includes (the same product alice_skin_palette builds).
+    std::vector<Mat4> body_normal_palette;
     const AliceMesh* outfit_body = nullptr;
+    const AliceMesh* body_mesh = nullptr;  // the AliceMesh the body loop draws
+    size_t body_normals = 0;               // vertices with a cached bind normal
     Mat4 world;
     AliceDrawVertex* dst = nullptr;
     size_t body_count = 0, total = 0;
@@ -143,12 +149,24 @@ struct SkinWorkers::Impl {
     void range(unsigned lane) {
         if (mode == Mode::kNpc) { npc_range(lane); return; }
         const size_t begin = total * lane / lanes, end = total * (lane + 1) / lanes;
+        const AliceMesh* body = body_normals ? body_mesh : nullptr;
         for (size_t i = begin; i < std::min(end, body_count); ++i) {
             const SkelVertex& v = mesh->vertices[i];
             // Keep the two transforms separate: precombining matrices changes rounding.
             const Vec3 p = mat4_point(world, skin_vertex_position(v, palette));
             dst[i].x = p.x; dst[i].y = p.y; dst[i].z = p.z;
             dst[i].u = half_bits(v.u); dst[i].v = half_bits(v.v);
+            if (i >= body_normals) continue;
+            // Positions come from the tree's SkelMesh, the bind normals from the
+            // AliceMesh built out of it (same order, same bones, same weights).
+            float bx, by, bz, nx, ny, nz;
+            alice_bind_normal(*body, i, &bx, &by, &bz);
+            int sum = 0;
+            for (int k = 0; k < 4; ++k) sum += v.weight[k];
+            const float scale = sum == 255 || sum <= 0 ? 1.0f : 255.0f / float(sum);
+            alice_blend_normal(body->vertices[i], body_normal_palette, bx, by, bz, sum, scale, &nx,
+                               &ny, &nz);
+            alice_pack_normal(nx, ny, nz, &dst[i].nx, &dst[i].ny, &dst[i].nz);
         }
         size_t offset = body_count;
         for (OutfitState& outfit : *outfits) {
@@ -213,6 +231,8 @@ void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
     Impl& s = *impl_;
     s.mode = Impl::Mode::kAlice;
     s.mesh = mesh; s.world = world; s.dst = dst; s.outfits = outfits;
+    s.body_mesh = &body;
+    s.body_normals = std::min(body.vertices.size(), body.bind_normals.size() / 4);
     s.body_count = mesh && dst && pose.size() == mesh->bones.size() ?
         std::min(count, mesh->vertices.size()) : 0;
     if (s.body_count) {
@@ -226,6 +246,11 @@ void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
         s.palette.resize(pose.size());
         for (size_t i = 0; i < pose.size(); ++i)
             s.palette[i] = mat4_mul(mat4_from_xform(pose[i]), s.inverse_bind[i]);
+        if (s.body_normals) {
+            s.body_normal_palette.resize(s.palette.size());
+            for (size_t i = 0; i < s.palette.size(); ++i)
+                s.body_normal_palette[i] = mat4_mul(world, s.palette[i]);
+        }
     }
     if (s.outfit_body != &body) {
         s.outfit_inverse_bind.resize(body.bind_world.size());

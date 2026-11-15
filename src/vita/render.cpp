@@ -1634,12 +1634,9 @@ void Renderer::update_npc_light(size_t instance) {
     if (instance < npc_lights_ready_.size()) npc_lights_ready_[instance] = 1;
 }
 
-// The skin path writes positions and UVs only; the packed normal word stays as
-// allocated. Rather than reading a normal per bone (the original's adaptive
-// per-bone lighting), the renderer derives smooth world-space normals from the
-// skinned triangles themselves (npc_light.cpp, shared with the host preview).
-// One pass per mesh, not per frame: the children's steady clip keeps the buffer
-// shape, and Alice's follow her pose on a slower cadence.
+// The skin path writes each vertex's position, UVs and its packed bind normal
+// rotated by the same palette (alice_file.h, skin_workers.cpp), so the vertex
+// buffer is only ever written. Nothing here reads it back or walks triangles.
 void Renderer::set_fragment_tints(const float c[4], const float lm[4], const float direction[4], bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
@@ -1705,23 +1702,6 @@ void Renderer::draw_text(float x, float y, float scale, const char* text, float 
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                    ui_indices_, unsigned(quads) * 6);
         ++draw_calls_;
-    }
-}
-
-void Renderer::compute_world_normals(AliceDrawVertex* vertices, size_t vertex_count,
-                                     const uint16_t* indices,
-                                     const std::vector<AliceSection>& sections) {
-    if (!vertices || !indices || vertex_count < 3) return;
-    normal_scratch_.assign(vertex_count * 3, 0.0f);
-    character_world_normals(vertices, vertex_count, indices, sections, normal_scratch_.data());
-    for (size_t i = 0; i < vertex_count; ++i) {
-        const float* n = &normal_scratch_[i * 3];
-        if (n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f) continue;
-        AliceDrawVertex& v = vertices[i];
-        v.nx = pack_normal_byte(n[0]);
-        v.ny = pack_normal_byte(n[1]);
-        v.nz = pack_normal_byte(n[2]);
-        v.reserved = 0;
     }
 }
 
@@ -1918,17 +1898,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     // sections, drawn with the lit character program: her probe light comes
     // from the baked irradiance around her skinned bounds (docs/NPC.md).
     if (character_visible_ && character_vertex_base_ && character_index_base_) {
-        if (!probes_.empty()) {
-            update_character_light(character_vertices(), character_vertex_count_);
-            if (frame_index_ >= character_normal_frame_) {
-                compute_world_normals(character_vertices(), character_vertex_count_,
-                                      character_index_base_, character_sections_);
-                for (CharacterPart& part : character_parts_)
-                    compute_world_normals(part.vertices, part.vertex_count, part.indices,
-                                          part.sections);
-                character_normal_frame_ = frame_index_ + 8;
-            }
-        }
+        if (!probes_.empty()) update_character_light(character_vertices(), character_vertex_count_);
         // Bind both programs before reserving the per-draw default uniforms.
         sceGxmSetVertexProgram(context_, vertex_program_char_);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
@@ -2017,12 +1987,10 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                 continue;
             const NpcMesh& nm = npc_meshes_[size_t(npc_instance_mesh_[instance])];
             if (!nm.indices || !npc_instance_vertices_[instance]) continue;
-            // A placed actor does not move on this route: derive its normals and
-            // its probe light once, on the first frame it is drawn.
+            // A placed actor's probe light is sampled once, on the first frame
+            // it is drawn; its normals arrive with the skin (skin_workers).
             if (!probes_.empty() && instance < npc_lights_ready_.size() &&
                 !npc_lights_ready_[instance]) {
-                compute_world_normals(npc_instance_vertices_[instance], nm.vertex_count, nm.indices,
-                                      nm.sections);
                 update_npc_light(instance);
             }
             const CharacterLight& light =

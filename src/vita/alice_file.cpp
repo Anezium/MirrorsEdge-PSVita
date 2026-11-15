@@ -66,6 +66,80 @@ std::string cstring_at(const std::vector<uint8_t>& d, size_t offset, size_t end)
 
 }  // namespace
 
+void mesh_smooth_normals(const float* positions, size_t vertex_count, const uint16_t* indices,
+                         const std::vector<AliceSection>& sections, float* out) {
+    if (!positions || !indices || !out || vertex_count < 3) return;
+    for (size_t i = 0; i < vertex_count * 3; ++i) out[i] = 0.0f;
+    size_t triangles = 0;
+    for (const AliceSection& section : sections) {
+        for (uint32_t i = 0; i + 2 < section.index_count; i += 3) {
+            const size_t ia = indices[section.first_index + i];
+            const size_t ib = indices[section.first_index + i + 1];
+            const size_t ic = indices[section.first_index + i + 2];
+            if (ia >= vertex_count || ib >= vertex_count || ic >= vertex_count) continue;
+            const float* a = positions + ia * 3;
+            const float* b = positions + ib * 3;
+            const float* c = positions + ic * 3;
+            const float e1[3] = {b[0] - a[0], b[1] - a[1], b[2] - a[2]};
+            const float e2[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+            const float n[3] = {e1[1] * e2[2] - e1[2] * e2[1],
+                                e1[2] * e2[0] - e1[0] * e2[2],
+                                e1[0] * e2[1] - e1[1] * e2[0]};
+            const size_t at[3] = {ia, ib, ic};
+            for (size_t k = 0; k < 3; ++k)
+                for (int c2 = 0; c2 < 3; ++c2) out[at[k] * 3 + size_t(c2)] += n[c2];
+            ++triangles;
+        }
+    }
+    if (!triangles) return;
+    // A character is roughly convex, so its normals must point away from its
+    // centre; this also makes the winding order irrelevant.
+    double centre[3] = {0, 0, 0};
+    for (size_t i = 0; i < vertex_count; ++i)
+        for (int k = 0; k < 3; ++k) centre[k] += double(positions[i * 3 + size_t(k)]);
+    for (int k = 0; k < 3; ++k) centre[k] /= double(vertex_count);
+    double vote = 0.0;
+    for (size_t i = 0; i < vertex_count; ++i)
+        for (int k = 0; k < 3; ++k)
+            vote += (double(positions[i * 3 + size_t(k)]) - centre[k]) *
+                    double(out[i * 3 + size_t(k)]);
+    const float sign = vote < 0.0 ? -1.0f : 1.0f;
+    for (size_t i = 0; i < vertex_count * 3; ++i) out[i] *= sign;
+    for (size_t i = 0; i < vertex_count; ++i) {
+        float* n = out + i * 3;
+        const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        if (!(len > 1e-6f)) continue;
+        for (int k = 0; k < 3; ++k) n[k] /= len;
+    }
+}
+
+void alice_mesh_bind_normals(AliceMesh* mesh) {
+    if (!mesh) return;
+    const size_t count = mesh->vertices.size();
+    mesh->bind_normals.clear();
+    if (count < 3 || mesh->indices.empty()) return;
+    // Copied once at load: the vertex array is interleaved and the rule reads
+    // positions three floats at a time.
+    std::vector<float> positions(count * 3);
+    for (size_t i = 0; i < count; ++i) {
+        positions[i * 3 + 0] = mesh->vertices[i].pos.x;
+        positions[i * 3 + 1] = mesh->vertices[i].pos.y;
+        positions[i * 3 + 2] = mesh->vertices[i].pos.z;
+    }
+    std::vector<float> normals(count * 3, 0.0f);
+    mesh_smooth_normals(positions.data(), count, mesh->indices.data(), mesh->sections,
+                        normals.data());
+    mesh->bind_normals.assign(count * 4, 0);
+    for (size_t i = 0; i < count; ++i) {
+        const float* n = &normals[i * 3];
+        // A vertex no triangle reached keeps the stream's +Z fallback.
+        if (n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f) n = nullptr;
+        mesh->bind_normals[i * 4 + 0] = pack_normal_unorm8(n ? n[0] : 0.0f);
+        mesh->bind_normals[i * 4 + 1] = pack_normal_unorm8(n ? n[1] : 0.0f);
+        mesh->bind_normals[i * 4 + 2] = pack_normal_unorm8(n ? n[2] : 1.0f);
+    }
+}
+
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error) {
     *out = AliceMesh{};
     std::vector<uint8_t> d;
@@ -223,6 +297,7 @@ bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error
     }
     for (uint32_t i = 0; i < bone_count; ++i)
         out->bones[i].inv_bind = mat4_rigid_inverse(mat4_from_xform(out->bind_world[i]));
+    alice_mesh_bind_normals(out);
     out->file_bytes = size;
     out->ok = true;
     return true;
@@ -309,6 +384,7 @@ bool alice_mesh_from_skel(Linker& linker, const SkelMesh& mesh, AliceMesh* out,
     }
     out->bounds_min = lo;
     out->bounds_max = hi;
+    alice_mesh_bind_normals(out);
     out->file_bytes = 0;
     out->ok = true;
     return true;
@@ -467,17 +543,25 @@ void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette
 
 void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
                                AliceDrawVertex* out, size_t begin, size_t end) {
+    // A mesh that caches a bind normal for every vertex writes the normal word;
+    // one without (an unusual file) keeps leaving the bytes as allocated.
+    const uint8_t* normals = mesh.bind_normals.size() >= mesh.vertices.size() * 4
+                                 ? mesh.bind_normals.data()
+                                 : nullptr;
     for (size_t i = begin; i < end; ++i) {
         const AliceVertex& v = mesh.vertices[i];
         AliceDrawVertex& d = out[i];
         d.u = v.u;
         d.v = v.v;
+        float bx = 0.0f, by = 0.0f, bz = 0.0f;
+        if (normals) alice_bind_normal(mesh, i, &bx, &by, &bz);
         int total = 0;
         for (int k = 0; k < 4; ++k) total += v.weight[k];
         if (total <= 0) {
             d.x = v.pos.x;
             d.y = v.pos.y;
             d.z = v.pos.z;
+            if (normals) alice_pack_normal(bx, by, bz, &d.nx, &d.ny, &d.nz);
             continue;
         }
         const float scale = total == 255 ? 1.0f : 255.0f / float(total);
@@ -494,6 +578,11 @@ void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& p
         d.x = x;
         d.y = y;
         d.z = z;
+        if (normals) {
+            float nx, ny, nz;
+            alice_blend_normal(v, palette, bx, by, bz, total, scale, &nx, &ny, &nz);
+            alice_pack_normal(nx, ny, nz, &d.nx, &d.ny, &d.nz);
+        }
     }
 }
 

@@ -13,6 +13,7 @@
 // +X, so the actor-to-mesh yaw is the pawn yaw minus 90 degrees.
 #pragma once
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -71,9 +72,77 @@ struct AliceMesh {
     Vec3 bounds_max{0, 0, 0};
     int root_bone = -1;        // "Bip01", whose baked translation is root motion
     std::vector<BoneXform> bind_world;  // filled by load_alice_mesh
+    // Smooth bind-space normals, 4 bytes per vertex (nx, ny, nz, 0), packed the
+    // way the 24-byte draw stream stores them. Filled once when the mesh is
+    // built; the skin path rotates them by the weighted palette so the vertex
+    // buffer is only ever written, never read back.
+    std::vector<uint8_t> bind_normals;
     size_t file_bytes = 0;
     bool ok = false;
 };
+
+// Packs one normal component into the draw stream's 0..255 byte.
+inline uint8_t pack_normal_unorm8(float c) {
+    const float b = std::min(255.0f, std::max(0.0f, c * 127.5f + 127.5f));
+    return uint8_t(b + 0.5f);
+}
+
+// Area-weighted triangle normals for one vertex array, oriented away from the
+// mesh centre (winding order irrelevant). `out` is 3 floats per vertex. This is
+// the rule the character light was derived with, applied to whichever space the
+// positions are in.
+void mesh_smooth_normals(const float* positions, size_t vertex_count,
+                         const uint16_t* indices, const std::vector<AliceSection>& sections,
+                         float* out);
+
+// Computes mesh->bind_normals from the mesh's own bind-pose vertices. Both
+// loaders call it, so every character mesh arrives with its normals cached.
+void alice_mesh_bind_normals(AliceMesh* mesh);
+
+// Unpacks one vertex's cached bind normal into three components.
+inline void alice_bind_normal(const AliceMesh& mesh, size_t i, float* x, float* y, float* z) {
+    const uint8_t* b = mesh.bind_normals.data() + i * 4;
+    *x = float(b[0]) * (1.0f / 127.5f) - 1.0f;
+    *y = float(b[1]) * (1.0f / 127.5f) - 1.0f;
+    *z = float(b[2]) * (1.0f / 127.5f) - 1.0f;
+}
+
+// Stacked palette rotation of one bind normal: the same weights, the same 255
+// scale and the palette's basis vectors the position blend uses (a uniform
+// actor scale cancels in the normalize below).
+inline void alice_blend_normal(const AliceVertex& v, const std::vector<Mat4>& palette, float bx,
+                               float by, float bz, int total, float scale, float* nx, float* ny,
+                               float* nz) {
+    *nx = bx;
+    *ny = by;
+    *nz = bz;
+    if (total <= 0) return;
+    *nx = *ny = *nz = 0.0f;
+    for (int k = 0; k < 4; ++k) {
+        const int w = v.weight[k];
+        if (!w || v.bone[k] >= palette.size()) continue;
+        const Mat4& m = palette[v.bone[k]];
+        const float f = float(w) * scale / 255.0f;
+        *nx += (m.m[0] * bx + m.m[4] * by + m.m[8] * bz) * f;
+        *ny += (m.m[1] * bx + m.m[5] * by + m.m[9] * bz) * f;
+        *nz += (m.m[2] * bx + m.m[6] * by + m.m[10] * bz) * f;
+    }
+}
+
+// Normalizes one blended normal and writes the stream's three bytes.
+inline void alice_pack_normal(float nx, float ny, float nz, uint8_t* out_nx, uint8_t* out_ny,
+                              uint8_t* out_nz) {
+    const float len2 = nx * nx + ny * ny + nz * nz;
+    if (len2 > 1e-12f) {
+        const float inv = 1.0f / std::sqrt(len2);
+        nx *= inv;
+        ny *= inv;
+        nz *= inv;
+    }
+    *out_nx = pack_normal_unorm8(nx);
+    *out_ny = pack_normal_unorm8(ny);
+    *out_nz = pack_normal_unorm8(nz);
+}
 
 // Reads and validates one VSK1 file. On failure sets *error and returns false.
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error);
@@ -130,8 +199,8 @@ struct AliceDrawVertex {
 static_assert(sizeof(AliceDrawVertex) == 24, "Alice vertex matches the tex_v stride");
 
 // Skins every vertex with the palette (world-space matrices) into `out`, which
-// is resized to mesh.vertices.size(). Normals are written but the unlit level
-// shader does not read them.
+// is resized to mesh.vertices.size(). The packed normal bytes are the bind
+// normal rotated by the same weights, so the character light follows the pose.
 void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette,
                          std::vector<AliceDrawVertex>* out);
 

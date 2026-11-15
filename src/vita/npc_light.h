@@ -63,10 +63,11 @@ struct CharacterLight {
 CharacterLight character_light_from_grid(const LightProbeGrid& grid, const float center[3],
                                          const float extent[3]);
 
-// Smooth world-space normals for one skinned stream (positions already in world
-// space), 3 floats per vertex. Area-weighted triangle normals are oriented away
-// from the mesh centre, so the winding order does not matter. The skin path
-// carries no normals, so both renderers derive them here.
+// Smooth world-space normals for one already-skinned stream, 3 floats per
+// vertex. Area-weighted triangle normals are oriented away from the mesh
+// centre, so the winding order does not matter. The renderer no longer needs
+// this (the skin path carries the normals); it stays as the reference rule the
+// unit test compares the skinned normals against.
 void character_world_normals(const AliceDrawVertex* vertices, size_t vertex_count,
                              const uint16_t* indices, const std::vector<AliceSection>& sections,
                              float* out);

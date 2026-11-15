@@ -1011,12 +1011,19 @@ size_t append_npc_scene(Scene* scene, const std::string& dir, float forced_time,
         vita::alice_skin_palette(mesh, pose, world, &palette);
         std::vector<vita::AliceDrawVertex> skinned;
         vita::alice_skin_vertices(mesh, palette, &skinned);
-        // The skin path carries no normals (docs/NPC.md): derive world-space
-        // ones from the skinned triangles, then the same per-vertex probe light
-        // tex_char_v computes on the device.
+        // The skin path writes each vertex's packed world normal (bind normal
+        // rotated by the blended palette), so the preview light follows the
+        // animation exactly as the device's vertex program does.
         std::vector<float> normals(skinned.size() * 3, 0.0f);
-        vita::character_world_normals(skinned.data(), skinned.size(), mesh.indices.data(),
-                                      mesh.sections, normals.data());
+        for (size_t i = 0; i < skinned.size(); ++i) {
+            float n[3] = {float(skinned[i].nx) / 127.5f - 1.0f,
+                          float(skinned[i].ny) / 127.5f - 1.0f,
+                          float(skinned[i].nz) / 127.5f - 1.0f};
+            const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+            if (len > 1e-6f)
+                for (int k = 0; k < 3; ++k) n[k] /= len;
+            for (int k = 0; k < 3; ++k) normals[i * 3 + size_t(k)] = n[k];
+        }
         float center[3] = {0, 0, 0}, extent[3] = {0, 0, 0};
         for (size_t i = 0; i < skinned.size(); ++i) {
             const float p[3] = {skinned[i].x, skinned[i].y, skinned[i].z};

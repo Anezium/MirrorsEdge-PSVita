@@ -153,10 +153,6 @@ private:
     // light) and one fragment block (tint, transfer flag, alpha cutoff).
     void set_character_uniforms(const float m[16], const CharacterLight& light);
     void set_character_fragment(float tint, bool srgb, bool masked);
-    // Smooth world-space normals from the skinned positions, written into the
-    // packed normal bytes the character vertex program reads.
-    void compute_world_normals(AliceDrawVertex* vertices, size_t vertex_count,
-                               const uint16_t* indices, const std::vector<AliceSection>& sections);
     // Centre and extent of a skinned stream without touching every vertex.
     bool character_bounds(const AliceDrawVertex* vertices, size_t count, float center[3],
                           float extent[3]) const;
@@ -278,14 +274,12 @@ private:
     std::vector<uint8_t> npc_instance_visible_;
     size_t npc_vertex_bytes_ = 0;
     // Character lighting: the baked-irradiance probe grid, one light per NPC
-    // instance and one for Alice/the outfit, plus the normal scratch.
+    // instance and one for Alice/the outfit.
     LightProbeGrid probes_;
     CharacterLight character_light_;
     std::vector<CharacterLight> npc_lights_;
     std::vector<uint8_t> npc_lights_ready_;
-    std::vector<float> normal_scratch_;
     unsigned frame_index_ = 0;
-    unsigned character_normal_frame_ = 0;
     bool character_visible_ = false;
     bool waited_previous_frame_ = false;
 

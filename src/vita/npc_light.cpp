@@ -353,59 +353,18 @@ void character_world_normals(const AliceDrawVertex* vertices, size_t vertex_coun
                              const uint16_t* indices, const std::vector<AliceSection>& sections,
                              float* out) {
     if (!vertices || !indices || !out || vertex_count < 3) return;
-    for (size_t i = 0; i < vertex_count * 3; ++i) out[i] = 0.0f;
-    size_t triangles = 0;
-    for (const AliceSection& section : sections) {
-        for (uint32_t i = 0; i + 2 < section.index_count; i += 3) {
-            const size_t ia = indices[section.first_index + i];
-            const size_t ib = indices[section.first_index + i + 1];
-            const size_t ic = indices[section.first_index + i + 2];
-            if (ia >= vertex_count || ib >= vertex_count || ic >= vertex_count) continue;
-            const AliceDrawVertex& a = vertices[ia];
-            const AliceDrawVertex& b = vertices[ib];
-            const AliceDrawVertex& c = vertices[ic];
-            const float e1[3] = {b.x - a.x, b.y - a.y, b.z - a.z};
-            const float e2[3] = {c.x - a.x, c.y - a.y, c.z - a.z};
-            const float n[3] = {e1[1] * e2[2] - e1[2] * e2[1],
-                                e1[2] * e2[0] - e1[0] * e2[2],
-                                e1[0] * e2[1] - e1[1] * e2[0]};
-            const size_t at[3] = {ia, ib, ic};
-            for (size_t k = 0; k < 3; ++k)
-                for (int c2 = 0; c2 < 3; ++c2) out[at[k] * 3 + size_t(c2)] += n[c2];
-            ++triangles;
-        }
-    }
-    if (!triangles) return;
-    // A character is roughly convex, so its normals must point away from its
-    // centre; this also makes the winding order irrelevant.
-    double centre[3] = {0, 0, 0};
+    // The rule itself lives in alice_file.cpp, because the meshes cache their
+    // bind-space normals with it at load time.
+    std::vector<float> positions(vertex_count * 3);
     for (size_t i = 0; i < vertex_count; ++i) {
-        centre[0] += double(vertices[i].x);
-        centre[1] += double(vertices[i].y);
-        centre[2] += double(vertices[i].z);
+        positions[i * 3 + 0] = vertices[i].x;
+        positions[i * 3 + 1] = vertices[i].y;
+        positions[i * 3 + 2] = vertices[i].z;
     }
-    for (int k = 0; k < 3; ++k) centre[k] /= double(vertex_count);
-    double vote = 0.0;
-    for (size_t i = 0; i < vertex_count; ++i) {
-        const AliceDrawVertex& v = vertices[i];
-        vote += (double(v.x) - centre[0]) * double(out[i * 3]) +
-                (double(v.y) - centre[1]) * double(out[i * 3 + 1]) +
-                (double(v.z) - centre[2]) * double(out[i * 3 + 2]);
-    }
-    const float sign = vote < 0.0 ? -1.0f : 1.0f;
-    for (size_t i = 0; i < vertex_count * 3; ++i) out[i] *= sign;
-    for (size_t i = 0; i < vertex_count; ++i) {
-        float* n = out + i * 3;
-        const float len = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
-        if (!(len > 1e-6f)) continue;
-        for (int k = 0; k < 3; ++k) n[k] /= len;
-    }
+    mesh_smooth_normals(positions.data(), vertex_count, indices, sections, out);
 }
 
-uint8_t pack_normal_byte(float c) {
-    const float b = std::min(255.0f, std::max(0.0f, c * 127.5f + 127.5f));
-    return uint8_t(b + 0.5f);
-}
+uint8_t pack_normal_byte(float c) { return pack_normal_unorm8(c); }
 
 void character_vertex_light(const float* normals, size_t vertex_count,
                             const CharacterLight& light, float* out_rgb) {
