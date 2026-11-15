@@ -94,7 +94,7 @@ def make(args,template,driver):
     # Required external host checks must exist and have passed; never synthesize results.
     proof=Path(args.assets_root)
     checks={name:(proof/name).read_text() for name in ['unit.log','ctest.log','render-trace.log','console-scene-tests.log']}
-    ready=('0 failed' in checks['unit.log'] and '100% tests passed, 0 tests failed out of 7' in checks['ctest.log'] and 'FAIL' not in checks['render-trace.log'] and 'PASS actual draw_frame' in checks['render-trace.log'] and '\nOK\n' in checks['console-scene-tests.log'])
+    ready=('0 failed' in checks['unit.log'] and bool(re.search(r'100% tests passed(?:, 0 tests failed)? out of 7',checks['ctest.log'])) and 'FAIL' not in checks['render-trace.log'] and 'PASS actual draw_frame' in checks['render-trace.log'] and '\nOK\n' in checks['console-scene-tests.log'])
     total=sum(e['size'] for e in entries)
     (out/'READY.json').write_text(json.dumps(dict(ready=ready,session=str(path),candidate=info,verified=checked,upload_bytes=total,upload_seconds_at_3_8_MB_s=total/3800000,checks={name:digest(proof/name) for name in checks},unverified=['device timing, memory ledger and banding; coordinator slot required']),indent=2)+'\n')
     print('wrote',path,'ready='+str(ready));return path
