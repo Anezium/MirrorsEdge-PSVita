@@ -1,4 +1,6 @@
 #include "vita/alice_file.h"
+#include "vita/skin_neon.h"
+#include <atomic>
 
 #include <algorithm>
 #include <cmath>
@@ -115,6 +117,7 @@ void mesh_smooth_normals(const float* positions, size_t vertex_count, const uint
 
 void alice_mesh_bind_normals(AliceMesh* mesh) {
     if (!mesh) return;
+    alice_prepare_skin_stream(mesh);
     const size_t count = mesh->vertices.size();
     mesh->bind_normals.clear();
     if (count < 3 || mesh->indices.empty()) return;
@@ -570,9 +573,53 @@ void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette
     alice_skin_vertices_range(mesh, palette, normal_rot, out->data(), 0, mesh.vertices.size());
 }
 
+namespace { std::atomic<SkinImpl> selected_skin{SkinImpl::Scalar}; }
+void set_skin_impl(SkinImpl impl) { selected_skin.store(impl); }
+SkinImpl skin_impl() { return selected_skin.load(); }
+
+void alice_prepare_skin_stream(AliceMesh* mesh) {
+    mesh->skin_stream.resize(mesh->vertices.size());
+    for (size_t i=0;i<mesh->vertices.size();++i) {
+        const auto& v=mesh->vertices[i]; auto& p=mesh->skin_stream[i];
+        p.pos=v.pos; p.u=v.u; p.v=v.v;
+        p.total=v.weight[0]+v.weight[1]+v.weight[2]+v.weight[3];
+        for(int k=0;k<4;++k) {
+            p.bone[k]=v.bone[k]; p.weight[k]=v.weight[k];
+            p.factor[k]=p.total ? float(v.weight[k])*kWeights.scale[p.total]/255.0f : 0;
+        }
+    }
+}
+
+void alice_skin_neon_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
+                          const std::vector<float>& rot, AliceDrawVertex* out,
+                          size_t begin, size_t end, bool write_normals, const Mat4* world) {
+    const bool normals=write_normals && !rot.empty() && mesh.bind_normals.size()>=mesh.vertices.size()*4;
+    // Cached, contiguous blocks. Never read the GPU-visible stream, including
+    // on cadence-skipped frames. Only fully owned fields are written then.
+    AliceDrawVertex block[64];
+    for(size_t base=begin;base<end;base+=64) {
+        const size_t n=std::min(size_t(64),end-base);
+        for(size_t j=0;j<n;++j) {
+            const size_t i=base+j; const auto& v=mesh.skin_stream[i]; auto& d=block[j];
+            Vec3 p=skin_position_neon(v,palette);
+            if(world) { float q[4]; vst1q_f32(q,skin_transform4(*world,p)); p={q[0],q[1],q[2]}; }
+            d.x=p.x; d.y=p.y; d.z=p.z; d.u=v.u; d.v=v.v;
+            if(normals) skin_normal_neon(v,mesh.bind_normals.data()+i*4,rot.data(),rot.size()/9,&d);
+        }
+        // Leave reserved/secondary UV untouched, just like the scalar oracle.
+        for(size_t j=0;j<n;++j) {
+            std::memcpy(out+base+j,block+j,16);
+            if(normals) std::memcpy(&out[base+j].nx,&block[j].nx,3);
+        }
+    }
+}
+
 void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
                                const std::vector<float>& normal_rot, AliceDrawVertex* out,
                                size_t begin, size_t end, bool write_normals) {
+    if (skin_impl()==SkinImpl::Neon && mesh.skin_stream.size()==mesh.vertices.size()) {
+        alice_skin_neon_range(mesh,palette,normal_rot,out,begin,end,write_normals); return;
+    }
     // A mesh that caches a bind normal for every vertex writes the normal word;
     // one without (an unusual file) keeps leaving the bytes as allocated. An
     // empty byte palette, or write_normals false, leaves them alone too.

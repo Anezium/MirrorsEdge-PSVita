@@ -61,6 +61,18 @@ struct AliceMaterial {
     std::string name;
 };
 
+struct PackedSkinVertex {
+    Vec3 pos;
+    float factor[4];
+    uint16_t bone[4];
+    uint8_t weight[4];
+    uint16_t total, u, v;
+};
+enum class SkinImpl { Scalar, Neon };
+// Set once before starting render workers. No gameplay state depends on it.
+void set_skin_impl(SkinImpl impl);
+SkinImpl skin_impl();
+
 struct AliceMesh {
     std::vector<AliceBone> bones;
     std::vector<AliceVertex> vertices;
@@ -77,6 +89,7 @@ struct AliceMesh {
     // built; the skin path rotates them by the weighted palette so the vertex
     // buffer is only ever written, never read back.
     std::vector<uint8_t> bind_normals;
+    std::vector<PackedSkinVertex> skin_stream; // immutable, prepared at mesh load
     size_t file_bytes = 0;
     bool ok = false;
 };
@@ -98,6 +111,7 @@ void mesh_smooth_normals(const float* positions, size_t vertex_count,
 // Computes mesh->bind_normals from the mesh's own bind-pose vertices. Both
 // loaders call it, so every character mesh arrives with its normals cached.
 void alice_mesh_bind_normals(AliceMesh* mesh);
+void alice_prepare_skin_stream(AliceMesh* mesh);
 
 // Unpacks one vertex's cached bind normal into three components.
 inline void alice_bind_normal(const AliceMesh& mesh, size_t i, float* x, float* y, float* z) {
@@ -322,6 +336,10 @@ struct AliceDrawVertex {
     uint16_t u2 = 0, v2 = 0;
 };
 static_assert(sizeof(AliceDrawVertex) == 24, "Alice vertex matches the tex_v stride");
+void alice_skin_neon_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
+                          const std::vector<float>& normal_rot, AliceDrawVertex* out,
+                          size_t begin, size_t end, bool write_normals,
+                          const Mat4* post_world = nullptr);
 
 // Skins every vertex with the palette (world-space matrices) into `out`, which
 // is resized to mesh.vertices.size(). The packed normal bytes are the bind
