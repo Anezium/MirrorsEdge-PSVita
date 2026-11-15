@@ -1,12 +1,10 @@
 # CC — GPU regression controls and completion observations
-
 Private worktree `/tmp/amr-cc-20261115T1200`, branch `cc-gpu-20261115T1200`,
 base `36edd276e6c04a8477b06daca401a42da486f3d7`; implementation `32d5c76`.
 Host only; no main checkout edits, console/FTP/lock, Terminal windows, delegates,
 recursive deletes, or writes to shared converted data. No gameplay/core changes.
 Read BRIEF-RULES, startup/native/divergence docs, F/G, AU/BS/BU/BV/BY/CA,
 att6–att9 console reports and both att10 logs; reviewed att6→att10 render diffs.
-
 ## Ranked hypotheses (causes remain unproved without hardware arms)
 1. Presentation pacing/serialization: DisplayQueueFinish precedes Finish; callback
    SetFrameBuf(NEXTFRAME) then WaitVblankStart can dominate the old combined wait.
@@ -38,7 +36,6 @@ att6–att9 console reports and both att10 logs; reviewed att6→att10 render di
    below scale1; default remains one scene. Extra UI allocation is static/tiny.
    BT startup changes do not add render work. Pixel count alone is insufficient:
    scale .85 saves ~3ms despite 28% fewer scene pixels; vblank can quantize this.
-
 ## Implementation and timing limits
 run.cfg ablations default OFF: `char_light 0`, `grade 0`, `npc_draw 0`,
 `alice_draw 0` (includes outfit), `skin_normals 0`; extra `wait_before_skin 1`.
@@ -55,7 +52,6 @@ no scene split/flush is added. Samples include submission and observer schedulin
 values, not hardware timestamps. Exact GPU start/end execution time is NOT provided.
 No CPU latency is relabelled as GPU duration. Observer failure logs unavailable,
 with latency -1; split wait statistics still report. Hardware validation remains open.
-
 ## Proof and deploy
 363 units /0 failures (includes %z guard); CTest7/7 with AU absolute paths plus
 AMR_ALICE_DIR=vita-skel. Render trace passes default and all8 light/Alice/NPC gates;
