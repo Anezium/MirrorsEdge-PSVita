@@ -22,6 +22,7 @@ struct SceneAppOptions {
     float render_scale = 1.f, display_gamma = 2.2f;
     bool hsr_opaque = true; // default since the DL console A/B (00:40, 2026-11-16); `hsr_opaque 0` opts out
     bool gpu_deferred = false;
+    std::string lightmap_format = "rgb9e5";
     std::string grade_mode = "fragment";
     bool qualification = false;
     bool vsync = true;

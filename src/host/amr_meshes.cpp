@@ -66,6 +66,8 @@ struct Options {
     bool bake_irradiance = false;
     int irradiance_samples = 2;
     int irradiance_divisor = 1;
+    std::string lightmap_format = "rgb9e5";
+    std::string preview_textures, preview_lightmap_encoding;
     std::string irradiance_textures;
     bool lighting_reference = false; // integrated BN, before cost optimization
     bool lighting_reference_batch = false; // isolate batching error
@@ -1144,11 +1146,12 @@ struct Image {
     int w = 0;
     int h = 0;
     bool srgb = false;
+    int lightmap_encoding = 0; // diagnostic DXT1 range32 / DXT5 RGBM32
     std::vector<uint8_t> rgba;
     std::vector<float> hdr;
 };
 
-bool load_image(const std::string& tex_dir, const std::string& name, Image* out) {
+bool load_image(const std::string& tex_dir, const std::string& name, Image* out, const std::string& encoding = "") {
     TextureData tex;
     std::string err;
     if (!read_vita_texture(tex_dir + "/" + name + ".vtex", &tex, &err))
@@ -1157,6 +1160,10 @@ bool load_image(const std::string& tex_dir, const std::string& name, Image* out)
     std::vector<uint8_t> rgba;
     if (!decode_texture_mip(tex.mips[0], tex.format, &rgba, &err)) return false;
     if((tex.format==TextureFormat::RGBA16F || tex.format==TextureFormat::RGB9E5) && !decode_texture_mip_float(tex.mips[0],tex.format,&out->hdr,&err))return false;
+    if(name.find("_Irradiance_")!=std::string::npos) {
+        if(encoding=="dxt1_range32" && tex.format==TextureFormat::DXT1)out->lightmap_encoding=1;
+        if(encoding=="dxt5_rgbm32" && tex.format==TextureFormat::DXT5)out->lightmap_encoding=2;
+    }
     out->srgb = tex.srgb;
     out->w = tex.mips[0].width;
     out->h = tex.mips[0].height;
@@ -1165,8 +1172,8 @@ bool load_image(const std::string& tex_dir, const std::string& name, Image* out)
 }
 
 bool load_image_dirs(const std::string& tex_dir, const std::string& npc_dir,
-                     const std::string& name, Image* out) {
-    if (load_image(tex_dir, name, out)) return true;
+                     const std::string& name, Image* out, const std::string& encoding = "") {
+    if (load_image(tex_dir, name, out, encoding)) return true;
     if (!npc_dir.empty() && load_image(npc_dir + "/textures", name, out)) return true;
     return false;
 }
@@ -1220,6 +1227,10 @@ void sample_image(const std::vector<Image>& images, int texture, float u, float 
         out[k] = linear ? (1-fy)*((1-fx)*texel(ix,iy,k)+fx*texel(ix+1,iy,k)) +
                                   fy*((1-fx)*texel(ix,iy+1,k)+fx*texel(ix+1,iy+1,k))
                         : texel(int(x),int(y),k);
+    // Decode AFTER filtering, as the proposed fragment does. RGBM decoding
+    // does not commute with bilinear filtering of encoded RGB and alpha.
+    if(img.lightmap_encoding)for(int k=0;k<3;++k)
+        out[k]*=32.f*(img.lightmap_encoding==2 ? out[3] : 1.f);
 }
 
 // Measurement model for the fp16 Horner grade. Each scalar operation is
@@ -1551,6 +1562,17 @@ int main(int argc, char** argv) {
         else if (a == "--width") opt.width = std::stoi(next());
         else if (a == "--height") opt.height = std::stoi(next());
         else if (a == "--no-obj") opt.obj = false;
+        else if (a == "--lightmap-format") {
+            opt.lightmap_format=next();
+            if(opt.lightmap_format!="rgb9e5" && opt.lightmap_format!="rgb9e5_mip")
+                throw std::runtime_error("lightmap format must be rgb9e5 or rgb9e5_mip");
+        }
+        else if (a == "--preview-textures") opt.preview_textures=next();
+        else if (a == "--preview-lightmap-encoding") {
+            opt.preview_lightmap_encoding=next();
+            if(opt.preview_lightmap_encoding!="dxt1_range32" && opt.preview_lightmap_encoding!="dxt5_rgbm32")
+                throw std::runtime_error("unknown preview lightmap encoding");
+        }
         else if (a == "--bake-irradiance") opt.bake_irradiance = true;
         else if (a == "--irradiance-divisor") opt.irradiance_divisor = std::stoi(next());
         else if (a == "--irradiance-samples") opt.irradiance_samples = std::stoi(next());
@@ -2075,7 +2097,7 @@ int main(int argc, char** argv) {
         std::vector<IrradianceChart> active;std::vector<size_t> indices;
         for(size_t i=0;i<charts.size();++i)if(used[i]){active.push_back(charts[i]);indices.push_back(i);}
         IrradianceBake baked;std::string why;
-        if(!bake_irradiance(active,opt.textures,opt.scene_name,opt.irradiance_samples,&baked,&why,opt.irradiance_divisor)) {
+        if(!bake_irradiance(active,opt.textures,opt.scene_name,opt.irradiance_samples,&baked,&why,opt.irradiance_divisor,opt.lightmap_format=="rgb9e5_mip")) {
             std::fprintf(stderr,"irradiance bake: %s\n",why.c_str());return 1;
         }
         std::filesystem::create_directories(opt.irradiance_textures);
@@ -2283,7 +2305,7 @@ int main(int argc, char** argv) {
         std::vector<Image> camera_images(scene.textures.size());
         int camera_loaded = 0;
         for (size_t t = 0; t < scene.textures.size(); ++t)
-            if (load_image_dirs(opt.textures, opt.npc_dir, scene.textures[t], &camera_images[t]))
+            if (load_image_dirs(opt.preview_textures.empty()?opt.textures:opt.preview_textures, opt.npc_dir, scene.textures[t], &camera_images[t], opt.preview_lightmap_encoding))
                 ++camera_loaded;
         if (opt.camera) {
             const float yaw = opt.cam_yaw * 3.14159265358979f / 180.0f;

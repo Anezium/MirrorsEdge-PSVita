@@ -21,9 +21,10 @@ std::array<float,4> sample(const FloatImage& im,float x,float y) {
 int power2(int x){int n=1;while(n<x)n*=2;return n;}
 }
 bool bake_irradiance(const std::vector<IrradianceChart>& charts,const std::string& dir,
-                     const std::string& name,int factor,IrradianceBake* out,std::string* error,int divisor) {
+                     const std::string& name,int factor,IrradianceBake* out,std::string* error,int divisor,bool mip_safe) {
     auto fail=[&](const std::string& why){if(error)*error=why;return false;};
     if(!out || (divisor!=1 && divisor!=2 && divisor!=4) || (factor!=1 && factor!=2 && factor!=4))return fail("bake factor must be 1, 2 or 4");
+    const int gutter = mip_safe ? 8 : 1;
     IrradianceBake result;result.placements.resize(charts.size());
     std::map<std::string,FloatImage> images;
     auto load=[&](const std::string& name)->bool {
@@ -55,7 +56,10 @@ bool bake_irradiance(const std::vector<IrradianceChart>& charts,const std::strin
         r.cols=right-r.left+1;r.rows=bottom-r.top+1;
         if(r.cols<1||r.rows<1||r.cols>4096||r.rows>4096)return fail("unbounded lightmap chart footprint");
         r.factor=float(factor)/divisor;
-        r.w=int(std::ceil((r.cols-1)*r.factor))+3;r.h=int(std::ceil((r.rows-1)*r.factor))+3;rects[i]=r;
+        r.w=int(std::ceil((r.cols-1)*r.factor))+1+2*gutter;
+        r.h=int(std::ceil((r.rows-1)*r.factor))+1+2*gutter;
+        if(mip_safe){r.w=(r.w+7)&~7;r.h=(r.h+7)&~7;}
+        rects[i]=r;
         for(int y=r.top;y<=bottom;++y)for(int x=r.left;x<=right;++x) {
             const int xx=(x%im.w+im.w)%im.w,yy=(y%im.h+im.h)%im.h;
             auto key=std::make_pair(c.color_texture,size_t(yy)*im.w+xx);
@@ -99,12 +103,12 @@ bool bake_irradiance(const std::vector<IrradianceChart>& charts,const std::strin
         auto& tex=result.pages[size_t(r.page)];auto& mip=tex.mips[0];
         auto& map=result.placements[i];map.page=r.page;
         map.scale[0]=float(r.factor*color.w)/mip.width;map.scale[1]=float(r.factor*color.h)/mip.height;
-        map.bias[0]=(r.x+1.5f-r.factor*(r.left+.5f))/mip.width;
-        map.bias[1]=(r.y+1.5f-r.factor*(r.top+.5f))/mip.height;
+        map.bias[0]=(r.x+gutter+.5f-r.factor*(r.left+.5f))/mip.width;
+        map.bias[1]=(r.y+gutter+.5f-r.factor*(r.top+.5f))/mip.height;
         for(int y=0;y<r.h;++y)for(int x=0;x<r.w;++x) {
             // One private duplicated gutter. Never bleed another chart's scale.
-            const float sx=r.left+std::clamp(float(x-1)/r.factor,0.0f,float(r.cols-1));
-            const float sy=r.top+std::clamp(float(y-1)/r.factor,0.0f,float(r.rows-1));
+            const float sx=r.left+std::clamp(float(x-gutter)/r.factor,0.0f,float(r.cols-1));
+            const float sy=r.top+std::clamp(float(y-gutter)/r.factor,0.0f,float(r.rows-1));
             const auto a=sample(color,sx,sy);
             float intensity=1;
             if(!c.direction_texture.empty()) {
@@ -122,6 +126,25 @@ bool bake_irradiance(const std::vector<IrradianceChart>& charts,const std::strin
             const size_t at=(size_t(r.y+y)*mip.width+r.x+x)*4;
             for(int k=0;k<4;++k)mip.data[at+k]=uint8_t(packed>>(k*8));
         }
+    }
+    // Only levels 0..2: aligned 8-texel gutters retain two full texels at
+    // the coarsest stored level. Never let a whole-atlas tail merge charts.
+    if(mip_safe) for(auto& tex:result.pages) for(int level=1;level<=2;++level) {
+        const auto& src=tex.mips.back();TextureMip dst;
+        dst.width=src.width/2;dst.height=src.height/2;
+        dst.data.resize(size_t(dst.width)*dst.height*4);
+        for(int y=0;y<dst.height;++y)for(int x=0;x<dst.width;++x){
+            float rgb[3]={};
+            for(int dy=0;dy<2;++dy)for(int dx=0;dx<2;++dx){
+                const size_t at=(size_t(2*y+dy)*src.width+2*x+dx)*4;
+                uint32_t word=0;for(int k=0;k<4;++k)word|=uint32_t(src.data[at+k])<<(8*k);
+                float v[3];decode_rgb9e5(word,v);for(int k=0;k<3;++k)rgb[k]+=v[k]*.25f;
+            }
+            const uint32_t word=encode_rgb9e5(rgb[0],rgb[1],rgb[2]);
+            const size_t at=(size_t(y)*dst.width+x)*4;
+            for(int k=0;k<4;++k)dst.data[at+k]=uint8_t(word>>(8*k));
+        }
+        result.output_bytes+=dst.data.size();tex.mips.push_back(std::move(dst));
     }
     *out=std::move(result);return true;
 }

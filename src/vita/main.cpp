@@ -248,6 +248,12 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             else log_line("run config invalid display_gamma %s; retaining default", v.c_str());
             continue;
         }
+        if (key == "lightmap_format") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if(v=="rgb9e5" || v=="rgb9e5_mip") bisect->lightmap_format=v;
+            else log_line("run config invalid lightmap_format %s; retaining current value",v.c_str());
+            continue;
+        }
         if (key == "grade_mode") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (v == "fragment" || v == "fragment_lean" || v == "post" || v == "off")
@@ -832,6 +838,7 @@ int main() {
         scene_opt.display_buffers = run_bisect.display_buffers;
         scene_opt.presentation = run_bisect.presentation;
         scene_opt.hsr_opaque = run_bisect.hsr_opaque;
+        scene_opt.lightmap_format = run_bisect.lightmap_format;
         scene_opt.autoexit = file_present(kAutoExitPath);
         log_line("scene mode: scene %s, textures %s, shaders %s, autoexit %s",
                  scene_opt.scene_path.c_str(), scene_opt.texture_dir.c_str(),

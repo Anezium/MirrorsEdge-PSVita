@@ -213,6 +213,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     renderer.set_scene_audit(options.render_audit, options.scene_cull, options.scene_cull_flip);
     log_line(log, "render: render_audit %s scene_cull %d scene_cull_flip %d", options.render_audit.c_str(), int(options.scene_cull), int(options.scene_cull_flip));
     renderer.set_hsr_opaque(options.hsr_opaque);
+    renderer.set_lightmap_format(options.lightmap_format);
     renderer.set_grade_mode(options.grade ? options.grade_mode : "off");
     renderer.set_display_gamma(options.display_gamma);
     log_line(log, "render: display_gamma %.6f (post only)", double(options.display_gamma));

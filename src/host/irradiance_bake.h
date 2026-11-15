@@ -26,5 +26,5 @@ struct IrradianceBake {
 };
 bool bake_irradiance(const std::vector<IrradianceChart>& charts,
                      const std::string& texture_dir, const std::string& name,
-                     int samples_per_source_texel, IrradianceBake* out, std::string* error, int divisor = 1);
+                     int samples_per_source_texel, IrradianceBake* out, std::string* error, int divisor = 1, bool mip_safe = false);
 }

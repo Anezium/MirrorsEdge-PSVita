@@ -582,3 +582,33 @@ TEST(scene_bsp_lightmap_uv_uses_element_coordinate_scale_bias) {
     CHECK_NEAR(slot.verts[1].v2,0.5f*0.5f+0.375f,1e-6);
     CHECK_NEAR(slot.verts[2].u2,0.25f*0.359375f,1e-6);
     CHECK_NEAR(slot.verts[2].v2,0.75f*0.5f+0.375f,1e-6);}
+
+TEST(irradiance_mip_gutters_keep_conflicting_charts_separate) {
+    char path[]="/tmp/amr-dn-mip-XXXXXX";const char* dir=mkdtemp(path);CHECK(dir);if(!dir)return;
+    std::string error;auto c=bake_fixture_texture("c",false,false);
+    CHECK(write_vita_texture(c,std::string(dir)+"/c.vtex",&error));
+    IrradianceChart a;a.color_texture="c";
+    for(int k=0;k<2;++k){a.min_uv[k]=.125f;a.max_uv[k]=.875f;}
+    auto b=a;for(int k=0;k<3;++k)b.color_scale[k]=8;
+    IrradianceBake out;CHECK(bake_irradiance({a,b},dir,"mip",1,&out,&error,4,true));
+    CHECK_EQ(out.pages.size(),1u);CHECK_EQ(out.pages[0].mips.size(),3u);
+    size_t bytes=0;for(const auto& m:out.pages[0].mips)bytes+=m.data.size();CHECK_EQ(out.output_bytes,bytes);
+    for(int level=0;level<3;++level){
+        const auto& tex=out.pages[0];const auto& m=tex.mips[size_t(level)];
+        Image im;im.w=m.width;im.h=m.height;im.rgba.resize(size_t(im.w)*im.h*4);
+        CHECK(decode_texture_mip_float(m,tex.format,&im.hdr,&error));
+        for(size_t chart=0;chart<2;++chart)for(float uv:{.125f,.5f,.875f}){
+            const auto& p=out.placements[chart];float v[4];
+            sample_image({im},0,uv*p.scale[0]+p.bias[0],uv*p.scale[1]+p.bias[1],v,true);
+            CHECK_NEAR(v[0],chart?4.f:.5f,1e-6);
+        }
+    }
+}
+
+TEST(rgbm_preview_decodes_after_bilinear_filtering) {
+    Image im;im.w=2;im.h=1;im.lightmap_encoding=2;
+    im.rgba={255,0,0,64, 0,0,255,255};float v[4];
+    sample_image({im},0,.5f,.5f,v,true);
+    CHECK_NEAR(v[0],.5f*(64.f+255.f)/510.f*32.f,1e-5);
+    CHECK_NEAR(v[2],v[0],1e-5);CHECK_NEAR(v[1],0,0);
+}

@@ -1092,7 +1092,7 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
     std::vector<VitaTextureChain> headers;
     std::vector<uint8_t> chain_upload;
     size_t total = 0;
-    size_t missing = 0;
+    size_t missing = 0, lightmap_bytes = 0;
     for (const std::string& name : scene.textures) {
         bool seen = false;
         for (const std::string& n : names) {
@@ -1115,14 +1115,23 @@ bool Renderer::build_textures(const SceneData& scene, const std::string& texture
             chain_upload.push_back(0);
             continue;
         }
-        // A single stored level is the base level either way, and the chart
-        // atlases never filter across levels (their gutters are per chart).
-        const bool chain = vita_texture_scene_chain(h, scene_mips_);
+        // Old chart atlases keep their single level. Only explicitly opted-in
+        // mip-safe atlases may upload the bounded chart-isolated chain.
+        const bool mip_atlas = h.format == uint8_t(TextureFormat::RGB9E5) && h.levels.size()>1;
+        if(mip_atlas && lightmap_format_!="rgb9e5_mip") {
+            error_="mip atlas requires lightmap_format rgb9e5_mip";return false;
+        }
+        if(h.format == uint8_t(TextureFormat::RGB9E5)) lightmap_bytes += h.chain_bytes;
+        if(lightmap_format_=="rgb9e5_mip" && lightmap_bytes>30000000) {
+            error_="mip lightmaps exceed 30 MB budget";return false;
+        }
+        const bool chain = mip_atlas || vita_texture_scene_chain(h, scene_mips_);
         names.push_back(name);
-        total += vita_texture_scene_arena_bytes(h, scene_mips_);
+        total += chain ? h.chain_bytes : vita_texture_scene_arena_bytes(h, false);
         headers.push_back(std::move(h));
         chain_upload.push_back(chain ? 1 : 0);
     }
+    if(log) {char line[160];std::snprintf(line,sizeof line,"render: lightmap_format %s lightmaps %llu B",lightmap_format_.c_str(),static_cast<unsigned long long>(lightmap_bytes));log(line);}
     if (!alloc_block(&texture_mem_, total + 16, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_tex", log))
         return false;
