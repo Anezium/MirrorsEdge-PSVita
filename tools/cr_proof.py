@@ -25,22 +25,28 @@ with (p/'original-frames.csv').open('w') as f:
  for n,d in original.items():
   c=cams.get(n,cams.get(n-1,dict(rot=(0,0,0),fov=0)));w.writerow([n,*d['loc'],d['yaw'],*d['control'],d['flags'],*d['v'],*c['rot'],c['fov']])
 actions=[json.loads(l) for l in (p/'injected-actions.jsonl').read_text().splitlines()]
-keyboard={}
+keyboard={};keyboard_cams={}
 kb=(p/'original-keyboard.bin').read_bytes()
 for i in range(0,len(kb)//12320*12320,12320):
  h=struct.unpack_from('<IIII',kb,i)
  if h[1]==0:
-  d=kb[i+16:i+12304];keyboard[h[0]]=dict(loc=struct.unpack_from('>fff',d,100),yaw=struct.unpack_from('>i',d,116)[0],v=struct.unpack_from('>fff',d,0x188))
+  d=kb[i+16:i+12304];keyboard[h[0]]=dict(loc=struct.unpack_from('>fff',d,100),yaw=struct.unpack_from('>i',d,116)[0],control=struct.unpack_from('>iii',kb,i+12304),flags=struct.unpack_from('>I',d,0x658)[0],v=struct.unpack_from('>fff',d,0x188))
+ if h[1]==3:
+  d=kb[i+16:i+12304];keyboard_cams[h[0]]=dict(rot=struct.unpack_from('>iii',d,0x378),fov=struct.unpack_from('>f',d,0x384)[0])
+with (p/'original-keyboard-frames.csv').open('w') as f:
+ w=csv.writer(f);w.writerow(['swap','x','y','z','pawn_yaw','control_pitch','control_yaw','control_roll','flags_658','velocity_x','velocity_y','velocity_z','camera_pitch','camera_yaw','camera_roll','fov'])
+ for n,d in keyboard.items():
+  c=keyboard_cams.get(n,keyboard_cams.get(n-1,dict(rot=(0,0,0),fov=0)));w.writerow([n,*d['loc'],d['yaw'],*d['control'],d['flags'],*d['v'],*c['rot'],c['fov']])
 for angle in [90,135,180]:
  if angle==180:
-  source=keyboard;a=dict(first=4541,last=4590)
+  source=keyboard;camera_source=keyboard_cams;a=dict(first=4541,last=4590)
  else:
-  source=original;a=next(a for a in actions if a['label']==f'turn{angle}')
+  source=original;camera_source=cams;a=next(a for a in actions if a['label']==f'turn{angle}')
  rr=[(n,source[n]) for n in sorted(source) if a['first']<=n<=a['last']+1]
  base=rr[0][1]['yaw'];first=next((n for n,d in rr if abs(((d['yaw']-base+32768)%65536)-32768)>100),rr[0][0]);data=[]
  for n,d in rr:
   yaw=((d['yaw']-base+32768)%65536)-32768
-  cam=cams.get(n,cams.get(n-1,dict(rot=(0,-32768,0))))['rot'][1]
+  cam=camera_source.get(n,camera_source.get(n-1,dict(rot=(0,-32768,0))))['rot'][1]
   cy=((cam+32768+32768)%65536)-32768
   data.append([(n-first)/30,yaw*360/65536,cy*360/65536,math.hypot(*d['v'][:2])])
  traces[f'{angle}-original']=data
