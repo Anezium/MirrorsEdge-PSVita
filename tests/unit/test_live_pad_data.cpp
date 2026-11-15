@@ -235,6 +235,10 @@ int instant_turn_proof(int lx, int ly, int yaw) {
         f.player->apply_pad(p); return true;
     };
     opt.frames.end = [&](const ScenarioFrame& f, double) {
+        if (f.frame == 1) {
+            CHECK_NEAR(f.world->get_float(f.game->pawn, "MaxRunningSpeed"), 400.f, 1e-5f);
+            CHECK_NEAR(f.world->get_float(f.game->pawn, "MaxWalkingSpeed"), 150.f, 1e-5f);
+        }
         if (f.frame < 60) return true;
         const int actual = f.world->get_rot(f.game->pawn, "Rotation").yaw;
         int delta = (actual - yaw) & 65535; if (delta > 32767) delta -= 65536;
