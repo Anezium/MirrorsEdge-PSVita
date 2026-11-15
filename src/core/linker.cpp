@@ -82,12 +82,34 @@ PropKind prop_kind_from_class(const std::string& c) {
 }
 
 std::string Object::path() const {
-    std::string out = names().str(name);
-    int guard = 0;
-    for (const Object* o = outer; o && guard < 64; o = o->outer, ++guard)
-        out = names().str(o->name) + "." + out;
+    // Collect the outer chain first and append once: the old form rebuilt the
+    // whole string for every level ("A.B.C" cost three allocations per path).
+    const Object* chain[64];
+    int depth = 0;
+    for (const Object* o = this; o && depth < 64; o = o->outer) chain[depth++] = o;
+    std::string out;
+    for (int i = depth - 1; i >= 0; --i) {
+        if (!out.empty()) out.push_back('.');
+        out += names().str(chain[i]->name);
+    }
     return out;
 }
+
+namespace {
+// The lower-case "Package.Outer.Name" key PathIndex stores, written into a
+// reused buffer: register_paths() builds one per export of the game.
+void lowered_path(const Object* o, std::string* out) {
+    const Object* chain[64];
+    int depth = 0;
+    for (const Object* c = o; c && depth < 64; c = c->outer) chain[depth++] = c;
+    out->clear();
+    for (int i = depth - 1; i >= 0; --i) {
+        if (!out->empty()) out->push_back('.');
+        const std::string part = names().str(chain[i]->name);
+        for (char c : part) out->push_back(c >= 'A' && c <= 'Z' ? char(c - 'A' + 'a') : c);
+    }
+}
+}  // namespace
 
 bool Object::is_a(const Class* c) const {
     for (const Class* k = cls; k; k = k->super_class())
@@ -363,8 +385,12 @@ void Linker::create_intrinsics() {
 
 void Linker::register_paths() {
     for (auto& kv : package_objects_) by_path_.add(kv.first, kv.second);
+    std::string key;
     for (auto& L : links_)
-        for (Object* o : L.exports) by_path_.add(NameTable::lower(o->path()), o);
+        for (Object* o : L.exports) {
+            lowered_path(o, &key);
+            by_path_.add(key, o);
+        }
 }
 
 static const char* kind_class_name(const Object* o) {
