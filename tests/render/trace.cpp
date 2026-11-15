@@ -23,6 +23,8 @@ const SceGxmTexture *samplers[3], *diffuse, *lightmap, *directional, *white;
 unsigned expected_phase;
 float alpha_cutoff;
 float lm_uniform[4], dir_uniform[4];
+float char_ambient[4], char_dir[4], char_tint[4], char_transfer[4];
+float char_alpha;
 const void* scale_stream_seen=nullptr;
 }
 extern "C" {
@@ -33,20 +35,46 @@ int sceGxmReserveFragmentDefaultUniformBuffer(SceGxmContext*,void** b) { *b=toke
 int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsigned n,const float* data) {
     const uintptr_t id=reinterpret_cast<uintptr_t>(p);
     if(b==token<void>(1)) {
-        check(vertex_reserved && id==(vp==token<SceGxmVertexProgram>(10)?30:31));
-        check(n==16); std::memcpy(matrix,data,sizeof matrix);
+        check(vertex_reserved);
+        if (vp==token<SceGxmVertexProgram>(12)) {
+            check(id==40 || id==41 || id==42);
+            if (id==40) { check(n==16); std::memcpy(matrix,data,sizeof matrix); }
+            else if (id==41) std::memcpy(char_ambient,data,sizeof char_ambient);
+            else std::memcpy(char_dir,data,sizeof char_dir);
+        } else {
+            check(id==(vp==token<SceGxmVertexProgram>(10)?30:31));
+            check(n==16); std::memcpy(matrix,data,sizeof matrix);
+        }
     } else {
         check(fragment_reserved);
         const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
-        check(lit ? (id==33 || id==34 || id==37 || id==36) : (id==32 || id==35));
-        if(id==35 || id==36) alpha_cutoff=*data;
-        if(id==34) std::memcpy(lm_uniform,data,sizeof lm_uniform);
-        if(id==37) std::memcpy(dir_uniform,data,sizeof dir_uniform);
+        const bool chr=fp==token<SceGxmFragmentProgram>(24) || fp==token<SceGxmFragmentProgram>(25);
+        if (chr) {
+            check(id==43 || id==44 || id==45);
+            if (id==43) std::memcpy(char_tint,data,sizeof char_tint);
+            else if (id==44) std::memcpy(char_transfer,data,sizeof char_transfer);
+            else char_alpha=*data;
+        } else {
+            check(lit ? (id==33 || id==34 || id==37 || id==36) : (id==32 || id==35));
+            if(id==35 || id==36) alpha_cutoff=*data;
+            if(id==34) std::memcpy(lm_uniform,data,sizeof lm_uniform);
+            if(id==37) std::memcpy(dir_uniform,data,sizeof dir_uniform);
+        }
     }
     return 0;
 }
 int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,unsigned) {
     check(vertex_reserved && fragment_reserved);
+    const bool chr=fp==token<SceGxmFragmentProgram>(24) || fp==token<SceGxmFragmentProgram>(25);
+    if (chr) {
+        // Character draws: the probe-light program pair, one sampler, no
+        // lightmap, and the ambient/direction uniforms written before the draw.
+        check(vp==token<SceGxmVertexProgram>(12));
+        check(samplers[0]==diffuse || samplers[0]==white);
+        check(char_ambient[0]>=0.0f && char_dir[3]>=0.0f && char_dir[3]<=0.55f+1e-6f);
+        check(char_tint[0]>0.0f);
+        ++draws; ++unlit_draws; return 0;
+    }
     const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
     check(vp==token<SceGxmVertexProgram>(lit?11:10));
     if (lit) {
@@ -94,10 +122,16 @@ int main() {
     r.vertex_program_=token<SceGxmVertexProgram>(10); r.vertex_program_lit_=token<SceGxmVertexProgram>(11);
     r.fragment_opaque_=token<SceGxmFragmentProgram>(20); r.fragment_lit_opaque_=token<SceGxmFragmentProgram>(21);
     r.fragment_blend_=token<SceGxmFragmentProgram>(22); r.fragment_lit_blend_=token<SceGxmFragmentProgram>(23);
+    r.vertex_program_char_=token<SceGxmVertexProgram>(12);
+    r.fragment_char_opaque_=token<SceGxmFragmentProgram>(24);
+    r.fragment_char_blend_=token<SceGxmFragmentProgram>(25);
     r.wvp_param_=token<SceGxmProgramParameter>(30); r.lit_wvp_param_=token<SceGxmProgramParameter>(31);
     r.tint_param_=token<SceGxmProgramParameter>(32); r.lit_tint_param_=token<SceGxmProgramParameter>(33); r.lm_tint_param_=token<SceGxmProgramParameter>(34);
     r.dir_tint_param_=token<SceGxmProgramParameter>(37);
     r.alpha_param_=token<SceGxmProgramParameter>(35); r.lit_alpha_param_=token<SceGxmProgramParameter>(36);
+    r.char_wvp_param_=token<SceGxmProgramParameter>(40); r.char_ambient_param_=token<SceGxmProgramParameter>(41);
+    r.char_dir_param_=token<SceGxmProgramParameter>(42); r.char_tint_param_=token<SceGxmProgramParameter>(43);
+    r.char_transfer_param_=token<SceGxmProgramParameter>(44); r.char_alpha_param_=token<SceGxmProgramParameter>(45);
     uint16_t indices[6]{}; SceneVertex vertices[3]{};
     r.vertex_base_=vertices; r.index_base_=indices;
     SceneDraw d; d.index_count=3; d.vertex_count=3; d.material_index=0;
@@ -112,6 +146,10 @@ int main() {
     r.scene_draws_[0].lightmap_index=r.scene_draws_[1].lightmap_index=0;
     directional=&r.textures_[2].gxm; diffuse=&r.textures_[0].gxm; lightmap=&r.textures_[1].gxm; white=&r.white_texture_;
     r.character_vertex_base_=vertices; r.character_index_base_=indices; r.character_visible_=true;
+    // No probe file here: the fixture pins the light the uniforms must carry.
+    r.character_light_.ambient[0]=0.3f; r.character_light_.ambient[1]=0.25f;
+    r.character_light_.ambient[2]=0.2f; r.character_light_.direction[0]=1.0f;
+    r.character_light_.direction[2]=0.0f; r.character_light_.strength=0.4f;
     AliceSection section; section.index_count=3; section.material=0;
     r.character_sections_={section}; r.character_materials_.resize(1);
     Renderer::CharacterPart part; part.vertices=reinterpret_cast<AliceDrawVertex*>(vertices); part.indices=indices; part.sections={section}; part.materials.resize(1);

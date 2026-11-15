@@ -20,6 +20,7 @@
 #include "core/texture.h"
 #include "vita/alice_file.h"
 #include "vita/camera.h"
+#include "vita/npc_light.h"
 #include "vita/scene_file.h"
 
 namespace amr {
@@ -48,6 +49,9 @@ public:
 
     bool init(int width, int height, LogFn log);
     void synchronize_scene(World& world, const StreamingState* streaming);
+    // Uploads the scene and reads "<texture_dir>/irradiance.probes" (written by
+    // `amr_meshes --bake-irradiance`). Without that file the characters draw
+    // unlit, exactly as before the character light existed.
     bool upload_scene(const SceneData& scene, const std::string& texture_dir, LogFn log);
     // Uploads Alice's index buffer, material sections and the three .vtex
     // textures, and allocates the dynamic vertex buffer the game loop skins
@@ -79,6 +83,9 @@ public:
     // and sets 1, culls it and sets 0. Rows are never drawn stale.
     void set_npc_visible(const std::vector<uint8_t>& visible);
     void set_character_visible(bool visible) { character_visible_ = visible; }
+    // The baked-irradiance probe grid the character lights sample, or null when
+    // the deploy has no irradiance.probes file.
+    const LightProbeGrid* light_probes() const { return probes_.empty() ? nullptr : &probes_; }
     // Waits for the previous frame's display and GPU before the caller times
     // its own submit; draw_frame then skips its own wait this frame.
     void wait_previous_frame();
@@ -142,6 +149,19 @@ private:
     void set_identity_wvp();
     void set_ui_wvp();
     void set_vertex_matrix(const float m[16], bool lit = false);
+    // Character draws: one vertex uniform block (WVP plus the instance's probe
+    // light) and one fragment block (tint, transfer flag, alpha cutoff).
+    void set_character_uniforms(const float m[16], const CharacterLight& light);
+    void set_character_fragment(float tint, bool srgb, bool masked);
+    // Smooth world-space normals from the skinned positions, written into the
+    // packed normal bytes the character vertex program reads.
+    void compute_world_normals(AliceDrawVertex* vertices, size_t vertex_count,
+                               const uint16_t* indices, const std::vector<AliceSection>& sections);
+    // Centre and extent of a skinned stream without touching every vertex.
+    bool character_bounds(const AliceDrawVertex* vertices, size_t count, float center[3],
+                          float extent[3]) const;
+    void update_character_light(const AliceDrawVertex* vertices, size_t count);
+    void update_npc_light(size_t instance);
     void set_fragment_tint(const float c[4], bool masked = true);
     void set_fragment_tints(const float c[4], const float lm[4], const float direction[4], bool masked);
     void log_gxm(int rc, const char* what, LogFn log);
@@ -177,8 +197,11 @@ private:
     Program prog_tex_f_;
     Program prog_tex_lit_v_;
     Program prog_tex_lit_f_;
+    Program prog_tex_char_v_;
+    Program prog_tex_char_f_;
     SceGxmVertexProgram* vertex_program_ = nullptr;
     SceGxmVertexProgram* vertex_program_lit_ = nullptr;
+    SceGxmVertexProgram* vertex_program_char_ = nullptr;
     // Opt-in, fixed 360-frame differential capture; never enabled by default.
     bool audit_enabled_ = false;
     unsigned audit_frame_ = 0;
@@ -193,6 +216,8 @@ private:
     SceGxmFragmentProgram* fragment_lit_additive_ = nullptr;
     SceGxmFragmentProgram* fragment_lit_modulate_ = nullptr;
     SceGxmFragmentProgram* fragment_vc_ = nullptr;
+    SceGxmFragmentProgram* fragment_char_opaque_ = nullptr;
+    SceGxmFragmentProgram* fragment_char_blend_ = nullptr;
     const SceGxmProgramParameter* wvp_param_ = nullptr;
     const SceGxmProgramParameter* lit_wvp_param_ = nullptr;
     const SceGxmProgramParameter* tint_param_ = nullptr;
@@ -201,6 +226,12 @@ private:
     const SceGxmProgramParameter* dir_tint_param_ = nullptr;
     const SceGxmProgramParameter* alpha_param_ = nullptr;
     const SceGxmProgramParameter* lit_alpha_param_ = nullptr;
+    const SceGxmProgramParameter* char_wvp_param_ = nullptr;
+    const SceGxmProgramParameter* char_ambient_param_ = nullptr;
+    const SceGxmProgramParameter* char_dir_param_ = nullptr;
+    const SceGxmProgramParameter* char_tint_param_ = nullptr;
+    const SceGxmProgramParameter* char_transfer_param_ = nullptr;
+    const SceGxmProgramParameter* char_alpha_param_ = nullptr;
     const SceGxmProgramParameter* texture_param_ = nullptr;
     const SceGxmProgramParameter* lm_texture_param_ = nullptr;
     unsigned int texture_unit_ = 0;
@@ -245,6 +276,15 @@ private:
     std::vector<uint8_t> npc_instance_mesh_;
     std::vector<uint8_t> npc_instance_visible_;
     size_t npc_vertex_bytes_ = 0;
+    // Character lighting: the baked-irradiance probe grid, one light per NPC
+    // instance and one for Alice/the outfit, plus the normal scratch.
+    LightProbeGrid probes_;
+    CharacterLight character_light_;
+    std::vector<CharacterLight> npc_lights_;
+    std::vector<uint8_t> npc_lights_ready_;
+    std::vector<float> normal_scratch_;
+    unsigned frame_index_ = 0;
+    unsigned character_normal_frame_ = 0;
     bool character_visible_ = false;
     bool waited_previous_frame_ = false;
 

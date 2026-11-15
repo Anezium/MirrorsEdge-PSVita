@@ -17,10 +17,14 @@ build = (root / a.build).resolve()
 build.mkdir(parents=True, exist_ok=True)
 s = (root / 'src/vita/render.cpp').read_text()
 names = ['wait_previous_frame', 'set_vertex_matrix', 'set_fragment_tint', 'set_fragment_tints',
-         'set_identity_wvp', 'set_ui_wvp', 'draw_text', 'draw_frame']
+         'set_identity_wvp', 'set_ui_wvp', 'draw_text', 'draw_frame',
+         'set_character_uniforms', 'set_character_fragment', 'character_bounds',
+         'update_character_light', 'update_npc_light', 'compute_world_normals', 'character_vertices']
 parts = []
 for name in names:
-    start = s.index('void Renderer::' + name + '(')
+    # Any return type: the method starts on the line that carries its name.
+    at = s.index('Renderer::' + name + '(')
+    start = s.rindex('\n', 0, at) + 1
     body = s.index('{', start)
     depth, end = 1, body + 1
     while depth:
@@ -30,5 +34,6 @@ for name in names:
 (build / 'render_methods.inc').write_text('\n'.join(parts))
 subprocess.run(['clang++', '-std=c++17', '-Isrc', '-I' + str(build), '-idirafter',
                 a.sdk + '/arm-vita-eabi/include', 'tests/render/trace.cpp',
-                'src/vita/camera.cpp', '-o', str(build / 'render_trace')], cwd=root, check=True)
+                'src/vita/camera.cpp', 'src/vita/npc_light.cpp',
+                '-o', str(build / 'render_trace')], cwd=root, check=True)
 subprocess.run([str(build / 'render_trace')], cwd=root, check=True)

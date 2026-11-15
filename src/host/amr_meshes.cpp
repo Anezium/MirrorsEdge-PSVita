@@ -27,6 +27,7 @@
 #include "core/material.h"
 #include "core/mesh.h"
 #include "vita/lightmap_math.h"
+#include "vita/npc_light.h"
 #include "vita/scene_batch.h"
 #include "host/irradiance_bake.h"
 #include "core/package.h"
@@ -62,6 +63,9 @@ struct Options {
     bool lighting_reference = false; // integrated BN, before cost optimization
     bool lighting_reference_batch = false; // isolate batching error
     bool lighting_before = false; // reproduce the pre-BN Vita shader, not old preview shading
+    // Before/after control: draw the placed actors at full tint (the 1b0d4e9
+    // device state) instead of applying the baked-irradiance probe light.
+    bool character_unlit = false;
     // Optional extra view: the camera of a hardware capture, in world units
     // and degrees, so a host preview can be compared with a console frame.
     bool camera = false;
@@ -249,6 +253,10 @@ struct Slot {
 struct Scene {
     std::vector<SceneBinding> bindings;
     std::vector<RenderVertex> vertices;  // world space, for export/render
+    // Per-vertex character light (Alice and the placed skeletal actors) from the
+    // baked-irradiance probes; empty for a level-only scene. Parallel to
+    // `vertices`; the preview multiplies it in the same transfer the Vita does.
+    std::vector<Vec3> vertex_light;
     std::vector<uint16_t> indices;       // local to each draw's first_vertex
     std::vector<SceneDraw> draws;
     std::vector<SceneMaterial> materials;
@@ -941,7 +949,11 @@ std::vector<NpcEntry> read_npc_manifest(const std::string& dir, std::string* err
     return out;
 }
 
-size_t append_npc_scene(Scene* scene, const std::string& dir, float forced_time) {
+// `probes` is the baked-irradiance grid written next to the irradiance atlas
+// (null when this run has no bake): it gives each actor the ambient colour and
+// dominant direction the Vita's character shader receives as uniforms.
+size_t append_npc_scene(Scene* scene, const std::string& dir, float forced_time,
+                        const vita::LightProbeGrid* probes, bool unlit) {
     std::string err;
     const std::vector<NpcEntry> entries = read_npc_manifest(dir, &err);
     if (entries.empty()) {
@@ -951,6 +963,10 @@ size_t append_npc_scene(Scene* scene, const std::string& dir, float forced_time)
     std::map<std::string, vita::AliceMesh> meshes;
     std::map<std::string, vita::AliceAnim> anims;
     std::map<std::string, int> texture_slot;
+    // The light is parallel to `vertices`: the level's own vertices are lit by
+    // their lightmap and must stay neutral here.
+    if (scene->vertex_light.size() < scene->vertices.size())
+        scene->vertex_light.resize(scene->vertices.size(), Vec3{1, 1, 1});
     size_t draws = 0, verts = 0, tris = 0, actors = 0;
     for (const NpcEntry& e : entries) {
         auto cached = meshes.find(e.vsk);
@@ -991,14 +1007,44 @@ size_t append_npc_scene(Scene* scene, const std::string& dir, float forced_time)
         vita::alice_skin_palette(mesh, pose, world, &palette);
         std::vector<vita::AliceDrawVertex> skinned;
         vita::alice_skin_vertices(mesh, palette, &skinned);
+        // The skin path carries no normals (docs/NPC.md): derive world-space
+        // ones from the skinned triangles, then the same per-vertex probe light
+        // tex_char_v computes on the device.
+        std::vector<float> normals(skinned.size() * 3, 0.0f);
+        vita::character_world_normals(skinned.data(), skinned.size(), mesh.indices.data(),
+                                      mesh.sections, normals.data());
+        float center[3] = {0, 0, 0}, extent[3] = {0, 0, 0};
+        for (size_t i = 0; i < skinned.size(); ++i) {
+            const float p[3] = {skinned[i].x, skinned[i].y, skinned[i].z};
+            for (int k = 0; k < 3; ++k) {
+                center[k] += p[k];
+            }
+        }
+        for (int k = 0; k < 3; ++k) center[k] /= float(skinned.size() ? skinned.size() : 1);
+        for (size_t i = 0; i < skinned.size(); ++i) {
+            const float p[3] = {skinned[i].x, skinned[i].y, skinned[i].z};
+            for (int k = 0; k < 3; ++k) extent[k] = std::max(extent[k], std::fabs(p[k] - center[k]));
+        }
+        vita::CharacterLight light;
+        if (probes && !unlit) light = vita::character_light_from_grid(*probes, center, extent);
+        std::vector<float> light_rgb(skinned.size() * 3, 1.0f);
+        vita::character_vertex_light(normals.data(), skinned.size(), light, light_rgb.data());
+        std::printf("npc: %-22s light ambient %.3f %.3f %.3f dir %.2f %.2f %.2f strength %.2f\n",
+                    e.mesh.substr(e.mesh.rfind('.') + 1).c_str(), double(light.ambient[0]),
+                    double(light.ambient[1]), double(light.ambient[2]),
+                    double(light.direction[0]), double(light.direction[1]),
+                    double(light.direction[2]), double(light.strength));
         const uint32_t first_vertex = uint32_t(scene->vertices.size());
-        for (const vita::AliceDrawVertex& v : skinned) {
+        for (size_t i = 0; i < skinned.size(); ++i) {
+            const vita::AliceDrawVertex& v = skinned[i];
             RenderVertex rv;
             rv.pos = Vec3{v.x, v.y, v.z};
-            rv.normal = Vec3{0, 0, 1};
+            rv.normal = Vec3{normals[i * 3], normals[i * 3 + 1], normals[i * 3 + 2]};
             rv.u = half_to_float(v.u);
             rv.v = half_to_float(v.v);
             scene->vertices.push_back(rv);
+            scene->vertex_light.push_back(
+                Vec3{light_rgb[i * 3], light_rgb[i * 3 + 1], light_rgb[i * 3 + 2]});
             grow_bounds(scene, rv.pos);
         }
         for (const vita::AliceSection& sec : mesh.sections) {
@@ -1084,6 +1130,7 @@ struct ClipV {
     float vx = 0, vy = 0, vz = 0;
     float u = 0, v = 0;
     float u2 = 0, v2 = 0;
+    float light[3] = {1, 1, 1};   // per-vertex character light, 1 = level draw
     vita::SceneLightScale light_scale;
 };
 
@@ -1096,6 +1143,7 @@ ClipV lerp(const ClipV& a, const ClipV& b, float t) {
     r.v = a.v + (b.v - a.v) * t;
     r.u2 = a.u2 + (b.u2 - a.u2) * t;
     r.v2 = a.v2 + (b.v2 - a.v2) * t;
+    for(int k=0;k<3;++k) r.light[k] = a.light[k] + (b.light[k] - a.light[k]) * t;
     for(int k=0;k<3;++k) {
         r.light_scale.color[k]=a.light_scale.color[k]+(b.light_scale.color[k]-a.light_scale.color[k])*t;
         r.light_scale.direction[k]=a.light_scale.direction[k]+(b.light_scale.direction[k]-a.light_scale.direction[k])*t;
@@ -1204,6 +1252,10 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                 cv[k].v = half_to_float(float_to_half(scene.vertices[vi[k]].v));
                 cv[k].u2 = scene.irradiance ? scene.vertices[vi[k]].u2 : half_to_float(float_to_half(scene.vertices[vi[k]].u2));
                 cv[k].v2 = scene.irradiance ? scene.vertices[vi[k]].v2 : half_to_float(float_to_half(scene.vertices[vi[k]].v2));
+                if (vi[k] < scene.vertex_light.size()) {
+                    const Vec3& l = scene.vertex_light[vi[k]];
+                    cv[k].light[0] = l.x; cv[k].light[1] = l.y; cv[k].light[2] = l.z;
+                }
                 if(scales)cv[k].light_scale=scales->at(vi[k]);
             }
             if (!ok) continue;
@@ -1284,8 +1336,16 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                                 lm_rgb[k] = lighting_before ? std::max(.12f, lmt[k]*lm_tint[k]*2) :
                                                              lmt[k]*color_scale[k]*intensity;
                         }
+                        // Character light travels per vertex (the Vita's
+                        // tex_char_v computes the same value in its vertex
+                        // program); the level's draws leave it at 1.
+                        float char_light[3] = {1, 1, 1};
+                        for (int k = 0; k < 3; ++k)
+                            char_light[k] = (w0 * v[0]->light[k] * iw[0] +
+                                             w1 * v[1]->light[k] * iw[1] +
+                                             w2 * v[2]->light[k] * iw[2]) / invw;
                         auto shade_byte = [&](float c, int channel) {
-                            float f = c * lm_rgb[channel];
+                            float f = c * lm_rgb[channel] * char_light[channel];
                             if (!lighting_before) f = reference ? vita::xbox_linear_to_gamma(f) : vita::xbox_linear_to_gamma_fast(f);
                             return uint8_t(std::clamp(f*255, 0.0f, 255.0f));
                         };
@@ -1350,6 +1410,7 @@ int main(int argc, char** argv) {
         else if (a == "--lighting-reference") opt.lighting_reference = true;
         else if (a == "--lighting-reference-batch") opt.lighting_reference_batch = true;
         else if (a == "--lighting-before") opt.lighting_before = true;
+        else if (a == "--character-unlit") opt.character_unlit = true;
         else if (a == "--no-render") opt.render = false;
         else if (a == "--level") opt.levels.push_back(next());
         else if (a == "--scene-name") opt.scene_name = next();
@@ -1736,6 +1797,8 @@ int main(int argc, char** argv) {
     std::filesystem::create_directories(opt.scene, ec);
     const std::string scene_path = opt.scene + "/" + opt.scene_name + ".vsc";
     std::string err;
+    // Character lighting probes (empty unless --bake-irradiance ran).
+    vita::LightProbeGrid baked_probes;
     if(opt.bake_irradiance) {
         if(opt.irradiance_textures.empty())opt.irradiance_textures=opt.scene+"/textures";
         std::vector<IrradianceChart> charts(scene.lightmaps.size());
@@ -1784,6 +1847,51 @@ int main(int argc, char** argv) {
             active.size(),baked.pages.size(),opt.irradiance_samples,baked.source_bytes,baked.output_bytes,baked.peak,baked.shared_source_texels,baked.different_scale_shared_texels);
         std::printf("irradiance factors: 1x %zu, 2x %zu, 4x %zu charts\n",baked.factor_charts[0],baked.factor_charts[1],baked.factor_charts[2]);
         opt.textures=opt.irradiance_textures;scene.irradiance=true;
+        // Character probe grid: the same baked irradiance scattered onto a
+        // coarse world-space grid at every lit vertex, so the children can be
+        // lit without a lightmap UV. Written beside the atlas for the device.
+        const float probe_min[3]={scene.bmin.x,scene.bmin.y,scene.bmin.z};
+        const float probe_max[3]={scene.bmax.x,scene.bmax.y,scene.bmax.z};
+        baked_probes.reset(probe_min,probe_max,96.0f);
+        {
+            std::vector<int> placement_of(scene.lightmaps.size(), -1);
+            for(size_t j=0;j<indices.size();++j) placement_of[indices[j]]=int(j);
+            size_t scattered=0;
+            for(const SceneDraw& draw:scene.draws) {
+                if(draw.lightmap<0 || size_t(draw.lightmap)>=placement_of.size())continue;
+                const int pj=placement_of[size_t(draw.lightmap)];
+                if(pj<0)continue;
+                const IrradiancePlacement& placement=baked.placements[size_t(pj)];
+                const TextureMip& page=baked.pages[size_t(placement.page)].mips[0];
+                for(uint32_t v=0;v<draw.vertex_count;++v) {
+                    const RenderVertex& rv=scene.vertices[size_t(draw.first_vertex)+v];
+                    const float u=rv.u2*placement.scale[0]+placement.bias[0];
+                    const float w=rv.v2*placement.scale[1]+placement.bias[1];
+                    const int x=std::min(page.width-1,std::max(0,int(u*float(page.width))));
+                    const int y=std::min(page.height-1,std::max(0,int(w*float(page.height))));
+                    const uint8_t* texel=page.data.data()+(size_t(y)*size_t(page.width)+size_t(x))*4;
+                    const uint32_t packed=uint32_t(texel[0])|(uint32_t(texel[1])<<8)|
+                                          (uint32_t(texel[2])<<16)|(uint32_t(texel[3])<<24);
+                    float rgb[3]={0,0,0};
+                    decode_rgb9e5(packed,rgb);
+                    const float p[3]={rv.pos.x,rv.pos.y,rv.pos.z};
+                    baked_probes.add(p,rgb);
+                    ++scattered;
+                }
+            }
+            baked_probes.finalize();
+            const std::string probe_path=opt.irradiance_textures+"/irradiance.probes";
+            if(baked_probes.empty() || !baked_probes.samples) {
+                std::printf("probes: no lit vertex scattered; character light disabled\n");
+                baked_probes=vita::LightProbeGrid{};
+            } else if(!baked_probes.save(probe_path,&why)) {
+                std::fprintf(stderr,"probes: %s\n",why.c_str());return 1;
+            } else {
+                std::printf("probes: %s, %zu samples, %zu occupied cells, cell %.1f uu, %zu B\n",
+                            probe_path.c_str(),scattered,baked_probes.occupied(),
+                            double(baked_probes.cell),baked_probes.bytes());
+            }
+        }
     }
     if (!write_scene_file(&scene, scene_path, &err)) {
         std::fprintf(stderr, "scene: %s\n", err.c_str());
@@ -1856,20 +1964,6 @@ int main(int argc, char** argv) {
     for (const std::string& n : stats.notes) std::printf("note: %s\n", n.c_str());
     std::printf("wrote %s\n", scene_path.c_str());
 
-    // The level's skeletal actors (amr_npc --convert): appended after the .vsc
-    // is written, since the Vita draws them from their own dynamic stream.
-    if (!opt.npc_dir.empty()) append_npc_scene(&scene, opt.npc_dir, opt.npc_time);
-
-    if (opt.obj) {
-        int textures_written = 0;
-        std::string oerr;
-        if (export_obj(scene, opt.preview, opt.textures, &textures_written, &oerr))
-            std::printf("obj: %s/scene.obj, scene.mtl, %d texture PNGs\n", opt.preview.c_str(),
-                        textures_written);
-        else
-            std::printf("obj failed: %s\n", oerr.c_str());
-    }
-
     std::vector<vita::SceneLightScale> vertex_scales;
     if(opt.render && !opt.lighting_before && !opt.lighting_reference) {
         vita::SceneData input,batched;
@@ -1895,6 +1989,22 @@ int main(int argc, char** argv) {
         }
         std::printf("runtime batching: %zu -> %zu draws, %zu scale bytes\n",input.draws.size(),batched.draws.size(),vertex_scales.size()*sizeof(vita::SceneLightScale));
     }
+    // The level's skeletal actors (amr_npc --convert): appended after the .vsc
+    // is written and after the level batching, since the Vita draws them from
+    // their own dynamic streams (the batching above rebuilds the level only).
+    if (!opt.npc_dir.empty())
+        append_npc_scene(&scene, opt.npc_dir, opt.npc_time,
+                         baked_probes.empty() ? nullptr : &baked_probes, opt.character_unlit);
+    if (opt.obj) {
+        int textures_written = 0;
+        std::string oerr;
+        if (export_obj(scene, opt.preview, opt.textures, &textures_written, &oerr))
+            std::printf("obj: %s/scene.obj, scene.mtl, %d texture PNGs\n", opt.preview.c_str(),
+                        textures_written);
+        else
+            std::printf("obj failed: %s\n", oerr.c_str());
+    }
+
     if (opt.render) {
         std::vector<Image> camera_images(scene.textures.size());
         int camera_loaded = 0;

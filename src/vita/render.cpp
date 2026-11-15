@@ -535,6 +535,12 @@ bool Renderer::create_pipelines(LogFn log) {
     // The vertex-colour variant is part of the shipped pair; the level has no
     // colour stream, so it is registered but not drawn.
     if (!load_program("tex_vc_v", "app0:shaders", true, &prog_tex_vc_v_, log)) return false;
+    // Characters (Alice, the outfit and the placed skeletal actors) read the
+    // baked-irradiance probe light from a vertex uniform and apply the same
+    // Xbox transfer as the level pass.
+    if (!load_program("tex_char_v", "app0:shaders", true, &prog_tex_char_v_, log) ||
+        !load_program("tex_char_f", "app0:shaders", false, &prog_tex_char_f_, log))
+        return false;
 
     const SceGxmProgramParameter* pos =
         sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "aPosition");
@@ -663,6 +669,59 @@ bool Renderer::create_pipelines(LogFn log) {
         if (rc < 0) return false;
     }
 
+    // Character program: the same 24-byte stream as tex_v, plus the packed
+    // normal word at offset 16 (x,y,z,unused) that the renderer writes from the
+    // skinned triangles. One vertex uniform block carries the probe light.
+    const SceGxmProgramParameter* char_pos =
+        sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "aPosition");
+    const SceGxmProgramParameter* char_uv =
+        sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "aTexcoord");
+    const SceGxmProgramParameter* char_nrm =
+        sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "aNormal");
+    char_wvp_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "wvp");
+    char_ambient_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uAmbient");
+    char_dir_param_ = sceGxmProgramFindParameterByName(prog_tex_char_v_.gxm, "uCharDir");
+    char_tint_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uTint");
+    char_transfer_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uTransfer");
+    char_alpha_param_ = sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "uAlphaCutoff");
+    const SceGxmProgramParameter* char_tex =
+        sceGxmProgramFindParameterByName(prog_tex_char_f_.gxm, "tex");
+    if (!char_pos || !char_uv || !char_nrm || !char_wvp_param_ || !char_ambient_param_ ||
+        !char_dir_param_ || !char_tint_param_ || !char_transfer_param_ || !char_alpha_param_ ||
+        !char_tex) {
+        error_ = "character shader parameter missing (rebuild tex_char_v/tex_char_f.gxp)";
+        if (log) log(error_.c_str());
+        return false;
+    }
+    if (sceGxmProgramParameterGetResourceIndex(char_tex) != texture_unit_) {
+        error_ = "character sampler does not match tex_f's unit";
+        if (log) log(error_.c_str());
+        return false;
+    }
+    SceGxmVertexAttribute char_attributes[3]{};
+    char_attributes[0].streamIndex = 0;
+    char_attributes[0].offset = 0;
+    char_attributes[0].format = SCE_GXM_ATTRIBUTE_FORMAT_F32;
+    char_attributes[0].componentCount = 3;
+    char_attributes[0].regIndex = sceGxmProgramParameterGetResourceIndex(char_pos);
+    char_attributes[1].streamIndex = 0;
+    char_attributes[1].offset = 12;
+    char_attributes[1].format = SCE_GXM_ATTRIBUTE_FORMAT_F16;
+    char_attributes[1].componentCount = 2;
+    char_attributes[1].regIndex = sceGxmProgramParameterGetResourceIndex(char_uv);
+    char_attributes[2].streamIndex = 0;
+    char_attributes[2].offset = 16;
+    char_attributes[2].format = SCE_GXM_ATTRIBUTE_FORMAT_U8N;
+    char_attributes[2].componentCount = 4;
+    char_attributes[2].regIndex = sceGxmProgramParameterGetResourceIndex(char_nrm);
+    SceGxmVertexStream char_stream{};
+    char_stream.stride = kVertexStride;
+    char_stream.indexSource = SCE_GXM_INDEX_SOURCE_INDEX_16BIT;
+    rc = sceGxmShaderPatcherCreateVertexProgram(patcher_, prog_tex_char_v_.id, char_attributes, 3,
+                                                &char_stream, 1, &vertex_program_char_);
+    log_gxm(rc, "CreateVertexProgram(tex_char)", log);
+    if (rc < 0) return false;
+
     SceGxmBlendInfo blend{};
     blend.colorFunc = SCE_GXM_BLEND_FUNC_ADD;
     blend.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
@@ -733,6 +792,16 @@ bool Renderer::create_pipelines(LogFn log) {
         log_gxm(rc, "CreateFragmentProgram(vc)", log);
         if (rc < 0) return false;
     }
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_char_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, nullptr, prog_tex_char_v_.gxm, &fragment_char_opaque_);
+    log_gxm(rc, "CreateFragmentProgram(char opaque)", log);
+    if (rc < 0) return false;
+    rc = sceGxmShaderPatcherCreateFragmentProgram(
+        patcher_, prog_tex_char_f_.id, SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4,
+        SCE_GXM_MULTISAMPLE_NONE, &blend, prog_tex_char_v_.gxm, &fragment_char_blend_);
+    log_gxm(rc, "CreateFragmentProgram(char blend)", log);
+    if (rc < 0) return false;
 
     // Default uniform blocks are reserved per draw from GXM's parameter
     // buffer; these sizes are recorded for the memory accounting only.
@@ -1068,6 +1137,26 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
     if (!build_textures(scene, texture_dir, log)) return false;
     if (!build_ui(log)) return false;
+    // Character lighting lives beside the irradiance atlas; a missing file is
+    // not an error (the pack may be a pre-BS one), it only keeps them unlit.
+    {
+        const std::string probe_path = texture_dir + "/irradiance.probes";
+        std::string perr;
+        char line[224];
+        if (probes_.load(probe_path, &perr)) {
+            std::snprintf(line, sizeof line,
+                          "render: character probes %s: %u samples, %zu occupied cells, cell %.1f "
+                          "uu, %zu B",
+                          probe_path.c_str(), unsigned(probes_.samples),
+                          probes_.occupied(), double(probes_.cell), probes_.bytes());
+        } else {
+            probes_ = LightProbeGrid{};
+            std::snprintf(line, sizeof line,
+                          "render: character probes none (%s); characters stay unlit",
+                          perr.c_str());
+        }
+        if (log) log(line);
+    }
 
     char line[192];
     std::snprintf(line, sizeof line,
@@ -1154,6 +1243,8 @@ bool Renderer::upload_character(const AliceMesh& mesh, const std::string& textur
         sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
         sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        // Kept for the character transfer flag (uTransfer.w).
+        tex.srgb = data.srgb;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
         alice_tex_bytes += tex.bytes;
@@ -1252,6 +1343,8 @@ bool Renderer::upload_character_parts(const std::vector<AliceMesh>& meshes,
         sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
         sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        // Kept for the character transfer flag (uTransfer.w).
+        tex.srgb = data.srgb;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
         tex_bytes += tex.bytes;
@@ -1371,6 +1464,8 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
         sceGxmTextureSetMipFilter(&tex.gxm, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
         sceGxmTextureSetUAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
         sceGxmTextureSetVAddrMode(&tex.gxm, SCE_GXM_TEXTURE_ADDR_REPEAT);
+        // Kept for the character transfer flag (uTransfer.w).
+        tex.srgb = data.srgb;
         character_textures_.push_back(tex);
         slot_of_name[i] = int(character_textures_.size()) - 1;
         tex_bytes += tex.bytes;
@@ -1432,6 +1527,8 @@ bool Renderer::upload_npc_meshes(const std::vector<AliceMesh>& meshes,
                   unsigned(index_bytes), unsigned(npc_vertex_bytes_), unsigned(names.size()),
                   unsigned(tex_bytes));
     if (log) log(line);
+    npc_lights_.assign(npc_instance_vertices_.size(), CharacterLight{});
+    npc_lights_ready_.assign(npc_instance_vertices_.size(), 0);
     return true;
 }
 
@@ -1473,6 +1570,79 @@ void Renderer::set_fragment_tint(const float c[4], bool masked) {
     sceGxmSetUniformDataF(buffer, alpha_param_, 0, 1, &cutoff);
 }
 
+void Renderer::set_character_uniforms(const float m[16], const CharacterLight& light) {
+    void* buffer = nullptr;
+    if (sceGxmReserveVertexDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
+    sceGxmSetUniformDataF(buffer, char_wvp_param_, 0, 16, m);
+    const float ambient[4] = {light.ambient[0], light.ambient[1], light.ambient[2], 1.0f};
+    sceGxmSetUniformDataF(buffer, char_ambient_param_, 0, 4, ambient);
+    const float direction[4] = {light.direction[0], light.direction[1], light.direction[2],
+                                light.strength};
+    sceGxmSetUniformDataF(buffer, char_dir_param_, 0, 4, direction);
+}
+
+void Renderer::set_character_fragment(float tint, bool srgb, bool masked) {
+    void* buffer = nullptr;
+    if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
+    const float c[4] = {tint, tint, tint, 1.0f};
+    sceGxmSetUniformDataF(buffer, char_tint_param_, 0, 4, c);
+    const float transfer[4] = {0, 0, 0, srgb ? 1.0f : 0.0f};
+    sceGxmSetUniformDataF(buffer, char_transfer_param_, 0, 4, transfer);
+    const float cutoff = masked ? 0.5f : -1.0f;
+    sceGxmSetUniformDataF(buffer, char_alpha_param_, 0, 1, &cutoff);
+}
+
+bool Renderer::character_bounds(const AliceDrawVertex* vertices, size_t count, float center[3],
+                               float extent[3]) const {
+    if (!vertices || count == 0) return false;
+    // A strided sample is enough for a light query and costs a few dozen reads
+    // of uncached memory per frame instead of a full pass.
+    const size_t step = std::max<size_t>(1, count / 24);
+    float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
+    size_t used = 0;
+    for (size_t i = 0; i < count; i += step) {
+        const AliceDrawVertex& v = vertices[i];
+        if (!std::isfinite(v.x) || !std::isfinite(v.y) || !std::isfinite(v.z)) continue;
+        const float p[3] = {v.x, v.y, v.z};
+        if (p[0] == 0.0f && p[1] == 0.0f && p[2] == 0.0f) continue;
+        for (int k = 0; k < 3; ++k) {
+            lo[k] = std::min(lo[k], p[k]);
+            hi[k] = std::max(hi[k], p[k]);
+        }
+        ++used;
+    }
+    if (!used) return false;
+    for (int k = 0; k < 3; ++k) {
+        center[k] = 0.5f * (lo[k] + hi[k]);
+        extent[k] = 0.5f * (hi[k] - lo[k]);
+    }
+    return true;
+}
+
+void Renderer::update_character_light(const AliceDrawVertex* vertices, size_t count) {
+    float center[3], extent[3];
+    if (probes_.empty()) return;
+    if (!character_bounds(vertices, count, center, extent)) return;
+    character_light_ = character_light_from_grid(probes_, center, extent);
+}
+
+void Renderer::update_npc_light(size_t instance) {
+    if (probes_.empty() || instance >= npc_instance_vertices_.size() ||
+        instance >= npc_lights_.size() || instance >= npc_instance_mesh_.size())
+        return;
+    const NpcMesh& nm = npc_meshes_[size_t(npc_instance_mesh_[instance])];
+    float center[3], extent[3];
+    if (!character_bounds(npc_instance_vertices_[instance], nm.vertex_count, center, extent)) return;
+    npc_lights_[instance] = character_light_from_grid(probes_, center, extent);
+    if (instance < npc_lights_ready_.size()) npc_lights_ready_[instance] = 1;
+}
+
+// The skin path writes positions and UVs only; the packed normal word stays as
+// allocated. Rather than reading a normal per bone (the original's adaptive
+// per-bone lighting), the renderer derives smooth world-space normals from the
+// skinned triangles themselves (npc_light.cpp, shared with the host preview).
+// One pass per mesh, not per frame: the children's steady clip keeps the buffer
+// shape, and Alice's follow her pose on a slower cadence.
 void Renderer::set_fragment_tints(const float c[4], const float lm[4], const float direction[4], bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
@@ -1538,6 +1708,23 @@ void Renderer::draw_text(float x, float y, float scale, const char* text, float 
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                    ui_indices_, unsigned(quads) * 6);
         ++draw_calls_;
+    }
+}
+
+void Renderer::compute_world_normals(AliceDrawVertex* vertices, size_t vertex_count,
+                                     const uint16_t* indices,
+                                     const std::vector<AliceSection>& sections) {
+    if (!vertices || !indices || vertex_count < 3) return;
+    normal_scratch_.assign(vertex_count * 3, 0.0f);
+    character_world_normals(vertices, vertex_count, indices, sections, normal_scratch_.data());
+    for (size_t i = 0; i < vertex_count; ++i) {
+        const float* n = &normal_scratch_[i * 3];
+        if (n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f) continue;
+        AliceDrawVertex& v = vertices[i];
+        v.nx = pack_normal_byte(n[0]);
+        v.ny = pack_normal_byte(n[1]);
+        v.nz = pack_normal_byte(n[2]);
+        v.reserved = 0;
     }
 }
 
@@ -1731,12 +1918,22 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     }
 
     // Alice: CPU-skinned vertices in a dynamic 24-byte stream, four material
-    // sections, drawn with the same unlit textured program as the level.
+    // sections, drawn with the lit character program: her probe light comes
+    // from the baked irradiance around her skinned bounds (docs/NPC.md).
     if (character_visible_ && character_vertex_base_ && character_index_base_) {
-        // The level leaves the lit vertex program active. Character fragments
-        // are linked against tex_v, not tex_lit_v. Bind before reserving uniforms.
-        sceGxmSetVertexProgram(context_, vertex_program_);
-        set_vertex_matrix(wvp);
+        if (!probes_.empty()) {
+            update_character_light(character_vertices(), character_vertex_count_);
+            if (frame_index_ >= character_normal_frame_) {
+                compute_world_normals(character_vertices(), character_vertex_count_,
+                                      character_index_base_, character_sections_);
+                for (CharacterPart& part : character_parts_)
+                    compute_world_normals(part.vertices, part.vertex_count, part.indices,
+                                          part.sections);
+                character_normal_frame_ = frame_index_ + 8;
+            }
+        }
+        // Bind both programs before reserving the per-draw default uniforms.
+        sceGxmSetVertexProgram(context_, vertex_program_char_);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetVertexStream(context_, 0, character_vertex_base_);
@@ -1753,11 +1950,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                 if (section.material >= 0 &&
                     size_t(section.material) < character_material_texture_.size())
                     slot = character_material_texture_[size_t(section.material)];
-                const float tint[4] = {slot >= 0 ? 1.0f : 0.55f, slot >= 0 ? 1.0f : 0.55f,
-                                       slot >= 0 ? 1.0f : 0.55f, 1.0f};
+                const float tint = slot >= 0 ? 1.0f : 0.55f;
                 sceGxmSetFragmentProgram(context_,
-                                         translucent ? fragment_blend_ : fragment_opaque_);
-                set_fragment_tint(tint, (flags & kAliceMasked) != 0);
+                                         translucent ? fragment_char_blend_ : fragment_char_opaque_);
+                set_character_uniforms(wvp, character_light_);
+                set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
+                                       (flags & kAliceMasked) != 0);
                 sceGxmSetFrontDepthWriteEnable(
                     context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                           : SCE_GXM_DEPTH_WRITE_ENABLED);
@@ -1787,12 +1985,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                     if (section.material >= 0 &&
                         size_t(section.material) < part.material_texture.size())
                         slot = part.material_texture[size_t(section.material)];
-                    const float tint[4] = {slot >= 0 ? 1.0f : 0.55f,
-                                           slot >= 0 ? 1.0f : 0.55f,
-                                           slot >= 0 ? 1.0f : 0.55f, 1.0f};
+                    const float tint = slot >= 0 ? 1.0f : 0.55f;
                     sceGxmSetFragmentProgram(context_,
-                                             translucent ? fragment_blend_ : fragment_opaque_);
-                    set_fragment_tint(tint, (flags & kAliceMasked) != 0);
+                                             translucent ? fragment_char_blend_ : fragment_char_opaque_);
+                    set_character_uniforms(wvp, character_light_);
+                    set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
+                                           (flags & kAliceMasked) != 0);
                     sceGxmSetFrontDepthWriteEnable(
                         context_, translucent ? SCE_GXM_DEPTH_WRITE_DISABLED
                                               : SCE_GXM_DEPTH_WRITE_ENABLED);
@@ -1812,9 +2010,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
 
     // The level's skeletal actors: per-instance CPU-skinned vertex streams, one
     // index buffer per converted mesh. Drawn whether or not Alice is visible.
-    if (!npc_instance_vertices_.empty() && vertex_program_ && npc_meshes_.size() > 0) {
-        sceGxmSetVertexProgram(context_, vertex_program_);
-        set_vertex_matrix(wvp);
+    if (!npc_instance_vertices_.empty() && vertex_program_char_ && !npc_meshes_.empty()) {
+        sceGxmSetVertexProgram(context_, vertex_program_char_);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         for (size_t instance = 0; instance < npc_instance_vertices_.size(); ++instance) {
@@ -1823,6 +2020,16 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                 continue;
             const NpcMesh& nm = npc_meshes_[size_t(npc_instance_mesh_[instance])];
             if (!nm.indices || !npc_instance_vertices_[instance]) continue;
+            // A placed actor does not move on this route: derive its normals and
+            // its probe light once, on the first frame it is drawn.
+            if (!probes_.empty() && instance < npc_lights_ready_.size() &&
+                !npc_lights_ready_[instance]) {
+                compute_world_normals(npc_instance_vertices_[instance], nm.vertex_count, nm.indices,
+                                      nm.sections);
+                update_npc_light(instance);
+            }
+            const CharacterLight& light =
+                instance < npc_lights_.size() ? npc_lights_[instance] : character_light_;
             sceGxmSetVertexStream(context_, 0, npc_instance_vertices_[instance]);
             for (int pass = 0; pass < 2; ++pass) {
                 for (const AliceSection& section : nm.sections) {
@@ -1836,11 +2043,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                     if (section.material >= 0 &&
                         size_t(section.material) < nm.material_texture.size())
                         slot = nm.material_texture[size_t(section.material)];
-                    const float tint[4] = {slot >= 0 ? 1.0f : 0.55f, slot >= 0 ? 1.0f : 0.55f,
-                                           slot >= 0 ? 1.0f : 0.55f, 1.0f};
+                    const float tint = slot >= 0 ? 1.0f : 0.55f;
                     sceGxmSetFragmentProgram(context_,
-                                             translucent ? fragment_blend_ : fragment_opaque_);
-                    set_fragment_tint(tint, (flags & kAliceMasked) != 0);
+                                             translucent ? fragment_char_blend_ : fragment_char_opaque_);
+                    set_character_uniforms(wvp, light);
+                    set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
+                                           (flags & kAliceMasked) != 0);
                     sceGxmSetFrontDepthWriteEnable(context_, translucent
                                                                   ? SCE_GXM_DEPTH_WRITE_DISABLED
                                                                   : SCE_GXM_DEPTH_WRITE_ENABLED);
@@ -1875,6 +2083,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     front_ = back_;
     back_ = (back_ + 1) % 2;
     stats_.draws = draw_calls_;
+    ++frame_index_;
 }
 
 void Renderer::shutdown() {
@@ -1900,6 +2109,12 @@ void Renderer::shutdown() {
         if (fragment_lit_modulate_)
             sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_lit_modulate_);
         if (fragment_vc_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_vc_);
+        if (fragment_char_opaque_)
+            sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_char_opaque_);
+        if (fragment_char_blend_)
+            sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_char_blend_);
+        if (vertex_program_char_)
+            sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_char_);
         if (vertex_program_) sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_);
         if (vertex_program_lit_)
             sceGxmShaderPatcherReleaseVertexProgram(patcher_, vertex_program_lit_);
@@ -1911,15 +2126,21 @@ void Renderer::shutdown() {
         if (prog_tex_lit_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_lit_f_.id);
         if (prog_tex_vc_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_vc_v_.id);
         if (prog_tex_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_f_.id);
+        if (prog_tex_char_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_char_v_.id);
+        if (prog_tex_char_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_char_f_.id);
         sceGxmShaderPatcherDestroy(patcher_);
         patcher_ = nullptr;
     }
     std::free(prog_tex_v_.data);
     std::free(prog_tex_vc_v_.data);
     std::free(prog_tex_f_.data);
+    std::free(prog_tex_char_v_.data);
+    std::free(prog_tex_char_f_.data);
     prog_tex_v_ = Program{};
     prog_tex_vc_v_ = Program{};
     prog_tex_f_ = Program{};
+    prog_tex_char_v_ = Program{};
+    prog_tex_char_f_ = Program{};
     if (context_) {
         sceGxmDestroyContext(context_);
         context_ = nullptr;

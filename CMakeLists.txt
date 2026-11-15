@@ -117,7 +117,8 @@ if(AMR_VITA)
   target_compile_options(amr_core PRIVATE -mcpu=cortex-a9)
   add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
-    src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp)
+    src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp
+    src/vita/npc_light.cpp)
   target_sources(amr_vita PRIVATE src/vita/npc_cull.cpp)
   target_compile_options(amr_vita PRIVATE -mcpu=cortex-a9)
   target_sources(amr_vita PRIVATE src/vita/scene_batch.cpp)
@@ -146,7 +147,9 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_vc_v.gxp shaders/tex_vc_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f.gxp shaders/tex_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_v.gxp shaders/tex_lit_v.gxp
-    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f.gxp shaders/tex_lit_f.gxp)
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f.gxp shaders/tex_lit_f.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_v.gxp shaders/tex_char_v.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f.gxp shaders/tex_char_f.gxp)
 else()
   add_executable(amr_inspect src/host/amr_inspect.cpp)
   target_link_libraries(amr_inspect amr_core)
@@ -166,6 +169,7 @@ else()
   target_link_libraries(amr_textures amr_core)
   add_executable(amr_meshes src/host/amr_meshes.cpp src/vita/alice_file.cpp)
   target_sources(amr_meshes PRIVATE src/vita/scene_file.cpp src/vita/scene_batch.cpp)
+  target_sources(amr_meshes PRIVATE src/vita/npc_light.cpp)
   target_sources(amr_meshes PRIVATE src/host/irradiance_bake.cpp)
   target_link_libraries(amr_meshes amr_core)
   add_executable(amr_stream_unload_probe tools/stream_unload_probe.cpp)
@@ -215,7 +219,8 @@ else()
     tests/unit/test_w1_natives.cpp tests/unit/test_alice_outfit.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
-    src/vita/npc_file.cpp src/vita/npc_cull.cpp)
+    src/vita/npc_file.cpp src/vita/npc_cull.cpp
+    tests/unit/test_npc_light.cpp src/vita/npc_light.cpp)
   target_link_libraries(amr_unit_tests amr_core Threads::Threads)
   target_link_libraries(amr_unit_tests amr_skin)
   target_compile_definitions(amr_unit_tests PRIVATE
@@ -250,7 +255,7 @@ else()
   target_link_libraries(amr_scene_binding_tests amr_core)
   add_test(NAME scene_binding_required_data COMMAND amr_scene_binding_tests)
   set_tests_properties(scene_binding_required_data PROPERTIES LABELS "private-data")
-  add_executable(amr_scene_lightmap_tests tests/unit/test_main.cpp tests/unit/test_scene_lightmap_conversion.cpp src/vita/scene_file.cpp src/vita/alice_file.cpp)
+  add_executable(amr_scene_lightmap_tests tests/unit/test_main.cpp tests/unit/test_scene_lightmap_conversion.cpp src/vita/scene_file.cpp src/vita/alice_file.cpp src/vita/npc_light.cpp)
   target_include_directories(amr_scene_lightmap_tests PRIVATE tests/unit)
   target_sources(amr_scene_lightmap_tests PRIVATE src/vita/scene_batch.cpp)
   target_sources(amr_scene_lightmap_tests PRIVATE src/host/irradiance_bake.cpp)
