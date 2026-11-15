@@ -454,3 +454,36 @@ south; overlapping edge contacts on StaticMeshActor_210_SMC formerly also
 blocked east. The live corner fixture checks east is clear and actual script
 input escapes after the stationary fast-turn gate is resolved. No collision
 owner is disabled, no shape is shrunk, and no pawn location rescue is used.
+
+## Door-corner grazes and wall slides (CO)
+
+A slide that ends against a jamb leaves the box *flush*: its face lies exactly
+on the triangle's edge plane, and the next move runs along that edge. The sweep
+reported that state as a t=0 hit with the triangle's face normal, so `slide_move`
+removed the entire remaining delta and the pawn stood still for as long as the
+stick kept it there. At the attended pad's first stop the box's -x face is on
+BlockingVolume_11's jamb edge (`tri863`/`tri865`, x 34845.336, y 2352.749) and
+the pawn held y 2345.64 for 20 frames while the stick asked for the diagonal
+through the doorway.
+
+The sweep now treats a t=0 contact at the nearest Minkowski boundary as a graze,
+not a hit, when the move does not head into that boundary beyond the rounding of
+the slide's own projection (1e-3 of the segment) and the box is within 0.05 uu
+of the boundary. A face flatter than `WalkableFloorZ` (0.7) keeps the old
+face-normal path, so a floor snap is bit-identical. `slide_move` projects a
+wall's remaining delta onto the wall's *vertical* direction: a 3D projection
+followed by dropping the rise leaves a residual component into the wall, which
+the next sweep reads as still entering and which the corner-touch rule then
+turned into a stop; the 2D projection is exactly tangential.
+
+Measured on the owner's 25,343-row attended pad (host replay, same dt sequence,
+device poses identical through the last common print): the replay is
+bit-identical to the previous commit through f23506 and first differs at f23507,
+the jamb. The recorded jamb pose with the recorded facing moves 0.00 uu before
+and 19.49 uu after (until StaticMeshActor_210_SMC's hull behind the doorway
+stops it with the jamb still on the west). `tests/unit/test_collision.cpp` adds
+the flush-jamb sweep (fails on the previous commit) and
+`tests/unit/test_live_pad_data.cpp` the recorded jamb replay; its
+stationary-corner fixture's south probe now reports a graze, because the box
+touches the jamb edge in x and -y stays outside the volume. The 900-tick paced
+checkpoint route keeps all 900 pawn/controller/route bit rows and 16/16 stops.

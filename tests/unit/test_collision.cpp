@@ -267,3 +267,24 @@ TEST(collision_initial_edge_overlap_uses_minkowski_exit_normal) {
     CHECK(tangent.hit);
     CHECK_NEAR(tangent.normal.y, -1.f, 1e-6f);
 }
+
+TEST(collision_flush_against_a_jamb_edge_slides_along_it) {
+    // A wall face in the plane y=0 for x <= 0 (BlockingVolume_11's door jamb).
+    // The box stands in the doorway with its -x face exactly on the jamb edge
+    // (centre x=1, extent 1) and its y range across the face plane, which is the
+    // state every slide along the wall ends in. Moving along the edge must not
+    // touch the wall; only a move that heads past the edge may block.
+    CollisionGeometry g;
+    g.add_triangle(Vec3{-10,0,-10}, Vec3{0,0,-10}, Vec3{0,0,10});
+    g.finalize();
+    const Vec3 start{1,0,0}, extent{1,1,1};
+    for (const float dy : {5.f, -5.f}) {
+        const CollisionHit along = g.line_trace(start, Vec3{1, dy, 0}, extent, nullptr, -2, true);
+        CHECK(!along.hit);  // along the jamb edge, the box never enters the wall
+    }
+    const CollisionHit jamb = g.line_trace(start, Vec3{-4, 5, 0}, extent, nullptr, -2, true);
+    CHECK(jamb.hit);  // past the edge and into the wall
+    CHECK_EQ(jamb.time, 0.f);
+    CHECK_NEAR(jamb.normal.x, 1.f, 1e-6f);
+    CHECK_NEAR(jamb.normal.y, 0.f, 1e-6f);
+}

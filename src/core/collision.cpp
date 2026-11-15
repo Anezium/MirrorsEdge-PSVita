@@ -48,6 +48,19 @@ namespace amr {
 namespace {
 
 constexpr float kEpsilon = 1e-6f;
+// How far past the nearest Minkowski boundary a sweep may start and still be
+// treated as riding on that surface rather than overlapping the solid. A slide
+// that ends on a contact leaves at most this much; a deeper overlap still blocks.
+constexpr float kBoundarySlack = 0.05f;
+// A move whose inward component along the nearest boundary is this small part of
+// its length is grazing the surface, not entering it. This is the scale of the
+// float rounding a slide's own normal projection leaves behind.
+constexpr float kGrazeFraction = 1e-3f;
+// A contact whose face is this flat is a floor or a walkable ramp
+// (Engine.Pawn.WalkableFloorZ 0.7). Those keep the old face-normal path so the
+// pawn's floor snap stays bit-identical; the graze rule is for walls, jambs and
+// the furniture corners a walking pawn slides along.
+constexpr float kWalkableFaceZ = 0.7f;
 constexpr uint64_t kRfHasStack = 0x0200000000000000ull;
 
 inline Vec3 v3(float x, float y, float z) { return Vec3{x, y, z}; }
@@ -1231,6 +1244,16 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
         // oppose an escape through an edge of the expanded triangle. Use the
         // nearest Minkowski boundary, and allow motion out of that boundary.
         const float exit_speed = dot(nearest_normal, dir);
+        // Touching a boundary, not penetrating past it: a slide that ends flush
+        // against a jamb, a wall or the seam of two coplanar wall triangles
+        // leaves the box exactly here, and the next move runs along the
+        // surface. Reporting the face normal for that tangential remainder
+        // would eat the whole move and pin the pawn on the corner, so a contact
+        // at the nearest boundary that the move does not head into (beyond the
+        // rounding of the projection that produced it) is not a hit.
+        if (std::fabs(normal.z) < kWalkableFaceZ && nearest_distance <= kBoundarySlack &&
+            exit_speed >= -kGrazeFraction * std::max(length(dir), 1e-3f))
+            return false;
         if (exit_speed > 0.f) return false;
         // Tangency to an edge is not an exit: the move may still enter the
         // face at a corner. Retain the face normal in that case.
@@ -1405,6 +1428,13 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
     if (nodes_.empty() || triangles_.empty()) return false;
     const bool found = point_node(0, location, extent, out ? out : &local);
     return found;
+}
+
+bool CollisionGeometry::triangle_vertices(size_t index, Vec3 out[3]) const {
+    if (index >= triangles_.size()) return false;
+    const Triangle& t = triangles_[index];
+    for (int i = 0; i < 3; ++i) out[i] = vertices_[t.v[i]];
+    return true;
 }
 
 bool CollisionGeometry::write_obj(const std::string& path) const {

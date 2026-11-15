@@ -11,6 +11,7 @@
 #include "props.h"
 #include "world.h"
 #include "detmath.h"
+#include "movement.h"
 
 namespace amr {
 namespace {
@@ -374,6 +375,17 @@ std::string LocalPlayer::pad_diagnostic(int frame, const PadSample& s) const {
     char extra[160];
     std::snprintf(extra, sizeof extra, " input=(%.3f %.3f %.3f)", double(input.x), double(input.y), double(input.z));
     result += extra;
+    if (Object* p = get_object_on(controller_, "Pawn")) {
+        const PawnMovementInfo& m = pawn_movement_info(p);
+        char contact[512];
+        std::snprintf(contact, sizeof contact, " wall %s tri %d at %.3f normal (%.3f %.3f %.3f) actor %s comp %s",
+                      collision_source_name(m.last_wall_source), int(m.last_wall_triangle),
+                      double(m.last_wall_time), double(m.last_wall_normal.x),
+                      double(m.last_wall_normal.y), double(m.last_wall_normal.z),
+                      m.last_wall_actor ? m.last_wall_actor->path().c_str() : "-",
+                      m.last_wall_component ? m.last_wall_component->path().c_str() : "-");
+        result += contact;
+    }
     return result;
 }
 

@@ -123,6 +123,52 @@ int live_proof() {
         stats.ticks_done,start.x-previous.x,moving,raw_max,root_reset,min_boom,camera_hidden,stats.script_error_groups);
     return amrtest::g_failures ? 1 : 0;
 }
+int jamb_slide_proof() {
+    // The attended pad's first door-corner stop: the box stands in the doorway
+    // with its -x face exactly on BlockingVolume_11's jamb edge (tri863 at
+    // y 2352.749, x <= 34845.336) and the stick asks for the shouted diagonal,
+    // south through the opening with a west component. The recorded pose and
+    // controller yaw are the host replay's at frame 23506.
+    PadHost host;
+    ScenarioOptions opt;
+    const char* data = std::getenv("AMR_PACKAGE_DIR");
+    opt.package_dir = data ? data : "../amr-data/packages";
+    opt.live_pad = true;
+    opt.ticks = 120;
+    const Vec3 jamb{34869.94f, 2348.09f, 116782.99f};
+    Vec3 last{};
+    int at = 0;
+    opt.frames.begin = [&](const ScenarioFrame& f, float* dt) {
+        *dt = .027f;
+        if (f.frame == 20) {
+            f.world->set_vec(f.game->pawn, "Location", jamb);
+            f.world->set_rot(f.game->pawn, "Rotation", Rot3{0,-18744,0});
+            f.world->set_rot(f.game->player_controller, "Rotation", Rot3{0,-18744,0});
+            last = jamb;
+            at = 20;
+        }
+        PadSample pad; pad.dt = *dt;
+        pad.ly = 0;  // full forward, in the controller's south-south-west facing
+        f.player->apply_pad(pad);
+        return true;
+    };
+    opt.frames.end = [&](const ScenarioFrame& f, double) {
+        if (f.frame > at) last = f.world->get_vec(f.game->pawn, "Location");
+        return true;
+    };
+    ScenarioStats stats;
+    CHECK_EQ(run_scenario(host, opt, &stats), 0);
+    CHECK_EQ(stats.script_error_groups, size_t(0));
+    const float dy = jamb.y - last.y;  // south through the doorway
+    std::printf("    jamb slide: south %.2f uu in %d frames, end (%.2f %.2f)\n", dy,
+                opt.ticks - at, last.x, last.y);
+    // The slide stops on StaticMeshActor_210_SMC's convex hull behind the
+    // doorway (tri113912, normal +Y) with the jamb still on the west, so the
+    // pawn ends in a real corner; before CO it never left the jamb (0.00 uu).
+    CHECK(dy > 10.f);
+    return amrtest::g_failures ? 1 : 0;
+}
+
 int wall_turn_proof() {
     PadHost host;
     ScenarioOptions opt;
@@ -147,8 +193,14 @@ int wall_turn_proof() {
                     hit.actor ? hit.actor->path().c_str() : "None",
                     hit.component ? hit.component->path().c_str() : "None",
                     hit.time,hit.normal.x,hit.normal.y,hit.normal.z);
-                if (delta.x > 0) CHECK(!blocked);
-                else CHECK(blocked);
+                // The box stands with its -x face on the jamb's vertical edge
+                // (BlockingVolume_11 tri865's corner at x 34845.336): west runs
+                // into the volume, while east and south run along the edge and
+                // only touch it. A t=0 contact that the move does not enter is
+                // a graze, not a block (CO: the door corner must not pin the
+                // pawn). Before that rule south falsely blocked.
+                if (delta.x < 0) CHECK(blocked);
+                else CHECK(!blocked);
             }
         }
         PadSample pad; pad.dt = *dt;
@@ -174,6 +226,15 @@ TEST(live_pad_cooked_camera_and_in_place_locomotion_required_data) {
     std::fflush(stdout);
     pid_t child = fork(); CHECK(child >= 0); if (child < 0) return;
     if (!child) { int rc = live_proof(); std::fflush(stdout); _exit(rc); }
+    int result = 0;
+    CHECK_EQ(waitpid(child, &result, 0), child); CHECK(WIFEXITED(result));
+    if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result), 0);
+}
+
+TEST(live_pad_slides_along_the_recorded_door_jamb_required_data) {
+    std::fflush(stdout);
+    pid_t child = fork(); CHECK(child >= 0); if (child < 0) return;
+    if (!child) { int rc = jamb_slide_proof(); std::fflush(stdout); _exit(rc); }
     int result = 0;
     CHECK_EQ(waitpid(child, &result, 0), child); CHECK(WIFEXITED(result));
     if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result), 0);

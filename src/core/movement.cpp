@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -27,6 +28,39 @@ std::vector<std::string> g_level_names;
 std::map<const Object*, PawnMovementInfo> g_pawn_info;
 
 constexpr float kContactNudge = 0.05f;
+
+// AMR_MOVE_TRACE=1 prints every sweep contact the walking/falling pass makes,
+// with the triangle, the normal and the remaining delta, for replay analysis.
+bool move_trace() {
+    static const bool on = std::getenv("AMR_MOVE_TRACE") != nullptr;
+    return on;
+}
+
+long g_move_tick = -1;  // the last tick_pawn call, for the contact trace
+
+void trace_contact(const char* what, int iteration, const SweepHit& hit, const Vec3& delta,
+                   const Vec3& vel) {
+    if (!move_trace()) return;
+    std::printf(
+        "move tick %ld %s i%d t%.4f loc (%.3f, %.3f, %.3f) n (%.4f, %.4f, %.4f) d (%.3f, %.3f, %.3f) "
+        "v (%.2f, %.2f, %.2f) %s tri %d actor %s comp %s\n",
+        g_move_tick, what, iteration, double(hit.time), double(hit.location.x), double(hit.location.y),
+        double(hit.location.z), double(hit.normal.x), double(hit.normal.y),
+        double(hit.normal.z), double(delta.x), double(delta.y), double(delta.z),
+        double(vel.x), double(vel.y), double(vel.z),
+        collision_source_name(hit.source), int(hit.triangle),
+        hit.actor ? hit.actor->path().c_str() : "-",
+        hit.component ? hit.component->path().c_str() : "-");
+    auto* world = dynamic_cast<GeometryCollisionWorld*>(movement_collision());
+    Vec3 v[3];
+    if (world && hit.triangle >= 0 &&
+        world->geometry.triangle_vertices(size_t(hit.triangle), v)) {
+        std::printf("  tri %d corners (%.3f, %.3f, %.3f) (%.3f, %.3f, %.3f) (%.3f, %.3f, %.3f)\n",
+                    int(hit.triangle), double(v[0].x), double(v[0].y), double(v[0].z),
+                    double(v[1].x), double(v[1].y), double(v[1].z), double(v[2].x),
+                    double(v[2].y), double(v[2].z));
+    }
+}
 
 float vlen(const Vec3& v) { return detmath::sqrt(v.x * v.x + v.y * v.y + v.z * v.z); }
 float vlen_xy(const Vec3& v) { return detmath::sqrt(v.x * v.x + v.y * v.y); }
@@ -227,6 +261,7 @@ struct SlideResult {
     SweepHit wall;
     bool floor = false;
     SweepHit floor_hit;
+    float leftover = 0.f;  // |remaining delta| when the slide gave up
 };
 
 SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
@@ -257,6 +292,7 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
             return out;
         }
         out.full = false;
+        trace_contact("hit", iteration, hit, delta, *vel);
         const bool touching = hit.time <= 1e-4f;
         if (!touching) *loc = hit.location;
         Vec3 rem = vmul(delta, 1.f - std::max(0.f, std::min(1.f, hit.time)));
@@ -282,6 +318,7 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
                 // push the pawn backwards along the corner.
                 ++out.walls;
                 out.wall = hit;
+                trace_contact("corner-stop", iteration, hit, delta, *vel);
                 return out;
             }
             ++out.walls;
@@ -289,15 +326,35 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
             if (vn < 0.f) *vel = vsub(*vel, vmul(hit.normal, vn));
             // A second touching hit in the same move is a corner: the box
             // cannot slide past it without being pushed through geometry.
-            if (touching && iteration > 0) return out;
+            if (touching && iteration > 0) {
+                trace_contact("corner-touch", iteration, hit, delta, *vel);
+                return out;
+            }
         }
-        const float dn = vdot(rem, hit.normal);
-        if (dn < 0.f) rem = vsub(rem, vmul(hit.normal, dn));
-        // A steep surface is a wall for the walking pass: never let the
-        // projection push the box up it (a walkable ramp keeps its rise).
-        if (hit.normal.z < walkable_z && rem.z > 0.f) rem.z = 0.f;
-        if (vlen(rem) < 1e-3f) return out;
+        if (hit.normal.z >= walkable_z) {
+            const float dn = vdot(rem, hit.normal);
+            if (dn < 0.f) rem = vsub(rem, vmul(hit.normal, dn));
+        } else {
+            // A wall: the walking pass slides in the floor plane, so the
+            // remainder is projected onto the wall's *vertical* direction.
+            // A 3D projection followed by dropping the rise would leave a
+            // residual component into the wall (the two are not the same
+            // vector), and the next sweep would read it as still entering.
+            const float nx = hit.normal.x, ny = hit.normal.y;
+            const float n2 = nx * nx + ny * ny;
+            const float dn2 = rem.x * nx + rem.y * ny;
+            if (n2 > 1e-8f && dn2 < 0.f) {
+                rem.x -= nx * dn2 / n2;
+                rem.y -= ny * dn2 / n2;
+            }
+            rem.z = 0.f;
+        }
+        if (vlen(rem) < 1e-3f) {
+            out.leftover = vlen(rem);
+            return out;
+        }
         delta = rem;
+        out.leftover = vlen(rem);
     }
     out.full = false;
     return out;
@@ -399,11 +456,19 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
 
     const float moved = vlen(vsub(loc, start));
+    if (move_trace() && vlen(delta) > 1.f && moved < 0.1f * vlen(delta))
+        std::printf("nomove tick %ld want %.3f got %.3f walls %d leftover %.3f\n",
+                    g_move_tick, double(vlen(delta)), double(moved), slide.walls,
+                    double(slide.leftover));
     if (slide.walls > 0) {
         info->wall_hits = slide.walls;
         info->wall_hit_total += slide.walls;
         info->last_wall_normal = slide.wall.normal;
         info->last_wall_actor = slide.wall.actor;
+        info->last_wall_component = slide.wall.component;
+        info->last_wall_source = slide.wall.source;
+        info->last_wall_triangle = slide.wall.triangle;
+        info->last_wall_time = slide.wall.time;
         // A blocking actor (another pawn, a movable cylinder) is bumped; the
         // level's BSP, brushes and placed meshes are walls.
         if (slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) {
@@ -479,6 +544,10 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         info->wall_hit_total += slide.walls;
         info->last_wall_normal = slide.wall.normal;
         info->last_wall_actor = slide.wall.actor;
+        info->last_wall_component = slide.wall.component;
+        info->last_wall_source = slide.wall.source;
+        info->last_wall_triangle = slide.wall.triangle;
+        info->last_wall_time = slide.wall.time;
         if (slide.wall.actor && slide.wall.source == CollisionSource::Synthetic)
             report_bump(w, pawn, slide.wall.actor, slide.wall.component, slide.wall.normal);
         else
@@ -636,6 +705,7 @@ float tick_pawn(World& w, Object* pawn, float dt) {
     const uint8_t physics = w.get_byte(pawn, "Physics");
     if (physics != PHYS_Walking && physics != PHYS_Falling) return 0.f;
     const PawnShape shape = pawn_shape(w, pawn);
+    ++g_move_tick;
 
     PawnMovementInfo& info = g_pawn_info[pawn];
     info.wall_hits = 0;

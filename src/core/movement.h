@@ -146,6 +146,12 @@ struct PawnMovementInfo {
     int wall_hit_total = 0;
     Vec3 last_wall_normal{0.f, 0.f, 0.f};
     Object* last_wall_actor = nullptr;
+    // The rest of the blocking contact, so a replay's pad line names the exact
+    // triangle a stop came from without a second query.
+    Object* last_wall_component = nullptr;
+    CollisionSource last_wall_source = CollisionSource::None;
+    int32_t last_wall_triangle = -1;
+    float last_wall_time = 0.f;
     int landings = 0;
     int falling_ticks = 0;
 };

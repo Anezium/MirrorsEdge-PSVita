@@ -181,6 +181,10 @@ public:
     // Total triangle count (finalize() is implied by build()).
     size_t triangle_count() const { return triangles_.size(); }
 
+    // The three world-space corners of stored triangle `index`, for diagnostics
+    // (the movement trace prints the face a stop came from).
+    bool triangle_vertices(size_t index, Vec3 out[3]) const;
+
     // World-space bounds of every stored triangle (empty when there are none).
     Vec3 bounds_min() const { return bmin_; }
     Vec3 bounds_max() const { return bmax_; }
