@@ -438,6 +438,39 @@ class ConsoleTest(unittest.TestCase):
             driver.subprocess.Popen = original_popen
         self.assertIn("pad row is not", str(caught.exception))
 
+    def test_the_attended_arm_installs_after_a_paced_arm_that_exited(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        row = self.install_and_run("normal")
+        self.assertTrue(row["normal_exit"])
+        # Same slot, right after the paced arm: no fresh prepare needed, and the
+        # next arm would still be refused if the paced arm had not exited.
+        spec = self.s.arm("attended").spec
+        factory = support.StreamingFactory(support.game_log(spec), [900])
+        factory.store["files"].update(driver.SESSION_FACTORY.store["files"])
+        factory.store["files"]["ux0:/data/amr/amr.log"] = b"previous-log"
+        factory.store["files"]["ux0:/data/amr/pad.txt"] = support.PAD.encode()
+        driver.SESSION_FACTORY = factory
+        driver.install("attended")
+        self.assertEqual(json.loads(driver.state_path().read_text())["phase"],
+                         "attended-installed")
+        self.assertNotIn("ux0:/data/amr/autoexit", factory.store["files"])
+
+    def test_the_attended_arm_is_refused_after_an_abnormal_paced_exit(self):
+        self.slot()
+        driver.bind()
+        driver.prepare()
+        self.streams("normal")
+        driver.install("normal")
+        st = json.loads(driver.state_path().read_text())
+        st["results"]["normal"] = {"result": "failed", "normal_exit": False}
+        st["phase"] = "normal-failed"
+        driver.save(st)
+        with self.assertRaises(AssertionError) as caught:
+            driver.install("attended")
+        self.assertIn("normal exit", str(caught.exception))
+
     # -- the attended arm's own session rules ----------------------------
     def test_an_attended_arm_needs_the_pad_transcript_and_the_900_s_window(self):
         path = self.s.out / "session.json"
