@@ -236,3 +236,71 @@ but the larger uncompressed atlas increases traffic. A paced hardware run must
 measure the saving; no console, FTP or capture was used. Proof, pixel JSON,
 cameras, format comparison, memory census and compiled counts are under
 `amr-data/bn-irradiance-proof/`; the sheet is `before-baked-difference.png`.
+
+## Scene grade from the cooked post-process volume (BU)
+
+The last stage of the original's colour is the scene post-process. The cook
+carries it in `FPostProcessSettings`; there is no colour-grading LUT anywhere in
+the owned packages (`ColorGrading_LookupTable` is `None` in every WorldInfo and
+volume), and `Engine.DefaultPostProcessName` names `PostProcesses.PostProcess_Default`,
+a package the disc does not ship (no `.xxx`, absent from `Xbox360TOC.txt`), so
+the cooked settings are the only grade that can apply. `amr_post_grade` reads
+them without linking guesses:
+
+| Source | Grade | Contains the route |
+|---|---|---|
+| `Chapter1_L1_P` WorldInfo_4 default | neutral (no desaturation, midtones/highlights 1, shadows 0) | yes |
+| `Chapter1_L1_Doctor_Ins` WorldInfo_10 default | neutral | yes |
+| `Chapter1_L1_Minge_World` WorldInfo_25 default | neutral | yes |
+| `Chapter1_L1_Minge_World` PostProcessVolume_0, priority 1 | desat 0.25, mid 1.2/1.1/1.1, high 0.5/0.4/0.4, shadow 0.003/0.003/0.001, interp 8 s | no: box 46389.7 -13427.0 115585.0 .. 48841.6 -6375.3 117759.0 |
+| `Chapter1_L1_Minge_World` PostProcessVolume_1, priority 1 | **desat 0.35, mid 1.25/1.25/1.15, high 0.5/0.5/1.0, shadow 0.0015/0.0005/-0.00005, interp 1.5 s** | yes: box 33218.6 1143.5 103004.5 .. 37021.7 2744.7 129203.5, 15/15 sampled poses |
+| `Chapter1_L1_Minge_World` PostProcessVolume_2, priority 0 | desat 0.30, mid 1.15/1.25/1.15, high 0.6/0.7/0.9, shadow 0.0002/0.0002/-0.001, interp 1.5 s | yes, but lower priority |
+| `Chapter1_L1_Roof_01`/`Roof_02` volumes | desat 0.3, one with high 0.35/0.45/0.7 (blue highlights) | no: boxes at x -134787..-113516 / -199104..-178152 |
+
+World boxes are the volume's cooked `Brush` model (36 vertices, 12 triangles)
+placed at the actor's `Location`; `PostProcessVolume.Priority` is a float in this
+cook. `Minge_World` is streamed at the checkpoint (`docs/STREAMING.md`), so
+PostProcessVolume_1 is the active grade from the saved pawn through the four BK
+viewpoints: **one resolved state along the whole route, so no interpolation
+runs**. `src/core/post_grade.h` also implements UE3's
+`Scene_InterpolationDuration` blend for the transition when the camera leaves
+the box (2.5 s at 60 Hz), tested but not exercised here.
+
+The grade is a three-way colour correct plus desaturation, applied to the
+**encoded** value, i.e. after the Xbox PWL transfer:
+
+    l    = dot(c, (0.2126, 0.7152, 0.0722))
+    gain = (1-l)^2 + 2l(1-l)*MidTones + l^2*HighLights
+    c    = c*gain + (1-l)^2*Shadows
+    c    = saturate(lerp(dot(c, L), c, 1-Desaturation))
+
+Midtones and high lights are gains (one is above 1, none negative). The shadow
+vector cannot be a gain - it is ~1e-3 and its blue term is negative - so it is
+read as the black-level offset the engine adds at the dark end; that reading is
+the model, not a recovered engine shader (the uber post-process shader is not in
+the cook). The fragment programs carry the expansion
+`gain = 1 + l*2(Mid-1) + l^2*(1-2*Mid+High)` (A = 0.5/0.5/0.3,
+B = -1/-1/-0.3); `test_post_grade` pins both forms to 2e-6.
+
+Same grade in three programs: `tex_lit_f` (level), `tex_char_f` (Alice, outfit,
+children) and the unlit draws, which already go through `tex_lit_f` with the
+white lightmap. `tex_f` (sky clear and the debug overlay) is deliberately left
+ungraded. Compiled with the firmware compiler: fragment `tex_lit_f` 960 -> 1152 B,
+53 -> 65 primary instructions; `tex_char_f` 828 -> 1036 B, 44 -> 58; texture
+reads unchanged (2 and 1). No new uniform, no extra pass, no new texture.
+
+Measured on the four BK host views (original | before | after, same bake and
+camera, `amr-data/bu-proof-20261115T052009/grade-sheet.png`): whole-frame colour
+distance to the reference 7.73 -> 3.21 (v1), 31.11 -> 27.84 (v2), 10.79 -> 3.92
+(v3), 9.75 -> 5.96 (v4); 16-bin luminance-histogram L1 distance 0.2744 ->
+0.2604, 0.3477 -> 0.3011, 0.1434 -> 0.1072, 0.3317 -> 0.3112. All eight numbers
+move toward the reference. The cameras are reconstructed, so this is appearance
+agreement, not a pixel bound.
+
+Not reproduced: the dynamic tonemapper (`DynamicTonemapping_MiddleGray` 0.08,
+`LuminanceScale` 8, `MinColorScale` 0.02, `MaxColorScale` 1.5, adaptation 45 in
+this volume) needs an HDR target and a per-frame luminance average; bloom
+(`bEnableBloom` 1, `Bloom_Scale` 0.5) needs a downsampled chain and additive
+composite. A fixed-exposure tonemap would be an invented curve; both are left
+out and logged in `docs/KNOWN_DIVERGENCES.md`. Cost if added later: one
+full-screen pass each plus the bloom chain's 5-6 mips.

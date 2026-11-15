@@ -101,3 +101,14 @@ and the lit vertex is 448 B (12 / 0). Regenerate/deploy both lit GXPs together.
 The source uses bounded continuous PWL max/min expressions; the four BK host
 views differ by at most one RGB code per channel. See LIGHTING.md's Cost section
 for precision, batching, texture-read counts and hardware qualification limits.
+
+## BU scene grade
+
+`tex_lit_f.gxp` (1152 B, 65 primary instructions) and `tex_char_f.gxp` (1036 B,
+58) now end with the level's cooked three-way scene grade: desaturation 0.35,
+midtones 1.25/1.25/1.15, high lights 0.5/0.5/1.0 and a ~1e-3 shadow offset from
+`Chapter1_L1_Minge_World.PostProcessVolume_1`, applied to the encoded value after
+the PWL transfer. The constants are literals, so no new parameter or uniform is
+read at start-up; the reference implementation is `src/core/post_grade.h` and the
+evidence is in [LIGHTING.md](../docs/LIGHTING.md). Redeploy both GXPs together;
+their texture reads (2 and 1) are unchanged.
