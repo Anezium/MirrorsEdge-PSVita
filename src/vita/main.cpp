@@ -536,7 +536,9 @@ int main() {
     bool run_pad_record = false;
     bool run_profile = false;
     bool run_pmu = false;
-    float run_render_scale = 1.0f;
+    // Default 0.85 with the post grade (att12: 22.8 ms with the full grade vs 28.4 at
+    // 1.0 with the per-fragment grade; the owner chose it on 2026-11-15).
+    float run_render_scale = 0.85f;
     float run_read_window_kib = 0.0f;
     amr::vita::GameAppOptions run_bisect;
     const bool have_run_config = read_text_file(kRunConfigPath, &cfg_text);

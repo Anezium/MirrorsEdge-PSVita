@@ -41,7 +41,7 @@ struct GameAppOptions {
     // upscaled once to 960x544; the overlay stays full resolution. 1.0 (the
     // default) draws straight to the display, unchanged.
     float render_scale = 1.0f;
-    std::string grade_mode = "fragment";
+    std::string grade_mode = "post";  // default since 2026-11-15 (att12); run.cfg grade_mode overrides
     bool char_light = true, grade = true, npc_draw = true, alice_draw = true;
     bool skin_normals = true, wait_before_skin = false;
     bool pad_record = false; // explicit per-frame transcript at ux0:data/amr/pad.txt
