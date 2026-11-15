@@ -18,13 +18,14 @@ import argparse
 import re
 
 POSE = re.compile(r'^pose frame (\d+) t ([\d.]+) loc \(([-\d.]+), ([-\d.]+), ([-\d.]+)\)')
-MOVE = re.compile(r'^move tick (\d+) ')
+MOVE = re.compile(r'^move tick (\d+) \S+ i\d+ t[\d.]+ loc \([^)]*\) '
+                 r'n \(([-\d.]+), ([-\d.]+), ([-\d.]+)\)')
 TRI = re.compile(r'^  tri (-?\d+) corners \(([-\d.]+), ([-\d.]+), ([-\d.]+)\) '
                  r'\(([-\d.]+), ([-\d.]+), ([-\d.]+)\) \(([-\d.]+), ([-\d.]+), ([-\d.]+)\)')
 
 
 def load(trace_path, replay_path):
-    poses, ticks, corners = {}, [], {}
+    poses, corners = {}, {}
     for line in open(replay_path, errors='replace'):
         m = POSE.match(line)
         if m:
@@ -32,14 +33,13 @@ def load(trace_path, replay_path):
     for line in open(trace_path, errors='replace'):
         m = MOVE.match(line)
         if m:
-            ticks.append(int(m.group(1)))
             continue
         m = TRI.match(line)
         if m:
             g = m.groups()
             corners[int(g[0])] = ((float(g[1]), float(g[2])), (float(g[4]), float(g[5])),
                                   (float(g[7]), float(g[8])))
-    return poses, ticks, corners
+    return poses, corners
 
 
 def main():
@@ -53,23 +53,28 @@ def main():
     ap.add_argument('--slack', type=int, default=4)
     ap.add_argument('--label', default='')
     args = ap.parse_args()
-    poses, ticks, corners = load(args.trace, args.replay)
+    poses, corners = load(args.trace, args.replay)
     lo, hi = args.first - args.slack, args.last + args.slack
     path = [(f, poses[f]) for f in range(args.first, args.last + 1) if f in poses]
     tris = {t: c for t, c in corners.items()}
     # The contact lines are emitted between the pose lines of the frames they
     # belong to, so take every triangle the trace printed inside the window by
     # position in the log rather than by tick number.
+    # Only walls: the trace also prints the floor contact every frame, and a
+    # floor triangle would set the plot's scale, not the geometry that stopped
+    # the pawn.
     used = set()
     inside = False
+    wall = False
     for line in open(args.trace, errors='replace'):
         m = MOVE.match(line)
         if m:
             tick = int(m.group(1))
             inside = lo <= tick <= hi
+            wall = abs(float(m.group(4))) < 0.7
             continue
         m = TRI.match(line)
-        if m and inside:
+        if m and inside and wall:
             used.add(int(m.group(1)))
     if not path:
         raise SystemExit('no poses in that window')
