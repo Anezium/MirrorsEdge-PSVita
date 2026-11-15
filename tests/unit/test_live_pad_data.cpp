@@ -256,6 +256,26 @@ int instant_turn_proof(int lx, int ly, int yaw) {
     return amrtest::g_failures ? 1 : 0;
 }
 
+int walk_cadence_proof() {
+    PadHost host; ScenarioOptions opt;
+    const char* data=std::getenv("AMR_PACKAGE_DIR");
+    opt.package_dir=data?data:"../amr-data/packages";opt.live_pad=true;opt.ticks=150;
+    int walks=0;
+    animtree_set_trace_options(false,1);
+    animtree_set_frame_observer([&](const AnimFrameTrace& trace) {
+        for (const auto& leaf:trace.leaves) if (leaf.weight>.9f && leaf.sequence=="AliceL_Walk") {
+            CHECK_NEAR(leaf.rate,1.2f,1e-5f);++walks;
+        }
+    });
+    opt.frames.begin=[&](const ScenarioFrame& frame,float* dt) {
+        *dt=1.f/30.f;PadSample pad;pad.dt=*dt;pad.ly=frame.frame>=30?71:128;
+        frame.player->apply_pad(pad);return true;
+    };
+    ScenarioStats stats;CHECK_EQ(run_scenario(host,opt,&stats),0);
+    CHECK_EQ(stats.script_error_groups,size_t(0));CHECK(walks>20);
+    animtree_set_frame_observer({});return amrtest::g_failures?1:0;
+}
+
 }
 TEST(live_pad_cooked_camera_and_in_place_locomotion_required_data) {
     std::fflush(stdout);
@@ -293,4 +313,11 @@ TEST(live_pad_original_instant_turn_90_135_180_required_data) {
         int result = 0; CHECK_EQ(waitpid(child,&result,0),child); CHECK(WIFEXITED(result));
         if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result),0);
     }
+}
+
+TEST(live_pad_original_walk_clip_and_cadence_required_data) {
+    std::fflush(stdout);pid_t child=fork();CHECK(child>=0);if(child<0)return;
+    if(!child){int rc=walk_cadence_proof();std::fflush(stdout);_exit(rc);}
+    int result=0;CHECK_EQ(waitpid(child,&result,0),child);CHECK(WIFEXITED(result));
+    if(WIFEXITED(result))CHECK_EQ(WEXITSTATUS(result),0);
 }

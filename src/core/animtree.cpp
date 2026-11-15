@@ -45,6 +45,14 @@ float get_float(Object* o, const char* name, float fallback = 0.0f) {
     std::memcpy(&v, o->props + p->offset, 4);
     return v;
 }
+// PlayerWalking's analogue branch sets the requested GroundSpeed cap without
+// setting UE's bIsWalking flag. Original London uses its Walk clip at this cap.
+bool requests_walk(Object* owner) {
+    const float walking = get_float(owner, "MaxWalkingSpeed");
+    const float requested = get_float(owner, "GroundSpeed");
+    return get_bool(owner, "bIsWalking") ||
+           (walking > 0.f && requested > 0.f && requested <= walking);
+}
 void set_float(Object* o, const char* name, float v) {
     if (Property* p = prop(o, name))
         if (p->pk == PropKind::Float && o->props) std::memcpy(o->props + p->offset, &v, 4);
@@ -865,7 +873,7 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         if (m == 0 && im->speed > 20.0f)
             m = get_bool(im->owner, "bIsSprinting")
                     ? 3
-                    : (get_bool(im->owner, "bIsWalking") ? 1 : 2);
+                    : (requests_walk(im->owner) ? 1 : 2);
         im->movement = m;
     }
     // Selector nodes start on the child the pawn's state asks for; the cooked
@@ -1368,10 +1376,9 @@ void update_owner_state(AnimTreeRuntime::Impl* im) {
     // The player movement states write BasicMovementState, but the entry
     // transitions of the orphanage run never reach SetPlayerBasicMovementState
     // before the velocity changes. The native node then falls back to the
-    // pawn's flags: no bIsWalking means a full-speed move (Run); bIsSprinting
-    // is the fourth child.
+    // requested walking/running cap and flags; bIsSprinting is the fourth child.
     if (m == 0 && im->speed > 20.0f)
-        m = get_bool(owner, "bIsSprinting") ? 3 : (get_bool(owner, "bIsWalking") ? 1 : 2);
+        m = get_bool(owner, "bIsSprinting") ? 3 : (requests_walk(owner) ? 1 : 2);
     else if (m >= 1 && m <= 3 && im->speed < 5.0f)
         m = 0;
     im->movement = m;
