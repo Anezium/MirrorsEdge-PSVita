@@ -1141,10 +1141,11 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
         char line[224];
         if (probes_.load(probe_path, &perr)) {
             std::snprintf(line, sizeof line,
-                          "render: character probes %s: %u samples, %zu occupied cells, cell %.1f "
-                          "uu, %zu B",
+                          "render: character probes %s: %u samples, %u occupied cells, cell %.1f "
+                          "uu, %u B",
                           probe_path.c_str(), unsigned(probes_.samples),
-                          probes_.occupied(), double(probes_.cell), probes_.bytes());
+                          unsigned(probes_.occupied()), double(probes_.cell),
+                          unsigned(probes_.bytes()));
         } else {
             probes_ = LightProbeGrid{};
             std::snprintf(line, sizeof line,
