@@ -127,6 +127,9 @@ struct NpcState {
     std::vector<NpcSphere> bounds;
     std::vector<NpcSkinJob> jobs;
     std::vector<uint8_t> visible;
+    std::vector<uint8_t> visible_prev;  // last frame's rows, for the normal turn
+    std::vector<int> last_clip;         // per instance, to force a fresh normal
+    int normal_frames = 0;              // frames whose rows wrote their normals
     size_t vertices = 0;
     size_t triangles = 0;
     // Per-frame skinned/culled counts, summarised at exit.
@@ -700,6 +703,12 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         // produce component-space vertices; the actor matrix places them at the
         // feet with the mesh's own -90 degree RotOrigin.
         const unsigned long long skin_start = now_us();
+        // Normals are the expensive half of a skinned vertex on the Vita. They
+        // rotate on alternate frames per instance (the positions are written
+        // every frame), which halves the per-frame cost and spreads it over the
+        // instances; the first frame of an instance and the frame after a clip
+        // change always write them, and a frame is at most one tick behind.
+        const bool alice_normal_turn = (frame.frame & 1) == 0 || frame.frame < 2;
         if (pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices()) {
             const Vec3 loc = world.get_vec(pawn, "Location");
             const Rot3 prot = world.get_rot(pawn, "Rotation");
@@ -757,7 +766,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             }
             alice.skin_workers.draw(drawn ? alice.tree->mesh() : nullptr, alice.body_pose,
                                     alice.render_body, world_matrix, out_verts, count,
-                                    &alice.outfits);
+                                    &alice.outfits, alice_normal_turn);
             for (size_t part = 0; part < alice.outfits.size(); ++part) {
                 OutfitState& outfit = alice.outfits[part];
                 AliceDrawVertex* dst = renderer.character_part_vertices(part);
@@ -778,6 +787,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             const StreamingState* streaming = stream ? &stream->state() : nullptr;
             const Frustum frustum = frustum_from_camera(camera, 960.0f / 544.0f);
             npcs.visible.assign(npcs.instances.size(), 0);
+            if (npcs.visible_prev.size() != npcs.instances.size())
+                npcs.visible_prev.assign(npcs.instances.size(), 0);
+            if (npcs.last_clip.size() != npcs.instances.size())
+                npcs.last_clip.assign(npcs.instances.size(), -2);
             npcs.jobs.clear();
             int culled = 0;
             for (size_t i = 0; i < npcs.instances.size(); ++i) {
@@ -817,12 +830,22 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     job.clip = &anim;
                     job.time = t;
                 }
+                // A row that was not drawn last frame, or that switched clip,
+                // has stale normal bytes: write them whatever the turn is.
+                const bool fresh = npcs.visible_prev[i] == 0 || npcs.last_clip[i] != inst.anim;
+                job.write_normals = fresh || ((frame.frame + int(i)) & 1) == 0;
                 npcs.visible[i] = 1;
                 npcs.jobs.push_back(job);
             }
             if (!npcs.jobs.empty()) alice.skin_workers.skin_npcs(npcs.jobs);
             // The renderer draws exactly the rows skinned above.
             renderer.set_npc_visible(npcs.visible);
+            for (size_t i = 0; i < npcs.instances.size(); ++i) {
+                npcs.visible_prev[i] = npcs.visible[i];
+                npcs.last_clip[i] = npcs.instances[i].anim;
+            }
+            for (const NpcSkinJob& job : npcs.jobs)
+                if (job.write_normals) ++npcs.normal_frames;
             const int skinned = int(npcs.jobs.size());
             if (skinned > 0) ++out->npc_draw_frames;
             ++npcs.stat_frames;
@@ -916,7 +939,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
              t.median, t.p99, s.min, s.median, s.p99, sub.min, sub.median, sub.p99, w.min,
              w.median, w.p99, f.min, f.median, f.p99);
     log_line(log, "game alice: pose frames animtree %d, van %d, clip switches %d; "
-                  "camera pulls %d, pad errors %d%s",
+                  "camera pulls %d, pad errors %d; normal word on every other frame "
+                  "(positions every frame)%s",
              out->pose_animtree_frames, out->pose_van_frames, alice.switches, camera_pulls,
              pad_errors,
              frames_stopped ? " (stopped by START)" : "");
@@ -932,11 +956,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         const int median_skinned = median_of(npcs.hist_skinned);
         const int median_culled = median_of(npcs.hist_culled);
         log_line(log, "game npc skin: %d frames, skinned/frame %.2f (median %d, min %d, max %d), "
-                      "culled/frame %.2f (median %d, max %d), %u rows, %u lanes",
+                      "culled/frame %.2f (median %d, max %d), %u rows, %u lanes; "
+                      "normal word on %d of %d row-frames (alternate frames per row, "
+                      "always on a row's first frame or after a clip switch)",
                  n, double(npcs.stat_skinned) / n, median_skinned, npcs.stat_skinned_min,
                  npcs.stat_skinned_max, double(npcs.stat_culled) / n, median_culled,
                  npcs.stat_culled_max, unsigned(npcs.instances.size()),
-                 alice.skin_workers.participants());
+                 alice.skin_workers.participants(), npcs.normal_frames, npcs.stat_skinned);
     }
     log_line(log, "game camera: fov %.0f deg horizontal, offset (%.0f %.0f %.0f), "
                   "last (%.1f %.1f %.1f) yaw %.2f pitch %.2f deg",

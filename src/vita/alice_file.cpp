@@ -134,9 +134,35 @@ void alice_mesh_bind_normals(AliceMesh* mesh) {
         const float* n = &normals[i * 3];
         // A vertex no triangle reached keeps the stream's +Z fallback.
         if (n[0] == 0.0f && n[1] == 0.0f && n[2] == 0.0f) n = nullptr;
-        mesh->bind_normals[i * 4 + 0] = pack_normal_unorm8(n ? n[0] : 0.0f);
-        mesh->bind_normals[i * 4 + 1] = pack_normal_unorm8(n ? n[1] : 0.0f);
-        mesh->bind_normals[i * 4 + 2] = pack_normal_unorm8(n ? n[2] : 1.0f);
+        // kNormalHeadroom leaves room for the 8-bit quantization itself: a
+        // decoded component can be up to 0.0068 longer than the unit vector it
+        // was packed from, and the pose blend adds no length of its own, so
+        // scaled this way the byte-space blend of alice_skin_normal can never
+        // leave 0..255 (and needs no clamp per component). The vertex program
+        // normalizes the decoded normal, so only its direction matters.
+        mesh->bind_normals[i * 4 + 0] = pack_normal_unorm8(n ? n[0] * kNormalHeadroom : 0.0f);
+        mesh->bind_normals[i * 4 + 1] = pack_normal_unorm8(n ? n[1] * kNormalHeadroom : 0.0f);
+        mesh->bind_normals[i * 4 + 2] = pack_normal_unorm8(n ? n[2] * kNormalHeadroom : 1.0f);
+    }
+}
+
+void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* rot) {
+    rot->assign(palette.size() * 9, 0.0f);
+    if (palette.empty()) return;
+    // The skin matrices are world * rigid, so one uniform actor scale covers
+    // every bone (the level's skeletal actors carry DrawScale 1.25 and the
+    // bind normal is unit); measure it once instead of per bone.
+    const Mat4& m0 = palette[0];
+    const float sx = m0.m[0], sy = m0.m[1], sz = m0.m[2];
+    const float len = std::sqrt(sx * sx + sy * sy + sz * sz);
+    const float s = len > 1e-6f ? 127.5f / len : 127.5f;
+    for (size_t b = 0; b < palette.size(); ++b) {
+        const Mat4& m = palette[b];
+        float* r = rot->data() + b * 9;
+        // Basis X, Y, Z, the same rows the position blend multiplies by.
+        r[0] = m.m[0] * s; r[1] = m.m[1] * s; r[2] = m.m[2] * s;
+        r[3] = m.m[4] * s; r[4] = m.m[5] * s; r[5] = m.m[6] * s;
+        r[6] = m.m[8] * s; r[7] = m.m[9] * s; r[8] = m.m[10] * s;
     }
 }
 
@@ -538,51 +564,51 @@ void alice_skin_palette(const AliceMesh& mesh, const std::vector<BoneXform>& pos
 void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette,
                          std::vector<AliceDrawVertex>* out) {
     out->resize(mesh.vertices.size());
-    alice_skin_vertices_range(mesh, palette, out->data(), 0, mesh.vertices.size());
+    std::vector<float> normal_rot;
+    if (mesh.bind_normals.size() >= mesh.vertices.size() * 4)
+        alice_normal_palette(palette, &normal_rot);
+    alice_skin_vertices_range(mesh, palette, normal_rot, out->data(), 0, mesh.vertices.size());
 }
 
 void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
-                               AliceDrawVertex* out, size_t begin, size_t end) {
+                               const std::vector<float>& normal_rot, AliceDrawVertex* out,
+                               size_t begin, size_t end, bool write_normals) {
     // A mesh that caches a bind normal for every vertex writes the normal word;
-    // one without (an unusual file) keeps leaving the bytes as allocated.
-    const uint8_t* normals = mesh.bind_normals.size() >= mesh.vertices.size() * 4
-                                 ? mesh.bind_normals.data()
-                                 : nullptr;
+    // one without (an unusual file) keeps leaving the bytes as allocated. An
+    // empty byte palette, or write_normals false, leaves them alone too.
+    const bool normals = write_normals && !normal_rot.empty() &&
+                         mesh.bind_normals.size() >= mesh.vertices.size() * 4;
+    const uint8_t* bind = normals ? mesh.bind_normals.data() : nullptr;
+    const size_t bones = normal_rot.size() / 9;
     for (size_t i = begin; i < end; ++i) {
         const AliceVertex& v = mesh.vertices[i];
         AliceDrawVertex& d = out[i];
         d.u = v.u;
         d.v = v.v;
-        float bx = 0.0f, by = 0.0f, bz = 0.0f;
-        if (normals) alice_bind_normal(mesh, i, &bx, &by, &bz);
-        int total = 0;
-        for (int k = 0; k < 4; ++k) total += v.weight[k];
+        int total = v.weight[0] + v.weight[1] + v.weight[2] + v.weight[3];
         if (total <= 0) {
             d.x = v.pos.x;
             d.y = v.pos.y;
             d.z = v.pos.z;
-            if (normals) alice_pack_normal(bx, by, bz, &d.nx, &d.ny, &d.nz);
-            continue;
+        } else {
+            const float scale = total == 255 ? 1.0f : 255.0f / float(total);
+            float x = 0, y = 0, z = 0;
+            for (int k = 0; k < 4; ++k) {
+                const int w = v.weight[k];
+                if (!w || v.bone[k] >= palette.size()) continue;
+                const Mat4& m = palette[v.bone[k]];
+                const float f = float(w) * scale / 255.0f;
+                x += (m.m[0] * v.pos.x + m.m[4] * v.pos.y + m.m[8] * v.pos.z + m.m[12]) * f;
+                y += (m.m[1] * v.pos.x + m.m[5] * v.pos.y + m.m[9] * v.pos.z + m.m[13]) * f;
+                z += (m.m[2] * v.pos.x + m.m[6] * v.pos.y + m.m[10] * v.pos.z + m.m[14]) * f;
+            }
+            d.x = x;
+            d.y = y;
+            d.z = z;
         }
-        const float scale = total == 255 ? 1.0f : 255.0f / float(total);
-        float x = 0, y = 0, z = 0;
-        for (int k = 0; k < 4; ++k) {
-            const int w = v.weight[k];
-            if (!w || v.bone[k] >= palette.size()) continue;
-            const Mat4& m = palette[v.bone[k]];
-            const float f = float(w) * scale / 255.0f;
-            x += (m.m[0] * v.pos.x + m.m[4] * v.pos.y + m.m[8] * v.pos.z + m.m[12]) * f;
-            y += (m.m[1] * v.pos.x + m.m[5] * v.pos.y + m.m[9] * v.pos.z + m.m[13]) * f;
-            z += (m.m[2] * v.pos.x + m.m[6] * v.pos.y + m.m[10] * v.pos.z + m.m[14]) * f;
-        }
-        d.x = x;
-        d.y = y;
-        d.z = z;
-        if (normals) {
-            float nx, ny, nz;
-            alice_blend_normal(v, palette, bx, by, bz, total, scale, &nx, &ny, &nz);
-            alice_pack_normal(nx, ny, nz, &d.nx, &d.ny, &d.nz);
-        }
+        if (normals)
+            alice_skin_normal(v, bind + i * 4, total, normal_rot.data(), bones, &d.nx, &d.ny,
+                              &d.nz);
     }
 }
 

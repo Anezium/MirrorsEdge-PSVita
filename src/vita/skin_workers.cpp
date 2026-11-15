@@ -95,12 +95,14 @@ struct SkinWorkers::Impl {
     // rotate with it, so they use the palette the actor transform already
     // includes (the same product alice_skin_palette builds).
     std::vector<Mat4> body_normal_palette;
+    std::vector<float> body_normal_rot;  // byte-space palette (alice_normal_palette)
     const AliceMesh* outfit_body = nullptr;
     const AliceMesh* body_mesh = nullptr;  // the AliceMesh the body loop draws
     size_t body_normals = 0;               // vertices with a cached bind normal
     Mat4 world;
     AliceDrawVertex* dst = nullptr;
     size_t body_count = 0, total = 0;
+    bool write_normals = true;
     std::vector<OutfitState>* outfits = nullptr;
     // Level actors (docs/NPC.md): one dispatch per frame over whole instances.
     Mode mode = Mode::kAlice;
@@ -110,6 +112,7 @@ struct SkinWorkers::Impl {
     // Per-lane pose/palette scratch: lanes never share these.
     std::vector<BoneXform> npc_pose[3];
     std::vector<Mat4> npc_palette[3];
+    std::vector<float> npc_normal_rot[3];
 
     explicit Impl(unsigned requested) {
         requested = std::max(1u, std::min(3u, requested));
@@ -150,31 +153,30 @@ struct SkinWorkers::Impl {
         if (mode == Mode::kNpc) { npc_range(lane); return; }
         const size_t begin = total * lane / lanes, end = total * (lane + 1) / lanes;
         const AliceMesh* body = body_normals ? body_mesh : nullptr;
+        const bool normals = body && write_normals && !body_normal_rot.empty();
+        const size_t bones = body_normal_rot.size() / 9;
         for (size_t i = begin; i < std::min(end, body_count); ++i) {
             const SkelVertex& v = mesh->vertices[i];
             // Keep the two transforms separate: precombining matrices changes rounding.
             const Vec3 p = mat4_point(world, skin_vertex_position(v, palette));
             dst[i].x = p.x; dst[i].y = p.y; dst[i].z = p.z;
             dst[i].u = half_bits(v.u); dst[i].v = half_bits(v.v);
-            if (i >= body_normals) continue;
+            if (!normals || i >= body_normals) continue;
             // Positions come from the tree's SkelMesh, the bind normals from the
             // AliceMesh built out of it (same order, same bones, same weights).
-            float bx, by, bz, nx, ny, nz;
-            alice_bind_normal(*body, i, &bx, &by, &bz);
             int sum = 0;
             for (int k = 0; k < 4; ++k) sum += v.weight[k];
-            const float scale = sum == 255 || sum <= 0 ? 1.0f : 255.0f / float(sum);
-            alice_blend_normal(body->vertices[i], body_normal_palette, bx, by, bz, sum, scale, &nx,
-                               &ny, &nz);
-            alice_pack_normal(nx, ny, nz, &dst[i].nx, &dst[i].ny, &dst[i].nz);
+            alice_skin_normal(body->vertices[i], body->bind_normals.data() + i * 4, sum,
+                              body_normal_rot.data(), bones, &dst[i].nx, &dst[i].ny, &dst[i].nz);
         }
         size_t offset = body_count;
         for (OutfitState& outfit : *outfits) {
             if (!outfit.ok) continue;
             const size_t n = outfit.vertices.size();
             if (end > offset && begin < offset + n)
-                alice_skin_vertices_range(outfit.mesh, outfit.palette, outfit.vertices.data(),
-                    begin > offset ? begin - offset : 0, std::min(end - offset, n));
+                alice_skin_vertices_range(outfit.mesh, outfit.palette, outfit.normal_rot,
+                    outfit.vertices.data(), begin > offset ? begin - offset : 0,
+                    std::min(end - offset, n), write_normals);
             offset += n;
         }
     }
@@ -185,6 +187,7 @@ struct SkinWorkers::Impl {
         const std::vector<NpcSkinJob>& jobs = *npc_jobs;
         std::vector<BoneXform>& pose = npc_pose[lane];
         std::vector<Mat4>& palette = npc_palette[lane];
+        std::vector<float>& normal_rot = npc_normal_rot[lane];
         for (unsigned k : npc_lane_items[lane]) {
             const NpcSkinJob& job = jobs[k];
             const AliceMesh& mesh = *job.mesh;
@@ -200,7 +203,11 @@ struct SkinWorkers::Impl {
                 src = &pose;
             }
             alice_skin_palette(mesh, *src, job.world, &palette);
-            alice_skin_vertices_range(mesh, palette, job.dst, 0, mesh.vertices.size());
+            const bool normals = job.write_normals;
+            if (normals) alice_normal_palette(palette, &normal_rot);
+            else normal_rot.clear();
+            alice_skin_vertices_range(mesh, palette, normal_rot, job.dst, 0,
+                                      mesh.vertices.size(), normals);
         }
     }
 };
@@ -227,10 +234,11 @@ void outfit_attach(const AliceMesh& body, OutfitState* outfit) {
 
 void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
                        const AliceMesh& body, const Mat4& world, AliceDrawVertex* dst,
-                       size_t count, std::vector<OutfitState>* outfits) {
+                       size_t count, std::vector<OutfitState>* outfits, bool write_normals) {
     Impl& s = *impl_;
     s.mode = Impl::Mode::kAlice;
     s.mesh = mesh; s.world = world; s.dst = dst; s.outfits = outfits;
+    s.write_normals = write_normals;
     s.body_mesh = &body;
     s.body_normals = std::min(body.vertices.size(), body.bind_normals.size() / 4);
     s.body_count = mesh && dst && pose.size() == mesh->bones.size() ?
@@ -250,6 +258,8 @@ void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
             s.body_normal_palette.resize(s.palette.size());
             for (size_t i = 0; i < s.palette.size(); ++i)
                 s.body_normal_palette[i] = mat4_mul(world, s.palette[i]);
+            if (write_normals) alice_normal_palette(s.body_normal_palette, &s.body_normal_rot);
+            else s.body_normal_rot.clear();
         }
     }
     if (s.outfit_body != &body) {
@@ -271,6 +281,8 @@ void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
             const Mat4 delta = mat4_mul(mat4_from_xform(pose[size_t(j)]), s.outfit_inverse_bind[size_t(j)]);
             outfit.palette[i] = mat4_mul(world, delta);
         }
+        if (write_normals) alice_normal_palette(outfit.palette, &outfit.normal_rot);
+        else outfit.normal_rot.clear();
         s.total += outfit.vertices.size();
     }
     if (!s.total) return;

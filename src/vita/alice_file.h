@@ -144,6 +144,95 @@ inline void alice_pack_normal(float nx, float ny, float nz, uint8_t* out_nx, uin
     *out_nz = pack_normal_unorm8(nz);
 }
 
+// The packed bytes are the same bound as the draw stream's, but the cost of the
+// pose-space normal on the Vita was 2.7 ms a frame against a 0.8 ms budget, so
+// the per-vertex path is built around what the Cortex-A9 is bad at:
+//
+//  - no divide and no sqrt per vertex. The weight sum only ever divides by an
+//    integer in 1..1020, so a table holds 1/total; the normalize goes away
+//    because tex_char_v.cg already decodes and normalizes the vector
+//    (`normalize(n)` in the vertex program, unchanged since before d7e5cd2).
+//  - no clamp and one conversion per component: the palette's rotation is
+//    pre-scaled by 127.5, so a blended normal already lands in the stream's
+//    0..255 units after one offset. Headroom is baked into the cached bind
+//    normal (kNormalHeadroom) so no component can leave the range.
+//  - the single-influence case (39%-83% of the vertices) skips the weight
+//    multiply entirely: f is exactly 1 there.
+//
+// A rotation cannot lengthen a vector, so the blend of unit bind normals is at
+// most 1 long and the packed bytes are a direction with a bounded magnitude;
+// the vertex program's normalize makes the magnitude irrelevant.
+constexpr float kNormalHeadroom = 0.988f;  // see alice_mesh_bind_normals
+
+struct AliceWeightTables {
+    float weight[256];   // float(w), no int-to-float conversion in the loop
+    float recip[1025];   // 1/total, no per-vertex divide
+};
+constexpr AliceWeightTables make_weight_tables() {
+    AliceWeightTables t{};
+    for (int w = 0; w < 256; ++w) t.weight[w] = float(w);
+    for (int total = 1; total < 1025; ++total) t.recip[total] = 1.0f / float(total);
+    return t;
+}
+// Computed at compile time: a function-local static would put a guarded call
+// in the per-vertex path, and the lanes read this from three threads.
+inline constexpr AliceWeightTables kWeights = make_weight_tables();
+
+// The per-dispatch palette the normal path reads: for each skin matrix, its
+// 3x3 rotation scaled by 127.5 so a blended normal is in the draw stream's
+// 0..255 units. One uniform actor scale is removed, since the bind normal is
+// unit and the vertex program normalizes the result. 9 floats per bone
+// (X, Y, Z basis), 36 B, so a mesh's whole palette stays in L1.
+void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* rot);
+
+// Writes the pose-space normal word of one vertex: the cached bind normal
+// rotated by the weighted byte-space palette, plus the 0..255 offset.
+inline void alice_skin_normal(const AliceVertex& v, const uint8_t* bind_normal, int total,
+                              const float* rot, size_t bone_count, uint8_t* out_nx,
+                              uint8_t* out_ny, uint8_t* out_nz) {
+    const float bx = float(bind_normal[0]) * (1.0f / 127.5f) - 1.0f;
+    const float by = float(bind_normal[1]) * (1.0f / 127.5f) - 1.0f;
+    const float bz = float(bind_normal[2]) * (1.0f / 127.5f) - 1.0f;
+    if (total <= 0) {
+        // No influence moves the vertex: the bind normal is already packed.
+        *out_nx = bind_normal[0];
+        *out_ny = bind_normal[1];
+        *out_nz = bind_normal[2];
+        return;
+    }
+    float nx = 128.0f, ny = 128.0f, nz = 128.0f;
+    // Weights cannot be negative, so a weight that covers the whole sum is the
+    // only influence and its f is exactly 1: no multiply, no table read.
+    for (int k = 0; k < 4; ++k) {
+        const int w = v.weight[k];
+        if (!w || size_t(v.bone[k]) >= bone_count) continue;
+        const float* m = rot + size_t(v.bone[k]) * 9;
+        if (w == total) {
+            nx += m[0] * bx + m[3] * by + m[6] * bz;
+            ny += m[1] * bx + m[4] * by + m[7] * bz;
+            nz += m[2] * bx + m[5] * by + m[8] * bz;
+            continue;
+        }
+        const float f = kWeights.weight[w] * kWeights.recip[total];
+        nx += (m[0] * bx + m[3] * by + m[6] * bz) * f;
+        ny += (m[1] * bx + m[4] * by + m[7] * bz) * f;
+        nz += (m[2] * bx + m[5] * by + m[8] * bz) * f;
+    }
+    // Two influences more than about 120 degrees apart nearly cancel: the
+    // packed vector would fall under the vertex program's 0.5 "no normal"
+    // guard and light the vertex from +Z. Those rare vertices take the exact
+    // normalize, which is one sqrt and one divide but is not paid per vertex.
+    const float dx = nx - 128.0f, dy = ny - 128.0f, dz = nz - 128.0f;
+    if (dx * dx + dy * dy + dz * dz <
+        0.25f * 127.5f * 127.5f * kNormalHeadroom * kNormalHeadroom) {
+        alice_pack_normal(dx, dy, dz, out_nx, out_ny, out_nz);
+        return;
+    }
+    *out_nx = uint8_t(nx);
+    *out_ny = uint8_t(ny);
+    *out_nz = uint8_t(nz);
+}
+
 // Reads and validates one VSK1 file. On failure sets *error and returns false.
 bool load_alice_mesh(const std::string& path, AliceMesh* out, std::string* error);
 
@@ -205,8 +294,25 @@ void alice_skin_vertices(const AliceMesh& mesh, const std::vector<Mat4>& palette
                          std::vector<AliceDrawVertex>* out);
 
 // Caller sizes/owns the output before dispatch. Writes only [begin, end).
+// `normal_rot` is the byte-space palette from alice_normal_palette (empty: the
+// normal word is left alone, which is the positions-only cost). With
+// `write_normals` false the position and UV are written and the previous
+// normal bytes stay in place, so a caller can rotate the normal work between
+// frames without ever reading the buffer back.
 void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
-                               AliceDrawVertex* out, size_t begin, size_t end);
+                               const std::vector<float>& normal_rot, AliceDrawVertex* out,
+                               size_t begin, size_t end, bool write_normals = true);
+
+// Convenience for a one-off pass (tests, tools, the host proof): builds the
+// byte-space palette and skins [begin, end). A per-frame dispatch builds it
+// once instead.
+inline void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& palette,
+                                      AliceDrawVertex* out, size_t begin, size_t end) {
+    std::vector<float> normal_rot;
+    if (mesh.bind_normals.size() >= mesh.vertices.size() * 4)
+        alice_normal_palette(palette, &normal_rot);
+    alice_skin_vertices_range(mesh, palette, normal_rot, out, begin, end, true);
+}
 
 // Actor-to-mesh transform: origin at `feet`, yaw = pawn yaw - 90 degrees so the
 // +Y bind pose faces the pawn's +X forward. `pawn_yaw` is a UE rotator.

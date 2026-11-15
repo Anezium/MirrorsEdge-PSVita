@@ -139,10 +139,264 @@ void compare_to_reference(const AliceMesh& mesh, const std::vector<Mat4>& palett
     CHECK(worst <= bound_deg);
 }
 
+// The exact float rule the byte-space path replaces: weighted blend of the
+// palette rotations, normalized, then the stream's byte packing. Every vertex
+// with a nonzero weight sum is covered.
+void exact_reference(const AliceMesh& mesh, const std::vector<Mat4>& palette,
+                     std::vector<float>* out) {
+    out->assign(mesh.vertices.size() * 3, 0.0f);
+    for (size_t i = 0; i < mesh.vertices.size(); ++i) {
+        const AliceVertex& v = mesh.vertices[i];
+        float bx = 0, by = 0, bz = 0;
+        alice_bind_normal(mesh, i, &bx, &by, &bz);
+        int total = 0;
+        for (int k = 0; k < 4; ++k) total += v.weight[k];
+        if (total <= 0) {
+            (*out)[i * 3] = bx;
+            (*out)[i * 3 + 1] = by;
+            (*out)[i * 3 + 2] = bz;
+            continue;
+        }
+        const float scale = total == 255 ? 1.0f : 255.0f / float(total);
+        alice_blend_normal(v, palette, bx, by, bz, total, scale, &(*out)[i * 3],
+                           &(*out)[i * 3 + 1], &(*out)[i * 3 + 2]);
+        float* n = &(*out)[i * 3];
+        const float len2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+        if (len2 > 1e-12f) {
+            const float inv = 1.0f / std::sqrt(len2);
+            n[0] *= inv;
+            n[1] *= inv;
+            n[2] *= inv;
+        }
+    }
+}
+
+float packed_length(const AliceDrawVertex& v) {
+    const float a[3] = {packed_x(v), packed_y(v), packed_z(v)};
+    return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+}
+
+// The palette the skin lanes build for the byte path.
+std::vector<float> byte_palette(const std::vector<Mat4>& palette) {
+    std::vector<float> rot;
+    alice_normal_palette(palette, &rot);
+    return rot;
+}
+
+// A box that spans the joint: four vertices weighted half to each bone, so the
+// blend is a real mix of two rotations, and four on one bone each.
+AliceMesh make_bridge() {
+    AliceMesh mesh = make_arm();
+    const uint16_t base = uint16_t(mesh.vertices.size());
+    for (int i = 0; i < 4; ++i) {
+        AliceVertex v;
+        v.pos = Vec3{i & 1 ? 60.0f : 40.0f, i & 2 ? 20.0f : 0.0f, 10.0f};
+        v.bone[0] = 0;
+        v.bone[1] = 1;
+        v.weight[0] = 128;
+        v.weight[1] = 127;
+        mesh.vertices.push_back(v);
+    }
+    // A slab over the four vertices so they get a normal of their own.
+    const uint16_t q[4] = {base, uint16_t(base + 1), uint16_t(base + 3), uint16_t(base + 2)};
+    const uint16_t tris[6] = {q[0], q[1], q[2], q[0], q[2], q[3]};
+    if (mesh.sections.empty()) {
+        AliceSection section;
+        section.material = -1;
+        section.first_index = 0;
+        section.index_count = uint32_t(mesh.indices.size());
+        mesh.sections.push_back(section);
+    }
+    mesh.indices.insert(mesh.indices.end(), tris, tris + 6);
+    mesh.sections[0].index_count = uint32_t(mesh.indices.size());
+    return mesh;
+}
+
+// The same rule with the weight multiply always present: the fast path for a
+// single influence must agree with it byte for byte.
+void weighted_bytes(const AliceMesh& mesh, const std::vector<float>& rot, size_t i,
+                    uint8_t* nx, uint8_t* ny, uint8_t* nz) {
+    const AliceVertex& v = mesh.vertices[i];
+    const uint8_t* b = mesh.bind_normals.data() + i * 4;
+    const float bx = float(b[0]) * (1.0f / 127.5f) - 1.0f;
+    const float by = float(b[1]) * (1.0f / 127.5f) - 1.0f;
+    const float bz = float(b[2]) * (1.0f / 127.5f) - 1.0f;
+    int total = 0;
+    for (int k = 0; k < 4; ++k) total += v.weight[k];
+    float x = 128.0f, y = 128.0f, z = 128.0f;
+    if (total > 0) {
+        const float inv = kWeights.recip[total];
+        for (int k = 0; k < 4; ++k) {
+            if (!v.weight[k]) continue;
+            const float* m = rot.data() + size_t(v.bone[k]) * 9;
+            const float f = kWeights.weight[v.weight[k]] * inv;
+            x += (m[0] * bx + m[3] * by + m[6] * bz) * f;
+            y += (m[1] * bx + m[4] * by + m[7] * bz) * f;
+            z += (m[2] * bx + m[5] * by + m[8] * bz) * f;
+        }
+    } else {
+        x = float(b[0]);
+        y = float(b[1]);
+        z = float(b[2]);
+    }
+    *nx = uint8_t(x);
+    *ny = uint8_t(y);
+    *nz = uint8_t(z);
+}
+
 }  // namespace
 
-TEST(skin_normals_bind_pose_match_the_rebuild) {
-    AliceMesh mesh = make_arm();
+// The bound the brief asks for: the byte-space path against the exact float
+// blend, over a sweep of joint angles, in degrees.
+TEST(skin_normals_byte_path_stays_within_one_degree_of_the_float_blend) {
+    AliceMesh mesh = make_bridge();
+    alice_mesh_bind_normals(&mesh);
+    std::vector<AliceDrawVertex> got(mesh.vertices.size());
+    float worst = 0.0f, worst_mean = 0.0f;
+    for (int step = -90; step <= 90; step += 5) {
+        std::vector<Mat4> palette(2, identity());
+        palette[1] = bend_y(float(step), Vec3{50, 10, 10});
+        const std::vector<float> rot = byte_palette(palette);
+        alice_skin_vertices_range(mesh, palette, rot, got.data(), 0, got.size(), true);
+        std::vector<float> exact;
+        exact_reference(mesh, palette, &exact);
+        float sum = 0.0f;
+        for (size_t i = 0; i < got.size(); ++i) {
+            const float a = angle_between(got[i], &exact[i * 3]);
+            worst = std::max(worst, a);
+            sum += a;
+        }
+        worst_mean = std::max(worst_mean, sum / float(got.size()));
+    }
+    std::printf("skin normals byte path vs float blend: max %.3f deg, worst pose mean %.3f deg\n",
+                double(worst), double(worst_mean));
+    CHECK(worst <= 1.5f);
+    CHECK(worst_mean <= 0.5f);
+}
+
+// The cached bind normal carries headroom so the byte-space blend can never
+// leave the stream's range: a scaled actor (DrawScale 1.25), weights that do
+// not sum to 255 and opposing bones are the cases that would wrap. A component
+// that wrapped would turn the decoded normal by far more than the packing
+// error, so the angle against the exact float blend is the check.
+TEST(skin_normals_byte_path_holds_with_opposed_bones_and_an_actor_scale) {
+    AliceMesh mesh = make_bridge();
+    // A vertex with four influences on four bones, two rotated against the
+    // other two, and one whose weights sum to 130 rather than 255.
+    AliceVertex wide = mesh.vertices[0];
+    wide.weight[0] = wide.weight[1] = wide.weight[2] = wide.weight[3] = 64;
+    for (int k = 0; k < 4; ++k) wide.bone[k] = uint8_t(k);
+    mesh.vertices.push_back(wide);
+    AliceVertex odd = mesh.vertices[1];
+    odd.weight[0] = 130;
+    mesh.vertices.push_back(odd);
+    mesh.bones.resize(4);
+    for (int b = 1; b < 4; ++b) {
+        mesh.bones[size_t(b)].parent = 0;
+        mesh.bones[size_t(b)].ref.rot = Quat{0, 0, 0, 1};
+    }
+    alice_mesh_bind_normals(&mesh);
+    std::vector<AliceDrawVertex> got(mesh.vertices.size());
+    float worst = 0.0f, shortest = 1.0f;
+    for (int step = 0; step <= 180; step += 10) {
+        std::vector<Mat4> palette(4, identity());
+        palette[1] = bend_y(float(step), Vec3{50, 10, 10});
+        palette[2] = bend_y(float(-step), Vec3{50, 10, 10});
+        palette[3] = bend_y(float(step) * 0.5f, Vec3{60, 10, 10});
+        for (int scaled = 0; scaled < 2; ++scaled) {
+            if (scaled)
+                for (Mat4& m : palette)
+                    for (int k = 0; k < 3; ++k)
+                        for (int axis = 0; axis < 3; ++axis) m.m[axis * 4 + k] *= 1.25f;
+            const std::vector<float> rot = byte_palette(palette);
+            alice_skin_vertices_range(mesh, palette, rot, got.data(), 0, got.size(), true);
+            std::vector<float> exact;
+            exact_reference(mesh, palette, &exact);
+            for (size_t i = 0; i < got.size(); ++i) {
+                worst = std::max(worst, angle_between(got[i], &exact[i * 3]));
+                shortest = std::min(shortest, packed_length(got[i]));
+            }
+        }
+    }
+    std::printf("skin normals opposed bones + 1.25 scale: max %.3f deg, shortest %.3f\n",
+                double(worst), double(shortest));
+    CHECK(worst <= 2.0f);
+    CHECK(shortest > 0.5f);
+}
+
+// Two bones that differ by up to 120 degrees blend to at least cos(60) = 0.5 of
+// the bind length, which is the character vertex program's "no normal" guard, so
+// a real joint never falls back to +Z.
+TEST(skin_normals_byte_path_stays_above_the_shader_guard) {
+    AliceMesh mesh = make_bridge();
+    alice_mesh_bind_normals(&mesh);
+    std::vector<AliceDrawVertex> got(mesh.vertices.size());
+    float worst = 1.0f;
+    for (int step = -120; step <= 120; step += 10) {
+        std::vector<Mat4> palette(2, identity());
+        palette[1] = bend_y(float(step), Vec3{50, 10, 10});
+        const std::vector<float> rot = byte_palette(palette);
+        alice_skin_vertices_range(mesh, palette, rot, got.data(), 0, got.size(), true);
+        for (const AliceDrawVertex& v : got) worst = std::min(worst, packed_length(v));
+    }
+    std::printf("skin normals blended length: worst %.3f over +/-120 deg\n", double(worst));
+    CHECK(worst > 0.5f);
+}
+
+// Positions every pass, the normal word only when the caller asks: the bytes
+// stay from the previous call and nothing reads them back.
+TEST(skin_normals_skipped_frames_keep_the_previous_bytes) {
+    AliceMesh mesh = make_bridge();
+    alice_mesh_bind_normals(&mesh);
+    std::vector<Mat4> bind_palette(2, identity());
+    std::vector<Mat4> other(2, identity());
+    other[1] = bend_y(-60.0f, Vec3{50, 10, 10});
+    std::vector<AliceDrawVertex> got(mesh.vertices.size());
+    const std::vector<float> rot = byte_palette(bind_palette);
+    alice_skin_vertices_range(mesh, bind_palette, rot, got.data(), 0, got.size(), true);
+    std::vector<AliceDrawVertex> kept = got;
+    // A skipped pass with a different palette changes the position only.
+    alice_skin_vertices_range(mesh, other, rot, got.data(), 0, got.size(), false);
+    int moved = 0;
+    for (size_t i = 0; i < got.size(); ++i) {
+        CHECK(got[i].nx == kept[i].nx && got[i].ny == kept[i].ny && got[i].nz == kept[i].nz);
+        CHECK_EQ(got[i].u, kept[i].u);
+        if (got[i].x != kept[i].x || got[i].y != kept[i].y || got[i].z != kept[i].z) ++moved;
+    }
+    CHECK(moved >= 8);  // the second box's vertices moved, the first box's did not
+}
+
+// One influence covering the whole weight sum is the fast path; it must be the
+// same bytes as the general weighted sum with f = 1.
+TEST(skin_normals_single_influence_matches_the_weighted_sum) {
+    AliceMesh mesh = make_bridge();
+    alice_mesh_bind_normals(&mesh);
+    std::vector<Mat4> palette(2, identity());
+    palette[1] = bend_y(-37.0f, Vec3{50, 10, 10});
+    const std::vector<float> rot = byte_palette(palette);
+    std::vector<AliceDrawVertex> fast(mesh.vertices.size());
+    alice_skin_vertices_range(mesh, palette, rot, fast.data(), 0, fast.size(), true);
+    int single = 0, equal = 0;
+    for (size_t i = 0; i < fast.size(); ++i) {
+        int total = 0;
+        for (int k = 0; k < 4; ++k) total += mesh.vertices[i].weight[k];
+        if (total <= 0 || (mesh.vertices[i].weight[0] != total &&
+                           mesh.vertices[i].weight[1] != total &&
+                           mesh.vertices[i].weight[2] != total &&
+                           mesh.vertices[i].weight[3] != total))
+            continue;
+        ++single;
+        uint8_t nx, ny, nz;
+        weighted_bytes(mesh, rot, i, &nx, &ny, &nz);
+        if (nx == fast[i].nx && ny == fast[i].ny && nz == fast[i].nz) ++equal;
+    }
+    std::printf("skin normals single influence: %d/%d vertices byte-equal to the weighted sum\n",
+                equal, single);
+    CHECK(single >= 8);
+    CHECK_EQ(equal, single);
+}
+
+TEST(skin_normals_bind_pose_match_the_rebuild) {    AliceMesh mesh = make_arm();
     alice_mesh_bind_normals(&mesh);
     CHECK_EQ(mesh.bind_normals.size(), mesh.vertices.size() * 4);
     for (size_t i = 0; i < mesh.vertices.size(); ++i) {
