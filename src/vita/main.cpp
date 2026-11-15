@@ -784,6 +784,10 @@ int main() {
              st.stream_tags_failed);
     log_line("export bodies resident %llu B of %llu B; exports opened %llu of %llu",
              st.bodies_resident, st.export_bytes_total, st.exports_opened, st.exports_total);
+    log_line("body blob: %llu/%llu packages, %llu B stored of %llu B, %llu bodies %llu B served; "
+             "%llu B resident",
+             st.body_blob_used, st.body_blob_packages, st.body_blob_stored, st.body_blob_raw,
+             st.body_blob_bodies, st.body_blob_body_bytes, st.body_blob_resident);
     {
         std::vector<double> sorted = st.tick_ms;
         std::sort(sorted.begin(), sorted.end());

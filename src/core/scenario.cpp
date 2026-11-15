@@ -358,6 +358,17 @@ std::vector<std::string> memory_report_lines(Linker& lk, const char* when,
                          static_cast<unsigned long long>(r.package_tables),
                          static_cast<unsigned long long>(r.package_bodies),
                          static_cast<unsigned long long>(r.package_scratch)));
+    if (const BodyBlobCounters b = body_blob_counters(); b.packages > 0) {
+        uint64_t resident = 0;
+        for (const auto& p : lk.packages())
+            if (p->body_blob()) resident += p->body_blob()->resident();
+        out.push_back(format("  body blob: %llu/%llu packages, %llu B stored, %llu B decoded "
+                             "(sections released with the bodies)",
+                             static_cast<unsigned long long>(b.used),
+                             static_cast<unsigned long long>(b.packages),
+                             static_cast<unsigned long long>(b.stored[0] + b.stored[1] + b.stored[2]),
+                             static_cast<unsigned long long>(b.raw[0] + b.raw[1] + b.raw[2])));
+    }
     out.push_back(format("  objects: %llu (%llu B structs, %llu B slots)",
                          static_cast<unsigned long long>(r.object_count),
                          static_cast<unsigned long long>(r.object_structs),
@@ -552,6 +563,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     log_io(host, "instantiate", io_inst);
     log_bodies(host, "instantiate", bodies_inst);
     log_blob(host, "instantiate", blobs_inst);
+    if (blobs_inst.bodies > 0 || blobs_inst.sections[2] > 0) {
+        // What the blob holds while the world is being built: three decoded
+        // sections plus the index and the per-export entries, per package.
+        uint64_t resident = 0;
+        for (const auto& p : lk.packages())
+            if (p->body_blob()) resident += p->body_blob()->resident();
+        host.log(format("body blob memory: %llu B resident at the end of instantiate "
+                        "(sections, index, entries)",
+                        static_cast<unsigned long long>(resident)));
+    }
     if (!inst_ok) return stop(host, st, 1, "instantiate failed");
     st->instance_objects = ist.objects;
     st->instance_cdos = ist.cdos;
@@ -591,6 +612,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         st->exports_opened += static_cast<uint64_t>(p->exports_read());
         for (size_t e = 0; e < p->exports().size(); ++e)
             st->bodies_resident += static_cast<uint64_t>(p->body_bytes_loaded(e));
+    }
+    if (const BodyBlobCounters b = body_blob_counters(); b.packages > 0) {
+        st->body_blob_packages = b.packages;
+        st->body_blob_used = b.used;
+        st->body_blob_bodies = b.bodies;
+        st->body_blob_body_bytes = b.body_bytes;
+        for (int i = 0; i < kBlobSections; ++i) {
+            st->body_blob_stored += b.stored[i];
+            st->body_blob_raw += b.raw[i];
+        }
+        for (const auto& p : lk.packages())
+            if (p->body_blob()) st->body_blob_resident += p->body_blob()->resident();
     }
     if (opt.release_packages) {
         const double t_rel = host.now_ms();

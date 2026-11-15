@@ -197,6 +197,16 @@ struct ScenarioStats {
     uint64_t bodies_resident = 0;
     uint64_t exports_total = 0;
     uint64_t exports_opened = 0;
+    // AMB1 body blobs (src/core/body_blob.h): the packages that used one, the
+    // bytes they cost on the card and as raw bodies, the bodies they served and
+    // the bytes they hold resident at the sampling point.
+    uint64_t body_blob_packages = 0;
+    uint64_t body_blob_used = 0;
+    uint64_t body_blob_stored = 0;
+    uint64_t body_blob_raw = 0;
+    uint64_t body_blob_bodies = 0;
+    uint64_t body_blob_body_bytes = 0;
+    uint64_t body_blob_resident = 0;
 
     int controllers = 0;
     int pawns = 0;
