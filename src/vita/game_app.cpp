@@ -192,6 +192,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
              unsigned(scene.textures.size()), double(now_us() - load_start) / 1000.0);
 
     Renderer renderer;
+    renderer.set_render_scale(options.render_scale);
     if (!renderer.init(960, 544, log)) {
         log_line(log, "game: renderer init failed: %s", renderer.error());
         return 1;

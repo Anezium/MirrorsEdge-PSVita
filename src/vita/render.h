@@ -48,6 +48,12 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     bool init(int width, int height, LogFn log);
+    // render.cfg `render_scale`: below 1.0 the 3D scene is drawn into a smaller
+    // colour+depth target and upscaled once to the display; the overlay text
+    // stays at the display resolution. Must be called before init(); 1.0 keeps
+    // the direct path (no target, no upscale), which is the default.
+    void set_render_scale(float scale) { render_scale_ = scale; }
+    float render_scale() const { return render_scale_; }
     void synchronize_scene(World& world, const StreamingState* streaming);
     // Uploads the scene and reads "<texture_dir>/irradiance.probes" (written by
     // `amr_meshes --bake-irradiance`). Without that file the characters draw
@@ -146,6 +152,9 @@ private:
                       const uint8_t* src, size_t src_bytes, void* dst, size_t dst_size,
                       Texture* out, const char* label, LogFn log);
     void draw_text(float x, float y, float scale, const char* text, float r, float g, float b);
+    // One textured quad over the whole display, sampling the scene target with
+    // linear filtering (the render-scale upscale). Reuses the UI stream.
+    void draw_upscale_quad();
     void set_identity_wvp();
     void set_ui_wvp();
     void set_vertex_matrix(const float m[16], bool lit = false);
@@ -164,6 +173,16 @@ private:
 
     int width_ = 0;
     int height_ = 0;
+    // Render scale (run.cfg `render_scale`): 1.0 draws straight to the display.
+    float render_scale_ = 1.0f;
+    int scene_width_ = 0, scene_height_ = 0;
+    SceGxmRenderTarget* scene_target_ = nullptr;
+    SceGxmColorSurface scene_color_{};
+    SceGxmDepthStencilSurface scene_depth_{};
+    SceGxmTexture scene_texture_{};
+    MemBlock scene_color_mem_;
+    MemBlock scene_depth_mem_;
+    MemBlock scene_stencil_mem_;
     LogFn log_ = nullptr;
     std::string error_;
     RenderStats stats_;
@@ -287,6 +306,7 @@ private:
     SceGxmTexture font_texture_{};
     void* font_data_ = nullptr;
     void* clear_vertices_ = nullptr;
+    void* upscale_vertices_ = nullptr;
     void* ui_vertices_[2] = {nullptr, nullptr};
     uint16_t* ui_indices_ = nullptr;
     uint16_t* clear_indices_ = nullptr;

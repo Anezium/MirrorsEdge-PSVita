@@ -365,6 +365,86 @@ bool Renderer::init(int width, int height, LogFn log) {
     sceGxmDepthStencilSurfaceSetBackgroundDepth(&depth_surface_, 1.0f);
     sceGxmDepthStencilSurfaceSetBackgroundStencil(&depth_surface_, 0);
 
+    // Render scale (run.cfg `render_scale`, an opt-in A/B for the GPU cost): the
+    // 3D scene goes into a smaller linear colour target with its own depth, and
+    // one textured quad upscales it to the display. At 1.0 nothing here is
+    // allocated and the frame is the direct path, unchanged.
+    if (render_scale_ > 0.0f && render_scale_ < 0.999f) {
+        const int sw = std::max(1, int(float(width) * render_scale_ + 0.5f));
+        const int sh = std::max(1, int(float(height) * render_scale_ + 0.5f));
+        scene_width_ = sw;
+        scene_height_ = sh;
+        if (!alloc_block(&scene_color_mem_, size_t(sw) * size_t(sh) * 4,
+                         SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                         SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
+                         "amr_scene", log))
+            return false;
+        stats_.cdram_bytes += scene_color_mem_.size;
+        std::memset(scene_color_mem_.base, 0, scene_color_mem_.size);
+        rc = sceGxmColorSurfaceInit(&scene_color_, SCE_GXM_COLOR_FORMAT_A8B8G8R8,
+                                    SCE_GXM_COLOR_SURFACE_LINEAR,
+                                    SCE_GXM_COLOR_SURFACE_SCALE_NONE,
+                                    SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT, unsigned(sw),
+                                    unsigned(sh), unsigned(sw), scene_color_mem_.base);
+        log_gxm(rc, "sceGxmColorSurfaceInit(scene)", log);
+        if (rc < 0) return false;
+        rc = sceGxmTextureInitLinear(&scene_texture_, scene_color_mem_.base,
+                                     SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, unsigned(sw),
+                                     unsigned(sh), 1);
+        log_gxm(rc, "sceGxmTextureInitLinear(scene)", log);
+        if (rc < 0) return false;
+        sceGxmTextureSetMinFilter(&scene_texture_, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        sceGxmTextureSetMagFilter(&scene_texture_, SCE_GXM_TEXTURE_FILTER_LINEAR);
+        SceGxmRenderTargetParams scene_params{};
+        scene_params.flags = 0;
+        scene_params.width = unsigned(sw);
+        scene_params.height = unsigned(sh);
+        scene_params.scenesPerFrame = 1;
+        scene_params.multisampleMode = SCE_GXM_MULTISAMPLE_NONE;
+        scene_params.multisampleLocations = 0;
+        scene_params.driverMemBlock = -1;
+        rc = sceGxmCreateRenderTarget(&scene_params, &scene_target_);
+        log_gxm(rc, "sceGxmCreateRenderTarget(scene)", log);
+        if (rc < 0) return false;
+        const uint32_t saligned_w = align_up(uint32_t(sw), SCE_GXM_TILE_SIZEX);
+        const uint32_t saligned_h = align_up(uint32_t(sh), SCE_GXM_TILE_SIZEY);
+        const size_t sdepth = size_t(saligned_w) * saligned_h;
+        if (!alloc_block(&scene_depth_mem_, sdepth * 4,
+                         SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                         SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
+                         "amr_scene_depth", log) ||
+            !alloc_block(&scene_stencil_mem_, sdepth * 4,
+                         SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                         SCE_GXM_MEMORY_ATTRIB_READ | SCE_GXM_MEMORY_ATTRIB_WRITE,
+                         "amr_scene_stencil", log))
+            return false;
+        stats_.user_bytes += scene_depth_mem_.size + scene_stencil_mem_.size;
+        rc = sceGxmDepthStencilSurfaceInit(&scene_depth_, SCE_GXM_DEPTH_STENCIL_FORMAT_S8D24,
+                                           SCE_GXM_DEPTH_STENCIL_SURFACE_TILED, saligned_w,
+                                           scene_depth_mem_.base, scene_stencil_mem_.base);
+        log_gxm(rc, "sceGxmDepthStencilSurfaceInit(scene)", log);
+        if (rc < 0) return false;
+        sceGxmDepthStencilSurfaceSetBackgroundDepth(&scene_depth_, 1.0f);
+        sceGxmDepthStencilSurfaceSetBackgroundStencil(&scene_depth_, 0);
+        if (log) {
+            char scale_line[224];
+            std::snprintf(scale_line, sizeof scale_line,
+                          "render: render scale %.2f, scene target %dx%d (%u B colour, %u B "
+                          "depth+stencil), display %dx%d, overlay at display resolution; "
+                          "linear upscale",
+                          double(render_scale_), sw, sh, unsigned(scene_color_mem_.size),
+                          unsigned(scene_depth_mem_.size + scene_stencil_mem_.size), width,
+                          height);
+            log(scale_line);
+        }
+    } else if (log) {
+        char scale_line[192];
+        std::snprintf(scale_line, sizeof scale_line,
+                      "render: render scale 1.00, drawing straight to the %dx%d display "
+                      "(no scene target, no upscale)", width, height);
+        log(scale_line);
+    }
+
     if (!alloc_block(&vdm_ring_, SCE_GXM_DEFAULT_VDM_RING_BUFFER_SIZE,
                      SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE, SCE_GXM_MEMORY_ATTRIB_READ,
                      "amr_vdm", log) ||
@@ -1017,9 +1097,10 @@ bool Renderer::build_ui(LogFn log) {
     const size_t ui_indices = size_t(kMaxUiQuads) * 6 * sizeof(uint16_t);
     const size_t clear_indices = 6 * sizeof(uint16_t);
     const size_t clear_vertices = 4 * sizeof(UiVertex);
+    const size_t upscale_vertices = 4 * sizeof(UiVertex);
     const size_t white_bytes = 8 * 8 * 4;
     const size_t block = font_bytes + ui_vertices + ui_indices + clear_indices +
-                         clear_vertices + white_bytes + 64;
+                         clear_vertices + upscale_vertices + white_bytes + 64;
     if (!alloc_block(&ui_mem_, block, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_ui", log))
         return false;
@@ -1037,6 +1118,8 @@ bool Renderer::build_ui(LogFn log) {
     cursor += align_up(clear_indices, 16);
     clear_vertices_ = cursor;
     cursor += align_up(clear_vertices, 16);
+    upscale_vertices_ = cursor;
+    cursor += align_up(upscale_vertices, 16);
     white_data_ = cursor;
     std::memset(white_data_, 255, white_bytes);
 
@@ -1078,6 +1161,14 @@ bool Renderer::build_ui(LogFn log) {
     clear[1] = {1, -1, z, 1, 1, 0, 0, 0, 0, 0, 0};
     clear[2] = {1, 1, z, 1, 0, 0, 0, 0, 0, 0, 0};
     clear[3] = {-1, 1, z, 0, 0, 0, 0, 0, 0, 0, 0};
+    // Render-scale upscale quad: NDC corners, one texture coordinate each, so
+    // the scene target covers the display exactly (v0 is the target's top row
+    // at the screen's top row). Built once; the UI stream is never touched.
+    UiVertex* up = static_cast<UiVertex*>(upscale_vertices_);
+    up[0] = {-1, 1, z, half_bits(0.0f), half_bits(0.0f), 0, 0, 0, 0, 0, 0};
+    up[1] = {1, 1, z, half_bits(1.0f), half_bits(0.0f), 0, 0, 0, 0, 0, 0};
+    up[2] = {1, -1, z, half_bits(1.0f), half_bits(1.0f), 0, 0, 0, 0, 0, 0};
+    up[3] = {-1, -1, z, half_bits(0.0f), half_bits(1.0f), 0, 0, 0, 0, 0, 0};
     clear_indices_[0] = 0;
     clear_indices_[1] = 1;
     clear_indices_[2] = 2;
@@ -1705,6 +1796,24 @@ void Renderer::draw_text(float x, float y, float scale, const char* text, float 
     }
 }
 
+void Renderer::draw_upscale_quad() {
+    if (!upscale_vertices_) return;
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    set_identity_wvp();
+    sceGxmSetFragmentProgram(context_, fragment_opaque_);
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+    const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    set_fragment_tint(white, false);  // no alpha test: the scene target's alpha is not 1
+    sceGxmSetFragmentTexture(context_, texture_unit_, &scene_texture_);
+    sceGxmSetVertexStream(context_, 0, upscale_vertices_);
+    // The first six indices of the UI index buffer address one quad.
+    sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
+    ++draw_calls_;
+}
+
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     if (!context_ || !render_target_) return;
     draw_calls_ = 0;
@@ -1726,9 +1835,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     waited_previous_frame_ = false;
 
     const int current = back_;
-    sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, nullptr,
-                     &color_surface_[current], &depth_surface_);
-    sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
+    // render_scale below 1.0 sends the 3D scene to the smaller target; the
+    // upscale quad and the overlay then draw on the display target.
+    const bool scaled = scene_target_ != nullptr;
+    sceGxmBeginScene(context_, 0, scaled ? scene_target_ : render_target_, nullptr, nullptr,
+                     nullptr, scaled ? &scene_color_ : &color_surface_[current],
+                     scaled ? &scene_depth_ : &depth_surface_);
+    sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(scaled ? scene_width_ : width_),
+                                          unsigned(scaled ? scene_height_ : height_));
     // Clear pass: a full-screen textured quad at NDC z=1 writes both the sky
     // colour and depth 1.0, which is the depth test's background value.
     sceGxmSetVertexProgram(context_, vertex_program_);
@@ -2027,6 +2141,19 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             }
         }
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
+    }
+
+    // Render scale: one linear-filtered quad takes the scene target to the
+    // display in a second scene (the overlay stays at the display resolution and
+    // is drawn after it). Both scenes are in the same context and frame, so the
+    // scene target is flushed and the texture cache invalidated first.
+    if (scaled) {
+        sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
+        sceGxmEndScene(context_, nullptr, nullptr);
+        sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, nullptr,
+                         &color_surface_[current], nullptr);
+        sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
+        draw_upscale_quad();
     }
 
     // Debug overlay: no depth, no culling, point-sampled font atlas.
