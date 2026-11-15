@@ -1009,6 +1009,11 @@ void CollisionGeometry::finalize() {
     // No vertex insertion follows: release the dedup table before BVH scratch.
     std::vector<uint32_t>().swap(vertex_table_);
     vertex_count_ = 0;
+    // Compact growing geometry before allocating the BVH: shrink copies
+    // must not overlap the completed tree.
+    vertices_.shrink_to_fit();
+    triangles_.shrink_to_fit();
+    groups_.shrink_to_fit();
     order_.resize(triangles_.size());
     for (size_t i = 0; i < order_.size(); ++i) order_[i] = uint32_t(i);
     // The old tree is obsolete; do not overlap it with its replacement.
@@ -1044,9 +1049,6 @@ void CollisionGeometry::finalize() {
     } else {
         bmin_ = bmax_ = Vec3{0, 0, 0};
     }
-    vertices_.shrink_to_fit();
-    triangles_.shrink_to_fit();
-    groups_.shrink_to_fit();
     order_.shrink_to_fit();
     nodes_.shrink_to_fit();
     size_t leaves = 0;

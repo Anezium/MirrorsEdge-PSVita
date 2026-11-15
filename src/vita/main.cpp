@@ -56,6 +56,7 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 // With the pipeline, the existing non-atomic allocation profile counts only
 // the game owner. Render/skin allocations cannot race its tick snapshots.
 // Enabled only for the headless memory diagnostic. It has no render worker.
+bool heap_probe_requested = false;
 bool heap_probe_enabled = false;
 unsigned long long heap_probe_peak = 0;
 void sample_heap_peak() {
@@ -212,7 +213,7 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
         if (key == "heap_high_water") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (v != "0" && v != "1") throw std::runtime_error("invalid heap_high_water");
-            heap_probe_enabled = v == "1";
+            heap_probe_requested = v == "1";
             continue;
         }
         if (key == "mode") {
@@ -849,6 +850,7 @@ int main() {
     // creating ux0:data/amr/memory adds the resident-byte lines to the log.
     opt.memory_report = run.memory_report || platform.file_exists("ux0:data/amr/memory");
 
+    heap_probe_enabled = heap_probe_requested;
     heap_probe_peak = 0;
     amr::ScenarioStats st;
     int rc = 0;

@@ -74,7 +74,8 @@ closes package bytes. Raw tags are not a second retained property graph.
 
 This change releases the copied streamed collision and its dedup hash before the
 combined BVH, releases the initial dedup hash before BVH construction, frees the
-obsolete BVH before replacement, and reserves exact known append geometry counts.
+obsolete BVH before replacement, compacts geometry before allocating BVH storage,
+and reserves exact known append geometry counts.
 Geometry, vertex/group ordering, tree splits, VM/gameplay and final capacities
 are unchanged. Unload/re-entry still builds a fresh dedup table as before.
 
