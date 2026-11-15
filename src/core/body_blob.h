@@ -80,9 +80,10 @@ struct BodyBlobCounters {
     uint64_t decode_us[kBlobSections] = {};
     uint64_t bodies = 0;     // export bodies served from a blob
     uint64_t body_bytes = 0;
-    // "Core(pack id) Engine(absent)": why a package kept the file path. Bounded
-    // to the first few so one broken pack cannot flood the log.
+    // "Core(pack id) Engine(absent)": why a package (or one of its sections)
+    // kept the file path. Bounded so one broken pack cannot flood the log.
     std::string misses;
+    uint64_t miss_bytes = 0;  // length of `misses`, so a phase reports only its own
 };
 BodyBlobCounters body_blob_counters();
 BodyBlobCounters body_blob_delta(const BodyBlobCounters& before);
@@ -151,6 +152,7 @@ private:
         uint32_t payload_off = 0;
         std::vector<uint8_t> data;  // decoded, empty until first use
         bool decoded = false;
+        bool failed = false;  // a read, CRC or codec check failed: stop retrying
     };
     struct Block {
         uint32_t raw = 0;

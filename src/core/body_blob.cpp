@@ -47,9 +47,10 @@ void init_blob_env() {
 }
 
 void note_miss(const std::string& name, const std::string& why) {
-    if (g_blob.misses.size() > 160) return;
+    if (g_blob.misses.size() > 240) return;
     if (!g_blob.misses.empty()) g_blob.misses += ' ';
     g_blob.misses += name + "(" + why + ")";
+    g_blob.miss_bytes = g_blob.misses.size();
 }
 
 // Slicing-by-8 tables: the same CRC-32 as zlib, about three times the byte-at-
@@ -118,6 +119,13 @@ BodyBlobCounters body_blob_delta(const BodyBlobCounters& before) {
     d.used -= before.used;
     d.bodies -= before.bodies;
     d.body_bytes -= before.body_bytes;
+    // Only the misses recorded since `before`: a phase reports what went wrong
+    // in it, not the load phase's list again.
+    if (before.miss_bytes < g_blob.misses.size())
+        d.misses = g_blob.misses.substr(size_t(before.miss_bytes));
+    else
+        d.misses.clear();
+    d.miss_bytes = g_blob.misses.size();
     for (int i = 0; i < kBlobSections; ++i) {
         d.sections[i] -= before.sections[i];
         d.reads[i] -= before.reads[i];
@@ -296,10 +304,17 @@ bool BodyBlob::decode_section(int index) {
     if (index < 0 || index >= kBlobSections) return false;
     Section& sec = sections_[index];
     if (sec.decoded) return true;
+    // One failed attempt is final: without this, a damaged section would be
+    // re-read and re-checked for every one of the 30,160 export bodies.
+    if (sec.failed) return false;
     if (!file_ || sec.ncomp == 0) return false;
     std::vector<uint8_t> stored(sec.ncomp);
     const uint64_t t_read = perf::now_us();
-    if (!file_->read(uint64_t(sec.payload_off), stored.data(), stored.size())) return false;
+    if (!file_->read(uint64_t(sec.payload_off), stored.data(), stored.size())) {
+        sec.failed = true;
+        note_miss(name_, std::string("section ") + body_blob_section_name(index) + " read");
+        return false;
+    }
     g_blob.read_us[index] += perf::now_us() - t_read;
     const uint64_t t_decode = perf::now_us();
     sec.data.resize(sec.raw_len);
@@ -310,11 +325,17 @@ bool BodyBlob::decode_section(int index) {
         // Each block is checked as it is decoded, so a damaged file never
         // serves a byte to a parser and no second pass over the payload is
         // needed. `stored == raw` is a block LZ4 could not shrink.
-        if (body_blob_crc32(stored.data() + at, blk.stored) != blk.crc) return false;
+        if (body_blob_crc32(stored.data() + at, blk.stored) != blk.crc) {
+            sec.failed = true;
+            note_miss(name_, std::string("section ") + body_blob_section_name(index) + " crc");
+            return false;
+        }
         if (blk.stored == blk.raw) {
             std::memcpy(sec.data.data() + raw_off, stored.data() + at, blk.raw);
         } else if (!lz4_block_decode(stored.data() + at, blk.stored, sec.data.data() + raw_off,
                                      blk.raw)) {
+            sec.failed = true;
+            note_miss(name_, std::string("section ") + body_blob_section_name(index) + " codec");
             return false;
         }
         at += blk.stored;

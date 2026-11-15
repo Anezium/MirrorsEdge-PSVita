@@ -118,11 +118,12 @@ void log_blob(ScenarioHost& host, const char* phase, const BodyBlobCounters& bef
                            double(d.stored[s]) / 1048576.0, double(d.raw[s]) / 1048576.0,
                            double(d.read_us[s]) / 1000.0, double(d.decode_us[s]) / 1000.0);
     }
-    if (sections.empty() && d.bodies == 0) return;
-    host.log(format("body blob  %-11s %s%s%llu bodies, %.2f MB served", phase,
+    if (sections.empty() && d.bodies == 0 && d.misses.empty()) return;
+    host.log(format("body blob  %-11s %s%s%llu bodies, %.2f MB served%s%s", phase,
                     sections.c_str(), sections.empty() ? "" : "; ",
                     static_cast<unsigned long long>(d.bodies),
-                    double(d.body_bytes) / 1048576.0));
+                    double(d.body_bytes) / 1048576.0,
+                    d.misses.empty() ? "" : "; package file for ", d.misses.c_str()));
 }
 
 void log_bodies(ScenarioHost& host, const char* phase, const BodyIoCounters& before) {
