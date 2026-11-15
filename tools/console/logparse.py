@@ -79,8 +79,11 @@ RULES: List[Tuple[str, "re.Pattern[str]"]] = [
     ("observer", _rule(r"render: GPU notification observer (enabled|disabled)")),
     ("shader", _rule(r"render: shader (\S+)\s+(\d+) B, discard (yes|no)")),
     ("uniform_blocks", _rule(r"render: default uniform blocks vertex (\d+) B, fragment (\d+) B")),
-    ("textures", _rule(r"render: textures (\d+) loaded, (\d+) B base levels, (\d+) B arena, "
+    ("textures", _rule(r"render: textures (\d+) loaded, (\d+) B (?:base )?levels, (\d+) B arena, "
                        r"(\d+) missing")),
+    ("scene_chain", _rule(r"render: scene texture chain (\d+) levels, (\d+) B uploaded, "
+                          r"(\d+) B base, (\d+) B containers, (\d+) base-level")),
+    ("scene_mips", _rule(r"render: scene_mips (\d) \(([^)]*)\)")),
     ("probes", _rule(r"render: character probes (\S+): (\d+) samples, (\d+) occupied cells, "
                      r"cell ([\d.]+) uu, (\d+) B")),
     ("probes_none", _rule(r"render: character probes none \(([^)]*)\); characters stay unlit")),
@@ -511,8 +514,32 @@ class Parsed:
         r = self.first("textures")
         if not r:
             return None
-        return {"loaded": int(r.group(1)), "base_bytes": int(r.group(2)),
-                "arena_bytes": int(r.group(3)), "missing": int(r.group(4))}
+        out = {"loaded": int(r.group(1)), "base_bytes": int(r.group(2)),
+               "arena_bytes": int(r.group(3)), "missing": int(r.group(4))}
+        # Since CH/CK the line ends with the filter state; a log from before the
+        # level chains has no suffix and the key stays absent.
+        mip = re.search(r"mip filter (\S+)", r.tail or "")
+        if mip:
+            out["mip_filter"] = mip.group(1)
+        return out
+
+    @property
+    def scene_chain(self) -> Optional[dict]:
+        """The level-chain upload: levels, bytes uploaded, base bytes, files."""
+        r = self.first("scene_chain")
+        if not r:
+            return None
+        return {"levels": int(r.group(1)), "uploaded_bytes": int(r.group(2)),
+                "base_bytes": int(r.group(3)), "container_bytes": int(r.group(4)),
+                "base_only": int(r.group(5)), "line": r.text}
+
+    @property
+    def scene_mips(self) -> Optional[dict]:
+        """`render: scene_mips 1 (...)`: 1 is the default, 0 is the A/B."""
+        r = self.first("scene_mips")
+        if not r:
+            return None
+        return {"value": int(r.group(1)), "note": r.group(2), "line": r.text}
 
     @property
     def collision(self) -> Optional[dict]:

@@ -475,6 +475,8 @@ def identity(arm) -> list:
     # attended arm) and `autopilot paced` on the route.
     autopilot = "no" if str(arm.get("autopilot")) in ("0", "", "None") \
         else arm["autopilot"]
+    # CK: the scene level-chain policy, 1 by default and 0 for the A/B arm.
+    mips = int(arm.get("scene_mips", 1))
     out = ["game: render_scale %.2f from ux0:data:amr/run.cfg "
            "(GPU A/B only; overlay stays full size)" % arm["scale"]
            if arm["scale"] != 1.0 else
@@ -496,13 +498,21 @@ def identity(arm) -> list:
     out += ["render: gxm init 960x544, cdram 0 B, user 0 B",
             "render: GPU notification observer enabled; submit-start to vertex/fragment "
             "done"]
+    out.append("render: scene_mips %d (stored level chains; 0 keeps base levels, "
+               "filter off)" % mips)
+    if not mips:
+        out.append("render bisect scene_mips 0 (base levels, mip filter off)")
     for name in sorted(SHADER_SIZES[arm["grade_mode"]]):
         out.append("render: shader %-16s %d B, discard %s" % (
             name, SHADER_SIZES[arm["grade_mode"]][name],
             "yes" if "f" in name.split("_")[-1][:1] else "no"))
     out += ["render: default uniform blocks vertex 1024 B, fragment 2048 B",
-            "render: textures 57 loaded, 2551632 B base levels, 8388608 B arena, "
-            "0 missing",
+            "render: textures 57 loaded, %d B levels, 8388608 B arena, "
+            "0 missing, mip filter %s" % (13988736 if mips else 12591104,
+                                          "on" if mips else "off"),
+            "render: scene texture chain %d levels, %d B uploaded, %d B base, "
+            "13996000 B containers, %d base-level" % (
+                (282, 13988736, 12591104, 1) if mips else (57, 12591104, 12591104, 57)),
             "render: character probes ux0:data/amr/vita-textures/irradiance.probes: "
             "104864 samples, 1424 occupied cells, cell 96.0 uu, 81549 B",
             "render: scene upload vertices 2551632 B, indices 653322 B, draws 78, "

@@ -110,6 +110,51 @@ class FixtureTest(unittest.TestCase):
 
 
 class ToleranceTest(unittest.TestCase):
+    def test_the_scene_mip_chain_lines_parse(self):
+        """CK's lines: the chain upload totals, the policy line and the textures
+        line that now ends with the filter state.  Both the chain and the
+        base-only A/B form parse, and neither is unknown."""
+        mips = ("render: scene_mips 1 (stored level chains; 0 keeps base levels, "
+                "filter off)\n"
+                "render: textures 57 loaded, 13988736 B levels, 14155776 B arena, "
+                "0 missing, mip filter on\n"
+                "render: scene texture chain 282 levels, 13988736 B uploaded, "
+                "12591104 B base, 13996000 B containers, 1 base-level\n")
+        p = logparse.parse_log(mips)
+        self.assertEqual(p.unknown, [])
+        self.assertEqual(p.scene_mips["value"], 1)
+        self.assertEqual(p.textures["loaded"], 57)
+        self.assertEqual(p.textures["base_bytes"], 13988736)
+        self.assertEqual(p.textures["mip_filter"], "on")
+        self.assertEqual(p.scene_chain["levels"], 282)
+        self.assertEqual(p.scene_chain["uploaded_bytes"], 13988736)
+        self.assertEqual(p.scene_chain["base_only"], 1)
+        base = ("render: scene_mips 0 (stored level chains; 0 keeps base levels, "
+                "filter off)\n"
+                "render bisect scene_mips 0 (base levels, mip filter off)\n"
+                "render: textures 57 loaded, 12591104 B levels, 14155776 B arena, "
+                "0 missing, mip filter off\n"
+                "render: scene texture chain 57 levels, 12591104 B uploaded, "
+                "12591104 B base, 13996000 B containers, 57 base-level\n")
+        q = logparse.parse_log(base)
+        self.assertEqual(q.unknown, [])
+        self.assertEqual(q.scene_mips["value"], 0)
+        self.assertEqual(q.textures["mip_filter"], "off")
+        self.assertEqual(q.bisect, {"scene_mips": "0"})
+        self.assertEqual(q.scene_chain["base_only"], 57)
+
+    def test_a_pre_ck_textures_line_still_parses(self):
+        """The att14 format, with no filter suffix: a chain line is reported
+        absent, never as an unknown line."""
+        p = logparse.parse_log(
+            "render: textures 57 loaded, 2551632 B base levels, 8388608 B arena, "
+            "0 missing\n")
+        self.assertEqual(p.unknown, [])
+        self.assertEqual(p.textures["loaded"], 57)
+        self.assertNotIn("mip_filter", p.textures)
+        self.assertIsNone(p.scene_mips)
+        self.assertIsNone(p.scene_chain)
+
     def test_a_new_suffix_on_a_known_line_is_reported_not_rejected(self):
         line = ("game npc skin: 900 frames, skinned/frame 2.33 (median 2, min 0, "
                 "max 5), culled/frame 5.41 (median 6, max 8), 8 rows, 3 lanes; "
