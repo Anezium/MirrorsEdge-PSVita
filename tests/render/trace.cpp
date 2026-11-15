@@ -23,6 +23,8 @@ bool vertex_reserved, fragment_reserved;
 const SceGxmTexture *samplers[3], *diffuse, *lightmap, *directional, *white;
 unsigned expected_phase;
 float alpha_cutoff;
+SceGxmCullMode current_cull;
+bool expect_cull = true, expect_flip = false;
 float lm_uniform[4], dir_uniform[4];
 float char_ambient[4], char_dir[4], char_tint[4], char_transfer[4];
 float char_alpha;
@@ -85,10 +87,11 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
     check(vp==token<SceGxmVertexProgram>(lit?11:10));
     if (lit) {
         check(scale_stream_seen==nullptr);
-        check(samplers[0]==(expected_phase==2 ? white : diffuse));
+        check(samplers[0]==(expected_phase==2 || expected_phase==4 ? white : diffuse));
         check(samplers[1]==(expected_phase==1 || expected_phase==2 ? white : lightmap));
         const bool audit=expected_phase==1 || expected_phase==2;
-        check(lm_uniform[3]==1);
+        check(lm_uniform[3]==((expected_phase==2 || expected_phase==4)?0:1));
+        check(current_cull==(!expect_cull?SCE_GXM_CULL_NONE:expect_flip?SCE_GXM_CULL_CW:SCE_GXM_CULL_CCW));
         check(dir_uniform[3]==(audit?0:1));
     }
     ++draws; if(lit) ++lit_draws; else ++unlit_draws; return 0;
@@ -97,7 +100,7 @@ int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const Sce
 int sceGxmEndScene(SceGxmContext*,const SceGxmNotification*,const SceGxmNotification*) { ++ends; return 0; }
 int sceGxmMidSceneFlush(SceGxmContext*,unsigned,SceGxmSyncObject*,const SceGxmNotification*) { return 0; }
 void sceGxmSetDefaultRegionClipAndViewport(SceGxmContext*,unsigned,unsigned) {}
-void sceGxmSetCullMode(SceGxmContext*,SceGxmCullMode) {}
+void sceGxmSetCullMode(SceGxmContext*,SceGxmCullMode mode) { current_cull=mode; }
 void sceGxmSetTwoSidedEnable(SceGxmContext*,SceGxmTwoSidedMode) {}
 void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc) {}
 void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode) {}
@@ -204,6 +207,16 @@ int main() {
         expected_phase=frame>=180 && frame<360 ? (frame-180)/60+1 : 0;
         r.draw_frame(camera,"A");
     }
+    r.audit_enabled_=false;
+    for (const std::string mode : {"normal", "diffuse", "light", "white"})
+        for (bool cull : {true, false}) for (bool flip : {true, false}) {
+            expected_phase=mode=="diffuse"?1:mode=="white"?2:mode=="light"?4:0;
+            expect_cull=cull; expect_flip=flip;
+            r.set_scene_audit(mode,cull,flip);
+            r.draw_frame(camera,"A");
+        }
+    r.set_scene_audit("normal",true); expect_cull=true; expect_flip=false;
+    std::puts("PASS persistent normal/diffuse/light/white and scene culling controls");
     // Post uses the scene target at both full and reduced resolution, exactly
     // one quad, no fragment uniform reservation, then the ordinary UI program.
     r.audit_enabled_=false; expected_phase=0;

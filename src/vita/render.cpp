@@ -1847,8 +1847,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     // isolate lighting first, then diffuse/alpha, for a single bounded capture.
     const unsigned audit_phase = audit_enabled_ && audit_frame_ >= 180 && audit_frame_ < 360
         ? (audit_frame_ - 180) / 60 + 1 : 0;
-    const bool audit_no_lightmap = audit_phase == 1 || audit_phase == 2;
-    const bool audit_white_diffuse = audit_phase == 2;
+    const bool audit_no_lightmap = scene_audit_ == "diffuse" || scene_audit_ == "white" || audit_phase == 1 || audit_phase == 2;
+    const bool audit_white_diffuse = scene_audit_ == "light" || scene_audit_ == "white" || audit_phase == 2;
     if (audit_enabled_ && audit_frame_ % 60 == 0 && audit_frame_ <= 360 && log_) {
         char line[128];
         std::snprintf(line, sizeof line, "render audit frame %u mode %s", audit_frame_,
@@ -1916,7 +1916,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         const uint32_t flags = material ? material->flags : 0;
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) continue;
         const bool two_sided = (flags & kMaterialTwoSided) != 0;
-        sceGxmSetCullMode(context_, two_sided ? SCE_GXM_CULL_NONE : SCE_GXM_CULL_CCW);
+        sceGxmSetCullMode(context_, (two_sided || !scene_cull_) ? SCE_GXM_CULL_NONE :
+                          scene_cull_flip_ ? SCE_GXM_CULL_CW : SCE_GXM_CULL_CCW);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetVertexProgram(context_, vertex_program_lit_);
         sceGxmSetFragmentProgram(context_, fragment_lit_opaque_);
@@ -1926,7 +1927,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             size_t(draw.material_index) < material_texture_.size())
             slot = material_texture_[size_t(draw.material_index)];
         int lm_slot = -1;
-        float lm_tint[4] = {1, 1, 1, slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
+        float lm_tint[4] = {1, 1, 1, !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
         float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
         if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
             size_t(draw.lightmap_index) < lightmap_texture_.size()) {
@@ -1989,7 +1990,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             material = &scene_materials_[size_t(draw.material_index)];
         const uint32_t flags = material ? material->flags : 0;
         const bool two_sided = (flags & kMaterialTwoSided) != 0;
-        sceGxmSetCullMode(context_, two_sided ? SCE_GXM_CULL_NONE : SCE_GXM_CULL_CCW);
+        sceGxmSetCullMode(context_, (two_sided || !scene_cull_) ? SCE_GXM_CULL_NONE :
+                          scene_cull_flip_ ? SCE_GXM_CULL_CW : SCE_GXM_CULL_CCW);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetVertexProgram(context_, vertex_program_lit_);
         sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
@@ -2004,7 +2006,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             size_t(draw.material_index) < material_texture_.size())
             slot = material_texture_[size_t(draw.material_index)];
         int lm_slot = -1;
-        float lm_tint[4] = {1, 1, 1, slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
+        float lm_tint[4] = {1, 1, 1, !audit_white_diffuse && slot >= 0 && textures_[size_t(slot)].srgb ? 1.0f : 0.0f};
         float dir_tint[4] = {1.0f/3, 1.0f/3, 1.0f/3, audit_no_lightmap ? 0.0f : 1.0f};
         if (draw.lightmap_index >= 0 && size_t(draw.lightmap_index) < scene_lightmaps_.size() &&
             size_t(draw.lightmap_index) < lightmap_texture_.size()) {

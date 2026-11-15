@@ -554,3 +554,45 @@ still absent with white samplers points to occlusion/layout/culling/projection
 rather than missing texture payload. This diagnostic does not implement full
 UE3 materials or identify every blended diagonal edge. Preserve/remove the
 marker during coordinator restoration. No console was accessed for this change.
+
+## Persistent static-scene audit (CF, host only until coordinator capture)
+
+Game-mode `run.cfg` accepts `render_audit normal|diffuse|light|white` (normal
+by default), `scene_cull 0|1` (1), and `scene_cull_flip 0|1` (0). They log at
+startup and affect both opaque/masked and blended level draws, including the
+bound door. Characters retain their own policy. Light substitutes white diffuse
+with SRGB decode disabled; diffuse substitutes white irradiance and selects the
+existing raw-audit shader path. White substitutes both. Alpha masking therefore
+uses the substitute diffuse alpha in light/white, deliberately exposing coverage.
+The existing timed render-audit marker still applies; remove it for these arms.
+Use `grade_mode off` to keep the post grade from obscuring the white controls.
+Flip selects GXM CW instead of the shipped CCW; cull0 overrides flip.
+These are diagnostics: no winding, lighting or exposure default was changed.
+
+`amr_meshes --render-cull none|positive|negative` rejects triangles by signed
+projected area in the host's Y-down screen coordinates, respecting two-sided
+materials. These names deliberately do not assume the hardware winding
+convention. Default none preserves the previous both-winding host preview.
+`--render-owners` writes a PPM sidecar: RGB as a 24-bit big-endian integer,
+minus one, is the last contributing batched draw (background -1). Blended
+ownership is the last contributor, not a claim of exclusive pixel ownership.
+The `.indices.ppm` sidecar uses the same encoding for the triangle's batched
+first index; the audit CSV maps that index back to its exact source draw/chart.
+`amr_scene_draw_audit scene.vsc textures` validates all texture decodes and maps
+source draws to real upload batches, chart UV bounds and batch index ranges.
+It verifies concatenated position/diffuse bytes and complete vertex consumption;
+texture means describe whole base levels, not an assertion of nonblack charts.
+The existing pixel probe provides actual filtered chart samples. Its batched
+lightmap index names the batch representative; use the index ranges to recover
+the source chart, since other merged draws retain their own mapped UVs.
+
+Reproduce the four BK views, matched f799 and every 150th route frame with
+`python3 tools/cf_render_audit.py --data /absolute/amr-data --output
+/absolute/amr-data/cf-proof-TIMESTAMP --build /absolute/private/build/host`.
+The tool writes only to its private output; it regenerates the deployed a23b6035
+scene and reports every visible batch with max-RGB >=32 becoming <16 under each
+winding arm. The batch candidate lists are conservative; `source_draw_pixels` uses the exact
+triangle index sidecar to attribute each qualifying pixel to a source draw. This is a
+static host model: no character occlusion, live door synchronization, GXM
+texture fetch or hardware raster rounding. No complete list of hardware-black
+surfaces can be certified without new hardware captures.

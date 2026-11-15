@@ -194,6 +194,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
     Renderer renderer;
     renderer.set_render_scale(options.render_scale);
+    renderer.set_scene_audit(options.render_audit, options.scene_cull, options.scene_cull_flip);
+    log_line(log, "render: render_audit %s scene_cull %d scene_cull_flip %d", options.render_audit.c_str(), int(options.scene_cull), int(options.scene_cull_flip));
     renderer.set_grade_mode(options.grade ? options.grade_mode : "off");
     log_line(log, "render: grade_mode %s", options.grade ? options.grade_mode.c_str() : "off");
     renderer.set_bisect(options.char_light, options.grade, options.npc_draw, options.alice_draw);

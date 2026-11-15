@@ -60,6 +60,7 @@ public:
     const GpuTiming& gpu_timing() const { return gpu_timing_; }
     double display_wait_ms() const { return display_wait_ms_; }
     double finish_wait_ms() const { return finish_wait_ms_; }
+    void set_scene_audit(const std::string& mode, bool cull, bool flip = false) { scene_audit_ = mode; scene_cull_ = cull; scene_cull_flip_ = flip; }
     void set_grade_mode(const std::string& mode) { grade_mode_ = mode; }
     void set_render_scale(float scale) { render_scale_ = scale; }
     float render_scale() const { return render_scale_; }
@@ -112,6 +113,8 @@ public:
 
 private:
     GpuTiming gpu_timing_;
+    std::string scene_audit_ = "normal";
+    bool scene_cull_ = true, scene_cull_flip_ = false;
     std::string grade_mode_ = "fragment";
     bool char_light_ = true, grade_ = true, npc_draw_ = true, alice_draw_ = true;
     double display_wait_ms_ = 0, finish_wait_ms_ = 0;

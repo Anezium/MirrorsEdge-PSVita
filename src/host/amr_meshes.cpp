@@ -44,6 +44,10 @@ namespace {
 const char* kBasePackages[] = {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
                                "AliceGame"};
 
+// Host-only signed screen-area control; no assumption about GXM viewport winding.
+std::string preview_cull = "none";
+bool preview_owners = false;
+
 struct Options {
     std::string packages = "../amr-data/packages";
     std::string scene = "../amr-data/vita-scene";
@@ -1206,6 +1210,8 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                  const std::string& grade_mode = "fragment") {
     const int w = cam.width, h = cam.height;
     std::vector<uint8_t> color(size_t(w) * size_t(h) * 4);
+    std::vector<int> owners(size_t(w) * size_t(h), -1);
+    std::vector<int> owner_indices(size_t(w) * size_t(h), -1);
     std::vector<float> depth(size_t(w) * size_t(h), 1e30f);
     std::vector<uint8_t> blend_mask(size_t(w) * size_t(h) * 4, 0);
     // Background: a cool vertical gradient. The engine's post-process grades the
@@ -1328,6 +1334,9 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                 const float area = (sx[1] - sx[0]) * (sy[2] - sy[0]) -
                                    (sx[2] - sx[0]) * (sy[1] - sy[0]);
                 if (std::fabs(area) < 1e-7f) continue;
+                const bool two_sided = draw.material >= 0 && scene.materials[size_t(draw.material)].two_sided;
+                if (!two_sided && ((preview_cull == "positive" && area > 0) ||
+                                   (preview_cull == "negative" && area < 0))) continue;
                 int minx = std::max(0, int(std::floor(std::min({sx[0], sx[1], sx[2]}))));
                 int maxx = std::min(w - 1, int(std::ceil(std::max({sx[0], sx[1], sx[2]}))));
                 int miny = std::max(0, int(std::floor(std::min({sy[0], sy[1], sy[2]}))));
@@ -1399,6 +1408,8 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                             if (grade_mode == "fragment_lean") grade_lean_preview(shaded);
                             else amr::grade::apply_chapter1_l1(shaded, shaded);
                         }
+                        owners[size_t(y)*size_t(w)+size_t(x)] = int(draw_ptr-scene.draws.data());
+                        owner_indices[size_t(y)*size_t(w)+size_t(x)] = int(draw.first_index+i);
                         uint8_t* px4 = &color[(size_t(y) * size_t(w) + size_t(x)) * 4];
                         const uint8_t r = uint8_t(std::clamp(shaded[0]*255.0f, 0.0f, 255.0f));
                         const uint8_t g = uint8_t(std::clamp(shaded[1]*255.0f, 0.0f, 255.0f));
@@ -1440,6 +1451,21 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
     }
     write_png(path, color.data(), w, h);
     if (grade_mode == "fragment") write_png(path + ".blend.png", blend_mask.data(), w, h);
+    if (preview_owners) for (int kind = 0; kind < 2; ++kind) {
+        const std::string sidecar = path + (kind ? ".indices.ppm" : ".owners.ppm");
+        std::FILE* ids = std::fopen(sidecar.c_str(), "wb");
+        if (ids) {
+            std::fprintf(ids, "P6\n%d %d\n255\n", w, h);
+            for (int id : kind ? owner_indices : owners) {
+                const unsigned n = unsigned(id+1);
+                const uint8_t rgb[3] = {uint8_t(n>>16), uint8_t(n>>8), uint8_t(n)};
+                std::fwrite(rgb, 1, 3, ids);
+            }
+            std::fclose(ids);
+        }
+    }
+
+
 }
 
 }  // namespace
@@ -1479,6 +1505,11 @@ int main(int argc, char** argv) {
         else if (a == "--no-render") opt.render = false;
         else if (a == "--level") opt.levels.push_back(next());
         else if (a == "--scene-name") opt.scene_name = next();
+        else if (a == "--render-owners") preview_owners = true;
+        else if (a == "--render-cull") {
+            preview_cull = next();
+            if (preview_cull != "none" && preview_cull != "positive" && preview_cull != "negative") return 2;
+        }
         else if (a == "--census") opt.census = next();
         else {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());

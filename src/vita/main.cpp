@@ -190,6 +190,12 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             *profile = !(v == "0" || v == "no" || v == "off");
             continue;
         }
+        if (key == "render_audit") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v == "normal" || v == "diffuse" || v == "light" || v == "white") bisect->render_audit = v;
+            else log_line("run config invalid render_audit %s; retaining default", v.c_str());
+            continue;
+        }
         if (key == "grade_mode") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (v == "fragment" || v == "fragment_lean" || v == "post" || v == "off")
@@ -197,7 +203,7 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             else log_line("run config invalid grade_mode %s; retaining default", v.c_str());
             continue;
         }
-        bool* toggle = key == "char_light" ? &bisect->char_light :
+        bool* toggle = key == "scene_cull_flip" ? &bisect->scene_cull_flip : key == "scene_cull" ? &bisect->scene_cull : key == "char_light" ? &bisect->char_light :
             key == "grade" ? &bisect->grade : key == "npc_draw" ? &bisect->npc_draw :
             key == "alice_draw" ? &bisect->alice_draw :
             key == "skin_normals" ? &bisect->skin_normals :
