@@ -57,6 +57,8 @@
 #include "core/streaming.h"
 #include "vita/npc_file.h"
 
+#include "heap_probe.h"
+
 using namespace amr;
 using amr::vita::npc_level_of;
 

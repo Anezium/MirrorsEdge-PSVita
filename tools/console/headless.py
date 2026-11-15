@@ -36,6 +36,9 @@ def evaluate(arm, text, row):
     if profiled:
         for name in ('vm dispatch', 'actor iteration', 'audio mix', 'stream volumes', 'anim tree', 'actor timers'):
             require('exclusive ' + name in text, 'missing exclusive component: ' + name)
+    if dict(arm.get('keys', [])).get('heap_high_water') == '1':
+        require(re.search(r'heap high_water_cpp_alloc_bytes [1-9][0-9]*', text),
+                'heap high-water measurement missing')
     row.update(ticks=int(summary[1]), tick_mean_ms=float(summary[2]), steps_per_tick=int(summary[3]))
     row['tick_distribution'] = re.search(r'tick ms min .*', text)[0]
     row['exclusive'] = [line for line in text.splitlines() if 'exclusive ' in line]
@@ -125,7 +128,7 @@ def make_session(args):
     session=Session(data,path); session.verify()
     bindings=session.bindings();(out/'bindings.json').write_text(json.dumps(bindings,indent=2)+'\n')
     total=sum(e['size'] for e in entries)+(vita/'eboot.bin').stat().st_size
-    ready=dict(ready=True,headless=True,session=str(path),candidate=info,checks=checks,upload_bytes=total,
+    ready=dict(ready=True,expected_files=len(entries),headless=True,session=str(path),candidate=info,checks=checks,upload_bytes=total,
                upload_seconds_at_3_8_MBps=total/3800000,arms=list(bindings),
                note='Staged offline only. Coordinator must grant slot, bind/prepare, install/run each arm, restore and inspect exit. Clean and exclusive arms are separate; first 30 ticks are reported separately. Fight variant loads the area; no enemy/input oracle or fight performance acceptance.')
     (out/'READY.json').write_text(json.dumps(ready,indent=2)+'\n')

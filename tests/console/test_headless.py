@@ -38,6 +38,9 @@ class HeadlessTest(unittest.TestCase):
                          ('tick ms min ', ''), ('memory at end', 'missing memory')]:
             with self.assertRaises(AssertionError):
                 headless.evaluate(arm, text.replace(old, new), {})
+        diagnostic = Arm('heap', 'headless', dict(a, keys=[['heap_high_water', '1']]))
+        with self.assertRaises(AssertionError): headless.evaluate(diagnostic, text, {})
+        headless.evaluate(diagnostic, text + 'heap high_water_cpp_alloc_bytes 456\n', {})
         profile = Arm('profile', 'headless', dict(a, exclusive_profile=1))
         with self.assertRaises(AssertionError): headless.evaluate(profile, text, {})
 

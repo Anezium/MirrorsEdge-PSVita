@@ -29,8 +29,9 @@ ATT16 = Path("/Users/anezium/vita-j0/madness-spike/amr-data/console-att16-d505ea
 SESSION_FILE = ATT16 / "att16.json"
 
 
-@unittest.skipUnless(SESSION_FILE.exists() and (ATT16 / "pack" / "app" / "shaders").is_dir(),
-                     "the att16 session or its staged pack is not on this host (archived by HK2)")
+@unittest.skipUnless(SESSION_FILE.exists() and
+                     (ATT16 / "pack/app/shaders/tex_f.gxp").is_file(),
+                     "the att16 session payload is not staged on this host")
 class Att16SessionTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

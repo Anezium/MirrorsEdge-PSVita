@@ -1006,9 +1006,18 @@ void CollisionGeometry::add_transformed(const Vec3& a, const Vec3& b, const Vec3
 
 void CollisionGeometry::finalize() {
     perf::Zone zone(perf::kCollisionFinalize);
+    // No vertex insertion follows: release the dedup table before BVH scratch.
+    std::vector<uint32_t>().swap(vertex_table_);
+    vertex_count_ = 0;
+    // Compact growing geometry before allocating the BVH: shrink copies
+    // must not overlap the completed tree.
+    vertices_.shrink_to_fit();
+    triangles_.shrink_to_fit();
+    groups_.shrink_to_fit();
     order_.resize(triangles_.size());
     for (size_t i = 0; i < order_.size(); ++i) order_[i] = uint32_t(i);
-    nodes_.clear();
+    // The old tree is obsolete; do not overlap it with its replacement.
+    std::vector<BvhNode>().swap(nodes_);
     if (!triangles_.empty()) {
         // A leaf holds at least three triangles, so a median-split tree has at
         // most 2*ceil(n/3)-1 nodes: reserving that avoids a reallocation (and
@@ -1040,12 +1049,6 @@ void CollisionGeometry::finalize() {
     } else {
         bmin_ = bmax_ = Vec3{0, 0, 0};
     }
-    // The build-time duplicate table is not part of the resident structure.
-    std::vector<uint32_t>().swap(vertex_table_);
-    vertex_count_ = 0;
-    vertices_.shrink_to_fit();
-    triangles_.shrink_to_fit();
-    groups_.shrink_to_fit();
     order_.shrink_to_fit();
     nodes_.shrink_to_fit();
     size_t leaves = 0;
@@ -1717,24 +1720,30 @@ void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& remove
 }
 
 bool CollisionGeometry::append_level(Linker& lk, const std::string& level, std::string* error) {
-    CollisionGeometry next;
-    // The temporary level is merged immediately; its own BVH would be
-    // discarded before a single query. Build only the resident combined tree.
-    if (!next.build_geometry(lk, {level}, error, false)) return false;
-    // Script/audio-only levels add nothing. Rebuilding the resident BVH here
-    // was O(resident triangles log triangles) for each empty streamed level.
-    if (next.triangles_.empty() && next.vertices_.empty() && next.groups_.empty()) return true;
-    const uint32_t vb = uint32_t(vertices_.size()), gb = uint32_t(groups_.size());
-    vertices_.insert(vertices_.end(), next.vertices_.begin(), next.vertices_.end());
-    groups_.insert(groups_.end(), next.groups_.begin(), next.groups_.end());
-    for (Triangle t : next.triangles_) {
-        for (uint32_t& v : t.v) v += vb;
-        t.group += gb; triangles_.push_back(t);
-    }
-    stats_.bsp_triangles += next.stats_.bsp_triangles;
-    stats_.brush_triangles += next.stats_.brush_triangles;
-    stats_.mesh_triangles += next.stats_.mesh_triangles;
-    stats_.convex_triangles += next.stats_.convex_triangles;
+    {
+        CollisionGeometry next;
+        // The temporary level is merged immediately; its own BVH would be
+        // discarded before a single query. Build only the resident combined tree.
+        if (!next.build_geometry(lk, {level}, error, false)) return false;
+        // Script/audio-only levels add nothing. Rebuilding the resident BVH here
+        // was O(resident triangles log triangles) for each empty streamed level.
+        if (next.triangles_.empty() && next.vertices_.empty() && next.groups_.empty()) return true;
+        const uint32_t vb = uint32_t(vertices_.size()), gb = uint32_t(groups_.size());
+        // These counts are known. Avoid geometric growth followed by a
+        // shrink copy at every streamed append (millions of triangles).
+        vertices_.reserve(vertices_.size() + next.vertices_.size());
+        triangles_.reserve(triangles_.size() + next.triangles_.size());
+        vertices_.insert(vertices_.end(), next.vertices_.begin(), next.vertices_.end());
+        groups_.insert(groups_.end(), next.groups_.begin(), next.groups_.end());
+        for (Triangle t : next.triangles_) {
+            for (uint32_t& v : t.v) v += vb;
+            t.group += gb; triangles_.push_back(t);
+        }
+        stats_.bsp_triangles += next.stats_.bsp_triangles;
+        stats_.brush_triangles += next.stats_.brush_triangles;
+        stats_.mesh_triangles += next.stats_.mesh_triangles;
+        stats_.convex_triangles += next.stats_.convex_triangles;
+    } // Release the copied level geometry and its dedup table before BVH scratch.
     finalize();
     return true;
 }
