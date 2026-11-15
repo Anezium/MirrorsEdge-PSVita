@@ -591,7 +591,7 @@ void alice_skin_vertices_range(const AliceMesh& mesh, const std::vector<Mat4>& p
             d.y = v.pos.y;
             d.z = v.pos.z;
         } else {
-            const float scale = total == 255 ? 1.0f : 255.0f / float(total);
+            const float scale = kWeights.scale[total];
             float x = 0, y = 0, z = 0;
             for (int k = 0; k < 4; ++k) {
                 const int w = v.weight[k];

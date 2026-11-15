@@ -12,10 +12,17 @@ namespace amr { namespace vita {
 struct OutfitState {
     AliceMesh mesh;
     std::vector<int> attach;
+    // Destination when the caller has no renderer buffer for this piece (the
+    // host tools and the tests); the game loop points `dst` at the renderer's
+    // part buffer instead so the skinned vertices never take a second copy.
     std::vector<AliceDrawVertex> vertices;
     std::vector<Mat4> palette;
-    std::vector<float> normal_rot;  // byte-space palette for `vertices`
+    std::vector<float> normal_rot;  // byte-space palette for the destination
+    AliceDrawVertex* dst = nullptr;
+    size_t dst_capacity = 0;
     bool ok = false;
+    size_t count() const { return mesh.vertices.size(); }
+    AliceDrawVertex* target() { return dst && dst_capacity >= count() ? dst : vertices.data(); }
 };
 void outfit_attach(const AliceMesh& body, OutfitState* outfit);
 
@@ -48,6 +55,12 @@ public:
     // attachment maps must remain immutable for this object's lifetime.
     // `write_normals` false keeps the previous normal bytes (positions every
     // frame, normals on the caller's schedule).
+    // `jobs`, when given, are posed and skinned in the same dispatch as Alice
+    // and her outfits: one lane assignment over one item list, one barrier.
+    void draw(const SkelMesh* tree_mesh, const std::vector<BoneXform>& pose,
+              const AliceMesh& body, const Mat4& world, AliceDrawVertex* dst,
+              size_t count, std::vector<OutfitState>* outfits, bool write_normals,
+              const std::vector<NpcSkinJob>* jobs);
     void draw(const SkelMesh* tree_mesh, const std::vector<BoneXform>& pose,
               const AliceMesh& body, const Mat4& world, AliceDrawVertex* dst,
               size_t count, std::vector<OutfitState>* outfits, bool write_normals = true);
@@ -56,6 +69,9 @@ public:
     // palette scratch. Byte-identical to the serial loop for the same inputs.
     // Joins before returning, like draw().
     void skin_npcs(const std::vector<NpcSkinJob>& jobs);
+    // Vertices the last dispatch assigned to one lane (0 for a lane it skipped):
+    // the game loop logs the spread so the next console run can see the balance.
+    size_t lane_load(unsigned lane) const;
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

@@ -167,11 +167,18 @@ constexpr float kNormalHeadroom = 0.988f;  // see alice_mesh_bind_normals
 struct AliceWeightTables {
     float weight[256];   // float(w), no int-to-float conversion in the loop
     float recip[1025];   // 1/total, no per-vertex divide
+    // 255/total, the position blend's per-vertex scale. Same expression as the
+    // core's skin_vertex_position evaluates, so the bits match; it only moves
+    // the divide out of the per-vertex path.
+    float scale[1025];
 };
 constexpr AliceWeightTables make_weight_tables() {
     AliceWeightTables t{};
     for (int w = 0; w < 256; ++w) t.weight[w] = float(w);
-    for (int total = 1; total < 1025; ++total) t.recip[total] = 1.0f / float(total);
+    for (int total = 1; total < 1025; ++total) {
+        t.recip[total] = 1.0f / float(total);
+        t.scale[total] = 255.0f / float(total);
+    }
     return t;
 }
 // Computed at compile time: a function-local static would put a guarded call
@@ -184,6 +191,35 @@ inline constexpr AliceWeightTables kWeights = make_weight_tables();
 // unit and the vertex program normalizes the result. 9 floats per bone
 // (X, Y, Z basis), 36 B, so a mesh's whole palette stays in L1.
 void alice_normal_palette(const std::vector<Mat4>& palette, std::vector<float>* rot);
+
+// The body's weighted world position: src/core/skelmesh.cpp's
+// skin_vertex_position, step for step, with the per-vertex `255/total` divide
+// read from kWeights.scale (the same correctly rounded value) instead of
+// executed. The body is skinned on the Vita every frame, so this keeps the
+// divide out of the hot path without touching the core's arithmetic.
+inline Vec3 alice_skin_position(const SkelVertex& vertex, const std::vector<Mat4>& palette) {
+    Vec3 p{0, 0, 0};
+    int total = 0;
+    for (int i = 0; i < 4; ++i) total += int(vertex.weight[i]);
+    if (total <= 0) return vertex.pos;
+    const float scale = kWeights.scale[total];
+    for (int i = 0; i < 4; ++i) {
+        const int w = int(vertex.weight[i]);
+        if (!w) continue;
+        const uint32_t bone = vertex.bone[i];
+        if (bone >= palette.size()) continue;
+        const float f = float(w) * scale / 255.0f;
+        const Vec3 q = mat4_point(palette[bone], vertex.pos);
+        // The product and the add stay in separate statements: the core's
+        // vadd(p, vmul(...)) cannot contract into an FMA either, and the two
+        // must round identically.
+        const float qx = q.x * f, qy = q.y * f, qz = q.z * f;
+        p.x = p.x + qx;
+        p.y = p.y + qy;
+        p.z = p.z + qz;
+    }
+    return p;
+}
 
 // Writes the pose-space normal word of one vertex: the cached bind normal
 // rotated by the weighted byte-space palette, plus the 0..255 offset.

@@ -161,6 +161,7 @@ struct AliceState {
     SkinWorkers skin_workers;
     std::vector<BoneXform> body_pose;
     std::vector<OutfitState> outfits;
+    bool skinned = false;   // this frame's dispatch already covered Alice
     int switches = 0;
 };
 
@@ -419,6 +420,11 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     };
 
     std::vector<double> tick_ms, skin_ms, submit_ms, wait_ms, frame_ms;
+    // Per-frame skin work, for the exit line: what the dispatch had to cover and
+    // how evenly the lanes split it (no clock reads inside the dispatch).
+    double skin_body_vertices = 0, skin_row_vertices = 0;
+    double skin_imbalance = 0, skin_imbalance_max = 0;
+    size_t skin_frames = 0;
     std::vector<double> display_wait, finish_wait, vertex_done, fragment_done;
     auto timing_log = [&](const char* label, size_t from, size_t to) {
         const auto d = percentiles(display_wait, from, to);
@@ -745,12 +751,79 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             collect_timing();
         }
         const unsigned long long skin_start = now_us();
+        alice.skinned = false;
         // Normals are the expensive half of a skinned vertex on the Vita. They
         // rotate on alternate frames per instance (the positions are written
         // every frame), which halves the per-frame cost and spreads it over the
         // instances; the first frame of an instance and the frame after a clip
         // change always write them, and a frame is at most one tick behind.
         const bool alice_normal_turn = options.skin_normals && ((frame.frame & 1) == 0 || frame.frame < 2);
+        // NPC actors: skin each bound instance into its own dynamic buffer. The
+        // actor transform is read live; the clip is sampled on the world clock
+        // with the manifest's phase, so the room is animated, not a static pose.
+        // Instances whose conservative bind sphere is outside the frame's
+        // frustum are neither posed nor skinned nor drawn this frame (their
+        // buffer keeps last frame's bytes, which no pixel reads; the frame they
+        // come back they are skinned again before the draw).
+        // The list is built first so Alice, her outfits and the level's actors
+        // all leave through one lane dispatch (one barrier) below.
+        int npc_culled = 0;
+        if (!npcs.instances.empty()) {
+            const Streaming* stream = streaming_instance();
+            const StreamingState* streaming = stream ? &stream->state() : nullptr;
+            const Frustum frustum = frustum_from_camera(camera, 960.0f / 544.0f);
+            npcs.visible.assign(npcs.instances.size(), 0);
+            if (npcs.visible_prev.size() != npcs.instances.size())
+                npcs.visible_prev.assign(npcs.instances.size(), 0);
+            if (npcs.last_clip.size() != npcs.instances.size())
+                npcs.last_clip.assign(npcs.instances.size(), -2);
+            npcs.jobs.clear();
+            for (size_t i = 0; i < npcs.instances.size(); ++i) {
+                const NpcActorState& inst = npcs.instances[i];
+                if (!inst.actor || inst.mesh < 0) continue;
+                if (streaming && !inst.level.empty() && !streaming->is_visible(inst.level)) continue;
+                if (world.get_bool(inst.actor, "bHidden") ||
+                    world.get_bool(inst.actor, "bHiddenGame"))
+                    continue;
+                AliceDrawVertex* dst = renderer.npc_vertices(i);
+                const size_t cap = renderer.npc_vertex_capacity(i);
+                if (!dst || cap == 0) continue;
+                const AliceMesh& mesh = npcs.meshes[size_t(inst.mesh)];
+                if (cap < mesh.vertices.size()) continue;
+                float scale = world.get_float(inst.actor, "DrawScale");
+                if (!(scale > 0.0f)) scale = 1.0f;
+                const Vec3 loc = world.get_vec(inst.actor, "Location");
+                const Rot3 rot = world.get_rot(inst.actor, "Rotation");
+                const Mat4 world_matrix = alice_actor_matrix_scaled(loc, rot.yaw, scale);
+                if (camera_ready) {
+                    const NpcSphere sphere =
+                        npc_world_sphere(npcs.bounds[size_t(inst.mesh)], world_matrix);
+                    if (!sphere_in_frustum(frustum, sphere.center, sphere.radius)) {
+                        ++npc_culled;
+                        continue;
+                    }
+                }
+                NpcSkinJob job;
+                job.mesh = &mesh;
+                job.world = world_matrix;
+                job.dst = dst;
+                job.bind = &npcs.bind_pose;
+                if (inst.anim >= 0 && size_t(inst.anim) < npcs.anims.size()) {
+                    const AliceAnim& anim = npcs.anims[size_t(inst.anim)];
+                    float t = float(world.time()) * inst.rate;
+                    if (anim.duration > 1e-4f) t += inst.phase * anim.duration;
+                    job.clip = &anim;
+                    job.time = t;
+                }
+                // A row that was not drawn last frame, or that switched clip,
+                // has stale normal bytes: write them whatever the turn is.
+                const bool fresh = npcs.visible_prev[i] == 0 || npcs.last_clip[i] != inst.anim;
+                job.write_normals = options.skin_normals && (fresh || ((frame.frame + int(i)) & 1) == 0);
+                npcs.visible[i] = 1;
+                npcs.jobs.push_back(job);
+            }
+        }
+        const std::vector<NpcSkinJob>* npc_jobs = npcs.jobs.empty() ? nullptr : &npcs.jobs;
         if (pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices()) {
             const Vec3 loc = world.get_vec(pawn, "Location");
             const Rot3 prot = world.get_rot(pawn, "Rotation");
@@ -816,87 +889,24 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 if (!alice.tree || !alice.tree->component_bones(&alice.body_pose))
                     alice.body_pose.clear();
             }
-            alice.skin_workers.draw(drawn ? alice.tree->mesh() : nullptr, alice.body_pose,
-                                    alice.render_body, world_matrix, out_verts, count,
-                                    &alice.outfits, alice_normal_turn);
+            // Skin each piece straight into the renderer's buffer for it: the
+            // game loop used to copy every skinned outfit vertex (24 B) out of
+            // the piece's own vector after the skin.
             for (size_t part = 0; part < alice.outfits.size(); ++part) {
                 OutfitState& outfit = alice.outfits[part];
-                AliceDrawVertex* dst = renderer.character_part_vertices(part);
-                if (!dst) continue;
-                const size_t n = std::min(outfit.vertices.size(), renderer.character_part_capacity(part));
-                for (size_t i = 0; i < n; ++i) {
-                    if (options.skin_normals) dst[i] = outfit.vertices[i];
-                    else {
-                        std::memcpy(&dst[i], &outfit.vertices[i], 16);
-                        std::memcpy(reinterpret_cast<char*>(&dst[i]) + 20,
-                                    reinterpret_cast<const char*>(&outfit.vertices[i]) + 20, 4);
-                    }
-                }
+                outfit.dst = renderer.character_part_vertices(part);
+                outfit.dst_capacity = outfit.dst ? renderer.character_part_capacity(part) : 0;
             }
+            alice.skin_workers.draw(drawn ? alice.tree->mesh() : nullptr, alice.body_pose,
+                                    alice.render_body, world_matrix, out_verts, count,
+                                    &alice.outfits, alice_normal_turn, npc_jobs);
+            alice.skinned = true;
         }
-        // NPC actors: skin each bound instance into its own dynamic buffer. The
-        // actor transform is read live; the clip is sampled on the world clock
-        // with the manifest's phase, so the room is animated, not a static pose.
-        // Instances whose conservative bind sphere is outside the frame's
-        // frustum are neither posed nor skinned nor drawn this frame (their
-        // buffer keeps last frame's bytes, which no pixel reads; the frame they
-        // come back they are skinned again before the draw).
+        // The rows the frustum kept were skinned by the same dispatch as Alice
+        // when she was drawn this frame; otherwise they skin on their own.
+        if (!npcs.instances.empty() && !npcs.jobs.empty() && !alice.skinned)
+            alice.skin_workers.skin_npcs(npcs.jobs);
         if (!npcs.instances.empty()) {
-            const Streaming* stream = streaming_instance();
-            const StreamingState* streaming = stream ? &stream->state() : nullptr;
-            const Frustum frustum = frustum_from_camera(camera, 960.0f / 544.0f);
-            npcs.visible.assign(npcs.instances.size(), 0);
-            if (npcs.visible_prev.size() != npcs.instances.size())
-                npcs.visible_prev.assign(npcs.instances.size(), 0);
-            if (npcs.last_clip.size() != npcs.instances.size())
-                npcs.last_clip.assign(npcs.instances.size(), -2);
-            npcs.jobs.clear();
-            int culled = 0;
-            for (size_t i = 0; i < npcs.instances.size(); ++i) {
-                const NpcActorState& inst = npcs.instances[i];
-                if (!inst.actor || inst.mesh < 0) continue;
-                if (streaming && !inst.level.empty() && !streaming->is_visible(inst.level)) continue;
-                if (world.get_bool(inst.actor, "bHidden") ||
-                    world.get_bool(inst.actor, "bHiddenGame"))
-                    continue;
-                AliceDrawVertex* dst = renderer.npc_vertices(i);
-                const size_t cap = renderer.npc_vertex_capacity(i);
-                if (!dst || cap == 0) continue;
-                const AliceMesh& mesh = npcs.meshes[size_t(inst.mesh)];
-                if (cap < mesh.vertices.size()) continue;
-                float scale = world.get_float(inst.actor, "DrawScale");
-                if (!(scale > 0.0f)) scale = 1.0f;
-                const Vec3 loc = world.get_vec(inst.actor, "Location");
-                const Rot3 rot = world.get_rot(inst.actor, "Rotation");
-                const Mat4 world_matrix = alice_actor_matrix_scaled(loc, rot.yaw, scale);
-                if (camera_ready) {
-                    const NpcSphere sphere =
-                        npc_world_sphere(npcs.bounds[size_t(inst.mesh)], world_matrix);
-                    if (!sphere_in_frustum(frustum, sphere.center, sphere.radius)) {
-                        ++culled;
-                        continue;
-                    }
-                }
-                NpcSkinJob job;
-                job.mesh = &mesh;
-                job.world = world_matrix;
-                job.dst = dst;
-                job.bind = &npcs.bind_pose;
-                if (inst.anim >= 0 && size_t(inst.anim) < npcs.anims.size()) {
-                    const AliceAnim& anim = npcs.anims[size_t(inst.anim)];
-                    float t = float(world.time()) * inst.rate;
-                    if (anim.duration > 1e-4f) t += inst.phase * anim.duration;
-                    job.clip = &anim;
-                    job.time = t;
-                }
-                // A row that was not drawn last frame, or that switched clip,
-                // has stale normal bytes: write them whatever the turn is.
-                const bool fresh = npcs.visible_prev[i] == 0 || npcs.last_clip[i] != inst.anim;
-                job.write_normals = options.skin_normals && (fresh || ((frame.frame + int(i)) & 1) == 0);
-                npcs.visible[i] = 1;
-                npcs.jobs.push_back(job);
-            }
-            if (!npcs.jobs.empty()) alice.skin_workers.skin_npcs(npcs.jobs);
             // The renderer draws exactly the rows skinned above.
             renderer.set_npc_visible(npcs.visible);
             for (size_t i = 0; i < npcs.instances.size(); ++i) {
@@ -909,14 +919,40 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             if (skinned > 0) ++out->npc_draw_frames;
             ++npcs.stat_frames;
             npcs.stat_skinned += skinned;
-            npcs.stat_culled += culled;
+            npcs.stat_culled += npc_culled;
             npcs.stat_skinned_min = std::min(npcs.stat_skinned_min, skinned);
             npcs.stat_skinned_max = std::max(npcs.stat_skinned_max, skinned);
-            npcs.stat_culled_max = std::max(npcs.stat_culled_max, culled);
+            npcs.stat_culled_max = std::max(npcs.stat_culled_max, npc_culled);
             if (skinned < 16) ++npcs.hist_skinned[skinned];
-            if (culled < 16) ++npcs.hist_culled[culled];
+            if (npc_culled < 16) ++npcs.hist_culled[npc_culled];
         }
 
+        {
+            double body_vertices = 0, row_vertices = 0;
+            if (alice.skinned) {
+                body_vertices += double(std::min(alice.render_body.vertices.size(),
+                                                 renderer.character_vertex_capacity()));
+                for (const OutfitState& outfit : alice.outfits)
+                    if (outfit.ok) body_vertices += double(outfit.count());
+            }
+            for (const NpcSkinJob& job : npcs.jobs)
+                if (job.mesh) row_vertices += double(job.mesh->vertices.size());
+            skin_body_vertices += body_vertices;
+            skin_row_vertices += row_vertices;
+            const unsigned lanes = alice.skin_workers.participants();
+            if (lanes > 1 && alice.skinned && !npcs.jobs.empty()) {
+                size_t lo = alice.skin_workers.lane_load(0), hi = lo;
+                for (unsigned lane = 1; lane < lanes; ++lane) {
+                    const size_t load = alice.skin_workers.lane_load(lane);
+                    lo = std::min(lo, load);
+                    hi = std::max(hi, load);
+                }
+                const double imbalance = double(hi - lo);
+                skin_imbalance += imbalance;
+                skin_imbalance_max = std::max(skin_imbalance_max, imbalance);
+            }
+            ++skin_frames;
+        }
         skin_ms.push_back(double(now_us() - skin_start) / 1000.0);
 
         // Render: wait for the previous frame, then submit the scene, Alice and
@@ -1025,6 +1061,16 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                  npcs.stat_skinned_max, double(npcs.stat_culled) / n, median_culled,
                  npcs.stat_culled_max, unsigned(npcs.instances.size()),
                  alice.skin_workers.participants(), npcs.normal_frames, npcs.stat_skinned);
+    }
+    if (skin_frames) {
+        const double n = double(skin_frames);
+        log_line(log, "game skin split: %llu frames, body+outfits %.0f vertices/frame, "
+                      "rows %.0f vertices/frame, %u lanes, one dispatch per frame "
+                      "(Alice chunks + whole rows on one least-loaded assignment); "
+                      "lane spread mean %.0f, max %.0f vertices",
+                 static_cast<unsigned long long>(skin_frames), skin_body_vertices / n,
+                 skin_row_vertices / n, alice.skin_workers.participants(),
+                 skin_imbalance / n, skin_imbalance_max);
     }
     log_line(log, "game camera: fov %.0f deg horizontal, offset (%.0f %.0f %.0f), "
                   "last (%.1f %.1f %.1f) yaw %.2f pitch %.2f deg",

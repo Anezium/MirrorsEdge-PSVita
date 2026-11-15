@@ -55,10 +55,22 @@ uint16_t half_bits(float f) {
     if ((mant >> 12) & 1u) ++h;
     return uint16_t(sign | h);
 }
+// Alice's stream is split into chunks this size, so a lane that finishes early
+// can take one while another lane is still posing a whole NPC row.
+constexpr size_t kAliceChunk = 256;
 } // namespace
 
 struct SkinWorkers::Impl {
-    enum class Mode { kAlice, kNpc };
+    // One unit of this frame's skin: a range of Alice's stream (body then the
+    // outfits, in order) or one whole level-actor row. Both kinds are put on
+    // the same least-loaded lane assignment, so the two dispatches the game
+    // loop used to run back to back (one barrier each) became one.
+    struct Item {
+        size_t begin = 0;
+        size_t end = 0;
+        unsigned job = 0;      // npc_jobs index when kind == kRow
+        bool row = false;
+    };
     struct Worker {
         Impl* pool = nullptr;
         unsigned index = 0;
@@ -79,7 +91,7 @@ struct SkinWorkers::Impl {
                 if (stop.load(std::memory_order_acquire)) break;
                 // Release/acquire edges also cover the native semaphore backend.
                 if (!ready.exchange(false, std::memory_order_acquire)) continue;
-                pool->range(index);
+                pool->run_lane(index);
                 finished.store(true, std::memory_order_release);
                 done.post();
             }
@@ -104,11 +116,13 @@ struct SkinWorkers::Impl {
     size_t body_count = 0, total = 0;
     bool write_normals = true;
     std::vector<OutfitState>* outfits = nullptr;
-    // Level actors (docs/NPC.md): one dispatch per frame over whole instances.
-    Mode mode = Mode::kAlice;
+    // Level actors (docs/NPC.md): one item per whole instance.
     const std::vector<NpcSkinJob>* npc_jobs = nullptr;
-    std::vector<unsigned> npc_order;      // job indices, largest mesh first
-    std::vector<unsigned> npc_lane_items[3];  // per-lane job lists, in that order
+    std::vector<unsigned> npc_order;  // job indices, largest mesh first
+    // This frame's work items and their lane assignment.
+    std::vector<Item> items;
+    std::vector<Item> lane_items[3];
+    size_t lane_load[3] = {0, 0, 0};
     // Per-lane pose/palette scratch: lanes never share these.
     std::vector<BoneXform> npc_pose[3];
     std::vector<Mat4> npc_palette[3];
@@ -149,16 +163,16 @@ struct SkinWorkers::Impl {
 #endif
         }
     }
-    void range(unsigned lane) {
-        if (mode == Mode::kNpc) { npc_range(lane); return; }
-        const size_t begin = total * lane / lanes, end = total * (lane + 1) / lanes;
+    // Body and outfit range [begin, end) of the Alice stream: the body's
+    // vertices first, then every outfit's in order.
+    void alice_range(size_t begin, size_t end) {
         const AliceMesh* body = body_normals ? body_mesh : nullptr;
         const bool normals = body && write_normals && !body_normal_rot.empty();
         const size_t bones = body_normal_rot.size() / 9;
         for (size_t i = begin; i < std::min(end, body_count); ++i) {
             const SkelVertex& v = mesh->vertices[i];
             // Keep the two transforms separate: precombining matrices changes rounding.
-            const Vec3 p = mat4_point(world, skin_vertex_position(v, palette));
+            const Vec3 p = mat4_point(world, alice_skin_position(v, palette));
             dst[i].x = p.x; dst[i].y = p.y; dst[i].z = p.z;
             dst[i].u = half_bits(v.u); dst[i].v = half_bits(v.v);
             if (!normals || i >= body_normals) continue;
@@ -172,42 +186,80 @@ struct SkinWorkers::Impl {
         size_t offset = body_count;
         for (OutfitState& outfit : *outfits) {
             if (!outfit.ok) continue;
-            const size_t n = outfit.vertices.size();
+            const size_t n = outfit.count();
             if (end > offset && begin < offset + n)
                 alice_skin_vertices_range(outfit.mesh, outfit.palette, outfit.normal_rot,
-                    outfit.vertices.data(), begin > offset ? begin - offset : 0,
+                    outfit.target(), begin > offset ? begin - offset : 0,
                     std::min(end - offset, n), write_normals);
             offset += n;
         }
     }
-    // Whole instances per lane, so a lane's pose/palette scratch is private and
-    // no second barrier is needed between posing and skinning. Within one
-    // instance the serial loop and this one run exactly the same calls.
-    void npc_range(unsigned lane) {
-        const std::vector<NpcSkinJob>& jobs = *npc_jobs;
+    // One whole level actor: pose, palette and skin, on this lane's scratch.
+    void npc_row(unsigned lane, unsigned k) {
+        const NpcSkinJob& job = (*npc_jobs)[k];
+        const AliceMesh& mesh = *job.mesh;
         std::vector<BoneXform>& pose = npc_pose[lane];
         std::vector<Mat4>& palette = npc_palette[lane];
         std::vector<float>& normal_rot = npc_normal_rot[lane];
-        for (unsigned k : npc_lane_items[lane]) {
-            const NpcSkinJob& job = jobs[k];
-            const AliceMesh& mesh = *job.mesh;
-            const std::vector<BoneXform>* src = job.bind;
-            if (job.clip) {
-                alice_pose(mesh, *job.clip, job.time, true, false, &pose);
-                if (pose.size() == mesh.bones.size()) src = &pose;
-            }
-            if (!src || src->size() != mesh.bones.size()) {
-                // No clip and no caller bind pose: the mesh's reference pose.
-                pose.resize(mesh.bones.size());
-                for (size_t i = 0; i < pose.size(); ++i) pose[i] = mesh.bones[i].ref;
-                src = &pose;
-            }
-            alice_skin_palette(mesh, *src, job.world, &palette);
-            const bool normals = job.write_normals;
-            if (normals) alice_normal_palette(palette, &normal_rot);
-            else normal_rot.clear();
-            alice_skin_vertices_range(mesh, palette, normal_rot, job.dst, 0,
-                                      mesh.vertices.size(), normals);
+        const std::vector<BoneXform>* src = job.bind;
+        if (job.clip) {
+            alice_pose(mesh, *job.clip, job.time, true, false, &pose);
+            if (pose.size() == mesh.bones.size()) src = &pose;
+        }
+        if (!src || src->size() != mesh.bones.size()) {
+            // No clip and no caller bind pose: the mesh's reference pose.
+            pose.resize(mesh.bones.size());
+            for (size_t i = 0; i < pose.size(); ++i) pose[i] = mesh.bones[i].ref;
+            src = &pose;
+        }
+        alice_skin_palette(mesh, *src, job.world, &palette);
+        const bool normals = job.write_normals;
+        if (normals) alice_normal_palette(palette, &normal_rot);
+        else normal_rot.clear();
+        alice_skin_vertices_range(mesh, palette, normal_rot, job.dst, 0,
+                                  mesh.vertices.size(), normals);
+    }
+    void run_lane(unsigned lane) {
+        for (const Item& item : lane_items[lane]) {
+            if (item.row) npc_row(lane, item.job);
+            else alice_range(item.begin, item.end);
+        }
+    }
+    // Largest item first onto the least loaded lane: the per-frame split depends
+    // only on the visible set, so it is stable frame to frame and lane to lane.
+    void assign() {
+        std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+            return (a.end - a.begin) > (b.end - b.begin);
+        });
+        size_t load[3] = {0, 0, 0};
+        for (unsigned lane = 0; lane < lanes; ++lane) lane_items[lane].clear();
+        for (const Item& item : items) {
+            unsigned best = 0;
+            for (unsigned lane = 1; lane < lanes; ++lane)
+                if (load[lane] < load[best]) best = lane;
+            lane_items[best].push_back(item);
+            load[best] += item.end - item.begin;
+        }
+        for (unsigned lane = 0; lane < 3; ++lane) lane_load[lane] = load[lane];
+    }
+    // Runs this frame's items: the workers are woken only when their lane has
+    // something, and every lane completes before scratch, inputs or output can
+    // be reused (one barrier for the whole frame).
+    void run() {
+        if (items.empty()) return;
+        bool woken[2] = {false, false};
+        for (unsigned i = 0; i + 1 < lanes; ++i) {
+            if (lane_items[i + 1].empty()) continue;
+            auto& w = workers[i];
+            w.finished.store(false, std::memory_order_relaxed);
+            w.ready.store(true, std::memory_order_release); w.wake.post();
+            woken[i] = true;
+        }
+        run_lane(0);
+        for (unsigned i = 0; i + 1 < lanes; ++i) {
+            if (!woken[i]) continue;
+            auto& w = workers[i]; w.done.wait();
+            while (!w.finished.load(std::memory_order_acquire)) {}
         }
     }
 };
@@ -215,6 +267,9 @@ struct SkinWorkers::Impl {
 SkinWorkers::SkinWorkers(unsigned n) : impl_(new Impl(n)) {}
 SkinWorkers::~SkinWorkers() = default;
 unsigned SkinWorkers::participants() const { return impl_->lanes; }
+size_t SkinWorkers::lane_load(unsigned lane) const {
+    return lane < 3 ? impl_->lane_load[lane] : 0;
+}
 
 void outfit_attach(const AliceMesh& body, OutfitState* outfit) {
     outfit->attach.assign(outfit->mesh.bones.size(), -1);
@@ -234,9 +289,9 @@ void outfit_attach(const AliceMesh& body, OutfitState* outfit) {
 
 void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
                        const AliceMesh& body, const Mat4& world, AliceDrawVertex* dst,
-                       size_t count, std::vector<OutfitState>* outfits, bool write_normals) {
+                       size_t count, std::vector<OutfitState>* outfits, bool write_normals,
+                       const std::vector<NpcSkinJob>* jobs) {
     Impl& s = *impl_;
-    s.mode = Impl::Mode::kAlice;
     s.mesh = mesh; s.world = world; s.dst = dst; s.outfits = outfits;
     s.write_normals = write_normals;
     s.body_mesh = &body;
@@ -269,9 +324,12 @@ void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
         s.outfit_body = &body;
     }
     s.total = s.body_count;
+    // Outfits skin straight into the renderer's part buffer when the caller
+    // gave one that fits, which drops a 24 B per vertex copy of every piece.
     for (OutfitState& outfit : *outfits) {
         if (!outfit.ok) continue;
-        outfit.vertices.resize(outfit.mesh.vertices.size());
+        const size_t n = outfit.count();
+        if (!(outfit.dst && outfit.dst_capacity >= n)) outfit.vertices.resize(n);
         outfit.palette.resize(outfit.mesh.bones.size());
         for (size_t i = 0; i < outfit.palette.size(); ++i) {
             const int j = outfit.attach[i];
@@ -283,74 +341,72 @@ void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
         }
         if (write_normals) alice_normal_palette(outfit.palette, &outfit.normal_rot);
         else outfit.normal_rot.clear();
-        s.total += outfit.vertices.size();
+        s.total += n;
     }
-    if (!s.total) return;
-    for (unsigned i = 0; i + 1 < s.lanes; ++i) {
-        auto& w = s.workers[i];
-        w.finished.store(false, std::memory_order_relaxed);
-        w.ready.store(true, std::memory_order_release); w.wake.post();
+    // One item list for the whole frame: Alice's stream in chunks, then every
+    // visible level actor as a whole row.
+    s.items.clear();
+    s.npc_jobs = nullptr;
+    if (s.total) {
+        for (size_t begin = 0; begin < s.total; begin += kAliceChunk) {
+            Impl::Item item;
+            item.begin = begin;
+            item.end = std::min(begin + kAliceChunk, s.total);
+            s.items.push_back(item);
+        }
     }
-    s.range(0);
-    for (unsigned i = 0; i + 1 < s.lanes; ++i) {
-        auto& w = s.workers[i]; w.done.wait();
-        // Each frame completes before scratch, inputs, output or GXM can be reused.
-        while (!w.finished.load(std::memory_order_acquire)) {}
+    if (jobs && !jobs->empty()) {
+        s.npc_jobs = jobs;
+        s.npc_order.clear();
+        for (unsigned i = 0; i < jobs->size(); ++i) {
+            const NpcSkinJob& job = (*jobs)[i];
+            if (!job.mesh || !job.dst || job.mesh->vertices.empty()) continue;
+            s.npc_order.push_back(i);
+        }
+        for (unsigned index : s.npc_order) {
+            Impl::Item item;
+            item.row = true;
+            item.job = index;
+            item.begin = 0;
+            item.end = (*jobs)[index].mesh->vertices.size();
+            s.items.push_back(item);
+        }
     }
+    s.assign();
+    s.run();
+    s.npc_jobs = nullptr;
+}
+
+void SkinWorkers::draw(const SkelMesh* mesh, const std::vector<BoneXform>& pose,
+                       const AliceMesh& body, const Mat4& world, AliceDrawVertex* dst,
+                       size_t count, std::vector<OutfitState>* outfits, bool write_normals) {
+    draw(mesh, pose, body, world, dst, count, outfits, write_normals, nullptr);
 }
 
 void SkinWorkers::skin_npcs(const std::vector<NpcSkinJob>& jobs) {
     Impl& s = *impl_;
+    s.mesh = nullptr; s.dst = nullptr; s.outfits = nullptr;
+    s.body_count = 0;
+    s.total = 0;
+    s.items.clear();
     s.npc_jobs = &jobs;
     s.npc_order.clear();
-    size_t total = 0;
     for (unsigned i = 0; i < jobs.size(); ++i) {
         const NpcSkinJob& job = jobs[i];
         if (!job.mesh || !job.dst || job.mesh->vertices.empty()) continue;
         s.npc_order.push_back(i);
-        total += job.mesh->vertices.size();
     }
-    if (!total) { s.npc_jobs = nullptr; return; }
-    // Largest first, index as the tie-break, so the split is stable.
-    std::stable_sort(s.npc_order.begin(), s.npc_order.end(),
-                     [&](unsigned a, unsigned b) {
-                         const size_t na = jobs[a].mesh->vertices.size();
-                         const size_t nb = jobs[b].mesh->vertices.size();
-                         return na > nb;
-                     });
-    // Largest first onto the least loaded lane: the per-frame split depends only
-    // on the visible set, so it is stable frame to frame and lane to lane.
-    size_t load[3] = {0, 0, 0};
-    for (unsigned lane = 0; lane < s.lanes; ++lane) s.npc_lane_items[lane].clear();
+    if (s.npc_order.empty()) { s.npc_jobs = nullptr; return; }
     for (unsigned index : s.npc_order) {
-        unsigned best = 0;
-        for (unsigned lane = 1; lane < s.lanes; ++lane)
-            if (load[lane] < load[best]) best = lane;
-        s.npc_lane_items[best].push_back(index);
-        load[best] += jobs[index].mesh->vertices.size();
+        Impl::Item item;
+        item.row = true;
+        item.job = index;
+        item.begin = 0;
+        item.end = jobs[index].mesh->vertices.size();
+        s.items.push_back(item);
     }
-    s.mode = Impl::Mode::kNpc;
-    if (s.npc_order.size() == 1) {
-        // Nothing to spread: one instance on the calling thread, no wake cost.
-        s.range(0);
-        s.npc_jobs = nullptr;
-        return;
-    }
-    // A lane with no instance is not woken at all.
-    bool woken[2] = {false, false};
-    for (unsigned i = 0; i + 1 < s.lanes; ++i) {
-        if (s.npc_lane_items[i + 1].empty()) continue;
-        auto& w = s.workers[i];
-        w.finished.store(false, std::memory_order_relaxed);
-        w.ready.store(true, std::memory_order_release); w.wake.post();
-        woken[i] = true;
-    }
-    s.range(0);
-    for (unsigned i = 0; i + 1 < s.lanes; ++i) {
-        if (!woken[i]) continue;
-        auto& w = s.workers[i]; w.done.wait();
-        while (!w.finished.load(std::memory_order_acquire)) {}
-    }
+    s.assign();
+    s.run();
     s.npc_jobs = nullptr;
 }
 } }

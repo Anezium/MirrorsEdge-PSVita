@@ -453,3 +453,50 @@ TEST(skin_normals_only_touch_the_requested_range) {
     // The written range carries a real normal in the stream's byte layout.
     CHECK(all[4].nx != 0 || all[4].ny != 0 || all[4].nz != 0);
 }
+
+// The skin path reads 255/total from a table instead of dividing per vertex.
+// The table must hold exactly what the core's skin_vertex_position computes,
+// for every weight sum a vertex can have, and the vita position loop must then
+// produce the same bytes as the core function.
+TEST(skin_position_table_matches_the_core_divide) {
+    for (int total = 1; total <= 1020; ++total) {
+        const float direct = 255.0f / float(total);
+        float table = 0.0f;
+        std::memcpy(&table, &kWeights.scale[total], sizeof table);
+        CHECK(std::memcmp(&direct, &table, sizeof table) == 0);
+    }
+    AliceMesh mesh = make_arm();
+    std::vector<BoneXform> pose(mesh.bones.size());
+    for (size_t i = 0; i < pose.size(); ++i) {
+        pose[i] = mesh.bones[i].ref;
+        pose[i].rot = Quat{0.0f, 0.0f, std::sin(0.4f + float(i)), std::cos(0.4f + float(i))};
+    }
+    std::vector<Mat4> palette;
+    alice_skin_palette(mesh, pose, alice_actor_matrix(Vec3{10, 20, 30}, 8192), &palette);
+    SkelVertex v;
+    v.pos = Vec3{12.5f, -3.25f, 7.0f};
+    for (int total = 1; total <= 1020; ++total) {
+        // Distribute `total` over up to four influences, all weights nonzero.
+        v.weight[0] = uint8_t(std::min(255, total));
+        int left = total - v.weight[0];
+        for (int k = 1; k < 4; ++k) {
+            const int share = std::min(255, left / (4 - k));
+            v.weight[k] = uint8_t(share);
+            left -= share;
+        }
+        v.bone[0] = 0; v.bone[1] = 0; v.bone[2] = 1; v.bone[3] = 1;
+        const Vec3 core = skin_vertex_position(v, palette);
+        const Vec3 vita = alice_skin_position(v, palette);
+        CHECK(std::memcmp(&core, &vita, sizeof core) == 0);
+    }
+    // A vertex with no influence and one whose bone is out of range still match.
+    v.weight[0] = v.weight[1] = v.weight[2] = v.weight[3] = 0;
+    const Vec3 core0 = skin_vertex_position(v, palette);
+    const Vec3 vita0 = alice_skin_position(v, palette);
+    CHECK(std::memcmp(&core0, &vita0, sizeof core0) == 0);
+    v.weight[0] = 255;
+    v.bone[0] = 200;  // past the palette
+    const Vec3 core1 = skin_vertex_position(v, palette);
+    const Vec3 vita1 = alice_skin_position(v, palette);
+    CHECK(std::memcmp(&core1, &vita1, sizeof core1) == 0);
+}

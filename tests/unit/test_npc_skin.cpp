@@ -203,3 +203,104 @@ TEST(npc_skin_parallel_matches_serial) {
                           serial[i].size() * sizeof(AliceDrawVertex)) == 0);
     }
 }
+
+// The game loop used to run two dispatches per frame (Alice and her outfits,
+// then the level's rows), each with its own wake and barrier, and copied every
+// skinned outfit vertex into the renderer's buffer afterwards. One item list now
+// covers the whole frame: this checks that the merged dispatch, with the outfits
+// writing straight into their destination, produces exactly the two-call result.
+TEST(alice_outfits_and_rows_share_one_dispatch) {
+    AliceMesh body, outfit;
+    AliceAnim anim;
+    make_skinned_mesh(&body, &anim);
+    make_skinned_mesh(&outfit, &anim);
+    // Synthesised bind normals: the skin's normal word is part of the comparison.
+    for (AliceMesh* mesh : {&body, &outfit}) {
+        mesh->bind_normals.assign(mesh->vertices.size() * 4, 128);
+        for (size_t i = 0; i < mesh->vertices.size(); ++i) mesh->bind_normals[i * 4 + 2] = 200;
+    }
+    body.bind_world.resize(body.bones.size());
+    for (size_t i = 0; i < body.bones.size(); ++i)
+        body.bind_world[i] = i == 0 ? body.bones[0].ref
+                                    : xform_mul(body.bind_world[i - 1], body.bones[i].ref);
+    outfit.bind_world = body.bind_world;
+
+    SkelMesh skel;
+    skel.bones.resize(body.bones.size());
+    for (size_t i = 0; i < skel.bones.size(); ++i) {
+        skel.bones[i].parent = body.bones[i].parent;
+        skel.bones[i].ref = body.bones[i].ref;
+    }
+    for (const AliceVertex& v : body.vertices) {
+        SkelVertex s;
+        s.pos = v.pos;
+        s.u = float(v.u);
+        s.v = float(v.v);
+        for (int k = 0; k < 4; ++k) { s.bone[k] = v.bone[k]; s.weight[k] = v.weight[k]; }
+        skel.vertices.push_back(s);
+    }
+    std::vector<BoneXform> pose(skel.bones.size());
+    for (size_t i = 0; i < pose.size(); ++i) {
+        pose[i] = skel.bones[i].ref;
+        const float a = 0.3f * float(i + 1);
+        pose[i].rot = Quat{0.0f, 0.0f, std::sin(a), std::cos(a)};
+    }
+
+    std::vector<BoneXform> bind(outfit.bones.size());
+    for (size_t i = 0; i < bind.size(); ++i) bind[i] = outfit.bones[i].ref;
+    std::vector<NpcSkinJob> jobs(4);
+    std::vector<std::vector<AliceDrawVertex>> row_dst(4);
+    for (size_t i = 0; i < jobs.size(); ++i) {
+        jobs[i].mesh = &outfit;
+        jobs[i].bind = &bind;
+        jobs[i].world = alice_actor_matrix_scaled(Vec3{float(i) * 90.0f, 10.0f, 0},
+                                                  int(i) * 3000, 1.0f);
+        if (i & 1) { jobs[i].clip = &anim; jobs[i].time = 0.21f * float(i); }
+        row_dst[i].assign(outfit.vertices.size(), AliceDrawVertex{});
+        jobs[i].dst = row_dst[i].data();
+        jobs[i].write_normals = (i != 1);  // one row keeps its previous normal word
+    }
+    const Mat4 world = alice_actor_matrix(Vec3{500, 20, 500}, 1234);
+    const size_t body_count = skel.vertices.size();
+    const size_t outfit_count = outfit.vertices.size();
+
+    // Reference: the two dispatches the game loop ran, then the outfit copy.
+    std::vector<AliceDrawVertex> ref_body(body_count), ref_outfit(outfit_count);
+    std::vector<std::vector<AliceDrawVertex>> ref_rows(row_dst.size());
+    for (bool normals : {true, false}) {
+        std::vector<OutfitState> ref_outfits(1);
+        ref_outfits[0].mesh = outfit;
+        ref_outfits[0].ok = true;
+        outfit_attach(body, &ref_outfits[0]);
+        std::fill(ref_body.begin(), ref_body.end(), AliceDrawVertex{});
+        SkinWorkers one(1);
+        one.draw(&skel, pose, body, world, ref_body.data(), body_count, &ref_outfits, normals);
+        ref_outfit = ref_outfits[0].vertices;
+        one.skin_npcs(jobs);
+        ref_rows = row_dst;
+
+        for (unsigned lanes = 1; lanes <= 3; ++lanes) {
+            SkinWorkers workers(lanes);
+            std::vector<AliceDrawVertex> got_body(body_count), got_outfit(outfit_count);
+            std::vector<OutfitState> got_outfits(1);
+            got_outfits[0].mesh = outfit;
+            got_outfits[0].ok = true;
+            outfit_attach(body, &got_outfits[0]);
+            // Straight into the destination the renderer hands the game loop.
+            got_outfits[0].dst = got_outfit.data();
+            got_outfits[0].dst_capacity = outfit_count;
+            for (size_t i = 0; i < jobs.size(); ++i)
+                std::fill(row_dst[i].begin(), row_dst[i].end(), AliceDrawVertex{});
+            workers.draw(&skel, pose, body, world, got_body.data(), body_count, &got_outfits,
+                         normals, &jobs);
+            CHECK(std::memcmp(got_body.data(), ref_body.data(),
+                              body_count * sizeof(AliceDrawVertex)) == 0);
+            CHECK(std::memcmp(got_outfit.data(), ref_outfit.data(),
+                              outfit_count * sizeof(AliceDrawVertex)) == 0);
+            CHECK(got_outfits[0].vertices.empty());  // never took the copy path
+            for (size_t i = 0; i < jobs.size(); ++i)
+                CHECK(std::memcmp(row_dst[i].data(), ref_rows[i].data(),
+                                  row_dst[i].size() * sizeof(AliceDrawVertex)) == 0);
+        }
+    }
+}
