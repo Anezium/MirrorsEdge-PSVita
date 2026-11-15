@@ -37,6 +37,8 @@ struct InstanceStats {
     int64_t native_bytes = 0;   // bytes after the terminating None tag
     int failures = 0;
 
+    // Per-package histograms for the host instancing report. The runtime looks
+    // the slot up once per instance body, not once per tag list.
     struct PackageStats {
         int objects = 0;
         int tags = 0;

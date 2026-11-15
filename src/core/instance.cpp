@@ -45,8 +45,22 @@ struct Ctx {
     Linker& lk;
     Package& pkg;
     InstanceStats* st;
-    InstanceStats::PackageStats* ps;
+    InstanceStats::PackageStats* ps;  // looked up once per instance body
 };
+
+// One Name per PropKind, resolved once. The per-tag type check used to intern
+// the kind's spelling on every tag.
+Name kind_name(PropKind k) {
+    static Name table[int(PropKind::Interface) + 1];
+    static bool ready = false;
+    if (!ready) {
+        for (int i = 0; i <= int(PropKind::Interface); ++i)
+            table[i] = names().make(prop_kind_name(PropKind(i)));
+        ready = true;
+    }
+    const int i = int(k);
+    return table[i >= 0 && i <= int(PropKind::Interface) ? i : 0];
+}
 
 std::string prop_key(const Struct* cls, Name n) {
     return (cls ? names().str(cls->name) : std::string("?")) + "." + names().str(n);
@@ -61,6 +75,8 @@ ScriptStruct* as_script_struct(Struct* s) {
 }
 
 void fill_struct_members(Struct* s, uint8_t* buf);
+int parse_tags(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
+               InstanceStats* st, InstanceStats::PackageStats* ps);
 
 // Puts a struct value into its type's default state: owned memory released,
 // struct members initialised from their own ScriptStruct defaults.
@@ -211,7 +227,7 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
             }
             return r.ok();
         }
-        const int tags = parse_tagged_properties(c.lk, c.pkg, r, ss, dst, c.st);
+        const int tags = parse_tags(c.lk, c.pkg, r, ss, dst, c.st, c.ps);
         return tags >= 0;
     }
     default:
@@ -270,12 +286,13 @@ void merge_stats(InstanceStats& dst, const InstanceStats& src) {
 
 }  // namespace
 
-int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
-                            InstanceStats* st) {
+namespace {
+int parse_tags(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
+               InstanceStats* st, InstanceStats::PackageStats* ps) {
     perf::Zone zone(perf::kInstanceTags);
     InstanceStats local;
     InstanceStats* s = st ? st : &local;
-    Ctx c{lk, pkg, s, &s->packages[pkg.name()]};
+    Ctx c{lk, pkg, s, ps};
     int applied = 0;
     for (;;) {
         if (!r.ok()) return -1;
@@ -297,17 +314,19 @@ int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, ui
             pkg.read_name(r);  // EnumName
         }
         if (!r.ok()) return -1;
-        const std::string key = prop_key(cls, tag_name);
+        // Built only for a diagnostic: the clean path used to concatenate two
+        // names for every tag in the game.
+        auto key_text = [&]() { return prop_key(cls, tag_name); };
         if (size < 0) {
-            record_error(s, key + ": negative tag size");
+            record_error(s, key_text() + ": negative tag size");
             r.fail();
             return -1;
         }
         const size_t start = r.pos();
         if (size_t(size) > r.remaining()) {
             ++s->size_mismatch;
-            s->count_mismatch(key);
-            record_error(s, key + ": tag size " + std::to_string(size) + " past the body end");
+            s->count_mismatch(key_text());
+            record_error(s, key_text() + ": tag size " + std::to_string(size) + " past the body end");
             r.fail();
             return -1;
         }
@@ -317,24 +336,24 @@ int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, ui
         bool skipped = false;
         if (!pr) {
             ++s->unknown_props;
-            if (s->unknown.find(key) == s->unknown.end())
-                record_error(s, key + ": not a property of " + (cls ? names().str(cls->name) : "?"));
-            s->count_unknown(key);
+            if (s->unknown.find(key_text()) == s->unknown.end())
+                record_error(s, key_text() + ": not a property of " + (cls ? names().str(cls->name) : "?"));
+            s->count_unknown(key_text());
             skipped = true;
         } else {
             const int32_t dim = std::max(pr->array_dim, 1);
             const int32_t es = prop_element_stride(pr);
             if (array_index < 0 || array_index >= dim) {
                 ++s->bad_array_index;
-                s->count_unknown(key);
-                record_error(s, key + ": ArrayIndex " + std::to_string(array_index) + " of " +
+                s->count_unknown(key_text());
+                record_error(s, key_text() + ": ArrayIndex " + std::to_string(array_index) + " of " +
                                      std::to_string(dim));
                 skipped = true;
             } else if (es <= 0 || pr->pk == PropKind::Map) {
                 ++s->unsupported_props;
                 skipped = true;
             } else {
-                Name expected = names().make(prop_kind_name(pr->pk));
+                const Name expected = kind_name(pr->pk);
                 if (tag_type.index != expected.index) {
                     ++s->type_mismatch;
                     // Object-ish properties are written with the base type name
@@ -351,8 +370,8 @@ int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, ui
                     else if (s->type_mismatch_pairs.size() < 200)
                         s->type_mismatch_pairs.emplace(pair, 1);
                     if (!object_ish)
-                        record_error(s, key + ": tag type " + names().str(tag_type) + ", property " +
-                                             prop_kind_name(pr->pk));
+                        record_error(s, key_text() + ": tag type " + names().str(tag_type) +
+                                             ", property " + prop_kind_name(pr->pk));
                 }
                 uint8_t* dst = value + pr->offset + size_t(array_index) * size_t(es);
                 if (pr->pk == PropKind::Bool) {
@@ -366,19 +385,27 @@ int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, ui
         if (parsed && vr.pos() == size_t(size)) {
             ++applied;
             ++s->tags_parsed;
-            ++c.ps->tags;
+            if (c.ps) ++c.ps->tags;
         } else if (!skipped) {
             ++s->tags_failed;
             ++s->size_mismatch;
-            if (s->mismatch.find(key) == s->mismatch.end())
-                record_error(s, key + ": value used " + std::to_string(vr.pos()) + " of " +
+            if (s->mismatch.find(key_text()) == s->mismatch.end())
+                record_error(s, key_text() + ": value used " + std::to_string(vr.pos()) + " of " +
                                      std::to_string(size) + " bytes");
-            s->count_mismatch(key);
+            s->count_mismatch(key_text());
         }
         r.seek(start + size_t(size));
         if (!r.ok()) return -1;
     }
     return applied;
+}
+}  // namespace
+
+int parse_tagged_properties(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
+                            InstanceStats* st) {
+    InstanceStats::PackageStats* ps = nullptr;
+    if (st) ps = &st->packages[pkg.name()];
+    return parse_tags(lk, pkg, r, cls, value, st, ps);
 }
 
 // ---------------------------------------------------------------------------
@@ -401,7 +428,7 @@ private:
     // Locates the tagged list and parses it. `after` is the body position the
     // list follows; returns the parse result and the absolute end position.
     bool parse_list(Object* o, size_t after, uint8_t* buf, const Struct* src_cls, const uint8_t* src,
-                    InstanceStats* out, size_t* ended);
+                    InstanceStats* out, size_t* ended, InstanceStats::PackageStats* ps);
     void copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst, const uint8_t* src);
 
     Linker& lk_;
@@ -516,8 +543,9 @@ bool Instancer::build(Object* o, int depth) {
         src_cls = cls->cdo->cls;
         src = cls->cdo->props;
     }
-    reset_value(cls, buf, src_cls, src);
-
+    // parse_body's first tag-list attempt resets the buffer to the same
+    // starting value; doing it here as well destroyed and deep-copied every
+    // property twice per object.
     o->props = buf;
     if (!parse_body(o, buf, src_cls, src)) return false;
     if (is_cdo || cls->cdo == o) ++st_->cdos;
@@ -532,14 +560,15 @@ void Instancer::reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, co
 }
 
 bool Instancer::parse_list(Object* o, size_t after, uint8_t* buf, const Struct* src_cls,
-                           const uint8_t* src, InstanceStats* out, size_t* ended) {
+                           const uint8_t* src, InstanceStats* out, size_t* ended,
+                           InstanceStats::PackageStats* ps) {
     auto parse_at = [&](size_t off, InstanceStats* s, size_t* end) -> int {
         Reader t = o->package->export_reader(size_t(o->export_index));
         if (after + off > t.size()) return -1;
         t.seek(after + off);
         reset_value(o->cls, buf, src_cls, src);
         *s = InstanceStats();
-        const int tags = parse_tagged_properties(lk_, *o->package, t, o->cls, buf, s);
+        const int tags = parse_tags(lk_, *o->package, t, o->cls, buf, s, ps);
         *end = t.pos();
         return tags;
     };
@@ -604,12 +633,13 @@ bool Instancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const
     if (!header_ok) {
         ++st_->failures;
         ++ps.failures;
+        reset_value(o->cls, buf, src_cls, src);
         record_error(st_, o->path() + ": bad instance body header");
         return false;
     }
     InstanceStats parsed;
     size_t end = r.pos();
-    parse_list(o, r.pos(), buf, src_cls, src, &parsed, &end);
+    parse_list(o, r.pos(), buf, src_cls, src, &parsed, &end, &ps);
     merge_stats(*st_, parsed);
     const int64_t native = int64_t(r.size()) - int64_t(end);
     if (native > 0) {

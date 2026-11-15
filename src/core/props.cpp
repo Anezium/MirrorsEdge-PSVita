@@ -238,7 +238,10 @@ void prop_destroy(const Property* p, uint8_t* value) {
 
 void struct_destroy(const Struct* s, uint8_t* value) {
     if (!s || !value) return;
+    // Scalar kinds cannot own storage: destroy_elem is a no-op for them, and a
+    // class carries far more scalars than strings, arrays and structs.
     for (const Property* p : s->all_props) {
+        if (!prop_owns_memory(p)) continue;
         const int32_t es = prop_element_stride(p);
         if (es <= 0) continue;
         const int32_t dim = std::max(p->array_dim, 1);
@@ -286,6 +289,20 @@ void copy_elem(const Property* p, uint8_t* dst, const uint8_t* src) {
         ScriptArray& d = *as_array(dst);
         const ScriptArray& s = *as_array(src);
         if (&d == &s) return;
+        // The writer stores one NUL byte after the text and nothing else, which
+        // is exactly what str_set("...") would produce; copying those bytes avoids
+        // building a std::string per string property.
+        if (s.data && s.num > 0) {
+            const char* t = static_cast<const char*>(s.data);
+            if (t[s.num - 1] == '\0' && (s.num == 1 || t[s.num - 2] != '\0')) {
+                if (!d.data || d.max < s.num) array_resize(d, s.num, 1);
+                if (d.data && d.max >= s.num) {
+                    std::memcpy(d.data, s.data, size_t(s.num));
+                    d.num = s.num;
+                    return;
+                }
+            }
+        }
         std::string text = str_get(s);
         str_set(d, text);
         break;
@@ -400,7 +417,19 @@ bool prop_identical_elem(const Property* p, const uint8_t* a, const uint8_t* b) 
 
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src) {
     if (!s || !dst || !src || dst == src) return;
-    for (const Property* p : s->all_props) prop_copy(p, dst + p->offset, src + p->offset);
+    // A scalar property is a memcpy of its element size; only Str, Array and
+    // Struct need the deep walk in prop_copy. Instancing copies a whole class
+    // scope per object, so the inline case is the common one.
+    for (const Property* p : s->all_props) {
+        if (p->offset < 0) continue;
+        const int32_t es = prop_element_stride(p);
+        if (es <= 0) continue;
+        if (p->array_dim <= 1 && es <= 8 && !prop_owns_memory(p)) {
+            std::memcpy(dst + p->offset, src + p->offset, size_t(es));
+            continue;
+        }
+        prop_copy(p, dst + p->offset, src + p->offset);
+    }
 }
 
 bool struct_identical(const Struct* s, const uint8_t* a, const uint8_t* b) {
