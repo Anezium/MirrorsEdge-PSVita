@@ -131,6 +131,10 @@ public:
     // Which section served export e (1 = whole body, 2 = instance prefix).
     int section_of(size_t e) const;
 
+    // Frees section 0 once parse_maps and bind() have consumed it: the maps and
+    // the per-export entries are copies, so the table bytes are not needed again
+    // and they are the largest resident piece.
+    void release_tables();
     // Drops the decoded sections. The header and index stay, so a later call
     // reports "no body" and the loader reads the package file instead.
     void release();

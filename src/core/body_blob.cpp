@@ -279,7 +279,10 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
         expect_off += sec.ncomp;
     }
     if (expect_block != block_count) return fail("block coverage");
-    if (blob->index_bytes_ == 0 || blob->index_bytes_ >= blob->sections_[0].raw_len)
+    // A package with no exports has no index; otherwise it must fit inside
+    // section 0 with at least one table byte before it.
+    if (blob->index_bytes_ > blob->sections_[0].raw_len) return fail("index size");
+    if (blob->index_bytes_ && blob->index_bytes_ >= blob->sections_[0].raw_len)
         return fail("index size");
     // Section 0 is needed by the caller at once: the tables come from it.
     if (!blob->decode_section(0)) return fail("tables");
@@ -389,6 +392,11 @@ bool BodyBlob::body(size_t e, const uint8_t** data, uint32_t* bytes) const {
 
 int BodyBlob::section_of(size_t e) const {
     return e < entries_.size() ? int(entries_[e].section) : 0;
+}
+
+void BodyBlob::release_tables() {
+    std::vector<uint8_t>().swap(sections_[0].data);
+    sections_[0].decoded = false;
 }
 
 void BodyBlob::release() {

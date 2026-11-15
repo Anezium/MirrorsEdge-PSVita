@@ -450,6 +450,7 @@ std::unique_ptr<Package> Package::open_stream(const std::string& name, const std
                 const MapStatus st = p->parse_maps(r, base, int32_t(p->file_size_), &why);
                 if (st == MapStatus::kOk && blob->bind(p->exports_, &why)) {
                     p->table_bytes_ += uint64_t(table);
+                    blob->release_tables();
                     p->blob_ = std::move(blob);
                 }
             }
