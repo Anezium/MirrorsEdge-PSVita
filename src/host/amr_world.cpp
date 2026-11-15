@@ -10,6 +10,8 @@
 //             [--kismet-trace] [--release-packages] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
 //             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
+//             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
+//             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -136,6 +138,14 @@ bool write_pose_obj(const std::string& path, const std::vector<SkelVertex>& vert
     return true;
 }
 
+// Movement-state names for the slide CSV (the core's copy is private).
+const char* slide_move_name(int state) {
+    static const char* names[] = {"Idle", "Walk", "Run", "Sprint",
+                                  "Rotate", "Brake", "CommLink", "Swim"};
+    if (state >= 0 && state < 8) return names[state];
+    return "?";
+}
+
 bool parse_frames(const std::string& text, std::set<int>* out) {
     size_t at = 0;
     while (at < text.size()) {
@@ -185,7 +195,8 @@ int main(int argc, char** argv) {
                      "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
                      "[--start checkpoint|playerstart] "
                      "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
-                     "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]\n",
+                     "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
+                     "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]\n",
                      argv[0]);
         return 2;
     }
@@ -216,6 +227,9 @@ int main(int argc, char** argv) {
     bool audio_request = false;
     bool no_audio = false;
     bool alice_tree_proof = false;
+    std::string anim_slide;
+    bool anim_inplace = false;
+    bool anim_legacy_rate = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--ticks") && i + 1 < argc) opt.ticks = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--dt") && i + 1 < argc) {
@@ -268,6 +282,9 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--anim-poses") && i + 1 < argc) anim_poses = argv[++i];
+        else if (!std::strcmp(argv[i], "--anim-slide") && i + 1 < argc) anim_slide = argv[++i];
+        else if (!std::strcmp(argv[i], "--anim-inplace")) anim_inplace = true;
+        else if (!std::strcmp(argv[i], "--anim-legacy-rate")) anim_legacy_rate = true;
         else if (!std::strcmp(argv[i], "--audio-trace")) audio_trace = true;
         else if (!std::strcmp(argv[i], "--actor-paths") && i + 1 < argc)
             actor_paths.push_back(argv[++i]);
@@ -339,19 +356,64 @@ int main(int argc, char** argv) {
 
     std::set<int> pose_frames;
     if (!parse_frames(anim_poses, &pose_frames)) pose_frames = {20, 55, 100};
-    if (!anim_trace_dir.empty()) {
+    animtree_set_trace_in_place(anim_inplace);
+    animtree_set_speed_rate(!anim_legacy_rate);
+    // The observer must visit every frame: the slide CSV and the --anim-poses
+    // export both need it. --anim-every only throttles the printed line.
+    const int observer_every = 1;
+    std::vector<float> slide_ratios;
+    size_t slide_frames = 0, slide_moving = 0;
+    std::set<std::string> slide_clips;
+    std::FILE* slide_file = nullptr;
+    if (!anim_slide.empty()) {
+        slide_file = std::fopen(anim_slide.c_str(), "wb");
+        if (!slide_file) {
+            std::fprintf(stderr, "cannot write %s\n", anim_slide.c_str());
+            return 2;
+        }
+        std::fputs("frame,time_ms,move,speed,sequence,weight_pm,rate,clip_speed,foot_speed,"
+                   "slide_ratio\n", slide_file);
+    }
+    if (!anim_trace_dir.empty() || !anim_slide.empty()) {
         std::error_code ec;
-        std::filesystem::create_directories(anim_trace_dir, ec);
-        animtree_set_trace_options(true, 1);
-        animtree_set_frame_observer([anim_trace_dir, anim_every,
-                                     pose_frames](const AnimFrameTrace& t) {
-            if (anim_every <= 0 || t.frame % anim_every == 0)
+        if (!anim_trace_dir.empty()) std::filesystem::create_directories(anim_trace_dir, ec);
+        animtree_set_trace_options(!anim_trace_dir.empty(), observer_every);
+        animtree_set_frame_observer([anim_trace_dir, anim_every, pose_frames, slide_file,
+                                     &slide_ratios, &slide_frames, &slide_moving,
+                                     &slide_clips](const AnimFrameTrace& t) {
+            if (!anim_trace_dir.empty() && anim_every > 0 && t.frame % anim_every == 0)
                 std::printf("%s\n", animtree_trace_line(t).c_str());
-            if (pose_frames.count(t.frame) && !t.vertices.empty()) {
+            if (!anim_trace_dir.empty() && pose_frames.count(t.frame) && !t.vertices.empty()) {
                 char name[64];
                 std::snprintf(name, sizeof name, "/pose_f%03d.obj", t.frame);
                 write_pose_obj(anim_trace_dir + name, t.vertices);
             }
+            if (!slide_file) return;
+            const AnimLeaf* dominant = nullptr;
+            float foot = 0.0f, wsum = 0.0f;
+            for (const AnimLeaf& leaf : t.leaves) {
+                if (leaf.clip_speed <= 1.0f || leaf.weight <= 0.0f) continue;
+                foot += leaf.foot_speed * leaf.weight;
+                wsum += leaf.weight;
+                if (!dominant || leaf.weight > dominant->weight) dominant = &leaf;
+            }
+            const bool moving = t.speed > 20.0f && dominant && wsum > 1e-4f && foot > 1e-3f;
+            const float measured = wsum > 1e-4f ? foot / wsum : 0.0f;
+            const float ratio = moving ? t.speed / measured : 0.0f;
+            ++slide_frames;
+            if (moving) {
+                ++slide_moving;
+                slide_ratios.push_back(ratio);
+                slide_clips.insert(dominant->sequence);
+            }
+            std::fprintf(slide_file,
+                         "%d,%.1f,%s,%.2f,%s,%d,%.4f,%.2f,%.2f,%.4f\n", t.frame,
+                         double(t.time * 1000.0f), slide_move_name(t.movement_state),
+                         double(t.speed), dominant ? dominant->sequence.c_str() : "none",
+                         dominant ? int(dominant->weight * 1000.0f + 0.5f) : 0,
+                         dominant ? double(dominant->rate) : 0.0,
+                         dominant ? double(dominant->clip_speed) : 0.0, double(measured),
+                         double(ratio));
         });
     }
 
@@ -509,6 +571,24 @@ int main(int argc, char** argv) {
         std::printf("alice pose frames animtree %d van %d\n", proof_animtree, proof_van);
         std::printf("alice archetype AliceArcheTypeID %d, bInLondon %d\n", proof_arch,
                     proof_in_london);
+    }
+    if (slide_file) {
+        std::fclose(slide_file);
+        double mean = 0.0;
+        for (float r : slide_ratios) mean += double(r);
+        if (!slide_ratios.empty()) mean /= double(slide_ratios.size());
+        double median = 0.0, p05 = 0.0, p95 = 0.0;
+        if (!slide_ratios.empty()) {
+            std::vector<float> sorted = slide_ratios;
+            std::sort(sorted.begin(), sorted.end());
+            median = double(sorted[sorted.size() / 2]);
+            p05 = double(sorted[size_t(double(sorted.size() - 1) * 0.05)]);
+            p95 = double(sorted[size_t(double(sorted.size() - 1) * 0.95)]);
+        }
+        std::printf("slide frames %zu moving %zu ratio mean %.4f median %.4f p05 %.4f p95 %.4f "
+                    "clips", slide_frames, slide_moving, mean, median, p05, p95);
+        for (const std::string& c : slide_clips) std::printf(" %s", c.c_str());
+        std::printf("\n");
     }
     return rc == 2 ? 2 : (rc == 0 ? 0 : 1);
 }

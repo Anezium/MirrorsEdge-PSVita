@@ -351,13 +351,26 @@ re-randomises the idle variant; a world run stays on the first choice.
   then calls each child with `weight * child weight`; only children with non-zero
   weight are visited. The target switch happens before the fade advance, so a
   rapid Idle/Run/Idle change never restarts a completed fade.
-- `AnimNodeSequence` advances `CurrentTime += DeltaSeconds * Rate * RateScale *
-  GlobalAnimRateScale`. Looping wraps into `[0, SequenceLength)`; a non-looping
-  sequence clamps at the length, sets `bPlaying=false` and, when
+- `AnimNodeSequence` advances `CurrentTime += DeltaSeconds * Rate * AnimSequence.RateScale *
+  GlobalAnimRateScale`. The cooked London set carries `RateScale` 1.1 on
+  `AliceL_Run` and 1.2 on `AliceL_Walk`, while the tree nodes hold `Rate` 1.0
+  (the Wonderland tree bakes 1.1/1.2 into `Rate` instead); both spellings now
+  give the same effective rate. Looping wraps into `[0, SequenceLength)`; a
+  non-looping sequence clamps at the length, sets `bPlaying=false` and, when
   `bCauseActorAnimEnd` is set, calls `Owner.OnAnimEnd(SeqNode, PlayedTime,
   ExcessTime)`. Alice's `AliceW_Run` has two notifies (`RightSole` at 0.34 s,
   `LeftSole` at 0.75 s); a crossed `AnimNotifyEvent` calls
   `Notify(Owner, AnimNodeSequence)` on the notify object.
+- Ground locomotion is kept in step with the pawn. A sequence under
+  `BlendByMovement` (outside an `AnimNodeSlot`) whose clip has a real baked
+  Bip01 translation is played at `ground speed * length / root travel`, so the
+  clip covers the distance the pawn actually moves. Idles and in-place clips
+  (travel <= 20 uu per cycle) stay at their authored rate, and the rate is
+  clamped to 0.05..4x. `AnimNodeScaleRateBySpeed` (the four combat-strafe
+  nodes, BaseSpeed 230/290/300 and ScaleByValue 1.0) keeps its own rule,
+  `Velocity/BaseSpeed * ScaleByValue`; those subtrees are not double-scaled.
+  This is presentation only: the tree does not move the pawn.
+
 - `AnimNodeSlot.PlayCustomAnim` starts the slot's sequence child at `Rate`,
   blends it in over `BlendInTime` and returns the playback length;
   `StopCustomAnim` blends back to the base child; `GetCustomAnimNodeSeq` and
