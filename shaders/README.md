@@ -127,3 +127,45 @@ saturate are 16-bit-safe at an 8-bit output), which the compiler pairs for 5.
 `uTint`, every constant and the draw/parameter contract are untouched, so this
 is a GXP-only redeploy. The four BK host views change by at most one code unit
 on 44-196 pixels per view (characters only). See REPORT-CA.md.
+
+## CD grade modes (hardware selection pending)
+
+`run.cfg` accepts `grade_mode fragment` (unchanged default), `fragment_lean`,
+`post`, or `off`. Legacy `grade 0` overrides the selection and retains the exact
+historical pre-grade binaries. Invalid modes retain the preceding selection.
+Deploy the executable and all five additional GXPs together; the offline tool
+now compiles them. `amr_meshes --grade-mode MODE` supplies a host measurement
+model, not a firmware rasterizer. Its fp16 model rounds scalar operations and
+cannot reproduce every fused instruction or GXM blend rounding.
+
+`fragment_lean` preserves the pre-CA conditional transfer evaluation to reduce
+live temporaries, then uses a half-precision Horner grade after the encode.
+It trades instructions for allocation: lit PA/SA/temp 6/42/5, 64 instructions;
+character 8/34/1, 57 instructions. The CA-allocation alternative (53/44
+instructions, 8/2 temporaries) is retained in the external proof directory.
+This is an allocation candidate, not a measured speedup.
+
+`post` uses CA transfer-only programs (lit 6/34/8, 42 instructions; character
+8/26/4, 35) and `grade_post_f` (2/8/5, 13). It uses the existing upscale quad
+below scale1, and a scene target plus one quad at scale1. The overlay follows
+post at display resolution. At 960x544 an uncompressed RGBA8 scene store plus
+read adds 4,177,920 bytes/frame over the direct path (125.3 MB/s at 30 fps),
+excluding depth/texture-cache effects. Reduced-scale post adds no pass or
+image traffic over the existing reduced-scale path. Scene colour/depth/stencil
+and the extra pipeline are released at shutdown.
+
+The grade still follows each fragment's PWL encode, but now follows blending
+and (below scale1) bilinear interpolation. These operations do not commute:
+G(alpha*A+(1-alpha)*B) differs from alpha*G(A)+(1-alpha)*G(B).
+A black/white half-alpha counterexample is pinned by a unit test. Host blended
+pixels exceed the requested 2/255 bound; post is experimental and does not
+meet that acceptance criterion. It also grades the formerly ungraded sky/raw
+audit output; run performance arms with audit off. Preserving arbitrary
+blended pixels would require retaining fragment grading or additional state.
+
+`tools/inspect_grade_gxp.py shaders/*.gxp` dumps register allocation, spills,
+literal counts and the exact ordered instruction words. Historical BU adds
+12 literal constants and 12 secondary attributes to each fragment, with no
+spills or new texture dependencies; CA increases temporaries while removing
+branches. Register allocation is a stronger hypothesis than instruction count,
+but no numeric SGX543MP4 occupancy threshold or causal GPU timing is claimed.

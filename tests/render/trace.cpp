@@ -17,7 +17,8 @@ void check(bool b) { if (!b) { std::fprintf(stderr,"render command contract fail
 const SceGxmVertexProgram* vp;
 const SceGxmFragmentProgram* fp;
 float matrix[16];
-int draws, lit_draws, unlit_draws;
+int draws, lit_draws, unlit_draws, post_draws, begins, ends;
+const SceGxmTexture* scene_texture;
 bool vertex_reserved, fragment_reserved;
 const SceGxmTexture *samplers[3], *diffuse, *lightmap, *directional, *white;
 unsigned expected_phase;
@@ -64,6 +65,11 @@ int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsig
     return 0;
 }
 int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,unsigned) {
+    if (fp==token<SceGxmFragmentProgram>(26)) {
+        check(vertex_reserved && !fragment_reserved);
+        check(vp==token<SceGxmVertexProgram>(10) && samplers[0]==scene_texture);
+        ++draws; ++post_draws; return 0;
+    }
     check(vertex_reserved && fragment_reserved);
     const bool chr=fp==token<SceGxmFragmentProgram>(24) || fp==token<SceGxmFragmentProgram>(25);
     if (chr) {
@@ -87,8 +93,8 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
     }
     ++draws; if(lit) ++lit_draws; else ++unlit_draws; return 0;
 }
-int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const SceGxmValidRegion*,SceGxmSyncObject*,SceGxmSyncObject*,const SceGxmColorSurface*,const SceGxmDepthStencilSurface*) { return 0; }
-int sceGxmEndScene(SceGxmContext*,const SceGxmNotification*,const SceGxmNotification*) { return 0; }
+int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const SceGxmValidRegion*,SceGxmSyncObject*,SceGxmSyncObject*,const SceGxmColorSurface*,const SceGxmDepthStencilSurface*) { ++begins; return 0; }
+int sceGxmEndScene(SceGxmContext*,const SceGxmNotification*,const SceGxmNotification*) { ++ends; return 0; }
 int sceGxmMidSceneFlush(SceGxmContext*,unsigned,SceGxmSyncObject*,const SceGxmNotification*) { return 0; }
 void sceGxmSetDefaultRegionClipAndViewport(SceGxmContext*,unsigned,unsigned) {}
 void sceGxmSetCullMode(SceGxmContext*,SceGxmCullMode) {}
@@ -198,6 +204,21 @@ int main() {
         expected_phase=frame>=180 && frame<360 ? (frame-180)/60+1 : 0;
         r.draw_frame(camera,"A");
     }
+    // Post uses the scene target at both full and reduced resolution, exactly
+    // one quad, no fragment uniform reservation, then the ordinary UI program.
+    r.audit_enabled_=false; expected_phase=0;
+    r.scene_target_=token<SceGxmRenderTarget>(3);
+    r.fragment_post_=token<SceGxmFragmentProgram>(26);
+    r.upscale_vertices_=ui; scene_texture=&r.scene_texture_;
+    for (float scale : {1.f,.85f}) {
+        r.render_scale_=scale; r.scene_width_=int(960*scale); r.scene_height_=int(544*scale);
+        draws=post_draws=begins=ends=0;
+        r.draw_frame(camera,"A");
+        check(post_draws==1 && begins==2 && ends==2 && draws==5);
+        check(fp==r.fragment_opaque_); // Overlay follows post, never graded.
+    }
+    r.scene_target_=nullptr; r.fragment_post_=nullptr;
+    std::puts("PASS post at scale1/.85: two scenes, one quad, sampler and overlay ownership");
     const float tint[4]={1,1,1,1};
     sceGxmSetFragmentProgram(r.context_,r.fragment_lit_opaque_);
     r.set_fragment_tints(tint,tint,tint,false); check(alpha_cutoff<0 && !(0.f<alpha_cutoff));

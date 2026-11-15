@@ -370,7 +370,7 @@ bool Renderer::init(int width, int height, LogFn log) {
     // 3D scene goes into a smaller linear colour target with its own depth, and
     // one textured quad upscales it to the display. At 1.0 nothing here is
     // allocated and the frame is the direct path, unchanged.
-    if (render_scale_ > 0.0f && render_scale_ < 0.999f) {
+    if ((render_scale_ > 0.0f && render_scale_ < 0.999f) || grade_mode_ == "post") {
         const int sw = std::max(1, int(float(width) * render_scale_ + 0.5f));
         const int sh = std::max(1, int(float(height) * render_scale_ + 0.5f));
         scene_width_ = sw;
@@ -615,7 +615,7 @@ bool Renderer::create_pipelines(LogFn log) {
     // The level's lit pair samples a second texture (the cooked lightmap) at
     // the second UV set. It is one draw per material, not a second pass.
     if (!load_program("tex_lit_v", "app0:shaders", true, &prog_tex_lit_v_, log) ||
-        !load_program(grade_ ? "tex_lit_f" : "tex_lit_f_nograde", "app0:shaders", false, &prog_tex_lit_f_, log))
+        !load_program(!grade_ || grade_mode_ == "off" ? "tex_lit_f_nograde" : grade_mode_ == "post" ? "tex_lit_f_post" : grade_mode_ == "fragment_lean" ? "tex_lit_f_lean" : "tex_lit_f", "app0:shaders", false, &prog_tex_lit_f_, log))
         return false;
     // The vertex-colour variant is part of the shipped pair; the level has no
     // colour stream, so it is registered but not drawn.
@@ -624,9 +624,19 @@ bool Renderer::create_pipelines(LogFn log) {
     // baked-irradiance probe light from a vertex uniform and apply the same
     // Xbox transfer as the level pass.
     if (!load_program("tex_char_v", "app0:shaders", true, &prog_tex_char_v_, log) ||
-        !load_program(grade_ ? "tex_char_f" : "tex_char_f_nograde", "app0:shaders", false, &prog_tex_char_f_, log))
+        !load_program(!grade_ || grade_mode_ == "off" ? "tex_char_f_nograde" : grade_mode_ == "post" ? "tex_char_f_post" : grade_mode_ == "fragment_lean" ? "tex_char_f_lean" : "tex_char_f", "app0:shaders", false, &prog_tex_char_f_, log))
         return false;
 
+    if (grade_mode_ == "post") {
+        if (!load_program("grade_post_f", "app0:shaders", false, &prog_grade_post_, log)) return false;
+        const auto* tex = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "tex");
+        if (!tex) { error_ = "post sampler missing"; return false; }
+        post_texture_unit_ = sceGxmProgramParameterGetResourceIndex(tex);
+        const int rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, prog_grade_post_.id,
+            SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, nullptr,
+            prog_tex_v_.gxm, &fragment_post_);
+        if (rc < 0) { error_ = "post fragment patch failed"; return false; }
+    }
     const SceGxmProgramParameter* pos =
         sceGxmProgramFindParameterByName(prog_tex_v_.gxm, "aPosition");
     const SceGxmProgramParameter* uv =
@@ -1816,14 +1826,14 @@ void Renderer::draw_upscale_quad() {
     if (!upscale_vertices_) return;
     sceGxmSetVertexProgram(context_, vertex_program_);
     set_identity_wvp();
-    sceGxmSetFragmentProgram(context_, fragment_opaque_);
+    sceGxmSetFragmentProgram(context_, fragment_post_ ? fragment_post_ : fragment_opaque_);
     sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
     const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    set_fragment_tint(white, false);  // no alpha test: the scene target's alpha is not 1
-    sceGxmSetFragmentTexture(context_, texture_unit_, &scene_texture_);
+    if (!fragment_post_) set_fragment_tint(white, false);
+    sceGxmSetFragmentTexture(context_, fragment_post_ ? post_texture_unit_ : texture_unit_, &scene_texture_);
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
     // The first six indices of the UI index buffer address one quad.
     sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16, ui_indices_, 6);
@@ -2208,6 +2218,7 @@ void Renderer::shutdown() {
         sceGxmDisplayQueueFinish();
     }
     if (patcher_) {
+        if (fragment_post_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_post_);
         if (fragment_opaque_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_opaque_);
         if (fragment_blend_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_blend_);
         if (fragment_additive_)
@@ -2239,6 +2250,7 @@ void Renderer::shutdown() {
         if (prog_tex_lit_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_lit_v_.id);
         if (prog_tex_lit_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_lit_f_.id);
         if (prog_tex_vc_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_vc_v_.id);
+        if (prog_grade_post_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_grade_post_.id);
         if (prog_tex_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_f_.id);
         if (prog_tex_char_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_char_v_.id);
         if (prog_tex_char_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_char_f_.id);
@@ -2247,6 +2259,9 @@ void Renderer::shutdown() {
     }
     std::free(prog_tex_v_.data);
     std::free(prog_tex_vc_v_.data);
+    std::free(prog_grade_post_.data);
+    prog_grade_post_ = Program{};
+    fragment_post_ = nullptr;
     std::free(prog_tex_f_.data);
     std::free(prog_tex_char_v_.data);
     std::free(prog_tex_char_f_.data);
@@ -2259,6 +2274,13 @@ void Renderer::shutdown() {
         sceGxmDestroyContext(context_);
         context_ = nullptr;
     }
+    if (scene_target_) {
+        sceGxmDestroyRenderTarget(scene_target_);
+        scene_target_ = nullptr;
+    }
+    free_block(&scene_color_mem_);
+    free_block(&scene_depth_mem_);
+    free_block(&scene_stencil_mem_);
     if (render_target_) {
         sceGxmDestroyRenderTarget(render_target_);
         render_target_ = nullptr;

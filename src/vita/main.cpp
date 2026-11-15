@@ -190,6 +190,13 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             *profile = !(v == "0" || v == "no" || v == "off");
             continue;
         }
+        if (key == "grade_mode") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v == "fragment" || v == "fragment_lean" || v == "post" || v == "off")
+                bisect->grade_mode = v;
+            else log_line("run config invalid grade_mode %s; retaining default", v.c_str());
+            continue;
+        }
         bool* toggle = key == "char_light" ? &bisect->char_light :
             key == "grade" ? &bisect->grade : key == "npc_draw" ? &bisect->npc_draw :
             key == "alice_draw" ? &bisect->alice_draw :

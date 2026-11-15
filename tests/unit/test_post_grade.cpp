@@ -129,3 +129,14 @@ TEST(post_grade_interpolation) {
     CHECK(close(half.highlights[2], 1.0f, 1e-6f));
     CHECK(close(half.interpolation, 1.5f, 1e-6f));
 }
+
+// A nonlinear grade cannot commute with even ordinary source-alpha blending.
+// This guards the fidelity limitation of the opt-in full-screen experiment.
+TEST(post_grade_does_not_commute_with_translucency) {
+    const float black[3]={0,0,0}, white[3]={1,1,1}, middle[3]={.5f,.5f,.5f};
+    float a[3],b[3],post[3];
+    apply_chapter1_l1(black,a); apply_chapter1_l1(white,b);
+    apply_chapter1_l1(middle,post);
+    CHECK(std::fabs(post[0]-(a[0]+b[0])*.5f)>2.f/255.f);
+    CHECK(std::fabs(post[1]-(a[1]+b[1])*.5f)>2.f/255.f);
+}

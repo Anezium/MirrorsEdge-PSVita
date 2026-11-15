@@ -153,6 +153,11 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_v.gxp shaders/tex_char_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_nograde.gxp shaders/tex_lit_f_nograde.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_nograde.gxp shaders/tex_char_f_nograde.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_lean.gxp shaders/tex_lit_f_lean.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_lean.gxp shaders/tex_char_f_lean.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_post.gxp shaders/tex_lit_f_post.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_post.gxp shaders/tex_char_f_post.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_post_f.gxp shaders/grade_post_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f.gxp shaders/tex_char_f.gxp)
 else()
   add_executable(amr_inspect src/host/amr_inspect.cpp)

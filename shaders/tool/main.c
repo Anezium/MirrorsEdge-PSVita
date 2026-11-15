@@ -121,6 +121,11 @@ int main(void) {
         compile_file("tex_lit_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_char_v", SHARK_VERTEX_SHADER);
         compile_file("tex_char_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_f_lean", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_char_f_lean", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_f_post", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_char_f_post", SHARK_FRAGMENT_SHADER);
+        compile_file("grade_post_f", SHARK_FRAGMENT_SHADER);
     }
     log_line("done");
     if (g_log) fclose(g_log);

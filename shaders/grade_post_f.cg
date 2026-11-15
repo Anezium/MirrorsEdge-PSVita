@@ -1,0 +1,11 @@
+half3 gradeScene(half3 c) {
+    half l = dot(c, half3(0.2126, 0.7152, 0.0722));
+    half3 g = half3(1.0, 1.0, 1.0) + l * (half3(0.5, 0.5, 0.3) + l * half3(-1.0, -1.0, -0.3));
+    c = c * g + (1.0 - l) * (1.0 - l) * half3(0.0015, 0.0005, -0.00005);
+    half n = dot(c, half3(0.2126, 0.7152, 0.0722));
+    return saturate(lerp(half3(n, n, n), c, half(0.65)));
+}
+float4 main(float2 vTexcoord : TEXCOORD0, uniform sampler2D tex) {
+    float4 c = tex2D(tex, vTexcoord);
+    return float4(gradeScene(c.rgb), c.a);
+}
