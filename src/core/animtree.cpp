@@ -1770,30 +1770,34 @@ void animtree_preload(Linker& lk) {
         c.lk = &lk;
     }
     c.preloaded = true;
-    Object* component = lk.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent");
-    if (!component) return;
-    build_seq_associations(component);
-    Object* mesh_object = get_object(component, "SkeletalMesh");
-    MeshEntry* mesh = nullptr;
-    if (mesh_object) ensure_mesh(mesh_object, &mesh);
-    Object* tree = get_object(component, "AnimTreeTemplate");
-    if (!tree) return;
-    std::vector<Object*> nodes;
-    collect_nodes(tree, &nodes);
-    std::set<Object*> seq_objects;
-    auto add_name = [&](Name n) {
-        if (n.none()) return;
-        if (Object* seq = find_sequence_object(component, n)) {
-            seq_objects.insert(seq);
-        }
-    };
-    for (Object* n : nodes) add_name(get_name(n, "AnimSeqName"));
-    for (const char* n : {"AliceW_Idle", "AliceW_Walk", "AliceW_Run", "AliceL_Idle", "AliceL_Walk",
-                          "AliceL_Run", "AliceW_Idle_Random_1", "AliceW_Idle_Random_2",
-                          "AliceW_Idle_Random_3", "AliceW_Idle_Random_4", "AliceW_Idle_Random_5",
-                          "AliceW_Idle_Random_6"})
-        add_name(names().make(n));
-    if (mesh) {
+    // The checkpoint can point the pawn at the London archetype component,
+    // whose mesh (SK_AliceL) and AnimSet (AS_AliceL_Movement_MB) are not the
+    // CDO's. Decode both before the scenario releases the package bodies: the
+    // Vita game mode runs with release_packages=true and would otherwise fail
+    // to build the London tree.
+    auto preload_component = [&](Object* component) {
+        if (!component) return;
+        build_seq_associations(component);
+        Object* mesh_object = get_object(component, "SkeletalMesh");
+        MeshEntry* mesh = nullptr;
+        if (mesh_object) ensure_mesh(mesh_object, &mesh);
+        Object* tree = get_object(component, "AnimTreeTemplate");
+        if (!tree) return;
+        std::vector<Object*> nodes;
+        collect_nodes(tree, &nodes);
+        std::set<Object*> seq_objects;
+        auto add_name = [&](Name n) {
+            if (n.none()) return;
+            if (Object* seq = find_sequence_object(component, n)) seq_objects.insert(seq);
+        };
+        for (Object* n : nodes) add_name(get_name(n, "AnimSeqName"));
+        for (const char* n : {"AliceW_Idle", "AliceW_Walk", "AliceW_Run", "AliceL_Idle",
+                              "AliceL_Walk", "AliceL_Run", "AliceW_Idle_Random_1",
+                              "AliceW_Idle_Random_2", "AliceW_Idle_Random_3",
+                              "AliceW_Idle_Random_4", "AliceW_Idle_Random_5",
+                              "AliceW_Idle_Random_6"})
+            add_name(names().make(n));
+        if (!mesh) return;
         for (const auto& kv : c.seq_set) {
             std::vector<std::string>* bones = nullptr;
             ensure_set_bones(kv.second, &bones);
@@ -1802,9 +1806,13 @@ void animtree_preload(Linker& lk) {
             SeqEntry* entry = nullptr;
             ensure_sequence(seq, nullptr, mesh, &entry);
         }
-    }
-    if (!seq_objects.empty())
-        c.lk = &lk;  // keep the linker for on-demand decodes while it is resident
+    };
+    // London first: the AliceL sequences are then mapped by bone name against
+    // SK_AliceL before the CDO pass maps anything against SK_AliceW.
+    preload_component(
+        lk.find("CHAR_ArcheTypes.Archetype_AliceLondon.AlicePawnSkeletalMeshComponent"));
+    preload_component(lk.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent"));
+    c.lk = &lk;
 }
 
 void animtree_world_tick(World& world, float dt) {
