@@ -26,6 +26,7 @@ installer. It is not a substitute for reading back the remote tree.
 """
 import argparse
 import hashlib
+from body_blob_format import parse_amb, bind_amb
 from collision_cook_format import parse_acc, bind_acc
 import json
 import os
@@ -124,6 +125,7 @@ ROLE_RULES = {
     "config.pack_id": (True, False),
     "scene.vsc": (True, False),
     "collision.cooked": (False, False),
+    "cache.body": (False, False),
     "scene.texture": (True, False),
     "alice.body": (True, False),
     "alice.animation.required": (True, False),
@@ -147,6 +149,7 @@ ROLE_LABEL = {
     "config.pack_id": "verified payload pack id",
     "scene.vsc": "level scene",
     "collision.cooked": "offline collision world",
+    "cache.body": "cooked body blob",
     "scene.texture": "scene texture",
     "alice.body": "Alice body mesh",
     "alice.animation.required": "Alice animation",
@@ -851,6 +854,10 @@ def _role_path(role, name=None):
         return DATA_PREFIX + "run.cfg"
     if role == "collision.cooked":
         return DATA_PREFIX + "collision/world.acc"
+    if role == "cache.body":
+        if not name:
+            raise PackError("cache.body needs a package name")
+        return DATA_PREFIX + "packages/" + name + ".amb"
     if role == "scene.vsc":
         return DATA_PREFIX + SCENE_FILE
     if role == "scene.texture":
@@ -1256,6 +1263,25 @@ def stage(args):
         except (OSError, ValueError) as e:
             result.errors.append("collision: %s" % e)
 
+    # Cooked body blobs (src/core/body_blob.h): one draft per staged package,
+    # bound to the payload id exactly as the collision cache is. A package
+    # without a draft simply ships without one and the loader reads it as
+    # before, so a missing cook never blocks a pack.
+    if args.bodies_dir is not None:
+        for name in sorted(staged_package_names):
+            draft = args.bodies_dir / (name + ".amb")
+            if not draft.is_file():
+                continue
+            try:
+                path = _role_path("cache.body", name)
+                destination = args.out / path
+                fmt = bind_amb(draft, destination, payload_id,
+                               args.out / DATA_PREFIX / "packages")
+                result.entries.append(_entry(path, "data", "cache.body",
+                    source_label(draft, repo, assets), destination, fmt, generated=True))
+            except (OSError, ValueError) as e:
+                result.errors.append("bodies %s: %s" % (name, e))
+
     result.identity = build_identity(
         result.configuration, scene_info, package_infos, config_fmt,
         scene_texture_infos, alice_infos, alice_texture_infos, audio_info,
@@ -1655,6 +1681,25 @@ def verify_pack(pack, args, manifest=None, warn_missing_plan=True):
                 err("collision format record mismatch")
         except (OSError, ValueError) as e:
             err("collision: %s" % e)
+
+    # Cooked body blobs: identity, source package and every block CRC.
+    package_dir = pack / DATA_PREFIX / "packages"
+    for path, entry in sorted(entry_map.items()):
+        if entry.get("role") != "cache.body":
+            continue
+        stem = Path(path).stem
+        if path != DATA_PREFIX + "packages/" + stem + ".amb":
+            err("cache.body entry is not <package>.amb: %s" % path)
+            continue
+        if not (package_dir / (stem + ".upk")).is_file():
+            err("cache.body has no staged package: %s" % path)
+            continue
+        try:
+            fmt = parse_amb(read_entry(path), package_dir, expected_payload_id)
+            if entry.get("format") != fmt:
+                err("bodies format record mismatch for %s" % path)
+        except (OSError, ValueError) as e:
+            err("bodies %s: %s" % (path, e))
 
     # Packages.
     startup_set = set(STARTUP_PACKAGES)
@@ -2057,7 +2102,7 @@ def pack_id(entries):
     h = hashlib.sha256()
     for entry in sorted(entries, key=lambda e: e.get("path", "")):
         path = entry.get("path", "")
-        if entry.get("role") in ("config.pack_id", "collision.cooked"):
+        if entry.get("role") in ("config.pack_id", "collision.cooked", "cache.body"):
             continue
         digest = entry.get("sha256", "")
         if not isinstance(path, str) or not isinstance(digest, str):
@@ -2310,6 +2355,9 @@ def main(argv=None):
     stage_p.add_argument("--scene", type=Path, default=None)
     stage_p.add_argument("--collision", type=Path, default=None,
                          help="optional ACC1 world (default assets-root/collision/world.acc)")
+    stage_p.add_argument("--bodies-dir", type=Path, default=None,
+                         help="optional AMB1 body-blob drafts, one <package>.amb per "
+                              "package (default assets-root/body-cache)")
     stage_p.add_argument("--textures-dir", type=Path, default=None)
     stage_p.add_argument("--alice-dir", type=Path, default=None)
     stage_p.add_argument("--alice-textures-dir", type=Path, default=None)
@@ -2341,6 +2389,8 @@ def main(argv=None):
             args.coalesced = _find_default_coalesced(repo, args.assets_root)
         if args.scene is None:
             args.scene = _find_default_scene(args.assets_root)
+        if args.bodies_dir is None:
+            args.bodies_dir = args.assets_root / "body-cache"
     try:
         if args.command == "stage":
             return stage(args)

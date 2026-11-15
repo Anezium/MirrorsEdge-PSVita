@@ -302,6 +302,61 @@ def stage_cmd(src, out, *extra):
                    *extra)
 
 
+def make_amb(src, name="Core", body=b"AMB1 fixture body"):
+    """An unbound AMB1 draft for one fixture package: section 0 is the package's
+    table window, the extra bytes are one whole-body section-1 entry, and the
+    blocks are stored raw so the test needs no LZ4 encoder."""
+    import zlib
+    sys.path.insert(0, str(REPO / "tools"))
+    import body_blob_format as bf
+    upk = src / "packages" / (name + ".upk")
+    data = upk.read_bytes()
+    summary = bf.ue3_summary(upk)
+    base, end = bf.table_region(len(data), summary)
+    tables = data[base:end]
+    index = b"\x01" if summary["export_count"] else b""
+    sections = [tables + index, body, b""]
+    if summary["export_count"] and summary["export_count"] != 1:
+        raise AssertionError("fixture package has an export table this helper cannot index")
+    descs = []
+    for raw in sections:
+        for at in range(0, len(raw), bf.BLOCK_BYTES):
+            chunk = raw[at:at + bf.BLOCK_BYTES]
+            descs.append((len(chunk), len(chunk), zlib.crc32(chunk) & 0xFFFFFFFF))
+    payload = b"".join(chunk for raw in sections for chunk in
+                       [raw[at:at + bf.BLOCK_BYTES] for at in range(0, len(raw), bf.BLOCK_BYTES)])
+    header_bytes = bf.HEADER_BASE + len(descs) * bf.BLOCK_DESC
+    blocks = []
+    first = 0
+    offset = header_bytes
+    for raw in sections:
+        nblocks = (len(raw) + bf.BLOCK_BYTES - 1) // bf.BLOCK_BYTES
+        stored = len(raw)
+        blocks.append((len(raw), nblocks, stored, first, offset))
+        first += nblocks
+        offset += stored
+    header = bytearray(header_bytes)
+    header[0:4] = b"AMB1"
+    struct.pack_into("<I", header, bf.OFF_VERSION, bf.VERSION)
+    header[bf.OFF_REVISION:bf.OFF_REVISION + 64] = b"a" * 64
+    header[bf.OFF_PACK_ID:bf.OFF_PACK_ID + 64] = b"0" * 64
+    struct.pack_into("<6I", header, bf.OFF_EXPORT_COUNT, summary["export_count"], len(index),
+                     bf.SECTIONS, len(descs), header_bytes, header_bytes + len(payload))
+    struct.pack_into("<Q", header, bf.OFF_SOURCE_SIZE, len(data))
+    struct.pack_into("<I", header, bf.OFF_SOURCE_CRC, zlib.crc32(data) & 0xFFFFFFFF)
+    for i, (raw_len, nblocks, stored, first_block, off) in enumerate(blocks):
+        struct.pack_into("<5I", header, bf.OFF_SECTIONS + i * bf.SECTION_DESC, raw_len, nblocks,
+                         stored, first_block, off)
+    for i, (raw, stored, crc) in enumerate(descs):
+        struct.pack_into("<3I", header, bf.HEADER_BASE + i * bf.BLOCK_DESC, raw, stored, crc)
+    struct.pack_into("<I", header, bf.OFF_HEADER_CRC, zlib.crc32(bytes(header)) & 0xFFFFFFFF)
+    bodies = src / "body-cache"
+    bodies.mkdir(exist_ok=True)
+    path = bodies / (name + ".amb")
+    path.write_bytes(bytes(header) + payload)
+    return path
+
+
 def make_acc(src):
     from collision_cook_format import cache_hash
     import hashlib
@@ -400,6 +455,75 @@ class StagePackTests(unittest.TestCase):
         result = stage_cmd(src, out)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('ACC1 payload hash mismatch', result.stdout+result.stderr)
+
+    def test_bodies_staged_and_bound_to_the_pack_id(self):
+        root = fresh_root('bodies-ok')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        make_amb(src)
+        result = stage_cmd(src, out)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        manifest = json.loads((out / 'manifest.json').read_text())
+        entry = [e for e in manifest['entries'] if e['role'] == 'cache.body'][0]
+        self.assertEqual(entry['path'], 'data/amr/packages/Core.amb')
+        self.assertEqual(entry['required'], False)
+        self.assertEqual(entry['format']['pack_id'], manifest['pack_id'])
+        self.assertEqual(entry['format']['version'], 2)
+        # The staged draft carries the bound id, not the draft's zeros.
+        from body_blob_format import parse_amb
+        staged = out / 'data/amr/packages/Core.amb'
+        info = parse_amb(staged, out / 'data/amr/packages', manifest['pack_id'])
+        self.assertEqual(info['pack_id'], manifest['pack_id'])
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(run_cli('verify', '--pack', out).returncode, 0)
+        plan = json.loads((out / 'deployment-plan.json').read_text())
+        self.assertEqual(plan['batches']['packages']['files'],
+                         len([e for e in manifest['entries']
+                              if e['path'].startswith('data/amr/packages/')]))
+
+    def test_body_blob_rejects_source_mutation(self):
+        root = fresh_root('bodies-stale')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        make_amb(src)
+        path = src / 'packages/Core.upk'
+        data = bytearray(path.read_bytes())
+        data[-1] ^= 1
+        path.write_bytes(data)
+        result = stage_cmd(src, out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('AMB1 source mismatch', result.stdout+result.stderr)
+
+    def test_body_blob_rejects_corruption(self):
+        root = fresh_root('bodies-corrupt')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        path = make_amb(src, body=b"AMB1 fixture body")
+        data = bytearray(path.read_bytes())
+        data[-3] ^= 0x40
+        path.write_bytes(data)
+        result = stage_cmd(src, out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('AMB1 block CRC mismatch', result.stdout+result.stderr)
+
+    def test_bound_body_blob_cannot_name_another_pack(self):
+        root = fresh_root('bodies-wrong-id')
+        src, out = root / 'src', root / 'pack'
+        make_fixture(src)
+        make_amb(src)
+        self.assertEqual(stage_cmd(src, out).returncode, 0)
+        from body_blob_format import bind_amb
+        staged = out / 'data/amr/packages/Core.amb'
+        bind_amb(staged, staged, '1' * 64, out / 'data/amr/packages')
+        mpath = out / 'manifest.json'
+        manifest = json.loads(mpath.read_text())
+        entry = next(e for e in manifest['entries'] if e['role'] == 'cache.body')
+        entry['sha256'] = pack.sha256_file(staged)
+        entry['format'] = None
+        mpath.write_text(json.dumps(manifest))
+        result = run_cli('verify', '--pack', out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('AMB1 pack-id mismatch', result.stdout+result.stderr)
 
     def test_pack_id_is_manifest_role_and_last_publish_file(self):
         root = fresh_root('pack-id')
