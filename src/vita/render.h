@@ -71,6 +71,7 @@ public:
     double finish_wait_ms() const { return finish_wait_ms_; }
     void set_qualification(bool on, bool cull, int percent, bool global_batch = false) { global_batch_=global_batch; qualification_=on; spatial_cull_=cull; draw_percent_=percent; }
     void set_scene_audit(const std::string& mode, bool cull, bool flip = false) { scene_audit_ = mode; scene_cull_ = cull; scene_cull_flip_ = flip; }
+    void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_grade_mode(const std::string& mode) { grade_mode_ = mode; }
     void set_display_gamma(float gamma) { if (gamma >= 1.f && gamma <= 4.f) display_gamma_ = gamma; }
     // run.cfg `scene_mips`: upload every stored scene level and filter across
@@ -141,6 +142,7 @@ private:
     std::string scene_audit_ = "normal";
     bool scene_cull_ = true, scene_cull_flip_ = false;
     bool scene_mips_ = true;
+    bool hsr_opaque_ = false, active_hsr_ = false;
     std::string grade_mode_ = "fragment";
     float display_gamma_ = 2.2f;
     bool char_light_ = true, grade_ = true, npc_draw_ = true, alice_draw_ = true;
@@ -272,6 +274,15 @@ private:
     bool vsync_ = true;
     int display_buffers_ = 3;
 
+    // Family 0: plain, 1: lit, 2: character. Blend 0..3: solid/alpha/add/modulate.
+    struct HsrFragment {
+        Program program;
+        SceGxmFragmentProgram* patched[4]{};
+        const SceGxmProgramParameter *tint = nullptr, *lm = nullptr,
+            *direction = nullptr, *transfer = nullptr;
+    };
+    HsrFragment hsr_[3];
+    void bind_material_fragment(int family, bool masked, int blend = 0);
     Program prog_tex_v_;
     Program prog_tex_vc_v_;
     Program prog_tex_f_;

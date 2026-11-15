@@ -149,6 +149,15 @@ if(AMR_VITA)
   endif()
   vita_create_self(eboot.bin amr_vita UNSAFE)
   vita_create_vpk(amr_vita.vpk AMRV00001 eboot.bin VERSION 01.00 NAME "AMR runtime probe"
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f_opaque.gxp shaders/tex_f_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_opaque.gxp shaders/tex_lit_f_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_lean_opaque.gxp shaders/tex_lit_f_lean_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_post_opaque.gxp shaders/tex_lit_f_post_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_nograde_opaque.gxp shaders/tex_lit_f_nograde_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_opaque.gxp shaders/tex_char_f_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_lean_opaque.gxp shaders/tex_char_f_lean_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_post_opaque.gxp shaders/tex_char_f_post_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_nograde_opaque.gxp shaders/tex_char_f_nograde_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_v.gxp shaders/tex_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_vc_v.gxp shaders/tex_vc_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f.gxp shaders/tex_f.gxp
@@ -329,4 +338,10 @@ endif()
 option(AMR_PIPELINE_PROOF "Build the host pipeline game-loop proof" OFF)
 if(AMR_PIPELINE_PROOF AND NOT AMR_VITA)
   add_subdirectory(tests/pipeline)
+endif()
+
+# Host-only material-class/coverage and HSR image-parity proof.
+if(NOT AMR_VITA)
+  add_executable(amr_hsr_census tools/hsr_census.cpp src/vita/alice_file.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/npc_light.cpp src/vita/camera.cpp src/host/irradiance_bake.cpp)
+  target_link_libraries(amr_hsr_census amr_core)
 endif()

@@ -66,6 +66,8 @@ static int compile_one(const char* name, const char* src, uint32_t size, shark_t
         }
         return 0;
     }
+    log_line("program %s discard %s", name,
+             sceGxmProgramIsDiscardUsed((const SceGxmProgram*)out->programData) ? "yes" : "no");
     char path[128];
     snprintf(path, sizeof path, "ux0:data/amr/shaders/%s.gxp", name);
     // Vita3K's guest write path keeps the old length when an existing file is
@@ -126,6 +128,16 @@ int main(void) {
         compile_file("tex_lit_f_post", SHARK_FRAGMENT_SHADER);
         compile_file("tex_char_f_post", SHARK_FRAGMENT_SHADER);
         compile_file("grade_post_f", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_f_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_f_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_f_lean_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_f_post_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_lit_f_nograde_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_char_f_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_char_f_lean_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_char_f_post_opaque", SHARK_FRAGMENT_SHADER);
+        compile_file("tex_char_f_nograde_opaque", SHARK_FRAGMENT_SHADER);
+
     }
     log_line("done");
     if (g_log) fclose(g_log);

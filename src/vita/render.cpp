@@ -847,6 +847,43 @@ bool Renderer::create_pipelines(LogFn log) {
     log_gxm(rc, "CreateFragmentProgram(char blend)", log);
     if (rc < 0) return false;
 
+    if (log) log(hsr_opaque_ ? "render: hsr_opaque 1" : "render: hsr_opaque 0");
+    if (hsr_opaque_) {
+        const char* suffix = !grade_ || grade_mode_ == "off" ? "_nograde" :
+            grade_mode_ == "post" ? "_post" : grade_mode_ == "fragment_lean" ? "_lean" : "";
+        const std::string names[3] = {"tex_f_opaque", std::string("tex_lit_f") + suffix + "_opaque",
+            std::string("tex_char_f") + suffix + "_opaque"};
+        const SceGxmProgram* vertices[3] = {prog_tex_v_.gxm, prog_tex_lit_v_.gxm, prog_tex_char_v_.gxm};
+        for (int family = 0; family < 3; ++family) {
+            auto& h = hsr_[family];
+            if (!load_program(names[family].c_str(), "app0:shaders", false, &h.program, log)) return false;
+            if (sceGxmProgramIsDiscardUsed(h.program.gxm)) { error_ = "opaque shader uses discard"; return false; }
+            h.tint = sceGxmProgramFindParameterByName(h.program.gxm, "uTint");
+            h.lm = sceGxmProgramFindParameterByName(h.program.gxm, "uLmTint");
+            h.direction = sceGxmProgramFindParameterByName(h.program.gxm, "uDirTint");
+            h.transfer = sceGxmProgramFindParameterByName(h.program.gxm, "uTransfer");
+            const auto* sampler = sceGxmProgramFindParameterByName(h.program.gxm, "tex");
+            const unsigned unit = family == 2 ? char_texture_unit_ : texture_unit_;
+            if (!h.tint || !sampler || sceGxmProgramParameterGetResourceIndex(sampler) != unit ||
+                (family == 1 && (!h.lm || !h.direction)) || (family == 2 && !h.transfer)) {
+                error_ = "opaque shader interface missing"; return false;
+            }
+            if (family == 1) {
+                const auto* lm = sceGxmProgramFindParameterByName(h.program.gxm, "texLm");
+                if (!lm || sceGxmProgramParameterGetResourceIndex(lm) != lm_texture_unit_) {
+                    error_ = "opaque lightmap sampler mismatch"; return false;
+                }
+            }
+            const SceGxmBlendInfo* blends[4] = {nullptr, &blend, &additive, &modulate};
+            for (int b = 0; b < 4; ++b) {
+                rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, h.program.id,
+                    SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE,
+                    blends[b], vertices[family], &h.patched[b]);
+                if (rc < 0) { error_ = "opaque fragment patch failed"; return false; }
+            }
+        }
+    }
+
     // Default uniform blocks are reserved per draw from GXM's parameter
     // buffer; these sizes are recorded for the memory accounting only.
     const unsigned int vertex_uniform_size =
@@ -1854,12 +1891,21 @@ void Renderer::set_vertex_matrix(const float m[16], bool lit) {
     sceGxmSetUniformDataF(buffer, lit ? lit_wvp_param_ : wvp_param_, 0, 16, m);
 }
 
+void Renderer::bind_material_fragment(int family, bool masked, int blend) {
+    active_hsr_ = hsr_opaque_ && !masked;
+    SceGxmFragmentProgram* legacy[3][4] = {
+        {fragment_opaque_, fragment_blend_, fragment_additive_, fragment_modulate_},
+        {fragment_lit_opaque_, fragment_lit_blend_, fragment_lit_additive_, fragment_lit_modulate_},
+        {fragment_char_opaque_, fragment_char_blend_, fragment_char_blend_, fragment_char_blend_}};
+    sceGxmSetFragmentProgram(context_, active_hsr_ ? hsr_[family].patched[blend] : legacy[family][blend]);
+}
+
 void Renderer::set_fragment_tint(const float c[4], bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
-    sceGxmSetUniformDataF(buffer, tint_param_, 0, 4, c);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[0].tint : tint_param_, 0, 4, c);
     const float cutoff = masked ? 0.5f : -1.0f;
-    sceGxmSetUniformDataF(buffer, alpha_param_, 0, 1, &cutoff);
+    if (!active_hsr_) sceGxmSetUniformDataF(buffer, alpha_param_, 0, 1, &cutoff);
 }
 
 void Renderer::set_character_uniforms(const float m[16], const CharacterLight& light) {
@@ -1882,11 +1928,11 @@ void Renderer::set_character_fragment(float tint, bool srgb, bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
     const float c[4] = {tint, tint, tint, 1.0f};
-    sceGxmSetUniformDataF(buffer, char_tint_param_, 0, 4, c);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[2].tint : char_tint_param_, 0, 4, c);
     const float transfer[4] = {0, 0, 0, srgb ? 1.0f : 0.0f};
-    sceGxmSetUniformDataF(buffer, char_transfer_param_, 0, 4, transfer);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[2].transfer : char_transfer_param_, 0, 4, transfer);
     const float cutoff = masked ? 0.5f : -1.0f;
-    sceGxmSetUniformDataF(buffer, char_alpha_param_, 0, 1, &cutoff);
+    if (!active_hsr_) sceGxmSetUniformDataF(buffer, char_alpha_param_, 0, 1, &cutoff);
 }
 
 bool Renderer::character_bounds(const AliceDrawVertex* vertices, size_t count, float center[3],
@@ -1940,11 +1986,11 @@ void Renderer::update_npc_light(size_t instance) {
 void Renderer::set_fragment_tints(const float c[4], const float lm[4], const float direction[4], bool masked) {
     void* buffer = nullptr;
     if (sceGxmReserveFragmentDefaultUniformBuffer(context_, &buffer) < 0 || !buffer) return;
-    sceGxmSetUniformDataF(buffer, lit_tint_param_, 0, 4, c);
-    sceGxmSetUniformDataF(buffer, lm_tint_param_, 0, 4, lm);
-    sceGxmSetUniformDataF(buffer, dir_tint_param_, 0, 4, direction);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[1].tint : lit_tint_param_, 0, 4, c);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[1].lm : lm_tint_param_, 0, 4, lm);
+    sceGxmSetUniformDataF(buffer, active_hsr_ ? hsr_[1].direction : dir_tint_param_, 0, 4, direction);
     const float cutoff = masked ? 0.5f : -1.0f;
-    sceGxmSetUniformDataF(buffer, lit_alpha_param_, 0, 1, &cutoff);
+    if (!active_hsr_) sceGxmSetUniformDataF(buffer, lit_alpha_param_, 0, 1, &cutoff);
 }
 
 void Renderer::set_identity_wvp() {
@@ -2009,7 +2055,9 @@ void Renderer::draw_upscale_quad() {
     if (!upscale_vertices_) return;
     sceGxmSetVertexProgram(context_, vertex_program_);
     set_identity_wvp();
-    sceGxmSetFragmentProgram(context_, fragment_post_ ? fragment_post_ : fragment_opaque_);
+    active_hsr_ = false;
+    if (fragment_post_) sceGxmSetFragmentProgram(context_, fragment_post_);
+    else bind_material_fragment(0, false);
     sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
@@ -2064,7 +2112,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     // Clear pass: a full-screen textured quad at NDC z=1 writes both the sky
     // colour and depth 1.0, which is the depth test's background value.
     sceGxmSetVertexProgram(context_, vertex_program_);
-    sceGxmSetFragmentProgram(context_, fragment_opaque_);
+    bind_material_fragment(0, false);
     set_identity_wvp();
     sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
@@ -2112,6 +2160,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         } else set_vertex_matrix(wvp, true);
     };
 
+    // Opt-in global class order, including characters. Legacy submission is unchanged.
+    for (int material_pass = 0; material_pass < (hsr_opaque_ ? 3 : 1); ++material_pass) {
     // Opaque and masked, one draw per material. The lit fragment program
     // samples the cooked lightmap (or the white texel for unlit BSP/light
     // beams) in the same pass.
@@ -2122,12 +2172,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             material = &scene_materials_[size_t(draw.material_index)];
         const uint32_t flags = material ? material->flags : 0;
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) continue;
+        if (hsr_opaque_ && material_pass != ((flags & kMaterialMasked) ? 1 : 0)) continue;
         const bool two_sided = (flags & kMaterialTwoSided) != 0;
         sceGxmSetCullMode(context_, (two_sided || !scene_cull_) ? SCE_GXM_CULL_NONE :
                           scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetVertexProgram(context_, vertex_program_lit_);
-        sceGxmSetFragmentProgram(context_, fragment_lit_opaque_);
+        bind_material_fragment(1, (flags & kMaterialMasked) != 0);
         sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
         int slot = -1;
         if (material && draw.material_index >= 0 &&
@@ -2177,6 +2228,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
             material = &scene_materials_[size_t(draw.material_index)];
         const uint32_t flags = material ? material->flags : 0;
         if (!(flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate))) continue;
+        if (hsr_opaque_ && material_pass != 2) continue;
         const float* c = &draw_centroid_[i * 3];
         float moved[3];
         if (!qualification_ && draw.binding_index >= 0) {
@@ -2203,12 +2255,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetVertexProgram(context_, vertex_program_lit_);
         sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
-        SceGxmFragmentProgram* program = fragment_lit_blend_;
-        if (flags & kMaterialAdditive)
-            program = fragment_lit_additive_;
-        else if (flags & kMaterialModulate)
-            program = fragment_lit_modulate_;
-        sceGxmSetFragmentProgram(context_, program);
+        bind_material_fragment(1, (flags & kMaterialMasked) != 0,
+            (flags & kMaterialAdditive) ? 2 : (flags & kMaterialModulate) ? 3 : 1);
         int slot = -1;
         if (material && draw.material_index >= 0 &&
             size_t(draw.material_index) < material_texture_.size())
@@ -2250,7 +2298,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     // sections, drawn with the lit character program: her probe light comes
     // from the baked irradiance around her skinned bounds (docs/NPC.md).
     if (alice_draw_ && character_visible_ && character_vertex_base_ && character_index_base_) {
-        if (char_light_ && !probes_.empty()) update_character_light(character_vertices(), character_vertex_count_);
+        if ((!hsr_opaque_ || material_pass == 0) && char_light_ && !probes_.empty()) update_character_light(character_vertices(), character_vertex_count_);
         // Bind both programs before reserving the per-draw default uniforms.
         sceGxmSetVertexProgram(context_, char_light_ ? vertex_program_char_ : vertex_program_);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
@@ -2265,14 +2313,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                 const uint32_t flags = material ? material->flags : 0;
                 const bool translucent = (flags & kAliceTranslucent) != 0;
                 if ((pass == 0) == translucent) continue;
+                    if (hsr_opaque_ && material_pass != (translucent ? 2 : (flags & kAliceMasked) ? 1 : 0)) continue;
                 int slot = -1;
                 if (section.material >= 0 &&
                     size_t(section.material) < character_material_texture_.size())
                     slot = character_material_texture_[size_t(section.material)];
                 const float tint = slot >= 0 ? 1.0f : 0.55f;
-                sceGxmSetFragmentProgram(context_,
-                                         char_light_ ? (translucent ? fragment_char_blend_ : fragment_char_opaque_)
-                                             : (translucent ? fragment_blend_ : fragment_opaque_));
+                bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
                 set_character_uniforms(wvp, character_light_);
                 set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                        (flags & kAliceMasked) != 0);
@@ -2301,14 +2348,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                     const uint32_t flags = material ? material->flags : 0;
                     const bool translucent = (flags & kAliceTranslucent) != 0;
                     if ((pass == 0) == translucent) continue;
+                    if (hsr_opaque_ && material_pass != (translucent ? 2 : (flags & kAliceMasked) ? 1 : 0)) continue;
                     int slot = -1;
                     if (section.material >= 0 &&
                         size_t(section.material) < part.material_texture.size())
                         slot = part.material_texture[size_t(section.material)];
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
-                    sceGxmSetFragmentProgram(context_,
-                                             char_light_ ? (translucent ? fragment_char_blend_ : fragment_char_opaque_)
-                                             : (translucent ? fragment_blend_ : fragment_opaque_));
+                    bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
                     set_character_uniforms(wvp, character_light_);
                     set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                            (flags & kAliceMasked) != 0);
@@ -2358,14 +2404,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                     const uint32_t flags = material ? material->flags : 0;
                     const bool translucent = (flags & kAliceTranslucent) != 0;
                     if ((pass == 0) == translucent) continue;
+                    if (hsr_opaque_ && material_pass != (translucent ? 2 : (flags & kAliceMasked) ? 1 : 0)) continue;
                     int slot = -1;
                     if (section.material >= 0 &&
                         size_t(section.material) < nm.material_texture.size())
                         slot = nm.material_texture[size_t(section.material)];
                     const float tint = slot >= 0 ? 1.0f : 0.55f;
-                    sceGxmSetFragmentProgram(context_,
-                                             char_light_ ? (translucent ? fragment_char_blend_ : fragment_char_opaque_)
-                                             : (translucent ? fragment_blend_ : fragment_opaque_));
+                    bind_material_fragment(char_light_ ? 2 : 0, (flags & kAliceMasked) != 0, translucent ? 1 : 0);
                     set_character_uniforms(wvp, light);
                     set_character_fragment(tint, slot >= 0 && character_textures_[size_t(slot)].srgb,
                                            (flags & kAliceMasked) != 0);
@@ -2384,6 +2429,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     }
 
+    } // material class passes
+
     // Render scale: one linear-filtered quad takes the scene target to the
     // display in a second scene (the overlay stays at the display resolution and
     // is drawn after it). Both scenes are in the same context and frame, so the
@@ -2401,7 +2448,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     if (overlay_text && overlay_text[0]) {
         sceGxmSetVertexProgram(context_, vertex_program_);
         set_ui_wvp();
-        sceGxmSetFragmentProgram(context_, fragment_opaque_);
+        bind_material_fragment(0, true);
         sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
@@ -2431,6 +2478,10 @@ void Renderer::shutdown() {
         report_presents();
     }
     if (patcher_) {
+        for (auto& h : hsr_) {
+            for (auto* p : h.patched) if (p) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, p);
+            if (h.program.id) sceGxmShaderPatcherUnregisterProgram(patcher_, h.program.id);
+        }
         if (fragment_post_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_post_);
         if (fragment_opaque_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_opaque_);
         if (fragment_blend_) sceGxmShaderPatcherReleaseFragmentProgram(patcher_, fragment_blend_);
@@ -2470,6 +2521,8 @@ void Renderer::shutdown() {
         sceGxmShaderPatcherDestroy(patcher_);
         patcher_ = nullptr;
     }
+    for (auto& h : hsr_) { std::free(h.program.data); h = HsrFragment{}; }
+    active_hsr_ = false;
     std::free(prog_tex_v_.data);
     std::free(prog_tex_vc_v_.data);
     std::free(prog_grade_post_.data);

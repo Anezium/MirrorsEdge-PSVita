@@ -77,6 +77,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     Renderer renderer;
     renderer.set_qualification(options.qualification, options.spatial_cull, options.draw_percent, options.global_batch);
     renderer.set_render_scale(options.render_scale);
+    renderer.set_hsr_opaque(options.hsr_opaque);
     renderer.set_grade_mode(options.grade_mode);
     renderer.set_display_gamma(options.display_gamma);
     renderer.set_presentation(options.vsync, options.display_buffers);
@@ -116,6 +117,17 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
     double interval_ms = 16.7;
     int frames = 0;
     int pad_errors = 0;
+    struct Observation { unsigned serial; double vertex, fragment; };
+    std::vector<Observation> observations;
+    if (options.gpu_deferred) observations.reserve(scripted ? options.views.size()*size_t(options.view_frames) : 10000);
+    unsigned last_observed = 0;
+    auto observe = [&]() {
+        const auto& gpu = renderer.gpu_timing();
+        if (!options.qualification || !gpu.valid() || gpu.serial() == last_observed) return;
+        last_observed = gpu.serial();
+        if (options.gpu_deferred) observations.push_back({gpu.serial(), gpu.vertex_ms(), gpu.fragment_ms()});
+        else log_line(log,"scene gpu frame %u submit_to_vertex_done %.3f submit_to_fragment_done %.3f ms CPU-observed notification latency", gpu.serial(),gpu.vertex_ms(),gpu.fragment_ms());
+    };
     std::vector<double> view_ms, intervals;
     size_t view=0;
     auto summary = [&](const char* name, std::vector<double> values) {
@@ -176,10 +188,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
                       interval_ms, camera.x, camera.y, camera.z, rs.draws, rs.triangles);
         const unsigned long long draw_start = now_us();
         renderer.wait_previous_frame();
-        const auto& gpu=renderer.gpu_timing();
-        if(options.qualification && gpu.valid())
-            log_line(log,"scene gpu frame %u submit_to_vertex_done %.3f submit_to_fragment_done %.3f ms CPU-observed notification latency",
-                gpu.serial(),gpu.vertex_ms(),gpu.fragment_ms());
+        observe();
         renderer.draw_frame(camera, overlay);
         const double drawn_ms = double(now_us() - draw_start) / 1000.0;
         frame_ms.push_back(drawn_ms);
@@ -223,6 +232,21 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
             stats->p99_ms = frame_ms[p99i - 1];
             stats->max_ms = frame_ms.back();
             stats->fps = seconds > 0.0 ? double(frames) / seconds : 0.0;
+        }
+    }
+    renderer.wait_previous_frame(); observe();
+    if (options.gpu_deferred) {
+        for (const auto& gpu : observations)
+            log_line(log,"scene gpu frame %u submit_to_vertex_done %.3f submit_to_fragment_done %.3f ms CPU-observed notification latency",gpu.serial,gpu.vertex,gpu.fragment);
+        for (size_t v = 0; v < options.views.size(); ++v) {
+            std::vector<double> vertex, fragment;
+            for (const auto& gpu : observations) {
+                const unsigned f = gpu.serial - 1;
+                if (f/options.view_frames == v && f%options.view_frames >= unsigned(options.warmup_frames)) {
+                    vertex.push_back(gpu.vertex); fragment.push_back(gpu.fragment);
+                }
+            }
+            view = v; summary("vertex_latency_ms",vertex); summary("fragment_latency_ms",fragment);
         }
     }
     renderer.shutdown();

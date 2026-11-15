@@ -45,6 +45,7 @@ struct GameAppOptions {
     int display_buffers = 3;
     PresentationOptions presentation;
     float display_gamma = 2.2f; // PC nominal; reference profile uses 3.2752
+    bool hsr_opaque = false;
     std::string grade_mode = "post";  // default since 2026-11-15 (att12); run.cfg grade_mode overrides
     std::string render_audit = "normal";
     bool scene_cull = true, scene_cull_flip = false;
