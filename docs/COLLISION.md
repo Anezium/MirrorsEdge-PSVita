@@ -501,7 +501,7 @@ one window from an `AMR_MOVE_TRACE=1` replay.
 
 Replaying the two attended pads on `d5f025c` (att17 with the device's own pad,
 331/331 printed device poses identical): the eight att17 intervals hold the pawn
-for 13.8 s, of which 19 frames are collision-blocked and 404 are the gate; the
+for 11.8 s, of which 19 frames are collision-blocked and 404 are the gate; the
 four att15 intervals hold 13.2 s, 37 blocked and 376 gated. Every collision stop
 is legitimate — the pawn pushes into a corner it cannot pass (att17 f835: the L
 corner of `BlockingVolume_21`, `tri1057` n(-1,0,0) and `tri1075` n(0,-1,0);
@@ -518,7 +518,7 @@ one, alone, moved the session into a worse spot: (1) a tangential remainder that
 re-hits the plane it rides at t=0 (same triangle and normal; 1.68 uu of slide at
 att17 f3550, 0.15 uu at f4693) is dropped by the corner rule, and stepping the
 box 0.05 uu off that plane is what `kContactNudge` was named for; with that
-nudge the att17 replay first differs at f3548 and the pawn then sits in the
+nudge the att17 replay first differs at f3549 and the pawn then sits in the
 `BlockingVolume_10` nook for 3.1-6.5 s in place of the old 1.4 s. (2) The
 velocity rescale in `phys_walking` squares the tangential speed of a shallow
 slide (the pawn creeps at 24 uu/s along `BlockingVolume_12` at att17 f3635 while
