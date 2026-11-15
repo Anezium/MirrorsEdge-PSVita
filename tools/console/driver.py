@@ -745,6 +745,9 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
         import scene_session
         return scene_session.evaluate(spec, text, row)
     parsed = logparse.parse_log(text)
+    if spec.kind == "headless":
+        from headless import evaluate
+        return evaluate(spec, text, row)
 
     # Unknown lines are evidence, never a failure: a new diagnostic line must
     # not strand a slot (the att9/att11 lesson).
@@ -1173,7 +1176,8 @@ def run(arm: str) -> dict:
                 failure = str(e) or e.__class__.__name__
                 row["result"] = "failed"
                 row["failure"] = failure
-                row["normal_exit"] = ("scene result ok" if spec.kind == "scene" else "game result ok") in text
+                row["normal_exit"] = ({"scene": "scene result ok", "headless": "scenario result ok"}
+                                     .get(spec.kind, "game result ok")) in text
                 row["binary"] = s.data["candidate"]["revision"]
                 row["kind"] = spec.kind
         finally:
@@ -1988,6 +1992,9 @@ def make_session(args) -> Path:
     Without --candidate the staged tree is taken as it stands (the offline tests
     use that path with a stub tool).
     """
+    if args.template and json.loads(Path(args.template).read_text()).get("headless"):
+        from headless import make_session as make_headless_session
+        return make_headless_session(args)
     base = Path(args.base).resolve()
     out_dir = (base / args.out).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)

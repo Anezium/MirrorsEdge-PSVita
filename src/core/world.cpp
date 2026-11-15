@@ -306,6 +306,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             if (!o->is_a(actor_class_)) continue;
             if (!world_info_ && wi_class && o->is_a(wi_class)) world_info_ = o;
             actors_.push_back(o);
+            actor_class_slots_.clear();
             if (actor_classes_.capacity() < actors_.capacity())
                 actor_classes_.reserve(actors_.capacity());
             actor_classes_.push_back(o->cls);
@@ -356,6 +357,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         set_object(a, "WorldInfo", world_info_);
         if (std::find(actors_.begin(), actors_.end(), a) != actors_.end()) continue;
         actors_.push_back(a);
+        actor_class_slots_.clear();
         if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
         actor_classes_.push_back(a->cls);
         ++added;
@@ -371,6 +373,23 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
 
 void World::note_once(const std::string& text) {
     if (notes_.insert(text).second) vm_.log().push_back(text);
+}
+
+Object* World::next_actor_of_class(const Class* base, size_t* next) const {
+    if (!base) return *next < actors_.size() ? actors_[(*next)++] : nullptr;
+    auto it = actor_class_slots_.find(base);
+    if (it == actor_class_slots_.end()) {
+        std::vector<size_t> slots;
+        const auto& classes = actor_classes();
+        for (size_t i = 0; i < actors_.size(); ++i)
+            if (class_is_a(classes[i], base)) slots.push_back(i);
+        it = actor_class_slots_.emplace(base, std::move(slots)).first;
+    }
+    const auto& slots = it->second;
+    auto found = std::lower_bound(slots.begin(), slots.end(), *next);
+    if (found == slots.end()) { *next = actors_.size(); return nullptr; }
+    *next = *found + 1;
+    return actors_[*found];
 }
 
 bool World::is_live(const Object* a) const {
@@ -428,6 +447,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_vec(a, "Location", loc);
     set_rot(a, "Rotation", rot);
     actors_.push_back(a);
+    actor_class_slots_.clear();
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.
     if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
@@ -461,6 +481,7 @@ bool World::destroy(Object* a) {
     const size_t at = size_t(std::find(actors_.begin(), actors_.end(), a) - actors_.begin());
     if (at < actors_.size() && actor_classes_.size() == actors_.size())
         actor_classes_.erase(actor_classes_.begin() + std::ptrdiff_t(at));
+    actor_class_slots_.clear();
     actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
     return true;
 }
@@ -490,6 +511,8 @@ void World::tick(float dt) {
     set_world_time(dt);
     // One snapshot per frame, as before; the buffer is reused so a tick does
     // not allocate it again.
+    {
+    perf::ExclusiveZone iteration(perf::kActorIteration);
     tick_list_ = actors_;
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
@@ -539,6 +562,7 @@ void World::tick(float dt) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
+    }
     }
     // The local player's PlayerTick runs after the world's actor ticks: the
     // viewport tick drives it, and the move it produces is integrated by the
@@ -906,6 +930,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
             array_free(list);
         }
     }
+    actor_class_slots_.clear();
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
         [&](Object* a) { return removed.count(a); }), actors_.end());
     actor_classes_.clear();

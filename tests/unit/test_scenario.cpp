@@ -128,3 +128,31 @@ TEST(run_config_collision_verify_is_explicit_and_off_by_default) {
     CHECK(parse_run_config("collision_verify 0\n",&cfg,&why));CHECK(!cfg.collision_verify);
     CHECK(!parse_run_config("collision_verify 2\n",&cfg,&why));
 }
+
+TEST(scenario_headless_startup_set_and_profile_config) {
+    RunConfig cfg; std::string why;
+    CHECK(parse_run_config("level Chapter1_W1_P\nlevel Chapter1_W1_VoT_06_NPC\nmemory 1\nexclusive_profile 1\n", &cfg, &why));
+    CHECK_EQ(cfg.levels.size(), size_t(2)); CHECK(cfg.memory_report); CHECK(cfg.exclusive_profile);
+    CHECK(!parse_run_config("level ../escape\n", &cfg, &why));
+    CHECK(!parse_run_config("exclusive_profile yes\n", &cfg, &why));
+    CHECK(parse_run_config("ticks 120\n", &cfg, &why));
+    CHECK(cfg.levels.empty()); CHECK(!cfg.memory_report); CHECK(!cfg.exclusive_profile);
+}
+
+TEST(perf_exclusive_children_are_not_double_counted) {
+    perf::reset_exclusive(); perf::exclusive_on = true;
+    const auto before = perf::exclusive_now();
+    {
+        perf::ExclusiveZone outer(perf::kTick);
+        { perf::ExclusiveZone child(perf::kVmDispatch); }
+        { perf::ExclusiveZone child(perf::kVmDispatch); }
+        CHECK(perf::exclusive_top == &outer);
+    }
+    const auto after = perf::exclusive_now();
+    perf::exclusive_on = false;
+    CHECK(perf::exclusive_top == nullptr);
+    CHECK_EQ(perf::exclusive_rows[perf::kTick].calls, uint64_t(1));
+    CHECK_EQ(perf::exclusive_rows[perf::kVmDispatch].calls, uint64_t(2));
+    CHECK(perf::exclusive_rows[perf::kTick].ns + perf::exclusive_rows[perf::kVmDispatch].ns <= after - before);
+    perf::reset_exclusive();
+}

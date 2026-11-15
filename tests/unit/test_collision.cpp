@@ -288,3 +288,17 @@ TEST(collision_flush_against_a_jamb_edge_slides_along_it) {
     CHECK_NEAR(jamb.normal.x, 1.f, 1e-6f);
     CHECK_NEAR(jamb.normal.y, 0.f, 1e-6f);
 }
+
+TEST(collision_empty_streamed_level_preserves_resident_bvh) {
+    CollisionGeometry g;
+    for (int i = 0; i < 20; ++i)
+        g.add_triangle(v(-10, -10, float(i)), v(10, -10, float(i)), v(0, 10, float(i)));
+    g.finalize();
+    const auto before = g.line_trace(v(0, 0, 30), v(0, 0, -10));
+    const auto bytes = g.stats().bytes;
+    Linker lk; std::string why;
+    CHECK(g.append_level(lk, "Empty", &why));
+    const auto after = g.line_trace(v(0, 0, 30), v(0, 0, -10));
+    CHECK_EQ(before.time, after.time); CHECK_EQ(before.triangle, after.triangle);
+    CHECK_EQ(bytes, g.stats().bytes);
+}

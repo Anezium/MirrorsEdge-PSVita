@@ -489,3 +489,34 @@ TEST(world_query_natives_real_packages) {
     }
     CHECK(result[0] == 0);
 }
+
+TEST(world_class_index_tracks_order_and_membership) {
+    if (skip_if_no_data()) return;
+    auto& r = shared(); CHECK(r.ok); if (!r.ok) return;
+    auto& w = *r.world;
+    Class* cls = find_spawnable_class(r.lk); CHECK(cls); if (!cls) return;
+    auto indexed = [&](Class* base) {
+        std::vector<Object*> out; size_t cursor = 0;
+        while (Object* a = w.next_actor_of_class(base, &cursor)) out.push_back(a);
+        return out;
+    };
+    auto scan = [&](Class* base) {
+        std::vector<Object*> out;
+        for (Object* a : w.actors()) if (a && a->is_a(base)) out.push_back(a);
+        return out;
+    };
+    CHECK(indexed(cls) == scan(cls));
+    std::string why;
+    Object* a = w.spawn(cls, nullptr, Name{}, Vec3{}, Rot3{}, nullptr, &why);
+    CHECK(a); if (!a) return;
+    CHECK(indexed(cls) == scan(cls));
+    // Direct property changes are deliberately not cached by the class index.
+    w.set_bool(a, "bTickIsDisabled", true);
+    CHECK(indexed(cls) == scan(cls));
+    size_t cursor = w.actors().size() - 1;
+    CHECK(w.next_actor_of_class(cls, &cursor) == a);
+    Object* b = w.spawn(cls, nullptr, Name{}, Vec3{}, Rot3{}, nullptr, &why);
+    CHECK(b); CHECK(w.next_actor_of_class(cls, &cursor) == b);
+    CHECK(w.destroy(a)); CHECK(indexed(cls) == scan(cls));
+    CHECK(w.destroy(b)); CHECK(indexed(cls) == scan(cls));
+}

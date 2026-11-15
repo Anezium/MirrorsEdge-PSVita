@@ -1,0 +1,65 @@
+// Opt-in host parity witness. Serialize values, never addresses/capacity/padding.
+#pragma once
+#include "core/cache_hash.h"
+#include "core/world.h"
+namespace amr {
+struct WorldStateHash {
+    CacheHash hash;
+    template<class T> void scalar(T v) { hash.update(&v, sizeof v); }
+    void object(const Object* o) { scalar(o ? uint64_t(o->id) + 1 : uint64_t(0)); }
+    void value(const Property* p, const uint8_t* bytes) {
+        const int stride = prop_element_stride(p);
+        for (int i = 0; i < p->array_dim; ++i) element(p, bytes + i * stride);
+    }
+    void element(const Property* p, const uint8_t* bytes) {
+        switch (p->pk) {
+        case PropKind::Bool: scalar(uint8_t(bool_get(p, bytes))); break;
+        case PropKind::Object: case PropKind::Class: case PropKind::Component: {
+            Object* o; std::memcpy(&o, bytes, sizeof o); object(o); break;
+        }
+        case PropKind::Interface: {
+            ScriptInterface v; std::memcpy(&v, bytes, sizeof v); object(v.object); break;
+        }
+        case PropKind::Delegate: {
+            ScriptDelegate v; std::memcpy(&v, bytes, sizeof v);
+            object(v.object); scalar(v.function.index); scalar(v.function.number); break;
+        }
+        case PropKind::Str: {
+            const auto& a = *reinterpret_cast<const ScriptArray*>(bytes);
+            scalar(a.num); if (a.num > 0) hash.update(a.data, size_t(a.num)); break;
+        }
+        case PropKind::Array: {
+            const auto& a = *reinterpret_cast<const ScriptArray*>(bytes);
+            scalar(a.num); const Property* inner = prop_inner(p);
+            if (inner) for (int i = 0; i < a.num; ++i)
+                element(inner, static_cast<const uint8_t*>(a.data) + i * prop_element_stride(inner));
+            break;
+        }
+        case PropKind::Struct: {
+            if (const Struct* s = prop_struct_type(p))
+                for (const Property* q : s->all_props) value(q, bytes + q->offset);
+            break;
+        }
+        default: hash.update(bytes, size_t(prop_element_stride(p))); break;
+        }
+    }
+    uint64_t world(World& w) {
+        scalar(w.frame()); scalar(w.time());
+        for (Object* a : w.actors()) object(a); // actor order is observable
+        for (Object* o : w.linker().objects()) {
+            if (!o || !o->props || !o->cls) continue;
+            object(o); object(o->cls); object(o->outer); object(o->archetype);
+            for (Property* p : o->cls->all_props) { object(p); value(p, o->props + p->offset); }
+            scalar(uint8_t(o->state != nullptr));
+            if (const StateFrame* s = o->state) {
+                object(s->state); object(s->node); scalar(s->code_offset); scalar(s->epoch);
+                scalar(uint8_t(bool(s->latent))); scalar(uint32_t(s->stack.size()));
+                for (const auto& entry : s->stack) {
+                    object(entry.state); object(entry.node); scalar(entry.code_offset);
+                }
+            }
+        }
+        return hash.digest();
+    }
+};
+} // namespace amr

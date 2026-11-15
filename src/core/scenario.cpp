@@ -450,6 +450,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // `profile` may already have turned the timers on for the ticks, so the
     // original state is restored once the world starts.
     const bool perf_was_on_at_entry = perf::on;
+    const bool exclusive_at_entry = perf::exclusive_on;
+    perf::exclusive_on = false;
     perf::on = true;
     const double t_load = host.now_ms();
     const IoCounters io_load = io_counters();
@@ -1043,6 +1045,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             for (const auto& saved : chapter1_checkpoint().delayed_audio)
                 k->restore_delayed_activation(saved.op, saved.input, saved.remaining);
     }
+    const bool exclusive_requested = perf_was_on_at_entry || exclusive_at_entry;
+    perf::reset_exclusive();
     for (int i = 0; i < opt.ticks; ++i) {
         // The input device state at the start of the frame: every axis zeroed,
         // then the schedule's current values written on PlayerInput.
@@ -1058,11 +1062,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (opt.frames.begin && !opt.frames.begin(frame, &dt)) break;
         if (!(dt > 0.f)) dt = opt.dt;
         const double ti = host.now_ms();
+        perf::exclusive_on = exclusive_requested;
         world.tick(dt);
-        audio_tick(dt);
+        { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
+        perf::exclusive_on = false;
         const double tick_ms = host.now_ms() - ti;
         st->tick_ms.push_back(tick_ms);
         ++st->ticks_done;
+        if (exclusive_requested && i == 29) {
+            host.log("exclusive window first 30 ticks (activation included)");
+            perf::report_exclusive([&](const char* fmt, auto... args) { host.log(format(fmt, args...)); }, 30);
+            perf::reset_exclusive();
+        }
         if (bit_dump && game.pawn)
             host.log(bit_dump_line(world, game.pawn, game.player_controller, i + 1,
                                    route.current(), route.current_index()));
@@ -1070,7 +1081,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
     }
+    perf::exclusive_on = false;
     st->tick_total_ms = host.now_ms() - t_ticks;
+    if (exclusive_requested) host.log("exclusive window remaining ticks (after tick 30)");
+    if (exclusive_requested)
+        perf::report_exclusive([&](const char* fmt, auto... args) { host.log(format(fmt, args...)); }, st->ticks_done > 30 ? st->ticks_done - 30 : 0);
     host.phase_done("ticks", st->tick_total_ms, host.heap());
     st->steps_ticks = vm.stats().steps - st->steps_begin_play;
     if (opt.memory_report) st->memory_end = memory_report_lines(lk, "at end", host.heap());
@@ -1287,7 +1302,15 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             return false;
         }
         try {
-            if (key == "ticks") {
+            if (key == "level") {
+                if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
+                    throw std::invalid_argument("invalid package name");
+                cfg.levels.push_back(value);
+            } else if (key == "memory" || key == "exclusive_profile") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                if (key == "memory") cfg.memory_report = value == "1";
+                else cfg.exclusive_profile = value == "1";
+            } else if (key == "ticks") {
                 cfg.ticks = std::stoi(value);
                 if (cfg.ticks < 0) throw std::out_of_range("negative");
             } else if (key == "dt") {

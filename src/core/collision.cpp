@@ -1460,6 +1460,11 @@ bool CollisionGeometry::write_obj(const std::string& path) const {
 // ---------------------------------------------------------------------------
 bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_packages,
                               std::string* error) {
+    return build_geometry(lk, level_packages, error, true);
+}
+
+bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string>& level_packages,
+                                       std::string* error, bool finish_bvh) {
     clear();
     std::unordered_set<std::string> levels;
     for (const std::string& s : level_packages) levels.insert(s);
@@ -1606,7 +1611,7 @@ bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_
         add_mesh(mesh, o, tr.m, scale, ray, box);
     }
 
-    finalize();
+    if (finish_bvh) finalize();
     if (stats_.missing_meshes)
         notes_.push_back(std::to_string(stats_.missing_meshes) +
                          " placed StaticMeshComponents reference a mesh with no resident export");
@@ -1713,7 +1718,12 @@ void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& remove
 
 bool CollisionGeometry::append_level(Linker& lk, const std::string& level, std::string* error) {
     CollisionGeometry next;
-    if (!next.build(lk, {level}, error)) return false;
+    // The temporary level is merged immediately; its own BVH would be
+    // discarded before a single query. Build only the resident combined tree.
+    if (!next.build_geometry(lk, {level}, error, false)) return false;
+    // Script/audio-only levels add nothing. Rebuilding the resident BVH here
+    // was O(resident triangles log triangles) for each empty streamed level.
+    if (next.triangles_.empty() && next.vertices_.empty() && next.groups_.empty()) return true;
     const uint32_t vb = uint32_t(vertices_.size()), gb = uint32_t(groups_.size());
     vertices_.insert(vertices_.end(), next.vertices_.begin(), next.vertices_.end());
     groups_.insert(groups_.end(), next.groups_.begin(), next.groups_.end());

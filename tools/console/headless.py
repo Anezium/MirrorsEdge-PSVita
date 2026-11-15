@@ -1,0 +1,133 @@
+"""Offline headless session staging and assertions; no device or socket imports.
+
+Invoked by driver.py make-session when the template declares headless=true.
+Unlike a rendering pack this stages packages/config only: no scene, textures,
+shaders, or revision-bound L1 caches. All ordinary driver slot/restore gates apply.
+"""
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+
+SCRIPTS = ['Core', 'Engine', 'GameFramework', 'IpDrv', 'GFxUI', 'Kynapse', 'AliceGame']
+
+def sha(p):
+    h = hashlib.sha256()
+    with Path(p).open('rb') as f:
+        for block in iter(lambda: f.read(1024 * 1024), b''): h.update(block)
+    return h.hexdigest()
+
+
+def evaluate(arm, text, row):
+    def require(ok, why):
+        if not ok: raise AssertionError(why)
+    require('scenario result ok (exit 0)' in text, 'headless scenario did not finish normally')
+    require('script error groups 0' in text, 'headless script errors')
+    require(re.search(r'\b0 failed;', text), 'headless streaming failures/missing summary')
+    summary = re.search(r'(\d+) ticks of .*? ([\d.]+) ms per tick, (\d+) steps per tick', text)
+    require(summary and int(summary[1]) == arm.ticks, 'headless tick cap not reached')
+    require('tick ms min ' in text, 'headless tick distribution missing')
+    require('memory at end' in text and 'heap after' in text, 'headless heap/residency missing')
+    require('profile on' not in text, 'legacy nested profiling contaminated the arm')
+    profiled = bool(arm.get('exclusive_profile'))
+    require(('exclusive window remaining ticks' in text) == profiled, 'exclusive profiler setting differs')
+    if profiled:
+        for name in ('vm dispatch', 'actor iteration', 'audio mix', 'stream volumes', 'anim tree', 'actor timers'):
+            require('exclusive ' + name in text, 'missing exclusive component: ' + name)
+    row.update(ticks=int(summary[1]), tick_mean_ms=float(summary[2]), steps_per_tick=int(summary[3]))
+    row['tick_distribution'] = re.search(r'tick ms min .*', text)[0]
+    row['exclusive'] = [line for line in text.splitlines() if 'exclusive ' in line]
+    return row
+
+
+def verify_session(s, entries):
+    from session import SessionError, config_text
+    def require(ok, why):
+        if not ok: raise SessionError(why)
+    require(all(a.kind == 'headless' and 120 <= a.ticks <= 300 for a in s.arms), 'invalid bounded headless arms')
+    info = json.loads((s.archive() / 'result.json').read_text())
+    require(info['source'] == s.data['candidate']['revision'], 'candidate revision changed')
+    for key, name in [('eboot_sha256', 'eboot.bin'), ('self_sha256', 'amr_vita.velf')]:
+        require(sha(s.archive() / 'vita' / name) == info[key], 'candidate binary changed: ' + name)
+    require(sha(s.pack_root() / 'data/amr/pack-id') == s.pack['pack_id_file']['sha256'], 'pack marker changed')
+    require((s.pack_root() / 'data/amr/pack-id').read_text().strip() == s.pack['pack_id'], 'pack marker identity differs')
+    packages = {Path(e['path']).stem for e in entries if e['role'].startswith('package.')}
+    require(set(SCRIPTS).issubset(packages), 'headless script package missing')
+    for a in s.arms:
+        require(set(a['levels']).issubset(packages), 'headless startup package missing')
+        require(config_text(a, s.defaults).startswith('mode headless\n'), 'wrong run mode')
+    return dict(pack_entries=len(entries), trees={}, files=len(s.entries()), shaders=0,
+                candidate=info['source'])
+
+
+def make_session(args):
+    from session import Session, config_text, write_session
+    from driver import _step, _git, host_env, build_candidate, _copy_vita_archive
+    base = Path(args.base).resolve()
+    out = (base / args.out).resolve(); out.mkdir(parents=True, exist_ok=True)
+    repo = Path(args.repo).resolve()
+    worktree = Path(args.worktree).resolve()
+    revision = _git(repo, 'rev-parse', args.candidate)
+    if _git(worktree, 'rev-parse', 'HEAD') != revision or _git(worktree, 'status', '--porcelain', '--untracked-files=no'):
+        raise SystemExit('headless candidate must be a clean private worktree at the pinned revision')
+    template = json.loads(Path(args.template).read_text())
+    host = Path(args.host_build).resolve()
+    vita = Path(args.vita_build).resolve() if args.no_build else build_candidate(worktree, out, base, args.jobs)
+    _copy_vita_archive(vita, out)
+    logs = out / 'build'; env = host_env(base)
+    env['AMR_ALICE_DIR'] = str(base / 'amr-data/vita-skel')
+    checks = {}
+    for name, cmd in [('unit', [host/'amr_unit_tests']), ('ctest', ['ctest','--test-dir',host,'--output-on-failure']),
+                      ('world-900', [host/'amr_world',base/'amr-data/packages','--ticks','900']),
+                      ('amr-run',[host/'amr_run',base/'amr-data/packages',*SCRIPTS,'Chapter1_L1_P','Chapter1_L1_Doctor_Ins'])]:
+        _step(cmd, logs/(name+'.log'), env)
+        checks[name] = dict(passed=True, sha256=sha(logs/(name+'.log')))
+    bitlog = logs/'bit-run.log'
+    _step([host/'amr_world',base/'amr-data/packages','--ticks','900','--start','checkpoint','--route','chapter1_progress'], bitlog, dict(env, AMR_BITDUMP='1'))
+    if not args.bit_ref: raise SystemExit('headless staging requires the paced device bit reference')
+    _step(['python3',worktree/'tools/diff_host_vita.py','--bits-only','--expect-bit-frames','900',args.bit_ref,bitlog], logs/'bits.log', env)
+    checks['bits'] = dict(passed=True, reference=str(args.bit_ref), sha256=sha(bitlog))
+    _step(['python3','-m','unittest','discover','-s',worktree/'tests/console','-p','test_*.py'], logs/'console-tests.log', env)
+    checks['console'] = dict(passed=True, sha256=sha(logs/'console-tests.log'))
+    pack = out/'pack'; entries=[]
+    def copy(src, rel, role):
+        dst=pack/rel; dst.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(src,dst)
+        entries.append(dict(path=rel,role=role,size=dst.stat().st_size,sha256=sha(dst)))
+    packages=Path(args.assets_root)/'packages'
+    for spec in template['arms']:
+        cmd = [host/'amr_world', packages, '--ticks', str(spec['ticks']), '--start', 'playerstart',
+               '--coalesced', base/'amr-data/Coalesced_INT.bin', '--release-packages', '--memory']
+        for level in spec['levels']: cmd += ['--level', level]
+        if spec.get('exclusive_profile'): cmd += ['--exclusive-profile']
+        log = logs/(spec['name']+'-host.log')
+        _step(cmd, log, env)
+        text = log.read_text()
+        if not re.search(r'script error groups 0\n', text) or not re.search(r'\b0 failed;', text):
+            raise SystemExit('headless host fixture failed: ' + str(log))
+        checks[spec['name']] = dict(passed=True, sha256=sha(log))
+    for name in SCRIPTS+template['packages']:
+        copy(packages/(name+'.upk'),'data/amr/packages/'+name+'.upk','package.startup' if name in SCRIPTS else 'package.stream')
+    copy(base/'amr-data/Coalesced_INT.bin','data/amr/Coalesced_INT.bin','config.coalesced')
+    (pack/'data/amr/packages.txt').write_text('\n'.join(SCRIPTS+['Chapter1_W1_P'])+'\n')
+    f=pack/'data/amr/packages.txt';entries.append(dict(path='data/amr/packages.txt',role='config.packages',size=f.stat().st_size,sha256=sha(f)))
+    identity=hashlib.sha256(json.dumps(entries,sort_keys=True).encode()).hexdigest()
+    (pack/'data/amr/pack-id').write_text(identity+'\n')
+    f=pack/'data/amr/pack-id'; marker=dict(path='data/amr/pack-id',role='identity.pack',size=f.stat().st_size,sha256=sha(f));entries.append(marker)
+    (pack/'manifest.json').write_text(json.dumps(dict(pack_id=identity,source=dict(revision=revision,revision_source='explicit',worktree_dirty=False),entries=entries),indent=2)+'\n')
+    info=dict(source=revision,eboot_sha256=sha(vita/'eboot.bin'),self_sha256=sha(vita/'amr_vita.velf'),vpk_sha256=sha(vita/'amr_vita.vpk'),checks=checks)
+    (logs/'result.json').write_text(json.dumps(info,indent=2)+'\n')
+    data=dict(template,base=str(base),out=str(out.relative_to(base)),session=args.session_name,
+              candidate=dict(revision=revision,archive='build'), pack=dict(root='pack',manifest='manifest.json',revision=revision,pack_id=identity,verified=len(entries),pack_id_file=marker),trees=[],
+              expected_files=len(entries),required_directories=[template['device']['data_root']+'/packages'])
+    path=write_session(out/(args.session_name+'.json'),data)
+    session=Session(data,path); session.verify()
+    bindings=session.bindings();(out/'bindings.json').write_text(json.dumps(bindings,indent=2)+'\n')
+    total=sum(e['size'] for e in entries)+(vita/'eboot.bin').stat().st_size
+    ready=dict(ready=True,headless=True,session=str(path),candidate=info,checks=checks,upload_bytes=total,
+               upload_seconds_at_3_8_MBps=total/3800000,arms=list(bindings),
+               note='Staged offline only. Coordinator must grant slot, bind/prepare, install/run each arm, restore and inspect exit. Clean and exclusive arms are separate; first 30 ticks are reported separately. Fight variant loads the area; no enemy/input oracle or fight performance acceptance.')
+    (out/'READY.json').write_text(json.dumps(ready,indent=2)+'\n')
+    print('wrote',out/'READY.json','ready=True')
+    return path

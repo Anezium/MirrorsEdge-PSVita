@@ -242,3 +242,28 @@ data. `tests/console/test_att16_plan.py` and `test_att17_plan.py` run the
 produced sessions against the fake (skipped when the session directory is not on
 this host). The restore modes, the retained-install resume and the two cache
 cooks each have their own cases (`test_driver.py`, `test_make_session.py`).
+
+## Headless world measurements
+
+`de-w1-headless.json` is an offline `make-session` template with four bounded
+240-tick arms: W1 startup and the explicit first-fight-area startup set, each
+with clean/exclusive twins. It stages only the scripts, fourteen required
+level packages and canonical Coalesced config. The level keys override L1
+startup on the candidate. No renderer, scene, shaders or L1 caches are needed.
+`exclusive_profile 1` measures disjoint wall time on the game thread without
+turning on the much more expensive legacy nested profiler. It prints the first
+30 activation ticks separately. Clean twins measure instrumentation overhead.
+`memory 1` requests heap and residency without a persistent marker file.
+
+Use the ordinary offline command with `--template tools/console/sessions/de-w1-headless.json`,
+`--candidate <committed revision> --repo <private worktree> --worktree <private worktree>`,
+`--host-build <Release host build> --no-build --vita-build <Release Vita build>`,
+`--assets-root <private or read-only W1 package parent> --bit-ref <900-row paced reference>`,
+and `--base <task root> --out amr-data/<private-proof>/session --session-name de-w1-headless`.
+The candidate must be clean. This branch's headless staging path runs units,
+all CTest targets, world smoke, script determinism, the paced bit comparison and
+offline driver tests; then pins every file and writes `READY.json`.
+
+Only the coordinator with a granted slot runs bind/prepare and each install/run,
+inspects the after-exit result, then restores. The slot and restoration checks
+are unchanged. Loading the first-fight area is not an enemy combat replay.

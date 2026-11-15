@@ -128,6 +128,28 @@ NativeFn Vm::native_of(const Function* fn) const {
 // The one place a native implementation runs, so the per-native profile sees
 // every path (bytecode call, host event, timer) and costs a branch when off.
 void Vm::run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uint8_t* result) {
+    perf::Category family = perf::kNativeCalls;
+    if (perf::exclusive_on) {
+        static uint64_t generation = 0;
+        static std::unordered_map<const Function*, perf::Category> families;
+        if (generation != linker_generation()) { families.clear(); generation = linker_generation(); }
+        auto it = families.find(fn);
+        if (it == families.end()) {
+            const std::string path = fn->path();
+            if (path.find("Anim") != std::string::npos || path.find("Skel") != std::string::npos)
+                family = perf::kNativeAnim;
+            else if (path.find("Audio") != std::string::npos || path.find("Sound") != std::string::npos || path.find("Music") != std::string::npos)
+                family = perf::kNativeAudio;
+            else if (path.find("Seq") != std::string::npos) family = perf::kNativeKismet;
+            else if (path.find("Cam") != std::string::npos) family = perf::kNativeCamera;
+            else if (path.rfind("Core.", 0) == 0) family = perf::kNativeCore;
+            else if (path.rfind("Engine.", 0) == 0) family = perf::kNativeEngine;
+            else family = perf::kNativeGame;
+            it = families.emplace(fn, family).first;
+        }
+        family = it->second;
+    }
+    perf::ExclusiveZone native_zone(family);
     if (!perf::on) {
         nf(*this, f, self, result);
         return;
@@ -761,6 +783,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
 }
 
 void Vm::process_internal(Frame& f, uint8_t* result) {
+    perf::ExclusiveZone dispatch(perf::kVmDispatch);
     while (f.ip < f.code_size) {
         uint8_t t = f.code[f.ip];
         if (t == EX_Return) {
@@ -835,6 +858,7 @@ inline void copy_var(const Property* p, uint8_t* dst, const uint8_t* src) {
 }  // namespace
 
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
+    perf::ExclusiveZone dispatch(perf::kVmDispatch);
     if (f.ip >= f.code_size) fail(&f, "ran past the end of the code");
     ++stats_.steps;
     const uint8_t t = f.code[f.ip++];

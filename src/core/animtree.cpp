@@ -1944,10 +1944,10 @@ void animtree_preload(Linker& lk) {
 
 void animtree_world_tick(World& world, float dt) {
     if (!cache().lk) return;
-    static Class* pawn_class = nullptr;
-    if (!pawn_class) pawn_class = cache().lk->find_class("Engine.Pawn");
+    Class* pawn_class = world.pawn_class();
     std::set<Object*> seen;
-    for (Object* a : world.actors()) {
+    size_t cursor = 0;
+    while (Object* a = world.next_actor_of_class(pawn_class, &cursor)) {
         if (!world.is_live(a) || !a->props || !a->cls) continue;
         if (pawn_class && !a->is_a(pawn_class)) continue;
         // Only possessed pawns animate; the level also holds archetype
