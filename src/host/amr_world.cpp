@@ -476,6 +476,14 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams,
                         s.mix_ms);
             std::printf("audio mix cpu %.2f ms\n", s.mix_cpu_ms);
+            std::printf("audio mix voices %llu output frames, %llu silent voice-frames "
+                        "(%llu voice-frames, %.1f%% mixed), ima blocks %llu\n",
+                        static_cast<unsigned long long>(s.frames),
+                        static_cast<unsigned long long>(s.silent_frames),
+                        static_cast<unsigned long long>(s.voice_frames),
+                        s.voice_frames ? 100.0 * double(s.voice_frames - s.silent_frames) /
+                                             double(s.voice_frames) : 0.0,
+                        static_cast<unsigned long long>(s.ima_blocks));
             std::printf("audio vorbis: refills %llu source frames %llu inline %llu, "
                         "decode %.2f ms cpu, voice render %.2f ms cpu\n",
                         static_cast<unsigned long long>(s.vorbis_refills),

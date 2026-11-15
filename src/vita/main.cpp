@@ -313,6 +313,17 @@ void log_audio_summary() {
                  static_cast<unsigned long long>(s.vorbis_frames),
                  static_cast<unsigned long long>(s.vorbis_inline), s.vorbis_decode_ms,
                  s.vorbis_render_ms);
+        // The mix is rendered inside the tick (run_scenario calls audio_tick
+        // between world.tick and the frame timer), so this split is the tick's
+        // audio share: silent voice-frames are the ones a zero-gain voice skips.
+        log_line("audio mix voices: %llu output frames, %llu of them a silent voice's "
+                 "(%llu voice-frames, %.1f%% mixed); ima blocks %llu",
+                 static_cast<unsigned long long>(s.frames),
+                 static_cast<unsigned long long>(s.silent_frames),
+                 static_cast<unsigned long long>(s.voice_frames),
+                 s.voice_frames ? 100.0 * double(s.voice_frames - s.silent_frames) /
+                                      double(s.voice_frames) : 0.0,
+                 static_cast<unsigned long long>(s.ima_blocks));
     }
     const amr::vita::AudioOutStats& o = amr::vita::audio_out_stats();
     log_line("audio out: opened %d port %d grain %d, pushed %llu frames, played %llu, overruns "

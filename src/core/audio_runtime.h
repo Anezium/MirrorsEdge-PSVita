@@ -133,6 +133,12 @@ public:
         double vorbis_render_ms = 0.0;
         // Blocks the mixer had to decode itself because the queue was empty.
         uint64_t vorbis_inline = 0;
+        // Output frames a voice was asked for, and how many of them a zero-gain
+        // voice skipped (the mixer still advanced its cursor and its frame
+        // count, so the audio and the events are unchanged).
+        uint64_t voice_frames = 0;
+        uint64_t silent_frames = 0;
+        uint64_t ima_blocks = 0;
         // Mixer CPU time (not wall time): the frame-budget number when the
         // host or the console is busy with something else.
         double mix_cpu_ms = 0.0;
@@ -259,6 +265,8 @@ private:
     std::map<std::string, float> class_volume_;
     std::vector<int16_t> block_;
     size_t block_frames_ = 0;
+    // Per-tick mix scratch, kept across ticks so a tick does not allocate.
+    std::vector<float> mix_l_, mix_r_;
     bool capture_ = false;
     std::vector<int16_t> captured_;
     Stats stats_;
@@ -307,6 +315,9 @@ struct AudioRuntimeStats {
     double vorbis_decode_ms = 0.0;
     double vorbis_render_ms = 0.0;
     uint64_t vorbis_inline = 0;
+    uint64_t voice_frames = 0;
+    uint64_t silent_frames = 0;
+    uint64_t ima_blocks = 0;
     double mix_cpu_ms = 0.0;
     size_t encoded_bytes = 0;
     int assets_resident = 0;

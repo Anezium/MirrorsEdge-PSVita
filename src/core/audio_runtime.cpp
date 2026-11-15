@@ -759,6 +759,7 @@ bool AudioMixer::ensure_block(Voice& v, uint32_t frame) {
     }
     v.block = std::move(pcm);
     v.block_index = block;
+    ++stats_.ima_blocks;
     return true;
 }
 
@@ -865,127 +866,163 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const uint32_t block_frames = uint32_t(kImaSamplesPerBlock);
     const float fade_step = float(1.0 / double(rate_));
     const double loop_t0 = cpu_now_ms();
+    // Per-voice invariants the loop used to reload or recompute per output
+    // frame. None of them can change inside it: the loop only advances the
+    // cursor, the fade envelope and the frame counter.
+    const bool is_ima = v.is_ima;
+    const bool vorbis_codec = a.codec == "vorbis";
+    const double loop_end_d = double(loop_end);
+    const bool fading = v.fade_time > 0.0;
+    const bool sink = level_sink_ != nullptr;
+    // A voice whose two channel gains are exactly zero cannot change a single
+    // output sample: out_l[i] += l * 0.0f * env is a signed zero for any finite
+    // l and env, and mix_l/mix_r are zeroed per block. In this level every
+    // distance-attenuated emitter is outside its radius_max for the whole run
+    // (6 of 8 IMA voices, 90% of all voice-ticks), yet the mixer used to
+    // resample 1,600 frames of silence per voice per tick. The loop still
+    // advances the cursor one step at a time and still runs the loop wrap, so
+    // the source position, the frame count and the Finish event are identical;
+    // only the decode, the interpolation and the accumulate are skipped.
+    // Vorbis is excluded on purpose: its cursor advance is also a decoder-ring
+    // consume, so a long silent stretch would leave the prefetch many buffers
+    // behind and a single refill cannot skip that far. IMA reads its block at
+    // random access, so a silent stretch costs it nothing.
+    const bool silent = is_ima && gl == 0.0f && gr == 0.0f;
+    // The start event fires on the first rendered sample of the voice; a voice
+    // whose delay swallows this whole block does not fire it yet.
+    stats_.voice_frames += frames - start;
+    if (silent) stats_.silent_frames += frames - start;
+    if (!v.started && start < frames) {
+        v.started = true;
+        Event e;
+        e.kind = Event::Kind::Start;
+        e.instance = v.instance;
+        e.leaf = v.leaf;
+        e.cue = instances_[v.instance].cue;
+        e.wave = a.object;
+        e.volume = v.base_gain;
+        e.duration = asset_seconds(a);
+        e.spatial = v.spatial;
+        emit(e);
+    }
     for (size_t i = start; i < frames; ++i) {
-        if (!v.started) {
-            v.started = true;
-            Event e;
-            e.kind = Event::Kind::Start;
-            e.instance = v.instance;
-            e.leaf = v.leaf;
-            e.cue = instances_[v.instance].cue;
-            e.wave = a.object;
-            e.volume = v.base_gain;
-            e.duration = asset_seconds(a);
-            e.spatial = v.spatial;
-            emit(e);
-        }
-        const uint32_t f0 = uint32_t(v.cursor);
-        const float frac = float(v.cursor - double(f0));
         float l = 0.0f;
         float r = 0.0f;
-        if (v.is_ima) {
-            // Decode at most once per block, then read the cached s16 block.
-            // `source_sample` used to branch on the codec name and call
-            // ima_samples_per_block() four times per output frame; the block
-            // transition is the only state the loop needs.
-            if (v.block_index != f0 / block_frames) {
-                if (!ensure_block(v, f0)) {
+        if (!silent) {
+            const uint32_t f0 = uint32_t(v.cursor);
+            const float frac = float(v.cursor - double(f0));
+            if (is_ima) {
+                // Decode at most once per block, then read the cached s16 block.
+                // `source_sample` used to branch on the codec name and call
+                // ima_samples_per_block() four times per output frame; the block
+                // transition is the only state the loop needs.
+                if (v.block_index != f0 / block_frames) {
+                    if (!ensure_block(v, f0)) {
+                        v.finished = true;
+                        break;
+                    }
+                }
+                const int16_t* pcm = v.block.data();
+                const size_t pcm_size = v.block.size();
+                const size_t base = size_t(f0 % block_frames) * vch;
+                const size_t next_base = size_t((f0 + 1) % block_frames) * vch;
+                // The next block's first decoded sample is its LE header predictor.
+                // Read that without replacing the current cache or decoding ahead.
+                const bool next_in_block = (f0 + 1) / block_frames == v.block_index;
+                // Both slots of the block that holds the cursor are inside the
+                // decoded block by construction: the cursor is a source frame of
+                // this voice and `block_index` was checked above (or, for the
+                // lookahead slot, `next_in_block` was). Only the cross-block
+                // lookahead needs the encoded-image read and its validation.
+                auto raw = [&](size_t at, int c) -> float {
+                    return float(pcm[at + size_t(c)]) / 32768.0f;
+                };
+                auto next = [&](int c) -> float {
+                    if (next_in_block) {
+                        // The lookahead slot can be one past the asset's last frame,
+                        // which is one past the decoded block: keep that one test.
+                        const size_t idx = next_base + size_t(c);
+                        return idx < pcm_size ? float(pcm[idx]) / 32768.0f : 0.0f;
+                    }
+                    if (f0 + 1 >= a.frames) return 0.0f;
+                    const size_t blocks = (size_t(a.frames) + block_frames - 1) / block_frames;
+                    const size_t at = (size_t(c) * blocks + (f0 + 1) / block_frames) * 260;
+                    if (at + 260 > v.asset->encoded.size()) return 0.0f;
+                    // Reject invalid headers just as ima_decode does.
+                    for (size_t channel = 0; channel < vch; ++channel) {
+                        const size_t header = (channel * blocks + (f0 + 1) / block_frames) * 260;
+                        if (header + 260 > v.asset->encoded.size() || v.asset->encoded[header + 2] > 88)
+                            return 0.0f;
+                    }
+                    const auto* p = v.asset->encoded.data() + at;
+                    return float(int16_t(uint16_t(p[0]) | (uint16_t(p[1]) << 8))) / 32768.0f;
+                };
+                if (a.channels > 0) {
+                    const float x0 = raw(base, 0);
+                    const float y0 = next(0);
+                    l = x0 + (y0 - x0) * frac;
+                    if (ch >= 2) {
+                        const float x1 = raw(base, 1);
+                        const float y1 = next(1);
+                        r = x1 + (y1 - x1) * frac;
+                    } else {
+                        r = l;
+                    }
+                    if (ch >= 4) {
+                        const float x2 = raw(base, 2);
+                        const float y2 = next(2);
+                        const float x3 = raw(base, 3);
+                        const float y3 = next(3);
+                        l += 0.7071f * (x2 + (y2 - x2) * frac);
+                        r += 0.7071f * (x3 + (y3 - x3) * frac);
+                    }
+                }
+            } else {
+                // Vorbis: the decoder buffer is contiguous in source frames, so a
+                // frame costs one range test and the interpolation reads. The
+                // refill path is only entered at a buffer edge (or when the frame
+                // retained across a refill is the one read); it used to be three
+                // out-of-line ensure_vorbis calls and four source_sample calls per
+                // output frame, each re-reading the codec name and the buffer.
+                const bool in_range =
+                    v.vorbis && v.cursor >= v.vstart && v.cursor < v.vstart + double(v.vbuf_frames);
+                if (!in_range && (!v.vorbis || !ensure_vorbis(v, v.cursor))) {
                     v.finished = true;
                     break;
                 }
-            }
-            const int16_t* pcm = v.block.data();
-            const size_t pcm_size = v.block.size();
-            const size_t channels = size_t(std::max(1, a.channels));
-            const size_t base = size_t(f0 % block_frames) * channels;
-            const size_t next_base = size_t((f0 + 1) % block_frames) * channels;
-            // The next block's first decoded sample is its LE header predictor.
-            // Read that without replacing the current cache or decoding ahead.
-            const bool next_in_block = (f0 + 1) / block_frames == v.block_index;
-            auto raw = [&](size_t at, int c) -> float {
-                const size_t idx = at + size_t(c);
-                return idx < pcm_size ? float(pcm[idx]) / 32768.0f : 0.0f;
-            };
-            auto next = [&](int c) -> float {
-                if (next_in_block) return raw(next_base, c);
-                if (f0 + 1 >= a.frames) return 0.0f;
-                const size_t blocks = (size_t(a.frames) + block_frames - 1) / block_frames;
-                const size_t at = (size_t(c) * blocks + (f0 + 1) / block_frames) * 260;
-                if (at + 260 > v.asset->encoded.size()) return 0.0f;
-                // Reject invalid headers just as ima_decode does.
-                for (size_t channel = 0; channel < channels; ++channel) {
-                    const size_t header = (channel * blocks + (f0 + 1) / block_frames) * 260;
-                    if (header + 260 > v.asset->encoded.size() || v.asset->encoded[header + 2] > 88)
-                        return 0.0f;
-                }
-                const auto* p = v.asset->encoded.data() + at;
-                return float(int16_t(uint16_t(p[0]) | (uint16_t(p[1]) << 8))) / 32768.0f;
-            };
-            if (a.channels > 0) {
-                const float x0 = raw(base, 0);
-                const float y0 = next(0);
-                l = x0 + (y0 - x0) * frac;
-                if (ch >= 2) {
-                    const float x1 = raw(base, 1);
-                    const float y1 = next(1);
-                    r = x1 + (y1 - x1) * frac;
-                } else {
-                    r = l;
-                }
+                const double next_frame = v.cursor + 1.0;
+                bool have_next = next_frame >= v.vstart && next_frame < v.vstart + double(v.vbuf_frames);
+                if (!have_next) have_next = ensure_vorbis(v, next_frame);
+                // A source frame is one of three cases: the last frame retained
+                // from the previous buffer, an indexed frame of the buffer, or
+                // silence past it. Reading it here keeps the bounds test and the
+                // channel clamp but drops the out-of-line call and its codec test.
+                auto at = [&](uint32_t f, int c) -> float {
+                    const int channel = c < a.channels ? c : a.channels - 1;
+                    if (channel < 0) return 0.0f;
+                    if (double(f) == v.vprevious_frame && size_t(channel) < v.vprevious.size())
+                        return v.vprevious[size_t(channel)];
+                    const double rel = double(f) - v.vstart;
+                    if (rel < 0.0 || rel >= double(v.vbuf_frames)) return 0.0f;
+                    const size_t idx = size_t(rel) * vch + size_t(channel);
+                    return idx < v.vbuf.size() ? v.vbuf[idx] : 0.0f;
+                };
+                auto s = [&](int c) -> float {
+                    if (!have_next) return at(f0, c);
+                    const float x = at(f0, c);
+                    const float y = at(f0 + 1, c);
+                    return x + (y - x) * frac;
+                };
+                l = s(0);
+                r = ch >= 2 ? s(1) : l;
                 if (ch >= 4) {
-                    const float x2 = raw(base, 2);
-                    const float y2 = next(2);
-                    const float x3 = raw(base, 3);
-                    const float y3 = next(3);
-                    l += 0.7071f * (x2 + (y2 - x2) * frac);
-                    r += 0.7071f * (x3 + (y3 - x3) * frac);
+                    l += 0.7071f * s(2);
+                    r += 0.7071f * s(3);
                 }
-            }
-        } else {
-            // Vorbis: the decoder buffer is contiguous in source frames, so a
-            // frame costs one range test and the interpolation reads. The
-            // refill path is only entered at a buffer edge (or when the frame
-            // retained across a refill is the one read); it used to be three
-            // out-of-line ensure_vorbis calls and four source_sample calls per
-            // output frame, each re-reading the codec name and the buffer.
-            const bool in_range =
-                v.vorbis && v.cursor >= v.vstart && v.cursor < v.vstart + double(v.vbuf_frames);
-            if (!in_range && (!v.vorbis || !ensure_vorbis(v, v.cursor))) {
-                v.finished = true;
-                break;
-            }
-            const double next_frame = v.cursor + 1.0;
-            bool have_next = next_frame >= v.vstart && next_frame < v.vstart + double(v.vbuf_frames);
-            if (!have_next) have_next = ensure_vorbis(v, next_frame);
-            // A source frame is one of three cases: the last frame retained
-            // from the previous buffer, an indexed frame of the buffer, or
-            // silence past it. Reading it here keeps the bounds test and the
-            // channel clamp but drops the out-of-line call and its codec test.
-            auto at = [&](uint32_t f, int c) -> float {
-                const int channel = c < a.channels ? c : a.channels - 1;
-                if (channel < 0) return 0.0f;
-                if (double(f) == v.vprevious_frame && size_t(channel) < v.vprevious.size())
-                    return v.vprevious[size_t(channel)];
-                const double rel = double(f) - v.vstart;
-                if (rel < 0.0 || rel >= double(v.vbuf_frames)) return 0.0f;
-                const size_t idx = size_t(rel) * vch + size_t(channel);
-                return idx < v.vbuf.size() ? v.vbuf[idx] : 0.0f;
-            };
-            auto s = [&](int c) -> float {
-                if (!have_next) return at(f0, c);
-                const float x = at(f0, c);
-                const float y = at(f0 + 1, c);
-                return x + (y - x) * frac;
-            };
-            l = s(0);
-            r = ch >= 2 ? s(1) : l;
-            if (ch >= 4) {
-                l += 0.7071f * s(2);
-                r += 0.7071f * s(3);
             }
         }
         float env = v.fade_to;
-        if (v.fade_time > 0.0) {
+        if (fading) {
             v.fade_t += fade_step;
             const float t = clampf(v.fade_t / v.fade_time, 0.0f, 1.0f);
             env = v.fade_from + (v.fade_to - v.fade_from) * t;
@@ -997,7 +1034,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                 }
             }
         }
-        if (level_sink_) {
+        if (sink) {
             const double sample[2] = {double(l * gl * env * master_) * 32767.0,
                                       double(r * gr * env * master_) * 32767.0};
             for (int c = 0; c < 2; ++c) {
@@ -1006,15 +1043,17 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
             }
             fade_min = std::min(fade_min, env); fade_max = std::max(fade_max, env);
         }
-        out_l[i] += l * gl * env;
-        out_r[i] += r * gr * env;
+        if (!silent) {
+            out_l[i] += l * gl * env;
+            out_r[i] += r * gr * env;
+        }
         v.cursor += v.step;
         ++v.frames_played;
-        if (v.cursor >= double(loop_end)) {
+        if (v.cursor >= loop_end_d) {
             if (v.loops_left == 0 || v.loops_left > 1) {
                 if (v.loops_left > 1) --v.loops_left;
                 v.cursor -= double(loop_len);
-                if (a.codec == "vorbis") {
+                if (vorbis_codec) {
                     v.vorbis->prefetch->rewind();
                     v.vstart = 0.0;
                     v.vpos = 0.0;
@@ -1030,9 +1069,9 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
                 break;
             }
         }
-        if (a.codec == "ima" && v.cursor < 0.0) v.cursor = 0.0;
+        if (is_ima && v.cursor < 0.0) v.cursor = 0.0;
     }
-    if (a.codec == "vorbis") stats_.vorbis_render_ms += cpu_ms(loop_t0);
+    if (vorbis_codec) stats_.vorbis_render_ms += cpu_ms(loop_t0);
     if (level_sink_) {
         const double dx = double(v.source.x) - listener_.x, dy = double(v.source.y) - listener_.y,
                      dz = double(v.source.z) - listener_.z;
@@ -1220,12 +1259,17 @@ void AudioMixer::tick(float dt) {
     block_frames_ = frames;
     in_tick_ = true;
     pending_.clear();
-    std::vector<float> mix_l(frames, 0.0f), mix_r(frames, 0.0f);
+    // Reused between ticks: the mixer allocated two fresh 1,600-frame float
+    // buffers every tick, which newlib cannot do cheaply on the device.
+    mix_l_.assign(frames, 0.0f);
+    mix_r_.assign(frames, 0.0f);
+    float* const mix_l = mix_l_.data();
+    float* const mix_r = mix_r_.data();
     std::vector<uint32_t> done;
     for (auto& kv : instances_) {
         Instance& inst = kv.second;
         for (Voice& v : inst.voices) {
-            if (!v.finished) render_voice(v, mix_l.data(), mix_r.data(), frames);
+            if (!v.finished) render_voice(v, mix_l, mix_r, frames);
         }
     }
     for (auto& kv : instances_) {
@@ -1864,6 +1908,9 @@ void AudioRuntime::tick(float dt) {
     stats_.vorbis_decode_ms = mixer_.stats().vorbis_decode_ms;
     stats_.vorbis_render_ms = mixer_.stats().vorbis_render_ms;
     stats_.vorbis_inline = mixer_.stats().vorbis_inline;
+    stats_.voice_frames = mixer_.stats().voice_frames;
+    stats_.silent_frames = mixer_.stats().silent_frames;
+    stats_.ima_blocks = mixer_.stats().ima_blocks;
     stats_.mix_cpu_ms = mixer_.stats().mix_cpu_ms;
 }
 
