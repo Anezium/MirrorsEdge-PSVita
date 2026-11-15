@@ -140,3 +140,23 @@ TEST(post_grade_does_not_commute_with_translucency) {
     CHECK(std::fabs(post[0]-(a[0]+b[0])*.5f)>2.f/255.f);
     CHECK(std::fabs(post[1]-(a[1]+b[1])*.5f)>2.f/255.f);
 }
+
+// CX: independent scalar anchors for the recovered PC resolve. Legacy
+// fragment modes above deliberately retain the old model for comparisons.
+#include "vita/pc_post_math.h"
+TEST(pc_post_resolve_stage_order_and_profile_gamma) {
+    const float encoded[3] = {.5f,.5f,.5f};
+    float nominal[3], profile[3];
+    amr::vita::pc_post(encoded, nominal, 2.2f);
+    amr::vita::pc_post(encoded, profile, 3.2752f);
+    // Numeric fixture evaluated from the SM3 instructions, not the helper.
+    const float expected[3] = {0.673233804f, 0.674234951f, 0.557123619f};
+    for (int k=0;k<3;++k) {
+        CHECK(close(nominal[k],expected[k],2.e-6f));
+        CHECK(close(profile[k],std::pow(nominal[k],2.2f/3.2752f),2.e-6f));
+        CHECK(profile[k]>nominal[k]);
+    }
+    const float black[3]={0,0,0};
+    amr::vita::pc_post(black,nominal);
+    for(float x:nominal) CHECK(std::isfinite(x) && x>=0 && x<.01f);
+}

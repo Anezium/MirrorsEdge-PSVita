@@ -196,6 +196,14 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             else log_line("run config invalid render_audit %s; retaining default", v.c_str());
             continue;
         }
+        if (key == "display_gamma") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            char* end = nullptr;
+            const float gamma = std::strtof(v.c_str(), &end);
+            if (end != v.c_str() && *end == '\0' && gamma >= 1.f && gamma <= 4.f) bisect->display_gamma = gamma;
+            else log_line("run config invalid display_gamma %s; retaining default", v.c_str());
+            continue;
+        }
         if (key == "grade_mode") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (v == "fragment" || v == "fragment_lean" || v == "post" || v == "off")

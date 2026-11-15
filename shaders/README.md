@@ -169,3 +169,14 @@ literal counts and the exact ordered instruction words. Historical BU adds
 spills or new texture dependencies; CA increases temporaries while removing
 branches. Register allocation is a stronger hypothesis than instruction count,
 but no numeric SGX543MP4 occupancy threshold or causal GPU timing is claimed.
+
+## CX PC resolve
+
+`grade_mode post` now uses the PC SM3 zero-bloom/DOF resolve recovered from the
+owned install, including its tone, levels, power grade and final display gamma.
+The quad is 808 B / 43 primary instructions / one read; lit/character post
+programs are unchanged. Deploy the new `grade_post_f.gxp` with its executable:
+`uInverseDisplayGamma` is required. `run.cfg display_gamma` defaults to 2.2;
+3.2752 is the current PC profile control. Legacy fragment/lean/off paths retain
+the historical model. See LIGHTING.md's CX section for the encoded RGBA8
+storage/quantization, uncaptured exposure/bloom and hardware cost limitations.

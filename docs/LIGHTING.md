@@ -341,3 +341,78 @@ most 1 code unit. On the four BK host views at 960x544 that is 44-196 pixels
 per view changed by 1/255 and nothing else, i.e. character pixels only. All 900
 gameplay bit rows match `console-att8-73707eb`. These are host measurements;
 GXM output rounding remains a hardware qualification limit.
+
+## PC SM3 resolve correction (CX)
+
+This section supersedes BU/CD's **post-mode** polynomial grade. The historical
+`fragment` / `fragment_lean` paths remain comparison controls. `post` now uses
+an analytically recovered, zero-bloom/DOF specialization of the installed PC
+SM3 uber resolve, not the previous estimated three-way gain. It is still a
+bounded approximation of the complete PC frame, not a colour-match acceptance.
+
+Reproduction/evidence (outside git): `amr-data/cx-proof-20261115T201822/`.
+`inspect_pc.py` walks length-prefixed SM3 token streams, validates END and
+extracts CTAB register bindings. It decoded 212 global and 45,890 material-cache
+programs from the owner's Steam install without running or modifying it.
+`analyse_cache.py` resolves material shader type FNames at bytecode offset-34.
+Global offsets: gamma-only 0xaa86; dynamic exposure 0x170de; uber gamma 0x190c8;
+uber blend 0x194bd; screen copy 0x29687. Full disassemblies stay outside git.
+
+The textured flat-normal directional family samples two **unsigned** pages,
+multiplies each by its LightMapScale, dots the directional RGB with (1/3)*RGB1,
+and multiplies colour, intensity and diffuse. There is no coefficient squaring,
+2x exposure or signed remap. Other normal-mapped variants square RNM projections.
+The simple family samples one page times its scale. Neither bytecode nor CTAB
+contains D3DSAMP_SRGBTEXTURE state: sampler colour-space state and the exact
+corridor material GUID -> active draw mapping were **not** captured. Thus this
+is family-level evidence, not proof of the active draw or PC texture filtering.
+Our source-cook SRGB flags, VSC/RGB9E5 bake, diffuse transfer and mesh shaders
+are unchanged. Regenerated scene, irradiance and probes equal CV byte-for-byte.
+
+PC uber blend first computes `T = 1-exp2(-1.7*C)`; the blurred input contributes
+`4*blur.rgb`, normalized with `4*blur.a` and the DOF weight (minimum .05).
+With blur=0 and DOF weight=1 this is exactly T. Then:
+
+    Q = pow(max(abs(saturate(T-Shadows)/HighLights),1e-6),MidTones)
+    D = Q*(1-Desaturation) + dot(Q,(.3,.59,.11))*Desaturation
+    output = pow(max(saturate(D*GammaColorScale+GammaOverlay),1e-6),InverseGamma)
+
+The shader contains both power stages, not a gain polynomial. The original
+Xenos CPU binding functions `sub_8244E5E8`, `sub_8244E6C0`, `sub_82450730` and
+`sub_82451608` independently establish reciprocal highlights, raw midtones and
+(.3,.59,.11) desaturation weights. No recompiled source is reproduced here.
+The PC CPU .text is protected in the installed Steam executable; live constants
+were not read. Neutral overlay/colour-scale and exposure=1 are explicit limits.
+Dynamic exposure bytecode is `C*clamp(MiddleGray/max(adaptedLuminance,1e-4),min,max)`;
+its adapted luminance is unavailable. The screen-copy shader is one texture
+fetch, with no additional shader-side gamma/tonemap operation.
+
+Our RGBA8 scene still stores the old PWL-encoded value (and clips HDR above 1).
+The post quad undoes that storage transfer, then evaluates the equations above;
+it does not add a second display gamma to already encoded lighting. Blending
+and upscale still happen in that encoded target; this is not a linear HDR
+pipeline. Bloom, adaptation, normal/specular materials and source-cook differences
+remain outside this correction. Legacy fragment/off modes are unchanged.
+
+`run.cfg display_gamma 1..4` (finite, default **2.2**) controls post only; use
+`display_gamma 3.2752` for the current PC profile. Host equivalent:
+`amr_meshes ... --grade-mode post --display-gamma 3.2752`. The saved PC
+GameConfig_PC.CFG float at offset48 is 3.27519989; BK/BN GameConfig.CFG stores
+2.20000005 there (big endian). Alice's own get/setGammaConfig and ExecGammaConfig
+script sends that value through the viewport's Gamma console command; the ini
+DisplayGamma=2.2 alone therefore does not establish the saved setting.
+For the same final linear input, changing 2.2 -> 3.2752 maps output x to
+`x^(2.2/3.2752)`: code values 3/6/20 become about 13/21/46. This is a major
+part of the PC/Mac comparison, not evidence of a uniform lightmap multiplier.
+An ignored OS gamma ramp cannot undo gamma already executed in a pixel shader.
+[Microsoft's gamma-ramp contract](https://learn.microsoft.com/en-us/windows/win32/api/d3d9helper/nf-d3d9helper-idirect3ddevice9-setgammaramp)
+is screen-wide even when windowed; actual D3DMetal/ramp/capture behaviour was
+not measured. No finite all-capture bound or Wine-specific correction is claimed.
+
+Compiled firmware post quad: **424 -> 808 B, 13 -> 43 primary instructions**,
+zero secondary, one texture read. Lit/character post fragments stay **872/756 B,
+42/35 instructions, 2/1 reads**. No extra pass, target, atlas or vertex stream.
+The uniform is reserved after binding the post program and before its draw;
+the overlay stays outside post. Trace covers ownership and invalid gamma values.
+GPU cost at the coordinator's ~18ms baseline is unmeasured: +30 full-screen
+instructions must be timed before accepting the device performance budget.

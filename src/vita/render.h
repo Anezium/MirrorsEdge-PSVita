@@ -67,6 +67,7 @@ public:
     double finish_wait_ms() const { return finish_wait_ms_; }
     void set_scene_audit(const std::string& mode, bool cull, bool flip = false) { scene_audit_ = mode; scene_cull_ = cull; scene_cull_flip_ = flip; }
     void set_grade_mode(const std::string& mode) { grade_mode_ = mode; }
+    void set_display_gamma(float gamma) { if (gamma >= 1.f && gamma <= 4.f) display_gamma_ = gamma; }
     // run.cfg `scene_mips`: upload every stored scene level and filter across
     // mips (the default), or keep the base levels and disable the mip filter.
     void set_scene_mips(bool on) { scene_mips_ = on; }
@@ -125,6 +126,7 @@ private:
     bool scene_cull_ = true, scene_cull_flip_ = false;
     bool scene_mips_ = true;
     std::string grade_mode_ = "fragment";
+    float display_gamma_ = 2.2f;
     bool char_light_ = true, grade_ = true, npc_draw_ = true, alice_draw_ = true;
     double display_wait_ms_ = 0, finish_wait_ms_ = 0;
     struct MemBlock {
@@ -250,6 +252,7 @@ private:
     Program prog_grade_post_;
     SceGxmFragmentProgram* fragment_post_ = nullptr;
     unsigned post_texture_unit_ = 0;
+    const SceGxmProgramParameter* post_gamma_param_ = nullptr;
     Program prog_tex_lit_v_;
     Program prog_tex_lit_f_;
     Program prog_tex_char_v_;

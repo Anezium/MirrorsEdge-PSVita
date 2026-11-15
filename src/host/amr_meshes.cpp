@@ -27,6 +27,7 @@
 #include "core/material.h"
 #include "core/mesh.h"
 #include "core/post_grade.h"
+#include "vita/pc_post_math.h"
 #include "vita/lightmap_math.h"
 #include "vita/npc_light.h"
 #include "vita/scene_batch.h"
@@ -74,6 +75,7 @@ struct Options {
     // Faithful scene grade of the PostProcessVolume covering this level
     // (src/core/post_grade.h); --grade-before reproduces the ungraded control.
     std::string grade_mode = "fragment";
+    float display_gamma = 2.2f;
     bool grade_before = false;
     // Optional extra view: the camera of a hardware capture, in world units
     // and degrees, so a host preview can be compared with a console frame.
@@ -1240,7 +1242,7 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                  const std::string& path, bool cut_ceiling = false, bool lighting_before = false,
                  const std::vector<vita::SceneLightScale>* scales = nullptr,
                  bool reference = false, bool grade_before = false,
-                 const std::string& grade_mode = "fragment") {
+                 const std::string& grade_mode = "fragment", float display_gamma = 2.2f) {
     const int w = cam.width, h = cam.height;
     std::vector<uint8_t> color(size_t(w) * size_t(h) * 4);
     std::vector<int> owners(size_t(w) * size_t(h), -1);
@@ -1478,7 +1480,7 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
     if (grade_mode == "post" && !lighting_before && !grade_before) {
         for (size_t i=0;i<color.size();i+=4) {
             float c[3] = {color[i]/255.f,color[i+1]/255.f,color[i+2]/255.f};
-            grade_lean_preview(c);
+            vita::pc_post(c, c, display_gamma);
             for(int k=0;k<3;++k) color[i+k] = uint8_t(std::clamp(c[k]*255.f,0.f,255.f));
         }
     }
@@ -1534,6 +1536,14 @@ int main(int argc, char** argv) {
         else if (a == "--lighting-before") opt.lighting_before = true;
         else if (a == "--character-unlit") opt.character_unlit = true;
         else if (a == "--grade-mode") opt.grade_mode = next();
+        else if (a == "--display-gamma") {
+            const std::string value = next();
+            char* end = nullptr;
+            const float g = std::strtof(value.c_str(), &end);
+            if (end == value.c_str() || *end || !(g >= 1.f && g <= 4.f))
+                throw std::runtime_error("display gamma must be in [1,4]");
+            opt.display_gamma = g;
+        }
         else if (a == "--grade-before") opt.grade_before = true;
         else if (a == "--no-render") opt.render = false;
         else if (a == "--level") opt.levels.push_back(next());
@@ -2269,7 +2279,7 @@ int main(int argc, char** argv) {
                         std::tan(opt.cam_hfov * 3.14159265358979f / 360.0f);
             std::printf("camera textures: %d/%zu loaded\n", camera_loaded, scene.textures.size());
             std::filesystem::create_directories(opt.preview, ec);
-            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode);
+            render_view(scene, camera_images, cam, opt.preview + "/" + opt.cam_name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma);
             std::printf("view %s/%s.png\n", opt.preview.c_str(), opt.cam_name.c_str());
         }
         Object* player_start = nullptr;
@@ -2303,7 +2313,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode);
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma);
                 std::printf("view %s\n", (opt.preview + "/" + name + ".png").c_str());
             };
             if (opt.views >= 1) make_view(rot.yaw, "playerstart_0");
@@ -2320,7 +2330,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.5f;
-                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode);
+                render_view(scene, images, cam, opt.preview + "/" + name + ".png", false, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma);
                 std::printf("view %s/%s.png\n", opt.preview.c_str(), name.c_str());
             };
             if (opt.views >= 5) make_center_view(32768, "hallway_center");
@@ -2336,7 +2346,7 @@ int main(int argc, char** argv) {
                 cam.width = opt.width;
                 cam.height = opt.height;
                 cam.focal = float(opt.width) * 0.75f;
-                render_view(scene, images, cam, opt.preview + "/overhead.png", true, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode);
+                render_view(scene, images, cam, opt.preview + "/overhead.png", true, opt.lighting_before, vertex_scales.empty()?nullptr:&vertex_scales, opt.lighting_reference||opt.lighting_reference_batch, opt.grade_before, opt.grade_mode, opt.display_gamma);
                 std::printf("view %s/overhead.png\n", opt.preview.c_str());
             }
         } else {

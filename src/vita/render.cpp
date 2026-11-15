@@ -576,7 +576,8 @@ bool Renderer::create_pipelines(LogFn log) {
     if (grade_mode_ == "post") {
         if (!load_program("grade_post_f", "app0:shaders", false, &prog_grade_post_, log)) return false;
         const auto* tex = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "tex");
-        if (!tex) { error_ = "post sampler missing"; return false; }
+        post_gamma_param_ = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "uInverseDisplayGamma");
+        if (!tex || !post_gamma_param_) { error_ = "post sampler/gamma missing"; return false; }
         post_texture_unit_ = sceGxmProgramParameterGetResourceIndex(tex);
         const int rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, prog_grade_post_.id,
             SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, nullptr,
@@ -1967,6 +1968,12 @@ void Renderer::draw_upscale_quad() {
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
     const float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     if (!fragment_post_) set_fragment_tint(white, false);
+    else {
+        void* uniforms = nullptr;
+        sceGxmReserveFragmentDefaultUniformBuffer(context_, &uniforms);
+        const float inverse_gamma = 1.f / display_gamma_;
+        sceGxmSetUniformDataF(uniforms, post_gamma_param_, 0, 1, &inverse_gamma);
+    }
     sceGxmSetFragmentTexture(context_, fragment_post_ ? post_texture_unit_ : texture_unit_, &scene_texture_);
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
     // The first six indices of the UI index buffer address one quad.

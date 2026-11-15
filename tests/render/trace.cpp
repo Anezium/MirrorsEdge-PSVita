@@ -28,7 +28,7 @@ SceGxmCullMode current_cull;
 bool expect_cull = true, expect_flip = false;
 float lm_uniform[4], dir_uniform[4];
 float char_ambient[4], char_dir[4], char_tint[4], char_transfer[4];
-float char_alpha;
+float char_alpha, post_gamma;
 const void* scale_stream_seen=nullptr;
 void (*present_callback)(const void*);
 SceGxmSyncObject* expected_display_sync;
@@ -60,7 +60,9 @@ int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsig
         check(fragment_reserved);
         const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
         const bool chr=fp==token<SceGxmFragmentProgram>(24) || fp==token<SceGxmFragmentProgram>(25);
-        if (chr) {
+        if (fp==token<SceGxmFragmentProgram>(26)) {
+            check(id==46 && n==1); post_gamma=*data;
+        } else if (chr) {
             check(id==43 || id==44 || id==45);
             if (id==43) std::memcpy(char_tint,data,sizeof char_tint);
             else if (id==44) std::memcpy(char_transfer,data,sizeof char_transfer);
@@ -76,7 +78,8 @@ int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsig
 }
 int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,unsigned) {
     if (fp==token<SceGxmFragmentProgram>(26)) {
-        check(vertex_reserved && !fragment_reserved);
+        check(vertex_reserved && fragment_reserved);
+        check(std::fabs(post_gamma - 1.f/3.2752f)<1.e-6f);
         check(vp==token<SceGxmVertexProgram>(10) && samplers[0]==scene_texture);
         ++draws; ++post_draws; return 0;
     }
@@ -261,10 +264,13 @@ int main() {
     r.set_scene_audit("normal",true); expect_cull=true; expect_flip=false;
     std::puts("PASS persistent normal/diffuse/light/white and scene culling controls");
     // Post uses the scene target at both full and reduced resolution, exactly
-    // one quad, no fragment uniform reservation, then the ordinary UI program.
+    // one quad, its own inverse-gamma uniform, then the ordinary UI program.
     r.audit_enabled_=false; expected_phase=0;
     r.scene_target_=token<SceGxmRenderTarget>(3);
     r.fragment_post_=token<SceGxmFragmentProgram>(26);
+    r.post_gamma_param_=token<SceGxmProgramParameter>(46);
+    r.set_display_gamma(3.2752f);
+    r.set_display_gamma(0.f); r.set_display_gamma(5.f); // Invalid values retain it.
     r.upscale_vertices_=ui; scene_texture=&r.scene_texture_;
     for (float scale : {1.f,.85f}) {
         r.render_scale_=scale; r.scene_width_=int(960*scale); r.scene_height_=int(544*scale);
