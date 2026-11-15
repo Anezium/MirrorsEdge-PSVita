@@ -12,6 +12,7 @@
 //             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
+//             [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -49,6 +50,7 @@
 #include "core/audio_runtime.h"
 #include "core/package.h"
 #include "core/perf.h"
+#include "world_state_hash.h"
 #include "core/props.h"
 #include "core/scenario.h"
 #include "core/skelmesh.h"
@@ -196,7 +198,8 @@ int main(int argc, char** argv) {
                      "[--start checkpoint|playerstart] "
                      "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
-                     "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]\n",
+                     "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
+                     "[--exclusive-profile] [--tick-csv FILE] [--state-hash FILE]\n",
                      argv[0]);
         return 2;
     }
@@ -209,6 +212,7 @@ int main(int argc, char** argv) {
     bool kismet_trace = false;
     bool memory = false;
     bool profile = false;
+    std::string state_hash_file, tick_csv_file;
     std::string input_text;
     std::string pad_script;
     std::string audio_activation_audit;
@@ -279,6 +283,9 @@ int main(int argc, char** argv) {
             opt.stream_view = Vec3{x, y, z};
         }
         else if (!std::strcmp(argv[i], "--profile")) profile = true;
+        else if (!std::strcmp(argv[i], "--state-hash") && i + 1 < argc) state_hash_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--tick-csv") && i + 1 < argc) tick_csv_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--exclusive-profile")) perf::exclusive_on = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--anim-poses") && i + 1 < argc) anim_poses = argv[++i];
@@ -507,6 +514,17 @@ int main(int argc, char** argv) {
         };
     }
 
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> state_file(nullptr, &std::fclose);
+    if (!state_hash_file.empty()) {
+        state_file.reset(std::fopen(state_hash_file.c_str(), "w"));
+        if (!state_file) { std::perror("state hash"); return 2; }
+        const auto previous = opt.frames.end;
+        opt.frames.end = [&, previous](const ScenarioFrame& f, double ms) {
+            if (f.world) std::fprintf(state_file.get(), "%d %016llx\n", f.frame + 1,
+                static_cast<unsigned long long>(WorldStateHash{}.world(*f.world)));
+            return !previous || previous(f, ms);
+        };
+    }
     HostPlatform platform;
     platform.print_memory = memory;
     if (profile) {
@@ -564,6 +582,13 @@ int main(int argc, char** argv) {
         std::printf("memory peak host allocator used %llu B\n", platform.peak_used);
         for (const std::string& line : stats.memory_after_startup) std::printf("%s\n", line.c_str());
         for (const std::string& line : stats.memory_end) std::printf("%s\n", line.c_str());
+    }
+    if (!tick_csv_file.empty()) {
+        std::unique_ptr<std::FILE, decltype(&std::fclose)> csv(std::fopen(tick_csv_file.c_str(), "w"), &std::fclose);
+        if (!csv) { std::perror("tick csv"); return 2; }
+        std::fputs("frame,tick_ms\n", csv.get());
+        for (size_t i = 0; i < stats.tick_ms.size(); ++i)
+            std::fprintf(csv.get(), "%llu,%.9f\n", static_cast<unsigned long long>(i + 1), stats.tick_ms[i]);
     }
     if (profile) print_perf_report(opt.ticks);
     if (alice_tree_proof) {

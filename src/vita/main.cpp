@@ -581,6 +581,17 @@ int main() {
         log_line("run config %s missing; using ticks %d, dt %.6f, input %s", kRunConfigPath,
                  run.ticks, double(run.dt), run.input.c_str());
     }
+    if (!run.levels.empty()) {
+        levels = run.levels;
+        // Match the host --level semantics: only the explicit startup levels
+        // are instantiated initially. Streaming reads other staged packages.
+        names = default_packages();
+        names.erase(std::remove_if(names.begin(), names.end(), [](const std::string& n) {
+            return n.compare(0, 8, "Chapter1") == 0;
+        }), names.end());
+        names.insert(names.end(), levels.begin(), levels.end());
+        for (const auto& level : levels) log_line("startup level %s", level.c_str());
+    }
     // Package readahead geometry: 16 KiB by default, overridable per launch so
     // one console run can price a read against the bytes it saves.
     if (run_read_window_kib > 0.0f)
@@ -617,6 +628,7 @@ int main() {
     }
 
     amr::perf::on = run_profile;
+    amr::perf::exclusive_on = run.exclusive_profile;
     amr::perf::reset();
     if (run_profile) log_line("profile on");
     if (run_pmu) {
@@ -754,7 +766,7 @@ int main() {
     opt.continue_on_package_error = true;
     // The category report is opt-in on the console and in the media folder:
     // creating ux0:data/amr/memory adds the resident-byte lines to the log.
-    opt.memory_report = platform.file_exists("ux0:data/amr/memory");
+    opt.memory_report = run.memory_report || platform.file_exists("ux0:data/amr/memory");
 
     amr::ScenarioStats st;
     int rc = 0;

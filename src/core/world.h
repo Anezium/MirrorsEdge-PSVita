@@ -75,6 +75,11 @@ public:
     // not read every actor's property block. Rebuilt from actors() if the two
     // ever disagree; classes never change, so that only costs one pass.
     const std::vector<Class*>& actor_classes() const;
+    // Ordered class index, with a cursor in the original actor list. Rebuilt
+    // lazily after membership changes; live flags/properties remain uncached.
+    // Keeping the full-list cursor preserves erase/append semantics of natives
+    // whose foreach body mutates the world between yields.
+    Object* next_actor_of_class(const Class* base, size_t* next) const;
     Object* world_info() const { return world_info_; }
     // The cooked object graph (the checkpoint restore picks the archetype
     // component by path); the runtime otherwise only holds the reference.
@@ -82,6 +87,7 @@ public:
     double time() const { return time_; }
     int frame() const { return frame_; }
     Class* actor_class() const { return actor_class_; }
+    Class* pawn_class() const { return pawn_class_; }
     // The game engine singleton script asks for (GameInfo.GetGameEngine,
     // AliceGameInfo.getAliceGameEngine). Built lazily from AliceGameEngine's
     // CDO; it is not an actor and receives no BeginPlay.
@@ -142,6 +148,7 @@ private:
     Object* game_engine_ = nullptr;
     LocalPlayer* local_player_ = nullptr;
     std::vector<Object*> actors_;
+    mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step
     // Property lookups by literal name: the map is keyed by the caller's
     // pointer and re-checks the text, like NameTable's literal memo, so every

@@ -219,6 +219,8 @@ private:
         uint32_t start = 0, count = 0;
     };
 
+    bool build_geometry(Linker& lk, const std::vector<std::string>& levels,
+                        std::string* error, bool finish_bvh);
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);

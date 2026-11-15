@@ -857,6 +857,7 @@ Vec3 Streaming::view_location() const {
 }
 
 void Streaming::apply_volume_coverage() {
+    perf::ExclusiveZone volumes(perf::kStreamVolumes);
     const Vec3 view = view_location();
     state_.clear_volume_requests();
     for (const Volume& v : volumes_) {
@@ -990,13 +991,19 @@ void Streaming::write_flags(size_t index) {
     auto it = objects_.find(l.name);
     if (it == objects_.end() || !it->second.streaming) return;
     Object* o = it->second.streaming;
-    set_bool(o, "bShouldBeLoaded", state_.wants_loaded(l.name));
-    set_bool(o, "bShouldBeVisible", state_.wants_visible(l.name));
-    set_bool(o, "bIsVisible", l.visible);
-    set_bool(o, "bHasLoadRequestPending", l.pending);
-    set_bool(o, "bHasUnloadRequestPending", false);
-    set_bool(o, "bIsRequestingUnloadAndRemoval", false);
-    set_object(o, "LoadedLevel", it->second.level);
+    // Already bound by initialize(): avoid seven name/property lookups per
+    // descriptor per tick. The values remain live and are always rewritten.
+    auto flag = [&](Property* p, bool value) {
+        if (o->props && p && p->pk == PropKind::Bool) bool_set(p, o->props + p->offset, value);
+    };
+    flag(refs_.should_load, l.kismet_load || l.volume_load);
+    flag(refs_.should_visible, l.kismet_visible || l.volume_visible);
+    flag(refs_.is_visible, l.visible);
+    flag(refs_.load_pending, l.pending);
+    flag(refs_.unload_pending, false);
+    flag(refs_.requested_unload, false);
+    if (o->props && refs_.loaded_level && refs_.loaded_level->pk == PropKind::Object)
+        std::memcpy(o->props + refs_.loaded_level->offset, &it->second.level, sizeof(Object*));
 }
 
 void Streaming::apply_visibility(size_t index, bool visible) {

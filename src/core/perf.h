@@ -8,6 +8,10 @@
 #pragma once
 
 #include <cstdint>
+#include <chrono>
+#ifdef __vita__
+#include <psp2/kernel/processmgr.h>
+#endif
 #include <ctime>
 #include <string>
 #include <unordered_map>
@@ -18,6 +22,17 @@ namespace perf {
 
 // Kept in one list so the report and the reset walk the same order.
 #define AMR_PERF_CATEGORIES(X)     \
+    X(ActorIteration, "actor iteration") \
+    X(VmDispatch, "vm dispatch") \
+    X(AudioMix, "audio mix") \
+    X(StreamVolumes, "stream volumes") \
+    X(NativeCore, "native Core") \
+    X(NativeEngine, "native Engine") \
+    X(NativeGame, "native game") \
+    X(NativeAnim, "native animation") \
+    X(NativeAudio, "native audio") \
+    X(NativeKismet, "native sequence") \
+    X(NativeCamera, "native camera") \
     X(Tick, "world tick")          \
     X(Streaming, "streaming")      \
     X(Io, "package read")          \
@@ -80,6 +95,61 @@ struct Row {
     uint64_t us = 0;
 };
 
+inline const char* name(Category c);
+
+// Exclusive wall-clock accounting, confined to the authoritative game thread.
+// Every child scope pauses its parent, including re-entrant VM/native scopes.
+// Enabled only for ticks; startup and diagnostic logging are excluded.
+inline bool exclusive_on = false;
+struct ExclusiveRow { uint64_t calls = 0, ns = 0; };
+inline ExclusiveRow exclusive_rows[kCategoryCount];
+inline uint64_t exclusive_reads = 0;
+inline uint64_t exclusive_now() {
+    ++exclusive_reads;
+#ifdef __vita__
+    return sceKernelGetProcessTimeWide() * 1000ull;
+#else
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
+}
+struct ExclusiveZone;
+inline ExclusiveZone* exclusive_top = nullptr;
+struct ExclusiveZone {
+    Category c;
+    ExclusiveZone* parent = nullptr;
+    uint64_t start = 0, child = 0;
+    bool active;
+    explicit ExclusiveZone(Category cat) : c(cat), active(exclusive_on) {
+        if (active) { parent = exclusive_top; exclusive_top = this; start = exclusive_now(); }
+    }
+    ~ExclusiveZone() {
+        if (!active) return;
+        const uint64_t elapsed = exclusive_now() - start;
+        auto& row = exclusive_rows[c];
+        ++row.calls; row.ns += elapsed - child;
+        exclusive_top = parent;
+        if (parent) parent->child += elapsed;
+    }
+    ExclusiveZone(const ExclusiveZone&) = delete;
+    ExclusiveZone& operator=(const ExclusiveZone&) = delete;
+};
+inline void reset_exclusive() {
+    for (auto& r : exclusive_rows) r = {};
+    exclusive_reads = 0;
+}
+template<class Log> inline void report_exclusive(Log log, int ticks) {
+    log("exclusive wall: category total-ms ms/tick calls ns/call (children excluded)");
+    for (int c = 0; c < kCategoryCount; ++c) {
+        const auto& r = exclusive_rows[c];
+        if (r.calls) log("exclusive %-18s %.6f %.6f %llu %.1f", name(Category(c)),
+            double(r.ns)/1e6, ticks > 0 ? double(r.ns)/1e6/ticks : 0.0,
+            static_cast<unsigned long long>(r.calls), double(r.ns)/r.calls);
+    }
+    log("exclusive clock reads %llu; instrumentation included; single game thread",
+        static_cast<unsigned long long>(exclusive_reads));
+}
+
 inline bool on = false;
 inline Row rows[kCategoryCount];
 inline uint64_t alloc_calls = 0;
@@ -112,8 +182,9 @@ inline void add_us(Category c, uint64_t us) {
 // Times its scope when profiling is on; free otherwise.
 struct Zone {
     Category c;
+    ExclusiveZone exclusive;
     uint64_t t0;
-    explicit Zone(Category cat) : c(cat), t0(on ? now_us() : 0) {}
+    explicit Zone(Category cat) : c(cat), exclusive(cat), t0(on ? now_us() : 0) {}
     ~Zone() {
         if (on) add_us(c, now_us() - t0);
     }

@@ -106,7 +106,7 @@ class Arm:
     # -- run.cfg ---------------------------------------------------------
     @property
     def paced(self) -> bool:
-        return self.spec.get("autopilot") == "paced"
+        return self.kind == "headless" or self.spec.get("autopilot") == "paced"
 
     @property
     def keys(self) -> List[List[str]]:
@@ -135,6 +135,11 @@ def config_text(arm: Arm, defaults: str) -> str:
     keys carry the recommended setting and `pad_record` writes the transcript.
     """
     keys = "".join("%s %s\n" % (k, v) for k, v in arm.keys)
+    if arm.kind == "headless":
+        levels = "".join("level %s\n" % level for level in arm["levels"])
+        return ("mode headless\nstart playerstart\ninput none\ndt 1/30\nevery 0\n"
+                "ticks %d\nprofile 0\nbitdump 0\nmemory 1\nexclusive_profile %d\n" %
+                (arm.ticks, int(arm.get("exclusive_profile", 0)))) + levels + keys
     if arm.paced:
         return defaults + keys
     text = ("mode game\nautopilot %s\nstart checkpoint\nticks %d\nevery 30\nprofile %s\n"
@@ -286,6 +291,9 @@ class Session:
                 raise SessionError("a pack file does not match its manifest record: %s"
                                    % e["path"])
         by_path = {e["path"]: e for e in pack_entries}
+        if self.data.get("headless"):
+            from headless import verify_session
+            return verify_session(self, pack_entries)
         # The scene the arms draw.
         scene = next((e for e in pack_entries if e["role"] == "scene.vsc"), None)
         if scene is None:
