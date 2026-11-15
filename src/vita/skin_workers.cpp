@@ -6,6 +6,8 @@
 #ifdef __vita__
 #include <psp2/kernel/threadmgr.h>
 #else
+#include <chrono>
+#include <cstdlib>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
@@ -99,6 +101,9 @@ struct SkinWorkers::Impl {
     };
     Worker workers[2];
     unsigned lanes = 1;
+#ifndef __vita__
+    unsigned stress_seed = 0, dispatch = 0;
+#endif
     const SkelMesh* mesh = nullptr;
     const SkelMesh* bind_mesh = nullptr;
     std::vector<BoneXform> bind;
@@ -129,6 +134,10 @@ struct SkinWorkers::Impl {
     std::vector<float> npc_normal_rot[3];
 
     explicit Impl(unsigned requested) {
+#ifndef __vita__
+        if (const char* seed = std::getenv("AMR_PIPELINE_STRESS_SEED"))
+            stress_seed = unsigned(std::strtoul(seed, nullptr, 10));
+#endif
         requested = std::max(1u, std::min(3u, requested));
         for (unsigned i = 0; i + 1 < requested; ++i) {
             Worker& w = workers[i]; w.pool = this; w.index = i + 1;
@@ -220,6 +229,13 @@ struct SkinWorkers::Impl {
                                   mesh.vertices.size(), normals);
     }
     void run_lane(unsigned lane) {
+#ifndef __vita__
+        if (stress_seed) {
+            uint32_t x = stress_seed ^ (dispatch * 747796405u) ^ (lane * 2891336453u);
+            x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+            std::this_thread::sleep_for(std::chrono::microseconds(x % 1500));
+        }
+#endif
         for (const Item& item : lane_items[lane]) {
             if (item.row) npc_row(lane, item.job);
             else alice_range(item.begin, item.end);
@@ -247,6 +263,9 @@ struct SkinWorkers::Impl {
     // be reused (one barrier for the whole frame).
     void run() {
         if (items.empty()) return;
+#ifndef __vita__
+        ++dispatch;
+#endif
         bool woken[2] = {false, false};
         for (unsigned i = 0; i + 1 < lanes; ++i) {
             if (lane_items[i + 1].empty()) continue;

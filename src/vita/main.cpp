@@ -41,6 +41,7 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 #include <psp2/io/stat.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
+#include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 #include <psp2/perf.h>
 
@@ -56,8 +57,12 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 // The profile counts every heap allocation by replacing the global operators:
 // newlib's malloc is the allocator the run uses, so these catch std::string,
 // vector growth, map nodes and the explicit new/delete in the core.
+// With the pipeline, the existing non-atomic allocation profile counts only
+// the game owner. Render/skin allocations cannot race its tick snapshots.
+bool pipeline_alloc_guard = false;
+SceUID profile_game_thread = -1;
 void* operator new(std::size_t n) {
-    if (amr::perf::on) {
+    if ((!pipeline_alloc_guard || sceKernelGetThreadId() == profile_game_thread) && amr::perf::on) {
         ++amr::perf::alloc_calls;
         amr::perf::alloc_bytes += n;
     }
@@ -101,6 +106,8 @@ const char* const kDefaultPackages[] = {
 const char* const kDefaultLevels[] = {"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
 
 std::FILE* g_log = nullptr;
+SceKernelLwMutexWork pipeline_log_mutex{};
+bool pipeline_log_lock_ready = false;
 
 void log_line(const char* fmt, ...) {
     if (!g_log) return;
@@ -112,13 +119,17 @@ void log_line(const char* fmt, ...) {
     if (n < 0) return;
     size_t len = size_t(n);
     if (len >= sizeof buf) len = sizeof buf - 1;  // truncated by vsnprintf
+    if (pipeline_log_lock_ready) sceKernelLockLwMutex(&pipeline_log_mutex, 1, nullptr);
     std::fwrite(buf, 1, len, g_log);
     std::fputc('\n', g_log);
     std::fflush(g_log);
+
     // Mirror to stdout: Vita3K copies TTY output into its own log as it happens.
+
     std::fwrite(buf, 1, len, stdout);
     std::fputc('\n', stdout);
     std::fflush(stdout);
+    if (pipeline_log_lock_ready) sceKernelUnlockLwMutex(&pipeline_log_mutex, 1);
 }
 
 // sceKernelGetFreeMemorySize reports the kernel memblock counters, which is
@@ -215,6 +226,18 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (!bisect->presentation.set(key, v))
                 log_line("run config invalid %s %s; retaining current value", key.c_str(), v.c_str());
+            continue;
+        }
+        if (key == "pipeline") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v == "0" || v == "1") bisect->pipeline = v == "1";
+            else log_line("run config invalid pipeline %s; retaining default", v.c_str());
+            continue;
+        }
+        if (key == "skin_lanes") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v == "1" || v == "2" || v == "3") bisect->skin_lanes = v[0] - '0';
+            else log_line("run config invalid skin_lanes %s; retaining default", v.c_str());
             continue;
         }
         if (key == "vsync" || key == "display_buffers") {
@@ -622,6 +645,15 @@ int main() {
         }
     }
 
+    pipeline_alloc_guard = run_bisect.pipeline && run_mode == "game";
+    profile_game_thread = pipeline_alloc_guard ? sceKernelGetThreadId() : -1;
+    if (pipeline_alloc_guard) {
+        if (sceKernelCreateLwMutex(&pipeline_log_mutex, "amr_pipe_log", 0, 0, nullptr) < 0) {
+            log_line("pipeline: log mutex unavailable");
+            std::fclose(g_log); g_log = nullptr; return 1;
+        }
+        pipeline_log_lock_ready = true;
+    }
     amr::perf::on = run_profile;
     amr::perf::reset();
     if (run_profile) log_line("profile on");
@@ -711,6 +743,9 @@ int main() {
             log_line("autoexit file present, exiting without START");
         std::fclose(g_log);
         g_log = nullptr;
+        if (pipeline_log_lock_ready) {
+            sceKernelDeleteLwMutex(&pipeline_log_mutex); pipeline_log_lock_ready = false;
+        }
         sceKernelExitProcess(game_rc == 0 ? 0 : 1);
     }
 

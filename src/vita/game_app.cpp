@@ -25,6 +25,8 @@
 #include "vita/npc_cull.h"
 #include "vita/npc_file.h"
 #include "vita/skin_workers.h"
+#include "vita/frame_pipeline.h"
+#include <stdexcept>
 #include "vita/camera.h"
 #include "vita/scene_file.h"
 
@@ -139,6 +141,7 @@ struct NpcState {
 };
 
 struct AliceState {
+    explicit AliceState(unsigned lanes) : skin_workers(lanes) {}
     AliceMesh mesh;        // the .van/fallback file (same cooked body)
     AliceMesh render_body; // the uploaded body: the tree mesh when it runs
     AliceAnim idle;
@@ -161,6 +164,7 @@ struct AliceState {
     SkinWorkers skin_workers;
     std::vector<BoneXform> body_pose;
     std::vector<OutfitState> outfits;
+    SkelMesh render_skel; // immutable copy: outlives scenario/AnimTree teardown
     bool skinned = false;   // this frame's dispatch already covered Alice
     int switches = 0;
 };
@@ -193,6 +197,15 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
              unsigned(scene.textures.size()), double(now_us() - load_start) / 1000.0);
 
     Renderer renderer;
+    FramePipeline render_owner(options.pipeline);
+    // Also shut down on early returns/exceptions, on the context owner.
+    struct OwnerCleanup {
+        FramePipeline& owner;
+        Renderer& renderer;
+        ~OwnerCleanup() {
+            try { owner.call([&] { renderer.shutdown(); }); } catch (...) {}
+        }
+    } renderer_cleanup{render_owner, renderer};
     renderer.set_render_scale(options.render_scale);
     renderer.set_presentation(options.vsync, options.display_buffers);
     renderer.set_present_options(options.presentation);
@@ -213,13 +226,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     if (!options.alice_draw) log_line(log, "render bisect alice_draw 0 (body/outfit skin retained)");
     if (!options.skin_normals) log_line(log, "render bisect skin_normals 0 (normal writes disabled)");
     if (options.wait_before_skin) log_line(log, "render bisect wait_before_skin 1 (single-buffer ownership)");
-    if (!renderer.init(960, 544, log)) {
+    if (!render_owner.call([&] { return renderer.init(960, 544, log); })) {
         log_line(log, "game: renderer init failed: %s", renderer.error());
         return 1;
     }
-    if (!renderer.upload_scene(scene, options.texture_dir, log)) {
+    if (!render_owner.call([&] { return renderer.upload_scene(scene, options.texture_dir, log); })) {
         log_line(log, "game: scene upload failed: %s", renderer.error());
-        renderer.shutdown();
+        render_owner.call([&] { renderer.shutdown(); });
         return 1;
     }
 
@@ -227,7 +240,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // .van fallback; the live AnimTree supplies the pose when the world has it.
     // The costume is chosen from the live archetype at the first tick, so the
     // load waits for the world (see the `begin` hook).
-    AliceState alice;
+    const unsigned skin_lanes = options.skin_lanes > 0 ? unsigned(options.skin_lanes)
+        : options.pipeline ? 2u : unsigned(AMR_SKIN_WORKERS);
+    AliceState alice(skin_lanes);
     NpcState npcs;
     log_line(log, "game skin: %u participants (main included), synchronous",
              alice.skin_workers.participants());
@@ -282,7 +297,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             outfit_meshes.push_back(alice.outfits.back().mesh);
         }
         if (!outfit_meshes.empty()) {
-            if (!renderer.upload_character_parts(outfit_meshes, texdir, log)) {
+            if (!render_owner.call([&] { return renderer.upload_character_parts(outfit_meshes, texdir, log); })) {
                 log_line(log, "game: outfit upload failed: %s", renderer.error());
             } else {
                 size_t verts = 0, tris = 0;
@@ -370,8 +385,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             log_line(log, "game npc: no mesh loaded");
             return;
         }
-        if (!renderer.upload_npc_meshes(npcs.meshes, instance_mesh,
-                                        options.npc_dir + "/textures", log)) {
+        if (!render_owner.call([&] { return renderer.upload_npc_meshes(npcs.meshes, instance_mesh,
+                                        options.npc_dir + "/textures", log); })) {
             log_line(log, "game npc: upload failed: %s", renderer.error());
             npcs.meshes.clear();
             npcs.instances.clear();
@@ -430,6 +445,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     };
 
     std::vector<double> tick_ms, skin_ms, submit_ms, wait_ms, frame_ms;
+    std::vector<double> pipeline_snapshot_ms, pipeline_join_ms, pipeline_cycle_ms;
+    unsigned long long pipeline_begin_us = 0;
     // Per-frame skin work, for the exit line: what the dispatch had to cover and
     // how evenly the lanes split it (no clock reads inside the dispatch).
     double skin_body_vertices = 0, skin_row_vertices = 0;
@@ -495,7 +512,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         &std::fclose);
     if (options.pad_record && !options.autopilot && !pad_record) {
         log_line(log, "game: could not open requested pad transcript");
-        renderer.shutdown();
+        render_owner.call([&] { renderer.shutdown(); });
         return 1;
     }
     unsigned long long replay_epoch_us = 0;
@@ -521,8 +538,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             AliceMesh tree_mesh;
             std::string err;
             if (alice_mesh_from_skel(*frame.linker, *alice.tree->mesh(), &tree_mesh, &err) &&
-                renderer.upload_character(tree_mesh, alice.texture_dir, log)) {
+                render_owner.call([&] { return renderer.upload_character(tree_mesh, alice.texture_dir, log); })) {
                 alice.render_body = std::move(tree_mesh);
+                if (options.pipeline) {
+                    // Only the immutable skin inputs; no VM material pointers.
+                    alice.render_skel.bones = alice.tree->mesh()->bones;
+                    alice.render_skel.vertices = alice.tree->mesh()->vertices;
+                }
                 alice.tree_body = true;
                 alice.active = "animtree";
             } else {
@@ -530,7 +552,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             }
         }
         if (!alice.tree_body) {
-            if (!renderer.upload_character(alice.mesh, alice.texture_dir, log)) {
+            if (!render_owner.call([&] { return renderer.upload_character(alice.mesh, alice.texture_dir, log); })) {
                 log_line(log, "game: character upload failed: %s", renderer.error());
                 return;
             }
@@ -558,7 +580,19 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         alice.tree_checked = true;
     };
 
+    // Wall cycle, comparable across pipeline 0/1: begin-to-begin interval minus
+    // the pacing sleep taken inside that interval (REVIEW-DA-FABLE finding 2).
+    std::vector<double> wall_ms;
+    wall_ms.reserve(4096);
+    unsigned long long wall_last_begin_us = 0, wall_last_sleep_us = 0;
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
+        {
+            const unsigned long long t = now_us();
+            if (wall_last_begin_us)
+                wall_ms.push_back(double(t - wall_last_begin_us - wall_last_sleep_us) / 1000.0);
+            wall_last_begin_us = t;
+            wall_last_sleep_us = 0;
+        }
         if (frame.frame >= frame_cap) return false;
         if (!alice_load_attempted) {
             alice_load_attempted = true;
@@ -590,8 +624,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             const auto target = replay_epoch_us + static_cast<unsigned long long>(
                 double(frame.frame) * double(options.scenario.dt) * 1.0e6);
             const auto before = now_us();
-            if (target > before)
+            if (target > before) {
                 sceKernelDelayThread(static_cast<unsigned int>(target - before));
+                wall_last_sleep_us = now_us() - before;
+            }
         }
         const unsigned long long now = now_us();
         if (options.autopilot) {
@@ -628,10 +664,55 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         }
         simulation_dt = *dt;
         last_frame_us = now;
+        if (options.pipeline) {
+            pipeline_begin_us = now_us();
+            if (frame.frame < 4 || frame.frame % 300 == 0)
+                log_line(log, "pipeline tick begin f%d render busy %d (lead at most 1)",
+                    frame.frame, int(render_owner.busy()));
+        }
         return true;
     };
 
+    struct RenderSnapshot {
+        Camera camera;
+        std::vector<SceneBindingState> bindings;
+        std::vector<BoneXform> body_pose, fallback_pose;
+        std::vector<NpcSkinJob> jobs;
+        std::vector<size_t> rows;
+        std::vector<uint8_t> visible;
+        Mat4 body_world;
+        int frame = 0, culled = 0;
+        bool body = false, tree = false, fallback = false, ready = false;
+        float speed = 0;
+        double tick = 0;
+        const char* pose = "none";
+    } snapshots[2];
+    auto pipeline_windows = [&] {
+        const size_t n = skin_ms.size();
+        if (!options.pipeline || !n || n % 300) return;
+        const auto t = percentiles(tick_ms, n-300, n);
+        const auto s = percentiles(skin_ms, n-300, n);
+        const auto sub = percentiles(submit_ms, n-300, n);
+        const auto w = percentiles(wait_ms, n-300, n);
+        const auto f = percentiles(frame_ms, n-300, n);
+        const auto snapshot = percentiles(pipeline_snapshot_ms, n-300, n);
+        const auto join = percentiles(pipeline_join_ms, n-300, n);
+        const auto cycle = percentiles(pipeline_cycle_ms, n-300, n);
+        log_line(log, "pipeline frames %u..%u: tick %.2f/%.2f/%.2f skin %.2f/%.2f/%.2f "
+            "submit %.2f/%.2f/%.2f wait %.2f/%.2f/%.2f CPU-work-max %.2f/%.2f/%.2f "
+            "(min/median/p99; max(tick,render), excludes pacing and snapshot)", unsigned(n-299), unsigned(n),
+            t.min,t.median,t.p99,s.min,s.median,s.p99,sub.min,sub.median,sub.p99,
+            w.min,w.median,w.p99,f.min,f.median,f.p99);
+        log_line(log, "pipeline game frames %u..%u snapshot %.3f/%.3f/%.3f join %.3f/%.3f/%.3f "
+            "cycle %.3f/%.3f/%.3f ms (min/median/p99; tick+join+snapshot, excludes pacing)",
+            unsigned(n-299),unsigned(n),snapshot.min,snapshot.median,snapshot.p99,
+            join.min,join.median,join.p99,cycle.min,cycle.median,cycle.p99);
+    };
     auto end = [&](const ScenarioFrame& frame, double tick_ms_value) -> bool {
+        const auto join_start = options.pipeline ? now_us() : 0;
+        render_owner.wait(); // tick N already overlapped render N-1; bound lead to one
+        if (options.pipeline) pipeline_join_ms.push_back(double(now_us()-join_start)/1000.);
+        pipeline_windows();
         World& world = *frame.world;
         Object* pawn = frame.game ? frame.game->pawn : nullptr;
         const unsigned long long frame_start = now_us();
@@ -748,6 +829,153 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     audio->set_listener(Vec3{camera.x, camera.y, camera.z}, camera.yaw, camera.pitch);
             }
 
+        }
+
+        if (options.pipeline) {
+            RenderSnapshot& snap = snapshots[unsigned(frame.frame) & 1];
+            snap.body_pose.clear(); snap.fallback_pose.clear(); snap.jobs.clear(); snap.rows.clear();
+            snap.body = snap.tree = snap.fallback = false; snap.culled = 0;
+            snap.frame = frame.frame; snap.tick = tick_ms_value;
+            snap.camera = camera; snap.ready = camera_ready;
+            const Streaming* stream = streaming_instance();
+            const StreamingState* streaming = stream ? &stream->state() : nullptr;
+            snap.bindings = renderer.capture_scene(world, streaming);
+            const Vec3 vel = pawn ? world.get_vec(pawn, "Velocity") : Vec3{0,0,0};
+            snap.speed = std::sqrt(vel.x*vel.x + vel.y*vel.y + vel.z*vel.z);
+            const Frustum frustum = frustum_from_camera(camera, 960.f/544.f);
+            snap.visible.assign(npcs.instances.size(), 0);
+            for (size_t i = 0; i < npcs.instances.size(); ++i) {
+                const auto& inst = npcs.instances[i];
+                if (!inst.actor || inst.mesh < 0 ||
+                    (streaming && !inst.level.empty() && !streaming->is_visible(inst.level)) ||
+                    world.get_bool(inst.actor, "bHidden") || world.get_bool(inst.actor, "bHiddenGame")) continue;
+                const auto& mesh = npcs.meshes[size_t(inst.mesh)];
+                if (!renderer.npc_vertices(i) || renderer.npc_vertex_capacity(i) < mesh.vertices.size()) continue;
+                float scale = world.get_float(inst.actor, "DrawScale");
+                if (!(scale > 0)) scale = 1;
+                const Mat4 matrix = alice_actor_matrix_scaled(world.get_vec(inst.actor, "Location"),
+                    world.get_rot(inst.actor, "Rotation").yaw, scale);
+                const auto sphere = npc_world_sphere(npcs.bounds[size_t(inst.mesh)], matrix);
+                if (camera_ready && !sphere_in_frustum(frustum, sphere.center, sphere.radius)) {
+                    ++snap.culled; continue;
+                }
+                NpcSkinJob job; job.mesh = &mesh; job.world = matrix;
+                job.bind = &npcs.bind_pose; job.write_normals = options.skin_normals;
+                if (inst.anim >= 0 && size_t(inst.anim) < npcs.anims.size()) {
+                    job.clip = &npcs.anims[size_t(inst.anim)];
+                    job.time = float(world.time()) * inst.rate;
+                    if (job.clip->duration > 1e-4f) job.time += inst.phase * job.clip->duration;
+                }
+                snap.jobs.push_back(job); snap.rows.push_back(i); snap.visible[i] = 1;
+            }
+            snap.body = pawn && alice.have_mesh && alice.body_uploaded && renderer.character_vertices();
+            if (snap.body) {
+                const Vec3 loc = world.get_vec(pawn, "Location");
+                snap.body_world = alice_actor_matrix(Vec3{loc.x,loc.y,loc.z-kDefaultCollisionHalfHeight},
+                    world.get_rot(pawn, "Rotation").yaw);
+                if (alice.tree_body && alice.tree && alice.tree->render_bones(&snap.body_pose, true)) {
+                    snap.tree = true; alice.active = "animtree"; ++out->pose_animtree_frames;
+                } else {
+                    if (alice.tree_body)
+                        log_line(log, "game alice: AnimTree pose failed at frame %d; "
+                                      "using the .van fallback", frame.frame);
+                    alice.tree_body = false; alice.active = "van";
+                    const bool running = snap.speed > 20.f;
+                    if (running != alice.running) { alice.running = running; alice.time = 0; ++alice.switches; }
+                    const AliceAnim* anim = running && alice.have_run ? &alice.run :
+                        !running && alice.have_idle ? &alice.idle : alice.have_run ? &alice.run :
+                        alice.have_idle ? &alice.idle : nullptr;
+                    if (anim) {
+                        alice.time += simulation_dt * std::min(2.f,std::max(.5f,snap.speed/340.f));
+                        alice_pose(alice.mesh, *anim, alice.time, true, true, &snap.fallback_pose);
+                        snap.fallback = true; ++out->pose_van_frames;
+                    }
+                    if (!alice.tree || !alice.tree->component_bones(&snap.body_pose)) snap.body_pose.clear();
+                }
+            }
+            snap.pose = alice.active;
+            pipeline_snapshot_ms.push_back(double(now_us()-frame_start)/1000.);
+            // No World/Object/VM/Streaming/AnimTree reads below this handoff.
+            render_owner.submit([&, snapshot = &snap] {
+                auto& s = *snapshot;
+                const auto render_start = now_us();
+                if (!renderer.prepare_skin_slot(unsigned(s.frame) & 1))
+                    throw std::runtime_error("pipeline skin ring allocation failed");
+                double wait = double(now_us()-render_start)/1000.;
+                const auto skin_start = now_us();
+                for (size_t i=0; i<s.jobs.size(); ++i) s.jobs[i].dst = renderer.npc_vertices(s.rows[i]);
+                bool dispatched = false;
+                if (s.body) {
+                    auto dst = renderer.character_vertices();
+                    const size_t count = std::min(alice.render_body.vertices.size(), renderer.character_vertex_capacity());
+                    if (s.fallback) {
+                        // The .van mesh can be smaller than the tree body that sized `count`.
+                        const size_t van_count = std::min(count, alice.mesh.vertices.size());
+                        alice_skin_palette(alice.mesh, s.fallback_pose, s.body_world, &alice.palette);
+                        std::vector<float> normals;
+                        if (options.skin_normals) alice_normal_palette(alice.palette, &normals);
+                        alice_skin_vertices_range(alice.mesh, alice.palette, normals, dst, 0, van_count, options.skin_normals);
+                    }
+                    for (size_t part=0; part<alice.outfits.size(); ++part) {
+                        alice.outfits[part].dst = renderer.character_part_vertices(part);
+                        alice.outfits[part].dst_capacity = renderer.character_part_capacity(part);
+                    }
+                    // Each slot receives fresh normals: alternating frame parity
+                    // would otherwise leave one slot permanently stale.
+                    alice.skin_workers.draw(s.tree ? &alice.render_skel : nullptr, s.body_pose,
+                        alice.render_body, s.body_world, dst, count, &alice.outfits,
+                        options.skin_normals, &s.jobs);
+                    dispatched = true;
+                }
+                if (!dispatched && !s.jobs.empty()) alice.skin_workers.skin_npcs(s.jobs);
+                renderer.set_npc_visible(s.visible);
+                const int skinned = int(s.jobs.size());
+                if (!npcs.instances.empty()) {
+                    if (skinned) ++out->npc_draw_frames;
+                    ++npcs.stat_frames; npcs.stat_skinned += skinned; npcs.stat_culled += s.culled;
+                    npcs.stat_skinned_min = std::min(npcs.stat_skinned_min, skinned);
+                    npcs.stat_skinned_max = std::max(npcs.stat_skinned_max, skinned);
+                    npcs.stat_culled_max = std::max(npcs.stat_culled_max, s.culled);
+                    if (skinned<16) ++npcs.hist_skinned[skinned];
+                    if (s.culled<16) ++npcs.hist_culled[s.culled];
+                }
+                for (const auto& job : s.jobs) {
+                    skin_row_vertices += double(job.mesh->vertices.size());
+                    if (job.write_normals) ++npcs.normal_frames;
+                }
+                if (s.body) {
+                    skin_body_vertices += double(renderer.character_vertex_capacity());
+                    for (const auto& part : alice.outfits) if (part.ok) skin_body_vertices += double(part.count());
+                }
+                size_t lo = alice.skin_workers.lane_load(0), hi = lo;
+                for (unsigned lane=1; lane<alice.skin_workers.participants(); ++lane) {
+                    lo = std::min(lo,alice.skin_workers.lane_load(lane));
+                    hi = std::max(hi,alice.skin_workers.lane_load(lane));
+                }
+                skin_imbalance += double(hi-lo); skin_imbalance_max = std::max(skin_imbalance_max,double(hi-lo));
+                ++skin_frames;
+                const double skin = double(now_us()-skin_start)/1000.;
+                const auto wait_start = now_us();
+                renderer.wait_previous_frame(); // retire N-1 before rewriting single UI/scene streams
+                collect_timing();
+                wait += double(now_us()-wait_start)/1000.;
+                const auto submit_start = now_us();
+                if (s.ready) {
+                    char overlay[256];
+                    std::snprintf(overlay,sizeof overlay,
+                        "F%d PIPE1 LAG1 SLOT%d\nTICK %.1f SKIN %.1f SUBMIT %.1f WAIT %.1f\n"
+                        "POS %.0f %.0f %.0f SPEED %.0f\nPOSE %s DRAWS %d", s.frame,s.frame&1,
+                        s.tick,skin,submit_ms.empty()?0.:submit_ms.back(),wait,
+                        s.camera.x,s.camera.y,s.camera.z,double(s.speed),s.pose,renderer.stats().draws);
+                    renderer.apply_scene_snapshot(s.bindings);
+                    renderer.draw_frame(s.camera,overlay);
+                }
+                const double submit = double(now_us()-submit_start)/1000.;
+                skin_ms.push_back(skin); wait_ms.push_back(wait); submit_ms.push_back(submit);
+                frame_ms.push_back(std::max(s.tick, double(now_us()-render_start)/1000.));
+            });
+            pipeline_cycle_ms.push_back(double(now_us()-pipeline_begin_us)/1000.);
+            return true;
         }
 
         // Pose: the live AnimTree first, the .van fallback otherwise. Both
@@ -1025,12 +1253,18 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
              double(opt.dt), options.pace_autopilot ? "paced" : options.autopilot ? "yes" : "no", options.scene_path.c_str(),
              alice.have_mesh ? "yes" : "no");
 
+    if (options.pipeline) log_line(log, "pipeline 1: render owner thread, snapshots 2, skin slots 2, latency 1 frame; "
+        "normals every frame; CPU-work-max excludes snapshot/pacing; compare wall throughput too");
     const unsigned long long run_start = now_us();
     ScenarioStats scenario_stats;
-    int rc = run_scenario(host, opt, &scenario_stats);
+    int rc = 1;
+    try { rc = run_scenario(host, opt, &scenario_stats); }
+    catch (...) { render_owner.wait(); throw; }
+    render_owner.wait();
+    pipeline_windows();
     const double seconds = double(now_us() - run_start) / 1.0e6;
-    renderer.wait_previous_frame();
-    collect_timing(); // drain final frame once; no stale/first-frame zero sample
+    render_owner.call([&] { renderer.wait_previous_frame(); collect_timing(); });
+    // drain final frame once; no stale/first-frame zero sample
     if (!fragment_done.empty()) timing_log("summary", 0, fragment_done.size());
 
     const Percentiles t = percentiles(tick_ms, 0, tick_ms.size());
@@ -1038,6 +1272,14 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     const Percentiles sub = percentiles(submit_ms, 0, submit_ms.size());
     const Percentiles w = percentiles(wait_ms, 0, wait_ms.size());
     const Percentiles f = percentiles(frame_ms, 0, frame_ms.size());
+    {
+        const size_t n = wall_ms.size(), from = n > 300 ? 300 : 0;
+        const Percentiles wc = percentiles(wall_ms, from, n);
+        log_line(log, "game wall cycle frames %u..%u: %.2f/%.2f/%.2f/%.2f ms "
+                      "(min/median/p99/max; begin-to-begin minus pacing sleep; pipeline %d)",
+                 unsigned(from + 1), unsigned(n), wc.min, wc.median, wc.p99, wc.max,
+                 int(options.pipeline));
+    }
     log_line(log, "game frames %d in %.2f s (%.1f fps from the median frame); tick ms "
                   "%.2f/%.2f/%.2f "
                   "skin %.2f/%.2f/%.2f submit %.2f/%.2f/%.2f gpu wait %.2f/%.2f/%.2f "
@@ -1046,7 +1288,25 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
              f.median > 0.0 ? 1000.0 / f.median : 0.0, t.min,
              t.median, t.p99, s.min, s.median, s.p99, sub.min, sub.median, sub.p99, w.min,
              w.median, w.p99, f.min, f.median, f.p99);
-    log_line(log, "game alice: pose frames animtree %d, van %d, clip switches %d; "
+    if (options.pipeline) log_line(log, "pipeline throughput %d frames %.3f s (startup/pacing included); "
+        "frame summary is CPU-work-max, not serial elapsed time", scenario_stats.ticks_done, seconds);
+    if (options.pipeline) {
+        size_t snapshot_bytes = sizeof snapshots;
+        for (const auto& snap : snapshots) {
+            snapshot_bytes += snap.bindings.capacity()*sizeof(SceneBindingState) +
+                (snap.body_pose.capacity()+snap.fallback_pose.capacity())*sizeof(BoneXform) +
+                snap.jobs.capacity()*sizeof(NpcSkinJob) + snap.rows.capacity()*sizeof(size_t) + snap.visible.capacity();
+        }
+        size_t mesh_bytes = alice.render_skel.vertices.capacity()*sizeof(SkelVertex) +
+            alice.render_skel.bones.capacity()*sizeof(SkelBone);
+        for (const auto& bone : alice.render_skel.bones) mesh_bytes += bone.name.capacity()+1;
+        log_line(log, "pipeline CPU storage: snapshots %llu B, immutable skin mesh %llu B "
+            "(capacity estimate, allocator overhead excluded); render stack 262144 B; CDRAM 0",
+            static_cast<unsigned long long>(snapshot_bytes),static_cast<unsigned long long>(mesh_bytes));
+    }
+    log_line(log, options.pipeline ? "game alice: pose frames animtree %d, van %d, clip switches %d; "
+                  "camera pulls %d, pad errors %d; normals every frame (two slots)%s" :
+                  "game alice: pose frames animtree %d, van %d, clip switches %d; "
                   "camera pulls %d, pad errors %d; normal word on every other frame "
                   "(positions every frame)%s",
              out->pose_animtree_frames, out->pose_van_frames, alice.switches, camera_pulls,
@@ -1065,12 +1325,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         const int median_culled = median_of(npcs.hist_culled);
         log_line(log, "game npc skin: %d frames, skinned/frame %.2f (median %d, min %d, max %d), "
                       "culled/frame %.2f (median %d, max %d), %u rows, %u lanes; "
-                      "normal word on %d of %d row-frames (alternate frames per row, "
-                      "always on a row's first frame or after a clip switch)",
+                      "normal word on %d of %d row-frames (%s)",
                  n, double(npcs.stat_skinned) / n, median_skinned, npcs.stat_skinned_min,
                  npcs.stat_skinned_max, double(npcs.stat_culled) / n, median_culled,
                  npcs.stat_culled_max, unsigned(npcs.instances.size()),
-                 alice.skin_workers.participants(), npcs.normal_frames, npcs.stat_skinned);
+                 alice.skin_workers.participants(), npcs.normal_frames, npcs.stat_skinned,
+                 options.pipeline ? "every frame for two slots" :
+                 "alternate frames per row, always on a row's first frame or after a clip switch");
     }
     if (skin_frames) {
         const double n = double(skin_frames);
@@ -1103,7 +1364,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                  scenario_stats.pawn_location.z, scenario_stats.pawn_rotation.pitch,
                  scenario_stats.pawn_rotation.yaw, scenario_stats.pawn_rotation.roll);
 
-    renderer.shutdown();
+    render_owner.call([&] { renderer.shutdown(); });
     return rc;
 }
 

@@ -1830,6 +1830,7 @@ void Renderer::wait_previous_frame() {
     if (present_options_.sync == PresentationOptions::Sync::Queue) sceGxmDisplayQueueFinish();
     const uint64_t display_done = sceKernelGetProcessTimeWide();
     sceGxmFinish(context_);
+    finished_frames_ = frame_index_;
     const uint64_t finish_done = sceKernelGetProcessTimeWide();
     display_wait_ms_ = present_options_.sync == PresentationOptions::Sync::Queue ?
         double(display_done - start) / 1000.0 : 0;
@@ -2487,6 +2488,7 @@ void Renderer::shutdown() {
     free_block(&character_mem_);
     free_block(&character_parts_tex_mem_);
     free_block(&character_parts_mem_);
+    free_block(&skin_ring_mem_);
     free_block(&npc_tex_mem_);
     free_block(&npc_mem_);
     free_block(&texture_mem_);

@@ -5,6 +5,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <thread>
+#include "vita/frame_pipeline.h"
 #include <psp2/display.h>
 #define private public
 #include "vita/render.h"
@@ -33,6 +35,9 @@ const void* scale_stream_seen=nullptr;
 void (*present_callback)(const void*);
 SceGxmSyncObject* expected_display_sync;
 const SceGxmColorSurface* expected_display_surface;
+std::thread::id context_owner;
+unsigned finish_calls=0;
+void context_owned() { check(std::this_thread::get_id()==context_owner); }
 unsigned vcount=100, set_calls=0, wait_calls=0;
 unsigned queue_drains=0, gpu_finishes=0;
 uint64_t clock_us=0;
@@ -48,10 +53,10 @@ void* last_address;
 
 }
 extern "C" {
-void sceGxmSetVertexProgram(SceGxmContext*,const SceGxmVertexProgram* p) { vp=p; vertex_reserved=false; }
-void sceGxmSetFragmentProgram(SceGxmContext*,const SceGxmFragmentProgram* p) { fp=p; fragment_reserved=false; }
-int sceGxmReserveVertexDefaultUniformBuffer(SceGxmContext*,void** b) { *b=token<void>(1); vertex_reserved=true; return 0; }
-int sceGxmReserveFragmentDefaultUniformBuffer(SceGxmContext*,void** b) { *b=token<void>(2); fragment_reserved=true; return 0; }
+void sceGxmSetVertexProgram(SceGxmContext*,const SceGxmVertexProgram* p) { context_owned(); vp=p; vertex_reserved=false; }
+void sceGxmSetFragmentProgram(SceGxmContext*,const SceGxmFragmentProgram* p) { context_owned(); fp=p; fragment_reserved=false; }
+int sceGxmReserveVertexDefaultUniformBuffer(SceGxmContext*,void** b) { context_owned(); *b=token<void>(1); vertex_reserved=true; return 0; }
+int sceGxmReserveFragmentDefaultUniformBuffer(SceGxmContext*,void** b) { context_owned(); *b=token<void>(2); fragment_reserved=true; return 0; }
 int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsigned n,const float* data) {
     const uintptr_t id=reinterpret_cast<uintptr_t>(p);
     if(b==token<void>(1)) {
@@ -85,7 +90,7 @@ int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsig
     }
     return 0;
 }
-int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,unsigned) {
+int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,unsigned) { context_owned();
     if (fp==token<SceGxmFragmentProgram>(26)) {
         check(vertex_reserved && fragment_reserved);
         check(std::fabs(post_gamma - 1.f/3.2752f)<1.e-6f);
@@ -116,7 +121,7 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
     }
     ++draws; if(lit) ++lit_draws; else ++unlit_draws; return 0;
 }
-int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const SceGxmValidRegion*,SceGxmSyncObject* vertex,SceGxmSyncObject* fragment,const SceGxmColorSurface* color,const SceGxmDepthStencilSurface*) {
+int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const SceGxmValidRegion*,SceGxmSyncObject* vertex,SceGxmSyncObject* fragment,const SceGxmColorSurface* color,const SceGxmDepthStencilSurface*) { context_owned();
     check(!vertex);
     check(fragment == (color == expected_display_surface ? expected_display_sync : nullptr));
     if (delay_callbacks && fragment) {
@@ -127,15 +132,15 @@ int sceGxmBeginScene(SceGxmContext*,unsigned,const SceGxmRenderTarget*,const Sce
     }
     ++begins; return 0;
 }
-int sceGxmEndScene(SceGxmContext*,const SceGxmNotification*,const SceGxmNotification*) { ++ends; return 0; }
-int sceGxmMidSceneFlush(SceGxmContext*,unsigned,SceGxmSyncObject*,const SceGxmNotification*) { return 0; }
-void sceGxmSetDefaultRegionClipAndViewport(SceGxmContext*,unsigned,unsigned) {}
-void sceGxmSetCullMode(SceGxmContext*,SceGxmCullMode mode) { current_cull=mode; }
-void sceGxmSetTwoSidedEnable(SceGxmContext*,SceGxmTwoSidedMode) {}
-void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc) {}
-void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode) {}
-int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { check(unit<3); samplers[unit]=t; return 0; }
-int sceGxmSetVertexStream(SceGxmContext*,unsigned stream,const void* data) { if(stream==1)scale_stream_seen=data;return 0; }
+int sceGxmEndScene(SceGxmContext*,const SceGxmNotification*,const SceGxmNotification*) { context_owned(); ++ends; return 0; }
+int sceGxmMidSceneFlush(SceGxmContext*,unsigned,SceGxmSyncObject*,const SceGxmNotification*) { context_owned(); return 0; }
+void sceGxmSetDefaultRegionClipAndViewport(SceGxmContext*,unsigned,unsigned) { context_owned();}
+void sceGxmSetCullMode(SceGxmContext*,SceGxmCullMode mode) { context_owned(); current_cull=mode; }
+void sceGxmSetTwoSidedEnable(SceGxmContext*,SceGxmTwoSidedMode) { context_owned();}
+void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc) { context_owned();}
+void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode) { context_owned();}
+int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { context_owned(); check(unit<3); samplers[unit]=t; return 0; }
+int sceGxmSetVertexStream(SceGxmContext*,unsigned stream,const void* data) { context_owned(); if(stream==1)scale_stream_seen=data;return 0; }
 int sceGxmDisplayQueueAddEntry(SceGxmSyncObject* old,SceGxmSyncObject* next,const void* data) {
     check(old != next && next == expected_display_sync);
     if (delay_callbacks) enqueue_callback(old, next, data);
@@ -150,13 +155,18 @@ int sceDisplayWaitSetFrameBuf() { check(last_mode==SCE_DISPLAY_SETBUF_NEXTFRAME)
 int sceDisplayGetVcount() { return int(vcount); }
 uint64_t sceKernelGetProcessTimeWide() { return ++clock_us; }
 int sceGxmDisplayQueueFinish() { ++queue_drains; retirement_order.push_back('D'); drain_callbacks(); return 0; }
-void sceGxmFinish(SceGxmContext*) { ++gpu_finishes; retirement_order.push_back('G'); }
+void sceGxmFinish(SceGxmContext*) { context_owned(); ++finish_calls; ++gpu_finishes; retirement_order.push_back('G'); }
 }
 namespace amr {
 void scene_matrix_multiply(const float a[16],const float b[16],float out[16]) {
     for(int c=0;c<4;++c) for(int r=0;r<4;++r) { out[c*4+r]=0; for(int k=0;k<4;++k) out[c*4+r]+=a[k*4+r]*b[c*4+k]; }
 }
 namespace vita {
+bool Renderer::alloc_block(MemBlock* b,size_t bytes,SceKernelMemBlockType,unsigned int,const char*,LogFn) {
+    context_owned(); b->size=(bytes+4095)&~size_t(4095); b->base=std::calloc(1,b->size); return b->base;
+}
+AliceDrawVertex* Renderer::npc_vertices(size_t i) { return npc_instance_vertices_[i]; }
+size_t Renderer::npc_vertex_capacity(size_t i) const { return npc_meshes_[npc_instance_mesh_[i]].vertex_count; }
 bool GpuTiming::init() { return false; }
 void GpuTiming::begin() {}
 void GpuTiming::submitted() {}
@@ -193,7 +203,30 @@ void drain_callbacks() {
     pending_presents.clear();
 }
 }
-int main() {
+int run_trace() {
+    context_owner=std::this_thread::get_id();
+    {
+    auto& ring = *new Renderer; // inert SDK fixture intentionally retained, like the original trace
+    AliceDrawVertex body[4]{}, part[3]{}, rows[2][2]{};
+    ring.context_=token<SceGxmContext>(1); ring.character_vertex_base_=body; ring.character_vertex_count_=4;
+    Renderer::CharacterPart piece; piece.vertices=part; piece.vertex_count=3; ring.character_parts_.push_back(piece);
+    Renderer::NpcMesh mesh; mesh.vertex_count=2; ring.npc_meshes_.push_back(mesh);
+    ring.npc_instance_mesh_={0,0}; ring.npc_instance_vertices_={rows[0],rows[1]};
+    const auto before_finish=finish_calls;
+    check(ring.prepare_skin_slot(0)); check(ring.character_vertices()==body);
+    ring.frame_index_=1;
+    check(ring.prepare_skin_slot(1)); auto alternate=ring.character_vertices();
+    check(finish_calls==before_finish); // skin opposite slot overlaps GPU
+    ring.frame_index_=2;
+    check(ring.prepare_skin_slot(0)); check(finish_calls==before_finish+1);
+    check(ring.finished_frames_==2); // busy reuse must retire the GPU
+    check(ring.prepare_skin_slot(1));
+    check(alternate!=body && ring.character_parts_[0].vertices!=part && ring.npc_vertices(0)!=rows[0]);
+    check(ring.npc_vertices(0)!=ring.npc_vertices(1));
+    check(ring.skin_ring_mem_.size==4096);
+    for(unsigned i=0;i<12;++i) { check(ring.prepare_skin_slot(i&1)); check(ring.character_vertices()==((i&1)?alternate:body)); }
+    std::puts("PASS pipeline ring: disjoint body/outfit/NPC slots, Finish before reuse, 0/1 rotation on GXM owner");
+    }
     PresentationOptions options;
     check(options.sync==PresentationOptions::Sync::Queue && options.log==PresentationOptions::Log::Summary);
     check(options.set("present_sync","gpu") && options.set("present_log","summary"));
@@ -421,4 +454,9 @@ int main() {
     check(std::fabs(project(camera.zfar)-1)<.0001f);
     std::puts("PASS audit sampler boundaries and camera near/far/translated center");
     std::puts("PASS actual draw_frame: lit/static/blended, body/outfit, overlay, second-frame transitions and row-vector ortho");
+    return 0;
+}
+int main() {
+    amr::vita::FramePipeline owner(true);
+    return owner.call([] { return run_trace(); });
 }
