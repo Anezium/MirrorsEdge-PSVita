@@ -174,11 +174,16 @@ TEST(scene_lightmap_cooked_components_end_to_end) {
         std::vector<std::string> out;
         for(const auto& d:scene.draws) for(uint32_t j=0;j<d.index_count;j+=3) {
             std::string sig=scene.materials.at(size_t(d.material_index)).name+"|";
+            // Geometry identity is independent of winding; dedicated parity
+            // tests below cover the intentional mirrored/BSP index reversal.
+            std::array<std::string,3> corners;
             for(uint32_t k=0;k<3;++k) {
                 const auto& v=scene.vertices.at(size_t(d.first_vertex)+scene.indices.at(size_t(d.first_index)+j+k));
-                sig.append(reinterpret_cast<const char*>(&v),12);
-                sig.append(reinterpret_cast<const char*>(&v.nx),4);
+                corners[k].append(reinterpret_cast<const char*>(&v),12);
+                corners[k].append(reinterpret_cast<const char*>(&v.nx),4);
             }
+            std::sort(corners.begin(),corners.end());
+            for(const auto& corner:corners)sig+=corner;
             out.push_back(sig);
         }
         std::sort(out.begin(),out.end());return out;
@@ -485,4 +490,36 @@ TEST(irradiance_cooked_scene_preserves_geometry_and_upload_uvs) {
         CHECK(triangles(original)==triangles(baked));
     }
     std::printf("    irradiance upload %zu -> %zu draws; %zu source UVs validated; no scale stream\n",baked.draws.size(),gpu.draws.size(),checked);
+}
+
+TEST(scene_mirrored_transform_preserves_front_faces_and_batch) {
+    // Collection matrices may contain a reflection; standalone actor/component
+    // scale may cancel or introduce one. Test their composed parity, not axes.
+    RenderMesh mesh; mesh.vertices.resize(3); mesh.indices={0,1,2};
+    mesh.vertices[0].pos={0,0,0}; mesh.vertices[1].pos={1,0,0}; mesh.vertices[2].pos={0,1,0};
+    RenderSection section; section.index_count=3;
+    for (int reflected_matrix : {0,1}) for (float xscale : {-2.f,2.f}) {
+        float m[16]={}; for(int k=0;k<4;++k)m[k*5]=1;
+        m[0]=reflected_matrix?-1.f:1.f; m[12]=123;
+        Scene scene; SlotTable slots; MaterialInfo info; info.name="parity";
+        auto& slot=get_slot(&slots,&scene,info,"texture","parity",0);
+        CHECK(add_mesh_section(&slot,&scene,mesh,section,m,{xscale,3,4},0,nullptr));
+        Vec3 a=slot.verts[slot.idx[0]].pos,b=slot.verts[slot.idx[1]].pos,c=slot.verts[slot.idx[2]].pos;
+        CHECK(cross(sub(b,a),sub(c,a)).z>0);
+        CHECK_NEAR(slot.verts[1].pos.x,123+m[0]*xscale,0);
+        CHECK_EQ(slot.idx[1],uint16_t(mesh_transform_determinant(m,{xscale,3,4})<0?2:1));
+        CHECK(add_mesh_section(&slot,&scene,mesh,section,m,{2,3,4},0,nullptr));
+        flush_slot(&slot,&scene); CHECK_EQ(scene.draws.size(),1u);
+        CHECK_EQ(scene.draws[0].index_count,6u);
+    }
+}
+
+TEST(scene_bsp_fan_matches_cooked_static_face_order) {
+    BspMesh mesh; mesh.vertices.resize(3); mesh.indices={0,1,2};
+    mesh.vertices[0].pos={0,0,0}; mesh.vertices[1].pos={1,0,0}; mesh.vertices[2].pos={0,1,0};
+    BspDraw draw; draw.index_count=3;
+    Scene scene; Slot slot; float uv[2]={1,1};
+    CHECK(add_bsp_draw(&slot,&scene,mesh,draw,1,uv));
+    CHECK_EQ(slot.idx[0],0); CHECK_EQ(slot.idx[1],2); CHECK_EQ(slot.idx[2],1);
+    CHECK_NEAR(slot.verts[1].pos.x,1,0); CHECK_NEAR(slot.verts[2].pos.y,1,0);
 }

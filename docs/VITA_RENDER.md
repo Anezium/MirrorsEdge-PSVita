@@ -566,8 +566,13 @@ existing raw-audit shader path. White substitutes both. Alpha masking therefore
 uses the substitute diffuse alpha in light/white, deliberately exposing coverage.
 The existing timed render-audit marker still applies; remove it for these arms.
 Use `grade_mode off` to keep the post grade from obscuring the white controls.
-Flip selects GXM CW instead of the shipped CCW; cull0 overrides flip.
-These are diagnostics: no winding, lighting or exposure default was changed.
+Default static culling rejects GXM CW, established by att14. Flip selects CCW;
+cull0 overrides flip. The converter reverses index order for negative-determinant
+instance transforms (including Scale3D and actor DrawScale3D). BSP fans are
+reversed to match cooked static face order. Two-sided
+materials retain cull NONE and their existing batch keys. Reconvert the VSC
+with this runtime; the old VSC has unnormalized mirrored instances. Alice,
+outfits and NPCs already use cull NONE and were unaffected by the scene inversion.
 
 `amr_meshes --render-cull none|positive|negative` rejects triangles by signed
 projected area in the host's Y-down screen coordinates, respecting two-sided
@@ -589,8 +594,7 @@ the source chart, since other merged draws retain their own mapped UVs.
 Reproduce the four BK views, matched f799 and every 150th route frame with
 `python3 tools/cf_render_audit.py --data /absolute/amr-data --output
 /absolute/amr-data/cf-proof-TIMESTAMP --build /absolute/private/build/host`.
-The tool writes only to its private output; it regenerates the deployed a23b6035
-scene and reports every visible batch with max-RGB >=32 becoming <16 under each
+The tool writes only to its private output; it regenerates the scene with normalized mirrored and BSP winding and reports every visible batch with max-RGB >=32 becoming <16 under each
 winding arm. The batch candidate lists are conservative; `source_draw_pixels` uses the exact
 triangle index sidecar to attribute each qualifying pixel to a source draw. This is a
 static host model: no character occlusion, live door synchronization, GXM

@@ -91,7 +91,7 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
         check(samplers[1]==(expected_phase==1 || expected_phase==2 ? white : lightmap));
         const bool audit=expected_phase==1 || expected_phase==2;
         check(lm_uniform[3]==((expected_phase==2 || expected_phase==4)?0:1));
-        check(current_cull==(!expect_cull?SCE_GXM_CULL_NONE:expect_flip?SCE_GXM_CULL_CW:SCE_GXM_CULL_CCW));
+        check(current_cull==(!expect_cull?SCE_GXM_CULL_NONE:expect_flip?SCE_GXM_CULL_CCW:SCE_GXM_CULL_CW));
         check(dir_uniform[3]==(audit?0:1));
     }
     ++draws; if(lit) ++lit_draws; else ++unlit_draws; return 0;

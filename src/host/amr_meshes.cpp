@@ -195,6 +195,14 @@ Vec3 transform_point(const float* m, const Vec3& scale, const Vec3& p) {
               x * m[2] + y * m[6] + z * m[10] + m[14]);
 }
 
+// Determinant of the exact linear transform used by transform_point, including
+// component/actor scale outside the collection matrix. Reflections reverse faces.
+float mesh_transform_determinant(const float* m, const Vec3& scale) {
+    return (m[0] * (m[5]*m[10] - m[9]*m[6])
+          - m[4] * (m[1]*m[10] - m[9]*m[2])
+          + m[8] * (m[1]*m[6] - m[5]*m[2])) * scale.x * scale.y * scale.z;
+}
+
 Vec3 transform_normal(const float* m, const Vec3& n) {
     return normalize(v3(n.x * m[0] + n.y * m[4] + n.z * m[8],
                         n.x * m[1] + n.y * m[5] + n.z * m[9],
@@ -378,16 +386,16 @@ const char* blend_name(MaterialBlend blend) {
 void census_row(std::FILE* f, const char* level, const std::string& owner,
                 const std::string& component, const char* source, const MaterialInfo& info,
                 const std::string& texture, int32_t slot, const Box3& box, uint32_t tris,
-                float cull) {
+                float cull, float determinant = 1.f) {
     if (!f) return;
     std::fprintf(f,
-                 "%s,%s,%s,%s,%s,%s,%s,%d,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.1f\n",
+                 "%s,%s,%s,%s,%s,%s,%s,%d,%u,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%d,%.1f,%.9g\n",
                  level, owner.c_str(), component.c_str(), source, info.name.c_str(),
                  texture.c_str(), blend_name(info.blend), info.two_sided ? 1 : 0, tris,
                  box.empty() ? 0.0 : double(box.min.x), box.empty() ? 0.0 : double(box.min.y),
                  box.empty() ? 0.0 : double(box.min.z), box.empty() ? 0.0 : double(box.max.x),
                  box.empty() ? 0.0 : double(box.max.y), box.empty() ? 0.0 : double(box.max.z),
-                 slot, double(cull));
+                 slot, double(cull), double(determinant));
 }
 
 struct SlotTable {
@@ -469,6 +477,7 @@ bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
     // mesh.vertices.size() is an upper bound on this section's unique vertices.
     if (slot->verts.size() + mesh.vertices.size() > 65535) flush_slot(slot, scene);
     if (mesh.vertices.size() > 65535) return false;
+    const bool mirrored = mesh_transform_determinant(matrix, scale) < 0.f;
     std::vector<int32_t> remap(mesh.vertices.size(), -1);
     for (uint32_t i = 0; i + 2 < count; i += 3) {
         const uint32_t tri[3] = {mesh.indices[first + i], mesh.indices[first + i + 1],
@@ -500,6 +509,8 @@ bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
             }
             slot->idx.push_back(uint16_t(remap[vi]));
         }
+        // Preserve vertex order/UVs and batch identity; only reverse the face.
+        if (mirrored) std::swap(slot->idx[slot->idx.size()-2], slot->idx.back());
     }
     return true;
 }
@@ -526,6 +537,10 @@ bool add_bsp_draw(Slot* slot, Scene* scene, const BspMesh& mesh, const BspDraw& 
             }
             slot->idx.push_back(uint16_t(remap[vi]));
         }
+        // load_bsp builds a fan aligned with the BSP plane normal. Cooked
+        // static meshes use the opposite face order; normalize the BSP here,
+        // leaving the shared collision loader and vertex/UV payload unchanged.
+        std::swap(slot->idx[slot->idx.size()-2], slot->idx.back());
     }
     return true;
 }
@@ -1569,7 +1584,7 @@ int main(int argc, char** argv) {
         }
         std::fprintf(census,
                      "level,owner,component,source,material,texture,blend,two_sided,tris,"
-                     "minx,miny,minz,maxx,maxy,maxz,slot,cull\n");
+                     "minx,miny,minz,maxx,maxy,maxz,slot,cull,determinant\n");
     }
 
     auto material_for = [&](Object* material) -> MaterialInfo {
@@ -1787,7 +1802,7 @@ int main(int argc, char** argv) {
                     if (cull <= 0.f) cull = prop_float(comp, "MaxDrawDistance", 0.f);
                     census_row(census, comp->package ? comp->package->name().c_str() : "",
                                o->path(), comp->path(), "mesh", info, texture,
-                               slot.material_id, box, tris, cull);
+                               slot.material_id, box, tris, cull, mesh_transform_determinant(m, scale));
                     ++census_rows;
                 }
             }
@@ -1864,7 +1879,7 @@ int main(int argc, char** argv) {
                 if (cull <= 0.f) cull = prop_float(o, "MaxDrawDistance", 0.f);
                 census_row(census, o->package ? o->package->name().c_str() : "",
                            o->outer ? o->outer->path() : std::string(), o->path(), "mesh", info,
-                           texture, slot.material_id, box, tris, cull);
+                           texture, slot.material_id, box, tris, cull, mesh_transform_determinant(matrix, scale));
                 ++census_rows;
             }
         }

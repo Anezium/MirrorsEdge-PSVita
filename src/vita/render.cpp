@@ -1843,7 +1843,9 @@ void Renderer::draw_upscale_quad() {
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     if (!context_ || !render_target_) return;
     draw_calls_ = 0;
-    // Keep geometry, culling, depth, shaders and camera unchanged. White samplers
+    // Att14 established CW as the static scene back-face rejection convention.
+    // Mirrored instances are normalized by the converter. Diagnostic flip reverses it.
+    // Keep geometry, depth, shaders and camera unchanged. White samplers
     // isolate lighting first, then diffuse/alpha, for a single bounded capture.
     const unsigned audit_phase = audit_enabled_ && audit_frame_ >= 180 && audit_frame_ < 360
         ? (audit_frame_ - 180) / 60 + 1 : 0;
@@ -1917,7 +1919,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         if (flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate)) continue;
         const bool two_sided = (flags & kMaterialTwoSided) != 0;
         sceGxmSetCullMode(context_, (two_sided || !scene_cull_) ? SCE_GXM_CULL_NONE :
-                          scene_cull_flip_ ? SCE_GXM_CULL_CW : SCE_GXM_CULL_CCW);
+                          scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetVertexProgram(context_, vertex_program_lit_);
         sceGxmSetFragmentProgram(context_, fragment_lit_opaque_);
@@ -1991,7 +1993,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         const uint32_t flags = material ? material->flags : 0;
         const bool two_sided = (flags & kMaterialTwoSided) != 0;
         sceGxmSetCullMode(context_, (two_sided || !scene_cull_) ? SCE_GXM_CULL_NONE :
-                          scene_cull_flip_ ? SCE_GXM_CULL_CW : SCE_GXM_CULL_CCW);
+                          scene_cull_flip_ ? SCE_GXM_CULL_CCW : SCE_GXM_CULL_CW);
         sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
         sceGxmSetVertexProgram(context_, vertex_program_lit_);
         sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
