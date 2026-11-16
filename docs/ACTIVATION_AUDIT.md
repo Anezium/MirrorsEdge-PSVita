@@ -38,7 +38,14 @@ The host W1 240-tick census records net property changes before config (-3),
 after instantiation (-2), after startup (-1), and per tick (0 onward).
 131 changed property observations: three at runtime tick 0 and the rest at
 initialization/startup. No later net template-property changes were observed on
-this bounded stationary playerstart route. It does not exercise every W1 action.
+this bounded stationary playerstart route. A second 240-tick walking arm records
+253 observations, including 125 runtime changes: ribbon/hair PerturbAmplitude
+changes repeatedly from tick 32 onward. Cooked bytecode reference scanning finds
+AlicePawn.Tick, ResetClothHair, AddMorphWindEffect, SetHairInfoToHairComponent,
+and the float/hover/vent/wind-volume ApplyWind functions among its writer
+candidates (GetHairInfoFromHairComponent is a reader). The scan identifies
+references, not a dynamic per-instruction attribution. Neither route exercises
+every W1 action.
 
 Positive mutable-template examples:
 
