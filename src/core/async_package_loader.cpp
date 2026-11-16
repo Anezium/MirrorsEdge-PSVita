@@ -1,5 +1,6 @@
 #include "async_package_loader.h"
 #include "body_blob.h"
+#include "activation_bundle.h"
 #include "detmath.h"
 #include <atomic>
 #include <chrono>
@@ -53,6 +54,7 @@ struct AsyncPackageLoader::Impl {
     std::string directory, pack_id, level;
     size_t window;
     bool blobs;
+    BundleConfig bundles=bundle_config();
     std::unique_ptr<NameTable> local_names;
     Result result;
     uint64_t previous_finish=0, busy_declines=0;
@@ -114,6 +116,7 @@ struct AsyncPackageLoader::Impl {
         // All diagnostics and names below are thread-confined. In particular,
         // none of the package/blob timers may update game perf counters.
         perf::private_loader = true;
+        bundle_config(bundles);
         package_read_window(window); package_body_pack_id(pack_id); package_body_blob_enabled(blobs);
         for (;;) {
             wake.wait(); if (stop.load(std::memory_order_acquire)) break;

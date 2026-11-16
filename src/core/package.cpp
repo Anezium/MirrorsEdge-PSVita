@@ -2,6 +2,7 @@
 #include "activation_timing.h"
 
 #include "body_blob.h"
+#include "activation_bundle.h"
 #include "perf.h"
 
 #include <algorithm>
@@ -152,6 +153,10 @@ const char* const kIoHistLabels[8] = {"<=1K", "<=4K", "<=16K", "<=64K",
 uint64_t package_disk_bytes() { return g_disk_bytes; }
 uint64_t package_disk_reads() { return g_disk_reads; }
 
+void package_account_read(size_t bytes,uint64_t read_us) {
+    g_disk_bytes+=bytes;++g_disk_reads;g_io.disk_bytes+=bytes;++g_io.reads;
+    g_io.read_us+=read_us;++g_io.hist[size_bucket(bytes)];
+}
 IoCounters io_counters() {
     return g_io;
 }
@@ -377,6 +382,7 @@ std::unique_ptr<Package> Package::load_file(const std::string& path, Mode mode,
     size_t dot = base.find('.');
     if (dot != std::string::npos) base = base.substr(0, dot);
     if (mode == Mode::kStream) return open_stream(base, path, err);
+    if(bundle_config().enabled)std::fprintf(stderr,"BUNDLE FALLBACK package %s: explicit whole mode; RAW PACKAGE PATH\n",base.c_str());
 
     auto f = PackageFile::open(path, err);
     if (!f) return nullptr;
@@ -409,6 +415,7 @@ void Package::table_region(uint64_t file_size, const PackageSummary& s, uint64_t
 // Streams the summary and the three tables, leaving the export bodies on disk.
 std::unique_ptr<Package> Package::open_stream(const std::string& name, const std::string& path,
                                               std::string* err) {
+    if(!bundle_config().enabled)return open_stream_raw(name,path,err);
     auto file = PackageFile::open(path, err);
     if (!file) return nullptr;
     auto p = std::unique_ptr<Package>(new Package());
@@ -419,6 +426,19 @@ std::unique_ptr<Package> Package::open_stream(const std::string& name, const std
     p->file_size_ = file->size();
     p->file_ = std::move(file);
 
+    if (bundle_config().enabled) {
+        std::string why;
+        if (p->load_activation(&why)) return p;
+        std::fprintf(stderr,"BUNDLE FALLBACK package %s: %s; RAW PACKAGE PATH\n", name.c_str(),why.c_str());
+        // Failed bundle parsing must not leave partially initialized maps/arenas.
+        return open_stream_raw(name,path,err);
+    }
+    return open_stream_raw(name,path,err);
+}
+std::unique_ptr<Package> Package::open_stream_raw(const std::string& name,const std::string& path,std::string* err) {
+    auto file=PackageFile::open(path,err);if(!file)return nullptr;
+    auto p=std::unique_ptr<Package>(new Package());p->name_=name;p->source_path_=path;p->fname_=names().make(name);
+    p->mode_=Mode::kStream;p->file_size_=file->size();p->file_=std::move(file);
     uint64_t head = std::min<uint64_t>(p->file_size_, kSummaryBytes);
     std::vector<uint8_t> buf;
     for (;;) {
@@ -491,6 +511,53 @@ std::unique_ptr<Package> Package::open_stream(const std::string& name, const std
     p->reads_.assign(p->exports_.size(), 0);
     p->bodies_.assign(p->exports_.size(), BodyRef{});
     return p;
+}
+
+// The same loader policy cooks every export, including template-layout probes
+// and whole-body fallback; traces are a coverage check, never a cooking input.
+bool Package::cook_activation(std::vector<uint8_t>* raw,std::string* error) const {
+    auto put=[&](uint32_t n){for(int i=0;i<4;++i)raw->push_back(uint8_t(n>>(8*i)));};
+    uint64_t head=std::min<uint64_t>(file_size_,kSummaryBytes);std::vector<uint8_t> summary;
+    for(;;){summary.resize(size_t(head));if(!read_range(0,summary.data(),summary.size()))return false;
+        Reader r(summary.data(),summary.size(),true);PackageSummary ss;std::string why;
+        if(parse_summary(r,ss,&why))break;
+        if(why!="truncated summary"||head>=file_size_){if(error)*error=why;return false;}head=std::min(file_size_,head*2);}
+    uint64_t base=0,end=0;table_region(file_size_,summary_,&base,&end);
+    if(end<=base||end-base>16*1024*1024)return false;
+    std::vector<uint8_t> tables(size_t(end-base));if(!read_range(base,tables.data(),tables.size()))return false;
+    raw->clear();put(uint32_t(summary.size()));put(uint32_t(base));put(uint32_t(tables.size()));put(uint32_t(exports_.size()));
+    raw->resize(16+exports_.size()*4);
+    raw->insert(raw->end(),summary.begin(),summary.end());raw->insert(raw->end(),tables.begin(),tables.end());
+    std::vector<uint8_t> body;
+    for(size_t e=0;e<exports_.size();++e){bool whole;
+        if(!cooked_body(e,&body,&whole))return false;
+        for(int i=0;i<4;++i)(*raw)[16+e*4+i]=uint8_t(body.size()>>(8*i));
+        raw->insert(raw->end(),body.begin(),body.end());
+    }
+    return true;
+}
+bool Package::load_activation(std::string* error) {
+    BundleImage image;if(!bundle_load('p',name_,file_size_,&image,error))return false;
+    auto fail=[&](const char* why){if(error)*error=why;return false;};
+    if(image.size<16)return fail("package index");const auto* b=image.data.get();
+    uint32_t ns=bundle_word(b),base=bundle_word(b+4),nt=bundle_word(b+8),ne=bundle_word(b+12);
+    size_t at=16+uint64_t(ne)*4;
+    if(ne>1000000||uint64_t(at)+ns+nt>image.size)return fail("package range lengths");
+    Reader summary(b+at,ns,true);if(!parse_summary(summary,summary_,error))return false;at+=ns;
+    uint64_t expected_base=0,end=0;table_region(file_size_,summary_,&expected_base,&end);
+    if(base!=expected_base||nt!=end-expected_base)return fail("package table range");
+    Reader tables(b+at,nt,true);if(parse_maps(tables,base,int32_t(file_size_),error)!=MapStatus::kOk||exports_.size()!=ne)return false;at+=nt;
+    bodies_.resize(ne);reads_.assign(ne,0);
+    for(size_t e=0;e<ne;++e){uint32_t n=bundle_word(b+16+e*4);
+        if(n>uint32_t(std::max(0,exports_[e].serial_size))||n>image.size-at)return fail("package body range");
+        bodies_[e]={b+at,n};at+=n;
+    }
+    if(at!=image.size)return fail("package trailing bytes");
+    table_bytes_=ns+nt;activation_bundle_=true;
+    body_block_bytes_.push_back(uint32_t(image.capacity));body_blocks_.push_back(std::move(image.data));
+    // This dedicated block is full. Any subsequent lazy body gets a fresh arena.
+    body_block_used_=body_block_bytes_.back();
+    return true;
 }
 
 // Field bodies (class, function, state, struct, enum, const, property) are

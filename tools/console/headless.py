@@ -58,6 +58,10 @@ def evaluate(arm, text, row):
             frame, level = request.split(':', 1)
             require('scripted stream request frame '+frame+' level '+level in text, 'scripted request missing')
             require(re.search(r'stream f[0-9]+ '+re.escape(level)+r' loaded 1', text), 'scripted level did not load')
+    if keys.get('load_bundle') == '1':
+        require('load bundle p ' in text and 'load bundle c ' in text, 'bundle payloads missing')
+        require('BUNDLE FALLBACK' not in text, 'activation bundle fallback')
+        row['bundles'] = [line for line in text.splitlines() if line.startswith('load bundle ')]
     probe = keys.get('stream_probe')
     if probe == 'warm':
         require('warm release f70' in text and 'warm request f130' in text, 'warm cycle missing')
@@ -88,6 +92,13 @@ def verify_session(s, entries):
         catalog = s.pack_root()/'data/amr/collision/levels/async.idx'
         require(catalog.read_text().splitlines()[1] == s.pack['pack_id'], 'async catalog identity differs')
         require(any(e['role'] == 'collision.async-index' for e in entries), 'async catalog not pinned')
+    if s.data.get('load_bundle'):
+        catalog = s.pack_root()/'data/amr/bundles/bundles.idx'
+        require(catalog.read_text().splitlines()[1] == s.pack['pack_id'], 'bundle catalog pack identity')
+        require(any(e['role'] == 'activation.index' for e in entries), 'bundle catalog not pinned')
+        rows = catalog.read_text().splitlines()[3:]
+        for row in rows:
+            require(any(e['path'] == 'data/amr/bundles/'+row.split()[2] for e in entries), 'bundle payload not pinned')
     packages = {Path(e['path']).stem for e in entries if e['role'].startswith('package.')}
     require(set(SCRIPTS).issubset(packages), 'headless script package missing')
     for a in s.arms:
@@ -136,9 +147,10 @@ def make_session(args):
     if per_level:
         level_caches.mkdir(parents=True, exist_ok=True)
         for spec in template['arms']:
-            cmd = [host/'amr_world', packages, '--ticks', str(spec['ticks']), '--start', 'playerstart',
+            cmd = [host/'amr_world', packages, '--ticks', str(spec['ticks']), '--start', template.get('start','playerstart'),
                    '--coalesced', base/'amr-data/Coalesced_INT.bin', '--cook-level-collision', level_caches,
                    '--no-collision-cache']
+            if template.get('route'): cmd += ['--route', template['route']]
             for name in spec['levels']: cmd += ['--level', name]
             request = dict(spec.get('keys', [])).get('stream_request')
             if request: cmd += ['--stream-request', request]
@@ -163,14 +175,20 @@ def make_session(args):
         (fixture/'pack-id').write_text(fixture_id+'\n')
         write_catalog(level_caches, packages, base/'amr-data/Coalesced_INT.bin', fixture_id, level_caches/'async.idx')
         fixture_packages = fixture/'packages'
+    if template.get('load_bundle'):
+        from cook_activation_bundles import cook
+        bundles = fixture/'bundles'
+        cook(host/'amr_bundle_cook', packages, SCRIPTS+template['packages'], level_caches, bundles, fixture_id)
     for spec in template['arms']:
-        cmd = [host/'amr_world', fixture_packages, '--ticks', str(spec['ticks']), '--start', 'playerstart',
+        cmd = [host/'amr_world', fixture_packages, '--ticks', str(spec['ticks']), '--start', template.get('start','playerstart'),
                '--coalesced', base/'amr-data/Coalesced_INT.bin', '--release-packages', '--memory']
+        if template.get('route'): cmd += ['--route', template['route']]
         for level in spec['levels']: cmd += ['--level', level]
         if spec.get('exclusive_profile'): cmd += ['--exclusive-profile']
         if per_level: cmd += ['--level-collision-cache', level_caches]
         if dict(spec.get('keys', [])).get('async_load') in ('1', '2'):
             cmd += ['--async-load2' if dict(spec['keys'])['async_load'] == '2' else '--async-load']
+        if dict(spec.get('keys', [])).get('load_bundle') == '1': cmd += ['--load-bundle']
         request = dict(spec.get('keys', [])).get('stream_request')
         if request: cmd += ['--stream-request', request]
         probe = dict(spec.get('keys', [])).get('stream_probe')
@@ -186,11 +204,16 @@ def make_session(args):
             raise SystemExit('headless async worker fixture missing: '+str(log))
         if dict(spec.get('keys', [])).get('async_load') == '2' and ('async package stage2 private' not in text or 'async activation work ticks ' not in text):
             raise SystemExit('headless package worker fixture missing: '+str(log))
+        if dict(spec.get('keys', [])).get('load_bundle') == '1' and ('BUNDLE FALLBACK' in text or 'load bundle p ' not in text or 'load bundle c ' not in text):
+            raise SystemExit('headless bundle fixture fallback: '+str(log))
         checks[spec['name']] = dict(passed=True, sha256=sha(log))
     for name in SCRIPTS+template['packages']:
         copy(packages/(name+'.upk'),'data/amr/packages/'+name+'.upk','package.startup' if name in SCRIPTS else 'package.stream')
+    if template.get('load_bundle'):
+        for f in sorted(bundles.glob('*.abn')):
+            copy(f, 'data/amr/bundles/'+f.name, 'activation.bundle')
     copy(base/'amr-data/Coalesced_INT.bin','data/amr/Coalesced_INT.bin','config.coalesced')
-    (pack/'data/amr/packages.txt').write_text('\n'.join(SCRIPTS+['Chapter1_W1_P'])+'\n')
+    (pack/'data/amr/packages.txt').write_text('\n'.join(SCRIPTS+template.get('initial_levels', ['Chapter1_W1_P']))+'\n')
     f=pack/'data/amr/packages.txt';entries.append(dict(path='data/amr/packages.txt',role='config.packages',size=f.stat().st_size,sha256=sha(f)))
     identity=hashlib.sha256(json.dumps(entries,sort_keys=True).encode()).hexdigest()
     (pack/'data/amr/pack-id').write_text(identity+'\n')
@@ -201,13 +224,19 @@ def make_session(args):
         catalog=pack/'data/amr/collision/levels/async.idx'
         write_catalog(level_caches, packages, base/'amr-data/Coalesced_INT.bin', identity, catalog)
         entries.append(dict(path='data/amr/collision/levels/async.idx',role='collision.async-index',size=catalog.stat().st_size,sha256=sha(catalog)))
+    if template.get('load_bundle'):
+        catalog=pack/'data/amr/bundles/bundles.idx'
+        lines=(bundles/'bundles.idx').read_text().splitlines();lines[1]=identity
+        catalog.write_text('\n'.join(lines)+'\n')
+        entries.append(dict(path='data/amr/bundles/bundles.idx',role='activation.index',size=catalog.stat().st_size,sha256=sha(catalog)))
     (pack/'manifest.json').write_text(json.dumps(dict(pack_id=identity,source=dict(revision=revision,revision_source='explicit',worktree_dirty=False),entries=entries),indent=2)+'\n')
     info=dict(source=revision,eboot_sha256=sha(vita/'eboot.bin'),self_sha256=sha(vita/'amr_vita.velf'),vpk_sha256=sha(vita/'amr_vita.vpk'),checks=checks)
     (logs/'result.json').write_text(json.dumps(info,indent=2)+'\n')
     data=dict(template,base=str(base),out=str(out.relative_to(base)),session=args.session_name,
               candidate=dict(revision=revision,archive='build'), pack=dict(root='pack',manifest='manifest.json',revision=revision,pack_id=identity,verified=len(entries),pack_id_file=marker),trees=[],
               expected_files=len(entries),required_directories=[template['device']['data_root']+'/packages']+
-                  ([template['device']['data_root']+'/collision', template['device']['data_root']+'/collision/levels'] if per_level else []))
+                  ([template['device']['data_root']+'/collision', template['device']['data_root']+'/collision/levels'] if per_level else [])+
+                  ([template['device']['data_root']+'/bundles'] if template.get('load_bundle') else []))
     path=write_session(out/(args.session_name+'.json'),data)
     session=Session(data,path); session.verify()
     bindings=session.bindings();(out/'bindings.json').write_text(json.dumps(bindings,indent=2)+'\n')

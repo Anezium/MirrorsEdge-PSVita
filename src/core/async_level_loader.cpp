@@ -1,5 +1,6 @@
 #include "async_level_loader.h"
 #include "cache_hash.h"
+#include "activation_bundle.h"
 #include "detmath.h"
 #include <algorithm>
 #include <atomic>
@@ -60,6 +61,7 @@ struct AsyncLevelLoader::Impl {
     std::string directory,packages,coalesced,level,file;
     size_t expected=0;
     Result result;
+    BundleConfig bundles=bundle_config();
     uint64_t previous_finish=0, busy_declines=0;
 #ifndef __vita__
     unsigned delay_us=0;
@@ -98,8 +100,12 @@ struct AsyncLevelLoader::Impl {
         const uint64_t begin=clock_us();
         const std::string path=directory+"/"+file;
         std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
+        BundleImage image;std::string bundle_error;
+        if(bundles.enabled && !bundle_load('c',level,expected,&image,&bundle_error))
+            throw std::runtime_error("collision bundle REQUIRED: "+bundle_error);
         uint8_t h[160];
-        if(!f || std::fread(h,1,160,f.get())!=160 || std::memcmp(h,"ALC1",4) || word(h+4)!=1 || word(h+8)!=expected)
+        if(image.data){if(image.size<160)throw std::runtime_error("bundle ALC1 size");std::memcpy(h,image.data.get(),160);}
+        if((!image.data && (!f || std::fread(h,1,160,f.get())!=160)) || std::memcmp(h,"ALC1",4) || word(h+4)!=1 || word(h+8)!=expected)
             throw std::runtime_error("async ALC1 header/size");
         uint32_t nk=word(h+12),ng=word(h+24);
         const uint64_t resident=(uint64_t(expected)+alignof(void*)-1)/alignof(void*)*alignof(void*)+uint64_t(ng)*64;
@@ -107,7 +113,8 @@ struct AsyncLevelLoader::Impl {
         if(nk<8 || nk>2*1024*1024 || uint64_t(nk)+160>expected || resident+uint64_t(nk)*2+65536>kBudget)
             throw std::runtime_error("async ALC1 memory budget/counts");
         std::vector<uint8_t> key(nk);
-        if(std::fread(key.data(),1,nk,f.get())!=nk || file!=level+"-"+digest(key)+".alc")
+        if(image.data){if(image.size<160+uint64_t(nk))throw std::runtime_error("bundle ALC1 key size");std::memcpy(key.data(),image.data.get()+160,nk);}
+        if((!image.data && std::fread(key.data(),1,nk,f.get())!=nk) || file!=level+"-"+digest(key)+".alc")
             throw std::runtime_error("async ALC1 key identity");
         size_t at=0;
         auto u32=[&](){if(at+4>key.size())throw std::runtime_error("async key truncated");auto n=word(key.data()+at);at+=4;return n;};
@@ -123,12 +130,13 @@ struct AsyncLevelLoader::Impl {
             result.sources.push_back(name);
         }
         auto g=std::make_unique<CollisionGeometry>();std::string error;
-        if(!g->prepare_level_cooked(path,key,&error,&result.cost))throw std::runtime_error(error);
+        if(!g->prepare_level_cooked(path,key,&error,&result.cost,std::move(image.data),image.size,image.capacity))throw std::runtime_error(error);
         if(stop.load(std::memory_order_acquire))return;
         result.geometry=std::move(g);result.prepare_us=clock_us()-begin;
     }
     void loop() {
         detmath::configure_fp();
+        bundle_config(bundles);
         for(;;) {
             wake.wait();if(stop.load(std::memory_order_acquire))break;
             if(!published.exchange(false,std::memory_order_acquire))continue;
