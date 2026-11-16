@@ -24,7 +24,7 @@ float matrix[16];
 int draws, lit_draws, unlit_draws, post_draws, begins, ends;
 const SceGxmTexture* scene_texture;
 bool vertex_reserved, fragment_reserved;
-bool current_no_discard = false, trace_hsr = false, trace_lod = false;
+bool current_no_discard = false, trace_hsr = false, trace_lod = false, trace_lod16 = false;
 SceGxmDepthFunc depth_func;
 SceGxmDepthWriteMode depth_write;
 std::vector<int> material_classes;
@@ -37,6 +37,8 @@ float lm_uniform[4], dir_uniform[4];
 float char_ambient[4], char_dir[4], char_tint[4], char_transfer[4];
 float char_alpha, post_gamma;
 const void* scale_stream_seen=nullptr;
+const void* vertex_stream_seen=nullptr;
+const void* expected_lod_vertex=nullptr;
 void (*present_callback)(const void*);
 SceGxmSyncObject* expected_display_sync;
 const SceGxmColorSurface* expected_display_surface;
@@ -133,7 +135,8 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat format,const
     const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
     check(vp==token<SceGxmVertexProgram>(lit?11:10));
     if (lit) {
-        if(trace_lod) { check(format==SCE_GXM_INDEX_FORMAT_U32 && count==3);const auto*p=static_cast<const uint32_t*>(index_data);check(p[0]==70000 && p[1]==70001 && p[2]==70002); }
+        if(trace_lod16) {check(vertex_stream_seen==expected_lod_vertex);check(format==SCE_GXM_INDEX_FORMAT_U16 && count==3);const auto*p=static_cast<const uint16_t*>(index_data);check(p[0]==0 && p[1]==1 && p[2]==2);}
+        else if(trace_lod) { check(format==SCE_GXM_INDEX_FORMAT_U32 && count==3);const auto*p=static_cast<const uint32_t*>(index_data);check(p[0]==70000 && p[1]==70001 && p[2]==70002); }
         else check(format==SCE_GXM_INDEX_FORMAT_U16);
         check(scale_stream_seen==nullptr);
         check(samplers[0]==(expected_phase==2 || expected_phase==4 ? white : diffuse));
@@ -164,7 +167,7 @@ void sceGxmSetTwoSidedEnable(SceGxmContext*,SceGxmTwoSidedMode) { context_owned(
 void sceGxmSetFrontDepthFunc(SceGxmContext*,SceGxmDepthFunc f) { context_owned(); depth_func=f; }
 void sceGxmSetFrontDepthWriteEnable(SceGxmContext*,SceGxmDepthWriteMode m) { context_owned(); depth_write=m; }
 int sceGxmSetFragmentTexture(SceGxmContext*,unsigned unit,const SceGxmTexture* t) { context_owned(); check(unit<3); samplers[unit]=t; return 0; }
-int sceGxmSetVertexStream(SceGxmContext*,unsigned stream,const void* data) { context_owned(); if(stream==1)scale_stream_seen=data;return 0; }
+int sceGxmSetVertexStream(SceGxmContext*,unsigned stream,const void* data) { context_owned(); if(stream==1)scale_stream_seen=data;else if(stream==0)vertex_stream_seen=data;return 0; }
 int sceGxmDisplayQueueAddEntry(SceGxmSyncObject* old,SceGxmSyncObject* next,const void* data) {
     check(old != next && next == expected_display_sync);
     if (delay_callbacks) enqueue_callback(old, next, data);
@@ -521,7 +524,13 @@ int run_trace() {
     Camera lod_camera;trace_lod=true;auto finish_before=finish_calls;draw(lod_camera,"A");
     check(finish_calls>finish_before && r.stats_.scene_draws==3 && r.stats_.scene_triangles==3);
     lod_camera.yaw=3.14159265f;draw(lod_camera,"A");check(r.stats_.scene_draws==0);
-    trace_lod=false;r.lod_options_.enabled=false;
+    r.lod_options_.index16=true;r.lod_options_.merge=false;r.lod_selection_.clear();
+    expected_lod_vertex=static_cast<const uint8_t*>(r.vertex_base_)+70000*24;
+    trace_lod16=true;lod_camera.yaw=0;draw(lod_camera,"A");
+    check(r.stats_.scene_draws==3 && r.stats_.scene_triangles==3);
+    for(const auto& d:r.scene_draws_)check(d.first_vertex==70000);
+    trace_lod16=false;trace_lod=false;r.lod_options_.enabled=false;
+    std::puts("PASS actual LOD U16 draw_frame: relative indices and rebased vertex streams");
     std::puts("PASS actual LOD draw_frame: fenced U32 indices, opaque/masked/blended states, frustum removal");
     std::puts("PASS actual draw_frame: lit/static/blended, body/outfit, overlay, second-frame transitions and row-vector ortho");
     return 0;

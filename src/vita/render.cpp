@@ -1406,6 +1406,7 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     if(!lod_options_.enabled) std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
     if (!build_textures(scene, texture_dir, log)) return false;
     if(lod_options_.enabled) lod_source_centers_=draw_centroid_;
+    if(log){char line[160];std::snprintf(line,sizeof line,"render: lod_merge %d lod_index16 %d lod_merge_extent %.3f",lod_options_.merge,lod_options_.index16,double(lod_options_.merge_extent));log(line);}
     if(log) { char line[192];std::snprintf(line,sizeof line,"render: lod %d bias %.3f clusters %u groups %u sidecar %u B",lod_options_.enabled,double(lod_options_.bias),unsigned(lods_.clusters.size()),unsigned(lods_.groups.size()),unsigned(lods_.file_bytes));log(line); }
     if (!build_ui(log)) return false;
     // Character lighting lives beside the irradiance atlas; a missing file is
@@ -2172,9 +2173,15 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
 
     if(lod_options_.enabled && scene_lod_plan(lods_,lod_source_,camera,float(width_),float(width_)/height_,lod_options_.bias,
-        &lod_selection_,&scene_draws_,&lod_frame_indices_,&draw_centroid_,&lod_source_centers_)) {
+        &lod_selection_,&scene_draws_,&lod_frame_indices_,&draw_centroid_,&lod_source_centers_,false,&lod_options_)) {
         // wait_previous_frame retired this single buffer before any rewrite.
-        if(!lod_frame_indices_.empty()) std::memcpy(index_base_,lod_frame_indices_.data(),lod_frame_indices_.size()*4);
+        if(lod_options_.index16) {
+            // Keep four-byte slot offsets so mixed draw sizes remain naturally aligned.
+            for(const auto& d:scene_draws_) {
+                auto* dst=reinterpret_cast<uint16_t*>(static_cast<uint32_t*>(index_mem_.base)+d.first_index);
+                for(uint32_t j=0;j<d.index_count;++j)dst[j]=uint16_t(lod_frame_indices_[d.first_index+j]);
+            }
+        } else if(!lod_frame_indices_.empty()) std::memcpy(index_base_,lod_frame_indices_.data(),lod_frame_indices_.size()*4);
     }
     stats_.scene_draws = stats_.scene_triangles = 0;
     std::vector<unsigned char> keep(scene_draws_.size(),1);
@@ -2254,7 +2261,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
-        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled && !lod_options_.index16 ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
                    lod_options_.enabled ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
         ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
         ++draw_calls_;
@@ -2332,7 +2339,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
-        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled && !lod_options_.index16 ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
                    lod_options_.enabled ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
         ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
         ++draw_calls_;
