@@ -636,6 +636,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         for (const auto& p : lk.packages())
             if (p->body_blob()) st->body_blob_resident += p->body_blob()->resident();
     }
+    // World and natives.
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.original_begin_route = opt.begin_route == "original";
+    world.capture_level_actor_arrays(lk.objects());
     if (opt.release_packages) {
         const double t_rel = host.now_ms();
         // The level packages stay readable: the collision world reads their
@@ -646,8 +652,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         host.phase_done("release", host.now_ms() - t_rel, host.heap());
     }
     if (opt.release_packages) {
-        // Collision is the only later reader of export bytes. Drop the cached
-        // prefixes now and let that pass re-read each body it needs into the
+        // Cooked actor arrays are captured; collision is the remaining byte
+        // reader. Drop the cached prefixes now and let that pass re-read each body it needs into the
         // parser's single scratch buffer; the file stays open until the build
         // finishes (release_package_bytes() closes it after).
         const double t_rel = host.now_ms();
@@ -655,11 +661,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         host.phase_done("release_bodies", host.now_ms() - t_rel, host.heap());
     }
 
-    // World and natives.
-    Vm vm(lk);
-    vm.register_core_natives();
-    World world(lk, vm);
-    world.original_begin_route = opt.begin_route == "original";
     world.register_natives();
     register_engine_actor_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);

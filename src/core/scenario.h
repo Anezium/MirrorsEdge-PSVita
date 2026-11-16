@@ -72,7 +72,7 @@ struct RunConfig {
     bool collision_verify = false;
     bool level_collision = false;
     int async_load = 0;
-    std::string begin_route = "legacy"; // original fails with release_packages (streamed actor array freed); see BRIEF-DZ
+    std::string begin_route = "original"; // per-level cooked order, captured before package release
     std::string stream_probe; // measurement-only warm or overlap
     std::string stream_request;
 };
@@ -157,7 +157,7 @@ struct ScenarioOptions {
     // Opt-in until the legacy traversal-order tie parity gate is resolved.
     bool level_collision = false;
     int async_load = 0;
-    std::string begin_route = "legacy"; // original fails with release_packages (streamed actor array freed); see BRIEF-DZ
+    std::string begin_route = "original"; // per-level cooked order, captured before package release
     std::string level_collision_cache_dir;
     std::string level_collision_cook_dir;
     std::string stream_probe; // measurement-only warm or overlap
