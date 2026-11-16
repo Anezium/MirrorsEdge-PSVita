@@ -273,6 +273,7 @@ int main(int argc, char** argv) {
             opt.collision_cache_file = argv[++i];
         else if (!std::strcmp(argv[i], "--cook-collision") && i + 1 < argc)
             opt.collision_cook_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--async-load")) opt.async_load=true;
         else if (!std::strcmp(argv[i], "--level-collision")) opt.level_collision=true;
         else if (!std::strcmp(argv[i], "--level-collision-cache") && i+1<argc) {opt.level_collision=true;opt.level_collision_cache_dir=argv[++i];}
         else if (!std::strcmp(argv[i], "--cook-level-collision") && i+1<argc) {opt.level_collision=true;opt.level_collision_cook_dir=argv[++i];}

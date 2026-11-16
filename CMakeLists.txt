@@ -79,6 +79,7 @@ string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp)
+list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_include_directories(amr_core PUBLIC src)
@@ -371,4 +372,9 @@ if(NOT AMR_VITA)
   add_executable(amr_level_collision_probe tools/level_collision_probe.cpp)
   target_link_libraries(amr_level_collision_probe amr_core)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_level_collision.cpp)
+endif()
+
+if(NOT AMR_VITA)
+  target_link_libraries(amr_core PUBLIC Threads::Threads)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_async_level_loader.cpp)
 endif()

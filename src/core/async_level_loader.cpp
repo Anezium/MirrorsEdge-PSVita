@@ -1,0 +1,187 @@
+#include "async_level_loader.h"
+#include "cache_hash.h"
+#include "detmath.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <stdexcept>
+#include <sys/stat.h>
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#endif
+namespace amr {
+namespace {
+uint64_t clock_us() {
+    // Do not touch perf::now_calls, which belongs to the game owner.
+    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+uint32_t word(const uint8_t* p) {
+    return uint32_t(p[0])|uint32_t(p[1])<<8|uint32_t(p[2])<<16|uint32_t(p[3])<<24;
+}
+bool safe(const std::string& s) {
+    return !s.empty() && s.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-. ")==std::string::npos &&
+           s.find("..") == std::string::npos && s.find(' ')==std::string::npos;
+}
+bool file_size(const std::string& p,uint64_t n) {
+    struct stat st{};return !stat(p.c_str(),&st) && S_ISREG(st.st_mode) && uint64_t(st.st_size)==n;
+}
+class Signal {
+public:
+#ifdef __vita__
+    Signal() {id=sceKernelCreateSema("amr_load",0,0,1,nullptr);if(id<0)throw std::runtime_error("loader semaphore");}
+    ~Signal(){sceKernelDeleteSema(id);}
+    void post(){sceKernelSignalSema(id,1);}
+    void wait(){sceKernelWaitSema(id,1,nullptr);}
+    SceUID id;
+#else
+    void post(){std::lock_guard<std::mutex> lock(m);ready=true;cv.notify_one();}
+    void wait(){std::unique_lock<std::mutex> lock(m);cv.wait(lock,[&]{return ready;});ready=false;}
+    std::mutex m;std::condition_variable cv;bool ready=false;
+#endif
+};
+std::string digest(const std::vector<uint8_t>& key) {
+    Sha256 h;h.update(key.data(),key.size());std::string s;
+    for(uint8_t c:h.digest()){s+="0123456789abcdef"[c>>4];s+="0123456789abcdef"[c&15];}return s;
+}
+}
+struct AsyncLevelLoader::Impl {
+    Signal wake,done;
+    std::atomic<bool> stop{false},completed{false},published{false};
+    bool pending=false, cancelled=false;
+    std::string directory,packages,coalesced,level,file;
+    size_t expected=0;
+    Result result;
+#ifndef __vita__
+    unsigned delay_us=0;
+#endif
+#ifdef __vita__
+    SceUID thread=-1;
+    static int entry(SceSize,void* arg){(**static_cast<Impl**>(arg)).loop();return 0;}
+#else
+    std::thread thread;
+#endif
+    Impl(std::string d,std::string p,std::string c):directory(std::move(d)),packages(std::move(p)),coalesced(std::move(c)) {
+#ifdef __vita__
+        // Lower priority than game/render. Core 2 is the third supported user
+        // core; no dependency on the reserved fourth core. Skin lanes may contend.
+        thread=sceKernelCreateThread("amr_loader",entry,0x10000120,256*1024,0,SCE_KERNEL_CPU_MASK_USER_2,nullptr);
+        if(thread<0)throw std::runtime_error("loader thread unavailable");
+        auto self=this;
+        if(sceKernelStartThread(thread,sizeof self,&self)<0){sceKernelDeleteThread(thread);throw std::runtime_error("loader thread start");}
+#else
+        if(const char* delay=std::getenv("AMR_ASYNC_DELAY_US"))
+            delay_us=unsigned(std::min(5000,std::max(0,std::atoi(delay))));
+        thread=std::thread([this]{loop();});
+#endif
+    }
+    void wait(){if(pending){done.wait();while(!completed.load(std::memory_order_acquire)){}pending=false;}}
+    ~Impl(){wait();stop.store(true,std::memory_order_release);wake.post();
+#ifdef __vita__
+        sceKernelWaitThreadEnd(thread,nullptr,nullptr);sceKernelDeleteThread(thread);
+#else
+        thread.join();
+#endif
+    }
+    void read() {
+        const uint64_t begin=clock_us();
+        const std::string path=directory+"/"+file;
+        std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
+        uint8_t h[160];
+        if(!f || std::fread(h,1,160,f.get())!=160 || std::memcmp(h,"ALC1",4) || word(h+4)!=1 || word(h+8)!=expected)
+            throw std::runtime_error("async ALC1 header/size");
+        uint32_t nk=word(h+12),ng=word(h+24);
+        const uint64_t resident=(uint64_t(expected)+alignof(void*)-1)/alignof(void*)*alignof(void*)+uint64_t(ng)*64;
+        // 64 >= native CollisionGeometry::Group on either supported ABI.
+        if(nk<8 || nk>2*1024*1024 || uint64_t(nk)+160>expected || resident+uint64_t(nk)*2+65536>kBudget)
+            throw std::runtime_error("async ALC1 memory budget/counts");
+        std::vector<uint8_t> key(nk);
+        if(std::fread(key.data(),1,nk,f.get())!=nk || file!=level+"-"+digest(key)+".alc")
+            throw std::runtime_error("async ALC1 key identity");
+        size_t at=0;
+        auto u32=[&](){if(at+4>key.size())throw std::runtime_error("async key truncated");auto n=word(key.data()+at);at+=4;return n;};
+        auto text=[&](){uint32_t n=u32();if(n>key.size()-at)throw std::runtime_error("async key text");std::string s(reinterpret_cast<const char*>(key.data()+at),n);at+=n;return s;};
+        auto source_size=[&](){uint64_t n=u32();n|=uint64_t(u32())<<32;if(at+32>key.size())throw std::runtime_error("async source digest");at+=32;return n;};
+        if(text()!="level-collision-1" || text()!=level)throw std::runtime_error("async key algorithm/level");
+        uint64_t config_bytes=source_size();
+        if(!file_size(coalesced,config_bytes))throw std::runtime_error("async config size");
+        uint32_t count=u32();if(count>1024)throw std::runtime_error("async source count");
+        for(uint32_t i=0;i<count;++i) {
+            auto name=text();auto n=source_size();
+            if(!safe(name) || !file_size(packages+"/"+name+".upk",n))throw std::runtime_error("async source size: "+name);
+            result.sources.push_back(name);
+        }
+        auto g=std::make_unique<CollisionGeometry>();std::string error;
+        if(!g->prepare_level_cooked(path,key,&error,&result.cost))throw std::runtime_error(error);
+        if(stop.load(std::memory_order_acquire))return;
+        result.geometry=std::move(g);result.prepare_us=clock_us()-begin;
+    }
+    void loop() {
+        detmath::configure_fp();
+        for(;;) {
+            wake.wait();if(stop.load(std::memory_order_acquire))break;
+            if(!published.exchange(false,std::memory_order_acquire))continue;
+#ifndef __vita__
+            if(delay_us)std::this_thread::sleep_for(std::chrono::microseconds(delay_us));
+#endif
+            try{read();}catch(const std::exception& e){result.error=e.what();}catch(...){result.error="async loader exception";}
+            completed.store(true,std::memory_order_release);done.post();
+        }
+    }
+};
+AsyncLevelLoader::AsyncLevelLoader(const std::string& directory,const std::string& packages,
+                                 const std::string& coalesced,const std::string& pack_id) {
+    // Text catalog is deployment-bound, fully SHA-verified offline and protected
+    // by an envelope checksum here. Runtime never silently falls back to hashing.
+    std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen((directory+"/async.idx").c_str(),"rb"),std::fclose);
+    auto fail=[&](const char* e){error_=e;};
+    if(!f){fail("async catalog absent");return;}
+    char line[1024];
+    auto get=[&](){if(!std::fgets(line,sizeof line,f.get()))return std::string();std::string s(line);if(!s.empty()&&s.back()=='\n')s.pop_back();return s;};
+    if(get()!="AMR-ASYNC-COLLISION-1" || pack_id.size()!=64 || get()!=pack_id){fail("async catalog pack identity");return;}
+    const std::string catalog_digest=get();
+    if(catalog_digest.size()!=64){fail("async catalog checksum missing");return;}
+    std::vector<uint8_t> catalog_bytes;
+    while(true) {
+        std::string row=get();if(row.empty())break;
+        catalog_bytes.insert(catalog_bytes.end(),row.begin(),row.end());catalog_bytes.push_back('\n');
+        char name[256],file[512],tail;unsigned long long bytes=0;
+        if(entries_.size()>=128 || std::sscanf(row.c_str(),"%255s %511s %llu %c",name,file,&bytes,&tail)!=3 ||
+           !safe(name)||!safe(file)||bytes<160||bytes>kBudget || !entries_.emplace(name,std::make_pair(file,size_t(bytes))).second) {
+            fail("async catalog row/budget");return;
+        }
+    }
+    if(entries_.empty()){fail("async catalog empty");return;}
+    if(digest(catalog_bytes)!=catalog_digest){fail("async catalog checksum");return;}
+    impl_=std::make_unique<Impl>(directory,packages,coalesced);
+}
+AsyncLevelLoader::~AsyncLevelLoader()=default;
+bool AsyncLevelLoader::prefetch(const std::string& level) {
+    if(!impl_)return false;
+    if(impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
+        impl_->wait();impl_->result={};
+    }
+    if(impl_->pending)return false;
+    auto it=entries_.find(level);if(it==entries_.end())return false;
+    impl_->result={};impl_->level=level;impl_->file=it->second.first;impl_->expected=it->second.second;
+    impl_->pending=true;impl_->cancelled=false;impl_->completed.store(false,std::memory_order_relaxed);impl_->published.store(true,std::memory_order_release);impl_->wake.post();return true;
+}
+AsyncLevelLoader::Result AsyncLevelLoader::take(const std::string& level) {
+    if(!impl_){Result r;r.error=error_;return r;}
+    if(impl_->pending && (impl_->level!=level || impl_->cancelled)){impl_->wait();impl_->result={};}
+    if(!impl_->pending && !prefetch(level)){Result r;r.error="async catalog level absent: "+level;return r;}
+    const uint64_t begin=clock_us();impl_->wait();Result result=std::move(impl_->result);result.wait_us=clock_us()-begin;return result;
+}
+void AsyncLevelLoader::cancel(const std::string& level) {
+    // Nonblocking logical cancellation; no published objects can outlive unload.
+    if(impl_ && impl_->pending && impl_->level==level)impl_->cancelled=true;
+}
+}

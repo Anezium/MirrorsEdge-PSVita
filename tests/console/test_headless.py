@@ -76,4 +76,15 @@ class LevelCollisionHeadlessTest(unittest.TestCase):
         with self.assertRaises(AssertionError):
             headless.evaluate(arm, text+'COLLISION FALLBACK level X\n', {})
 
+
+class AsyncLoaderHeadlessTest(unittest.TestCase):
+    def test_async_template_retains_controls_and_barriers(self):
+        spec = json.loads((REPO/'tools/console/sessions/ds-loader-headless.json').read_text())
+        self.assertTrue(spec['async_load'])
+        self.assertEqual(len(spec['arms']), 8)
+        self.assertEqual(sum(dict(a['keys']).get('async_load') == '1' for a in spec['arms']), 6)
+        for a in spec['arms']:
+            self.assertIn('async_load ', config_text(Arm(a['name'], a['kind'], a), ''))
+        self.assertIn('NOT qualified', (REPO/'tools/console/headless.py').read_text())
+
 if __name__ == '__main__': unittest.main()

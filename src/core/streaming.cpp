@@ -4,6 +4,7 @@
 #include "audio_runtime.h"
 #include "animtree.h"
 #include "movement.h"
+#include "level_collision.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,6 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <set>
+#include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1028,7 +1030,12 @@ bool Streaming::preload_level(size_t index) {
         emit(frame_, index, false, false);
         return false;
     }
+    // Start immutable collision I/O before the owner opens/links the package.
+    if(auto* forest=level_collision_world();forest && forest->async_loader)
+        forest->async_loader->prefetch(l.package);
+    const uint64_t load_begin=perf::now_us();
     std::unique_ptr<Package> pkg = loader_(l.package, &err);
+    const uint64_t load_end=perf::now_us();
     if (!pkg) {
         state_.failed(index);
         ++stats_.failed;
@@ -1046,10 +1053,23 @@ bool Streaming::preload_level(size_t index) {
         emit(frame_, index, false, false);
         return false;
     }
+    const uint64_t link_end=perf::now_us();
     StreamInstancer inst(lk_, &stats_);
     for (Object* o : objects)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
-    if (!add_level_collision(lk_, l.package, &err)) note("streaming collision: " + err);
+    const uint64_t instance_end=perf::now_us();
+    if (!add_level_collision(lk_, l.package, &err)) {
+        if(auto* forest=level_collision_world();forest && forest->async_loader)
+            throw std::runtime_error("async streaming collision: "+err);
+        note("streaming collision: " + err);
+    }
+    if(auto* forest=level_collision_world();forest && forest->async_loader) {
+        char timing[512];std::snprintf(timing,sizeof timing,
+            "async owner %s package %.3f ms link %.3f ms instantiate %.3f ms collision/barrier %.3f ms",
+            l.package.c_str(),double(load_end-load_begin)/1000.,double(link_end-load_end)/1000.,
+            double(instance_end-link_end)/1000.,double(perf::now_us()-instance_end)/1000.);
+        note(timing);
+    }
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
 
     Preload pre;
@@ -1107,7 +1127,12 @@ void Streaming::load_level(size_t index) {
         note("streaming: no package loader for " + l.package);
         return;
     }
+    // Start immutable collision I/O before the owner opens/links the package.
+    if(auto* forest=level_collision_world();forest && forest->async_loader)
+        forest->async_loader->prefetch(l.package);
+    const uint64_t load_begin=perf::now_us();
     std::unique_ptr<Package> pkg = loader_(l.package, &err);
+    const uint64_t load_end=perf::now_us();
     if (!pkg) {
         state_.failed(index);
         ++stats_.failed;
@@ -1125,10 +1150,23 @@ void Streaming::load_level(size_t index) {
         emit(frame_, index, false, false);
         return;
     }
+    const uint64_t link_end=perf::now_us();
     StreamInstancer inst(lk_, &stats_);
     for (Object* o : objects)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
-    if (!add_level_collision(lk_, l.package, &err)) note("streaming collision: " + err);
+    const uint64_t instance_end=perf::now_us();
+    if (!add_level_collision(lk_, l.package, &err)) {
+        if(auto* forest=level_collision_world();forest && forest->async_loader)
+            throw std::runtime_error("async streaming collision: "+err);
+        note("streaming collision: " + err);
+    }
+    if(auto* forest=level_collision_world();forest && forest->async_loader) {
+        char timing[512];std::snprintf(timing,sizeof timing,
+            "async owner %s package %.3f ms link %.3f ms instantiate %.3f ms collision/barrier %.3f ms",
+            l.package.c_str(),double(load_end-load_begin)/1000.,double(link_end-load_end)/1000.,
+            double(instance_end-link_end)/1000.,double(perf::now_us()-instance_end)/1000.);
+        note(timing);
+    }
     // From here the collision build is the only later reader of this package's
     // bytes; keep the file open but drop the per-export prefixes.
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
@@ -1193,7 +1231,10 @@ void Streaming::note(const std::string& text) {
 
 bool Streaming::request(const std::string& name, bool visible, bool count) {
     if (count) ++stats_.requests;
-    return state_.request(name, visible);
+    const bool accepted=state_.request(name, visible);
+    if(accepted)if(auto* forest=level_collision_world();forest && forest->async_loader)
+        forest->async_loader->prefetch(name);
+    return accepted;
 }
 bool Streaming::release_request(const std::string& name) { return state_.release_request(name); }
 bool Streaming::level_loaded(const std::string& name) const { return state_.is_loaded(name); }
@@ -1355,6 +1396,8 @@ void StreamingQueue::cancel(size_t index) {
 }
 
 void Streaming::unload_level(size_t index) {
+    if(auto* forest=level_collision_world();forest && forest->async_loader)
+        forest->async_loader->cancel(state_.levels()[index].package);
     const auto l = state_.levels()[index];
     if (!lk_.can_unload_package(l.package)) {
         note("streaming: retain code package " + l.package);

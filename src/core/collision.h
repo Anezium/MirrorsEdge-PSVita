@@ -141,6 +141,13 @@ public:
     bool load_level_cooked(const std::string& path, Linker& lk,
                            const std::vector<uint8_t>& key,
                            const std::vector<std::string>& sources, std::string* error);
+    // Loader-owned read/validation. No Linker, names, properties or world access.
+    struct LevelPrepareCost { uint64_t read_allocate_us=0, integrity_us=0, validate_us=0; };
+    bool prepare_level_cooked(const std::string& path, const std::vector<uint8_t>& key,
+                              std::string* error, LevelPrepareCost* cost=nullptr);
+    // Game-owner relocation after private validation; geometry stays unpublished.
+    bool bind_level_cooked(Linker& lk, const std::vector<std::string>& sources,
+                           std::string* error);
     const void* resident_block() const { return level_block_.get(); }
     bool same_triangles(const CollisionGeometry& other, std::string* error) const;
 

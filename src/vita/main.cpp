@@ -56,19 +56,19 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 // With the pipeline, the existing non-atomic allocation profile counts only
 // the game owner. Render/skin allocations cannot race its tick snapshots.
 // Enabled only for the headless memory diagnostic. It has no render worker.
+SceUID profile_game_thread = -1;
 bool heap_probe_requested = false;
 bool heap_probe_enabled = false;
 unsigned long long heap_probe_peak = 0;
 void sample_heap_peak() {
-    if (heap_probe_enabled) {
+    if (sceKernelGetThreadId() == profile_game_thread && heap_probe_enabled) {
         const auto mi = mallinfo();
         heap_probe_peak = std::max(heap_probe_peak, static_cast<unsigned long long>(mi.uordblks));
     }
 }
 bool pipeline_alloc_guard = false;
-SceUID profile_game_thread = -1;
 void* operator new(std::size_t n) {
-    if ((!pipeline_alloc_guard || sceKernelGetThreadId() == profile_game_thread) && amr::perf::on) {
+    if (sceKernelGetThreadId() == profile_game_thread && amr::perf::on) {
         ++amr::perf::alloc_calls;
         amr::perf::alloc_bytes += n;
     }
@@ -733,7 +733,7 @@ int main() {
     }
 
     pipeline_alloc_guard = run_bisect.pipeline && run_mode == "game";
-    profile_game_thread = pipeline_alloc_guard ? sceKernelGetThreadId() : -1;
+    profile_game_thread = sceKernelGetThreadId();
     if (pipeline_alloc_guard) {
         if (sceKernelCreateLwMutex(&pipeline_log_mutex, "amr_pipe_log", 0, 0, nullptr) < 0) {
             log_line("pipeline: log mutex unavailable");
@@ -799,6 +799,7 @@ int main() {
         game_opt.scenario.bit_dump = run.bit_dump;
         game_opt.scenario.collision_cache_verify = run.collision_verify;
         game_opt.scenario.level_collision = run.level_collision;
+        game_opt.scenario.async_load = run.async_load;
         game_opt.scenario.stream_request = run.stream_request;
         game_opt.scenario.max_errors = 40;
         game_opt.scenario.stream_packages = true;
@@ -891,6 +892,7 @@ int main() {
     opt.bit_dump = run.bit_dump;
     opt.collision_cache_verify = run.collision_verify;
     opt.level_collision = run.level_collision;
+    opt.async_load = run.async_load;
     opt.stream_request = run.stream_request;
     opt.max_errors = 40;
     opt.stream_packages = true;

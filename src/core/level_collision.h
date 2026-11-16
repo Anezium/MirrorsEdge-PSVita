@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include "cache_hash.h"
+#include "async_level_loader.h"
 namespace amr {
 // Per-level immutable collision. The order of resident entries is activation order.
 // Equal-time contacts retain the first local BVH hit, then the first resident level.
@@ -21,6 +22,7 @@ class LevelCollisionWorld final : public CollisionWorld {
 public:
     std::string cache_dir, cook_dir, coalesced;
     bool cache_disabled = false;
+    std::unique_ptr<AsyncLevelLoader> async_loader;
     std::function<void(const std::string&)> log;
     // Adopt an already prepared private level; never rewrites resident arrays.
     bool adopt(const std::string&, std::unique_ptr<CollisionGeometry>);

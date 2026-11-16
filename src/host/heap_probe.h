@@ -1,9 +1,10 @@
-// Optional single-threaded allocation diagnostic for amr_world on macOS.
+// Optional serialized allocation diagnostic for amr_world on macOS.
 // AMR_HEAP_PROBE=1 samples the allocator after every C++ allocation. Large
 // live blocks at the highest sampled large-allocation peak retain call stacks.
 #pragma once
 #ifdef __APPLE__
 #include <execinfo.h>
+#include <mutex>
 #include <new>
 #include <dlfcn.h>
 namespace heap_probe {
@@ -11,10 +12,18 @@ struct Block { void* p; size_t bytes; void* stack[10]; int depth; };
 static Block live[1024]{}, saved[1024]{};
 static bool enabled = std::getenv("AMR_HEAP_PROBE") != nullptr;
 static bool busy = false;
+// The process-wide new/delete hooks can run after ordinary static destructors.
+// Keep the allocation-free diagnostic lock alive through allocator shutdown.
+static std::recursive_mutex& probe_mutex() {
+    static auto* lock = ::new (std::malloc(sizeof(std::recursive_mutex))) std::recursive_mutex;
+    return *lock;
+}
 static unsigned long long peak = 0, snapshot = 0;
 static unsigned overflow = 0;
 static void sample(void* p, size_t n) {
-    if (!enabled || busy) return;
+    if (!enabled) return;
+    std::lock_guard<std::recursive_mutex> lock(probe_mutex());
+    if (busy) return;
     busy = true;
     if (n >= 65536) {
         size_t i = 0;
@@ -35,11 +44,14 @@ static void sample(void* p, size_t n) {
     busy = false;
 }
 static void forget(void* p) {
-    if (!enabled || busy || !p || malloc_size(p) < 65536) return;
+    if (!enabled || !p) return;
+    std::lock_guard<std::recursive_mutex> lock(probe_mutex());
+    if (busy || malloc_size(p) < 65536) return;
     for (auto& b : live) if (b.p == p) { b.p = nullptr; break; }
 }
 struct Report { ~Report() {
     if (!enabled) return;
+    std::lock_guard<std::recursive_mutex> lock(probe_mutex());
     busy = true;
     std::fflush(stdout);
     std::fprintf(stderr, "allocation peak %llu snapshot %llu large-block overflow %u\n", peak, snapshot, overflow);

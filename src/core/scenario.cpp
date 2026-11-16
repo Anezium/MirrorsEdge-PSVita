@@ -459,6 +459,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const BodyIoCounters bodies_load = body_io_counters();
     const BodyBlobCounters blobs_load = body_blob_counters();
     Linker lk;
+    // Join private I/O before scenario-owned data and allocation diagnostics die.
+    struct LoaderDrain {
+        ~LoaderDrain(){if(auto* forest=level_collision_world())forest->async_loader.reset();}
+    } loader_drain;
     for (const std::string& name : opt.packages) {
         std::string err;
         std::unique_ptr<Package> pkg;
@@ -733,6 +737,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         streaming ? streaming->loaded_levels() : opt.levels;
     const double t_collision = host.now_ms();
     const IoCounters io_collision = io_counters();
+    if(opt.async_load && (!opt.level_collision || !opt.level_collision_cook_dir.empty() || opt.collision_cache_disabled))
+        return stop(host,st,1,"async_load requires cooked per-level collision");
     if (opt.level_collision) {
         host.log("collision per-level EXPERIMENTAL: exact global traversal tie parity unresolved");
         actor_collision_reset(); actor_collision_bind(lk);
@@ -742,6 +748,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         forest->coalesced=have_config ? opt.coalesced : "";
         forest->cook_dir=opt.level_collision_cook_dir;
         forest->cache_disabled=opt.collision_cache_disabled;
+        if(opt.async_load) {
+            forest->async_loader=std::make_unique<AsyncLevelLoader>(forest->cache_dir,opt.package_dir,
+                opt.coalesced,read_pack_stamp(data_root+"/pack-id"));
+            if(!forest->async_loader->error().empty())return stop(host,st,1,forest->async_loader->error());
+            host.log("async loader core 2 priority low budget 33554432 depth 1; package link/instantiate remain owner-synchronous; readiness barriers may stall");
+            if(!collision_levels.empty())forest->async_loader->prefetch(collision_levels.front());
+        }
         for (const auto& name:collision_levels)
             if (!forest->add(lk,name,&collision_error)) return stop(host,st,1,collision_error);
         host.log(format("collision: %llu resident levels, %llu triangles, %llu BVH nodes, %.2f MB; per-level fallbacks %llu",
@@ -1372,6 +1385,9 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 cfg.input = (value == "none" || value == "off") ? std::string() : value;
             } else if (key == "route") {
                 cfg.route = value;
+            } else if (key == "async_load") {
+                if(value!="0" && value!="1") throw std::invalid_argument("expected 0 or 1");
+                cfg.async_load=value=="1";
             } else if (key == "level_collision") {
                 if(value!="0" && value!="1") throw std::invalid_argument("expected 0 or 1");
                 cfg.level_collision=value=="1";

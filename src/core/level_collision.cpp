@@ -5,6 +5,7 @@
 #include "perf.h"
 #include "props.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -146,6 +147,15 @@ bool CollisionGeometry::save_level_cooked(const std::string& path,Linker& lk,
 
 bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
         const std::vector<uint8_t>& key,const std::vector<std::string>& sources,std::string* error) {
+    return prepare_level_cooked(path,key,error) && bind_level_cooked(lk,sources,error);
+}
+
+bool CollisionGeometry::prepare_level_cooked(const std::string& path,
+        const std::vector<uint8_t>& key,std::string* error,LevelPrepareCost* cost) {
+    auto clock=[](){return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());};
+    const uint64_t begin=cost ? clock() : 0;
+    if(cost)*cost={};
     clear();
     auto fail=[&](const char* why){clear();if(error)*error=std::string("ALC1: ")+why;return false;};
     std::unique_ptr<std::FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
@@ -167,9 +177,13 @@ bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
         size_t count=std::min(size_t(total)-at,size_t(64*1024));
         if(std::fread(b+at,1,count,f.get())!=count)return fail("truncated payload");at+=count;
     }
+    const uint64_t read_done=cost ? clock() : 0;
+    if(cost)cost->read_allocate_us=read_done-begin;
     uint64_t saved;std::memcpy(&saved,b+128,8);
     if(checksum(b,total)!=saved)return fail("payload hash");
     if(std::memcmp(b+header_size,key.data(),nk))return fail("source/config/placed-input identity");
+    const uint64_t integrity_done=cost ? clock() : 0;
+    if(cost)cost->integrity_us=integrity_done-read_done;
     size_t at=header_size+nk;
     level_vertices_=reinterpret_cast<const Vec3*>(b+at);at+=size_t(nv)*12;
     level_triangles_=reinterpret_cast<const Triangle*>(b+at);at+=size_t(nt)*16;
@@ -181,22 +195,12 @@ bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
         const Triangle& t=level_triangles_[i];
         if(t.v[0]>=nv || t.v[1]>=nv || t.v[2]>=nv || t.group>=ng || level_order_[i]>=nt)return fail("triangle/order index");
     }
-    bool valid=true;
-    auto resolve=[&](const uint8_t* p)->Object* {
-        uint32_t source=u32(p),ex=u32(p+4);if(source==UINT32_MAX && !ex)return nullptr;
-        if(source>=sources.size()){valid=false;return nullptr;}
-        for(const auto& package:lk.packages()) if(package->name()==sources[source]) {
-            if(ex>=package->exports().size()){valid=false;return nullptr;}
-            Object* o=lk.resolve(package.get(),int32_t(ex)+1);if(!o)valid=false;return o;
-        }
-        valid=false;return nullptr;
-    };
+    // Check relocation syntax privately. Pointer/property resolution is owner-only.
     for(size_t i=0;i<ng;++i,at+=20) {
-        Group g;g.actor=resolve(b+at);g.component=resolve(b+at+8);uint32_t flags=u32(b+at+16);
-        if(!valid || flags>>16 || (flags&255)>uint8_t(CollisionSource::Synthetic) || ((flags>>8)&255)>3)return fail("group reference/flags");
-        g.source=uint8_t(flags);g.blocks=uint8_t(flags>>8);
-        g.actor_collision=prop(g.actor,"bCollideActors");g.component_collision=prop(g.component,"CollideActors");
-        new (level_groups_+i) Group(g);
+        const uint32_t flags=u32(b+at+16);
+        if(flags>>16 || (flags&255)>uint8_t(CollisionSource::Synthetic) || ((flags>>8)&255)>3)
+            return fail("group reference/flags");
+        new (level_groups_+i) Group{};
     }
     // Fixed stack; median trees have logarithmic depth. No per-triangle scratch.
     struct Frame{uint32_t index,end,begin,count;};Frame stack[64];size_t depth=0,leaves=0;
@@ -231,6 +235,40 @@ bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
     stats_.levels=1;stats_.vertices=nv;stats_.triangles=nt;stats_.groups=ng;stats_.bvh_nodes=nn;stats_.bvh_leaves=leaves;
     stats_.vertex_bytes=size_t(nv)*12;stats_.triangle_bytes=size_t(nt)*16;stats_.order_bytes=size_t(nt)*4;
     stats_.bvh_bytes=size_t(nn)*32;stats_.group_bytes=size_t(ng)*(20+sizeof(Group));stats_.bytes=native+size_t(ng)*sizeof(Group);
+    if(cost)cost->validate_us=clock()-integrity_done;
+    if(error)error->clear();return true;
+}
+
+bool CollisionGeometry::bind_level_cooked(Linker& lk,
+        const std::vector<std::string>& sources,std::string* error) {
+    auto fail=[&](){clear();if(error)*error="ALC1: group reference/flags";return false;};
+    if(!level_block_) return fail();
+    // Resolve each source once, not for every group reference.
+    std::vector<const Package*> packages;
+    for(const auto& name:sources) {
+        const Package* found=nullptr;
+        for(const auto& p:lk.packages()) if(p->name()==name){found=p.get();break;}
+        packages.push_back(found);
+    }
+    const uint8_t* b=level_block_.get();
+    size_t at=header_size+u32(b+12)+stats_.vertices*12+stats_.triangles*20+stats_.bvh_nodes*32;
+    bool valid=true;
+    auto resolve=[&](const uint8_t* p)->Object* {
+        uint32_t source=u32(p),ex=u32(p+4);
+        if(source==UINT32_MAX && !ex)return nullptr;
+        if(source>=packages.size() || !packages[source] || ex>=packages[source]->exports().size()) {
+            valid=false;return nullptr;
+        }
+        Object* o=lk.resolve(packages[source],int32_t(ex)+1);if(!o)valid=false;return o;
+    };
+    for(size_t i=0;i<stats_.groups;++i,at+=20) {
+        Group g;g.actor=resolve(b+at);g.component=resolve(b+at+8);
+        if(!valid)return fail();
+        uint32_t flags=u32(b+at+16);g.source=uint8_t(flags);g.blocks=uint8_t(flags>>8);
+        g.actor_collision=prop(g.actor,"bCollideActors");
+        g.component_collision=prop(g.component,"CollideActors");
+        level_groups_[i]=g;
+    }
     if(error)error->clear();return true;
 }
 
@@ -257,6 +295,19 @@ bool CollisionGeometry::same_triangles(const CollisionGeometry& other,std::strin
 
 bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* error) {
     if(level(name)){if(error)error->clear();return true;}
+    if(async_loader) {
+        auto ready=async_loader->take(name);
+        if(!ready.geometry) {if(error)*error=ready.error;return false;}
+        const uint64_t binding=perf::now_us();
+        if(!ready.geometry->bind_level_cooked(lk,ready.sources,error))return false;
+        const uint64_t bound=perf::now_us();
+        if(!adopt(name,std::move(ready.geometry))) {if(error)*error="async collision adopt failed";return false;}
+        const uint64_t end=perf::now_us();
+        char line[512];
+        std::snprintf(line,sizeof line,"collision level %s: cooked async worker %.3f ms readiness_barrier %.3f ms bind %.3f ms commit %.3f ms resident %llu read_alloc %.3f ms integrity %.3f ms validate %.3f ms",
+            name.c_str(),double(ready.prepare_us)/1000.,double(ready.wait_us)/1000.,double(bound-binding)/1000.,double(end-bound)/1000.,(unsigned long long)stats_.bytes,double(ready.cost.read_allocate_us)/1000.,double(ready.cost.integrity_us)/1000.,double(ready.cost.validate_us)/1000.);
+        message(line);if(error)error->clear();return true;
+    }
     const uint64_t start=perf::now_us();std::string why,path;LevelCollisionIdentity id;
     const bool identity=level_collision_identity(lk,name,coalesced,&id,&why,&code_hashes_);
     const uint64_t identity_end=perf::now_us();

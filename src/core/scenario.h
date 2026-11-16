@@ -71,6 +71,7 @@ struct RunConfig {
     bool bit_dump = false;
     bool collision_verify = false;
     bool level_collision = false;
+    bool async_load = false;
     std::string stream_request;
 };
 
@@ -153,6 +154,7 @@ struct ScenarioOptions {
     bool collision_cache_verify = false;
     // Opt-in until the legacy traversal-order tie parity gate is resolved.
     bool level_collision = false;
+    bool async_load = false;
     std::string level_collision_cache_dir;
     std::string level_collision_cook_dir;
     std::string stream_request; // deterministic single request FRAME:LEVEL

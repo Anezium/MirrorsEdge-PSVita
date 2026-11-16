@@ -40,6 +40,11 @@ def evaluate(arm, text, row):
         require(re.search(r'heap high_water_cpp_alloc_bytes [1-9][0-9]*', text),
                 'heap high-water measurement missing')
     keys = dict(arm.get('keys', []))
+    if keys.get('async_load') == '1':
+        require('async loader core 2' in text, 'async worker not enabled')
+        require('cooked async worker' in text, 'no async collision payload committed')
+        row['readiness_barriers'] = [line for line in text.splitlines() if 'readiness_barrier' in line]
+        row['owner_preparation'] = [line for line in text.splitlines() if 'async owner ' in line]
     if keys.get('level_collision') == '1':
         require('per-level fallbacks 0' in text, 'initial level cache fallback/missing summary')
         require('COLLISION FALLBACK' not in text, 'streamed level cache fallback')
@@ -66,6 +71,10 @@ def verify_session(s, entries):
         require(sha(s.archive() / 'vita' / name) == info[key], 'candidate binary changed: ' + name)
     require(sha(s.pack_root() / 'data/amr/pack-id') == s.pack['pack_id_file']['sha256'], 'pack marker changed')
     require((s.pack_root() / 'data/amr/pack-id').read_text().strip() == s.pack['pack_id'], 'pack marker identity differs')
+    if s.data.get('async_load'):
+        catalog = s.pack_root()/'data/amr/collision/levels/async.idx'
+        require(catalog.read_text().splitlines()[1] == s.pack['pack_id'], 'async catalog identity differs')
+        require(any(e['role'] == 'collision.async-index' for e in entries), 'async catalog not pinned')
     packages = {Path(e['path']).stem for e in entries if e['role'].startswith('package.')}
     require(set(SCRIPTS).issubset(packages), 'headless script package missing')
     for a in s.arms:
@@ -130,12 +139,22 @@ def make_session(args):
         (out/'cook/levels.json').write_text(json.dumps(cache_info, indent=2)+'\n')
         for f in sorted(level_caches.glob('*.alc')):
             copy(f, 'data/amr/collision/levels/'+f.name, 'collision.level')
+    fixture_packages = packages
+    if template.get('async_load'):
+        from async_level_catalog import write_catalog
+        fixture = out/'cook/async-host'; fixture.mkdir(parents=True, exist_ok=True)
+        (fixture/'packages').symlink_to(packages.resolve(), target_is_directory=True)
+        fixture_id = hashlib.sha256((revision+'-async-host').encode()).hexdigest()
+        (fixture/'pack-id').write_text(fixture_id+'\n')
+        write_catalog(level_caches, packages, base/'amr-data/Coalesced_INT.bin', fixture_id, level_caches/'async.idx')
+        fixture_packages = fixture/'packages'
     for spec in template['arms']:
-        cmd = [host/'amr_world', packages, '--ticks', str(spec['ticks']), '--start', 'playerstart',
+        cmd = [host/'amr_world', fixture_packages, '--ticks', str(spec['ticks']), '--start', 'playerstart',
                '--coalesced', base/'amr-data/Coalesced_INT.bin', '--release-packages', '--memory']
         for level in spec['levels']: cmd += ['--level', level]
         if spec.get('exclusive_profile'): cmd += ['--exclusive-profile']
         if per_level: cmd += ['--level-collision-cache', level_caches]
+        if dict(spec.get('keys', [])).get('async_load') == '1': cmd += ['--async-load']
         request = dict(spec.get('keys', [])).get('stream_request')
         if request: cmd += ['--stream-request', request]
         log = logs/(spec['name']+'-host.log')
@@ -145,6 +164,8 @@ def make_session(args):
             raise SystemExit('headless host fixture failed: ' + str(log))
         if per_level and ('COLLISION FALLBACK' in text or 'per-level fallbacks 0' not in text):
             raise SystemExit('headless per-level fixture used a fallback: '+str(log))
+        if dict(spec.get('keys', [])).get('async_load') == '1' and ('async loader core 2' not in text or 'cooked async worker' not in text):
+            raise SystemExit('headless async worker fixture missing: '+str(log))
         checks[spec['name']] = dict(passed=True, sha256=sha(log))
     for name in SCRIPTS+template['packages']:
         copy(packages/(name+'.upk'),'data/amr/packages/'+name+'.upk','package.startup' if name in SCRIPTS else 'package.stream')
@@ -154,6 +175,12 @@ def make_session(args):
     identity=hashlib.sha256(json.dumps(entries,sort_keys=True).encode()).hexdigest()
     (pack/'data/amr/pack-id').write_text(identity+'\n')
     f=pack/'data/amr/pack-id'; marker=dict(path='data/amr/pack-id',role='identity.pack',size=f.stat().st_size,sha256=sha(f));entries.append(marker)
+    if template.get('async_load'):
+        # Like AMB1, the generated catalog carries the payload identity. The
+        # manifest pins the catalog separately to avoid a circular pack-id.
+        catalog=pack/'data/amr/collision/levels/async.idx'
+        write_catalog(level_caches, packages, base/'amr-data/Coalesced_INT.bin', identity, catalog)
+        entries.append(dict(path='data/amr/collision/levels/async.idx',role='collision.async-index',size=catalog.stat().st_size,sha256=sha(catalog)))
     (pack/'manifest.json').write_text(json.dumps(dict(pack_id=identity,source=dict(revision=revision,revision_source='explicit',worktree_dirty=False),entries=entries),indent=2)+'\n')
     info=dict(source=revision,eboot_sha256=sha(vita/'eboot.bin'),self_sha256=sha(vita/'amr_vita.velf'),vpk_sha256=sha(vita/'amr_vita.vpk'),checks=checks)
     (logs/'result.json').write_text(json.dumps(info,indent=2)+'\n')
@@ -169,7 +196,7 @@ def make_session(args):
                upload_seconds_at_3_8_MBps=total/3800000,arms=list(bindings),
                note='Staged offline only. Coordinator must grant slot, bind/prepare, install/run each arm, restore and inspect exit. Clean and exclusive arms are separate; first 30 ticks are reported separately. Fight variant loads the area; no enemy/input oracle or fight performance acceptance.')
     if per_level:
-        ready['acceptance'] = 'measurement-only; exact global-BVH tie-order parity unresolved'
+        ready['acceptance'] = 'measurement-only; exact global-BVH tie-order parity unresolved; async package preparation and <=2 ms activation NOT qualified'
         ready['level_cache_files'] = len(cache_info)
         ready['level_cache_bytes'] = sum(c['bytes'] for c in cache_info)
     (out/'READY.json').write_text(json.dumps(ready,indent=2)+'\n')
