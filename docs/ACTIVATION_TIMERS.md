@@ -18,6 +18,8 @@ request/start/finish/take, idle since the previous worker finish, actual worker
 execution overlapped before owner take, and busy prefetch declines since the
 previous take. Declines are queue-wide, not exclusively requests for that level.
 Overlap is not CPU utilization: two threads may contend on the same core/card.
+Package physical read counters are thread-local and run with profiling disabled;
+workers never sample shared owner perf rows.
 Read/allocation, integrity, validation and owner bind/commit retain their separate
 collision fields. Package read time is separated from the residual open/tag CPU
 wall time; parse is not a CPU-only sample under scheduler preemption.
