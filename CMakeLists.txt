@@ -80,6 +80,7 @@ configure_file(src/core/collision_revision.h.in generated/collision_revision.h @
 
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
+list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_include_directories(amr_core PUBLIC src)
@@ -377,4 +378,8 @@ endif()
 if(NOT AMR_VITA)
   target_link_libraries(amr_core PUBLIC Threads::Threads)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_async_level_loader.cpp)
+endif()
+
+if(NOT AMR_VITA)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_async_package_loader.cpp)
 endif()

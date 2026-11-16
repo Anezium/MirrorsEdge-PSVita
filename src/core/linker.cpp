@@ -997,7 +997,7 @@ MemoryReport Linker::memory_report() const {
         const Package::Memory m = p->memory();
         r.package_images += m.image;
         r.package_tables += m.tables;
-        r.package_bodies += m.bodies + m.blob;
+        r.package_bodies += m.bodies + m.blob + m.prepared;
         r.package_scratch += m.scratch;
         MemoryReport::Row& pr = row(p->name());
         pr.tables += m.tables;

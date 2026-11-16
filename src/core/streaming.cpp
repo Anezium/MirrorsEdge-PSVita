@@ -7,6 +7,7 @@
 #include "level_collision.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -26,6 +27,11 @@
 
 namespace amr {
 namespace {
+
+uint64_t wall_us() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
 
 std::string format(const char* fmt, ...) {
     char buf[512];
@@ -633,6 +639,21 @@ Streaming* g_streaming = nullptr;
 Streaming::Streaming(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
     bind();
 }
+void Streaming::enable_package_worker(const std::string& directory, const std::string& pack_id) {
+    package_worker_ = std::make_unique<AsyncPackageLoader>(directory, pack_id);
+    note("async package stage2 private tables/body/tag headers; semantic values/link/activation remain owner; readiness barriers retained");
+}
+std::unique_ptr<Package> Streaming::load_package(const std::string& name, std::string* error) {
+    if (!package_worker_) return loader_(name, error);
+    auto result = package_worker_->take(name);
+    *error = result.error;
+    ++activation_work_;
+    package_diagnostics_.push_back(format("async package %s open %.3f ms tags %.3f ms readiness_barrier %.3f ms names %.3f ms card %llu bytes %llu reads arena %llu B",
+        name.c_str(), double(result.open_us)/1000., double(result.tags_us)/1000.,
+        double(result.wait_us)/1000., double(result.relocate_us)/1000.,
+        (unsigned long long)result.bytes, (unsigned long long)result.reads, (unsigned long long)result.resident));
+    return std::move(result.package);
+}
 Streaming::~Streaming() {
     if (g_streaming == this) g_streaming = nullptr;
 }
@@ -958,6 +979,8 @@ void Streaming::set_start_view(const Vec3& loc) {
 void Streaming::tick(int frame) {
     if (!initialized_) return;
     frame_ = frame;
+    const auto activation_begin = std::chrono::steady_clock::now();
+    const auto work_begin = activation_work_;
     apply_volume_coverage();
     const std::vector<StreamingState::Action> actions = state_.update();
     for (const StreamingState::Action& a : actions) {
@@ -986,6 +1009,8 @@ void Streaming::tick(int frame) {
         if (done != StreamingQueue::kNone) finish_load(done);
     }
     for (size_t i = 0; i < state_.size(); ++i) write_flags(i);
+    if (package_worker_) activation_us_.push_back({frame, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - activation_begin).count()), activation_work_ != work_begin});
 }
 
 void Streaming::write_flags(size_t index) {
@@ -1033,9 +1058,9 @@ bool Streaming::preload_level(size_t index) {
     // Start immutable collision I/O before the owner opens/links the package.
     if(auto* forest=level_collision_world();forest && forest->async_loader)
         forest->async_loader->prefetch(l.package);
-    const uint64_t load_begin=perf::now_us();
-    std::unique_ptr<Package> pkg = loader_(l.package, &err);
-    const uint64_t load_end=perf::now_us();
+    const uint64_t load_begin=wall_us();
+    std::unique_ptr<Package> pkg = load_package(l.package, &err);
+    const uint64_t load_end=wall_us();
     if (!pkg) {
         state_.failed(index);
         ++stats_.failed;
@@ -1053,11 +1078,11 @@ bool Streaming::preload_level(size_t index) {
         emit(frame_, index, false, false);
         return false;
     }
-    const uint64_t link_end=perf::now_us();
+    const uint64_t link_end=wall_us();
     StreamInstancer inst(lk_, &stats_);
     for (Object* o : objects)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
-    const uint64_t instance_end=perf::now_us();
+    const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
         if(auto* forest=level_collision_world();forest && forest->async_loader)
             throw std::runtime_error("async streaming collision: "+err);
@@ -1067,7 +1092,8 @@ bool Streaming::preload_level(size_t index) {
         char timing[512];std::snprintf(timing,sizeof timing,
             "async owner %s package %.3f ms link %.3f ms instantiate %.3f ms collision/barrier %.3f ms",
             l.package.c_str(),double(load_end-load_begin)/1000.,double(link_end-load_end)/1000.,
-            double(instance_end-link_end)/1000.,double(perf::now_us()-instance_end)/1000.);
+            double(instance_end-link_end)/1000.,double(wall_us()-instance_end)/1000.);
+        if (package_worker_) package_diagnostics_.push_back(timing);
         note(timing);
     }
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
@@ -1094,9 +1120,12 @@ bool Streaming::adopt_preloaded(size_t index) {
     auto it = preloaded_.find(l.name);
     if (it == preloaded_.end() || it->second.adopted) return false;
     Preload& pre = it->second;
+    ++activation_work_;
+    const auto adoption_begin = wall_us();
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
     stats_.actors_added += int(added);
     if (Kismet* k = kismet_instance()) k->add_level_package(l.package, pre.objects);
+    if (package_worker_) package_diagnostics_.push_back(format("async activation commit %s actors/BeginPlay/Kismet %.3f ms", l.package.c_str(), double(wall_us()-adoption_begin)/1000.));
     objects_[l.name].level = pre.level;
     pre.adopted = true;
     state_.loaded(index);
@@ -1130,9 +1159,9 @@ void Streaming::load_level(size_t index) {
     // Start immutable collision I/O before the owner opens/links the package.
     if(auto* forest=level_collision_world();forest && forest->async_loader)
         forest->async_loader->prefetch(l.package);
-    const uint64_t load_begin=perf::now_us();
-    std::unique_ptr<Package> pkg = loader_(l.package, &err);
-    const uint64_t load_end=perf::now_us();
+    const uint64_t load_begin=wall_us();
+    std::unique_ptr<Package> pkg = load_package(l.package, &err);
+    const uint64_t load_end=wall_us();
     if (!pkg) {
         state_.failed(index);
         ++stats_.failed;
@@ -1150,11 +1179,11 @@ void Streaming::load_level(size_t index) {
         emit(frame_, index, false, false);
         return;
     }
-    const uint64_t link_end=perf::now_us();
+    const uint64_t link_end=wall_us();
     StreamInstancer inst(lk_, &stats_);
     for (Object* o : objects)
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
-    const uint64_t instance_end=perf::now_us();
+    const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
         if(auto* forest=level_collision_world();forest && forest->async_loader)
             throw std::runtime_error("async streaming collision: "+err);
@@ -1164,7 +1193,8 @@ void Streaming::load_level(size_t index) {
         char timing[512];std::snprintf(timing,sizeof timing,
             "async owner %s package %.3f ms link %.3f ms instantiate %.3f ms collision/barrier %.3f ms",
             l.package.c_str(),double(load_end-load_begin)/1000.,double(link_end-load_end)/1000.,
-            double(instance_end-link_end)/1000.,double(perf::now_us()-instance_end)/1000.);
+            double(instance_end-link_end)/1000.,double(wall_us()-instance_end)/1000.);
+        if (package_worker_) package_diagnostics_.push_back(timing);
         note(timing);
     }
     // From here the collision build is the only later reader of this package's
@@ -1184,9 +1214,11 @@ void Streaming::load_level(size_t index) {
                 level = o->outer;
         }
     }
+    const auto adoption_begin = wall_us();
     const size_t added = world_.adopt_streamed_level(level, actors);
     stats_.actors_added += int(added);
     if (Kismet* k = kismet_instance()) k->add_level_package(l.package, objects);
+    if (package_worker_) package_diagnostics_.push_back(format("async activation commit %s actors/BeginPlay/Kismet %.3f ms", l.package.c_str(), double(wall_us()-adoption_begin)/1000.));
     // The streamed package stays resident: the scenario builds the collision
     // world from the loaded levels after the starting volumes are primed, and
     // that build reads their cooked native tails (docs/STREAMING.md).
@@ -1232,6 +1264,7 @@ void Streaming::note(const std::string& text) {
 bool Streaming::request(const std::string& name, bool visible, bool count) {
     if (count) ++stats_.requests;
     const bool accepted=state_.request(name, visible);
+    if(accepted && package_worker_) package_worker_->prefetch(name);
     if(accepted)if(auto* forest=level_collision_world();forest && forest->async_loader)
         forest->async_loader->prefetch(name);
     return accepted;
@@ -1263,7 +1296,30 @@ void Streaming::refresh_read_stats() {
     stats_.export_bytes = exports;
 }
 
+std::vector<std::string> Streaming::activation_report() const {
+    std::vector<std::string> lines;
+    if (package_worker_ && !activation_us_.empty()) {
+        lines = package_diagnostics_;
+        std::vector<uint64_t> sorted, active;
+        for (const auto& sample : activation_us_) {
+            sorted.push_back(sample.us); if(sample.work) active.push_back(sample.us);
+        }
+        auto distribution = [&](std::vector<uint64_t>& samples, const char* kind) {
+            if(samples.empty()) return;
+            std::sort(samples.begin(), samples.end());
+            lines.push_back(format("async activation %s ticks %llu p99 %.3f ms max %.3f ms budget 2.000 ms (includes barriers)",
+                kind, (unsigned long long)samples.size(), double(samples[(samples.size()*99+99)/100-1])/1000., double(samples.back())/1000.));
+        };
+        distribution(sorted, "all"); distribution(active, "work");
+        for (const auto& sample : activation_us_)
+            lines.push_back(format("async activation sample frame %d %llu us work %d", sample.frame,
+                (unsigned long long)sample.us, sample.work ? 1 : 0));
+    }
+    return lines;
+}
+
 void Streaming::print_summary() const {
+    for (const auto& line : activation_report()) std::printf("%s\n", line.c_str());
     std::printf("streaming: %d levels (%d initial), %d loaded, %d failed; %d requests, %d actors "
                 "added, %llu B read\n",
                 stats_.levels, stats_.initial, stats_.loaded, stats_.failed, stats_.requests,
@@ -1396,6 +1452,7 @@ void StreamingQueue::cancel(size_t index) {
 }
 
 void Streaming::unload_level(size_t index) {
+    if(package_worker_)package_worker_->cancel(state_.levels()[index].package);
     if(auto* forest=level_collision_world();forest && forest->async_loader)
         forest->async_loader->cancel(state_.levels()[index].package);
     const auto l = state_.levels()[index];

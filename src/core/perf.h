@@ -100,6 +100,7 @@ inline const char* name(Category c);
 // Exclusive wall-clock accounting, confined to the authoritative game thread.
 // Every child scope pauses its parent, including re-entrant VM/native scopes.
 // Enabled only for ticks; startup and diagnostic logging are excluded.
+inline thread_local bool private_loader = false;
 inline bool exclusive_on = false;
 struct ExclusiveRow { uint64_t calls = 0, ns = 0; };
 inline ExclusiveRow exclusive_rows[kCategoryCount];
@@ -120,7 +121,7 @@ struct ExclusiveZone {
     ExclusiveZone* parent = nullptr;
     uint64_t start = 0, child = 0;
     bool active;
-    explicit ExclusiveZone(Category cat) : c(cat), active(exclusive_on) {
+    explicit ExclusiveZone(Category cat) : c(cat), active(!private_loader && exclusive_on) {
         if (active) { parent = exclusive_top; exclusive_top = this; start = exclusive_now(); }
     }
     ~ExclusiveZone() {
@@ -167,7 +168,7 @@ struct TickProbeScope {
 inline uint64_t now_calls = 0;  // clock reads, to price the instrumentation itself
 
 inline uint64_t now_us() {
-    ++now_calls;
+    if (!private_loader) ++now_calls;
     return uint64_t(clock()) * (1000000ull / uint64_t(CLOCKS_PER_SEC));
 }
 
@@ -184,9 +185,9 @@ struct Zone {
     Category c;
     ExclusiveZone exclusive;
     uint64_t t0;
-    explicit Zone(Category cat) : c(cat), exclusive(cat), t0(on ? now_us() : 0) {}
+    explicit Zone(Category cat) : c(cat), exclusive(cat), t0(!private_loader && on ? now_us() : 0) {}
     ~Zone() {
-        if (on) add_us(c, now_us() - t0);
+        if (!private_loader && on) add_us(c, now_us() - t0);
     }
 };
 

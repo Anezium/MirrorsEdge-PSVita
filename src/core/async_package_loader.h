@@ -1,0 +1,25 @@
+#pragma once
+#include "package.h"
+
+namespace amr {
+// One private package arena in flight. This worker has no World/VM/Linker or
+// game NameTable handle. The owner relocates local names after acquiring it.
+class AsyncPackageLoader {
+public:
+    static constexpr size_t kBudget = 32u * 1024u * 1024u;
+    struct Result {
+        std::unique_ptr<Package> package;
+        std::string error;
+        uint64_t open_us = 0, tags_us = 0, wait_us = 0, relocate_us = 0;
+        uint64_t bytes = 0, reads = 0, resident = 0;
+    };
+    AsyncPackageLoader(std::string directory, std::string pack_id);
+    ~AsyncPackageLoader();
+    bool prefetch(const std::string& level);
+    Result take(const std::string& level);
+    void cancel(const std::string& level);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+} // namespace amr

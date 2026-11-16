@@ -296,17 +296,20 @@ int parse_tags(Linker& lk, Package& pkg, Reader& r, Struct* cls, uint8_t* value,
     int applied = 0;
     for (;;) {
         if (!r.ok()) return -1;
-        Name tag_name = pkg.read_name(r);
+        const Package::PreparedTag* prepared = pkg.prepared_tag(r.here());
+        Name tag_name = prepared ? prepared->name : pkg.read_name(r);
         if (!r.ok()) return -1;
-        if (tag_name.none()) break;
-        Name tag_type = pkg.read_name(r);
-        int32_t size = r.i32();
-        int32_t array_index = r.i32();
-        uint8_t bool_value = 0;
+        if (tag_name.none()) { if (prepared) r.skip(8); break; }
+        Name tag_type = prepared ? prepared->type : pkg.read_name(r);
+        int32_t size = prepared ? prepared->size : r.i32();
+        int32_t array_index = prepared ? prepared->array_index : r.i32();
+        uint8_t bool_value = prepared ? prepared->boolean : 0;
         static const Name kStruct = names().make("StructProperty");
         static const Name kBool = names().make("BoolProperty");
         static const Name kByte = names().make("ByteProperty");
-        if (tag_type == kStruct) {
+        if (prepared) {
+            r.skip(prepared->value_offset);
+        } else if (tag_type == kStruct) {
             pkg.read_name(r);  // StructName: the property's ref already names the type
         } else if (tag_type == kBool) {
             bool_value = r.u8();

@@ -60,3 +60,7 @@ the catalog in expected_files, pins every payload and logs barriers, worker
 read/allocation, integrity, validation, owner parse/link/instantiate and bind/
 commit separately. READY means measurement-only. Device startup/max/p99/heap
 numbers remain unavailable until a separately authorized console run.
+
+Package preparation experiment: `async_load 2` / host `--async-load2` is documented
+in [LOADER_STAGE2.md](LOADER_STAGE2.md). It retains blocking replay semantics and
+does not qualify bounded activation. Existing 0/1 behavior is retained.

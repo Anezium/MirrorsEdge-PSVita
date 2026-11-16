@@ -12,7 +12,7 @@
 //             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
-//             [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE]
+//             [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -202,7 +202,7 @@ int main(int argc, char** argv) {
                      "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
-                     "[--exclusive-profile] [--tick-csv FILE] [--state-hash FILE]\n",
+                     "[--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2]\n",
                      argv[0]);
         return 2;
     }
@@ -273,7 +273,8 @@ int main(int argc, char** argv) {
             opt.collision_cache_file = argv[++i];
         else if (!std::strcmp(argv[i], "--cook-collision") && i + 1 < argc)
             opt.collision_cook_file = argv[++i];
-        else if (!std::strcmp(argv[i], "--async-load")) opt.async_load=true;
+        else if (!std::strcmp(argv[i], "--async-load")) opt.async_load=1;
+        else if (!std::strcmp(argv[i], "--async-load2")) opt.async_load=2;
         else if (!std::strcmp(argv[i], "--level-collision")) opt.level_collision=true;
         else if (!std::strcmp(argv[i], "--level-collision-cache") && i+1<argc) {opt.level_collision=true;opt.level_collision_cache_dir=argv[++i];}
         else if (!std::strcmp(argv[i], "--cook-level-collision") && i+1<argc) {opt.level_collision=true;opt.level_collision_cook_dir=argv[++i];}

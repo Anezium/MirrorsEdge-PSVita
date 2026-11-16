@@ -19,6 +19,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 #include "names.h"
 #include "stream.h"
@@ -185,6 +186,18 @@ public:
     const std::vector<uint8_t>& bytes() const { return bytes_; }
     Mode mode() const { return mode_; }
 
+    struct PreparedTag {
+        Name name, type;
+        int32_t size = 0, array_index = 0;
+        uint8_t boolean = 0;
+        size_t value_offset = 0;
+    };
+    // Worker-only scan into private storage. References are still package-local
+    // indices in the immutable body arena; no live object/name pointer is stored.
+    bool prepare_tags(std::string* error, size_t budget);
+    void relocate_names(const NameTable& source);
+    const PreparedTag* prepared_tag(const uint8_t* address) const;
+
     // A reader positioned over one export's serialized body. In kStream mode
     // the body is read on the first call; the reader stays valid as long as the
     // package holds the cached body (until release_bytes()). size() is always
@@ -239,8 +252,9 @@ public:
         uint64_t bodies = 0;
         uint64_t body_slots = 0;
         uint64_t scratch = 0;
+        uint64_t prepared = 0; // header-map nodes/buckets, conservative accounting
         uint64_t blob = 0;  // decoded AMB1 sections, header, index
-        uint64_t total() const { return image + tables + bodies + body_slots + scratch + blob; }
+        uint64_t total() const { return image + tables + bodies + body_slots + scratch + blob + prepared; }
     };
     Memory memory() const;
 
@@ -301,6 +315,7 @@ private:
     // bodies the linker parses from the first byte to the last.
     bool export_is_field(size_t export_index) const;
 
+    std::unordered_map<const uint8_t*, PreparedTag> prepared_tags_;
     std::string name_;
     Name fname_;
     PackageSummary summary_;
