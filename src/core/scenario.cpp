@@ -33,6 +33,7 @@
 #include "world.h"
 #include "actor_collision.h"
 #include "collision_cook.h"
+#include "level_collision.h"
 #include "checkpoint.h"
 #include "detmath.h"
 
@@ -732,6 +733,23 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         streaming ? streaming->loaded_levels() : opt.levels;
     const double t_collision = host.now_ms();
     const IoCounters io_collision = io_counters();
+    if (opt.level_collision) {
+        host.log("collision per-level EXPERIMENTAL: exact global traversal tie parity unresolved");
+        actor_collision_reset(); actor_collision_bind(lk);
+        auto forest=std::make_unique<LevelCollisionWorld>();
+        forest->cache_dir=opt.level_collision_cache_dir.empty() ? data_root+"/collision/levels" : opt.level_collision_cache_dir;
+        forest->log=[&host](const std::string& line){host.log(line);};
+        forest->coalesced=have_config ? opt.coalesced : "";
+        forest->cook_dir=opt.level_collision_cook_dir;
+        forest->cache_disabled=opt.collision_cache_disabled;
+        for (const auto& name:collision_levels)
+            if (!forest->add(lk,name,&collision_error)) return stop(host,st,1,collision_error);
+        host.log(format("collision: %llu resident levels, %llu triangles, %llu BVH nodes, %.2f MB; per-level fallbacks %llu",
+            (unsigned long long)forest->size(),(unsigned long long)forest->stats().triangles,
+            (unsigned long long)forest->stats().bvh_nodes,double(forest->stats().bytes)/1048576.,
+            (unsigned long long)forest->fallbacks()));
+        set_level_collision_world(std::move(forest));
+    } else {
     std::string cache_file = opt.collision_cache_file;
     if (cache_file.empty()) {
         cache_file = data_root + "/collision/world.acc";
@@ -795,6 +813,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     if (!opt.collision_cook_file.empty() && !collision_error.empty())
         return stop(host, st, 1, collision_error);
+    }
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());
     log_io(host, "collision", io_collision);
     // The collision world is the last reader of the cooked native tails. From
@@ -1045,6 +1064,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             for (const auto& saved : chapter1_checkpoint().delayed_audio)
                 k->restore_delayed_activation(saved.op, saved.input, saved.remaining);
     }
+    int request_frame=-1; std::string request_level;
+    if (!opt.stream_request.empty()) {
+        const size_t colon=opt.stream_request.find(':');
+        if (colon==std::string::npos || colon==0 || colon+1==opt.stream_request.size())
+            return stop(host,st,1,"stream_request expected FRAME:LEVEL");
+        try {
+            size_t used=0; request_frame=std::stoi(opt.stream_request.substr(0,colon),&used);
+            if(used!=colon || request_frame<0) throw std::invalid_argument("frame");
+        } catch(const std::exception&) {return stop(host,st,1,"stream_request invalid frame");}
+        request_level=opt.stream_request.substr(colon+1);
+    }
     const bool exclusive_requested = perf_was_on_at_entry || exclusive_at_entry;
     perf::reset_exclusive();
     for (int i = 0; i < opt.ticks; ++i) {
@@ -1063,6 +1093,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (!(dt > 0.f)) dt = opt.dt;
         const double ti = host.now_ms();
         perf::exclusive_on = exclusive_requested;
+        if (i==request_frame) {
+            if (!streaming || !streaming->request(request_level,true))
+                return stop(host,st,1,"scripted stream request failed: "+request_level);
+            host.log(format("scripted stream request frame %d level %s",i,request_level.c_str()));
+        }
         world.tick(dt);
         { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
         perf::exclusive_on = false;
@@ -1337,6 +1372,15 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 cfg.input = (value == "none" || value == "off") ? std::string() : value;
             } else if (key == "route") {
                 cfg.route = value;
+            } else if (key == "level_collision") {
+                if(value!="0" && value!="1") throw std::invalid_argument("expected 0 or 1");
+                cfg.level_collision=value=="1";
+            } else if (key == "stream_request") {
+                const size_t colon=value.find(':'); size_t used=0;
+                int frame=std::stoi(value.substr(0,colon),&used);
+                if(colon==std::string::npos || used!=colon || frame<0 || colon+1==value.size())
+                    throw std::invalid_argument("expected FRAME:LEVEL");
+                cfg.stream_request=value;
             } else if (key == "collision_verify") {
                 if (value != "0" && value != "1") {
                     *why = "line " + std::to_string(line_no) + ": collision_verify must be 0 or 1";

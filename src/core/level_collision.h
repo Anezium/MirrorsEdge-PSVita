@@ -1,0 +1,52 @@
+#pragma once
+#include "movement.h"
+#include <memory>
+#include <functional>
+#include <map>
+#include "cache_hash.h"
+namespace amr {
+// Per-level immutable collision. The order of resident entries is activation order.
+// Equal-time contacts retain the first local BVH hit, then the first resident level.
+// This differs from legacy global median-tree traversal on ambiguous contacts.
+struct LevelCollisionIdentity {
+    std::vector<uint8_t> key;
+    std::vector<std::string> sources;
+    std::string digest;
+};
+using LevelCollisionCodeHashes = std::map<std::string,std::pair<uint64_t,Sha256Digest>>;
+bool level_collision_identity(Linker& lk, const std::string& level,
+                              const std::string& coalesced, LevelCollisionIdentity* out,
+                              std::string* error, LevelCollisionCodeHashes* code_hashes = nullptr);
+class LevelCollisionWorld final : public CollisionWorld {
+public:
+    std::string cache_dir, cook_dir, coalesced;
+    bool cache_disabled = false;
+    std::function<void(const std::string&)> log;
+    // Adopt an already prepared private level; never rewrites resident arrays.
+    bool adopt(const std::string&, std::unique_ptr<CollisionGeometry>);
+    bool add(Linker& lk, const std::string& level, std::string* error);
+    void drop(const std::string& level);
+    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*) override;
+    bool line_trace(const Vec3&, const Vec3&, const Vec3&, SweepHit*, const Object* = nullptr,
+                    float = -2.f, bool = false) override;
+    CollisionHit trace(const Vec3&, const Vec3&, const Vec3& = {}, const Object* = nullptr,
+                       float = -2.f, bool = false) const;
+    bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr) const;
+    const CollisionStats& stats() const override { return stats_; }
+    bool contains(const Vec3&, float) const override;
+    bool triangle_vertices(size_t index, Vec3 out[3]) const;
+    const CollisionGeometry* level(const std::string&) const;
+    size_t size() const { return levels_.size(); }
+    size_t fallbacks() const { return fallbacks_; }
+private:
+    struct Entry { std::string name; std::unique_ptr<CollisionGeometry> geometry; };
+    std::vector<Entry> levels_;
+    CollisionStats stats_;
+    size_t fallbacks_ = 0;
+    LevelCollisionCodeHashes code_hashes_;
+    void message(const std::string& s) const;
+    void update_stats();
+};
+void set_level_collision_world(std::unique_ptr<LevelCollisionWorld> world);
+LevelCollisionWorld* level_collision_world();
+} // namespace amr

@@ -1,6 +1,7 @@
 // Pawn physics and rotation (movement.h): the APawn walking/falling pass over
 // the level collision world.
 #include "movement.h"
+#include "level_collision.h"
 
 #include "perf.h"
 
@@ -25,6 +26,7 @@ namespace {
 CollisionWorld* g_collision = nullptr;
 std::unique_ptr<GeometryCollisionWorld> g_level_world;   // traces: every loaded level
 std::vector<std::string> g_level_names;
+std::unique_ptr<LevelCollisionWorld> g_level_forest;
 std::map<const Object*, PawnMovementInfo> g_pawn_info;
 
 constexpr float kContactNudge = 0.05f;
@@ -53,8 +55,9 @@ void trace_contact(const char* what, int iteration, const SweepHit& hit, const V
         hit.component ? hit.component->path().c_str() : "-");
     auto* world = dynamic_cast<GeometryCollisionWorld*>(movement_collision());
     Vec3 v[3];
-    if (world && hit.triangle >= 0 &&
-        world->geometry.triangle_vertices(size_t(hit.triangle), v)) {
+    auto* forest=dynamic_cast<LevelCollisionWorld*>(movement_collision());
+    if (hit.triangle >= 0 && ((world && world->geometry.triangle_vertices(size_t(hit.triangle),v)) ||
+        (forest && forest->triangle_vertices(size_t(hit.triangle),v)))) {
         std::printf("  tri %d corners (%.3f, %.3f, %.3f) (%.3f, %.3f, %.3f) (%.3f, %.3f, %.3f)\n",
                     int(hit.triangle), double(v[0].x), double(v[0].y), double(v[0].z),
                     double(v[1].x), double(v[1].y), double(v[1].z), double(v[2].x),
@@ -655,6 +658,7 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
         }
     }
     const CollisionStats& s = world->geometry.stats();
+    g_level_forest.reset();
     g_level_world = std::move(world);
     g_level_names = levels;
     set_collision_world(g_level_world.get());
@@ -673,7 +677,14 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
     return true;
 }
 
+void set_level_collision_world(std::unique_ptr<LevelCollisionWorld> world) {
+    g_level_world.reset(); g_level_names.clear();
+    g_level_forest=std::move(world);set_collision_world(g_level_forest.get());
+}
+LevelCollisionWorld* level_collision_world() { return g_level_forest.get(); }
+
 bool add_level_collision(Linker& lk, const std::string& level, std::string* error) {
+    if (g_level_forest) return g_level_forest->add(lk,level,error);
     if (!g_level_world) return true; // initial startup builds the full set once
     if (std::find(g_level_names.begin(), g_level_names.end(), level) != g_level_names.end()) return true;
     if (!g_level_world->geometry.append_level(lk, level, error)) return false;
@@ -682,6 +693,8 @@ bool add_level_collision(Linker& lk, const std::string& level, std::string* erro
 }
 
 void uninstall_level_collision() {
+    if (g_collision == g_level_forest.get()) set_collision_world(nullptr);
+    g_level_forest.reset();
     if (g_collision == g_level_world.get()) set_collision_world(nullptr);
     g_level_world.reset();
     g_level_names.clear();
@@ -803,6 +816,7 @@ std::string movement_pose_suffix(const Object* pawn) {
 
 
 void remove_level_collision(const std::string& level, const std::unordered_set<Object*>& removed) {
+    if (g_level_forest) g_level_forest->drop(level);
     if (g_level_world) g_level_world->geometry.remove_objects(removed);
     g_level_names.erase(std::remove(g_level_names.begin(), g_level_names.end(), level), g_level_names.end());
     for (auto it = g_pawn_info.begin(); it != g_pawn_info.end(); ) {

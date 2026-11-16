@@ -39,6 +39,16 @@ def evaluate(arm, text, row):
     if dict(arm.get('keys', [])).get('heap_high_water') == '1':
         require(re.search(r'heap high_water_cpp_alloc_bytes [1-9][0-9]*', text),
                 'heap high-water measurement missing')
+    keys = dict(arm.get('keys', []))
+    if keys.get('level_collision') == '1':
+        require('per-level fallbacks 0' in text, 'initial level cache fallback/missing summary')
+        require('COLLISION FALLBACK' not in text, 'streamed level cache fallback')
+        require(re.search(r'collision level .*: cooked ', text), 'no per-level cache loaded')
+        request = keys.get('stream_request')
+        if request:
+            frame, level = request.split(':', 1)
+            require('scripted stream request frame '+frame+' level '+level in text, 'scripted request missing')
+            require(re.search(r'stream f[0-9]+ '+re.escape(level)+r' loaded 1', text), 'scripted level did not load')
     row.update(ticks=int(summary[1]), tick_mean_ms=float(summary[2]), steps_per_tick=int(summary[3]))
     row['tick_distribution'] = re.search(r'tick ms min .*', text)[0]
     row['exclusive'] = [line for line in text.splitlines() if 'exclusive ' in line]
@@ -99,16 +109,42 @@ def make_session(args):
         dst=pack/rel; dst.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(src,dst)
         entries.append(dict(path=rel,role=role,size=dst.stat().st_size,sha256=sha(dst)))
     packages=Path(args.assets_root)/'packages'
+    per_level = bool(template.get('level_collision'))
+    level_caches = out/'cook/levels'
+    if per_level:
+        level_caches.mkdir(parents=True, exist_ok=True)
+        for spec in template['arms']:
+            cmd = [host/'amr_world', packages, '--ticks', str(spec['ticks']), '--start', 'playerstart',
+                   '--coalesced', base/'amr-data/Coalesced_INT.bin', '--cook-level-collision', level_caches,
+                   '--no-collision-cache']
+            for name in spec['levels']: cmd += ['--level', name]
+            request = dict(spec.get('keys', [])).get('stream_request')
+            if request: cmd += ['--stream-request', request]
+            _step(cmd, logs/(spec['name']+'-cook.log'), env)
+        import sys
+        sys.path.insert(0, str(worktree/'tools'))
+        from level_collision_format import parse_level_cache
+        cache_info = [parse_level_cache(f, packages, base/'amr-data/Coalesced_INT.bin')
+                      for f in sorted(level_caches.glob('*.alc'))]
+        if not cache_info: raise SystemExit('per-level cook wrote no files')
+        (out/'cook/levels.json').write_text(json.dumps(cache_info, indent=2)+'\n')
+        for f in sorted(level_caches.glob('*.alc')):
+            copy(f, 'data/amr/collision/levels/'+f.name, 'collision.level')
     for spec in template['arms']:
         cmd = [host/'amr_world', packages, '--ticks', str(spec['ticks']), '--start', 'playerstart',
                '--coalesced', base/'amr-data/Coalesced_INT.bin', '--release-packages', '--memory']
         for level in spec['levels']: cmd += ['--level', level]
         if spec.get('exclusive_profile'): cmd += ['--exclusive-profile']
+        if per_level: cmd += ['--level-collision-cache', level_caches]
+        request = dict(spec.get('keys', [])).get('stream_request')
+        if request: cmd += ['--stream-request', request]
         log = logs/(spec['name']+'-host.log')
         _step(cmd, log, env)
         text = log.read_text()
         if not re.search(r'script error groups 0\n', text) or not re.search(r'\b0 failed;', text):
             raise SystemExit('headless host fixture failed: ' + str(log))
+        if per_level and ('COLLISION FALLBACK' in text or 'per-level fallbacks 0' not in text):
+            raise SystemExit('headless per-level fixture used a fallback: '+str(log))
         checks[spec['name']] = dict(passed=True, sha256=sha(log))
     for name in SCRIPTS+template['packages']:
         copy(packages/(name+'.upk'),'data/amr/packages/'+name+'.upk','package.startup' if name in SCRIPTS else 'package.stream')
@@ -123,7 +159,8 @@ def make_session(args):
     (logs/'result.json').write_text(json.dumps(info,indent=2)+'\n')
     data=dict(template,base=str(base),out=str(out.relative_to(base)),session=args.session_name,
               candidate=dict(revision=revision,archive='build'), pack=dict(root='pack',manifest='manifest.json',revision=revision,pack_id=identity,verified=len(entries),pack_id_file=marker),trees=[],
-              expected_files=len(entries),required_directories=[template['device']['data_root']+'/packages'])
+              expected_files=len(entries),required_directories=[template['device']['data_root']+'/packages']+
+                  ([template['device']['data_root']+'/collision', template['device']['data_root']+'/collision/levels'] if per_level else []))
     path=write_session(out/(args.session_name+'.json'),data)
     session=Session(data,path); session.verify()
     bindings=session.bindings();(out/'bindings.json').write_text(json.dumps(bindings,indent=2)+'\n')
@@ -131,6 +168,10 @@ def make_session(args):
     ready=dict(ready=True,expected_files=len(entries),headless=True,session=str(path),candidate=info,checks=checks,upload_bytes=total,
                upload_seconds_at_3_8_MBps=total/3800000,arms=list(bindings),
                note='Staged offline only. Coordinator must grant slot, bind/prepare, install/run each arm, restore and inspect exit. Clean and exclusive arms are separate; first 30 ticks are reported separately. Fight variant loads the area; no enemy/input oracle or fight performance acceptance.')
+    if per_level:
+        ready['acceptance'] = 'measurement-only; exact global-BVH tie-order parity unresolved'
+        ready['level_cache_files'] = len(cache_info)
+        ready['level_cache_bytes'] = sum(c['bytes'] for c in cache_info)
     (out/'READY.json').write_text(json.dumps(ready,indent=2)+'\n')
     print('wrote',out/'READY.json','ready=True')
     return path

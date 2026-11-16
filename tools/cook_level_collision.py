@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Cook per-level caches through the authoritative scenario, in a private output root.
+
+Run once per startup set and scripted request schedule. Unrelated runtime
+revisions reuse identical files. Never pass a shared converted-data destination.
+"""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+from level_collision_format import parse_level_cache
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--world', required=True, type=Path)
+    p.add_argument('--packages', required=True, type=Path)
+    p.add_argument('--coalesced', required=True, type=Path)
+    p.add_argument('--out', required=True, type=Path)
+    p.add_argument('--level', action='append', default=[])
+    p.add_argument('--start', choices=['checkpoint', 'playerstart'], default='playerstart')
+    p.add_argument('--ticks', type=int, default=240)
+    p.add_argument('--stream-request')
+    a = p.parse_args()
+    a.out.mkdir(parents=True, exist_ok=True)
+    cmd = [str(a.world.resolve()), str(a.packages.resolve()), '--coalesced', str(a.coalesced.resolve()),
+           '--start', a.start, '--ticks', str(a.ticks), '--cook-level-collision', str(a.out.resolve()),
+           '--no-collision-cache']
+    for name in a.level:
+        cmd += ['--level', name]
+    if a.stream_request:
+        cmd += ['--stream-request', a.stream_request]
+    subprocess.run(cmd, check=True)
+    rows = [parse_level_cache(f, a.packages, a.coalesced) for f in sorted(a.out.glob('*.alc'))]
+    (a.out/'manifest.json').write_text(json.dumps(dict(files=rows), indent=2)+'\n', encoding='utf-8')
+    print('ALC1 verified', len(rows), 'files', sum(r['bytes'] for r in rows), 'bytes')
+
+
+if __name__ == '__main__':
+    main()
