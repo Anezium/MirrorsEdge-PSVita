@@ -26,6 +26,12 @@ class SceneSessionTests(unittest.TestCase):
         with self.assertRaises(AssertionError):scene_session.evaluate(spec,self.log(),{})
         with self.assertRaises(AssertionError):scene_session.evaluate(spec,self.log()+'\nrender: lod 0 bias 0',{})
         self.assertTrue(scene_session.evaluate(spec,self.log()+'\nrender: lod 1 bias 0',{})['normal_exit'])
+    def test_bias_identity(self):
+        spec=Arm('bias','scene',dict(views=1,hold=300,warmup=60,expect=dict(lod=1,lod_bias=2)))
+        good=self.log()+'\nrender: lod 1 bias 2.000 clusters 1'
+        self.assertTrue(scene_session.evaluate(spec,good,{})['normal_exit'])
+        for bad in (self.log(),good.replace('bias 2.000','bias 0.000'),good+'\nrender: lod 1 bias 2.000'):
+            with self.assertRaises(AssertionError):scene_session.evaluate(spec,bad,{})
     def test_grouping_identity(self):
         spec=Arm('group','scene',dict(views=1,hold=300,warmup=60,expect=dict(lod_merge=0,lod_index16=1,lod_merge_extent=2048)))
         good=self.log()+'\nrender: lod_merge 0 lod_index16 1 lod_merge_extent 2048.000'

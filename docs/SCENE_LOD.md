@@ -50,8 +50,8 @@ fail closed only when `lod 1` is requested. VSC v1/v2/v3 remain readable.
 ## Runtime
 
 The upload keeps original vertices and remaps irradiance UV2 once. The LOD
-path allocates a U32 index buffer sized for the full LOD0 set, replacing the
-usual U16 buffer. A six-plane positive-vertex AABB test precedes screen-error
+path allocates an index buffer sized for the full LOD0 set: U32 by default,
+or tightly packed U16 with `lod_index16 1`. The non-LOD path is already U16. A six-plane positive-vertex AABB test precedes screen-error
 selection; the nearest AABB distance makes a camera inside a cluster use LOD0.
 Projection factors are computed once per frame, using squared distances and
 errors. A 20% deadband applies to both refinement and coarsening thresholds.

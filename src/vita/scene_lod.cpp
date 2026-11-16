@@ -134,6 +134,36 @@ bool scene_lod_plan(const SceneLods& s,const std::vector<SceneDraw>& source,cons
             for(int k=0;k<3;++k)centers->push_back(source_centroids?source_centroids->at(size_t(s.groups[g])*3+k):center[k]/float(n));
             d.index_count=0;n=0;for(float& v:center)v=0;
         };
+        if(opt.index16 && opt.merge && !exact && opt.merge_extent==0) {
+            // Cover triangle vertex intervals with the fewest 64K windows. The
+            // lowest remaining vertex forces a window starting no later than it;
+            // taking its full right reach cannot hurt any later window. Keep
+            // cluster/triangle order inside each window (spatial cook order).
+            struct Triangle { size_t cluster; uint32_t offset, low, high; };
+            std::vector<Triangle> pending;
+            for(size_t i:buckets[g]) {
+                const auto& c=s.clusters[i];int l=(*selected)[i];
+                for(uint32_t j=0;j<c.count[l];j+=3) {
+                    const auto* t=&s.indices[c.first[l]+j];
+                    pending.push_back({i,c.first[l]+j,std::min({t[0],t[1],t[2]}),std::max({t[0],t[1],t[2]})});
+                }
+            }
+            while(!pending.empty()) {
+                uint32_t start=std::min_element(pending.begin(),pending.end(),
+                    [](const Triangle& a,const Triangle& b){return a.low<b.low;})->low;
+                std::vector<Triangle> remaining;
+                for(const auto& t:pending) {
+                    if(uint64_t(t.high)-start>65535) { remaining.push_back(t);continue; }
+                    const auto& c=s.clusters[t.cluster];
+                    if(!d.index_count){d.first_index=uint32_t(indices->size());low=start;high=t.high;}
+                    const auto* v=&s.indices[t.offset];indices->insert(indices->end(),v,v+3);d.index_count+=3;
+                    for(int k=0;k<3;++k)center[k]+=(c.bounds.lo[k]+c.bounds.hi[k])*.5f;
+                    ++n;
+                }
+                flush();pending.swap(remaining);
+            }
+            continue;
+        }
         for(size_t i:buckets[g]){
             const auto&c=s.clusters[i];int l=(*selected)[i];
             // No-merge emits a cluster draw; splitting never changes selected geometry.

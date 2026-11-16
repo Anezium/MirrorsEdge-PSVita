@@ -35,6 +35,10 @@ def evaluate(spec,text,row):
     expected_lod=(spec.get('expect') or {}).get('lod')
     if expected_lod is not None:
         if re.findall(r'render: lod ([01]) bias ',text)!=[str(expected_lod)]:raise AssertionError('LOD identity missing/mismatched')
+    expected_bias=(spec.get('expect') or {}).get('lod_bias')
+    if expected_bias is not None:
+        found=re.findall(r'render: lod [01] bias ([-0-9.]+)',text)
+        if len(found)!=1 or float(found[0])!=float(expected_bias):raise AssertionError('LOD bias identity missing/mismatched')
     expected_post=(spec.get('expect') or {}).get('post_impl')
     if expected_post is not None:
         if re.findall(r'render: post_impl (math|lut) ',text)!=[expected_post]:raise AssertionError('post implementation identity missing/mismatched')

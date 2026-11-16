@@ -43,3 +43,18 @@ TEST(lod_grouping_preserves_triangles_and_splits_u16_ranges){
     o.merge=true;o.index16=true;run();CHECK_EQ(draws.size(),2u);CHECK_EQ(draws[1].first_vertex,70000u);
     o.index16=false;o.merge_extent=50;run();CHECK_EQ(draws.size(),2u);
 }
+TEST(lod_u16_windows_reunite_alternating_spatial_clusters){
+    SceneLods l;l.groups={0};l.exact_groups={0};
+    // A long interval must not prevent a later small interval sharing window0.
+    l.indices={0,1,2,65000,65001,70000,10,11,12,70001,70002,70003};
+    for(unsigned i=0;i<4;++i){SceneLodCluster c;c.bounds={{100,-1,-1},{102,1,1}};for(int k=0;k<3;++k){c.first[k]=i*3;c.count[k]=3;}l.clusters.push_back(c);}
+    std::vector<SceneDraw> source(1),draws;std::vector<uint32_t> indices;std::vector<float> centers;std::vector<int> selection;Camera cam;SceneLodOptions o;o.index16=true;
+    CHECK(scene_lod_plan(l,source,cam,960,960.f/544,0,&selection,&draws,&indices,&centers,nullptr,true,&o));
+    CHECK_EQ(draws.size(),2u);CHECK_EQ(draws[0].index_count,6u);
+    std::vector<std::array<uint32_t,3>> actual,expected;
+    for(const auto& d:draws)for(uint32_t j=0;j<d.index_count;j+=3){std::array<uint32_t,3> t;for(int k=0;k<3;++k){auto v=indices[d.first_index+j+k];CHECK(v<=65535);t[k]=d.first_vertex+v;}actual.push_back(t);}
+    for(unsigned j=0;j<l.indices.size();j+=3)expected.push_back({l.indices[j],l.indices[j+1],l.indices[j+2]});
+    std::sort(actual.begin(),actual.end());std::sort(expected.begin(),expected.end());CHECK(actual==expected);
+    l.exact_groups={1};selection.clear();CHECK(scene_lod_plan(l,source,cam,960,960.f/544,0,&selection,&draws,&indices,&centers,nullptr,true,&o));
+    CHECK_EQ(draws.size(),4u); // Exact/blended groups preserve original traversal.
+}

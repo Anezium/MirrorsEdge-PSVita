@@ -1392,7 +1392,7 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     scene_materials_ = scene.materials;
     if (!create_pipelines(log)) return false;
     stats_.vertex_bytes = scene.vertices.size() * sizeof(SceneVertex);
-    stats_.index_bytes = scene.indices.size() * (lod_options_.enabled?sizeof(uint32_t):sizeof(uint16_t));
+    stats_.index_bytes = scene.indices.size() * (lod_options_.enabled && !lod_options_.index16?sizeof(uint32_t):sizeof(uint16_t));
     if (!alloc_block(&vertex_mem_, stats_.vertex_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_vertices", log))
         return false;
@@ -2176,9 +2176,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         &lod_selection_,&scene_draws_,&lod_frame_indices_,&draw_centroid_,&lod_source_centers_,false,&lod_options_)) {
         // wait_previous_frame retired this single buffer before any rewrite.
         if(lod_options_.index16) {
-            // Keep four-byte slot offsets so mixed draw sizes remain naturally aligned.
+            // Tightly packed native U16 allocation; offsets are in U16 elements.
             for(const auto& d:scene_draws_) {
-                auto* dst=reinterpret_cast<uint16_t*>(static_cast<uint32_t*>(index_mem_.base)+d.first_index);
+                auto* dst=index_base_+d.first_index;
                 for(uint32_t j=0;j<d.index_count;++j)dst[j]=uint16_t(lod_frame_indices_[d.first_index+j]);
             }
         } else if(!lod_frame_indices_.empty()) std::memcpy(index_base_,lod_frame_indices_.data(),lod_frame_indices_.size()*4);
@@ -2262,7 +2262,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled && !lod_options_.index16 ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
-                   lod_options_.enabled ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
+                   lod_options_.enabled && !lod_options_.index16 ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
         ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
         ++draw_calls_;
     }
@@ -2340,7 +2340,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled && !lod_options_.index16 ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
-                   lod_options_.enabled ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
+                   lod_options_.enabled && !lod_options_.index16 ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
         ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
         ++draw_calls_;
     }

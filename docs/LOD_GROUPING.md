@@ -23,10 +23,20 @@ necessary U16 range splits), retaining source centroids and the original depth,
 class and transparent ordering. Existing source-local U16 ownership means each
 triangle always fits a U16 range; no vertices are duplicated or truncated.
 
-U16 uploads use two-byte indices at four-byte-aligned draw offsets in the existing
-worst-case U32 allocation. This deliberately keeps GPU memory placement/capacity
-constant across the experiment. Padding is not submitted. Index fetch traffic can
-halve; the allocation ledger does not halve. Planner storage remains uint32_t.
+With merged U16 and unlimited extent, the planner covers each static group's
+triangle vertex intervals with the minimum number of 65536-address windows.
+Start at the lowest uncovered vertex, take all triangles ending within +65535,
+then repeat. Any solution covering that vertex starts no later; extending that
+window rightward cannot hurt subsequent coverage. No vertex copies occur.
+Cluster/cell traversal and triangle order remain stable within each window,
+preserving local runs from the spatial cook. Vertex-range constraints can still
+combine distant cells; this is not a strict world-space extent bound. Capped,
+unmerged, bound and blended paths retain DQ's ordered splitting instead.
+
+U16 uploads now use tightly packed two-byte indices, with element-based offsets
+and stream rebasing, in a real 2*N-byte GPU allocation (U32 remains 4*N).
+The existing non-LOD VSC path already uses U16. Planner/sidecar CPU storage
+remains uint32_t; no claim of halving total scene or CPU memory is made.
 All rewrites follow `wait_previous_frame`, before the next GPU submission.
 
 SGX hypotheses (device measurements required):
@@ -54,3 +64,31 @@ and renders all four regroupings at all four poses. The proof tool optionally
 accepts merge/index16/extent after its legacy arguments and emits a canonical
 sorted global-triangle + texture/flags/irradiance/binding ledger for exact comparison.
 Software PNG identity is not GXM image or performance acceptance.
+
+## DR device kit and evidence limits
+
+`dr-lod16-scene.json` has six arms: W1 v0/v1/v4 with LOD0, DM U32,
+merged U16, merged U16 bias+2; L1 LOD0 and merged U16 controls. Host proof
+also covers L1 DM/U16 at both biases. HSR1, GPU present sync, .85/post,
+360 frames/view and discard60 apply throughout. Host-stage with make-session;
+no device action belongs to this implementation task.
+
+DQ's equal-batch 3 ms vertex / 12.5 ms fragment completion differences establish
+an index-format association, not its microarchitectural cause. U16 halves
+submitted index bytes; index bandwidth/cache pressure is a plausible hypothesis.
+Completion timestamps include scheduling and waits, not exclusive shader time.
+No public SDK statement found says U32 disables a vertex cache or doubles PB
+records. Unchanged geometry/state does not guarantee identical TA scheduling.
+
+Primary references (consulted 2026-11-16):
+- [VitaSDK GXM](https://docs.vitasdk.org/group__SceGxmUser.html) exposes both
+  formats but gives no U32 cache/performance guarantee; local header
+  `arm-vita-eabi/include/psp2/gxm.h` lines931-934 documents index-source modes.
+- [PowerVR vertex/index guidance](https://docs.imgtec.com/performance-guides/graphics-recommendations/html/topics/optimising-vertex-and-index-buffers.html)
+  recommends cache-efficient geometry order; it does not establish an SGX U32 penalty.
+- [PowerVR parameter buffer](https://docs.imgtec.com/performance-guides/graphics-recommendations/html/topics/the-parameter-buffer.html)
+  describes TA-generated tile/vertex lists in system memory, without a format-size rule.
+These generic PowerVR documents are not SGX543-specific counter evidence.
+Distinguish hypotheses with device counters: index bus traffic/cache misses,
+vertex invocations/reuse, PB peak/partial renders, and exclusive phase timings.
+Until then, neither cache-disable nor PB inflation is an established explanation.
