@@ -23,6 +23,27 @@ def sha(p):
 def evaluate(arm, text, row):
     def require(ok, why):
         if not ok: raise AssertionError(why)
+    keys = dict(arm.get('keys', []))
+    if keys.get('loader_cycles'):
+        cycles = int(keys['loader_cycles'])
+        require(cycles == 50, 'lifecycle qualification requires 50 cycles')
+        require('loader TLS isolation PASS' in text and 'FAIL' not in text, 'TLS/lifecycle failure')
+        require('loader lifecycle PASS cycles 50 plus priming 1' in text, 'incomplete lifecycle probe')
+        heaps = re.findall(r'^heap loader-cycle-(\d+)-(before|after) arena (\d+) used (\d+) free (\d+)$', text, re.M)
+        memory = re.findall(r'^memory loader-cycle-(\d+)-(before|after) user_free (\d+) cdram_free (\d+) phycont_free (\d+) rc (-?\d+)$', text, re.M)
+        expected = {(str(i), phase) for i in range(51) for phase in ('before', 'after')}
+        require(len(heaps) == 102 and {(r[0],r[1]) for r in heaps} == expected, 'missing heap lifecycle rows')
+        require(len(memory) == 102 and {(r[0],r[1]) for r in memory} == expected, 'missing kernel lifecycle rows')
+        require(all(int(r[5]) >= 0 for r in memory), 'kernel free-memory probe failed')
+        require(len(re.findall(r'^loader cycle \d+ payload PASS ', text, re.M)) == 51, 'missing loader payload cycles')
+        after = {int(r[0]): int(r[3]) for r in heaps if r[1] == 'after'}
+        baseline = next(r for r in memory if r[:2] == ('0','after'))
+        require(max(after.values()) <= after[0] + 4096, 'heap growth exceeds 4096 B after priming')
+        require(all(all(int(a) >= int(b) for a,b in zip(r[2:5],baseline[2:5]))
+                    for r in memory if r[1] == 'after'), 'kernel free memory declined after priming')
+        row.update(loader_cycles=cycles, heap_after=after, heap_growth_bytes=after[50]-after[0],
+                   kernel_after=[r for r in memory if r[1] == 'after'])
+        return row
     require('scenario result ok (exit 0)' in text, 'headless scenario did not finish normally')
     require('script error groups 0' in text, 'headless script errors')
     require(re.search(r'\b0 failed;', text), 'headless streaming failures/missing summary')

@@ -1,3 +1,4 @@
+#include "core/native_thread.h"
 #include "async_level_loader.h"
 #include "cache_hash.h"
 #include "activation_bundle.h"
@@ -68,7 +69,7 @@ struct AsyncLevelLoader::Impl {
 #endif
 #ifdef __vita__
     SceUID thread=-1;
-    static int entry(SceSize,void* arg){(**static_cast<Impl**>(arg)).loop();return 0;}
+    static int entry(SceSize,void* arg){NativeThreadScope cleanup;(**static_cast<Impl**>(arg)).loop();return 0;}
 #else
     std::thread thread;
 #endif

@@ -23,7 +23,8 @@ constexpr int kTagScanLimit = 100000;
 }  // namespace
 
 NameTable& names() {
-    if (private_names) return *private_names;
+    auto* table_override = private_names;
+    if (table_override) return *table_override;
     static NameTable table;
     return table;
 }
@@ -633,10 +634,11 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     after += 4;  // NetIndex
     if (!ensure(after)) return false;
 
-    const uint32_t none_index = names().find("None");
-    const Name struct_name = names().make("StructProperty");
-    const Name bool_name = names().make("BoolProperty");
-    const Name byte_name = names().make("ByteProperty");
+    auto& name_table = names();
+    const uint32_t none_index = name_table.find("None");
+    const Name struct_name = name_table.make("StructProperty");
+    const Name bool_name = name_table.make("BoolProperty");
+    const Name byte_name = name_table.make("ByteProperty");
     auto same = [&](uint32_t idx, uint32_t num, const Name& want) {
         return idx < names_.size() && Name{names_[size_t(idx)].index, int32_t(num)} == want;
     };
@@ -649,7 +651,7 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     uint32_t tag_types[sizeof(kTagTypes) / sizeof(kTagTypes[0])];
     size_t tag_type_count = 0;
     for (const char* t : kTagTypes) {
-        const uint32_t idx = names().find(t);
+        const uint32_t idx = name_table.find(t);
         if (idx != UINT32_MAX) tag_types[tag_type_count++] = idx;
     }
     auto known_type = [&](uint32_t idx, uint32_t num) {

@@ -44,11 +44,11 @@ public:
         return id;
     }
     Name make(const std::string& s, int32_t number = 0) {
-        if (!perf::private_loader && perf::on) perf::bump(perf::kNameMake);
+        if (perf::on && !perf::private_loader) perf::bump(perf::kNameMake);
         return Name{intern(s), number};
     }
     Name make(const char* s, int32_t number = 0) {
-        if (!perf::private_loader && perf::on) perf::bump(perf::kNameMake);
+        if (perf::on && !perf::private_loader) perf::bump(perf::kNameMake);
         return Name{intern(s), number};
     }
     // Returns index or UINT32_MAX when the name was never interned.

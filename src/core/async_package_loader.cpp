@@ -1,3 +1,4 @@
+#include "core/native_thread.h"
 #include "async_package_loader.h"
 #include "body_blob.h"
 #include "activation_bundle.h"
@@ -60,7 +61,7 @@ struct AsyncPackageLoader::Impl {
     uint64_t previous_finish=0, busy_declines=0;
 #ifdef __vita__
     SceUID thread = -1;
-    static int entry(SceSize, void* arg) { (**static_cast<Impl**>(arg)).loop(); return 0; }
+    static int entry(SceSize, void* arg) { NativeThreadScope cleanup; (**static_cast<Impl**>(arg)).loop(); return 0; }
 #else
     std::thread thread;
     unsigned delay_us = 0;

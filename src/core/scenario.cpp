@@ -490,7 +490,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         lk.add_package(std::move(pkg));
     }
     host.phase_done("load", host.now_ms() - t_load, host.heap());
-    for (const auto& line : bundle_diagnostics()) host.log(line);
+    if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
     log_io(host, "load", io_load);
     log_bodies(host, "load", bodies_load);
     host.log(body_blob_path_line());
@@ -680,7 +680,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const IoCounters io_adopt = io_counters();
     const bool adopted = world.adopt_levels(opt.levels, &adopt_err);
     host.phase_done("adopt", host.now_ms() - t_adopt, host.heap());
-    for (const auto& line : bundle_diagnostics()) host.log(line);
+    if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
     log_io(host, "adopt", io_adopt);
     if (!adopted) return stop(host, st, 1, "adopt_levels: " + adopt_err);
     host.log(format("level actors %llu, WorldInfo %s",
@@ -1146,7 +1146,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             }
         }
         world.tick(dt);
-        for (const auto& line : bundle_diagnostics()) host.log(line);
+        if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
         if (opt.defaults_observer) opt.defaults_observer(lk, i);
         { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
         perf::exclusive_on = false;
@@ -1426,6 +1426,10 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "begin_route") {
                 if (value != "original" && value != "legacy") throw std::invalid_argument("expected original or legacy");
                 cfg.begin_route = value;
+            } else if (key == "loader_cycles") {
+                cfg.loader_cycles = std::stoi(value);
+                if (cfg.loader_cycles < 0 || cfg.loader_cycles > 50)
+                    throw std::invalid_argument("loader_cycles must be 0..50");
             } else if (key == "load_bundle") {
                 if(value!="0" && value!="1")throw std::invalid_argument("load_bundle must be 0 or 1");
                 cfg.load_bundle=value=="1";

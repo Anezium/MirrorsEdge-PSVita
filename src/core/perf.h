@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstdint>
+#include <atomic>
 #include <chrono>
 #ifdef __vita__
 #include <psp2/kernel/processmgr.h>
@@ -101,7 +102,17 @@ inline const char* name(Category c);
 // Every child scope pauses its parent, including re-entrant VM/native scopes.
 // Enabled only for ticks; startup and diagnostic logging are excluded.
 inline thread_local bool private_loader = false;
-inline bool exclusive_on = false;
+// Workers inspect these gates before TLS to keep profiling-off scopes cheap.
+// They are flags, not publication fences; owner/job state uses separate edges.
+class ProfileFlag {
+public:
+    constexpr ProfileFlag(bool initial) : value_(initial) {}
+    operator bool() const { return value_.load(std::memory_order_relaxed); }
+    ProfileFlag& operator=(bool value) { value_.store(value, std::memory_order_relaxed); return *this; }
+private:
+    std::atomic<bool> value_;
+};
+inline ProfileFlag exclusive_on{false};
 struct ExclusiveRow { uint64_t calls = 0, ns = 0; };
 inline ExclusiveRow exclusive_rows[kCategoryCount];
 inline uint64_t exclusive_reads = 0;
@@ -121,7 +132,7 @@ struct ExclusiveZone {
     ExclusiveZone* parent = nullptr;
     uint64_t start = 0, child = 0;
     bool active;
-    explicit ExclusiveZone(Category cat) : c(cat), active(!private_loader && exclusive_on) {
+    explicit ExclusiveZone(Category cat) : c(cat), active(exclusive_on && !private_loader) {
         if (active) { parent = exclusive_top; exclusive_top = this; start = exclusive_now(); }
     }
     ~ExclusiveZone() {
@@ -151,7 +162,7 @@ template<class Log> inline void report_exclusive(Log log, int ticks) {
         static_cast<unsigned long long>(exclusive_reads));
 }
 
-inline bool on = false;
+inline ProfileFlag on{false};
 inline Row rows[kCategoryCount];
 inline uint64_t alloc_calls = 0;
 inline uint64_t alloc_bytes = 0;
@@ -184,10 +195,11 @@ inline void add_us(Category c, uint64_t us) {
 struct Zone {
     Category c;
     ExclusiveZone exclusive;
+    bool active;
     uint64_t t0;
-    explicit Zone(Category cat) : c(cat), exclusive(cat), t0(!private_loader && on ? now_us() : 0) {}
+    explicit Zone(Category cat) : c(cat), exclusive(cat), active(on && !private_loader), t0(active ? now_us() : 0) {}
     ~Zone() {
-        if (!private_loader && on) add_us(c, now_us() - t0);
+        if (active) add_us(c, now_us() - t0);
     }
 };
 
