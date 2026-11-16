@@ -1,6 +1,6 @@
 {
   "session": "att21",
-  "note": "AMR att21 on main 379f168: att20 defaults (pipeline 1, present_sync gpu, hsr_opaque 1, post_impl lut) plus DW begin_route original, DT/DU loader code (async off by default), DH braking, CW eyes. Arms: fixed (defaults, stills), then the owner's attended morning session.",
+  "note": "AMR att21 on main 8732a5f: att20 defaults (pipeline 1, present_sync gpu, hsr_opaque 1, post_impl lut) plus DW code with begin_route legacy (original pending DZ), DT/DU loader code (async off by default), DH braking, CW eyes. Arms: fixed (defaults, stills), then the owner's attended morning session.",
   "device": {
     "host": "192.168.1.23",
     "ftp_port": 1337,
