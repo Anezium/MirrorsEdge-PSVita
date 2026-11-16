@@ -1,3 +1,4 @@
+#include "core/collision_cook.h"
 #include "test.h"
 #include "pkg_builder.h"
 #include "core/level_collision.h"
@@ -108,4 +109,12 @@ TEST(level_collision_group_relocation_uses_source_names) {
  original.add_box({0,0,0},{1,1,1},a.resolve(p,1),a.resolve(p,2));original.finalize();
  File f;CHECK(original.save_level_cooked(f.path,a,key,{"Level"},&err));CHECK(loaded.load_level_cooked(f.path,b,key,{"Level"},&err));
  auto hit=loaded.line_trace({0,0,5},{0,0,-5});CHECK(hit.hit);CHECK(hit.actor==b.resolve(q,1));CHECK(hit.component==b.resolve(q,2));CHECK(hit.actor!=a.resolve(p,1));
+}
+
+TEST(level_collision_source_policy_separates_cache_identity) {
+ Linker lk; std::vector<uint8_t> legacy, cooked, again;
+ set_cooked_collision_flags(false); collision_cache_inputs(lk,{},&legacy,true);
+ set_cooked_collision_flags(true); collision_cache_inputs(lk,{},&cooked,true);
+ set_cooked_collision_flags(false); collision_cache_inputs(lk,{},&again,true);
+ CHECK(legacy==again); CHECK(legacy!=cooked);
 }

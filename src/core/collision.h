@@ -109,6 +109,11 @@ struct CollisionDecodeCost {
     uint64_t deplane_bytes = 0; // bytes written through the de-plane scratch
 };
 
+// Scenario-wide, fixed before building or starting asynchronous loaders.
+// Experimental ordinary-query source selection; complex trace flags are not yet modeled.
+void set_cooked_collision_flags(bool enabled);
+bool cooked_collision_flags();
+
 class CollisionGeometry {
 public:
     CollisionGeometry();

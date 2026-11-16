@@ -282,6 +282,11 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(argv[i], "--async-load")) opt.async_load=1;
         else if (!std::strcmp(argv[i], "--async-load2")) opt.async_load=2;
+        else if (!std::strcmp(argv[i], "--collision-source") && i+1<argc) {
+            const std::string source=argv[++i];
+            if(source!="legacy" && source!="cooked_flags") {std::fprintf(stderr,"invalid collision source\n"); return 2;}
+            opt.collision_cooked_flags=source=="cooked_flags";
+        }
         else if (!std::strcmp(argv[i], "--level-collision")) opt.level_collision=true;
         else if (!std::strcmp(argv[i], "--level-collision-cache") && i+1<argc) {opt.level_collision=true;opt.level_collision_cache_dir=argv[++i];}
         else if (!std::strcmp(argv[i], "--cook-level-collision") && i+1<argc) {opt.level_collision=true;opt.level_collision_cook_dir=argv[++i];}

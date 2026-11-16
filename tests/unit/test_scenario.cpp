@@ -163,3 +163,11 @@ TEST(scenario_parses_begin_route_and_rejects_unknown_policy) {
     CHECK(parse_run_config("begin_route legacy", &cfg, &why)); CHECK(cfg.begin_route == "legacy");
     CHECK(!parse_run_config("begin_route mixed", &cfg, &why));
 }
+
+TEST(scenario_collision_source_is_explicit_and_legacy_by_default) {
+    RunConfig cfg; std::string why;
+    CHECK(parse_run_config("", &cfg, &why)); CHECK(!cfg.collision_cooked_flags);
+    CHECK(parse_run_config("collision_source cooked_flags", &cfg, &why)); CHECK(cfg.collision_cooked_flags);
+    CHECK(parse_run_config("collision_source legacy", &cfg, &why)); CHECK(!cfg.collision_cooked_flags);
+    CHECK(!parse_run_config("collision_source guessed", &cfg, &why));
+}
