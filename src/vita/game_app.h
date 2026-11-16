@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <string>
+#include "vita/scene_lod.h"
 
 #include "core/scenario.h"
 #include "vita/render.h"
@@ -45,6 +46,7 @@ struct GameAppOptions {
     int display_buffers = 3;
     PresentationOptions presentation;
     float display_gamma = 2.2f; // PC nominal; reference profile uses 3.2752
+    SceneLodOptions lod;
     bool hsr_opaque = true; // default since the DL console A/B (00:40, 2026-11-16); `hsr_opaque 0` opts out
     std::string lightmap_format = "rgb9e5";
     std::string grade_mode = "post";  // default since 2026-11-15 (att12); run.cfg grade_mode overrides

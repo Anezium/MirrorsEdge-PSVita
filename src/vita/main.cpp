@@ -273,6 +273,11 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             else log_line("run config invalid scene_gpu_log %s; retaining current value", v.c_str());
             continue;
         }
+        if (key == "lod" || key == "lod_bias") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (!bisect->lod.set(key,v)) log_line("run config invalid %s %s; retaining current value",key.c_str(),v.c_str());
+            continue;
+        }
         if (key == "hsr_opaque") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (v == "0" || v == "1") bisect->hsr_opaque = v == "1";
@@ -839,6 +844,7 @@ int main() {
         scene_opt.presentation = run_bisect.presentation;
         scene_opt.hsr_opaque = run_bisect.hsr_opaque;
         scene_opt.lightmap_format = run_bisect.lightmap_format;
+        scene_opt.lod = run_bisect.lod;
         scene_opt.autoexit = file_present(kAutoExitPath);
         log_line("scene mode: scene %s, textures %s, shaders %s, autoexit %s",
                  scene_opt.scene_path.c_str(), scene_opt.texture_dir.c_str(),

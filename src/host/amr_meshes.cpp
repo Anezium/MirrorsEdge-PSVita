@@ -12,6 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -58,6 +59,7 @@ struct Options {
     std::vector<std::string> levels;  // empty -> the Chapter1_L1 pair
     std::string scene_name = "Chapter1_L1";
     std::string census;  // optional per-section CSV
+    std::string source_map; // optional exact triangle-to-sublevel provenance
     int views = 3;
     int width = 640;
     int height = 360;
@@ -268,6 +270,7 @@ struct Slot {
     int32_t lightmap = -1;
     std::vector<RenderVertex> verts;
     std::vector<uint16_t> idx;
+    std::vector<std::string> levels;
     int material_id = -1;
     uint32_t source = 0;
 };
@@ -280,6 +283,7 @@ struct Scene {
     // `vertices`; the preview multiplies it in the same transfer the Vita does.
     std::vector<Vec3> vertex_light;
     std::vector<uint16_t> indices;       // local to each draw's first_vertex
+    std::vector<std::string> levels; // one source sublevel per triangle
     std::vector<SceneDraw> draws;
     std::vector<SceneMaterial> materials;
     std::vector<SceneLightmap> lightmaps;
@@ -470,17 +474,19 @@ void flush_slot(Slot* slot, Scene* scene) {
     d.label = slot->name;
     d.binding = slot->binding;
     scene->indices.insert(scene->indices.end(), slot->idx.begin(), slot->idx.end());
+    scene->levels.insert(scene->levels.end(), slot->levels.begin(), slot->levels.end());
     scene->vertices.insert(scene->vertices.end(), slot->verts.begin(), slot->verts.end());
     for (const RenderVertex& v : slot->verts) grow_bounds(scene, v.pos);
     scene->draws.push_back(std::move(d));
     slot->verts.clear();
     slot->idx.clear();
+    slot->levels.clear();
 }
 
 bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
                       const RenderSection& section, const float* matrix, const Vec3& scale,
                       uint32_t source, const LightMapBinding* lightmap,
-                      const float uv_scale[2] = nullptr) {
+                      const float uv_scale[2] = nullptr, const std::string& level = "") {
     if (section.index_count < 3 || section.first_index >= mesh.indices.size()) return true;
     const uint32_t first = section.first_index;
     const uint32_t count = std::min<uint32_t>(section.index_count,
@@ -522,12 +528,13 @@ bool add_mesh_section(Slot* slot, Scene* scene, const RenderMesh& mesh,
         }
         // Preserve vertex order/UVs and batch identity; only reverse the face.
         if (mirrored) std::swap(slot->idx[slot->idx.size()-2], slot->idx.back());
+        slot->levels.push_back(level);
     }
     return true;
 }
 
 bool add_bsp_draw(Slot* slot, Scene* scene, const BspMesh& mesh, const BspDraw& draw,
-                  uint32_t source, const float uv_scale[2], const BspNodeLightmap* lightmap) {
+                  uint32_t source, const float uv_scale[2], const BspNodeLightmap* lightmap, const std::string& level = "") {
     if (draw.index_count < 3 || draw.first_index >= mesh.indices.size()) return true;
     const uint32_t count = std::min<uint32_t>(draw.index_count,
                                               uint32_t(mesh.indices.size() - draw.first_index));
@@ -564,6 +571,7 @@ bool add_bsp_draw(Slot* slot, Scene* scene, const BspMesh& mesh, const BspDraw& 
         // static meshes use the opposite face order; normalize the BSP here,
         // leaving the shared collision loader and vertex/UV payload unchanged.
         std::swap(slot->idx[slot->idx.size()-2], slot->idx.back());
+        slot->levels.push_back(level);
     }
     return true;
 }
@@ -1600,6 +1608,7 @@ int main(int argc, char** argv) {
             if (preview_cull != "none" && preview_cull != "positive" && preview_cull != "negative") return 2;
         }
         else if (a == "--census") opt.census = next();
+        else if (a == "--source-map") opt.source_map = next();
         else {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
@@ -1874,7 +1883,7 @@ int main(int argc, char** argv) {
                 Slot& slot = get_slot(&slots, &scene, info, texture, name, 1, lightmap);
                 const Box3 box = bsp_draw_bounds(bsp, bd);
                 const uint32_t tris = bd.index_count / 3;
-                if (!add_bsp_draw(&slot, &scene, bsp, bd, 1, info.uv_scale, bind)) {
+                if (!add_bsp_draw(&slot, &scene, bsp, bd, 1, info.uv_scale, bind, o->package->name())) {
                     ++stats.failures["bsp draw"];
                 } else {
                     ++stats.bsp_draws;
@@ -1959,7 +1968,7 @@ int main(int argc, char** argv) {
                                           uint32_t(mesh.indices.size() - section.first_index)) /
                                       3;
                 if (!add_mesh_section(&slot, &scene, mesh, section, m, scale, 0,
-                                      lightmap_entry, info.uv_scale)) {
+                                      lightmap_entry, info.uv_scale, comp->package->name())) {
                     ++stats.failures["mesh section"];
                 } else {
                     ++stats.sections_drawn;
@@ -2037,7 +2046,7 @@ int main(int argc, char** argv) {
                                       uint32_t(mesh.indices.size() - section.first_index)) /
                                   3;
             if (!add_mesh_section(&slot, &scene, mesh, section, matrix, scale, 0,
-                                  lightmap_entry, info.uv_scale)) {
+                                  lightmap_entry, info.uv_scale, o->package->name())) {
                 ++stats.failures["mesh section"];
             } else {
                 ++stats.sections_drawn;
@@ -2174,6 +2183,15 @@ int main(int argc, char** argv) {
     if (!write_scene_file(&scene, scene_path, &err)) {
         std::fprintf(stderr, "scene: %s\n", err.c_str());
         return 1;
+    }
+    if (!opt.source_map.empty()) {
+        std::ofstream f(opt.source_map);
+        f << "first_index,count,level\n";
+        for (size_t i=0;i<scene.levels.size();) {
+            size_t end=i+1; while(end<scene.levels.size() && scene.levels[end]==scene.levels[i]) ++end;
+            f << i*3 << "," << (end-i)*3 << "," << scene.levels[i] << "\n"; i=end;
+        }
+        if(!f) return 1;
     }
     if (census) {
         std::fclose(census);

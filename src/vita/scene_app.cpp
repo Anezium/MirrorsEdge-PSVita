@@ -87,7 +87,7 @@ int run_scene_app(const SceneAppOptions& options, LogFn log, SceneAppStats* stat
         log_line(log, "scene: renderer init failed: %s", renderer.error());
         return 1;
     }
-    if (!renderer.upload_scene(scene, options.texture_dir, log)) {
+    if (!renderer.configure_lod(options.lod,options.scene_path,scene) || !renderer.upload_scene(scene, options.texture_dir, log)) {
         log_line(log, "scene: upload failed: %s", renderer.error());
         renderer.shutdown();
         return 1;

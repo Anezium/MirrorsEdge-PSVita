@@ -25,6 +25,7 @@
 #include "vita/presentation_options.h"
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
+#include "vita/scene_lod.h"
 #include "vita/scene_qualification.h"
 
 namespace amr {
@@ -71,6 +72,10 @@ public:
     double finish_wait_ms() const { return finish_wait_ms_; }
     void set_qualification(bool on, bool cull, int percent, bool global_batch = false) { global_batch_=global_batch; qualification_=on; spatial_cull_=cull; draw_percent_=percent; }
     void set_scene_audit(const std::string& mode, bool cull, bool flip = false) { scene_audit_ = mode; scene_cull_ = cull; scene_cull_flip_ = flip; }
+    bool configure_lod(const SceneLodOptions& options,const std::string& path,const SceneData& scene) {
+        lod_options_=options;
+        return !options.enabled || load_scene_lods(path+".vsl",path,scene,&lods_,&error_);
+    }
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
     void set_grade_mode(const std::string& mode) { grade_mode_ = mode; }
@@ -136,6 +141,12 @@ public:
     const char* error() const { return error_.c_str(); }
 
 private:
+    SceneLodOptions lod_options_;
+    SceneLods lods_;
+    std::vector<SceneDraw> lod_source_;
+    std::vector<float> lod_source_centers_;
+    std::vector<int> lod_selection_;
+    std::vector<uint32_t> lod_frame_indices_;
     bool qualification_=false, spatial_cull_=true, global_batch_=false;
     int draw_percent_=100;
     std::vector<SceneBounds> scene_bounds_;
