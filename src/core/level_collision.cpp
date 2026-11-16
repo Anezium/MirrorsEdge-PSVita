@@ -152,7 +152,8 @@ bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
 }
 
 bool CollisionGeometry::prepare_level_cooked(const std::string& path,
-        const std::vector<uint8_t>& key,std::string* error,LevelPrepareCost* cost) {
+        const std::vector<uint8_t>& key,std::string* error,LevelPrepareCost* cost,
+        std::unique_ptr<uint8_t[]> image,size_t image_bytes,size_t image_capacity) {
     auto clock=[](){return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count());};
     const uint64_t begin=cost ? clock() : 0;
@@ -161,20 +162,22 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     auto fail=[&](const char* why){clear();if(error)*error=std::string("ALC1: ")+why;return false;};
     std::unique_ptr<std::FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
     uint8_t h[header_size];
-    if(!f)return fail("file absent");
-    if(!native_little() || std::fread(h,1,header_size,f.get())!=header_size || std::memcmp(h,"ALC1",4) ||
+    if(!f && !image)return fail("file absent");
+    if(image){if(image_bytes<header_size)return fail("image header");std::memcpy(h,image.get(),header_size);}
+    if(!native_little() || (!image && std::fread(h,1,header_size,f.get())!=header_size) || std::memcmp(h,"ALC1",4) ||
        u32(h+4)!=format_version) return fail("header/version");
     const uint32_t total=u32(h+8),nk=u32(h+12),nv=u32(h+16),nt=u32(h+20),ng=u32(h+24),nn=u32(h+28);
     const uint64_t expected=uint64_t(header_size)+nk+uint64_t(nv)*12+uint64_t(nt)*20+uint64_t(nn)*32+uint64_t(ng)*20;
     if(nk!=key.size() || !nk || nk%8 || total!=expected || total>256*1024*1024 ||
        (nt && (!nv || !ng || !nn)) || (!nt && (nv || ng || nn)))return fail("length/counts");
-    if(std::fseek(f.get(),0,SEEK_END) || std::ftell(f.get())!=long(total) ||
-       std::fseek(f.get(),header_size,SEEK_SET))return fail("file size");
+    if(!image && (std::fseek(f.get(),0,SEEK_END) || std::ftell(f.get())!=long(total) ||
+       std::fseek(f.get(),header_size,SEEK_SET)))return fail("file size");
     // One allocation includes immutable disk arrays AND platform-sized fixed-up groups.
     const size_t native=(size_t(total)+alignof(Group)-1)&~(alignof(Group)-1);
-    try {level_block_.reset(new uint8_t[native+size_t(ng)*sizeof(Group)]);} catch(const std::exception&){return fail("allocation failed");}
+    if(image && (image_bytes!=total || image_capacity<native+size_t(ng)*sizeof(Group)))return fail("image capacity");
+    try {if(image)level_block_=std::move(image);else level_block_.reset(new uint8_t[native+size_t(ng)*sizeof(Group)]);} catch(const std::exception&){return fail("allocation failed");}
     auto* b=level_block_.get();std::memcpy(b,h,header_size);
-    for(size_t at=header_size;at<total;) {
+    for(size_t at=image_bytes ? total : header_size;at<total;) {
         size_t count=std::min(size_t(total)-at,size_t(64*1024));
         if(std::fread(b+at,1,count,f.get())!=count)return fail("truncated payload");at+=count;
     }

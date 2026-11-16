@@ -98,6 +98,7 @@ struct IoCounters {
 };
 extern const char* const kIoHistLabels[8];
 IoCounters io_counters();
+void package_account_read(size_t bytes, uint64_t read_us);
 IoCounters io_delta(const IoCounters& before);
 // "4K:17 64K:340" - only the non-empty buckets.
 std::string io_histogram(const IoCounters& c);
@@ -225,6 +226,7 @@ public:
     // actually reached (available when read stats are on).
     static void set_read_stats(bool on);
     static bool read_stats();
+    bool has_activation_bundle() const { return activation_bundle_; }
     size_t export_read_count(size_t export_index) const;  // calls, capped at 255
     size_t exports_read() const;                          // distinct exports opened
     uint64_t export_bytes_read() const;
@@ -283,6 +285,7 @@ public:
     // whole serial body of a field (or of an instance whose tagged list does
     // not walk) or the instance prefix the loader's scan found. *whole says
     // which of the two, so the cook can put them in the right section.
+    bool cook_activation(std::vector<uint8_t>* raw, std::string* error) const;
     bool cooked_body(size_t e, std::vector<uint8_t>* bytes, bool* whole) const;
 
     // AMB1 state: the cooked body blob serving this package's tables and bodies,
@@ -300,8 +303,10 @@ private:
         uint32_t size = 0;
     };
 
+    static std::unique_ptr<Package> open_stream_raw(const std::string& name, const std::string& path, std::string* error);
     static std::unique_ptr<Package> open_stream(const std::string& name, const std::string& path,
                                                 std::string* error);
+    bool load_activation(std::string* error);
     MapStatus parse_maps(Reader& r, uint64_t base, int32_t limit, std::string* error);
     const BodyRef& body(size_t export_index) const;
     // Copies n bytes into the body arena and returns their stable address.
@@ -331,6 +336,7 @@ private:
     // accounting stays readable after the bodies are gone.
     uint64_t released_bytes_read_ = 0;
     bool released_ = false;
+    bool activation_bundle_ = false;
     std::unique_ptr<PackageFile> file_;
     // The cooked body blob, when this package has one (src/core/body_blob.h).
     std::unique_ptr<BodyBlob> blob_;

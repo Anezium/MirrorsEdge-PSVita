@@ -71,6 +71,7 @@ struct RunConfig {
     bool bit_dump = false;
     bool collision_verify = false;
     bool level_collision = false;
+    bool load_bundle = false;
     int async_load = 0;
     std::string stream_probe; // measurement-only warm or overlap
     std::string stream_request;
@@ -155,6 +156,7 @@ struct ScenarioOptions {
     bool collision_cache_verify = false;
     // Opt-in until the legacy traversal-order tie parity gate is resolved.
     bool level_collision = false;
+    bool load_bundle = false;
     int async_load = 0;
     std::string level_collision_cache_dir;
     std::string level_collision_cook_dir;

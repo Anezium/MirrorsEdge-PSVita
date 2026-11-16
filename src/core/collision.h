@@ -144,7 +144,8 @@ public:
     // Loader-owned read/validation. No Linker, names, properties or world access.
     struct LevelPrepareCost { uint64_t read_allocate_us=0, integrity_us=0, validate_us=0; };
     bool prepare_level_cooked(const std::string& path, const std::vector<uint8_t>& key,
-                              std::string* error, LevelPrepareCost* cost=nullptr);
+                              std::string* error, LevelPrepareCost* cost = nullptr,
+                              std::unique_ptr<uint8_t[]> image = {}, size_t image_bytes = 0, size_t image_capacity = 0);
     // Game-owner relocation after private validation; geometry stays unpublished.
     bool bind_level_cooked(Linker& lk, const std::vector<std::string>& sources,
                            std::string* error);

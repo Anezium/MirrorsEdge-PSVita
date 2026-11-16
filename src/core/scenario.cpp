@@ -1,5 +1,6 @@
 // The shared engine scenario (scenario.h).
 #include "scenario.h"
+#include "activation_bundle.h"
 
 #include <algorithm>
 #include <cmath>
@@ -444,6 +445,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const std::string data_root =
         data_slash == std::string::npos ? std::string(".") : opt.package_dir.substr(0, data_slash);
     package_body_pack_id(read_pack_stamp(data_root + "/pack-id"));
+    bundle_config({opt.load_bundle,data_root+"/bundles",package_body_pack_id()});
+    struct BundleReset { ~BundleReset(){bundle_config({});} } bundle_reset;
+    if(opt.load_bundle && !opt.async_load)return stop(host,st,1,"load_bundle requires async_load 1/2");
 
     // Load.
     // Startup read accounting is on for every phase up to the first tick: the
@@ -692,7 +696,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
     Streaming* streaming = streaming_instance();
-    if (streaming && opt.async_load == 2) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
+    if (streaming && (opt.async_load == 2 || opt.load_bundle)) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
     CheckpointStart checkpoint;
     if (streaming) {
         streaming->set_event_sink([&host](const StreamingEvent& e) {
@@ -1411,6 +1415,9 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 cfg.input = (value == "none" || value == "off") ? std::string() : value;
             } else if (key == "route") {
                 cfg.route = value;
+            } else if (key == "load_bundle") {
+                if(value!="0" && value!="1")throw std::invalid_argument("load_bundle must be 0 or 1");
+                cfg.load_bundle=value=="1";
             } else if (key == "async_load") {
                 if(value!="0" && value!="1" && value!="2") throw std::invalid_argument("expected 0, 1 or 2");
                 cfg.async_load=value[0]-'0';
