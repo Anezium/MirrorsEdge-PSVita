@@ -30,6 +30,8 @@ public:
     // Adopts the instantiated actors of the given level packages (export
     // order) and picks WorldInfo from the first package that has one (the
     // persistent level). Sets each actor's WorldInfo property.
+    // Snapshot validated cooked owner/count/refs before any package byte release.
+    void capture_level_actor_arrays(const std::vector<Object*>& objects);
     bool adopt_levels(const std::vector<std::string>& packages, std::string* err);
     // ULevel::RouteBeginPlay: per-level live Pre pass, native Begin pass,
     // then that level's sequence initialization and LevelLoaded.
@@ -159,6 +161,7 @@ private:
     LocalPlayer* local_player_ = nullptr;
     struct LevelRoute { Object* level; std::vector<Object*> actors; };
     std::vector<LevelRoute> level_routes_;
+    std::unordered_map<Object*, std::vector<int32_t>> cooked_actor_refs_;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step

@@ -48,7 +48,7 @@ public:
 
 // Required-data test: missing private assets fail explicitly, never count an
 // early return as executed evidence. Run in its own executable.
-TEST(player_context_real_route_required_data) {
+static void real_context_route(bool release_packages) {
     PlayerDataHost host;
     ScenarioOptions opt;
     const char* packages = std::getenv("AMR_PACKAGE_DIR");
@@ -56,6 +56,8 @@ TEST(player_context_real_route_required_data) {
         "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
     CHECK(host.file_exists(opt.package_dir + "/AliceGame.upk"));
     if (!host.file_exists(opt.package_dir + "/AliceGame.upk")) return;
+    opt.release_packages = release_packages;
+    opt.begin_route = "original";
     opt.route = "chapter1_progress";
     opt.ticks = 260;
     Object* context = nullptr;
@@ -144,3 +146,6 @@ TEST(player_context_real_route_required_data) {
     CHECK_EQ(press, 1);
     CHECK_EQ(release, 1);
 }
+
+TEST(player_context_real_route_required_data) { real_context_route(false); }
+TEST(player_context_real_route_released_packages) { real_context_route(true); }

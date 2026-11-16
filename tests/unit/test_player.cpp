@@ -1152,3 +1152,43 @@ TEST(begin_route_enable_disable_updates_the_lifecycle_probe_gate) {
         CHECK(route_calls[1]=="ThePawn:SetInitialState");
     }
 }
+
+TEST(begin_route_retains_cooked_ordinals_after_release_and_recaptures_reload) {
+    Synth s;
+    s.eng.add_class("Level", s.eng.imp("Core", "Class", "Object"), {}, {});
+    Pkg room;
+    const int level = room.new_export(room.imp("Engine", "Class", "Level"), 0, "PersistentLevel");
+    const int first = room.new_export(room.imp("Engine", "Class", "Actor"), level, "First");
+    const int second = room.new_export(room.imp("Engine", "Class", "Actor"), level, "Second");
+    for (int actor : {first, second}) {
+        room.b.body(actor).i32(0); room.b.put_name(room.b.body(actor), "None");
+    }
+    auto& tail = room.b.body(level);
+    tail.i32(0); room.b.put_name(tail, "None");
+    tail.i32(level).i32(3).i32(second).i32(0).i32(first);
+    Linker lk;
+    lk.add_package(Package::load("Engine", s.eng.b.build(), nullptr));
+    CHECK(lk.link());
+    Vm vm(lk); World world(lk, vm);
+    world.original_begin_route = true;
+    for (int pass = 0; pass < 2; ++pass) {
+        std::vector<Object*> exports; std::string error;
+        CHECK(lk.link_package(Package::load("Room", room.b.build(), &error), &exports, &error));
+        InstanceStats stats; CHECK(instantiate_all(lk, &stats));
+        Object* owner = lk.resolve(exports[0]->package, level);
+        Object* a = lk.resolve(owner->package, first);
+        Object* b = lk.resolve(owner->package, second);
+        world.capture_level_actor_arrays(exports);
+        owner->package->release_bytes(); owner->package->release_bodies();
+        CHECK_EQ(world.adopt_streamed_level(owner, {a, b}), size_t(2));
+        CHECK_EQ(world.actors().size(), size_t(2));
+        CHECK(world.actors()[0] == (pass == 0 ? b : a));
+        CHECK(world.actors()[1] == (pass == 0 ? a : b));
+        std::unordered_set<Object*> removed(exports.begin(), exports.end());
+        world.remove_level(removed);
+        CHECK(lk.unload_package("Room", removed));
+        // Change the new package's order: retaining a cache keyed by a reused
+        // level pointer would replay the stale order on the second pass.
+        patch_i32(tail, 20, first); patch_i32(tail, 28, second);
+    }
+}

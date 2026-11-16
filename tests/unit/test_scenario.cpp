@@ -159,6 +159,8 @@ TEST(perf_exclusive_children_are_not_double_counted) {
 
 TEST(scenario_parses_begin_route_and_rejects_unknown_policy) {
     RunConfig cfg; std::string why;
+    CHECK(cfg.begin_route == "original");
+    CHECK(ScenarioOptions{}.begin_route == "original");
     CHECK(parse_run_config("begin_route original", &cfg, &why)); CHECK(cfg.begin_route == "original");
     CHECK(parse_run_config("begin_route legacy", &cfg, &why)); CHECK(cfg.begin_route == "legacy");
     CHECK(!parse_run_config("begin_route mixed", &cfg, &why));

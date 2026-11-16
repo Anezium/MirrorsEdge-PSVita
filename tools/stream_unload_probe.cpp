@@ -40,6 +40,8 @@ int main(int argc, char** argv) {
     std::vector<Vec3> points; std::vector<std::string> release; int hold=120;
     for(int i=2;i<argc;++i) {
         if (!std::strcmp(argv[i],"--level") && i+1<argc) opt.levels.push_back(argv[++i]);
+        else if (!std::strcmp(argv[i],"--keep-packages")) opt.release_packages=false;
+        else if (!std::strcmp(argv[i],"--begin-route") && i+1<argc) opt.begin_route=argv[++i];
         else if (!std::strcmp(argv[i],"--async-load")) opt.async_load=1;
         else if (!std::strcmp(argv[i],"--async-load2")) opt.async_load=2;
         else if (!std::strcmp(argv[i],"--level-collision-cache") && i+1<argc) {opt.level_collision=true;opt.level_collision_cache_dir=argv[++i];}

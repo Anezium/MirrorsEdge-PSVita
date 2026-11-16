@@ -359,11 +359,27 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
     return true;
 }
 
+void World::capture_level_actor_arrays(const std::vector<Object*>& objects) {
+    if (!original_begin_route) return;
+    Class* level_class = lk_.find_class("Engine.Level");
+    for (Object* o : objects)
+        if (o && o->kind == ObjKind::Object && level_class && o->is_a(level_class) &&
+            !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)))
+            cooked_actors(o, {});
+}
+
 // ULevel's native tail begins with TTransArray<AActor*>: owner, count, refs. Read only
 // that array, while the package is open; keep null slots and reject bad refs.
 std::vector<Object*> World::cooked_actors(Object* level, const std::vector<Object*>& fallback) {
     if (!level || !level->package || level->export_index < 0) return fallback; // synthetic fixture
     Package& pkg = *level->package;
+    auto cached = cooked_actor_refs_.find(level);
+    if (cached != cooked_actor_refs_.end()) {
+        std::vector<Object*> result;
+        result.reserve(cached->second.size());
+        for (int32_t ref : cached->second) result.push_back(lk_.resolve(&pkg, ref));
+        return result;
+    }
     const auto& ex = pkg.exports()[size_t(level->export_index)];
     Reader tags = pkg.export_reader(size_t(level->export_index));
     if (level->flags & RF_HasStack) {
@@ -403,12 +419,16 @@ std::vector<Object*> World::cooked_actors(Object* level, const std::vector<Objec
         throw VmError{"unreadable cooked level actor entries: " + level->path()};
     Reader refs(bytes.data(), bytes.size());
     std::vector<Object*> result;
+    std::vector<int32_t> ordinals;
+    ordinals.reserve(size_t(n));
     for (int32_t i = 0; i < n; ++i) {
         const int32_t ref = refs.i32(); Object* a = lk_.resolve(&pkg, ref);
         if (ref && (!a || !a->is_a(actor_class_) || a->outer != level))
             throw VmError{"invalid cooked level actor reference: " + level->path() + " offset=" + std::to_string(offset) + " count=" + std::to_string(n) + " slot=" + std::to_string(i) + " ref=" + std::to_string(ref) + " object=" + (a ? a->path() : "None")};
         result.push_back(a);
+        ordinals.push_back(ref);
     }
+    cooked_actor_refs_.emplace(level, std::move(ordinals));
     return result;
 }
 
@@ -1061,6 +1081,8 @@ void World::register_natives() {
 
 
 void World::remove_level(const std::unordered_set<Object*>& removed) {
+    // The owner can be freed/reused: a reload must validate fresh package refs.
+    for (Object* o : removed) cooked_actor_refs_.erase(o);
     const auto list = actors_;
     for (Object* a : list) {
         Object* base = get_object(a, "Base");

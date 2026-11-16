@@ -1113,6 +1113,7 @@ bool Streaming::preload_level(size_t index) {
         (unsigned long long)phases.value.defaults,
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
+    world_.capture_level_actor_arrays(objects);
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
 
     Preload pre;
@@ -1222,8 +1223,8 @@ void Streaming::load_level(size_t index) {
         if (package_worker_) package_diagnostics_.push_back(timing);
         note(timing);
     }
-    // From here the collision build is the only later reader of this package's
-    // bytes; keep the file open but drop the per-export prefixes.
+    // Capture actor ordinals before dropping per-export prefixes; collision
+    // remains the only byte reader after this point.
     package_diagnostics_.push_back(format(
         "activation phases f%d %s package_open_wait_us=%llu link_import_us=%llu instantiate_us=%llu defaults_copy_us=%llu postload_dispatch_us=0 collision_adopt_us=%llu collision_wait_us=%llu owner_body_read_us=%llu",
         frame_, l.package.c_str(), (unsigned long long)(load_end-load_begin),
@@ -1232,6 +1233,7 @@ void Streaming::load_level(size_t index) {
         (unsigned long long)phases.value.defaults,
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
+    world_.capture_level_actor_arrays(objects);
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
 
     std::vector<Object*> actors;

@@ -70,3 +70,30 @@ records the absent fracture-part pool/rigid bodies; it does not fabricate the
 original's 50 FracturedStaticMeshPart actors. General component/base setup,
 DefaultPhysicsVolume spawning, match-start scheduling and saved checkpoint
 actor-registration remain under existing runtime qualifications.
+
+## Package release (DZ)
+
+Before startup package release and in both synchronous and deferred streaming
+instantiation paths, `capture_level_actor_arrays` validates the transactional
+owner, count and each reference using the same cooked reader as adoption.
+The world retains only a per-level vector of signed 32-bit package references;
+null slots and cooked order survive body/image/file release. Adoption resolves
+that vector through the resident linker tables, without reopening the package.
+This does not retain native tails or body blobs. The level object is the cache
+owner. Unload removes its entry before linker objects are freed, so a reload
+validates a fresh array even if the allocator reuses the old owner address.
+Kismet, volume and checkpoint requests share those streaming paths. Legacy
+routing does not capture arrays and retains its previous behavior.
+
+Host reproduction: use `--begin-route original` with and without
+`--release-packages`. `amr_stream_unload_probe --begin-route original` defaults
+to releasing packages; `--keep-packages` runs the resident control.
+
+Coordinator adoption: use DW's retained `references/original-v1/l1-240.hash`
+and `w1-240.hash` for full-state consumers; preserve DE/DU legacy references.
+Keep `--bit-ref amr-data/console-perf-e81d824/clean.log`: host snapshots are
+not device captures. Regenerate candidate-bound caches and template/session
+executable identities after merging; ensure generated `run.cfg` selects
+`begin_route original` (or inherits the restored scenario default). Preserve
+other template settings. Re-run make-session host gates before any separately
+authorized hardware slot. DZ performs no device or staging acceptance.
