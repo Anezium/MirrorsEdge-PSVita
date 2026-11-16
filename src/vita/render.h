@@ -8,6 +8,7 @@
 // Shaders: shaders/tex_v.cg and shaders/tex_f.cg, compiled offline to GXP (see
 // shaders/README.md) and loaded from app0:shaders or ux0:data/amr/shaders.
 #pragma once
+#include "vita/post_lut.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -78,6 +79,7 @@ public:
     }
     void set_hsr_opaque(bool enabled) { hsr_opaque_ = enabled; }
     void set_lightmap_format(const std::string& format) { lightmap_format_ = format; }
+    void set_post_impl(const std::string& impl) { if (impl=="math" || impl=="lut") post_impl_=impl; }
     void set_grade_mode(const std::string& mode) { grade_mode_ = mode; }
     void set_display_gamma(float gamma) { if (gamma >= 1.f && gamma <= 4.f) display_gamma_ = gamma; }
     // run.cfg `scene_mips`: upload every stored scene level and filter across
@@ -158,6 +160,8 @@ private:
     std::string lightmap_format_ = "rgb9e5";
     std::string grade_mode_ = "fragment";
     float display_gamma_ = 2.2f;
+    std::string post_impl_ = "math";
+    PostLut post_lut_;
     bool char_light_ = true, grade_ = true, npc_draw_ = true, alice_draw_ = true;
     double display_wait_ms_ = 0, finish_wait_ms_ = 0;
     struct MemBlock {
@@ -302,6 +306,9 @@ private:
     Program prog_grade_post_;
     SceGxmFragmentProgram* fragment_post_ = nullptr;
     unsigned post_texture_unit_ = 0;
+    unsigned post_lut_unit_ = 0;
+    MemBlock post_lut_mem_;
+    SceGxmTexture post_lut_texture_{};
     const SceGxmProgramParameter* post_gamma_param_ = nullptr;
     Program prog_tex_lit_v_;
     Program prog_tex_lit_f_;

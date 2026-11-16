@@ -29,6 +29,7 @@
 #include "core/mesh.h"
 #include "core/post_grade.h"
 #include "vita/pc_post_math.h"
+#include "vita/post_lut.h"
 #include "vita/lightmap_math.h"
 #include "vita/npc_light.h"
 #include "vita/scene_batch.h"
@@ -1283,7 +1284,7 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
         const float t = float(y) / float(h);
         float sky[3] = {(20.0f + 18.0f * t) / 255.0f, (22.0f + 20.0f * t) / 255.0f,
                         (28.0f + 26.0f * t) / 255.0f};
-        if (!lighting_before && !grade_before && grade_mode != "post" && grade_mode != "off") {
+        if (!lighting_before && !grade_before && grade_mode != "post" && grade_mode != "post_lut" && grade_mode != "off") {
             if (grade_mode == "fragment_lean") grade_lean_preview(sky);
             else amr::grade::apply_chapter1_l1(sky, sky);
         }
@@ -1476,7 +1477,7 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
                         }
                         // The lit and character fragment programs apply this
                         // grade to their encoded output (shaders/*.cg).
-                        if (!lighting_before && !grade_before && grade_mode != "post" && grade_mode != "off") {
+                        if (!lighting_before && !grade_before && grade_mode != "post" && grade_mode != "post_lut" && grade_mode != "off") {
                             if (grade_mode == "fragment_lean") grade_lean_preview(shaded);
                             else amr::grade::apply_chapter1_l1(shaded, shaded);
                         }
@@ -1514,10 +1515,12 @@ void render_view(const Scene& scene, const std::vector<Image>& images, const Cam
             }
         }
     }
-    if (grade_mode == "post" && !lighting_before && !grade_before) {
+    if ((grade_mode == "post" || grade_mode == "post_lut") && !lighting_before && !grade_before) {
+        vita::PostLut lut; lut.rebuild(display_gamma);
         for (size_t i=0;i<color.size();i+=4) {
             float c[3] = {color[i]/255.f,color[i+1]/255.f,color[i+2]/255.f};
-            vita::pc_post(c, c, display_gamma);
+            if (grade_mode == "post_lut") lut.apply(c,c);
+            else vita::pc_post(c, c, display_gamma);
             for(int k=0;k<3;++k) color[i+k] = uint8_t(std::clamp(c[k]*255.f,0.f,255.f));
         }
     }

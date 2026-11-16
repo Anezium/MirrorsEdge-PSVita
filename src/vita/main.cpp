@@ -240,6 +240,12 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             else log_line("run config invalid render_audit %s; retaining default", v.c_str());
             continue;
         }
+        if (key == "post_impl") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v == "math" || v == "lut") bisect->post_impl = v;
+            else log_line("run config invalid post_impl %s; retaining default", v.c_str());
+            continue;
+        }
         if (key == "display_gamma") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             char* end = nullptr;
@@ -837,6 +843,7 @@ int main() {
             scene_opt.render_scale = run_render_scale;
             scene_opt.grade_mode = run_bisect.grade_mode;
             scene_opt.display_gamma = run_bisect.display_gamma;
+            scene_opt.post_impl = run_bisect.post_impl;
             scene_opt.spatial_cull = run_bisect.scene_cull;
         }
         scene_opt.vsync = run_bisect.vsync;

@@ -810,6 +810,9 @@ def evaluate(arm: str, text: str, row: dict, r: dict, stills=None) -> dict:
     skin = parsed.first("skin_start")
     _check(skin is not None, "game skin participants line missing")
     row["skin_participants"] = int(skin.group(1))
+    expected_post=(spec.get("expect") or {}).get("post_impl")
+    if expected_post is not None:
+        _check(re.findall(r"render: post_impl (math|lut) ", text)==[expected_post], "post implementation identity missing/mismatched")
     expected_hsr=(spec.get("expect") or {}).get("hsr_opaque")
     if expected_hsr is not None:
         _check(re.findall(r"render: hsr_opaque ([01])", text)==[str(expected_hsr)], "HSR identity missing/mismatched")

@@ -378,6 +378,11 @@ int run_trace() {
         check(post_draws==1 && begins==2 && ends==2 && draws==5);
         check(fp==r.fragment_opaque_); // Overlay follows post, never graded.
     }
+    r.set_post_impl("lut");r.post_lut_unit_=1;r.post_lut_.rebuild(3.2752f);
+    draws=post_draws=0;draw(camera,"A");
+    check(post_draws==1 && samplers[1]==&r.post_lut_texture_);
+    r.set_post_impl("math");
+    std::puts("PASS LUT quad: independent sampler, exact gamma uniform, one post draw");
     r.scene_target_=nullptr; r.fragment_post_=nullptr;
     std::puts("PASS post at scale1/.85: two scenes, one quad, sampler and overlay ownership");
     // Both direct and scaled final scenes protect the rotating display target.

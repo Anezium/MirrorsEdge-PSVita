@@ -170,6 +170,7 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_lean.gxp shaders/tex_char_f_lean.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_lit_f_post.gxp shaders/tex_lit_f_post.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_post.gxp shaders/tex_char_f_post.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_post_lut_f.gxp shaders/grade_post_lut_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_post_f.gxp shaders/grade_post_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f.gxp shaders/tex_char_f.gxp)
 else()
@@ -344,6 +345,8 @@ endif()
 if(NOT AMR_VITA)
   add_executable(amr_hsr_census tools/hsr_census.cpp src/vita/alice_file.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/npc_light.cpp src/vita/camera.cpp src/host/irradiance_bake.cpp)
   target_link_libraries(amr_hsr_census amr_core)
+  add_executable(amr_post_lut_proof tools/post_lut_proof.cpp src/vita/alice_file.cpp src/vita/scene_file.cpp src/vita/scene_batch.cpp src/vita/npc_light.cpp src/vita/camera.cpp src/host/irradiance_bake.cpp)
+  target_link_libraries(amr_post_lut_proof amr_core)
 endif()
 
 # DM: optional offline LOD sidecar and host quality proof; no core/VM changes.

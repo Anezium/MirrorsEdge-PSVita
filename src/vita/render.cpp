@@ -580,11 +580,27 @@ bool Renderer::create_pipelines(LogFn log) {
         return false;
 
     if (grade_mode_ == "post") {
-        if (!load_program("grade_post_f", "app0:shaders", false, &prog_grade_post_, log)) return false;
+        if (!load_program(post_impl_ == "lut" ? "grade_post_lut_f" : "grade_post_f", "app0:shaders", false, &prog_grade_post_, log)) return false;
         const auto* tex = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "tex");
         post_gamma_param_ = sceGxmProgramFindParameterByName(prog_grade_post_.gxm, "uInverseDisplayGamma");
         if (!tex || !post_gamma_param_) { error_ = "post sampler/gamma missing"; return false; }
         post_texture_unit_ = sceGxmProgramParameterGetResourceIndex(tex);
+        if (post_impl_ == "lut") {
+            const auto* lut=sceGxmProgramFindParameterByName(prog_grade_post_.gxm,"postLut");
+            if (!lut) { error_="post LUT sampler missing"; return false; }
+            post_lut_unit_=sceGxmProgramParameterGetResourceIndex(lut);
+            if (!alloc_block(&post_lut_mem_, sizeof(post_lut_.data), SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
+                             SCE_GXM_MEMORY_ATTRIB_READ, "postLut", log)) return false;
+            post_lut_.rebuild(display_gamma_);
+            std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
+            if (sceGxmTextureInitLinear(&post_lut_texture_,post_lut_mem_.base,
+                SCE_GXM_TEXTURE_FORMAT_F16F16F16F16_ABGR,PostLut::size,1,1)<0) return false;
+            sceGxmTextureSetMinFilter(&post_lut_texture_,SCE_GXM_TEXTURE_FILTER_LINEAR);
+            sceGxmTextureSetMagFilter(&post_lut_texture_,SCE_GXM_TEXTURE_FILTER_LINEAR);
+            sceGxmTextureSetUAddrMode(&post_lut_texture_,SCE_GXM_TEXTURE_ADDR_CLAMP);
+            sceGxmTextureSetVAddrMode(&post_lut_texture_,SCE_GXM_TEXTURE_ADDR_CLAMP);
+        }
+        if (log) { char line[96]; std::snprintf(line,sizeof line,"render: post_impl %s display_gamma %.6f",post_impl_.c_str(),double(display_gamma_)); log(line); }
         const int rc = sceGxmShaderPatcherCreateFragmentProgram(patcher_, prog_grade_post_.id,
             SCE_GXM_OUTPUT_REGISTER_FORMAT_UCHAR4, SCE_GXM_MULTISAMPLE_NONE, nullptr,
             prog_tex_v_.gxm, &fragment_post_);
@@ -2082,6 +2098,9 @@ void Renderer::draw_upscale_quad() {
         const float inverse_gamma = 1.f / display_gamma_;
         sceGxmSetUniformDataF(uniforms, post_gamma_param_, 0, 1, &inverse_gamma);
     }
+    if (fragment_post_ && post_impl_ == "lut") {
+        sceGxmSetFragmentTexture(context_,post_lut_unit_,&post_lut_texture_);
+    }
     sceGxmSetFragmentTexture(context_, fragment_post_ ? post_texture_unit_ : texture_unit_, &scene_texture_);
     sceGxmSetVertexStream(context_, 0, upscale_vertices_);
     // The first six indices of the UI index buffer address one quad.
@@ -2091,6 +2110,14 @@ void Renderer::draw_upscale_quad() {
 
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     if (!context_ || !render_target_) return;
+    if (fragment_post_ && post_impl_ == "lut") {
+        if (post_lut_.rebuild(display_gamma_)) {
+            // set_display_gamma is called between frames. Drain all reads before
+            // replacing a table still referenced by asynchronous GPU work.
+            sceGxmFinish(context_);
+            std::memcpy(post_lut_mem_.base,post_lut_.data.data(),sizeof(post_lut_.data));
+        }
+    }
     draw_calls_ = 0;
     // Att14 established CW as the static scene back-face rejection convention.
     // Mirrored instances are normalized by the converter. Diagnostic flip reverses it.
@@ -2561,6 +2588,8 @@ void Renderer::shutdown() {
         sceGxmDestroyRenderTarget(scene_target_);
         scene_target_ = nullptr;
     }
+    free_block(&post_lut_mem_);
+    post_lut_.gamma = 0;
     free_block(&scene_color_mem_);
     free_block(&scene_depth_mem_);
     free_block(&scene_stencil_mem_);

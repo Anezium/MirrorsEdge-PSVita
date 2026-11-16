@@ -35,6 +35,9 @@ def evaluate(spec,text,row):
     expected_lod=(spec.get('expect') or {}).get('lod')
     if expected_lod is not None:
         if re.findall(r'render: lod ([01]) bias ',text)!=[str(expected_lod)]:raise AssertionError('LOD identity missing/mismatched')
+    expected_post=(spec.get('expect') or {}).get('post_impl')
+    if expected_post is not None:
+        if re.findall(r'render: post_impl (math|lut) ',text)!=[expected_post]:raise AssertionError('post implementation identity missing/mismatched')
     expected_hsr=(spec.get('expect') or {}).get('hsr_opaque')
     if expected_hsr is not None:
         if re.findall(r'render: hsr_opaque ([01])',text)!=[str(expected_hsr)]:raise AssertionError('HSR identity missing/mismatched')

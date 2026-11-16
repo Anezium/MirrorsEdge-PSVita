@@ -160,3 +160,17 @@ TEST(pc_post_resolve_stage_order_and_profile_gamma) {
     amr::vita::pc_post(black,nominal);
     for(float x:nominal) CHECK(std::isfinite(x) && x>=0 && x<.01f);
 }
+
+#include "vita/post_lut.h"
+TEST(post_lut_matches_pc_and_rebuilds_gamma) {
+    amr::vita::PostLut lut;
+    for(float gamma : {1.f,2.2f,3.2752f,4.f}) {
+        CHECK(lut.rebuild(gamma)); CHECK(!lut.rebuild(gamma));
+        for(int i=0;i<4096;++i) {
+            float c[3]={i/4095.f, ((i*17)%4096)/4095.f,((i*137)%4096)/4095.f},a[3],b[3];
+            amr::vita::pc_post(c,a,gamma);lut.apply(c,b);
+            for(int k=0;k<3;++k) CHECK(std::fabs(a[k]-b[k])*255.f < .15f);
+        }
+    }
+    CHECK(!lut.rebuild(0.f)); CHECK(lut.gamma==4.f);
+}

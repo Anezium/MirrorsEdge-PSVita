@@ -49,6 +49,7 @@ struct GameAppOptions {
     SceneLodOptions lod;
     bool hsr_opaque = true; // default since the DL console A/B (00:40, 2026-11-16); `hsr_opaque 0` opts out
     std::string lightmap_format = "rgb9e5";
+    std::string post_impl = "math";
     std::string grade_mode = "post";  // default since 2026-11-15 (att12); run.cfg grade_mode overrides
     std::string render_audit = "normal";
     bool scene_cull = true, scene_cull_flip = false;
