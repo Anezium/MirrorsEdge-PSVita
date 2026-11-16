@@ -14,10 +14,15 @@ bool fail(std::string* e,const char* s){if(e)*e=s;return false;}
 }
 bool SceneLodOptions::set(const std::string& key,const std::string& value) {
     if(key=="lod"){if(value!="0"&&value!="1")return false;enabled=value=="1";return true;}
-    if(key!="lod_bias")return false;
+    if(key=="lod_merge"||key=="lod_index16") {
+        if(value!="0"&&value!="1")return false;
+        (key=="lod_merge"?merge:index16)=value=="1";return true;
+    }
+    if(key!="lod_bias"&&key!="lod_merge_extent")return false;
     char* end=nullptr;float b=std::strtof(value.c_str(),&end);
-    if(end==value.c_str()||*end||!std::isfinite(b)||b< -8||b>8)return false;
-    bias=b;return true;
+    if(end==value.c_str()||*end||!std::isfinite(b))return false;
+    if(key=="lod_merge_extent"){if(b<0||b>1000000)return false;merge_extent=b;}
+    else {if(b< -8||b>8)return false;bias=b;}return true;
 }
 bool write_scene_lods(const std::string& path,const std::string& vsc,const SceneLods& s,std::string* error){
     uint64_t bytes;Sha256Digest hash;if(!sha256_file(vsc,&bytes,&hash))return fail(error,"cannot hash source VSC");
@@ -72,6 +77,10 @@ bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneD
             }
             for(uint32_t j=0;j<c.count[0];j+=3)btris.push_back({s.indices[c.first[0]+j],s.indices[c.first[0]+j+1],s.indices[c.first[0]+j+2]});}
         std::sort(a.begin(),a.end());std::sort(btris.begin(),btris.end());if(a!=btris)return fail(error,"LOD0 triangles changed");}
+    for(auto g:s.groups){const auto& d=scene.draws[g];
+        const uint32_t flags=d.material_index<0?0:scene.materials[size_t(d.material_index)].flags;
+        s.exact_groups.push_back(d.binding_index>=0 || (flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate)));
+    }
     *out=std::move(s);return true;
 }
 namespace {
@@ -91,7 +100,7 @@ int scene_lod_choice(const SceneLodCluster& c,const Camera& cam,float width,floa
     return choose_projected(c,cam,focal*focal,limit*limit,previous);
 }
 bool scene_lod_plan(const SceneLods& s,const std::vector<SceneDraw>& source,const Camera& cam,float width,float aspect,float bias,
-                    std::vector<int>* selected,std::vector<SceneDraw>* draws,std::vector<uint32_t>* indices,std::vector<float>* centers,const std::vector<float>* source_centroids,bool force_rebuild){
+                    std::vector<int>* selected,std::vector<SceneDraw>* draws,std::vector<uint32_t>* indices,std::vector<float>* centers,const std::vector<float>* source_centroids,bool force_rebuild,const SceneLodOptions* options){
     float m[16];camera_view_projection(cam,aspect,m);
     float planes[6][4];for(int k=0;k<3;++k)for(int side=0;side<2;++side)for(int j=0;j<4;++j)
         planes[k*2+side][j]=m[j*4+3]+(side?-1.f:1.f)*m[j*4+k];
@@ -106,16 +115,48 @@ bool scene_lod_plan(const SceneLods& s,const std::vector<SceneDraw>& source,cons
         if(l!=prev){changed=true;(*selected)[i]=l;}}
     if(!changed)return false;
     draws->clear();indices->clear();centers->clear();
-    // Linear grouping on selection changes; no group x cluster scan per frame.
+    const SceneLodOptions defaults;
+    const auto& opt=options?*options:defaults;
+    // Stable cluster order within each material; blends/bindings keep their source group.
     std::vector<std::vector<size_t>> buckets(s.groups.size());
     for(size_t i=0;i<s.clusters.size();++i)if((*selected)[i]>=0)buckets[s.clusters[i].group].push_back(i);
-    for(size_t g=0;g<s.groups.size();++g){if(buckets[g].empty())continue;
-        auto d=source[s.groups[g]];d.first_index=uint32_t(indices->size());d.first_vertex=0;d.index_count=0;float center[3]={};
-        for(size_t i:buckets[g]){const auto&c=s.clusters[i];int l=(*selected)[i];
-            indices->insert(indices->end(),s.indices.begin()+c.first[l],s.indices.begin()+c.first[l]+c.count[l]);
-            for(int k=0;k<3;++k)center[k]+=(c.bounds.lo[k]+c.bounds.hi[k])*.5f;}
-        d.index_count=uint32_t(indices->size())-d.first_index;if(!d.index_count)continue;
-        draws->push_back(d);for(int k=0;k<3;++k)centers->push_back(source_centroids?source_centroids->at(size_t(s.groups[g])*3+k):center[k]/float(buckets[g].size()));}
+    for(size_t g=0;g<s.groups.size();++g){
+        SceneDraw d=source[s.groups[g]];d.index_count=0;
+        SceneBounds bounds{};float center[3]={};size_t n=0;
+        uint32_t low=0,high=0;
+        // Blends and bound objects must retain the original centroid and ordering.
+        const bool exact=g<s.exact_groups.size() && s.exact_groups[g];
+        auto flush=[&](){
+            if(!d.index_count)return;
+            d.first_vertex=opt.index16?low:0;
+            if(opt.index16)for(uint32_t j=0;j<d.index_count;++j)(*indices)[d.first_index+j]-=low;
+            draws->push_back(d);
+            for(int k=0;k<3;++k)centers->push_back(source_centroids?source_centroids->at(size_t(s.groups[g])*3+k):center[k]/float(n));
+            d.index_count=0;n=0;for(float& v:center)v=0;
+        };
+        for(size_t i:buckets[g]){
+            const auto&c=s.clusters[i];int l=(*selected)[i];
+            // No-merge emits a cluster draw; splitting never changes selected geometry.
+            if(!opt.merge && !exact)flush();
+            if(d.index_count && !exact && opt.merge_extent>0){
+                bool fits=true;for(int k=0;k<3;++k)
+                    if(std::max(bounds.hi[k],c.bounds.hi[k])-std::min(bounds.lo[k],c.bounds.lo[k])>opt.merge_extent)fits=false;
+                if(!fits)flush();
+            }
+            for(uint32_t j=0;j<c.count[l];j+=3){
+                const auto* t=&s.indices[c.first[l]+j];
+                uint32_t a=std::min({t[0],t[1],t[2]}),b=std::max({t[0],t[1],t[2]});
+                if(opt.index16 && d.index_count && uint64_t(std::max(high,b))-std::min(low,a)>65535)flush();
+                if(!d.index_count){d.first_index=uint32_t(indices->size());low=a;high=b;bounds=c.bounds;}
+                else {low=std::min(low,a);high=std::max(high,b);}
+                indices->insert(indices->end(),t,t+3);d.index_count+=3;
+                for(int k=0;k<3;++k)center[k]+=(c.bounds.lo[k]+c.bounds.hi[k])*.5f;
+                ++n;
+            }
+            if(d.index_count){for(int k=0;k<3;++k){bounds.lo[k]=std::min(bounds.lo[k],c.bounds.lo[k]);bounds.hi[k]=std::max(bounds.hi[k],c.bounds.hi[k]);}}
+        }
+        flush();
+    }
     return true;
 }
 }}

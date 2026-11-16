@@ -35,6 +35,11 @@ def evaluate(spec,text,row):
     expected_lod=(spec.get('expect') or {}).get('lod')
     if expected_lod is not None:
         if re.findall(r'render: lod ([01]) bias ',text)!=[str(expected_lod)]:raise AssertionError('LOD identity missing/mismatched')
+    for key in ('lod_merge','lod_index16','lod_merge_extent'):
+        value=(spec.get('expect') or {}).get(key)
+        if value is not None:
+            found=re.findall(r'\b'+key+r' ([0-9.]+)',text)
+            if len(found)!=1 or float(found[0])!=float(value):raise AssertionError('LOD grouping identity missing/mismatched: '+key)
     expected_hsr=(spec.get('expect') or {}).get('hsr_opaque')
     if expected_hsr is not None:
         if re.findall(r'render: hsr_opaque ([01])',text)!=[str(expected_hsr)]:raise AssertionError('HSR identity missing/mismatched')

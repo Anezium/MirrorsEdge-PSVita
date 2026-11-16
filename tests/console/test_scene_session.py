@@ -26,6 +26,12 @@ class SceneSessionTests(unittest.TestCase):
         with self.assertRaises(AssertionError):scene_session.evaluate(spec,self.log(),{})
         with self.assertRaises(AssertionError):scene_session.evaluate(spec,self.log()+'\nrender: lod 0 bias 0',{})
         self.assertTrue(scene_session.evaluate(spec,self.log()+'\nrender: lod 1 bias 0',{})['normal_exit'])
+    def test_grouping_identity(self):
+        spec=Arm('group','scene',dict(views=1,hold=300,warmup=60,expect=dict(lod_merge=0,lod_index16=1,lod_merge_extent=2048)))
+        good=self.log()+'\nrender: lod_merge 0 lod_index16 1 lod_merge_extent 2048.000'
+        self.assertTrue(scene_session.evaluate(spec,good,{})['normal_exit'])
+        for key in ('lod_merge','lod_index16','lod_merge_extent'):
+            with self.assertRaises(AssertionError):scene_session.evaluate(spec,good.replace(key,'missing'),{})
     def hsr_spec(self):return Arm('hsr','scene',dict(views=1,hold=3,warmup=1,expect=dict(hsr_opaque=1)))
     def hsr_log(self):
         return self.log().replace('samples 240','samples 2').replace('samples 239','samples 1').replace('frame_end 300','frame_end 3')+'\n'+ '\n'.join([

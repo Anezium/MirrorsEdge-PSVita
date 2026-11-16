@@ -14,6 +14,7 @@ struct SceneLods {
     std::vector<uint32_t> groups; // representative source draw, baked far merge
     std::vector<SceneLodCluster> clusters;
     std::vector<uint32_t> indices;
+    std::vector<uint8_t> exact_groups; // derived at load: bound/blended, keep draw identity
     size_t file_bytes=0;
 };
 bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneData& scene,SceneLods* out,std::string* error);
@@ -22,6 +23,8 @@ bool write_scene_lods(const std::string& path,const std::string& vsc,const Scene
 struct SceneLodOptions {
     bool enabled=false;
     float bias=0;
+    bool merge=true, index16=false;
+    float merge_extent=0; // world units; zero means unlimited
     bool set(const std::string& key,const std::string& value);
 };
 int scene_lod_choice(const SceneLodCluster& cluster,const Camera& camera,float viewport_width,float bias,int previous,float aspect=960.f/544.f);
@@ -31,5 +34,6 @@ bool scene_lod_plan(const SceneLods& lods,const std::vector<SceneDraw>& source,
                     const Camera& camera,float width,float aspect,float bias,
                     std::vector<int>* selection,std::vector<SceneDraw>* draws,
                     std::vector<uint32_t>* indices,std::vector<float>* centroids,
-                    const std::vector<float>* source_centroids=nullptr,bool force_rebuild=false);
+                    const std::vector<float>* source_centroids=nullptr,bool force_rebuild=false,
+                    const SceneLodOptions* options=nullptr);
 }}

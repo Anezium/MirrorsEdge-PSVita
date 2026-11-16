@@ -5,7 +5,7 @@
 #include "vita/scene_lod.h"
 #include <fstream>
 int main(int argc,char**argv){
-    if(argc!=12){std::fprintf(stderr,"usage: amr_scene_lod_proof scene textures out x y z yaw pitch hfov global bias\n");return 2;}
+    if(argc!=12 && argc!=15){std::fprintf(stderr,"usage: amr_scene_lod_proof scene textures out x y z yaw pitch hfov global bias [merge index16 extent]\n");return 2;}
     vita::SceneData input,mapped,baseline;vita::SceneLods lods;std::string error;
     if(!vita::load_scene_file(argv[1],&input,&error)||!vita::batch_irradiance_scene(input,&mapped,&error,true)||!vita::batch_irradiance_scene(input,&baseline,&error,!std::atoi(argv[10]))||!vita::load_scene_lods(std::string(argv[1])+".vsl",argv[1],input,&lods,&error)){std::fprintf(stderr,"%s\n",error.c_str());return 1;}
     std::string out=argv[3];std::filesystem::create_directories(out);
@@ -15,7 +15,22 @@ int main(int argc,char**argv){
     std::vector<float> source_centers;for(const auto&d:input.draws){double sum[3]={};for(uint32_t j=0;j<d.vertex_count;++j){const auto&v=input.vertices[d.first_vertex+j];sum[0]+=v.x;sum[1]+=v.y;sum[2]+=v.z;}for(double x:sum)source_centers.push_back(float(x/d.vertex_count));}
     const char* history=std::getenv("AMR_LOD_HISTORY");
     if(history){std::ifstream f(history);int l;while(f>>l)selection.push_back(l);}
-    vita::scene_lod_plan(lods,input.draws,camera,960,960.f/544,std::stof(argv[11]),&selection,&plan,&indices,&centers,&source_centers,true);
+    vita::SceneLodOptions options;
+    if(argc==15 && (!options.set("lod_merge",argv[12])||!options.set("lod_index16",argv[13])||!options.set("lod_merge_extent",argv[14])))return 2;
+    vita::scene_lod_plan(lods,input.draws,camera,960,960.f/544,std::stof(argv[11]),&selection,&plan,&indices,&centers,&source_centers,true,&options);
+    // Canonical selected geometry and render state, independent of draw grouping/rebasing.
+    std::vector<std::array<uint32_t,7>> canonical;
+    for(const auto& d:plan){
+        const auto* mat=d.material_index<0?nullptr:&mapped.materials[size_t(d.material_index)];
+        const int lm=d.lightmap_index<0?-1:mapped.lightmaps[size_t(d.lightmap_index)].texture_index;
+        for(uint32_t j=0;j<d.index_count;j+=3)canonical.push_back({
+            d.first_vertex+indices[d.first_index+j],d.first_vertex+indices[d.first_index+j+1],d.first_vertex+indices[d.first_index+j+2],
+            uint32_t(mat?mat->texture_index:-1),mat?mat->flags:0,uint32_t(lm),uint32_t(d.binding_index)});
+    }
+    if(options.index16)for(auto i:indices)if(i>65535){std::fprintf(stderr,"U16 overflow\n");return 1;}
+    std::sort(canonical.begin(),canonical.end());
+    std::ofstream exact(out+"/geometry-state.bin",std::ios::binary);
+    exact.write(reinterpret_cast<const char*>(canonical.data()),canonical.size()*sizeof(canonical[0]));exact.close();
     if(history){std::ofstream f(history);for(int l:selection)f<<l<<'\n';}
     uint64_t totals[2]{},drawcounts[2]{},hist[3]{};
     for(int s:selection)if(s>=0)++hist[s];
@@ -32,7 +47,7 @@ int main(int argc,char**argv){
         else {for(auto&d:plan){++drawcounts[1];totals[1]+=d.index_count/3;std::map<uint32_t,uint16_t> remap;
                 SceneDraw a;a.material=d.material_index;a.lightmap=d.lightmap_index;a.first_vertex=uint32_t(scene.vertices.size());a.first_index=uint32_t(scene.indices.size());
                 auto flush=[&](){a.vertex_count=uint32_t(remap.size());a.index_count=uint32_t(scene.indices.size())-a.first_index;if(a.index_count)scene.draws.push_back(a);a.first_vertex=uint32_t(scene.vertices.size());a.first_index=uint32_t(scene.indices.size());remap.clear();};
-                for(uint32_t j=0;j<d.index_count;j+=3){if(remap.size()+3>65535)flush();for(int k=0;k<3;++k){uint32_t vi=indices[d.first_index+j+k];auto f=remap.find(vi);uint16_t local;if(f==remap.end()){local=uint16_t(remap.size());remap[vi]=local;scene.vertices.push_back(vertex(vi));}else local=f->second;scene.indices.push_back(local);}}flush();}}
+                for(uint32_t j=0;j<d.index_count;j+=3){if(remap.size()+3>65535)flush();for(int k=0;k<3;++k){uint32_t vi=d.first_vertex+indices[d.first_index+j+k];auto f=remap.find(vi);uint16_t local;if(f==remap.end()){local=uint16_t(remap.size());remap[vi]=local;scene.vertices.push_back(vertex(vi));}else local=f->second;scene.indices.push_back(local);}}flush();}}
         std::vector<Image> images(scene.textures.size());for(size_t t=0;t<images.size();++t)if(!load_image(argv[2],scene.textures[t],&images[t]))return 1;
         Camera cam;cam.eye={camera.x,camera.y,camera.z};cam.fwd={std::cos(camera.yaw)*std::cos(camera.pitch),std::sin(camera.yaw)*std::cos(camera.pitch),std::sin(camera.pitch)};cam.right={-std::sin(camera.yaw),std::cos(camera.yaw),0};cam.up=cross(cam.fwd,cam.right);cam.width=960;cam.height=544;cam.focal=960.f*.5f/std::tan(std::stof(argv[9])*float(M_PI)/360);
         preview_cull="negative";render_view(scene,images,cam,out+(enabled?"/on.png":"/off.png"),false,false,nullptr,false,false,"post",2.2f,true);
