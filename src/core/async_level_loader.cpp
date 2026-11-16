@@ -73,8 +73,10 @@ struct AsyncLevelLoader::Impl {
 #ifdef __vita__
         // Lower priority than game/render. Core 2 is the third supported user
         // core; no dependency on the reserved fourth core. Skin lanes may contend.
-        thread=sceKernelCreateThread("amr_loader",entry,0x10000120,256*1024,0,SCE_KERNEL_CPU_MASK_USER_2,nullptr);
-        if(thread<0)throw std::runtime_error("loader thread unavailable");
+        // User priorities are 64..191: default (160) + 0x20 = 192 is rejected on
+        // hardware (DS kit, 2026-11-16 03:16), so stay at default + 0x10 (176).
+        thread=sceKernelCreateThread("amr_loader",entry,0x10000110,256*1024,0,SCE_KERNEL_CPU_MASK_USER_2,nullptr);
+        if(thread<0)throw std::runtime_error("loader thread unavailable: sceKernelCreateThread rc "+std::to_string(int(thread)));
         auto self=this;
         if(sceKernelStartThread(thread,sizeof self,&self)<0){sceKernelDeleteThread(thread);throw std::runtime_error("loader thread start");}
 #else
