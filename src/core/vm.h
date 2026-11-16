@@ -72,6 +72,8 @@ struct StateFrame {
     State* state = nullptr;       // current state (nullptr: the class itself)
     State* node = nullptr;        // state whose script holds the code position (a super state for inherited labels)
     int32_t code_offset = -1;     // position in node->script, -1 when no state code runs
+    // Lifecycle probe overrides made by Enable/Disable, reset on state change.
+    uint64_t enabled_lifecycle_probes = 0, disabled_lifecycle_probes = 0;
     uint32_t epoch = 0;           // bumped by every state or label change
     // Latent action (Sleep, FinishAnim, MoveTo...): polled each tick with the
     // frame time, returns true when it has finished.
@@ -124,6 +126,8 @@ public:
 
     // State support used by GotoState / IsInState natives.
     StateFrame& state_of(Object* o);
+    bool set_lifecycle_probe(Object* o, Name event, bool enabled);
+    const StateFrame* current_state_frame(const Object* o) const { return state_frame_of(o); }
     void goto_state(Object* self, Name state, Name label, bool force_events, bool keep_stack);
     enum class GotoResult { Success, NotFound, Preempted };
     GotoResult goto_state_core(Object* self, Name state, bool force_events, bool keep_stack);

@@ -51,6 +51,15 @@ void log_once(Vm& vm, const char* native, const char* what) {
     vm.log().push_back(std::string(native) + ": " + what);
 }
 
+// Newly reached when a live RouteBeginPlay visits WorldInfo's spawned manager.
+// The native wrapper sub_82A8A058 forwards to virtual slot 1032. This runtime
+// has no fracture-part pool/rigid-body system; retain that explicit limitation.
+void n_CreateFSMParts(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.finish(f);
+    log_once(vm, "Engine.FractureManager.CreateFSMParts",
+             "fracture-part pool and rigid bodies are not simulated");
+}
+
 // --- property access -------------------------------------------------------
 // World only exposes get/set for Bool, Float, Object, Name, Vector and
 // Rotator. The natives here also need byte values (Physics, CollisionType),
@@ -2559,6 +2568,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NativeFn fn;
     };
     static const Entry table[] = {
+        NATIVE_CASE("Engine.FractureManager.CreateFSMParts", n_CreateFSMParts),
         NATIVE_CASE("Engine.Actor.SetLocation", n_SetLocation),
         NATIVE_CASE("Engine.Actor.SetLocationNoCheck", n_SetLocationNoCheck),
         NATIVE_CASE("Engine.Actor.SetRotation", n_SetRotation),

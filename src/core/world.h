@@ -31,13 +31,18 @@ public:
     // order) and picks WorldInfo from the first package that has one (the
     // persistent level). Sets each actor's WorldInfo property.
     bool adopt_levels(const std::vector<std::string>& packages, std::string* err);
-    // ULevel::RouteBeginPlay, reduced: PreBeginPlay on every actor, then
-    // PostBeginPlay + SetInitialState (AActor::PostBeginPlay).
+    // ULevel::RouteBeginPlay: per-level live Pre pass, native Begin pass,
+    // then that level's sequence initialization and LevelLoaded.
     void begin_play();
+    // LoadMap enables spawned-actor lifecycle before GameInfo.InitGame, after
+    // creating GameInfo itself (sub_8277E9D8 / spawn caller 8277EE00).
+    void prepare_begin_play();
+    // Select before adoption. Legacy retains export order and old callback batching.
+    bool original_begin_route = true;
+    void route_level(Object* level);
     // Adds the actors of a streamed ULevel to the world and gives the level and
     // its actors the persistent WorldInfo. Before BeginPlay they join the
-    // pending list; afterwards each actor is routed through PreBeginPlay,
-    // PostBeginPlay and SetInitialState as UWorld::AddLevel does.
+    // pending per-level list; afterwards the complete level uses route_level.
     size_t adopt_streamed_level(Object* level, const std::vector<Object*>& actors);
     // One frame: WorldInfo time, then for every live actor in list order
     // TickAuthoritative: Tick event, state code, timers, LifeSpan.
@@ -86,6 +91,7 @@ public:
     Linker& linker() { return lk_; }
     double time() const { return time_; }
     int frame() const { return frame_; }
+    const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }
     Class* actor_class() const { return actor_class_; }
     Class* pawn_class() const { return pawn_class_; }
     // The game engine singleton script asks for (GameInfo.GetGameEngine,
@@ -136,6 +142,10 @@ public:
                      const std::function<void(Function*, const uint8_t*)>& read = {});
 
 private:
+    std::vector<Object*> cooked_actors(Object* level, const std::vector<Object*>& fallback);
+    void pre_begin(Object* actor);
+    void native_begin(Object* actor);
+    bool lifecycle_probe(Object* actor, unsigned bit) const;
     void update_timers(Object* actor, float dt);
     void set_world_time(float dt);
     uint8_t* field(Object* o, const char* name, PropKind kind);
@@ -147,6 +157,8 @@ private:
     Object* world_info_ = nullptr;
     Object* game_engine_ = nullptr;
     LocalPlayer* local_player_ = nullptr;
+    struct LevelRoute { Object* level; std::vector<Object*> actors; };
+    std::vector<LevelRoute> level_routes_;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step

@@ -543,11 +543,13 @@ NATIVE(GetStateName) {
 NATIVE(Enable) {
     Name n = vm.get_name(f);
     vm.finish(f);
+    vm.set_lifecycle_probe(self, n, true);
     vm.log().push_back("Enable " + names().str(n) + " on " + (self ? self->path() : "None"));
 }
 NATIVE(Disable) {
     Name n = vm.get_name(f);
     vm.finish(f);
+    vm.set_lifecycle_probe(self, n, false);
     vm.log().push_back("Disable " + names().str(n) + " on " + (self ? self->path() : "None"));
 }
 NATIVE(LogInternal) {

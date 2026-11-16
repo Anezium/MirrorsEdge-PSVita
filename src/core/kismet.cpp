@@ -652,6 +652,26 @@ bool Kismet::initialize(const std::vector<std::string>& level_packages, std::str
     return true;
 }
 
+void Kismet::start_level(Object* level, bool beginning) {
+    if (!level || !level->package || !seq_class_) return;
+    std::vector<Object*> added;
+    for (Object* o : lk_.objects()) {
+        if (!o || !o->props || !o->cls || o->kind != ObjKind::Object ||
+            (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) || !o->is_a(seq_class_)) continue;
+        Object* outer = o->outer;
+        while (outer && outer != level) outer = outer->outer;
+        if (outer != level || initialized_seq_[o]) continue;
+        sequences_.push_back(o); added.push_back(o);
+    }
+    for (Object* s : added) collect_objects(s);
+    for (Object* s : added) if (!kobject(s, KParentSequence)) roots_.push_back(s);
+    for (Object* s : added) init_sequence(s);
+    initialized_ = true;
+    Object* wi = world_.world_info(); Object* game = wi ? kobject(wi, KGame) : nullptr;
+    for (Object* s : added)
+        if (!kobject(s, KParentSequence)) fire_level_loaded(s, wi, game, beginning);
+}
+
 void Kismet::level_start() {
     if (!initialized_ || level_started_) return;
     level_started_ = true;
@@ -671,6 +691,7 @@ void Kismet::fire_level_loaded(Object* seq, Object* wi, Object* game, bool begin
         if (ev->is_a(seq_event_class_)) {
             const std::string cls = ev->cls ? ev->cls->path() : "";
             if (cls != "Engine.SeqEvent_LevelLoaded") continue;
+            if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_HOST\tLevelLoaded\t%s\n",ev->path().c_str());
             std::vector<int> indices{0};
             if (beginning) indices.push_back(1);
             activate_event(ev, wi, game, &indices);

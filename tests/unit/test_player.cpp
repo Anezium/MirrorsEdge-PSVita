@@ -219,6 +219,8 @@ struct Synth {
                 {"AccelRate", eng.floatp},
                 {"bDeleteMe", eng.boolp},
                 {"bStatic", eng.boolp},
+                {"bScriptInitialized", eng.boolp},
+                {"bRouteBeginPlayEvenIfStatic", eng.boolp},
                 {"bNoDelete", eng.boolp},
                 {"bDesiredRotationSet", eng.boolp},
                 {"bLockDesiredRotation", eng.boolp},
@@ -233,7 +235,8 @@ struct Synth {
                 {"WalkableFloorZ", eng.floatp},
                 {"EyeHeight", eng.floatp},
             },
-            {{"Tick", {{"DeltaTime", eng.floatp, PARM}}},
+            {{"PreBeginPlay", {}}, {"PostBeginPlay", {}}, {"SetInitialState", {}},
+             {"Tick", {{"DeltaTime", eng.floatp, PARM}}},
              {"Landed", {{"HitNormal", eng.structp, PARM, vec}, {"FloorActor", eng.objp, PARM}}},
              {"HitWall",
               {{"HitNormal", eng.structp, PARM, vec},
@@ -1038,5 +1041,114 @@ TEST(native_walking_braking_stops_exactly_and_substeps) {
     for (float residual : {0.f, .00009f, .1f, 9.99f}) {
         v = brake_walking_velocity({-residual, residual, 0.f}, dt, 8.f);
         CHECK_EQ(v.x, 0.f); CHECK_EQ(v.y, 0.f);
+    }
+}
+
+namespace {
+std::vector<std::string> route_calls;
+Object* route_destroy = nullptr;
+Object* route_spawn_on = nullptr;
+void route_probe(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    const std::string event = names().str(f.node->name);
+    route_calls.push_back(names().str(self->name) + ":" + event);
+    if (event == "SetInitialState") vm.world->set_bool(self,"bScriptInitialized",true);
+    if (event == "PreBeginPlay" && route_destroy) {
+        Object* doomed = route_destroy; route_destroy = nullptr;
+        vm.world->destroy(doomed);
+    }
+    if (event == "PreBeginPlay" && self == route_spawn_on) {
+        route_spawn_on = nullptr;
+        vm.world->spawn(self->cls, nullptr, {}, {}, {}, nullptr, nullptr);
+    }
+}
+void bind_route(Fixture& f) {
+    route_calls.clear(); route_destroy = route_spawn_on = nullptr;
+    for (const char* n : {"PreBeginPlay", "PostBeginPlay", "SetInitialState"})
+        CHECK(f.vm.register_native(std::string("Engine.Actor.")+n, route_probe));
+}
+}
+TEST(begin_route_finishes_pre_pass_before_begin_and_skips_destroyed_slots) {
+    Fixture f; CHECK(f.ok); if (!f.ok) return;
+    bind_route(f);
+    Object* a = f.level_pawn_obj(); Object* doomed = f.world->world_info();
+    CHECK(a && doomed); if (!a || !doomed) return;
+    // Kill a future slot during Pre, then grow the same live array. No skipped
+    // neighbour, stale snapshot or duplicate spawned callback is permitted.
+    route_destroy = doomed; route_spawn_on = a;
+    f.world->route_level(a->outer);
+    CHECK_EQ(route_calls.size(), size_t(6));
+    if (route_calls.size() != 6) return;
+    CHECK(route_calls[0] == "ThePawn:PreBeginPlay");
+    CHECK(route_calls[1].find(":PreBeginPlay") != std::string::npos);
+    CHECK(route_calls[2] == "ThePawn:PostBeginPlay");
+    CHECK(route_calls[3] == "ThePawn:SetInitialState");
+    CHECK(route_calls[4].find(":PostBeginPlay") != std::string::npos);
+    CHECK(route_calls[5].find(":SetInitialState") != std::string::npos);
+    f.world->route_level(a->outer);
+    CHECK_EQ(route_calls.size(), size_t(6)); // native Begin cannot repeat
+}
+TEST(begin_route_static_initialized_and_state_probe_gates) {
+    Fixture f; CHECK(f.ok); if (!f.ok) return; bind_route(f);
+    Object* a = f.level_pawn_obj(); Object* wi = f.world->world_info();
+    f.world->set_bool(a, "bStatic", true);
+    f.world->set_bool(wi, "bScriptInitialized", true);
+    f.world->route_level(a->outer);
+    CHECK(route_calls.empty()); CHECK(f.world->get_bool(a, "bScriptInitialized"));
+    Fixture g; CHECK(g.ok); if (!g.ok) return; bind_route(g);
+    a = g.level_pawn_obj(); wi = g.world->world_info();
+    g.world->set_bool(a,"bStatic",true); g.world->set_bool(a,"bRouteBeginPlayEvenIfStatic",true);
+    g.world->set_bool(wi,"bScriptInitialized",true);
+    g.vm.state_of(a); // class probe mask is zero: suppress both wrappers
+    g.world->route_level(a->outer);
+    CHECK_EQ(route_calls.size(),size_t(1));
+    if (!route_calls.empty()) CHECK(route_calls[0] == "ThePawn:SetInitialState");
+}
+
+TEST(begin_route_honours_the_current_script_state_ignore_mask) {
+    Fixture f; CHECK(f.ok); if (!f.ok) return; bind_route(f);
+    Object* a = f.level_pawn_obj();
+    f.world->set_bool(f.world->world_info(),"bScriptInitialized",true);
+    a->cls->probe_mask = (uint64_t(1)<<55) | (uint64_t(1)<<57);
+    State st; st.kind=ObjKind::State; st.ignore_mask=~(uint64_t(1)<<55);
+    f.vm.state_of(a).state=&st;
+    f.world->route_level(a->outer);
+    CHECK_EQ(route_calls.size(),size_t(2));
+    if (route_calls.size()==2) {
+        CHECK(route_calls[0]=="ThePawn:PostBeginPlay");
+        CHECK(route_calls[1]=="ThePawn:SetInitialState");
+    }
+}
+
+TEST(begin_route_initial_game_helpers_finish_spawn_before_level_routing) {
+    Fixture f; CHECK(f.ok); if (!f.ok) return; bind_route(f);
+    for (Object* a : f.world->actors()) f.world->set_bool(a,"bScriptInitialized",true);
+    f.world->prepare_begin_play();
+    Object* helper=f.world->spawn(f.lk.find_class("Engine.Pawn"),nullptr,{}, {}, {},nullptr,nullptr);
+    CHECK(helper != nullptr); if (!helper) return;
+    CHECK_EQ(route_calls.size(),size_t(3));
+    if (route_calls.size()==3) {
+        CHECK(route_calls[0].find(":PreBeginPlay")!=std::string::npos);
+        CHECK(route_calls[1].find(":PostBeginPlay")!=std::string::npos);
+        CHECK(route_calls[2].find(":SetInitialState")!=std::string::npos);
+    }
+    f.world->route_level(helper->outer);
+    CHECK_EQ(route_calls.size(),size_t(3));
+}
+
+TEST(begin_route_enable_disable_updates_the_lifecycle_probe_gate) {
+    Fixture f; CHECK(f.ok); if (!f.ok) return; bind_route(f);
+    Object* a=f.level_pawn_obj();
+    f.world->set_bool(f.world->world_info(),"bScriptInitialized",true);
+    a->cls->probe_mask=(uint64_t(1)<<55) | (uint64_t(1)<<57);
+    f.vm.state_of(a);
+    CHECK(f.vm.set_lifecycle_probe(a,names().make("PreBeginPlay"),false));
+    CHECK(f.vm.set_lifecycle_probe(a,names().make("PostBeginPlay"),false));
+    CHECK(f.vm.set_lifecycle_probe(a,names().make("PostBeginPlay"),true));
+    f.world->route_level(a->outer);
+    CHECK_EQ(route_calls.size(),size_t(2));
+    if(route_calls.size()==2) {
+        CHECK(route_calls[0]=="ThePawn:PostBeginPlay");
+        CHECK(route_calls[1]=="ThePawn:SetInitialState");
     }
 }

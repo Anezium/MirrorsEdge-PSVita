@@ -659,6 +659,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     Vm vm(lk);
     vm.register_core_natives();
     World world(lk, vm);
+    world.original_begin_route = opt.begin_route == "original";
     world.register_natives();
     register_engine_actor_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);
@@ -1411,6 +1412,9 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 cfg.input = (value == "none" || value == "off") ? std::string() : value;
             } else if (key == "route") {
                 cfg.route = value;
+            } else if (key == "begin_route") {
+                if (value != "original" && value != "legacy") throw std::invalid_argument("expected original or legacy");
+                cfg.begin_route = value;
             } else if (key == "async_load") {
                 if(value!="0" && value!="1" && value!="2") throw std::invalid_argument("expected 0, 1 or 2");
                 cfg.async_load=value[0]-'0';
