@@ -1,4 +1,5 @@
 #include "package.h"
+#include "activation_timing.h"
 
 #include "body_blob.h"
 #include "perf.h"
@@ -152,9 +153,7 @@ uint64_t package_disk_bytes() { return g_disk_bytes; }
 uint64_t package_disk_reads() { return g_disk_reads; }
 
 IoCounters io_counters() {
-    IoCounters c = g_io;
-    c.read_us = perf::rows[perf::kIo].us;
-    return c;
+    return g_io;
 }
 
 IoCounters io_delta(const IoCounters& before) {
@@ -199,6 +198,7 @@ bool PackageFile::fill(uint64_t offset, size_t n) {
     if (window_.size() != g_read_window) window_.resize(g_read_window);
     // The game's packages are far below 2 GiB, so long holds the offset on the
     // Vita as well (32-bit long, no large-file offsets needed).
+    ActivationCounter read_timer(&g_io.read_us);
     if (std::fseek(file_, long(offset), SEEK_SET) != 0) {
         window_len_ = 0;
         return false;
@@ -223,6 +223,7 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
     if (n > g_read_window) {
         // A whole-file or otherwise large read: no benefit in a window.
         window_len_ = 0;
+        ActivationCounter read_timer(&g_io.read_us);
         if (std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
         const size_t got = std::fread(dst, 1, n, file_);
         read_ += uint64_t(got);

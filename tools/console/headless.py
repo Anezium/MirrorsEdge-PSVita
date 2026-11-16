@@ -58,6 +58,15 @@ def evaluate(arm, text, row):
             frame, level = request.split(':', 1)
             require('scripted stream request frame '+frame+' level '+level in text, 'scripted request missing')
             require(re.search(r'stream f[0-9]+ '+re.escape(level)+r' loaded 1', text), 'scripted level did not load')
+    probe = keys.get('stream_probe')
+    if probe == 'warm':
+        require('warm release f70' in text and 'warm request f130' in text, 'warm cycle missing')
+        require(len(re.findall(r'activation commit f[0-9]+ Chapter1_W1_VoT_06b ', text)) >= 2, 'second stream-in missing')
+        require(re.search(r'stream f[0-9]+ Chapter1_W1_VoT_06b loaded 0', text), 'warm unload missing')
+    if probe == 'overlap':
+        require('overlap prefetch f10' in text and 'overlap demand f70' in text, 'overlap arm missing')
+        commits = re.findall(r'activation commit f([0-9]+) Chapter1_W1_VoT_06b ', text)
+        require(commits and all(int(f) >= 70 for f in commits), 'overlap target committed before demand')
     row.update(ticks=int(summary[1]), tick_mean_ms=float(summary[2]), steps_per_tick=int(summary[3]))
     row['tick_distribution'] = re.search(r'tick ms min .*', text)[0]
     row['exclusive'] = [line for line in text.splitlines() if 'exclusive ' in line]
@@ -133,6 +142,8 @@ def make_session(args):
             for name in spec['levels']: cmd += ['--level', name]
             request = dict(spec.get('keys', [])).get('stream_request')
             if request: cmd += ['--stream-request', request]
+            probe = dict(spec.get('keys', [])).get('stream_probe')
+            if probe: cmd += ['--stream-probe', probe]
             _step(cmd, logs/(spec['name']+'-cook.log'), env)
         import sys
         sys.path.insert(0, str(worktree/'tools'))
@@ -162,6 +173,8 @@ def make_session(args):
             cmd += ['--async-load2' if dict(spec['keys'])['async_load'] == '2' else '--async-load']
         request = dict(spec.get('keys', [])).get('stream_request')
         if request: cmd += ['--stream-request', request]
+        probe = dict(spec.get('keys', [])).get('stream_probe')
+        if probe: cmd += ['--stream-probe', probe]
         log = logs/(spec['name']+'-host.log')
         _step(cmd, log, env)
         text = log.read_text()

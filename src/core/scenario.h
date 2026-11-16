@@ -72,6 +72,7 @@ struct RunConfig {
     bool collision_verify = false;
     bool level_collision = false;
     int async_load = 0;
+    std::string stream_probe; // measurement-only warm or overlap
     std::string stream_request;
 };
 
@@ -157,6 +158,8 @@ struct ScenarioOptions {
     int async_load = 0;
     std::string level_collision_cache_dir;
     std::string level_collision_cook_dir;
+    std::string stream_probe; // measurement-only warm or overlap
+    std::function<void(Linker&, int)> defaults_observer; // host census only
     std::string stream_request; // deterministic single request FRAME:LEVEL
     // Keep loading after a package fails (the Vita app reports every failure);
     // the host probe stops at the first one.

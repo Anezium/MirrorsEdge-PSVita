@@ -94,7 +94,7 @@ struct IoCounters {
     uint64_t window_hits = 0;   // requests served from the readahead window
     uint64_t jump_reads = 0;    // a pull that did not continue the window
     uint64_t hist[8] = {};      // card reads by size, see kIoHistLabels
-    uint64_t read_us = 0;       // wall time inside read() (perf kIo total)
+    uint64_t read_us = 0;       // thread-local physical seek/read wall time
 };
 extern const char* const kIoHistLabels[8];
 IoCounters io_counters();

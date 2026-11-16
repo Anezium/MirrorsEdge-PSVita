@@ -34,6 +34,7 @@
 #include "actor_collision.h"
 #include "collision_cook.h"
 #include "level_collision.h"
+#include "async_level_loader.h"
 #include "checkpoint.h"
 #include "detmath.h"
 
@@ -537,6 +538,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // own cost is visible.
     const uint64_t clock_reads_before = perf::now_calls;
     const bool inst_ok = instantiate_all(lk, &ist, [&] {
+        if (opt.defaults_observer) opt.defaults_observer(lk, -3);
         if (!have_config) return;
         const double t_apply = host.now_ms();
         const IoCounters io_apply = io_counters();
@@ -544,6 +546,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         host.phase_done("config_apply", host.now_ms() - t_apply, host.heap());
         log_io(host, "config_apply", io_apply);
     });
+    if (opt.defaults_observer) opt.defaults_observer(lk, -2);
     host.phase_done("instantiate", host.now_ms() - t_inst, host.heap());
     auto us_ms = [](uint64_t us) { return double(us) / 1000.0; };
     auto cat_ms = [](perf::Category c) { return double(perf::rows[c].us) / 1000.0; };
@@ -1073,6 +1076,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             [&host](const AnimFrameTrace& t) { host.log(animtree_trace_line(t)); });
     }
     const double t_ticks = host.now_ms();
+    if (opt.defaults_observer) opt.defaults_observer(lk, -1);
     if (checkpoint.prepared) {
         if (Kismet* k = kismet_instance())
             for (const auto& saved : chapter1_checkpoint().delayed_audio)
@@ -1112,7 +1116,26 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 return stop(host,st,1,"scripted stream request failed: "+request_level);
             host.log(format("scripted stream request frame %d level %s",i,request_level.c_str()));
         }
+        if (!opt.stream_probe.empty() && streaming) {
+            const std::string level="Chapter1_W1_VoT_06b";
+            streaming->set_view_location(Vec3{1.e8f,1.e8f,1.e8f});
+            if ((opt.stream_probe=="overlap" && i<70) ||
+                (opt.stream_probe=="warm" && (i<10 || (i>=70 && i<130))))
+                streaming->release_request(level);
+            if (opt.stream_probe=="warm") {
+                if (i==10 || i==130) { streaming->request(level,true); host.log(format("warm request f%d",i)); }
+                if (i==70) { streaming->release_request(level); host.log("warm release f70"); }
+            } else {
+                if (i==10) {
+                    if (auto* forest=level_collision_world(); forest && forest->async_loader)
+                        forest->async_loader->prefetch(level, true);
+                    host.log("overlap prefetch f10");
+                }
+                if (i==70) { streaming->request(level,true); host.log("overlap demand f70"); }
+            }
+        }
         world.tick(dt);
+        if (opt.defaults_observer) opt.defaults_observer(lk, i);
         { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
         perf::exclusive_on = false;
         const double tick_ms = host.now_ms() - ti;
@@ -1197,7 +1220,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     if (streaming) {
         streaming->refresh_read_stats();
-        if (opt.async_load == 2)
+        if (opt.async_load > 0)
             for (const auto& line : streaming->activation_report()) host.log(line);
         const StreamingStats& ss = streaming->stats();
         st->stream_levels = ss.levels;
@@ -1394,6 +1417,9 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "level_collision") {
                 if(value!="0" && value!="1") throw std::invalid_argument("expected 0 or 1");
                 cfg.level_collision=value=="1";
+            } else if (key == "stream_probe") {
+                if(value!="warm" && value!="overlap") throw std::invalid_argument("expected warm or overlap");
+                cfg.stream_probe=value;
             } else if (key == "stream_request") {
                 const size_t colon=value.find(':'); size_t used=0;
                 int frame=std::stoi(value.substr(0,colon),&used);

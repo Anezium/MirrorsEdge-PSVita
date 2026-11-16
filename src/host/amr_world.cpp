@@ -25,6 +25,7 @@
 // looks for Coalesced_INT.bin in the packages directory and its parent.
 #include "audio_activation_audit.h"
 #include <algorithm>
+#include <map>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -292,6 +293,7 @@ int main(int argc, char** argv) {
             opt.stream_view = Vec3{x, y, z};
         }
         else if (!std::strcmp(argv[i], "--profile")) profile = true;
+        else if (!std::strcmp(argv[i], "--stream-probe") && i + 1 < argc) opt.stream_probe = argv[++i];
         else if (!std::strcmp(argv[i], "--state-hash") && i + 1 < argc) state_hash_file = argv[++i];
         else if (!std::strcmp(argv[i], "--tick-csv") && i + 1 < argc) tick_csv_file = argv[++i];
         else if (!std::strcmp(argv[i], "--exclusive-profile")) perf::exclusive_on = true;
@@ -534,6 +536,24 @@ int main(int argc, char** argv) {
             return !previous || previous(f, ms);
         };
     }
+    // Opt-in host census of CDO/archetype values, including template components.
+    // Semantic hashing observes nested arrays/strings without pointer padding.
+    std::map<std::pair<uint32_t,uint32_t>,uint64_t> census;
+    if (std::getenv("AMR_DEFAULTS_CENSUS")) opt.defaults_observer = [&](Linker& lk,int frame) {
+        for (Object* o : lk.objects()) {
+            if (!o || !o->props || !o->cls || !(o->flags & (RF_ClassDefaultObject|RF_ArchetypeObject))) continue;
+            for (Property* p : o->cls->all_props) {
+                WorldStateHash h; h.value(p,o->props+p->offset);
+                auto key=std::make_pair(uint32_t(o->id),uint32_t(p->id));
+                const uint64_t digest=h.hash.digest();
+                auto it=census.find(key);
+                if (it!=census.end() && it->second!=digest &&
+                    (o->flags & (RF_ClassDefaultObject|RF_ArchetypeObject)))
+                    std::printf("default-write f%d %s.%s flags=%llu\n",frame,o->path().c_str(),names().str(p->name).c_str(),(unsigned long long)o->flags);
+                census[key]=digest;
+            }
+        }
+    };
     HostPlatform platform;
     platform.print_memory = memory;
     if (profile) {

@@ -43,6 +43,9 @@ TEST(async_package_private_names_headers_and_raw_value_parity) {
     for (int i=0;i<300;++i) names().make("DT_Owner_"+std::to_string(i));
     CHECK(names().find("DT_Private_Object") == UINT32_MAX);
     auto result = worker.take("Level"); CHECK(result.package != nullptr); CHECK(result.error.empty());
+    CHECK(result.request_us <= result.start_us); CHECK(result.start_us <= result.finish_us);
+    CHECK(result.overlap_us <= result.finish_us - result.start_us);
+    CHECK(result.take_us > 0);
     CHECK_EQ(perf::now_calls, calls); CHECK(names().size() > name_count);
     if (!result.package) return;
     auto& pkg = *result.package;

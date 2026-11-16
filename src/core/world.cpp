@@ -1,3 +1,4 @@
+#include "activation_timing.h"
 #include "world.h"
 #include "animtree.h"
 #include "kismet.h"
@@ -362,6 +363,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         actor_classes_.push_back(a->cls);
         ++added;
         if (begun_play_) {
+            ActivationCounter timer(activation_timing ? &activation_timing->callbacks : nullptr);
             event(a, "PreBeginPlay");
             if (!is_live(a)) continue;
             event(a, "PostBeginPlay");
