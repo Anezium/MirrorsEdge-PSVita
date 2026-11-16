@@ -338,6 +338,10 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
         }
     }
     if(!loaded) {
+        if (bundle_config().enabled) {
+            if (error) *error = "collision bundle REQUIRED: " + why;
+            return false;
+        }
         ++fallbacks_;
         message("COLLISION FALLBACK level "+name+": "+(why.empty()?"cache disabled/absent":why)+"; offline per-level cache REQUIRED");
         if(!geometry->build_level(lk,name,error))return false;

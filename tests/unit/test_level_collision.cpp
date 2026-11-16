@@ -1,4 +1,5 @@
 #include "core/collision_cook.h"
+#include "core/activation_bundle.h"
 #include "test.h"
 #include "pkg_builder.h"
 #include "core/level_collision.h"
@@ -117,4 +118,13 @@ TEST(level_collision_source_policy_separates_cache_identity) {
  set_cooked_collision_flags(true); collision_cache_inputs(lk,{},&cooked,true);
  set_cooked_collision_flags(false); collision_cache_inputs(lk,{},&again,true);
  CHECK(legacy==again); CHECK(legacy!=cooked);
+}
+
+TEST(level_collision_sync_bundle_missing_identity_fails_closed) {
+ Linker lk; LevelCollisionWorld world; std::string error;
+ bundle_config({true,"/absent-ec-bundles",std::string(64,'a')});
+ CHECK(!world.add(lk,"MissingLevel",&error));
+ bundle_config({});
+ CHECK(error.find("collision bundle REQUIRED:")==0);
+ CHECK_EQ(world.fallbacks(),0);
 }

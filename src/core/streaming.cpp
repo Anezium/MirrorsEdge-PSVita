@@ -1,4 +1,5 @@
 #include "activation_timing.h"
+#include "activation_bundle.h"
 // Level streaming (streaming.h).
 #include "streaming.h"
 #include "actor_collision.h"
@@ -1093,8 +1094,8 @@ bool Streaming::preload_level(size_t index) {
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
     const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
-        if(auto* forest=level_collision_world();forest && forest->async_loader)
-            throw std::runtime_error("async streaming collision: "+err);
+        if(auto* forest=level_collision_world();bundle_config().enabled || (forest && forest->async_loader))
+            throw std::runtime_error("cooked streaming collision: "+err);
         note("streaming collision: " + err);
     }
     if(auto* forest=level_collision_world();forest && forest->async_loader) {
@@ -1211,8 +1212,8 @@ void Streaming::load_level(size_t index) {
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
     const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
-        if(auto* forest=level_collision_world();forest && forest->async_loader)
-            throw std::runtime_error("async streaming collision: "+err);
+        if(auto* forest=level_collision_world();bundle_config().enabled || (forest && forest->async_loader))
+            throw std::runtime_error("cooked streaming collision: "+err);
         note("streaming collision: " + err);
     }
     if(auto* forest=level_collision_world();forest && forest->async_loader) {
