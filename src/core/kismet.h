@@ -39,6 +39,7 @@ public:
     // Fires the "Level Loaded" event of every root sequence with the
     // "Loaded and Visible" (and "Beginning of Level") outputs.
     void level_start();
+    void start_level(Object* level, bool beginning);
     // One frame: output-link impulses, then the active latent ops.
     void tick(float dt);
     // Adds the Engine.Sequence objects of a level package loaded after

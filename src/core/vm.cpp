@@ -312,6 +312,28 @@ StateFrame& Vm::state_of(Object* o) {
     return r.first->second;
 }
 
+bool Vm::set_lifecycle_probe(Object* o, Name event, bool enabled) {
+    unsigned bit;
+    if (event == names().make("PreBeginPlay")) bit = 55;
+    else if (event == names().make("PostBeginPlay")) bit = 57;
+    else return false;
+    if (!o) return false;
+    // sub_822F4518/822F4648 require an existing frame. Enable may only
+    // restore probes allowed by the class/current-state masks and ignores.
+    StateFrame* frame = state_frame_of(o);
+    if (!frame) return false;
+    StateFrame& st = *frame;
+    uint64_t mask = uint64_t(1) << bit;
+    if (enabled) {
+        uint64_t permitted = o->cls ? o->cls->probe_mask : 0;
+        if (st.state && st.state != o->cls)
+            permitted = (permitted | st.state->probe_mask) & st.state->ignore_mask;
+        mask &= permitted;
+        st.enabled_lifecycle_probes |= mask; st.disabled_lifecycle_probes &= ~mask;
+    } else { st.disabled_lifecycle_probes |= mask; st.enabled_lifecycle_probes &= ~mask; }
+    return true;
+}
+
 Object* Vm::new_object(Class* cls, Object* outer, Name name) {
     if (!cls || !cls->linked || cls->intrinsic) fail(nullptr, "cannot instantiate class");
     auto o = std::make_unique<Object>();
@@ -464,6 +486,7 @@ Vm::GotoResult Vm::goto_state_core(Object* self, Name new_state, bool force_even
         if (sf.epoch != e) return GotoResult::Preempted;
     }
     sf.latent = nullptr;
+    sf.enabled_lifecycle_probes = sf.disabled_lifecycle_probes = 0;
     sf.state = node;
     sf.node = node;
     sf.code_offset = -1;
@@ -512,6 +535,7 @@ void Vm::push_state(Object* self, Name state_name, Name label) {
     }
     fire_state_event(*this, self, "PausedState");
     sf.stack.push_back({sf.state, sf.node, sf.code_offset});
+    sf.enabled_lifecycle_probes = sf.disabled_lifecycle_probes = 0;
     sf.state = target;
     sf.node = target;
     sf.code_offset = -1;
@@ -535,6 +559,7 @@ void Vm::pop_state(Object* self, bool pop_all) {
         if (sf.stack.empty()) break;
         PushedState top = sf.stack.back();
         sf.stack.pop_back();
+        sf.enabled_lifecycle_probes = sf.disabled_lifecycle_probes = 0;
         sf.state = top.state;
         sf.node = top.node;
         sf.code_offset = top.code_offset;

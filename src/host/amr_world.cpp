@@ -12,7 +12,7 @@
 //             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
-//             [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2]
+//             [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
                      "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
-                     "[--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2]\n",
+                     "[--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]\n",
                      argv[0]);
         return 2;
     }
@@ -274,6 +274,12 @@ int main(int argc, char** argv) {
             opt.collision_cache_file = argv[++i];
         else if (!std::strcmp(argv[i], "--cook-collision") && i + 1 < argc)
             opt.collision_cook_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--begin-route") && i+1 < argc) {
+            opt.begin_route = argv[++i];
+            if (opt.begin_route != "original" && opt.begin_route != "legacy") {
+                std::fprintf(stderr, "--begin-route expects original or legacy\n"); return 2;
+            }
+        }
         else if (!std::strcmp(argv[i], "--async-load")) opt.async_load=1;
         else if (!std::strcmp(argv[i], "--async-load2")) opt.async_load=2;
         else if (!std::strcmp(argv[i], "--level-collision")) opt.level_collision=true;
@@ -534,6 +540,41 @@ int main(int argc, char** argv) {
             if (f.world) std::fprintf(state_file.get(), "%d %016llx\n", f.frame + 1,
                 static_cast<unsigned long long>(WorldStateHash{}.world(*f.world)));
             return !previous || previous(f, ms);
+        };
+    }
+    // DW attribution witness at the first tick. Full hash format stays unchanged.
+    if (const char* dump = std::getenv("DW_STATE_DUMP")) {
+        const std::string path = dump;
+        const auto previous = opt.frames.end;
+        opt.frames.end = [path, previous](const ScenarioFrame& f, double ms) {
+            if (f.frame == 0 && f.world) {
+                std::FILE* out = std::fopen(path.c_str(), "w");
+                if (!out) throw std::runtime_error("DW_STATE_DUMP open failed");
+                size_t slot = 0;
+                for (Object* a : f.world->actors())
+                    std::fprintf(out,"order\t%llu\t%s\n",(unsigned long long)slot++,a->path().c_str());
+                for (Object* o : f.linker->objects()) {
+                    if (!o || !o->props || !o->cls) continue;
+                    for (Property* p : o->cls->all_props) {
+                        WorldStateHash h; h.value(p,o->props+p->offset);
+                        std::fprintf(out,"prop\t%s\t%s\t%016llx\n",o->path().c_str(),names().str(p->name).c_str(),(unsigned long long)h.hash.digest());
+                    }
+                }
+                for (Object* a : f.world->actors()) {
+                    // Spawned objects are VM-owned, outside the linker's table.
+                    if (!a->id) for (Property* p : a->cls->all_props) {
+                        WorldStateHash h; h.value(p,a->props+p->offset);
+                        std::fprintf(out,"prop\t%s\t%s\t%016llx\n",a->path().c_str(),names().str(p->name).c_str(),(unsigned long long)h.hash.digest());
+                    }
+                    const StateFrame* st = f.world->script_state(a);
+                    std::fprintf(out,"state\t%s\t%s\t%s/%d/%u/%d\n",a->path().c_str(),
+                        st && st->state ? st->state->path().c_str() : "None",
+                        st && st->node ? st->node->path().c_str() : "None",
+                        st ? st->code_offset : -1,st ? st->epoch : 0,st ? int(bool(st->latent)) : 0);
+                }
+                std::fclose(out);
+            }
+            return !previous || previous(f,ms);
         };
     }
     // Opt-in host census of CDO/archetype values, including template components.

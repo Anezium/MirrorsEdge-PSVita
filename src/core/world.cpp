@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 
 #include "movement.h"
@@ -230,6 +231,9 @@ bool World::event(Object* o, const char* name, void (*fill)(Function*, uint8_t*,
 
 bool World::dispatch_event(Object* o, Function* fn, const char* name,
                            void (*fill)(Function*, uint8_t*, const void*), const void* arg) {
+    if (std::getenv("DW_HOST_TRACE") && (!std::strcmp(name,"PreBeginPlay") ||
+        !std::strcmp(name,"PostBeginPlay") || !std::strcmp(name,"SetInitialState")))
+        std::fprintf(stderr,"DW_HOST\t%s\t%s\t%s\n",name,o->path().c_str(),o->cls->path().c_str());
     ParmBuf parms(fn->props_size);
     if (fill) fill(fn, parms.data, arg);
     bool ok = true;
@@ -328,41 +332,198 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
         if (level_class && level->cls != level_class) continue;
         if (std::find(levels.begin(), levels.end(), level) == levels.end()) levels.push_back(level);
     }
-    for (Object* level : levels) set_level_world_info(actor_class_, level, world_info_);
+    for (Object* level : levels) {
+        set_level_world_info(actor_class_, level, world_info_);
+        std::vector<Object*> members;
+        for (Object* a : actors_) if (a->outer == level) members.push_back(a);
+        level_routes_.push_back({level, original_begin_route ? cooked_actors(level, members) : members});
+    }
+    // Synthetic worlds can have actors with no ULevel outer.
+    std::vector<Object*> unlevelled;
+    for (Object* a : actors_)
+        if (std::find(levels.begin(), levels.end(), a->outer) == levels.end()) unlevelled.push_back(a);
+    for (Object* a : unlevelled) {
+        auto route = std::find_if(level_routes_.begin(), level_routes_.end(),
+            [&](const LevelRoute& entry) { return entry.level == a->outer; });
+        if (route == level_routes_.end()) level_routes_.push_back({a->outer, {a}});
+        else route->actors.push_back(a);
+    }
+    if (original_begin_route) {
+        actors_.clear();
+        for (const auto& route : level_routes_)
+            for (Object* a : route.actors) if (a) actors_.push_back(a);
+        actor_classes_.clear();
+        actor_class_slots_.clear();
+    }
     for (Object* a : actors_) set_object(a, "WorldInfo", world_info_);
     return true;
 }
 
-void World::begin_play() {
-    // The starting LevelStreamingVolumes load their sublevels before the
-    // world routes BeginPlay, as the engine's map load does; their actors then
-    // take part in the same PreBeginPlay/PostBeginPlay pass.
-    streaming_level_start();
-    std::vector<Object*> list = actors_;
-    for (Object* a : list)
-        if (is_live(a)) event(a, "PreBeginPlay");
-    for (Object* a : list) {
-        if (!is_live(a)) continue;
-        event(a, "PostBeginPlay");
-        if (is_live(a)) event(a, "SetInitialState");
+// ULevel's native tail begins with TTransArray<AActor*>: owner, count, refs. Read only
+// that array, while the package is open; keep null slots and reject bad refs.
+std::vector<Object*> World::cooked_actors(Object* level, const std::vector<Object*>& fallback) {
+    if (!level || !level->package || level->export_index < 0) return fallback; // synthetic fixture
+    Package& pkg = *level->package;
+    const auto& ex = pkg.exports()[size_t(level->export_index)];
+    Reader tags = pkg.export_reader(size_t(level->export_index));
+    if (level->flags & RF_HasStack) {
+        const int32_t node = tags.i32(); tags.i32(); tags.u64(); tags.u16();
+        const int32_t stack = tags.i32();
+        if (stack < 0 || stack > 4096) tags.fail();
+        else tags.skip(size_t(stack) * 12);
+        if (node) tags.i32();
     }
-    kismet_level_start();
+    tags.i32(); // NetIndex; Level is native-only and has no template record.
+    bool terminated = false;
+    for (int guard = 0; tags.ok() && guard < 65536; ++guard) {
+        if (pkg.read_name(tags).none()) { terminated = tags.ok(); break; }
+        const Name type = pkg.read_name(tags);
+        const int32_t size = tags.i32(); tags.i32();
+        if (type == names().make("StructProperty") || type == names().make("ByteProperty")) pkg.read_name(tags);
+        else if (type == names().make("BoolProperty")) tags.u8();
+        if (size < 0) tags.fail(); else tags.skip(size_t(size));
+    }
+    uint8_t owner_bytes[4];
+    const size_t tail = terminated ? tags.pos() : 0;
+    if (!tail || !pkg.read_range(uint64_t(ex.serial_offset) + tail, owner_bytes, 4))
+        throw VmError{"unreadable level actor-array owner: " + level->path()};
+    Reader owner(owner_bytes, 4);
+    if (lk_.resolve(&pkg, owner.i32()) != level)
+        throw VmError{"invalid level actor-array owner: " + level->path()};
+    const size_t offset = tail + 4;
+    uint8_t count_bytes[4];
+    if (!offset || offset + 4 > size_t(ex.serial_size) ||
+        !pkg.read_range(uint64_t(ex.serial_offset) + offset, count_bytes, 4))
+        throw VmError{"unreadable cooked level actor array: " + level->path()};
+    Reader count(count_bytes, 4); const int32_t n = count.i32();
+    if (n < 0 || size_t(n) > (size_t(ex.serial_size) - offset - 4) / 4)
+        throw VmError{"invalid cooked level actor count: " + level->path()};
+    std::vector<uint8_t> bytes(size_t(n) * 4);
+    if (!pkg.read_range(uint64_t(ex.serial_offset) + offset + 4, bytes.data(), bytes.size()))
+        throw VmError{"unreadable cooked level actor entries: " + level->path()};
+    Reader refs(bytes.data(), bytes.size());
+    std::vector<Object*> result;
+    for (int32_t i = 0; i < n; ++i) {
+        const int32_t ref = refs.i32(); Object* a = lk_.resolve(&pkg, ref);
+        if (ref && (!a || !a->is_a(actor_class_) || a->outer != level))
+            throw VmError{"invalid cooked level actor reference: " + level->path() + " offset=" + std::to_string(offset) + " count=" + std::to_string(n) + " slot=" + std::to_string(i) + " ref=" + std::to_string(ref) + " object=" + (a ? a->path() : "None")};
+        result.push_back(a);
+    }
+    return result;
+}
+
+bool World::lifecycle_probe(Object* a, unsigned bit) const {
+    // The original base wrappers test FStateFrame::ProbeMask. Without a state
+    // frame the wrappers dispatch unconditionally. The class carries its linked
+    // probe mask; a script state contributes probes and its ignore mask.
+    if (!a || !a->cls) return false;
+    const StateFrame* sf = vm_.current_state_frame(a);
+    if (!sf) return true;
+    uint64_t mask = a->cls->probe_mask;
+    if (sf->state && sf->state != a->cls) {
+        const State* st = sf->state;
+        mask = (mask | st->probe_mask) & st->ignore_mask;
+    }
+    mask = (mask | sf->enabled_lifecycle_probes) & ~sf->disabled_lifecycle_probes;
+    return (mask & (uint64_t(1) << bit)) != 0;
+}
+
+void World::pre_begin(Object* a) {
+    if (!is_live(a)) return;
+    if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_NATIVE\tPre\t%s\n",a->path().c_str());
+    if (lifecycle_probe(a, 55)) event(a, "PreBeginPlay");
+}
+
+void World::native_begin(Object* a) {
+    if (!is_live(a)) return;
+    if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_NATIVE\tBegin\t%s\n",a->path().c_str());
+    if (lifecycle_probe(a, 57)) event(a, "PostBeginPlay");
+    if (is_live(a)) event(a, "SetInitialState");
+}
+
+void World::route_level(Object* level) {
+    ActivationCounter timer(activation_timing ? &activation_timing->callbacks : nullptr);
+    auto index = [&]() {
+        for (size_t i = 0; i < level_routes_.size(); ++i)
+            if (level_routes_[i].level == level) return i;
+        return level_routes_.size();
+    };
+    const size_t route = index(); if (route == level_routes_.size()) return;
+    if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_ROUTE\tEnter\t%s\n",level ? level->path().c_str() : "synthetic");
+    // Reacquire vectors after each callback: nested adoption/spawn can grow both.
+    for (size_t i = 0; i < level_routes_[route].actors.size(); ++i) {
+        Object* a = level_routes_[route].actors[i];
+        if (is_live(a) && !get_bool(a, "bScriptInitialized") &&
+            (!get_bool(a, "bStatic") || get_bool(a, "bRouteBeginPlayEvenIfStatic"))) pre_begin(a);
+    }
+    for (size_t i = 0; i < level_routes_[route].actors.size(); ++i) {
+        Object* a = level_routes_[route].actors[i];
+        if (!is_live(a) || get_bool(a, "bScriptInitialized")) continue;
+        if (get_bool(a, "bStatic") && !get_bool(a, "bRouteBeginPlayEvenIfStatic")) {
+            set_bool(a, "bScriptInitialized", true);
+        } else native_begin(a);
+    }
+    if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_ROUTE\tExit\t%s\n",level ? level->path().c_str() : "synthetic");
+}
+
+void World::prepare_begin_play() {
+    if (!original_begin_route || begun_play_) return;
+    // Starting volumes have been read for collision, but their actors must not
+    // appear in persistent-level callbacks before their own adoption/route.
+    Object* persistent = world_info_ ? world_info_->outer : nullptr;
+    actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
+        [&](Object* a) { return a && a->outer != persistent; }), actors_.end());
+    actor_classes_.clear();
+    actor_class_slots_.clear();
     begun_play_ = true;
+}
+
+void World::begin_play() {
+    streaming_level_start();
+    if (!original_begin_route) {
+        const auto list = actors_;
+        for (Object* a : list) if (is_live(a)) event(a, "PreBeginPlay");
+        for (Object* a : list) {
+            if (!is_live(a)) continue;
+            event(a, "PostBeginPlay");
+            if (is_live(a)) event(a, "SetInitialState");
+        }
+        kismet_level_start();
+        begun_play_ = true;
+        return;
+    }
+    prepare_begin_play();
+    for (size_t i = 0; i < level_routes_.size(); ++i) {
+        Object* level = level_routes_[i].level;
+        for (Object* a : level_routes_[i].actors)
+            if (is_live(a) && std::find(actors_.begin(), actors_.end(), a) == actors_.end())
+                actors_.push_back(a);
+        actor_classes_.clear();
+        actor_class_slots_.clear();
+        route_level(level);
+        if (Kismet* k = kismet_instance()) k->start_level(level, true);
+    }
 }
 
 size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& actors) {
     if (level) set_level_world_info(actor_class_, level, world_info_);
+    const auto ordered = original_begin_route ? cooked_actors(level, actors) : actors;
+    size_t route = level_routes_.size();
+    for (size_t i = 0; i < level_routes_.size(); ++i)
+        if (level_routes_[i].level == level) { route = i; break; }
+    if (route == level_routes_.size()) level_routes_.push_back({level, {}});
     size_t added = 0;
-    for (Object* a : actors) {
-        if (!a || !a->props || !a->cls) continue;
+    for (Object* a : ordered) {
+        if (!a) { if (original_begin_route) level_routes_[route].actors.push_back(nullptr); continue; }
+        if (!a->props || !a->cls) continue;
         set_object(a, "WorldInfo", world_info_);
         if (std::find(actors_.begin(), actors_.end(), a) != actors_.end()) continue;
         actors_.push_back(a);
+        level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
-        if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
-        actor_classes_.push_back(a->cls);
+        actor_classes_.clear();
         ++added;
-        if (begun_play_) {
+        if (begun_play_ && !original_begin_route) {
             ActivationCounter timer(activation_timing ? &activation_timing->callbacks : nullptr);
             event(a, "PreBeginPlay");
             if (!is_live(a)) continue;
@@ -370,6 +531,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
             if (is_live(a)) event(a, "SetInitialState");
         }
     }
+    if (begun_play_ && original_begin_route) route_level(level);
     return added;
 }
 
@@ -454,11 +616,20 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     // more often than the actor list it shadows.
     if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
     actor_classes_.push_back(a->cls);
+    if (original_begin_route) {
+        for (auto& route : level_routes_)
+            if (route.level == a->outer) { route.actors.push_back(a); break; }
+    }
     if (owner) {
         set_object(a, "Owner", owner);
         event(owner, "GainedChild", fill_first_object, &a);
     }
-    if (begun_play_) {
+    if (begun_play_ && original_begin_route) {
+        pre_begin(a);
+        if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
+        native_begin(a);
+        if (!is_live(a)) return refuse("destroyed in BeginPlay");
+    } else if (begun_play_) {
         event(a, "PreBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
         event(a, "PostBeginPlay");
@@ -478,6 +649,8 @@ bool World::destroy(Object* a) {
     event(a, "Destroyed");
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     set_bool(a, "bDeleteMe", true);
+    for (auto& route : level_routes_)
+        for (Object*& entry : route.actors) if (entry == a) entry = nullptr;
     clear_all_timers(a, nullptr);
     // actors_ never holds an object twice, so one slot leaves both lists.
     const size_t at = size_t(std::find(actors_.begin(), actors_.end(), a) - actors_.begin());
@@ -932,6 +1105,10 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
             array_free(list);
         }
     }
+    for (auto& route : level_routes_)
+        for (Object*& a : route.actors) if (removed.count(a)) a = nullptr;
+    level_routes_.erase(std::remove_if(level_routes_.begin(), level_routes_.end(),
+        [&](const LevelRoute& route) { return removed.count(route.level); }), level_routes_.end());
     actor_class_slots_.clear();
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
         [&](Object* a) { return removed.count(a); }), actors_.end());

@@ -130,6 +130,8 @@ GameStartup start_game(World& world, Vm& vm, const std::string& options,
     }
     out.steps.push_back("WorldInfo.Game = " + out.game->path());
 
+    world.prepare_begin_play();
+
     // Engine.GameInfo.InitGame(Options, out ErrorMessage). The host passes every
     // parameter, including optionals, because a host call does not run the
     // compiled default-value prologue.
