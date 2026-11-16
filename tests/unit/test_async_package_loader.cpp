@@ -1,0 +1,115 @@
+#include "test.h"
+#include "pkg_builder.h"
+#include "core/async_package_loader.h"
+#include "core/instance.h"
+#include "core/body_blob.h"
+#include "core/body_blob_cook.h"
+#include <cstdio>
+#include <fstream>
+#include <thread>
+#include <unistd.h>
+using namespace amr;
+using namespace amrtest;
+namespace {
+struct Fixture {
+    std::string dir;
+    Fixture() {
+        std::string pattern = std::string(AMR_SOURCE_DIR)+"/build/dt-unit-XXXXXX";
+        std::vector<char> path(pattern.begin(), pattern.end()); path.push_back(0);
+        char* created = mkdtemp(path.data()); if (created) dir = created;
+        CHECK(!dir.empty());
+    }
+    ~Fixture() { std::remove((dir+"/Level.upk").c_str()); std::remove((dir+"/Level.amb").c_str()); rmdir(dir.c_str()); }
+    void write(bool fields = false) {
+        PkgBuilder b;
+        const auto core = b.import("Core", "Package", 0, "Core");
+        const auto cls = b.import("Core", "Class", core, "Object");
+        auto e = b.add_export(fields ? 0 : cls, 0, 0, "DT_Private_Object");
+        auto& body = b.body(e); body.i32(0);
+        b.put_name(body, "Count"); b.put_name(body, "IntProperty");
+        body.i32(4).i32(0).i32(123456); b.put_name(body,"None");
+        auto data = b.build(); std::ofstream f(dir+"/Level.upk",std::ios::binary);
+        f.write(reinterpret_cast<const char*>(data.data()),data.size());
+    }
+};
+}
+TEST(async_package_private_names_headers_and_raw_value_parity) {
+    Fixture f; f.write();
+    AsyncPackageLoader worker(f.dir, "");
+    const auto name_count = names().size(); const auto calls = perf::now_calls;
+    CHECK(worker.prefetch("Level")); CHECK(!worker.prefetch("Level"));
+    // Owner changes its table and counters concurrently with the worker. TSan
+    // checks that private parsing never visits either live mutable structure.
+    for (int i=0;i<300;++i) names().make("DT_Owner_"+std::to_string(i));
+    CHECK(names().find("DT_Private_Object") == UINT32_MAX);
+    auto result = worker.take("Level"); CHECK(result.package != nullptr); CHECK(result.error.empty());
+    CHECK_EQ(perf::now_calls, calls); CHECK(names().size() > name_count);
+    if (!result.package) return;
+    auto& pkg = *result.package;
+    CHECK(names().str(pkg.exports()[0].name) == "DT_Private_Object");
+    Reader r = pkg.export_reader(0); r.i32(); auto tag = pkg.prepared_tag(r.here());
+    CHECK(tag != nullptr); if (!tag) return;
+    CHECK_EQ(tag->size, 4); CHECK(names().str(tag->name) == "Count");
+    Linker lk; Class cls; Property count;
+    count.pk=PropKind::Int; count.name=names().make("Count"); count.offset=0;count.elem_size=4;count.array_dim=1;
+    cls.all_props.push_back(&count);cls.own_props.push_back(&count);
+    int32_t cached=0, raw=0; InstanceStats a,b;
+    CHECK_EQ(parse_tagged_properties(lk,pkg,r,&cls,reinterpret_cast<uint8_t*>(&cached),&a),1);
+    auto p = Package::load_file(f.dir+"/Level.upk", &result.error);
+    Reader rr=p->export_reader(0);rr.i32();
+    CHECK_EQ(parse_tagged_properties(lk,*p,rr,&cls,reinterpret_cast<uint8_t*>(&raw),&b),1);
+    CHECK_EQ(cached,123456);CHECK_EQ(cached,raw);CHECK_EQ(r.pos(),rr.pos());
+    pkg.release_bytes(); CHECK(pkg.prepared_tag(reinterpret_cast<const uint8_t*>(1)) == nullptr);
+}
+TEST(async_package_cancel_shutdown_missing_and_fields_fail_closed) {
+    Fixture f;f.write();
+    for (int i=0;i<15;++i) {
+        AsyncPackageLoader worker(f.dir, ""); CHECK(!worker.prefetch("../Level"));
+        CHECK(worker.prefetch("Level")); worker.cancel("Level");
+        if (i%2) { auto r=worker.take("Level");CHECK(r.package != nullptr); }
+    }
+    { AsyncPackageLoader worker(f.dir, ""); auto r=worker.take("Missing"); CHECK(!r.package);CHECK(!r.error.empty()); }
+    f.write(true);
+    { AsyncPackageLoader worker(f.dir, ""); auto r=worker.take("Level");CHECK(!r.package);CHECK(r.error.find("instance-only")!=std::string::npos); }
+}
+TEST(async_package_private_scope_restores_owner_names) {
+    auto* live = &names();NameTable local;
+    { PrivateNames scope(local);CHECK(&names()==&local);names().make("DT_Scoped_Name"); }
+    CHECK(&names()==live); CHECK(names().find("DT_Scoped_Name")==UINT32_MAX);
+}
+
+TEST(async_package_large_arena_body_survives_next_small_body) {
+    Fixture f; PkgBuilder b;
+    const auto core=b.import("Core","Package",0,"Core");
+    const auto cls=b.import("Core","Class",core,"Object");
+    // A short body first leaves a nonzero small-block cursor; then a dedicated
+    // >256KiB body followed by another short body must preserve both images.
+    for (int i=0;i<3;++i) {
+        auto e=b.add_export(cls,0,0,"Arena"+std::to_string(i));auto& bytes=b.body(e);
+        bytes.i32(0);b.put_name(bytes,"Payload");b.put_name(bytes,"StrProperty");
+        const int n=i==1 ? 300000 : 32;bytes.i32(n).i32(0);
+        for(int j=0;j<n;++j)bytes.u8(uint8_t(j*37+11));b.put_name(bytes,"None");
+    }
+    auto data=b.build();
+    {std::ofstream out(f.dir+"/Level.upk",std::ios::binary);out.write(reinterpret_cast<const char*>(data.data()),data.size());}
+    AsyncPackageLoader worker(f.dir, "");auto result=worker.take("Level");CHECK(result.package!=nullptr);
+    if(!result.package)return;
+    for(size_t i=0;i<3;++i) {
+        const auto& ex=result.package->exports()[i];Reader reader=result.package->export_reader(i);
+        CHECK(reader.loaded()>0);CHECK(std::memcmp(reader.data(),data.data()+ex.serial_offset,reader.loaded())==0);
+    }
+}
+
+TEST(async_package_blob_and_corrupt_blob_file_fallback_match) {
+    Fixture f;f.write();const std::string stamp(64,'a');std::string error;BodyCookInfo info;
+    CHECK(body_cook_package(f.dir+"/Level.upk",stamp,"",f.dir+"/Level.amb",true,&info,&error));
+    std::vector<uint8_t> reference;
+    {AsyncPackageLoader worker(f.dir,stamp);auto r=worker.take("Level");CHECK(r.package!=nullptr);
+     if(!r.package)return;CHECK(r.package->has_body_blob());Reader b=r.package->export_reader(0);reference.assign(b.data(),b.data()+b.loaded());}
+    // A bad header CRC is rejected and the ordinary file path still produces
+    // exactly the same prepared body and owner-local names.
+    {std::fstream file(f.dir+"/Level.amb",std::ios::in|std::ios::out|std::ios::binary);file.seekp(172);file.put(char(99));}
+    {AsyncPackageLoader worker(f.dir,stamp);auto r=worker.take("Level");CHECK(r.package!=nullptr);
+     if(!r.package)return;CHECK(!r.package->has_body_blob());Reader b=r.package->export_reader(0);
+     CHECK_EQ(b.loaded(),reference.size());CHECK(std::memcmp(b.data(),reference.data(),reference.size())==0);}
+}

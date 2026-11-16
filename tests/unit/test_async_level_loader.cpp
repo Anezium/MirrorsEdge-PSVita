@@ -38,7 +38,7 @@ struct Fixture {
 TEST(async_level_config_default_and_strict) {
     RunConfig c;ScenarioOptions o;std::string e;CHECK(!c.async_load);CHECK(!o.async_load);
     CHECK(parse_run_config("async_load 1\n",&c,&e));CHECK(c.async_load);
-    CHECK(!parse_run_config("async_load true\n",&c,&e));CHECK(!parse_run_config("async_load 2\n",&c,&e));
+    CHECK(!parse_run_config("async_load true\n",&c,&e));CHECK(parse_run_config("async_load 2\n",&c,&e));CHECK_EQ(c.async_load,2);CHECK(!parse_run_config("async_load 3\n",&c,&e));
 }
 TEST(async_level_rejects_absent_stale_and_oversized_catalog) {
     Fixture f;{AsyncLevelLoader a(f.dir,f.dir,f.dir+"/config",f.pack);CHECK(!a.error().empty());}

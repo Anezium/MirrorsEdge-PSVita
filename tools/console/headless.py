@@ -40,11 +40,15 @@ def evaluate(arm, text, row):
         require(re.search(r'heap high_water_cpp_alloc_bytes [1-9][0-9]*', text),
                 'heap high-water measurement missing')
     keys = dict(arm.get('keys', []))
-    if keys.get('async_load') == '1':
+    if keys.get('async_load') in ('1', '2'):
         require('async loader core 2' in text, 'async worker not enabled')
         require('cooked async worker' in text, 'no async collision payload committed')
         row['readiness_barriers'] = [line for line in text.splitlines() if 'readiness_barrier' in line]
         row['owner_preparation'] = [line for line in text.splitlines() if 'async owner ' in line]
+    if keys.get('async_load') == '2':
+        require('async package stage2 private' in text, 'package worker not enabled')
+        require('async activation work ticks ' in text, 'activation histogram missing')
+        row['activation'] = [line for line in text.splitlines() if line.startswith('async activation ')]
     if keys.get('level_collision') == '1':
         require('per-level fallbacks 0' in text, 'initial level cache fallback/missing summary')
         require('COLLISION FALLBACK' not in text, 'streamed level cache fallback')
@@ -154,7 +158,8 @@ def make_session(args):
         for level in spec['levels']: cmd += ['--level', level]
         if spec.get('exclusive_profile'): cmd += ['--exclusive-profile']
         if per_level: cmd += ['--level-collision-cache', level_caches]
-        if dict(spec.get('keys', [])).get('async_load') == '1': cmd += ['--async-load']
+        if dict(spec.get('keys', [])).get('async_load') in ('1', '2'):
+            cmd += ['--async-load2' if dict(spec['keys'])['async_load'] == '2' else '--async-load']
         request = dict(spec.get('keys', [])).get('stream_request')
         if request: cmd += ['--stream-request', request]
         log = logs/(spec['name']+'-host.log')
@@ -164,8 +169,10 @@ def make_session(args):
             raise SystemExit('headless host fixture failed: ' + str(log))
         if per_level and ('COLLISION FALLBACK' in text or 'per-level fallbacks 0' not in text):
             raise SystemExit('headless per-level fixture used a fallback: '+str(log))
-        if dict(spec.get('keys', [])).get('async_load') == '1' and ('async loader core 2' not in text or 'cooked async worker' not in text):
+        if dict(spec.get('keys', [])).get('async_load') in ('1', '2') and ('async loader core 2' not in text or 'cooked async worker' not in text):
             raise SystemExit('headless async worker fixture missing: '+str(log))
+        if dict(spec.get('keys', [])).get('async_load') == '2' and ('async package stage2 private' not in text or 'async activation work ticks ' not in text):
+            raise SystemExit('headless package worker fixture missing: '+str(log))
         checks[spec['name']] = dict(passed=True, sha256=sha(log))
     for name in SCRIPTS+template['packages']:
         copy(packages/(name+'.upk'),'data/amr/packages/'+name+'.upk','package.startup' if name in SCRIPTS else 'package.stream')

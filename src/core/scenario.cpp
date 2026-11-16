@@ -689,6 +689,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
     Streaming* streaming = streaming_instance();
+    if (streaming && opt.async_load == 2) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
     CheckpointStart checkpoint;
     if (streaming) {
         streaming->set_event_sink([&host](const StreamingEvent& e) {
@@ -1196,6 +1197,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     if (streaming) {
         streaming->refresh_read_stats();
+        if (opt.async_load == 2)
+            for (const auto& line : streaming->activation_report()) host.log(line);
         const StreamingStats& ss = streaming->stats();
         st->stream_levels = ss.levels;
         st->stream_initial = ss.initial;
@@ -1386,8 +1389,8 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "route") {
                 cfg.route = value;
             } else if (key == "async_load") {
-                if(value!="0" && value!="1") throw std::invalid_argument("expected 0 or 1");
-                cfg.async_load=value=="1";
+                if(value!="0" && value!="1" && value!="2") throw std::invalid_argument("expected 0, 1 or 2");
+                cfg.async_load=value[0]-'0';
             } else if (key == "level_collision") {
                 if(value!="0" && value!="1") throw std::invalid_argument("expected 0 or 1");
                 cfg.level_collision=value=="1";

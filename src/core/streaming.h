@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "linker.h"
+#include "async_package_loader.h"
 #include "vm.h"
 
 namespace amr {
@@ -167,6 +168,7 @@ public:
     using Loader =
         std::function<std::unique_ptr<Package>(const std::string& name, std::string* error)>;
 
+    void enable_package_worker(const std::string& directory, const std::string& pack_id);
     void set_loader(Loader loader) { loader_ = std::move(loader); }
     void set_release_packages(bool on) { release_packages_ = on; }
     // Frees the export bodies of every linked package and closes its file. The
@@ -231,6 +233,7 @@ public:
         bool visible = false;
     };
     std::vector<Coverage> coverage_at(const Vec3& point) const;
+    std::vector<std::string> activation_report() const;
     void print_summary() const;
     const std::vector<std::string>& log() const { return log_; }
 
@@ -289,6 +292,12 @@ private:
     Vm& vm_;
     World& world_;
     Loader loader_;
+    std::unique_ptr<AsyncPackageLoader> package_worker_;
+    std::unique_ptr<Package> load_package(const std::string& name, std::string* error);
+    struct ActivationSample { int frame; uint64_t us; bool work; };
+    std::vector<ActivationSample> activation_us_;
+    std::vector<std::string> package_diagnostics_;
+    uint64_t activation_work_ = 0;
     bool release_packages_ = false;
     bool release_after_load_ = false;
     bool initialized_ = false;

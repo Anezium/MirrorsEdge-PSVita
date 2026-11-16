@@ -11,7 +11,8 @@
 namespace amr {
 
 namespace {
-bool g_read_stats = false;
+thread_local bool g_read_stats = false;
+thread_local NameTable* private_names = nullptr;
 
 // First read of a summary; grown only for a folder string longer than this.
 constexpr uint64_t kSummaryBytes = 4096;
@@ -20,9 +21,13 @@ constexpr int kTagScanLimit = 100000;
 }  // namespace
 
 NameTable& names() {
+    if (private_names) return *private_names;
     static NameTable table;
     return table;
 }
+
+PrivateNames::PrivateNames(NameTable& table) : previous_(private_names) { private_names = &table; }
+PrivateNames::~PrivateNames() { private_names = previous_; }
 
 static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
     if (r.u32() != kPackageTag) { *err = "bad package tag"; return false; }
@@ -103,14 +108,14 @@ namespace {
 // may sit and still continue it, so a longer prefix turns into a window read.
 // `read_window <KiB>` in run.cfg sets the window (block = window/16); 64
 // reproduces the pre-CB geometry exactly.
-size_t g_read_window = 16 * 1024;
-size_t g_read_block = 1024;
-bool g_geometry_fixed = false;  // set by run.cfg / AMR_READ_WINDOW / tests
+thread_local size_t g_read_window = 16 * 1024;
+thread_local size_t g_read_block = 1024;
+thread_local bool g_geometry_fixed = false;  // set by run.cfg / AMR_READ_WINDOW / tests
 constexpr size_t kReadGap = 4 * 1024;
-uint64_t g_disk_bytes = 0;
-uint64_t g_disk_reads = 0;
-IoCounters g_io;
-BodyIoCounters g_body_io;
+thread_local uint64_t g_disk_bytes = 0;
+thread_local uint64_t g_disk_reads = 0;
+thread_local IoCounters g_io;
+thread_local BodyIoCounters g_body_io;
 
 // The host tools have no run.cfg: AMR_READ_WINDOW=<KiB> sets the same window
 // there, so a before/after pair can be measured from one build.
@@ -810,6 +815,9 @@ const uint8_t* Package::arena_store(const uint8_t* src, size_t n) const {
         const uint8_t* out = big.get();
         body_blocks_.push_back(std::move(big));
         body_block_bytes_.push_back(uint32_t(n));
+        // A dedicated large block is already occupied. The next small body
+        // must not use the previous small block cursor to overwrite it.
+        body_block_used_ = kBlock;
         return out;
     }
     if (body_blocks_.empty() || body_block_used_ + n > kBlock) {
@@ -898,6 +906,7 @@ uint64_t Package::file_bytes_read() const {
 }
 
 void Package::release_bytes() {
+    decltype(prepared_tags_)().swap(prepared_tags_);
     remember_bytes_read();
     std::vector<uint8_t>().swap(bytes_);
     std::vector<BodyRef>().swap(bodies_);
@@ -911,6 +920,7 @@ void Package::release_bytes() {
 }
 
 void Package::release_bodies() {
+    decltype(prepared_tags_)().swap(prepared_tags_);
     body_blocks_.clear();
     std::vector<uint32_t>().swap(body_block_bytes_);
     body_block_used_ = 0;
@@ -934,6 +944,7 @@ void Package::remember_bytes_read() {
 Package::Memory Package::memory() const {
     Memory m;
     m.image = bytes_.capacity();
+    m.prepared = prepared_tags_.size() * (sizeof(PreparedTag) + 64) + prepared_tags_.bucket_count() * sizeof(void*);
     m.tables = names_.capacity() * sizeof(Name) + imports_.capacity() * sizeof(ImportEntry) +
                exports_.capacity() * sizeof(ExportEntry);
     for (uint32_t n : body_block_bytes_) m.bodies += n;
@@ -990,3 +1001,72 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
 }
 
 }  // namespace amr
+
+namespace amr {
+const Package::PreparedTag* Package::prepared_tag(const uint8_t* address) const {
+    if (prepared_tags_.empty()) return nullptr;
+    auto it = prepared_tags_.find(address);
+    return it == prepared_tags_.end() ? nullptr : &it->second;
+}
+void Package::relocate_names(const NameTable& source) {
+    std::vector<uint32_t> relocation(source.size());
+    for (size_t i = 0; i < source.size(); ++i) relocation[i] = names().intern(source.text(uint32_t(i)));
+    auto fix = [&](Name& n) { n.index = relocation.at(n.index); };
+    fix(fname_);
+    for (auto& n : names_) fix(n);
+    for (auto& im : imports_) { fix(im.class_package); fix(im.class_name); fix(im.name); }
+    for (auto& ex : exports_) fix(ex.name);
+    for (auto& kv : prepared_tags_) { fix(kv.second.name); fix(kv.second.type); }
+}
+bool Package::prepare_tags(std::string* error, size_t budget) {
+    const Name structure = names().make("StructProperty"), boolean = names().make("BoolProperty"),
+               byte = names().make("ByteProperty");
+    for (size_t e = 0; e < exports_.size(); ++e) {
+        // Field/code packages are kept on the established owner path. Stage 2
+        // must never silently execute a new field layout from a worker.
+        if (class_name_of_export(e) == "Package") continue;
+        if (export_is_field(e)) { *error = "stage2 requires instance-only level packages: " + class_name_of_export(e); return false; }
+        Reader body = export_reader(e);
+        if (!io_error_.empty()) { *error = io_error_; return false; }
+        if (exports_[e].object_flags & RF_HasStack) {
+            const int32_t node = body.i32(); body.i32(); body.u64(); body.u16();
+            const int32_t count = body.i32();
+            if (count < 0 || count > 4096) continue;
+            body.skip(size_t(count) * 12); if (node) body.i32();
+        }
+        body.i32(); // NetIndex. Component template words are tried below.
+        if (!body.ok()) continue;
+        const size_t after = body.pos();
+        for (size_t off : {size_t(0), size_t(4), size_t(8), size_t(12), size_t(16)}) {
+            Reader r = body; r.seek(after + off);
+            std::vector<std::pair<const uint8_t*, PreparedTag>> trial;
+            for (int count = 0; r.ok() && count < 100000; ++count) {
+                const uint8_t* start = r.here(); const size_t at = r.pos();
+                PreparedTag tag; tag.name = read_name(r);
+                if (tag.name.none() && r.ok()) {
+                    trial.emplace_back(start, tag);
+                    for (const auto& row : trial) prepared_tags_.emplace(row);
+                    break;
+                }
+                tag.type = read_name(r); tag.size = r.i32(); tag.array_index = r.i32();
+                if (tag.type == structure || tag.type == byte) read_name(r);
+                else if (tag.type == boolean) tag.boolean = r.u8();
+                if (!r.ok() || tag.size < 0 || size_t(tag.size) > r.remaining()) break;
+                const std::string type = names().str(tag.type);
+                if (type.size() < 8 || type.substr(type.size()-8) != "Property") break;
+                tag.value_offset = r.pos() - at;
+                trial.emplace_back(start, tag); r.skip(size_t(tag.size));
+                if (trial.size() > budget / (sizeof(PreparedTag) + 64)) {
+                    *error = "stage2 tag arena budget"; return false;
+                }
+            }
+        }
+        if (e % 64 != 0 && e+1 != exports_.size()) continue;
+        const Memory m = memory();
+        if (m.total() > budget) {
+            *error = "stage2 package arena budget"; return false;
+        }
+    }
+    return true;
+}
+} // namespace amr

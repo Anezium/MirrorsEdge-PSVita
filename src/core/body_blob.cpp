@@ -29,10 +29,10 @@ bool hex_ish(const char* text, size_t n) {
     return true;
 }
 
-BodyBlobCounters g_blob;
-std::string g_pack_id;
-bool g_enabled = true;
-bool g_env_read = false;
+thread_local BodyBlobCounters g_blob;
+thread_local std::string g_pack_id;
+thread_local bool g_enabled = true;
+thread_local bool g_env_read = false;
 
 // AMR_BODY_BLOB=0 turns the blob path off for an A/B run from one build.
 void init_blob_env() {
@@ -53,8 +53,8 @@ void note_miss(const std::string& name, const std::string& why) {
 // Slicing-by-8 tables: the same CRC-32 as zlib, about three times the byte-at-
 // a-time loop on the A9 and no pass over the payload beyond the one the decode
 // already makes.
-uint32_t g_crc_table[8][256];
-bool g_crc_ready = false;
+thread_local uint32_t g_crc_table[8][256];
+thread_local bool g_crc_ready = false;
 
 void init_crc() {
     if (g_crc_ready) return;
