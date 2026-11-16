@@ -29,6 +29,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -46,6 +47,9 @@
 #include "detmath.h"
 
 namespace amr {
+namespace { bool cooked_flags_mode = false; }
+void set_cooked_collision_flags(bool enabled) { cooked_flags_mode = enabled; }
+bool cooked_collision_flags() { return cooked_flags_mode; }
 namespace {
 
 constexpr float kEpsilon = 1e-6f;
@@ -392,6 +396,7 @@ bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
 // Collision source parsing
 // ---------------------------------------------------------------------------
 struct MeshData {
+    bool simple_line = true, simple_box = true;
     bool parsed = false;
     bool ok = false;
     std::vector<Vec3> verts;      // LOD0 positions addressed by kDOP triangles
@@ -422,6 +427,12 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out) {
     const int32_t body_idx = bei32(d + p);
     p += 4;
     out->body_setup = lk.resolve(&pkg, body_idx);
+    // sub_82740C68 defaults all three native BOOL properties to one;
+    // sub_8273FD08 registers line/box/rigid at offsets 196/200/204.
+    const RawTag* line = tags.find("UseSimpleLineCollision");
+    const RawTag* box = tags.find("UseSimpleBoxCollision");
+    out->simple_line = !line || !line->has_bool || line->bool_value;
+    out->simple_box = !box || !box->has_bool || box->bool_value;
 
     Bulk kdop_nodes, kdop_tris;
     if (!read_bulk(d, n, p, &kdop_nodes)) return false;
@@ -1569,19 +1580,25 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         }
         ++stats_.mesh_instances;
         const size_t mesh_before = triangles_.size();
-        for (const MeshData::PrimTri& t : data->tris) {
+        const bool mesh_ray = blocks_ray && (!cooked_flags_mode || !data->simple_line);
+        const bool mesh_box = blocks_box && (!cooked_flags_mode || !data->simple_box);
+        const bool prim_ray = blocks_ray && (!cooked_flags_mode || data->simple_line);
+        const bool prim_box = blocks_box && (!cooked_flags_mode || data->simple_box);
+        if (mesh_ray || mesh_box || !cooked_flags_mode) for (const MeshData::PrimTri& t : data->tris) {
             add_transformed(data->verts[size_t(t.a)], data->verts[size_t(t.b)],
                             data->verts[size_t(t.c)], matrix, scale,
                             component ? component->outer : nullptr, component,
-                            CollisionSource::StaticMesh, blocks_ray, blocks_box);
+                            CollisionSource::StaticMesh, mesh_ray, mesh_box);
         }
-        stats_.mesh_triangles += triangles_.size() - mesh_before;
-        for (const MeshData::PrimTri& t : data->prims) {
+        const size_t mesh_added = triangles_.size() - mesh_before;
+        stats_.mesh_triangles += mesh_added;
+        const size_t prim_before = triangles_.size();
+        if (prim_ray || prim_box || !cooked_flags_mode) for (const MeshData::PrimTri& t : data->prims) {
             const size_t before = triangles_.size();
             add_transformed(data->prim_verts[size_t(t.a)], data->prim_verts[size_t(t.b)],
                             data->prim_verts[size_t(t.c)], matrix, scale,
                             component ? component->outer : nullptr, component, t.source,
-                            blocks_ray, blocks_box);
+                            prim_ray, prim_box);
             if (triangles_.size() == before) continue;
             switch (t.source) {
             case CollisionSource::Convex: ++stats_.convex_triangles; break;
@@ -1590,6 +1607,25 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             default: break;
             }
         }
+        if (const char* path = std::getenv("AMR_COLLISION_CENSUS")) {
+            if (FILE* f = std::fopen(path, "a")) {
+                BodyTags tags; parse_body_tags(*mesh->package, size_t(mesh->export_index), mesh, &tags);
+                auto flag = [&](const char* name) -> int {
+                    const RawTag* t = tags.find(name);
+                    return t && t->has_bool ? int(t->bool_value) : 1;
+                };
+                std::fprintf(f, "%s,%s,%s,%d,%d,%d,%d,%d,%d,%d,%d,%llu,%llu,%llu,%llu,%llu,%llu\n",
+                    component->package->name().c_str(), component->path().c_str(), mesh->path().c_str(),
+                    prop_bool(component->outer,"bCollideActors",true), prop_bool(component,"CollideActors",true),
+                    prop_bool(component,"BlockActors",true), blocks_ray, blocks_box,
+                    flag("UseSimpleBoxCollision"), flag("UseSimpleLineCollision"), flag("UseSimpleRigidBodyCollision"),
+                    (unsigned long long)mesh_added, (unsigned long long)triangles_.size() - prim_before,
+                    (unsigned long long)data->convex_hulls, (unsigned long long)data->boxes,
+                    (unsigned long long)data->spheres, (unsigned long long)data->sphyls);
+                std::fclose(f);
+            }
+        }
+
     };
 
     for (Object* o : objects) {
@@ -1650,6 +1686,11 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
 // transform/reference/extent changes even with identical package/config bytes.
 void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_names,
                             std::vector<uint8_t>* out, bool stable) {
+    if (cooked_flags_mode) {
+        const char tag[] = "ea-cooked-flags-1";
+        out->insert(out->end(), tag, tag + sizeof(tag));
+    }
+
     std::unordered_set<std::string> levels(level_names.begin(), level_names.end());
     auto bytes = [&](const void* p, size_t n) {
         const auto* b = static_cast<const uint8_t*>(p); out->insert(out->end(), b, b+n);

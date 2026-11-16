@@ -741,6 +741,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // after adoption and the starting volume loads, before BeginPlay. The
     // startup level set is the pawn's walking world; the trace world also
     // holds the streamed levels.
+    set_cooked_collision_flags(opt.collision_cooked_flags);
     std::string collision_summary, collision_error;
     const std::vector<std::string> collision_levels =
         streaming ? streaming->loaded_levels() : opt.levels;
@@ -1425,6 +1426,12 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "async_load") {
                 if(value!="0" && value!="1" && value!="2") throw std::invalid_argument("expected 0, 1 or 2");
                 cfg.async_load=value[0]-'0';
+            } else if (key == "collision_source") {
+                if (value != "legacy" && value != "cooked_flags") {
+                    *why = "collision_source must be legacy or cooked_flags";
+                    return false;
+                }
+                cfg.collision_cooked_flags = value == "cooked_flags";
             } else if (key == "level_collision") {
                 if(value!="0" && value!="1") throw std::invalid_argument("expected 0 or 1");
                 cfg.level_collision=value=="1";

@@ -21,11 +21,14 @@ def main():
     p.add_argument('--start', choices=['checkpoint', 'playerstart'], default='playerstart')
     p.add_argument('--ticks', type=int, default=240)
     p.add_argument('--stream-request')
+    p.add_argument('--collision-source', choices=['legacy', 'cooked_flags'], default='legacy')
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     cmd = [str(a.world.resolve()), str(a.packages.resolve()), '--coalesced', str(a.coalesced.resolve()),
            '--start', a.start, '--ticks', str(a.ticks), '--cook-level-collision', str(a.out.resolve()),
            '--no-collision-cache']
+    if a.collision_source != 'legacy':
+        cmd += ['--collision-source', a.collision_source]
     for name in a.level:
         cmd += ['--level', name]
     if a.stream_request:

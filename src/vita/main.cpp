@@ -799,6 +799,7 @@ int main() {
         game_opt.scenario.bit_dump = run.bit_dump;
         game_opt.scenario.collision_cache_verify = run.collision_verify;
         game_opt.scenario.level_collision = run.level_collision;
+        game_opt.scenario.collision_cooked_flags = run.collision_cooked_flags;
         game_opt.scenario.async_load = run.async_load;
         game_opt.scenario.begin_route = run.begin_route;
         game_opt.scenario.load_bundle = run.load_bundle;
@@ -895,6 +896,7 @@ int main() {
     opt.bit_dump = run.bit_dump;
     opt.collision_cache_verify = run.collision_verify;
     opt.level_collision = run.level_collision;
+    opt.collision_cooked_flags = run.collision_cooked_flags;
     opt.async_load = run.async_load;
     opt.begin_route = run.begin_route;
     opt.load_bundle = run.load_bundle;
