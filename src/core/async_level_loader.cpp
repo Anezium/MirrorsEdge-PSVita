@@ -60,6 +60,7 @@ struct AsyncLevelLoader::Impl {
     std::string directory,packages,coalesced,level,file;
     size_t expected=0;
     Result result;
+    uint64_t previous_finish=0, busy_declines=0;
 #ifndef __vita__
     unsigned delay_us=0;
 #endif
@@ -134,7 +135,9 @@ struct AsyncLevelLoader::Impl {
 #ifndef __vita__
             if(delay_us)std::this_thread::sleep_for(std::chrono::microseconds(delay_us));
 #endif
+            result.start_us=clock_us(); result.idle_us=previous_finish ? result.start_us-previous_finish : 0;
             try{read();}catch(const std::exception& e){result.error=e.what();}catch(...){result.error="async loader exception";}
+            result.finish_us=clock_us(); previous_finish=result.finish_us;
             completed.store(true,std::memory_order_release);done.post();
         }
     }
@@ -166,21 +169,26 @@ AsyncLevelLoader::AsyncLevelLoader(const std::string& directory,const std::strin
     impl_=std::make_unique<Impl>(directory,packages,coalesced);
 }
 AsyncLevelLoader::~AsyncLevelLoader()=default;
-bool AsyncLevelLoader::prefetch(const std::string& level) {
+bool AsyncLevelLoader::prefetch(const std::string& level, bool demand) {
     if(!impl_)return false;
     if(impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
         impl_->wait();impl_->result={};
     }
-    if(impl_->pending)return false;
+    // A completed speculative payload for another level must not monopolize
+    // the slot while the owner prepares its current demand. Never wait here.
+    if(demand && impl_->pending && impl_->level!=level && impl_->completed.load(std::memory_order_acquire)) {
+        impl_->wait(); impl_->result={};
+    }
+    if(impl_->pending){++impl_->busy_declines;return false;}
     auto it=entries_.find(level);if(it==entries_.end())return false;
-    impl_->result={};impl_->level=level;impl_->file=it->second.first;impl_->expected=it->second.second;
+    impl_->result={};impl_->result.request_us=clock_us();impl_->level=level;impl_->file=it->second.first;impl_->expected=it->second.second;
     impl_->pending=true;impl_->cancelled=false;impl_->completed.store(false,std::memory_order_relaxed);impl_->published.store(true,std::memory_order_release);impl_->wake.post();return true;
 }
 AsyncLevelLoader::Result AsyncLevelLoader::take(const std::string& level) {
     if(!impl_){Result r;r.error=error_;return r;}
     if(impl_->pending && (impl_->level!=level || impl_->cancelled)){impl_->wait();impl_->result={};}
     if(!impl_->pending && !prefetch(level)){Result r;r.error="async catalog level absent: "+level;return r;}
-    const uint64_t begin=clock_us();impl_->wait();Result result=std::move(impl_->result);result.wait_us=clock_us()-begin;return result;
+    const uint64_t begin=clock_us();impl_->wait();Result result=std::move(impl_->result); result.take_us=begin; result.overlap_us=begin > result.start_us ? std::min(begin,result.finish_us)-result.start_us : 0; result.busy_declines=impl_->busy_declines; impl_->busy_declines=0;result.wait_us=clock_us()-begin;return result;
 }
 void AsyncLevelLoader::cancel(const std::string& level) {
     // Nonblocking logical cancellation; no published objects can outlive unload.

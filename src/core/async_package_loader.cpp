@@ -55,6 +55,7 @@ struct AsyncPackageLoader::Impl {
     bool blobs;
     std::unique_ptr<NameTable> local_names;
     Result result;
+    uint64_t previous_finish=0, busy_declines=0;
 #ifdef __vita__
     SceUID thread = -1;
     static int entry(SceSize, void* arg) { (**static_cast<Impl**>(arg)).loop(); return 0; }
@@ -97,11 +98,14 @@ struct AsyncPackageLoader::Impl {
     void read() {
         local_names = std::make_unique<NameTable>();
         PrivateNames scope(*local_names);
+        const auto io = io_counters();
         const auto bytes = package_disk_bytes(), reads = package_disk_reads(), begin = now();
         result.package = Package::load_file(directory + "/" + level + ".upk", Package::Mode::kStream, &result.error);
         const auto opened = now(); result.open_us = opened - begin;
         if (result.package && !result.package->prepare_tags(&result.error, kBudget)) result.package.reset();
         result.tags_us = now() - opened;
+        result.read_us = io_delta(io).read_us;
+        result.parse_us = result.open_us + result.tags_us - std::min(result.open_us + result.tags_us, result.read_us);
         result.bytes = package_disk_bytes() - bytes; result.reads = package_disk_reads() - reads;
         if (result.package) result.resident = result.package->memory().total() + local_names->memory().total();
     }
@@ -117,9 +121,11 @@ struct AsyncPackageLoader::Impl {
 #ifndef __vita__
             if (delay_us) std::this_thread::sleep_for(std::chrono::microseconds(delay_us));
 #endif
+            result.start_us=now(); result.idle_us=previous_finish ? result.start_us-previous_finish : 0;
             try { read(); }
             catch (const std::exception& e) { result.package.reset(); result.error = e.what(); }
             catch (...) { result.package.reset(); result.error = "package worker exception"; }
+            result.finish_us=now(); previous_finish=result.finish_us;
             completed.store(true, std::memory_order_release); done.post();
         }
     }
@@ -131,8 +137,9 @@ bool AsyncPackageLoader::prefetch(const std::string& level) {
     if (impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
         impl_->wait(); impl_->result = {}; impl_->local_names.reset();
     }
-    if (impl_->pending || !safe(level)) return false;
-    impl_->result = {}; impl_->level = level; impl_->pending = true; impl_->cancelled = false;
+    if (impl_->pending) { ++impl_->busy_declines; return false; }
+    if (!safe(level)) return false;
+    impl_->result = {}; impl_->result.request_us=now(); impl_->level = level; impl_->pending = true; impl_->cancelled = false;
     impl_->completed.store(false, std::memory_order_relaxed);
     impl_->published.store(true, std::memory_order_release); impl_->wake.post(); return true;
 }
@@ -142,7 +149,7 @@ AsyncPackageLoader::Result AsyncPackageLoader::take(const std::string& level) {
         impl_->wait(); impl_->result = {}; impl_->local_names.reset();
     }
     if (!impl_->pending && !prefetch(level)) { Result r; r.error = "unsafe package name"; return r; }
-    impl_->wait(); Result result = std::move(impl_->result); result.wait_us = now() - begin;
+    impl_->wait(); Result result = std::move(impl_->result); result.take_us=begin; result.overlap_us=begin > result.start_us ? std::min(begin,result.finish_us)-result.start_us : 0; result.busy_declines=impl_->busy_declines; impl_->busy_declines=0; result.wait_us = now() - begin;
     if (result.package) {
         const uint64_t relocation = now();
         result.package->relocate_names(*impl_->local_names);

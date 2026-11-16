@@ -10,7 +10,9 @@ public:
     struct Result {
         std::unique_ptr<Package> package;
         std::string error;
+        uint64_t request_us=0, start_us=0, finish_us=0, take_us=0, idle_us=0, overlap_us=0, busy_declines=0;
         uint64_t open_us = 0, tags_us = 0, wait_us = 0, relocate_us = 0;
+        uint64_t read_us=0, parse_us=0;
         uint64_t bytes = 0, reads = 0, resident = 0;
     };
     AsyncPackageLoader(std::string directory, std::string pack_id);

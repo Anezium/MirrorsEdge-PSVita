@@ -1,3 +1,4 @@
+#include "activation_timing.h"
 // Level streaming (streaming.h).
 #include "streaming.h"
 #include "actor_collision.h"
@@ -178,6 +179,7 @@ void StreamInstancer::copy_from(const Struct* src_cls, const Struct* dst_cls, ui
 
 void StreamInstancer::reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls,
                                   const uint8_t* src) {
+    ActivationCounter timer(activation_timing ? &activation_timing->defaults : nullptr);
     struct_destroy(cls, buf);
     if (src) {
         copy_from(src_cls, cls, buf, src);
@@ -647,6 +649,11 @@ std::unique_ptr<Package> Streaming::load_package(const std::string& name, std::s
     if (!package_worker_) return loader_(name, error);
     auto result = package_worker_->take(name);
     *error = result.error;
+    package_diagnostics_.push_back(format("package timeline f%d %s read_us=%llu parse_excluding_read_us=%llu idle_us=%llu overlap_us=%llu request_us=%llu start_us=%llu finish_us=%llu take_us=%llu",
+        frame_,name.c_str(),(unsigned long long)result.read_us,(unsigned long long)result.parse_us,
+        (unsigned long long)result.idle_us,(unsigned long long)result.overlap_us,
+        (unsigned long long)result.request_us,(unsigned long long)result.start_us,
+        (unsigned long long)result.finish_us,(unsigned long long)result.take_us));
     ++activation_work_;
     package_diagnostics_.push_back(format("async package %s open %.3f ms tags %.3f ms readiness_barrier %.3f ms names %.3f ms card %llu bytes %llu reads arena %llu B",
         name.c_str(), double(result.open_us)/1000., double(result.tags_us)/1000.,
@@ -1044,6 +1051,7 @@ void Streaming::apply_visibility(size_t index, bool visible) {
 }
 
 bool Streaming::preload_level(size_t index) {
+    ActivationScope phases;
     const StreamingState::Level l = state_.levels()[index];
     auto have = preloaded_.find(l.name);
     if (have != preloaded_.end()) return true;
@@ -1057,7 +1065,8 @@ bool Streaming::preload_level(size_t index) {
     }
     // Start immutable collision I/O before the owner opens/links the package.
     if(auto* forest=level_collision_world();forest && forest->async_loader)
-        forest->async_loader->prefetch(l.package);
+        forest->async_loader->prefetch(l.package, true);
+    const auto owner_io = io_counters();
     const uint64_t load_begin=wall_us();
     std::unique_ptr<Package> pkg = load_package(l.package, &err);
     const uint64_t load_end=wall_us();
@@ -1096,6 +1105,14 @@ bool Streaming::preload_level(size_t index) {
         if (package_worker_) package_diagnostics_.push_back(timing);
         note(timing);
     }
+    package_diagnostics_.push_back(format(
+        "activation phases f%d %s package_open_wait_us=%llu link_import_us=%llu instantiate_us=%llu defaults_copy_us=%llu postload_dispatch_us=0 collision_adopt_us=%llu collision_wait_us=%llu owner_body_read_us=%llu",
+        frame_, l.package.c_str(), (unsigned long long)(load_end-load_begin),
+        (unsigned long long)(link_end-load_end),
+        (unsigned long long)(instance_end-link_end-phases.value.defaults),
+        (unsigned long long)phases.value.defaults,
+        (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
+        (unsigned long long)io_delta(owner_io).read_us));
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
 
     Preload pre;
@@ -1116,6 +1133,7 @@ bool Streaming::preload_level(size_t index) {
 }
 
 bool Streaming::adopt_preloaded(size_t index) {
+    ActivationScope phases;
     const StreamingState::Level l = state_.levels()[index];
     auto it = preloaded_.find(l.name);
     if (it == preloaded_.end() || it->second.adopted) return false;
@@ -1123,8 +1141,13 @@ bool Streaming::adopt_preloaded(size_t index) {
     ++activation_work_;
     const auto adoption_begin = wall_us();
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
+    const auto actors_end = wall_us();
     stats_.actors_added += int(added);
     if (Kismet* k = kismet_instance()) k->add_level_package(l.package, pre.objects);
+    package_diagnostics_.push_back(format(
+        "activation commit f%d %s actor_adopt_us=%llu beginplay_us=%llu kismet_register_loaded_us=%llu",
+        frame_, l.package.c_str(), (unsigned long long)(actors_end-adoption_begin-phases.value.callbacks),
+        (unsigned long long)phases.value.callbacks, (unsigned long long)(wall_us()-actors_end)));
     if (package_worker_) package_diagnostics_.push_back(format("async activation commit %s actors/BeginPlay/Kismet %.3f ms", l.package.c_str(), double(wall_us()-adoption_begin)/1000.));
     objects_[l.name].level = pre.level;
     pre.adopted = true;
@@ -1149,6 +1172,7 @@ void Streaming::finish_load(size_t index) {
 }
 
 void Streaming::load_level(size_t index) {
+    ActivationScope phases;
     const StreamingState::Level l = state_.levels()[index];
     std::string err;
     if (!loader_) {
@@ -1158,7 +1182,8 @@ void Streaming::load_level(size_t index) {
     }
     // Start immutable collision I/O before the owner opens/links the package.
     if(auto* forest=level_collision_world();forest && forest->async_loader)
-        forest->async_loader->prefetch(l.package);
+        forest->async_loader->prefetch(l.package, true);
+    const auto owner_io = io_counters();
     const uint64_t load_begin=wall_us();
     std::unique_ptr<Package> pkg = load_package(l.package, &err);
     const uint64_t load_end=wall_us();
@@ -1199,6 +1224,14 @@ void Streaming::load_level(size_t index) {
     }
     // From here the collision build is the only later reader of this package's
     // bytes; keep the file open but drop the per-export prefixes.
+    package_diagnostics_.push_back(format(
+        "activation phases f%d %s package_open_wait_us=%llu link_import_us=%llu instantiate_us=%llu defaults_copy_us=%llu postload_dispatch_us=0 collision_adopt_us=%llu collision_wait_us=%llu owner_body_read_us=%llu",
+        frame_, l.package.c_str(), (unsigned long long)(load_end-load_begin),
+        (unsigned long long)(link_end-load_end),
+        (unsigned long long)(instance_end-link_end-phases.value.defaults),
+        (unsigned long long)phases.value.defaults,
+        (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
+        (unsigned long long)io_delta(owner_io).read_us));
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
 
     std::vector<Object*> actors;
@@ -1216,8 +1249,13 @@ void Streaming::load_level(size_t index) {
     }
     const auto adoption_begin = wall_us();
     const size_t added = world_.adopt_streamed_level(level, actors);
+    const auto actors_end = wall_us();
     stats_.actors_added += int(added);
     if (Kismet* k = kismet_instance()) k->add_level_package(l.package, objects);
+    package_diagnostics_.push_back(format(
+        "activation commit f%d %s actor_adopt_us=%llu beginplay_us=%llu kismet_register_loaded_us=%llu",
+        frame_, l.package.c_str(), (unsigned long long)(actors_end-adoption_begin-phases.value.callbacks),
+        (unsigned long long)phases.value.callbacks, (unsigned long long)(wall_us()-actors_end)));
     if (package_worker_) package_diagnostics_.push_back(format("async activation commit %s actors/BeginPlay/Kismet %.3f ms", l.package.c_str(), double(wall_us()-adoption_begin)/1000.));
     // The streamed package stays resident: the scenario builds the collision
     // world from the loaded levels after the starting volumes are primed, and
@@ -1297,7 +1335,7 @@ void Streaming::refresh_read_stats() {
 }
 
 std::vector<std::string> Streaming::activation_report() const {
-    std::vector<std::string> lines;
+    std::vector<std::string> lines = package_diagnostics_;
     if (package_worker_ && !activation_us_.empty()) {
         lines = package_diagnostics_;
         std::vector<uint64_t> sorted, active;

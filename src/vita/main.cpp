@@ -800,6 +800,7 @@ int main() {
         game_opt.scenario.collision_cache_verify = run.collision_verify;
         game_opt.scenario.level_collision = run.level_collision;
         game_opt.scenario.async_load = run.async_load;
+        game_opt.scenario.stream_probe = run.stream_probe;
         game_opt.scenario.stream_request = run.stream_request;
         game_opt.scenario.max_errors = 40;
         game_opt.scenario.stream_packages = true;
@@ -893,6 +894,7 @@ int main() {
     opt.collision_cache_verify = run.collision_verify;
     opt.level_collision = run.level_collision;
     opt.async_load = run.async_load;
+    opt.stream_probe = run.stream_probe;
     opt.stream_request = run.stream_request;
     opt.max_errors = 40;
     opt.stream_packages = true;

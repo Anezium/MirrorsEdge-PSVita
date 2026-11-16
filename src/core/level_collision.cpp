@@ -1,3 +1,4 @@
+#include "activation_timing.h"
 #include "level_collision.h"
 #include "cache_hash.h"
 #include "collision_cook.h"
@@ -298,11 +299,14 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
     if(async_loader) {
         auto ready=async_loader->take(name);
         if(!ready.geometry) {if(error)*error=ready.error;return false;}
+        if (activation_timing) activation_timing->collision_wait += ready.wait_us;
         const uint64_t binding=perf::now_us();
         if(!ready.geometry->bind_level_cooked(lk,ready.sources,error))return false;
         const uint64_t bound=perf::now_us();
         if(!adopt(name,std::move(ready.geometry))) {if(error)*error="async collision adopt failed";return false;}
         const uint64_t end=perf::now_us();
+        if (activation_timing) activation_timing->collision_adopt += end-binding;
+        message("collision timeline " + name + " request_us=" + std::to_string(ready.request_us) + " start_us=" + std::to_string(ready.start_us) + " finish_us=" + std::to_string(ready.finish_us) + " take_us=" + std::to_string(ready.take_us) + " idle_us=" + std::to_string(ready.idle_us) + " overlap_us=" + std::to_string(ready.overlap_us) + " busy_declines=" + std::to_string(ready.busy_declines));
         char line[512];
         std::snprintf(line,sizeof line,"collision level %s: cooked async worker %.3f ms readiness_barrier %.3f ms bind %.3f ms commit %.3f ms resident %llu read_alloc %.3f ms integrity %.3f ms validate %.3f ms",
             name.c_str(),double(ready.prepare_us)/1000.,double(ready.wait_us)/1000.,double(bound-binding)/1000.,double(end-bound)/1000.,(unsigned long long)stats_.bytes,double(ready.cost.read_allocate_us)/1000.,double(ready.cost.integrity_us)/1000.,double(ready.cost.validate_us)/1000.);

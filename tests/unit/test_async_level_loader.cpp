@@ -54,6 +54,9 @@ TEST(async_level_private_prepare_bind_and_repeated_shutdown) {
         if(i%3==0)continue; // destruction with pending read joins before free
         if(i%3==1)a.cancel("Level");
         auto r=a.take("Level");CHECK(r.error.empty());CHECK(r.geometry!=nullptr);
+    CHECK(r.request_us <= r.start_us); CHECK(r.start_us <= r.finish_us);
+    CHECK(r.overlap_us <= r.finish_us - r.start_us);
+    CHECK(r.take_us > 0);
         if(r.geometry){Linker lk;std::string err;CHECK(r.geometry->bind_level_cooked(lk,{},&err));CHECK(r.geometry->line_trace({0,0,10},{0,0,-10}).hit);}
         CHECK(!a.take("Missing").error.empty());
     }
