@@ -32,6 +32,9 @@ def verify(s):
 def evaluate(spec,text,row):
     if 'scene result ok' not in text:raise AssertionError('scene did not exit normally')
     n=spec.get('views'); hold=spec.get('hold'); warmup=spec.get('warmup')
+    expected_lod=(spec.get('expect') or {}).get('lod')
+    if expected_lod is not None:
+        if re.findall(r'render: lod ([01]) bias ',text)!=[str(expected_lod)]:raise AssertionError('LOD identity missing/mismatched')
     expected_hsr=(spec.get('expect') or {}).get('hsr_opaque')
     if expected_hsr is not None:
         if re.findall(r'render: hsr_opaque ([01])',text)!=[str(expected_hsr)]:raise AssertionError('HSR identity missing/mismatched')
@@ -82,6 +85,11 @@ def make(args,template,driver):
     scene=Path(args.scene).resolve()
     for path in [scene,scene.parent.parent/'control/Chapter1_L1.vsc']:
         stage(path,'data/amr/'+path.name,'scene.vsc')
+        if any(any(k=='lod' and v=='1' for k,v in a.get('keys',[])) for a in template['arms']):
+            sidecar=Path(str(path)+'.vsl')
+            raw=sidecar.read_bytes()
+            if raw[:8]!=b'VSL1\x01\x00\x00\x00' or raw[8:40].hex()!=digest(path):raise ValueError('LOD sidecar/source mismatch')
+            stage(sidecar,'data/amr/'+sidecar.name,'scene.lod')
         for name in parse_vsc(path)['textures']:
             candidates=[path.parent/'textures'/name,Path(args.assets_root)/'textures'/name]
             src=next((c for c in candidates if c.is_file()),None)

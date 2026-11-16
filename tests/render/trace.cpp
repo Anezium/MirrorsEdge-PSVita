@@ -16,14 +16,15 @@ using namespace amr;
 using namespace amr::vita;
 namespace {
 template<class T> T* token(int n) { return reinterpret_cast<T*>(uintptr_t(n)); }
-void check(bool b) { if (!b) { std::fprintf(stderr,"render command contract failed\n"); std::abort(); } }
+void check_at(bool b,int line) { if (!b) { std::fprintf(stderr,"render command contract failed at line %d\n",line); std::abort(); } }
+#define check(b) check_at((b),__LINE__)
 const SceGxmVertexProgram* vp;
 const SceGxmFragmentProgram* fp;
 float matrix[16];
 int draws, lit_draws, unlit_draws, post_draws, begins, ends;
 const SceGxmTexture* scene_texture;
 bool vertex_reserved, fragment_reserved;
-bool current_no_discard = false, trace_hsr = false;
+bool current_no_discard = false, trace_hsr = false, trace_lod = false;
 SceGxmDepthFunc depth_func;
 SceGxmDepthWriteMode depth_write;
 std::vector<int> material_classes;
@@ -104,7 +105,7 @@ int sceGxmSetUniformDataF(void* b,const SceGxmProgramParameter* p,unsigned,unsig
     }
     return 0;
 }
-int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,unsigned) { context_owned();
+int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat format,const void* index_data,unsigned count) { context_owned();
     if (fp==token<SceGxmFragmentProgram>(26)) {
         check(vertex_reserved && fragment_reserved);
         check(std::fabs(post_gamma - 1.f/3.2752f)<1.e-6f);
@@ -132,6 +133,8 @@ int sceGxmDraw(SceGxmContext*,SceGxmPrimitiveType,SceGxmIndexFormat,const void*,
     const bool lit=fp==token<SceGxmFragmentProgram>(21) || fp==token<SceGxmFragmentProgram>(23);
     check(vp==token<SceGxmVertexProgram>(lit?11:10));
     if (lit) {
+        if(trace_lod) { check(format==SCE_GXM_INDEX_FORMAT_U32 && count==3);const auto*p=static_cast<const uint32_t*>(index_data);check(p[0]==70000 && p[1]==70001 && p[2]==70002); }
+        else check(format==SCE_GXM_INDEX_FORMAT_U16);
         check(scale_stream_seen==nullptr);
         check(samplers[0]==(expected_phase==2 || expected_phase==4 ? white : diffuse));
         check(samplers[1]==(expected_phase==1 || expected_phase==2 ? white : lightmap));
@@ -504,6 +507,17 @@ int run_trace() {
     r.fragment_post_=nullptr;r.scene_target_=token<SceGxmRenderTarget>(3);
     draw(camera,"A");
     std::puts("PASS HSR draw_frame: scene/body/outfit/NPC opaque -> masked -> blended, own uniform handles, depth, font, plain/copy");
+    // Actual production LOD draw path: U32 preserves indices above 65535,
+    // all material classes still use the same programs/depth/sampler gates.
+    uint32_t lod_buffer[9]{};r.index_mem_.base=lod_buffer;r.index_base_=reinterpret_cast<uint16_t*>(lod_buffer);
+    r.lod_options_.enabled=true;r.lod_source_=r.scene_draws_;r.lod_source_centers_=r.draw_centroid_;
+    r.lods_.groups={0,1,2};r.lods_.levels={"test"};
+    for(unsigned i=0;i<3;++i){SceneLodCluster c;c.draw=i;c.group=i;c.bounds={{100,-1,-1},{102,1,1}};for(int l=0;l<3;++l){c.first[l]=unsigned(r.lods_.indices.size());c.count[l]=3;r.lods_.indices.insert(r.lods_.indices.end(),{70000,70001,70002});}r.lods_.clusters.push_back(c);}
+    Camera lod_camera;trace_lod=true;auto finish_before=finish_calls;draw(lod_camera,"A");
+    check(finish_calls>finish_before && r.stats_.scene_draws==3 && r.stats_.scene_triangles==3);
+    lod_camera.yaw=3.14159265f;draw(lod_camera,"A");check(r.stats_.scene_draws==0);
+    trace_lod=false;r.lod_options_.enabled=false;
+    std::puts("PASS actual LOD draw_frame: fenced U32 indices, opaque/masked/blended states, frustum removal");
     std::puts("PASS actual draw_frame: lit/static/blended, body/outfit, overlay, second-frame transitions and row-vector ortho");
     return 0;
 }

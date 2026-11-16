@@ -232,7 +232,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         log_line(log, "game: renderer init failed: %s", renderer.error());
         return 1;
     }
-    if (!render_owner.call([&] { return renderer.upload_scene(scene, options.texture_dir, log); })) {
+    if (!render_owner.call([&] { return renderer.configure_lod(options.lod,options.scene_path,scene) && renderer.upload_scene(scene, options.texture_dir, log); })) {
         log_line(log, "game: scene upload failed: %s", renderer.error());
         render_owner.call([&] { renderer.shutdown(); });
         return 1;

@@ -1348,7 +1348,7 @@ void Renderer::synchronize_scene(World& world, const StreamingState* streaming) 
 bool Renderer::upload_scene(const SceneData& input, const std::string& texture_dir,
                             LogFn log) {
     SceneData scene;
-    if (!batch_irradiance_scene(input, &scene, &error_, qualification_ && !global_batch_)) {
+    if (!batch_irradiance_scene(input, &scene, &error_, lod_options_.enabled || (qualification_ && !global_batch_))) {
         if (log) log(error_.c_str());
         return false;
     }
@@ -1361,12 +1361,13 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     scene_bindings_ = scene.bindings;
     scene_binding_states_.assign(scene.bindings.size(), SceneBindingState{});
     scene_draws_ = scene.draws;
+    if(lod_options_.enabled) lod_source_=scene.draws;
     scene_bounds_.clear();
     if(qualification_) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
     scene_materials_ = scene.materials;
     if (!create_pipelines(log)) return false;
     stats_.vertex_bytes = scene.vertices.size() * sizeof(SceneVertex);
-    stats_.index_bytes = scene.indices.size() * sizeof(uint16_t);
+    stats_.index_bytes = scene.indices.size() * (lod_options_.enabled?sizeof(uint32_t):sizeof(uint16_t));
     if (!alloc_block(&vertex_mem_, stats_.vertex_bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_RW_UNCACHE,
                      SCE_GXM_MEMORY_ATTRIB_READ, "amr_vertices", log))
         return false;
@@ -1377,8 +1378,10 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     vertex_base_ = vertex_mem_.base;
     index_base_ = static_cast<uint16_t*>(index_mem_.base);
     std::memcpy(vertex_base_, scene.vertices.data(), stats_.vertex_bytes);
-    std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
+    if(!lod_options_.enabled) std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
     if (!build_textures(scene, texture_dir, log)) return false;
+    if(lod_options_.enabled) lod_source_centers_=draw_centroid_;
+    if(log) { char line[192];std::snprintf(line,sizeof line,"render: lod %d bias %.3f clusters %u groups %u sidecar %u B",lod_options_.enabled,double(lod_options_.bias),unsigned(lods_.clusters.size()),unsigned(lods_.groups.size()),unsigned(lods_.file_bytes));log(line); }
     if (!build_ui(log)) return false;
     // Character lighting lives beside the irradiance atlas; a missing file is
     // not an error (the pack may be a pre-BS one), it only keeps them unlit.
@@ -2132,9 +2135,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
 
+    if(lod_options_.enabled && scene_lod_plan(lods_,lod_source_,camera,float(width_),float(width_)/height_,lod_options_.bias,
+        &lod_selection_,&scene_draws_,&lod_frame_indices_,&draw_centroid_,&lod_source_centers_)) {
+        // wait_previous_frame retired this single buffer before any rewrite.
+        if(!lod_frame_indices_.empty()) std::memcpy(index_base_,lod_frame_indices_.data(),lod_frame_indices_.size()*4);
+    }
     stats_.scene_draws = stats_.scene_triangles = 0;
     std::vector<unsigned char> keep(scene_draws_.size(),1);
-    if(qualification_) {
+    if(qualification_ && !lod_options_.enabled) {
         std::vector<std::pair<float,size_t>> ranked;
         for(size_t i=0;i<scene_draws_.size();++i) {
             if(spatial_cull_ && !scene_bounds_visible(scene_bounds_[i],wvp)){keep[i]=0;continue;}
@@ -2210,8 +2218,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
-        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                   index_base_ + draw.first_index, draw.index_count);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
+                   lod_options_.enabled ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
         ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
         ++draw_calls_;
     }
@@ -2288,8 +2296,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
         sceGxmSetVertexStream(context_, 0,
                               static_cast<uint8_t*>(vertex_base_) +
                                   size_t(draw.first_vertex) * kVertexStride);
-        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
-                   index_base_ + draw.first_index, draw.index_count);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, lod_options_.enabled ? SCE_GXM_INDEX_FORMAT_U32 : SCE_GXM_INDEX_FORMAT_U16,
+                   lod_options_.enabled ? static_cast<const void*>(static_cast<uint32_t*>(index_mem_.base)+draw.first_index) : static_cast<const void*>(index_base_ + draw.first_index), draw.index_count);
         ++stats_.scene_draws; stats_.scene_triangles += int(draw.index_count/3);
         ++draw_calls_;
     }

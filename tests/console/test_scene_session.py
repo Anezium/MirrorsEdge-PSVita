@@ -21,6 +21,11 @@ class SceneSessionTests(unittest.TestCase):
         with self.assertRaises(AssertionError):scene_session.evaluate(self.spec(),self.log().replace('samples 240','samples 300'),{})
     def test_reject_failed_exit(self):
         with self.assertRaises(AssertionError):scene_session.evaluate(self.spec(),self.log().replace('scene result ok','scene result failed'),{})
+    def test_lod_identity(self):
+        spec=Arm('lod','scene',dict(views=1,hold=300,warmup=60,expect=dict(lod=1)))
+        with self.assertRaises(AssertionError):scene_session.evaluate(spec,self.log(),{})
+        with self.assertRaises(AssertionError):scene_session.evaluate(spec,self.log()+'\nrender: lod 0 bias 0',{})
+        self.assertTrue(scene_session.evaluate(spec,self.log()+'\nrender: lod 1 bias 0',{})['normal_exit'])
     def hsr_spec(self):return Arm('hsr','scene',dict(views=1,hold=3,warmup=1,expect=dict(hsr_opaque=1)))
     def hsr_log(self):
         return self.log().replace('samples 240','samples 2').replace('samples 239','samples 1').replace('frame_end 300','frame_end 3')+'\n'+ '\n'.join([

@@ -35,7 +35,7 @@ for name in names:
 (build / 'render_methods.inc').write_text('\n'.join(parts))
 subprocess.run(['clang++', '-std=c++17', '-Isrc', '-I' + str(build), '-idirafter',
                 a.sdk + '/arm-vita-eabi/include', 'tests/render/trace.cpp',
-                'src/vita/camera.cpp', 'src/vita/npc_light.cpp',
+                'src/vita/camera.cpp', 'src/vita/npc_light.cpp', 'src/vita/scene_lod.cpp', 'src/core/cache_hash.cpp',
                 'src/vita/frame_pipeline.cpp', 'src/vita/skin_ring.cpp', 'src/core/detmath.cpp', '-pthread',
                 '-o', str(build / 'render_trace')], cwd=root, check=True)
 subprocess.run([str(build / 'render_trace')], cwd=root, check=True,

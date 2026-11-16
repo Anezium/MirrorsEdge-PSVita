@@ -1,0 +1,121 @@
+#include "vita/scene_lod.h"
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <map>
+#include <limits>
+namespace amr { namespace vita {
+namespace {
+uint32_t u32(const uint8_t* p){return uint32_t(p[0])|uint32_t(p[1])<<8|uint32_t(p[2])<<16|uint32_t(p[3])<<24;}
+float f32(const uint8_t* p){uint32_t u=u32(p);float f;std::memcpy(&f,&u,4);return f;}
+void put(std::vector<uint8_t>& b,uint32_t u){for(int k=0;k<4;++k)b.push_back(uint8_t(u>>(k*8)));}
+void pf(std::vector<uint8_t>& b,float f){uint32_t u;std::memcpy(&u,&f,4);put(b,u);}
+bool fail(std::string* e,const char* s){if(e)*e=s;return false;}
+}
+bool SceneLodOptions::set(const std::string& key,const std::string& value) {
+    if(key=="lod"){if(value!="0"&&value!="1")return false;enabled=value=="1";return true;}
+    if(key!="lod_bias")return false;
+    char* end=nullptr;float b=std::strtof(value.c_str(),&end);
+    if(end==value.c_str()||*end||!std::isfinite(b)||b< -8||b>8)return false;
+    bias=b;return true;
+}
+bool write_scene_lods(const std::string& path,const std::string& vsc,const SceneLods& s,std::string* error){
+    uint64_t bytes;Sha256Digest hash;if(!sha256_file(vsc,&bytes,&hash))return fail(error,"cannot hash source VSC");
+    std::vector<uint8_t> b={'V','S','L','1'};put(b,1);b.insert(b.end(),hash.begin(),hash.end());
+    put(b,uint32_t(s.levels.size()));put(b,uint32_t(s.groups.size()));put(b,uint32_t(s.clusters.size()));put(b,uint32_t(s.indices.size()));
+    for(auto& l:s.levels){put(b,uint32_t(l.size()));b.insert(b.end(),l.begin(),l.end());}
+    for(auto g:s.groups)put(b,g);
+    for(auto& c:s.clusters){put(b,c.draw);put(b,c.group);put(b,c.level);for(float f:c.bounds.lo)pf(b,f);for(float f:c.bounds.hi)pf(b,f);
+        for(int k=0;k<3;++k){put(b,c.first[k]);put(b,c.count[k]);pf(b,c.error[k]);}}
+    for(auto i:s.indices)put(b,i);
+    FILE* f=std::fopen(path.c_str(),"wb");if(!f)return fail(error,"cannot write LOD sidecar");
+    bool ok=std::fwrite(b.data(),1,b.size(),f)==b.size();ok=std::fclose(f)==0&&ok;return ok||fail(error,"short LOD write");
+}
+bool load_scene_lods(const std::string& path,const std::string& vsc,const SceneData& scene,SceneLods* out,std::string* error){
+    FILE* f=std::fopen(path.c_str(),"rb");if(!f)return fail(error,"lod 1 requires a VSL1 sidecar");
+    std::fseek(f,0,SEEK_END);long n=std::ftell(f);std::rewind(f);
+    if(n<56||n>512*1024*1024){std::fclose(f);return fail(error,"invalid sidecar size");}
+    std::vector<uint8_t>b(size_t(n),0);bool ok=std::fread(b.data(),1,b.size(),f)==b.size();std::fclose(f);
+    uint64_t bytes;Sha256Digest hash;
+    if(!ok||std::memcmp(b.data(),"VSL1",4)||u32(b.data()+4)!=1||!sha256_file(vsc,&bytes,&hash)||std::memcmp(b.data()+8,hash.data(),32))return fail(error,"sidecar version/source digest mismatch");
+    SceneLods s;s.file_bytes=b.size();size_t at=56;
+    uint32_t nl=u32(b.data()+40),ng=u32(b.data()+44),nc=u32(b.data()+48),ni=u32(b.data()+52);
+    if(nl>4096||ng>scene.indices.size()/3||nc>scene.indices.size()/3||ni>scene.indices.size()*3ull)return fail(error,"sidecar counts exceed source bounds");
+    for(uint32_t i=0;i<nl;++i){if(at+4>b.size())return fail(error,"truncated level");uint32_t len=u32(b.data()+at);at+=4;
+        if(!len||len>1024||at+len>b.size())return fail(error,"invalid level");s.levels.emplace_back(reinterpret_cast<char*>(b.data()+at),len);at+=len;}
+    if(uint64_t(at)+ng*4ull+nc*72ull+ni*4ull!=b.size())return fail(error,"sidecar tables truncated/trailing");
+    s.groups.reserve(ng);s.clusters.reserve(nc);s.indices.reserve(ni);
+    for(uint32_t i=0;i<ng;++i){uint32_t d=u32(b.data()+at);at+=4;if(d>=scene.draws.size())return fail(error,"group draw invalid");s.groups.push_back(d);}
+    std::vector<uint64_t> counts(scene.draws.size(),0);
+    for(uint32_t i=0;i<nc;++i){const uint8_t*p=b.data()+at;at+=72;SceneLodCluster c;c.draw=u32(p);c.group=u32(p+4);c.level=u32(p+8);
+        if(c.draw>=scene.draws.size()||c.group>=ng||c.level>=nl)return fail(error,"cluster reference invalid");
+        for(int k=0;k<3;++k){c.bounds.lo[k]=f32(p+12+k*4);c.bounds.hi[k]=f32(p+24+k*4);if(!std::isfinite(c.bounds.lo[k])||!std::isfinite(c.bounds.hi[k])||c.bounds.lo[k]>c.bounds.hi[k])return fail(error,"cluster bounds invalid");}
+        for(int k=0;k<3;++k){c.first[k]=u32(p+36+12*k);c.count[k]=u32(p+40+12*k);c.error[k]=f32(p+44+12*k);
+            if(c.count[k]%3||uint64_t(c.first[k])+c.count[k]>ni||!std::isfinite(c.error[k])||c.error[k]<0||c.count[k]>c.count[0])return fail(error,"cluster LOD range invalid");}
+        if(!c.count[0]||c.error[0]!=0||c.count[2]>c.count[1]||c.error[2]<c.error[1])return fail(error,"empty/nonexact LOD0");counts[c.draw]+=c.count[0];if(counts[c.draw]>scene.draws[c.draw].index_count)return fail(error,"duplicate LOD0 coverage");s.clusters.push_back(c);}
+    for(uint32_t i=0;i<ni;++i){uint32_t v=u32(b.data()+at);at+=4;if(v>=scene.vertices.size())return fail(error,"LOD index invalid");s.indices.push_back(v);}
+    // Independently prove exact source triangle order/multiset per draw, including duplicates.
+    for(size_t d=0;d<scene.draws.size();++d){const auto&dr=scene.draws[d];if(counts[d]!=dr.index_count)return fail(error,"LOD0 source coverage mismatch");
+        std::vector<std::array<uint32_t,3>> a,btris;
+        for(uint32_t j=0;j<dr.index_count;j+=3){std::array<uint32_t,3> t;for(int k=0;k<3;++k)t[k]=dr.first_vertex+scene.indices[dr.first_index+j+k];a.push_back(t);}
+        for(auto&c:s.clusters)if(c.draw==d){
+            const auto&rep=scene.draws[s.groups[c.group]];
+            auto tex=[&](int lm){return lm<0?-1:scene.lightmaps[size_t(lm)].texture_index;};
+            const auto* m=dr.material_index<0?nullptr:&scene.materials[size_t(dr.material_index)];
+            const auto* r=rep.material_index<0?nullptr:&scene.materials[size_t(rep.material_index)];
+            if((m?m->texture_index:-1)!=(r?r->texture_index:-1)||(m?m->flags:0)!=(r?r->flags:0)||dr.binding_index!=rep.binding_index||tex(dr.lightmap_index)!=tex(rep.lightmap_index))return fail(error,"unsafe far merge state");
+            for(int l=0;l<3;++l)for(uint32_t j=0;j<c.count[l];++j){uint32_t vi=s.indices[c.first[l]+j];if(vi<dr.first_vertex||vi>=uint64_t(dr.first_vertex)+dr.vertex_count)return fail(error,"LOD crosses vertex/chart ownership");
+                const auto&v=scene.vertices[vi];float p[]={v.x,v.y,v.z};for(int k=0;k<3;++k)if(!std::isfinite(p[k])||p[k]<c.bounds.lo[k]||p[k]>c.bounds.hi[k])return fail(error,"nonconservative cluster bounds");}
+            if(dr.binding_index>=0 || (m&&(m->flags&(kMaterialTranslucent|kMaterialAdditive|kMaterialModulate)))) {
+                if(s.groups[c.group]!=d)return fail(error,"bound/blended merge changed ownership");
+                for(int l=1;l<3;++l)if(c.count[l]!=c.count[0]||!std::equal(s.indices.begin()+c.first[0],s.indices.begin()+c.first[0]+c.count[0],s.indices.begin()+c.first[l]))return fail(error,"blended/bound LOD changed");
+            }
+            for(uint32_t j=0;j<c.count[0];j+=3)btris.push_back({s.indices[c.first[0]+j],s.indices[c.first[0]+j+1],s.indices[c.first[0]+j+2]});}
+        std::sort(a.begin(),a.end());std::sort(btris.begin(),btris.end());if(a!=btris)return fail(error,"LOD0 triangles changed");}
+    *out=std::move(s);return true;
+}
+namespace {
+int choose_projected(const SceneLodCluster& c,const Camera& cam,float focal2,float limit2,int previous) {
+    float distance2=0;
+    const float p[]={cam.x,cam.y,cam.z};
+    for(int k=0;k<3;++k){float d=std::max({c.bounds.lo[k]-p[k],p[k]-c.bounds.hi[k],0.f});distance2+=d*d;}
+    if(distance2<cam.znear*cam.znear)return 0;
+    int choice=0;
+    for(int l=1;l<3;++l){float threshold2=limit2;if(previous>=0)threshold2*=l>previous?.64f:1.44f;
+        if(c.error[l]*c.error[l]*focal2<=distance2*threshold2)choice=l;}
+    return choice;
+}
+}
+int scene_lod_choice(const SceneLodCluster& c,const Camera& cam,float width,float bias,int previous,float aspect){
+    float focal=width/(2*std::tan(cam.fov_y*.5f)*aspect),limit=std::exp2(bias);
+    return choose_projected(c,cam,focal*focal,limit*limit,previous);
+}
+bool scene_lod_plan(const SceneLods& s,const std::vector<SceneDraw>& source,const Camera& cam,float width,float aspect,float bias,
+                    std::vector<int>* selected,std::vector<SceneDraw>* draws,std::vector<uint32_t>* indices,std::vector<float>* centers,const std::vector<float>* source_centroids,bool force_rebuild){
+    float m[16];camera_view_projection(cam,aspect,m);
+    float planes[6][4];for(int k=0;k<3;++k)for(int side=0;side<2;++side)for(int j=0;j<4;++j)
+        planes[k*2+side][j]=m[j*4+3]+(side?-1.f:1.f)*m[j*4+k];
+    auto visible=[&](const SceneBounds& b){
+        for(const auto& p:planes){float d=p[3];for(int k=0;k<3;++k)d+=p[k]*(p[k]>=0?b.hi[k]:b.lo[k]);if(d<0)return false;}return true;
+    };
+    const float focal=width/(2*std::tan(cam.fov_y*.5f)*aspect),limit=std::exp2(bias);
+    bool changed=force_rebuild;
+    if(selected->size()!=s.clusters.size()){selected->assign(s.clusters.size(),-2);changed=true;}
+    for(size_t i=0;i<s.clusters.size();++i){const auto&c=s.clusters[i];const auto&d=source[c.draw];int prev=(*selected)[i];
+        int l=d.binding_index>=0?0:!visible(c.bounds)?-1:choose_projected(c,cam,focal*focal,limit*limit,prev);
+        if(l!=prev){changed=true;(*selected)[i]=l;}}
+    if(!changed)return false;
+    draws->clear();indices->clear();centers->clear();
+    // Linear grouping on selection changes; no group x cluster scan per frame.
+    std::vector<std::vector<size_t>> buckets(s.groups.size());
+    for(size_t i=0;i<s.clusters.size();++i)if((*selected)[i]>=0)buckets[s.clusters[i].group].push_back(i);
+    for(size_t g=0;g<s.groups.size();++g){if(buckets[g].empty())continue;
+        auto d=source[s.groups[g]];d.first_index=uint32_t(indices->size());d.first_vertex=0;d.index_count=0;float center[3]={};
+        for(size_t i:buckets[g]){const auto&c=s.clusters[i];int l=(*selected)[i];
+            indices->insert(indices->end(),s.indices.begin()+c.first[l],s.indices.begin()+c.first[l]+c.count[l]);
+            for(int k=0;k<3;++k)center[k]+=(c.bounds.lo[k]+c.bounds.hi[k])*.5f;}
+        d.index_count=uint32_t(indices->size())-d.first_index;if(!d.index_count)continue;
+        draws->push_back(d);for(int k=0;k<3;++k)centers->push_back(source_centroids?source_centroids->at(size_t(s.groups[g])*3+k):center[k]/float(buckets[g].size()));}
+    return true;
+}
+}}

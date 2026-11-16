@@ -4,6 +4,7 @@
 #pragma once
 
 #include <string>
+#include "vita/scene_lod.h"
 #include <vector>
 #include "vita/presentation_options.h"
 #include "vita/scene_qualification.h"
@@ -20,6 +21,7 @@ struct SceneAppOptions {
     bool spatial_cull = true;
     int draw_percent = 100;
     float render_scale = 1.f, display_gamma = 2.2f;
+    SceneLodOptions lod;
     bool hsr_opaque = true; // default since the DL console A/B (00:40, 2026-11-16); `hsr_opaque 0` opts out
     bool gpu_deferred = false;
     std::string grade_mode = "fragment";
