@@ -22,6 +22,7 @@
 // All triangle vertices are transformed to world space at build time; the
 // query code never touches packages.
 #include "collision.h"
+#include <stdexcept>
 
 #include "perf.h"
 
@@ -837,6 +838,9 @@ CollisionGeometry::CollisionGeometry() = default;
 CollisionGeometry::~CollisionGeometry() = default;
 
 void CollisionGeometry::clear() {
+    level_block_.reset();
+    level_vertices_ = nullptr; level_triangles_ = nullptr; level_order_ = nullptr;
+    level_nodes_ = nullptr; level_groups_ = nullptr;
     vertices_.clear();
     triangles_.clear();
     groups_.clear();
@@ -940,23 +944,24 @@ bool CollisionGeometry::group_enabled(const Group& g) const {
 }
 
 Vec3 CollisionGeometry::triangle_normal(const Triangle& t) const {
-    const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+    const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
     return normalize(cross(sub(b, a), sub(c, a)));
 }
 
 Vec3 CollisionGeometry::triangle_min(const Triangle& t) const {
-    const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+    const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
     return v3(min3(a.x, b.x, c.x), min3(a.y, b.y, c.y), min3(a.z, b.z, c.z));
 }
 
 Vec3 CollisionGeometry::triangle_max(const Triangle& t) const {
-    const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+    const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
     return v3(max3(a.x, b.x, c.x), max3(a.y, b.y, c.y), max3(a.z, b.z, c.z));
 }
 
 void CollisionGeometry::add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor,
                                      Object* component, CollisionSource source, bool blocks_ray,
                                      bool blocks_box) {
+    if(level_block_) throw std::logic_error("ALC1 geometry is immutable");
     const uint8_t blocks = uint8_t((blocks_ray ? 1 : 0) | (blocks_box ? 2 : 0));
     if (!blocks) return;
     const Vec3 ab = sub(b, a), ac = sub(c, a);
@@ -1005,6 +1010,7 @@ void CollisionGeometry::add_transformed(const Vec3& a, const Vec3& b, const Vec3
 }
 
 void CollisionGeometry::finalize() {
+    if(level_block_) throw std::logic_error("ALC1 geometry is immutable; drop its level instead");
     perf::Zone zone(perf::kCollisionFinalize);
     // No vertex insertion follows: release the dedup table before BVH scratch.
     std::vector<uint32_t>().swap(vertex_table_);
@@ -1069,7 +1075,7 @@ void CollisionGeometry::finalize() {
 }
 
 bool CollisionGeometry::contains(const Vec3& p, float margin) const {
-    if (triangles_.empty()) return false;
+    if (triangle_count() == 0) return false;
     return p.x >= bmin_.x - margin && p.x <= bmax_.x + margin &&
            p.y >= bmin_.y - margin && p.y <= bmax_.y + margin &&
            p.z >= bmin_.z - margin && p.z <= bmax_.z + margin;
@@ -1309,7 +1315,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
                                    const Vec3& extent, float max_time, float* best,
                                    CollisionHit* hit, const Object* only_component,
                                    float min_normal_z, bool cull_backfaces) const {
-    const BvhNode& node = nodes_[node_index];
+    const BvhNode& node = node_data()[node_index];
     float tnear = 0.0f;
     const Vec3 bmin = sub(node.bmin, extent);
     const Vec3 bmax = add(node.bmax, extent);
@@ -1323,8 +1329,8 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
         // plain ray miss does not compute it.
         const bool filter_normal = cull_backfaces || min_normal_z > -2.0f;
         for (uint32_t i = 0; i < node.count; ++i) {
-            const Triangle& t = triangles_[order_[node.start + i]];
-            const Group& g = groups_[t.group];
+            const Triangle& t = triangle_data()[order_data()[node.start + i]];
+            const Group& g = group_data()[t.group];
             if (only_component && g.component != only_component) continue;
             // World collision eligibility is separate from the extent flags.
             // TraceComponent calls its supplied primitive directly (target
@@ -1336,7 +1342,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             if (filter_normal || !ray) normal = triangle_normal(t);
             if (normal.z < min_normal_z) continue;
             if (cull_backfaces && dot(normal, dir) >= 0.0f) continue;
-            const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+            const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
             float tt = 0.0f;
             Vec3 nrm = normal;
             if (ray) {
@@ -1355,7 +1361,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             hit->actor = g.actor;
             hit->component = g.component;
             hit->source = CollisionSource(g.source);
-            hit->triangle = int32_t(order_[node.start + i]);
+            hit->triangle = int32_t(order_data()[node.start + i]);
             found = true;
         }
         return found;
@@ -1370,7 +1376,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
 
 bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, const Vec3& extent,
                                    CollisionHit* out) const {
-    const BvhNode& node = nodes_[node_index];
+    const BvhNode& node = node_data()[node_index];
     if (node.bmin.x - extent.x > center.x || node.bmax.x + extent.x < center.x ||
         node.bmin.y - extent.y > center.y || node.bmax.y + extent.y < center.y ||
         node.bmin.z - extent.z > center.z || node.bmax.z + extent.z < center.z)
@@ -1379,12 +1385,12 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
         const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
                          kEpsilon;
         for (uint32_t i = 0; i < node.count; ++i) {
-            const Triangle& t = triangles_[order_[node.start + i]];
-            const Group& g = groups_[t.group];
+            const Triangle& t = triangle_data()[order_data()[node.start + i]];
+            const Group& g = group_data()[t.group];
             if (!group_enabled(g)) continue;
             if (ray && !(g.blocks & 1)) continue;
             if (!ray && !(g.blocks & 2)) continue;
-            const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+            const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
             if (!triangle_box_overlap(a, b, c, center, extent)) continue;
             if (out) {
                 out->hit = true;
@@ -1394,7 +1400,7 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
                 out->actor = g.actor;
                 out->component = g.component;
                 out->source = CollisionSource(g.source);
-                out->triangle = int32_t(order_[node.start + i]);
+                out->triangle = int32_t(order_data()[node.start + i]);
             }
             return true;
         }
@@ -1409,7 +1415,7 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            float min_normal_z, bool cull_backfaces) const {
     perf::Zone zone(perf::kCollision);
     CollisionHit hit;
-    if (nodes_.empty() || triangles_.empty()) return hit;
+    if (stats_.bvh_nodes == 0 || triangle_count() == 0) return hit;
     const Vec3 delta = sub(end, start);
     const float max_time = 1.0f;
     float best = max_time;
@@ -1428,15 +1434,15 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
     perf::Zone zone(perf::kCollision);
     CollisionHit local;
     if (out) *out = CollisionHit{};
-    if (nodes_.empty() || triangles_.empty()) return false;
+    if (stats_.bvh_nodes == 0 || triangle_count() == 0) return false;
     const bool found = point_node(0, location, extent, out ? out : &local);
     return found;
 }
 
 bool CollisionGeometry::triangle_vertices(size_t index, Vec3 out[3]) const {
-    if (index >= triangles_.size()) return false;
-    const Triangle& t = triangles_[index];
-    for (int i = 0; i < 3; ++i) out[i] = vertices_[t.v[i]];
+    if (index >= triangle_count()) return false;
+    const Triangle& t = triangle_data()[index];
+    for (int i = 0; i < 3; ++i) out[i] = vertex_data()[t.v[i]];
     return true;
 }
 
@@ -1444,13 +1450,14 @@ bool CollisionGeometry::write_obj(const std::string& path) const {
     std::FILE* f = std::fopen(path.c_str(), "wb");
     if (!f) return false;
     std::fprintf(f, "# amr collision triangles, Unreal units, Z up\n");
-    for (const Triangle& t : triangles_) {
-        const Vec3 a = vertices_[t.v[0]], b = vertices_[t.v[1]], c = vertices_[t.v[2]];
+    for (size_t i=0;i<triangle_count();++i) {
+        const Triangle& t=triangle_data()[i];
+        const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
         std::fprintf(f, "v %.4f %.4f %.4f\n", double(a.x), double(a.y), double(a.z));
         std::fprintf(f, "v %.4f %.4f %.4f\n", double(b.x), double(b.y), double(b.z));
         std::fprintf(f, "v %.4f %.4f %.4f\n", double(c.x), double(c.y), double(c.z));
     }
-    for (size_t i = 0; i < triangles_.size(); ++i) {
+    for (size_t i = 0; i < triangle_count(); ++i) {
         const size_t base = i * 3 + 1;
         std::fprintf(f, "f %zu %zu %zu\n", base, base + 1, base + 2);
     }
@@ -1466,9 +1473,24 @@ bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_
     return build_geometry(lk, level_packages, error, true);
 }
 
+bool CollisionGeometry::build_level(Linker& lk,const std::string& level,std::string* error) {
+    return build_geometry(lk,{level},error,true,true);
+}
+
 bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string>& level_packages,
-                                       std::string* error, bool finish_bvh) {
+                                       std::string* error, bool finish_bvh, bool stable) {
     clear();
+    // Export order survives unlink/reload slot reuse; runtime object IDs do not.
+    std::vector<Object*> sorted;
+    if (stable) {
+        sorted=lk.objects();
+        std::sort(sorted.begin(),sorted.end(),[](const Object* a,const Object* b){
+            if(!a || !b)return !a && b;
+            if(a->package!=b->package) return (a->package?a->package->name():"") < (b->package?b->package->name():"");
+            return a->export_index < b->export_index;
+        });
+    }
+    const auto& objects=stable ? sorted : lk.objects();
     std::unordered_set<std::string> levels;
     for (const std::string& s : level_packages) levels.insert(s);
     if (levels.empty()) {
@@ -1477,14 +1499,14 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     }
 
     std::unordered_map<Object*, Object*> polys_of_model;
-    for (Object* o : lk.objects()) {
+    for (Object* o : objects) {
         if (!o || !o->outer || !class_named(o, "Polys")) continue;
         polys_of_model.emplace(o->outer, o);
     }
 
     // 1. BSP models (UModel whose outer is a ULevel).
     std::unordered_set<std::string> levels_with_bsp;
-    for (Object* o : lk.objects()) {
+    for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels) || !class_named(o, "Model")) continue;
         if (!o->outer || !class_named(o->outer, "Level")) continue;
         parse_bsp(lk, o, this, &stats_, &stats_.bad_exports);
@@ -1494,7 +1516,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         if (!levels_with_bsp.count(name)) notes_.push_back("level " + name + ": no BSP model");
 
     // 2. Blocking volumes and their brush UPolys.
-    for (Object* o : lk.objects()) {
+    for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels) || !class_named(o, "BlockingVolume")) continue;
         Object* brush_component = prop_object(o, "BrushComponent");
         Object* model = nullptr;
@@ -1508,7 +1530,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     }
 
     size_t streaming_volumes = 0;
-    for (Object* o : lk.objects())
+    for (Object* o : objects)
         if (o && is_in_levels(o, levels) && class_named(o, "LevelStreamingVolume")) ++streaming_volumes;
     if (streaming_volumes)
         notes_.push_back(std::to_string(streaming_volumes) +
@@ -1570,7 +1592,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         }
     };
 
-    for (Object* o : lk.objects()) {
+    for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels) || !class_named(o, "StaticMeshCollectionActor")) continue;
         ScriptArray* comps = prop_array(o, "StaticMeshComponents");
         if (!comps || !comps->data || comps->num <= 0) continue;
@@ -1600,7 +1622,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         }
     }
 
-    for (Object* o : lk.objects()) {
+    for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels) || !class_named(o, "StaticMeshComponent")) continue;
         if (collection_components.count(o)) continue;
         Object* mesh = prop_object(o, "StaticMesh");
@@ -1627,16 +1649,24 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
 // Canonical snapshot of placed inputs consumed by build(). It catches live
 // transform/reference/extent changes even with identical package/config bytes.
 void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_names,
-                            std::vector<uint8_t>* out) {
+                            std::vector<uint8_t>* out, bool stable) {
     std::unordered_set<std::string> levels(level_names.begin(), level_names.end());
     auto bytes = [&](const void* p, size_t n) {
         const auto* b = static_cast<const uint8_t*>(p); out->insert(out->end(), b, b+n);
     };
     auto u32 = [&](uint32_t n) { for(int i=0;i<4;++i) out->push_back(uint8_t(n>>(i*8))); };
     auto ref = [&](Object* o) {
-        u32(o ? o->id : 0); // package load order and every source hash are keyed
+        if (!stable) { u32(o ? o->id : 0); return; }
+        const std::string path = o ? o->path() : "";
+        u32(uint32_t(path.size())); bytes(path.data(), path.size());
     };
-    for (Object* o : lk.objects()) {
+    std::vector<Object*> sorted;
+    if(stable) {
+        for(Object* o:lk.objects())if(o && is_in_levels(o,levels))sorted.push_back(o);
+        std::sort(sorted.begin(),sorted.end(),[](const Object* a,const Object* b){return a->export_index<b->export_index;});
+    }
+    const auto& objects=stable ? sorted : lk.objects();
+    for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels)) continue;
         if (!class_named(o,"BlockingVolume") && !class_named(o,"StaticMeshComponent") &&
             !class_named(o,"StaticMeshCollectionActor")) continue;
@@ -1686,6 +1716,7 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
 
 
 void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& removed) {
+    if(level_block_) throw std::logic_error("ALC1 geometry is immutable; drop its level instead");
     std::vector<uint32_t> group_map(groups_.size(), UINT32_MAX);
     std::vector<Group> groups;
     for (size_t i = 0; i < groups_.size(); ++i) {
@@ -1720,6 +1751,7 @@ void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& remove
 }
 
 bool CollisionGeometry::append_level(Linker& lk, const std::string& level, std::string* error) {
+    if(level_block_) throw std::logic_error("ALC1 geometry is immutable; drop its level instead");
     {
         CollisionGeometry next;
         // The temporary level is merged immediately; its own BVH would be

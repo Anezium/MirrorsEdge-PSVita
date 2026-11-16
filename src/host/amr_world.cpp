@@ -88,6 +88,7 @@ public:
         h.valid = true;
         h.used = static_cast<unsigned long long>(s.size_in_use);
         h.arena = static_cast<unsigned long long>(s.size_allocated);
+        h.free = h.arena >= h.used ? h.arena-h.used : 0;
         if (h.used > peak_used) peak_used = h.used;
         return h;
 #else
@@ -97,8 +98,8 @@ public:
 
     void phase_done(const char* name, double ms, const HeapSample& h) override {
         if (!print_memory) return;
-        std::printf("phase %-13s %9.1f ms, heap used %llu B\n", name, ms,
-                    h.valid ? h.used : 0ull);
+        std::printf("phase %-13s %9.1f ms, heap used %llu B reserved %llu B slack %llu B\n", name, ms,
+                    h.valid ? h.used : 0ull, h.valid ? h.arena : 0ull, h.valid ? h.free : 0ull);
     }
 
     std::unique_ptr<Package> load_package(const std::string& path, bool stream,
@@ -272,6 +273,10 @@ int main(int argc, char** argv) {
             opt.collision_cache_file = argv[++i];
         else if (!std::strcmp(argv[i], "--cook-collision") && i + 1 < argc)
             opt.collision_cook_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--level-collision")) opt.level_collision=true;
+        else if (!std::strcmp(argv[i], "--level-collision-cache") && i+1<argc) {opt.level_collision=true;opt.level_collision_cache_dir=argv[++i];}
+        else if (!std::strcmp(argv[i], "--cook-level-collision") && i+1<argc) {opt.level_collision=true;opt.level_collision_cook_dir=argv[++i];}
+        else if (!std::strcmp(argv[i], "--stream-request") && i+1<argc) opt.stream_request=argv[++i];
         else if (!std::strcmp(argv[i], "--collision-cache-verify")) opt.collision_cache_verify = true;
         else if (!std::strcmp(argv[i], "--no-collision-cache")) opt.collision_cache_disabled = true;
         else if (!std::strcmp(argv[i], "--stream-view") && i + 1 < argc) {

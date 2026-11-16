@@ -44,4 +44,36 @@ class HeadlessTest(unittest.TestCase):
         profile = Arm('profile', 'headless', dict(a, exclusive_profile=1))
         with self.assertRaises(AssertionError): headless.evaluate(profile, text, {})
 
+
+class LevelCollisionHeadlessTest(unittest.TestCase):
+    def test_measurement_template_requires_cached_stream(self):
+        spec = json.loads((REPO/'tools/console/sessions/do-levelbvh-headless.json').read_text())
+        self.assertTrue(spec['level_collision'])
+        self.assertEqual(len(spec['arms']), 6)
+        for a in spec['arms']:
+            self.assertEqual(dict(a['keys'])['level_collision'], '1')
+            self.assertIn('level_collision 1\n', config_text(Arm(a['name'], a['kind'], a), ''))
+        stream = spec['arms'][-1]
+        self.assertEqual(dict(stream['keys'])['stream_request'], '0:Chapter1_W1_VoT_06b')
+
+    def test_fallback_and_missing_scripted_load_fail(self):
+        spec = json.loads((REPO/'tools/console/sessions/do-levelbvh-headless.json').read_text())['arms'][-1]
+        arm = Arm(spec['name'], spec['kind'], spec)
+        text = ('scenario result ok (exit 0)\nscript error groups 0\n'
+                'streaming 79 levels (0 initial), 13 loaded, 0 failed;\n'
+                '240 ticks of 0.0333 s: 2400.0 ms total, 10.000 ms per tick, 11445 steps per tick\n'
+                'tick ms min 1 median 2 p99 3 max 4\nmemory at end: heap used 123 B\nheap after arena 234 used 123 free 111\n'
+                'heap high_water_cpp_alloc_bytes 456\nper-level fallbacks 0\n'
+                'collision level X: cooked triangles 123\n'
+                'scripted stream request frame 0 level Chapter1_W1_VoT_06b\n'
+                'stream f1 Chapter1_W1_VoT_06b loaded 1 visible 1 actors 772\n')
+        headless.evaluate(arm, text, {})
+        for old, new in [('per-level fallbacks 0', 'per-level fallbacks 1'),
+                         ('scripted stream request frame 0', 'missing request'),
+                         ('stream f1 Chapter1_W1_VoT_06b loaded 1', 'missing load')]:
+            with self.assertRaises(AssertionError):
+                headless.evaluate(arm, text.replace(old, new), {})
+        with self.assertRaises(AssertionError):
+            headless.evaluate(arm, text+'COLLISION FALLBACK level X\n', {})
+
 if __name__ == '__main__': unittest.main()

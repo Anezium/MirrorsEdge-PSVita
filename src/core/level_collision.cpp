@@ -1,0 +1,341 @@
+#include "level_collision.h"
+#include "cache_hash.h"
+#include "collision_cook.h"
+#include "linker.h"
+#include "perf.h"
+#include "props.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <limits>
+#include <set>
+#include <sys/stat.h>
+
+namespace amr {
+namespace {
+constexpr uint32_t header_size = 160, format_version = 1;
+// Bump this semantic version when collision parsing/math/eligibility changes.
+// Unrelated VM/render changes must not invalidate level collision.
+constexpr const char* algorithm = "level-collision-1";
+uint32_t u32(const uint8_t* p) {
+    return uint32_t(p[0]) | uint32_t(p[1])<<8 | uint32_t(p[2])<<16 | uint32_t(p[3])<<24;
+}
+void put(std::vector<uint8_t>& b, uint32_t n) {
+    for (int i=0;i<4;++i) b.push_back(uint8_t(n>>(8*i)));
+}
+void word(std::vector<uint8_t>& b, size_t at, uint32_t n) {
+    for (int i=0;i<4;++i) b[at+i]=uint8_t(n>>(8*i));
+}
+void text(std::vector<uint8_t>& b, const std::string& s) {
+    put(b,uint32_t(s.size())); b.insert(b.end(),s.begin(),s.end());
+}
+void source(std::vector<uint8_t>& b,uint64_t n,const Sha256Digest& digest) {
+    put(b,uint32_t(n)); put(b,uint32_t(n>>32)); b.insert(b.end(),digest.begin(),digest.end());
+}
+std::string hex(const Sha256Digest& d) {
+    std::string s; for (uint8_t c:d) {s += "0123456789abcdef"[c>>4];s += "0123456789abcdef"[c&15];} return s;
+}
+uint64_t checksum(const uint8_t* b,size_t n) {
+    CacheHash h;h.update(b,128);h.update(b+136,n-136);return h.digest();
+}
+bool native_little() {uint32_t n=1;return *reinterpret_cast<uint8_t*>(&n)==1;}
+Property* prop(Object* o,const char* name) {return o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;}
+Object* ref(Object* o,const char* name) {
+    Property* p=prop(o,name);Object* v=nullptr;
+    if (o && o->props && p && (p->pk==PropKind::Object || p->pk==PropKind::Component))
+        std::memcpy(&v,o->props+p->offset,sizeof v);
+    return v;
+}
+void sweep_hit(const CollisionHit& h,SweepHit* out) { if(out && h.hit) *out=h; }
+#define COUNTERS(X) X(levels) X(bsp_models) X(bsp_triangles) X(brush_models) X(brush_triangles) \
+ X(mesh_instances) X(mesh_triangles) X(convex_hulls) X(convex_triangles) X(boxes) X(box_triangles) \
+ X(spheres) X(sphere_triangles) X(sphyls) X(missing_meshes) X(bad_exports)
+#define STORAGE(X) X(triangles) X(vertices) X(groups) X(bvh_nodes) X(bvh_leaves) X(bytes) \
+ X(vertex_bytes) X(triangle_bytes) X(order_bytes) X(bvh_bytes) X(group_bytes)
+}
+
+bool level_collision_identity(Linker& lk,const std::string& level,const std::string& coalesced,
+                              LevelCollisionIdentity* out,std::string* error,LevelCollisionCodeHashes* code_hashes) {
+    *out={};
+    auto fail=[&](const std::string& why) {if(error)*error=why;return false;};
+    if (level.empty() || level.find_first_of("/\\:")!=std::string::npos || level.find("..")!=std::string::npos)
+        return fail("unsafe level name");
+    std::set<std::string> sources{level};
+    std::set<std::string> code;
+    for (const Object* o:lk.objects())
+        if(o && o->package && o->kind!=ObjKind::Object && o->kind!=ObjKind::Package)
+            code.insert(o->package->name());
+    sources.insert(code.begin(),code.end());
+    // Only collision-consumed references, not unrelated resident sublevels.
+    std::vector<Object*> pending;std::unordered_set<Object*> visited;
+    for (Object* o:lk.objects()) if (o && o->package && o->package->name()==level) pending.push_back(o);
+    while (!pending.empty()) {
+        Object* o=pending.back();pending.pop_back();
+        if (!o || !visited.insert(o).second) continue;
+        if (o->package) sources.insert(o->package->name());
+        for (const char* name:{"StaticMesh","BodySetup","Brush","BrushComponent"})
+            if (Object* v=ref(o,name)) pending.push_back(v);
+        Property* p=prop(o,"StaticMeshComponents");
+        if (p && p->pk==PropKind::Array && o->props) {
+            const auto* a=reinterpret_cast<const ScriptArray*>(o->props+p->offset);
+            if (a->data && a->num>0) for(int i=0;i<a->num;++i) pending.push_back(reinterpret_cast<Object**>(a->data)[i]);
+        }
+    }
+    auto& key=out->key;text(key,algorithm);text(key,level);
+    uint64_t n=0;Sha256 empty;Sha256Digest hash=empty.digest();
+    if (!coalesced.empty() && !sha256_file(coalesced,&n,&hash)) return fail("cannot hash collision config");
+    source(key,n,hash);put(key,uint32_t(sources.size()));
+    for (const auto& name:sources) {
+        const Package* package=nullptr;
+        for (const auto& p:lk.packages()) if(p->name()==name) {package=p.get();break;}
+        if (!package) return fail("collision source absent: "+name);
+        const auto cached=code_hashes ? code_hashes->find(name) : LevelCollisionCodeHashes::iterator{};
+        if(code_hashes && code.count(name) && cached!=code_hashes->end()) {
+            n=cached->second.first;hash=cached->second.second;
+        } else {
+            if (package->source_path().empty() || !sha256_file(package->source_path(),&n,&hash))
+                return fail("cannot hash collision source: "+name);
+            // Code packages cannot unload or mutate during one scenario. Only
+            // their first use hashes bytes; reloadable level/mesh packages always hash.
+            if(code_hashes && code.count(name)) (*code_hashes)[name]={n,hash};
+        }
+        if (n!=package->file_size()) return fail("collision source changed: "+name);
+        text(key,name);source(key,n,hash);out->sources.push_back(name);
+    }
+    collision_cache_inputs(lk,{level},&key,true);
+    while(key.size()%8) key.push_back(0);
+    Sha256 sha;sha.update(key.data(),key.size());out->digest=hex(sha.digest());
+    if(error)error->clear();return true;
+}
+
+bool CollisionGeometry::save_level_cooked(const std::string& path,Linker& lk,
+        const std::vector<uint8_t>& key,const std::vector<std::string>& sources,std::string* error) const {
+    static_assert(sizeof(Vec3)==12 && sizeof(Triangle)==16 && sizeof(BvhNode)==32,"ALC1 ABI");
+    auto fail=[&](const char* why){if(error)*error=std::string("ALC1: ")+why;return false;};
+    if (!native_little() || key.empty() || key.size()%8 || level_block_) return fail("invalid cook input");
+    std::vector<uint8_t> b(header_size,0);std::memcpy(b.data(),"ALC1",4);
+    word(b,4,format_version);word(b,12,uint32_t(key.size()));word(b,16,uint32_t(vertices_.size()));
+    word(b,20,uint32_t(triangles_.size()));word(b,24,uint32_t(groups_.size()));word(b,28,uint32_t(nodes_.size()));
+    std::memcpy(b.data()+32,&bmin_,12);std::memcpy(b.data()+44,&bmax_,12);
+    size_t at=56;
+#define WRITE(n) word(b,at,uint32_t(stats_.n));at+=4;
+    COUNTERS(WRITE)
+#undef WRITE
+    b.insert(b.end(),key.begin(),key.end());
+    auto append=[&](const void* ptr,size_t size){if(size){const auto* p=static_cast<const uint8_t*>(ptr);b.insert(b.end(),p,p+size);}};
+    append(vertices_.data(),vertices_.size()*12);append(triangles_.data(),triangles_.size()*16);
+    append(order_.data(),order_.size()*4);append(nodes_.data(),nodes_.size()*32);
+    auto reference=[&](Object* o) {
+        if (!o) {put(b,UINT32_MAX);put(b,0);return true;}
+        if (!o->package || o->export_index<0 || lk.resolve(o->package,o->export_index+1)!=o) return false;
+        auto it=std::find(sources.begin(),sources.end(),o->package->name());
+        if(it==sources.end()) return false;
+        put(b,uint32_t(it-sources.begin()));put(b,uint32_t(o->export_index));return true;
+    };
+    for (const Group& g:groups_) {
+        if(!reference(g.actor) || !reference(g.component)) return fail("unrelocatable group");
+        put(b,uint32_t(g.source)|(uint32_t(g.blocks)<<8));
+    }
+    if(b.size()>INT32_MAX) return fail("file too large");
+    word(b,8,uint32_t(b.size()));uint64_t h=checksum(b.data(),b.size());std::memcpy(b.data()+128,&h,8);
+    auto* f=std::fopen(path.c_str(),"wb");if(!f)return fail("cannot create file");
+    bool ok=std::fwrite(b.data(),1,b.size(),f)==b.size();if(std::fclose(f))ok=false;
+    if(!ok)return fail("write failed");if(error)error->clear();return true;
+}
+
+bool CollisionGeometry::load_level_cooked(const std::string& path,Linker& lk,
+        const std::vector<uint8_t>& key,const std::vector<std::string>& sources,std::string* error) {
+    clear();
+    auto fail=[&](const char* why){clear();if(error)*error=std::string("ALC1: ")+why;return false;};
+    std::unique_ptr<std::FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
+    uint8_t h[header_size];
+    if(!f)return fail("file absent");
+    if(!native_little() || std::fread(h,1,header_size,f.get())!=header_size || std::memcmp(h,"ALC1",4) ||
+       u32(h+4)!=format_version) return fail("header/version");
+    const uint32_t total=u32(h+8),nk=u32(h+12),nv=u32(h+16),nt=u32(h+20),ng=u32(h+24),nn=u32(h+28);
+    const uint64_t expected=uint64_t(header_size)+nk+uint64_t(nv)*12+uint64_t(nt)*20+uint64_t(nn)*32+uint64_t(ng)*20;
+    if(nk!=key.size() || !nk || nk%8 || total!=expected || total>256*1024*1024 ||
+       (nt && (!nv || !ng || !nn)) || (!nt && (nv || ng || nn)))return fail("length/counts");
+    if(std::fseek(f.get(),0,SEEK_END) || std::ftell(f.get())!=long(total) ||
+       std::fseek(f.get(),header_size,SEEK_SET))return fail("file size");
+    // One allocation includes immutable disk arrays AND platform-sized fixed-up groups.
+    const size_t native=(size_t(total)+alignof(Group)-1)&~(alignof(Group)-1);
+    try {level_block_.reset(new uint8_t[native+size_t(ng)*sizeof(Group)]);} catch(const std::exception&){return fail("allocation failed");}
+    auto* b=level_block_.get();std::memcpy(b,h,header_size);
+    for(size_t at=header_size;at<total;) {
+        size_t count=std::min(size_t(total)-at,size_t(64*1024));
+        if(std::fread(b+at,1,count,f.get())!=count)return fail("truncated payload");at+=count;
+    }
+    uint64_t saved;std::memcpy(&saved,b+128,8);
+    if(checksum(b,total)!=saved)return fail("payload hash");
+    if(std::memcmp(b+header_size,key.data(),nk))return fail("source/config/placed-input identity");
+    size_t at=header_size+nk;
+    level_vertices_=reinterpret_cast<const Vec3*>(b+at);at+=size_t(nv)*12;
+    level_triangles_=reinterpret_cast<const Triangle*>(b+at);at+=size_t(nt)*16;
+    level_order_=reinterpret_cast<const uint32_t*>(b+at);at+=size_t(nt)*4;
+    level_nodes_=reinterpret_cast<const BvhNode*>(b+at);at+=size_t(nn)*32;
+    level_groups_=reinterpret_cast<Group*>(b+native);
+    for(size_t i=0;i<nv;++i) {const Vec3& v=level_vertices_[i];if(!std::isfinite(v.x)||!std::isfinite(v.y)||!std::isfinite(v.z))return fail("vertex nonfinite");}
+    for(size_t i=0;i<nt;++i) {
+        const Triangle& t=level_triangles_[i];
+        if(t.v[0]>=nv || t.v[1]>=nv || t.v[2]>=nv || t.group>=ng || level_order_[i]>=nt)return fail("triangle/order index");
+    }
+    bool valid=true;
+    auto resolve=[&](const uint8_t* p)->Object* {
+        uint32_t source=u32(p),ex=u32(p+4);if(source==UINT32_MAX && !ex)return nullptr;
+        if(source>=sources.size()){valid=false;return nullptr;}
+        for(const auto& package:lk.packages()) if(package->name()==sources[source]) {
+            if(ex>=package->exports().size()){valid=false;return nullptr;}
+            Object* o=lk.resolve(package.get(),int32_t(ex)+1);if(!o)valid=false;return o;
+        }
+        valid=false;return nullptr;
+    };
+    for(size_t i=0;i<ng;++i,at+=20) {
+        Group g;g.actor=resolve(b+at);g.component=resolve(b+at+8);uint32_t flags=u32(b+at+16);
+        if(!valid || flags>>16 || (flags&255)>uint8_t(CollisionSource::Synthetic) || ((flags>>8)&255)>3)return fail("group reference/flags");
+        g.source=uint8_t(flags);g.blocks=uint8_t(flags>>8);
+        g.actor_collision=prop(g.actor,"bCollideActors");g.component_collision=prop(g.component,"CollideActors");
+        new (level_groups_+i) Group(g);
+    }
+    // Fixed stack; median trees have logarithmic depth. No per-triangle scratch.
+    struct Frame{uint32_t index,end,begin,count;};Frame stack[64];size_t depth=0,leaves=0;
+    if(nn)stack[depth++]={0,nn,0,nt};
+    while(depth) {
+        Frame f0=stack[--depth];if(f0.index>=f0.end)return fail("BVH range");
+        const BvhNode& n=level_nodes_[f0.index];
+        const float* bounds=reinterpret_cast<const float*>(&n);
+        for(int k=0;k<6;++k)if(!std::isfinite(bounds[k]))return fail("BVH nonfinite");
+        if(n.bmin.x>n.bmax.x || n.bmin.y>n.bmax.y || n.bmin.z>n.bmax.z)return fail("BVH bounds");
+        if(n.count) {
+            if(n.count>6 || f0.index+1!=f0.end || n.start!=f0.begin || n.count!=f0.count)return fail("BVH leaf");++leaves;
+        } else {
+            if(n.start<=f0.index+1 || n.start>=f0.end || f0.count<=6 || depth+2>64)return fail("BVH child/depth");
+            uint32_t left=f0.count/2;
+            stack[depth++]={n.start,f0.end,f0.begin+left,f0.count-left};stack[depth++]={f0.index+1,n.start,f0.begin,left};
+        }
+    }
+    std::memcpy(&bmin_,b+32,12);std::memcpy(&bmax_,b+44,12);at=56;
+    const float* bounds=reinterpret_cast<const float*>(b+32);
+    for(int k=0;k<6;++k)if(!std::isfinite(bounds[k]))return fail("world bounds nonfinite");
+    if(bmin_.x>bmax_.x || bmin_.y>bmax_.y || bmin_.z>bmax_.z)return fail("world bounds inverted");
+    if(nn) {
+        const BvhNode& root=level_nodes_[0];
+        if(bmin_.x!=root.bmin.x || bmin_.y!=root.bmin.y || bmin_.z!=root.bmin.z ||
+           bmax_.x!=root.bmax.x || bmax_.y!=root.bmax.y || bmax_.z!=root.bmax.z)
+            return fail("world/root bounds mismatch");
+    }
+#define READ(n) stats_.n=u32(b+at);at+=4;
+    COUNTERS(READ)
+#undef READ
+    stats_.levels=1;stats_.vertices=nv;stats_.triangles=nt;stats_.groups=ng;stats_.bvh_nodes=nn;stats_.bvh_leaves=leaves;
+    stats_.vertex_bytes=size_t(nv)*12;stats_.triangle_bytes=size_t(nt)*16;stats_.order_bytes=size_t(nt)*4;
+    stats_.bvh_bytes=size_t(nn)*32;stats_.group_bytes=size_t(ng)*(20+sizeof(Group));stats_.bytes=native+size_t(ng)*sizeof(Group);
+    if(error)error->clear();return true;
+}
+
+bool CollisionGeometry::same_triangles(const CollisionGeometry& other,std::string* error) const {
+    if(stats_.vertices!=other.stats_.vertices || stats_.groups!=other.stats_.groups ||
+       (stats_.vertices && std::memcmp(vertex_data(),other.vertex_data(),stats_.vertices*12)) ||
+       std::memcmp(&bmin_,&other.bmin_,12) || std::memcmp(&bmax_,&other.bmax_,12)) {
+        if(error)*error="vertices/groups/bounds";return false;
+    }
+    if(triangle_count()!=other.triangle_count()){if(error)*error="triangle count";return false;}
+    for(size_t i=0;i<triangle_count();++i) {
+        Vec3 a[3],b[3];triangle_vertices(i,a);other.triangle_vertices(i,b);
+        if(std::memcmp(a,b,sizeof a)){if(error)*error="triangle corners";return false;}
+        const Group& ga=group_data()[triangle_data()[i].group];
+        const Group& gb=other.group_data()[other.triangle_data()[i].group];
+        if(ga.actor!=gb.actor || ga.component!=gb.component || ga.source!=gb.source || ga.blocks!=gb.blocks ||
+           ga.actor_collision!=gb.actor_collision || ga.component_collision!=gb.component_collision){if(error)*error="group bindings";return false;}
+    }
+    if(stats_.bvh_nodes!=other.stats_.bvh_nodes ||
+       (triangle_count() && std::memcmp(order_data(),other.order_data(),triangle_count()*4)) ||
+       (stats_.bvh_nodes && std::memcmp(node_data(),other.node_data(),stats_.bvh_nodes*32))){if(error)*error="BVH/order";return false;}
+    if(error)error->clear();return true;
+}
+
+bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* error) {
+    if(level(name)){if(error)error->clear();return true;}
+    const uint64_t start=perf::now_us();std::string why,path;LevelCollisionIdentity id;
+    const bool identity=level_collision_identity(lk,name,coalesced,&id,&why,&code_hashes_);
+    const uint64_t identity_end=perf::now_us();
+    auto geometry=std::make_unique<CollisionGeometry>();bool loaded=false;
+    if(identity && cook_dir.empty() && !cache_disabled && !cache_dir.empty()) {
+        path=cache_dir+"/"+name+"-"+id.digest+".alc";
+        loaded=geometry->load_level_cooked(path,lk,id.key,id.sources,&why);
+    }
+    if(!loaded) {
+        ++fallbacks_;
+        message("COLLISION FALLBACK level "+name+": "+(why.empty()?"cache disabled/absent":why)+"; offline per-level cache REQUIRED");
+        if(!geometry->build_level(lk,name,error))return false;
+    }
+    if(!cook_dir.empty()) {
+        if(!identity){if(error)*error=why;return false;}
+        path=cook_dir+"/"+name+"-"+id.digest+".alc";
+        CollisionGeometry check;
+        if(!geometry->save_level_cooked(path,lk,id.key,id.sources,error) ||
+           !check.load_level_cooked(path,lk,id.key,id.sources,error) ||
+           !geometry->same_triangles(check,error))return false;
+    }
+    const uint64_t prepared=perf::now_us();
+    if(!adopt(name,std::move(geometry))){if(error)*error="resident triangle index overflow";return false;}
+    const uint64_t end=perf::now_us();
+    char line[1024];
+    std::snprintf(line,sizeof line,"collision level %s: %s triangles %llu resident %llu identity %.3f ms prepare %.3f ms commit %.3f ms file %s",
+        name.c_str(),loaded?"cooked":"FALLBACK",(unsigned long long)levels_.back().geometry->triangle_count(),
+        (unsigned long long)stats_.bytes,double(identity_end-start)/1000.,double(prepared-identity_end)/1000.,double(end-prepared)/1000.,path.c_str());
+    message(line);
+    if(error)error->clear();return true;
+}
+void LevelCollisionWorld::message(const std::string& s) const {
+    if(log)log(s);else std::fprintf(stdout,"%s\n",s.c_str());
+}
+bool LevelCollisionWorld::adopt(const std::string& name,std::unique_ptr<CollisionGeometry> geometry) {
+    if(!geometry || level(name) || geometry->triangle_count()>size_t(INT32_MAX)-stats_.triangles)return false;
+    levels_.push_back({name,std::move(geometry)});update_stats();return true;
+}
+void LevelCollisionWorld::drop(const std::string& name) {
+    levels_.erase(std::remove_if(levels_.begin(),levels_.end(),[&](const Entry& e){return e.name==name;}),levels_.end());update_stats();
+}
+const CollisionGeometry* LevelCollisionWorld::level(const std::string& name) const {
+    for(const auto& e:levels_)if(e.name==name)return e.geometry.get();return nullptr;
+}
+void LevelCollisionWorld::update_stats() {
+    stats_={};for(const auto& e:levels_){const auto& s=e.geometry->stats();
+#define SUM(n) stats_.n+=s.n;
+    COUNTERS(SUM) STORAGE(SUM)
+#undef SUM
+    }stats_.levels=levels_.size();
+}
+CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& extent,
+                                        const Object* only,float min_z,bool cull) const {
+    CollisionHit best;size_t base=0;
+    for(const auto& e:levels_) {
+        CollisionHit hit=e.geometry->line_trace(a,b,extent,only,min_z,cull);
+        if(hit.hit && (!best.hit || hit.time<best.time)){best=hit;best.triangle+=int32_t(base);}
+        base+=e.geometry->triangle_count();
+    }return best;
+}
+bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out) const {
+    if(out)*out={};size_t base=0;
+    for(const auto& e:levels_) {
+        CollisionHit hit;
+        if(e.geometry->point_check(at,extent,&hit)){hit.triangle+=int32_t(base);if(out)*out=hit;return true;}
+        base+=e.geometry->triangle_count();
+    }return false;
+}
+bool LevelCollisionWorld::sweep_cylinder(const Vec3& a,const Vec3& b,float r,float h,SweepHit* out) {
+    r*=.70710678f;return line_trace(a,b,{r,r,h},out,nullptr,-2.f,true);
+}
+bool LevelCollisionWorld::line_trace(const Vec3& a,const Vec3& b,const Vec3& ext,SweepHit* out,
+                                     const Object* only,float z,bool cull) {
+    auto hit=trace(a,b,ext,only,z,cull);sweep_hit(hit,out);return hit.hit;
+}
+bool LevelCollisionWorld::contains(const Vec3& p,float margin) const {
+    for(const auto& e:levels_)if(e.geometry->contains(p,margin))return true;return false;
+}
+bool LevelCollisionWorld::triangle_vertices(size_t index,Vec3 out[3]) const {
+    for(const auto& e:levels_){size_t count=e.geometry->triangle_count();if(index<count)return e.geometry->triangle_vertices(index,out);index-=count;}return false;
+}
+} // namespace amr

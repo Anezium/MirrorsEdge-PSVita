@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -131,6 +132,18 @@ public:
     // Compares all array bytes and every relocated group/metadata field.
     bool byte_identical(const CollisionGeometry& other, std::string* error) const;
 
+    bool build_level(Linker& lk, const std::string& level, std::string* error);
+
+    // ALC1 v1: one immutable allocation, portable package-name relocation.
+    bool save_level_cooked(const std::string& path, Linker& lk,
+                           const std::vector<uint8_t>& key,
+                           const std::vector<std::string>& sources, std::string* error) const;
+    bool load_level_cooked(const std::string& path, Linker& lk,
+                           const std::vector<uint8_t>& key,
+                           const std::vector<std::string>& sources, std::string* error);
+    const void* resident_block() const { return level_block_.get(); }
+    bool same_triangles(const CollisionGeometry& other, std::string* error) const;
+
     const CollisionStats& stats() const { return stats_; }
     const std::vector<std::string>& notes() const { return notes_; }
 
@@ -179,7 +192,7 @@ public:
     bool write_obj(const std::string& path) const;
 
     // Total triangle count (finalize() is implied by build()).
-    size_t triangle_count() const { return triangles_.size(); }
+    size_t triangle_count() const { return level_block_ ? stats_.triangles : triangles_.size(); }
 
     // The three world-space corners of stored triangle `index`, for diagnostics
     // (the movement trace prints the face a stop came from).
@@ -220,7 +233,7 @@ private:
     };
 
     bool build_geometry(Linker& lk, const std::vector<std::string>& levels,
-                        std::string* error, bool finish_bvh);
+                        std::string* error, bool finish_bvh, bool stable = false);
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);
@@ -239,6 +252,18 @@ private:
                     bool cull_backfaces) const;
     bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out) const;
 
+    const Vec3* vertex_data() const { return level_block_ ? level_vertices_ : vertices_.data(); }
+    const Triangle* triangle_data() const { return level_block_ ? level_triangles_ : triangles_.data(); }
+    const uint32_t* order_data() const { return level_block_ ? level_order_ : order_.data(); }
+    const BvhNode* node_data() const { return level_block_ ? level_nodes_ : nodes_.data(); }
+    const Group* group_data() const { return level_block_ ? level_groups_ : groups_.data(); }
+    // Disk image plus aligned native group rows; never contains disk pointers.
+    std::unique_ptr<uint8_t[]> level_block_;
+    const Vec3* level_vertices_ = nullptr;
+    const Triangle* level_triangles_ = nullptr;
+    const uint32_t* level_order_ = nullptr;
+    const BvhNode* level_nodes_ = nullptr;
+    Group* level_groups_ = nullptr;
     std::vector<Vec3> vertices_;
     std::vector<Triangle> triangles_;
     std::vector<Group> groups_;

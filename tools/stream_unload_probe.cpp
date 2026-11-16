@@ -40,6 +40,8 @@ int main(int argc, char** argv) {
     std::vector<Vec3> points; std::vector<std::string> release; int hold=120;
     for(int i=2;i<argc;++i) {
         if (!std::strcmp(argv[i],"--level") && i+1<argc) opt.levels.push_back(argv[++i]);
+        else if (!std::strcmp(argv[i],"--level-collision-cache") && i+1<argc) {opt.level_collision=true;opt.level_collision_cache_dir=argv[++i];}
+        else if (!std::strcmp(argv[i],"--cook-level-collision") && i+1<argc) {opt.level_collision=true;opt.level_collision_cook_dir=argv[++i];}
         else if (!std::strcmp(argv[i],"--coalesced") && i+1<argc) opt.coalesced=argv[++i];
         else if (!std::strcmp(argv[i],"--release") && i+1<argc) release.push_back(argv[++i]);
         else if (!std::strcmp(argv[i],"--hold") && i+1<argc) hold=std::atoi(argv[++i]);

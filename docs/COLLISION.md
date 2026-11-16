@@ -526,3 +526,9 @@ the velocity it reports is still 50); reporting the moved vector instead keeps
 the speed up, removes the last stops that let the gate turn the pawn, and the
 replay then sits in that same nook for 10 s. Both want the gate's turn to be
 finite first.
+
+## Opt-in per-level qualification
+
+ALC1 resident level blocks, offline cooking, no-rebuild eviction, and the open
+legacy traversal-order parity gate are documented in [LEVEL_COLLISION.md](LEVEL_COLLISION.md).
+The production default remains ACC1/global until that query-parity gate passes.

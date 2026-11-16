@@ -208,6 +208,7 @@ bool collision_cache_key(Linker& lk, const std::vector<std::string>& levels,
 
 bool CollisionGeometry::save_cooked(const std::string& path, Linker& lk,
                                    const std::vector<uint8_t>& key, std::string* error) const {
+    if(level_block_) {if(error)*error="ALC1: use save_level_cooked for immutable levels";return false;}
     static_assert(sizeof(Vec3)==12 && sizeof(Triangle)==16 && sizeof(BvhNode)==32,"ACC1 ABI");
     auto fail=[&](const char* s) { if(error) *error=errtext(s); return false; };
     if (!little_endian() || key.empty() || key.size()%4) return fail("invalid platform/key");
@@ -496,6 +497,7 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
 }
 
 bool CollisionGeometry::byte_identical(const CollisionGeometry& o, std::string* error) const {
+    if(level_block_ || o.level_block_) {if(error)*error="ALC1: use same_triangles for immutable levels";return false;}
     auto fail=[&](const char* s) { if(error) *error=s; return false; };
     auto same=[](const auto& a,const auto& b) {
         return a.size()==b.size() && (a.empty() || !std::memcmp(a.data(),b.data(),a.size()*sizeof(a[0])));
