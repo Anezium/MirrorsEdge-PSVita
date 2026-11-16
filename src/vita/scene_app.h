@@ -25,7 +25,7 @@ struct SceneAppOptions {
     bool hsr_opaque = true; // default since the DL console A/B (00:40, 2026-11-16); `hsr_opaque 0` opts out
     bool gpu_deferred = false;
     std::string lightmap_format = "rgb9e5";
-    std::string post_impl = "math";
+    std::string post_impl = "lut"; // default since the DP console A/B (04:28, 2026-11-16); `post_impl math` opts out
     std::string grade_mode = "fragment";
     bool qualification = false;
     bool vsync = true;

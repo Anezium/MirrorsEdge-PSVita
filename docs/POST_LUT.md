@@ -43,3 +43,7 @@ arms with HSR1 and present_sync gpu, W1v0/v1 and L1 scene controls, plus the
 paced 900-tick L1 route with pipeline1. Both evaluators require the logged
 implementation identity. Generate with host-only `driver.py make-session`.
 Do not run prepare as part of this host task. Acceptance remains coordinator work.
+
+## Console A/B and default (2026-11-16 04:25, Vita, scene mode, hsr 1, present_sync gpu)
+Fragment completion medians, math → lut: W1 v0 38.41 → 36.44 ms; W1 v1 17.08 → 16.66 ms (vblank floor);
+L1 control 16.66 → 16.66 ms. Vertex unchanged. Host error max 1/255, p99 0. Default changed to `lut`.
