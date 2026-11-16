@@ -15,6 +15,9 @@ struct BundleImage {
     uint64_t bytes=0, reads=0, decode_us=0;
     std::string key;
 };
+// Workers enqueue diagnostics only; the owner drains them through ScenarioHost.
+void bundle_note(std::string line);
+std::vector<std::string> bundle_diagnostics();
 uint32_t bundle_word(const uint8_t* p);
 // Catalog and payload are deployment-bound; source SHA verification is offline.
 bool bundle_load(char kind, const std::string& name, uint64_t source_size,

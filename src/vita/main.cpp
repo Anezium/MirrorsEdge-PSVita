@@ -139,6 +139,31 @@ void log_line(const char* fmt, ...) {
     if (pipeline_log_lock_ready) sceKernelUnlockLwMutex(&pipeline_log_mutex, 1);
 }
 
+// GCC's emulated TLS silently becomes process-global without libpthread.
+// Check the actual native-thread path before creating any production workers.
+thread_local uint32_t loader_tls_token = 0;
+struct LoaderTlsProbe { bool isolated = false; };
+int loader_tls_entry(SceSize, void* arg) {
+    auto* probe = *static_cast<LoaderTlsProbe**>(arg);
+    probe->isolated = loader_tls_token == 0;
+    loader_tls_token = 0x504b474c;
+    return 0;
+}
+bool check_loader_tls() {
+    loader_tls_token = 0x4f574e52;
+    LoaderTlsProbe probe;
+    SceUID thread = sceKernelCreateThread("amr_tls_check", loader_tls_entry,
+        0x10000110, 64*1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr);
+    if (thread < 0) return false;
+    auto* pointer = &probe;
+    int rc = sceKernelStartThread(thread, sizeof pointer, &pointer);
+    if (rc >= 0) rc = sceKernelWaitThreadEnd(thread, nullptr, nullptr);
+    sceKernelDeleteThread(thread);
+    const bool ok = rc >= 0 && probe.isolated && loader_tls_token == 0x4f574e52;
+    log_line("loader TLS isolation %s", ok ? "PASS" : "FAIL");
+    return ok;
+}
+
 // sceKernelGetFreeMemorySize reports the kernel memblock counters, which is
 // what the heap reservation is carved from. Returns are kept in the log so a
 // failed call is visible instead of looking like zero free memory.
@@ -614,6 +639,7 @@ int main() {
     if (!g_log) return 1;
 
     log_line("amr vita world");
+    if (!check_loader_tls()) { std::fclose(g_log); g_log = nullptr; return 1; }
     log_line("build %s %s", __DATE__, __TIME__);
     log_line("heap newlib_request_bytes %u main_stack_bytes %u", _newlib_heap_size_user,
              sceUserMainThreadStackSize);

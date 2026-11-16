@@ -382,7 +382,7 @@ std::unique_ptr<Package> Package::load_file(const std::string& path, Mode mode,
     size_t dot = base.find('.');
     if (dot != std::string::npos) base = base.substr(0, dot);
     if (mode == Mode::kStream) return open_stream(base, path, err);
-    if(bundle_config().enabled)std::fprintf(stderr,"BUNDLE FALLBACK package %s: explicit whole mode; RAW PACKAGE PATH\n",base.c_str());
+    if(bundle_config().enabled)bundle_note("BUNDLE FALLBACK package "+base+": explicit whole mode; RAW PACKAGE PATH");
 
     auto f = PackageFile::open(path, err);
     if (!f) return nullptr;
@@ -429,7 +429,7 @@ std::unique_ptr<Package> Package::open_stream(const std::string& name, const std
     if (bundle_config().enabled) {
         std::string why;
         if (p->load_activation(&why)) return p;
-        std::fprintf(stderr,"BUNDLE FALLBACK package %s: %s; RAW PACKAGE PATH\n", name.c_str(),why.c_str());
+        bundle_note("BUNDLE FALLBACK package "+name+": "+why+"; RAW PACKAGE PATH");
         // Failed bundle parsing must not leave partially initialized maps/arenas.
         return open_stream_raw(name,path,err);
     }

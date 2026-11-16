@@ -238,6 +238,12 @@ void install_kismet_shim(Vm& vm, World& world) {
 }  // namespace
 
 void register_audio_natives(Vm& vm, World& world) {
+    // A second scenario can reuse addresses and object counts. None of these
+    // pointers or activation counts may survive the previous linker.
+    g_poll_ops.clear();
+    g_poll_object_count = 0;
+    g_activate_counts.clear();
+    g_play_sound_class.reset();
     register_audio_runtime(vm, world);
     struct Entry {
         const char* path;

@@ -79,7 +79,7 @@ struct AsyncPackageLoader::Impl {
         }
 #else
         if (const char* delay = std::getenv("AMR_ASYNC_DELAY_US"))
-            delay_us = unsigned(std::min(5000, std::max(0, std::atoi(delay))));
+            delay_us = unsigned(std::min(500000, std::max(0, std::atoi(delay))));
         thread = std::thread([this] { loop(); });
 #endif
     }
@@ -136,7 +136,11 @@ struct AsyncPackageLoader::Impl {
 AsyncPackageLoader::AsyncPackageLoader(std::string directory, std::string pack_id)
     : impl_(std::make_unique<Impl>(std::move(directory), std::move(pack_id))) {}
 AsyncPackageLoader::~AsyncPackageLoader() = default;
-bool AsyncPackageLoader::prefetch(const std::string& level) {
+bool AsyncPackageLoader::prefetch(const std::string& level, bool demand) {
+#ifndef __vita__
+    if (!demand) if (const char* enabled = std::getenv("AMR_ASYNC_PREFETCH"))
+        if (std::string(enabled) == "0") return false;
+#endif
     if (impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
         impl_->wait(); impl_->result = {}; impl_->local_names.reset();
     }
@@ -151,7 +155,7 @@ AsyncPackageLoader::Result AsyncPackageLoader::take(const std::string& level) {
     if (impl_->pending && (impl_->level != level || impl_->cancelled)) {
         impl_->wait(); impl_->result = {}; impl_->local_names.reset();
     }
-    if (!impl_->pending && !prefetch(level)) { Result r; r.error = "unsafe package name"; return r; }
+    if (!impl_->pending && !prefetch(level, true)) { Result r; r.error = "unsafe package name"; return r; }
     impl_->wait(); Result result = std::move(impl_->result); result.take_us=begin; result.overlap_us=begin > result.start_us ? std::min(begin,result.finish_us)-result.start_us : 0; result.busy_declines=impl_->busy_declines; impl_->busy_declines=0; result.wait_us = now() - begin;
     if (result.package) {
         const uint64_t relocation = now();

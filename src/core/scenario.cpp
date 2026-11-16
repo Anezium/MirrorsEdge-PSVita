@@ -445,9 +445,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const std::string data_root =
         data_slash == std::string::npos ? std::string(".") : opt.package_dir.substr(0, data_slash);
     package_body_pack_id(read_pack_stamp(data_root + "/pack-id"));
+    bundle_diagnostics(); // Discard diagnostics from an earlier scenario.
     bundle_config({opt.load_bundle,data_root+"/bundles",package_body_pack_id()});
     struct BundleReset { ~BundleReset(){bundle_config({});} } bundle_reset;
-    if(opt.load_bundle && !opt.async_load)return stop(host,st,1,"load_bundle requires async_load 1/2");
+    if (opt.load_bundle && (!opt.level_collision || !opt.level_collision_cook_dir.empty() || opt.collision_cache_disabled))
+        return stop(host,st,1,"load_bundle requires cooked per-level collision");
 
     // Load.
     // Startup read accounting is on for every phase up to the first tick: the
@@ -488,6 +490,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         lk.add_package(std::move(pkg));
     }
     host.phase_done("load", host.now_ms() - t_load, host.heap());
+    for (const auto& line : bundle_diagnostics()) host.log(line);
     log_io(host, "load", io_load);
     log_bodies(host, "load", bodies_load);
     host.log(body_blob_path_line());
@@ -677,6 +680,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const IoCounters io_adopt = io_counters();
     const bool adopted = world.adopt_levels(opt.levels, &adopt_err);
     host.phase_done("adopt", host.now_ms() - t_adopt, host.heap());
+    for (const auto& line : bundle_diagnostics()) host.log(line);
     log_io(host, "adopt", io_adopt);
     if (!adopted) return stop(host, st, 1, "adopt_levels: " + adopt_err);
     host.log(format("level actors %llu, WorldInfo %s",
@@ -698,7 +702,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
     Streaming* streaming = streaming_instance();
-    if (streaming && (opt.async_load == 2 || opt.load_bundle)) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
+    if (streaming && (opt.async_load == 2 || (opt.load_bundle && opt.async_load))) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
     CheckpointStart checkpoint;
     if (streaming) {
         streaming->set_event_sink([&host](const StreamingEvent& e) {
@@ -1142,6 +1146,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             }
         }
         world.tick(dt);
+        for (const auto& line : bundle_diagnostics()) host.log(line);
         if (opt.defaults_observer) opt.defaults_observer(lk, i);
         { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
         perf::exclusive_on = false;

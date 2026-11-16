@@ -1,7 +1,8 @@
 # Activation byte bundles (DY)
 
 `load_bundle 0|1` in run.cfg / host `--load-bundle` defaults off and requires
-`async_load 1` or `2`, cooked per-level collision, and an immutable staged pack.
+cooked per-level collision and an immutable staged pack. `async_load 0` reads
+package and collision bundles on the owner; `1`/`2` retain private workers.
 Mode 1 also starts the existing private package worker when bundles are enabled.
 It prepares the same package maps/body arena/tag headers as mode 2; owner name
 relocation, linking, typed property parsing, adoption and callbacks are unchanged.
@@ -75,3 +76,23 @@ and reject any bundle-enabled fixture fallback. `dy-bundle-headless.json` pairs
 raw/bundles and modes 1/2 for DU start/warm/overlap with existing phase timers.
 `dy-bundle-l1-headless.json` supplies the analogous L1 startup controls.
 Never prepare or dry-run as part of this host-only qualification.
+
+## EC: TLS and evidence
+
+The Vita executable must retain libpthread even though loaders use native
+sceKernel threads. GCC emulated TLS tests weak pthread symbols; without them
+it silently shares thread_local storage, including PrivateNames and loader
+configuration. The startup native-thread TLS probe fails closed before workers
+start. Tables remain private and names relocate on the owner after publication;
+there is no global package/name lock.
+
+Bundle/fallback diagnostics are queued under a short mutex and drained by the
+scenario owner into ScenarioHost::log (Vita amr.log). Worker stdout was invisible
+to the console driver. The driver continues requiring package AND collision
+payload evidence and rejecting fallbacks. I/O counters alone are insufficient.
+
+Host qualification accepts AMR_ASYNC_DELAY_US=0..500000 and
+AMR_ASYNC_PREFETCH=0 to disable speculative prefetch, retaining demand reads.
+Neither changes logical load/visibility/unload ticks; readiness waits hold the
+same owner update. This preserves the current schedule, not the full pending
+ARCH2 unification/property-image work.

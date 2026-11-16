@@ -138,6 +138,9 @@ if(AMR_VITA)
     SceAudio_stub ScePower_stub m)
   target_link_libraries(amr_vita amr_skin)
   target_link_libraries(amr_vita ScePerf_stub)
+  # Native sceKernel threads still need GCC's emulated TLS. Weak pthread
+  # references alone resolve to zero and silently share every thread_local.
+  target_link_libraries(amr_vita "-Wl,--whole-archive" pthread "-Wl,--no-whole-archive")
   # vita-elf-create appends its SCE data (module info, exports, relocations)
   # to the end of segment 0 and fails if it runs into segment 1. The default
   # script leaves only the gap to the next 64 KiB boundary, which can shrink

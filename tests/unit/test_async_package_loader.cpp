@@ -116,3 +116,20 @@ TEST(async_package_blob_and_corrupt_blob_file_fallback_match) {
      if(!r.package)return;CHECK(!r.package->has_body_blob());Reader b=r.package->export_reader(0);
      CHECK_EQ(b.loaded(),reference.size());CHECK(std::memcmp(b.data(),reference.data(),reference.size())==0);}
 }
+
+TEST(async_package_repeated_private_tables_survive_owner_unload_churn) {
+    Fixture f; f.write();
+    AsyncPackageLoader worker(f.dir, "");
+    auto* owner = &names();
+    for (int cycle=0; cycle<30; ++cycle) {
+        CHECK(worker.prefetch("Level"));
+        for (int i=0; i<100; ++i) names().make("EC_Churn_"+std::to_string(cycle*100+i));
+        if (cycle%2) worker.cancel("Level");
+        auto result=worker.take("Level");
+        CHECK(&names()==owner); CHECK(result.package!=nullptr);
+        if(result.package) {
+            CHECK(names().str(result.package->exports()[0].name)=="DT_Private_Object");
+            result.package->release_bytes();
+        }
+    }
+}
