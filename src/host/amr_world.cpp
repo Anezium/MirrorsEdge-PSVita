@@ -13,6 +13,7 @@
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
 //             [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
+//             [--vm-log-lines N]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -203,7 +204,8 @@ int main(int argc, char** argv) {
                      "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
-                     "[--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]\n",
+                     "[--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
+                     "[--vm-log-lines N]\n",
                      argv[0]);
         return 2;
     }
@@ -213,6 +215,8 @@ int main(int argc, char** argv) {
     opt.dt = 1.f / 30.f;
     opt.max_errors = 40;
     int every = 0;
+    size_t vm_log_lines = 60;
+    bool vm_log_distinct = false;
     bool kismet_trace = false;
     bool memory = false;
     bool profile = false;
@@ -261,6 +265,17 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--level") && i + 1 < argc) opt.levels.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) opt.max_errors = std::stoul(argv[++i]);
         else if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::atoi(argv[++i]);
+        // How many VM log lines the summary prints. Asking for the option also
+        // drops repeated text in the sample, so late notes still appear.
+        else if (!std::strcmp(argv[i], "--vm-log-lines") && i + 1 < argc) {
+            const long long lines = std::atoll(argv[++i]);
+            if (lines < 0) {
+                std::fprintf(stderr, "--vm-log-lines needs a count of 0 or more\n");
+                return 2;
+            }
+            vm_log_lines = static_cast<size_t>(lines);
+            vm_log_distinct = true;
+        }
         else if (!std::strcmp(argv[i], "--pad-script") && i + 1 < argc) pad_script = argv[++i];
         else if (!std::strcmp(argv[i], "--pad-trace")) pad_trace = true;
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
@@ -336,6 +351,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--no-audio")) no_audio = true;
     }
     opt.every = every;
+    opt.vm_log_lines = vm_log_lines;
+    opt.vm_log_distinct = vm_log_distinct;
     opt.kismet_trace = kismet_trace;
     opt.memory_report = memory;
     if (!input_text.empty()) {

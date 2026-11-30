@@ -12,6 +12,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1305,7 +1306,14 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     st->vm_log_lines = vm.log().size();
     host.log(format("vm log lines %llu", static_cast<unsigned long long>(vm.log().size())));
-    for (size_t i = 0; i < vm.log().size() && i < 60; ++i) host.log("  | " + vm.log()[i]);
+    std::unordered_set<std::string> shown;
+    size_t shown_lines = 0;
+    for (size_t i = 0; i < vm.log().size() && shown_lines < opt.vm_log_lines; ++i) {
+        const std::string& line = vm.log()[i];
+        if (opt.vm_log_distinct && !shown.insert(line).second) continue;
+        host.log("  | " + line);
+        ++shown_lines;
+    }
 
     st->steps_total = vm.stats().steps;
     st->vm_calls = vm.stats().calls;

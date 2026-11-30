@@ -457,7 +457,7 @@ def summarize(rows, runs_by_level, run_dir):
     lines.extend([
         "", parity,
         "Call counts come from the native census after filtering script bodies. Missing calls use grouped VM failures as a lower bound. Blank inventory fields indicate unavailable data.",
-        "The VM log prints at most 60 lines. Stub and partial labels use the notes that were printed. An exception through a timed native can leave an unmatched timing frame in `Vm::run_native`.",
+        "These runs pass `--vm-log-lines`, which prints every distinct VM log line once (60 without the option). Stub and partial labels use the notes that were printed. An exception through a timed native can leave an unmatched timing frame in `Vm::run_native`.",
         "", "## W1 top 30 by exclusive time", "",
         "| Native | Calls | µs |", "|---|---:|---:|",
     ])
@@ -494,15 +494,23 @@ def summarize(rows, runs_by_level, run_dir):
         detail = f" — {', '.join(groups)}" if groups else ""
         noun = "group" if run.error_groups == 1 else "groups"
         lines.append(f"- `{run.name}.log` reported {run.error_groups} {noun}{detail}.")
+    commands = (run_dir / "commands.log").read_text(encoding="utf-8").splitlines()
+    # The runs may have been built in build-host or build/host; report that one.
+    build_dir = "build-host"
+    for line in commands:
+        fields = line.split()
+        if len(fields) > 4 and fields[0] == "+" and fields[4].endswith("/amr_world"):
+            build_dir = fields[4].rsplit("/", 1)[0]
+            break
     lines.extend([
         "", "## Commands from the worktree root", "",
         "```bash",
-        "{ cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release && "
-        "nice -n 10 cmake --build build-host --target amr_world --parallel 3; } > ../runs/build-host.log 2>&1",
+        f"{{ cmake -S . -B {build_dir} -G Ninja -DCMAKE_BUILD_TYPE=Release && "
+        f"nice -n 10 cmake --build {build_dir} --target amr_world --parallel 3; }} "
+        f"> ../runs/{build_dir.replace('/', '-')}.log 2>&1",
     ])
-    commands = (run_dir / "commands.log").read_text(encoding="utf-8").splitlines()
     for line in commands:
-        if line.startswith("+ nice -n 10 build-host/amr_world "):
+        if line.startswith(f"+ nice -n 10 {build_dir}/amr_world "):
             name = Path(line.split()[-1]).stem
             lines.append(f"{line[2:]} > ../runs/{name}.log 2>&1")
         elif line.startswith(("+ wc -l ", "+ cmp ", "+ shasum -a 256 ")):
