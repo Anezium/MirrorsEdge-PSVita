@@ -8,29 +8,6 @@
 #include <type_traits>
 
 namespace amr {
-namespace alc3 {
-Box Instance::project(const Box& box) const {
-    if (identity()) return box;
-    // Endpoint form of center +/- |A| * half extent. Select the minimizing
-    // and maximizing corner per world axis and evaluate in the same float
-    // operation order as world(). The selected endpoints bound even rounded
-    // leaf coordinates by monotonicity, including cancellation at large offsets.
-    const Vec3 lo{box.lo.x * scale.x, box.lo.y * scale.y, box.lo.z * scale.z};
-    const Vec3 hi{box.hi.x * scale.x, box.hi.y * scale.y, box.hi.z * scale.z};
-    const Vec3 a{std::min(lo.x, hi.x), std::min(lo.y, hi.y), std::min(lo.z, hi.z)};
-    const Vec3 b{std::max(lo.x, hi.x), std::max(lo.y, hi.y), std::max(lo.z, hi.z)};
-    float low[3], high[3];
-    for (int i = 0; i < 3; ++i) {
-        const float x = matrix[i], y = matrix[i + 3], z = matrix[i + 6];
-        low[i] = (x < 0 ? b.x : a.x) * x + (y < 0 ? b.y : a.y) * y +
-                 (z < 0 ? b.z : a.z) * z + matrix[i + 9];
-        high[i] = (x < 0 ? a.x : b.x) * x + (y < 0 ? a.y : b.y) * y +
-                  (z < 0 ? a.z : b.z) * z + matrix[i + 9];
-    }
-    return {{low[0], low[1], low[2]}, {high[0], high[1], high[2]}};
-}
-} // namespace alc3
-
 namespace {
 using namespace alc3;
 
@@ -341,7 +318,7 @@ bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk
     put(image, 16, uint32_t(positions.size()));
     put(image, 28, uint32_t(nodes.size() + tlas.size()));
     const uint64_t hash = corners_hash.digest();
-    std::memcpy(image.data() + 120, &hash, sizeof hash);
+    std::memcpy(image.data() + kCornerHashOffset, &hash, sizeof hash);
     put(image, 136, uint32_t(meshes.size()));
     put(image, 140, uint32_t(triangles.size()));
     put(image, 144, uint32_t(nodes.size()));
@@ -411,8 +388,6 @@ bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
                     if (!encloses(leaf.box, {vertices[index], vertices[index]})) return false;
             return true;
         })) return fail("mesh BVH");
-        const auto digest = mesh_hash(mesh, vertices, triangles, nodes);
-        if (std::memcmp(mesh.hash, digest.data(), sizeof mesh.hash)) return fail("mesh content hash");
         v += mesh.vertices;
         t += mesh.triangles;
         n += mesh.nodes;
@@ -457,6 +432,49 @@ bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
     }
     stats_.bvh_leaves = leaves;
     instanced_ = std::make_unique<View>(view);
+    return true;
+}
+bool CollisionGeometry::instanced_corner_hash(uint64_t& stored, uint64_t& computed,
+                                               bool& contains_corners, std::string* error) const {
+    using namespace alc3;
+    if (!instanced_) {
+        if (error) *error = "ALC3: no prepared image";
+        return false;
+    }
+    std::memcpy(&stored, level_block_.get() + kCornerHashOffset, sizeof stored);
+    CacheHash hash;
+    contains_corners = true;
+    const auto& view = *instanced_;
+    // Instances are in first-ID order. Invert the mesh's BVH permutation
+    // using one mesh's worth of scratch, reused for all instances.
+    try {
+        std::vector<uint16_t> by_ordinal;
+        uint32_t previous_mesh = UINT32_MAX;
+        for (uint32_t j = 0; j < view.instance_count; ++j) {
+            const auto& in = view.instances[j];
+            const auto& mesh = view.meshes[in.mesh()];
+            const auto* triangles = view.triangles + mesh.triangle;
+            const auto* vertices = view.vertices + mesh.vertex;
+            if (in.mesh() != previous_mesh) {
+                by_ordinal.resize(mesh.triangles);
+                for (uint32_t i = 0; i < mesh.triangles; ++i)
+                    by_ordinal[triangles[i].ordinal] = uint16_t(i);
+                previous_mesh = in.mesh();
+            }
+            for (uint16_t index : by_ordinal) {
+                Vec3 corners[3];
+                for (int c = 0; c < 3; ++c) {
+                    corners[c] = in.world(vertices[triangles[index].vertex[c]]);
+                    contains_corners &= encloses(in.box, {corners[c], corners[c]});
+                }
+                hash.update(corners, sizeof corners);
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        if (error) *error = "ALC3: corner verification allocation failed";
+        return false;
+    }
+    computed = hash.digest();
     return true;
 }
 } // namespace amr

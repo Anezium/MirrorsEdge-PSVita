@@ -44,7 +44,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
 // The short run file the Vita app reads from ux0:data/amr/run.cfg:
 //
 //     # comments and blank lines are ignored
-//     collision_verify 0 (optional: full source SHA256 check, off by default)
+//     collision_verify 0 (optional: ACC1 source SHA-256 or ALC3 world corners, off by default)
 //     ticks 900
 //     input forward:30-150
 //     every 30        (optional: print the pawn every N frames)

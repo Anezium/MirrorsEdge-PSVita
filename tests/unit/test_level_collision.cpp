@@ -182,6 +182,11 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     CHECK(packed.is_instanced());
     CHECK_EQ(packed.stats().vertices, 6u);  // world residual + one shared mesh
     CHECK(flat.same_triangles(packed, &error));
+    uint64_t stored, computed;
+    bool contained;
+    CHECK(packed.instanced_corner_hash(stored, computed, contained, &error));
+    CHECK_EQ(stored, computed);
+    CHECK(contained);
     auto compare = [](const CollisionHit& a, const CollisionHit& b) {
         CHECK_EQ(a.hit, b.hit);
         CHECK_EQ(a.triangle, b.triangle);
@@ -248,4 +253,37 @@ TEST(alc3_bakes_degenerate_placements_and_rejects_bad_rank_or_node) {
     file.write(damaged);
     CHECK(!loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
     CHECK(error == "ALC3: mesh BVH");
+}
+
+TEST(alc3_roundtrip_rejects_shrunk_instance_box) {
+    CollisionGeometry flat, packed;
+    Linker linker;
+    File file;
+    std::string error;
+    flat.add_box({0,0,0}, {2,2,2});
+    flat.finalize();
+    CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error));
+
+    auto image = file.read();
+    const auto word = [&](size_t offset) {
+        uint32_t value;
+        std::memcpy(&value, image.data() + offset, sizeof value);
+        return value;
+    };
+    const size_t instance = alc3::kHeader + key.size() + word(136) * sizeof(alc3::Mesh) +
+        word(16) * sizeof(Vec3) + word(144) * sizeof(alc3::Node);
+    const float shrunk_hi_y = 0.f;
+    const size_t hi_y = offsetof(alc3::Instance, box) + offsetof(alc3::Box, hi) + offsetof(Vec3, y);
+    std::memcpy(image.data() + instance + hi_y, &shrunk_hi_y, sizeof shrunk_hi_y);
+    rehash(image);
+    file.write(image);
+
+    CHECK(packed.load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(!flat.same_triangles(packed, &error));
+    CHECK(error == "ALC3: instance box does not contain triangle corner");
+    uint64_t stored, computed;
+    bool contained;
+    CHECK(packed.instanced_corner_hash(stored, computed, contained, &error));
+    CHECK_EQ(stored, computed);
+    CHECK(!contained);
 }

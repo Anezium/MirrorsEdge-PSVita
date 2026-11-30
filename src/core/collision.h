@@ -148,6 +148,8 @@ public:
                               const std::vector<std::string>& sources, std::string* error,
                               const alc3::Cook* cook = nullptr) const;
     bool is_instanced() const { return bool(instanced_); }
+    bool instanced_corner_hash(uint64_t& stored, uint64_t& computed,
+                               bool& contains_corners, std::string* error) const;
 
     // ALC1 v1: one immutable allocation, portable package-name relocation.
     bool save_level_cooked(const std::string& path, Linker& lk,

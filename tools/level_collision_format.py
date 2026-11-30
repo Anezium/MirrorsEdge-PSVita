@@ -85,3 +85,16 @@ def parse_level_cache(path, package_dir=None, coalesced=None):
         result.update(meshes=nm, stored_triangles=ns, instances=ni, baked_placements=baked,
                       corner_hash=f'{struct.unpack_from("<Q", data, 120)[0]:016x}')
     return result
+
+
+def parse_level_caches(directory, packages, coalesced, expected_format=None):
+    """Validate a directory before using it as a single runtime cache."""
+    rows = []
+    for path in sorted(Path(directory).glob('*.alc')):
+        info = parse_level_cache(path, packages, coalesced)
+        if expected_format is None:
+            expected_format = info['format']
+        if info['format'] != expected_format:
+            raise ValueError(f"{path}: expected {expected_format}, found {info['format']}")
+        rows.append((path, info))
+    return rows
