@@ -193,3 +193,26 @@ objects, which is stronger evidence for the start question than a sampled pose w
   numbers remain valid.
 - `run4` did not leave the boot screen (key timing), and `run5`'s first W snapshot pair was taken
   before the key registered; they are included only for the screenshots cited.
+
+## 8. W1 combat-tutorial checkpoint start (named test start)
+
+`--start w1_combat_checkpoint` is a host and Vita test start for the first W1 fight. It is never
+the default. It is a real game checkpoint location, read from the cooked data, not a hand-placed
+point:
+
+- `Chapter1_W1_P` `Main_Sequence.Checkpoints.SeqAct_Checkpoint_3` (export 484) has a
+  "Teleport Target" variable link to `SeqVar_Object_5` (688), whose `ObjValue` is
+  `PathNode_13` (373) at (-150246.88, -88005.94, -131047.58), yaw 0.
+- The start places Alice on that node before frame 0 with zero velocity and runs the common
+  floor snap (it finds no floor: the ground there is VoT_05's Terrain, which has no collision in
+  this runtime).
+- Streaming comes from the LevelStreamingVolumes at the node plus the pawn eye height:
+  `VoT_World`, `VoT_05` and `VoT_05_S` (`LevelStreamingVolume_34`, 5 convex elements) and
+  `VoT_05_NPC` (`LevelStreamingVolume_20`). Kismet starts as on any map start; the persistent
+  `Trigger_1` (794) overlaps the node, so its Touch event 601 fires on frame 0.
+- On the Save path the checkpoint does not teleport the player; the Teleport Target link only
+  feeds `TeleportTargetPlayer` (SPEC-W1-spawn-lifecycle.md). The start uses it as the location.
+
+Run: `amr_world <W1 packages> --coalesced Coalesced_INT.bin --level Chapter1_W1_P
+--start w1_combat_checkpoint --kismet-trace --every 15`. The package set needs the `VoT_05*`
+and `Cin_121b` packages (the 21-package W1 start pack does not have them).

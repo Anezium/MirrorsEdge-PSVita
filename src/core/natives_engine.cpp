@@ -879,6 +879,34 @@ void n_SetTranslation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "component transforms are not simulated; Translation is written");
 }
 
+// UPrimitiveComponent::SetScale3D: writes Scale3D when it changes and marks the
+// transform dirty; there is no render or physics body to update.
+void n_SetScale3D(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 scale{};
+    vm.get_struct(f, &scale, sizeof scale);
+    vm.finish(f);
+    if (self && self->props) {
+        if (Property* p = class_prop(self, "Scale3D"))
+            if (p->pk == PropKind::Struct) std::memcpy(self->props + p->offset, &scale, sizeof scale);
+    }
+    log_once(vm, "Engine.PrimitiveComponent.SetScale3D",
+             "component transforms are not simulated; Scale3D is written");
+}
+
+// APawn::IsHumanControlled(optional PawnController): true when the given
+// controller, or the pawn's Controller, is a PlayerController.
+void n_IsHumanControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* given = vm.get_object(f);
+    vm.finish(f);
+    Object* controller = given;
+    if (!controller && self && self->props) {
+        if (Property* p = class_prop(self, "Controller"))
+            if (p->pk == PropKind::Object) std::memcpy(&controller, self->props + p->offset, sizeof controller);
+    }
+    Class* pc = vm.linker().find_class("Engine.PlayerController");
+    if (r) put_bool(r, controller && pc && controller->is_a(pc));
+}
+
 // USkeletalMeshComponent::AttachComponent (SUB_82712E00): attaches Component to
 // a bone of this skeletal mesh, keeping the attachments array and the
 // component's AttachedToSkelComponent. No skeletal mesh asset exists here.
@@ -2146,6 +2174,71 @@ void n_RegisterWhenPostBeginPlay(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "checkpoint saving is not implemented; the actor is not recorded");
 }
 
+// AController::SetFocalPoint(FP, bOffsetFromBase): FocalPosition.Set(base, FP)
+// with the pawn's Base when bOffsetFromBase. FBasedPosition::Set clears the
+// position for a nearly-zero vector; a static or missing base stores the
+// world position; a movable base stores FP in the base's rotation frame and
+// caches the base transform.
+void n_SetFocalPoint(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 fp{0, 0, 0};
+    vm.get_struct(f, &fp, sizeof fp);
+    const bool offset_from_base = vm.get_bool(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    Property* focal = class_prop(self, "FocalPosition");
+    Struct* bp = focal ? prop_struct_type(focal) : nullptr;
+    if (!focal || !bp || focal->pk != PropKind::Struct) return;
+    uint8_t* at = self->props + focal->offset;
+    auto field = [&](const char* name) -> uint8_t* {
+        Property* p = bp->find_prop(names().make(name));
+        return p ? at + p->offset : nullptr;
+    };
+    Object* base = nullptr;
+    if (offset_from_base) {
+        if (Object* pawn = w.get_object(self, "Pawn")) base = w.get_object(pawn, "Base");
+    }
+    const float kSmall = 1.e-4f;
+    if (std::fabs(fp.x) < kSmall && std::fabs(fp.y) < kSmall && std::fabs(fp.z) < kSmall) {
+        base = nullptr;
+        fp = Vec3{0, 0, 0};
+    } else if (base && w.get_bool(base, "bStatic")) {
+        base = nullptr;
+    }
+    Vec3 position = fp;
+    if (base) {
+        const Vec3 bl = w.get_vec(base, "Location");
+        const Rot3 br = w.get_rot(base, "Rotation");
+        float ax[3], ay[3], az[3];
+        rot_axes(br.pitch, br.yaw, br.roll, ax, ay, az);
+        const float d[3] = {fp.x - bl.x, fp.y - bl.y, fp.z - bl.z};
+        position = Vec3{d[0] * ax[0] + d[1] * ax[1] + d[2] * ax[2],
+                        d[0] * ay[0] + d[1] * ay[1] + d[2] * ay[2],
+                        d[0] * az[0] + d[1] * az[1] + d[2] * az[2]};
+        if (uint8_t* p = field("CachedBaseLocation")) std::memcpy(p, &bl, sizeof bl);
+        if (uint8_t* p = field("CachedBaseRotation")) std::memcpy(p, &br, sizeof br);
+        if (uint8_t* p = field("CachedTransPosition")) std::memcpy(p, &fp, sizeof fp);
+    }
+    if (uint8_t* p = field("Base")) std::memcpy(p, &base, sizeof base);
+    if (uint8_t* p = field("Position")) std::memcpy(p, &position, sizeof position);
+}
+
+// AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint(GFxMovie)
+// (retail 0x82A8AAD8: unpacks the movie and dispatches through the game-info
+// virtual slot +0x420; slot eligibility, the persistence writes and the
+// failure path are open, exchange/specs/SPEC-W1-spawn-lifecycle.md). Nothing
+// is written and GameEngine.PendingCheckpointAction is left as it is; with it
+// at Checkpoint_Default, SeqAct_Checkpoint.Update completes once world time
+// passes the action's ActivationTime, as the retail node does after a save
+// that leaves the engine at Default.
+void n_SavePersistentSaveDataAndCheckPoint(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Object* movie = vm.get_object(f);
+    vm.finish(f);
+    (void)movie;
+    log_once(vm, "AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint",
+             "save writing is not implemented; no checkpoint or persistent data is written and "
+             "GameEngine.PendingCheckpointAction is unchanged");
+}
+
 // AAliceCheckPointManager::UpdateRegisterWhenChange (and the ApplyRecord
 // pair): the checkpoint manager keeps a native array of actors whose transform
 // or state changed after the last save. Saving is not implemented, so the
@@ -2617,6 +2710,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PlayerController.IsControllerTiltActive", n_IsControllerTiltActive),
         NATIVE_CASE("Engine.PlayerController.IsLocalPlayerController", n_IsLocalPlayerController),
         NATIVE_CASE("Engine.Controller.IsLocalPlayerController", n_IsLocalPlayerController),
+        NATIVE_CASE("Engine.Controller.SetFocalPoint", n_SetFocalPoint),
         NATIVE_CASE("Engine.Camera.SetViewTarget", n_CameraSetViewTarget),
         NATIVE_CASE("GFxUI.GFxMovie.ActionScriptVoid", n_GFxActionScriptVoid),
         NATIVE_CASE("AliceGame.AlicePlayerController.DoesAliceGameSupportSecondController",
@@ -2629,6 +2723,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.WorldInfo.IsInSeamlessTravel", n_IsInSeamlessTravel),
         NATIVE_CASE("GFxUI.GFxMovie.Start", n_GFxMovieStart),
         NATIVE_CASE("Engine.PrimitiveComponent.SetTranslation", n_SetTranslation),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetScale3D", n_SetScale3D),
+        NATIVE_CASE("Engine.Pawn.IsHumanControlled", n_IsHumanControlled),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
         NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),
@@ -2681,6 +2777,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.GetHobbyHorse", n_GetHobbyHorse),
         NATIVE_CASE("Engine.PlayerController.ClientFlushLevelStreaming",
                     n_ClientFlushLevelStreaming),
+        NATIVE_CASE("AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint",
+                    n_SavePersistentSaveDataAndCheckPoint),
         NATIVE_CASE("AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay",
                     n_RegisterWhenPostBeginPlay),
         NATIVE_CASE("AliceGame.AliceCheckPointManager.UpdateRegisterWhenChange",

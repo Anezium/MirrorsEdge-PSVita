@@ -246,7 +246,9 @@ private:
             float w = 0.f;
             float n[3] = {0.f, 0.f, 0.f};
         };
-        std::vector<Plane> planes;
+        // One half-space set per BrushAggGeom convex element; the volume is
+        // their union (UBrushComponent point checks test each element).
+        std::vector<std::vector<Plane>> elems;
         Vec3 location{0.f, 0.f, 0.f};
         Rot3 rotation{0, 0, 0};
         float scale = 1.f;
