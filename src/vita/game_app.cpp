@@ -533,13 +533,21 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     bool alice_load_attempted = false;
     bool alice_is_london = false;
 
+    auto pawn_tree = [](World& world, Object* pawn) {
+        const Property* mesh = world.prop_of(pawn, "Mesh");
+        Object* component = nullptr;
+        if (mesh && (mesh->pk == PropKind::Component || mesh->pk == PropKind::Object) &&
+            pawn->props)
+            std::memcpy(&component, pawn->props + mesh->offset, sizeof component);
+        return animtree_runtime(world, component);
+    };
     // Choose the drawn body once, after the world exists: the live AnimTree's
     // mesh (SK_AliceL for the London checkpoint) is uploaded and drawn, and the
     // .vsk file only supplies the .van fallback when the tree really fails.
     auto choose_body = [&](const ScenarioFrame& frame) {
         if (alice.body_uploaded || !alice.have_mesh) return;
         Object* pawn = frame.game ? frame.game->pawn : nullptr;
-        AnimTreeRuntime* tree = animtree_runtime(*frame.world, frame.world->get_object(pawn, "Mesh"));
+        AnimTreeRuntime* tree = pawn_tree(*frame.world, pawn);
         if (tree && tree->valid() && tree->mesh() && frame.linker) {
             AliceMesh tree_mesh;
             std::string err;
@@ -730,7 +738,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         // Streaming can clear every AnimTree runtime during world.tick.
         // Look up Alice after the tick and keep the pointer on the game thread.
         AnimTreeRuntime* tree = alice.tree_body_uploaded
-            ? animtree_runtime(world, world.get_object(pawn, "Mesh")) : nullptr;
+            ? pawn_tree(world, pawn) : nullptr;
 
         if (!options.autopilot && frame.player) {
             PlayerCameraPOV pov;
