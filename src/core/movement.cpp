@@ -372,7 +372,7 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     const float walkable = walkable_floor_z(w, pawn);
     const Vec3 up{loc.x, loc.y, loc.z + max_step};
     SweepHit raised;
-    if (cw.line_trace(up, vadd(up, delta), pawn_extent(s), &raised, nullptr, -2.f, true))
+    if (trace(cw, up, vadd(up, delta), s, &raised))
         return false;
     const Vec3 top = vadd(up, delta);
     SweepHit floor;
@@ -607,7 +607,8 @@ CollisionWorld* movement_collision_for(const Vec3&) { return movement_collision(
 bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, float radius,
                                             float half_height, SweepHit* hit) {
     const float r = radius * 0.70710678f;
-    CollisionHit h = geometry.line_trace(start, end, Vec3{r, r, half_height}, nullptr, -2.f, true);
+    CollisionHit h = geometry.line_trace(start, end, Vec3{r, r, half_height}, nullptr, -2.f,
+                                         true, SweepContact::Blocking);
     if (!h.hit) return false;
     if (hit) *hit = h;
     return true;

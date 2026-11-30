@@ -39,6 +39,8 @@ enum class CollisionSource : uint8_t {
     Synthetic,   // add_triangle()/add_box()
 };
 
+enum class SweepContact { Any, Blocking };
+
 const char* collision_source_name(CollisionSource s);
 
 struct CollisionHit {
@@ -186,11 +188,14 @@ public:
     // `cull_backfaces` skips triangles whose normal points along the segment
     // (a surface the sweep moves away from); the pawn sweeps use it so a
     // t=0 touch of a surface behind the move cannot pin the box.
+    // Blocking sweeps discard initial contacts on a clipping plane that the
+    // move does not head into before choosing the earliest hit.
     CollisionHit line_trace(const Vec3& start, const Vec3& end,
                             const Vec3& extent = Vec3{0, 0, 0},
                             const Object* only_component = nullptr,
                             float min_normal_z = -2.0f,
-                            bool cull_backfaces = false) const;
+                            bool cull_backfaces = false,
+                            SweepContact contact = SweepContact::Any) const;
 
     // True when an axis-aligned box centred at `location` with half-size
     // `extent` overlaps a triangle that blocks that query. When `out` is
@@ -267,7 +272,7 @@ private:
     bool prepare_instanced_arrays(std::string* error);
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                  const Object* only, float min_z, bool cull, bool point,
-                                 bool any) const;
+                                 bool any, SweepContact contact = SweepContact::Any) const;
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;
@@ -286,7 +291,7 @@ private:
     bool trace_node(uint32_t node, const Vec3& start, const Vec3& dir, const Vec3& extent,
                     float max_time, float* best, CollisionHit* hit,
                     const Object* only_component, float min_normal_z,
-                    bool cull_backfaces) const;
+                    bool cull_backfaces, SweepContact contact) const;
     bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out) const;
 
     const Vec3* vertex_data() const { return level_block_ ? level_vertices_ : vertices_.data(); }
