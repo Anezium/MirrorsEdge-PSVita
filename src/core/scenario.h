@@ -70,7 +70,7 @@ struct RunConfig {
     // Print the pawn/controller float bits every frame (the determinism diff).
     bool bit_dump = false;
     bool collision_verify = false;
-    bool level_collision = false;
+    unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     bool collision_cooked_flags = false;
     int async_load = 0;
@@ -157,7 +157,7 @@ struct ScenarioOptions {
     bool collision_cache_disabled = false;
     bool collision_cache_verify = false;
     // Opt-in until the legacy traversal-order tie parity gate is resolved.
-    bool level_collision = false;
+    unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     bool collision_cooked_flags = false;
     int async_load = 0;

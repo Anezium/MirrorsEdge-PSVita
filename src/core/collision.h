@@ -26,6 +26,7 @@
 namespace amr {
 
 class Linker;
+namespace alc3 { struct Cook; struct View; }
 
 enum class CollisionSource : uint8_t {
     None = 0,
@@ -139,18 +140,27 @@ public:
 
     bool build_level(Linker& lk, const std::string& level, std::string* error);
 
+    bool cook_level_instanced(const std::string& path, Linker& lk, const std::string& level,
+                              const std::vector<uint8_t>& key,
+                              const std::vector<std::string>& sources, std::string* error);
+    bool save_level_instanced(const std::string& path, Linker& lk,
+                              const std::vector<uint8_t>& key,
+                              const std::vector<std::string>& sources, std::string* error,
+                              const alc3::Cook* cook = nullptr) const;
+    bool is_instanced() const { return bool(instanced_); }
+
     // ALC1 v1: one immutable allocation, portable package-name relocation.
     bool save_level_cooked(const std::string& path, Linker& lk,
                            const std::vector<uint8_t>& key,
                            const std::vector<std::string>& sources, std::string* error) const;
     bool load_level_cooked(const std::string& path, Linker& lk,
                            const std::vector<uint8_t>& key,
-                           const std::vector<std::string>& sources, std::string* error);
+                           const std::vector<std::string>& sources, std::string* error, unsigned format = 1);
     // Loader-owned read/validation. No Linker, names, properties or world access.
     struct LevelPrepareCost { uint64_t read_allocate_us=0, integrity_us=0, validate_us=0; };
     bool prepare_level_cooked(const std::string& path, const std::vector<uint8_t>& key,
                               std::string* error, LevelPrepareCost* cost = nullptr,
-                              std::unique_ptr<uint8_t[]> image = {}, size_t image_bytes = 0, size_t image_capacity = 0);
+                              std::unique_ptr<uint8_t[]> image = {}, size_t image_bytes = 0, size_t image_capacity = 0, unsigned format = 1);
     // Game-owner relocation after private validation; geometry stays unpublished.
     bool bind_level_cooked(Linker& lk, const std::vector<std::string>& sources,
                            std::string* error);
@@ -246,7 +256,19 @@ private:
     };
 
     bool build_geometry(Linker& lk, const std::vector<std::string>& levels,
-                        std::string* error, bool finish_bvh, bool stable = false);
+                        std::string* error, bool finish_bvh, bool stable = false,
+                        alc3::Cook* cook = nullptr);
+    std::vector<uint8_t> level_image_header(const char* magic, uint32_t version,
+                                             const std::vector<uint8_t>& key) const;
+    bool write_level_image(std::vector<uint8_t>& image, const std::string& path, Linker& lk,
+                           const std::vector<std::string>& sources, std::string* error) const;
+    bool prepare_instanced_arrays(std::string* error);
+    CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
+                                 const Object* only, float min_z, bool cull, bool point,
+                                 bool any) const;
+    bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
+    size_t level_relocations_ = 0;
+    std::unique_ptr<alc3::View> instanced_;
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);

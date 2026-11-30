@@ -17,11 +17,12 @@ struct LevelCollisionIdentity {
 using LevelCollisionCodeHashes = std::map<std::string,std::pair<uint64_t,Sha256Digest>>;
 bool level_collision_identity(Linker& lk, const std::string& level,
                               const std::string& coalesced, LevelCollisionIdentity* out,
-                              std::string* error, LevelCollisionCodeHashes* code_hashes = nullptr);
+                              std::string* error, LevelCollisionCodeHashes* code_hashes = nullptr, unsigned format = 1);
 class LevelCollisionWorld final : public CollisionWorld {
 public:
     std::string cache_dir, cook_dir, coalesced;
     bool cache_disabled = false;
+    unsigned format = 1;
     std::unique_ptr<AsyncLevelLoader> async_loader;
     std::function<void(const std::string&)> log;
     // Adopt an already prepared private level; never rewrites resident arrays.

@@ -40,6 +40,7 @@ set(AMR_CORE_SOURCES
   src/core/detmath.cpp
   src/core/movement.cpp
   src/core/collision.cpp
+  src/core/collision_instanced.cpp
   src/core/collision_cook.cpp
   src/core/lz_block.cpp
   src/core/cache_hash.cpp
@@ -97,7 +98,7 @@ if(NOT MSVC)
   endif()
   # The collision parsers must drop the same degenerate triangles on the host
   # and the Vita: no fused multiply-add contraction in the geometry math.
-  set_source_files_properties(src/core/collision.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(src/core/collision.cpp src/core/collision_instanced.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # Render-only workers are also linked by the real-data host proof/benchmark.

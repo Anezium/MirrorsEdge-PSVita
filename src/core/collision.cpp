@@ -22,6 +22,8 @@
 // All triangle vertices are transformed to world space at build time; the
 // query code never touches packages.
 #include "collision.h"
+#include "collision_instanced.h"
+#include <map>
 #include <stdexcept>
 
 #include "perf.h"
@@ -364,10 +366,7 @@ InstanceTransform actor_transform(Object* actor) {
 }
 
 void transform_point(const float* m, const Vec3& scale, const Vec3& p, Vec3* out) {
-    const float x = p.x * scale.x, y = p.y * scale.y, z = p.z * scale.z;
-    out->x = x * m[0] + y * m[4] + z * m[8] + m[12];
-    out->y = x * m[1] + y * m[5] + z * m[9] + m[13];
-    out->z = x * m[2] + y * m[6] + z * m[10] + m[14];
+    *out = transform_collision_point<4>(m, scale, p);
 }
 
 // ---------------------------------------------------------------------------
@@ -849,6 +848,8 @@ CollisionGeometry::CollisionGeometry() = default;
 CollisionGeometry::~CollisionGeometry() = default;
 
 void CollisionGeometry::clear() {
+    instanced_.reset();
+    level_relocations_ = 0;
     level_block_.reset();
     level_vertices_ = nullptr; level_triangles_ = nullptr; level_order_ = nullptr;
     level_nodes_ = nullptr; level_groups_ = nullptr;
@@ -1322,6 +1323,124 @@ bool triangle_box_overlap(const Vec3& a, const Vec3& b, const Vec3& c, const Vec
 
 }  // namespace
 
+namespace {
+template <class Bounds, class Test, class Leaf>
+bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf leaf) {
+    // The loader checks depth and the depth-first child layout.
+    uint32_t stack[64];
+    size_t pending = 0;
+    uint32_t current = 0;
+    for (;;) {
+        const alc3::Node& node = nodes[current];
+        if (intersects(bounds(node.box))) {
+            if (!node.count()) {
+                stack[pending++] = node.index();
+                ++current;
+                continue;
+            }
+            if (leaf(node.index(), node.count())) return true;
+        }
+        if (!pending) return false;
+        current = stack[--pending];
+    }
+}
+}
+
+CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
+                                                const Object* only, float min_z, bool cull, bool point,
+                                                bool any) const {
+    const auto& view = *instanced_;
+    CollisionHit hit;
+    float best = 1.0f;
+    uint32_t best_rank = UINT32_MAX;
+    const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) < kEpsilon;
+    const uint8_t block = ray ? 1 : 2;
+    const bool filter_normal = cull || min_z > -2.0f;
+    auto intersects = [&](const alc3::Box& box) {
+        const Vec3 lo = sub(box.lo, extent), hi = add(box.hi, extent);
+        if (point) return alc3::encloses({lo, hi}, {start, start});
+        float near;
+        // ALC1's strict rounded slab/best comparison can prune coincident
+        // candidates. Keep boundary ties reachable, then compare kernel times
+        // exactly. The guard affects traversal only.
+        return slab_test(lo, hi, start, dir, 1.0f, &near) && near <= best + 4e-6f;
+    };
+    auto instance = [&](const alc3::Instance& in) {
+        uint32_t eligible = 0;
+        for (unsigned source = 1; source < alc3::kSources; ++source) {
+            if (in.groups[source] == alc3::kNoGroup) continue;
+            const Group& group = level_groups_[in.groups[source]];
+            if ((group.blocks & block) && (only ? group.component == only : group_enabled(group)))
+                eligible |= 1u << source;
+        }
+        if (!eligible || !intersects(in.box)) return false;
+        const auto& mesh = view.meshes[in.mesh()];
+        const auto* positions = view.vertices + mesh.vertex;
+        auto triangles = [&](uint32_t first, uint32_t count) {
+            for (uint32_t i = first; i < first + count; ++i) {
+                const auto& tri = view.triangles[mesh.triangle + i];
+                if (!(eligible & (1u << tri.source))) continue;
+                const Vec3 a = in.world(positions[tri.vertex[0]]);
+                const Vec3 b = in.world(positions[tri.vertex[1]]);
+                const Vec3 c = in.world(positions[tri.vertex[2]]);
+                Vec3 normal{};
+                float time = 0.0f;
+                if (point) {
+                    if (!triangle_box_overlap(a, b, c, start, extent)) continue;
+                    if (any) { hit.hit = true; return true; }
+                } else {
+                    if (filter_normal || !ray) normal = normalize(cross(sub(b, a), sub(c, a)));
+                    if (normal.z < min_z || (cull && dot(normal, dir) >= 0.0f)) continue;
+                    if (ray) {
+                        if (!ray_triangle(start, dir, a, b, c, &time)) continue;
+                    } else {
+                        const Vec3 face = normal;
+                        if (!sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, &time, &normal))
+                            continue;
+                    }
+                    if (!(time >= 0.0f && time < 1.0f) || time > best) continue;
+                }
+                const uint32_t rank = alc3::rank_at(view.rank, in.rank + i);
+                if (time == best && rank >= best_rank) continue;
+                best = time;
+                best_rank = rank;
+                if (point || (ray && !filter_normal)) normal = normalize(cross(sub(b, a), sub(c, a)));
+                const Group& group = level_groups_[in.groups[tri.source]];
+                hit = {true, time, point ? start : add(start, mul(dir, time)), normal,
+                       group.actor, group.component, CollisionSource(tri.source),
+                       int32_t(in.first_id + tri.ordinal)};
+            }
+            return false;
+        };
+        return visit_alc3(view.nodes + mesh.node,
+                          [&](const alc3::Box& box) { return in.project(box); }, intersects, triangles);
+    };
+    visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
+               [&](uint32_t first, uint32_t count) {
+                   for (uint32_t i = first; i < first + count; ++i)
+                       if (instance(view.instances[view.order[i]])) return true;
+                   return false;
+               });
+    return hit;
+}
+
+bool CollisionGeometry::instanced_triangle(size_t index, Vec3 out[3], uint32_t* group) const {
+    const auto& view = *instanced_;
+    const auto* in = std::upper_bound(view.instances, view.instances + view.instance_count, index,
+        [](size_t id, const alc3::Instance& inst) { return id < inst.first_id; }) - 1;
+    const auto& mesh = view.meshes[in->mesh()];
+    // The diagnostic lookup is cold. Retain the original ID without a second
+    // per-triangle reverse lookup table in the resident image.
+    for (uint32_t i = 0; i < mesh.triangles; ++i) {
+        const auto& tri = view.triangles[mesh.triangle + i];
+        if (tri.ordinal != index - in->first_id) continue;
+        for (int c = 0; c < 3; ++c) out[c] = in->world(view.vertices[mesh.vertex + tri.vertex[c]]);
+        if (group) *group = in->groups[tri.source];
+        return true;
+    }
+    return false;
+}
+
 bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const Vec3& dir,
                                    const Vec3& extent, float max_time, float* best,
                                    CollisionHit* hit, const Object* only_component,
@@ -1428,6 +1547,9 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
     CollisionHit hit;
     if (stats_.bvh_nodes == 0 || triangle_count() == 0) return hit;
     const Vec3 delta = sub(end, start);
+    if (instanced_)
+        return query_instanced(start, delta, extent, only_component, min_normal_z,
+                               cull_backfaces, false, false);
     const float max_time = 1.0f;
     float best = max_time;
     trace_node(0, start, delta, extent, max_time, &best, &hit, only_component, min_normal_z,
@@ -1446,12 +1568,18 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
     CollisionHit local;
     if (out) *out = CollisionHit{};
     if (stats_.bvh_nodes == 0 || triangle_count() == 0) return false;
+    if (instanced_) {
+        const auto hit = query_instanced(location, {}, extent, nullptr, -2.0f, false, true, !out);
+        if (out) *out = hit;
+        return hit.hit;
+    }
     const bool found = point_node(0, location, extent, out ? out : &local);
     return found;
 }
 
 bool CollisionGeometry::triangle_vertices(size_t index, Vec3 out[3]) const {
     if (index >= triangle_count()) return false;
+    if (instanced_) return instanced_triangle(index, out);
     const Triangle& t = triangle_data()[index];
     for (int i = 0; i < 3; ++i) out[i] = vertex_data()[t.v[i]];
     return true;
@@ -1462,8 +1590,9 @@ bool CollisionGeometry::write_obj(const std::string& path) const {
     if (!f) return false;
     std::fprintf(f, "# amr collision triangles, Unreal units, Z up\n");
     for (size_t i=0;i<triangle_count();++i) {
-        const Triangle& t=triangle_data()[i];
-        const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
+        Vec3 corners[3];
+        triangle_vertices(i, corners);
+        const Vec3 &a = corners[0], &b = corners[1], &c = corners[2];
         std::fprintf(f, "v %.4f %.4f %.4f\n", double(a.x), double(a.y), double(a.z));
         std::fprintf(f, "v %.4f %.4f %.4f\n", double(b.x), double(b.y), double(b.z));
         std::fprintf(f, "v %.4f %.4f %.4f\n", double(c.x), double(c.y), double(c.z));
@@ -1489,7 +1618,7 @@ bool CollisionGeometry::build_level(Linker& lk,const std::string& level,std::str
 }
 
 bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string>& level_packages,
-                                       std::string* error, bool finish_bvh, bool stable) {
+                                       std::string* error, bool finish_bvh, bool stable, alc3::Cook* cook) {
     clear();
     // Export order survives unlink/reload slot reuse; runtime object IDs do not.
     std::vector<Object*> sorted;
@@ -1571,6 +1700,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         stats_.sphyls += stored.sphyls;
         return &stored;
     };
+    std::map<std::pair<Object*, unsigned>, uint32_t> local_mesh_ids;
     auto add_mesh = [&](Object* mesh, Object* component, const float* matrix,
                         const Vec3& scale, bool blocks_ray, bool blocks_box) {
         MeshData* data = mesh_for(mesh);
@@ -1606,6 +1736,33 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             case CollisionSource::Sphere: ++stats_.sphere_triangles; break;
             default: break;
             }
+        }
+        if (cook && triangles_.size() != mesh_before) {
+            const unsigned mask = unsigned(mesh_ray || mesh_box) | unsigned(prim_ray || prim_box) << 1;
+            const size_t count = triangles_.size() - mesh_before;
+            const size_t candidates = ((mask & 1) ? data->tris.size() : 0) +
+                                      ((mask & 2) ? data->prims.size() : 0);
+            alc3::Placement placed{uint32_t(mesh_before), uint32_t(count), UINT32_MAX, {}, scale};
+            for (int row = 0; row < 4; ++row)
+                std::copy_n(matrix + row * 4, 3, placed.matrix + row * 3);
+            // ALC1 has already dropped invalid world faces. If any candidate
+            // was rejected, bake the surviving run from the authoritative list.
+            if (count == candidates && count <= alc3::kMeshLimit) {
+                auto entry = local_mesh_ids.emplace(std::make_pair(mesh, mask), uint32_t(cook->meshes.size()));
+                if (entry.second) {
+                    auto& local = cook->meshes.emplace_back();
+                    local.reserve(candidates);
+                    auto append = [&](const auto& vertices, const auto& triangles, bool kdop) {
+                        for (const auto& t : triangles)
+                            local.push_back({{vertices[t.a], vertices[t.b], vertices[t.c]},
+                                             kdop ? CollisionSource::StaticMesh : t.source});
+                    };
+                    if (mask & 1) append(data->verts, data->tris, true);
+                    if (mask & 2) append(data->prim_verts, data->prims, false);
+                }
+                placed.local_mesh = entry.first->second;
+            }
+            cook->placements.push_back(placed);
         }
         if (const char* path = std::getenv("AMR_COLLISION_CENSUS")) {
             if (FILE* f = std::fopen(path, "a")) {

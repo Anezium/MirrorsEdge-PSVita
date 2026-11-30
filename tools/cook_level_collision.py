@@ -22,11 +22,14 @@ def main():
     p.add_argument('--ticks', type=int, default=240)
     p.add_argument('--stream-request')
     p.add_argument('--collision-source', choices=['legacy', 'cooked_flags'], default='legacy')
+    p.add_argument('--collision-format', choices=('1', '3'), default='1')
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     cmd = [str(a.world.resolve()), str(a.packages.resolve()), '--coalesced', str(a.coalesced.resolve()),
            '--start', a.start, '--ticks', str(a.ticks), '--cook-level-collision', str(a.out.resolve()),
            '--no-collision-cache']
+    if a.collision_format == '3':
+        cmd += ['--level-collision', '2']
     if a.collision_source != 'legacy':
         cmd += ['--collision-source', a.collision_source]
     for name in a.level:
@@ -36,7 +39,7 @@ def main():
     subprocess.run(cmd, check=True)
     rows = [parse_level_cache(f, a.packages, a.coalesced) for f in sorted(a.out.glob('*.alc'))]
     (a.out/'manifest.json').write_text(json.dumps(dict(files=rows), indent=2)+'\n', encoding='utf-8')
-    print('ALC1 verified', len(rows), 'files', sum(r['bytes'] for r in rows), 'bytes')
+    print('ALC' + a.collision_format + ' verified', len(rows), 'files', sum(r['bytes'] for r in rows), 'bytes')
 
 
 if __name__ == '__main__':
