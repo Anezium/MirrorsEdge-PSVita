@@ -1093,9 +1093,10 @@ bool Streaming::preload_level(size_t index) {
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
     const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
-        if(auto* forest=level_collision_world();forest && forest->async_loader)
-            throw std::runtime_error("async streaming collision: "+err);
-        note("streaming collision: " + err);
+        const std::string failure = "streaming collision " + l.package + ": " + err;
+        if (auto* forest = level_collision_world(); forest && (forest->format == 3 || forest->async_loader))
+            throw std::runtime_error(failure);
+        note(failure);
     }
     if(auto* forest=level_collision_world();forest && forest->async_loader) {
         char timing[512];std::snprintf(timing,sizeof timing,
@@ -1211,9 +1212,10 @@ void Streaming::load_level(size_t index) {
         if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
     const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
-        if(auto* forest=level_collision_world();forest && forest->async_loader)
-            throw std::runtime_error("async streaming collision: "+err);
-        note("streaming collision: " + err);
+        const std::string failure = "streaming collision " + l.package + ": " + err;
+        if (auto* forest = level_collision_world(); forest && (forest->format == 3 || forest->async_loader))
+            throw std::runtime_error(failure);
+        note(failure);
     }
     if(auto* forest=level_collision_world();forest && forest->async_loader) {
         char timing[512];std::snprintf(timing,sizeof timing,

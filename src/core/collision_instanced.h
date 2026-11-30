@@ -17,6 +17,7 @@ inline Vec3 transform_collision_point(const float* m, const Vec3& scale, const V
 
 namespace alc3 {
 constexpr uint32_t kHeader = 160;
+constexpr uint32_t kCornerHashOffset = 120;
 constexpr uint32_t kCountShift = 29;
 constexpr uint32_t kIndexMask = (1u << kCountShift) - 1;
 constexpr uint32_t kTriangleLimit = 1u << 24;
@@ -51,6 +52,27 @@ struct Instance {
 };
 static_assert(sizeof(Box) == 24 && sizeof(Node) == 28 && sizeof(Triangle) == 10 &&
               sizeof(Mesh) == 40 && sizeof(Instance) == 128, "ALC3 disk ABI");
+
+inline Box Instance::project(const Box& box) const {
+    if (identity()) return box;
+    // Endpoint form of center +/- |A| * half extent. Select the minimizing
+    // and maximizing corner per world axis and evaluate in the same float
+    // operation order as world(). The selected endpoints bound even rounded
+    // leaf coordinates by monotonicity, including cancellation at large offsets.
+    const Vec3 lo{box.lo.x * scale.x, box.lo.y * scale.y, box.lo.z * scale.z};
+    const Vec3 hi{box.hi.x * scale.x, box.hi.y * scale.y, box.hi.z * scale.z};
+    const Vec3 a{std::min(lo.x, hi.x), std::min(lo.y, hi.y), std::min(lo.z, hi.z)};
+    const Vec3 b{std::max(lo.x, hi.x), std::max(lo.y, hi.y), std::max(lo.z, hi.z)};
+    float low[3], high[3];
+    for (int i = 0; i < 3; ++i) {
+        const float x = matrix[i], y = matrix[i + 3], z = matrix[i + 6];
+        low[i] = (x < 0 ? b.x : a.x) * x + (y < 0 ? b.y : a.y) * y +
+                 (z < 0 ? b.z : a.z) * z + matrix[i + 9];
+        high[i] = (x < 0 ? a.x : b.x) * x + (y < 0 ? a.y : b.y) * y +
+                  (z < 0 ? a.z : b.z) * z + matrix[i + 9];
+    }
+    return {{low[0], low[1], low[2]}, {high[0], high[1], high[2]}};
+}
 
 inline bool finite(const Vec3& v) {
     return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);

@@ -94,7 +94,13 @@ Zero selects the global ACC1 path. Cook a separate cache directory with
 arguments above) or pass `--cook-level-collision DIR --level-collision 2`
 to `amr_world`. The cooker uses the ALC1 build as its reference for
 triangle IDs, tie ranks, ownership and world corner bits. ALC3 requires a
-matching cooked level image. For async loads, build `async.idx` from the
+matching cooked level image. A missing or invalid ALC3 image stops startup
+or streaming before the level activates. Set `collision_verify 1` in run.cfg
+or `--collision-cache-verify` in `amr_world` to log the stored and recomputed
+corner hashes for each level and require a match before adoption. This also
+checks that instance boxes contain their transformed corners. The standard
+load uses the envelope checksum, and mesh SHA-256 remains part of cooking.
+For async loads, build `async.idx` from the
 ALC3 directory with `tools/async_level_catalog.py` against the same
 source packages, config and pack stamp.
 
@@ -123,7 +129,8 @@ Each local mesh has one tree that covers its kDOP triangles and simple
 collision surfaces. BSP, brushes and placements with rejected or singular
 transforms use world vertices in private meshes. The cook refits leaf bounds
 from the actual float32 positions and checks every instance's projected
-nodes against the exact world-space subtrees. Query traversal projects node
+nodes against the exact world-space subtrees. The cook round trip checks
+each instance box against all its transformed triangle corners. Query traversal projects node
 boxes to world axes using the endpoint form of the absolute linear transform,
 then calls the existing world-space triangle kernels on transformed corners.
 Equal-time winners use the ALC1 rank within a level and the existing activation
