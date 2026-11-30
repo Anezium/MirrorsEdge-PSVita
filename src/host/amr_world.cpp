@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
     bool kismet_trace = false;
     bool memory = false;
     bool profile = false;
-    std::string state_hash_file, tick_csv_file;
+    std::string state_hash_file, tick_csv_file, natives_csv_file;
     std::string input_text;
     std::string pad_script;
     std::string audio_activation_audit;
@@ -308,6 +308,8 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--stream-probe") && i + 1 < argc) opt.stream_probe = argv[++i];
         else if (!std::strcmp(argv[i], "--state-hash") && i + 1 < argc) state_hash_file = argv[++i];
         else if (!std::strcmp(argv[i], "--tick-csv") && i + 1 < argc) tick_csv_file = argv[++i];
+        // Every native the run called, with call count and exclusive time; turns profiling on.
+        else if (!std::strcmp(argv[i], "--natives-csv") && i + 1 < argc) natives_csv_file = argv[++i];
         else if (!std::strcmp(argv[i], "--exclusive-profile")) perf::exclusive_on = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
@@ -603,7 +605,7 @@ int main(int argc, char** argv) {
     };
     HostPlatform platform;
     platform.print_memory = memory;
-    if (profile) {
+    if (profile || !natives_csv_file.empty()) {
         perf::on = true;
         perf::reset();
     }
@@ -667,6 +669,18 @@ int main(int argc, char** argv) {
             std::fprintf(csv.get(), "%llu,%.9f\n", static_cast<unsigned long long>(i + 1), stats.tick_ms[i]);
     }
     if (profile) print_perf_report(opt.ticks);
+    if (!natives_csv_file.empty()) {
+        std::unique_ptr<std::FILE, decltype(&std::fclose)> csv(std::fopen(natives_csv_file.c_str(), "w"), &std::fclose);
+        if (!csv) { std::perror("natives csv"); return 2; }
+        std::vector<const perf::NativeRow*> rows;
+        for (const perf::NativeRow& r : perf::natives) rows.push_back(&r);
+        std::sort(rows.begin(), rows.end(),
+                  [](const perf::NativeRow* a, const perf::NativeRow* b) { return a->path < b->path; });
+        std::fputs("path,calls,exclusive_us\n", csv.get());
+        for (const perf::NativeRow* r : rows)
+            std::fprintf(csv.get(), "%s,%llu,%llu\n", r->path.c_str(),
+                         static_cast<unsigned long long>(r->calls), static_cast<unsigned long long>(r->us));
+    }
     if (alice_tree_proof) {
         std::printf("alice tree %s\n", proof_mesh.empty() ? "none" : proof_mesh.c_str());
         std::printf("alice pose frames animtree %d van %d\n", proof_animtree, proof_van);
