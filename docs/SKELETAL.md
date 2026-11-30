@@ -419,6 +419,12 @@ different requests. Neither changes the tree or a node's weight. The nodes drive
 the mesh's morph targets, which this renderer does not apply, so the collection
 is a query result and never part of the pose.
 
+`MorphNodeWeight.SetNodeWeight` stores its argument in `NodeWeight`; the retail
+body writes the property and nothing else, leaving `OldNodeWeight` at its cooked
+value. Nothing consumes the weight -- no morph target vertex delta reaches the
+pose or the drawn meshes -- so the native is partial and logs one note. With the
+lookup and this write in place the W1 host run reports no script error groups.
+
 ### Outfit: why the preview shows no skirt or apron
 
 The body mesh is only `SK_AliceW`. The pawn's other components are separate:

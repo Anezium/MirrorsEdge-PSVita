@@ -407,6 +407,19 @@ void n_FindMorphNode(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     if (r) put_object(r, find_morph_node(self, wanted));
 }
+
+// UMorphNodeWeight::SetNodeWeight: the weight this node scales its children
+// with. The retail body writes the property and nothing else.
+void n_SetNodeWeight(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    float weight = vm.get_float(f);
+    vm.finish(f);
+    if (Property* p = prop(self, "NodeWeight"))
+        if (p->pk == PropKind::Float && self->props)
+            std::memcpy(self->props + p->offset, &weight, sizeof weight);
+    note_once(vm,
+              "animtree: MorphNodeWeight.SetNodeWeight stores NodeWeight; morph targets are not "
+              "applied to the pose or the rendered mesh");
+}
 void n_SetSkelControlActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool active = vm.get_bool(f);
     vm.finish(f);
@@ -576,6 +589,7 @@ void register_anim_natives(Vm& vm, World& world) {
         {"AliceGame.AliceSkeletalMeshComponent.SetFOV", n_SetFOV},
         {"Engine.AnimTree.FindSkelControl", n_FindSkelControlTree},
         {"Engine.AnimTree.FindMorphNode", n_FindMorphNode},
+        {"Engine.MorphNodeWeight.SetNodeWeight", n_SetNodeWeight},
         {"Engine.SkelControlBase.SetSkelControlActive", n_SetSkelControlActive},
         {"Engine.SkelControlBase.SetSkelControlStrength", n_SetSkelControlStrength},
         {"Engine.SkelControlLookAt.SetLookAtAlpha", n_SetLookAtAlpha},

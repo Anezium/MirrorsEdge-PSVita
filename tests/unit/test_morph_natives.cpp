@@ -93,7 +93,14 @@ struct Caller {
         code.insert(code.end(), b, b + 4);
         return *this;
     }
+    Caller& f32(float v) {
+        uint8_t b[4];
+        std::memcpy(b, &v, 4);
+        code.insert(code.end(), b, b + 4);
+        return *this;
+    }
     Caller& name(Name n) { u8(EX_NameConst).i32(int32_t(n.index)).i32(n.number); return *this; }
+    Caller& float_const(float v) { u8(EX_FloatConst).f32(v); return *this; }
     Caller& end_parms() { u8(EX_EndFunctionParms); return *this; }
 };
 
@@ -217,6 +224,23 @@ Object* find_on_component(Rig& r, Object* component, Name wanted) {
 }
 Object* find_on_tree(Rig& r, Object* tree, Name wanted) {
     return find_via(r, "Engine.AnimTree.FindMorphNode", tree, wanted);
+}
+
+// Runs one MorphNodeWeight.SetNodeWeight call; false when the native is not
+// registered for that class.
+bool set_node_weight(Rig& r, Object* node, float weight) {
+    Function* fn = linker_function(r.lk, "Engine.MorphNodeWeight.SetNodeWeight");
+    NativeFn nf = fn ? r.vm->native_of(fn) : nullptr;
+    if (!nf) return false;
+    Caller c;
+    c.float_const(weight).end_parms();
+    Frame f;
+    f.node = fn;
+    f.object = node;
+    f.code = c.code.data();
+    f.code_size = int32_t(c.code.size());
+    nf(*r.vm, f, node, nullptr);
+    return true;
 }
 
 Object* new_tree() { return instance("Engine.AnimTree"); }
@@ -384,4 +408,46 @@ TEST(morph_node_null_child_skipped) {
     CHECK(push_object(tree2, "RootMorphNodes", nullptr));
     CHECK(push_object(tree2, "RootMorphNodes", root));
     CHECK(find_on_tree(r, tree2, wanted) == child);
+}
+
+// MorphNodeWeight.SetNodeWeight writes NodeWeight from its argument; the weight
+// it scales the node's children with is stored, and the one limitation note says
+// the morph targets themselves are not applied.
+TEST(morph_node_weight_set_node_weight) {
+    if (skip_if_no_data() || !rig().ok) return;
+    Rig& r = rig();
+    const Name wanted = names().make("MorphNodeWeight");
+    Object* tree = new_tree();
+    Object* node = new_weight_node(wanted);
+    CHECK(tree && node);
+    CHECK(push_object(tree, "RootMorphNodes", node));
+    set_float_prop(node, "NodeWeight", 0.0f);
+    set_float_prop(node, "OldNodeWeight", 0.5f);
+
+    // The retail body writes the new weight and nothing else.
+    CHECK(set_node_weight(r, node, 0.75f));
+    CHECK_NEAR(float_prop(node, "NodeWeight"), 0.75f, 1e-6f);
+    CHECK_NEAR(float_prop(node, "OldNodeWeight"), 0.5f, 1e-6f);
+
+    // A second call replaces it: DoMorph passes a clamped 0..1 value each tick.
+    CHECK(set_node_weight(r, node, 1.0f));
+    CHECK_NEAR(float_prop(node, "NodeWeight"), 1.0f, 1e-6f);
+    CHECK(set_node_weight(r, node, 0.0f));
+    CHECK_NEAR(float_prop(node, "NodeWeight"), 0.0f, 1e-6f);
+
+    // The sequence the W1 caller runs: find the node through the component's
+    // tree, then write the weight the lookup handed back.
+    Object* component = new_component(tree);
+    Object* found = find_on_component(r, component, wanted);
+    CHECK(found == node);
+    CHECK(set_node_weight(r, found, 0.4f));
+    CHECK_NEAR(float_prop(node, "NodeWeight"), 0.4f, 1e-6f);
+
+    // Stored, not rendered: the limitation is recorded once for the world.
+    bool noted = false;
+    for (const std::string& note : r.world->notes())
+        if (note.find("SetNodeWeight") != std::string::npos &&
+            note.find("morph targets") != std::string::npos)
+            noted = true;
+    CHECK(noted);
 }
