@@ -32,7 +32,7 @@ public:
     void drop(const std::string& level);
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*) override;
     bool line_trace(const Vec3&, const Vec3&, const Vec3&, SweepHit*, const Object* = nullptr,
-                    float = -2.f, bool = false) override;
+                    float = -2.f, bool = false, SweepContact = SweepContact::Any) override;
     CollisionHit trace(const Vec3&, const Vec3&, const Vec3& = {}, const Object* = nullptr,
                        float = -2.f, bool = false, SweepContact = SweepContact::Any) const;
     bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr) const;

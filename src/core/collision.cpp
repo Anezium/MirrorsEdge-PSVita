@@ -59,9 +59,8 @@ constexpr float kEpsilon = 1e-6f;
 // treated as riding on that surface rather than overlapping the solid. A slide
 // that ends on a contact leaves at most this much; a deeper overlap still blocks.
 constexpr float kBoundarySlack = 0.05f;
-// A move whose inward component along the nearest boundary is this small part of
-// its length is grazing the surface, not entering it. This is the scale of the
-// float rounding a slide's own normal projection leaves behind.
+// Minimum inward component as a fraction of travel, for unit contact normals.
+// A projected slide can retain a small inward component from float rounding.
 constexpr float kGrazeFraction = 1e-3f;
 // A contact whose face is this flat is a floor or a walkable ramp
 // (Engine.Pawn.WalkableFloorZ 0.7). Those keep the old face-normal path so the
@@ -1213,17 +1212,19 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
     Vec3 cut = normal;
     float nearest_distance = 1e30f;
     Vec3 nearest_normal = normal;
-    bool non_entering_boundary = false;
+    struct GrazingPlane { float clearance, speed, offset; };
+    GrazingPlane grazing_planes[11]; // two face, three edge and six axis planes
+    unsigned grazing_count = 0;
+    const float inward_limit = contact == SweepContact::Blocking ? -kGrazeFraction * length(dir)
+                                                                 : 0.f;
     auto support = [&](const Vec3& n) {
         return std::fabs(extent.x * n.x) + std::fabs(extent.y * n.y) + std::fabs(extent.z * n.z);
     };
     auto clip = [&](const Vec3& n, float d) {
         const float denom = dot(n, dir);
         const float dist = d - dot(n, start);
-        // A segment on or outside a supporting plane cannot enter the
-        // expanded triangle through that plane while tangent or departing.
-        // Check every plane so a tie between boundary normals is irrelevant.
-        non_entering_boundary |= dist <= 0.f && denom >= 0.f;
+        if (contact == SweepContact::Blocking && denom >= inward_limit)
+            grazing_planes[grazing_count++] = {dist, denom, d};
         if (dist < nearest_distance) {
             nearest_distance = dist;
             nearest_normal = n;
@@ -1265,23 +1266,21 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
     if (!clip(v3(0, 0, 1), bmax.z + extent.z)) return false;
     if (!clip(v3(0, 0, -1), -bmin.z + extent.z)) return false;
     if (t0 > t1 || t1 < 0.0f || t0 > max_time) return false;
+    for (unsigned i = 0; i < grazing_count; ++i) {
+        const auto& plane = grazing_planes[i];
+        // Include the next representable offset when comparing rounded
+        // world-space plane projections at the candidate hit time.
+        const float ulp = plane.offset - std::nextafter(plane.offset, -INFINITY);
+        if (plane.clearance - plane.speed * t0 <= ulp) return false;
+    }
     if (t0 == 0.f) {
-        // Discard the candidate before it can shorten the traversal. An
-        // initial contact can ride a clipping plane even when the triangle
-        // face normal opposes the move.
-        if (contact == SweepContact::Blocking && non_entering_boundary) return false;
         // An initial overlap has no entering plane. Its triangle normal can
         // oppose an escape through an edge of the expanded triangle. Use the
         // nearest Minkowski boundary, and allow motion out of that boundary.
         const float exit_speed = dot(nearest_normal, dir);
-        // Touching a boundary, not penetrating past it: a slide that ends flush
-        // against a jamb, a wall or the seam of two coplanar wall triangles
-        // leaves the box exactly here, and the next move runs along the
-        // surface. Reporting the face normal for that tangential remainder
-        // would eat the whole move and pin the pawn on the corner, so a contact
-        // at the nearest boundary that the move does not head into (beyond the
-        // rounding of the projection that produced it) is not a hit.
-        if (std::fabs(normal.z) < kWalkableFaceZ && nearest_distance <= kBoundarySlack &&
+        // Preserve the legacy overlap recovery of ordinary box traces.
+        if (contact == SweepContact::Any && std::fabs(normal.z) < kWalkableFaceZ &&
+            nearest_distance <= kBoundarySlack &&
             exit_speed >= -kGrazeFraction * std::max(length(dir), 1e-3f))
             return false;
         if (exit_speed > 0.f) return false;
@@ -1290,7 +1289,9 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
         if (exit_speed < 0.f) cut = nearest_normal;
     }
     *t = std::max(t0, 0.0f);
-    *hit_normal = length(cut) > 0.5f ? cut : normal;
+    const Vec3 contact_normal = length(cut) > 0.5f ? cut : normal;
+    if (contact == SweepContact::Blocking && dot(contact_normal, dir) >= inward_limit) return false;
+    *hit_normal = contact_normal;
     return true;
 }
 

@@ -710,70 +710,197 @@ TEST(movement_collision_wall_slide) {
     set_collision_world(nullptr);
 }
 
-TEST(movement_collision_floor_contact_keeps_later_wall_in_alc1_and_alc3) {
-    Fixture f;
-    CHECK(f.ok);
-    if (!f.ok) return;
-    Object* pawn = f.level_pawn_obj();
-    CHECK(pawn != nullptr);
-    if (!pawn) return;
+namespace {
 
-    constexpr float floor_z = 116704.f;
-    constexpr float wall_y = 2380.f;
-    const Vec3 start{34138.f, 2406.f, floor_z + kDefaultCollisionHalfHeight};
-    const Vec3 end{start.x, start.y - 20.f, start.z};
-    const float lower_z = std::nextafter(floor_z, 0.f);
-    CollisionGeometry geometry;
-    // One vertex is one float step lower. Its face normal opposes -Y,
-    // although the box rides along the expanded triangle's upper Z plane.
-    geometry.add_triangle({34336.f, 2336.f, floor_z}, {33952.f, 2688.f, lower_z},
-                          {33952.f, 2336.f, floor_z});
-    geometry.add_box({34138.f, wall_y - 10.f, floor_z + 150.f}, {100.f, 10.f, 150.f});
+template <typename CheckWorld>
+void with_cooked_pawn_world(Fixture& f, CollisionGeometry& geometry, CheckWorld check) {
     geometry.finalize();
-
     char path[] = "/tmp/amr-pawn-wall-XXXXXX";
     const int fd = mkstemp(path);
     CHECK(fd >= 0);
     if (fd < 0) return;
     close(fd);
     const std::vector<uint8_t> key{1, 2, 3, 4, 5, 6, 7, 8};
-    const float half_width = kDefaultCollisionRadius * 0.70710678f;
-    const Vec3 extent{half_width, half_width, kDefaultCollisionHalfHeight};
     for (unsigned format : {1u, 3u}) {
         std::string error;
         const bool saved = format == 1
             ? geometry.save_level_cooked(path, f.lk, key, {}, &error)
             : geometry.save_level_instanced(path, f.lk, key, {}, &error);
         CHECK(saved);
-        auto loaded = std::make_unique<CollisionGeometry>();
         if (!saved) continue;
+        auto loaded = std::make_unique<CollisionGeometry>();
         const bool read = loaded->load_level_cooked(path, f.lk, key, {}, &error, format);
         CHECK(read);
         if (!read) continue;
         CHECK_EQ(loaded->is_instanced(), format == 3);
         LevelCollisionWorld cw;
         CHECK(cw.adopt("fixture", std::move(loaded)));
-
-        const auto contact = cw.trace(start, end, extent, nullptr, -2.f, true);
-        CHECK(contact.hit);
-        CHECK_EQ(contact.time, 0.f);
-        CHECK_EQ(contact.triangle, 0);
-        SweepHit wall;
-        CHECK(cw.sweep_cylinder(start, end, kDefaultCollisionRadius,
-                                kDefaultCollisionHalfHeight, &wall));
-        CHECK(wall.time > 0.f && wall.time < 1.f);
-        CHECK_EQ(wall.normal.y, 1.f);
-
         set_collision_world(&cw);
-        reset_pawn(pawn, start, PHYS_Walking);
-        put_vec_prop(pawn, "Acceleration", Vec3{0.f, -2048.f, 0.f});
-        tick_pawn(*f.world, pawn, 0.1f);
+        check(cw);
         set_collision_world(nullptr);
-        CHECK_NEAR(vec_prop(pawn, "Location").y, wall_y + half_width, 1e-3f);
-        CHECK(pawn_movement_info(pawn).wall_hits > 0);
-        CHECK(pawn_movement_info(pawn).on_floor);
     }
     std::remove(path);
+}
+
+constexpr float kPawnHalfWidth = kDefaultCollisionRadius * 0.70710678f;
+
+}  // namespace
+
+TEST(movement_collision_floor_contact_keeps_later_wall_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+
+    constexpr float floor_z = 116704.f;
+    constexpr float wall_y = 2380.f;
+    const Vec3 extent{kPawnHalfWidth, kPawnHalfWidth, kDefaultCollisionHalfHeight};
+    for (float rise : {floor_z - std::nextafter(floor_z, 0.f), 0.5f, 20.f, 100.f}) {
+        CollisionGeometry geometry;
+        geometry.add_triangle({34336.f, 2336.f, floor_z}, {33952.f, 2688.f, floor_z - rise},
+                              {33952.f, 2336.f, floor_z});
+        geometry.add_box({34138.f, wall_y - 10.f, floor_z + 150.f}, {100.f, 10.f, 150.f});
+        with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld& cw) {
+            Vec3 start{34138.f, 2406.f, floor_z + kDefaultCollisionHalfHeight};
+            if (rise >= 0.5f) {
+                reset_pawn(pawn, start, PHYS_Walking);
+                CHECK(place_pawn_on_floor(*f.world, pawn));
+                start = vec_prop(pawn, "Location");
+            } else {
+                const Vec3 end{start.x, start.y - 20.f, start.z};
+                const auto contact = cw.trace(start, end, extent, nullptr, -2.f, true);
+                CHECK(contact.hit);
+                CHECK_EQ(contact.time, 0.f);
+                CHECK_EQ(contact.triangle, 0);
+            }
+            const float exact_z = start.z;
+            for (float z : {exact_z, std::nextafter(exact_z, 0.f)}) {
+                start.z = z;
+                reset_pawn(pawn, start, PHYS_Walking);
+                put_vec_prop(pawn, "Acceleration", Vec3{0.f, -2048.f, 0.f});
+                tick_pawn(*f.world, pawn, 0.1f);
+                CHECK_NEAR(vec_prop(pawn, "Location").y, wall_y + kPawnHalfWidth, 1e-3f);
+                CHECK(pawn_movement_info(pawn).wall_hits > 0);
+                CHECK(pawn_movement_info(pawn).on_floor);
+                CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Walking));
+            }
+        });
+    }
+}
+
+TEST(movement_collision_fall_past_flush_ledge_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry geometry;
+    geometry.add_box({-100.f, 0.f, -100.f}, {100.f, 200.f, 100.f});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, {kPawnHalfWidth, 0.f, kDefaultCollisionHalfHeight}, PHYS_Falling);
+        put_vec_prop(pawn, "Velocity", Vec3{0.f, 0.f, -200.f});
+        float z = kDefaultCollisionHalfHeight;
+        for (int tick = 0; tick < 3; ++tick) {
+            tick_pawn(*f.world, pawn, 0.1f);
+            CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Falling));
+            CHECK(!pawn_movement_info(pawn).on_floor);
+            const float next_z = vec_prop(pawn, "Location").z;
+            CHECK(next_z < z);
+            z = next_z;
+        }
+    });
+}
+
+TEST(movement_collision_grazes_jamb_and_floor_seam_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry doorway;
+    doorway.add_box({0.f, 0.f, -10.f}, {500.f, 500.f, 10.f});
+    doorway.add_triangle({-200.f, 0.f, 0.f}, {0.f, 0.f, 200.f}, {0.f, 0.f, 0.f});
+    doorway.add_triangle({-200.f, 0.f, 0.f}, {-200.f, 0.f, 200.f}, {0.f, 0.f, 200.f});
+
+    CollisionGeometry seam;
+    seam.add_triangle({-200.f, 0.f, 0.f}, {200.f, 0.f, 0.f}, {200.f, 200.f, 0.f});
+    seam.add_triangle({-200.f, 0.f, 0.f}, {200.f, 200.f, 0.f}, {-200.f, 200.f, 0.f});
+    seam.add_triangle({-200.f, -10.f, 0.f}, {200.f, -10.f, 0.f}, {0.f, 0.f, -1e-6f});
+    // The ceiling prevents stepping over the seam from masking a false wall hit.
+    seam.add_box({0.f, 0.f, 170.f}, {300.f, 300.f, 10.f});
+
+    for (auto* geometry : {&doorway, &seam}) {
+        const Vec3 start = geometry == &doorway
+            ? Vec3{kPawnHalfWidth, kPawnHalfWidth + 10.f, kDefaultCollisionHalfHeight}
+            : Vec3{0.f, kPawnHalfWidth + 5.f, kDefaultCollisionHalfHeight};
+        with_cooked_pawn_world(f, *geometry, [&](LevelCollisionWorld&) {
+            reset_pawn(pawn, start, PHYS_Walking);
+            put_vec_prop(pawn, "Acceleration", Vec3{0.f, -2048.f, 0.f});
+            tick_pawn(*f.world, pawn, 0.1f);
+            CHECK_NEAR(vec_prop(pawn, "Location").y, start.y - 20.48f, 1e-3f);
+            CHECK_EQ(pawn_movement_info(pawn).wall_hits, 0);
+            CHECK(pawn_movement_info(pawn).on_floor);
+        });
+    }
+}
+
+TEST(movement_collision_grazes_penetrated_ceiling_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    constexpr float ceiling = 116900.f;
+    CollisionGeometry geometry;
+    geometry.add_triangle({34336.f, 2336.f, ceiling}, {33952.f, 2336.f, ceiling},
+                          {33952.f, 2688.f, std::nextafter(ceiling, INFINITY)});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld& cw) {
+        const Vec3 start{34138.f, 2406.f,
+                         std::nextafter(ceiling - kDefaultCollisionHalfHeight, INFINITY)};
+        SweepHit hit;
+        CHECK(!cw.sweep_cylinder(start, {start.x, start.y - 20.f, start.z},
+                                kDefaultCollisionRadius, kDefaultCollisionHalfHeight, &hit));
+    });
+}
+
+TEST(movement_collision_steps_up_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry geometry;
+    geometry.add_box({0.f, 0.f, -10.f}, {500.f, 500.f, 10.f});
+    geometry.add_box({150.f, 0.f, 10.f}, {100.f, 100.f, 10.f});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, {20.f, 0.f, kDefaultCollisionHalfHeight}, PHYS_Walking);
+        put_vec_prop(pawn, "Acceleration", Vec3{2048.f, 0.f, 0.f});
+        for (int tick = 0; tick < 4; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+        const Vec3 after = vec_prop(pawn, "Location");
+        CHECK(after.x > 50.f);
+        CHECK_NEAR(after.z, kDefaultCollisionHalfHeight + 20.f, 1e-3f);
+        CHECK(pawn_movement_info(pawn).on_floor);
+    });
+}
+
+TEST(movement_collision_corner_blocks_entry_and_allows_escape_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry geometry;
+    geometry.add_box({100.f, 100.f, -10.f}, {300.f, 300.f, 10.f});
+    geometry.add_box({100.f, -10.f, 100.f}, {300.f, 10.f, 120.f});
+    geometry.add_box({-10.f, 100.f, 100.f}, {10.f, 300.f, 120.f});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, {60.f, 60.f, kDefaultCollisionHalfHeight}, PHYS_Walking);
+        put_vec_prop(pawn, "Acceleration", Vec3{-2048.f, -2048.f, 0.f});
+        for (int tick = 0; tick < 10; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+        const Vec3 corner = vec_prop(pawn, "Location");
+        CHECK_NEAR(corner.x, kPawnHalfWidth, 1e-3f);
+        CHECK_NEAR(corner.y, kPawnHalfWidth, 1e-3f);
+        put_vec_prop(pawn, "Acceleration", Vec3{2048.f, 2048.f, 0.f});
+        for (int tick = 0; tick < 4; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+        const Vec3 escaped = vec_prop(pawn, "Location");
+        CHECK(escaped.x > 60.f && escaped.y > 60.f);
+        CHECK(pawn_movement_info(pawn).on_floor);
+    });
 }
 
 TEST(movement_collision_fall_and_land) {

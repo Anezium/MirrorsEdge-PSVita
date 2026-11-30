@@ -511,8 +511,8 @@ bool LevelCollisionWorld::sweep_cylinder(const Vec3& a,const Vec3& b,float r,flo
     return hit.hit;
 }
 bool LevelCollisionWorld::line_trace(const Vec3& a,const Vec3& b,const Vec3& ext,SweepHit* out,
-                                     const Object* only,float z,bool cull) {
-    auto hit=trace(a,b,ext,only,z,cull);sweep_hit(hit,out);return hit.hit;
+                                     const Object* only,float z,bool cull,SweepContact contact) {
+    auto hit=trace(a,b,ext,only,z,cull,contact);sweep_hit(hit,out);return hit.hit;
 }
 bool LevelCollisionWorld::contains(const Vec3& p,float margin) const {
     for(const auto& e:levels_)if(e.geometry->contains(p,margin))return true;return false;

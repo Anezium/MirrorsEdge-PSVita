@@ -188,8 +188,8 @@ public:
     // `cull_backfaces` skips triangles whose normal points along the segment
     // (a surface the sweep moves away from); the pawn sweeps use it so a
     // t=0 touch of a surface behind the move cannot pin the box.
-    // Blocking sweeps discard initial contacts on a clipping plane that the
-    // move does not head into before choosing the earliest hit.
+    // Blocking sweeps discard grazing contacts at every candidate hit time
+    // before choosing the earliest hit.
     CollisionHit line_trace(const Vec3& start, const Vec3& end,
                             const Vec3& extent = Vec3{0, 0, 0},
                             const Object* only_component = nullptr,

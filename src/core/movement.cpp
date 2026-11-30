@@ -246,7 +246,8 @@ bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     SweepHit hit;
     // Only walkable-normal triangles can be the floor: a t=0 touch of a wall
     // must not steal the hit from the surface the pawn stands on.
-    if (!cw.line_trace(loc, end, pawn_extent(s), &hit, nullptr, walkable, true)) return false;
+    if (!cw.line_trace(loc, end, pawn_extent(s), &hit, nullptr, walkable, true,
+                       SweepContact::Blocking)) return false;
     if (hit.normal.z < walkable) return false;
     // A walkable surface up to MaxStepHeight below the centre is the floor
     // (a ramp or a step the horizontal move reached).
@@ -300,19 +301,11 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
         if (!touching) *loc = hit.location;
         Vec3 rem = vmul(delta, 1.f - std::max(0.f, std::min(1.f, hit.time)));
         if (hit.normal.z >= walkable_z) {
-            // A floor or a walkable ramp: stop falling into it and keep the
-            // move along its plane. A t=0 touch (the box rides on the surface)
-            // advances the rest horizontally; the floor pass follows the
-            // surface, so no step is invented here.
+            // Stop falling into the floor. Sweep the projected remainder so
+            // a ramp or landing cannot hide a wall farther along the slide.
             out.floor = true;
             out.floor_hit = hit;
             if (vel->z < 0.f) vel->z = 0.f;
-            if (touching) {
-                const float dn = vdot(rem, hit.normal);
-                if (dn < 0.f) rem = vsub(rem, vmul(hit.normal, dn));
-                *loc = vadd(*loc, rem);
-                return out;
-            }
         } else {
             const float vn = vdot(*vel, hit.normal);
             if (vn > 1.0f) {
@@ -377,7 +370,7 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     const Vec3 top = vadd(up, delta);
     SweepHit floor;
     if (!cw.line_trace(top, Vec3{top.x, top.y, top.z - (max_step + 1.f)}, pawn_extent(s), &floor,
-                       nullptr, walkable, true))
+                       nullptr, walkable, true, SweepContact::Blocking))
         return false;
     // A step's top is flat; a sloped hull is a wall, not a stair. The landing
     // x/y are the target x/y, so a sloped contact cannot drag the pawn back.
@@ -616,9 +609,11 @@ bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, 
 
 bool GeometryCollisionWorld::line_trace(const Vec3& start, const Vec3& end, const Vec3& extent,
                                         SweepHit* hit, const Object* only_component,
-                                        float min_normal_z, bool cull_backfaces) {
+                                        float min_normal_z, bool cull_backfaces,
+                                        SweepContact contact) {
     CollisionHit h =
-        geometry.line_trace(start, end, extent, only_component, min_normal_z, cull_backfaces);
+        geometry.line_trace(start, end, extent, only_component, min_normal_z, cull_backfaces,
+                            contact);
     if (!h.hit) return false;
     if (hit) *hit = h;
     return true;
@@ -783,7 +778,8 @@ bool place_pawn_on_floor(World& w, Object* pawn) {
     const Vec3 end{loc.x, loc.y, loc.z - (shape.half_height + 200.f)};
     const float walkable = walkable_floor_z(w, pawn);
     SweepHit hit;
-    if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true)) return false;
+    if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true,
+                        SweepContact::Blocking)) return false;
     if (hit.normal.z < walkable) return false;
     const float max_step = max_step_height(w, pawn);
     if (hit.location.z > loc.z + max_step + 0.05f) return false;
