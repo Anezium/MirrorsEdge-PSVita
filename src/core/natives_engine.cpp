@@ -336,7 +336,8 @@ void n_SetCollisionSize(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         set_float_on(comp, "CollisionRadius", radius);
     }
     log_once(vm, "Engine.Actor.SetCollisionSize",
-             "collision primitives are not simulated; the height and radius are written to "
+             "the cylinder primitives serve movement and touch as boxes (actor_collision.cpp), "
+             "but this write rebuilds nothing; the height and radius are written to "
              "CollisionComponent when it exists");
 }
 
@@ -350,7 +351,8 @@ void n_SetCollisionType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!self || !w.is_live(self)) return;
     set_byte(w, self, "CollisionType", type);
     log_once(vm, "Engine.Actor.SetCollisionType",
-             "collision primitives are not simulated; CollisionType is written");
+             "the cylinder primitives serve movement and touch as boxes (actor_collision.cpp), "
+             "but this write rebuilds nothing; CollisionType is written");
 }
 
 // AActor::SetTickIsDisabled (SUB_8258A800 -> SUB_82460C68): moves the actor
