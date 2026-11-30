@@ -4,6 +4,7 @@
 //
 //   amr_audio [options]
 //     --packages DIR  unpacked package folder      (../amr-data/packages)
+//     --level-prefix P  prefix of streamed package names (Chapter1_L1_)
 //     --out DIR       Vita audio output            (../amr-data/vita-audio)
 //     --list          inventory only, decode nothing
 //     --decode        decode every wave, verify duration/RMS/peak, write nothing
@@ -42,6 +43,7 @@ using namespace amr;
 namespace {
 
 struct Options {
+    std::string level_prefix = "Chapter1_L1_";
     std::string packages = "../amr-data/packages";
     std::string out = "../amr-data/vita-audio";
     std::string ffmpeg = "ffmpeg";
@@ -510,6 +512,7 @@ int main(int argc, char** argv) {
             return argv[++i];
         };
         if (!std::strcmp(a, "--packages")) o.packages = next(a);
+        else if (!std::strcmp(a, "--level-prefix")) o.level_prefix = next(a);
         else if (!std::strcmp(a, "--out")) o.out = next(a);
         else if (!std::strcmp(a, "--ffmpeg")) o.ffmpeg = next(a);
         else if (!std::strcmp(a, "--trace")) o.trace = next(a);
@@ -532,14 +535,13 @@ int main(int argc, char** argv) {
         return 2;
     }
 
-    // Every unpacked Chapter1_L1 package is a streamed sublevel of the first
-    // level (the persistent package is Chapter1_L1_P).
+    // Include the persistent level and its streamed packages in the inventory.
     std::vector<std::string> level_packages;
     std::error_code ec;
     for (const auto& e : std::filesystem::directory_iterator(o.packages, ec)) {
         if (!e.is_regular_file()) continue;
         const std::string name = e.path().filename().string();
-        if (name.rfind("Chapter1_L1_", 0) != 0) continue;
+        if (name.rfind(o.level_prefix, 0) != 0) continue;
         if (name.size() < 4 || name.substr(name.size() - 4) != ".upk") continue;
         // The localized packages hold the dialogue waves; only the INT (the
         // packages' own locale) is part of this port.

@@ -19,6 +19,7 @@ unsigned int _newlib_heap_size_user = 272u * 1024u * 1024u;
 unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 }
 
+#include <atomic>
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -55,16 +56,25 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 // vector growth, map nodes and the explicit new/delete in the core.
 // With the pipeline, the existing non-atomic allocation profile counts only
 // the game owner. Render/skin allocations cannot race its tick snapshots.
-// Enabled only for the headless memory diagnostic. It has no render worker.
+// The startup-only option is set before workers are created. Each worker
+// samples newlib's allocator and publishes maxima without taking a log lock.
 SceUID profile_game_thread = -1;
 bool heap_probe_requested = false;
-bool heap_probe_enabled = false;
-unsigned long long heap_probe_peak = 0;
+std::atomic<bool> heap_probe_enabled{false};
+std::atomic<unsigned> heap_probe_peak{0};
+std::atomic<unsigned> heap_probe_arena{0};
+
+void record_max(std::atomic<unsigned>& peak, unsigned value) {
+    auto previous = peak.load(std::memory_order_relaxed);
+    while (previous < value &&
+           !peak.compare_exchange_weak(previous, value, std::memory_order_relaxed)) {}
+}
+
 void sample_heap_peak() {
-    if (sceKernelGetThreadId() == profile_game_thread && heap_probe_enabled) {
-        const auto mi = mallinfo();
-        heap_probe_peak = std::max(heap_probe_peak, static_cast<unsigned long long>(mi.uordblks));
-    }
+    if (!heap_probe_enabled.load(std::memory_order_relaxed)) return;
+    const auto mi = mallinfo();
+    record_max(heap_probe_peak, unsigned(mi.uordblks));
+    record_max(heap_probe_arena, unsigned(mi.arena));
 }
 bool pipeline_alloc_guard = false;
 void* operator new(std::size_t n) {
@@ -199,8 +209,11 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
                 if (!amr::vita::parse_scene_pose(v, pose) || scene->views.size() >= 32)
                     throw std::runtime_error("invalid scene_view");
                 scene->views.push_back(pose);
-            } else if (key == "scene_path") scene->scene_path = v;
-            else {
+            } else if (key == "scene_path") {
+                if (v.empty()) throw std::runtime_error("empty scene_path");
+                scene->scene_path = v;
+                bisect->scene_path = v;
+            } else {
                 char* end=nullptr; long n=std::strtol(v.c_str(),&end,10);
                 if(end==v.c_str() || *end || n<0 || n>10000) throw std::runtime_error("invalid scene view count");
                 if(key=="scene_global_batch") {if(n>1) throw std::runtime_error("invalid scene_global_batch");scene->global_batch=n==1;}
@@ -536,6 +549,8 @@ void wait_for_start() {
 
 class VitaPlatform : public amr::ScenarioHost {
 public:
+    explicit VitaPlatform(bool phase_kernel_memory) : phase_kernel_memory_(phase_kernel_memory) {}
+
     double now_ms() override { return static_cast<double>(now_us()) / 1000.0; }
 
     amr::HeapSample heap() override {
@@ -598,11 +613,15 @@ public:
     void log(const std::string& line) override { log_line("%s", line.c_str()); }
 
     void phase_done(const char* name, double ms, const amr::HeapSample& h) override {
+        if (phase_kernel_memory_) log_kernel_memory(name);
         log_line("phase %-13s %9.1f ms, heap arena %llu used %llu free %llu", name, ms,
                  h.valid ? h.arena : 0ull, h.valid ? h.used : 0ull, h.valid ? h.free : 0ull);
     }
 
     void error(const std::string& text) override { log_line("error: %s", text.c_str()); }
+
+private:
+    bool phase_kernel_memory_;
 };
 
 }  // namespace
@@ -753,7 +772,7 @@ int main() {
         };
     }
 
-    VitaPlatform platform;
+    VitaPlatform platform(run_mode == "game");
 
     // Audio: the converted waves live beside the packages. The output port is
     // optional (Vita3K or a console without a free port logs and continues).
@@ -809,12 +828,13 @@ int main() {
         game_opt.scenario.stream_packages = true;
         game_opt.scenario.release_packages = true;
         game_opt.scenario.continue_on_package_error = true;
-        game_opt.scenario.memory_report = platform.file_exists("ux0:data/amr/memory");
+        game_opt.scenario.memory_report = run.memory_report || platform.file_exists("ux0:data/amr/memory");
         log_line("game mode: autopilot %s, ticks %d, dt %.6f, input %s, route %s, start %s",
                  game_opt.pace_autopilot ? "paced" : autopilot ? "yes" : "no", run.ticks, double(run.dt), run.input.c_str(),
                  run.route.c_str(), run.start.c_str());
         amr::vita::GameAppStats game_stats;
         int game_rc = 1;
+        heap_probe_enabled = heap_probe_requested;
         try {
             game_rc = amr::vita::run_game_app(platform, game_opt, scene_log, &game_stats);
         } catch (const std::bad_alloc&) {
@@ -822,7 +842,12 @@ int main() {
         } catch (const std::exception& e) {
             log_line("game: exception %s", e.what());
         }
+        heap_probe_enabled = false;
+        if (heap_probe_requested)
+            log_line("heap high_water_cpp_alloc_bytes %u arena %u", heap_probe_peak.load(),
+                     heap_probe_arena.load());
         log_heap("after_game");
+        log_kernel_memory("after_game");
         log_line("game result %s (exit %d), frames %d, %.1f fps, pose frames animtree %d van %d",
                  game_rc == 0 ? "ok" : "failed", game_rc, game_stats.frames, game_stats.fps,
                  game_stats.pose_animtree_frames, game_stats.pose_van_frames);
@@ -925,7 +950,7 @@ int main() {
     }
 
     log_heap("after_run");
-    if (heap_probe_enabled) log_line("heap high_water_cpp_alloc_bytes %llu", heap_probe_peak);
+    if (heap_probe_enabled) log_line("heap high_water_cpp_alloc_bytes %u", heap_probe_peak.load());
     heap_probe_enabled = false;
     for (const std::string& line : st.memory_after_startup) log_line("%s", line.c_str());
     for (const std::string& line : st.memory_end) log_line("%s", line.c_str());

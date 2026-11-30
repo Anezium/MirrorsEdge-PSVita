@@ -85,7 +85,7 @@ void log_line(LogFn log, const char* fmt, ...) {
 }
 
 struct Percentiles {
-    double min = 0.0, median = 0.0, p99 = 0.0, max = 0.0;
+    double min = 0.0, median = 0.0, p95 = 0.0, p99 = 0.0, max = 0.0;
 };
 
 Percentiles percentiles(std::vector<double> values, size_t begin, size_t end) {
@@ -95,10 +95,8 @@ Percentiles percentiles(std::vector<double> values, size_t begin, size_t end) {
     std::sort(window.begin(), window.end());
     p.min = window.front();
     p.median = window[window.size() / 2];
-    size_t p99i = size_t(std::ceil(0.99 * double(window.size())));
-    if (p99i == 0) p99i = 1;
-    if (p99i > window.size()) p99i = window.size();
-    p.p99 = window[p99i - 1];
+    p.p95 = window[size_t(std::ceil(0.95 * double(window.size()))) - 1];
+    p.p99 = window[size_t(std::ceil(0.99 * double(window.size()))) - 1];
     p.max = window.back();
     return p;
 }
@@ -239,6 +237,17 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         render_owner.call([&] { renderer.shutdown(); });
         return 1;
     }
+
+    // Upload owns its copies of draw data and vertices. Release the input
+    // image before the world competes with it for the same newlib heap.
+    scene = SceneData{};
+    auto log_render_memory = [&](const char* phase) {
+        const auto& memory = renderer.stats();
+        log_line(log, "game render memory %s gxm_main %u cdram %u", phase,
+                 unsigned(memory.user_bytes), unsigned(memory.cdram_bytes));
+        host.phase_done(phase, 0, host.heap());
+    };
+    log_render_memory("scene_ready");
 
     // Alice: the converted mesh provides indices/sections/materials and the
     // .van fallback; the live AnimTree supplies the pose when the world has it.
@@ -600,6 +609,10 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             wall_last_sleep_us = 0;
         }
         if (frame.frame >= frame_cap) return false;
+        if (options.scenario.stream_probe == "warm") {
+            if (frame.frame == 60) host.phase_done("warm_initial", 0, host.heap());
+            if (frame.frame == 180) host.phase_done("warm_reentry", 0, host.heap());
+        }
         if (!alice_load_attempted) {
             alice_load_attempted = true;
             if (frame.game) {
@@ -623,6 +636,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         if (!npcs.attempted) {
             npcs.attempted = true;
             load_npcs();
+            log_render_memory("actors_ready");
         }
         if (frame.world) bind_npcs(*frame.world, frame.frame);
         if (options.autopilot && options.pace_autopilot) {
@@ -1288,6 +1302,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     pipeline_windows();
     const double seconds = double(now_us() - run_start) / 1.0e6;
     render_owner.call([&] { renderer.wait_previous_frame(); collect_timing(); });
+    log_render_memory("render_end");
     // drain final frame once; no stale/first-frame zero sample
     if (!fragment_done.empty()) timing_log("summary", 0, fragment_done.size());
 
@@ -1303,6 +1318,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                       "(min/median/p99/max; begin-to-begin minus pacing sleep; pipeline %d)",
                  unsigned(from + 1), unsigned(n), wc.min, wc.median, wc.p99, wc.max,
                  int(options.pipeline));
+        log_line(log, "game wall cycle p95 %.2f ms; worst tick %.2f ms", wc.p95, t.max);
     }
     log_line(log, "game frames %d in %.2f s (%.1f fps from the median frame); tick ms "
                   "%.2f/%.2f/%.2f "
