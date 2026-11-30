@@ -10,12 +10,13 @@
 // Memory reservations. Newlib allocates one fixed memblock for malloc at
 // startup; the size comes from this symbol (default 128 MiB in VitaSDK).
 // ATTRIBUTE2=12 grants the extended main pool. Existing device logs leave
-// 100 MiB outside a 256 MiB heap. Reserve 272 MiB, leaving 84 MiB outside:
-// 72 MiB GXM main cap plus 12 MiB for additional stacks/audio/driver margin.
+// 100 MiB outside a 256 MiB heap. The build sets the reservation through
+// AMR_VITA_HEAP_MIB, before run.cfg can be read.
 // This is a reservation, not the resident-heap target. See docs/DI_MEMORY.md.
 // Main stack remains 1 MiB for recursive linking and instantiation.
+constexpr unsigned int kNewlibHeapReservationBytes = AMR_VITA_HEAP_MIB * 1024u * 1024u;
 extern "C" {
-unsigned int _newlib_heap_size_user = 272u * 1024u * 1024u;
+unsigned int _newlib_heap_size_user = kNewlibHeapReservationBytes;
 unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 }
 
@@ -641,6 +642,11 @@ int main() {
     log_line("build %s %s", __DATE__, __TIME__);
     log_line("heap newlib_request_bytes %u main_stack_bytes %u", _newlib_heap_size_user,
              sceUserMainThreadStackSize);
+    if (_newlib_heap_size_user != kNewlibHeapReservationBytes) {
+        log_line("error: newlib heap reservation expected %u bytes", kNewlibHeapReservationBytes);
+        std::fclose(g_log);
+        return 1;
+    }
     log_line("log %s", kLogPath);
     log_kernel_memory("before");
     log_heap("before");
