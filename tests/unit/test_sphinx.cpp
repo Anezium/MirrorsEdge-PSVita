@@ -1,0 +1,436 @@
+#include "sphinx_test_support.h"
+#include "test.h"
+
+using namespace amr::sphinx;
+using namespace amr::sphinx::test;
+
+namespace {
+
+struct Probe : QueryPort, AnimationPort, MovementPort {
+    std::vector<uint32_t> visits;
+    std::vector<Selector> queries;
+    std::optional<int32_t> answer;
+    std::vector<int32_t> variants;
+    bool cleaned = false;
+    bool handle_damage = false;
+    int32_t damage_amount = 0;
+    bool accept_animation = true;
+    bool accept_movement = true;
+    ActionToken anim;
+    ActionToken move;
+    Animation config;
+    std::string clip;
+    std::vector<AnimationEnd> animation_ends;
+    ApproachRequest request{};
+    unsigned movement_starts = 0;
+    MovementStatus movement_status = MovementStatus::Pending;
+    std::vector<MovementStatus> movement_ends;
+
+    void visit(Handle, Id, uint32_t slot) override { visits.push_back(slot); }
+    std::optional<int32_t> condition(Handle, const Inputs&, const Condition& row) override {
+        queries.push_back(row.selector);
+        return answer;
+    }
+
+    void variant_changed(Handle, int32_t variant, int32_t, bool clean) override {
+        variants.push_back(variant);
+        cleaned = clean;
+    }
+    bool damage(const DamageMessage& message) override {
+        damage_amount = message.amount;
+        return handle_damage;
+    }
+    bool start(ActionToken token, const Animation& setup, std::string_view name) override {
+        anim = token;
+        config = setup;
+        clip = name;
+        return accept_animation;
+    }
+    void release(ActionToken, AnimationEnd reason) override { animation_ends.push_back(reason); }
+    bool start(ActionToken token, const ApproachRequest& objective) override {
+        move = token;
+        request = objective;
+        ++movement_starts;
+        return accept_movement;
+    }
+    MovementStatus poll(ActionToken, float, const Inputs&) override { return movement_status; }
+    void release(ActionToken, MovementStatus reason) override { movement_ends.push_back(reason); }
+};
+
+Action conditions(Id count, int32_t fail) {
+    auto condition = op(Opcode::ConditionJump, 0, fail);
+    condition.operand.count = count;
+    return condition;
+}
+
+// Three owned packages A -> B -> C. Two extra slots after A's and B's
+// transfers make the resumed cursor observable.
+std::shared_ptr<const Image> transfer_tape(uint8_t second_flags, int32_t cooked_index = 2,
+                                           Id target_name = 5) {
+    Image::Tables t;
+    constexpr char names[] = "\0A\0B\0C\0b";
+    t.text.assign(names, names + sizeof names);
+    t.actions = {
+        op(Opcode::RunAnotherPackage, 7, -1, SaveContext), op(Opcode::ChangeFightConditionIndex, 0, 5),
+        op(Opcode::RunAnotherPackage, target_name, cooked_index, second_flags),
+        op(Opcode::ChangeFightConditionIndex, 0, 4), op(Opcode::Exit)
+    };
+    t.slots = {0, 1, 2, 3, 4};
+    t.packages = {{invalid_id, 1, {0, 2}}, {invalid_id, 3, {2, 2}}, {invalid_id, 5, {4, 1}}};
+    t.package_lists = {0, 1, 2, 1, 0};
+    t.pawns = {{invalid_id, 0, {0, 3}, {}}, {invalid_id, 0, {3, 2}, {}}};
+    return std::make_shared<const Image>(std::move(t));
+}
+
+}  // namespace
+
+TEST(sphinx_condition_jump_signed_short_circuit_and_absolute_target) {
+    Image::Tables t;
+    t.conditions = {
+        {Selector::SelfHpAbsolute, Comparison::Greater, 0, -20},
+        {Selector::SelfHpAbsolute, Comparison::Less, 0, -5},
+        {Selector::NoBlockToPlayer, Comparison::Equal, 3, -1},
+        {Selector::SelfInPlayerCamaraView, Comparison::Equal, 0, 0},
+    };
+    const auto image = tape({conditions(4, 2), op(Opcode(50)), op(Opcode::Exit)}, std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    Inputs inputs;
+    inputs.health = -10;
+    Probe probe;
+    probe.answer = -2;
+    Ports ports{probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, inputs, ports) == Status::Boundary);
+    CHECK((probe.visits == std::vector<uint32_t>{0, 2}));
+    CHECK((probe.queries == std::vector<Selector>{Selector::NoBlockToPlayer}));
+}
+
+TEST(sphinx_condition_jump_empty_and_unsupported_comparator) {
+    Image::Tables t;
+    t.conditions = {{Selector::SelfHpAbsolute, Comparison(255), 0, 0}};
+    const auto image = tape({conditions(0, -1), conditions(1, 3), op(Opcode(50)), op(Opcode::Exit)},
+                            std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    Probe probe;
+    Ports ports{probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Boundary);
+    CHECK((probe.visits == std::vector<uint32_t>{0, 1, 3}));
+}
+
+TEST(sphinx_conditions_distance_yaw_health_variant_and_hit) {
+    Inputs in;
+    in.player_position = Vec3{0, 240, 100};
+    in.pawn_yaw = 16021;  // +Y yaw 16384, delta 363 returns 2 * trunc(1.994...) = 2
+    in.health = -5;
+    CHECK_EQ(distance_player(in).value(), 260);
+    CHECK_EQ(angle_player(in).value(), 2);
+    in.pawn_yaw = 16019;  // delta 365 crosses the two-degree threshold
+    CHECK_EQ(angle_player(in).value(), 4);
+    in.pawn_yaw = 16021;
+    Image::Tables t;
+    t.conditions = {
+        {Selector::DistPlayer, Comparison::Equal, 0, 260},
+        {Selector::AnglePlayer, Comparison::Equal, 0, 2},
+        {Selector::SelfHpAbsolute, Comparison::Equal, 0, -5},
+        {Selector::CheckCurrentConditionIndex, Comparison::Equal, 0, 3},
+        {Selector::LastSequenceHitPlayer, Comparison::Equal, 0, 1},
+    };
+    const auto image = tape({conditions(5, 2), op(Opcode::Exit), op(Opcode(50))}, std::move(t));
+    auto brain = Brain::create(image, 0, owner, {0, 3});
+    Probe probe;
+    Ports ports{probe};
+    CHECK(brain->deliver_player_hit({owner, true, true, true}));
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, in, ports) == Status::Boundary);
+    CHECK((probe.visits == std::vector<uint32_t>{0, 1}));
+    CHECK(probe.queries.empty());
+
+    in.player_position = Vec3{250.75f, 0, 0};
+    CHECK_EQ(distance_player(in).value(), 250);
+    in.pawn_yaw = -182;  // wrap: 65535 - 65354 is 181, and truncates below one degree
+    CHECK_EQ(angle_player(in).value(), 0);
+    in.pawn_yaw = -184;
+    CHECK_EQ(angle_player(in).value(), 2);
+    in.pawn_yaw = 32768;  // 65535-based fold yields 32767, hence 358
+    CHECK_EQ(angle_player(in).value(), 358);
+    in.player_position.reset();
+    CHECK(!angle_player(in));
+    CHECK(!distance_player(in));
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, in, ports) == Status::Failed);
+    CHECK(brain->failure() == Failure::MissingInput);
+}
+
+TEST(sphinx_reached_unsupported_condition_and_gameplay_action_fail) {
+    Image::Tables t;
+    t.conditions = {{Selector(12), Comparison::Equal, 1, 0}};
+    const auto image = tape({conditions(1, 2), op(Opcode(50)), op(Opcode::Exit)}, std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    Probe probe;
+    Ports ports{probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Failed);
+    CHECK(brain->failure() == Failure::UnsupportedCondition);
+    CHECK_EQ(brain->location().cursor, 0);
+    probe.answer = 0;
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Failed);
+    CHECK(brain->failure() == Failure::UnhandledAction);
+    CHECK_EQ(brain->location().cursor, 1);
+}
+
+TEST(sphinx_random_streams_and_runaway_guard) {
+    Action random = op(Opcode::RandomJump);
+    random.operand.count = 3;
+    Image::Tables t;
+    t.targets = {1, 2, 2};  // duplicates retain authored weight
+    const auto image = tape({random, op(Opcode::Exit), op(Opcode::Exit)}, std::move(t));
+    auto a = Brain::create(image, 0, owner, {0});
+    auto b = Brain::create(image, 0, {owner.slot + 1, owner.generation}, {0});
+    Probe ap, bp;
+    Ports aport{ap}, bport{bp};
+    for (int i = 0; i < 10; ++i) {
+        CHECK(a->start(0));
+        CHECK(a->step(0, {}, aport) == Status::Boundary);
+    }
+    for (int i = 0; i < 10; ++i) {
+        CHECK(b->start(0));
+        CHECK(b->step(0, {}, bport) == Status::Boundary);
+    }
+    CHECK(ap.visits == bp.visits);
+    CHECK_EQ(a->rng_draws(), 10u);
+
+    const auto cycle = tape({conditions(1, 0)}, [] {
+        Image::Tables data;
+        data.conditions = {{Selector::SelfHpAbsolute, Comparison::Greater, 0, 0}};
+        return data;
+    }());
+    auto brain = Brain::create(cycle, 0, owner);
+    ap.visits.clear();
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, aport) == Status::Failed);
+    CHECK(brain->failure() == Failure::Runaway);
+    CHECK_EQ(ap.visits.size(), Brain::immediate_limit);
+}
+
+TEST(sphinx_transfer_owner_context_and_nested_returns) {
+    const auto image = transfer_tape(SaveContext | UseCookedIndex);
+    auto brain = Brain::create(image, 0, owner);
+    auto other = Brain::create(image, 1, {owner.slot + 1, owner.generation});
+    Probe probe;
+    Ports ports{probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Transfer);
+    CHECK_EQ(brain->location().cursor, 2);
+    CHECK_EQ(brain->transfer().package, 1u);
+    CHECK_EQ(brain->saved_contexts(), 1u);
+    CHECK(brain->enter_transfer());
+    CHECK(brain->step(0, {}, ports) == Status::Transfer);
+    CHECK_EQ(brain->transfer().package, 2u);
+    CHECK_EQ(brain->saved_contexts(), 2u);
+    CHECK(brain->enter_transfer());
+    CHECK(brain->step(0, {}, ports) == Status::Boundary);
+    CHECK(!brain->resume_saved());
+    CHECK(brain->step(0, {}, ports) == Status::Complete);
+    CHECK(brain->resume_saved());
+    CHECK_EQ(brain->location().package, 1u);
+    CHECK_EQ(brain->location().cursor, 1);
+    CHECK(brain->step(0, {}, ports) == Status::Boundary);
+    CHECK_EQ(brain->variant(), 4);
+    CHECK(brain->step(0, {}, ports) == Status::Complete);
+    CHECK(brain->resume_saved());
+    CHECK_EQ(brain->location().package, 0u);
+    CHECK_EQ(brain->location().cursor, 1);
+    CHECK(brain->step(0, {}, ports) == Status::Boundary);
+    CHECK_EQ(brain->variant(), 5);
+    CHECK_EQ(brain->saved_contexts(), 0u);
+
+    CHECK(!other->start(2));
+    CHECK(other->start(1));
+    CHECK(other->step(0, {}, ports) == Status::Failed);
+    CHECK(other->failure() == Failure::UnknownPackage);
+}
+
+TEST(sphinx_transfer_without_return_discards_stack) {
+    const auto image = transfer_tape(0);
+    auto brain = Brain::create(image, 0, owner);
+    QueryPort query;
+    Ports ports{query};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Transfer);
+    CHECK_EQ(brain->saved_contexts(), 1u);
+    CHECK(brain->enter_transfer());
+    CHECK(brain->step(0, {}, ports) == Status::Transfer);
+    CHECK_EQ(brain->saved_contexts(), 0u);
+    CHECK(brain->enter_transfer());
+    CHECK(brain->step(0, {}, ports) == Status::Boundary);
+    CHECK(brain->step(0, {}, ports) == Status::Complete);
+    CHECK(!brain->resume_saved());
+}
+
+TEST(sphinx_recursive_transfers_have_a_bounded_context_stack) {
+    const auto image = transfer_tape(SaveContext | UseCookedIndex, 1);
+    auto brain = Brain::create(image, 0, owner);
+    QueryPort query;
+    Ports ports{query};
+    CHECK(brain->start(1));
+    for (size_t i = 0; i < Brain::context_limit; ++i) {
+        CHECK(brain->step(0, {}, ports) == Status::Transfer);
+        CHECK(brain->enter_transfer());
+    }
+    CHECK(brain->step(0, {}, ports) == Status::Failed);
+    CHECK(brain->failure() == Failure::ContextLimit);
+    CHECK_EQ(brain->saved_contexts(), 0u);
+}
+
+TEST(sphinx_variant_restore_clean_and_immediate_break) {
+    const auto image = tape({op(Opcode::ChangeFightConditionIndex, 0, 5),
+        op(Opcode::ChangeFightConditionIndex, 0, -1, RestorePrevious | CleanOld | BreakPackage),
+        op(Opcode(50))});
+    auto brain = Brain::create(image, 0, owner, {0, 2, -3});
+    Probe probe;
+    Ports ports{probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Complete);
+    CHECK_EQ(brain->location().cursor, 3);
+    CHECK_EQ(brain->variant(), 2);
+    CHECK_EQ(brain->previous_variant(), 5);
+    CHECK(probe.cleaned);
+    CHECK((probe.variants == std::vector<int32_t>{5, 2}));
+    CHECK((probe.visits == std::vector<uint32_t>{0, 1}));
+}
+
+TEST(sphinx_wait_overshoot_remains_blocked_until_next_poll) {
+    Image::Tables t;
+    t.waits = {0.1f};
+    const auto image = tape({op(Opcode::WaitTime)}, std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    QueryPort query;
+    Ports ports{query};
+    CHECK(brain->start(0));
+    CHECK(brain->step(1.f, {}, ports) == Status::Blocked);
+    CHECK_EQ(brain->location().cursor, 1);
+    CHECK_EQ(brain->wait_remaining(), 0.f);
+    CHECK(brain->step(0.25f, {}, ports) == Status::Blocked);
+    CHECK(brain->wait_remaining() < 0.f);
+    CHECK(brain->step(0.25f, {}, ports) == Status::Boundary);
+    CHECK_EQ(brain->location().cursor, 2);
+    CHECK(brain->active_action() == invalid_id);
+    CHECK(brain->step(0.25f, {}, ports) == Status::Complete);
+}
+
+TEST(sphinx_animation_token_latch_and_rotation_release) {
+    Image::Tables t;
+    t.animations = {{1, 14, 10, 20000, 20, -1, true, true, true}};
+    constexpr char clip[] = "\0attack";
+    t.text.assign(clip, clip + sizeof clip);
+    const auto image = tape({op(Opcode::PlayAnim), op(Opcode::PlayAnim)}, std::move(t));
+    auto brain = Brain::create(image, 0, owner, {0, 0, 0, true});
+    Probe probe;
+    Ports ports{probe, &probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Blocked);
+    const auto first = probe.anim;
+    CHECK_EQ(probe.config.index, 14);
+    CHECK_EQ(probe.config.yaw, 20000);
+    CHECK(probe.clip == "attack");
+    CHECK(!brain->hit_player());
+    CHECK(brain->step(1, {}, ports) == Status::Blocked);
+    CHECK(brain->deliver_anim_end(first, AnimationEnd::Completed));
+    CHECK(!brain->deliver_anim_end(first, AnimationEnd::Completed));
+    CHECK(probe.animation_ends.empty());
+    CHECK(brain->step(0, {}, ports) == Status::Blocked);
+    CHECK((probe.animation_ends == std::vector<AnimationEnd>{AnimationEnd::Completed}));
+    CHECK(!brain->deliver_anim_end(first, AnimationEnd::Completed));
+    auto stale = probe.anim;
+    ++stale.owner.generation;
+    CHECK(!brain->deliver_anim_end(stale, AnimationEnd::Completed));
+    CHECK(brain->deliver_anim_end(probe.anim, AnimationEnd::Interrupted));
+    CHECK(brain->step(0, {}, ports) == Status::Boundary);
+    CHECK((probe.animation_ends == std::vector<AnimationEnd>{AnimationEnd::Completed, AnimationEnd::Interrupted}));
+    CHECK(brain->step(0, {}, ports) == Status::Complete);
+}
+
+TEST(sphinx_missing_ports_rejected_and_expired_image_releases_active_action) {
+    Image::Tables t;
+    t.animations = {{}};
+    auto image = tape({op(Opcode::PlayAnim)}, std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    Probe probe;
+    Ports missing{probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, missing) == Status::Failed);
+    CHECK(brain->failure() == Failure::AnimationRejected);
+
+    Ports ports{probe, &probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Blocked);
+    image.reset();
+    CHECK(!brain->deliver_anim_end(probe.anim, AnimationEnd::Completed));
+    CHECK(brain->step(0, {}, ports) == Status::Failed);
+    CHECK(brain->failure() == Failure::ExpiredImage);
+    CHECK((probe.animation_ends == std::vector<AnimationEnd>{AnimationEnd::Cancelled}));
+    brain->retire();
+    CHECK_EQ(probe.animation_ends.size(), 1u);
+}
+
+TEST(sphinx_approach_scales_and_releases_for_all_terminal_outcomes) {
+    Image::Tables t;
+    t.approaches = {{2.5f, 4.f, 0.25f, 0.25f, true, true, true}};
+    const auto image = tape({op(Opcode::PreAttackDist)}, std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    for (const auto outcome : {MovementStatus::Arrived, MovementStatus::TimedOut,
+                               MovementStatus::CollisionStop, MovementStatus::RouteFailed}) {
+        Probe probe;
+        Ports ports{probe, nullptr, &probe};
+        Inputs in;
+        in.world_units_per_meter = 100;
+        CHECK(brain->start(0));
+        CHECK(brain->step(1, in, ports) == Status::Blocked);
+        CHECK_EQ(brain->location().cursor, 1);
+        CHECK_EQ(probe.movement_starts, 0u);
+        CHECK(brain->step(0.25f, in, ports) == Status::Blocked);
+        CHECK_EQ(probe.movement_starts, 1u);
+        CHECK_EQ(probe.request.standoff_uu, 250.f);
+        CHECK_EQ(probe.request.speed_uu_per_s, 400.f);
+        CHECK_EQ(probe.request.tolerance_uu, 25.f);
+        CHECK_EQ(probe.request.refresh_seconds, 0.25f);
+        CHECK(probe.request.face_player && probe.request.stop_on_npc && probe.request.camera_direction);
+        CHECK(brain->step(0.25f, in, ports) == Status::Blocked);
+        CHECK(probe.movement_ends.empty());
+        probe.movement_status = outcome;
+        CHECK(brain->step(0.25f, in, ports) == Status::Boundary);
+        CHECK_EQ(probe.movement_starts, 1u);
+        CHECK((probe.movement_ends == std::vector<MovementStatus>{outcome}));
+    }
+}
+
+TEST(sphinx_damage_delivery_checks_generation_and_uses_explicit_policy) {
+    Image::Tables t;
+    t.approaches = {{}};
+    const auto image = tape({op(Opcode::PreAttackDist)}, std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    Probe probe;
+    Ports ports{probe, nullptr, &probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0, {}, ports) == Status::Blocked);
+    CHECK(brain->step(0, {}, ports) == Status::Blocked);
+    DamageMessage message;
+    message.recipient = {owner.slot, owner.generation - 1};
+    message.amount = 8;
+    CHECK(!brain->deliver_damage(message, ports));
+    CHECK_EQ(probe.damage_amount, 0);
+    CHECK(!brain->deliver_player_hit({message.recipient, true, true, true}));
+    message.recipient = owner;
+    probe.handle_damage = true;
+    CHECK(brain->deliver_damage(message, ports));
+    CHECK_EQ(probe.damage_amount, 8);
+    CHECK(brain->status() == Status::Blocked);
+    probe.handle_damage = false;
+    CHECK(!brain->deliver_damage(message, ports));
+    CHECK(brain->failure() == Failure::UnhandledDamage);
+    CHECK((probe.movement_ends == std::vector<MovementStatus>{MovementStatus::Cancelled}));
+    brain->retire();
+    CHECK(!brain->deliver_damage(message, ports));
+}
