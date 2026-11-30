@@ -73,6 +73,7 @@ struct RunConfig {
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     bool collision_cooked_flags = false;
+    bool collision_corner_hash = false;
     int async_load = 0;
     std::string begin_route = "original"; // per-level cooked order, captured before package release
     std::string stream_probe; // measurement-only warm or overlap
@@ -160,6 +161,7 @@ struct ScenarioOptions {
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     bool collision_cooked_flags = false;
+    bool collision_corner_hash = false;
     int async_load = 0;
     std::string begin_route = "original"; // per-level cooked order, captured before package release
     std::string level_collision_cache_dir;

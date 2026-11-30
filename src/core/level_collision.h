@@ -38,6 +38,7 @@ public:
     const CollisionStats& stats() const override { return stats_; }
     bool contains(const Vec3&, float) const override;
     bool triangle_vertices(size_t index, Vec3 out[3]) const;
+    Sha256Digest corner_hash() const;
     const CollisionGeometry* level(const std::string&) const;
     size_t size() const { return levels_.size(); }
     size_t fallbacks() const { return fallbacks_; }

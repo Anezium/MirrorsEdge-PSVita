@@ -480,6 +480,33 @@ bool LevelCollisionWorld::line_trace(const Vec3& a,const Vec3& b,const Vec3& ext
 bool LevelCollisionWorld::contains(const Vec3& p,float margin) const {
     for(const auto& e:levels_)if(e.geometry->contains(p,margin))return true;return false;
 }
+Sha256Digest LevelCollisionWorld::corner_hash() const {
+    // Sort by level so equivalent resident sets hash the same even if
+    // activation order differs. Preserve each level's public triangle order.
+    std::map<std::string, const CollisionGeometry*> ordered;
+    for (const auto& entry : levels_) ordered.emplace(entry.name, entry.geometry.get());
+    Sha256 hash;
+    for (const auto& [name, geometry] : ordered) {
+        hash.update(name.c_str(), name.size() + 1);
+        for (size_t i = 0; i < geometry->triangle_count(); ++i) {
+            Vec3 corners[3];
+            if (!geometry->triangle_vertices(i, corners))
+                throw std::runtime_error("invalid collision triangle in corner hash");
+            uint8_t bytes[36];
+            size_t offset = 0;
+            for (const Vec3& corner : corners) {
+                for (float axis : {corner.x, corner.y, corner.z}) {
+                    uint32_t bits;
+                    std::memcpy(&bits, &axis, sizeof bits);
+                    for (int shift = 0; shift < 32; shift += 8)
+                        bytes[offset++] = uint8_t(bits >> shift);
+                }
+            }
+            hash.update(bytes, sizeof bytes);
+        }
+    }
+    return hash.digest();
+}
 bool LevelCollisionWorld::triangle_vertices(size_t index,Vec3 out[3]) const {
     for(const auto& e:levels_){size_t count=e.geometry->triangle_count();if(index<count)return e.geometry->triangle_vertices(index,out);index-=count;}return false;
 }
