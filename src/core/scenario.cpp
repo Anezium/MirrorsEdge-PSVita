@@ -1170,13 +1170,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     st->steps_ticks = vm.stats().steps - st->steps_begin_play;
     if (opt.memory_report) st->memory_end = memory_report_lines(lk, "at end", host.heap());
 
-    if (opt.collision_corner_hash) {
-        if (const auto* forest = level_collision_world())
-            host.log(format("collision corners sha256 %s (%llu triangles)",
-                            sha256_hex(forest->corner_hash()).c_str(),
-                            static_cast<unsigned long long>(forest->stats().triangles)));
-    }
-
     // The collision worlds the run used: traces see every level the streaming
     // hook loaded. The pawn uses the same world for manual and replay input.
     if (CollisionWorld* trace_world = collision_world()) {
@@ -1399,9 +1392,6 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 if (key == "memory") cfg.memory_report = value == "1";
                 else cfg.exclusive_profile = value == "1";
-            } else if (key == "collision_corner_hash") {
-                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
-                cfg.collision_corner_hash = value == "1";
             } else if (key == "ticks") {
                 cfg.ticks = std::stoi(value);
                 if (cfg.ticks < 0) throw std::out_of_range("negative");

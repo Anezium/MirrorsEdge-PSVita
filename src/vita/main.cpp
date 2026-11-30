@@ -65,7 +65,6 @@ std::atomic<unsigned> heap_probe_mode{0};
 std::atomic<unsigned> heap_probe_small_allocs{0};
 std::atomic<unsigned> heap_probe_peak{0};
 std::atomic<unsigned> heap_probe_arena{0};
-std::atomic<unsigned> heap_probe_failures{0};
 
 void record_max(std::atomic<unsigned>& peak, unsigned value) {
     auto previous = peak.load(std::memory_order_relaxed);
@@ -76,7 +75,6 @@ void record_max(std::atomic<unsigned>& peak, unsigned value) {
 void sample_heap_peak(std::size_t size, bool failed) {
     const unsigned mode = heap_probe_mode.load(std::memory_order_relaxed);
     if (!mode) return;
-    if (failed) heap_probe_failures.fetch_add(1, std::memory_order_relaxed);
     if (mode == 2 && !failed && size < 4096 &&
         heap_probe_small_allocs.fetch_add(1, std::memory_order_relaxed) % 64 != 0) return;
     const auto mi = mallinfo();
@@ -829,7 +827,6 @@ int main() {
         game_opt.scenario.dt = run.dt;
         game_opt.scenario.every = run.every;
         game_opt.scenario.bit_dump = run.bit_dump;
-        game_opt.scenario.collision_corner_hash = run.collision_corner_hash;
         game_opt.scenario.collision_cache_verify = run.collision_verify;
         game_opt.scenario.level_collision = run.level_collision;
         game_opt.scenario.collision_cooked_flags = run.collision_cooked_flags;
@@ -858,9 +855,8 @@ int main() {
         }
         heap_probe_mode = 0;
         if (heap_probe_requested)
-            log_line("heap high_water_cpp_alloc_bytes %u arena %u probe_mode %u cpp_alloc_failures %u",
-                     heap_probe_peak.load(), heap_probe_arena.load(), heap_probe_requested,
-                     heap_probe_failures.load());
+            log_line("heap high_water_cpp_alloc_bytes %u arena %u probe_mode %u", heap_probe_peak.load(),
+                     heap_probe_arena.load(), heap_probe_requested);
         log_heap("after_game");
         log_kernel_memory("after_game");
         log_line("game result %s (exit %d), frames %d, %.1f fps, pose frames animtree %d van %d",
@@ -934,7 +930,6 @@ int main() {
     opt.dt = run.dt;
     opt.every = run.every;
     opt.bit_dump = run.bit_dump;
-    opt.collision_corner_hash = run.collision_corner_hash;
     opt.collision_cache_verify = run.collision_verify;
     opt.level_collision = run.level_collision;
     opt.collision_cooked_flags = run.collision_cooked_flags;
