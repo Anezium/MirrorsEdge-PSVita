@@ -22,6 +22,7 @@ class LevelCollisionWorld final : public CollisionWorld {
 public:
     std::string cache_dir, cook_dir, coalesced;
     bool cache_disabled = false;
+    bool verify_corners = false;
     unsigned format = 1;
     std::unique_ptr<AsyncLevelLoader> async_loader;
     std::function<void(const std::string&)> log;
@@ -47,6 +48,7 @@ private:
     CollisionStats stats_;
     size_t fallbacks_ = 0;
     LevelCollisionCodeHashes code_hashes_;
+    bool check_corners(const std::string&, const CollisionGeometry&, std::string*) const;
     void message(const std::string& s) const;
     void update_stats();
 };

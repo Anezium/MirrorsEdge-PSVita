@@ -8,7 +8,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
-from level_collision_format import parse_level_cache
+from level_collision_format import parse_level_caches
 
 
 def main():
@@ -18,7 +18,7 @@ def main():
     p.add_argument('--coalesced', required=True, type=Path)
     p.add_argument('--out', required=True, type=Path)
     p.add_argument('--level', action='append', default=[])
-    p.add_argument('--start', choices=['checkpoint', 'playerstart'], default='playerstart')
+    p.add_argument('--start', choices=['checkpoint', 'playerstart', 'w1_combat_checkpoint'], default='playerstart')
     p.add_argument('--ticks', type=int, default=240)
     p.add_argument('--stream-request')
     p.add_argument('--collision-source', choices=['legacy', 'cooked_flags'], default='legacy')
@@ -37,7 +37,8 @@ def main():
     if a.stream_request:
         cmd += ['--stream-request', a.stream_request]
     subprocess.run(cmd, check=True)
-    rows = [parse_level_cache(f, a.packages, a.coalesced) for f in sorted(a.out.glob('*.alc'))]
+    expected_format = 'ALC' + a.collision_format
+    rows = [info for _, info in parse_level_caches(a.out, a.packages, a.coalesced, expected_format)]
     (a.out/'manifest.json').write_text(json.dumps(dict(files=rows), indent=2)+'\n', encoding='utf-8')
     print('ALC' + a.collision_format + ' verified', len(rows), 'files', sum(r['bytes'] for r in rows), 'bytes')
 

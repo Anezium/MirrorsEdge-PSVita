@@ -835,6 +835,7 @@ const char* collision_source_name(CollisionSource s) {
     case CollisionSource::Box: return "box";
     case CollisionSource::Sphere: return "sphere";
     case CollisionSource::Synthetic: return "synthetic";
+    case CollisionSource::Terrain: return "terrain";
     default: return "none";
     }
 }
@@ -1365,6 +1366,33 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // exactly. The guard affects traversal only.
         return slab_test(lo, hi, start, dir, 1.0f, &near) && near <= best + 4e-6f;
     };
+    auto triangle = [&](const Vec3& a, const Vec3& b, const Vec3& c, uint32_t rank,
+                        uint32_t id, const Group& group) {
+        Vec3 normal{};
+        float time = 0.0f;
+        if (point) {
+            if (!triangle_box_overlap(a, b, c, start, extent)) return false;
+            if (any) { hit.hit = true; return true; }
+        } else {
+            if (filter_normal || !ray) normal = normalize(cross(sub(b, a), sub(c, a)));
+            if (normal.z < min_z || (cull && dot(normal, dir) >= 0.0f)) return false;
+            if (ray) {
+                if (!ray_triangle(start, dir, a, b, c, &time)) return false;
+            } else {
+                const Vec3 face = normal;
+                if (!sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, &time, &normal))
+                    return false;
+            }
+            if (!(time >= 0.0f && time < 1.0f) || time > best) return false;
+        }
+        if (time == best && rank >= best_rank) return false;
+        best = time;
+        best_rank = rank;
+        if (point || (ray && !filter_normal)) normal = normalize(cross(sub(b, a), sub(c, a)));
+        hit = {true, time, point ? start : add(start, mul(dir, time)), normal,
+               group.actor, group.component, CollisionSource(group.source), int32_t(id)};
+        return false;
+    };
     auto instance = [&](const alc3::Instance& in) {
         uint32_t eligible = 0;
         for (unsigned source = 1; source < alc3::kSources; ++source) {
@@ -1383,49 +1411,70 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const Vec3 a = in.world(positions[tri.vertex[0]]);
                 const Vec3 b = in.world(positions[tri.vertex[1]]);
                 const Vec3 c = in.world(positions[tri.vertex[2]]);
-                Vec3 normal{};
-                float time = 0.0f;
-                if (point) {
-                    if (!triangle_box_overlap(a, b, c, start, extent)) continue;
-                    if (any) { hit.hit = true; return true; }
-                } else {
-                    if (filter_normal || !ray) normal = normalize(cross(sub(b, a), sub(c, a)));
-                    if (normal.z < min_z || (cull && dot(normal, dir) >= 0.0f)) continue;
-                    if (ray) {
-                        if (!ray_triangle(start, dir, a, b, c, &time)) continue;
-                    } else {
-                        const Vec3 face = normal;
-                        if (!sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, &time, &normal))
-                            continue;
-                    }
-                    if (!(time >= 0.0f && time < 1.0f) || time > best) continue;
-                }
                 const uint32_t rank = alc3::rank_at(view.rank, in.rank + i);
-                if (time == best && rank >= best_rank) continue;
-                best = time;
-                best_rank = rank;
-                if (point || (ray && !filter_normal)) normal = normalize(cross(sub(b, a), sub(c, a)));
-                const Group& group = level_groups_[in.groups[tri.source]];
-                hit = {true, time, point ? start : add(start, mul(dir, time)), normal,
-                       group.actor, group.component, CollisionSource(tri.source),
-                       int32_t(in.first_id + tri.ordinal)};
+                if (triangle(a, b, c, rank, in.first_id + tri.ordinal, level_groups_[in.groups[tri.source]]))
+                    return true;
             }
             return false;
         };
         return visit_alc3(view.nodes + mesh.node,
                           [&](const alc3::Box& box) { return in.project(box); }, intersects, triangles);
     };
-    visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
-               [&](uint32_t first, uint32_t count) {
-                   for (uint32_t i = first; i < first + count; ++i)
-                       if (instance(view.instances[view.order[i]])) return true;
-                   return false;
-               });
+    if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
+            [&](uint32_t first, uint32_t count) {
+                for (uint32_t i = first; i < first + count; ++i)
+                    if (instance(view.instances[view.order[i]])) return true;
+                return false;
+            })) return hit;
+
+    for (uint32_t i = 0; i < view.tile_count; ++i) {
+        const auto& tile = view.tiles[i];
+        if (!intersects(tile.box)) continue;
+        const Group& group = level_groups_[tile.group];
+        if (!(group.blocks & block) || !(only ? group.component == only : group_enabled(group))) continue;
+        const auto* samples = view.terrain_data + tile.offset;
+        uint32_t id = tile.first_id;
+        for (uint32_t cell = 0; cell < tile.cells(); ++cell) {
+            const uint8_t flags = tile.flags(samples, cell);
+            if (flags & alc3::kHole) continue;
+            Vec3 quad[4];
+            tile.corners(samples, cell, quad);
+            alc3::Box box{quad[0],quad[0]};
+            for (int j = 1; j < 4; ++j) box = alc3::unite(box, {quad[j],quad[j]});
+            if (intersects(box)) {
+                for (const auto& tris : alc3::kTerrainCorners[bool(flags & alc3::kFlip)]) {
+                    if (triangle(quad[tris[0]], quad[tris[1]], quad[tris[2]], id, id, group)) return hit;
+                    ++id;
+                }
+            } else {
+                id += 2;
+            }
+        }
+    }
     return hit;
 }
 
 bool CollisionGeometry::instanced_triangle(size_t index, Vec3 out[3], uint32_t* group) const {
     const auto& view = *instanced_;
+    if (index >= view.mesh_triangles) {
+        if (!view.tile_count) return false;
+        const auto* tile = std::upper_bound(view.tiles, view.tiles + view.tile_count, index,
+            [](size_t id, const alc3::TerrainTile& t) { return id < t.first_id; }) - 1;
+        const auto* samples = view.terrain_data + tile->offset;
+        size_t ordinal = index - tile->first_id;
+        for (uint32_t cell = 0; cell < tile->cells(); ++cell) {
+            const uint8_t flags = tile->flags(samples, cell);
+            if (flags & alc3::kHole) continue;
+            if (ordinal >= 2) { ordinal -= 2; continue; }
+            Vec3 quad[4];
+            tile->corners(samples, cell, quad);
+            const auto& tris = alc3::kTerrainCorners[bool(flags & alc3::kFlip)][ordinal];
+            for (int corner = 0; corner < 3; ++corner) out[corner] = quad[tris[corner]];
+            if (group) *group = tile->group;
+            return true;
+        }
+        return false;
+    }
     const auto* in = std::upper_bound(view.instances, view.instances + view.instance_count, index,
         [](size_t id, const alc3::Instance& inst) { return id < inst.first_id; }) - 1;
     const auto& mesh = view.meshes[in->mesh()];
@@ -1545,11 +1594,12 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            float min_normal_z, bool cull_backfaces) const {
     perf::Zone zone(perf::kCollision);
     CollisionHit hit;
-    if (stats_.bvh_nodes == 0 || triangle_count() == 0) return hit;
+    if (triangle_count() == 0) return hit;
     const Vec3 delta = sub(end, start);
     if (instanced_)
         return query_instanced(start, delta, extent, only_component, min_normal_z,
                                cull_backfaces, false, false);
+    if (!stats_.bvh_nodes) return hit;
     const float max_time = 1.0f;
     float best = max_time;
     trace_node(0, start, delta, extent, max_time, &best, &hit, only_component, min_normal_z,
@@ -1567,13 +1617,13 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
     perf::Zone zone(perf::kCollision);
     CollisionHit local;
     if (out) *out = CollisionHit{};
-    if (stats_.bvh_nodes == 0 || triangle_count() == 0) return false;
+    if (triangle_count() == 0) return false;
     if (instanced_) {
         const auto hit = query_instanced(location, {}, extent, nullptr, -2.0f, false, true, !out);
         if (out) *out = hit;
         return hit.hit;
     }
-    const bool found = point_node(0, location, extent, out ? out : &local);
+    const bool found = stats_.bvh_nodes && point_node(0, location, extent, out ? out : &local);
     return found;
 }
 
@@ -1608,6 +1658,188 @@ bool CollisionGeometry::write_obj(const std::string& path) const {
 // ---------------------------------------------------------------------------
 // build()
 // ---------------------------------------------------------------------------
+namespace {
+bool terrain_export(const Package& package, const ExportEntry& entry, Name type) {
+    if (entry.object_flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) return false;
+    const int32_t cls = entry.class_index;
+    const uint32_t index = cls < 0 ? uint32_t(~cls) : uint32_t(cls) - 1;
+    if (cls < 0) return index < package.imports().size() && package.imports()[index].name == type;
+    return index < package.exports().size() && package.exports()[index].name == type;
+}
+
+int32_t terrain_int(const BodyTags& body, const char* name, int32_t fallback = 0) {
+    const RawTag* tag = body.find(name);
+    if (!tag) return fallback;
+    return tag->type == names().make("IntProperty") && tag->size == 4 ?
+        bei32(body.data + tag->value) : -1;
+}
+
+bool terrain_tessellation(int32_t value) {
+    return value > 0 && value <= 16 && (value & (value - 1)) == 0;
+}
+} // namespace
+
+bool package_has_terrain(const Package& package) {
+    const Name type = names().make("Terrain");
+    return std::any_of(package.exports().begin(), package.exports().end(),
+        [&](const ExportEntry& entry) { return terrain_export(package, entry, type); });
+}
+
+bool CollisionGeometry::cook_terrain(Linker& lk, const std::string& level, alc3::Cook& cook,
+                                     std::string* error) {
+    using namespace alc3;
+    const Package* package = nullptr;
+    for (const auto& candidate : lk.packages())
+        if (candidate->name() == level) { package = candidate.get(); break; }
+    if (!package) {
+        if (error) *error = "ALC3 terrain source absent: " + level;
+        return false;
+    }
+    const auto& exports = package->exports();
+    const Name terrain_class = names().make("Terrain");
+    const Name component_class = names().make("TerrainComponent");
+    auto& terrain = cook.terrain;
+    uint32_t first_id = uint32_t(triangles_.size());
+    const auto fail = [&](size_t index, const char* reason) {
+        if (error) *error = "ALC3 terrain " + level + "." + names().str(exports[index].name) + ": " + reason;
+        return false;
+    };
+
+    for (size_t i = 0; i < exports.size(); ++i) {
+        if (!terrain_export(*package, exports[i], terrain_class)) continue;
+        terrain.present = true;
+        Object* actor = lk.resolve(package, int32_t(i) + 1);
+        BodyTags body;
+        if (!actor || !parse_body_tags(*package, i, actor, &body)) return fail(i, "actor tags");
+        const int32_t width = terrain_int(body, "NumVerticesX");
+        const int32_t height = terrain_int(body, "NumVerticesY");
+        const int32_t max_tess = terrain_int(body, "MaxTesselationLevel", 4);
+        const int32_t collision_tess = terrain_int(body, "CollisionTesselationLevel", 1);
+        if (width < 2 || height < 2 || width > 65535 || height > 65535 ||
+            !terrain_tessellation(max_tess) || !terrain_tessellation(collision_tess) ||
+            collision_tess > max_tess)
+            return fail(i, "heightmap dimensions or tessellation");
+
+        Reader native(body.data + body.end, body.size - body.end);
+        const uint32_t samples = native.u32();
+        if (samples != uint64_t(width) * height || samples > native.remaining() / 2)
+            return fail(i, "height grid length");
+        const uint8_t* heights = native.here();
+        native.skip(size_t(samples) * 2);
+        if (native.u32() != samples || samples > native.remaining())
+            return fail(i, "visibility grid length");
+        const uint8_t* info = native.here();
+
+        const RawTag* list = body.find("TerrainComponents");
+        if (!list || list->type != names().make("ArrayProperty")) return fail(i, "component list");
+        Reader refs(body.data + list->value, list->size);
+        const uint32_t count = refs.u32();
+        if (!count || count > exports.size() || uint64_t(count) * 4 != refs.remaining())
+            return fail(i, "component list length");
+        std::vector<uint32_t> indices;
+        indices.reserve(count);
+        for (uint32_t j = 0; j < count; ++j) indices.push_back(refs.u32());
+        std::sort(indices.begin(), indices.end());
+        if (std::adjacent_find(indices.begin(), indices.end()) != indices.end())
+            return fail(i, "duplicate component reference");
+
+        const InstanceTransform transform = actor_transform(actor);
+        const float scale[] = {transform.scale.x, transform.scale.y, transform.scale.z, 1.f};
+        for (uint32_t ref : indices) {
+            if (!ref || ref > exports.size() || exports[ref - 1].outer != int32_t(i) + 1 ||
+                !terrain_export(*package, exports[ref - 1], component_class))
+                return fail(i, "invalid component reference");
+            Object* component = lk.resolve(package, int32_t(ref));
+            BodyTags section;
+            if (!component || !parse_body_tags(*package, ref - 1, component, &section))
+                return fail(ref - 1, "component tags");
+            const int32_t base_x = terrain_int(section, "SectionBaseX");
+            const int32_t base_y = terrain_int(section, "SectionBaseY");
+            const int32_t cells_x = terrain_int(section, "TrueSectionSizeX");
+            const int32_t cells_y = terrain_int(section, "TrueSectionSizeY");
+            if (base_x < 0 || base_y < 0 || cells_x <= 0 || cells_y <= 0 ||
+                base_x >= width || base_y >= height ||
+                cells_x >= width - base_x || cells_y >= height - base_y ||
+                int64_t(terrain_int(section, "SectionSizeX")) * max_tess != cells_x ||
+                int64_t(terrain_int(section, "SectionSizeY")) * max_tess != cells_y)
+                return fail(ref - 1, "section dimensions");
+
+            // The cooked BV tree uses the TrueSectionSize grid at unit
+            // spacing. CollisionTesselationLevel is an actor setting, not a
+            // second stride into these serialized vertices.
+            Reader vertices(section.data + section.end, section.size - section.end);
+            const uint32_t vertex_count = vertices.u32();
+            if (vertex_count != uint64_t(cells_x + 1) * (cells_y + 1) ||
+                vertex_count > vertices.remaining() / sizeof(Vec3))
+                return fail(ref - 1, "cooked collision vertex count");
+            std::vector<Vec3> world(vertex_count);
+            for (Vec3& p : world) {
+                p = {vertices.f32(), vertices.f32(), vertices.f32()};
+                if (!finite(p)) return fail(ref - 1, "nonfinite cooked vertex");
+            }
+
+            uint32_t group = kNoGroup;
+            for (int32_t y = 0; y < cells_y; y += kTileCells) {
+                for (int32_t x = 0; x < cells_x; x += kTileCells) {
+                    TerrainTile tile{};
+                    tile.x = uint16_t(base_x + x);
+                    tile.y = uint16_t(base_y + y);
+                    tile.width = uint16_t(std::min<int32_t>(kTileCells, cells_x - x));
+                    tile.height = uint16_t(std::min<int32_t>(kTileCells, cells_y - y));
+                    std::array<uint8_t, kTileCells * kTileCells / 4> flags{};
+                    uint32_t visible = 0;
+                    for (uint32_t cell = 0; cell < tile.cells(); ++cell) {
+                        const uint8_t bits = terrain_cell_flags(info, width, tile.x + cell % tile.width,
+                                                               tile.y + cell / tile.width, max_tess);
+                        flags[cell / 4] |= bits << (2 * (cell % 4));
+                        if (!(bits & kHole)) ++visible;
+                    }
+                    if (!visible) continue;
+                    if (first_id > uint32_t(INT32_MAX) - visible * 2 ||
+                        terrain.data.size() > 256u * 1024u * 1024u - 4096)
+                        return fail(ref - 1, "terrain capacity");
+                    if (group == kNoGroup) {
+                        const uint8_t blocks = (prop_bool(component, "BlockZeroExtent", true) ? 1 : 0) |
+                                               (prop_bool(component, "BlockNonZeroExtent", true) ? 2 : 0);
+                        group = group_index(actor, component, CollisionSource::Terrain, blocks);
+                    }
+                    tile.group = group;
+                    tile.offset = uint32_t(terrain.data.size());
+                    tile.first_id = first_id;
+                    first_id += visible * 2;
+                    for (int col = 0; col < 4; ++col)
+                        for (int axis = 0; axis < 3; ++axis)
+                            tile.matrix[col * 3 + axis] = transform.m[col * 4 + axis] * scale[col];
+
+                    std::array<uint16_t, (kTileCells + 1) * (kTileCells + 1)> local{};
+                    std::array<Vec3, (kTileCells + 1) * (kTileCells + 1)> cooked{};
+                    for (uint32_t row = 0; row <= tile.height; ++row) {
+                        for (uint32_t col = 0; col <= tile.width; ++col) {
+                            const size_t index = row * (tile.width + 1) + col;
+                            const uint8_t* h = heights + 2 * (size_t(tile.y + row) * width + tile.x + col);
+                            local[index] = uint16_t(h[0] << 8 | h[1]);
+                            const Vec3 p = world[size_t(y + row) * (cells_x + 1) + x + col];
+                            cooked[index] = p;
+                            const Vec3 fit = tile.project(col, row, local[index]);
+                            if (std::memcmp(&fit, &p, sizeof p)) tile.world_positions = 1;
+                            tile.box = index ? unite(tile.box, {p, p}) : Box{p, p};
+                        }
+                    }
+                    if (tile.world_positions) std::fill(std::begin(tile.matrix), std::end(tile.matrix), 0.f);
+                    const auto* data = tile.world_positions ?
+                        reinterpret_cast<const uint8_t*>(cooked.data()) :
+                        reinterpret_cast<const uint8_t*>(local.data());
+                    terrain.data.insert(terrain.data.end(), data, data + tile.sample_bytes());
+                    terrain.data.insert(terrain.data.end(), flags.begin(), flags.begin() + (tile.cells() + 3) / 4);
+                    terrain.data.resize((terrain.data.size() + 3) & ~size_t(3), 0);
+                    terrain.tiles.push_back(tile);
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_packages,
                               std::string* error) {
     return build_geometry(lk, level_packages, error, true);

@@ -769,6 +769,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         actor_collision_reset(); actor_collision_bind(lk);
         auto forest=std::make_unique<LevelCollisionWorld>();
         forest->format=opt.level_collision==2 ? 3 : 1;
+        forest->verify_corners=opt.collision_cache_verify;
         forest->cache_dir=opt.level_collision_cache_dir.empty() ? data_root+"/collision/levels" : opt.level_collision_cache_dir;
         forest->log=[&host](const std::string& line){host.log(line);};
         forest->coalesced=have_config ? opt.coalesced : "";

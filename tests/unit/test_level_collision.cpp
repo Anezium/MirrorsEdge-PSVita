@@ -182,6 +182,11 @@ TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
     CHECK(packed.is_instanced());
     CHECK_EQ(packed.stats().vertices, 6u);  // world residual + one shared mesh
     CHECK(flat.same_triangles(packed, &error));
+    uint64_t stored, computed;
+    bool contained;
+    CHECK(packed.instanced_corner_hash(stored, computed, contained, &error));
+    CHECK_EQ(stored, computed);
+    CHECK(contained);
     auto compare = [](const CollisionHit& a, const CollisionHit& b) {
         CHECK_EQ(a.hit, b.hit);
         CHECK_EQ(a.triangle, b.triangle);
@@ -248,4 +253,152 @@ TEST(alc3_bakes_degenerate_placements_and_rejects_bad_rank_or_node) {
     file.write(damaged);
     CHECK(!loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
     CHECK(error == "ALC3: mesh BVH");
+}
+
+TEST(alc3_roundtrip_rejects_shrunk_instance_box) {
+    CollisionGeometry flat, packed;
+    Linker linker;
+    File file;
+    std::string error;
+    flat.add_box({0,0,0}, {2,2,2});
+    flat.finalize();
+    CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error));
+
+    auto image = file.read();
+    const auto word = [&](size_t offset) {
+        uint32_t value;
+        std::memcpy(&value, image.data() + offset, sizeof value);
+        return value;
+    };
+    const size_t instance = alc3::kHeader + key.size() + word(136) * sizeof(alc3::Mesh) +
+        word(16) * sizeof(Vec3) + word(144) * sizeof(alc3::Node);
+    const float shrunk_hi_y = 0.f;
+    const size_t hi_y = offsetof(alc3::Instance, box) + offsetof(alc3::Box, hi) + offsetof(Vec3, y);
+    std::memcpy(image.data() + instance + hi_y, &shrunk_hi_y, sizeof shrunk_hi_y);
+    rehash(image);
+    file.write(image);
+
+    CHECK(packed.load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(!flat.same_triangles(packed, &error));
+    CHECK(error == "ALC3: instance box does not contain triangle corner");
+    uint64_t stored, computed;
+    bool contained;
+    CHECK(packed.instanced_corner_hash(stored, computed, contained, &error));
+    CHECK_EQ(stored, computed);
+    CHECK(!contained);
+}
+
+namespace {
+std::vector<uint8_t> terrain_package(int collision_tessellation, bool cooked_world_override = false) {
+    amrtest::PkgBuilder pkg;
+    const int engine = pkg.import("Core", "Package", 0, "Engine");
+    const int terrain = pkg.import("Core", "Class", engine, "Terrain");
+    const int terrain_component = pkg.import("Core", "Class", engine, "TerrainComponent");
+    const int actor = pkg.add_export(terrain, 0, 0, "Ground");
+    const int component = pkg.add_export(terrain_component, 0, actor, "Section");
+    auto integer = [&](amrtest::Bytes& body, const char* name, int value) {
+        pkg.put_name(body, name);
+        pkg.put_name(body, "IntProperty");
+        body.i32(4).i32(0).i32(value);
+    };
+
+    auto& heightmap = pkg.body(actor);
+    heightmap.i32(0);
+    integer(heightmap, "NumVerticesX", 5);
+    integer(heightmap, "NumVerticesY", 3);
+    integer(heightmap, "MaxTesselationLevel", 2);
+    integer(heightmap, "CollisionTesselationLevel", collision_tessellation);
+    pkg.put_name(heightmap, "TerrainComponents");
+    pkg.put_name(heightmap, "ArrayProperty");
+    heightmap.i32(8).i32(0).i32(1).i32(component);
+    pkg.put_name(heightmap, "None");
+    heightmap.i32(15);
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 5; ++x)
+            heightmap.u16(32768 + 128*x*y);
+    heightmap.i32(15);
+    for (int i = 0; i < 15; ++i)
+        heightmap.u8(i == 2 ? alc3::kHole : i == 1 ? alc3::kFlip : 0);
+
+    auto& section = pkg.body(component);
+    section.i32(0);
+    integer(section, "SectionSizeX", 2);
+    integer(section, "SectionSizeY", 1);
+    integer(section, "TrueSectionSizeX", 4);
+    integer(section, "TrueSectionSizeY", 2);
+    pkg.put_name(section, "None");
+    section.i32(15);
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 5; ++x)
+            section.f32(float(x)).f32(float(y)).f32(float(x*y) + (cooked_world_override ? 4.f : 0.f));
+    return pkg.build();
+}
+}
+
+TEST(alc3_terrain_native_grid_sampling_holes_sweeps_and_tessellation) {
+    for (int setting : {1, 2}) {
+        Linker lk;
+        std::string error;
+        lk.add_package(Package::load("TerrainLevel", terrain_package(setting), &error));
+        CHECK(lk.link());
+        auto* pkg = lk.packages()[0].get();
+        CHECK(package_has_terrain(*pkg));
+        File file;
+        CollisionGeometry flat, packed;
+        CHECK(flat.cook_level_instanced(file.path, lk, pkg->name(), key, {pkg->name()}, &error));
+        CHECK(packed.load_level_cooked(file.path, lk, key, {pkg->name()}, &error, 3));
+        CHECK(flat.same_triangles(packed, &error));
+        CHECK(packed.has_terrain_section());
+        CHECK_EQ(packed.stats().terrain_triangles, 8u);
+        CHECK_EQ(packed.triangle_count(), 8u);
+        // Two cell diagonals on a nonplanar surface, with exact dyadic heights.
+        const auto first = packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f});
+        CHECK(first.hit && first.source == CollisionSource::Terrain);
+        CHECK(first.actor == lk.resolve(pkg, 1) && first.component == lk.resolve(pkg, 2));
+        CHECK_EQ(first.location.z, .5f);
+        const auto flipped = packed.line_trace({1.5f,.5f,8.f}, {1.5f,.5f,-8.f});
+        CHECK(flipped.hit);
+        CHECK_EQ(flipped.location.z, .5f);
+        // Visibility at the coarse patch origin removes all four fine cells.
+        for (const Vec3 p : {Vec3{2.5f,.5f,8.f}, Vec3{3.5f,1.5f,8.f}}) {
+            CHECK(!packed.line_trace(p, {p.x,p.y,-8.f}).hit);
+            CHECK(!packed.line_trace(p, {p.x,p.y,-8.f}, {.1f,.1f,.25f}).hit);
+        }
+        const Vec3 point{.5f,.5f,.5f};
+        CHECK(packed.point_check(point, {.1f,.1f,.1f}));
+        CHECK(!packed.point_check({2.5f,.5f,1.25f}, {.1f,.1f,.1f}));
+        auto sweep = packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f}, {.1f,.1f,.25f}, nullptr, .5f, true);
+        CHECK(sweep.hit && sweep.normal.z >= .5f && sweep.location.z > first.location.z);
+        CHECK(!packed.line_trace({.5f,.5f,-8.f}, {.5f,.5f,8.f}, {}, nullptr, -2.f, true).hit);
+        CHECK(!packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f}, {}, lk.resolve(pkg, 1)).hit);
+        CHECK(packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f}, {}, lk.resolve(pkg, 2)).hit);
+        Vec3 corners[3];
+        CHECK(packed.triangle_vertices(first.triangle, corners));
+        CHECK_EQ(corners[0].z, 0.f);
+        CHECK_EQ(corners[2].z, 1.f);
+        CHECK(!packed.triangle_vertices(packed.triangle_count(), corners));
+    }
+}
+
+TEST(alc3_terrain_preserves_cooked_override_and_rejects_bad_tile_bounds) {
+    Linker lk;
+    std::string error;
+    lk.add_package(Package::load("TerrainLevel", terrain_package(2, true), &error));
+    CHECK(lk.link());
+    File file;
+    CollisionGeometry flat, packed;
+    CHECK(flat.cook_level_instanced(file.path, lk, "TerrainLevel", key, {"TerrainLevel"}, &error));
+    CHECK(packed.load_level_cooked(file.path, lk, key, {"TerrainLevel"}, &error, 3));
+    const auto hit = packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f});
+    CHECK(hit.hit);
+    CHECK_EQ(hit.location.z, 4.5f);
+    auto bytes = file.read();
+    const float wrong_top = 5.f;
+    const size_t tile_offset = alc3::kHeader + key.size() + sizeof(uint32_t);
+    std::memcpy(bytes.data() + tile_offset + offsetof(alc3::Box, hi) + offsetof(Vec3, z),
+                &wrong_top, sizeof wrong_top);
+    rehash(bytes);
+    file.write(bytes);
+    CHECK(!packed.load_level_cooked(file.path, lk, key, {"TerrainLevel"}, &error, 3));
+    CHECK(error == "ALC3 terrain: sample outside tile");
 }
