@@ -1046,7 +1046,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     } else if (cls == "Engine.SeqAct_CameraFade") {
         stop(op, "camera fade needs a camera; Out and Finished fire at once");
         log_once("Engine.SeqAct_CameraFade",
-                 "Kismet camera fade: no camera or post-process system; Out and Finished fire "
+                 "Kismet camera fade: the scripted camera POV and the baked colour grade "
+                 "(post_grade.h) exist, but no fade system runs; Out and Finished fire "
                  "immediately");
         for (int i = 0; i < 2; ++i) fire_output(op, i);
     } else if (cls == "AliceGame.SeqAct_SwitchLand") {
@@ -1128,8 +1129,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     } else if (cls == "AliceGame.SeqAct_Checkpoint") {
         stop(op, "checkpoint save/load data is not implemented");
         log_once("AliceGame.SeqAct_Checkpoint",
-                 "Kismet checkpoint: save/load data is not implemented; the script runs and the "
-                 "checkpoint manager has no data");
+                 "Kismet checkpoint: only the fixed chapter 1 startup restore exists "
+                 "(checkpoint.cpp); this action saves and loads nothing, the script runs and "
+                 "the checkpoint manager has no data");
     } else if (cls == "Engine.SeqAct_FinishSequence") {
         stop(op, "FinishSequence ends its sequence; there is no output to fire");
         Object* seq = sequence_of(op);
