@@ -693,13 +693,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                                                                 std::string* err) {
         return host.load_package(package_dir + "/" + name + ".upk", stream_mode, err);
     };
-    register_streaming(vm, world, loader, opt.release_packages);
+    auto stream_owner = register_streaming(vm, world, loader, opt.release_packages);
     // After the engine and streaming natives so these definitions win.
     register_anim_natives(vm, world);
     register_gfx_natives(vm);
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
-    Streaming* streaming = streaming_instance();
+    Streaming* streaming = stream_owner.get();
     if (streaming && (opt.async_load == 2 || opt.load_bundle)) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
     CheckpointStart checkpoint;
     if (streaming) {
