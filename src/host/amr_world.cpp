@@ -6,7 +6,7 @@
 //
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
-//             [--route NAME] [--start checkpoint|playerstart] [--coalesced FILE]
+//             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint] [--coalesced FILE]
 //             [--kismet-trace] [--release-packages] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
 //             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
                      "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
-                     "[--start checkpoint|playerstart] "
+                     "[--start checkpoint|playerstart|w1_combat_checkpoint] "
                      "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "

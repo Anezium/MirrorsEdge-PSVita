@@ -78,7 +78,89 @@ const ChapterCheckpoint& chapter1_checkpoint() {
 }
 
 bool checkpoint_start_mode(const std::string& start) {
-    return start == "checkpoint" || start == "playerstart";
+    return start == "checkpoint" || start == "playerstart" || start == "w1_combat_checkpoint";
+}
+
+const char* const kW1CombatCheckpointAction =
+    "Chapter1_W1_P.TheWorld.PersistentLevel.Main_Sequence.Checkpoints.SeqAct_Checkpoint_3";
+
+bool w1_combat_checkpoint_begin(World& world, Streaming& streaming, CheckpointStart* out,
+                                std::string* why) {
+    if (!out) {
+        if (why) *why = "no output record";
+        return false;
+    }
+    if (!same_map(world, "Chapter1_W1_P")) {
+        if (why) *why = "map is not Chapter1_W1_P";
+        return false;
+    }
+    Object* action = world.linker().find(kW1CombatCheckpointAction);
+    if (!action || !action->props) {
+        if (why) *why = std::string(kW1CombatCheckpointAction) + " is not linked";
+        return false;
+    }
+    // SequenceOp.VariableLinks[i].LinkDesc == "Teleport Target" ->
+    // LinkedVariables[0] (a SeqVar_Object) -> ObjValue.
+    Property* links = world.prop_of(action, "VariableLinks");
+    Property* inner = links ? prop_inner(links) : nullptr;
+    Struct* link_struct = inner ? prop_struct_type(inner) : nullptr;
+    Property* desc = link_struct ? link_struct->find_prop(names().make("LinkDesc")) : nullptr;
+    Property* vars = link_struct ? link_struct->find_prop(names().make("LinkedVariables")) : nullptr;
+    if (!links || links->pk != PropKind::Array || !desc || !vars) {
+        if (why) *why = "SeqAct_Checkpoint has no VariableLinks layout";
+        return false;
+    }
+    Object* target = nullptr;
+    std::string var_path;
+    const auto* arr = reinterpret_cast<const ScriptArray*>(action->props + links->offset);
+    const int32_t es = prop_element_stride(inner);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num && !target; ++i) {
+        const uint8_t* e = static_cast<const uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        if (desc->pk != PropKind::Str ||
+            str_get(*reinterpret_cast<const ScriptArray*>(e + desc->offset)) != "Teleport Target")
+            continue;
+        const auto* va = reinterpret_cast<const ScriptArray*>(e + vars->offset);
+        if (!va->data || va->num < 1) continue;
+        Object* var = nullptr;
+        std::memcpy(&var, va->data, sizeof var);
+        if (!var) continue;
+        var_path = var->path();
+        target = world.get_object(var, "ObjValue");
+    }
+    if (!target) {
+        if (why) *why = "the checkpoint's Teleport Target variable has no object";
+        return false;
+    }
+    out->prepared = false;
+    out->map = "Chapter1_W1_P";
+    out->node_name = names().str(target->name);
+    out->node = target;
+    out->node_location = world.get_vec(target, "Location");
+    out->node_rotation = world.get_rot(target, "Rotation");
+    out->location = out->node_location;
+    out->yaw = out->node_rotation.yaw;
+    streaming.set_start_view(Vec3{out->location.x, out->location.y,
+                                  out->location.z + kPawnEyeHeight});
+    out->prepared = true;
+    if (why) *why = var_path;
+    return true;
+}
+
+bool w1_combat_checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* pawn,
+                                     std::string* why) {
+    if (!start.prepared) {
+        if (why) *why = "the W1 combat checkpoint was not prepared";
+        return false;
+    }
+    if (!pawn || !pawn->props) {
+        if (why) *why = "no pawn";
+        return false;
+    }
+    world.set_vec(pawn, "Location", start.location);
+    world.set_rot(pawn, "Rotation", Rot3{0, start.yaw, 0});
+    world.set_vec(pawn, "Velocity", Vec3{0.f, 0.f, 0.f});
+    world.set_vec(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
+    return true;
 }
 
 bool checkpoint_find(World& world, const ChapterCheckpoint& record, CheckpointStart* out,

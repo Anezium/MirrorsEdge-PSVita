@@ -176,7 +176,7 @@ static_assert(sizeof(kFieldNames) / sizeof(kFieldNames[0]) == size_t(KFieldCount
 enum KUpdateKind : uint8_t {
     KindOther, KindDelay, KindMultiLevelStreaming, KindLevelStreaming,
     KindWaitForLevelsVisible, KindPlaySound, KindInterp, KindCameraFade,
-    KindChapterpoint
+    KindChapterpoint, KindActorFactory
 };
 
 struct KClassFields {
@@ -222,6 +222,7 @@ const KClassFields& kismet_class(Class* cls) {
         else if (path == "Engine.SeqAct_Interp") fields.update_kind = KindInterp;
         else if (path == "Engine.SeqAct_CameraFade") fields.update_kind = KindCameraFade;
         else if (path == "AliceGame.SeqAct_Chapterpoint") fields.update_kind = KindChapterpoint;
+        else if (path == "Engine.SeqAct_ActorFactory") fields.update_kind = KindActorFactory;
         it = g_kismet_classes.emplace(cls, fields).first;
     }
     g_kismet_last_class = cls;
@@ -429,6 +430,7 @@ void Kismet::bind() {
     n_.ol_impulse = prop_of(n_.out_link, "bHasImpulse");
     n_.ol_disabled = prop_of(n_.out_link, "bDisabled");
     n_.ol_delay = prop_of(n_.out_link, "ActivateDelay");
+    n_.ol_linked_op = prop_of(n_.out_link, "LinkedOp");
     n_.out_links_list = prop_of(n_.out_link, "Links");
     n_.out_input = struct_of_array(n_.out_links_list);
     n_.oi_op = prop_of(n_.out_input, "LinkedOp");
@@ -785,7 +787,7 @@ void Kismet::process_impulses(Object* seq) {
                     input_idx.push_back(int_at(n_.oi_input, le));
                 }
             }
-            const float output_delay = std::max(0.f, float_at(n_.ol_delay, e));
+            const float output_delay = float_at(n_.ol_delay, e);
             if (targets.empty()) {
                 trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
                       std::to_string(i) + "] \"" + desc + "\" (no linked op)");
@@ -798,11 +800,25 @@ void Kismet::process_impulses(Object* seq) {
                       " [" + std::to_string(input_idx[k]) + "]");
                 const int index = std::max(0, input_idx[k]);
                 uint8_t* input = input_link(targets[k], index);
-                if (input && bool_at(n_.il_disabled, input)) continue;
-                const float delay = output_delay +
-                    (input ? std::max(0.f, float_at(n_.il_delay, input)) : 0.f);
-                if (delay > 0.f) delayed_inputs_.push_back({op, targets[k], index, delay});
-                else activate_input(targets[k], index);
+                // USequence::ExecuteActiveOps: the output and destination
+                // input delays are added as float32; a positive sum is queued
+                // (an existing record for the same destination/input gets the
+                // new timer), otherwise the destination runs now. The input's
+                // disable flag is checked when it is activated.
+                const float delay = output_delay + (input ? float_at(n_.il_delay, input) : 0.f);
+                if (delay > 0.f) {
+                    bool replaced = false;
+                    for (DelayedInput& d : delayed_inputs_)
+                        if (d.target == targets[k] && d.index == index) {
+                            d.source = op;
+                            d.remaining = delay;
+                            replaced = true;
+                            break;
+                        }
+                    if (!replaced) delayed_inputs_.push_back({op, targets[k], index, delay});
+                } else {
+                    activate_input(targets[k], index);
+                }
             }
         }
     }
@@ -814,15 +830,11 @@ bool Kismet::activate_sequence(Object* seq, Object* entry) {
     ++activations_;
     trace("f" + std::to_string(frame_) + " activate sequence " + op_label(seq));
     if (!old) call_event(seq, "Activated");
+    // USequence::Activated only fires the SequenceActivated event of the
+    // impulse's input; the op's update and DeActivated (which would auto-fire
+    // the outputs) do not run for a sequence. Its outputs fire through
+    // SeqAct_FinishSequence.
     activate_event(entry, seq, nullptr);
-    if (kbool(seq, KbAutoActivateOutputLinks)) {
-        Property* p = kprop(seq, KOutputLinks);
-        if (p && p->pk == PropKind::Array) {
-            auto* arr = reinterpret_cast<ScriptArray*>(seq->props + p->offset);
-            if (arr->num == 0) stop(seq, "nested sequence has no output");
-            for (int32_t i = 0; i < arr->num; ++i) fire_output(seq, i);
-        }
-    }
     return true;
 }
 
@@ -870,7 +882,12 @@ bool Kismet::activate_input(Object* op, int input_index) {
             return false;
         return activate_sequence(op, entry);
     }
-    if (kprop(op, KbEnabled) && !kbool(op, KbEnabled)) return false;
+    // SeqAct_ActorFactory.bEnabled is the action's spawn toggle (its Enable,
+    // Disable and Toggle inputs set it; UpdateOp reads it), not an
+    // activation gate.
+    if (kprop(op, KbEnabled) && !kbool(op, KbEnabled) &&
+        kismet_class(op->cls).update_kind != KindActorFactory)
+        return false;
     if (!sequence_of(op)) return false;
 
     // SeqAct_Interp: the Play/Reverse/Stop/Pause/ChangeDir inputs act on the
@@ -937,8 +954,14 @@ bool Kismet::activate_input(Object* op, int input_index) {
     ++activations_;
     ++op_class_counts_[op->cls ? op->cls->path() : "?"];
     trace("f" + std::to_string(frame_) + " activate " + op_label(op));
+    // USequenceOp: the activated input carries bHasImpulse while the op runs
+    // its Activated step (scripts such as SeqAct_Checkpoint.Activated branch
+    // on InputLinks[i].bHasImpulse); the sequence clears the inputs after the
+    // op's step.
+    if (input) bool_put(n_.il_impulse, input, true);
     if (script_override(op, "Activated")) call_event(op, "Activated");
     else run_native_activated(op, input_index);
+    if (uint8_t* in = input_link(op, input_index)) bool_put(n_.il_impulse, in, false);
 
     const bool is_latent = latent(op) || kbool(op, KbLatentExecution);
     if (is_latent) {
@@ -1137,11 +1160,41 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         log_once("AliceGame.SeqAct_Checkpoint",
                  "Kismet checkpoint: save/load data is not implemented; the script runs and the "
                  "checkpoint manager has no data");
+    } else if (cls == "Engine.SeqAct_ActorFactory") {
+        actor_factory_activated(op, input_index);
     } else if (cls == "Engine.SeqAct_FinishSequence") {
-        stop(op, "FinishSequence ends its sequence; there is no output to fire");
+        // USeqAct_FinishSequence::Activated: every enabled output of the
+        // parent sequence whose LinkedOp is this action fires; the parent's
+        // own sequence routes it (link and input delays included).
         Object* seq = sequence_of(op);
+        bool fired = false;
+        if (seq && seq->props && n_.ol_linked_op) {
+            if (Property* p = kprop(seq, KOutputLinks); p && p->pk == PropKind::Array) {
+                auto* arr = reinterpret_cast<ScriptArray*>(seq->props + p->offset);
+                const int32_t es = stride_of(p);
+                for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+                    uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+                    if (object_at(n_.ol_linked_op, e) != op) continue;
+                    if (fire_output(seq, i)) {
+                        fired = true;
+                        trace("f" + std::to_string(frame_) + " finish sequence " + op_label(seq) +
+                              " output [" + std::to_string(i) + "] \"" + str_at(n_.ol_desc, e) + "\"");
+                    }
+                }
+            }
+        }
+        if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
         if (seq) kset_bool(seq, KbActive, false);
-    } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0) {
+    } else if (cls == "Kynapse.SeqAct_ConfigSphinxAgent") {
+        // Native-only action (retail wrapper 0x82A8D7A8 forwards to
+        // 0x82B1BCA0; no behaviour spec yet). The Sphinx agent is not
+        // configured; the generic rule fires its outputs.
+        stop(op, "Sphinx agent configuration is not implemented; the agent is not configured");
+        log_once("Kynapse.SeqAct_ConfigSphinxAgent",
+                 "Kismet ConfigSphinxAgent: the Sphinx agent configuration is not implemented; "
+                 "the controller is not configured and Out fires");
+    } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0 ||
+               cls.rfind("Kynapse.SeqAct_", 0) == 0) {
         stop(op, "action " + cls + " is not simulated");
     }
 }
@@ -1280,6 +1333,9 @@ void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produ
     case KindChapterpoint:
         *finished = true;
         break;
+    case KindActorFactory:
+        *finished = actor_factory_update(op, dt, produced_output);
+        break;
     case KindOther:
     default:
         if (latent(op)) {
@@ -1414,9 +1470,12 @@ void Kismet::tick(float dt) {
                 }
             }
             if (a.op->cls == checkpoint_class_ && script_override(a.op, "Update")) {
-                bool ret = false;
-                call_update(a.op, dt, &ret);
-                if (ret || !kbool(a.op, KbActive)) {
+                // SeqAct_Latent.Update returns true to keep waiting;
+                // USeqAct_Latent::UpdateOp completes when it returns false.
+                bool keep = false;
+                call_update(a.op, dt, &keep);
+                if (!keep || !kbool(a.op, KbActive)) {
+                    trace("f" + std::to_string(frame_) + " finish " + op_label(a.op));
                     deactivate(a.op);
                     list.erase(list.begin() + long(i));
                     continue;
@@ -1447,6 +1506,254 @@ void Kismet::deactivate(Object* op) {
     if (matinee_ && interp_class_ && op->is_a(interp_class_)) matinee_->detach(op);
     kset_bool(op, KbActive, false);
     if (script_override(op, "Deactivated")) call_event(op, "Deactivated");
+}
+
+// ---------------------------------------------------------------------------
+// SeqAct_ActorFactory (USeqAct_ActorFactory::Activated / UpdateOp / Spawned)
+// ---------------------------------------------------------------------------
+namespace {
+
+Object* object_ref(World& w, Object* o, const char* name) {
+    Property* p = w.prop_of(o, name);
+    if (!p || !o || !o->props ||
+        (p->pk != PropKind::Object && p->pk != PropKind::Component && p->pk != PropKind::Class))
+        return nullptr;
+    Object* v = nullptr;
+    std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+
+int32_t int_field(World& w, Object* o, const char* name) {
+    Property* p = w.prop_of(o, name);
+    int32_t v = 0;
+    if (p && o->props && p->pk == PropKind::Int) std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+
+void set_int_field(World& w, Object* o, const char* name, int32_t v) {
+    Property* p = w.prop_of(o, name);
+    if (p && o->props && p->pk == PropKind::Int) std::memcpy(o->props + p->offset, &v, 4);
+}
+
+std::vector<Object*> object_array(World& w, Object* o, const char* name) {
+    std::vector<Object*> out;
+    Property* p = w.prop_of(o, name);
+    if (!p || !o->props || p->pk != PropKind::Array) return out;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    if (!inner || inner->pk != PropKind::Object || es <= 0 || !arr->data) return out;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        Object* v = nullptr;
+        std::memcpy(&v, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof v);
+        out.push_back(v);
+    }
+    return out;
+}
+
+int32_t array_count(World& w, Object* o, const char* name) {
+    Property* p = w.prop_of(o, name);
+    if (!p || !o->props || p->pk != PropKind::Array) return 0;
+    return reinterpret_cast<ScriptArray*>(o->props + p->offset)->num;
+}
+
+}  // namespace
+
+void Kismet::actor_factory_activated(Object* op, int input_index) {
+    // Input 0 "Spawn Actor" with a factory starts spawning and resets the
+    // transient counters; otherwise CheckToggle (inputs 1/2/3: Enable,
+    // Disable, Toggle).
+    if (input_index == 0 && object_ref(world_, op, "Factory")) {
+        world_.set_bool(op, "bIsSpawning", true);
+        world_.set_float(op, "RemainingDelay", 0.f);
+        set_int_field(world_, op, "SpawnedCount", 0);
+        return;
+    }
+    if (input_index == 1) kset_bool(op, KbEnabled, true);
+    else if (input_index == 2) kset_bool(op, KbEnabled, false);
+    else if (input_index == 3) kset_bool(op, KbEnabled, !kbool(op, KbEnabled));
+}
+
+bool Kismet::actor_factory_update(Object* op, float dt, bool* produced_output) {
+    if (!kbool(op, KbEnabled) || !world_.get_bool(op, "bIsSpawning")) return true;
+    Object* factory = object_ref(world_, op, "Factory");
+    std::vector<Object*> points = object_array(world_, op, "SpawnPoints");
+    if (!factory || points.empty()) {
+        if (!factory) stop(op, "actor factory action has no factory; it finishes");
+        if (points.empty()) {
+            if (array_count(world_, op, "SpawnLocations") > 0) {
+                stop(op, "Spawn Location inputs are not implemented; the action finishes");
+                log_once("factory-locations", "Kismet actor factory: spawning at Spawn Location "
+                                              "vectors is not implemented; the action finishes "
+                                              "without spawning");
+            } else {
+                stop(op, "actor factory action has no spawn points; it finishes");
+            }
+        }
+        return true;
+    }
+    float remaining = world_.get_float(op, "RemainingDelay");
+    if (remaining > 0.f) {
+        world_.set_float(op, "RemainingDelay", remaining - dt);
+        return int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
+    }
+    if (points.size() > 1) {
+        const uint8_t selection = world_.get_byte(op, "PointSelection");
+        if (selection == 0) {  // PS_Normal
+        } else if (selection == 2) {  // PS_Reverse: reverse the property array
+            Property* p = world_.prop_of(op, "SpawnPoints");
+            Property* inner = prop_inner(p);
+            const int32_t es = prop_element_stride(inner);
+            auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+            for (int32_t i = 0; i < arr->num / 2; ++i) {
+                Object* a = points[size_t(i)];
+                Object* b = points[size_t(arr->num - 1 - i)];
+                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), &b, sizeof b);
+                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1 - i) * size_t(es),
+                            &a, sizeof a);
+            }
+            points = object_array(world_, op, "SpawnPoints");
+        } else {
+            log_once("factory-random", "Kismet actor factory: PS_Random point selection is not "
+                                       "implemented; points are used in order");
+        }
+    }
+    Object* spawned = nullptr;
+    int32_t idx = int_field(world_, op, "LastSpawnIdx");
+    for (size_t count = 0; count < points.size() && !spawned; ++count) {
+        if (++idx >= int32_t(points.size())) idx = 0;
+        Object* point = points[size_t(idx)];
+        if (!point) continue;
+        set_int_field(world_, op, "CurrentSpawnIdx", idx);
+        const Vec3 loc = world_.get_vec(point, "Location");
+        const Rot3 rot = world_.get_rot(point, "Rotation");
+        spawned = factory_create_actor(factory, loc, rot, op);
+        if (!spawned) {
+            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " failed to spawn at " +
+                  names().str(point->name));
+            stop(op, "the factory created no actor at the spawn point");
+            continue;
+        }
+        world_.set_bool(spawned, "bKillDuringLevelTransition", true);
+        trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " SpawnedByKismet " +
+              spawned->path());
+        world_.event(spawned, "SpawnedByKismet");
+        set_int_field(world_, op, "SpawnedCount", int_field(world_, op, "SpawnedCount") + 1);
+        // USeqAct_ActorFactory::Spawned: every "Spawned" variable gets the
+        // actor, then the first output ("Finished" in the cooked class) fires.
+        for (Object* v : named_variables(op, "Spawned")) {
+            Object* target = v;
+            if (!kprop(v, KObjValue)) target = resolve_named(v);
+            if (target) kset_object(target, KObjValue, spawned);
+            trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " Spawned -> " +
+                  (target ? target->path() : std::string("unresolved ") + v->path()));
+        }
+        if (fire_output(op, 0) && produced_output) *produced_output = true;
+        set_int_field(world_, op, "LastSpawnIdx", idx);
+    }
+    world_.set_float(op, "RemainingDelay", world_.get_float(op, "SpawnDelay"));
+    return int_field(world_, op, "SpawnedCount") >= int_field(world_, op, "SpawnCount");
+}
+
+Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op) {
+    const std::string fcls = factory->cls ? factory->cls->path() : std::string("?");
+    if (fcls != "AliceGame.AliceActorFactoryArchetypeAI") {
+        log_once("factory:" + fcls, "Kismet actor factory: CreateActor of " + fcls +
+                                        " is not implemented; no actor is created");
+        return nullptr;
+    }
+    // AliceActorFactoryArchetypeAI.CreateActor (retail 0x82ACA180): spawn the
+    // ArchetypePawn's class with the archetype as template at the point, then
+    // the ControllerClass (the factory CDO's when the instance leaves it
+    // unset), which possesses the pawn.
+    log_once("factory-alice-ai",
+             "Kismet actor factory: AliceActorFactoryArchetypeAI spawns the archetype pawn and "
+             "its controller and possesses; the spawn-room check, team, inventory and PawnName "
+             "steps are not run");
+    Object* arch = object_ref(world_, factory, "ArchetypePawn");
+    if (!arch || !arch->cls) {
+        stop(op, "AliceActorFactoryArchetypeAI has no ArchetypePawn");
+        return nullptr;
+    }
+    std::string why;
+    Object* pawn = world_.spawn(arch->cls, nullptr, Name{}, loc, rot, arch, &why);
+    if (!pawn) {
+        stop(op, "archetype pawn spawn refused: " + why);
+        log_once("factory-spawn:" + arch->path(), "Kismet actor factory: spawning " + arch->path() +
+                                                      " was refused (" + why + ")");
+        return nullptr;
+    }
+    trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " spawn " + pawn->path() +
+          " class " + pawn->cls->path() + " archetype " + arch->path() +
+          format_string(" at (%.2f, %.2f, %.2f) yaw %d", double(loc.x), double(loc.y),
+                        double(loc.z), int(rot.yaw)));
+    spawned_.push_back({pawn, nullptr});
+    Object* ctrl_obj = object_ref(world_, factory, "ControllerClass");
+    Class* ctrl_cls = ctrl_obj && ctrl_obj->kind == ObjKind::Class ? static_cast<Class*>(ctrl_obj)
+                                                                    : nullptr;
+    if (!ctrl_cls) {
+        stop(op, "AliceActorFactoryArchetypeAI has no ControllerClass; the pawn is not possessed");
+        return pawn;
+    }
+    Object* ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+    if (!ctrl) {
+        stop(op, "controller spawn refused: " + why);
+        log_once("factory-ctrl:" + ctrl_cls->path(), "Kismet actor factory: spawning controller " +
+                                                         ctrl_cls->path() + " was refused (" + why +
+                                                         ")");
+        return pawn;
+    }
+    trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " + ctrl->path() +
+          " class " + ctrl_cls->path() + " Possess " + pawn->path());
+    spawned_.back().controller = ctrl;
+    world_.event_parms(ctrl, "Possess", [&](Function* fn, uint8_t* parms) {
+        bool first = true;
+        for (Property* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+            if (first && p->pk == PropKind::Object) std::memcpy(parms + p->offset, &pawn, sizeof pawn);
+            else if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, false);
+            first = false;
+        }
+    });
+    for (const std::string& line : spawned_report(frame_)) trace(line);
+    return pawn;
+}
+
+std::vector<std::string> Kismet::spawned_report(int frame) {
+    std::vector<std::string> out;
+    auto state_name = [&](Object* o) -> std::string {
+        if (!o || !world_.is_live(o)) return "-";
+        const StateFrame* sf = world_.script_state(o);
+        if (!sf || !sf->state) return "None";
+        std::string s = names().str(sf->state->name);
+        if (sf->latent) s += " (latent)";
+        return s;
+    };
+    for (const Spawned& sp : spawned_) {
+        Object* p = sp.pawn;
+        if (!p || !world_.is_live(p)) {
+            out.push_back(format_string("f%d spawned %s is gone", frame,
+                                        p ? p->path().c_str() : "None"));
+            continue;
+        }
+        const Vec3 loc = world_.get_vec(p, "Location");
+        int32_t health = 0;
+        if (Property* hp = world_.prop_of(p, "Health"))
+            if (hp->pk == PropKind::Int) std::memcpy(&health, p->props + hp->offset, 4);
+        Object* pawn_ctrl = world_.get_object(p, "Controller");
+        Object* ctrl_pawn = sp.controller ? world_.get_object(sp.controller, "Pawn") : nullptr;
+        out.push_back(format_string(
+            "f%d spawned %s class %s loc (%.2f, %.2f, %.2f) physics %d Health %d bHidden %d "
+            "state %s | Controller %s | controller %s class %s Pawn %s state %s",
+            frame, p->path().c_str(), p->cls->path().c_str(), double(loc.x), double(loc.y),
+            double(loc.z), int(world_.get_byte(p, "Physics")), int(health),
+            world_.get_bool(p, "bHidden") ? 1 : 0, state_name(p).c_str(),
+            pawn_ctrl ? pawn_ctrl->path().c_str() : "None",
+            sp.controller ? sp.controller->path().c_str() : "None",
+            sp.controller ? sp.controller->cls->path().c_str() : "-",
+            ctrl_pawn ? ctrl_pawn->path().c_str() : "None", state_name(sp.controller).c_str()));
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------
