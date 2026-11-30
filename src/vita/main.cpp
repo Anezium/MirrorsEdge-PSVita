@@ -59,8 +59,9 @@ unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 // The startup-only option is set before workers are created. Each worker
 // samples newlib's allocator and publishes maxima without taking a log lock.
 SceUID profile_game_thread = -1;
-bool heap_probe_requested = false;
-std::atomic<bool> heap_probe_enabled{false};
+unsigned heap_probe_requested = 0;
+std::atomic<unsigned> heap_probe_mode{0};
+std::atomic<unsigned> heap_probe_small_allocs{0};
 std::atomic<unsigned> heap_probe_peak{0};
 std::atomic<unsigned> heap_probe_arena{0};
 
@@ -70,8 +71,11 @@ void record_max(std::atomic<unsigned>& peak, unsigned value) {
            !peak.compare_exchange_weak(previous, value, std::memory_order_relaxed)) {}
 }
 
-void sample_heap_peak() {
-    if (!heap_probe_enabled.load(std::memory_order_relaxed)) return;
+void sample_heap_peak(std::size_t size, bool failed) {
+    const unsigned mode = heap_probe_mode.load(std::memory_order_relaxed);
+    if (!mode) return;
+    if (mode == 2 && !failed && size < 4096 &&
+        heap_probe_small_allocs.fetch_add(1, std::memory_order_relaxed) % 64 != 0) return;
     const auto mi = mallinfo();
     record_max(heap_probe_peak, unsigned(mi.uordblks));
     record_max(heap_probe_arena, unsigned(mi.arena));
@@ -83,7 +87,7 @@ void* operator new(std::size_t n) {
         amr::perf::alloc_bytes += n;
     }
     void* p = std::malloc(n ? n : 1);
-    sample_heap_peak();
+    sample_heap_peak(n, !p);
     if (!p) throw std::bad_alloc();
     return p;
 }
@@ -225,8 +229,9 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
         }
         if (key == "heap_high_water") {
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
-            if (v != "0" && v != "1") throw std::runtime_error("invalid heap_high_water");
-            heap_probe_requested = v == "1";
+            if (v != "0" && v != "1" && v != "2")
+                throw std::runtime_error("invalid heap_high_water");
+            heap_probe_requested = unsigned(v[0] - '0');
             continue;
         }
         if (key == "mode") {
@@ -834,7 +839,7 @@ int main() {
                  run.route.c_str(), run.start.c_str());
         amr::vita::GameAppStats game_stats;
         int game_rc = 1;
-        heap_probe_enabled = heap_probe_requested;
+        heap_probe_mode = heap_probe_requested;
         try {
             game_rc = amr::vita::run_game_app(platform, game_opt, scene_log, &game_stats);
         } catch (const std::bad_alloc&) {
@@ -842,10 +847,10 @@ int main() {
         } catch (const std::exception& e) {
             log_line("game: exception %s", e.what());
         }
-        heap_probe_enabled = false;
+        heap_probe_mode = 0;
         if (heap_probe_requested)
-            log_line("heap high_water_cpp_alloc_bytes %u arena %u", heap_probe_peak.load(),
-                     heap_probe_arena.load());
+            log_line("heap high_water_cpp_alloc_bytes %u arena %u probe_mode %u", heap_probe_peak.load(),
+                     heap_probe_arena.load(), heap_probe_requested);
         log_heap("after_game");
         log_kernel_memory("after_game");
         log_line("game result %s (exit %d), frames %d, %.1f fps, pose frames animtree %d van %d",
@@ -935,7 +940,7 @@ int main() {
     // creating ux0:data/amr/memory adds the resident-byte lines to the log.
     opt.memory_report = run.memory_report || platform.file_exists("ux0:data/amr/memory");
 
-    heap_probe_enabled = heap_probe_requested;
+    heap_probe_mode = heap_probe_requested;
     heap_probe_peak = 0;
     amr::ScenarioStats st;
     int rc = 0;
@@ -950,8 +955,8 @@ int main() {
     }
 
     log_heap("after_run");
-    if (heap_probe_enabled) log_line("heap high_water_cpp_alloc_bytes %u", heap_probe_peak.load());
-    heap_probe_enabled = false;
+    if (heap_probe_mode) log_line("heap high_water_cpp_alloc_bytes %u", heap_probe_peak.load());
+    heap_probe_mode = 0;
     for (const std::string& line : st.memory_after_startup) log_line("%s", line.c_str());
     for (const std::string& line : st.memory_end) log_line("%s", line.c_str());
     log_line("scenario result %s (exit %d)%s%s", rc == 0 ? "ok" : "failed", rc,
