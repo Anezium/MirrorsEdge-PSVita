@@ -47,6 +47,11 @@ Object* ref(Object* o,const char* name) {
         std::memcpy(&v,o->props+p->offset,sizeof v);
     return v;
 }
+bool level_has_terrain(const Linker& lk, const std::string& level) {
+    for (const auto& package : lk.packages())
+        if (package->name() == level) return package_has_terrain(*package);
+    return false;
+}
 void sweep_hit(const CollisionHit& h,SweepHit* out) { if(out && h.hit) *out=h; }
 #define COUNTERS(X) X(levels) X(bsp_models) X(bsp_triangles) X(brush_models) X(brush_triangles) \
  X(mesh_instances) X(mesh_triangles) X(convex_hulls) X(convex_triangles) X(boxes) X(box_triangles) \
@@ -55,7 +60,7 @@ void sweep_hit(const CollisionHit& h,SweepHit* out) { if(out && h.hit) *out=h; }
 static_assert(56 + 4 * (0 COUNTERS(COUNT)) == alc3::kCornerHashOffset, "collision header counters");
 #undef COUNT
 #define STORAGE(X) X(triangles) X(vertices) X(groups) X(bvh_nodes) X(bvh_leaves) X(bytes) \
- X(vertex_bytes) X(triangle_bytes) X(order_bytes) X(bvh_bytes) X(group_bytes)
+ X(vertex_bytes) X(triangle_bytes) X(order_bytes) X(bvh_bytes) X(group_bytes) X(terrain_bytes) X(terrain_triangles)
 }
 
 bool level_collision_identity(Linker& lk,const std::string& level,const std::string& coalesced,
@@ -87,7 +92,8 @@ bool level_collision_identity(Linker& lk,const std::string& level,const std::str
     }
     // Change the algorithm name with collision parsing, math or eligibility.
     auto& key=out->key;
-    text(key,format==3 ? "level-collision-3" : "level-collision-1");
+    text(key, format == 3 ? (level_has_terrain(lk, level) ? alc3::kTerrainAlgorithm : "level-collision-3") :
+                           "level-collision-1");
     text(key,level);
     uint64_t n=0;Sha256 empty;Sha256Digest hash=empty.digest();
     if (!coalesced.empty() && !sha256_file(coalesced,&n,&hash)) return fail("cannot hash collision config");
@@ -185,14 +191,17 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
     if(!f && !image)return fail("file absent");
     if(image){if(image_bytes<header_size)return fail("image header");std::memcpy(h,image.get(),header_size);}
     if(!native_little() || (!image && std::fread(h,1,header_size,f.get())!=header_size) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) ||
-       u32(h+4)!=format) return fail("header/version");
+       !alc3::valid_version(format, u32(h+4))) return fail("header/version");
+    const bool terrain = u32(h+4) == alc3::kTerrainVersion;
     const uint32_t total=u32(h+8),nk=u32(h+12),nv=u32(h+16),nt=u32(h+20),ng=u32(h+24),nn=u32(h+28);
     const uint64_t expected=uint64_t(header_size)+nk+uint64_t(nv)*12+uint64_t(ng)*20+
         (format==3 ? uint64_t(u32(h+136))*sizeof(alc3::Mesh)+uint64_t(u32(h+140))*sizeof(alc3::Triangle)+
                      uint64_t(u32(h+148))*(sizeof(alc3::Instance)+4)+uint64_t(nn)*sizeof(alc3::Node)+uint64_t(nt)*3
                    : uint64_t(nt)*20+uint64_t(nn)*32);
-    if(nk!=key.size() || !nk || nk%8 || total!=expected || total>256*1024*1024 ||
-       (nt && (!nv || !ng || !nn)) || (!nt && (nv || ng || nn)))return fail("length/counts");
+    if(nk!=key.size() || !nk || nk%8 || total>256*1024*1024 ||
+       (terrain ? total < expected + 4 : total != expected) ||
+       (nt && (!nv || !ng || !nn)) || (!nt && (nv || nn || (!terrain && ng))))
+        return fail("length/counts");
     if(!image && (std::fseek(f.get(),0,SEEK_END) || std::ftell(f.get())!=long(total) ||
        std::fseek(f.get(),header_size,SEEK_SET)))return fail("file size");
     // One allocation includes immutable disk arrays AND platform-sized fixed-up groups.
@@ -218,8 +227,10 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
         level_relocations_=size_t(total)-size_t(ng)*20;
         for(size_t i=0;i<ng;++i) {
             const uint32_t flags=u32(b+level_relocations_+i*20+16);
-            if(flags>>16 || (flags&255)>uint8_t(CollisionSource::Synthetic) || ((flags>>8)&255)>3)
+            if(flags>>16 || (flags&255)>uint8_t(terrain ? CollisionSource::Terrain : CollisionSource::Synthetic) || ((flags>>8)&255)>3)
                 return fail("group reference/flags");
+            if ((flags & 255) == uint8_t(CollisionSource::Terrain))
+                stats_.terrain_bytes += 20 + sizeof(Group);
             new (level_groups_+i) Group{};
         }
         if(format==3 && !prepare_instanced_arrays(error)) {
@@ -272,7 +283,7 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
 #define READ(n) stats_.n=u32(b+at);at+=4;
     COUNTERS(READ)
 #undef READ
-    stats_.levels=1;stats_.vertices=nv;stats_.triangles=nt;stats_.groups=ng;stats_.bvh_nodes=nn;
+    stats_.levels=1;stats_.vertices=nv;stats_.triangles=nt+stats_.terrain_triangles;stats_.groups=ng;stats_.bvh_nodes=nn;
     if(format==1)stats_.bvh_leaves=leaves;
     stats_.vertex_bytes=size_t(nv)*12;stats_.triangle_bytes=format==3 ? size_t(u32(h+140))*sizeof(alc3::Triangle) : size_t(nt)*16;
     stats_.order_bytes=size_t(nt)*(format==3 ? 3 : 4);
@@ -321,7 +332,7 @@ bool CollisionGeometry::same_triangles(const CollisionGeometry& other,std::strin
     if (instanced_ || other.instanced_) {
         const auto& packed = instanced_ ? *this : other;
         const auto& flat = instanced_ ? other : *this;
-        if (flat.instanced_ || triangle_count() != other.triangle_count()) {
+        if (flat.instanced_ || packed.instanced_->mesh_triangles != flat.triangle_count()) {
             if (error) *error = "ALC3: expected matching flat reference";
             return false;
         }
@@ -351,6 +362,15 @@ bool CollisionGeometry::same_triangles(const CollisionGeometry& other,std::strin
                     if (error) *error = "ALC3: corner, rank or group roundtrip";
                     return false;
                 }
+            }
+        }
+        if (packed.has_terrain_section()) {
+            uint64_t stored, computed;
+            bool contained;
+            if (!packed.instanced_corner_hash(stored, computed, contained, error)) return false;
+            if (!contained || stored != computed) {
+                if (error) *error = "ALC3: terrain corner roundtrip";
+                return false;
             }
         }
         if (error) error->clear();
@@ -384,6 +404,10 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
         if(!ready.geometry) {if(error)*error=ready.error;return false;}
         if (activation_timing) activation_timing->collision_wait += ready.wait_us;
         const uint64_t binding=perf::now_us();
+        if (format == 3 && ready.geometry->has_terrain_section() != level_has_terrain(lk, name)) {
+            if (error) *error = "ALC3 level " + name + ": terrain cache must be recooked";
+            return false;
+        }
         if(!ready.geometry->bind_level_cooked(lk,ready.sources,error))return false;
         const uint64_t bound=perf::now_us();
         if (verify_corners && format == 3 && !check_corners(name, *ready.geometry, error)) return false;
@@ -438,6 +462,10 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
                !check.load_level_cooked(path,lk,id.key,id.sources,error) ||
                !geometry->same_triangles(check,error))return false;
         }
+    }
+    if (format == 3 && geometry->has_terrain_section() != level_has_terrain(lk, name)) {
+        if (error) *error = "ALC3 level " + name + ": terrain cache must be recooked";
+        return false;
     }
     if (verify_corners && format == 3 && !check_corners(name, *geometry, error)) return false;
     const uint64_t prepared=perf::now_us();

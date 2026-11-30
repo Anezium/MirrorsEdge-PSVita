@@ -1,5 +1,6 @@
 #include "async_level_loader.h"
 #include "cache_hash.h"
+#include "collision_instanced.h"
 #include "activation_bundle.h"
 #include "detmath.h"
 #include <algorithm>
@@ -106,7 +107,7 @@ struct AsyncLevelLoader::Impl {
             throw std::runtime_error("collision bundle REQUIRED: "+bundle_error);
         uint8_t h[160];
         if(image.data){if(image.size<160)throw std::runtime_error("bundle collision size");std::memcpy(h,image.data.get(),160);}
-        if((!image.data && (!f || std::fread(h,1,160,f.get())!=160)) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) || word(h+4)!=format || word(h+8)!=expected)
+        if((!image.data && (!f || std::fread(h,1,160,f.get())!=160)) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) || !alc3::valid_version(format, word(h+4)) || word(h+8)!=expected)
             throw std::runtime_error("async collision header/size");
         uint32_t nk=word(h+12),ng=word(h+24);
         const uint64_t resident=(uint64_t(expected)+alignof(void*)-1)/alignof(void*)*alignof(void*)+uint64_t(ng)*64;
@@ -123,7 +124,10 @@ struct AsyncLevelLoader::Impl {
         auto u32=[&](){if(at+4>key.size())throw std::runtime_error("async key truncated");auto n=word(key.data()+at);at+=4;return n;};
         auto text=[&](){uint32_t n=u32();if(n>key.size()-at)throw std::runtime_error("async key text");std::string s(reinterpret_cast<const char*>(key.data()+at),n);at+=n;return s;};
         auto source_size=[&](){uint64_t n=u32();n|=uint64_t(u32())<<32;if(at+32>key.size())throw std::runtime_error("async source digest");at+=32;return n;};
-        if(text()!=(format==3 ? "level-collision-3" : "level-collision-1") || text()!=level)throw std::runtime_error("async key algorithm/level");
+        const char* algorithm = format == 3 ?
+            (word(h+4) == alc3::kTerrainVersion ? alc3::kTerrainAlgorithm : "level-collision-3") :
+            "level-collision-1";
+        if(text()!=algorithm || text()!=level)throw std::runtime_error("async key algorithm/level");
         uint64_t config_bytes=source_size();
         if(!file_size(coalesced,config_bytes))throw std::runtime_error("async config size");
         uint32_t count=u32();if(count>1024)throw std::runtime_error("async source count");

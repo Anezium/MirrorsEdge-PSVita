@@ -17,6 +17,11 @@ inline Vec3 transform_collision_point(const float* m, const Vec3& scale, const V
 
 namespace alc3 {
 constexpr uint32_t kHeader = 160;
+constexpr uint32_t kTerrainVersion = 4;
+constexpr const char* kTerrainAlgorithm = "level-collision-3-terrain-1";
+inline bool valid_version(unsigned format, uint32_t version) {
+    return version == format || (format == 3 && version == kTerrainVersion);
+}
 constexpr uint32_t kCornerHashOffset = 120;
 constexpr uint32_t kCountShift = 29;
 constexpr uint32_t kIndexMask = (1u << kCountShift) - 1;
@@ -96,9 +101,49 @@ struct Placement {
     float matrix[12];
     Vec3 scale;
 };
+// Full-resolution cooked component grid, split into small tiles for world
+// broad phase. Two bits per cell (hole and diagonal), and either uint16
+// height samples or exact float32 world positions when the fit differs.
+constexpr uint16_t kTileCells = 8;
+constexpr uint8_t kHole = 1, kFlip = 2;
+struct TerrainTile {
+    Box box;
+    float matrix[12];
+    uint32_t offset, group, first_id;
+    uint16_t x, y, width, height; // cell count along each axis
+    uint32_t world_positions;
+
+    size_t samples() const { return size_t(width + 1) * (height + 1); }
+    size_t sample_bytes() const { return samples() * (world_positions ? sizeof(Vec3) : sizeof(uint16_t)); }
+    uint32_t cells() const { return uint32_t(width) * height; }
+    size_t data_bytes() const { return sample_bytes() + (cells() + 3) / 4; }
+    uint8_t flags(const uint8_t* data, uint32_t cell) const {
+        return (data[sample_bytes() + cell / 4] >> (2 * (cell % 4))) & 3;
+    }
+    Vec3 project(uint32_t column, uint32_t row, uint16_t sample) const {
+        return transform_collision_point<3>(matrix, {1, 1, 1},
+            {float(x + column), float(y + row), float(int32_t(sample) - 32768) * (1.f / 128.f)});
+    }
+    Vec3 vertex(const uint8_t* data, uint32_t column, uint32_t row) const;
+    void corners(const uint8_t* data, uint32_t cell, Vec3 out[4]) const;
+};
+static_assert(sizeof(TerrainTile) == 96, "ALC3 terrain disk ABI");
+constexpr uint8_t kTerrainCorners[2][2][3] = {{{0, 1, 3}, {0, 3, 2}}, {{0, 1, 2}, {2, 1, 3}}};
+inline uint8_t terrain_cell_flags(const uint8_t* info, uint32_t width,
+                                  uint32_t x, uint32_t y, uint32_t max_tessellation) {
+    const uint32_t patch = (y - y % max_tessellation) * width + x - x % max_tessellation;
+    return (info[patch] & kHole) | (info[y * width + x] & kFlip);
+}
+struct TerrainInput {
+    bool present = false;
+    std::vector<TerrainTile> tiles;
+    std::vector<uint8_t> data;
+};
+
 struct Cook {
     std::vector<std::vector<LocalTriangle>> meshes;
     std::vector<Placement> placements;
+    TerrainInput terrain;
 };
 
 struct View {
@@ -111,6 +156,13 @@ struct View {
     const uint32_t* order = nullptr;
     const uint8_t* rank = nullptr;
     uint32_t instance_count = 0;
+    uint32_t mesh_triangles = 0;
+    const TerrainTile* tiles = nullptr;
+    const uint8_t* terrain_data = nullptr;
+    uint32_t tile_count = 0;
 };
 } // namespace alc3
+
+class Package;
+bool package_has_terrain(const Package&);
 } // namespace amr

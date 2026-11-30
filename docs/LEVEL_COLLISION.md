@@ -136,3 +136,38 @@ then calls the existing world-space triangle kernels on transformed corners.
 Equal-time winners use the ALC1 rank within a level and the existing activation
 order across levels. Different traversal bounds can change ray results at
 triangle edges or coincident faces, so ALC3 remains opt-in.
+
+### ALC3 terrain sections
+
+Terrain-bearing packages use ALC3 version 4 and the
+`level-collision-3-terrain-1` key. Terrain-free packages keep version 3.
+Rebuild the affected caches and the async catalog together. The ALC3 owner
+rejects an old image when the linked level contains Terrain.
+
+The Xenon Terrain export stores a uint16 height grid and one info byte per
+sample immediately after its tagged properties. A component's native tail
+starts with world-space collision vertices in section row order. The cook
+uses the component's `SectionBase` and `TrueSectionSize` as the collision
+grid. In this cooked layout, `TrueSectionSize` already equals the section
+size times the maximum tessellation. The actor's `CollisionTesselationLevel`
+setting does not decimate the native cooked grid a second time. Visibility
+comes from the coarse patch origin at `MaxTesselationLevel` spacing, and
+the diagonal bit comes from the individual cell.
+
+The version 4 extension follows mesh ranks, aligned to four bytes, and
+precedes group relocations. It begins with a uint32 tile count, then 96-byte
+tile descriptors and their aligned payloads. Each tile has at most 8×8
+cells. The descriptor contains a world AABB, a scaled affine transform,
+a payload offset, a group index, the first implicit triangle ID, the grid
+origin and dimensions, and the sample encoding. Tiles store uint16 heights
+when reconstruction reproduces every cooked world corner bit for bit.
+Other tiles store their exact float32 world grid positions. Cell flags
+consume two bits per cell. Fully invisible tiles take no space.
+
+The loader binds each tile to its Terrain actor and component through the
+ordinary group relocations. Rays, sweeps and overlaps use world-space
+bounds and the existing narrow phase. Visible cells append two triangle IDs
+in actor, component, tile and cell order. Existing mesh ranks win equal-time
+contacts within that level. Corner verification covers the implicit terrain
+triangles, and level unload releases the terrain with the same image.
+ACC1 and ALC1 have no terrain section.

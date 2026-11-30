@@ -18,8 +18,13 @@ def parse_level_cache(path, package_dir=None, coalesced=None):
         payload = nm*40 + nv*12 + nn*28 + ni*132 + ns*10 + nt*3 + ng*20
     else:
         payload = nv*12 + nt*20 + nn*32 + ng*20
-    if (version != int(fmt[-1]) or total != len(data) or total > 256*1024*1024 or
-            not nk or nk % 8 or 160+nk+payload != total):
+    terrain = fmt == 'ALC3' and version == 4
+    terrain_start = 160 + nk + payload - ng*20
+    terrain_aligned = (terrain_start + 3) & ~3
+    if terrain and total < terrain_aligned + 4 + ng*20:
+        raise ValueError('ALC3 terrain section length')
+    if ((version != int(fmt[-1]) and not terrain) or total != len(data) or total > 256*1024*1024 or
+            not nk or nk % 8 or (not terrain and 160+nk+payload != total)):
         raise ValueError(fmt + ' header/length')
     if cache_hash(data[:128]+data[136:]) != struct.unpack_from('<Q', data, 128)[0]:
         raise ValueError(fmt + ' payload hash')
@@ -51,7 +56,7 @@ def parse_level_cache(path, package_dir=None, coalesced=None):
 
     try:
         algorithm, level = text(), text()
-        if algorithm != 'level-collision-' + fmt[-1]:
+        if algorithm != ('level-collision-3-terrain-1' if terrain else 'level-collision-' + fmt[-1]):
             raise ValueError(fmt + ' algorithm version')
         if not level or any(c in level for c in ('/', '\\', ':', '..')):
             raise ValueError(fmt + ' unsafe level')
@@ -84,6 +89,34 @@ def parse_level_cache(path, package_dir=None, coalesced=None):
     if fmt == 'ALC3':
         result.update(meshes=nm, stored_triangles=ns, instances=ni, baked_placements=baked,
                       corner_hash=f'{struct.unpack_from("<Q", data, 120)[0]:016x}')
+    if terrain:
+        tiles, = struct.unpack_from('<I', data, terrain_aligned)
+        end = total - ng*20
+        cursor = terrain_aligned + 4 + tiles*96
+        begin = cursor
+        if begin > end:
+            raise ValueError('ALC3 terrain tile count')
+        terrain_triangles = 0
+        for i in range(tiles):
+            offset, group, first, x, y, width, height, world = struct.unpack_from(
+                '<3I4HI', data, terrain_aligned + 4 + i*96 + 72)
+            if (offset != cursor - begin or first != nt + terrain_triangles or
+                    group >= ng or data[end + group*20 + 16] != 8 or
+                    not 1 <= width <= 8 or not 1 <= height <= 8 or world > 1):
+                raise ValueError('ALC3 terrain tile descriptor')
+            cells = width * height
+            flags = cursor + (width + 1)*(height + 1)*(12 if world else 2)
+            cursor = (flags + (cells + 3)//4 + 3) & ~3
+            if cursor > end:
+                raise ValueError('ALC3 terrain tile size')
+            visible = sum(not (data[flags + j//4] & (1 << (2*(j % 4)))) for j in range(cells))
+            if not visible:
+                raise ValueError('ALC3 terrain tile has no visible cells')
+            terrain_triangles += 2*visible
+        if cursor != end or nt + terrain_triangles > 2**31 - 1:
+            raise ValueError('ALC3 terrain section coverage')
+        result.update(terrain_tiles=tiles, terrain_bytes=end-terrain_start,
+                      terrain_triangles=terrain_triangles, triangles=nt+terrain_triangles)
     return result
 
 
