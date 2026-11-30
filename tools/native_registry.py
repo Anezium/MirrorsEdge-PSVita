@@ -172,28 +172,67 @@ def load_run(directory, name, indexed_paths):
     return run
 
 
-# Reviewed against the handlers in natives_engine.cpp. A state update takes
-# precedence over the generic subsystem warning when the note describes both.
-PARTIAL = {
-    "Engine.Actor.AttachComponent",
-    "Engine.Actor.EnableForceTranslucency",
-    "Engine.Actor.SetCollision",
-    "Engine.Actor.SetCollisionSize",
-    "Engine.Camera.SetViewTarget",
-    "Engine.DecalComponent.SetDecalMaterial",
-    "Engine.GameEffectSpeedController.QueueReset",
-    "Engine.MaterialInstanceConstant.SetParent",
-    "Engine.MaterialInstanceTimeVarying.SetParent",
-    "Engine.MeshComponent.SetMaterial",
-    "Engine.Pawn.SetDesiredRotation",
-    "Engine.PlayerController.SetViewTarget",
-    "Engine.PrimitiveComponent.SetHidden",
-    "Engine.PrimitiveComponent.SetLightEnvironment",
-    "Engine.PrimitiveComponent.SetShadowParent",
-    "Engine.PrimitiveComponent.SetTranslation",
-    "Engine.SkeletalMeshComponent.AttachComponent",
-}
-STUBS = {
+# Runtime notes are the evidence for a native's status, so classification
+# reads their wording instead of a reviewed name list. A note is one line:
+#
+#   Pkg.Class.Function: text
+#
+# Two wording families cover the notes the host runs print:
+#
+#   SKIPPED   the behaviour did not happen: not simulated/implemented/evaluated/
+#             instantiated/rendered/projected/rotated/traced/resolved/rebuilt/
+#             loaded/recorded/mounted/activated, dropped, ignored, skipped,
+#             nothing written, no subsystem exists, a constant or None result.
+#   WRITTEN   some state still changed: written, stored, cleared, set, kept,
+#             notified, or an "only ..." limitation.
+SKIPPED = re.compile(
+    "|".join((
+        r"\bnot (?:simulated|implemented|evaluated|instantiated|rendered|projected|"
+        r"rotated|traced|resolved|rebuilt|reattached|recorded|mounted|activated|"
+        r"loaded|built|supported|assigned)\b",
+        r"\b(?:is|are) dropped\b",
+        r"\b(?:is|are) ignored\b",
+        r"\bis skipped\b",
+        r"\bdoes not advance\b",
+        r"\b(?:do|does) not exist\b",
+        r"\bthere is no\b",
+        r"\bnothing\b",
+        r"\bno [\w'./ ]+ exists?\b",
+        r"\bno [\w' ]+ (?:is|are) (?:simulated|implemented|supported|configured|refreshed)\b",
+        r"\breturn(?:s|ing)?\b[^;.]*\b(?:none|false|int|constant|empty|default|0)\b",
+        r"\breports (?:false|status 0)\b",
+    )),
+    re.IGNORECASE,
+)
+WRITTEN = re.compile(
+    "|".join((
+        r"\b(?:is|are) written\b",
+        r"\b(?:is|are) stored\b",
+        r"\b(?:is|are) set\b",
+        r"(?<!nothing )\b(?:is|are) cleared\b",
+        r"\bkeeps\b",
+        r"\bonly (?:change|components|when|the)\b",
+    )),
+    re.IGNORECASE,
+)
+
+
+def classify_note(text):
+    """The status one runtime note text implies: "stub", "partial" or None.
+
+    "stub" when the note only reports skipped behaviour, "partial" when it
+    reports that next to state the call still wrote, None when the note says
+    neither (a script error or a plain trace line). NAMED_STATUS overrides the
+    notes this cannot settle.
+    """
+    if not SKIPPED.search(text):
+        return None
+    return "partial" if WRITTEN.search(text) else "stub"
+
+
+# System grouping for the W1 stub list in the summary; the status itself comes
+# from the notes, this only names the subsystem a stub belongs to.
+STUB_SYSTEMS = {
     "AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay": "checkpoint/save",
     "AliceGame.AliceGamePawn.AutoSetMaterialsForAllSkelComponents": "materials",
     "AliceGame.AliceGamePawn.SetMeshTranslationOffset": "animation",
@@ -210,6 +249,7 @@ STUBS = {
     "Engine.FaceFXAsset.MountFaceFXAnimSet": "animation",
     "Engine.FractureManager.CreateFSMParts": "physics/fracture",
     "Engine.GameEngine.GetOnlineSubsystem": "other",
+    "Engine.HUD.GetConfigSettings": "other",
     "Engine.InterpActor.SetShadowParentOnAllAttachedComponents": "materials",
     "Engine.MaterialInstanceConstant.SetScalarParameterValue": "materials",
     "Engine.MaterialInstanceConstant.SetTextureParameterValue": "materials",
@@ -227,8 +267,19 @@ STUBS = {
     "Engine.Terrain.CalcLayerBounds": "physics/fracture",
     "Engine.UIInteraction.GetDataStoreClient": "UI/Scaleform",
 }
-NAMED_STATUS = {path.casefold(): "partial" for path in PARTIAL}
-NAMED_STATUS.update({path.casefold(): "stub" for path in STUBS})
+
+# Explicit overrides for notes whose wording classify_note cannot settle. Each
+# entry needs the reason; anything the notes do decide belongs in the wording.
+NAMED_STATUS = {
+    # "rotation interpolation needs the physics tick; the target rotator and
+    # flags are written" names a dependency rather than a skip, so the wording
+    # has no SKIPPED marker, but the interpolation is skipped.
+    "engine.pawn.setdesiredrotation": "partial",
+    # The note logs a name that linked; the handler returns None for a name it
+    # cannot link (src/core/natives_core.cpp), which callers depend on, so the
+    # native is partial rather than complete.
+    "core.object.dynamicloadobject": "partial",
+}
 MISSING_SYSTEMS = {"engine.skeletalmeshcomponent.findmorphnode": "animation"}
 
 # These tests invoke the named native or drive it through a bytecode dispatch.
@@ -296,22 +347,25 @@ def test_evidence():
 
 
 def runtime_notes(run, path, binding):
+    override = NAMED_STATUS.get(path.casefold())
     for note in run.notes:
         prefix, _, body = note.partition(": ")
-        if prefix.casefold() == path.casefold() and path.casefold() in NAMED_STATUS:
-            yield body, NAMED_STATUS[path.casefold()]
+        if prefix.casefold() == path.casefold():
+            yield body, override or classify_note(body)
         if binding.handler == "n_ComponentNoop":
             # The note identifies the receiver class. The profile and binding
             # identify the called native sharing this implementation.
             owner = path.rsplit(".", 1)[0]
             if note == f"stream component native on {owner} is not simulated":
-                yield note, "stub"
-        if path == "Core.Object.DynamicLoadObject" and note.startswith("DynamicLoadObject("):
-            # The source and successful lookups show linked objects resolve.
-            yield note, "partial"
+                yield note, override or classify_note(note)
         if path == "Engine.SeqAct_PlaySound.Activated" and note.startswith(
             "audio: SeqAct_PlaySound instances"
         ):
+            # Records the mixer ordering only, so it decides no status.
+            yield note, None
+        if path == "Core.Object.DynamicLoadObject" and note.startswith("DynamicLoadObject("):
+            # Records a name that linked; the note states no skipped
+            # behaviour, so it belongs in the row and decides no status.
             yield note, None
 
 
@@ -360,8 +414,16 @@ def build_rows(runs_by_level, inventory, bindings):
                     notes.setdefault(note, set()).add(run.name)
                     if status:
                         limitations.add(status)
-        if len(limitations) > 1:
-            raise ValueError(f"Conflicting runtime notes for {path}")
+        # A partial note reports the skipped part next to the state it wrote,
+        # so it decides the status when two runs word the same native differently.
+        status_from_notes = "partial" if "partial" in limitations else (
+            "stub" if limitations else None
+        )
+        # NAMED_STATUS wins whenever the row has note evidence, including notes
+        # that are not prefixed with the native's own path.
+        override = NAMED_STATUS.get(path.casefold())
+        if override and notes:
+            status_from_notes = override
 
         failed = [run for run in runs if key in run.missing]
         if failed:
@@ -379,8 +441,8 @@ def build_rows(runs_by_level, inventory, bindings):
         elif not binding:
             status = "missing"
             evidence = "Profile and inventory identify native; no registration in source"
-        elif limitations:
-            status = limitations.pop()
+        elif status_from_notes:
+            status = status_from_notes
             logged_by = sorted(set.union(*notes.values()))
             evidence = f"{', '.join(run + '.log' for run in logged_by)}; {handler_location(binding)}"
         elif key in tests:
@@ -457,7 +519,7 @@ def summarize(rows, runs_by_level, run_dir):
     lines.extend([
         "", parity,
         "Call counts come from the native census after filtering script bodies. Missing calls use grouped VM failures as a lower bound. Blank inventory fields indicate unavailable data.",
-        "These runs pass `--vm-log-lines`, which prints every distinct VM log line once (60 without the option). Stub and partial labels use the notes that were printed. An exception through a timed native can leave an unmatched timing frame in `Vm::run_native`.",
+        "These runs pass `--vm-log-lines`, which prints every distinct VM log line once (60 without the option). Stub and partial labels come from the wording of those notes (`classify_note`); `NAMED_STATUS` overrides the notes it cannot settle. An exception through a timed native can leave an unmatched timing frame in `Vm::run_native`.",
         "", "## W1 top 30 by exclusive time", "",
         "| Native | Calls | µs |", "|---|---:|---:|",
     ])
@@ -468,13 +530,13 @@ def summarize(rows, runs_by_level, run_dir):
 
     lines.extend(["", "## W1 missing and stubs by system", ""])
     by_system = defaultdict(list)
-    stub_systems = {path.casefold(): system for path, system in STUBS.items()}
+    stub_systems = {path.casefold(): system for path, system in STUB_SYSTEMS.items()}
     for row in hits:
         key = row["path"].casefold()
         if row["status"] == "missing":
             system = MISSING_SYSTEMS.get(key, "other")
         elif row["status"] == "stub":
-            system = stub_systems[key]
+            system = stub_systems.get(key, "other")
         else:
             continue
         count = "unknown" if row["calls_w1"] is None else f"{row['calls_w1']:,}"
