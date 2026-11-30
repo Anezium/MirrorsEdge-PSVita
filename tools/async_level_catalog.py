@@ -5,15 +5,14 @@ Never writes source packages or caches; only OUT/async.idx. No device imports.
 import argparse
 import hashlib
 from pathlib import Path
-from level_collision_format import parse_level_cache
+from level_collision_format import parse_level_caches
 
 
 def write_catalog(caches, packages, config, pack_id, output):
     if len(pack_id) != 64 or any(c not in '0123456789abcdef' for c in pack_id):
         raise ValueError('pack-id must be 64 lowercase hexadecimal digits')
     rows, seen = [], set()
-    for path in sorted(Path(caches).glob('*.alc')):
-        info = parse_level_cache(path, packages, config)  # Full SHA offline.
+    for path, info in parse_level_caches(caches, packages, config):  # Full SHA offline.
         if info['level'] in seen:
             raise ValueError('ambiguous level cache: '+info['level'])
         seen.add(info['level'])

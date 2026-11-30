@@ -291,9 +291,14 @@ int main(int argc, char** argv) {
         }
         else if (!std::strcmp(argv[i], "--level-collision")) {
             level_collision_mode = 1;
-            if (i+1 < argc && std::strlen(argv[i+1]) == 1 &&
-                argv[i+1][0] >= '0' && argv[i+1][0] <= '2')
-                level_collision_mode = argv[++i][0] - '0';
+            if (i + 1 < argc && std::strncmp(argv[i+1], "--", 2) != 0) {
+                const char* mode = argv[++i];
+                if (std::strlen(mode) != 1 || mode[0] < '0' || mode[0] > '2') {
+                    std::fprintf(stderr, "--level-collision expects 0, 1 or 2 (got %s)\n", mode);
+                    return 2;
+                }
+                level_collision_mode = mode[0] - '0';
+            }
         }
         else if (!std::strcmp(argv[i], "--level-collision-cache") && i+1<argc) {opt.level_collision=1;opt.level_collision_cache_dir=argv[++i];}
         else if (!std::strcmp(argv[i], "--cook-level-collision") && i+1<argc) {opt.level_collision=1;opt.level_collision_cook_dir=argv[++i];}

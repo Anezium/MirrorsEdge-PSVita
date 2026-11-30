@@ -2,6 +2,7 @@
 #include "core/package.h"
 #include "core/body_blob.h"
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -14,9 +15,20 @@ int main(int argc,char** argv) {
     if(kind=='p') {
         auto p=amr::Package::load_file(argv[2],amr::Package::Mode::kStream,&error);
         if(!p||!p->cook_activation(&raw,&error)){std::cerr<<error<<'\n';return 1;}
+    } else if (kind == 'c') {
+        std::ifstream f(argv[2], std::ios::binary);
+        raw.assign(std::istreambuf_iterator<char>(f), {});
+        if (raw.size() < 160 ||
+            (std::memcmp(raw.data(), "ALC1", 4) != 0 && std::memcmp(raw.data(), "ALC3", 4) != 0) ||
+            amr::bundle_word(raw.data()+4) != unsigned(raw[3]-'0') ||
+            amr::bundle_word(raw.data()+8) != raw.size() ||
+            amr::bundle_word(raw.data()+24) > (UINT32_MAX - 8u) / 64u) {
+            std::cerr << "invalid ALC1 or ALC3 collision image: " << argv[2] << '\n';
+            return 1;
+        }
     } else {
-        std::ifstream f(argv[2],std::ios::binary);raw.assign(std::istreambuf_iterator<char>(f),{});
-        if(raw.size()<160 || std::string(reinterpret_cast<const char*>(raw.data()),4)!="ALC1")return 1;
+        std::cerr << "bundle kind must be p or c\n";
+        return 2;
     }
     uint32_t reserve=kind=='c'?amr::bundle_word(raw.data()+24)*64u+8u:0;
     if(!amr::bundle_write(argv[2],kind,argv[3],raw,reserve,argv[4],&row,&error)){std::cerr<<error<<'\n';return 1;}
