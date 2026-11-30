@@ -25,6 +25,9 @@
 #include "props.h"
 #include "ue_math.h"
 #include "world.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "nav/navigation.h"
+#endif
 
 namespace amr {
 namespace {
@@ -667,6 +670,24 @@ Streaming::~Streaming() {
 
 Object* Streaming::find_object(const std::string& path) const { return lk_.find(path); }
 
+#ifdef AMR_HOST_NAVIGATION
+std::weak_ptr<const nav::Level> Streaming::navigation(const std::string& package) const {
+    const auto it = navigation_.find(package);
+    return it == navigation_.end() ? std::weak_ptr<const nav::Level>{} : it->second;
+}
+
+std::shared_ptr<const nav::Level> Streaming::compile_navigation(const Package& package) {
+    nav::Level level;
+    std::string error;
+    if (!nav::decode_level(package, level, error)) {
+        note("navigation: " + error);
+        return {};
+    }
+    if (!level.resident_bytes()) return {};
+    return std::make_shared<const nav::Level>(std::move(level));
+}
+#endif
+
 bool Streaming::initialize(const std::vector<std::string>& startup_levels, std::string* err) {
     if (initialized_) return true;
     startup_levels_ = startup_levels;
@@ -674,6 +695,14 @@ bool Streaming::initialize(const std::vector<std::string>& startup_levels, std::
         if (p) startup_packages_.insert(p->name());
     std::set<std::string> startup(startup_levels.begin(), startup_levels.end());
     if (!read_levels(startup, err)) return false;
+#ifdef AMR_HOST_NAVIGATION
+    for (const auto& package : lk_.packages()) {
+        if (package && startup.count(package->name())) {
+            if (auto nav = compile_navigation(*package))
+                navigation_.emplace(package->name(), std::move(nav));
+        }
+    }
+#endif
     read_volumes();
     initialized_ = true;
     return true;
@@ -1124,9 +1153,12 @@ bool Streaming::preload_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
-    if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
-
     Preload pre;
+#ifdef AMR_HOST_NAVIGATION
+    // Deferred startup can close the package before the actor adoption frame.
+    pre.navigation = compile_navigation(*pkg_ptr);
+#endif
+    if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
     pre.objects = objects;
     for (Object* o : objects) {
         if (!o) continue;
@@ -1151,6 +1183,9 @@ bool Streaming::adopt_preloaded(size_t index) {
     Preload& pre = it->second;
     ++activation_work_;
     const auto adoption_begin = wall_us();
+#ifdef AMR_HOST_NAVIGATION
+    if (pre.navigation) navigation_.emplace(l.package, std::move(pre.navigation));
+#endif
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
@@ -1245,6 +1280,9 @@ void Streaming::load_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
+#ifdef AMR_HOST_NAVIGATION
+    auto navigation = compile_navigation(*pkg_ptr);
+#endif
     if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
 
     std::vector<Object*> actors;
@@ -1261,6 +1299,9 @@ void Streaming::load_level(size_t index) {
         }
     }
     const auto adoption_begin = wall_us();
+#ifdef AMR_HOST_NAVIGATION
+    if (navigation) navigation_.emplace(l.package, std::move(navigation));
+#endif
     const size_t added = world_.adopt_streamed_level(level, actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
@@ -1442,12 +1483,12 @@ void n_GetFaceFXSkelMeshComp(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // ---------------------------------------------------------------------------
 // Host hooks
 // ---------------------------------------------------------------------------
-void register_streaming(Vm& vm, World& world, Streaming::Loader loader, bool release_packages) {
-    static std::unique_ptr<Streaming> owned;
-    owned = std::make_unique<Streaming>(vm.linker(), vm, world);
-    g_streaming = owned.get();
-    g_streaming->set_loader(std::move(loader));
-    g_streaming->set_release_packages(release_packages);
+std::unique_ptr<Streaming> register_streaming(Vm& vm, World& world, Streaming::Loader loader,
+                                              bool release_packages) {
+    auto owner = std::make_unique<Streaming>(vm.linker(), vm, world);
+    g_streaming = owner.get();
+    owner->set_loader(std::move(loader));
+    owner->set_release_packages(release_packages);
     struct E { const char* path; NativeFn fn; };
     static const E table[] = {
         {"Engine.SkeletalMeshComponent.SaveAnimSets", n_ComponentNoop},
@@ -1476,6 +1517,7 @@ void register_streaming(Vm& vm, World& world, Streaming::Loader loader, bool rel
             vm.register_native(o->path(), e.fn);
         }
     }
+    return owner;
 }
 
 Streaming* streaming_instance() { return g_streaming; }
@@ -1532,6 +1574,9 @@ void Streaming::unload_level(size_t index) {
     volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
         [&](const Volume& v) { return removed.count(v.actor); }), volumes_.end());
     preloaded_.erase(l.name);
+#ifdef AMR_HOST_NAVIGATION
+    navigation_.erase(l.package);
+#endif
     entry.level = nullptr;
     if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
     vm_.unload_objects(removed);

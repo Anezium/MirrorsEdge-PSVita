@@ -84,8 +84,16 @@ list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
+if(NOT AMR_VITA)
+  list(APPEND AMR_CORE_SOURCES src/core/nav/decode.cpp src/core/nav/geometry.cpp
+    src/core/nav/search.cpp src/core/nav/movement_port.cpp)
+endif()
+
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 target_include_directories(amr_core PUBLIC src)
+if(NOT AMR_VITA)
+  target_compile_definitions(amr_core PUBLIC AMR_HOST_NAVIGATION)
+endif()
 target_include_directories(amr_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(NOT MSVC)
   target_compile_options(amr_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -190,6 +198,8 @@ else()
   target_link_libraries(amr_post_grade amr_core)
   add_executable(amr_natives src/host/amr_natives.cpp)
   target_link_libraries(amr_natives amr_core)
+  add_executable(amr_nav src/host/amr_nav.cpp)
+  target_link_libraries(amr_nav amr_core)
   add_executable(amr_world src/host/amr_world.cpp src/vita/npc_file.cpp)
   target_link_libraries(amr_world amr_core)
   add_executable(amr_instances src/host/amr_instances.cpp)
@@ -250,7 +260,7 @@ else()
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
     tests/unit/test_detmath.cpp
-    tests/unit/test_streaming.cpp
+    tests/unit/test_streaming.cpp tests/unit/test_navigation.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
     tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
