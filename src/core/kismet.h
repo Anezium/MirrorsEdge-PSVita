@@ -88,6 +88,8 @@ public:
     void remove_level(const std::unordered_set<Object*>& removed);
     void update_players_list(Object* var);
     Object* root_sequence() const { return roots_.empty() ? nullptr : roots_.front(); }
+    Object* game_sequence(const Object* world_info) const;
+    std::vector<Object*> find_seq_objects_by_class(Object* seq, Class* cls, bool recursive) const;
     Matinee* matinee() const { return matinee_.get(); }
     // One trace line (Matinee and the Kismet hooks share the --kismet-trace
     // buffer; the frame prefix is added by trace()).

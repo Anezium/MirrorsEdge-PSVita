@@ -532,6 +532,56 @@ Object* Kismet::sequence_of(Object* obj) const {
     return nullptr;
 }
 
+Object* Kismet::game_sequence(const Object* world_info) const {
+    // The persistent WorldInfo lives in the level that owns the game sequence.
+    // The first discovered root may instead belong to a startup sublevel.
+    const Object* level = world_info ? world_info->outer : nullptr;
+    if (!level) return nullptr;
+    for (Object* root : roots_)
+        if (root->outer == level) return root;
+    return nullptr;
+}
+
+std::vector<Object*> Kismet::find_seq_objects_by_class(Object* seq, Class* cls,
+                                                       bool recursive) const {
+    if (!seq || !cls) return {};
+    std::vector<Object*> streamed_roots;
+    if (seq == game_sequence(world_.world_info())) {
+        for (Object* root : roots_) {
+            if (!root->outer || root->outer == seq->outer ||
+                root->outer->cls != seq->outer->cls) continue;
+            if (const Streaming* streaming = streaming_instance(); root->package && streaming) {
+                const auto& package = root->package->name();
+                if (streaming->has_level(package) && !streaming->level_visible(package)) continue;
+            }
+            streamed_roots.push_back(root);
+        }
+    }
+
+    // Streamed roots are children of the game sequence for lookup. Kismet
+    // still owns and ticks them separately so load and unload keep their
+    // existing lifecycle.
+    std::vector<Object*> found;
+    std::unordered_set<Object*> visited;
+    const auto visit = [&](const auto& visit, Object* current) -> void {
+        if (!visited.insert(current).second) return;
+        const auto& objects = sequence_objects(current);
+        for (Object* obj : objects)
+            if (obj->is_a(cls)) found.push_back(obj);
+        if (current == seq) {
+            for (Object* root : streamed_roots)
+                if (root->is_a(cls)) found.push_back(root);
+        }
+        if (!recursive) return;
+        for (Object* obj : objects)
+            if (obj->is_a(seq_class_)) visit(visit, obj);
+        if (current == seq)
+            for (Object* root : streamed_roots) visit(visit, root);
+    };
+    visit(visit, seq);
+    return found;
+}
+
 void Kismet::register_event(Object* ev) {
     if (!ev || !ev->is_a(seq_event_class_)) return;
     events_.push_back(ev);
@@ -2341,13 +2391,16 @@ bool out_array(Vm& vm, Frame& f, uint8_t* temp, Property** out_prop, ScriptArray
     return addr != nullptr && *out_prop && (*out_prop)->pk == PropKind::Array;
 }
 
-void fill_object_array(ScriptArray* arr, Property* prop, const std::vector<Object*>& items) {
+void fill_object_array(ScriptArray* arr, Property* prop, const std::vector<Object*>& items,
+                       bool append = false) {
     Property* inner = prop ? prop_inner(prop) : nullptr;
     const int32_t es = inner ? prop_element_stride(inner) : 0;
     if (!inner || inner->pk != PropKind::Object || es <= 0 || !arr) return;
-    array_resize(*arr, int32_t(items.size()), es);
+    const int32_t first = append ? arr->num : 0;
+    array_resize(*arr, first + int32_t(items.size()), es);
     for (size_t i = 0; i < items.size(); ++i)
-        std::memcpy(static_cast<uint8_t*>(arr->data) + i * size_t(es), &items[i], sizeof(Object*));
+        std::memcpy(static_cast<uint8_t*>(arr->data) + (first + i) * size_t(es),
+                    &items[i], sizeof(Object*));
 }
 
 void n_ScriptLog(Vm& vm, Frame& f, Object*, uint8_t*) {
@@ -2588,24 +2641,13 @@ void n_FindSeqObjectsByClass(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool have = out_array(vm, f, temp, &op, &arr);
     vm.finish(f);
     if (!have) return;
+    if (arr == reinterpret_cast<ScriptArray*>(temp)) {
+        prop_destroy(op, temp);
+        return;
+    }
+    prop_destroy(op, temp);
     Class* want = cls_obj && cls_obj->kind == ObjKind::Class ? static_cast<Class*>(cls_obj) : nullptr;
-    Kismet& k = K(vm, f);
-    std::vector<Object*> found;
-    for (Object* s : k.sequences()) {
-        for (Object* o : k.sequence_objects(s)) {
-            if (!o || (want && !o->is_a(want))) continue;
-            found.push_back(o);
-        }
-        if (!recursive) break;  // FindSeqObjectsByClass(DesiredClass, bRecursive, ...)
-    }
-    // DesiredClass/bRecursive are on the sequence object itself; nested
-    // sequences are visited when bRecursive is set.
-    if (!recursive) {
-        found.clear();
-        for (Object* o : k.sequence_objects(self))
-            if (o && (!want || o->is_a(want))) found.push_back(o);
-    }
-    fill_object_array(arr, op, found);
+    fill_object_array(arr, op, K(vm, f).find_seq_objects_by_class(self, want, recursive), true);
 }
 
 void n_FindSeqObjectsByName(Vm& vm, Frame& f, Object* self, uint8_t*) {

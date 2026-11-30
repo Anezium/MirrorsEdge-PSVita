@@ -23,6 +23,7 @@
 #include "props.h"
 #include "actor_collision.h"
 #include "detmath.h"
+#include "kismet.h"
 #include "movement.h"
 #include "ue_math.h"
 #include "vm.h"
@@ -825,8 +826,8 @@ void n_UpdateAliceDressLoading(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "dress asset streaming is not implemented; the loading state does not advance");
 }
 
-// UWorldInfo::NotifyMatchStarted (SUB_82585628): activates the level's
-// startup/beginning/loaded sequences. Kismet is not implemented.
+// UWorldInfo::NotifyMatchStarted (SUB_82585628): Kismet fires the initial
+// LevelLoaded outputs through the world and streaming lifecycle hooks.
 void n_NotifyMatchStarted(Vm& vm, Frame& f, Object*, uint8_t* r) {
     bool startup = vm.get_bool(f);
     if (!vm.last_parm_given()) startup = true;
@@ -840,8 +841,8 @@ void n_NotifyMatchStarted(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)beginning;
     (void)loaded;
     log_once(vm, "Engine.WorldInfo.NotifyMatchStarted",
-             "Kismet is not implemented; the level startup, beginning and loaded events are not "
-             "activated");
+             "initial LevelLoaded outputs run through the world lifecycle; "
+             "script-requested startup, beginning and loaded flags are ignored");
 }
 
 // UWorldInfo::IsInSeamlessTravel (SUB_82585B68): a process global that is only
@@ -1278,13 +1279,11 @@ void n_SetMeshTranslationOffset(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "mesh components are not simulated; the translation offset is dropped");
 }
 
-// UWorldInfo::GetGameSequence (SUB_825851F0): the world's Kismet sequence.
-// Kismet is not implemented, so there is no sequence object.
+// UWorldInfo::GetGameSequence (SUB_825851F0): the persistent level's Kismet root.
 void n_GetGameSequence(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
-    log_once(vm, "Engine.WorldInfo.GetGameSequence",
-             "Kismet is not implemented; returning None for the world's game sequence");
-    if (r) put_object(r, nullptr);
+    const Kismet* kismet = kismet_instance();
+    if (r) put_object(r, kismet && vm.world ? kismet->game_sequence(vm.world->world_info()) : nullptr);
 }
 
 // UGFxMovie::SetFocus: gives keyboard focus to the movie. Scaleform is absent.

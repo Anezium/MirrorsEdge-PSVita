@@ -156,6 +156,31 @@ does not have are activated, logged once and listed in
 `docs/KNOWN_DIVERGENCES.md`; the level-loaded path and its stops are in the
 `REPORT-J.md` trace.
 
+### Script-triggered events
+
+`WorldInfo.GetGameSequence` returns the initialized root owned by the
+persistent level. `FindSeqObjectsByClass` appends immediate matches and, when
+requested, visits each child sequence. For lookup, visible streamed roots
+appear as children of the persistent root. Kismet ticks and removes each
+streamed root through its level lifecycle. Direct reads of `SequenceObjects`,
+including the cooked `Sequence.Reset` loop, still see the authored array.
+UE3’s special nesting under a secondary persistent streaming world is
+represented as direct nesting under the main persistent root.
+
+`Actor.TriggerGlobalEventClass` uses that lookup, then calls
+`SequenceEvent.CheckActivate` on each match. The existing activation path
+checks registration, event enable, trigger count and retrigger delay, and
+raises the chosen output indices. The general native does not model UE3’s
+player-ownership, network-role, parent-sequence and begun-play checks, nor
+`bPushTop` priority or queued reactivation. Matinee’s
+`AddPlayerToDirectorTracks` records calls. The camera and viewport binding
+is unimplemented.
+
+Alice’s lock-on follows `AlicePawn.TriggerContextEventClass` and
+`ActivateContextEventClass`. The latter calls the separate native
+`GetContextEvents` and filters by `ContextItem` before `CheckActivate`.
+`GetContextEvents` is unimplemented.
+
 ## Touch: the first player-triggered event
 
 The two startup packages hold three `SeqEvent_Touch` objects. Each is attached

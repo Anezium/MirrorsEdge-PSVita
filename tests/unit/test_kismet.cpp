@@ -11,6 +11,7 @@
 
 #include "core/instance.h"
 #include "core/kismet.h"
+#include "core/natives_engine.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/vm.h"
@@ -536,20 +537,39 @@ TEST(kismet_level_loaded_events_reach_the_first_ops) {
         std::printf("    SKIP: %s\n", err.c_str());
         return;
     }
-    Kismet k(lk, vm, world);
-    k.register_natives();
-    k.set_trace(true);
-    CHECK(k.initialize({"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"}, &err));
-    CHECK_EQ(int(k.sequences().size()), 5);
-    CHECK_EQ(int(k.events().size()), 15);
-    k.level_start();
-    CHECK_EQ(int(k.event_activations()), 2);
-    for (int i = 0; i < 4; ++i) k.tick(1.f / 30.f);
-    CHECK_EQ(int(k.activations()), 2);
+    register_engine_actor_natives(vm, world);
+    register_kismet_natives(vm, world);
+    Object* wi = world.world_info();
+    Function* get = lk.find_function(wi->cls, names().make("GetGameSequence"));
+    CHECK(get && vm.native_of(get));
+    if (!get || !vm.native_of(get)) return;
+    auto game_sequence = [&]() {
+        Frame frame;
+        frame.node = get;
+        frame.object = wi;
+        frame.parm_buffer = true;
+        Object* sequence = nullptr;
+        vm.native_of(get)(vm, frame, wi, reinterpret_cast<uint8_t*>(&sequence));
+        return sequence;
+    };
+    CHECK(game_sequence() == nullptr);
+    CHECK(kismet_instance()->initialize({"Chapter1_L1_Doctor_Ins"}, &err));
+    CHECK(game_sequence() == nullptr);
+    register_kismet_natives(vm, world, true);
+    Kismet& levels = *kismet_instance();
+    CHECK(levels.initialize({"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"}, &err));
+    Object* expected = lk.find("Chapter1_L1_P.TheWorld.PersistentLevel.Main_Sequence", "Sequence");
+    CHECK(expected && game_sequence() == expected);
+    CHECK_EQ(int(levels.sequences().size()), 5);
+    CHECK_EQ(int(levels.events().size()), 15);
+    levels.level_start();
+    CHECK_EQ(int(levels.event_activations()), 2);
+    for (int i = 0; i < 4; ++i) levels.tick(1.f / 30.f);
+    CHECK_EQ(int(levels.activations()), 2);
     bool switch_land = false, streaming = false;
-    for (const std::string& line : k.log())
+    for (const std::string& line : levels.log())
         if (line.find("SwitchLand") != std::string::npos) switch_land = true;
-    for (const std::string& line : k.log())
+    for (const std::string& line : levels.log())
         if (line.find("level streaming") != std::string::npos) streaming = true;
     CHECK(switch_land);
     CHECK(streaming);
@@ -908,4 +928,101 @@ TEST(kismet_check_activate_consumes_indices_and_optional_priority) {
         CHECK_EQ(Builder::get_int(c, "ActivateCount"), selected == 0 ? 0 : selected == 1 ? 1 : 2);
     }
     CHECK(f.world->event_errors().empty());
+}
+
+TEST(kismet_cooked_global_event_reaches_persistent_and_streamed_sequences) {
+    if (skip_if_no_data()) return;
+    Linker lk;
+    InstanceStats inst;
+    const bool loaded = load_and_link({"Core", "Engine", "Chapter1_L1_P"}, &lk, &inst);
+    CHECK(loaded);
+    if (!loaded) return;
+    Object sublevel;
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    register_engine_actor_natives(vm, world);
+    register_kismet_natives(vm, world);
+    std::string err;
+    CHECK(world.adopt_levels({"Chapter1_L1_P"}, &err));
+    if (!world.world_info()) return;
+    Kismet& k = *kismet_instance();
+    Builder b{lk, vm, world};
+
+    Object* level = world.world_info()->outer;
+    sublevel.cls = level->cls;
+    sublevel.name = names().make("StreamedLevel");
+    Object* streamed = b.make("Engine.Sequence", &sublevel, "StreamedRoot");
+    Object* root = b.make("Engine.Sequence", level, "GameRoot");
+    Object* nested = b.make("Engine.Sequence", root, "Nested");
+    Object* other = b.make("Engine.Sequence", level, "Unrelated");
+    Object* actor = b.make("Engine.Actor", level, "Sender");
+    CHECK(streamed && root && nested && other && actor);
+    if (!streamed || !root || !nested || !other || !actor) return;
+    Builder::set_object(actor, "WorldInfo", world.world_info());
+    Builder::set_object(nested, "ParentSequence", root);
+    Builder::add_object(root, "SequenceObjects", nested);
+
+    auto make_event = [&](Object* seq) {
+        Object* event = b.make("Engine.SeqEvent_RemoteEvent", seq, "Receiver");
+        Builder::set_bool(event, "bEnabled", true);
+        Builder::set_bool(event, "bPlayerOnly", false);
+        Builder::set_int(event, "MaxTriggerCount", 0);
+        Builder::set_float(event, "ReTriggerDelay", 0);
+        Builder::add_object(seq, "SequenceObjects", event);
+        return event;
+    };
+    Object* local_event = make_event(nested);
+    Object* streamed_event = make_event(streamed);
+    Object* other_event = make_event(other);
+    CHECK(local_event && streamed_event && other_event);
+    if (!local_event || !streamed_event || !other_event) return;
+
+    Object* action = b.make("Engine.SeqAct_SetBool", nested, "TriggeredAction");
+    CHECK(action);
+    if (!action) return;
+    Builder::add_object(nested, "SequenceObjects", action);
+    Builder::input(action, 0, "In");
+    Builder::output(local_event, 1, "Selected", {{action, 0}});
+
+    CHECK(k.adopt_sequence(streamed, &err));
+    CHECK(k.adopt_sequence(root, &err));
+    CHECK(k.adopt_sequence(other, &err));
+    Class* receiver_class = local_event->cls;
+    Class* sequence_class = root->cls;
+    CHECK(k.find_seq_objects_by_class(root, sequence_class, false) ==
+          (std::vector<Object*>{nested, streamed}));
+    CHECK(k.find_seq_objects_by_class(nested, receiver_class, true) ==
+          (std::vector<Object*>{local_event}));
+
+    auto trigger = [&]() {
+        bool triggered = false;
+        CHECK(world.event_parms(actor, "TriggerGlobalEventClass",
+            [&](Function* fn, uint8_t* parms) {
+                Property* event_class = fn->find_prop(names().make("InEventClass"));
+                Property* instigator = fn->find_prop(names().make("InInstigator"));
+                Property* index = fn->find_prop(names().make("ActivateIndex"));
+                int32_t output = 1;
+                std::memcpy(parms + event_class->offset, &receiver_class, sizeof receiver_class);
+                std::memcpy(parms + instigator->offset, &actor, sizeof actor);
+                std::memcpy(parms + index->offset, &output, sizeof output);
+            },
+            [&](Function* fn, const uint8_t* parms) {
+                triggered = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+            }));
+        CHECK(triggered);
+    };
+    trigger();
+    CHECK_EQ(Builder::get_int(local_event, "TriggerCount"), 1);
+    CHECK_EQ(Builder::get_int(streamed_event, "TriggerCount"), 1);
+    CHECK_EQ(Builder::get_int(other_event, "TriggerCount"), 0);
+    k.tick(1.f / 30.f);
+    CHECK_EQ(Builder::get_int(action, "ActivateCount"), 1);
+
+    k.remove_level({streamed, streamed_event});
+    trigger();
+    CHECK_EQ(Builder::get_int(local_event, "TriggerCount"), 2);
+    CHECK_EQ(Builder::get_int(streamed_event, "TriggerCount"), 1);
+    CHECK(world.event_errors().empty());
 }

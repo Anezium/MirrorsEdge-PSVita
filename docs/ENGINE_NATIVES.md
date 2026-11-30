@@ -60,8 +60,8 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.WorldInfo.AllControllers | SUB_826A5C30 | `Vm::iterate` over `World::actors()`, skipping dead actors and non-`BaseClass` actors (the same loop as AllActors) | partial: no net relevancy filter |
 | Engine.WorldInfo.AllNavigationPoints | SUB_826A51D8 | as AllControllers, used with `Engine.PlayerStart` | partial: no navigation graph |
 | Engine.WorldInfo.GetMapName | SUB_82585DA8 | the persistent level's package name; the prefix flag does not change it | complete for a single persistent level |
-| Engine.WorldInfo.GetGameSequence | SUB_825851F0 | returns None | partial: no Kismet |
-| Engine.WorldInfo.NotifyMatchStarted | SUB_82585628 | reads the three flags, then logs once | partial: Kismet level events are not activated |
+| Engine.WorldInfo.GetGameSequence | SUB_825851F0 | returns the persistent level’s Kismet root when initialized | implemented |
+| Engine.WorldInfo.NotifyMatchStarted | SUB_82585628 | logs that the script flags are ignored | initial LevelLoaded outputs run through the world lifecycle |
 | Engine.WorldInfo.IsInSeamlessTravel | SUB_82585B68 | false | complete: no map travel |
 | Engine.GameEngine.GetOnlineSubsystem | SUB_825A8D80 | returns None, logs once | partial: no online subsystem |
 | Engine.GameInfo.GetNextPlayerID | SUB_82586BF0 | returns a process-global counter and increments it | complete: the recompiled body is the same counter |
