@@ -1207,24 +1207,34 @@ bool ray_triangle(const Vec3& start, const Vec3& dir, const Vec3& a, const Vec3&
 // clipped against each plane; the last limiting plane gives the normal.
 bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, const Vec3& a,
                     const Vec3& b, const Vec3& c, const Vec3& normal, float max_time,
-                    SweepContact contact, float* t, Vec3* hit_normal) {
+                    SweepContact contact, const Vec3& motion, float* t, Vec3* hit_normal) {
     float t0 = 0.0f, t1 = max_time;
     Vec3 cut = normal;
     float nearest_distance = 1e30f;
     Vec3 nearest_normal = normal;
-    struct GrazingPlane { float clearance, speed, offset; };
-    GrazingPlane grazing_planes[11]; // two face, three edge and six axis planes
-    unsigned grazing_count = 0;
-    const float inward_limit = contact == SweepContact::Blocking ? -kGrazeFraction * length(dir)
-                                                                 : 0.f;
+    constexpr float roundoff = std::numeric_limits<float>::epsilon();
+    auto non_entering = [&](const Vec3& n, bool initial_contact) {
+        const Vec3 terms{n.x * motion.x, n.y * motion.y, n.z * motion.z};
+        const float speed = terms.x + terms.y + terms.z;
+        if (speed >= 0.f) return true;
+        if (!initial_contact) return false;
+        // Bound cancellation in the direction test. A small inward component
+        // without cancellation still blocks, including at a flush wall.
+        const float speed_error = roundoff *
+            (std::fabs(terms.x) + std::fabs(terms.y) + std::fabs(terms.z));
+        return speed >= -speed_error;
+    };
     auto support = [&](const Vec3& n) {
         return std::fabs(extent.x * n.x) + std::fabs(extent.y * n.y) + std::fabs(extent.z * n.z);
     };
     auto clip = [&](const Vec3& n, float d) {
         const float denom = dot(n, dir);
         const float dist = d - dot(n, start);
-        if (contact == SweepContact::Blocking && denom >= inward_limit)
-            grazing_planes[grazing_count++] = {dist, denom, d};
+        if (contact == SweepContact::Blocking) {
+            const float skin = kEpsilon + roundoff *
+                (std::fabs(n.x * start.x) + std::fabs(n.y * start.y) + std::fabs(n.z * start.z));
+            if (dist <= skin && non_entering(n, dist >= -skin)) return false;
+        }
         if (dist < nearest_distance) {
             nearest_distance = dist;
             nearest_normal = n;
@@ -1266,18 +1276,11 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
     if (!clip(v3(0, 0, 1), bmax.z + extent.z)) return false;
     if (!clip(v3(0, 0, -1), -bmin.z + extent.z)) return false;
     if (t0 > t1 || t1 < 0.0f || t0 > max_time) return false;
-    for (unsigned i = 0; i < grazing_count; ++i) {
-        const auto& plane = grazing_planes[i];
-        // Include the next representable offset when comparing rounded
-        // world-space plane projections at the candidate hit time.
-        const float ulp = plane.offset - std::nextafter(plane.offset, -INFINITY);
-        if (plane.clearance - plane.speed * t0 <= ulp) return false;
-    }
     if (t0 == 0.f) {
         // An initial overlap has no entering plane. Its triangle normal can
         // oppose an escape through an edge of the expanded triangle. Use the
         // nearest Minkowski boundary, and allow motion out of that boundary.
-        const float exit_speed = dot(nearest_normal, dir);
+        const float exit_speed = dot(nearest_normal, motion);
         // Preserve the legacy overlap recovery of ordinary box traces.
         if (contact == SweepContact::Any && std::fabs(normal.z) < kWalkableFaceZ &&
             nearest_distance <= kBoundarySlack &&
@@ -1290,7 +1293,8 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
     }
     *t = std::max(t0, 0.0f);
     const Vec3 contact_normal = length(cut) > 0.5f ? cut : normal;
-    if (contact == SweepContact::Blocking && dot(contact_normal, dir) >= inward_limit) return false;
+    if (contact == SweepContact::Blocking && non_entering(contact_normal, t0 == 0.f))
+        return false;
     *hit_normal = contact_normal;
     return true;
 }
@@ -1358,7 +1362,9 @@ bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf le
 
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
-                                                bool any, SweepContact contact) const {
+                                                bool any, SweepContact contact,
+                                                const Vec3* requested_delta) const {
+    const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
     CollisionHit hit;
     float best = 1.0f;
@@ -1400,12 +1406,12 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     if (any) { hit.hit = true; return true; }
                 } else {
                     if (filter_normal || !ray) normal = normalize(cross(sub(b, a), sub(c, a)));
-                    if (normal.z < min_z || (cull && dot(normal, dir) >= 0.0f)) continue;
+                    if (normal.z < min_z || (cull && dot(normal, motion) >= 0.0f)) continue;
                     if (ray) {
                         if (!ray_triangle(start, dir, a, b, c, &time)) continue;
                     } else {
                         const Vec3 face = normal;
-                        if (!sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact,
+                        if (!sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact, motion,
                                             &time, &normal))
                             continue;
                     }
@@ -1456,7 +1462,8 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
                                    const Vec3& extent, float max_time, float* best,
                                    CollisionHit* hit, const Object* only_component,
                                    float min_normal_z, bool cull_backfaces,
-                                   SweepContact contact) const {
+                                   SweepContact contact, const Vec3* requested_delta) const {
+    const Vec3& motion = requested_delta ? *requested_delta : dir;
     const BvhNode& node = node_data()[node_index];
     float tnear = 0.0f;
     const Vec3 bmin = sub(node.bmin, extent);
@@ -1483,7 +1490,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             Vec3 normal{0, 0, 0};
             if (filter_normal || !ray) normal = triangle_normal(t);
             if (normal.z < min_normal_z) continue;
-            if (cull_backfaces && dot(normal, dir) >= 0.0f) continue;
+            if (cull_backfaces && dot(normal, motion) >= 0.0f) continue;
             const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
             float tt = 0.0f;
             Vec3 nrm = normal;
@@ -1491,7 +1498,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
                 if (!ray_triangle(start, dir, a, b, c, &tt)) continue;
                 if (!filter_normal) nrm = triangle_normal(t);
             } else {
-                if (!sweep_triangle(start, dir, extent, a, b, c, normal, max_time, contact,
+                if (!sweep_triangle(start, dir, extent, a, b, c, normal, max_time, contact, motion,
                                     &tt, &nrm))
                     continue;
             }
@@ -1511,9 +1518,9 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
     }
     // Depth-first layout: the left child is the next node.
     const bool a = trace_node(node_index + 1, start, dir, extent, max_time, best, hit,
-                              only_component, min_normal_z, cull_backfaces, contact);
+                              only_component, min_normal_z, cull_backfaces, contact, requested_delta);
     const bool b = trace_node(node.start, start, dir, extent, max_time, best, hit, only_component,
-                              min_normal_z, cull_backfaces, contact);
+                              min_normal_z, cull_backfaces, contact, requested_delta);
     return a || b;
 }
 
@@ -1556,18 +1563,18 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            const Vec3& extent, const Object* only_component,
                                            float min_normal_z, bool cull_backfaces,
-                                           SweepContact contact) const {
+                                           SweepContact contact, const Vec3* requested_delta) const {
     perf::Zone zone(perf::kCollision);
     CollisionHit hit;
     if (stats_.bvh_nodes == 0 || triangle_count() == 0) return hit;
     const Vec3 delta = sub(end, start);
     if (instanced_)
         return query_instanced(start, delta, extent, only_component, min_normal_z,
-                               cull_backfaces, false, false, contact);
+                               cull_backfaces, false, false, contact, requested_delta);
     const float max_time = 1.0f;
     float best = max_time;
     trace_node(0, start, delta, extent, max_time, &best, &hit, only_component, min_normal_z,
-               cull_backfaces, contact);
+               cull_backfaces, contact, requested_delta);
     if (!hit.hit) {
         hit = CollisionHit{};
         return hit;

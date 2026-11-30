@@ -903,6 +903,110 @@ TEST(movement_collision_corner_blocks_entry_and_allows_escape_in_alc1_and_alc3) 
     });
 }
 
+TEST(movement_collision_small_uphill_move_at_large_coordinates_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry ramp;
+    constexpr float origin = -100000.f;
+    ramp.add_triangle({origin - 200.f, origin + 200.f, origin},
+                      {origin + 200.f, origin - 200.f, origin + 200.f},
+                      {origin + 200.f, origin + 200.f, origin});
+    ramp.add_triangle({origin - 200.f, origin + 200.f, origin},
+                      {origin - 200.f, origin - 200.f, origin + 200.f},
+                      {origin + 200.f, origin - 200.f, origin + 200.f});
+    with_cooked_pawn_world(f, ramp, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, {origin, origin, origin + 200.f}, PHYS_Walking);
+        CHECK(place_pawn_on_floor(*f.world, pawn));
+        const auto start = vec_prop(pawn, "Location");
+        put_vec_prop(pawn, "Acceleration", Vec3{-88.f, -180.f, 0.f});
+        for (int tick = 0; tick < 15; ++tick) tick_pawn(*f.world, pawn, 1.f / 30.f);
+        const auto end = vec_prop(pawn, "Location");
+        CHECK(end.y < start.y - 10.f);
+        CHECK(end.z > start.z + 5.f);
+        CHECK_EQ(pawn_movement_info(pawn).wall_hits, 0);
+        CHECK(pawn_movement_info(pawn).on_floor);
+    });
+}
+
+TEST(movement_collision_small_slide_along_angled_wall_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    const Vec3 origin{-143937.f, -70605.f, -134665.f};
+    constexpr float tx = 0.11770f, ty = 0.99305f;
+    const float x = origin.x - kPawnHalfWidth - 5.f;
+    const float y = origin.y;
+    const Vec3 bottom_left{x - tx * 500.f, y - ty * 500.f, origin.z - 200.f};
+    const Vec3 bottom_right{x + tx * 500.f, y + ty * 500.f, origin.z - 200.f};
+    const Vec3 top_right{bottom_right.x, bottom_right.y, origin.z + 200.f};
+    const Vec3 top_left{bottom_left.x, bottom_left.y, origin.z + 200.f};
+    CollisionGeometry geometry;
+    geometry.add_box({origin.x, origin.y, origin.z - kDefaultCollisionHalfHeight - 10.f},
+                     {500.f, 500.f, 10.f});
+    geometry.add_triangle(bottom_left, bottom_right, top_right);
+    geometry.add_triangle(bottom_left, top_right, top_left);
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, origin, PHYS_Walking);
+        put_vec_prop(pawn, "Acceleration", Vec3{-1500.f, 1400.f, 0.f});
+        for (int tick = 0; tick < 30; ++tick) tick_pawn(*f.world, pawn, 1.f / 30.f);
+        const Vec3 end = vec_prop(pawn, "Location");
+        CHECK(end.y > origin.y + 250.f);
+        CHECK(end.x > origin.x);
+        CHECK(pawn_movement_info(pawn).wall_hits > 0);
+    });
+}
+
+TEST(movement_collision_shallow_entry_keeps_thin_and_solid_walls_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    for (bool solid : {false, true}) {
+        CollisionGeometry geometry;
+        geometry.add_box({0.f, 0.f, -10.f}, {5000.f, 5000.f, 10.f});
+        if (solid) {
+            geometry.add_box({-50.f, 0.f, 100.f}, {50.f, 4000.f, 100.f});
+        } else {
+            geometry.add_triangle({0.f, -4000.f, 0.f}, {0.f, 4000.f, 0.f}, {0.f, 4000.f, 300.f});
+            geometry.add_triangle({0.f, -4000.f, 0.f}, {0.f, 4000.f, 300.f}, {0.f, -4000.f, 300.f});
+        }
+        with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+            const Vec3 start{kPawnHalfWidth + 0.01f, -1000.f, kDefaultCollisionHalfHeight};
+            reset_pawn(pawn, start, PHYS_Walking);
+            put_vec_prop(pawn, "Velocity", Vec3{-0.38f, 400.f, 0.f});
+            put_vec_prop(pawn, "Acceleration", Vec3{-3.8f, 4000.f, 0.f});
+            for (int tick = 0; tick < 30; ++tick) {
+                tick_pawn(*f.world, pawn, 0.1f);
+                CHECK_NEAR(vec_prop(pawn, "Location").x, kPawnHalfWidth, 1e-4f);
+                CHECK(pawn_movement_info(pawn).wall_hits > 0);
+            }
+            CHECK(vec_prop(pawn, "Location").y > start.y + 500.f);
+        });
+    }
+}
+
+TEST(movement_collision_grazes_plane_through_origin_in_alc1_and_alc3) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    CollisionGeometry jamb;
+    const float x = -kPawnHalfWidth;
+    jamb.add_triangle({x - 200.f, 0.f, 0.f}, {x, 0.f, 200.f}, {x, 0.f, 0.f});
+    jamb.add_triangle({x - 200.f, 0.f, 0.f}, {x - 200.f, 0.f, 200.f}, {x, 0.f, 200.f});
+    with_cooked_pawn_world(f, jamb, [&](LevelCollisionWorld& cw) {
+        for (float dx : {-1e-7f, -1e-6f, -0.01f}) {
+            SweepHit hit;
+            CHECK_EQ(cw.sweep_cylinder({dx, kPawnHalfWidth + 10.f, kDefaultCollisionHalfHeight},
+                                       {dx, kPawnHalfWidth - 10.f, kDefaultCollisionHalfHeight},
+                                       kDefaultCollisionRadius, kDefaultCollisionHalfHeight, &hit),
+                     dx == -0.01f);
+        }
+    });
+}
+
 TEST(movement_collision_fall_and_land) {
     Fixture f;
     CHECK(f.ok);

@@ -229,9 +229,9 @@ void report_landed(World& w, Object* pawn, const SweepHit& floor) {
 }
 
 // --- queries ---------------------------------------------------------------
-bool trace(CollisionWorld& cw, const Vec3& start, const Vec3& end, const PawnShape& s,
+bool trace(CollisionWorld& cw, const Vec3& start, const Vec3& delta, const PawnShape& s,
            SweepHit* hit) {
-    return cw.sweep_cylinder(start, end, s.radius, s.half_height, hit);
+    return cw.sweep_cylinder(start, vadd(start, delta), s.radius, s.half_height, hit, &delta);
 }
 
 // Finds the walkable floor under the pawn (APawn::FindFloor): a downward box
@@ -276,7 +276,7 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
     for (int iteration = 0; iteration < 3; ++iteration) {
         if (vlen(delta) < 1e-4f) return out;
         SweepHit hit;
-        bool blocked = trace(cw, *loc, vadd(*loc, delta), s, &hit);
+        bool blocked = trace(cw, *loc, delta, s, &hit);
         // A blocking actor (pawn, movable prop) is part of the move as well;
         // the level collision world holds the placed geometry.
         SweepHit actor_hit;
@@ -340,8 +340,11 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
             const float n2 = nx * nx + ny * ny;
             const float dn2 = rem.x * nx + rem.y * ny;
             if (n2 > 1e-8f && dn2 < 0.f) {
-                rem.x -= nx * dn2 / n2;
-                rem.y -= ny * dn2 / n2;
+                // Form the remainder from one tangent coefficient. Subtracting
+                // a large normal component can swamp a short tangent move.
+                const float along = (rem.y * nx - rem.x * ny) / n2;
+                rem.x = -ny * along;
+                rem.y = nx * along;
             }
             rem.z = 0.f;
         }
@@ -365,7 +368,7 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     const float walkable = walkable_floor_z(w, pawn);
     const Vec3 up{loc.x, loc.y, loc.z + max_step};
     SweepHit raised;
-    if (trace(cw, up, vadd(up, delta), s, &raised))
+    if (trace(cw, up, delta, s, &raised))
         return false;
     const Vec3 top = vadd(up, delta);
     SweepHit floor;
@@ -443,7 +446,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         // Try the step first when the flat move is blocked by a steep surface:
         // APawn::MoveSmooth's raised retry.
         SweepHit first;
-        if (trace(*cw, start, vadd(start, delta), s, &first) && first.normal.z < walkable_floor_z(w, pawn)) {
+        if (trace(*cw, start, delta, s, &first) && first.normal.z < walkable_floor_z(w, pawn)) {
             Vec3 stepped;
             if (try_step_up(w, *cw, pawn, s, start, delta, &stepped)) {
                 loc = stepped;
@@ -598,10 +601,11 @@ CollisionWorld* movement_collision() { return g_collision; }
 CollisionWorld* movement_collision_for(const Vec3&) { return movement_collision(); }
 
 bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, float radius,
-                                            float half_height, SweepHit* hit) {
+                                            float half_height, SweepHit* hit,
+                                            const Vec3* requested_delta) {
     const float r = radius * 0.70710678f;
     CollisionHit h = geometry.line_trace(start, end, Vec3{r, r, half_height}, nullptr, -2.f,
-                                         true, SweepContact::Blocking);
+                                         true, SweepContact::Blocking, requested_delta);
     if (!h.hit) return false;
     if (hit) *hit = h;
     return true;
