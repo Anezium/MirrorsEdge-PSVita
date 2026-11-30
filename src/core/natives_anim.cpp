@@ -3,6 +3,7 @@
 // stubs (SetAnimTreeTemplate, AllAnimNodes, SetParentAnimComponent).
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "animtree.h"
 #include "linker.h"
@@ -311,10 +312,100 @@ void n_FindSkelControlTree(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         put_object(r, nullptr);
     }
 }
-void n_FindMorphNode(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    vm.get_name(f);
+// --- morph nodes ------------------------------------------------------------
+// The morph graph is a separate root list from the animation nodes: AnimTree
+// keeps RootMorphNodes and MorphNodeBase holds only NodeName, so a weight node
+// reaches its children through NodeConns[].ChildNodes. The animation runtime
+// does not tick morph nodes (they drive the mesh's morph targets, which this
+// renderer does not apply), so the lookup reads those script properties.
+
+Name node_name(Object* node) {
+    Name n;
+    if (!node || !node->props) return n;
+    if (Property* p = prop(node, "NodeName"))
+        if (p->pk == PropKind::Name) std::memcpy(&n, node->props + p->offset, sizeof n);
+    return n;
+}
+
+// UMorphNodeBase::GetNodes / UMorphNodeWeightBase::GetNodes (UnMorph.cpp): the
+// node adds itself, then recurses into every non-null connector child, each
+// object added once.
+void collect_morph_nodes(Object* node, std::vector<Object*>* out) {
+    if (!node || !node->props) return;
+    for (Object* added : *out)
+        if (added == node) return;  // AddUniqueItem
+    out->push_back(node);
+    Property* conns = prop(node, "NodeConns");
+    if (!conns || conns->pk != PropKind::Array) return;
+    Property* inner = prop_inner(conns);
+    Struct* conn = inner && inner->pk == PropKind::Struct ? prop_struct_type(inner) : nullptr;
+    if (!conn) return;
+    Property* kids = conn->find_prop(names().make("ChildNodes"));
+    if (!kids || kids->pk != PropKind::Array) return;
+    const int32_t kid_stride = prop_element_stride(prop_inner(kids));
+    const int32_t stride = prop_element_stride(inner);
+    const auto* a = reinterpret_cast<const ScriptArray*>(node->props + conns->offset);
+    if (!a || !a->data || stride <= 0 || kid_stride <= 0) return;
+    for (int32_t i = 0; i < a->num; ++i) {
+        const uint8_t* element = static_cast<const uint8_t*>(a->data) + size_t(i) * size_t(stride);
+        const auto* child_nodes = reinterpret_cast<const ScriptArray*>(element + kids->offset);
+        if (!child_nodes || !child_nodes->data) continue;
+        for (int32_t j = 0; j < child_nodes->num; ++j) {
+            Object* child = nullptr;
+            std::memcpy(&child,
+                        static_cast<const uint8_t*>(child_nodes->data) +
+                            size_t(j) * size_t(kid_stride),
+                        sizeof child);
+            if (child) collect_morph_nodes(child, out);
+        }
+    }
+}
+
+// UAnimTree::FindMorphNode: None never matches, the roots are collected in
+// array order (null roots skipped) and the first node whose full name -- both
+// the name-table identity and the instance number -- matches wins. The tree and
+// the node weights are read only.
+Object* find_morph_node(Object* tree, Name wanted) {
+    if (wanted.none() || !tree || !tree->props) return nullptr;
+    std::vector<Object*> order;
+    Property* roots = prop(tree, "RootMorphNodes");
+    if (roots && roots->pk == PropKind::Array) {
+        const int32_t stride = prop_element_stride(prop_inner(roots));
+        const auto* a = reinterpret_cast<const ScriptArray*>(tree->props + roots->offset);
+        if (a && a->data && stride > 0) {
+            for (int32_t i = 0; i < a->num; ++i) {
+                Object* root = nullptr;
+                std::memcpy(&root,
+                            static_cast<const uint8_t*>(a->data) + size_t(i) * size_t(stride),
+                            sizeof root);
+                if (root) collect_morph_nodes(root, &order);
+            }
+        }
+    }
+    for (Object* node : order)
+        if (node_name(node) == wanted) return node;
+    return nullptr;
+}
+
+// USkeletalMeshComponent::FindMorphNode: the component's live animation root,
+// cast to AnimTree. The port never instantiates the tree per component -- the
+// runtime binds the template object itself as `Animations` when it initialises
+// one -- so a component whose tree was not bound yet still resolves through its
+// AnimTreeTemplate.
+void n_FindMorphNodeComp(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name wanted = vm.get_name(f);
     vm.finish(f);
-    if (r) put_object(r, nullptr);
+    Object* tree = get_object(self, "Animations");
+    if (!tree) tree = get_object(self, "AnimTreeTemplate");
+    if (Class* anim_tree = vm.linker().find_class("Engine.AnimTree"))
+        if (tree && !tree->is_a(anim_tree)) tree = nullptr;
+    if (r) put_object(r, find_morph_node(tree, wanted));
+}
+
+void n_FindMorphNode(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Name wanted = vm.get_name(f);
+    vm.finish(f);
+    if (r) put_object(r, find_morph_node(self, wanted));
 }
 void n_SetSkelControlActive(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool active = vm.get_bool(f);
@@ -466,6 +557,7 @@ void register_anim_natives(Vm& vm, World& world) {
         {"Engine.SkeletalMeshComponent.AllAnimNodes", n_AllAnimNodes},
         {"Engine.SkeletalMeshComponent.FindAnimNode", n_FindAnimNodeComp},
         {"Engine.SkeletalMeshComponent.FindSkelControl", n_FindSkelControlComp},
+        {"Engine.SkeletalMeshComponent.FindMorphNode", n_FindMorphNodeComp},
         {"Engine.SkeletalMeshComponent.FindAnimSequence", n_FindAnimSequence},
         {"Engine.SkeletalMeshComponent.GetBoneLocation", n_GetBoneLocation},
         {"Engine.SkeletalMeshComponent.GetBoneQuaternion", n_GetBoneQuaternion},

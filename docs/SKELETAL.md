@@ -407,6 +407,18 @@ stored, but the controls do not rotate bones; the runtime logs one divergence.
 The baked Bip01 root translation stays in the pose and the pawn's physics moves
 the actor; `SetFakeRootMotionPara`/`ActiveFakeRootMotion` are stored, not applied.
 
+Morph nodes live in a second graph the tree carries beside its animation nodes,
+and `SkeletalMeshComponent.FindMorphNode`/`AnimTree.FindMorphNode` read it from
+the tree's own properties: `RootMorphNodes` in array order, each node's
+`NodeName`, and a weight node's `NodeConns[].ChildNodes`, collected depth first
+with every node once. The component side resolves its live animation root
+(`Animations`, else the `AnimTreeTemplate` the runtime binds in its place) and
+answers None for a missing root or a root that is not an `AnimTree`; both sides
+compare the whole name, so `MorphNodeWeight` and `MorphNodeWeight_1` are
+different requests. Neither changes the tree or a node's weight. The nodes drive
+the mesh's morph targets, which this renderer does not apply, so the collection
+is a query result and never part of the pose.
+
 ### Outfit: why the preview shows no skirt or apron
 
 The body mesh is only `SK_AliceW`. The pawn's other components are separate:
