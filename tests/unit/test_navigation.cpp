@@ -52,6 +52,22 @@ Graph chain() {
     graph.targets = {1, 2, 3};
     return graph;
 }
+void check_resumed_path(const Graph& graph, const Mesh* mesh, uint32_t from, uint32_t to) {
+    AStar single, sliced;
+    single.begin(graph, from, to);
+    sliced.begin(graph, from, to);
+    const auto expected = single.advance(graph, mesh, UINT32_MAX);
+    while (sliced.status() == SearchStatus::waiting) {
+        const auto before = sliced.expansions();
+        sliced.advance(graph, mesh, 2);
+        CHECK(sliced.expansions() - before <= 2u);
+    }
+    CHECK(expected == SearchStatus::found);
+    CHECK(sliced.status() == expected);
+    CHECK(sliced.path() == single.path());
+    CHECK_EQ(sliced.expansions(), single.expansions());
+}
+
 } // namespace
 
 TEST(navigation_decodes_directed_graph_and_rejects_bad_sections) {
@@ -293,14 +309,22 @@ TEST(navigation_real_w1_counts_and_baked_edge_audit) {
         for (const Graph& g : level.graphs) {
             vertices += g.nodes.size();
             edges += g.targets.size();
-            if (g.mesh >= level.meshes.size()) continue;
-            const Mesh& mesh = level.meshes[g.mesh];
+            const Mesh* mesh = g.mesh < level.meshes.size() ? &level.meshes[g.mesh] : nullptr;
+            // Each W1 graph supplies a witnessed reachable route. Flight layers
+            // exercise directed graph search without requiring a walking mesh.
+            CHECK(!g.targets.empty());
+            if (!g.targets.empty()) {
+                uint32_t source = 0;
+                while (g.offsets[source + 1] == 0) ++source;
+                check_resumed_path(g, mesh, source, g.targets.front());
+            }
+            if (!mesh) continue;
             for (size_t i = 0; i < g.nodes.size(); ++i)
                 for (uint32_t edge = g.offsets[i]; edge < g.offsets[i + 1]; ++edge) {
                     ++walking;
                     const Vec3 a = g.nodes[i], b = g.nodes[g.targets[edge]];
-                    clear += !crosses_obstacle(mesh, a, b);
-                    traversable += can_go(mesh, to_unreal(a), to_unreal(b));
+                    clear += !crosses_obstacle(*mesh, a, b);
+                    traversable += can_go(*mesh, to_unreal(a), to_unreal(b));
                 }
         }
         if (stem != "Chapter1_W1_VoT_05_NPC" || level.graphs.size() != 1) continue;
@@ -315,17 +339,8 @@ TEST(navigation_real_w1_counts_and_baked_edge_audit) {
         CHECK_EQ(mesh.columns, 4u);
         CHECK_EQ(mesh.rows, 5u);
         for (uint32_t a = 0; a < g.nodes.size(); ++a)
-            for (uint32_t b = 0; b < g.nodes.size(); ++b) {
-                AStar single, sliced;
-                single.begin(g, a, b);
-                sliced.begin(g, a, b);
-                const auto expected = single.advance(g, &mesh, UINT32_MAX);
-                while (sliced.status() == SearchStatus::waiting) sliced.advance(g, &mesh, 2);
-                CHECK(expected == SearchStatus::found);
-                CHECK(sliced.status() == expected);
-                CHECK(sliced.path() == single.path());
-                CHECK_EQ(sliced.expansions(), single.expansions());
-            }
+            for (uint32_t b = 0; b < g.nodes.size(); ++b)
+                check_resumed_path(g, &mesh, a, b);
     }
     CHECK(!ec);
     CHECK_EQ(graphs, size_t(16));
