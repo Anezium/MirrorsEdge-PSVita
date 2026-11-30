@@ -116,6 +116,13 @@ private:
         float remaining;
     };
     std::vector<SavedActivation> saved_activations_;
+    struct DelayedInput {
+        Object* source;
+        Object* target;
+        int index;
+        float remaining;
+    };
+    std::vector<DelayedInput> delayed_inputs_;
     struct StructRefs {
         Struct* s = nullptr;
         Property* n = nullptr;
@@ -161,8 +168,9 @@ private:
     bool call_update(Object* op, float dt, bool* returned_true);
 
     bool fire_output(Object* op, int index);
+    uint8_t* input_link(Object* op, int index) const;
     void process_impulses(Object* seq);
-    bool activate_sequence(Object* seq);
+    bool activate_sequence(Object* seq, Object* entry);
     void run_native_activated(Object* op, int input_index);
     void run_native_update(Object* op, float dt, bool* finished, bool* produced_output);
     void deactivate(Object* op);
@@ -198,6 +206,8 @@ private:
     Class* seq_op_class_ = nullptr;
     Class* seq_obj_class_ = nullptr;
     Class* seq_event_class_ = nullptr;
+    Class* remote_event_class_ = nullptr;
+    Class* sequence_activated_class_ = nullptr;
     Class* seq_var_class_ = nullptr;
     Class* seq_var_object_class_ = nullptr;
     Class* seq_action_class_ = nullptr;

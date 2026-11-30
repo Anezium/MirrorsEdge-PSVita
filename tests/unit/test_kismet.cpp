@@ -143,7 +143,7 @@ struct Builder {
     };
 
     static void output(Object* op, int index, const char* desc, const std::vector<LinkRef>& targets,
-                       bool disabled = false) {
+                       bool disabled = false, float delay = 0.f) {
         Property* p = prop(op, "OutputLinks");
         if (!p) return;
         Property* inner = prop_inner(p);
@@ -156,6 +156,8 @@ struct Builder {
         if (dp) str_set(*reinterpret_cast<ScriptArray*>(e + dp->offset), desc);
         Property* dis = s ? s->find_prop(names().make("bDisabled")) : nullptr;
         if (dis) bool_set(dis, e + dis->offset, disabled);
+        Property* delay_prop = s ? s->find_prop(names().make("ActivateDelay")) : nullptr;
+        if (delay_prop) std::memcpy(e + delay_prop->offset, &delay, sizeof delay);
         Property* lp = s ? s->find_prop(names().make("Links")) : nullptr;
         if (!lp || targets.empty()) return;
         Property* li = prop_inner(lp);
@@ -172,7 +174,8 @@ struct Builder {
         }
     }
 
-    static void input(Object* op, int index, const char* desc) {
+    static void input(Object* op, int index, const char* desc, Object* entry = nullptr,
+                      float delay = 0.f, bool disabled = false) {
         Property* p = prop(op, "InputLinks");
         if (!p) return;
         Property* inner = prop_inner(p);
@@ -183,6 +186,12 @@ struct Builder {
         uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
         Property* dp = s ? s->find_prop(names().make("LinkDesc")) : nullptr;
         if (dp) str_set(*reinterpret_cast<ScriptArray*>(e + dp->offset), desc);
+        Property* linked = s ? s->find_prop(names().make("LinkedOp")) : nullptr;
+        if (linked) std::memcpy(e + linked->offset, &entry, sizeof entry);
+        Property* delay_prop = s ? s->find_prop(names().make("ActivateDelay")) : nullptr;
+        if (delay_prop) std::memcpy(e + delay_prop->offset, &delay, sizeof delay);
+        Property* dis = s ? s->find_prop(names().make("bDisabled")) : nullptr;
+        if (dis) bool_set(dis, e + dis->offset, disabled);
     }
 
     static void variable(Object* op, int index, const char* desc, Class* type,
@@ -711,6 +720,133 @@ TEST(kismet_event_on_inactive_nested_sequence_fires_its_output) {
     CHECK(k.activate_event(event, nullptr, nullptr));
     k.tick(1.f / 30.f);
     CHECK(Builder::get_int(value, "bValue") != 0);
+}
+
+TEST(kismet_remote_event_broadcast_reaches_all_loaded_receivers) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* root = b.make("Engine.Sequence", nullptr, "BroadcastRoot");
+    Object* streamed = b.make("Engine.Sequence", nullptr, "BroadcastStreamed");
+    Object* send = b.make("Engine.SeqAct_ActivateRemoteEvent", root, "Broadcast");
+    Object* disabled = b.make("Engine.SeqEvent_RemoteEvent", root, "Disabled");
+    Object* local = b.make("Engine.SeqEvent_RemoteEvent", root, "LocalListener");
+    Object* remote = b.make("Engine.SeqEvent_RemoteEvent", streamed, "StreamedListener");
+    Object* unrelated = b.make("Engine.SeqEvent_RemoteEvent", streamed, "Unrelated");
+    CHECK(root && streamed && send && disabled && local && remote && unrelated);
+    if (!root || !streamed || !send || !disabled || !local || !remote || !unrelated) return;
+    for (Object* op : {send, disabled, local})
+        Builder::add_object(root, "SequenceObjects", op);
+    for (Object* op : {remote, unrelated})
+        Builder::add_object(streamed, "SequenceObjects", op);
+    for (Object* op : {send, disabled, local, remote})
+        Builder::set_name(op, "EventName", "BroadcastTest");
+    for (Object* ev : {disabled, local, remote, unrelated}) {
+        Builder::set_bool(ev, "bEnabled", ev != disabled);
+        Builder::set_int(ev, "MaxTriggerCount", 0);
+    }
+    Builder::set_name(unrelated, "EventName", "UnrelatedTest");
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    CHECK(k.adopt_sequence(root, nullptr));
+    CHECK(k.activate_input(send, 0));
+    CHECK_EQ(Builder::get_int(local, "TriggerCount"), 1);
+    CHECK_EQ(Builder::get_int(remote, "TriggerCount"), 0);
+
+    CHECK_EQ(k.add_level_package("StreamedTest", {streamed}), size_t(1));
+    CHECK(k.activate_input(send, 0));
+    CHECK_EQ(Builder::get_int(local, "TriggerCount"), 2);
+    CHECK_EQ(Builder::get_int(remote, "TriggerCount"), 1);
+    CHECK_EQ(Builder::get_int(disabled, "TriggerCount"), 0);
+    CHECK_EQ(Builder::get_int(unrelated, "TriggerCount"), 0);
+
+    k.remove_level({streamed, remote, unrelated});
+    CHECK(k.activate_input(send, 0));
+    CHECK_EQ(Builder::get_int(local, "TriggerCount"), 3);
+    CHECK_EQ(Builder::get_int(remote, "TriggerCount"), 1);
+}
+
+TEST(kismet_prefab_dispatches_only_the_selected_input_event) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* root = b.make("Engine.Sequence", nullptr, "PrefabRoot");
+    Object* prefab = b.make("Engine.PrefabSequenceContainer", root, "Prefab");
+    Object* first = b.make("Engine.SeqEvent_SequenceActivated", prefab, "First");
+    Object* second = b.make("Engine.SeqEvent_SequenceActivated", prefab, "Second");
+    CHECK(root && prefab && first && second);
+    if (!root || !prefab || !first || !second) return;
+    Builder::add_object(root, "SequenceObjects", prefab);
+    Builder::set_object(prefab, "ParentSequence", root);
+    for (Object* entry : {first, second}) {
+        Builder::add_object(prefab, "SequenceObjects", entry);
+        Builder::set_object(entry, "ParentSequence", prefab);
+        Builder::set_bool(entry, "bEnabled", true);
+    }
+    Builder::input(prefab, 0, "Start", first);
+    Builder::input(prefab, 1, "Continue", second);
+    Builder::input(prefab, 2, "Disabled", second, 0.f, true);
+    Builder::input(prefab, 3, "Unbound");
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    CHECK(k.adopt_sequence(root, nullptr));
+    CHECK(!k.activate_input(prefab, 4));
+    CHECK(!k.activate_input(prefab, 3));
+    CHECK(!k.activate_input(prefab, 2));
+    CHECK(!Builder::get_bool(prefab, "bActive"));
+    CHECK(k.activate_input(prefab, 1));
+    CHECK(Builder::get_bool(prefab, "bActive"));
+    CHECK_EQ(Builder::get_int(first, "TriggerCount"), 0);
+    CHECK_EQ(Builder::get_int(second, "TriggerCount"), 1);
+    CHECK(k.activate_input(prefab, 0));
+    CHECK_EQ(Builder::get_int(first, "TriggerCount"), 1);
+    CHECK_EQ(Builder::get_int(second, "TriggerCount"), 1);
+}
+
+TEST(kismet_link_delays_wait_for_both_connectors_and_cancel_on_unload) {
+    if (skip_if_no_data()) return;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Builder b = f.builder();
+    Object* root = b.make("Engine.Sequence", nullptr, "DelayRoot");
+    Object* streamed = b.make("Engine.Sequence", nullptr, "DelayStreamed");
+    Object* source = b.make("Engine.SeqEvent_RemoteEvent", root, "DelaySource");
+    Object* target = b.make("Engine.SeqAct_SetBool", streamed, "DelayTarget");
+    Object* value = b.make("Engine.SeqVar_Bool", streamed, "DelayValue");
+    CHECK(root && streamed && source && target && value);
+    if (!root || !streamed || !source || !target || !value) return;
+    Builder::add_object(root, "SequenceObjects", source);
+    Builder::add_object(streamed, "SequenceObjects", target);
+    Builder::add_object(streamed, "SequenceObjects", value);
+    Builder::set_bool(source, "bEnabled", true);
+    Builder::set_int(source, "MaxTriggerCount", 0);
+    Builder::set_bool(target, "DefaultValue", true);
+    Builder::input(target, 0, "In", nullptr, .125f);
+    Builder::output(source, 0, "Out", {{target, 0}}, false, .25f);
+    Builder::variable(target, 0, "Target", f.lk.find_class("Engine.SeqVar_Bool"), {value}, true);
+
+    Kismet k(f.lk, *f.vm, *f.world);
+    CHECK(k.adopt_sequence(root, nullptr));
+    CHECK_EQ(k.add_level_package("DelayStreamed", {streamed}), size_t(1));
+    CHECK(k.activate_event(source, nullptr, nullptr));
+    k.tick(.125f);
+    k.tick(.25f);
+    CHECK_EQ(Builder::get_int(value, "bValue"), 0);
+    k.tick(.125f);
+    CHECK_EQ(Builder::get_int(value, "bValue"), 1);
+
+    Builder::set_int(value, "bValue", 0);
+    CHECK(k.activate_event(source, nullptr, nullptr));
+    k.tick(.125f);
+    k.remove_level({streamed, target, value});
+    CHECK_EQ(k.add_level_package("DelayStreamed", {streamed}), size_t(1));
+    k.tick(.5f);
+    CHECK_EQ(Builder::get_int(value, "bValue"), 0);
 }
 
 }  // namespace

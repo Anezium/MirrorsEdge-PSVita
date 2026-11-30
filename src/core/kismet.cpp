@@ -411,6 +411,8 @@ void Kismet::bind() {
     seq_op_class_ = lk_.find_class("Engine.SequenceOp");
     seq_obj_class_ = lk_.find_class("Engine.SequenceObject");
     seq_event_class_ = lk_.find_class("Engine.SequenceEvent");
+    remote_event_class_ = lk_.find_class("Engine.SeqEvent_RemoteEvent");
+    sequence_activated_class_ = lk_.find_class("Engine.SeqEvent_SequenceActivated");
     seq_var_class_ = lk_.find_class("Engine.SequenceVariable");
     seq_var_object_class_ = lk_.find_class("Engine.SeqVar_Object");
     seq_action_class_ = lk_.find_class("Engine.SequenceAction");
@@ -533,7 +535,6 @@ void Kismet::register_event(Object* ev) {
     events_.push_back(ev);
     world_.event(ev, "RegisterEvent");
     kset_bool(ev, KbRegistered, true);
-    const std::string cls = ev->cls ? ev->cls->path() : "";
     Object* originator = kobject(ev, KOriginator);
     if (originator) {
         if (touch_class_ && ev->is_a(touch_class_)) {
@@ -570,7 +571,7 @@ void Kismet::register_event(Object* ev) {
             }
         }
     }
-    if (cls == "Engine.SeqEvent_RemoteEvent") {
+    if (is_a(ev, remote_event_class_)) {
         Name en = kname(ev, KEventName);
         if (!en.none()) remote_events_[names().str(en)].push_back(ev);
     }
@@ -744,6 +745,16 @@ bool Kismet::fire_output(Object* op, int index) {
     return true;
 }
 
+uint8_t* Kismet::input_link(Object* op, int index) const {
+    if (!op || !op->props || index < 0) return nullptr;
+    Property* p = kprop(op, KInputLinks);
+    if (!p || p->pk != PropKind::Array) return nullptr;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t stride = stride_of(p);
+    if (!arr->data || stride <= 0 || index >= arr->num) return nullptr;
+    return static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(stride);
+}
+
 void Kismet::process_impulses(Object* seq) {
     if (!seq || !seq->props) return;
     if (Object* parent = kobject(seq, KParentSequence))
@@ -774,7 +785,7 @@ void Kismet::process_impulses(Object* seq) {
                     input_idx.push_back(int_at(n_.oi_input, le));
                 }
             }
-            float delay = float_at(n_.ol_delay, e);
+            const float output_delay = std::max(0.f, float_at(n_.ol_delay, e));
             if (targets.empty()) {
                 trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
                       std::to_string(i) + "] \"" + desc + "\" (no linked op)");
@@ -785,26 +796,25 @@ void Kismet::process_impulses(Object* seq) {
                 trace("f" + std::to_string(frame_) + " out " + op_label(op) + " [" +
                       std::to_string(i) + "] \"" + desc + "\" -> " + op_label(targets[k]) +
                       " [" + std::to_string(input_idx[k]) + "]");
-                (void)delay;
-                activate_input(targets[k], input_idx[k]);
+                const int index = std::max(0, input_idx[k]);
+                uint8_t* input = input_link(targets[k], index);
+                if (input && bool_at(n_.il_disabled, input)) continue;
+                const float delay = output_delay +
+                    (input ? std::max(0.f, float_at(n_.il_delay, input)) : 0.f);
+                if (delay > 0.f) delayed_inputs_.push_back({op, targets[k], index, delay});
+                else activate_input(targets[k], index);
             }
         }
     }
 }
 
-bool Kismet::activate_sequence(Object* seq) {
+bool Kismet::activate_sequence(Object* seq, Object* entry) {
     bool old = kbool(seq, KbActive);
     kset_bool(seq, KbActive, true);
     ++activations_;
     trace("f" + std::to_string(frame_) + " activate sequence " + op_label(seq));
     if (!old) call_event(seq, "Activated");
-    // USequence::ActivateInput checks the sequence's own SequenceActivated
-    // events as the sequence starts.
-    for (Object* obj : objects_of_[seq]) {
-        if (!obj || !obj->is_a(seq_event_class_)) continue;
-        if (obj->cls && obj->cls->path() == "Engine.SeqEvent_SequenceActivated")
-            activate_event(obj, seq, nullptr, nullptr);
-    }
+    activate_event(entry, seq, nullptr);
     if (kbool(seq, KbAutoActivateOutputLinks)) {
         Property* p = kprop(seq, KOutputLinks);
         if (p && p->pk == PropKind::Array) {
@@ -850,16 +860,16 @@ bool Kismet::activate_input(Object* op, int input_index) {
     if (!op || !op->props) return false;
     if (op->is_a(seq_event_class_)) return false;
     if (input_index < 0) input_index = 0;
-    Property* ip = kprop(op, KInputLinks);
-    if (ip && ip->pk == PropKind::Array) {
-        auto* arr = reinterpret_cast<ScriptArray*>(op->props + ip->offset);
-        const int32_t es = stride_of(ip);
-        if (arr->data && es > 0 && input_index < arr->num) {
-            uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(input_index) * size_t(es);
-            if (bool_at(n_.il_disabled, e)) return false;
-        }
+    uint8_t* input = input_link(op, input_index);
+    if (input && bool_at(n_.il_disabled, input)) return false;
+    if (op->is_a(seq_class_)) {
+        Object* entry = input ? object_at(n_.il_op, input) : nullptr;
+        const auto& children = sequence_objects(op);
+        if (!is_a(entry, sequence_activated_class_) ||
+            std::find(children.begin(), children.end(), entry) == children.end())
+            return false;
+        return activate_sequence(op, entry);
     }
-    if (op->is_a(seq_class_)) return activate_sequence(op);
     if (kprop(op, KbEnabled) && !kbool(op, KbEnabled)) return false;
     if (!sequence_of(op)) return false;
 
@@ -909,15 +919,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
     if (seq) {
         for (ActiveOp& a : active_ops_[seq])
             if (a.op == op) {
-                if (Property* q = n_.il_queued) {
-                    Property* ip2 = kprop(op, KInputLinks);
-                    auto* arr = reinterpret_cast<ScriptArray*>(op->props + ip2->offset);
-                    const int32_t es = stride_of(ip2);
-                    if (arr->data && es > 0 && input_index < arr->num) {
-                        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(input_index) * size_t(es);
-                        int_put(q, e, int_at(q, e) + 1);
-                    }
-                }
+                if (input && n_.il_queued)
+                    int_put(n_.il_queued, input, int_at(n_.il_queued, input) + 1);
                 return true;
             }
     }
@@ -993,13 +996,17 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     };
     if (cls == "Engine.SeqAct_ActivateRemoteEvent") {
         Name en = kname(op, KEventName);
-        Object* ev = nullptr;
-        if (!en.none() && find_event(names().str(en), &ev)) {
-            activate_event(ev, kobject(op, KInstigator), kobject(op, KInstigator), nullptr);
-        } else if (!en.none()) {
-            log_once("remote-event:" + names().str(en),
-                     "Kismet remote event \"" + names().str(en) +
+        if (en.none()) return;
+        const std::string name = names().str(en);
+        auto receivers = remote_events_.find(name);
+        if (receivers == remote_events_.end() || receivers->second.empty()) {
+            log_once("remote-event:" + name,
+                     "Kismet remote event \"" + name +
                          "\" has no SeqEvent_RemoteEvent in the loaded levels");
+        } else {
+            Object* instigator = kobject(op, KInstigator);
+            for (Object* ev : receivers->second)
+                activate_event(ev, instigator, instigator);
         }
     } else if (cls == "Engine.SeqAct_SetBool") {
         bool value = kbool(op, KDefaultValue);
@@ -1336,6 +1343,17 @@ void Kismet::tick(float dt) {
     const uint64_t find0 = perf::rows[perf::kFindProp].calls;
     const uint64_t name0 = perf::rows[perf::kNameMake].calls;
     ++frame_;
+    for (size_t i = 0; i < delayed_inputs_.size();) {
+        auto& pending = delayed_inputs_[i];
+        pending.remaining -= dt;
+        if (pending.remaining > 0.f) {
+            ++i;
+            continue;
+        }
+        const DelayedInput ready = pending;
+        delayed_inputs_.erase(delayed_inputs_.begin() + long(i));
+        activate_input(ready.target, ready.index);
+    }
     for (size_t i = 0; i < saved_activations_.size();) {
         auto& saved = saved_activations_[i];
         saved.remaining -= dt;
@@ -2460,6 +2478,10 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     for (auto it = initialized_seq_.begin(); it != initialized_seq_.end(); )
         if (removed.count(it->first)) it = initialized_seq_.erase(it); else ++it;
     for (auto& kv : remote_events_) prune(kv.second);
+    delayed_inputs_.erase(std::remove_if(delayed_inputs_.begin(), delayed_inputs_.end(),
+        [&](const DelayedInput& pending) {
+            return removed.count(pending.source) || removed.count(pending.target);
+        }), delayed_inputs_.end());
     for (auto it = touch_events_.begin(); it != touch_events_.end(); ) {
         if (removed.count(it->first)) it = touch_events_.erase(it);
         else { prune(it->second); ++it; }
