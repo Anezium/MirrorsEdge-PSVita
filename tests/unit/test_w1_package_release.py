@@ -40,7 +40,10 @@ def main():
         ):
             if not any(event in line for line in trace):
                 sys.exit(f"missing replay result: {event}")
-    print("Both package modes match all 3950 bit rows and finish the W1 fight")
+    reopens = [line for line in tapes[1] if line.startswith("gameplay package reopens ")]
+    if reopens != ["gameplay package reopens 0"]:
+        sys.exit(f"expected zero gameplay package reopens with release enabled, got {reopens}")
+    print("Both package modes match all 3950 bit rows and finish the W1 fight with zero reopens")
     return 0
 
 

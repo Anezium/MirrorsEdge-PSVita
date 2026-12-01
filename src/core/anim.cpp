@@ -163,8 +163,7 @@ bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out) 
         out->error = "empty export body";
         return false;
     }
-    if (!pkg.read_native_export(export_index, out->owned)) {
-        out->error = "short package read";
+    if (!pkg.read_native_export(export_index, out->owned, &out->error)) {
         return false;
     }
     const uint8_t* d = out->owned.data();

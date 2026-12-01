@@ -158,6 +158,16 @@ bool animtree_speed_rate();
 // Decodes the mesh and the sequences the tree references before a Vita run
 // releases the package bodies (scenario calls this before release_packages).
 void animtree_preload(Linker& lk);
+void animtree_preload_level_assets(Linker& lk, const std::vector<Object*>& objects,
+                                  const std::vector<std::string>& level_packages = {});
+struct AnimAssetMemory {
+    size_t sequences = 0;
+    size_t meshes = 0;
+    size_t cooked_bytes = 0;
+    size_t sequence_bytes = 0;
+    size_t mesh_bytes = 0;
+};
+AnimAssetMemory animtree_asset_memory();
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);

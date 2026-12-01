@@ -442,6 +442,8 @@ struct TerrainAlphaMaps {
     int32_t num_vertices_y = 0;
     std::vector<std::vector<uint8_t>> maps;
 };
-bool read_terrain_alpha_maps(const Object* terrain, TerrainAlphaMaps* out);
+const TerrainAlphaMaps* terrain_alpha_maps(const Object* terrain);
+void prepare_breakable_collision_assets(Linker& linker, Object* actor);
+size_t collision_native_asset_bytes(const Linker& linker);
 
 }  // namespace amr

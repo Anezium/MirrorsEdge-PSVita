@@ -676,15 +676,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     world.original_begin_route = opt.begin_route == "original";
     world.capture_level_actor_arrays(lk.objects());
     if (opt.release_packages) {
-        const double t_rel = host.now_ms();
-        // The level packages stay readable: the collision world reads their
-        // cooked native tails (BSP, UPolys, kDOP) after adoption.
-        for (const auto& p : lk.packages())
-            if (std::find(opt.levels.begin(), opt.levels.end(), p->name()) == opt.levels.end())
-                p->release_bytes();
-        host.phase_done("release", host.now_ms() - t_rel, host.heap());
-    }
-    if (opt.release_packages) {
         // Cooked actor arrays are captured; collision is the remaining byte
         // reader. Drop the cached prefixes now and let that pass re-read each body it needs into the
         // parser's single scratch buffer; the file stays open until the build
@@ -899,9 +890,27 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());
     log_io(host, "collision", io_collision);
-    // Startup collision and route data are bound. Drop package bodies and
-    // persistent handles. On-demand native assets read their exports in scope.
-    if (opt.release_packages && streaming) streaming->release_package_bytes();
+    if (opt.release_packages) {
+        const auto before = animtree_asset_memory();
+        const double preload_start = host.now_ms();
+        const auto io_preload = io_counters();
+        animtree_preload_level_assets(lk, lk.objects(), collision_levels);
+        host.phase_done("native_asset_predecode", host.now_ms() - preload_start, host.heap());
+        log_io(host, "native_asset_predecode", io_preload);
+        const auto after = animtree_asset_memory();
+        host.log(format("native asset preload %llu sequences, %llu meshes, %llu cooked bytes, "
+                        "%llu decoded sequence bytes, %llu decoded mesh bytes, %llu decoded collision bytes",
+                        static_cast<unsigned long long>(after.sequences - before.sequences),
+                        static_cast<unsigned long long>(after.meshes - before.meshes),
+                        static_cast<unsigned long long>(after.cooked_bytes - before.cooked_bytes),
+                        static_cast<unsigned long long>(after.sequence_bytes - before.sequence_bytes),
+                        static_cast<unsigned long long>(after.mesh_bytes - before.mesh_bytes),
+                        static_cast<unsigned long long>(collision_native_asset_bytes(lk))));
+        const double release_start = host.now_ms();
+        if (streaming) streaming->release_package_bytes();
+        else for (const auto& p : lk.packages()) if (p) p->release_bytes();
+        host.phase_done("release", host.now_ms() - release_start, host.heap());
+    }
 
     // Game startup: the local player exists between Login and PostLogin.
     const double t0 = host.now_ms();
@@ -1178,6 +1187,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const bool exclusive_requested = perf_was_on_at_entry || exclusive_at_entry;
     perf::reset_exclusive();
     const char* failed_button = nullptr;
+    const auto gameplay_io = io_counters();
 #ifdef AMR_HOST_NAVIGATION
     bool lockon_down = false;
     bool vorpal_down = false;
@@ -1328,6 +1338,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 for (const std::string& line : k->spawned_report(i + 1)) host.log(line);
     }
     perf::exclusive_on = false;
+    host.log(format("gameplay package reopens %llu",
+                    static_cast<unsigned long long>(io_delta(gameplay_io).native_reopens)));
     st->tick_total_ms = host.now_ms() - t_ticks;
 #ifdef AMR_HOST_NAVIGATION
     if (auto* service = world.sphinx_service()) {

@@ -171,6 +171,7 @@ IoCounters io_delta(const IoCounters& before) {
     d.served_bytes -= before.served_bytes;
     d.window_hits -= before.window_hits;
     d.jump_reads -= before.jump_reads;
+    d.native_reopens -= before.native_reopens;
     d.read_us = d.read_us > before.read_us ? d.read_us - before.read_us : 0;
     for (int i = 0; i < 8; ++i) d.hist[i] -= before.hist[i];
     return d;
@@ -1085,26 +1086,39 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
     return file_->read(offset, dst, n);
 }
 
-bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes) const {
+bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
+                                 std::string* error) const {
     bytes.clear();
-    if (index >= exports_.size()) return false;
+    auto fail = [&](const char* reason) {
+        if (error) *error = reason;
+        return false;
+    };
+    if (error) error->clear();
+    if (index >= exports_.size()) return fail("export index out of range");
     const auto& export_entry = exports_[index];
-    if (export_entry.serial_offset < 0 || export_entry.serial_size <= 0) return false;
+    if (export_entry.serial_offset < 0 || export_entry.serial_size <= 0)
+        return fail("empty native export");
     const auto offset = uint64_t(export_entry.serial_offset);
     const auto size = size_t(export_entry.serial_size);
-    if (offset > file_size_ || size > file_size_ - offset) return false;
+    if (offset > file_size_ || size > file_size_ - offset)
+        return fail("native export range exceeds package size");
 
     std::unique_ptr<PackageFile> reopened;
     if (released_) {
-        if (source_path_.empty()) return false;
-        reopened = PackageFile::open(source_path_, nullptr, *context_);
-        if (!reopened || reopened->size() != file_size_) return false;
+        if (source_path_.empty()) return fail("released package has no source path");
+        ++context_->io.native_reopens;
+        reopened = PackageFile::open(source_path_, error, *context_);
+        if (!reopened) return false;
+        if (reopened->size() != file_size_) return fail("reopened package size changed");
     }
     bytes.resize(size);
     const bool ok = reopened ? reopened->read(offset, bytes.data(), size)
                              : read_range(offset, bytes.data(), size);
-    if (!ok) bytes.clear();
-    return ok;
+    if (!ok) {
+        bytes.clear();
+        return fail("short package read");
+    }
+    return true;
 }
 
 }  // namespace amr

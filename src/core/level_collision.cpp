@@ -551,7 +551,7 @@ bool LevelCollisionWorld::replace_static_mesh(Linker& lk, Object* component) {
         if (entry.name == component->package->name())
             return entry.geometry->replace_static_mesh(lk, component);
     }
-    return false;
+    return true; // The level has no baked collider to replace.
 }
 
 bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex) const {

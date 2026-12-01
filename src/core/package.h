@@ -103,6 +103,7 @@ struct IoCounters {
     uint64_t jump_reads = 0;    // a pull that did not continue the window
     uint64_t hist[8] = {};      // card reads by size, see kIoHistLabels
     uint64_t read_us = 0;       // physical seek/read wall time
+    uint64_t native_reopens = 0; // attempts to reopen a released native export
 };
 extern const char* const kIoHistLabels[8];
 IoCounters io_counters();
@@ -170,6 +171,8 @@ private:
 };
 
 class Package {
+    friend struct CollisionAssetCache;
+    std::shared_ptr<struct CollisionAssetCache> collision_assets_;
     // The small native bounds survive release_bytes and die with the package.
     std::unordered_map<size_t, std::optional<std::array<float, 6>>> static_mesh_bounds_;
     friend bool cached_static_mesh_bounds(const Object*, Vec3&, Vec3&);
@@ -285,7 +288,8 @@ public:
 
     // On-demand native asset decode may outlive the package's startup storage.
     // Read one export into caller-owned memory and close any temporary handle.
-    bool read_native_export(size_t index, std::vector<uint8_t>& bytes) const;
+    bool read_native_export(size_t index, std::vector<uint8_t>& bytes,
+                            std::string* error = nullptr) const;
     bool released() const { return released_; }
 
     // Reads an on-disk FName (int32 index into this package's name map, int32 number).

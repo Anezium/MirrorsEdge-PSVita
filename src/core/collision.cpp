@@ -49,6 +49,37 @@
 #include "detmath.h"
 
 namespace amr {
+
+struct MeshData {
+    bool simple_line = true, simple_box = true;
+    bool parsed = false;
+    bool ok = false;
+    std::vector<Vec3> verts;      // LOD0 positions addressed by kDOP triangles
+    std::vector<Vec3> prim_verts; // BodySetup primitive vertices
+    struct PrimTri {
+        int32_t a = 0, b = 0, c = 0;
+        CollisionSource source = CollisionSource::StaticMesh;
+    };
+    std::vector<PrimTri> tris;   // kDOP, indices into verts
+    std::vector<PrimTri> prims;  // convex/box/sphere, indices into prim_verts
+    Object* body_setup = nullptr;
+    size_t boxes = 0, spheres = 0, sphyls = 0, convex_hulls = 0;
+};
+
+struct CollisionAssetCache {
+    std::unordered_map<size_t, TerrainAlphaMaps> terrain;
+    std::unordered_map<size_t, MeshData> meshes;
+
+    static CollisionAssetCache* get(const Package& package) {
+        return package.collision_assets_.get();
+    }
+
+    static CollisionAssetCache& prepare(Package& package) {
+        if (!package.collision_assets_) package.collision_assets_ = std::make_shared<CollisionAssetCache>();
+        return *package.collision_assets_;
+    }
+};
+
 namespace { bool cooked_flags_mode = false; }
 void set_cooked_collision_flags(bool enabled) { cooked_flags_mode = enabled; }
 bool cooked_collision_flags() { return cooked_flags_mode; }
@@ -199,13 +230,8 @@ bool parse_tags_at(const Package& pkg, const uint8_t* data, size_t size, size_t 
 bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owner,
                      BodyTags* out, bool need_native_tail = true) {
     const auto& ex = pkg.exports()[export_index];
-    Reader r;
-    if (pkg.released()) {
-        if (!pkg.read_native_export(export_index, out->owned)) return false;
-        r = Reader(out->owned.data(), out->owned.size(), true);
-    } else {
-        r = pkg.export_reader(export_index);
-    }
+    if (pkg.released()) return false;
+    Reader r = pkg.export_reader(export_index);
     if (!r.ok() || r.size() == 0) return false;
     // A streamed package keeps only the tagged prefix of an instance body; the
     // cooked native tail (BSP nodes, UPolys, kDOP, collection matrices) is read
@@ -407,21 +433,6 @@ bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
 // ---------------------------------------------------------------------------
 // Collision source parsing
 // ---------------------------------------------------------------------------
-struct MeshData {
-    bool simple_line = true, simple_box = true;
-    bool parsed = false;
-    bool ok = false;
-    std::vector<Vec3> verts;      // LOD0 positions addressed by kDOP triangles
-    std::vector<Vec3> prim_verts; // BodySetup primitive vertices
-    struct PrimTri {
-        int32_t a = 0, b = 0, c = 0;
-        CollisionSource source = CollisionSource::StaticMesh;
-    };
-    std::vector<PrimTri> tris;   // kDOP, indices into verts
-    std::vector<PrimTri> prims;  // convex/box/sphere, indices into prim_verts
-    Object* body_setup = nullptr;
-    size_t boxes = 0, spheres = 0, sphyls = 0, convex_hulls = 0;
-};
 
 // Reads a UStaticMesh body and keeps the kDOP triangles, LOD0 positions and
 // the simple-collision primitives.
@@ -2164,7 +2175,7 @@ bool CollisionGeometry::cook_terrain(Linker& lk, const std::string& level, alc3:
     return true;
 }
 
-bool read_terrain_alpha_maps(const Object* terrain, TerrainAlphaMaps* out) {
+static bool decode_terrain_alpha_maps(const Object* terrain, TerrainAlphaMaps* out) {
     if (!out) return false;
     *out = TerrainAlphaMaps{};
     if (!terrain || !terrain->package || terrain->export_index < 0) return false;
@@ -2198,6 +2209,82 @@ bool read_terrain_alpha_maps(const Object* terrain, TerrainAlphaMaps* out) {
         out->maps.emplace_back(data, data + len);
     }
     return true;
+}
+
+const TerrainAlphaMaps* terrain_alpha_maps(const Object* terrain) {
+    if (!terrain || !terrain->package || terrain->export_index < 0 ||
+        !class_named(terrain, "Terrain")) return nullptr;
+    auto& package = *terrain->package;
+    const auto index = size_t(terrain->export_index);
+    if (const auto* cache = CollisionAssetCache::get(package)) {
+        const auto found = cache->terrain.find(index);
+        if (found != cache->terrain.end())
+            return found->second.num_vertices_x ? &found->second : nullptr;
+    }
+    if (package.released()) return nullptr;
+    auto& decoded = CollisionAssetCache::prepare(package).terrain[index];
+    if (!decode_terrain_alpha_maps(terrain, &decoded)) {
+        decoded = {};
+        return nullptr;
+    }
+    return &decoded;
+}
+
+static const MeshData* prepared_collision_mesh(const Object* mesh) {
+    if (!mesh || !mesh->package || mesh->export_index < 0) return nullptr;
+    const auto* cache = CollisionAssetCache::get(*mesh->package);
+    if (!cache) return nullptr;
+    const auto found = cache->meshes.find(size_t(mesh->export_index));
+    return found == cache->meshes.end() ? nullptr : &found->second;
+}
+
+void prepare_breakable_collision_assets(Linker& linker, Object* actor) {
+    if (!actor || !actor->props || !class_named(actor, "GameBreakableActor")) return;
+    auto prepare = [&](Object* mesh) {
+        if (!mesh || !mesh->package || mesh->export_index < 0 || !class_named(mesh, "StaticMesh")) return;
+        auto& package = *mesh->package;
+        if (package.released()) return;
+        Vec3 center{}, extent{};
+        collision_static_mesh_bounds(mesh, center, extent);
+        auto& assets = CollisionAssetCache::prepare(package).meshes;
+        auto [entry, first] = assets.try_emplace(size_t(mesh->export_index));
+        if (first) {
+            entry->second.ok = parse_static_mesh(linker, mesh, &entry->second);
+            entry->second.body_setup = nullptr;
+        }
+    };
+    prepare(prop_object(prop_object(actor, "CollisionComponent"), "StaticMesh"));
+    const auto* inner = prop_inner(find_prop(actor, "BreakableSteps"));
+    const auto* type = prop_struct_type(inner);
+    const auto* mesh_prop = type ? type->find_prop(names().make("BreakMesh")) : nullptr;
+    const auto* steps = prop_array(actor, "BreakableSteps");
+    if (!steps || !steps->data || !mesh_prop || mesh_prop->pk != PropKind::Object) return;
+    const auto* rows = static_cast<const uint8_t*>(steps->data);
+    const size_t stride = prop_element_stride(inner);
+    for (int32_t i = 0; i < steps->num; ++i) {
+        Object* replacement = nullptr;
+        std::memcpy(&replacement, rows + size_t(i) * stride + mesh_prop->offset, sizeof replacement);
+        prepare(replacement);
+    }
+}
+
+size_t collision_native_asset_bytes(const Linker& linker) {
+    size_t bytes = 0;
+    for (const auto& package : linker.packages()) {
+        const auto* cache = CollisionAssetCache::get(*package);
+        if (!cache) continue;
+        for (const auto& entry : cache->terrain) {
+            const auto& terrain = entry.second;
+            bytes += sizeof(terrain) + terrain.maps.capacity() * sizeof(std::vector<uint8_t>);
+            for (const auto& map : terrain.maps) bytes += map.capacity();
+        }
+        for (const auto& entry : cache->meshes) {
+            const auto& mesh = entry.second;
+            bytes += sizeof(mesh) + (mesh.verts.capacity() + mesh.prim_verts.capacity()) * sizeof(Vec3) +
+                     (mesh.tris.capacity() + mesh.prims.capacity()) * sizeof(MeshData::PrimTri);
+        }
+    }
+    return bytes;
 }
 
 bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_packages,
@@ -2277,9 +2364,22 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     //    in the cooked native tail; other components use their owner's
     //    transform.
     std::unordered_map<Object*, MeshData> mesh_cache;
+    std::unordered_set<Object*> prepared_counted;
     std::unordered_set<Object*> collection_components;
-    auto mesh_for = [&](Object* mesh) -> MeshData* {
+    auto mesh_for = [&](Object* mesh) -> const MeshData* {
         if (!mesh) return nullptr;
+        if (const auto* prepared = prepared_collision_mesh(mesh)) {
+            if (prepared->ok) {
+                if (prepared_counted.insert(mesh).second) {
+                    stats_.convex_hulls += prepared->convex_hulls;
+                    stats_.boxes += prepared->boxes;
+                    stats_.spheres += prepared->spheres;
+                    stats_.sphyls += prepared->sphyls;
+                }
+                return prepared;
+            }
+            return nullptr;
+        }
         auto it = mesh_cache.find(mesh);
         if (it != mesh_cache.end()) return it->second.ok ? &it->second : nullptr;
         MeshData data;
@@ -2300,7 +2400,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     std::map<std::pair<Object*, unsigned>, uint32_t> local_mesh_ids;
     auto add_mesh = [&](Object* mesh, Object* component, const float* matrix,
                         const Vec3& scale, bool blocks_ray, bool blocks_box) {
-        MeshData* data = mesh_for(mesh);
+        const MeshData* data = mesh_for(mesh);
         if (!data) {
             ++stats_.missing_meshes;
             return;
@@ -2595,21 +2695,6 @@ void prepare_breakable_mesh_bounds(Object* actor) {
     Vec3 center{}, extent{};
     auto* mesh = prop_object(prop_object(actor, "CollisionComponent"), "StaticMesh");
     collision_static_mesh_bounds(mesh, center, extent);
-
-    // Stage meshes can live in an archetype package that closes before play.
-    const auto* steps_prop = find_prop(actor, "BreakableSteps");
-    const auto* inner = prop_inner(steps_prop);
-    const auto* step_type = prop_struct_type(inner);
-    const auto* break_mesh = step_type ? step_type->find_prop(names().make("BreakMesh")) : nullptr;
-    const auto* steps = prop_array(actor, "BreakableSteps");
-    if (!steps || !steps->data || !break_mesh || break_mesh->pk != PropKind::Object) return;
-    const auto* rows = static_cast<const uint8_t*>(steps->data);
-    const size_t stride = prop_element_stride(inner);
-    for (int32_t i = 0; i < steps->num; ++i) {
-        Object* replacement = nullptr;
-        std::memcpy(&replacement, rows + size_t(i) * stride + break_mesh->offset, sizeof replacement);
-        collision_static_mesh_bounds(replacement, center, extent);
-    }
 }
 
 bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]) {

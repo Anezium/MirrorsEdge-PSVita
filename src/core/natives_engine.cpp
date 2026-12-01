@@ -1947,16 +1947,19 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (!owner && self) owner = self->outer;
         const bool owner_static =
             owner && (w.get_bool(owner, "bStatic") || w.get_bool(owner, "bNoDelete"));
-        if (!owner_static) {
-            if (p && p->pk == PropKind::Object)
-                std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
+        if (!owner_static && p && p->pk == PropKind::Object && self->props) {
+            std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
             auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
             if (owner && breakable && owner->is_a(breakable) &&
                 self == get_obj_ref(w, owner, "CollisionComponent")) {
-                prepare_breakable_mesh_bounds(owner);
-                if (self->package && !replace_level_static_mesh(w.linker(), self))
+                if (self->package && !replace_level_static_mesh(w.linker(), self)) {
+                    std::memcpy(self->props + p->offset, &current, sizeof current);
                     log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
-                             "breakable replacement collision could not be loaded from resident geometry");
+                             "breakable collision replacement failed; kept the previous mesh and collision");
+                    if (r) put_bool(r, false);
+                    return;
+                }
+                prepare_breakable_mesh_bounds(owner);
             } else {
                 log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                          "the mesh is written without rebuilding world geometry");
@@ -4924,14 +4927,13 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t layers_n = layers ? layers->num : 0;
     const int32_t les = layers_inner ? layers_inner->elem_size : 0;
     // The cooked alpha maps from this export's native tail.
-    TerrainAlphaMaps alpha;
-    const bool have_maps = self && read_terrain_alpha_maps(self, &alpha);
-    if (self && !have_maps)
+    const auto* alpha = terrain_alpha_maps(self);
+    if (self && !alpha)
         log_once(vm, "Engine.Terrain.GetLayerAlpha",
                  "this terrain export has no readable cooked alpha-map tail, so every layer "
                  "reports alpha 0, as ATerrain::Alpha returns without an alpha map");
     int32_t gx = 0, gy = 0;
-    if (have_maps) {
+    if (alpha) {
         const Vec3 origin = w.get_vec(self, "Location");
         const Vec3 pivot = w.get_vec(self, "PrePivot");
         const Rot3 rotation = w.get_rot(self, "Rotation");
@@ -4946,8 +4948,8 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         const float rotated_y = delta.x * y[0] + delta.y * y[1] + delta.z * y[2];
         const float local_x = sx != 0.f ? rotated_x / sx + pivot.x : 0.f;
         const float local_y = sy != 0.f ? rotated_y / sy + pivot.y : 0.f;
-        gx = nearest_terrain_vertex(local_x, alpha.num_vertices_x);
-        gy = nearest_terrain_vertex(local_y, alpha.num_vertices_y);
+        gx = nearest_terrain_vertex(local_x, alpha->num_vertices_x);
+        gy = nearest_terrain_vertex(local_y, alpha->num_vertices_y);
     }
     if (out && out_prop && out_prop->pk == PropKind::Array) {
         Property* einner = prop_inner(out_prop);
@@ -4956,12 +4958,12 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             array_resize(*arr, layers_n, 4);
             for (int32_t i = 0; i < layers_n; ++i) {
                 float value = 0.f;
-                if (have_ami && have_maps && layers && layers->data && ami) {
+                if (have_ami && alpha && layers && layers->data && ami) {
                     int32_t idx = -1;
                     std::memcpy(&idx, static_cast<uint8_t*>(layers->data) + size_t(i) * size_t(les) +
                                          size_t(ami->offset), 4);
-                    if (idx >= 0 && idx < int32_t(alpha.maps.size()))
-                        value = float(alpha.maps[size_t(idx)][size_t(gy) * size_t(alpha.num_vertices_x) +
+                    if (idx >= 0 && idx < int32_t(alpha->maps.size()))
+                        value = float(alpha->maps[size_t(idx)][size_t(gy) * size_t(alpha->num_vertices_x) +
                                                               size_t(gx)]) / 255.f;
                 }
                 std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * 4, &value, 4);
