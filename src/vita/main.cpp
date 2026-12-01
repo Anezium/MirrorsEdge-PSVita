@@ -295,6 +295,12 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             *pad_record = !(v == "0" || v == "no" || v == "off");
             continue;
         }
+        if (key == "kismet_trace") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            if (v != "0" && v != "1") throw std::runtime_error("invalid kismet_trace");
+            bisect->scenario.kismet_trace = v == "1";
+            continue;
+        }
         if (key == "profile") {
             const std::string v = sep == std::string::npos ? "1" : trim(t.substr(sep + 1));
             *profile = !(v == "0" || v == "no" || v == "off");
@@ -781,9 +787,14 @@ int main() {
                 amr::AsyncPackageLoader package(root + "/packages", pack_id);
                 auto p = package.take("Chapter1_W1_VoT_02");
                 amr::AsyncLevelLoader level(root + "/collision/levels", root + "/packages",
-                                           kCoalescedPath, pack_id);
+                                           kCoalescedPath, pack_id,
+                                           run.level_collision == 2 ? 3 : 1);
                 auto c = level.take("Chapter1_W1_VoT_02");
-                ok = p.package && p.error.empty() && c.geometry && c.error.empty();
+                const bool package_ok = p.package && p.error.empty();
+                const bool collision_ok = c.geometry && c.error.empty();
+                log_line("loader workers %d package %s collision %s", i,
+                         package_ok ? "PASS" : "FAIL", collision_ok ? "PASS" : "FAIL");
+                ok = package_ok && collision_ok;
                 log_line("loader cycle %d payload %s package_error %s collision_error %s", i,
                          ok ? "PASS" : "FAIL", p.error.c_str(), c.error.c_str());
             } catch (const std::exception& e) {
@@ -856,6 +867,21 @@ int main() {
     amr::perf::exclusive_on = run.exclusive_profile;
     amr::perf::reset();
     if (run_profile) log_line("profile on");
+    if (run.root_profile || run.exclusive_profile || run_profile) {
+        // Use the timer behind the root and exclusive scopes. The fastest
+        // batch limits the effect of interrupts and thread preemption.
+        constexpr unsigned reads = 4096;
+        constexpr unsigned batches = 5;
+        uint64_t best = UINT64_MAX;
+        for (unsigned batch = 0; batch < batches; ++batch) {
+            const uint64_t start = amr::perf::bench_now();
+            for (unsigned i = 1; i < reads; ++i) amr::perf::bench_now();
+            best = std::min(best, amr::perf::bench_now() - start);
+        }
+        log_line("clock calibration sceKernelGetProcessTimeWide %u reads/batch %u batches best %.6f us/read",
+                 reads, batches, best / (1000.0 * reads));
+    }
+
     if (run_pmu) {
         log_line("pmu requested (world ticks only; ScePerf availability unqualified)");
         amr::perf::tick_probe = [](bool begin) {
@@ -870,7 +896,9 @@ int main() {
     // optional (Vita3K or a console without a free port logs and continues).
     amr::AudioRuntimeOptions audio_opt;
     audio_opt.asset_dir = "ux0:data/amr/vita-audio";
-    audio_opt.trace = true;
+    audio_opt.trace = run.audio_diagnostics;
+    audio_opt.timing = run.audio_diagnostics;
+    if (!run.audio_diagnostics) log_line("audio diagnostics off");
     audio_opt.threaded = run.audio_thread;
     audio_opt.capture = false;
     amr::audio_set_options(audio_opt);
@@ -909,11 +937,15 @@ int main() {
         game_opt.scenario.dt = run.dt;
         game_opt.scenario.every = run.every;
         game_opt.scenario.bit_dump = run.bit_dump;
+        game_opt.scenario.pawn_bit_hash = run.pawn_bit_hash;
+        game_opt.scenario.root_profile = run.root_profile;
+        game_opt.scenario.startup_profile = run.startup_profile;
         game_opt.scenario.collision_cache_verify = run.collision_verify;
         game_opt.scenario.vm_fastpath = run.vm_fastpath;
         game_opt.scenario.touch_broadphase = run.touch_broadphase;
         game_opt.scenario.level_collision = run.level_collision;
         game_opt.scenario.particle_cook = run.particle_cook;
+        game_opt.scenario.particle_cook_in_bundles = run.particle_cook_in_bundles;
         game_opt.scenario.collision_cooked_flags = run.collision_cooked_flags;
         game_opt.scenario.async_load = run.async_load;
         game_opt.scenario.begin_route = run.begin_route;
@@ -924,7 +956,8 @@ int main() {
         game_opt.scenario.stream_packages = true;
         game_opt.scenario.release_packages = true;
         game_opt.scenario.continue_on_package_error = true;
-        game_opt.scenario.memory_report = run.memory_report || platform.file_exists("ux0:data/amr/memory");
+        game_opt.scenario.memory_report = run.memory_report ||
+            (run.startup_profile && platform.file_exists("ux0:data/amr/memory"));
         log_line("game mode: autopilot %s, ticks %d, dt %.6f, input %s, route %s, start %s",
                  game_opt.pace_autopilot ? "paced" : autopilot ? "yes" : "no", run.ticks, double(run.dt), run.input.c_str(),
                  run.route.c_str(), run.start.c_str());
@@ -1016,12 +1049,17 @@ int main() {
     opt.ticks = run.ticks;
     opt.dt = run.dt;
     opt.every = run.every;
+    opt.kismet_trace = run_bisect.scenario.kismet_trace;
     opt.bit_dump = run.bit_dump;
+    opt.pawn_bit_hash = run.pawn_bit_hash;
+    opt.root_profile = run.root_profile;
+    opt.startup_profile = run.startup_profile;
     opt.collision_cache_verify = run.collision_verify;
     opt.vm_fastpath = run.vm_fastpath;
     opt.touch_broadphase = run.touch_broadphase;
     opt.level_collision = run.level_collision;
     opt.particle_cook = run.particle_cook;
+    opt.particle_cook_in_bundles = run.particle_cook_in_bundles;
     opt.collision_cooked_flags = run.collision_cooked_flags;
     opt.async_load = run.async_load;
     opt.begin_route = run.begin_route;

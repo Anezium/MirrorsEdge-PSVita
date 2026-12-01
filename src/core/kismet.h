@@ -114,6 +114,7 @@ public:
     // the touch path, for the route report host and Vita both print.
     int touch_activations() const { return touch_activations_; }
     std::vector<std::string> touch_trace() const;
+    const auto& trace_lines() const { return trace_lines_; }
     // Events and ops that fired, by class path, for the route report.
     const std::map<std::string, int>& event_class_counts() const { return event_class_counts_; }
     const std::map<std::string, int>& op_class_counts() const { return op_class_counts_; }

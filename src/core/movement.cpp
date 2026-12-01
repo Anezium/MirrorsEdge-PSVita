@@ -263,6 +263,7 @@ bool drop_to_floor(CollisionWorld& cw, const PawnShape& s, const Vec3& from, flo
 // steeper than WalkableFloorZ or higher than a step.
 bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
                 const Vec3& loc, SweepHit* out) {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kMoveFloor);
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
@@ -323,6 +324,7 @@ bool enters(const Vec3& r, const Vec3& n) { return vdot(r, n) < -kPlaneTolerance
 SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
                        Vec3* loc, Vec3* vel, Vec3 delta, bool walking,
                        const SweepHit* first = nullptr) {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kMoveSlide);
     SlideResult out;
     const float walkable_z = walkable_floor_z(w, pawn);

@@ -800,6 +800,7 @@ void World::set_world_time(float dt) {
 void World::tick(float dt) {
     perf::TickProbeScope tick_probe;
     perf::TickAllocScope tick_allocations;
+    perf::RootZone<perf::RootWorld> root;
     perf::Zone tick_zone(perf::kTick);
     ++frame_;
 #ifndef __vita__
@@ -817,6 +818,7 @@ void World::tick(float dt) {
     set_world_time(dt);
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) {
+        perf::RootZone<perf::RootKismet> root;
         perf::Zone z(perf::kKismet);
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);
         kismet_tick(*this, dt);
@@ -906,6 +908,7 @@ void World::tick(float dt) {
         local_player_->tick(dt);
     }
     {
+        perf::RootZone<perf::RootAnimTree> root;
         perf::Zone z(perf::kAnimTree);
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::AnimTree);
@@ -917,6 +920,7 @@ void World::tick(float dt) {
     else
 #endif
     {
+        perf::RootZone<perf::RootKismet> root;
         perf::Zone z(perf::kKismet);
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);

@@ -1550,6 +1550,7 @@ void volume_pass(World& w, Object* pawn, const std::set<Object*>& inside,
 }  // namespace
 
 void tick_actor_collision(World& w, Object* pawn) {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kActorTouch);
     if (!pawn || !pawn->props || !w.is_live(pawn)) return;
 
@@ -1689,6 +1690,7 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
 bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
                  const Vec3& extent, bool only_blocking, CollisionHit* hit,
                  const ActorLineTrace* script) {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kActorTrace);
     // One pass for the earliest hit: the sorted vector this replaced allocated
     // per call and did not change which hit a trace reports.

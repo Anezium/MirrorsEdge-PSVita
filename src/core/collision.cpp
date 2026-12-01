@@ -1767,6 +1767,7 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            float min_normal_z, bool cull_backfaces,
                                            SweepContact contact, const Vec3* requested_delta,
                                            const LineTraceQuery* query) const {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kCollision);
     CollisionHit hit;
     if (triangle_count() == 0) return hit;
@@ -1789,6 +1790,7 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
 
 bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
                                     CollisionHit* out) const {
+    perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kCollision);
     CollisionHit local;
     if (out) *out = CollisionHit{};
