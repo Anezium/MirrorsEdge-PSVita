@@ -16,7 +16,7 @@ template<class Self>
 bool attach_native_pte(void* const* slot, int (*initialize)(), Self self) {
     // The implicit pthread handle made by pthread_self is separate from the
     // Vita OS record used by pte_osThreadDelete. Install the latter first.
-    return (*slot || initialize() == 0) && self() != nullptr;
+    return (*slot || initialize() == 0) && self();
 }
 } // namespace detail
 
