@@ -510,6 +510,52 @@ TEST(matinee_completed_dispatches_set_physics_before_pawn_tick) {
     CHECK(world.event_errors().empty());
 }
 
+// SeqAct_ToggleHidden calls the target's OnToggleHidden, which reads the
+// impulse input: 0 Hide, 1 UnHide. The cooked spawner links its target as
+// "Target", and a controller target forwards to its pawn.
+TEST(kismet_toggle_hidden_uses_the_handler_and_the_input) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load({"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame"}));
+    if (!f.ok) return;
+    World& world = *f.world;
+    Builder b = f.builder();
+    Rig rig = make_rig(f, "Actor");
+    Object* action = b.make("Engine.SeqAct_ToggleHidden", rig.seq, "ShowSpawned");
+    Object* target = b.make("Engine.SeqVar_Object", rig.seq, "SpawnedPawn");
+    Object* controller = b.make("Engine.Controller", nullptr, "HiddenActionController");
+    Object* pawn = world.spawn(f.lk.find_class("AliceGame.AliceGameDoomGeneralPawn"),
+                               nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(action && target && controller && pawn);
+    if (!action || !target || !controller || !pawn) return;
+    Builder::add_object(rig.seq, "SequenceObjects", action);
+    Builder::add_object(rig.seq, "SequenceObjects", target);
+    Builder::input(action, 0, "Hide");
+    Builder::input(action, 1, "UnHide");
+    Builder::variable(action, 0, "Target", target);
+    world.set_object(target, "ObjValue", pawn);
+    CHECK(get_bool(action, "bCallHandler"));
+
+    register_engine_actor_natives(*f.vm, world);
+    register_kismet_natives(*f.vm, world);
+    Kismet* kismet = kismet_instance(world);
+    CHECK(kismet && kismet->adopt_sequence(rig.seq, nullptr));
+    if (!kismet) return;
+    world.set_bool(pawn, "bHidden", true);
+    CHECK(kismet->activate_input(action, 1));
+    CHECK(!get_bool(pawn, "bHidden"));
+    CHECK(kismet->activate_input(action, 1));
+    CHECK(!get_bool(pawn, "bHidden"));  // UnHide is not a toggle.
+    CHECK(kismet->activate_input(action, 0));
+    CHECK(get_bool(pawn, "bHidden"));
+
+    world.set_object(target, "ObjValue", controller);
+    world.set_object(controller, "Pawn", pawn);
+    CHECK(kismet->activate_input(action, 1));
+    CHECK(!get_bool(pawn, "bHidden"));  // Controller.OnToggleHidden forwards to its pawn.
+    CHECK(world.event_errors().empty());
+}
+
 TEST(matinee_relative_move_uses_the_initial_frame) {
     if (skip_if_no_data()) return;
     Fixture f;

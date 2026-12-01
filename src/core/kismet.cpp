@@ -1233,9 +1233,26 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             }
         }
     } else if (cls == "Engine.SeqAct_ToggleHidden") {
-        for (Object* t : targets()) {
-            bool hidden = kbool(t, KbHidden);
-            kset_bool(t, KbHidden, !hidden);
+        // USequenceAction::Activated calls each target's OnToggleHidden,
+        // redirecting between pawn and controller when the target lacks it.
+        // Actor.OnToggleHidden reads the impulse: Hide, UnHide, else toggle.
+        if (!kbool(op, KbCallHandler)) return;
+        const Name handler = names().make("OnToggleHidden");
+        for (Object* target : target_objs()) {
+            Object* receiver = target;
+            if (!vm_.find_function(receiver, handler)) {
+                if (receiver->is_a(world_.pawn_class())) receiver = world_.get_object(receiver, "Controller");
+                else receiver = kobject(receiver, KPawn);
+            }
+            if (!receiver || !world_.is_live(receiver) || !vm_.find_function(receiver, handler)) continue;
+            const bool handled = world_.event_parms(receiver, "OnToggleHidden", [&](Function* fn, uint8_t* parms) {
+                if (Property* action = fn->find_prop(names().make("Action")))
+                    std::memcpy(parms + action->offset, &op, sizeof op);
+            });
+            if (!handled) stop(op, "OnToggleHidden failed on " + receiver->path());
+            else if (trace_on_)
+                trace("f" + std::to_string(frame_) + " OnToggleHidden " + receiver->path() + " input " +
+                      std::to_string(input_index) + " hidden " + std::to_string(world_.get_bool(receiver, "bHidden")));
         }
     } else if (cls == "Engine.SeqAct_CameraFade") {
         stop(op, "camera fade needs a camera; Out and Finished fire at once");
