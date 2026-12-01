@@ -19,15 +19,26 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "props.h"
 #include "actor_collision.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "animtree.h"
+#include "package.h"
+#include "streaming.h"
+#include "weapon_contact.h"
+#endif
+#include "audio_runtime.h"
+#include "collision.h"
 #include "detmath.h"
 #include "kismet.h"
 #include "movement.h"
+#include "player.h"
 #include "ue_math.h"
 #include "vm.h"
 #include "world.h"
@@ -50,7 +61,12 @@ World& W(Vm& vm, Frame& f) {
 
 // One log line per native for the part that the runtime cannot simulate.
 void log_once(Vm& vm, const char* native, const char* what) {
-    static std::set<std::string> seen;
+    // Once per Vm: each Vm's log reports what it skipped, whatever an earlier
+    // Vm in the same process already logged. A fresh log (a new Vm, possibly
+    // at a reused address) starts a fresh set.
+    static std::map<const Vm*, std::set<std::string>> seen_by_vm;
+    auto& seen = seen_by_vm[&vm];
+    if (vm.log().empty()) seen.clear();
     if (!seen.insert(native).second) return;
     vm.log().push_back(std::string(native) + ": " + what);
 }
@@ -141,41 +157,47 @@ float float_on(Object* o, const char* name, float def) {
     return v;
 }
 
-// AActor::Children (actors owned by this one) and AActor::Attached (actors
-// based on this one): the two engine-maintained actor arrays.
-void array_remove(Object* owner, const char* field, Object* item) {
-    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make(field)) : nullptr;
-    if (!ap || ap->pk != PropKind::Array || !owner->props) return;
-    auto* arr = reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
+ScriptArray* object_array(Object* owner, const char* field) {
+    Property* ap = class_prop(owner, field);
+    if (!ap || ap->pk != PropKind::Array || !owner->props) return nullptr;
     Property* inner = prop_inner(ap);
-    const int32_t es = inner ? inner->elem_size : int32_t(sizeof(Object*));
-    if (!inner || es <= 0) return;
+    if (!inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component) ||
+        inner->elem_size != sizeof(Object*)) return nullptr;
+    return reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
+}
+
+Object* object_array_at(const ScriptArray& arr, int32_t i) {
+    Object* item = nullptr;
+    std::memcpy(&item, static_cast<uint8_t*>(arr.data) + size_t(i) * sizeof item, sizeof item);
+    return item;
+}
+
+void object_array_remove_at(ScriptArray& arr, int32_t i) {
+    constexpr size_t size = sizeof(Object*);
+    auto* slot = static_cast<uint8_t*>(arr.data) + size_t(i) * size;
+    std::memmove(slot, slot + size, size_t(arr.num - i - 1) * size);
+    array_resize(arr, arr.num - 1, size);
+}
+
+bool array_remove(Object* owner, const char* field, Object* item) {
+    ScriptArray* arr = object_array(owner, field);
+    if (!arr) return false;
     for (int32_t i = 0; i < arr->num; ++i) {
-        Object* cur = nullptr;
-        std::memcpy(&cur, static_cast<uint8_t*>(arr->data) + i * es, sizeof cur);
-        if (cur != item) continue;
-        std::memmove(static_cast<uint8_t*>(arr->data) + i * es,
-                     static_cast<uint8_t*>(arr->data) + (i + 1) * es,
-                     size_t(arr->num - i - 1) * size_t(es));
-        array_resize(*arr, arr->num - 1, es);
-        return;
+        if (object_array_at(*arr, i) != item) continue;
+        object_array_remove_at(*arr, i);
+        return true;
     }
+    return false;
 }
 
 void array_add(Object* owner, const char* field, Object* item) {
-    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make(field)) : nullptr;
-    if (!ap || ap->pk != PropKind::Array || !owner->props) return;
-    auto* arr = reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
-    Property* inner = prop_inner(ap);
-    const int32_t es = inner ? inner->elem_size : int32_t(sizeof(Object*));
-    if (!inner || es <= 0) return;
-    for (int32_t i = 0; i < arr->num; ++i) {
-        Object* cur = nullptr;
-        std::memcpy(&cur, static_cast<uint8_t*>(arr->data) + i * es, sizeof cur);
-        if (cur == item) return;
-    }
-    array_resize(*arr, arr->num + 1, es);
-    std::memcpy(static_cast<uint8_t*>(arr->data) + (arr->num - 1) * es, &item, sizeof item);
+    ScriptArray* arr = object_array(owner, field);
+    if (!arr) return;
+    for (int32_t i = 0; i < arr->num; ++i)
+        if (object_array_at(*arr, i) == item) return;
+    array_resize(*arr, arr->num + 1, sizeof item);
+    std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * sizeof item,
+                &item, sizeof item);
 }
 
 // First Object/Component/Class parameter, filled from `arg` (an Object**).
@@ -222,6 +244,29 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
     if (r) put_bool(r, true);
 }
 
+// AActor Move (native 266, retail 0x82588738): GWorld->MoveActor(this, Delta,
+// Rotation, 0, Hit), the same mover call moveSmooth makes. Without collision
+// sweeps the live actor moves by the whole delta and the move succeeds.
+void n_Move(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Vec3 delta{};
+    vm.get_struct(f, &delta, sizeof delta);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (!self || !w.is_live(self)) {
+        if (r) put_bool(r, false);
+        return;
+    }
+    Vec3 loc = w.get_vec(self, "Location");
+    loc.x += delta.x;
+    loc.y += delta.y;
+    loc.z += delta.z;
+    w.set_vec(self, "Location", loc);
+    log_once(vm, "Engine.Actor.Move",
+             "collision sweeps, base movement and component transforms are not simulated; "
+             "Location moves by the whole delta");
+    if (r) put_bool(r, true);
+}
+
 void n_SetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     set_location(vm, f, self, r, "Engine.Actor.SetLocation");
 }
@@ -257,11 +302,7 @@ void n_SetPhysics(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     World& w = W(vm, f);
-    if (!self || !w.is_live(self)) return;
-    if (get_byte(w, self, "Physics", 0) == physics) return;
-    set_byte(w, self, "Physics", physics);
-    if (Object* volume = get_obj_ref(w, self, "PhysicsVolume"))
-        w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &self);
+    if (!actor_set_physics(w, self, physics)) return;
     log_once(vm, "Engine.Actor.SetPhysics",
              "rigid-body physics is not implemented (the pawn tick simulates walking and falling, "
              "movement.cpp); Physics is written and PhysicsChangedFor is notified");
@@ -569,6 +610,19 @@ void n_ConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                        ": console output is not implemented, returning an empty string");
     if (r) put_str(r, "");
 }
+
+#ifdef AMR_HOST_NAVIGATION
+void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    const std::string command = vm.get_str(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    if (command != "trophy unlock=13" && command != "trophy unlock=14" &&
+        command != "trophy unlock=15" && command != "trophy unlock=16")
+        vm.fail(&f, "PlayerController.ConsoleCommand: unsupported command " + command);
+    vm.log().push_back("Host trophy request: " + command);
+    if (r) put_str(r, "");
+}
+#endif
 
 // AActor::GetALocalPlayerController (SUB_8258BDB8) is implemented with the
 // local player, after the iterator section: it returns the first controller
@@ -942,16 +996,105 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)loc;
     (void)rot;
     (void)scale;
+#ifdef AMR_HOST_NAVIGATION
+    W(vm, f).set_skeletal_attachment(component, self);
+    if (component && component->props)
+        if (ParticleLife* life = W(vm, f).particle_life())
+            life->attached(component, W(vm, f).get_object(self, "Owner"));
+#else
     if (component && component->props) {
         if (Property* p = class_prop(component, "AttachedToSkelComponent"))
             if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
         if (ParticleLife* life = W(vm, f).particle_life())
             life->attached(component, W(vm, f).get_object(self, "Owner"));
     }
+#endif
     log_once(vm, "Engine.SkeletalMeshComponent.AttachComponent",
              "skeletal meshes are decoded and animated (animtree.cpp), but bone attachment is "
              "not simulated; AttachedToSkelComponent is written and the attachment transform is "
              "dropped");
+}
+
+bool remove_skeletal_attachment(Object* mesh, Object* component, std::vector<Object*>* pending = nullptr);
+
+// Appends Component/BoneName to a SkeletalMeshComponent's Attachments array,
+// or updates the bone of an existing entry for the same component.
+void add_skeletal_attachment(Object* mesh, Object* component, Name bone) {
+    Property* ap = class_prop(mesh, "Attachments");
+    if (!ap || ap->pk != PropKind::Array || !mesh->props) return;
+    Property* inner = prop_inner(ap);
+    if (!inner || inner->pk != PropKind::Struct || !inner->ref || inner->elem_size <= 0) return;
+    Struct* s = static_cast<Struct*>(inner->ref);
+    Property* cp = s->find_prop(names().make("Component"));
+    Property* bp = s->find_prop(names().make("BoneName"));
+    if (!cp || (cp->pk != PropKind::Component && cp->pk != PropKind::Object)) return;
+    auto* arr = reinterpret_cast<ScriptArray*>(mesh->props + ap->offset);
+    const int32_t size = inner->elem_size;
+    uint8_t* slot = nullptr;
+    for (int32_t i = 0; i < arr->num && !slot; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(size);
+        Object* child = nullptr;
+        std::memcpy(&child, e + cp->offset, sizeof child);
+        if (child == component) slot = e;
+    }
+    if (!slot) {
+        array_resize(*arr, arr->num + 1, size);
+        slot = static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * size_t(size);
+        std::memset(slot, 0, size_t(size));
+        std::memcpy(slot + cp->offset, &component, sizeof component);
+    }
+    if (bp && bp->pk == PropKind::Name) std::memcpy(slot + bp->offset, &bone, sizeof bone);
+}
+
+// USkeletalMeshComponent::AttachComponentToSocket: with a SkeletalMesh, a
+// socket attaches to its bone; a missing socket attaches with the socket name
+// as the bone. Without a SkeletalMesh the engine only logs and attaches nothing.
+// AMR resolves the attached transform from sockets only (the world record), so
+// a bone-name attachment writes the attachment state and has no transform.
+void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* component = vm.get_object(f);
+    const Name socket = vm.get_name(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (!component || !component->props || !self) return;
+    Object* mesh = obj_ref(w, self, "SkeletalMesh");
+    if (!mesh) {
+        log_once(vm, "Engine.SkeletalMeshComponent.AttachComponentToSocket",
+                 "no SkeletalMesh: nothing is attached (the engine logs and returns)");
+        return;
+    }
+    Name bone = socket;
+    bool found = false;
+    if (const ScriptArray* sockets = object_array(mesh, "Sockets")) {
+        for (int32_t i = 0; i < sockets->num && !found; ++i) {
+            Object* entry = object_array_at(*sockets, i);
+            if (!entry || w.get_name(entry, "SocketName") != socket) continue;
+            bone = w.get_name(entry, "BoneName");
+            found = true;
+        }
+    }
+    if (!found)
+        log_once(vm, "Engine.SkeletalMeshComponent.AttachComponentToSocket.Bone",
+                 "a missing socket attaches with the socket name as the bone; AMR writes the "
+                 "attachment state but resolves attached transforms from sockets only");
+    add_skeletal_attachment(self, component, bone);
+    w.set_skeletal_attachment(component, self, found ? socket : Name{});
+    if (ParticleLife* life = w.particle_life()) life->attached(component, w.get_object(self, "Owner"), self, socket);
+}
+
+// USkeletalMeshComponent::DetachComponent: remove the Attachments entry, clear
+// AttachedToSkelComponent and detach the component (bAttached).
+void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* component = vm.get_object(f);
+    vm.finish(f);
+    if (!component || !self) return;
+    World& w = W(vm, f);
+    const bool listed = remove_skeletal_attachment(self, component, nullptr);
+    Object* parent = obj_ref(w, component, "AttachedToSkelComponent");
+    if (!listed && parent != self) return;
+    if (ParticleLife* life = w.particle_life()) life->detached(component);
+    w.detach_skeletal_attachment(self, component);
+    set_bool_on(component, "bAttached", false);
 }
 
 // AActor::Trace (SUB_826A70C8, native 277): the line/volume trace against the
@@ -1181,13 +1324,14 @@ void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Property* info_prop = nullptr;
     uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
     const bool complex_collision = vm.get_bool(f);
-    if (!f.parm_buffer && !vm.last_parm_given()) (void)complex_collision;
     vm.finish(f);
 
     CollisionHit hit;
     // The target checks the supplied component, then calls its LineCheck
     // directly (SUB_826A7620, loc_826A7A08); None must not become a world trace.
-    const bool found = component && trace_geometry(&hit, start, end, extent, component);
+    LineTraceQuery query;
+    query.complex = complex_collision;
+    const bool found = component && trace_geometry(&hit, start, end, extent, component, &query);
     if (found) {
         const Vec3 contact{hit.location.x - extent.x * hit.normal.x,
                            hit.location.y - extent.y * hit.normal.y,
@@ -1465,14 +1609,7 @@ void n_DetachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)r;
     if (!component) return;
     if (ParticleLife* life = W(vm, f).particle_life()) life->detached(component);
-    if (self) array_remove(self, "Components", component);
-    if (component->props) {
-        Object* none = nullptr;
-        if (Property* p = class_prop(component, "Owner"))
-            if (p->pk == PropKind::Object) std::memcpy(component->props + p->offset, &none, sizeof none);
-        if (Property* p = class_prop(component, "bAttached"))
-            if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, false);
-    }
+    W(vm, f).detach_component(self, component);
     log_once(vm, "Engine.Actor.DetachComponent",
              "the component is removed from Components and loses Owner/bAttached; there is no "
              "component scene or streaming notification");
@@ -1551,6 +1688,23 @@ void n_ParticleSetActive(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "component's flags");
 }
 
+// UParticleSystemComponent::KillParticlesForced (SUB_824FF798): walks the
+// EmitterInstances slots in ascending order, skips null slots and calls each
+// instance's force-kill method with argument 0. AMR creates no emitter
+// instance before the ARCH7 particle runtime, so every slot it can meet is
+// empty and the walk kills nothing. No completion event follows from here.
+void n_ParticleKillParticlesForced(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    int32_t live = 0;
+    for_each_emitter_instance_slot(self, [&](int32_t, uint32_t, int32_t) { ++live; });
+    if (live)
+        log_once(vm, "Engine.ParticleSystemComponent.KillParticlesForced.instances",
+                 "a non-null emitter instance slot has no host instance to force-kill");
+    log_once(vm, "Engine.ParticleSystemComponent.KillParticlesForced",
+             "particle instances are absent until the ARCH7 particle runtime; the "
+             "EmitterInstances walk finds no instance to force-kill");
+}
+
 // UParticleSystemComponent::SetTemplate (native, also reached through
 // AEmitter::SetTemplate): stores the template and WarmupTime and restarts the
 // system when it was active or auto-activates.
@@ -1603,6 +1757,105 @@ void n_ParticleSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "instance is created");
 }
 
+// The cooked TakeDamage event owns the step and visibility checks. Its
+// native admission predicate accepts an empty list or an exact class match.
+void n_BreakableIsValidDamageType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* damage_type = vm.get_object(f);
+    vm.finish(f);
+    if (!r) return;
+    auto* p = class_prop(self, "DamageTypes");
+    const auto* types = p && p->pk == PropKind::Array && self->props
+        ? reinterpret_cast<const ScriptArray*>(self->props + p->offset) : nullptr;
+    if (!types || types->num == 0) {
+        put_bool(r, true);
+        return;
+    }
+    const auto* entries = static_cast<Object* const*>(types->data);
+    put_bool(r, entries && std::find(entries, entries + types->num, damage_type) != entries + types->num);
+}
+
+// SPEC-particles: initialize the breakable's channel mask before copying it
+// to the component. The cooked break script owns the spawn and template.
+void n_BreakableSetParticlesLighting(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* emitter = vm.get_object(f);
+    vm.finish(f);
+    if (!self || !self->props || !emitter) return;
+    auto& w = W(vm, f);
+    Object* component = obj_ref(w, emitter, "ParticleSystemComponent");
+    if (!component || !component->props) return;
+    set_bool_on(component, "bAcceptsLights", bool_on(self, "bParticlesAcceptLights"));
+    set_bool_on(component, "bAcceptsDynamicLights", bool_on(self, "bParticlesAcceptDynamicLights"));
+
+    const Property* source = class_prop(self, "ParticleLightingChannels");
+    const Property* destination = class_prop(component, "LightingChannels");
+    const Struct* type = source && source->pk == PropKind::Struct ? prop_struct_type(source) : nullptr;
+    if (!type || !destination || destination->pk != PropKind::Struct ||
+        prop_struct_type(destination) != type) return;
+    uint8_t* channels = self->props + source->offset;
+    if (const Property* initialized = type->find_prop(names().make("bInitialized"));
+        initialized && initialized->pk == PropKind::Bool)
+        bool_set(initialized, channels + initialized->offset, true);
+    prop_copy(destination, component->props + destination->offset, channels);
+}
+
+// REQ-0035: the GameBreakableActor receiver's virtual is a return-only body.
+void n_BreakableRemoveDecals(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.finish(f);
+}
+
+void n_BreakableGetTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    (void)vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    if (!r) return;
+    auto& w = W(vm, f);
+    Object* component = obj_ref(w, self, "RenderComponent");
+    if (!component) {
+        const auto point = w.get_vec(self, "Location");
+        std::memcpy(r, &point, sizeof point);
+        return;
+    }
+    if (!component->is_a(w.linker().find_class("Engine.DrawSphereComponent"))) {
+        Vec3 point{};
+        const Property* bounds = class_prop(component, "Bounds");
+        const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
+        const auto* origin = type ? type->find_prop(names().make("Origin")) : nullptr;
+        if (origin && origin->size() == sizeof point && component->props)
+            std::memcpy(&point, component->props + bounds->offset + origin->offset, sizeof point);
+        std::memcpy(r, &point, sizeof point);
+        return;
+    }
+
+    // DrawSphere's local bounds are centered at zero. The host does not run
+    // UpdateBounds, so transform that origin using the live parent and component.
+    Object* owner = obj_ref(w, component, "Owner");
+    if (!owner) owner = self;
+    float parent[16], scale[3];
+    collision_actor_transform(owner, parent, scale);
+    const auto pivot = w.get_vec(owner, "PrePivot");
+    const float pivot_scaled[] = {pivot.x * scale[0], pivot.y * scale[1], pivot.z * scale[2]};
+    const auto translation = w.get_vec(component, "Translation");
+    const float offset[] = {translation.x, translation.y, translation.z};
+    float result[3]{};
+    for (int axis = 0; axis < 3; ++axis) {
+        if (!w.get_bool(component, "AbsoluteTranslation")) {
+            result[axis] = parent[12 + axis] - parent[axis] * pivot_scaled[0] -
+                parent[4 + axis] * pivot_scaled[1] - parent[8 + axis] * pivot_scaled[2];
+        }
+    }
+    const bool absolute_scale = w.get_bool(component, "AbsoluteScale");
+    const bool absolute_rotation = w.get_bool(component, "AbsoluteRotation");
+    for (int row = 0; row < 3; ++row) {
+        const float factor = absolute_scale && scale[row] != 0.f
+            ? std::copysign(1.f, scale[row]) : scale[row];
+        if (absolute_rotation) result[row] += std::fabs(factor) * offset[row];
+        else for (int axis = 0; axis < 3; ++axis)
+            result[axis] += parent[4 * row + axis] * factor * offset[row];
+    }
+    const Vec3 point{result[0], result[1], result[2]};
+    std::memcpy(r, &point, sizeof point);
+}
+
 // ADecalManager::AreDynamicDecalsEnabled (SUB_8250A3F0): a static native that
 // returns GSystemSettings.bAllowDynamicDecals, the SystemSettings default
 // (TRUE) of this never-configured build.
@@ -1642,8 +1895,57 @@ void n_GetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_object(r, material);
 }
 
+#ifdef AMR_HOST_NAVIGATION
+void n_PrimitiveForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const bool enabled = vm.get_bool(f);
+    const float alpha = vm.get_float(f);
+    const float blend_time = vm.get_float(f);
+    const int32_t sort_priority = vm.get_int(f);
+    const bool camera = vm.get_bool(f);
+    vm.finish(f);
+    const bool accepted = primitive_enable_force_translucency(W(vm, f), self, enabled, alpha, blend_time,
+                                                              sort_priority, camera);
+    if (r) put_bool(r, accepted);
+}
+
+void n_InitRBPhys(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* owner = w.get_object(self, "Owner");
+    if (!owner || !w.get_bool(self, "bAttached")) return;
+    if (w.get_byte(owner, "Physics") == 10)
+        vm.fail(&f, "InitRBPhys: a dynamic rigid body requires a host physics scene");
+    w.note_once("InitRBPhys: host has no rigid-body scene for fixed component bodies");
+}
+
+void n_StopAllConfigAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    (void)vm.get_float(f);
+    (void)vm.get_bool(f);
+    (void)vm.get_bool(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    auto* tree = animtree_runtime_for_object(W(vm, f), self);
+    if (!tree) return;
+    for (Object* node : tree->nodes())
+        if (Object* sequence = tree->custom_sequence(node);
+            sequence && W(vm, f).get_bool(sequence, "bPlaying"))
+            vm.fail(&f, "StopAllConfigAnim: active configured animation callbacks are not implemented");
+}
+
+void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* asset = vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (w.get_object(self, "PhysicsAssetInstance"))
+        vm.fail(&f, "SetPhysicsAsset: replacing live articulated bodies is not implemented");
+    w.set_object(self, "PhysicsAsset", asset);
+}
+#endif
+
 // UStaticMeshComponent::SetStaticMesh (SUB_82742F88): refuses a no-op without
-// bForce and a static owner, otherwise stores the mesh. No mesh data is loaded.
+// bForce and a static owner, otherwise stores the mesh. A placed breakable
+// collision component switches to its replacement mesh on the same tick.
 void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* mesh = vm.get_object(f);
     bool force = vm.get_bool(f);
@@ -1656,18 +1958,26 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         std::memcpy(&current, self->props + p->offset, sizeof current);
     bool changed = false;
     if (mesh != current || force) {
-        Object* owner = get_obj_ref(w, self, "Owner");
+        Object* owner = obj_ref(w, self, "Owner");
+        if (!owner && self) owner = self->outer;
         const bool owner_static =
             owner && (w.get_bool(owner, "bStatic") || w.get_bool(owner, "bNoDelete"));
         if (!owner_static) {
             if (p && p->pk == PropKind::Object)
                 std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
+            auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
+            if (owner && breakable && owner->is_a(breakable) &&
+                self == get_obj_ref(w, owner, "CollisionComponent") && self->package) {
+                if (!replace_level_static_mesh(w.linker(), self))
+                    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+                             "breakable replacement collision could not be loaded from resident geometry");
+            } else {
+                log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+                         "the mesh is written without rebuilding world geometry");
+            }
             changed = true;
         }
     }
-    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
-             "the placed meshes were cooked into the collision world at load and this runtime "
-             "swap rebuilds no collision or physics body; StaticMesh is written");
     if (r) put_bool(r, changed);
 }
 
@@ -1830,6 +2140,7 @@ void n_ActorAttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Object) std::memcpy(component->props + p->offset, &self, sizeof self);
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
+        array_add(self, "Components", component);
         if (ParticleLife* life = W(vm, f).particle_life()) life->attached(component, self);
     }
     log_once(vm, "Engine.Actor.AttachComponent",
@@ -1951,21 +2262,167 @@ void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "runtime swap stays in the Materials array and does not reach the rendered scene");
 }
 
-// AAliceGamePawn::AutoSetMaterialsForAllSkelComponents: walks the skeletal
-// components and assigns the dress materials. No mesh or material is loaded.
-void n_AutoSetMaterials(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    bool ignore_user = vm.get_bool(f);
-    if (!vm.last_parm_given()) ignore_user = false;
+void n_AutoSetMaterials(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool ignore_user = vm.get_bool(f);
     vm.finish(f);
-    (void)r;
-    (void)ignore_user;
-    log_once(vm, "AliceGame.AliceGamePawn.AutoSetMaterialsForAllSkelComponents",
-             "skeletal meshes are decoded and materials resolved at load, but this script-side "
-             "auto-assign does not run; no material is assigned");
+    World& w = W(vm, f);
+    const Property* components = class_prop(self, "Components");
+    const auto* entries = components && self->props
+        ? reinterpret_cast<const ScriptArray*>(self->props + components->offset) : nullptr;
+    if (!entries || !entries->data) return;
+    Class* skel_component = w.linker().find_class("Engine.SkeletalMeshComponent");
+    for (int32_t i = 0; i < entries->num; ++i) {
+        Object* component = static_cast<Object* const*>(entries->data)[i];
+        if (!component || !component->props || !component->is_a(skel_component)) continue;
+        const Property* live = class_prop(component, "Materials");
+        const Property* original = class_prop(component, "OriginalMaterials");
+        if (!live || !original) continue;
+        uint8_t* snapshot = component->props + original->offset;
+        prop_destroy(original, snapshot);
+        uint8_t* overrides = component->props + live->offset;
+        if (reinterpret_cast<ScriptArray*>(overrides)->num > 0 && !ignore_user) {
+            prop_copy(original, snapshot, overrides);
+        } else if (Object* mesh = w.get_object(component, "SkeletalMesh"); mesh && mesh->props) {
+            const Property* authored = class_prop(mesh, "Materials");
+            if (!authored) continue;
+            const uint8_t* defaults = mesh->props + authored->offset;
+            // MeshComponent.SetMaterial's current host effect is the slot write.
+            prop_copy(live, overrides, defaults);
+            prop_copy(original, snapshot, overrides);
+        }
+    }
 }
 
-// Camera preset getters: zero the out struct and report false; preset state
-// exists only in the live-pad build (live_camera.cpp).
+void n_GetAliceKeys(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    // The cooked wrapper passes type before group.
+    const int type = vm.get_byte(f);
+    const int group = vm.get_byte(f);
+    vm.finish(f);
+    const Property* keys = class_prop(self, "AliceKeys");
+    const int index = 33 * type + group;
+    if (!keys || !self->props || index >= keys->array_dim)
+        vm.fail(&f, "AliceGameEngine.GetAliceKeys: binding index outside the cooked table");
+    if (r) std::memcpy(r, self->props + keys->offset + index * keys->elem_size, sizeof(Name));
+}
+
+void n_GetAliceKeyIndex(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    const int32_t index = vm.get_int(f);
+    uint8_t type_scratch = 0, group_scratch = 0;
+    uint8_t* type = vm.get_ref(f, &type_scratch);
+    uint8_t* group = vm.get_ref(f, &group_scratch);
+    vm.finish(f);
+    if (index < 66) {
+        *group = static_cast<uint8_t>(index % 33);
+        *type = static_cast<uint8_t>(index / 33);
+    }
+    if (r) put_bool(r, index < 66);
+}
+
+#ifdef AMR_HOST_NAVIGATION
+const Package* dress_package(Linker& linker, const std::string& name) {
+    for (const auto& pkg : linker.packages()) if (pkg->name() == name) return pkg.get();
+    return nullptr;
+}
+
+bool dress_file_available(Linker& linker, const std::string& name) {
+    for (const auto& pkg : linker.packages()) {
+        const std::string& source = pkg->source_path();
+        const size_t slash = source.find_last_of("/\\");
+        if (slash == std::string::npos) continue;
+        if (auto* file = std::fopen((source.substr(0, slash + 1) + name + ".upk").c_str(), "rb")) {
+            std::fclose(file);
+            return true;
+        }
+        // Play assets live in the same directory as the startup packages.
+        break;
+    }
+    return false;
+}
+
+bool apply_wonderland_dress(World& w, Object* self, uint8_t dress, const char* outfit,
+                            const Package* package, Object* controller, Object* movie) {
+    const Property* base = w.prop_of(self, "DefaultDress");
+    const Struct* type = base ? prop_struct_type(base) : nullptr;
+    if (!type || !self->props) return false;
+    std::vector<uint8_t> record(size_t(type->props_size), 0);
+    if (!outfit) {
+        std::memcpy(record.data(), self->props + base->offset, record.size());
+    } else {
+        if (!package) return false;
+        const std::string stem = std::string("SK_Alice_") + outfit;
+        const char* fields[] = {"SkelMesh", "Bow", "Ribbon", "Skirt", "Ear"};
+        const std::string asset_names[] = {stem, stem + "_Bow", stem + "_Ribbon", stem + "_Skirt", stem + "_Ear"};
+        Class* mesh = w.linker().find_class("Engine.SkeletalMesh");
+        for (size_t i = 0; i < package->exports().size(); ++i) {
+            const auto& exp = package->exports()[i];
+            Object* asset = w.linker().resolve(package, int32_t(i + 1));
+            if (!asset || !asset->is_a(mesh)) continue;
+            const std::string name = names().str(exp.name);
+            for (size_t part = 0; part < std::size(fields); ++part)
+                if (name == asset_names[part])
+                    if (Property* p = type->find_prop(names().make(fields[part])))
+                        std::memcpy(record.data() + p->offset, &asset, sizeof asset);
+        }
+        Object* body = nullptr;
+        if (Property* p = type->find_prop(names().make("SkelMesh")))
+            std::memcpy(&body, record.data() + p->offset, sizeof body);
+        if (!body) return false;
+    }
+    if (!w.event_parms(self, "SetWonderlandDress", [&](Function* fn, uint8_t* parms) {
+        if (Property* p = fn->find_prop(names().make("NewDress")))
+            std::memcpy(parms + p->offset, record.data(), record.size());
+    })) return false;
+    w.set_byte(self, "CurWonderlandDress", dress);
+    w.set_byte(self, "PendingWonderlandDress", 12);
+    w.set_byte(self, "AliceDressLoadStep", 0);
+    w.set_object(self, "pAliceDressLoadingGFXMovieCallBack", nullptr);
+    if (movie) w.event(controller, "SetCurAliceDressFinished", fill_first_object_parm, &movie);
+    return true;
+}
+
+void n_LoadWonderlandDressPackage(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const uint8_t dress = vm.get_byte(f);
+    const bool blocking = vm.get_bool(f);
+    Object* movie = vm.get_object(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (r) put_int(r, -1);
+    if (w.get_byte(self, "AliceDressLoadStep") != 0) return;
+    w.set_byte(self, "PendingWonderlandDress", dress);
+    static constexpr const char* outfits[] = {nullptr, "Hatter", "Water", "Oriental", "Queen",
+        "Doll", "Caterpillar", "Cheshire", "Chess", "QFlesh", "WRabbit", "MadHatter"};
+    const char* outfit = dress < std::size(outfits) ? outfits[dress] : nullptr;
+    const std::string name = outfit ? std::string("CH_Alice_") + outfit + "_SF" : std::string{};
+    const Package* pkg = outfit ? dress_package(w.linker(), name) : nullptr;
+    Object* controller = w.get_object(self, "Controller");
+    if (outfit && !pkg) {
+        if (!dress_file_available(w.linker(), name)) return;
+        Streaming* streaming = streaming_instance();
+        if (!streaming) vm.fail(&f, "AlicePawn.LoadWonderlandDressPackage: no host package streamer");
+        if (!blocking) {
+            if (!streaming->queue_asset_package(name, [&w, self, dress, outfit, name, controller](bool loaded) {
+                const auto& actors = w.actors();
+                if (std::find(actors.begin(), actors.end(), self) == actors.end() || !w.is_live(self)) return;
+                Object* callback = w.get_object(self, "pAliceDressLoadingGFXMovieCallBack");
+                if (loaded && apply_wonderland_dress(w, self, dress, outfit, dress_package(w.linker(), name),
+                                                     controller, callback)) return;
+                w.set_byte(self, "AliceDressLoadStep", 0);
+                w.set_object(self, "pAliceDressLoadingGFXMovieCallBack", nullptr);
+            })) return;
+            w.set_byte(self, "AliceDressLoadStep", 1);
+            w.set_object(self, "pAliceDressLoadingGFXMovieCallBack", movie);
+            if (r) put_int(r, 0);
+            return;
+        }
+        if (!streaming->load_asset_package(name)) return;
+        pkg = dress_package(w.linker(), name);
+    }
+    if (apply_wonderland_dress(w, self, dress, outfit, pkg, controller, movie) && r) put_int(r, 1);
+}
+#endif
+
+// Camera preset getters: zero the out struct and report false; there is no
+// camera preset state without cameras.
 void zero_out_struct(Vm& vm, Frame& f) {
     uint8_t temp[256] = {0};
     Property* out_prop = nullptr;
@@ -2511,12 +2968,16 @@ void colliding_actors_iterator(Vm& vm, Frame& f, Object* self, bool visible_only
     const bool have_loc = vm.last_parm_given();
     bool flag = vm.get_bool(f);
     if (!vm.last_parm_given()) flag = false;
+    if (visible_only) {
+        Vec3 extent{};
+        vm.get_struct(f, &extent, sizeof extent);
+        (void)vm.get_bool(f);  // bTraceActors
+    }
     Object* interface_obj = vm.get_object(f);
     uint8_t hit_temp[256] = {0};
     Property* hit_prop = nullptr;
     vm.get_ref(f, hit_temp, &hit_prop);
     vm.finish(f);
-    (void)visible_only;
     if (interface_obj)
         log_once(vm, "Engine.Actor.CollidingActors",
                  "InterfaceClass filtering is not implemented; only BaseClass is checked");
@@ -2524,7 +2985,7 @@ void colliding_actors_iterator(Vm& vm, Frame& f, Object* self, bool visible_only
     const Vec3 center = have_loc ? loc : (self ? w.get_vec(self, "Location") : Vec3{});
     const std::vector<Object*> list =
         w.actors().empty() ? std::vector<Object*>{}
-                           : overlapping_actors(w, self, base, radius, &center, false);
+                           : overlapping_actors(w, self, base, radius, &center, visible_only && flag);
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
         if (next >= list.size()) return false;
@@ -2649,15 +3110,25 @@ void n_IsPlayingBinkFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, false);
 }
 
-// UEngine::GetAudioDevice (SUB_825A8F00): the audio device singleton. There is
-// no audio output here; returning None is what the engine does when no device
-// could be created, and the callers guard it.
+// UEngine::GetAudioDevice (SUB_825A8F00): GEngine->GetAudioDevice(), which is
+// null when there is no audio device. The host audio runtime
+// (src/core/audio_runtime) is the device's provider, so while it exists the
+// engine has a live device: one Engine.AudioDevice object, created on first
+// use and owned by the VM that registered the audio runtime.
 void n_GetAudioDevice(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
-    log_once(vm, "Engine.Engine.GetAudioDevice",
-             "there is no UAudioDevice object (sound plays through the runtime's own mixer, "
-             "natives_audio.cpp); returning None");
-    if (r) put_object(r, nullptr);
+    Object* dev = nullptr;
+    if (AudioRuntime* a = audio_instance(vm)) {
+        dev = a->device_object();
+        if (!dev) {
+            Class* cls = vm.linker().find_class("Engine.AudioDevice");
+            if (cls && !cls->intrinsic) {
+                dev = vm.new_object(cls, nullptr, names().make("AudioDevice"));
+                if (dev) a->set_device_object(dev);
+            }
+        }
+    }
+    if (r) put_object(r, dev);
 }
 
 // APawn::IsDoingASpecialMove / AGamePawn::IsDoingASpecialMove (SUB_82A8EA50):
@@ -2669,6 +3140,204 @@ void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const uint8_t move = self ? w.get_byte(self, "SpecialMove") : 0;
     if (r) put_bool(r, move != 0);
 }
+
+#ifdef AMR_HOST_NAVIGATION
+void n_DetectAABBHitGround(Vm& vm, Frame& f, Object* asset, uint8_t* result) {
+    Object* material_scratch = nullptr;
+    Vec3 position_scratch{};
+    auto* material_out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&material_scratch));
+    auto* location_out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&position_scratch));
+    Object* mesh = vm.get_object(f);
+    Vec3 ground{}, extent{};
+    vm.get_struct(f, &ground, sizeof ground);
+    vm.get_struct(f, &extent, sizeof extent);
+    const bool debug = vm.get_bool(f) && vm.last_parm_given();
+    vm.finish(f);
+    if (!mesh || !mesh->props) {
+        if (result) put_bool(result, false);
+        return;
+    }
+
+    World& world = W(vm, f);
+    const auto body = physics_asset_pose_bounds(world, mesh, asset);
+    const Vec3 low{ground.x - extent.x, ground.y - extent.y, ground.z - extent.z};
+    const Vec3 high{ground.x + extent.x, ground.y + extent.y, ground.z + extent.z};
+    if (debug) {
+        auto box = [](Vec3 min, Vec3 max) {
+            const auto point = [](Vec3 v) {
+                return std::to_string(v.x) + "," + std::to_string(v.y) + "," + std::to_string(v.z);
+            };
+            return "[" + point(min) + " -> " + point(max) + "]";
+        };
+        vm.log().push_back("DetectAABBHitGround ragdoll " + box(body.min, body.max) + " ground " + box(low, high));
+    }
+    const bool hit = body.min.x <= high.x && low.x <= body.max.x &&
+                     body.min.y <= high.y && low.y <= body.max.y &&
+                     body.min.z <= high.z && low.z <= body.max.z;
+    if (hit) {
+        const Vec3 location{(body.min.x + body.max.x) * .5f,
+                            (body.min.y + body.max.y) * .5f, high.z};
+        std::memcpy(location_out, &location, sizeof location);
+        if (Object* material = physics_asset_first_body_material(asset))
+            std::memcpy(material_out, &material, sizeof material);
+    }
+    if (result) put_bool(result, hit);
+}
+
+void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    auto* controller = w.get_object(self, "Controller");
+    Object* target = nullptr;
+    if (controller && controller->is_a(vm.linker().find_class("AliceGame.AlicePlayerController"))) {
+        const bool locked = w.get_bool(controller, "bTargetingModeActive");
+        target = w.get_object(controller, locked ? "TargetingActor" : "PreTargetingActor");
+        if (target && target->is_a(vm.linker().find_class("AliceGame.AliceGameKynapsePawn"))) {
+            Property* lane = w.prop_of(controller, locked ? "TargetNPCSocket" : "PreTargetNPCSocket");
+            Struct* type = lane ? prop_struct_type(lane) : nullptr;
+            if (Property* pawn = type ? type->find_prop(names().make("Pawn")) : nullptr) {
+                Object* alternate = nullptr;
+                std::memcpy(&alternate, controller->props + lane->offset + pawn->offset, sizeof alternate);
+                if (alternate) target = alternate;
+            }
+        }
+    }
+    if (r) put_object(r, target);
+}
+
+void n_IsShieldBlocking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, W(vm, f).get_bool(self, "bInShield"));
+}
+
+void n_ActivateShieldBlocking(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool active = vm.get_bool(f);
+    vm.finish(f);
+    W(vm, f).set_bool(self, "bInShield", active);
+}
+
+void n_EnableAirControl(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool enabled = vm.get_bool(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (!enabled) w.set_float(self, "OldAirControl", w.get_float(self, "AirControl"));
+    w.set_float(self, "AirControl", enabled ? w.get_float(self, "OldAirControl") : 0.f);
+}
+
+void n_EnableTranslateIK(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool enabled = vm.get_bool(f);
+    vm.finish(f);
+    W(vm, f).set_bool(self, "bUseTranslateIK", enabled);
+}
+
+void n_EnableAliceCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool enable = vm.get_bool(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* controller = w.get_object(self, "Controller");
+    const bool suppressed = controller && controller->is_a(w.linker().find_class("Engine.PlayerController")) &&
+                            w.get_bool(controller, "bCheatFlying");
+    const bool block = enable && !suppressed;
+    w.set_byte(self, "CollisionType", block ? 2 : 4);
+    w.set_byte(self, "ReplicatedCollisionType", block ? 2 : 4);
+    w.set_bool(self, "bNetDirty", true);
+    if (Object* component = obj_ref(w, self, "CollisionComponent")) {
+        // Both profiles participate in overlap queries. TouchAll does not block actors.
+        w.set_bool(self, "bCollideActors", true);
+        w.set_bool(self, "bBlockActors", block);
+        w.set_bool(self, "BlockRigidBody", block);
+        w.set_bool(component, "CollideActors", true);
+        w.set_bool(component, "BlockActors", block);
+        w.set_bool(component, "BlockRigidBody", block);
+        w.set_bool(component, "BlockZeroExtent", true);
+        w.set_bool(component, "BlockNonZeroExtent", true);
+    }
+    w.set_bool(self, "bCollideWorld", block);
+}
+
+void n_CanUnShrinking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* cylinder = obj_ref(w, self, "CylinderComponent");
+    Class* pawn_class = w.linker().find_class("Engine.Pawn");
+    Object* archetype = self->archetype;
+    if (!archetype || !archetype->is_a(pawn_class))
+        archetype = w.get_bool(w.world_info(), "bBegunPlay") ? self->cls->cdo : self;
+    if (!cylinder || !obj_ref(w, archetype, "CylinderComponent")) {
+        if (r) put_bool(r, true);
+        return;
+    }
+    float offset = 0.f;
+    w.event_parms(self, "GetUnshrinkBaseOffsetZ", {}, [&](Function* fn, const uint8_t* parms) {
+        if (fn->return_prop) std::memcpy(&offset, parms + fn->return_prop->offset, sizeof offset);
+    });
+    const float radius = w.get_float(self, "UnshrinkRadius");
+    const float height = w.get_float(self, "UnshrinkHeight");
+    Vec3 location = w.get_vec(self, "Location");
+    location.z += height - w.get_float(cylinder, "CollisionHeight") + offset;
+    const ActorShape candidate{ActorShape::Kind::Cylinder, location, {radius, radius, height}, cylinder};
+    Object* controller = w.get_object(self, "Controller");
+    Object* base = w.get_object(self, "Base");
+    auto test_hit = [&](Object* actor, Object* component) {
+        bool blocked = false;
+        if (actor && actor == base) {
+            Object* mesh_component = obj_ref(w, actor, "Mesh");
+            if (!mesh_component) mesh_component = component;
+            Object* mesh = w.get_object(mesh_component, "SkeletalMesh");
+            if (!mesh) mesh = w.get_object(mesh_component, "StaticMesh");
+            const std::string mesh_name = mesh ? names().str(mesh->name) : std::string{};
+            if (mesh_name.find("KeyHole") != std::string::npos) return false;
+            blocked = mesh_name.find("JellyfishPlatA") != std::string::npos;
+            if (!blocked && double(w.get_vec(self, "Floor").z) > 0.8) return false;
+        }
+        bool collides = false;
+        w.event_parms(controller, "shouldAliceCollide", [&](Function* fn, uint8_t* parms) {
+            if (Property* p = fn->find_prop(names().make("touchedActor")))
+                std::memcpy(parms + p->offset, &actor, sizeof actor);
+            if (Property* p = fn->find_prop(names().make("HitComponent")))
+                std::memcpy(parms + p->offset, &component, sizeof component);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop) collides = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+        });
+        Object* blocker = collides ? actor : nullptr;
+        w.event(controller, "setUnshrinkBlockActor", fill_first_object_parm, &blocker);
+        return blocked || collides;
+    };
+    bool blocked = false;
+    SweepHit hit;
+    if (auto* collision = movement_collision(); collision &&
+        collision->sweep_cylinder(candidate.location, candidate.location, radius, height, &hit))
+        blocked = test_hit(hit.actor, hit.component);
+    for (Object* other : w.actors()) {
+        if (blocked) break;
+        if (other == self || other == hit.actor || !w.is_live(other) || !w.get_bool(other, "bCollideActors")) continue;
+        const ActorShape shape = actor_shape(w, other);
+        if (shapes_overlap(candidate, shape)) blocked = test_hit(other, shape.component);
+    }
+    w.set_vec(self, "LastSafeVerifyUnShrinkPoint", blocked ? Vec3{} : candidate.location);
+    if (r) put_bool(r, !blocked || w.get_byte(self, "Physics") == 15);
+}
+
+void n_IsDoingRangeBlendSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    const uint8_t move = W(vm, f).get_byte(self, "SpecialMove");
+    if (r) put_bool(r, move >= 20 && move <= 28);
+}
+
+void n_IsDoingComboBlendSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    const uint8_t move = W(vm, f).get_byte(self, "SpecialMove");
+    if (r) put_bool(r, move > 12 && move < 17);
+}
+
+void n_IsDoingSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const uint8_t move = vm.get_byte(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (r) put_bool(r, w.get_byte(self, "SpecialMove") == move &&
+                         !w.get_bool(self, "bEndingSpecialMove"));
+}
+#endif
 
 // APawn::IsAliveAndWell (SUB_825746A8): the recompiled body reads the pawn's
 // Health float and returns whether it is above zero (the compat matrix marks it
@@ -2769,6 +3438,796 @@ void n_DoesAliceGameSupportSecondController(Vm& vm, Frame& f, Object*, uint8_t* 
              "one local player exists; no second controller is supported");
     if (r) put_bool(r, false);
 }
+// --- combat-path Engine natives (W1 closure batch) --------------------------
+// Standard UE3 Engine natives on Alice's combat path. Each keeps the
+// script-visible state the engine writes (properties, flags, return values
+// computable without the missing system) and logs once, per native, what this
+// runtime does not simulate (rigid-body physics, cloth, debug rendering,
+// camera-anim playback, UI, AI hearing).
+
+// AActor::AutonomousPhysics (SUB_82588C90): the rigid-body early-out, then the
+// replicated-acceleration rounding (0.1f * int(10 * a)), then performPhysics.
+// The host pawn tick (movement.cpp, World::tick) is what integrates the move
+// here, so the native keeps the rounding only.
+void n_AutonomousPhysics(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    float dt = vm.get_float(f);
+    vm.finish(f);
+    (void)r;
+    (void)dt;
+    World& w = W(vm, f);
+    if (!self || !w.is_live(self)) return;
+    if (w.get_byte(self, "Physics") == 10 && w.get_byte(self, "Role") == 3) return;  // PHYS_RigidBody, ROLE_Authority
+    Vec3 acc = w.get_vec(self, "Acceleration");
+    acc.x = 0.1f * float(int32_t(10.f * acc.x));
+    acc.y = 0.1f * float(int32_t(10.f * acc.y));
+    acc.z = 0.1f * float(int32_t(10.f * acc.z));
+    w.set_vec(self, "Acceleration", acc);
+    log_once(vm, "Engine.Actor.AutonomousPhysics",
+             "performPhysics is not run from the native; the host pawn tick integrates the rounded "
+             "Acceleration against the level collision");
+}
+
+// AActor::ComponentList (SUB_826A9138): a foreach over the actor's components
+// of BaseClass. Like AllOwnedComponents, only the components instantiated from
+// the level's Components array exist here.
+void n_ComponentList(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* base_obj = vm.get_object(f);
+    uint8_t temp[sizeof(Object*)] = {0};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    vm.finish(f);
+    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    Property* ap = self && self->cls ? self->cls->find_prop(names().make("Components")) : nullptr;
+    ScriptArray* arr = ap && ap->pk == PropKind::Array && self->props
+                           ? reinterpret_cast<ScriptArray*>(self->props + ap->offset)
+                           : nullptr;
+    Property* inner = arr ? prop_inner(ap) : nullptr;
+    int32_t next = 0;
+    vm.iterate(f, [&]() -> bool {
+        if (!arr || !inner || inner->elem_size <= 0) return false;
+        while (next < arr->num) {
+            Object* c = nullptr;
+            std::memcpy(&c, static_cast<uint8_t*>(arr->data) + size_t(next++) * size_t(inner->elem_size),
+                        sizeof c);
+            if (!c) continue;
+            if (base && !c->is_a(base)) continue;
+            if (out) std::memcpy(out, &c, sizeof c);
+            return true;
+        }
+        return false;
+    });
+    log_once(vm, "Engine.Actor.ComponentList",
+             "only components instantiated from the actor's Components array are visited; subobject "
+             "components do not exist");
+}
+
+// AActor::DrawDebugBox / DrawDebugCone / DrawDebugCylinder / DrawDebugLine: the
+// debug draw natives submit geometry to the debug line batcher. Nothing renders
+// here, so the geometry is dropped and nothing is drawn.
+void n_DrawDebugBox(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Vec3 center{}, extent{};
+    vm.get_struct(f, &center, sizeof center);
+    vm.get_struct(f, &extent, sizeof extent);
+    (void)vm.get_byte(f);
+    (void)vm.get_byte(f);
+    (void)vm.get_byte(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    log_once(vm, "Engine.Actor.DrawDebugBox",
+             "debug rendering draws nothing; the box is dropped");
+}
+void n_DrawDebugCone(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Vec3 origin{}, direction{};
+    vm.get_struct(f, &origin, sizeof origin);
+    vm.get_struct(f, &direction, sizeof direction);
+    (void)vm.get_float(f);
+    (void)vm.get_float(f);
+    (void)vm.get_float(f);
+    (void)vm.get_int(f);
+    uint8_t color[4] = {0};
+    vm.get_struct(f, color, sizeof color);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    log_once(vm, "Engine.Actor.DrawDebugCone",
+             "debug rendering draws nothing; the cone is dropped");
+}
+void n_DrawDebugCylinder(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Vec3 start{}, end{};
+    vm.get_struct(f, &start, sizeof start);
+    vm.get_struct(f, &end, sizeof end);
+    (void)vm.get_float(f);
+    (void)vm.get_int(f);
+    (void)vm.get_byte(f);
+    (void)vm.get_byte(f);
+    (void)vm.get_byte(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    log_once(vm, "Engine.Actor.DrawDebugCylinder",
+             "debug rendering draws nothing; the cylinder is dropped");
+}
+void n_DrawDebugLine(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Vec3 start{}, end{};
+    vm.get_struct(f, &start, sizeof start);
+    vm.get_struct(f, &end, sizeof end);
+    (void)vm.get_byte(f);
+    (void)vm.get_byte(f);
+    (void)vm.get_byte(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    log_once(vm, "Engine.Actor.DrawDebugLine",
+             "debug rendering draws nothing; the line is dropped");
+}
+
+// AActor::IsPlayerOwned (SUB_823D6CB0): GetTopOwner()->GetAController() and its
+// IsPlayerOwner() (AController::IsPlayerOwner returns bIsPlayer). Fully
+// computable here: the owner chain and controller class checks are script state.
+void n_IsPlayerOwned(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* top = self;
+    for (int guard = 0; top && guard < 64; ++guard) {
+        Object* owner = obj_ref(w, top, "Owner");
+        if (!owner) break;
+        top = owner;
+    }
+    Object* controller = nullptr;
+    if (top) {
+        Class* ctrl = vm.linker().find_class("Engine.Controller");
+        Class* pawn = vm.linker().find_class("Engine.Pawn");
+        if (ctrl && top->is_a(ctrl))
+            controller = top;
+        else if (pawn && top->is_a(pawn))
+            controller = obj_ref(w, top, "Controller");
+    }
+    bool owned = false;
+    if (controller && controller->props) {
+        if (Property* p = class_prop(controller, "bIsPlayer"))
+            owned = p->pk == PropKind::Bool && bool_get(p, controller->props + p->offset);
+    }
+    if (r) put_bool(r, owned);
+}
+
+// AActor::SetNetUpdateTime (SUB_8258BFC0): NetUpdateTime = NewUpdateTime.
+void n_SetNetUpdateTime(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    float t = vm.get_float(f);
+    vm.finish(f);
+    (void)r;
+    World& w = W(vm, f);
+    if (!self || !w.is_live(self)) return;
+    w.set_float(self, "NetUpdateTime", t);
+}
+
+// Removes `item` from a struct array (the SkeletalMeshComponent Attachments
+// list) by its Component field.
+// Find an attachment by its Component reference. With a search queue, also
+// collect nested skeletal meshes for the owner's attachment walk.
+bool remove_skeletal_attachment(Object* mesh, Object* component, std::vector<Object*>* pending) {
+    Property* ap = class_prop(mesh, "Attachments");
+    if (!ap || ap->pk != PropKind::Array || !mesh->props) return false;
+    Property* inner = prop_inner(ap);
+    if (!inner || inner->pk != PropKind::Struct || !inner->ref || inner->elem_size <= 0) return false;
+    Property* cp = static_cast<Struct*>(inner->ref)->find_prop(names().make("Component"));
+    if (!cp || (cp->pk != PropKind::Component && cp->pk != PropKind::Object)) return false;
+    auto* arr = reinterpret_cast<ScriptArray*>(mesh->props + ap->offset);
+    const int32_t size = inner->elem_size;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        auto* slot = static_cast<uint8_t*>(arr->data) + size_t(i) * size;
+        Object* child = nullptr;
+        std::memcpy(&child, slot + cp->offset, sizeof child);
+        if (child == component) {
+            // The cooked Attachment struct contains only fixed-size fields.
+            std::memmove(slot, slot + size, size_t(arr->num - i - 1) * size);
+            array_resize(*arr, arr->num - 1, size);
+            return true;
+        }
+        if (pending && child && class_prop(child, "Attachments")) pending->push_back(child);
+    }
+    return false;
+}
+
+Object* unlink_owner_skeletal_attachment(Object* owner, Object* component) {
+    std::vector<Object*> pending;
+    for (const char* field : {"AllComponents", "Components"}) {
+        const ScriptArray* components = object_array(owner, field);
+        if (!components) continue;
+        for (int32_t i = 0; i < components->num; ++i) {
+            Object* mesh = object_array_at(*components, i);
+            if (class_prop(mesh, "Attachments")) pending.push_back(mesh);
+        }
+    }
+    std::set<Object*> visited;
+    for (size_t i = 0; i < pending.size(); ++i) {
+        Object* mesh = pending[i];
+        if (visited.insert(mesh).second && remove_skeletal_attachment(mesh, component, &pending))
+            return mesh;
+    }
+    return nullptr;
+}
+
+// UE3 uses bAttached for scene attachment and verifies direct membership in
+// Owner.Components before detaching from the actor. AMR's skeletal natives
+// also have an attachment path that sets a parent pointer without bAttached.
+void detach_from_any(Vm& vm, World& w, Object* self) {
+    if (!self || !self->props) return;
+    Object* owner = obj_ref(w, self, "Owner");
+    Object* mesh = obj_ref(w, self, "AttachedToSkelComponent");
+    const bool attached = bool_on(self, "bAttached");
+    if (!mesh && !attached) return;
+    const bool cross_actor = mesh && owner != obj_ref(w, mesh, "Owner");
+    const bool direct = attached && !cross_actor &&
+                        (!owner || array_remove(owner, "Components", self));
+    if (mesh) {
+        remove_skeletal_attachment(mesh, self);
+#ifdef AMR_HOST_NAVIGATION
+        // Also drops the host socket record that drives the attached transform.
+        w.set_skeletal_attachment(self, nullptr);
+#else
+        Property* parent = class_prop(self, "AttachedToSkelComponent");
+        Object* none = nullptr;
+        std::memcpy(self->props + parent->offset, &none, sizeof none);
+#endif
+    } else if (!direct) {
+        mesh = unlink_owner_skeletal_attachment(owner, self);
+    }
+    if (!direct && !mesh) return;
+    if (direct || (owner && owner == obj_ref(w, mesh, "Owner"))) {
+        array_remove(owner, "AllComponents", self);
+        w.set_object(self, "Owner", nullptr);
+    }
+    set_bool_on(self, "bAttached", false);
+    log_once(vm, "Engine.ActorComponent.DetachFromAny",
+             "attachment state is cleared; scene and physics notifications are omitted");
+}
+
+void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    detach_from_any(vm, W(vm, f), self);
+}
+
+// UObject::IsTemplate: this object or one of its outers is a class default
+// object or an archetype.
+bool is_template_object(const Object* o) {
+    for (; o; o = o->outer)
+        if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) return true;
+    return false;
+}
+
+// UDecalComponent::ResetToDefaults: unless this is a template, clear
+// bHasBeenAttached, detach the component and copy back from the archetype
+// every property that is not native, DuplicateTransient or a component and
+// is declared by ActorComponent or one of its subclasses. Decals have no
+// render or receiver state here, so ReleaseResources and FreeStaticReceivers
+// have nothing to release.
+void n_DecalResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (!self || !self->props || !self->cls || is_template_object(self)) return;
+    World& w = W(vm, f);
+    set_bool_on(self, "bHasBeenAttached", false);
+    detach_from_any(vm, w, self);
+    const Object* archetype = self->archetype ? self->archetype : self->cls->cdo;
+    Class* component_class = vm.linker().find_class("Engine.ActorComponent");
+    if (!archetype || !archetype->props || !component_class) return;
+    constexpr uint64_t kDuplicateTransient = 0x0000000000200000ull;
+    for (Property* p : self->cls->all_props) {
+        if (p->prop_flags & (CPF_Native | kDuplicateTransient | CPF_Component)) continue;
+        const auto* owner = p->outer && p->outer->kind == ObjKind::Class ? static_cast<const Class*>(p->outer)
+                                                                         : nullptr;
+        bool under_component = false;
+        for (const Class* c = owner; c && !under_component; c = c->super_class())
+            under_component = c == component_class;
+        if (!under_component) continue;
+        prop_copy(p, self->props + p->offset, archetype->props + p->offset);
+    }
+    log_once(vm, "Engine.DecalComponent.ResetToDefaults",
+             "the decal is detached and its template properties are restored; there are no "
+             "decal render resources or receivers to release");
+}
+
+// Stock cameras preallocate eight instances in PostBeginPlay. Cameras that
+// skip that script path grow their pool on demand up to the same limit.
+constexpr int32_t kMaxActiveCameraAnims = 8;
+
+void finish_camera_anim(World& w, Object* inst) {
+    set_bool_on(inst, "bFinished", true);
+    for (const char* field : {"MoveTrack", "MoveInst", "SourceAnimNode"})
+        w.set_object(inst, field, nullptr);
+}
+
+void release_camera_anim(Object* camera, Object* inst) {
+    if (array_remove(camera, "ActiveAnims", inst))
+        array_add(camera, "FreeAnims", inst);
+}
+
+void recycle_finished_camera_anims(World& w, Object* camera, float dt) {
+    ScriptArray* active = object_array(camera, "ActiveAnims");
+    if (!active) return;
+    for (int32_t i = active->num; i-- > 0;) {
+        Object* inst = object_array_at(*active, i);
+        if (!inst) {
+            object_array_remove_at(*active, i);
+            continue;
+        }
+        if (dt > 0.f && !bool_on(inst, "bFinished")) {
+            Object* anim = w.get_object(inst, "CamAnim");
+            const float length = w.get_float(anim, "AnimLength");
+            const float rate = float_on(inst, "PlayRate", 1.f);
+            float time = float_on(inst, "CurTime", 0.f) + dt * rate;
+            const bool loop = bool_on(inst, "bLooping");
+            if (loop && length > 0.f && time > length) time -= length;
+            set_float_on(inst, "CurTime", time);
+            const float blend_out = float_on(inst, "BlendOutTime", 0.f);
+            if (bool_on(inst, "bBlendingOut")) {
+                const float elapsed = float_on(inst, "CurBlendOutTime", 0.f) + dt;
+                set_float_on(inst, "CurBlendOutTime", std::min(elapsed, blend_out));
+                if (elapsed >= blend_out) finish_camera_anim(w, inst);
+            }
+            if (!anim || (!loop && time > length)) finish_camera_anim(w, inst);
+            const float remaining = float_on(inst, "RemainingTime", 0.f);
+            if (remaining > 0.f && !bool_on(inst, "bFinished")) {
+                set_float_on(inst, "RemainingTime", remaining - dt);
+                if (remaining <= dt) {
+                    if (blend_out <= 0.f) finish_camera_anim(w, inst);
+                    else {
+                        set_bool_on(inst, "bBlendingOut", true);
+                        set_float_on(inst, "CurBlendOutTime", 0.f);
+                    }
+                }
+            }
+        }
+        if (bool_on(inst, "bFinished")) {
+            finish_camera_anim(w, inst);
+            release_camera_anim(camera, inst);
+        }
+    }
+}
+
+Object* find_active_anim_inst(World& w, Object* camera, Object* anim) {
+    const ScriptArray* active = object_array(camera, "ActiveAnims");
+    if (!active || !anim) return nullptr;
+    for (int32_t i = 0; i < active->num; ++i) {
+        Object* inst = object_array_at(*active, i);
+        if (w.get_object(inst, "CamAnim") == anim) return inst;
+    }
+    return nullptr;
+}
+
+Object* take_camera_anim(Vm& vm, Object* camera) {
+    ScriptArray* active = object_array(camera, "ActiveAnims");
+    ScriptArray* free = object_array(camera, "FreeAnims");
+    if (!active || !free || active->num >= kMaxActiveCameraAnims) return nullptr;
+    Object* inst = nullptr;
+    while (free->num > 0 && !inst) {
+        inst = object_array_at(*free, free->num - 1);
+        object_array_remove_at(*free, free->num - 1);
+    }
+    if (!inst) {
+        Class* cls = vm.linker().find_class("Engine.CameraAnimInst");
+        if (!cls || cls->intrinsic) return nullptr;
+        inst = vm.new_object(cls, camera, names().make("CameraAnimInst"));
+    }
+    if (Object* defaults = inst->cls->cdo) {
+        for (const char* field : {"TransientScaleModifier", "PlaySpace"}) {
+            Property* prop = class_prop(inst, field);
+            if (prop && defaults->props)
+                prop_copy(prop, inst->props + prop->offset, defaults->props + prop->offset);
+        }
+    }
+    finish_camera_anim(*vm.world, inst);
+    array_add(camera, "ActiveAnims", inst);
+    return inst;
+}
+
+// UCameraAnimInst::Play: fills the instance's play state. The random start
+// offset is drawn only when bRandomStartTime is set (appFrand is evaluated in
+// that branch alone), so ordinary plays leave the global RNG untouched.
+void camera_anim_inst_play(Vm& vm, Object* inst, Object* anim, bool gameplay_cam, float rate,
+                           float scale, float blend_in, float blend_out, bool loop,
+                           bool random_start, float duration) {
+    World& w = *vm.world;
+    set_bool_on(inst, "bGamePlayCamera", gameplay_cam);
+    // UCameraAnimInst::Play only fills the instance when the anim has a group.
+    if (!anim || !w.get_object(anim, "CameraInterpGroup")) return;
+    set_bool_on(inst, "bFinished", false);
+    set_bool_on(inst, "bBlendingIn", true);
+    set_bool_on(inst, "bBlendingOut", false);
+    set_float_on(inst, "CurBlendInTime", 0.f);
+    set_float_on(inst, "CurBlendOutTime", 0.f);
+    const float anim_length = w.get_float(anim, "AnimLength");
+    float cur_time = 0.f;
+    if (random_start) {
+        // The same deterministic draw FRand uses (the original uses the CRT rand).
+        const float draw = float(core_natives_random_draw() >> 8) / 16777216.f;
+        cur_time = draw * anim_length;
+    }
+    set_float_on(inst, "CurTime", cur_time);
+    w.set_object(inst, "CamAnim", anim);
+    set_float_on(inst, "PlayRate", rate);
+    set_float_on(inst, "BasePlayScale", scale);
+    set_float_on(inst, "BlendInTime", blend_in);
+    set_float_on(inst, "BlendOutTime", blend_out);
+    set_bool_on(inst, "bLooping", loop);
+    set_float_on(inst, "RemainingTime", duration > 0.f ? duration - blend_out : 0.f);
+}
+
+// UCameraAnimInst::Update: re-parameterizes a live instance (bSingleInstance),
+// preserving CurTime/bLooping/CamAnim and reversing an active blend-out.
+void camera_anim_inst_update(Object* inst, float rate, float scale, float blend_in,
+                             float blend_out, float duration) {
+    if (bool_on(inst, "bBlendingOut")) {
+        set_bool_on(inst, "bBlendingOut", false);
+        set_float_on(inst, "CurBlendOutTime", 0.f);
+        set_bool_on(inst, "bBlendingIn", true);
+        set_float_on(inst, "CurBlendInTime", blend_in);
+    }
+    set_float_on(inst, "PlayRate", rate);
+    set_float_on(inst, "BasePlayScale", scale);
+    set_float_on(inst, "BlendInTime", blend_in);
+    set_float_on(inst, "BlendOutTime", blend_out);
+    set_float_on(inst, "RemainingTime", duration > 0.f ? duration - blend_out : 0.f);
+    set_bool_on(inst, "bFinished", false);
+}
+
+void n_PlayCameraAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* anim = vm.get_object(f);
+    bool gameplay_cam = vm.get_bool(f);
+    if (!vm.last_parm_given()) gameplay_cam = false;
+    float rate = vm.get_float(f);
+    if (!vm.last_parm_given()) rate = 1.f;
+    float scale = vm.get_float(f);
+    if (!vm.last_parm_given()) scale = 1.f;
+    float blend_in = vm.get_float(f);
+    if (!vm.last_parm_given()) blend_in = 0.f;
+    float blend_out = vm.get_float(f);
+    if (!vm.last_parm_given()) blend_out = 0.f;
+    bool loop = vm.get_bool(f);
+    if (!vm.last_parm_given()) loop = false;
+    bool random_start = vm.get_bool(f);
+    if (!vm.last_parm_given()) random_start = false;
+    float duration = vm.get_float(f);
+    if (!vm.last_parm_given()) duration = 0.f;
+    bool single = vm.get_bool(f);
+    if (!vm.last_parm_given()) single = false;
+    vm.finish(f);
+    World& w = W(vm, f);
+    recycle_finished_camera_anims(w, self, 0.f);
+    Object* inst = nullptr;
+    if (single) inst = find_active_anim_inst(w, self, anim);
+    if (inst) {
+        // bSingleInstance with a live instance: Update, not Play.
+        camera_anim_inst_update(inst, rate, scale, blend_in, blend_out, duration);
+    } else {
+        inst = take_camera_anim(vm, self);
+        if (inst) {
+            camera_anim_inst_play(vm, inst, anim, gameplay_cam, rate, scale, blend_in, blend_out,
+                                  loop, random_start, duration);
+            if (bool_on(inst, "bFinished")) release_camera_anim(self, inst);
+        }
+    }
+    log_once(vm, "Engine.Camera.PlayCameraAnim",
+             "camera-anim playback is not simulated (no interp track drives the camera); the "
+             "CameraAnimInst is kept in the camera's ActiveAnims and its parameters and flags "
+             "are written");
+    if (r) put_object(r, inst);
+}
+
+void n_StopCameraAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* inst = vm.get_object(f);
+    bool immediate = vm.get_bool(f);
+    if (!vm.last_parm_given()) immediate = false;
+    vm.finish(f);
+    const ScriptArray* active = object_array(self, "ActiveAnims");
+    if (!inst || !active) return;
+    for (int32_t i = 0; i < active->num; ++i) {
+        if (object_array_at(*active, i) != inst) continue;
+        if (immediate || bool_on(inst, "bFinished") || float_on(inst, "BlendOutTime", 0.f) <= 0.f) {
+            finish_camera_anim(W(vm, f), inst);
+            release_camera_anim(self, inst);
+        } else {
+            set_bool_on(inst, "bBlendingOut", true);
+            set_float_on(inst, "CurBlendOutTime", 0.f);
+        }
+        break;
+    }
+}
+
+// UClothComponent::DeleteSimulator (SUB_82537518): tears down the cloth
+// simulation. There is no cloth simulator; nothing script-visible changes.
+void n_ClothDeleteSimulator(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.ClothComponent.DeleteSimulator",
+             "there is no cloth simulator; the previous cloth simulation is not torn down because "
+             "none exists");
+}
+
+// AEmitterCameraLensEffectBase::UpdateLocation (SUB_824FF038): flips the camera
+// rotation's X/Y axes, scales the distance for the FOV, and moves the lens
+// effect to CamLoc + X * DistAdjustedForFOV with the flipped rotation.
+void n_LensUpdateLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    uint8_t loc_tmp[16] = {0};
+    Property* loc_prop = nullptr;
+    uint8_t* cam_loc_ref = vm.get_ref(f, loc_tmp, &loc_prop);
+    uint8_t rot_tmp[16] = {0};
+    Property* rot_prop = nullptr;
+    uint8_t* cam_rot_ref = vm.get_ref(f, rot_tmp, &rot_prop);
+    float fov = vm.get_float(f);
+    Vec3 cam_loc{};
+    Rot3 cam_rot{};
+    if (cam_loc_ref) std::memcpy(&cam_loc, cam_loc_ref, sizeof cam_loc);
+    if (cam_rot_ref) std::memcpy(&cam_rot, cam_rot_ref, sizeof cam_rot);
+    vm.finish(f);
+    (void)r;
+    (void)loc_prop;
+    (void)rot_prop;
+    World& w = W(vm, f);
+    if (!self || !w.is_live(self)) return;
+    float ax[3], ay[3], az[3];
+    rot_axes(cam_rot.pitch, cam_rot.yaw, cam_rot.roll, ax, ay, az);
+    // FRotationMatrix M(CamRot); the particle faces +X, so flip X and Y.
+    const float fx[3] = {-ax[0], -ax[1], -ax[2]};
+    const float fy[3] = {-ay[0], -ay[1], -ay[2]};
+    const float fz[3] = {az[0], az[1], az[2]};
+    // FMatrix::Rotator() of the flipped matrix.
+    const float k = 32768.f / 3.14159265358979323846f;
+    const float fxz = detmath::sqrt(fx[0] * fx[0] + fx[1] * fx[1]);
+    const int32_t pitch = ue_round(detmath::atan2(fx[2], fxz) * k);
+    const int32_t yaw = ue_round(detmath::atan2(fx[1], fx[0]) * k);
+    float sx[3], sy[3], sz[3];
+    rot_axes(pitch, yaw, 0, sx, sy, sz);
+    const float dot_z = fz[0] * sy[0] + fz[1] * sy[1] + fz[2] * sy[2];
+    const float dot_y = fy[0] * sy[0] + fy[1] * sy[1] + fy[2] * sy[2];
+    const int32_t roll = ue_round(detmath::atan2(dot_z, dot_y) * k);
+    const float dist = w.get_float(self, "DistFromCamera") *
+                       (detmath::tan(float(w.get_float(self, "BaseFOV") * 0.5f * kPiOver180)) /
+                        detmath::tan(float(fov * 0.5f * kPiOver180)));
+    Vec3 loc{cam_loc.x + ax[0] * dist, cam_loc.y + ax[1] * dist, cam_loc.z + ax[2] * dist};
+    w.set_vec(self, "Location", loc);
+    w.set_rot(self, "Rotation", Rot3{pitch, yaw, roll});
+    log_once(vm, "Engine.EmitterCameraLensEffectBase.UpdateLocation",
+             "the lens effect is moved and rotated from the camera POV; its particle system and "
+             "component update are not simulated");
+}
+
+// UEngine::IsEditor (SUB_825853E0): GIsEditor. This is the game, so false.
+void n_IsEditor(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, false);
+}
+
+// APawn::GetPawnViewLocation (retail 0x82575308, a native event): Location
+// raised by BaseEyeHeight along world Z. The cooked AliceGame script declares
+// no override, so AlicePawn and the grunts use this body.
+void n_GetPawnViewLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Vec3 view = w.get_vec(self, "Location");
+    view.z += w.get_float(self, "BaseEyeHeight");
+    if (r) std::memcpy(r, &view, sizeof view);
+}
+
+// APawn::GetViewRotation (retail 0x825752A0, a native event): the
+// controller's Rotation; without a controller, a non-authority pawn that a
+// local PlayerController views uses its BlendedTargetViewRotation; otherwise
+// the pawn's own Rotation. The cooked AliceGame script declares no override.
+void n_GetViewRotation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    constexpr uint8_t kRoleAuthority = 3;
+    Rot3 view = w.get_rot(self, "Rotation");
+    if (Object* controller = w.get_object(self, "Controller")) {
+        view = w.get_rot(controller, "Rotation");
+    } else if (w.get_byte(self, "Role") < kRoleAuthority) {
+        LocalPlayer* player = w.local_player();
+        Object* pc = player ? player->controller() : nullptr;
+        if (pc && w.get_object(pc, "ViewTarget") == self)
+            view = w.get_rot(pc, "BlendedTargetViewRotation");
+    }
+    if (r) std::memcpy(r, &view, sizeof view);
+}
+
+// APawn::IsPlayerPawn (SUB_82575258): Controller && Controller->bIsPlayer.
+void n_IsPlayerPawn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* controller = self ? w.get_object(self, "Controller") : nullptr;
+    bool is_player = false;
+    if (controller && controller->props) {
+        if (Property* p = class_prop(controller, "bIsPlayer"))
+            is_player = p->pk == PropKind::Bool && bool_get(p, controller->props + p->offset);
+    }
+    if (r) put_bool(r, is_player);
+}
+
+// APawn::SetRootMotionInterpCurrentTime (SUB_82575708): stores the interpolation
+// sample time; the optional skel-pose root-motion extraction is not simulated.
+void n_SetRootMotionInterpCurrentTime(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    float in_time = vm.get_float(f);
+    (void)vm.get_float(f);  // DeltaTime
+    bool update_pose = vm.get_bool(f);
+    if (!vm.last_parm_given()) update_pose = false;
+    vm.finish(f);
+    (void)r;
+    World& w = W(vm, f);
+    if (!self || !w.is_live(self)) return;
+    w.set_float(self, "RootMotionInterpCurrentTime", in_time);
+    if (update_pose)
+        log_once(vm, "Engine.Pawn.SetRootMotionInterpCurrentTime",
+                 "the skel-pose root-motion extraction is not simulated; RootMotionInterpCurrentTime "
+                 "is written");
+}
+
+// UPhysicsAssetInstance natives (SUB_824F2EE0 family): they all walk the
+// instance's Bodies and set per-body PhysX state. This runtime has no
+// articulated bodies, so there is nothing to write; GetTotalMassBelowBone sums
+// zero body masses and returns 0, exactly what the engine returns when the
+// asset/mesh is absent or no body participates.
+void consume_bone_names(Vm& vm, Frame& f) {
+    ScriptArray tmp{};
+    (void)vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp));
+    // get_ref deep-copies a non-empty array into tmp; free that copy.
+    array_free(tmp);
+}
+
+void n_GetTotalMassBelowBone(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    (void)vm.get_name(f);
+    (void)vm.get_object(f);
+    (void)vm.get_object(f);
+    vm.finish(f);
+    log_once(vm, "Engine.PhysicsAssetInstance.GetTotalMassBelowBone",
+             "there are no articulated bodies, so the mass below the bone sums to 0");
+    if (r) put_float(r, 0.f);
+}
+
+void n_SetAllMotorsAngularDriveParams(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    (void)vm.get_float(f);
+    (void)vm.get_float(f);
+    (void)vm.get_float(f);
+    (void)vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.PhysicsAssetInstance.SetAllMotorsAngularDriveParams",
+             "there are no motors on any body; the drive parameters are dropped");
+}
+
+void n_SetAllMotorsAngularPositionDrive(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    (void)vm.get_bool(f);
+    (void)vm.get_bool(f);
+    (void)vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.PhysicsAssetInstance.SetAllMotorsAngularPositionDrive",
+             "there are no motors on any body; the swing/twist drive flags are dropped");
+}
+
+void n_SetNamedBodiesFixed(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    (void)vm.get_bool(f);
+    consume_bone_names(vm, f);
+    (void)vm.get_object(f);
+    (void)vm.get_bool(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.PhysicsAssetInstance.SetNamedBodiesFixed",
+             "there are no bodies to fix or unfix; the bone list is consumed and dropped");
+}
+
+void n_SetNamedRBBoneSprings(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    (void)vm.get_bool(f);
+    consume_bone_names(vm, f);
+    (void)vm.get_float(f);
+    (void)vm.get_float(f);
+    (void)vm.get_object(f);
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.PhysicsAssetInstance.SetNamedRBBoneSprings",
+             "there are no bodies to spring; the bone list and spring strengths are dropped");
+}
+
+// APlayerController::GetViewTarget (SUB_825770F0): the PlayerCamera branch
+// returns the camera's view target with its validity rules; otherwise the
+// controller's ViewTarget, falling back to the pawn (then the controller).
+Object* struct_target_field(World& w, Object* o, const char* prop_name) {
+    if (!o || !o->cls || !o->props) return nullptr;
+    Property* p = o->cls->find_prop(names().make(prop_name));
+    if (!p || p->pk != PropKind::Struct || !p->ref) return nullptr;
+    Property* t = static_cast<Struct*>(p->ref)->find_prop(names().make("Target"));
+    if (!t || (t->pk != PropKind::Object && t->pk != PropKind::Component)) return nullptr;
+    Object* v = nullptr;
+    std::memcpy(&v, o->props + p->offset + t->offset, sizeof v);
+    return v;
+}
+
+void set_struct_target_field(Object* o, const char* prop_name, Object* value) {
+    if (!o || !o->cls || !o->props) return;
+    Property* p = o->cls->find_prop(names().make(prop_name));
+    if (!p || p->pk != PropKind::Struct || !p->ref) return;
+    Property* t = static_cast<Struct*>(p->ref)->find_prop(names().make("Target"));
+    if (!t || (t->pk != PropKind::Object && t->pk != PropKind::Component)) return;
+    std::memcpy(o->props + p->offset + t->offset, &value, sizeof value);
+}
+
+void n_GetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* result = nullptr;
+    Object* cam = self ? obj_ref(w, self, "PlayerCamera") : nullptr;
+    if (cam) {
+        // ACamera::GetViewTarget: the pending target first, then ViewTarget,
+        // both validity-checked; the camera's owner pawn is the fallback.
+        Object* pending = struct_target_field(w, cam, "PendingViewTarget");
+        if (pending && w.is_live(pending)) result = pending;
+        if (!result) {
+            Object* vt = struct_target_field(w, cam, "ViewTarget");
+            if (vt && w.is_live(vt)) result = vt;
+        }
+        if (!result) {
+            Object* pawn = self ? obj_ref(w, self, "Pawn") : nullptr;
+            result = pawn && w.is_live(pawn) ? pawn : self;
+            set_struct_target_field(cam, "ViewTarget", result);
+        }
+        // CheckViewTarget keeps the controller's ViewTarget in sync.
+        if (self && self->props) {
+            if (Property* p = class_prop(self, "ViewTarget"))
+                if (p->pk == PropKind::Object)
+                    std::memcpy(self->props + p->offset, &result, sizeof result);
+        }
+        log_once(vm, "Engine.PlayerController.GetViewTarget",
+                 "the camera branch returns the camera's view target; PRI/RealViewTarget follow and "
+                 "view-target blend events are not simulated");
+    } else {
+        Object* vt = self ? obj_ref(w, self, "ViewTarget") : nullptr;
+        if (vt && w.is_live(vt)) {
+            result = vt;
+        } else {
+            Object* pawn = self ? obj_ref(w, self, "Pawn") : nullptr;
+            result = pawn && w.is_live(pawn) ? pawn : self;
+            if (self && self->props) {
+                if (Property* p = class_prop(self, "ViewTarget"))
+                    if (p->pk == PropKind::Object)
+                        std::memcpy(self->props + p->offset, &result, sizeof result);
+            }
+        }
+    }
+    if (r) put_object(r, result);
+}
+
+// UPrimitiveComponent::AddImpulse (SUB_827AB8B8): applies the impulse to the
+// named body's PhysX actor. No rigid bodies exist here.
+void n_PrimitiveAddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    Vec3 impulse{};
+    vm.get_struct(f, &impulse, sizeof impulse);
+    Vec3 position{};
+    vm.get_struct(f, &position, sizeof position);
+    (void)vm.get_name(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
+             "there is no rigid body; the impulse, position, bone and velocity-change flag are "
+             "dropped");
+}
+
+// UPrimitiveComponent::SetCullDistance (SUB_823FBDC8): writes
+// CachedMaxDrawDistance when it changes; the deferred reattach is render-only.
+void n_SetCullDistance(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    float d = vm.get_float(f);
+    vm.finish(f);
+    (void)r;
+    if (!self || !self->props) return;
+    if (Property* p = class_prop(self, "CachedMaxDrawDistance")) {
+        if (p->pk == PropKind::Float) {
+            float cur = 0.f;
+            std::memcpy(&cur, self->props + p->offset, 4);
+            if (cur != d) std::memcpy(self->props + p->offset, &d, 4);
+        }
+    }
+    log_once(vm, "Engine.PrimitiveComponent.SetCullDistance",
+             "CachedMaxDrawDistance is written; the deferred reattach and bounds update are not "
+             "simulated");
+}
+
 // --- W1 enemy reach --------------------------------------------------------
 // The standard Engine natives the enemy classes (AliceGameKynapsePawn family
 // and their weapons/controllers) call. Behaviours follow the UE3 reference
@@ -2860,55 +4319,6 @@ Vec3 based_position_world(World& w, Object* o, const char* name) {
     return out;
 }
 
-// USkeletalMeshComponent's Attachments array (Attachment structs with a
-// Component and a BoneName), the list AttachComponentToSocket appends to and
-// DetachComponent removes from.
-void attachments_add(Object* skel, Object* component, Name bone) {
-    Property* ap = class_prop(skel, "Attachments");
-    if (!ap || ap->pk != PropKind::Array || !skel || !skel->props) return;
-    auto* arr = reinterpret_cast<ScriptArray*>(skel->props + ap->offset);
-    Property* inner = prop_inner(ap);
-    if (!inner || !inner->ref || inner->elem_size <= 0) return;
-    Struct* s = static_cast<Struct*>(inner->ref);
-    Property* cp = s->find_prop(names().make("Component"));
-    Property* bp = s->find_prop(names().make("BoneName"));
-    if (!cp) return;
-    const int32_t es = inner->elem_size;
-    for (int32_t i = 0; i < arr->num; ++i) {
-        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
-        Object* cur = nullptr;
-        std::memcpy(&cur, e + cp->offset, sizeof cur);
-        if (cur == component) {
-            if (bp && bp->pk == PropKind::Name) std::memcpy(e + bp->offset, &bone, sizeof bone);
-            return;
-        }
-    }
-    array_resize(*arr, arr->num + 1, es);
-    uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * size_t(es);
-    std::memset(e, 0, size_t(es));
-    std::memcpy(e + cp->offset, &component, sizeof component);
-    if (bp && bp->pk == PropKind::Name) std::memcpy(e + bp->offset, &bone, sizeof bone);
-}
-void attachments_remove(Object* skel, Object* component) {
-    Property* ap = class_prop(skel, "Attachments");
-    if (!ap || ap->pk != PropKind::Array || !skel || !skel->props) return;
-    auto* arr = reinterpret_cast<ScriptArray*>(skel->props + ap->offset);
-    Property* inner = prop_inner(ap);
-    if (!inner || !inner->ref || inner->elem_size <= 0) return;
-    Struct* s = static_cast<Struct*>(inner->ref);
-    Property* cp = s->find_prop(names().make("Component"));
-    if (!cp) return;
-    const int32_t es = inner->elem_size;
-    for (int32_t i = 0; i < arr->num; ++i) {
-        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
-        Object* cur = nullptr;
-        std::memcpy(&cur, e + cp->offset, sizeof cur);
-        if (cur != component) continue;
-        std::memmove(e, e + es, size_t(arr->num - i - 1) * size_t(es));
-        array_resize(*arr, arr->num - 1, es);
-        return;
-    }
-}
 
 // UParticleSystemComponent::SetVectorParameter/SetColorParameter store into the
 // InstanceParameters array (FParticleSysParam: Name, ParamType, Scalar, Vector,
@@ -2952,11 +4362,6 @@ void psc_set_param(Object* self, Name pname, uint8_t param_type, const uint8_t* 
 // local = its Player is the local player.
 Object* pawn_controller(World& w, Object* self, Object* opt) {
     return opt ? opt : obj_ref(w, self, "Controller");
-}
-bool is_player_controller(Vm& vm, Object* c) {
-    if (!c) return false;
-    Class* pc = vm.linker().find_class("Engine.PlayerController");
-    return pc && c->is_a(pc);
 }
 void n_IsLocallyControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* opt = vm.get_object(f);
@@ -3041,15 +4446,6 @@ void n_IsBasedOn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, found);
 }
 
-// AActor::IsPlayerOwned: the top owner's controller is a player (Player set).
-void n_IsPlayerOwned(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    vm.finish(f);
-    World& w = W(vm, f);
-    Object* top = self;
-    while (Object* o = obj_ref(w, top, "Owner")) top = o;
-    Object* c = obj_ref(w, top, "Controller");
-    if (r) put_bool(r, c && obj_ref(w, c, "Player") != nullptr);
-}
 
 // AActor::PlayerCanSeeMe (native 532): single-player modes check the last
 // render time; otherwise each player controller's TestCanSeeMe (distance,
@@ -3394,46 +4790,7 @@ void n_SetPushesRigidBodies(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "no rigid bodies exist; bPushesRigidBodies is written and nothing is pushed");
 }
 
-// USkeletalMeshComponent::AttachComponentToSocket (SUB_827130A0): with a mesh
-// the socket's bone and transform are used, without one the socket name is the
-// bone name. Mesh assets (and their sockets) are not loaded here.
-void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Object* component = vm.get_object(f);
-    Name socket = vm.get_name(f);
-    vm.finish(f);
-    (void)r;
-    if (!component) return;  // the engine warns and skips a NULL component
-    if (component->props)
-        if (Property* p = class_prop(component, "AttachedToSkelComponent"))
-            if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
-    attachments_add(self, component, socket);  // component is non-null here
-    if (ParticleLife* life = W(vm, f).particle_life())
-        life->attached(component, W(vm, f).get_object(self, "Owner"), self, socket);
-    log_once(vm, "Engine.SkeletalMeshComponent.AttachComponentToSocket",
-             "skeletal mesh assets and their sockets are not loaded; the component is attached to the "
-             "socket name as the bone (AttachedToSkelComponent and the Attachments entry are written)");
-}
 
-// USkeletalMeshComponent::DetachComponent (SUB_82713010): remove the
-// Attachments entry, clear AttachedToSkelComponent and bAttached.
-void n_SkelDetachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Object* component = vm.get_object(f);
-    vm.finish(f);
-    (void)r;
-    if (!component) return;
-    if (ParticleLife* life = W(vm, f).particle_life()) life->detached(component);
-    attachments_remove(self, component);
-    if (component->props) {
-        Object* none = nullptr;
-        if (Property* p = class_prop(component, "AttachedToSkelComponent"))
-            if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &none, sizeof none);
-        if (Property* p = class_prop(component, "bAttached"))
-            if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, false);
-    }
-    log_once(vm, "Engine.SkeletalMeshComponent.DetachComponent",
-             "the component is removed from Attachments and loses AttachedToSkelComponent/bAttached; "
-             "there is no component scene or streaming notification");
-}
 
 // USkeletalMeshComponent::GetSocketByName: the mesh's socket object. Mesh
 // assets are not loaded, so None is returned (the engine's no-mesh case).
@@ -3457,21 +4814,6 @@ void n_FindBodyInstanceNamed(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_object(r, nullptr);
 }
 
-// USkeletalMeshComponent::SetPhysicsAsset: stores the PhysicsAsset property.
-void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Object* asset = vm.get_object(f);
-    bool force = vm.get_bool(f);
-    if (!vm.last_parm_given()) force = false;
-    vm.finish(f);
-    (void)r;
-    (void)force;
-    if (self && self->props)
-        if (Property* p = class_prop(self, "PhysicsAsset"))
-            if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &asset, sizeof asset);
-    log_once(vm, "Engine.SkeletalMeshComponent.SetPhysicsAsset",
-             "no physics asset instance (bodies, constraints) is created; only the PhysicsAsset "
-             "property is written");
-}
 
 // UPrimitiveComponent rigid-body natives. Without a physics body the engine's
 // calls do nothing (GetNxActor is null), so the parameters are read and the
@@ -3481,60 +4823,200 @@ void n_SetRBChannel(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t channel = vm.get_byte(f);
     vm.finish(f);
     (void)r;
-    if (self && self->props)
-        if (Property* p = class_prop(self, "RBChannel"))
-            if (p->pk == PropKind::Byte) self->props[p->offset] = channel;
+    if (!self || !self->props) return;
+    if (Property* p = class_prop(self, "RBChannel"))
+        if (p->pk == PropKind::Byte) self->props[p->offset] = channel;
     log_once(vm, "Engine.PrimitiveComponent.SetRBChannel",
-             "no physics body exists; RBChannel is written and no body channel is updated");
+             "RBChannel is written; UpdatePhysicsToRBChannels has no physics bodies to update");
 }
+
+// UPrimitiveComponent::SetRBCollidesWithChannel (SUB_827AD078): sets one bit of
+// the RBCollideWithChannels container. The container is a bitfield struct whose
+// fields follow ERBCollisionChannel order, so the channel byte indexes them.
 void n_SetRBCollidesWithChannel(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t channel = vm.get_byte(f);
     bool collides = vm.get_bool(f);
     vm.finish(f);
     (void)r;
-    // RBCollideWithChannels is the script mirror of the channel bitfield: the
-    // bool fields in declaration order are the channel bits.
+    if (!self || !self->props) return;
     Property* p = class_prop(self, "RBCollideWithChannels");
-    if (p && p->pk == PropKind::Struct && p->ref && self && self->props) {
-        Struct* s = static_cast<Struct*>(p->ref);
-        int32_t idx = 0;
-        for (Property* q : s->all_props) {
-            if (q->pk != PropKind::Bool) continue;
-            if (idx == channel) {
-                bool_set(q, self->props + p->offset + q->offset, collides);
-                break;
+    if (!p || p->pk != PropKind::Struct || !p->ref) return;
+    Struct* s = static_cast<Struct*>(p->ref);
+    if (channel >= s->all_props.size()) return;
+    Property* field = s->all_props[channel];
+    if (field->pk != PropKind::Bool) return;
+    bool_set(field, self->props + p->offset + field->offset, collides);
+    log_once(vm, "Engine.PrimitiveComponent.SetRBCollidesWithChannel",
+             "the channel bit is written; UpdatePhysicsToRBChannels has no physics bodies to update");
+}
+
+// UPrimitiveComponent::WakeRigidBody (SUB_827AA688): wakes the named body.
+void n_WakeRigidBody(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    (void)vm.get_name(f);
+    vm.finish(f);
+    (void)r;
+    log_once(vm, "Engine.PrimitiveComponent.WakeRigidBody",
+             "there is no rigid body; the wake (and the named bone) is dropped");
+}
+
+// The host has no PhysX actor for this primitive. UE3's sleep operation
+// has no effect when GetNxActor returns null.
+void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object*, uint8_t*) {
+    (void)vm.get_name(f);
+    vm.finish(f);
+    log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
+             "there is no rigid body to put to sleep");
+}
+
+// The host has no rigid bodies to receive the impulse. UE3 also forwards
+// the optional fracture event to overlapping fracture actors.
+void n_FireRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 origin{};
+    vm.get_struct(f, &origin, sizeof origin);
+    vm.finish(f);
+    auto& w = W(vm, f);
+    Object* owner = obj_ref(w, self, "Owner");
+    if (!owner || !w.get_bool(self, "bCauseFracture")) return;
+    auto* fractured = w.linker().find_class("Engine.FracturedStaticMeshActor");
+    if (!fractured) return;
+    const float radius = w.get_float(self, "ImpulseRadius");
+    const float strength = w.get_float(self, "ImpulseStrength");
+    if (!(radius > 0.f)) return;
+    for (auto* actor : overlapping_actors(w, owner, fractured, radius, &origin, false)) {
+        w.event_parms(actor, "BreakOffPartsInRadius", [&](Function* fn, uint8_t* parms) {
+            for (const Property* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm)) continue;
+                if (p->pk == PropKind::Struct && p->size() == sizeof origin)
+                    std::memcpy(parms + p->offset, &origin, sizeof origin);
+                if (p->pk == PropKind::Float)
+                    std::memcpy(parms + p->offset, p->name == names().make("Radius") ? &radius : &strength, sizeof radius);
+                if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, true);
             }
-            ++idx;
+        });
+    }
+}
+
+// URB_BodyInstance::EnableBoneSpring (SUB_824F4B18): stores the linear/angular
+// spring flags; the PhysX spring joint to the supplied target is not created.
+void n_EnableBoneSpring(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    bool linear = vm.get_bool(f);
+    bool angular = vm.get_bool(f);
+    uint8_t target[64] = {0};
+    Property* target_prop = nullptr;
+    (void)vm.get_ref(f, target, &target_prop);
+    vm.finish(f);
+    (void)r;
+    if (!self || !self->props) return;
+    set_bool_on(self, "bEnableBoneSpringLinear", linear);
+    set_bool_on(self, "bEnableBoneSpringAngular", angular);
+    log_once(vm, "Engine.RB_BodyInstance.EnableBoneSpring",
+             "the spring flags are written; the PhysX bone-spring joint to the target matrix is not "
+             "created");
+}
+
+
+// UUILabel::SetValue (SUB_8252C4E0): applies the text to the label's data-store
+// binding (DataSource.MarkupString). No UI renders or data store resolves.
+void n_UILabelSetValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    std::string text = vm.get_str(f);
+    vm.finish(f);
+    (void)r;
+    if (self && self->props) {
+        Property* p = class_prop(self, "DataSource");
+        if (p && p->pk == PropKind::Struct && p->ref) {
+            if (Property* m = static_cast<Struct*>(p->ref)->find_prop(names().make("MarkupString"))) {
+                if (m->pk == PropKind::Str)
+                    str_set(*reinterpret_cast<ScriptArray*>(self->props + p->offset + m->offset), text);
+            }
         }
     }
-    log_once(vm, "Engine.PrimitiveComponent.SetRBCollidesWithChannel",
-             "no physics body exists; the RBCollideWithChannels bit is written and no body is updated");
+    log_once(vm, "Engine.UILabel.SetValue",
+             "the text is stored in the label's data-store binding; no UI renders and no data store "
+             "resolves it");
 }
-void n_AddImpulse(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    Vec3 impulse{};
-    vm.get_struct(f, &impulse, sizeof impulse);
-    Vec3 pos{};
-    vm.get_struct(f, &pos, sizeof pos);
-    if (!vm.last_parm_given()) pos = Vec3{0, 0, 0};
-    Name bone = vm.get_name(f);
-    if (!vm.last_parm_given()) bone = Name{};
-    bool vel_change = vm.get_bool(f);
-    if (!vm.last_parm_given()) vel_change = false;
+
+// ATerrain::execGetLayerAlpha (SUB_824EFEB0): one alpha per terrain layer —
+// the layer's alpha map sampled at Loc (ATerrain::Alpha: the byte at the
+// clamped heightmap vertex divided by 255, 0 when the layer's AlphaMapIndex
+// is INDEX_NONE). The alpha maps are the cooked export's native tail
+// (ATerrain::Serialize writes them after Heights/InfoData), read on demand.
+int32_t nearest_terrain_vertex(float coordinate, int32_t vertex_count) {
+    // Clamp before converting so even invalid or extremely distant inputs
+    // stay in the integer domain. UE3 appRound rounds half up.
+    if (!(coordinate > 0.f)) return 0;
+    const int32_t last = vertex_count - 1;
+    return coordinate >= float(last) ? last : ue_round(coordinate);
+}
+
+void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Vec3 loc{};
+    vm.get_struct(f, &loc, sizeof loc);
+    ScriptArray tmp{};
+    Property* out_prop = nullptr;
+    uint8_t* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp), &out_prop);
     vm.finish(f);
     (void)r;
-    (void)impulse;
-    (void)pos;
-    (void)bone;
-    (void)vel_change;
-    log_once(vm, "Engine.PrimitiveComponent.AddImpulse",
-             "no rigid body exists (the engine's GetNxActor is null); the impulse is dropped");
+    World& w = W(vm, f);
+    // The Layers array and each layer's AlphaMapIndex.
+    Property* layers_prop = self && self->cls ? self->cls->find_prop(names().make("Layers")) : nullptr;
+    ScriptArray* layers = layers_prop && layers_prop->pk == PropKind::Array && self && self->props
+                              ? reinterpret_cast<ScriptArray*>(self->props + layers_prop->offset)
+                              : nullptr;
+    Property* layers_inner = layers_prop ? prop_inner(layers_prop) : nullptr;
+    Struct* layer_struct = layers_inner && layers_inner->ref ? static_cast<Struct*>(layers_inner->ref) : nullptr;
+    Property* ami = layer_struct ? layer_struct->find_prop(names().make("AlphaMapIndex")) : nullptr;
+    const bool have_ami = ami && ami->pk == PropKind::Int && ami->elem_size == 4 && layers_inner;
+    const int32_t layers_n = layers ? layers->num : 0;
+    const int32_t les = layers_inner ? layers_inner->elem_size : 0;
+    // The cooked alpha maps from this export's native tail.
+    TerrainAlphaMaps alpha;
+    const bool have_maps = self && read_terrain_alpha_maps(self, &alpha);
+    if (self && !have_maps)
+        log_once(vm, "Engine.Terrain.GetLayerAlpha",
+                 "this terrain export has no readable cooked alpha-map tail, so every layer "
+                 "reports alpha 0, as ATerrain::Alpha returns without an alpha map");
+    int32_t gx = 0, gy = 0;
+    if (have_maps) {
+        const Vec3 origin = w.get_vec(self, "Location");
+        const Vec3 pivot = w.get_vec(self, "PrePivot");
+        const Rot3 rotation = w.get_rot(self, "Rotation");
+        const Vec3 scale3d = w.get_vec(self, "DrawScale3D");
+        const float scale = w.get_float(self, "DrawScale");
+        const float sx = scale * scale3d.x;
+        const float sy = scale * scale3d.y;
+        const Vec3 delta{loc.x - origin.x, loc.y - origin.y, loc.z - origin.z};
+        float x[3], y[3], z[3];
+        rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
+        const float rotated_x = delta.x * x[0] + delta.y * x[1] + delta.z * x[2];
+        const float rotated_y = delta.x * y[0] + delta.y * y[1] + delta.z * y[2];
+        const float local_x = sx != 0.f ? rotated_x / sx + pivot.x : 0.f;
+        const float local_y = sy != 0.f ? rotated_y / sy + pivot.y : 0.f;
+        gx = nearest_terrain_vertex(local_x, alpha.num_vertices_x);
+        gy = nearest_terrain_vertex(local_y, alpha.num_vertices_y);
+    }
+    if (out && out_prop && out_prop->pk == PropKind::Array) {
+        Property* einner = prop_inner(out_prop);
+        if (einner && einner->pk == PropKind::Float && einner->elem_size == 4) {
+            auto* arr = reinterpret_cast<ScriptArray*>(out);
+            array_resize(*arr, layers_n, 4);
+            for (int32_t i = 0; i < layers_n; ++i) {
+                float value = 0.f;
+                if (have_ami && have_maps && layers && layers->data && ami) {
+                    int32_t idx = -1;
+                    std::memcpy(&idx, static_cast<uint8_t*>(layers->data) + size_t(i) * size_t(les) +
+                                         size_t(ami->offset), 4);
+                    if (idx >= 0 && idx < int32_t(alpha.maps.size()))
+                        value = float(alpha.maps[size_t(idx)][size_t(gy) * size_t(alpha.num_vertices_x) +
+                                                              size_t(gx)]) / 255.f;
+                }
+                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * 4, &value, 4);
+            }
+        }
+    }
+    // get_ref deep-copies a non-empty out array into tmp; free that copy.
+    array_free(tmp);
 }
-void n_InitRBPhys(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    vm.finish(f);
-    (void)r;
-    log_once(vm, "Engine.PrimitiveComponent.InitRBPhys",
-             "no rigid body physics is simulated; there is nothing to initialize");
-}
+
 void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object*, uint8_t* r) {
     Vec3 vel{};
     vm.get_struct(f, &vel, sizeof vel);
@@ -3547,26 +5029,7 @@ void n_SetRBLinearVelocity(Vm& vm, Frame& f, Object*, uint8_t* r) {
     log_once(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity",
              "no rigid body exists; the velocity is dropped");
 }
-void n_WakeRigidBody(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    Name bone = vm.get_name(f);
-    if (!vm.last_parm_given()) bone = Name{};
-    vm.finish(f);
-    (void)r;
-    (void)bone;
-    log_once(vm, "Engine.PrimitiveComponent.WakeRigidBody",
-             "no rigid body exists; there is nothing to wake");
-}
 
-// UPrimitiveComponent render-flag natives: plain properties; no renderer or
-// deferred reattach exists.
-void n_SetCullDistance(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    float dist = vm.get_float(f);
-    vm.finish(f);
-    (void)r;
-    set_float_on(self, "CullDistance", dist);
-    log_once(vm, "Engine.PrimitiveComponent.SetCullDistance",
-             "no renderer exists; CullDistance is written and no scene reattach happens");
-}
 void n_SetIgnoreOwnerHidden(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool v = vm.get_bool(f);
     vm.finish(f);
@@ -3656,49 +5119,6 @@ void n_GetMediumFont(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_object(r, nullptr);
 }
 
-// AActor::DrawDebugLine / DrawDebugCone: debug rendering, dropped.
-void n_DrawDebugLine(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    Vec3 a{}, b{};
-    vm.get_struct(f, &a, sizeof a);
-    vm.get_struct(f, &b, sizeof b);
-    uint8_t red = vm.get_byte(f), green = vm.get_byte(f), blue = vm.get_byte(f);
-    bool persistent = vm.get_bool(f);
-    if (!vm.last_parm_given()) persistent = false;
-    vm.finish(f);
-    (void)r;
-    (void)a;
-    (void)b;
-    (void)red;
-    (void)green;
-    (void)blue;
-    (void)persistent;
-    log_once(vm, "Engine.Actor.DrawDebugLine",
-             "no debug line renderer exists; the line is dropped");
-}
-void n_DrawDebugCone(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    Vec3 origin{}, dir{};
-    vm.get_struct(f, &origin, sizeof origin);
-    vm.get_struct(f, &dir, sizeof dir);
-    float length = vm.get_float(f);
-    float aw = vm.get_float(f);
-    float ah = vm.get_float(f);
-    int32_t sides = vm.get_int(f);
-    uint8_t color[4] = {0, 0, 0, 0};
-    vm.get_struct(f, color, 4);
-    bool persistent = vm.get_bool(f);
-    if (!vm.last_parm_given()) persistent = false;
-    vm.finish(f);
-    (void)r;
-    (void)origin;
-    (void)dir;
-    (void)length;
-    (void)aw;
-    (void)ah;
-    (void)sides;
-    (void)color;
-    (void)persistent;
-    log_once(vm, "Engine.Actor.DrawDebugCone", "no debug renderer exists; the cone is dropped");
-}
 
 // UParticleSystemComponent::SetVectorParameter / SetColorParameter.
 void n_SetVectorParameter(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -3824,6 +5244,73 @@ void n_TransformHitLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 }  // namespace
 
+void tick_camera_anims(World& world, Object* camera, float dt) {
+    recycle_finished_camera_anims(world, camera, dt);
+}
+
+void for_each_emitter_instance_slot(
+    Object* component, const std::function<void(int32_t, uint32_t, int32_t)>& kill) {
+    Property* p = component && component->props ? class_prop(component, "EmitterInstances") : nullptr;
+    if (!p || p->pk != PropKind::Array) return;
+    Property* inner = prop_inner(p);
+    const int32_t size = inner ? inner->elem_size : 0;
+    if (size != int32_t(sizeof(uint32_t))) return;
+    const auto* slots = reinterpret_cast<const ScriptArray*>(component->props + p->offset);
+    for (int32_t i = 0; i < slots->num; ++i) {
+        uint32_t instance = 0;
+        std::memcpy(&instance, static_cast<const uint8_t*>(slots->data) + size_t(i) * size,
+                    sizeof instance);
+        if (instance) kill(i, instance, 0);
+    }
+}
+
+ForceTranslucencyProxy force_translucency_proxy(bool enabled, float current, float target, float duration) {
+    ForceTranslucencyProxy proxy{0.f, current, target, true};
+    if (enabled) {
+        if (duration > 0.0001f) proxy.rate = (target - current) / duration;
+        else proxy.current = target;
+    } else if (current < 0.9999f && duration > 0.0001f) {
+        proxy.rate = (target - current) / duration;
+    } else {
+        proxy.current = 1.f;
+        proxy.fade = false;
+    }
+    return proxy;
+}
+
+bool primitive_enable_force_translucency(World& w, Object* component, bool enabled, float alpha, float duration,
+                                         int32_t sort_priority, bool camera) {
+    if (!component || !w.prop_of(component, "bForceTranslucency")) return false;
+    // Retail 0x823FC200 refuses a request equal to the current state or a
+    // component without an attached owner, keeping its parameters. The host
+    // does not maintain bAttached on spawned actors' components, so the owner
+    // test is Owner alone.
+    if (w.get_bool(component, "bForceTranslucency") == enabled || !w.get_object(component, "Owner")) return false;
+    const float target = enabled ? alpha : 1.f;
+    w.set_bool(component, "bForceTranslucency", enabled);
+    w.set_bool(component, "bCameraForceTranslucency", camera && enabled);
+    w.set_float(component, "ForceTranslucencyTargetAlpha", target);
+    w.set_float(component, "ForceTranslucencyBlendTime", duration);
+    if (enabled) set_int_on(component, "TranslucencySortPriority", sort_priority);
+    // The proxy recreation (0x823F90E8) derives the signed rate from the live
+    // alpha. The host has no scene proxy; it keeps the rate in
+    // ForceTranslucencyBlendSpeed, which no cooked script reads.
+    const auto proxy = force_translucency_proxy(enabled, w.get_float(component, "ForceTranslucencyAlpha"), target,
+                                                duration);
+    w.set_float(component, "ForceTranslucencyAlpha", proxy.current);
+    w.set_float(component, "ForceTranslucencyBlendSpeed", proxy.rate);
+    w.note_once("EnableForceTranslucency: host records component state without a translucency renderer");
+    return true;
+}
+
+bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
+    if (!actor || !w.is_live(actor)) return false;
+    if (get_byte(w, actor, "Physics", 0) == physics) return false;
+    set_byte(w, actor, "Physics", physics);
+    if (Object* volume = get_obj_ref(w, actor, "PhysicsVolume"))
+        w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &actor);
+    return true;
+}
 NativeFn alice_camera_project_native() { return n_AliceCameraProject; }
 
 void activate_particle_component(Object* component, Object* particle) {
@@ -3852,6 +5339,10 @@ void particle_legacy_set_template(Object* component, Object* system) {
 }
 
 void register_engine_actor_natives(Vm& vm, World& world) {
+#ifdef AMR_HOST_NAVIGATION
+    register_weapon_melee_natives(vm);
+#endif
+
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
     struct Entry {
         const char* path;
@@ -3862,6 +5353,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.SetLocation", n_SetLocation),
         NATIVE_CASE("Engine.Actor.SetLocationNoCheck", n_SetLocationNoCheck),
         NATIVE_CASE("Engine.Actor.SetRotation", n_SetRotation),
+        NATIVE_CASE("Engine.Actor.Move", n_Move),
         NATIVE_CASE("Engine.Actor.SetPhysics", n_SetPhysics),
         NATIVE_CASE("Engine.Actor.SetHidden", n_SetHidden),
         NATIVE_CASE("Engine.Actor.SetOwner", n_SetOwner),
@@ -3891,6 +5383,19 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.ClearPathStep", n_ClearPathStep),
         NATIVE_CASE("Engine.Pawn.SetDesiredRotation", n_SetDesiredRotation),
         NATIVE_CASE("Engine.Pawn.SetRemoteViewPitch", n_SetRemoteViewPitch),
+#ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("Engine.PhysicsAsset.DetectAABBHitGround", n_DetectAABBHitGround),
+        NATIVE_CASE("AliceGame.AlicePawn.GetCurrentAttackTargetActor", n_GetCurrentAttackTargetActor),
+        NATIVE_CASE("AliceGame.AlicePawn.IsShieldBlocking", n_IsShieldBlocking),
+        NATIVE_CASE("AliceGame.AlicePawn.ActivateShieldBlocking", n_ActivateShieldBlocking),
+        NATIVE_CASE("AliceGame.AlicePawn.EnableTranslateIK", n_EnableTranslateIK),
+        NATIVE_CASE("AliceGame.AliceGamePawn.EnableCollision", n_EnableAliceCollision),
+        NATIVE_CASE("AliceGame.AlicePawn.CanUnShrinking", n_CanUnShrinking),
+        NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingRangeBlendSpecialMove", n_IsDoingRangeBlendSpecialMove),
+        NATIVE_CASE("AliceGame.AlicePawn.EnableAirControl", n_EnableAirControl),
+        NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingComboBlendSpecialMove", n_IsDoingComboBlendSpecialMove),
+        NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingSpecialMove", n_IsDoingSpecialMove),
+#endif
         NATIVE_CASE("Engine.Pawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
         NATIVE_CASE("Engine.Actor.AllOwnedComponents", n_AllOwnedComponents),
@@ -3923,6 +5428,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PrimitiveComponent.SetScale3D", n_SetScale3D),
         NATIVE_CASE("Engine.Pawn.IsHumanControlled", n_IsHumanControlled),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.DetachComponent", n_DetachSkeletalComponent),
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
         NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),
         NATIVE_CASE("Engine.Actor.TraceComponent", n_TraceComponent),
@@ -3960,6 +5467,11 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePlayerController.StopBinkFile", n_StopBinkFile),
         NATIVE_CASE("AliceGame.AlicePlayerController.IsPlayingBinkFile", n_IsPlayingBinkFile),
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
+#ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("AliceGame.AlicePawn.LoadWonderlandDressPackage", n_LoadWonderlandDressPackage),
+#endif
+        NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
+        NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_EnableForceTranslucency),
@@ -3991,7 +5503,11 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.LocalPlayerControllers", n_LocalPlayerControllers),
         NATIVE_CASE("Engine.Actor.GetALocalPlayerController", n_GetALocalPlayerController),
         NATIVE_CASE("Engine.Actor.ConsoleCommand", n_ConsoleCommand),
+#ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("Engine.PlayerController.ConsoleCommand", n_PlayerConsoleCommand),
+#else
         NATIVE_CASE("Engine.PlayerController.ConsoleCommand", n_ConsoleCommand),
+#endif
         NATIVE_CASE("Engine.Actor.GetLanguage", n_GetLanguage),
         NATIVE_CASE("Engine.Actor.SetForcedInitialReplicatedProperty",
                     n_SetForcedInitialReplicatedProperty),
@@ -4009,8 +5525,10 @@ void register_engine_actor_natives(Vm& vm, World& world) {
                     n_SetNotifyRigidBodyCollision),
         NATIVE_CASE("Engine.ParticleSystemComponent.ActivateSystem", n_ParticleActivateSystem),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetActive", n_ParticleSetActive),
+        NATIVE_CASE("Engine.ParticleSystemComponent.KillParticlesForced", n_ParticleKillParticlesForced),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetTemplate", n_ParticleSetTemplate),
         NATIVE_CASE("Engine.Emitter.SetTemplate", n_EmitterSetTemplate),
+        NATIVE_CASE("AliceGame.GameBreakableActor.SetParticlesLighting", n_BreakableSetParticlesLighting),
         NATIVE_CASE("Engine.DecalManager.AreDynamicDecalsEnabled", n_AreDynamicDecalsEnabled),
         NATIVE_CASE("Engine.MaterialInstance.SetParent", n_MaterialInstanceSetParent),
         NATIVE_CASE("Engine.MaterialInstanceConstant.SetParent", n_MICSetParent),
@@ -4021,6 +5539,12 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ParticleSystemComponent.DeactivateSystem", n_ParticleDeactivateSystem),
         NATIVE_CASE("Engine.MeshComponent.GetMaterial", n_GetMaterial),
         NATIVE_CASE("Engine.StaticMeshComponent.SetStaticMesh", n_SetStaticMesh),
+#ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("Engine.SkeletalMeshComponent.SetPhysicsAsset", n_SetPhysicsAsset),
+        NATIVE_CASE("Engine.PrimitiveComponent.InitRBPhys", n_InitRBPhys),
+        NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_PrimitiveForceTranslucency),
+        NATIVE_CASE("AliceGame.AliceGamePawn.StopAllConfigAnim", n_StopAllConfigAnim),
+#endif
         NATIVE_CASE("Engine.MaterialInstanceConstant.SetScalarParameterValue",
                     n_MICSetScalarParameterValue),
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarParameterValue",
@@ -4028,6 +5552,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.MaterialInstance.SetScalarParameterValue",
                     n_MISetScalarParameterValue),
         NATIVE_CASE("Engine.DecalComponent.SetDecalMaterial", n_SetDecalMaterial),
+        NATIVE_CASE("Engine.DecalComponent.ResetToDefaults", n_DecalResetToDefaults),
         NATIVE_CASE("Engine.KActor.GetKActorPhysMaterial", n_GetKActorPhysMaterial),
         NATIVE_CASE("Engine.MaterialInterface.GetScalarParameterValue", n_GetScalarParameterValue),
         NATIVE_CASE("Engine.MaterialInterface.GetTextureParameterValue",
@@ -4041,13 +5566,50 @@ void register_engine_actor_natives(Vm& vm, World& world) {
                     n_MICSetVectorParameterValue),
         NATIVE_CASE("Engine.MaterialInstance.SetVectorParameterValue",
                     n_MISetVectorParameterValue),
+        NATIVE_CASE("Engine.Actor.AutonomousPhysics", n_AutonomousPhysics),
+        NATIVE_CASE("Engine.Actor.ComponentList", n_ComponentList),
+        NATIVE_CASE("Engine.Actor.DrawDebugBox", n_DrawDebugBox),
+        NATIVE_CASE("Engine.Actor.DrawDebugCone", n_DrawDebugCone),
+        NATIVE_CASE("Engine.Actor.DrawDebugCylinder", n_DrawDebugCylinder),
+        NATIVE_CASE("Engine.Actor.DrawDebugLine", n_DrawDebugLine),
+        NATIVE_CASE("Engine.Actor.IsPlayerOwned", n_IsPlayerOwned),
+        NATIVE_CASE("Engine.Actor.SetNetUpdateTime", n_SetNetUpdateTime),
+        NATIVE_CASE("Engine.ActorComponent.DetachFromAny", n_DetachFromAny),
+        NATIVE_CASE("Engine.Camera.PlayCameraAnim", n_PlayCameraAnim),
+        NATIVE_CASE("Engine.Camera.StopCameraAnim", n_StopCameraAnim),
+        NATIVE_CASE("Engine.ClothComponent.DeleteSimulator", n_ClothDeleteSimulator),
+        NATIVE_CASE("Engine.EmitterCameraLensEffectBase.UpdateLocation", n_LensUpdateLocation),
+        NATIVE_CASE("Engine.Engine.IsEditor", n_IsEditor),
+        NATIVE_CASE("Engine.Pawn.GetPawnViewLocation", n_GetPawnViewLocation),
+        NATIVE_CASE("Engine.Pawn.GetViewRotation", n_GetViewRotation),
+        NATIVE_CASE("Engine.Pawn.IsPlayerPawn", n_IsPlayerPawn),
+        NATIVE_CASE("Engine.Pawn.SetRootMotionInterpCurrentTime", n_SetRootMotionInterpCurrentTime),
+        NATIVE_CASE("Engine.PhysicsAssetInstance.GetTotalMassBelowBone", n_GetTotalMassBelowBone),
+        NATIVE_CASE("Engine.PhysicsAssetInstance.SetAllMotorsAngularDriveParams",
+                    n_SetAllMotorsAngularDriveParams),
+        NATIVE_CASE("Engine.PhysicsAssetInstance.SetAllMotorsAngularPositionDrive",
+                    n_SetAllMotorsAngularPositionDrive),
+        NATIVE_CASE("Engine.PhysicsAssetInstance.SetNamedBodiesFixed", n_SetNamedBodiesFixed),
+        NATIVE_CASE("Engine.PhysicsAssetInstance.SetNamedRBBoneSprings", n_SetNamedRBBoneSprings),
+        NATIVE_CASE("Engine.PlayerController.GetViewTarget", n_GetViewTarget),
+        NATIVE_CASE("Engine.PrimitiveComponent.AddImpulse", n_PrimitiveAddImpulse),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetCullDistance", n_SetCullDistance),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetRBChannel", n_SetRBChannel),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel",
+                    n_SetRBCollidesWithChannel),
+        NATIVE_CASE("Engine.PrimitiveComponent.WakeRigidBody", n_WakeRigidBody),
+        NATIVE_CASE("Engine.PrimitiveComponent.PutRigidBodyToSleep", n_PutRigidBodyToSleep),
+        NATIVE_CASE("Engine.RB_RadialImpulseComponent.FireImpulse", n_FireRadialImpulse),
+        NATIVE_CASE("Engine.RB_BodyInstance.EnableBoneSpring", n_EnableBoneSpring),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.FindBodyInstanceNamed", n_FindBodyInstanceNamed),
+        NATIVE_CASE("Engine.UILabel.SetValue", n_UILabelSetValue),
+        NATIVE_CASE("Engine.Terrain.GetLayerAlpha", n_GetLayerAlpha),
         NATIVE_CASE("Engine.Pawn.IsLocallyControlled", n_IsLocallyControlled),
         NATIVE_CASE("Engine.Pawn.GetBoundingCylinder", n_GetBoundingCylinder),
         NATIVE_CASE("Engine.Actor.GetBoundingCylinder", n_GetBoundingCylinder),
         NATIVE_CASE("Engine.Actor.SetHardAttach", n_SetHardAttach),
         NATIVE_CASE("Engine.Actor.GetGravityZ", n_GetGravityZ),
         NATIVE_CASE("Engine.Actor.IsBasedOn", n_IsBasedOn),
-        NATIVE_CASE("Engine.Actor.IsPlayerOwned", n_IsPlayerOwned),
         NATIVE_CASE("Engine.Actor.PlayerCanSeeMe", n_PlayerCanSeeMe),
         NATIVE_CASE("Engine.Actor.SetRelativeLocation", n_SetRelativeLocation),
         NATIVE_CASE("Engine.Actor.SetRelativeRotation", n_SetRelativeRotation),
@@ -4061,18 +5623,9 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Controller.InLatentExecution", n_InLatentExecution),
         NATIVE_CASE("Engine.Pawn.ReachedDestination", n_ReachedDestination),
         NATIVE_CASE("Engine.Pawn.SetPushesRigidBodies", n_SetPushesRigidBodies),
-        NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
-        NATIVE_CASE("Engine.SkeletalMeshComponent.DetachComponent", n_SkelDetachComponent),
         NATIVE_CASE("Engine.SkeletalMeshComponent.GetSocketByName", n_GetSocketByName),
-        NATIVE_CASE("Engine.SkeletalMeshComponent.FindBodyInstanceNamed", n_FindBodyInstanceNamed),
-        NATIVE_CASE("Engine.SkeletalMeshComponent.SetPhysicsAsset", n_SetPhysicsAsset),
-        NATIVE_CASE("Engine.PrimitiveComponent.SetRBChannel", n_SetRBChannel),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel", n_SetRBCollidesWithChannel),
-        NATIVE_CASE("Engine.PrimitiveComponent.AddImpulse", n_AddImpulse),
-        NATIVE_CASE("Engine.PrimitiveComponent.InitRBPhys", n_InitRBPhys),
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBLinearVelocity", n_SetRBLinearVelocity),
-        NATIVE_CASE("Engine.PrimitiveComponent.WakeRigidBody", n_WakeRigidBody),
-        NATIVE_CASE("Engine.PrimitiveComponent.SetCullDistance", n_SetCullDistance),
         NATIVE_CASE("Engine.PrimitiveComponent.SetIgnoreOwnerHidden", n_SetIgnoreOwnerHidden),
         NATIVE_CASE("Engine.PrimitiveComponent.SetDepthPriorityGroup", n_SetDepthPriorityGroup),
         NATIVE_CASE("Engine.FluidSurfaceComponent.ApplyForce", n_FluidApplyForce),
@@ -4081,8 +5634,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.MAT_SetMorphWeight", n_MAT_SetMorphWeight),
         NATIVE_CASE("Engine.PlayerController.ForceSingleNetUpdateFor", n_ForceSingleNetUpdateFor),
         NATIVE_CASE("Engine.Engine.GetMediumFont", n_GetMediumFont),
-        NATIVE_CASE("Engine.Actor.DrawDebugLine", n_DrawDebugLine),
-        NATIVE_CASE("Engine.Actor.DrawDebugCone", n_DrawDebugCone),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetVectorParameter", n_SetVectorParameter),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetColorParameter", n_SetColorParameter),
         NATIVE_CASE("Engine.Weapon.GetPhysicalFireStartLoc", n_GetPhysicalFireStartLoc),
@@ -4092,6 +5643,20 @@ void register_engine_actor_natives(Vm& vm, World& world) {
     for (const Entry& e : table)
         if (!vm.register_native(e.path, e.fn))
             vm.log().push_back(std::string("engine native not found: ") + e.path);
+
+    // Direct host calls use reflected parameters. These cooked wrappers have
+    // native-argument tokens without the end token that script callers supply.
+    static const Entry direct_breakable[] = {
+        NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_BreakableIsValidDamageType),
+        NATIVE_CASE("AliceGame.GameBreakableActor.GetTargetLocation", n_BreakableGetTargetLocation),
+        NATIVE_CASE("AliceGame.GameBreakableActor.RemoveDecals", n_BreakableRemoveDecals),
+    };
+    for (const Entry& e : direct_breakable) {
+        if (vm.register_native(e.path, e.fn))
+            static_cast<Function*>(vm.linker().find(e.path, "Function"))->script.clear();
+        else
+            vm.log().push_back(std::string("engine native not found: ") + e.path);
+    }
 }
 
 }  // namespace amr

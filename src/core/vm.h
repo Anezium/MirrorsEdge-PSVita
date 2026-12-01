@@ -78,7 +78,9 @@ struct StateFrame {
     int32_t code_offset = -1;     // position in node->script, -1 when no state code runs
     // Lifecycle probe overrides made by Enable/Disable, reset on state change.
     uint64_t enabled_lifecycle_probes = 0, disabled_lifecycle_probes = 0;
-    uint32_t epoch = 0;           // bumped by every state or label change
+    bool ending_state = false;    // suppresses reentrant EndState on this object
+    bool state_changed = false;   // set by a completed transition to a named state
+    uint32_t epoch = 0;           // bumped when the state code position is replaced
     // Latent action (Sleep, FinishAnim, MoveTo...): polled each tick with the
     // frame time, returns true when it has finished.
     std::function<bool(float)> latent;
@@ -328,6 +330,7 @@ private:
     uint32_t next_unload_listener_ = 1;
 };
 
+uint32_t core_natives_random_draw();
 void core_natives_seed(uint32_t seed);  // deterministic Rand/FRand for tests
 
 // Helpers for natives.

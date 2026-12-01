@@ -3,6 +3,7 @@
 
 #include <cstdint>
 #include <unordered_set>
+#include <functional>
 
 namespace amr {
 
@@ -16,6 +17,9 @@ struct KynapseBrain {
     bool compatible = true;
     int32_t state = 0;
     bool active = false;
+    // The current enemy pawn (retail brain +0x178). The Sphinx world service
+    // keeps it equal to its fight target; GetLookatPawn returns it.
+    Object* enemy = nullptr;
 };
 
 // The middleware entity a KynapseAIController caches (+0x3F0 on Xbox 360).
@@ -30,6 +34,18 @@ struct KynapseEntity {
 // Caches or clears the entity of a controller. The pointer returned by
 // kynapse_entity stays valid until the controller's entity is cleared.
 void kynapse_cache_entity(Object* controller, const KynapseEntity& entity);
+
+#ifdef AMR_HOST_NAVIGATION
+// The weapon PreAttackHit virtual (+0x41C), reached from ScriptPreAttackHit
+// and from the native body contact lane before it registers the contact and
+// applies damage (SPEC-W1-combat-retail-followups, question 9).
+void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t count, bool shield,
+                           int32_t shield_index);
+// Test hook: sees every PreAttackHit dispatch.
+using PreAttackHitObserver = std::function<void(Object* weapon, Object* pawn, int32_t count, bool shield,
+                                                int32_t shield_index)>;
+void set_pre_attack_hit_observer(PreAttackHitObserver observer);
+#endif
 void kynapse_clear_entity(Object* controller);
 void kynapse_remove_objects(const std::unordered_set<Object*>& removed);
 void kynapse_reset_entities();
@@ -41,12 +57,15 @@ KynapseEntity* kynapse_entity(Object* controller);
 // otherwise (the retail missing-association path).
 KynapseBrain* kynapse_controller_brain(World& world, Object* controller);
 
+#ifdef AMR_HOST_NAVIGATION
+bool kynapse_damage_notification_allowed(World& world, Object* pawn, int32_t brain_state);
+#endif
+
 // Registers Kynapse.KynapseAIController.GetBrainState, SetBrainState,
 // ActivateKynapseBrain and the latent commands (GoTo, Wander, Flee, Hide,
 // Shoot, Follow). The latent commands consume their arguments, log once that
-// they are not implemented and return false. Also registers
-// AliceGame.AliceGameKynapsePawn.CustomNPC, which has no spec and changes
-// nothing (logged once).
+// they are not implemented and return false. The host also registers
+// CustomNPC attachment setup and the Sphinx runtime callbacks.
 void register_kynapse_natives(Vm& vm, World& world);
 
 }  // namespace amr

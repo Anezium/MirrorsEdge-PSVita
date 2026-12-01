@@ -521,19 +521,20 @@ TEST(enemy_actor_query_natives) {
         CHECK(!result_bool(based, res));
     }
 
-    // IsPlayerOwned: top owner's controller has a Player.
+    // IsPlayerOwned: the top owner's controller has bIsPlayer
+    // (AController::IsPlayerOwner).
     Caller o1(r.lk);
     o1.end_parms();
     CHECK(call_native(vm, owned, actor, o1, res));
     CHECK(!result_bool(owned, res));
     set_object_prop(actor, "Owner", pawn);
     set_object_prop(pawn, "Controller", pc);
-    set_object_prop(pc, "Player", lp);
+    set_bool_prop(pc, "bIsPlayer", true);
     Caller o2(r.lk);
     o2.end_parms();
     CHECK(call_native(vm, owned, actor, o2, res));
     CHECK(result_bool(owned, res));
-    set_object_prop(pc, "Player", nullptr);
+    set_bool_prop(pc, "bIsPlayer", false);
     Caller o3(r.lk);
     o3.end_parms();
     CHECK(call_native(vm, owned, actor, o3, res));
@@ -643,12 +644,25 @@ TEST(enemy_skel_socket_attach_detach) {
     CHECK(arg.slot != nullptr);
     if (!arg.slot) return;
 
+    // Without a SkeletalMesh the engine logs and attaches nothing.
     arg.set(component);
+    Caller a0(r.lk);
+    arg.put(a0).name(names().make("Muzzle")).end_parms();
+    CHECK(call_native(vm, attach, skel, a0, nullptr, nullptr, arg.context()));
+    CHECK(object_prop(component, "AttachedToSkelComponent") == nullptr);
+    CHECK_EQ(array_length(skel, "Attachments"), 0);
+
+    // With a mesh that has no such socket, the socket name is used as the bone.
+    Object* mesh = instance(vm, r.lk, "Engine.SkeletalMesh");
+    CHECK(mesh != nullptr);
+    if (!mesh) return;
+    set_object_prop(skel, "SkeletalMesh", mesh);
     Caller a(r.lk);
     arg.put(a).name(names().make("Muzzle")).end_parms();
     CHECK(call_native(vm, attach, skel, a, nullptr, nullptr, arg.context()));
     CHECK(object_prop(component, "AttachedToSkelComponent") == skel);
     CHECK_EQ(array_length(skel, "Attachments"), 1);
+    set_object_prop(skel, "SkeletalMesh", nullptr);
 
     Caller d(r.lk);
     arg.put(d).end_parms();
@@ -678,6 +692,47 @@ TEST(enemy_skel_socket_attach_detach) {
         CHECK(call_native(vm, phys, skel, p, nullptr, nullptr, arg.context()));
         CHECK(object_prop(skel, "PhysicsAsset") == asset);
     }
+}
+
+// --- DecalComponent.ResetToDefaults ---------------------------------------------
+TEST(enemy_decal_reset_to_defaults) {
+    if (skip_if_no_data()) return;
+    EnemyWorld& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    Vm& vm = *r.vm;
+    Function* reset = linker_function(r.lk, "Engine.DecalComponent.ResetToDefaults");
+    CHECK(reset != nullptr);
+    if (!reset) return;
+    Object* decal = instance(vm, r.lk, "Engine.DecalComponent");
+    Object* owner = spawn_actor(r, "Engine.CameraActor");
+    CHECK(decal && owner && decal->cls->cdo);
+    if (!decal || !owner || !decal->cls->cdo) return;
+    const float width = float_prop(decal->cls->cdo, "Width", -1.f);
+    set_float_prop(decal, "Width", width + 7.f);
+    set_bool_prop(decal, "bHasBeenAttached", true);
+    push_component(owner, decal);
+    set_bool_prop(decal, "bAttached", true);
+    set_object_prop(decal, "Owner", owner);
+    const int32_t attached = array_length(owner, "Components");
+
+    // Detached from its owner, and the template value is back.
+    Caller c(r.lk);
+    c.end_parms();
+    CHECK(call_native(vm, reset, decal, c, nullptr));
+    CHECK(float_prop(decal, "Width", -1.f) == width);
+    CHECK(!bool_prop(decal, "bHasBeenAttached"));
+    CHECK(!bool_prop(decal, "bAttached"));
+    CHECK(object_prop(decal, "Owner") == nullptr);
+    CHECK_EQ(array_length(owner, "Components"), attached - 1);
+
+    // A template is left alone.
+    set_float_prop(decal->cls->cdo, "Width", width + 3.f);
+    Caller t(r.lk);
+    t.end_parms();
+    CHECK(call_native(vm, reset, decal->cls->cdo, t, nullptr));
+    CHECK(float_prop(decal->cls->cdo, "Width", -1.f) == width + 3.f);
+    set_float_prop(decal->cls->cdo, "Width", width);
 }
 
 // --- PrimitiveComponent flags and no-body rigid-body natives ------------------
@@ -734,7 +789,8 @@ TEST(enemy_primitive_flag_natives) {
     Caller c3(r.lk);
     c3.float_const(1234.f).end_parms();
     CHECK(call_native(vm, cull, comp, c3, nullptr));
-    CHECK(float_prop(comp, "CullDistance", 0.f) == 1234.f);
+    // UPrimitiveComponent::SetCullDistance writes CachedMaxDrawDistance.
+    CHECK(float_prop(comp, "CachedMaxDrawDistance", 0.f) == 1234.f);
 
     Caller c4(r.lk);
     c4.boolean(true).end_parms();
@@ -747,6 +803,8 @@ TEST(enemy_primitive_flag_natives) {
     CHECK_EQ(byte_prop(comp, "DepthPriorityGroup", 0), 2);
 
     // The no-body rigid-body natives read their parameters and log once.
+    // InitRBPhys on a component with no owner creates no body in the engine
+    // either, so it has nothing to report.
     Caller c6(r.lk);
     c6.vec(Vec3{1, 2, 3}).vec(Vec3{0, 0, 0}).name(names().make("None")).boolean(false).end_parms();
     CHECK(call_native(vm, impulse, comp, c6, nullptr));
@@ -760,7 +818,6 @@ TEST(enemy_primitive_flag_natives) {
     c9.name(names().make("Bip01")).end_parms();
     CHECK(call_native(vm, wake, comp, c9, nullptr));
     CHECK(log_has(vm, "Engine.PrimitiveComponent.AddImpulse"));
-    CHECK(log_has(vm, "Engine.PrimitiveComponent.InitRBPhys"));
     CHECK(log_has(vm, "Engine.PrimitiveComponent.SetRBLinearVelocity"));
     CHECK(log_has(vm, "Engine.PrimitiveComponent.WakeRigidBody"));
 }
@@ -1134,6 +1191,17 @@ TEST(enemy_weapon_fire_start_loc) {
     set_object_prop(pawn, "CollisionComponent", cyl);
     set_float_prop(cyl, "CollisionRadius", 10.f);
     r.world->set_vec(pawn, "Location", Vec3{0, 0, 0});
+    // With an instigator, Weapon.GetMuzzleLoc returns the pawn view location
+    // (Location + BaseEyeHeight) plus FireOffset rotated by the view rotation:
+    // BaseEyeHeight 0 and FireOffset (100,0,0) put the muzzle at (100,0,0).
+    set_float_prop(pawn, "BaseEyeHeight", 0.f);
+    set_vec_prop(weapon, "FireOffset", Vec3{100, 0, 0});
+    // Without AimDir there is no pull-in: the muzzle itself.
+    Caller c0(r.lk);
+    c0.empty().end_parms();
+    CHECK(call_native(vm, fn, weapon, c0, res));
+    v = result_vec(res);
+    CHECK(std::fabs(v.x - 100.f) < 0.01f && std::fabs(v.y) < 0.01f && std::fabs(v.z) < 0.01f);
     Caller c2(r.lk);
     c2.vec(Vec3{1, 0, 0}).end_parms();
     CHECK(call_native(vm, fn, weapon, c2, res));

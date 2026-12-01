@@ -11,6 +11,11 @@
 #include "natives_kynapse.h"
 #include "kismet.h"
 #include "particle_life.h"
+#include "natives_engine.h"
+#include "npc_notifies.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "weapon_contact.h"
+#endif
 #include "perf.h"
 #include "streaming.h"
 
@@ -110,6 +115,7 @@ bool class_is_a(const Class* cls, const Class* base) {
 World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     actor_class_ = lk.find_class("Engine.Actor");
     pawn_class_ = lk.find_class("Engine.Pawn");
+    camera_class_ = lk.find_class("Engine.Camera");
     vm.world = this;
     // The properties the every-actor paths read, resolved once: the class
     // layout never changes after linking. The kind check keeps the fast paths
@@ -482,7 +488,8 @@ World::~World() {
     // Process-wide tables keyed by this world's objects. A later world (amr_run
     // runs the scenario twice, the Linker can land at the same address) must
     // not find them. Records that name this world are dropped precisely.
-    audio_detach_world(*this);
+    release_world_audio(*this);
+    release_world_camera_presets(*this);
     animtree_release(*this, lk_);
     // The rest cannot tell which world an entry came from. Clear them when the
     // last world goes, after the Sphinx retire above has written its last
@@ -491,7 +498,6 @@ World::~World() {
         reset_pawn_movement();
         kynapse_reset_entities();
         gfx_clear_objects();
-        live_camera_reset();
         uninstall_level_collision();
     }
 }
@@ -532,7 +538,7 @@ bool World::ticks_actor(const Object* a) const {
 #ifdef AMR_HOST_NAVIGATION
 Object* World::new_subobject(Class* cls, Object* owner, Object* model) {
     if (!cls) return nullptr;
-    Object* object = vm_.new_object(cls, owner, {});
+    Object* object = vm_.new_object(cls, owner, model ? model->name : Name{});
     if (model) {
         for (Property* p : cls->all_props)
             prop_copy(p, object->props + p->offset, model->props + p->offset);
@@ -541,6 +547,63 @@ Object* World::new_subobject(Class* cls, Object* owner, Object* model) {
     set_object(object, "Outer", owner);
     set_object(object, "Owner", owner);
     return object;
+}
+
+void World::instance_template_children(Object* instance, Object* model, const Class* child_class) {
+    if (!instance || !model) return;
+    std::unordered_map<Object*, Object*> instances;
+    for (Object* base = model; base && instances.emplace(base, instance).second; base = base->archetype) {}
+    std::function<Object*(Object*)> remap = [&](Object* ref) -> Object* {
+        if (auto it = instances.find(ref); it != instances.end()) return it->second;
+        if (!ref || !ref->outer || !ref->cls || !ref->props || ref->kind != ObjKind::Object) return ref;
+        if (child_class && !ref->is_a(child_class)) return ref;
+        Object* outer = remap(ref->outer);
+        if (outer == ref->outer) return ref;
+        Object* child = new_subobject(ref->cls, outer, ref);
+        instances.emplace(ref, child);
+        struct_remap_objects(child->cls, child->props, remap);
+        set_object(child, "ObjectArchetype", ref);
+        return child;
+    };
+    struct_remap_objects(instance->cls, instance->props, remap);
+    set_object(instance, "ObjectArchetype", model);
+}
+
+std::unordered_set<Object*> World::level_unload_candidates(const std::unordered_set<Object*>& exports) const {
+    auto removed = vm_.unload_candidates(exports);
+    for (const auto& pair : spawned_controllers_)
+        if (removed.count(pair.first)) removed.insert(pair.second);
+    return vm_.unload_candidates(removed);
+}
+
+void World::associate_spawned_controller(Object* pawn, Object* controller) {
+    spawned_controllers_[pawn] = controller;
+}
+
+World::SkeletalAttachment World::skeletal_attachment(Object* component) const {
+    auto it = skeletal_attachments_.find(component);
+    return it != skeletal_attachments_.end() ? it->second : SkeletalAttachment{};
+}
+
+void World::set_skeletal_attachment(Object* component, Object* parent, Name socket) {
+    if (!component || !component->props) return;
+    Property* p = prop_of(component, "AttachedToSkelComponent");
+    if (!p || p->pk != PropKind::Component) return;
+    std::memcpy(component->props + p->offset, &parent, sizeof parent);
+    if (parent) skeletal_attachments_[component] = {parent, socket};
+    else skeletal_attachments_.erase(component);
+}
+
+void World::detach_skeletal_attachment(Object* parent, Object* component) {
+    Object* current = nullptr;
+    if (Property* p = prop_of(component, "AttachedToSkelComponent"); p && component->props)
+        std::memcpy(&current, component->props + p->offset, sizeof current);
+    if (current == parent) set_skeletal_attachment(component, nullptr);
+}
+
+World::MeleeActivation World::melee_activation(Object* weapon) const {
+    auto it = melee_activations_.find(weapon);
+    return it != melee_activations_.end() ? it->second : MeleeActivation{};
 }
 
 void World::sphinx_begin(Object* actor) {
@@ -743,6 +806,14 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     Object* a = vm_.new_object(cls, world_info_ ? world_info_->outer : nullptr, Name{});
     if (a->name.none())
         a->name = names().make(names().str(cls->name) + "_" + std::to_string(spawn_count_++));
+    if (tmpl && tmpl->props) {
+        struct_copy(cls, a->props, tmpl->props);
+        a->archetype = tmpl;
+    }
+#ifdef AMR_HOST_NAVIGATION
+    if (Class* component = lk_.find_class("Engine.ActorComponent"))
+        instance_template_children(a, a->archetype, component);
+#endif
     // Core.Object.Outer is a separate script property; Vm::new_object sets the
     // C++ outer used for paths only. The cooked script reads `Outer` (e.g.
     // PlayerInput.Outer.HandleWalking), so keep the two in step here.
@@ -752,10 +823,6 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
                 Object* outer = a->outer;
                 std::memcpy(a->props + op->offset, &outer, sizeof outer);
             }
-    }
-    if (tmpl && tmpl->props) {
-        for (Property* p : cls->all_props) prop_copy(p, a->props + p->offset, tmpl->props + p->offset);
-        a->archetype = tmpl;
     }
     if (get_name(a, "Tag").none()) set_name(a, "Tag", tag.none() ? cls->name : tag);
     if (!tag.none()) set_name(a, "Tag", tag);
@@ -795,6 +862,41 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
         event(a, "SetInitialState");
     }
     return a;
+}
+
+void World::detach_component(Object* actor, Object* component) {
+    if (!component || !component->props) return;
+    Property* p = prop_of(actor, "Components");
+    if (p && p->pk == PropKind::Array && actor->props) {
+        auto& list = *reinterpret_cast<ScriptArray*>(actor->props + p->offset);
+        auto** begin = static_cast<Object**>(list.data);
+        if (list.num > 0)
+            array_resize(list, int32_t(std::remove(begin, begin + list.num, component) - begin), sizeof(Object*));
+    }
+    set_object(component, "Owner", nullptr);
+    set_bool(component, "bAttached", false);
+#ifdef AMR_HOST_NAVIGATION
+    for (auto it = skeletal_attachments_.begin(); it != skeletal_attachments_.end();) {
+        const auto current = it++;
+        if (current->second.parent == component)
+            set_skeletal_attachment(current->first, nullptr);
+    }
+    set_skeletal_attachment(component, nullptr);
+#endif
+}
+
+void World::detach_actor_components(Object* actor) {
+    Property* p = prop_of(actor, "Components");
+    if (!p || p->pk != PropKind::Array) return;
+    auto& list = *reinterpret_cast<ScriptArray*>(actor->props + p->offset);
+    while (list.num > 0) {
+        Object* component = static_cast<Object**>(list.data)[--list.num];
+#ifdef AMR_HOST_NAVIGATION
+        animtree_reset_component(*this, component);
+#endif
+        detach_component(nullptr, component);
+    }
+    array_free(list);
 }
 
 bool World::destroy(Object* a) {
@@ -842,6 +944,14 @@ bool World::destroy(Object* a) {
         k->notify_destroyed(a);
     }
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
+    detach_actor_components(a);
+#ifdef AMR_HOST_NAVIGATION
+    melee_activations_.erase(a);
+    for (auto it = spawned_controllers_.begin(); it != spawned_controllers_.end(); ) {
+        if (it->second == a) it = spawned_controllers_.erase(it);
+        else ++it;
+    }
+#endif
     set_bool(a, "bDeleteMe", true);
     if (particle_life_) particle_life_->actor_destroyed(a);
     for (auto& route : level_routes_)
@@ -898,19 +1008,25 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     }
     set_world_time(dt);
     if (local_player_ && ui_.runtime().captures()) local_player_->begin_frame();
-#ifdef AMR_HOST_NAVIGATION
-    if (sphinx_) {
+    // Sequence actions can spawn actors and change their physics before any
+    // actor work, including frames where the Kynapse service appears or unloads.
+    {
         perf::RootZone<perf::RootKismet> root;
         perf::Zone z(perf::kKismet);
+#ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);
+#endif
         kismet_tick(*this, dt);
     }
-#endif
     // One snapshot per frame, as before; the buffer is reused so a tick does
     // not allocate it again.
     {
     perf::ExclusiveZone iteration(perf::kActorIteration);
     tick_list_ = actors_;
+#ifdef AMR_HOST_NAVIGATION
+    Class* melee_weapon = lk_.find_class("AliceGame.AliceGameWeaponBase");
+#endif
+    Class* kynapse_pawn = lk_.find_class("AliceGame.AliceGameKynapsePawn");
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
         // UE3's tickable actor list excludes bStatic, and its level filter
@@ -922,7 +1038,14 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // timers, and LifeSpan all wait until the flag is cleared.
         if (tick_disabled_ && a->props &&
             bool_get(tick_disabled_, a->props + tick_disabled_->offset)) continue;
+        // AliceGameKynapsePawn.Tick (0x82ADB610) returns early on bPauseTick
+        // (+0x9CC mask 0x400), skipping the parent tick and both scans.
+        const bool kynapse = kynapse_pawn && a->is_a(kynapse_pawn);
+        if (kynapse && get_bool(a, "bPauseTick")) continue;
         {
+#ifdef AMR_HOST_NAVIGATION
+            if (melee_weapon && a->is_a(melee_weapon)) weapon_melee_tick(*this, a, dt);
+#endif
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {
@@ -933,6 +1056,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             }
         }
         if (!is_live(a)) continue;
+        if (camera_class_ && a->is_a(camera_class_))
+            tick_camera_anims(*this, a, dt);
         // APawn's Tick override runs the pawn physics after the script Tick
         // event and before the state code, as AActor::TickAuthoritative does.
         if (pawn_class_) {
@@ -944,6 +1069,9 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             } else {
                 pawn = it->second;
             }
+            // A pawn in RMM_Accel runs its physics after the root motion is
+            // extracted (animtree_world_tick), as APawn::performPhysics does.
+            if (pawn && animtree_drives_pawn_physics(*this, a)) pawn = false;
             if (pawn) {
                 perf::Zone z(perf::kPawn);
 #ifdef AMR_HOST_NAVIGATION
@@ -976,6 +1104,11 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
+        // The Kynapse pawn's native Tick runs TickUnattachedComponent with
+        // the original delta after its parent tick (physics, state code,
+        // timers, LifeSpan) has returned. The falling-state latent-animation
+        // scan that precedes it is not implemented.
+        if (kynapse && is_live(a)) npc_tick_unattached_components(*this, a, dt);
     }
     }
     // The local player's PlayerTick runs after the world's actor ticks: the
@@ -1002,16 +1135,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     if (particle_life_) particle_life_->tick(dt);
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) sphinx_->tick(dt);
-    else
 #endif
-    {
-        perf::RootZone<perf::RootKismet> root;
-        perf::Zone z(perf::kKismet);
-#ifndef __vita__
-        script_profile::Origin profile_origin(script_profile::Phase::Kismet);
-#endif
-        kismet_tick(*this, dt);
-    }
     return true;
 }
 
@@ -1329,6 +1453,7 @@ void World::set_streamed_level_visible(Object* level, bool visible) {
 
 void World::remove_level(const std::unordered_set<Object*>& removed) {
     ui_.remove(removed);
+    clear_camera_preset_references(*this, removed);
     for (Object* o : removed) invisible_streamed_levels_.erase(o);
     if (particle_life_) particle_life_->remove(removed);
 #ifdef AMR_HOST_NAVIGATION
@@ -1371,24 +1496,18 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
-        Property* components = prop_of(a, "Components");
-        if (components && components->pk == PropKind::Array) {
-            auto& list = *reinterpret_cast<ScriptArray*>(a->props + components->offset);
-            const Property* inner = prop_inner(components);
-            const int32_t stride = inner ? prop_element_stride(inner) : 0;
-            std::vector<Object*> detach;
-            if (stride == sizeof(Object*) && list.num > 0) {
-                auto** items = static_cast<Object**>(list.data); detach.assign(items, items + list.num);
-            }
-            // This is a final native operation, not a script event. Apply its
-            // Owner/bAttached/Components effects directly (n_DetachComponent).
-            for (Object* component : detach) {
-                set_object(component, "Owner", nullptr);
-                set_bool(component, "bAttached", false);
-            }
-            array_free(list);
+        detach_actor_components(a);
+    }
+#ifdef AMR_HOST_NAVIGATION
+    const Class* component = lk_.find_class("Engine.ActorComponent");
+    for (Object* object : removed) {
+        melee_activations_.erase(object);
+        if (object && object->is_a(component)) {
+            Object* owner = get_object(object, "Owner");
+            if (owner && !removed.count(owner)) detach_component(owner, object);
         }
     }
+#endif
     prune_level_objects(removed);
 }
 
@@ -1406,10 +1525,10 @@ void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) 
 #endif
     kynapse_remove_objects(removed);
     gfx_forget_objects(removed);
-    live_camera_forget_objects(removed);
+    clear_camera_preset_references(*this, removed);
     if (kismet_) kismet_->remove_level(removed);
     audio_remove_level(*this, removed);
-    animtree_remove_level(removed);
+    animtree_remove_level(*this, removed);
     actor_collision_forget_objects(removed);
     forget_movement_objects(removed);
     for (Object* object : removed) {
@@ -1423,6 +1542,18 @@ void World::forget_unloaded_objects(const std::unordered_set<Object*>& removed) 
 }
 
 void World::prune_level_objects(const std::unordered_set<Object*>& removed) {
+#ifdef AMR_HOST_NAVIGATION
+    for (Object* object : removed) melee_activations_.erase(object);
+    for (auto it = spawned_controllers_.begin(); it != spawned_controllers_.end(); ) {
+        if (removed.count(it->first) || removed.count(it->second)) it = spawned_controllers_.erase(it);
+        else ++it;
+    }
+    for (auto it = skeletal_attachments_.begin(); it != skeletal_attachments_.end(); ) {
+        const auto current = it++;
+        if (removed.count(current->first) || removed.count(current->second.parent))
+            set_skeletal_attachment(current->first, nullptr);
+    }
+#endif
     for (auto& route : level_routes_)
         for (Object*& a : route.actors) if (removed.count(a)) a = nullptr;
     level_routes_.erase(std::remove_if(level_routes_.begin(), level_routes_.end(),

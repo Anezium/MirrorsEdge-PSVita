@@ -3,3 +3,4 @@ build/
 *.xxx
 *.tfc
 *.bik
+__pycache__/

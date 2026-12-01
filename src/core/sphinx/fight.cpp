@@ -96,6 +96,26 @@ FightConfig read_fight_config(Config config, Range packages) {
         const auto rotation = row.child("m_RotationRate");
         variant.turn_rate = {rotation.integer("Pitch"), rotation.integer("Yaw"), rotation.integer("Roll")};
         variant.scripted_facing_only = row.integer("m_bFaceAliceOnlyInScriptedSphinxSequenceEvent");
+        const Range strikebacks = row.array("StrikBackDataArray");
+        for (Id j = strikebacks.first; j < strikebacks.first + strikebacks.count; ++j) {
+            const Config data{config.image, {t.values[j].data, t.values[j].count}};
+            StrikebackRow strikeback;
+            strikeback.weapon = data.integer("WeaponType");
+            strikeback.shield = data.integer("bIsShield");
+            strikeback.special_index = data.integer("bUseSpecialAssignShieldIndex");
+            strikeback.shield_index[0] = data.integer("SpecialAssignShieldIndex1");
+            strikeback.shield_index[1] = data.integer("SpecialAssignShieldIndex2");
+            strikeback.ability = data.integer("bHaveStrikBackAblity");
+            strikeback.min_combo = data.integer("MinComboCountActiveStrikBack");
+            strikeback.interval = data.real("ComboInterval");
+            strikeback.chance = data.real("ChangeActiveStrikBack");
+            // The cooked index is -1 until the runtime resolves the name tag.
+            const int32_t slot = data.integer("StrikBackEventsIndex", -1);
+            strikeback.package = slot >= 0 && uint32_t(slot) < packages.count
+                ? t.package_lists[packages.first + slot]
+                : named_package(config.image, packages, data.text("StrikBackEventsNameTag"));
+            variant.strikebacks.push_back(strikeback);
+        }
         fight.variants.push_back(std::move(variant));
 
         auto& subconditions = fight.subconditions.emplace_back();
@@ -161,10 +181,70 @@ int32_t attacking_count(bool active, bool has_target, const std::vector<bool>& a
     return active && has_target ? int32_t(std::count(attack_process.begin(), attack_process.end(), true)) : 0;
 }
 
+bool MiscEventLane::enqueue(SubconditionEvent event) {
+    if (events_.size() == 30) return false;
+    if (event.type == 14 && std::any_of(events_.begin(), events_.end(),
+                                      [](const auto& queued) { return queued.type == 14; })) return true;
+    events_.push_back(std::move(event));
+    return true;
+}
+
 bool MessageLane::enqueue(PendingMessage event) {
     if (events_.size() == capacity) return false;
     events_.push_back(std::move(event));
     return true;
+}
+
+bool MessageLane::post_damage(int32_t amount, std::string damage_class, uint8_t strength) {
+    return enqueue({MessageKind::Damage, {amount, std::move(damage_class), strength}, recipient_, auxiliary_source_});
+}
+
+bool MessageLane::post_death() {
+    return enqueue({MessageKind::Death, {}, recipient_, auxiliary_source_});
+}
+
+bool MessageLane::post_strikeback(int32_t weapon, bool shield) {
+    PendingMessage event{MessageKind::Strikeback, {}, recipient_, auxiliary_source_};
+    event.weapon = weapon;
+    event.shield = shield;
+    return enqueue(std::move(event));
+}
+
+const StrikebackRow* find_strikeback(const std::vector<StrikebackRow>& rows, int32_t weapon, bool shield) {
+    for (const auto& row : rows)
+        if (row.weapon == weapon && row.shield == shield) return &row;
+    return nullptr;
+}
+
+bool strikeback_hit(const std::vector<StrikebackRow>& rows, ComboState& state, int32_t weapon, bool shield,
+                    int32_t shield_index, uint64_t pawn, float now, const std::function<uint32_t()>& draw) {
+    const StrikebackRow* row = find_strikeback(rows, weapon, shield);
+    if (!row) return false;
+    if (!state.pawn) state.pawn = pawn;
+    bool streak = state.pawn == pawn && state.last_shield == shield && now - state.last_time < row->interval;
+    if (streak && row->shield && row->special_index)
+        streak = shield_index == row->shield_index[0] || shield_index == row->shield_index[1];
+    if (streak) {
+        ++state.count;
+    } else {
+        state.count = 1;
+        state.auxiliary = 0;
+    }
+    state.last_time = now;
+    state.last_shield = shield;
+    if (state.count < row->min_combo || state.latch || !row->ability) return false;
+    if (!(row->chance > float(draw() % 100))) return false;
+    state.latch = true;
+    return true;
+}
+
+void strikeback_exit(ComboState& state) {
+    state.count = 0;
+    state.latch = false;
+}
+
+bool fight_strikeback_accepts(int32_t message_id) {
+    return message_id == 4 || message_id == 14 || message_id == 17;
 }
 
 int32_t weighted_slot(const std::vector<float>& weights, uint32_t draw) {
@@ -189,7 +269,7 @@ std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>&
             if (event.type != row.type || float(draw) > row.chance || !row.remaining) continue;
             switch (event.type) {
                 case 2: if (row.name != event.name) continue; break;
-                case 3: case 4: case 8: break;
+                case 0: case 3: case 4: case 8: break;
                 case 9: {
                     const float squared = row.parameter * row.parameter;
                     if (!(squared >= 0 && squared < 2147483648.f)) continue;
@@ -228,4 +308,60 @@ Id health_package(const Image& image, Id pawn, int32_t health) {
     }
     return invalid_id;
 }
+
+void modify_rotate_and_speed(Config action, float world_one_meter, uint8_t& override_flag,
+                             Rot3& pawn_rotation_rate, GoToAgent* go_to) {
+    constexpr int32_t class_default = 20000;
+    const Config rotation = action.child("SetRotation");
+    const Rot3 rate{rotation.integer("Pitch", class_default), rotation.integer("Yaw", class_default),
+                    rotation.integer("Roll", class_default)};
+    override_flag = 1;
+    pawn_rotation_rate = rate;
+    if (!go_to) return;
+    go_to->speed = float(action.real("SetSpeed") * world_one_meter);
+    // The retail cached-rate setter writes GoTo, then the pawn again.
+    go_to->rotation_rate = rate;
+    pawn_rotation_rate = rate;
+}
+
+void finish_package_movement(bool restore, bool fight_agent, const VariantMovement* variant,
+                             uint8_t& override_flag, Rot3& pawn_rotation_rate, GoToAgent* go_to) {
+    if (!restore || override_flag != 1) return;
+    override_flag = 0;
+    if (!fight_agent) return;
+    const VariantMovement current = variant ? *variant : VariantMovement{};
+    pawn_rotation_rate = current.rotation_rate;
+    if (go_to) go_to->speed = current.speed;
+}
+
+bool cleanup_restores(CleanupPath path) {
+    switch (path) {
+        case CleanupPath::NormalFinish:
+        case CleanupPath::TransferReceiver:
+        case CleanupPath::Resume:
+        case CleanupPath::EnteredHealth:
+        case CleanupPath::EnteredStrikeback:
+        case CleanupPath::EnteredShieldReaction:
+        case CleanupPath::EnteredDeath:
+        case CleanupPath::EnteredSubcondition:
+        case CleanupPath::TargetDeadCancel:
+            return true;
+        case CleanupPath::TransferSender:
+        case CleanupPath::AnimationStopped:
+        case CleanupPath::DamageEnqueued:
+        case CleanupPath::RejectedSubcondition:
+            return false;
+    }
+    return false;
+}
+
+SavedMovement save_movement(Rot3 pawn_rotation_rate, const GoToAgent& go_to) {
+    return {pawn_rotation_rate, go_to.speed};
+}
+
+void resume_movement(const SavedMovement& saved, Rot3& pawn_rotation_rate, GoToAgent& go_to) {
+    pawn_rotation_rate = saved.pawn_rotation_rate;
+    go_to.speed = saved.goto_speed;
+}
+
 }  // namespace amr::sphinx

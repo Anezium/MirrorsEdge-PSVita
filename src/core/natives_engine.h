@@ -3,6 +3,8 @@
 // the native indices and parameter lists come from the game's own packages.
 #pragma once
 
+#include <cstdint>
+#include <functional>
 #include "objects.h"
 
 namespace amr {
@@ -19,9 +21,39 @@ void particle_legacy_activate(Object* component, bool just_attached);
 void particle_legacy_deactivate(Object* component);
 void particle_legacy_set_template(Object* component, Object* system);
 
+class World;
+// The C++ AActor::setPhysics body behind Engine.Actor.SetPhysics: writes the
+// mode and notifies the physics volume. Returns false when nothing changed.
+bool actor_set_physics(World& world, Object* actor, uint8_t physics);
+
+// Force-translucency proxy state after a request (retail 0x823F90E8): the
+// signed rate (target - current) / duration on a fade lane longer than
+// 0.0001 s. A short enable snaps current to target; a disable keeps a fade
+// only below alpha 0.9999 and otherwise restores alpha 1 without one.
+struct ForceTranslucencyProxy {
+    float rate, current, target;
+    bool fade;
+};
+ForceTranslucencyProxy force_translucency_proxy(bool enabled, float current, float target, float duration);
+
+// PrimitiveComponent.EnableForceTranslucency (retail 0x823FC200). Refuses a
+// request equal to the current state or a component without an owner and
+// keeps the parameters. An enable writes the target alpha and sort priority,
+// a disable target alpha 1; both write the duration and the proxy state.
+bool primitive_enable_force_translucency(World& world, Object* component, bool enabled, float alpha,
+                                         float duration, int32_t sort_priority, bool camera);
+
+// The KillParticlesForced walk: visits the component's non-null
+// EmitterInstances slots in ascending order with (slot, instance, argument),
+// where argument is the force-kill call's 0.
+void for_each_emitter_instance_slot(
+    Object* component, const std::function<void(int32_t, uint32_t, int32_t)>& kill);
+
 class Vm;
 class World;
 NativeFn alice_camera_project_native();
+
+void tick_camera_anims(World& world, Object* camera, float dt);
 
 // Registers the Engine.Actor, Engine.WorldInfo, Engine.DecalComponent and
 // Engine.InterpActor natives implemented in natives_engine.cpp. `world` is

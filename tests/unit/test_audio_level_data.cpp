@@ -1,4 +1,5 @@
 // Real cooked cue/range regression. Separate process: native owners persist.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -152,13 +153,17 @@ TEST(menu_pause_defers_cooked_gameplay_sound_finished) {
         audio.trace = true;
         audio_set_options(audio);
         std::string cue_name;
-        auto finished = [&] {
+        auto finished_in = [&](const std::vector<std::string>& lines) {
             if (cue_name.empty()) return false;
-            for (const auto& line : audio_instance()->trace_lines())
+            for (const auto& line : lines)
                 if (line.find("callback cue=" + cue_name + " output=Finished") != line.npos)
                     return true;
             return false;
         };
+        auto finished = [&] { return finished_in(audio_instance()->trace_lines()); };
+        // The runtime goes with its World; keep the final trace.
+        std::vector<std::string> final_trace;
+        opt.audio_finished = [&](const AudioRuntime& audio) { final_trace = audio.trace_lines(); };
         opt.frames.ui_input = [](const ScenarioFrame& frame) {
             pause_input(frame);
             return true;
@@ -186,7 +191,7 @@ TEST(menu_pause_defers_cooked_gameplay_sound_finished) {
             return true;
         };
         CHECK_EQ(run_scenario(host, opt, nullptr), 0);
-        CHECK(finished());
+        CHECK(finished_in(final_trace));
     });
 }
 
@@ -219,11 +224,13 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
             }
             return true;
         };
+        std::vector<std::string> trace;
+        opt.audio_finished = [&](const AudioRuntime& audio) { trace = audio.trace_lines(); };
         ScenarioStats child_stats;
         CHECK_EQ(run_scenario(host,opt,&child_stats),0);
         CHECK(requested);
         bool audible = false;
-        for (const auto& line : audio_instance()->trace_lines()) {
+        for (const auto& line : trace) {
             if (line.rfind("level voice ",0) != 0 || line.find(" id=8 ") == std::string::npos) continue;
             CHECK_EQ(field(line,"attenuate"),0.0);
             CHECK_EQ(field(line,"spatial"),0.0);
@@ -239,16 +246,29 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
         CHECK_EQ(waitpid(diagnostic,&result,0),diagnostic);
         CHECK(WIFEXITED(result) && WEXITSTATUS(result) == 0);
     }
+    std::vector<std::string> trace, summary;
+    opt.audio_finished = [&](const AudioRuntime& audio) {
+        trace = audio.trace_lines();
+        audio.log_summary([&](const char* line) { summary.emplace_back(line); });
+    };
     ScenarioStats stats;
     CHECK_EQ(run_scenario(host,opt,&stats),0);
     CHECK_EQ(stats.ticks_done,900);
     CHECK_EQ(stats.script_error_groups,size_t(0));
-    auto* runtime = audio_instance(); CHECK(runtime);
-    if (!runtime) return;
+    CHECK(audio_instance() == nullptr);
+    CHECK(!trace.empty());
+    CHECK_EQ(summary.size(), trace.size() + 4);
+    if (summary.size() == trace.size() + 4) {
+        CHECK(std::equal(trace.begin(), trace.end(), summary.begin()));
+        CHECK(summary[trace.size()].rfind("audio cues ", 0) == 0);
+        CHECK(summary[trace.size() + 1].rfind("audio mix: ", 0) == 0);
+        CHECK(summary[trace.size() + 2].rfind("audio vorbis: ", 0) == 0);
+        CHECK(summary[trace.size() + 3].rfind("audio mix voices: ", 0) == 0);
+    }
     int violin_ticks = 0, voices = 0, music_ticks = 0;
     double music_energy = 0;
     double minimum = 1e9, maximum = 0;
-    for (const auto& line : runtime->trace_lines()) {
+    for (const auto& line : trace) {
         if (line.rfind("level voice ",0) != 0) continue;
         ++voices;
         if (line.find("Mystery_AMB_1_LOOP_PnoCello") != std::string::npos) {

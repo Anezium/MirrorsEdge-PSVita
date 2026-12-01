@@ -371,25 +371,46 @@ void Vm::forget_state(Object* o) {
     states_.erase(o);
 }
 
+namespace {
+
+// Probe bits in the cooked v690 state masks.
+constexpr uint64_t kBeginStateProbe = uint64_t{1} << 16;
+constexpr uint64_t kEndStateProbe = uint64_t{1} << 17;
+
+uint64_t state_probe_mask(const Object* object, const StateFrame& frame) {
+    uint64_t mask = object->cls->probe_mask;
+    if (frame.state && frame.state != object->cls)
+        mask = (mask | frame.state->probe_mask) & frame.state->ignore_mask;
+    return mask;
+}
+
+bool state_probes(const Object* object, const StateFrame& frame, uint64_t probe) {
+    return ((state_probe_mask(object, frame) | frame.enabled_lifecycle_probes) &
+            ~frame.disabled_lifecycle_probes & probe) != 0;
+}
+
+}  // namespace
+
 bool Vm::set_lifecycle_probe(Object* o, Name event, bool enabled) {
-    unsigned bit;
-    if (event == names().make("PreBeginPlay")) bit = 55;
-    else if (event == names().make("PostBeginPlay")) bit = 57;
+    uint64_t mask;
+    if (event == names().make("BeginState")) mask = kBeginStateProbe;
+    else if (event == names().make("EndState")) mask = kEndStateProbe;
+    else if (event == names().make("PreBeginPlay")) mask = uint64_t{1} << 55;
+    else if (event == names().make("PostBeginPlay")) mask = uint64_t{1} << 57;
     else return false;
-    if (!o) return false;
-    // sub_822F4518/822F4648 require an existing frame. Enable may only
-    // restore probes allowed by the class/current-state masks and ignores.
+    if (!o || !o->cls) return false;
+    // Enable may only restore probes allowed by the class and current state.
     StateFrame* frame = state_frame_of(o);
     if (!frame) return false;
     StateFrame& st = *frame;
-    uint64_t mask = uint64_t(1) << bit;
     if (enabled) {
-        uint64_t permitted = o->cls ? o->cls->probe_mask : 0;
-        if (st.state && st.state != o->cls)
-            permitted = (permitted | st.state->probe_mask) & st.state->ignore_mask;
-        mask &= permitted;
-        st.enabled_lifecycle_probes |= mask; st.disabled_lifecycle_probes &= ~mask;
-    } else { st.disabled_lifecycle_probes |= mask; st.enabled_lifecycle_probes &= ~mask; }
+        mask &= state_probe_mask(o, st);
+        st.enabled_lifecycle_probes |= mask;
+        st.disabled_lifecycle_probes &= ~mask;
+    } else {
+        st.disabled_lifecycle_probes |= mask;
+        st.enabled_lifecycle_probes &= ~mask;
+    }
     return true;
 }
 
@@ -522,15 +543,21 @@ static void fire_state_event(Vm& vm, Object* self, const char* name, Name arg = 
 bool Vm::goto_label(Object* self, Name label) {
     StateFrame& sf = state_of(self);
     sf.latent = nullptr;
-    if (label.none()) return false;
-    for (Struct* s = sf.state; s && s->kind == ObjKind::State; s = s->super) {
-        int32_t at = state_label_code(static_cast<State*>(s), label);
-        if (at >= 0) {
-            sf.node = static_cast<State*>(s);
-            sf.code_offset = at;
-            ++sf.epoch;
-            return true;
+    if (!label.none()) {
+        for (Struct* s = sf.state; s && s->kind == ObjKind::State; s = s->super) {
+            int32_t at = state_label_code(static_cast<State*>(s), label);
+            if (at >= 0) {
+                sf.node = static_cast<State*>(s);
+                sf.code_offset = at;
+                ++sf.epoch;
+                return true;
+            }
         }
+    }
+    // A missing label stops state code and clears the old latent action.
+    if (sf.code_offset >= 0) {
+        sf.code_offset = -1;
+        ++sf.epoch;
     }
     return false;
 }
@@ -554,10 +581,16 @@ Vm::GotoResult Vm::goto_state_core(Object* self, Name new_state, bool force_even
         if (sf.state && !sf.stack.empty()) pop_state(self, true);
         else sf.stack.clear();
     }
-    if (force_events || (!old_name.none() && new_state != old_name)) {
-        const uint32_t e = sf.epoch;
+    if (!sf.ending_state && (force_events || (!old_name.none() && new_state != old_name)) &&
+        state_probes(self, sf, kEndStateProbe)) {
+        sf.state_changed = false;
+        struct EndStateScope {
+            bool& active;
+            explicit EndStateScope(bool& value) : active(value) { active = true; }
+            ~EndStateScope() { active = false; }
+        } end_state(sf.ending_state);
         fire_state_event(*this, self, "EndState", new_state);
-        if (sf.epoch != e) return GotoResult::Preempted;
+        if (sf.state_changed) return GotoResult::Preempted;
     }
     sf.latent = nullptr;
     sf.enabled_lifecycle_probes = sf.disabled_lifecycle_probes = 0;
@@ -565,12 +598,15 @@ Vm::GotoResult Vm::goto_state_core(Object* self, Name new_state, bool force_even
     sf.node = node;
     sf.code_offset = -1;
     ++sf.epoch;
-    if (force_events || (!new_state.none() && new_state != old_name)) {
-        const uint32_t e = sf.epoch;
-        fire_state_event(*this, self, "BeginState", old_name);
-        if (sf.epoch != e) return GotoResult::Preempted;
+    const bool begin_enabled = state_probes(self, sf, kBeginStateProbe);
+    if (force_events || (!new_state.none() && new_state != old_name && begin_enabled)) {
+        sf.state_changed = false;
+        if (begin_enabled) fire_state_event(*this, self, "BeginState", old_name);
+        if (sf.state_changed) return GotoResult::Preempted;
     }
-    return new_state.none() ? GotoResult::NotFound : GotoResult::Success;
+    if (new_state.none()) return GotoResult::NotFound;
+    sf.state_changed = true;
+    return GotoResult::Success;
 }
 
 // execGotoState: only changes state when the name differs (or events are
@@ -645,8 +681,8 @@ void Vm::pop_state(Object* self, bool pop_all) {
 }
 
 // AActor::ProcessState: poll the latent action, then run state code until a
-// new latent action, Stop, the end of the code, or a state/label change (at
-// most 4 re-syncs per call, as UE3).
+// new latent action, Stop or the end of the code. Limit transitions to new
+// execution nodes to four per call. Labels in the same node can keep running.
 void Vm::process_state(Object* self, float dt) {
     StateFrame* frame = state_frame_of(self);
     if (!frame) return;
@@ -688,7 +724,7 @@ void Vm::process_state(Object* self, float dt) {
         }
         state_frame_ = saved;
         if (sf.epoch != e) {
-            if (++resyncs > 4) return;
+            if (sf.node != f.node && ++resyncs > 4) return;
             continue;
         }
         sf.code_offset = f.ip >= f.code_size ? -1 : f.ip;
@@ -2005,11 +2041,18 @@ void Vm::primitive_cast(Frame& f, Object* ctx, uint8_t kind, uint8_t* result) {
 std::unordered_set<Object*> Vm::unload_candidates(const std::unordered_set<Object*>& exports) const {
     auto removed = exports;
     // Runtime subobjects inherit the lifetime of their outer, transitively.
+#ifdef AMR_HOST_NAVIGATION
+    const Class* actor = lk_.find_class("Engine.Actor");
+#endif
     bool changed;
     do {
         changed = false;
         for (const auto& o : created_)
-            if (removed.count(o->outer)) changed |= removed.insert(o.get()).second;
+            if (removed.count(o->outer)
+#ifdef AMR_HOST_NAVIGATION
+                || (o->is_a(actor) && removed.count(o->archetype))
+#endif
+            ) changed |= removed.insert(o.get()).second;
     } while (changed);
     return removed;
 }

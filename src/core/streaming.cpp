@@ -674,6 +674,32 @@ std::unique_ptr<Package> Streaming::load_package(const std::string& name, std::s
         (unsigned long long)result.bytes, (unsigned long long)result.reads, (unsigned long long)result.resident));
     return std::move(result.package);
 }
+#ifdef AMR_HOST_NAVIGATION
+bool Streaming::load_asset_package(const std::string& name) {
+    for (const auto& pkg : lk_.packages()) if (pkg->name() == name) return true;
+    if (!loader_) return false;
+    std::string error;
+    auto pkg = load_package(name, &error);
+    std::vector<Object*> exports;
+    if (!pkg || !lk_.link_package(std::move(pkg), &exports, &error)) {
+        note("asset package " + name + ": " + error);
+        return false;
+    }
+    StreamInstancer inst(lk_, &stats_);
+    for (Object* o : exports)
+        if (o && o->kind == ObjKind::Object) inst.ensure(o, 0);
+    return true;
+}
+
+bool Streaming::queue_asset_package(const std::string& name, std::function<void(bool)> completion) {
+    if (!loader_) return false;
+    for (const auto& pending : pending_assets_) if (pending.first == name) return false;
+    if (package_worker_) package_worker_->prefetch(name);
+    pending_assets_.emplace_back(name, std::move(completion));
+    return true;
+}
+#endif
+
 Streaming::~Streaming() {
     if (g_streaming == this) g_streaming = nullptr;
 }
@@ -1034,6 +1060,12 @@ void Streaming::set_start_view(const Vec3& loc) {
 void Streaming::tick(int frame) {
     if (!initialized_) return;
     frame_ = frame;
+#ifdef AMR_HOST_NAVIGATION
+    // Keep requests queued by a completion for the next streaming tick.
+    auto assets = std::move(pending_assets_);
+    pending_assets_.clear();
+    for (auto& pending : assets) pending.second(load_asset_package(pending.first));
+#endif
     const auto activation_begin = std::chrono::steady_clock::now();
     const auto work_begin = activation_work_;
     apply_volume_coverage();
@@ -1595,7 +1627,11 @@ void Streaming::unload_level(size_t index) {
     std::unordered_set<Object*> exports;
     for (Object* o : lk_.objects())
         if (o && o->package && o->package->name() == l.package) exports.insert(o);
+#ifdef AMR_HOST_NAVIGATION
+    auto removed = world_.level_unload_candidates(exports);
+#else
     auto removed = vm_.unload_candidates(exports);
+#endif
     // No actor tick or script stack is active here. All notifications run
     // while the object graph is still valid; collection follows callbacks.
     if (Kismet* k = world_.kismet()) k->remove_level(removed);

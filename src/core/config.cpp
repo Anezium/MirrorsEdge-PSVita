@@ -421,6 +421,29 @@ void struct_reset_to_defaults(Struct* s, uint8_t* dst) {
 // ConfigDb lookups.
 // ---------------------------------------------------------------------------
 
+namespace {
+std::string config_member(const ConfigKey& entry, const std::string& member) {
+    if (member.empty()) return entry.value;
+    const auto value = trim_copy(entry.value);
+    if (value.size() < 2 || value.front() != '(' || value.back() != ')') return {};
+    std::vector<std::string> assignments;
+    if (!split_top_level(value.substr(1, value.size() - 2), ',', &assignments)) return {};
+    for (const auto& assignment : assignments) {
+        std::string key, text;
+        if (split_assignment(assignment, &key, &text) && iequals(trim_copy(key), member)) return text;
+    }
+    return {};
+}
+}
+
+bool ConfigKey::read_int(int32_t* out, const std::string& member) const {
+    return parse_int_text(config_member(*this, member), out);
+}
+
+bool ConfigKey::read_float(float* out, const std::string& member) const {
+    return parse_float_text(config_member(*this, member), out);
+}
+
 const ConfigKey* ConfigSection::find(const std::string& key) const {
     for (const ConfigKey& kv : keys)
         if (iequals(kv.key, key)) return &kv;

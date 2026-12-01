@@ -20,8 +20,7 @@ namespace {
 // Deterministic generator (the original uses the CRT rand; values differ).
 uint32_t g_rng = 0x12345678u;
 float frand() {
-    g_rng = g_rng * 1664525u + 1013904223u;
-    return float(g_rng >> 8) / 16777216.f;  // [0, 1)
+    return float(core_natives_random_draw() >> 8) / 16777216.f;  // [0, 1)
 }
 int32_t rand_helper(int32_t a) {
     return a > 0 ? std::min(ue_trunc(frand() * float(a)), a - 1) : 0;
@@ -973,6 +972,11 @@ NATIVE(DumpStateStack) {
 }
 
 }  // namespace
+
+uint32_t core_natives_random_draw() {
+    g_rng = g_rng * 1664525u + 1013904223u;
+    return g_rng;
+}
 
 void core_natives_seed(uint32_t seed) { g_rng = seed; }
 

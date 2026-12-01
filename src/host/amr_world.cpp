@@ -6,7 +6,7 @@
 //
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
-//             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint] [--coalesced FILE]
+//             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--coalesced FILE]
 //             [--kismet-trace] [--release-packages] [--particle-cook DIR] [--particle-life 0|1]
 //             [--particle-trace FILE] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
                      "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
-                     "[--start checkpoint|playerstart|w1_combat_checkpoint] "
+                     "[--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] "
                      "[--stream-view X,Y,Z] [--audio-thread 0|1] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
@@ -729,7 +729,6 @@ int main(int argc, char** argv) {
         perf::exclusive_on = true;
     }
     script_profile::Session script_session(script_file.get());
-    ScenarioStats stats;
     particles::VisualSimulator particle_sim;
     std::unique_ptr<amr::vita::SkinWorkers> particle_lanes;
     particles::VisualSimulator::Dispatch dispatch;
@@ -763,20 +762,11 @@ int main(int argc, char** argv) {
             return !end || end(frame,ms);
         };
     }
-    int rc = run_scenario(platform, opt, &stats);
-    if (opt.particle_vis) std::printf("particle visual: workers %u commands %llu peak_live %u quads %llu\n",
-        particle_workers, static_cast<unsigned long long>(commands_seen), unsigned(peak_live),
-        static_cast<unsigned long long>(quads_built));
-    if (opt.particle_vis) std::printf("particle blade peak_samples=%zu\n",peak_swings);
-    audio_shutdown_output();
-    if (!script_session.finish()) {
-        std::perror(script_profile_file.c_str());
-        return 2;
-    }
-    if (audio_trace) {
-        audio_print_trace();
-        if (AudioRuntime* audio = audio_instance()) {
-            const AudioRuntimeStats& s = audio->stats();
+    bool wav_written = false;
+    if (audio_trace || !audio_wav.empty()) opt.audio_finished = [&](const AudioRuntime& audio) {
+        if (audio_trace) {
+            for (const std::string& line : audio.trace_lines()) std::printf("%s\n", line.c_str());
+            const AudioRuntimeStats& s = audio.stats();
             std::printf("audio cues %d nodes %d assets %d; requests %d ambient %d finishes %d "
                         "stops %d native %d errors %d; encoded resident %llu B, vorbis streams "
                         "%d, mix %.2f ms\n",
@@ -802,13 +792,28 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(s.vorbis_inline), s.vorbis_decode_ms,
                         s.vorbis_render_ms);
         }
+        if (!audio_wav.empty()) {
+            std::error_code ec;
+            const auto directory = std::filesystem::path(audio_wav).parent_path();
+            if (!directory.empty()) std::filesystem::create_directories(directory, ec);
+            // write_wav flushes the mixer first, so it is non-const; the
+            // runtime is still alive here, before the scenario tears it down.
+            wav_written = const_cast<AudioRuntime&>(audio).write_wav(audio_wav);
+        }
+    };
+    ScenarioStats stats;
+    int rc = run_scenario(platform, opt, &stats);
+    if (opt.particle_vis) std::printf("particle visual: workers %u commands %llu peak_live %u quads %llu\n",
+        particle_workers, static_cast<unsigned long long>(commands_seen), unsigned(peak_live),
+        static_cast<unsigned long long>(quads_built));
+    if (opt.particle_vis) std::printf("particle blade peak_samples=%zu\n",peak_swings);
+    audio_shutdown_output();
+    if (!script_session.finish()) {
+        std::perror(script_profile_file.c_str());
+        return 2;
     }
-    if (!audio_wav.empty()) {
-        std::error_code ec;
-        const std::string dir = audio_wav.substr(0, audio_wav.find_last_of('/'));
-        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
-        if (!audio_write_wav(audio_wav)) std::fprintf(stderr, "audio: no WAV written to %s\n", audio_wav.c_str());
-    }
+    if (!audio_wav.empty() && !wav_written)
+        std::fprintf(stderr, "audio: no WAV written to %s\n", audio_wav.c_str());
     if (memory) {
         std::printf("memory peak host allocator used %llu B\n", platform.peak_used);
         for (const std::string& line : stats.memory_after_startup) std::printf("%s\n", line.c_str());

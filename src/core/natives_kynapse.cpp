@@ -9,6 +9,7 @@
 #include "natives_kynapse.h"
 
 #include <cstring>
+#include <functional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -20,6 +21,7 @@
 #include "world.h"
 #ifdef AMR_HOST_NAVIGATION
 #include "core/sphinx/world_service.h"
+#include "core/sphinx/fight.h"
 #endif
 
 namespace amr {
@@ -97,17 +99,96 @@ void n_ConfigSphinxAgent(Vm& vm, Frame& f, Object* self, uint8_t*) {
         service->configure(world.get_object(self, "Pawn"), action);
 }
 
+void n_NotifyKismetControll(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool set = vm.get_bool(f);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    KynapseBrain* brain = kynapse_controller_brain(world, self);
+    if (!brain || (brain->state != 2 && brain->state != 3)) return;
+    if (!set) {
+        if (auto* service = world.sphinx_service())
+            service->release_scripted_go_to(world.get_object(self, "Pawn"));
+        world.set_byte(ref_of(world, world.get_object(self, "Pawn"), "Mesh"), "RootMotionMode", 0);
+    }
+    brain->state = set ? 3 : 2;
+}
+
 void n_KynapseTakeDamager(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    Object* instigator = vm.get_object(f);
-    Vec3 hit{}, momentum{};
-    vm.get_struct(f, &hit, sizeof hit);
+    vm.get_object(f);
+    Vec3 ignored{};
+    vm.get_struct(f, &ignored, sizeof ignored);
     const int32_t damage = vm.get_int(f);
     Object* damage_class = vm.get_object(f);
-    vm.get_struct(f, &momentum, sizeof momentum);
+    vm.get_struct(f, &ignored, sizeof ignored);
+    vm.finish(f);
+    if (!self->is_a(vm.linker().find_class("AliceGame.AliceGameKynapseAIController"))) return;
+    World& world = *world_of(vm, f);
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self)) {
+        Object* pawn = world.get_object(self, "Pawn");
+        const auto* compatible = vm.linker().find_class("AliceGame.AliceGameKynapsePawn");
+        const uint8_t strength = pawn && pawn->is_a(compatible) ? world.get_byte(pawn, "CurrentDmgStrength") : 0;
+        service->queue_damage(pawn, damage, damage_class, strength);
+    }
+}
+
+void n_NotifyEventBeLockOn(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     World& world = *world_of(vm, f);
     if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
-        service->queue_damage(world.get_object(self, "Pawn"), instigator, damage, hit, momentum, damage_class);
+        service->queue_subcondition(world.get_object(self, "Pawn"), {0, {}, 0, 0});
+}
+
+void n_RegisterSphinxEvent(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const uint8_t type = vm.get_byte(f);
+    const int32_t first = vm.get_int(f);
+    const int32_t second = vm.get_int(f);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
+        service->queue_subcondition(world.get_object(self, "Pawn"), {type, {}, first, second});
+}
+
+void n_KynapsePawnDied(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.get_object(f);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
+        service->queue_death(world.get_object(self, "Pawn"));
+}
+
+// SPEC-W1-grunt-head-look-strikeback: the getter needs the possessed pawn,
+// the entity and a Sphinx brain, and returns the brain's current enemy, None
+// included. It reads no distance, visibility or team and writes nothing.
+void n_GetLookatPawn(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    const KynapseBrain* brain = kynapse_controller_brain(*world_of(vm, f), self);
+    Object* enemy = brain ? brain->enemy : nullptr;
+    if (result) put_object(result, enemy);
+}
+
+PreAttackHitObserver& pre_attack_hit_observer() {
+    static PreAttackHitObserver observer;
+    return observer;
+}
+
+// AliceGameWeaponBase.ScriptPreAttackHit (0x82A8E468) calls the weapon's
+// PreAttackHit virtual (+0x41C), as the native contact lanes do.
+void n_ScriptPreAttackHit(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* pawn = vm.get_object(f);
+    const int32_t count = vm.get_int(f);
+    const bool shield = vm.get_bool(f);
+    const int32_t shield_index = vm.get_int(f);
+    vm.finish(f);
+    weapon_pre_attack_hit(*world_of(vm, f), self, pawn, count, shield, shield_index);
+}
+
+void n_ForceDetechFromAlice(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    auto* service = world.sphinx_service();
+    const bool detached = service && kynapse_controller_brain(world, world.get_object(self, "Controller")) &&
+                          service->force_detach_from_alice(self);
+    if (result) put_bool(result, detached);
 }
 
 void n_SphinxAnimEnd(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -176,16 +257,148 @@ void n_KynapseFollow(Vm& vm, Frame& f, Object*, uint8_t* r) {
     target_command(vm, f, r, "Kynapse.KynapseAIController.KynapseFollow");
 }
 
-// AliceGame.AliceGameKynapsePawn.CustomNPC() (retail anchor 0x82AABCB0, no
-// behaviour spec). The cooked PostBeginPlay calls it first, before the NPC
-// attachment components and the parent PostBeginPlay. Its body is native
-// only; what it customises is not known, so nothing is applied.
+#ifdef AMR_HOST_NAVIGATION
+struct AttachmentFields {
+    const Struct* type;
+    uint8_t* data;
+
+    uint8_t* field(const char* name) const {
+        return data + type->find_prop(names().make(name))->offset;
+    }
+
+    template<class T> T get(const char* name) const {
+        T value;
+        std::memcpy(&value, field(name), sizeof value);
+        return value;
+    }
+
+    template<class T> void set(const char* name, T value) const {
+        std::memcpy(field(name), &value, sizeof value);
+    }
+};
+
+struct AttachmentRows {
+    const Property* inner;
+    ScriptArray& array;
+
+    AttachmentFields at(int32_t index) const {
+        return {prop_struct_type(inner), static_cast<uint8_t*>(array.data) +
+                                         size_t(index) * prop_element_stride(inner)};
+    }
+};
+
+AttachmentRows rows(const AttachmentFields& item, const char* name) {
+    const Property* p = item.type->find_prop(names().make(name));
+    return {prop_inner(p), *reinterpret_cast<ScriptArray*>(item.data + p->offset)};
+}
+
+void set_component(World& world, Object* owner, const char* name, Object* component) {
+    const Property* field = world.prop_of(owner, name);
+    if (field && field->pk == PropKind::Component)
+        std::memcpy(owner->props + field->offset, &component, sizeof component);
+}
+
+void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    Object* mesh = ref_of(world, pawn, "Mesh");
+    if (!mesh) return;
+    set_component(world, pawn, "HeadComponent", nullptr);
+
+    const AttachmentRows attachments = rows({pawn->cls, pawn->props}, "NPCAttachmentComponentsArray");
+    Class* component_class = vm.linker().find_class("Engine.SkeletalMeshComponent");
+    int selected_count = 0;
+    for (int32_t i = 0; i < attachments.array.num; ++i) {
+        const auto row = attachments.at(i);
+        const int32_t chance = row.get<int32_t>("ComponentChance");
+        if (int32_t(core_natives_random_draw() % 100) >= chance) continue;
+        const auto candidates = rows(row, "ComponentSkeletalMeshArray");
+        if (candidates.array.num <= 0) continue;
+        int32_t index = int32_t(core_natives_random_draw() % uint32_t(candidates.array.num));
+        const int32_t exclusive = row.get<int32_t>("ExclusiveArrayIndex");
+        if (exclusive >= 0 && exclusive < i) {
+            const int32_t previous = attachments.at(exclusive).get<int32_t>(
+                "CurrentAttachmentMeshComponentIndex");
+            std::vector<int32_t> matches;
+            for (int32_t j = 0; j < candidates.array.num; ++j)
+                if (candidates.at(j).get<int32_t>("ExclusiveSubArrayIndex") == previous)
+                    matches.push_back(j);
+            if (matches.empty()) continue;
+            index = matches[size_t(index) % matches.size()];
+        }
+        const auto candidate = candidates.at(index);
+        Object* skeletal_mesh = candidate.get<Object*>("ComponentSkeletalMesh");
+        if (!skeletal_mesh) continue;
+
+        const auto kind = row.get<uint8_t>("NPCAttachmentComponentType");
+        const auto attach = row.get<uint8_t>("NPCAttachmentComponentAttachType");
+        constexpr uint8_t Body = 1;
+        constexpr uint8_t Head = 2;
+        constexpr uint8_t ParentAttach = 0;
+        constexpr uint8_t SocketAttach = 1;
+        if (kind == Head)
+            vm.fail(&f, "CustomNPC: alternate reference skeleton for Head attachment is not implemented");
+        if (kind != Body && attach == SocketAttach) {
+            const int32_t socket_row = row.get<int32_t>("AttachSocketComponentIndex");
+            if (socket_row >= 0 && socket_row < i &&
+                attachments.at(socket_row).get<Object*>("CurrentAttachmentMeshComponent"))
+                vm.fail(&f, "CustomNPC: SocketAttach transform is not implemented");
+        }
+        Object* component = kind == Body ? mesh : vm.new_object(component_class, pawn, Name{});
+        if (!component) vm.fail(&f, "CustomNPC: failed to create skeletal mesh component");
+        row.set("CurrentAttachmentMeshComponent", component);
+        row.set("CurrentAttachmentMeshComponentIndex", index);
+        world.set_object(component, "SkeletalMesh", skeletal_mesh);
+
+        const auto alternatives = rows(candidate, "MaterialArray");
+        int32_t material_index = -1;
+        if (alternatives.array.num > 0) {
+            material_index = int32_t(core_natives_random_draw() % uint32_t(alternatives.array.num));
+            const auto materials = rows(alternatives.at(material_index), "Materails");
+            const Property* storage = world.prop_of(component, "Materials");
+            if (storage && storage->pk == PropKind::Array) {
+                auto& dest = *reinterpret_cast<ScriptArray*>(component->props + storage->offset);
+                if (materials.array.num > dest.num)
+                    array_resize(dest, materials.array.num, sizeof(Object*));
+                if (materials.array.num > 0)
+                    std::memcpy(dest.data, materials.array.data,
+                                size_t(materials.array.num) * sizeof(Object*));
+            }
+        }
+        row.set("CurrentAttachmentMeshMaterialIndex", material_index);
+        const float scale = row.get<float>("ScaleValue");
+        if (scale > .0001f) world.set_float(component, "Scale", scale);
+
+        if (kind != Body) {
+            if (attach == ParentAttach) set_component(world, component, "ParentAnimComponent", mesh);
+            set_component(world, component, "LightEnvironment", ref_of(world, mesh, "LightEnvironment"));
+            world.set_bool(component, "BlockZeroExtent", false);
+            world.set_bool(component, "BlockNonZeroExtent", false);
+            world.set_object(component, "Owner", pawn);
+            world.set_bool(component, "bAttached", true);
+            const Property* field = world.prop_of(pawn, "Components");
+            if (!field || field->pk != PropKind::Array)
+                vm.fail(&f, "CustomNPC: pawn has no Components array");
+            auto& components = *reinterpret_cast<ScriptArray*>(pawn->props + field->offset);
+            const int32_t next = components.num;
+            array_resize(components, next + 1, sizeof(Object*));
+            static_cast<Object**>(components.data)[next] = component;
+            const Property* hidden = row.type->find_prop(names().make("bHiddenComponent"));
+            world.set_bool(component, "HiddenGame", bool_get(hidden, row.data + hidden->offset));
+        }
+        ++selected_count;
+    }
+    world.set_bool(mesh, "bHasPhysicsAssetInstance", true);
+    vm.log().push_back("CustomNPC: " + pawn->path() + " selected " +
+                       std::to_string(selected_count) + " skeletal mesh attachments");
+}
+#else
 void n_CustomNPC(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
     log_once(vm, "AliceGame.AliceGameKynapsePawn.CustomNPC",
-             "the NPC customisation native has no behaviour spec; nothing is customised and "
-             "PostBeginPlay continues");
+             "NPC customization is implemented on the host only");
 }
+#endif
 
 }  // namespace
 
@@ -219,6 +432,51 @@ KynapseBrain* kynapse_controller_brain(World& world, Object* controller) {
     return &entity->brain;
 }
 
+#ifdef AMR_HOST_NAVIGATION
+bool kynapse_damage_notification_allowed(World& world, Object* pawn, int32_t brain_state) {
+    if (brain_state == 3) {
+        // SeqEvent_AITakeDamage derives from SequenceEvent. The host keeps
+        // those event instances in the originator's GeneratedEvents array.
+        const Property* events = world.prop_of(pawn, "GeneratedEvents");
+        if (!events || !pawn->props) return false;
+        const auto* entries = reinterpret_cast<const ScriptArray*>(pawn->props + events->offset);
+        const Class* damage_event = world.linker().find_class("Engine.SeqEvent_AITakeDamage");
+        const auto* items = static_cast<Object* const*>(entries->data);
+        bool interruptible = false;
+        for (int32_t i = 0; items && i < entries->num; ++i) {
+            if (items[i] && items[i]->is_a(damage_event)) {
+                interruptible = true;
+                break;
+            }
+        }
+        if (!interruptible) return false;
+    }
+    return !world.get_bool(world.world_info(), "bNPCBlindOn");
+}
+#endif
+
+#ifdef AMR_HOST_NAVIGATION
+void set_pre_attack_hit_observer(PreAttackHitObserver observer) { pre_attack_hit_observer() = std::move(observer); }
+
+void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t count, bool shield, int32_t shield_index) {
+    if (auto& observer = pre_attack_hit_observer()) observer(weapon, pawn, count, shield, shield_index);
+    // The WeaponForAlice family body (0x82AFD408) needs the hit pawn and its
+    // Alice Kynapse controller, then runs one Sphinx combat-row update per
+    // positive repetition with the weapon type, world time and shield data.
+    // It is separate from the type-4 damage notification.
+    auto* family = world.linker().find_class("AliceGame.WeaponForAlice");
+    auto* controller_class = world.linker().find_class("AliceGame.AliceGameKynapseAIController");
+    if (!weapon || !family || !weapon->is_a(family) || !pawn || !world.is_live(pawn)) return;
+    Object* controller = world.get_object(pawn, "Controller");
+    if (!controller || !controller_class || !controller->is_a(controller_class)) return;
+    auto* service = world.sphinx_service();
+    const int32_t type = world.get_byte(weapon, "WeaponTypeEnum");
+    for (int32_t i = 0; i < count; ++i)
+        if (service && kynapse_controller_brain(world, controller))
+            service->pre_attack_hit(pawn, type, shield, shield_index);
+}
+#endif
+
 void register_kynapse_natives(Vm& vm, World& world) {
     if (vm.world != &world) vm.log().push_back("Kynapse natives bound to a different World than the Vm");
     struct Entry {
@@ -228,7 +486,15 @@ void register_kynapse_natives(Vm& vm, World& world) {
     static const Entry table[] = {
 #ifdef AMR_HOST_NAVIGATION
         {"AliceGame.AliceGameKynapseAIController.ConfigSphinxAgent", n_ConfigSphinxAgent},
+        {"AliceGame.AliceGameKynapseAIController.NotifyKismetControll", n_NotifyKismetControll},
         {"AliceGame.AliceGameKynapseAIController.KynapseTakeDamager", n_KynapseTakeDamager},
+        {"AliceGame.AlicePlayerController.KynapseTakeDamager", n_KynapseTakeDamager},
+        {"AliceGame.AliceGameKynapseAIController.NotifyEventBeLockOn", n_NotifyEventBeLockOn},
+        {"AliceGame.AliceGameKynapseAIController.RegisterSphinxEvent", n_RegisterSphinxEvent},
+        {"AliceGame.AliceGameKynapseAIController.KynapsePawnDied", n_KynapsePawnDied},
+        {"AliceGame.AliceGameKynapseAIController.GetLookatPawn", n_GetLookatPawn},
+        {"AliceGame.AliceGameWeaponBase.ScriptPreAttackHit", n_ScriptPreAttackHit},
+        {"AliceGame.AliceGameKynapsePawn.ForceDetechFromAlice", n_ForceDetechFromAlice},
         {"AliceGame.AliceGameKynapsePawn.SphinxAnimEnd", n_SphinxAnimEnd},
         {"Kynapse.KynapseHandle.InitKynapseEntity", n_InitKynapseEntity},
         {"Kynapse.KynapseHandle.AddKynapseEntity", n_AddKynapseEntity},

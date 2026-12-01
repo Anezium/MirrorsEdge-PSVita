@@ -31,6 +31,7 @@
 #include "vm.h"
 
 namespace amr {
+struct ScriptArray;
 
 class Linker;
 class World;
@@ -57,8 +58,25 @@ struct AnimBlendState {
 
 // AnimNodeSequence playback position. Loop wraps the time; a non-looping
 // sequence clamps at the length and reports the end exactly once.
+class World;
+struct Object;
+// True when the pawn's mesh is in RMM_Accel and its AnimTree is ticked: its
+// physics then runs right after root-motion extraction, not in the regular
+// actor tick (reference APawn::performPhysics / ProcessRootMotion).
+bool animtree_drives_pawn_physics(World& world, Object* pawn);
+
+// Whether an advance from `from` to `to` fires a notify keyed at `key`: keys
+// in [from, to) fire, so a key at the advance start fires and one at its end
+// waits for the next advance (TV-0032 instant-notify cases). A non-looping
+// advance that reaches the clip end also takes a key exactly at the end; a
+// looping advance that wraps takes [from, length] and [0, to).
+bool anim_notify_fires(float key, float from, float to, float length, bool looping);
+
 struct AnimSequenceState {
     float time = 0.0f;
+    // Time before the last advance (UAnimNodeSequence::PreviousTime); a jump
+    // or a new play sets it to `time`, so root motion sees no delta.
+    float prev_time = 0.0f;
     float rate = 1.0f;
     float length = 0.0f;
     bool playing = false;
@@ -148,14 +166,16 @@ void animtree_bind_blade_probe(Linker& lk, Object* component);
 // Drops the runtimes of `world`, and the decoded cache when it belongs to
 // `lk`. World's destructor calls it.
 void animtree_release(World& world, Linker& lk);
-// Diagnostics for the unit tests: live tree runtimes, and the Linker the
-// decoded cache belongs to (null when empty).
-size_t animtree_runtime_count();
+// Diagnostics for the unit tests: the tree runtimes `world` owns, and the
+// Linker the decoded cache belongs to (null when empty).
+size_t animtree_runtime_count(const World& world);
 const Linker* animtree_cache_linker();
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);
-void animtree_remove_level(const std::unordered_set<Object*>& removed);
+void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed);
+// Drops the runtimes `world` owns. animtree_release calls it.
+void animtree_release_world(World& world);
 
 // Registers the AnimNode/AnimTree/SkeletalMeshComponent natives. Called after
 // the engine natives so these definitions win.
@@ -191,6 +211,13 @@ public:
     float play_custom_anim(Object* node, Name anim_name, float rate, float blend_in,
                            float blend_out, bool looping, bool override_anim, float start);
     bool stop_custom_anim(Object* node, float blend_out);
+#ifdef AMR_HOST_NAVIGATION
+    bool play_config_anim(Object* pawn, const Struct& type, const uint8_t* config, int config_type);
+    Object* configured_sequence(Object* slot) const;
+    bool stop_config_anim(Object* pawn, const ScriptArray* names, float blend_out, bool force_stop, bool force_end);
+    bool play_weapon_slot(Object* slot, Name name, float rate, bool loop, float blend_in, float blend_out);
+    bool stop_configured_slot(Object* slot, float blend_out, bool force_stop, bool force_end);
+#endif
     Object* custom_sequence(Object* node) const;
     Name played_animation(Object* node) const;
     bool set_control_active(Object* control, bool active);
@@ -204,7 +231,8 @@ public:
     // preserving sway/bob and leaving script bone queries unchanged.
     bool render_bones(std::vector<BoneXform>* out, bool in_place = false);
     bool bone_transform(Name bone_name, int space, Vec3* location, Quat* rotation) const;
-    bool socket_transform(Name socket_name, int space, Vec3* location, Rot3* rotation) const;
+    bool socket_transform(Name socket_name, int space, Vec3* location, Rot3* rotation,
+                          Quat* orientation = nullptr, float* uniform_scale = nullptr) const;
     bool skinned_vertices(std::vector<SkelVertex>* out, Vec3* bounds_min, Vec3* bounds_max);
 
     struct Impl;
@@ -223,7 +251,8 @@ AnimTreeRuntime* animtree_runtime(World& world, Object* component);
 AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object);
 // Read the existing pose, or the bind pose for an unanimated weapon mesh.
 // Does not create, initialize or tick a runtime.
-bool animtree_visual_socket(const Object* component, Name socket, Vec3* location, Rot3* rotation);
+bool animtree_visual_socket(World& world, const Object* component, Name socket, Vec3* location,
+                            Rot3* rotation);
 // Drops a component's tree instance (SetAnimTreeTemplate/SetSkeletalMesh).
 void animtree_reset_component(World& world, Object* component);
 const std::vector<Object*>& animtree_nodes(AnimTreeRuntime& tree);

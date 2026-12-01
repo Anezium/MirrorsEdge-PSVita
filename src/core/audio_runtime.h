@@ -397,10 +397,13 @@ public:
     const std::vector<std::string>& trace_lines() const { return trace_lines_; }
     void clear_trace() { trace_lines_.clear(); }
     const AudioRuntimeStats& stats() const { return stats_; }
+    // Trace followed by the console parser's mixer counters.
+    void log_summary(const std::function<void(const char*)>& log) const;
     const AudioMixer& mixer() const { return mixer_; }
-    Linker* live_linker() const { return attached_ ? &lk_ : nullptr; }
-    bool owns_world(const World& world) const { return attached_ && &world_ == &world; }
-    bool detach_world(const World& world);
+    Linker& linker() const { return lk_; }
+    const World& world() const { return world_; }
+    const Vm& vm() const { return vm_; }
+    bool owns_world(const World& world) const { return &world_ == &world; }
 
     // Diagnostics for the host run: play a named first-level cue once, a few
     // frames after startup, and show the finish callback in the trace/WAV.
@@ -413,6 +416,12 @@ public:
 
     // Cue lookup by asset path (package-prefixed or bare), for diagnostics.
     Object* find_cue(const std::string& name) const;
+
+    // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
+    // while this runtime exists. The VM owns the object and the runtime is
+    // released when its world is destroyed.
+    Object* device_object() const { return device_object_; }
+    void set_device_object(Object* o) { device_object_ = o; }
 
 private:
     struct CueEntry {
@@ -463,8 +472,8 @@ private:
 
     Linker& lk_;
     World& world_;
-    bool attached_ = true;
     Vm& vm_;
+    Object* device_object_ = nullptr;
     AudioRuntimeOptions options_;
     AudioMixer mixer_;
     bool ready_ = false;
@@ -503,11 +512,12 @@ private:
 void register_audio_runtime(Vm& vm, World& world);  // audio_runtime.cpp
 void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
 void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed);
-void audio_detach_world(const World& world);
-void audio_clear_native_state();
 void audio_forget_native_objects(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();
+AudioRuntime* audio_instance(const Vm& vm);
+void release_world_audio(const World& world);
+void audio_clear_kismet_poll();
 void audio_tick(float dt, bool paused);
 void audio_shutdown_output();
 void audio_set_options(const AudioRuntimeOptions& options);
@@ -516,9 +526,7 @@ const AudioRuntimeOptions& audio_options();
 // exists: the sink is applied when register_audio_runtime creates it.
 void audio_set_output_sink(std::function<void(const int16_t*, size_t)> sink);
 
-// Host helpers used by amr_world: trace and WAV output, WAV statistics.
-void audio_print_trace();
-bool audio_write_wav(const std::string& path);
+// Host helpers for WAV output and statistics.
 bool audio_write_wav_samples(const std::string& path, const int16_t* samples, size_t frames,
                              int rate, int channels);
 bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int* rate,

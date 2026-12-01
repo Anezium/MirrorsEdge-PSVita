@@ -66,6 +66,11 @@ struct Animation {
     bool break_on_package_switch = false;
 };
 
+struct AttachAlice {
+    Animation attach, detach;
+    float time = 0;
+};
+
 struct Approach {
     float distance_m = 0;
     float speed_m_per_s = 0;
@@ -149,6 +154,7 @@ public:
         std::vector<Condition> conditions;
         std::vector<int32_t> targets;
         std::vector<Animation> animations;
+        std::vector<AttachAlice> attachments;
         std::vector<Approach> approaches;
         std::vector<float> waits;
         std::vector<Id> slots;

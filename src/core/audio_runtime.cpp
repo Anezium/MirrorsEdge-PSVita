@@ -1925,6 +1925,46 @@ std::string AudioRuntime::wave_name(const std::string& asset_key) const {
     return asset_key.substr(bar + 1);
 }
 
+void AudioRuntime::log_summary(const std::function<void(const char*)>& log) const {
+    for (const std::string& entry : trace_lines_) log(entry.c_str());
+    char line[256];
+    const AudioRuntimeStats& s = stats_;
+    std::snprintf(line, sizeof line,
+                  "audio cues %d nodes %d assets %d; requests %d ambient %d finishes %d stops %d "
+                  "native %d errors %d",
+                  s.cues, s.cue_nodes, s.assets, s.requests, s.ambient_started, s.finishes, s.stops,
+                  s.native_calls, s.errors);
+    log(line);
+    std::snprintf(line, sizeof line,
+                  "audio mix: %llu frames in %.2f ms (%.3f ms per tick), encoded resident %llu B, "
+                  "vorbis streams %d",
+                  static_cast<unsigned long long>(s.frames), s.mix_ms,
+                  s.frames ? s.mix_ms / (double(s.frames) / 1600.0) : 0.0,
+                  static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams);
+    log(line);
+    std::snprintf(line, sizeof line,
+                  "audio vorbis: refills %llu source frames %llu inline %llu, decode %.2f ms "
+                  "cpu, voice render %.2f ms cpu",
+                  static_cast<unsigned long long>(s.vorbis_refills),
+                  static_cast<unsigned long long>(s.vorbis_frames),
+                  static_cast<unsigned long long>(s.vorbis_inline), s.vorbis_decode_ms,
+                  s.vorbis_render_ms);
+    log(line);
+    // The mix is rendered inside the tick (run_scenario calls audio_tick
+    // between world.tick and the frame timer), so this split is the tick's
+    // audio share: silent voice-frames are the ones a zero-gain voice skips.
+    std::snprintf(line, sizeof line,
+                  "audio mix voices: %llu output frames, %llu of them a silent voice's "
+                  "(%llu voice-frames, %.1f%% mixed); ima blocks %llu",
+                  static_cast<unsigned long long>(s.frames),
+                  static_cast<unsigned long long>(s.silent_frames),
+                  static_cast<unsigned long long>(s.voice_frames),
+                  s.voice_frames ? 100.0 * double(s.voice_frames - s.silent_frames) /
+                                       double(s.voice_frames) : 0.0,
+                  static_cast<unsigned long long>(s.ima_blocks));
+    log(line);
+}
+
 void AudioRuntime::trace_line(const std::string& line) {
     if (trace_) trace_lines_.push_back(line);
 }
@@ -2236,7 +2276,7 @@ void AudioRuntime::set_listener(const Vec3& position, float yaw, float pitch) {
 }
 
 void AudioRuntime::tick(float dt, bool paused) {
-    if (!attached_ || !ready_) return;
+    if (!ready_) return;
     frame_ = world_.frame() > 0 ? world_.frame() - 1 : 0;
     paused_ = paused;
     if (paused) {
@@ -2336,7 +2376,6 @@ void AudioRuntime::set_test_cue(const std::string& name, int frame) {
 }
 
 Object* AudioRuntime::find_cue(const std::string& name) const {
-    if (!attached_) return nullptr;
     const std::string want = lower(name);
     for (Object* o : lk_.objects()) {
         if (!o || !o->cls || !class_has(o, "SoundCue")) continue;
@@ -2631,6 +2670,17 @@ void audio_set_output_sink(std::function<void(const int16_t*, size_t)> sink) {
 }
 AudioRuntime* audio_instance() { return g_audio.get(); }
 
+AudioRuntime* audio_instance(const Vm& vm) {
+    return g_audio && &g_audio->vm() == &vm && &g_audio->world() == vm.world
+               ? g_audio.get() : nullptr;
+}
+
+void release_world_audio(const World& world) {
+    if (!g_audio || &g_audio->world() != &world) return;
+    g_audio.reset();
+    audio_clear_kismet_poll();
+}
+
 void register_audio_runtime(Vm& vm, World& world) {
     // Registration begins a new scenario. Keep the previous capture/summary
     // available until here, then retire its references to the old world/linker.
@@ -2652,10 +2702,6 @@ void audio_remove_level(const World& world, const std::unordered_set<Object*>& r
         g_audio->remove_level(removed);
         audio_forget_native_objects(removed);
     }
-}
-
-void audio_detach_world(const World& world) {
-    if (g_audio && g_audio->detach_world(world)) audio_clear_native_state();
 }
 
 void audio_shutdown_output() {
@@ -2793,19 +2839,6 @@ bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int*
     return true;
 }
 
-
-bool AudioRuntime::detach_world(const World& world) {
-    if (!owns_world(world)) return false;
-    shutdown_output();
-    // The host prints the trace and can export the captured WAV after the run.
-    // These records own their data; only the script-side tables borrow objects.
-    bindings_.clear();
-    components_.clear();
-    cues_.clear();
-    deferred_finishes_.clear();
-    attached_ = false;
-    return true;
-}
 
 void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
     std::vector<uint32_t> stop;

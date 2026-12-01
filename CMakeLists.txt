@@ -37,6 +37,7 @@ set(AMR_CORE_SOURCES
   src/core/natives_core.cpp
   src/core/natives_engine.cpp
   src/core/natives_kynapse.cpp
+  src/core/npc_notifies.cpp
   src/core/player.cpp
   src/core/live_camera.cpp
   src/core/detmath.cpp
@@ -98,7 +99,7 @@ list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
 if(NOT AMR_VITA)
-  list(APPEND AMR_CORE_SOURCES src/core/nav/decode.cpp src/core/nav/geometry.cpp
+  list(APPEND AMR_CORE_SOURCES src/core/weapon_contact.cpp src/core/nav/decode.cpp src/core/nav/geometry.cpp
     src/core/nav/search.cpp src/core/nav/movement_port.cpp)
 endif()
 
@@ -381,8 +382,19 @@ else()
       add_test(NAME sphinx_tv${spec} COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_sphinx_boundaries.py" $<TARGET_FILE:amr_sphinx_fixture> TV-${spec})
     endforeach()
-    set_tests_properties(sphinx_tv0009 sphinx_tv0009_fight_runtime sphinx_tv0013 sphinx_tv0014
-      PROPERTIES LABELS "private-data")
+    add_test(NAME sphinx_tv0025_wave2 COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0025_wave2.py" $<TARGET_FILE:amr_sphinx_fixture>)
+    add_test(NAME sphinx_tv0026_strikeback COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0026_sphinx.py" $<TARGET_FILE:amr_sphinx_fixture>)
+    add_test(NAME sphinx_tv0027 COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0027.py" $<TARGET_FILE:amr_sphinx_fixture>)
+    set_tests_properties(sphinx_tv0009 sphinx_tv0009_fight_runtime sphinx_tv0013 sphinx_tv0014 sphinx_tv0025_wave2
+      sphinx_tv0026_strikeback sphinx_tv0027 PROPERTIES LABELS "private-data")
+    if(TARGET amr_world)
+      add_test(NAME w1_tv0028_gfx COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0028.py" $<TARGET_FILE:amr_world>)
+      set_tests_properties(w1_tv0028_gfx PROPERTIES LABELS "private-data")
+    endif()
   endif()
   add_test(NAME unit COMMAND amr_unit_tests)
   # Real APT1 images and packages: set AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR

@@ -35,6 +35,7 @@ public:
     // already set) and registers its events.
     bool adopt_sequence(Object* seq, std::string* err);
     bool initialized() const { return initialized_; }
+    bool owns_world(const World& world) const { return &world_ == &world; }
 
     // Fires the "Level Loaded" event of every root sequence with the
     // "Loaded and Visible" (and "Beginning of Level") outputs.
@@ -48,6 +49,16 @@ public:
     // package scan will find them.
     size_t add_level_package(const std::string& package, const std::vector<Object*>& objects);
 
+#ifdef AMR_HOST_NAVIGATION
+    // GFx key-up on the W1 weapon announcement or VorpalBlade chalkboard
+    // stand-in (SPEC-Chapter1-GFx), with GFx Key.getCode values. Returns
+    // whether the key reached a listener.
+    bool gfx_key_up(int code);
+    // The open stand-in's movie, page and whether its listener is installed.
+    Object* gfx_modal_movie() const { return modal_.movie; }
+    int gfx_modal_page() const { return modal_.page; }
+    bool gfx_modal_listening() const;
+#endif
     void set_trace(bool on) { trace_on_ = on; }
     bool trace_enabled() const { return trace_on_; }
     void print_summary() const;
@@ -55,6 +66,8 @@ public:
     // Test and host entry points.
     bool activate_event(Object* event, Object* originator, Object* instigator,
                         const std::vector<int>* output_indices = nullptr, bool test = false);
+    bool check_activate(Object* event, Object* originator, Object* instigator,
+                        const std::vector<int>* output_indices, bool test);
     // SeqEvent_Touch.CheckTouchActivate / CheckUnTouchActivate: validates
     // bPlayerOnly, ClassProximityTypes, the dead-pawn flag and the trigger
     // counters, then fires "Touched" (0) or "UnTouched" (1).
@@ -245,6 +258,8 @@ private:
     Class* seq_var_external_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
     Class* latent_class_ = nullptr;
+    bool deliver_event(Object* event, Object* originator, Object* instigator,
+                       const std::vector<int>* output_indices);
     Class* interp_class_ = nullptr;
     Class* touch_class_ = nullptr;
     Class* controller_class_ = nullptr;
@@ -273,6 +288,19 @@ private:
     std::map<std::string, std::map<std::string, int>> stops_;
 
     bool initialized_ = false;
+#ifdef AMR_HOST_NAVIGATION
+    // The host stand-in for the open modal. The listener is installed at
+    // listen_at (world seconds, infinity until the entrance tween starts).
+    struct GfxModal {
+        Object* movie = nullptr;
+        Object* action = nullptr;
+        double listen_at = 0;
+        int page = 1, pages = 1;
+    } modal_;
+    std::vector<std::pair<Object*, double>> gfx_closing_;  // movie, close(1) time
+    bool close_gfx_modal();
+    void tick_gfx();
+#endif
     bool trace_on_ = false;
     bool level_started_ = false;
     int frame_ = 0;

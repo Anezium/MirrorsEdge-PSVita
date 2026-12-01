@@ -166,6 +166,59 @@ The NPC dynamic animation branch uses the cooked clip index and the pawn's
 OnAnimEnd callback. A missing blend receiver falls back to the authored
 sequence length.
 
+Action 27, ModifyRotateAndSpeed, follows REQ-0024. It sets the entity's
+movement-override flag, copies `SetRotation` verbatim to the pawn's
+RotationRate and the GoTo cached rate, and writes `SetSpeed` times
+`World_OneMeter` as the GoTo speed. An omitted speed is a real zero. The
+action does not block. SPEC-W1-grunt-attached-anim-and-interrupts fixes
+when `SequencePackageFinshed` restores the current variant's rotator and
+converted speed: a normal finish, the receiving end of a transfer, a resume,
+entering a health, death or accepted subcondition package, and the fight
+cancel after the target is lost. The transfer sender, a stopped animation,
+damage enqueue and a rejected subcondition leave the override. A resume then
+reinstalls the pawn rate and GoTo speed saved with that context, without
+re-arming the flag. TV-0024 and TV-0025 are covered by the
+`sphinx_tv0024_*` and `sphinx_tv0025_*` unit cases.
+
+Action 41, PlayAnimOnAttachedActor, plays
+`AnimationParaConfigs[AnimIndex]` of the live `NPCAttachedActors[ActorID]`
+actor on its cached `AnimBlendNodes[BlendNodeIndex]` through the configured
+slot player with configtype -1. A missing actor, bad index or empty node
+skips playback; the action never spawns and never blocks. A rejected
+animation start traces its reason, and an `OnAnimEnd` for a node other than
+the active one is traced as ignored.
+
+Clip, socket, bone and skeletal-control names come back from image text
+through `NameTable::make_split`, which applies UE3 FName number splitting.
+`Grunt_Min_die_2` is the name `Grunt_Min_die` with number 3, as the cooked
+`SequenceName` stores it.
+
+The movement bridge ends as `CUnrealAction::ApplyEntityAction` does: a
+pawn still in PHYS_None gets PHYS_Walking through the actor physics setter
+(SPEC-W1-sphinx-movement step 3). The wave-2 grunts spawn in PHYS_None with
+no authored SetPhysics, so their first approach makes them walk.
+
+The wave-2 receivers follow SPEC-W1-wave2-sphinx-closure. Action 10 calls
+the pawn's `LockTargetsSet(LockIndex, bEnabled)` script. Action 19 repacks
+the node's flags into the pawn's five `bSkipEffectWhen*Damaged` bits on
+retail-numbered words. Retail packs the node's bools MSB-first (master 31,
+BlockVorpalBlade 30 .. BlockNPCProject 26), so the repack's reads of bits 29,
+28, 27, 27 and 25 give each skip flag the next weapon's Block flag, keep
+TeapotCannon's own, and leave the NPCProject skip false. This is retail
+behaviour, confirmed by REQ-0027: the adapter `0x82293700` reads `+0x40` of the
+serialized node itself, and the retail bool linker packs it MSB-first. Action
+28 calls the pawn's `ToggleSkeletalControl` script. Action 29 sets or clears
+the attack-process bit of the current event package, and the general
+cleanup clears the leaving package's bit. The teammate count reads those
+bits. Action 39 marks the attached actor awake, writes both HP fields only
+for HP > 0 and calls `LockTargetsSet` on its lock socket. Deactivation keeps
+the instance and its HP.
+
+Actions 40 (ToggleAttachedActorHidden) and 42 (SetHideSelf) go through the
+pawn's attached-actor visibility setter and visibility helper in
+`npc_notifies.cpp`, shared with the HidePawn and SetHideNPCAttachActor
+notifies (SPEC-W1-grunt-spawn-notifies).
+
 Set `AMR_SPHINX_TRACE=1` for per-NPC package, slot, condition, RNG, movement,
 animation and position rows on stderr. A reached unsupported node or
 condition exits the host scenario with its name. For timing, run separately

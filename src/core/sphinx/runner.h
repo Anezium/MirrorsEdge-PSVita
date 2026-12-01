@@ -77,6 +77,7 @@ struct DamageMessage {
     Vec3 hit_location;
     Vec3 momentum;
     std::string_view damage_class;  // borrowed for this call
+    uint8_t strength = 0;
 };
 
 struct PlayerHitMessage {
@@ -95,6 +96,7 @@ public:
     // Optional immediate-action dispatch, including cosmetic actions. A deliberate cosmetic-only
     // no-op can return true. Missing gameplay actions must return false.
     virtual bool action(Handle, const Image&, const Action&) { return false; }
+    virtual bool attach_timed_out(Handle) { return false; }
     virtual void variant_changed(Handle, int32_t /*current*/, int32_t /*previous*/,
                                  bool /*clean_old*/) {}
     // Route the typed message to the fight/reaction policy. The runner does
@@ -170,6 +172,7 @@ public:
     bool deliver_anim_end(ActionToken token, AnimationEnd reason);
     bool deliver_player_hit(const PlayerHitMessage& hit);
     bool deliver_damage(const DamageMessage& damage, Ports& ports);
+    bool force_detach_from_alice();
 
     Status status() const { return status_; }
     Failure failure() const { return failure_; }
@@ -185,6 +188,7 @@ public:
 
 private:
     struct Context { Id package; int64_t cursor; };
+    enum class AttachPhase { Start, Holding, Detaching };
     static_assert(sizeof(Context) * context_limit <= 3584, "runner continuation storage");
 
     Brain(const std::shared_ptr<const Image>& image, Id pawn, Handle owner, BrainInit init);
@@ -193,6 +197,8 @@ private:
     void release(MovementStatus movement_reason = MovementStatus::Cancelled);
     Status fail(Failure failure);
     bool poll(const Image& image, float dt, const Inputs& inputs, Ports& ports);
+    bool poll_attach(const Image& image, const Action& action, float dt, Ports& ports);
+    bool start_animation(const Image& image, const Animation& animation, Ports& ports);
     bool test(const Image& image, const Action& action, const Inputs& inputs, Ports& ports);
     void request(const Image& image, const Action& action, uint32_t count);
     bool new_token();
@@ -212,6 +218,7 @@ private:
     int32_t previous_variant_;
     bool hit_player_;
     bool wait_initialized_ = false;
+    AttachPhase attach_phase_ = AttachPhase::Start;
     AnimationPort* active_animation_ = nullptr;
     MovementPort* active_movement_ = nullptr;
     std::optional<AnimationEnd> anim_end_;

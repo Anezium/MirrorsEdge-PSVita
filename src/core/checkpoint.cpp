@@ -78,6 +78,9 @@ const ChapterCheckpoint& chapter1_checkpoint() {
 }
 
 bool checkpoint_start_mode(const std::string& start) {
+#ifdef AMR_HOST_NAVIGATION
+    if (start == "w1_blade_approach") return true;
+#endif
     return start == "checkpoint" || start == "playerstart" || start == "w1_combat_checkpoint";
 }
 
@@ -145,6 +148,25 @@ bool w1_combat_checkpoint_begin(World& world, Streaming& streaming, CheckpointSt
     if (why) *why = var_path;
     return true;
 }
+
+#ifdef AMR_HOST_NAVIGATION
+bool w1_blade_approach_begin(World& world, Streaming& streaming, CheckpointStart* out) {
+    if (!same_map(world, "Chapter1_W1_P")) return false;
+    auto* marker = world.linker().find("Chapter1_W1_VoT_04_S.TheWorld.PersistentLevel.Trigger_9");
+    if (!marker || !marker->props) return false;
+    out->map = "Chapter1_W1_P";
+    out->node = marker;
+    out->node_name = names().str(marker->name);
+    out->node_location = out->location = world.get_vec(marker, "Location");
+    out->node_rotation = world.get_rot(marker, "Rotation");
+    out->yaw = out->node_rotation.yaw;
+    Vec3 eye = out->location;
+    eye.z += kPawnEyeHeight;
+    streaming.set_start_view(eye);
+    out->prepared = true;
+    return true;
+}
+#endif
 
 bool w1_combat_checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* pawn,
                                      std::string* why) {

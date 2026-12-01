@@ -70,7 +70,7 @@ void n_PlaySound(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool no_rep_relevant = vm.get_bool(f);
     (void)no_rep_relevant;
     vm.finish(f);
-    AudioRuntime* a = audio_instance();
+    AudioRuntime* a = audio_instance(vm);
     if (!a || !self) return;
     a->actor_play_sound(self, cue, use_location ? &location : nullptr, use_location, nullptr);
 }
@@ -86,7 +86,7 @@ void n_CreateAudioComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const bool attach_to_self = vm.get_bool(f);
     (void)attach_to_self;
     vm.finish(f);
-    AudioRuntime* a = audio_instance();
+    AudioRuntime* a = audio_instance(vm);
     Object* comp = a ? a->create_component(self, cue, play, use_location,
                                           use_location ? &location : nullptr)
                      : nullptr;
@@ -109,17 +109,17 @@ void n_GetPooledAudioComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 void n_ComponentPlay(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance()) a->component_play(self);
+    if (AudioRuntime* a = audio_instance(vm)) a->component_play(self);
 }
 
 void n_ComponentStop(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance()) a->component_stop(self);
+    if (AudioRuntime* a = audio_instance(vm)) a->component_stop(self);
 }
 
 void n_ComponentIsPlaying(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
-    AudioRuntime* a = audio_instance();
+    AudioRuntime* a = audio_instance(vm);
     if (r) put_bool(r, a && a->component_is_playing(self));
 }
 
@@ -128,7 +128,7 @@ void n_ComponentFadeIn(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float level = vm.get_float(f);
     if (!vm.last_parm_given()) level = 1.0f;
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance()) a->component_fade(self, duration, level);
+    if (AudioRuntime* a = audio_instance(vm)) a->component_fade(self, duration, level);
 }
 
 void n_ComponentFadeOut(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -136,21 +136,21 @@ void n_ComponentFadeOut(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float level = vm.get_float(f);
     if (!vm.last_parm_given()) level = 0.0f;
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance()) a->component_fade(self, duration, level);
+    if (AudioRuntime* a = audio_instance(vm)) a->component_fade(self, duration, level);
 }
 
 void n_ComponentAdjustVolume(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const float duration = vm.get_float(f);
     const float level = vm.get_float(f);
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance()) a->component_adjust(self, duration, level);
+    if (AudioRuntime* a = audio_instance(vm)) a->component_adjust(self, duration, level);
 }
 
 void n_ComponentSetWaveParameter(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const Name name = vm.get_name(f);
     Object* wave = vm.get_object(f);
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance()) a->set_wave_parameter(self, name, wave);
+    if (AudioRuntime* a = audio_instance(vm)) a->set_wave_parameter(self, name, wave);
 }
 
 void n_ComponentSetFloatParameter(Vm& vm, Frame& f, Object*, uint8_t*) {
@@ -164,13 +164,13 @@ void n_ComponentResetToDefaults(Vm& vm, Frame& f, Object*, uint8_t*) { vm.finish
 void n_SetSoundMode(Vm& vm, Frame& f, Object*, uint8_t* r) {
     const Name mode = vm.get_name(f);
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance()) a->set_sound_mode(names().str(mode));
+    if (AudioRuntime* a = audio_instance(vm)) a->set_sound_mode(names().str(mode));
     if (r) put_bool(r, true);
 }
 
 void n_GetCueDuration(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
-    AudioRuntime* a = audio_instance();
+    AudioRuntime* a = audio_instance(vm);
     float d = a ? a->cue_duration(self) : 0.0f;
     if (!(d > 0.0f) && self) {
         Property* p = class_prop(self, "Duration");
@@ -181,13 +181,12 @@ void n_GetCueDuration(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 void n_SeqActPlaySoundActivated(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance()) a->kismet_play_sound(self);
+    if (AudioRuntime* a = audio_instance(vm)) a->kismet_play_sound(self);
 }
 
 // ---------------------------------------------------------------------------
 // Kismet shim
 // ---------------------------------------------------------------------------
-std::unique_ptr<Class> g_play_sound_class;  // copy of SeqAct_PlaySound without SeqAct_Latent
 std::map<Object*, int32_t> g_activate_counts;
 std::vector<Object*> g_poll_ops;
 size_t g_poll_object_count = 0;
@@ -222,8 +221,8 @@ void install_kismet_shim(Vm& vm, World& world) {
     if (!vm.register_native("Engine.SeqAct_PlaySound.GetObjClassVersion", n_SeqActPlaySoundActivated))
         return;
 
-    g_play_sound_class = std::unique_ptr<Class>(new Class(*play));
-    Class* clone = g_play_sound_class.get();
+    if (fn->outer != play) return;  // this linker already has the shim
+    Class* clone = lk.own_class_shim(std::make_unique<Class>(*play));
     // Skip SeqAct_Latent in the chain: the runtime owns the wait and the
     // Finished output. The property offsets are unchanged (the copy keeps the
     // 364-byte layout), and every function/property lookup still works.
@@ -259,7 +258,6 @@ void register_audio_natives(Vm& vm, World& world) {
     g_poll_ops.clear();
     g_poll_object_count = 0;
     g_activate_counts.clear();
-    g_play_sound_class.reset();
     register_audio_runtime(vm, world);
     struct Entry {
         const char* path;
@@ -282,8 +280,14 @@ void register_audio_natives(Vm& vm, World& world) {
         {"Engine.SoundCue.GetCueDuration", n_GetCueDuration},
     };
     for (const Entry& e : table) vm.register_native(e.path, e.fn);
-    AudioRuntime* audio = audio_instance();
+    AudioRuntime* audio = audio_instance(vm);
     if (audio && audio->ready()) install_kismet_shim(vm, world);
+}
+
+void audio_clear_kismet_poll() {
+    g_poll_ops.clear();
+    g_activate_counts.clear();
+    g_poll_object_count = 0;
 }
 
 void audio_poll_kismet() {
@@ -292,8 +296,7 @@ void audio_poll_kismet() {
     // The two non-latent music/mode actions are cheap to poll: ActivateCount
     // changes once per input pulse, and their Out fires at activation as the
     // engine does. PlaySound goes through its Activated override instead.
-    const Linker* lk = a->live_linker();
-    if (!lk) return;
+    const Linker* lk = &a->linker();
     if (g_poll_ops.empty() || g_poll_object_count != lk->objects().size()) {
         g_poll_ops.clear();
         g_poll_object_count = lk->objects().size();
@@ -319,12 +322,6 @@ void audio_poll_kismet() {
     }
 }
 
-
-void audio_clear_native_state() {
-    g_activate_counts.clear();
-    g_poll_ops.clear();
-    g_poll_object_count = 0;
-}
 
 void audio_forget_native_objects(const std::unordered_set<Object*>& removed) {
     for (Object* o : removed) g_activate_counts.erase(o);

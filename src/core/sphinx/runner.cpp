@@ -118,6 +118,7 @@ void Brain::release(MovementStatus movement_reason) {
     active_movement_ = nullptr;
     anim_end_.reset();
     wait_initialized_ = false;
+    attach_phase_ = AttachPhase::Start;
     const ActionToken token{owner_, sequence_};
     if (animation) animation->release(token, end);
     if (movement) movement->release(token, movement_reason);
@@ -164,10 +165,17 @@ bool Brain::alive(Handle owner) const {
 }
 
 bool Brain::deliver_anim_end(ActionToken token, AnimationEnd reason) {
-    if (!alive(token.owner) || active_ == invalid_id || blocker_ != Opcode::PlayAnim ||
+    if (!alive(token.owner) || active_ == invalid_id ||
+        (blocker_ != Opcode::PlayAnim && blocker_ != Opcode::AttachAlice) ||
         !active_animation_ || token.sequence != sequence_ || anim_end_ || reason == AnimationEnd::Cancelled)
         return false;
     anim_end_ = reason;
+    return true;
+}
+
+bool Brain::force_detach_from_alice() {
+    if (active_ == invalid_id || blocker_ != Opcode::AttachAlice) return false;
+    if (attach_phase_ == AttachPhase::Holding) wait_remaining_ = 0.f;
     return true;
 }
 
@@ -261,6 +269,51 @@ void Brain::request(const Image& image, const Action& action, uint32_t count) {
     status_ = Status::Transfer;
 }
 
+bool Brain::start_animation(const Image& image, const Animation& animation, Ports& ports) {
+    active_animation_ = ports.animation;  // Accept an inline animation end during start.
+    if (!active_animation_ || !active_animation_->start({owner_, sequence_}, animation, image.text(animation.name))) {
+        active_animation_ = nullptr;
+        fail(Failure::AnimationRejected);
+        return false;
+    }
+    if (animation.clear_hit) hit_player_ = false;
+    return true;
+}
+
+bool Brain::poll_attach(const Image& image, const Action& action, float dt, Ports& ports) {
+    const auto& attachments = image.data().attachments;
+    if (action.operand.first >= attachments.size()) {
+        fail(Failure::MissingAction);
+        return false;
+    }
+    const auto& setup = attachments[action.operand.first];
+    if (attach_phase_ == AttachPhase::Start) {
+        if (!ports.queries.action(owner_, image, action)) {
+            fail(Failure::UnhandledAction);
+            return false;
+        }
+        if (!start_animation(image, setup.attach, ports)) return false;
+        attach_phase_ = AttachPhase::Holding;
+        wait_remaining_ = setup.time;
+        return false;
+    }
+    if (attach_phase_ == AttachPhase::Detaching) return anim_end_.has_value();
+    if (!anim_end_ && wait_remaining_ > 0.f) {
+        wait_remaining_ -= dt;
+        return false;
+    }
+
+    const bool timed_out = !anim_end_;
+    auto* previous = active_animation_;
+    active_animation_ = nullptr;
+    previous->release({owner_, sequence_}, anim_end_.value_or(AnimationEnd::Cancelled));
+    anim_end_.reset();
+    if (!new_token() || !start_animation(image, setup.detach, ports)) return false;
+    attach_phase_ = AttachPhase::Detaching;
+    if (timed_out && !ports.queries.attach_timed_out(owner_)) fail(Failure::UnhandledAction);
+    return false;
+}
+
 bool Brain::poll(const Image& image, float dt, const Inputs& inputs, Ports& ports) {
     const auto& t = image.data();
     const auto& action = t.actions[active_];
@@ -277,6 +330,9 @@ bool Brain::poll(const Image& image, float dt, const Inputs& inputs, Ports& port
             break;
         case Opcode::PlayAnim:
             if (!anim_end_) return false;
+            break;
+        case Opcode::AttachAlice:
+            if (!poll_attach(image, action, dt, ports)) return false;
             break;
         case Opcode::PreAttackDist: {
             const ActionToken token{owner_, sequence_};
@@ -333,7 +389,7 @@ Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
         if (id == invalid_id) return fail(Failure::MissingAction);
         const auto& action = t.actions[id];
         const bool blocking = action.opcode == Opcode::WaitTime || action.opcode == Opcode::PlayAnim ||
-                              action.opcode == Opcode::PreAttackDist;
+                              action.opcode == Opcode::PreAttackDist || action.opcode == Opcode::AttachAlice;
         if (visits == immediate_limit && !blocking) return fail(Failure::Runaway);
         ports.queries.visit(owner_, location_.package, uint32_t(cursor));
 
@@ -374,26 +430,17 @@ Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
             }
             case Opcode::WaitTime:
             case Opcode::PreAttackDist:
+            case Opcode::AttachAlice:
             case Opcode::PlayAnim: {
                 if (action.opcode != Opcode::WaitTime && !new_token()) return status_;
                 active_ = id;
                 blocker_ = action.opcode;
-                if (blocker_ == Opcode::WaitTime) wait_remaining_ = 0;
-                if (blocker_ == Opcode::PlayAnim) {
-                    const auto& animation = t.animations[action.operand.first];
-                    active_animation_ = ports.animation;  // accept an inline AnimEnd during start
-                    if (!ports.animation || !ports.animation->start({owner_, sequence_}, animation,
-                                                                     image->text(animation.name))) {
-                        active_animation_ = nullptr;
-                        return fail(Failure::AnimationRejected);
-                    }
-                    if (animation.clear_hit) hit_player_ = false;
-                }
+                if (blocker_ == Opcode::WaitTime || blocker_ == Opcode::AttachAlice) wait_remaining_ = 0;
+                if (blocker_ == Opcode::PlayAnim && !start_animation(*image, t.animations[action.operand.first], ports))
+                    return status_;
                 ++cursor;
                 return status_ = Status::Blocked;
             }
-            case Opcode::AttachAlice:
-                return fail(Failure::UnhandledAction);  // requires a separate blocking executor
             default:
                 if (!ports.queries.action(owner_, *image, action))
                     return fail(Failure::UnhandledAction);

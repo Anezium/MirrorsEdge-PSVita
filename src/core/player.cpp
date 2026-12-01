@@ -241,43 +241,44 @@ void LocalPlayer::sync_camera() {
     }
 }
 
+namespace {
+// UpdateAccel deliberately cancels translation for a stationary fast turn.
+// The native turn/root-rotation pass is not otherwise simulated, and
+// UpdateDeltaRotation cannot turn either, since it receives zero accel. The
+// original's stopped turn commits the input yaw in one game update (CR guest
+// snapshots) rather than using RotationRate. This is the same game rule for a
+// live pad and for headless input ranges: without it an input tape could only
+// move Alice along her current facing. The controller/view rotation and the
+// cancelled acceleration stay; the next cooked UpdateAccel releases
+// translation on its own.
+void commit_stopped_fast_turn(World& world, Object* controller, Object* input, Object* pawn) {
+    if (!controller || !input || !pawn || !pawn->props || !world.is_live(pawn)) return;
+    if (world.get_byte(pawn, "Physics") != 1) return;
+    for (const char* flag : {"bTargetingModeActive", "bIsHoldingPOIButton", "bCinematicMode"})
+        if (world.get_bool(controller, flag)) return;
+    for (const char* flag : {"bIsTurning", "bIsBraking", "bAutoSnappingToLedge"})
+        if (world.get_bool(pawn, flag)) return;
+    const Vec3 velocity = world.get_vec(pawn, "Velocity");
+    const Vec3 accel = world.get_vec(pawn, "Acceleration");
+    if (velocity.x != 0.f || velocity.y != 0.f || accel.x != 0.f || accel.y != 0.f) return;
+    const Vec3 vector = world.get_vec(input, "InputVector");
+    const float angle = get_float_on(controller, "AngleBetweenInputAndPlayer");
+    const float threshold = get_float_on(pawn, "AngleToFastTurn");
+    if (vector.x * vector.x + vector.y * vector.y <= 1.f || !(threshold > 0.f) || !(std::fabs(angle) > threshold))
+        return;
+    Rot3 rot = world.get_rot(pawn, "Rotation");
+    rot.yaw = int(detmath::atan2(vector.y, vector.x) * (65536.f / 6.283185307179586f));
+    world.set_rot(pawn, "Rotation", rot);
+}
+}  // namespace
+
 void LocalPlayer::tick(float dt) {
     if (!controller_) return;
     if (!live_pad_) sync_camera();
     ++ticks_;
     world_.event(controller_, "PlayerTick", fill_dt, &dt);
-    if (live_pad_) {
-        // UpdateAccel deliberately cancels translation for a stationary fast
-        // turn. The native turn/root-rotation pass is not otherwise simulated;
-        // UpdateDeltaRotation cannot turn either, since it receives zero accel.
-        // Supply the instantaneous yaw, leaving script movement and collision
-        // in charge of translation. Keep the fixed-step route path untouched.
-        Object* pawn = get_object_on(controller_, "Pawn");
-        const Vec3 input = world_.get_vec(input_, "InputVector");
-        const Vec3 velocity = world_.get_vec(pawn, "Velocity");
-        const Vec3 accel = world_.get_vec(pawn, "Acceleration");
-        const float angle = get_float_on(controller_, "AngleBetweenInputAndPlayer");
-        const float threshold = get_float_on(pawn, "AngleToFastTurn");
-        if (pawn && world_.get_byte(pawn, "Physics") == 1 &&
-            !world_.get_bool(controller_, "bTargetingModeActive") &&
-            !world_.get_bool(controller_, "bIsHoldingPOIButton") &&
-            !world_.get_bool(controller_, "bCinematicMode") &&
-            !world_.get_bool(pawn, "bIsTurning") && !world_.get_bool(pawn, "bIsBraking") &&
-            !world_.get_bool(pawn, "bAutoSnappingToLedge") &&
-            velocity.x == 0.f && velocity.y == 0.f &&
-            accel.x == 0.f && accel.y == 0.f &&
-            input.x * input.x + input.y * input.y > 1.f &&
-            threshold > 0.f && std::fabs(angle) > threshold) {
-            // The original's stopped turn commits the input yaw in one game
-            // update (CR guest snapshots), rather than using RotationRate.
-            // Keep the controller/view rotation and the cancelled acceleration:
-            // the next cooked UpdateAccel releases translation on its own.
-            Rot3 rot = world_.get_rot(pawn, "Rotation");
-            rot.yaw = int(detmath::atan2(input.y, input.x) * (65536.f / 6.283185307179586f));
-            world_.set_rot(pawn, "Rotation", rot);
-        }
-        world_.event(camera_, "UpdateCamera", fill_dt, &dt);
-    }
+    commit_stopped_fast_turn(world_, controller_, input_, get_object_on(controller_, "Pawn"));
+    if (live_pad_) world_.event(camera_, "UpdateCamera", fill_dt, &dt);
 }
 
 float pad_binding_axis(int value, bool invert, float deadzone, float speed) {

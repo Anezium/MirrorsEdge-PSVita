@@ -23,6 +23,19 @@ struct Config {
     std::string_view text(std::string_view key) const;
 };
 
+// One StrikBackDataArray row of a fight condition
+// (SPEC-W1-grunt-head-look-strikeback). `package` is the resolved event
+// package, invalid_id when the row names none.
+struct StrikebackRow {
+    int32_t weapon = 0;
+    bool shield = false, special_index = false, ability = false;
+    int32_t shield_index[2]{};
+    int32_t min_combo = 0;
+    float interval = 0;
+    float chance = 0;
+    Id package = invalid_id;
+};
+
 struct FightVariant {
     std::vector<float> weights[2];
     float delay[2]{};
@@ -33,6 +46,7 @@ struct FightVariant {
     float speed = 0;
     Rot3 turn_rate{};
     bool scripted_facing_only = false;
+    std::vector<StrikebackRow> strikebacks;
 };
 
 struct Subcondition {
@@ -48,6 +62,15 @@ struct SubconditionEvent {
     uint8_t type;
     std::string name;
     int32_t lower_squared = 0, upper_squared = 0;
+};
+
+class MiscEventLane {
+public:
+    bool enqueue(SubconditionEvent event);
+    const std::vector<SubconditionEvent>& events() const { return events_; }
+    void clear() { events_.clear(); }
+private:
+    std::vector<SubconditionEvent> events_;
 };
 
 struct SubconditionResult {
@@ -109,21 +132,29 @@ void shuffle_team(std::vector<T> (&rosters)[2], Draw draw, Refresh refresh) {
 }
 
 struct PendingDamage {
-    Handle recipient, instigator;
     int32_t amount = 0;
-    Vec3 hit_location, momentum;
     std::string damage_class;
+    uint8_t strength = 0;
 };
 
-enum class MessageKind { Damage, Arrival, RouteFailure };
+enum class MessageKind { Arrival = 2, RouteFailure = 3, Damage = 4, Death = 14, Strikeback = 16 };
 
 struct PendingMessage {
     MessageKind kind = MessageKind::Damage;
     PendingDamage damage;
+    Handle recipient{};
+    Handle auxiliary_source{};
+    int32_t weapon = 0;   // Strikeback only
+    bool shield = false;  // Strikeback only
 };
 
 class MessageLane {
 public:
+    explicit MessageLane(Handle recipient = {}, Handle auxiliary_source = {})
+        : recipient_(recipient), auxiliary_source_(auxiliary_source) {}
+    bool post_damage(int32_t amount, std::string damage_class, uint8_t strength);
+    bool post_death();
+    bool post_strikeback(int32_t weapon, bool shield);
     bool enqueue(PendingMessage event);
     size_t size() const { return events_.size(); }
 
@@ -139,6 +170,7 @@ public:
     }
 private:
     static constexpr size_t capacity = 20;
+    Handle recipient_, auxiliary_source_;
     std::vector<PendingMessage> events_;
 };
 
@@ -159,6 +191,112 @@ std::optional<int32_t> ordinary_attempt(float& elapsed, float dt, float& last_at
     const auto slot = weighted_slot(weights, draw());
     last_attack = elapsed;
     return slot;
+}
+
+// The GoTo agent fields Sphinx movement actions write: movement speed in
+// world units (retail +0x94) and the cached rotation rate (+0x9C..+0xA4).
+struct GoToAgent {
+    float speed = 0;
+    Rot3 rotation_rate{};
+};
+
+// The current fight variant's movement values: its rotator and its speed
+// already converted to world units.
+struct VariantMovement {
+    Rot3 rotation_rate{};
+    float speed = 0;
+};
+
+// Sphinx action 27, SphinxSequenceModifyRotateAndSpeed. Sets the executor's
+// movement-override flag, copies SetRotation verbatim to the pawn's rotation
+// rate and, with a GoTo agent, writes float32(SetSpeed * world_one_meter) and
+// the same rotator to it. An absent SetRotation takes the class default
+// (20000,20000,20000); an absent SetSpeed is a real zero. Pass 1 for
+// world_one_meter without a Kynapse world. The runner advances the cursor.
+void modify_rotate_and_speed(Config action, float world_one_meter, uint8_t& override_flag,
+                             Rot3& pawn_rotation_rate, GoToAgent* go_to);
+
+// The movement part of SphinxSequenceEventExecutor::SequencePackageFinshed.
+// With restore and the flag exactly 1, clears the flag and, with the fight
+// agent present, writes the current variant's rotator to the pawn and its
+// speed to GoTo (zero for both without a current variant). This path leaves
+// the GoTo cached rotation rate alone. Transfer cleanup passes restore false.
+void finish_package_movement(bool restore, bool fight_agent, const VariantMovement* variant,
+                             uint8_t& override_flag, Rot3& pawn_rotation_rate, GoToAgent* go_to);
+
+// The sequence paths of SPEC-W1-grunt-attached-anim-and-interrupts. Each
+// either runs SequencePackageFinshed with restore true (the forced cleanup
+// 0x822A4578 or the normal terminal cleanup) or leaves the override alone.
+enum class CleanupPath {
+    NormalFinish, TransferSender, TransferReceiver, Resume, AnimationStopped, DamageEnqueued,
+    RejectedSubcondition, EnteredHealth, EnteredStrikeback, EnteredShieldReaction, EnteredDeath,
+    EnteredSubcondition, TargetDeadCancel
+};
+bool cleanup_restores(CleanupPath path);
+
+// The pawn RotationRate and GoTo speed a saved package frame keeps. Resuming
+// reinstalls both after the resume cleanup; it does not re-arm the override
+// flag or touch the GoTo cached rotator.
+struct SavedMovement {
+    Rot3 pawn_rotation_rate{};
+    float goto_speed = 0;
+};
+SavedMovement save_movement(Rot3 pawn_rotation_rate, const GoToAgent& go_to);
+void resume_movement(const SavedMovement& saved, Rot3& pawn_rotation_rate, GoToAgent& go_to);
+
+// The brain's combat info for strikeback admission: the tracked pawn (0 when
+// empty), the streak count and its last hit, the auxiliary combo word and the
+// strikeback latch.
+struct ComboState {
+    uint64_t pawn = 0;
+    int32_t count = 0;
+    float last_time = 0;
+    bool last_shield = false;
+    uint32_t auxiliary = 0;
+    bool latch = false;
+};
+
+// The first row matching both weapon type and shield bool, or null.
+const StrikebackRow* find_strikeback(const std::vector<StrikebackRow>& rows, int32_t weapon, bool shield);
+
+// One positive pre-hit repetition (retail 0x822A45F8). Without a matching row
+// nothing changes and nothing is drawn. Otherwise the streak extends only for
+// the same tracked pawn and shield bool, strictly inside ComboInterval and,
+// for a shield row with the special-index rule, on one of its two indices; a
+// broken streak restarts at one and clears the auxiliary word, keeping the
+// tracked pawn. With count >= the row minimum, the latch clear and the
+// ability set, `draw` runs once (rand() % 100) and the latch is set when the
+// row chance is greater. Returns true when the latch was set, which is when
+// retail posts brain message 16.
+bool strikeback_hit(const std::vector<StrikebackRow>& rows, ComboState& state, int32_t weapon, bool shield,
+                    int32_t shield_index, uint64_t pawn, float now, const std::function<uint32_t()>& draw);
+
+// FightStrikBack Exit (0x822A4798 with false): drops the count and the latch.
+void strikeback_exit(ComboState& state);
+
+// FightStrikBack.Enter's FightAgent message table (0x832F5A30): enabled for
+// TakeDamage (4, whose FightAgent handler is a no-op), ShieldReact (17) and
+// Dead (14); disabled for ArriveDestination (2), PreAttack (5), StrikBack
+// (16) and SpecialHit (18).
+bool fight_strikeback_accepts(int32_t message_id);
+
+// The DoomGeneral TakeDamage handler (0x82B36FA8) while its FSM is in Fight:
+// look up the health-event package at pre-hit health (health + damage), then
+// at current health; switch the nested FightAgent to HealthEvent only for a
+// different, non-null package. A running executor is saved when that package
+// requests resumption (ShouldReturnOriginalPackage, mask 0x40000000).
+struct HealthSwitch {
+    Id before = invalid_id, after = invalid_id;
+    bool change = false, save = false;
+};
+template<class Lookup, class Resume>
+HealthSwitch health_event_switch(int32_t health, int32_t damage, bool running, Lookup lookup, Resume resume) {
+    HealthSwitch result;
+    result.before = lookup(health + damage);
+    result.after = lookup(health);
+    result.change = result.after != invalid_id && result.after != result.before;
+    result.save = result.change && running && resume(result.after);
+    return result;
 }
 
 int32_t admit_attack(int32_t slot, bool blocked, bool in_range);

@@ -33,6 +33,9 @@ struct ConfigKey {
     std::string key;
     std::string value;
     char op = 0;
+
+    bool read_int(int32_t* out, const std::string& member = {}) const;
+    bool read_float(float* out, const std::string& member = {}) const;
 };
 
 struct ConfigSection {

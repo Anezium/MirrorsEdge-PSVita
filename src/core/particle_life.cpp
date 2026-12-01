@@ -1095,7 +1095,7 @@ void ParticleLife::tick_component(Record& r, float dt) {
         if (r.visual_mesh) {
             Vec3 origin{};
             Rot3 rotation{};
-            if (animtree_visual_socket(r.visual_mesh,r.visual_socket,&origin,&rotation)) {
+            if (animtree_visual_socket(world_,r.visual_mesh,r.visual_socket,&origin,&rotation)) {
                 Pose mesh, parent, socket, relative;
                 if (!get_flag(r.visual_mesh,"AbsoluteRotation"))
                     rotation_axes(parent,world_.get_rot(r.owner,"Rotation"));

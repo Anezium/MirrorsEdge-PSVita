@@ -1,6 +1,9 @@
 #include <cstdio>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
+#include <cmath>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -327,6 +330,197 @@ bool continuation() {
 
 }  // namespace
 
+// TV-0025-wave2 package flows: one package of the compiled VoT_05 image with
+// injected LOS, camera, teammate count, hit latch, distance, angle and first
+// raw draw. Blocking animations complete, waits elapse and approaches arrive.
+struct Flow : QueryPort, AnimationPort, MovementPort {
+    const Image* image = nullptr;
+    Id package = invalid_id;
+    int no_block = 1, in_camera = 1, announced = 0;
+    std::vector<uint32_t> visited, blocking, latch_clears;
+    std::vector<int> opcodes;
+    std::vector<std::string> clips, heads;
+    int sounds = 0, attached_index = -1, lock_index = -1;
+    float wait_seconds = -1, standoff = -1;
+    int camera_direction = -1;
+    std::optional<ActionToken> pending;
+    uint32_t last_slot = 0;
+
+    const Action& at(uint32_t slot) const {
+        const auto& t = image->data();
+        return t.actions[t.slots[t.packages[package].slots.first + slot]];
+    }
+    void visit(Handle, Id visited_package, uint32_t slot) override {
+        if (visited_package != package) return;
+        visited.push_back(slot);
+        last_slot = slot;
+        const auto& action = at(slot);
+        const int code = int(uint8_t(action.opcode));
+        opcodes.push_back(code);
+        if (code == 0 || code == 2 || code == 4 || code == 25) blocking.push_back(slot);
+        const Config fields{*image, image->data().records[action.record].fields};
+        if (action.opcode == Opcode::WaitTime && wait_seconds < 0)
+            wait_seconds = image->data().waits[action.operand.first];
+        if (code == 1) ++sounds;
+        if (code == 41) attached_index = fields.integer("AnimIndex");
+        if (code == 10) lock_index = fields.integer("LockIndex");
+        if (code == 28) heads.emplace_back(fields.text("ControlName"));
+    }
+    std::optional<int32_t> condition(Handle, const Inputs&, const Condition& row) override {
+        if (row.selector == Selector::NoBlockToPlayer) return no_block;
+        if (row.selector == Selector::SelfInPlayerCamaraView) return in_camera;
+        if (row.selector == Selector::NumberOfTeammatesAttacking) return announced;
+        return std::nullopt;
+    }
+    bool action(Handle, const Image&, const Action&) override { return true; }
+    bool start(ActionToken token, const Animation& config, std::string_view name) override {
+        clips.emplace_back(name);
+        if (config.clear_hit) latch_clears.push_back(last_slot);
+        pending = token;
+        return true;
+    }
+    void release(ActionToken, AnimationEnd) override {}
+    bool start(ActionToken, const ApproachRequest& request) override {
+        standoff = request.standoff_uu;
+        camera_direction = request.camera_direction;
+        return true;
+    }
+    MovementStatus poll(ActionToken, float, const Inputs&) override { return MovementStatus::Arrived; }
+    void release(ActionToken, MovementStatus) override {}
+};
+
+template<class T>
+std::string joined(const std::vector<T>& items) {
+    std::ostringstream out;
+    for (size_t i = 0; i < items.size(); ++i) out << (i ? "," : "") << items[i];
+    return out.str();
+}
+
+bool flow(const std::shared_ptr<const Image>& image) {
+    uint32_t export_no = 0, raw = 0;
+    int hit = 0, distance = 0, angle = 0;
+    Flow trace;
+    if (!(std::cin >> export_no >> trace.no_block >> trace.in_camera >> trace.announced >> hit >> distance >>
+          angle >> raw)) return false;
+    trace.image = image.get();
+    trace.package = image->find_package(host::first_fight, export_no);
+    if (trace.package == invalid_id) return false;
+    Inputs in;
+    in.world_units_per_meter = 100;
+    in.player_position = Vec3{};
+    // Place the player so the executor's own distance and angle selectors
+    // return the requested values.
+    bool placed = distance == 0 && angle == 0;
+    for (int diff = std::max(0, angle * 65535 / 720 - 40); !placed && diff < angle * 65535 / 720 + 80; ++diff) {
+        const double yaw = double(diff) * 6.283185307179586 / 65536.0;
+        in.player_position = Vec3{float((distance + 0.5) * std::cos(yaw)), float((distance + 0.5) * std::sin(yaw)), 0};
+        placed = distance_player(in) == distance && angle_player(in) == angle;
+    }
+    if (!placed) return false;
+    BrainInit init;
+    init.hit_player = hit;
+    init.seed = (raw - 1013904223u) * 4276115653u;
+    Ports ports{trace, &trace, &trace};
+    auto brain = Brain::create(image, image->find_pawn(host::first_fight, 80), owner, init);
+    if (!brain || !brain->start(trace.package)) return false;
+    Status status = brain->step(0.f, in, ports);
+    for (int i = 0; i < 400 && status == Status::Blocked; ++i) {
+        if (trace.pending) {
+            brain->deliver_anim_end(*trace.pending, AnimationEnd::Completed);
+            trace.pending.reset();
+        }
+        status = brain->step(0.25f, in, ports);
+    }
+    uint32_t next = 0;
+    if (status == Status::Transfer) {
+        const auto& t = image->data();
+        const Id record = t.packages[brain->transfer().package].record;
+        next = t.assets[t.records[record].asset].export_number;
+    } else if (status != Status::Complete && status != Status::Boundary) {
+        return false;
+    }
+    std::cout << "\tvisited_slots=" << joined(trace.visited) << "\tclips=" << joined(trace.clips)
+              << "\tsound_requests=" << trace.sounds << "\trng_draws=" << brain->rng_draws()
+              << "\tlast_hit_clear_at_slots=" << joined(trace.latch_clears) << "\tnext_package=" << next
+              << "\topcodes=" << joined(trace.opcodes) << "\tblocking_slots=" << joined(trace.blocking)
+              << "\tattached_anim_index=" << trace.attached_index << "\twait_seconds=" << trace.wait_seconds
+              << "\tmove_distance_uu=" << trace.standoff << "\tcamera_direction=" << trace.camera_direction
+              << "\ttarget_socket_enabled=" << trace.lock_index << "\thead_controls=" << joined(trace.heads);
+    return true;
+}
+
+// TV-0026-sphinx strikeback admission: the VoT_05 grunt's condition rows,
+// one tracked pawn, injected hit times and a fixed roll. Input:
+// variant weapon shield shield_index previous_count previous_time latch roll
+// run_exit hit_count times...
+bool strikeback(const std::shared_ptr<const Image>& image) {
+    uint32_t variant = 0, roll = 0;
+    int32_t weapon = 0, shield_index = 0, previous = 0, hits = 0;
+    bool shield = false, latch = false, run_exit = false;
+    float previous_time = 0;
+    if (!(std::cin >> variant >> weapon >> shield >> shield_index >> previous >> previous_time >> latch >> roll >>
+          run_exit >> hits) || hits < 0 || hits > 16) return false;
+    const Id pawn = image->find_pawn(host::first_fight, 80);
+    if (pawn == invalid_id) return false;
+    const auto& packages = image->data().pawns[pawn].packages;
+    const auto fight = read_fight_config(find_fight_config(*image, pawn), packages);
+    if (variant >= fight.variants.size()) return false;
+    const auto& rows = fight.variants[variant].strikebacks;
+    ComboState state;
+    if (previous > 0) state = {1, previous, previous_time, shield, 0, latch};
+    std::vector<int32_t> counts;
+    uint64_t draws = 0;
+    bool queued = false;
+    for (int32_t i = 0; i < hits; ++i) {
+        float now = 0;
+        if (!(std::cin >> now)) return false;
+        queued |= strikeback_hit(rows, state, weapon, shield, shield_index, 1, now, [&] { ++draws; return roll; });
+        counts.push_back(state.count);
+    }
+    int32_t matching = 0;
+    for (const auto& row : rows) matching += row.weapon == weapon && row.shield == shield;
+    std::cout << "\tmatching=" << matching << "\tcounts=" << joined(counts) << "\trng_draws=" << draws
+              << "\tmessage=" << (queued ? std::to_string(weapon) + "," + std::to_string(shield) : "-")
+              << "\tlatch=" << state.latch;
+    const StrikebackRow* row = queued ? find_strikeback(rows, weapon, shield) : nullptr;
+    if (row && row->package != invalid_id) {
+        const auto& t = image->data();
+        uint32_t slot = 0;
+        while (slot < packages.count && t.package_lists[packages.first + slot] != row->package) ++slot;
+        std::cout << "\tpackage_export=" << t.assets[t.records[t.packages[row->package].record].asset].export_number
+                  << "\tpackage_slot=" << slot;
+    }
+    if (run_exit) {
+        strikeback_exit(state);
+        std::cout << "\tcount_after_exit=" << state.count << "\tlatch_after_exit=" << state.latch;
+    }
+    return true;
+}
+
+// TV-0027 cooked checks. "node-word EXPORT" prints the SetNoDamageEffect
+// node's six bools packed MSB-first in declared order (retail +0x40);
+// "health-table" prints the VoT_05 grunt's HealthEventPackages count.
+bool tv0027(const std::shared_ptr<const Image>& image, const std::string& command) {
+    if (command == "health-table") {
+        const Id pawn = image->find_pawn(host::first_fight, 80);
+        if (pawn == invalid_id) return false;
+        std::cout << "\thealth_event_package_count=" << image->data().pawns[pawn].health_packages.count;
+        return true;
+    }
+    uint32_t export_no = 0;
+    if (!(std::cin >> export_no)) return false;
+    const Config node = exported_config(*image, host::first_fight, export_no);
+    if (!node.fields.count) return false;
+    static const char* const bools[] = {"NoDamageEffect", "BlockVorpalBlade", "BlockHobbyHorse",
+                                        "BlockEyeStaff", "BlockTeapotCannon", "BlockNPCProject"};
+    uint32_t word = 0;
+    for (int i = 0; i < 6; ++i) word |= uint32_t(node.integer(bools[i]) != 0) << (31 - i);
+    char text[16];
+    std::snprintf(text, sizeof text, "0x%08X", word);
+    std::cout << "\tnode_word=" << text;
+    return true;
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     amr::detmath::configure_fp();
@@ -361,7 +555,11 @@ int main(int argc, char** argv) {
             command == "continuation" ? continuation() :
             command == "attack" || command == "health" || command == "misc" ?
                 runtime_fixture(images, argv[1], command) :
-            command == "scale" ? distance_scale() : sphinx_boundary_fixture(command, *image);
+            command == "scale" ? distance_scale() :
+            command == "flow" ? flow(image) :
+            command == "strikeback" ? strikeback(image) :
+            command == "node-word" || command == "health-table" ? tv0027(image, command) :
+            sphinx_boundary_fixture(command, *image);
         std::cout << '\n';
         if (!ok || !std::cin) {
             std::fprintf(stderr, "fixture failed to reach its expected boundary: %s\n", id.c_str());

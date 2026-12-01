@@ -103,13 +103,13 @@ TEST(animtree_forgets_runtimes_on_unload_and_its_linker_on_world_teardown) {
         CHECK(component != nullptr);
         if (!component) return;
         CHECK(animtree_runtime(*f.world, component) != nullptr);
-        const size_t before = animtree_runtime_count();
+        const size_t before = animtree_runtime_count(*f.world);
         CHECK(before >= 1);
         Object* reused = u.free_and_reuse(component, "Engine.TestObject");
-        CHECK_EQ(animtree_runtime_count(), size_t(0));
+        CHECK_EQ(animtree_runtime_count(*f.world), size_t(0));
         if (reused) {
             CHECK(animtree_runtime(*f.world, reused) != nullptr);
-            CHECK_EQ(animtree_runtime_count(), size_t(1));  // a new runtime, not the dead one
+            CHECK_EQ(animtree_runtime_count(*f.world), size_t(1));  // a new runtime, not the dead one
         }
     }
 
@@ -140,5 +140,4 @@ TEST(animtree_forgets_runtimes_on_unload_and_its_linker_on_world_teardown) {
     run(true);
     // The second Linker occupies the first one's storage.
     CHECK(run(false) == nullptr);
-    CHECK_EQ(animtree_runtime_count(), size_t(0));
 }

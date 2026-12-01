@@ -21,14 +21,18 @@
 #include "vm.h"
 
 namespace amr {
+class AudioRuntime;
 class Linker;
 
 class Package;
 class LocalPlayer;
 struct GameStartup;
 
-// One axis or UI button hold over an inclusive frame range ("forward:30-150").
+enum class InputButton { None, LockOn, Vorpal, Accept, Jump, GfxKey };
+
+// An axis deflection, UI button or host button hold over an inclusive frame range.
 struct InputRange {
+    InputButton button = InputButton::None;
     std::string axis;  // aBaseY, aStrafe, aTurn, aLookUp, aUp, aMouseX, aMouseY
     int first = 0;
     int last = 0;
@@ -40,7 +44,8 @@ struct InputRange {
 // forward/back are aBaseY (MoveForward/Backward), strafe aStrafe, turnkey
 // aBaseX (TurnLeft/Right), lookup aLookUp, up aUp, mousex/y aMouseX/Y; turn is
 // the gamepad look axis aTurn. ui_accept, ui_back and ui_start hold GFx-mapped buttons.
-// On failure sets *why and returns false.
+// Host lockon/vorpal ranges hold their buttons and dispatch the cooked binding on each
+// edge. On failure sets *why and returns false.
 bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why);
 
 // The short run file the Vita app reads from ux0:data/amr/run.cfg:
@@ -157,6 +162,8 @@ struct ScenarioOptions {
     ScenarioFrameHooks frames;
     bool root_profile = false;
     bool startup_profile = true;
+    // Consume audio diagnostics after the last tick, while the world is alive.
+    std::function<void(const AudioRuntime&)> audio_finished;
     std::string game_options = "?Name=Player";
     int ticks = 900;
     float dt = 1.f / 30.f;

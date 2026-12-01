@@ -1646,10 +1646,74 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
     return out;
 }
 
+namespace {
+
+// UCylinderComponent::LineCheck, using the moving pawn's full cylinder
+// extent as MoveActor does. A pawn already in contact can move out or along
+// the cylinder. Script traces retain their existing query behavior.
+bool sweep_pawn_cylinder(const ActorShape& shape, const Vec3& start, const Vec3& end,
+                         float radius, float height, CollisionHit* hit) {
+    const Vec3 offset = vsub(start, shape.location);
+    const Vec3 delta = vsub(end, start);
+    const float r = shape.half_extent.x + radius * 1.001f;
+    const float h = shape.half_extent.z + height;
+    float enter = 0.f;
+    float exit = 1.f;
+    Vec3 normal{0.f, 0.f, 1.f};
+
+    if (delta.z == 0.f) {
+        if (std::fabs(offset.z) >= h) return false;
+    } else {
+        const float side = delta.z > 0.f ? -1.f : 1.f;
+        const float near = (side * h - offset.z) / delta.z;
+        exit = std::min(exit, (-side * h - offset.z) / delta.z);
+        if (near >= 0.f) {
+            enter = near;
+            normal.z = side;
+        }
+    }
+
+    const float distance_squared = offset.x * offset.x + offset.y * offset.y;
+    const float c = distance_squared - r * r;
+    const float toward = offset.x * delta.x + offset.y * delta.y;
+    const float a = delta.x * delta.x + delta.y * delta.y;
+    if (c < 1.f && std::fabs(offset.z) < h) {
+        if (toward >= -0.1f) return false;
+        const float distance = detmath::sqrt(distance_squared);
+        normal = {offset.x / distance, offset.y / distance, 0.f};
+    } else {
+        if (a < 1e-8f) {
+            if (c > 0.f) return false;
+        } else {
+            const float discriminant = toward * toward - a * c;
+            if (discriminant < 0.f) return false;
+            const float root = detmath::sqrt(discriminant);
+            exit = std::min(exit, (-toward + root) / a);
+            const float near = (-toward - root) / a;
+            if (near > enter) {
+                enter = near;
+                normal = {(offset.x + delta.x * enter) / r, (offset.y + delta.y * enter) / r, 0.f};
+            }
+        }
+        if (enter >= exit) return false;
+    }
+
+    hit->hit = true;
+    hit->time = std::max(0.f, enter - 0.001f);
+    hit->location = vadd(start, vmul(delta, hit->time));
+    hit->normal = normal;
+    hit->component = shape.component;
+    hit->source = CollisionSource::Synthetic;
+    return true;
+}
+
+}  // namespace
+
 bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3& end,
                           float radius, float half_height, CollisionHit* hit) {
     const float r = radius * 0.70710678f;
     const Vec3 extent{r, r, half_height};
+    const bool moving_pawn = class_contains(self, Pawn);
     bool found = false;
     CollisionHit best;
     for (Object* other : w.actors()) {
@@ -1659,7 +1723,18 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || os.kind == ActorShape::Kind::Bounds) continue;
         CollisionHit h;
-        if (!shape_sweep(os, start, end, extent, &h)) continue;
+        if (moving_pawn && class_contains(other, Pawn)) {
+            if (!bool_prop(self, CollideActors) || !blocks_source(self, other, os.component) ||
+                !trace_flag(os.component, ComponentCollides) ||
+                !trace_flag(os.component, BlockNonZeroExtent) ||
+                is_owned_by(other, self) || is_owned_by(self, other)) continue;
+            const bool blocked = os.kind == ActorShape::Kind::Cylinder
+                ? sweep_pawn_cylinder(os, start, end, radius, half_height, &h)
+                : shape_sweep(os, start, end, extent, &h);
+            if (!blocked) continue;
+        } else if (!shape_sweep(os, start, end, extent, &h)) {
+            continue;
+        }
         if (found && h.time >= best.time) continue;
         h.actor = other;
         best = h;
