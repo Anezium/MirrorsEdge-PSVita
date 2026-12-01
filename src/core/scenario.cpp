@@ -709,6 +709,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         return host.load_package(package_dir + "/" + name + ".upk", stream_mode, err);
     };
     auto stream_owner = register_streaming(vm, world, loader, opt.release_packages);
+    stream_owner->set_stock_kismet_actions(opt.stock_streaming_kismet);
     // After the engine and streaming natives so these definitions win.
     register_anim_natives(vm, world);
     register_gfx_natives(vm);

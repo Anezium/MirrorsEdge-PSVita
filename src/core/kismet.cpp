@@ -1227,7 +1227,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             bool cur = var_bool(v, &ok);
             if (ok) set_var_bool(v, !cur);
         }
-        if (kbool(op, KbCallHandler)) {
+        const Streaming* streaming = streaming_instance();
+        if (streaming && streaming->stock_kismet_actions() && kbool(op, KbCallHandler)) {
             const Class* volume_class = vm_.linker().find_class("Engine.LevelStreamingVolume");
             for (Object* target : target_objs()) {
                 if (!target->is_a(volume_class) || !world_.is_live(target)) continue;
@@ -1307,8 +1308,10 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             const bool visible = kbool(op, KbMakeVisibleAfterLoad);
             for (const std::string& name : levels) {
                 if (name.empty()) continue;
-                if (input_index == 0) streaming->request(name, visible);
-                else if (input_index == 1) streaming->release_request(name);
+                if (!streaming->stock_kismet_actions() || input_index == 0)
+                    streaming->request(name, visible);
+                else if (input_index == 1)
+                    streaming->release_request(name);
             }
             kset_bool(op, KbStatusIsOk, false);
             if (kbool(op, KbUnloadAllOtherLevels))
@@ -1852,23 +1855,36 @@ void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produ
     case KindLevelStreaming: {
         Streaming* streaming = streaming_instance();
         const auto kind = kismet_class(op->cls).update_kind;
-        if (!streaming && kind == KindLevelStreaming) {
+        if (!streaming) {
+            if (kind == KindMultiLevelStreaming) {
+                stop(op, "level streaming is not simulated; levels count visible, Finished fires");
+                log_once("Engine.SeqAct_MultiLevelStreaming",
+                         "Kismet level streaming: the level packages are loaded whole, so the streamed "
+                         "levels count as visible and Finished fires");
+                fire_output(op, 0);
+                *produced_output = true;
+            }
             *finished = true;
             break;
         }
+        const bool multiple = kind == KindMultiLevelStreaming;
+        const auto levels = multiple ? combo_level_names(op, KLevels)
+                                     : std::vector<std::string>{single_level_name(op)};
+        const bool visible = kbool(op, KbMakeVisibleAfterLoad);
         bool ready = true;
-        if (streaming) {
-            const auto levels = kind == KindMultiLevelStreaming
-                ? combo_level_names(op, KLevels) : std::vector<std::string>{single_level_name(op)};
-            const bool visible = kbool(op, KbMakeVisibleAfterLoad);
+        if (streaming->stock_kismet_actions()) {
             for (const std::string& name : levels) {
                 if (!streaming->has_level(name) || streaming->any_failed({name})) continue;
                 const bool loaded = streaming->level_loaded(name);
-                if (streaming->state().wants_loaded(name))
-                    ready = loaded && (!visible || streaming->level_visible(name));
-                else
-                    ready = !loaded;
+                ready = streaming->state().wants_loaded(name)
+                    ? loaded && (!visible || streaming->level_visible(name)) : !loaded;
                 if (!ready) break;
+            }
+        } else {
+            ready = streaming->all_loaded(levels) && (!visible || streaming->all_visible(levels));
+            if (!ready && streaming->any_failed(levels)) {
+                if (multiple) stop(op, "a streamed level failed to load; Finished fires to release the sequence");
+                ready = true;
             }
         }
         if (ready) {

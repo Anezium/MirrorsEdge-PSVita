@@ -169,6 +169,7 @@ struct ScenarioOptions {
     bool collision_cooked_flags = false;
     int async_load = 0;
     std::string begin_route = "original"; // per-level cooked order, captured before package release
+    bool stock_streaming_kismet = false;
     std::string level_collision_cache_dir;
     std::string level_collision_cook_dir;
     std::string stream_probe; // measurement-only warm or overlap

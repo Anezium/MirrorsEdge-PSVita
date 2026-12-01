@@ -3094,6 +3094,7 @@ TEST(w1_tv0031_exit_receiver_disables_streaming_volume_and_unloads_npcs) {
     if (!volume || !receiver || !unload || !checkpoint) return;
 
     auto streaming = register_streaming(*fixture.vm, world, {}, false);
+    streaming->set_stock_kismet_actions(true);
     CHECK(streaming->initialize({npcs}, &error));
     CHECK(streaming->level_loaded(npcs));
     Kismet k(fixture.lk, *fixture.vm, world);

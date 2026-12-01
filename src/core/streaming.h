@@ -220,6 +220,9 @@ public:
     // False keeps the old synchronous load-on-request path.
     void set_deferred(bool on) { deferred_ = on; }
     bool deferred() const { return deferred_; }
+    // Checkpoint compatibility replays can retain the historical Kismet load path.
+    void set_stock_kismet_actions(bool enabled) { stock_kismet_actions_ = enabled; }
+    bool stock_kismet_actions() const { return stock_kismet_actions_; }
     // Kismet entries.
     bool request(const std::string& name, bool visible, bool count = true);
     bool release_request(const std::string& name);
@@ -323,6 +326,7 @@ private:
     bool release_packages_ = false;
     bool release_after_load_ = false;
     bool initialized_ = false;
+    bool stock_kismet_actions_ = false;
     bool level_started_ = false;
     bool deferred_ = false;
     int frame_ = 0;
