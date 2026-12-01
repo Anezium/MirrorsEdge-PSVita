@@ -1399,6 +1399,12 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     const double seconds = double(now_us() - run_start) / 1.0e6;
     render_owner.call([&] { renderer.wait_previous_frame(); collect_timing(); });
     log_render_memory("render_end");
+    // The opt-in resident-byte report (memory 1), labeled after startup and
+    // at end, as the headless path prints it. The APT1 receipt is one of its rows.
+    if (log) {
+        for (const std::string& line : scenario_stats.memory_after_startup) log(line.c_str());
+        for (const std::string& line : scenario_stats.memory_end) log(line.c_str());
+    }
     // drain final frame once; no stale/first-frame zero sample
     if (!fragment_done.empty()) timing_log("summary", 0, fragment_done.size());
 

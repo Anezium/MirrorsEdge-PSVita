@@ -51,5 +51,38 @@ class InputTests(unittest.TestCase):
                          ["overlap reference input is not sealed"])
 
 
+GAME_MEMORY = """memory after startup: heap used 124862808 B, accounted 90000000 B, other 34862808 B
+  packages: images 0 B, tables 5164060 B, bodies 64 B, scratch 0 B
+  APT1 particle images: {startup} B
+  objects: 95573 (10411864 B structs, 1048576 B slots)
+game frames 240 in 80.00 s
+memory at end: heap used 164223640 B, accounted 95000000 B, other 69223640 B
+  APT1 particle images: {end} B
+  objects: 95573 (10411864 B structs, 1048576 B slots)
+"""
+
+
+class ParticleMemoryTests(unittest.TestCase):
+    def apt_issues(self, text):
+        result = summarize.assess("w1-particle-cook", text, {"mode": "game", "ticks": "240"}, {})
+        return result, [issue for issue in result["issues"] if issue.startswith("APT1")]
+
+    def test_both_labeled_reports_need_positive_apt1_bytes(self):
+        result, issues = self.apt_issues(GAME_MEMORY.format(startup=3087890, end=3781713))
+        self.assertEqual(issues, [])
+        self.assertEqual(result["apt_resident_B"], {"after startup": 3087890, "at end": 3781713})
+
+    def test_game_mode_without_the_report_fails(self):
+        _, issues = self.apt_issues("game result ok (exit 0), frames 240, 30.0 fps\n")
+        self.assertEqual(issues, ["APT1 resident bytes missing after startup",
+                                  "APT1 resident bytes missing at end"])
+
+    def test_a_zero_or_unlabeled_row_does_not_count(self):
+        _, issues = self.apt_issues(GAME_MEMORY.format(startup=0, end=3781713))
+        self.assertEqual(issues, ["APT1 resident bytes missing after startup"])
+        _, issues = self.apt_issues("  APT1 particle images: 3087890 B\n")
+        self.assertEqual(len(issues), 2)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

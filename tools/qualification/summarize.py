@@ -72,6 +72,20 @@ def input_issues(name, text, config):
         issues.append("overlap reference input is not sealed")
     return issues
 
+def memory_blocks(text):
+    """The labeled resident-byte reports: "memory <label>: ..." and its indented rows."""
+    blocks, current = {}, None
+    for line in text.splitlines():
+        match = re.match(r"^memory (after startup|at end): ", line)
+        if match:
+            current = blocks.setdefault(match[1], [])
+            current.append(line)
+        elif current is not None and line.startswith("  "):
+            current.append(line)
+        else:
+            current = None
+    return blocks
+
 def compare_bits(name, text):
     path = KIT / "expected" / (bit_reference(name) + ".bits")
     expected = path.read_text().splitlines()
@@ -201,9 +215,14 @@ def assess(name, text, config, corners):
                             for phase, ms, _, used, _ in phase_rows}
         need({"load", "link"} <= result["phases"].keys(), "missing load or link phase")
     if name == "w1-particle-cook":
-        apt = find_rows(text, r"^  APT1 particle images: ([1-9]\d*) B$")
-        need(bool(apt), "APT1 resident bytes missing")
-        result["apt_resident_B"] = list(map(int, apt))
+        blocks = memory_blocks(text)
+        apt = {}
+        for label in ("after startup", "at end"):
+            rows = [int(row) for line in blocks.get(label, [])
+                    for row in re.findall(r"^  APT1 particle images: (\d+) B$", line)]
+            apt[label] = rows[0] if len(rows) == 1 else None
+            need(apt[label] is not None and apt[label] > 0, f"APT1 resident bytes missing {label}")
+        result["apt_resident_B"] = apt
     if name in ("w1-soak", "w1-memory", "w1-start", "w1-particle-cook"):
         peaks = find_rows(text, r"^heap high_water_cpp_alloc_bytes (\d+) arena (\d+) probe_mode 2 cpp_alloc_failures (\d+)$")
         result["cpp_heap_peak_B"] = int(peaks[0][0]) if peaks else None
