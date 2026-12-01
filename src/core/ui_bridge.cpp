@@ -204,11 +204,6 @@ UiValue UiBridge::dispatch(UiMovie id, UiChannel channel, const char* name,
         if (args.size() != 1) return false;
         const auto* arg = std::get_if<std::string>(args.begin());
         if (!arg) return false;
-        if (ui_movie_asset(world_, source) == UiAsset::Title &&
-            std::string_view(name) == "startNewGame") {
-            Object* level = world_.world_info() ? world_.world_info()->outer : nullptr;
-            title_new_game_ = level && level->package && level->package->name() == "AliceEntry";
-        }
         Object* handler = world_.get_object(source, "FSCmdHandler");
         if (handler && (!handler->cls || handler->cls->path() != "GFxUI.GFxFSCmdHandler_Kismet")) {
             bool accepted = false;

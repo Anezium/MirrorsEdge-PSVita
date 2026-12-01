@@ -39,6 +39,7 @@ public:
     void set_buttons(uint32_t held) { buttons_ = held; }
     void tick();
     bool has_journal() const;
+    void request_title_new_game() { title_new_game_ = true; }
     bool title_new_game() const { return title_new_game_; }
     const std::string& language() const { return language_; }
 

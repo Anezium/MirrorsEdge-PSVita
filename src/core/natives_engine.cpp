@@ -2306,6 +2306,20 @@ void n_SetRenderSubtitles(Vm& vm, Frame& f, Object*, uint8_t*) {
     world.set_bool(world.game_engine(), "bSubtitlesRenderingDisabled", !render);
 }
 
+// AliceEntry's New Game Chapterpoint selects chapter index zero. Defer
+// travel until the current World has finished dispatching the Kismet action.
+void n_LoadChapter(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const uint8_t chapter = vm.get_byte(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* level = world.world_info() ? world.world_info()->outer : nullptr;
+    if (chapter == 0 && level && level->package && level->package->name() == "AliceEntry")
+        world.ui().request_title_new_game();
+    else
+        log_once(vm, "Engine.CheckPointManager.LoadChapter",
+                 "only the New Game transition from AliceEntry is implemented");
+}
+
 // The journal and title both test the pending checkpoint lane. The default
 // state is zero even when no storage backend is installed.
 void n_IsInSavingLoadingProcess(Vm& vm, Frame& f, Object*, uint8_t* r) {
@@ -3933,6 +3947,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PlayerController.ClientFlushLevelStreaming",
                     n_ClientFlushLevelStreaming),
         NATIVE_CASE("Engine.PlayerController.SetRenderSubtitles", n_SetRenderSubtitles),
+        NATIVE_CASE("Engine.CheckPointManager.LoadChapter", n_LoadChapter),
         NATIVE_CASE("AliceGame.AliceGameInfo.IsInSavingLoadingProcess", n_IsInSavingLoadingProcess),
         NATIVE_CASE("AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint",
                     n_SavePersistentSaveDataAndCheckPoint),
