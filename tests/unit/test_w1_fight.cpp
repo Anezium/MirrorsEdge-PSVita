@@ -4778,6 +4778,91 @@ TEST(w1_decal_reset_detaches_and_restores_the_component_archetype) {
     CHECK_EQ(world.get_float(child, "Width"), 12.f);
 }
 
+TEST(w1_pawn_landing_notifies_controller_and_pawn_before_walking) {
+    if (skip_if_no_data()) return;
+    Fixture fixture;
+    CHECK(fixture.load());
+    if (!fixture.ok) return;
+    auto& world = *fixture.world;
+    auto* pawn = fixture.make("AliceGame.AlicePawn", nullptr, "LandingOrderPawn");
+    auto* controller = fixture.make("AliceGame.AlicePlayerController", nullptr, "LandingOrderController");
+    auto* floor = fixture.make("Engine.Actor", nullptr, "LandingOrderFloor");
+    CHECK(pawn && controller && floor);
+    if (!pawn || !controller || !floor) return;
+    world.set_object(controller, "Pawn", pawn);
+    world.set_object(pawn, "Controller", controller);
+    world.set_bool(controller, "bNotifyPostLanded", true);
+    world.set_bool(floor, "bCollideActors", true);
+
+    static std::vector<std::string> events;
+    static Object* expected_floor = nullptr;
+    expected_floor = floor;
+    auto install = [&](const char* path, NativeFn handler) {
+        auto* fn = static_cast<Function*>(fixture.lk.find(path, "Function"));
+        CHECK(fn && fixture.vm->register_native(path, handler));
+        if (fn) {
+            fn->func_flags |= FUNC_Native;
+            fn->script.clear();
+        }
+    };
+    install("Engine.PlayerController.NotifyLanded", [](Vm& vm, Frame& frame, Object* receiver, uint8_t* result) {
+        Vec3 normal;
+        vm.get_struct(frame, &normal, sizeof normal);
+        CHECK(vm.get_object(frame) == expected_floor);
+        CHECK_EQ(normal.z, 1.f);
+        vm.finish(frame);
+        auto* pawn = vm.world->get_object(receiver, "Pawn");
+        CHECK_EQ(vm.world->get_byte(pawn, "Physics"), PHYS_Falling);
+        CHECK(vm.world->get_vec(pawn, "Velocity").z < 0.f);
+        events.emplace_back("controller");
+        const uint32_t handled = vm.world->get_bool(receiver, "bUpdating");
+        if (handled) vm.world->set_byte(pawn, "Physics", PHYS_Swimming);
+        if (result) std::memcpy(result, &handled, sizeof handled);
+    });
+    install("AliceGame.AlicePawn.Landed", [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+        Vec3 normal;
+        vm.get_struct(frame, &normal, sizeof normal);
+        CHECK(vm.get_object(frame) == expected_floor);
+        vm.finish(frame);
+        CHECK_EQ(vm.world->get_byte(receiver, "Physics"), PHYS_Falling);
+        CHECK_EQ(vm.world->get_vec(receiver, "Floor").z, normal.z);
+        CHECK(vm.world->get_vec(receiver, "Velocity").z < 0.f);
+        events.emplace_back("pawn");
+    });
+    install("Engine.Controller.NotifyPostLanded", [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+        vm.finish(frame);
+        auto* pawn = vm.world->get_object(receiver, "Pawn");
+        const uint8_t expected = vm.world->get_bool(receiver, "bUpdating") ? PHYS_Swimming : PHYS_Walking;
+        CHECK_EQ(vm.world->get_byte(pawn, "Physics"), expected);
+        events.emplace_back("post");
+    });
+
+    GeometryCollisionWorld geometry;
+    geometry.geometry.add_box({0, 0, -10}, {100, 100, 10}, floor);
+    geometry.geometry.finalize();
+    auto* previous = collision_world();
+    set_collision_world(&geometry);
+    world.set_vec(pawn, "Location", {0.f, 0.f, 110.f});
+    CHECK(place_pawn_on_floor(world, pawn));
+    const auto floor_location = world.get_vec(pawn, "Location");
+    for (const bool handled : {false, true}) {
+        events.clear();
+        world.set_bool(controller, "bUpdating", handled);
+        world.set_vec(pawn, "Location", floor_location);
+        world.set_vec(pawn, "Velocity", {0.f, 0.f, -300.f});
+        world.set_byte(pawn, "Physics", PHYS_Falling);
+        world.set_byte(pawn, "SpecialMove", 4);
+        tick_pawn(world, pawn, 1.f / 30.f);
+        if (handled) CHECK((events == std::vector<std::string>{"controller", "post"}));
+        else CHECK((events == std::vector<std::string>{"controller", "pawn", "post"}));
+        const uint8_t expected = handled ? PHYS_Swimming : PHYS_Walking;
+        CHECK_EQ(world.get_byte(pawn, "Physics"), expected);
+    }
+    set_collision_world(previous);
+    forget_pawn_movement(pawn);
+    expected_floor = nullptr;
+}
+
 TEST(w1_jump_rise_applies_launch_velocity_before_falling_physics) {
     Fixture* f = ready();
     if (!f) return;

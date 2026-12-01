@@ -190,6 +190,7 @@ private:
     friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
     friend void animtree_reset_component(World&, Object*);
     friend void animtree_release_world(World&);
+    friend void animtree_remove_level(World&, const std::unordered_set<Object*>&);
     std::map<Object*, std::unique_ptr<AnimTreeRuntime>> animtree_runtimes_;
 
     void detach_actor_components(Object* actor);

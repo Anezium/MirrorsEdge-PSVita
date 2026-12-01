@@ -2376,9 +2376,24 @@ void animtree_release_world(World& world) {
 }
 
 void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed) {
-    // Runtimes can bind tracks/sequences in another package. Rebuild the
-    // affected world's runtime views while keeping its owned tree instances.
-    animtree_release_world(world);
+    // Drop trees whose topology or mesh is leaving the world. A sequence
+    // lookup can be invalidated separately without resetting live slot blends.
+    for (auto it = world.animtree_runtimes_.begin(); it != world.animtree_runtimes_.end();) {
+        auto& runtime = *it->second->impl();
+        const bool lost_tree = removed.count(runtime.component) || removed.count(runtime.owner) ||
+            removed.count(runtime.mesh_object) || removed.count(runtime.tree_root) ||
+            removed.count(get_object(runtime.component, "AnimTreeTemplate")) ||
+            std::any_of(runtime.nodes.begin(), runtime.nodes.end(), [&](Object* node) {
+                return removed.count(node);
+            });
+        if (!runtime.init_ok || lost_tree) {
+            it = world.animtree_runtimes_.erase(it);
+            continue;
+        }
+        for (auto& binding : runtime.node_sequences)
+            if (removed.count(binding.second)) binding.second = nullptr;
+        ++it;
+    }
     auto& c = cache();
     for (Object* o : removed) {
         c.meshes.erase(o); c.sequences.erase(o); c.set_bones.erase(o); c.seq_set.erase(o);

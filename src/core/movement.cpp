@@ -229,11 +229,20 @@ void report_bump(World& w, Object* pawn, Object* other, Object* other_component,
     });
 }
 
-void report_landed(World& w, Object* pawn, const SweepHit& floor) {
-    w.event_parms(pawn, "Landed", [&](Function* fn, uint8_t* p) {
-        fill_vec_parm(fn, p, "HitNormal", floor.normal);
-        fill_object_parm(fn, p, "FloorActor", floor.actor);
-    });
+void report_landed(World& w, Object* pawn, const SweepHit& floor, bool notify_controller) {
+    const auto fill = [&](Function* fn, uint8_t* parms) {
+        fill_vec_parm(fn, parms, "HitNormal", floor.normal);
+        fill_object_parm(fn, parms, "FloorActor", floor.actor);
+    };
+    bool handled = false;
+    if (notify_controller) {
+        w.event_parms(w.get_object(pawn, "Controller"), "NotifyLanded", fill,
+            [&](Function* fn, const uint8_t* parms) {
+                if (const auto* result = fn->return_prop) handled = bool_get(result, parms + result->offset);
+            });
+    }
+    if (!handled && w.is_live(pawn))
+        w.event_parms(pawn, "Landed", fill);
 }
 
 // --- queries ---------------------------------------------------------------
@@ -795,6 +804,7 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         return 0.f;
     }
 
+    const float fall_speed = vel.z;
     const Vec3 start = loc;
     Vec3 delta{vel.x * dt, vel.y * dt, vel.z * dt};
     CollisionWorld* cw = movement_collision_for(start);
@@ -825,15 +835,41 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     const bool landed = cw && find_floor(w, *cw, pawn, s, loc, &floor) && vel.z <= 0.01f;
     if (landed) {
         loc.z = floor.location.z;
-        vel.z = 0.f;
-        w.set_byte(pawn, "Physics", PHYS_Walking);
         info->on_floor = true;
         info->floor_normal = floor.normal;
         info->landings++;
-        set_floor(w, pawn, s, floor);
-        w.set_vec(pawn, "Velocity", vel);
         w.set_vec(pawn, "Location", loc);
-        report_landed(w, pawn, floor);
+        const bool alice_landing = pawn->is_a(w.linker().find_class("AliceGame.AlicePawn"));
+        if (!alice_landing) {
+            // Kynapse NPCs retain the existing landing path until their
+            // NotifyNPCLandedFromFalling behavior is specified.
+            w.set_byte(pawn, "Physics", PHYS_Walking);
+            set_floor(w, pawn, s, floor);
+            w.set_vec(pawn, "Velocity", {vel.x, vel.y, 0.f});
+            report_landed(w, pawn, floor, false);
+            return vlen(vsub(loc, start));
+        }
+
+        // APawn::processLanded offers both callbacks the contact and impact
+        // velocity before it applies fallback walking physics.
+        w.set_vec(pawn, "Floor", floor.normal);
+        w.set_vec(pawn, "Velocity", {vel.x, vel.y, fall_speed});
+        report_landed(w, pawn, floor, true);
+        if (!w.is_live(pawn)) return vlen(vsub(loc, start));
+
+        if (w.get_byte(pawn, "Physics") == PHYS_Falling)
+            w.set_byte(pawn, "Physics", PHYS_Walking);
+        if (w.get_byte(pawn, "Physics") == PHYS_Walking) {
+            set_floor(w, pawn, s, floor);
+            auto velocity = w.get_vec(pawn, "Velocity");
+            velocity.z = 0.f;
+            w.set_vec(pawn, "Velocity", velocity);
+        } else {
+            info->on_floor = false;
+        }
+        auto* controller = w.get_object(pawn, "Controller");
+        if (w.get_bool(controller, "bNotifyPostLanded"))
+            w.event(controller, "NotifyPostLanded");
         return vlen(vsub(loc, start));
     }
     info->on_floor = false;
