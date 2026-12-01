@@ -50,6 +50,28 @@ def bit_reference(name):
         return "ee-overlap"
     return "w1-start" if name == "w1-particle-cook" else name
 
+def effective_input(text):
+    """The input schedule the device ran, from its run config line."""
+    rows = find_rows(text, r"^run config \S+: ticks \d+, dt [\d.]+, every \d+, input (.*?), route ")
+    return rows[0] if rows else None
+
+def input_issues(name, text, config):
+    """A host reference only applies to a device run with the same input. Overlap
+    arms must name their input, since an omitted key falls back to the Vita
+    default while a host replay of the same file runs idle."""
+    issues = []
+    actual = effective_input(text)
+    if name.startswith("ee-overlap-") and "input" not in config:
+        issues.append("overlap config does not set its input")
+    if "input" in config and actual != config["input"]:
+        issues.append("device input differs from the config")
+    sealed = KIT / "expected" / (bit_reference(name) + ".input")
+    if config.get("bitdump") == "1" and sealed.is_file() and actual != sealed.read_text().strip():
+        issues.append("device input differs from the sealed reference input")
+    if name.startswith("ee-overlap-") and not sealed.is_file():
+        issues.append("overlap reference input is not sealed")
+    return issues
+
 def compare_bits(name, text):
     path = KIT / "expected" / (bit_reference(name) + ".bits")
     expected = path.read_text().splitlines()
@@ -82,6 +104,7 @@ def assess(name, text, config, corners):
         need("scenario result ok (exit 0)" in text and re.search(r"^240 ticks of ", text, re.M),
              "headless result or frame cap")
     need("autoexit file present" in text, "autoexit missing")
+    issues.extend(input_issues(name, text, config))
     if name == "boot-workers":
         need("loader TLS isolation PASS" in text, "TLS isolation and destructor probe")
         for op in ("create", "start", "wait", "delete"):

@@ -364,6 +364,8 @@ else()
       VERBATIM)
     add_test(NAME ui_oracle_unit
       COMMAND "${Python3_EXECUTABLE}" -B "${ui_oracle_dir}/test_oracle.py")
+    add_test(NAME qualification_receipts
+      COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/qualification/test_summarize.py")
     if(AMR_UI_ORACLE_PAYLOADS AND AMR_UI_ORACLE_EXCHANGE)
       add_test(NAME ui_native_tv0028 COMMAND "${Python3_EXECUTABLE}" -B
         "${ui_oracle_dir}/test_native.py" $<TARGET_FILE:amr_ui_replay>
