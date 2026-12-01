@@ -926,6 +926,13 @@ struct WorldService::Impl {
                 world().set_bool(pawn, "bDesiredRotationSet", true);
             }
             set_pawn_use_desired_speed(pawn, active);
+            // CUnrealAction::ApplyEntityAction tail (SPEC-W1-sphinx-movement
+            // step 3): a pawn still in PHYS_None gets PHYS_Walking through its
+            // normal physics setter, so the setter's side effects run.
+            if (const auto walking = initial_walking(true, world().get_byte(pawn, "Physics"))) {
+                actor_set_physics(world(), pawn, walking->mode);
+                trace("bridge physics none -> %u", unsigned(world().get_byte(pawn, "Physics")));
+            }
         }
 
         MovementStatus poll(ActionToken, float dt, const Inputs& in) override {

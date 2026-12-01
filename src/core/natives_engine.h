@@ -10,6 +10,11 @@ namespace amr {
 struct Object;
 void activate_particle_component(Object* component, Object* particle);
 
+class World;
+// The C++ AActor::setPhysics body behind Engine.Actor.SetPhysics: writes the
+// mode and notifies the physics volume. Returns false when nothing changed.
+bool actor_set_physics(World& world, Object* actor, uint8_t physics);
+
 // The KillParticlesForced walk: visits the component's non-null
 // EmitterInstances slots in ascending order with (slot, instance, argument),
 // where argument is the force-kill call's 0.

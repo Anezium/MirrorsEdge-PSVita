@@ -271,11 +271,7 @@ void n_SetPhysics(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     World& w = W(vm, f);
-    if (!self || !w.is_live(self)) return;
-    if (get_byte(w, self, "Physics", 0) == physics) return;
-    set_byte(w, self, "Physics", physics);
-    if (Object* volume = get_obj_ref(w, self, "PhysicsVolume"))
-        w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &self);
+    if (!actor_set_physics(w, self, physics)) return;
     log_once(vm, "Engine.Actor.SetPhysics",
              "physics simulation is not implemented; Physics is written and PhysicsChangedFor is "
              "notified");
@@ -4070,6 +4066,15 @@ void for_each_emitter_instance_slot(
                     sizeof instance);
         if (instance) kill(i, instance, 0);
     }
+}
+
+bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
+    if (!actor || !w.is_live(actor)) return false;
+    if (get_byte(w, actor, "Physics", 0) == physics) return false;
+    set_byte(w, actor, "Physics", physics);
+    if (Object* volume = get_obj_ref(w, actor, "PhysicsVolume"))
+        w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &actor);
+    return true;
 }
 
 void activate_particle_component(Object* component, Object* particle) {

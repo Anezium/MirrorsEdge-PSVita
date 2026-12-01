@@ -188,6 +188,11 @@ through `NameTable::make_split`, which applies UE3 FName number splitting.
 `Grunt_Min_die_2` is the name `Grunt_Min_die` with number 3, as the cooked
 `SequenceName` stores it.
 
+The movement bridge ends as `CUnrealAction::ApplyEntityAction` does: a
+pawn still in PHYS_None gets PHYS_Walking through the actor physics setter
+(SPEC-W1-sphinx-movement step 3). The wave-2 grunts spawn in PHYS_None with
+no authored SetPhysics, so their first approach makes them walk.
+
 Set `AMR_SPHINX_TRACE=1` for per-NPC package, slot, condition, RNG, movement,
 animation and position rows on stderr. A reached unsupported node or
 condition exits the host scenario with its name. For timing, run separately
