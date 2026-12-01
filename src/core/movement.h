@@ -133,6 +133,10 @@ float tick_pawn(World& world, Object* pawn, float dt);
 
 // Original finite, substepped zero-acceleration braking (sub_82676888).
 Vec3 brake_walking_velocity(Vec3 velocity, float dt, float friction);
+
+// The AlicePawn Walking tail: dispatches the controller's UpdateLockonDeltaRot
+// and adds a nonzero LockonModeDeltaYaw to the pawn yaw (no DeltaTime factor).
+void alice_lockon_walking_tail(World& w, Object* pawn);
 // Live pawns use native braking; paced route fixtures retain their legacy integrator.
 void set_pawn_native_braking(Object* pawn, bool enabled);
 

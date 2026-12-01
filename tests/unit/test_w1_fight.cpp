@@ -2394,3 +2394,96 @@ TEST(w1_tv0025_target_enable_has_signed_array_bounds) {
     array_resize(items, 0, stride);
     destroy_rig(world, rig);
 }
+
+#ifdef AMR_HOST_NAVIGATION
+// --- TV-0026 · Alice lock-on facing ------------------------------------------
+namespace {
+
+void put_struct_member(Object* o, const char* name, const char* member, const void* value, size_t size) {
+    Property* p = prop(o, name);
+    Property* m = p ? prop_struct_type(p)->find_prop(names().make(member)) : nullptr;
+    if (m) std::memcpy(o->props + p->offset + m->offset, value, size);
+}
+
+struct LockRig {
+    Object* alice = nullptr;
+    Object* controller = nullptr;
+    Function* delta = nullptr;
+};
+
+LockRig lock_rig(Fixture& f) {
+    World& world = *f.world;
+    LockRig rig;
+    rig.alice = world.spawn(f.lk.find_class("AliceGame.AlicePawn"), nullptr, {}, {0, 0, 0}, {}, nullptr, nullptr);
+    rig.controller = world.spawn(f.lk.find_class("AliceGame.AlicePlayerController"), nullptr, {}, {}, {}, nullptr,
+                                 nullptr);
+    rig.delta = static_cast<Function*>(f.lk.find("AliceGame.AlicePlayerController.PlayerLockOnTarget.UpdateLockonDeltaRot"));
+    if (rig.alice && rig.controller) {
+        world.set_object(rig.controller, "Pawn", rig.alice);
+        world.set_object(rig.controller, "MyAlicePawn", rig.alice);
+        world.set_object(rig.alice, "Controller", rig.controller);
+        world.set_rot(rig.alice, "Rotation", {0, 0, 0});
+    }
+    return rig;
+}
+
+int32_t run_delta(Fixture& f, const LockRig& rig) {
+    std::vector<uint8_t> parms(size_t(std::max(rig.delta->props_size, 1)));
+    f.vm->call(rig.controller, rig.delta, parms.data());
+    return get<int32_t>(rig.controller, "LockonModeDeltaYaw");
+}
+
+}  // namespace
+
+// neutral-left-stick-still-faces-npc: the locked state's delta faces the
+// NPC, and the Walking tail adds the whole delta with no DeltaTime factor.
+TEST(w1_tv0026_neutral_left_stick_still_faces_npc) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* npc = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr, {}, {0, 300, 90}, {},
+                              nullptr, nullptr);
+    CHECK(rig.alice && rig.controller && rig.delta && npc);
+    if (!rig.alice || !rig.controller || !rig.delta || !npc) return;
+    world.set_object(rig.controller, "TargetingActor", npc);
+    put_struct_member(rig.controller, "TargetNPCSocket", "Pawn", &npc, sizeof npc);
+    CHECK_EQ(run_delta(*f, rig), 16384);
+    // The global UpdateLockonDeltaRot is empty, so the stored delta remains
+    // for the tail; two different frame lengths give the same yaw.
+    for (int frame = 0; frame < 2; ++frame) {
+        world.set_rot(rig.alice, "Rotation", {0, 0, 0});
+        alice_lockon_walking_tail(world, rig.alice);
+        CHECK_EQ(world.get_rot(rig.alice, "Rotation").yaw, 16384);
+    }
+    world.destroy(npc);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+// target-slot-or-stale-delta: no target clears the delta, an actor that fills
+// no target slot leaves the previous delta, a matched mesh actor faces its
+// stored lock-on point.
+TEST(w1_tv0026_target_slot_or_stale_delta) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* other = world.spawn(f->lk.find_class("Engine.Emitter"), nullptr, {}, {-100, 0, 0}, {}, nullptr, nullptr);
+    CHECK(rig.alice && rig.controller && rig.delta && other);
+    if (!rig.alice || !rig.controller || !rig.delta || !other) return;
+    put(rig.controller, "LockonModeDeltaYaw", int32_t(123));
+    world.set_object(rig.controller, "TargetingActor", nullptr);
+    CHECK_EQ(run_delta(*f, rig), 0);
+    put(rig.controller, "LockonModeDeltaYaw", int32_t(123));
+    world.set_object(rig.controller, "TargetingActor", other);
+    CHECK_EQ(run_delta(*f, rig), 123);
+    put_struct_member(rig.controller, "TargetSMAInfo", "Actor", &other, sizeof other);
+    const Vec3 point{-100, 0, 0};
+    put_struct_member(rig.controller, "TargetSMAInfo", "CollisionLockOnLoc", &point, sizeof point);
+    CHECK_EQ(run_delta(*f, rig) & 65535, 32768);
+    world.destroy(other);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+#endif

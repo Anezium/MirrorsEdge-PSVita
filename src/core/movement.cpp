@@ -395,6 +395,33 @@ void set_floor(World& w, Object* pawn, const PawnShape& s, const SweepHit& floor
 }
 
 // --- the two physics states ------------------------------------------------
+// AlicePawn Walking tail (retail 0x82AD27F8-0x82AD286C, SPEC-W1-alice-lockon-
+// locomotion): dispatch the controller's UpdateLockonDeltaRot through its
+// current state, then add a nonzero LockonModeDeltaYaw to the pawn yaw with the
+// existing pitch and roll. No per-second cap or DeltaTime factor applies.
+void lockon_walking_tail(World& w, Object* pawn) {
+    static Class* alice_pawn = nullptr;
+    static Class* alice_controller = nullptr;
+    static const Linker* linker = nullptr;
+    if (linker != &w.linker()) {
+        linker = &w.linker();
+        alice_pawn = w.linker().find_class("AliceGame.AlicePawn");
+        alice_controller = w.linker().find_class("AliceGame.AlicePlayerController");
+    }
+    if (!alice_pawn || !alice_controller || !pawn->is_a(alice_pawn)) return;
+    Object* controller = w.get_object(pawn, "Controller");
+    if (!controller || !controller->is_a(alice_controller) || !w.is_live(controller)) return;
+    w.event(controller, "UpdateLockonDeltaRot");
+    const Property* p = prop_on(controller, "LockonModeDeltaYaw");
+    if (!p || p->pk != PropKind::Int || !controller->props) return;
+    int32_t delta = 0;
+    std::memcpy(&delta, controller->props + p->offset, sizeof delta);
+    if (!delta) return;
+    Rot3 rotation = w.get_rot(pawn, "Rotation");
+    rotation.yaw += delta;
+    w.set_rot(pawn, "Rotation", rotation);
+}
+
 float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMovementInfo* info) {
     Vec3 loc = w.get_vec(pawn, "Location");
     Vec3 vel = w.get_vec(pawn, "Velocity");
@@ -523,6 +550,9 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
     w.set_vec(pawn, "Velocity", vel);
     w.set_vec(pawn, "Location", loc);
+    // The Walking tail runs only when Walking reaches it; the early returns
+    // above and a fall out of Walking bypass it.
+    if (w.get_byte(pawn, "Physics") == PHYS_Walking) lockon_walking_tail(w, pawn);
     return vlen(vsub(loc, start));
 }
 
@@ -598,6 +628,8 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
 }
 
 }  // namespace
+
+void alice_lockon_walking_tail(World& w, Object* pawn) { lockon_walking_tail(w, pawn); }
 
 void set_collision_world(CollisionWorld* world) { g_collision = world; }
 
