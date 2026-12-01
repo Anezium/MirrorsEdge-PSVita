@@ -323,8 +323,7 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
         Group g;g.actor=resolve(b+at);g.component=resolve(b+at+8);
         if(!valid)return fail();
         uint32_t flags=u32(b+at+16);g.source=uint8_t(flags);g.blocks=uint8_t(flags>>8);
-        g.actor_collision=prop(g.actor,"bCollideActors");
-        g.component_collision=prop(g.component,"CollideActors");
+        bind_group_properties(g);
         level_groups_[i]=g;
     }
     if(error)error->clear();return true;

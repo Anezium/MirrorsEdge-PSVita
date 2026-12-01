@@ -603,10 +603,11 @@ MeleeBounds component_bounds(Object* component) {
     return {add(center, multiply(extent, -1.f)), add(center, extent), true};
 }
 
-MeleeBounds breakable_collision_bounds(World& world, Object* target, Object* component) {
+MeleeBounds breakable_collision_bounds(World& world, Object* target, Object* component,
+                                        const Vec3& query_center, float radius) {
     Object* mesh = world.get_object(component, "StaticMesh");
     Vec3 center{}, extent{};
-    if (!collision_static_mesh_bounds(mesh, center, extent)) return {};
+    if (!cached_static_mesh_bounds(mesh, center, extent)) return {};
     float actor_matrix[16], actor_axes[3];
     collision_actor_transform(target, actor_matrix, actor_axes);
     const auto translation = world.get_vec(component, "Translation");
@@ -614,12 +615,22 @@ MeleeBounds breakable_collision_bounds(World& world, Object* target, Object* com
     const auto scale = multiply(world.get_vec(component, "Scale3D"), world.get_float(component, "Scale"));
     float x[3], y[3], z[3];
     collision_rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
-    return transform_box(add(center, multiply(extent, -1.f)), add(center, extent), [&](Vec3 p) {
+    const auto to_world = [&](Vec3 p) {
         const auto q = add(translation, {p.x*scale.x*x[0] + p.y*scale.y*y[0] + p.z*scale.z*z[0],
                                          p.x*scale.x*x[1] + p.y*scale.y*y[1] + p.z*scale.z*z[1],
                                          p.x*scale.x*x[2] + p.y*scale.y*y[2] + p.z*scale.z*z[2]});
         return transform_collision_point<4>(actor_matrix, {actor_axes[0], actor_axes[1], actor_axes[2]}, q);
-    });
+    };
+    const auto origin = to_world(center);
+    const Vec3 offset{query_center.x - origin.x, query_center.y - origin.y, query_center.z - origin.z};
+    const float max_scale = std::max({std::fabs(actor_axes[0]), std::fabs(actor_axes[1]), std::fabs(actor_axes[2])});
+    const float reach = max_scale * (std::fabs(extent.x * scale.x) +
+                                    std::fabs(extent.y * scale.y) + std::fabs(extent.z * scale.z));
+    // Reject distant components before building their exact world AABB.
+    const float limit = radius + reach + 1.f;
+    if (std::fabs(offset.x) > limit || std::fabs(offset.y) > limit || std::fabs(offset.z) > limit)
+        return {};
+    return transform_box(add(center, multiply(extent, -1.f)), add(center, extent), to_world);
 }
 
 void inspect_breakable_contacts(World& world, Object* weapon, Object* pawn, float radius) {
@@ -632,17 +643,15 @@ void inspect_breakable_contacts(World& world, Object* weapon, Object* pawn, floa
     const auto center = world.get_vec(pawn, "Location");
     MeleeBounds weapon_box;
     bool sampled_weapon = false;
-    // The damage callback can spawn pickups and debris into the actor list.
-    const std::vector<Object*> actors = world.actors();
-    for (auto* target : actors) {
-        if (!target || !target->is_a(breakable) || !world.is_live(target) ||
-            !world.get_bool(target, "bCollideActors")) continue;
+    size_t cursor = 0;
+    while (auto* target = world.next_actor_of_class(breakable, &cursor)) {
+        if (!world.is_live(target) || !world.get_bool(target, "bCollideActors")) continue;
         const bool alice_lane = alice && world.get_bool(target, "bCanBreakByAlice");
         const bool npc_lane = !player && world.get_bool(target, "bCanBreakByNPC");
         if (!alice_lane && !npc_lane) continue;
         auto* component = field<Object*>(target->cls, target->props, "CollisionComponent");
         if (!component || !world.get_bool(component, "CollideActors")) continue;
-        const auto target_box = breakable_collision_bounds(world, target, component);
+        const auto target_box = breakable_collision_bounds(world, target, component, center, radius);
         if (!target_box.valid) continue;
         const float dx = center.x - std::clamp(center.x, target_box.min.x, target_box.max.x);
         const float dy = center.y - std::clamp(center.y, target_box.min.y, target_box.max.y);

@@ -321,6 +321,9 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             if (o->package->name() != pkg || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
             if (!o->is_a(actor_class_)) continue;
             if (!world_info_ && wi_class && o->is_a(wi_class)) world_info_ = o;
+#ifdef AMR_HOST_NAVIGATION
+            prepare_breakable_mesh_bounds(o);
+#endif
             actors_.push_back(o);
             actor_class_slots_.clear();
             ++actor_list_revision_;
@@ -666,6 +669,9 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         if (!a->props || !a->cls) continue;
         set_object(a, "WorldInfo", world_info_);
         if (std::find(actors_.begin(), actors_.end(), a) != actors_.end()) continue;
+#ifdef AMR_HOST_NAVIGATION
+        prepare_breakable_mesh_bounds(a);
+#endif
         actors_.push_back(a);
         level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
@@ -766,6 +772,9 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_object(a, "WorldInfo", world_info_);
     set_vec(a, "Location", loc);
     set_rot(a, "Rotation", rot);
+#ifdef AMR_HOST_NAVIGATION
+    prepare_breakable_mesh_bounds(a);
+#endif
     actors_.push_back(a);
     actor_class_slots_.clear();
     ++actor_list_revision_;

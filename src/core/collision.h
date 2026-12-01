@@ -183,6 +183,7 @@ public:
                               const alc3::Cook* cook = nullptr) const;
     bool is_instanced() const { return bool(instanced_); }
     bool has_terrain_section() const;
+    static size_t native_group_size();
     void bind_moving_brushes(Linker& lk, const std::string& level);
     bool instanced_corner_hash(uint64_t& stored, uint64_t& computed,
                                bool& contains_corners, std::string* error) const;
@@ -293,6 +294,11 @@ private:
         // Metadata is immutable after linking; flag values remain live.
         Property* actor_collision = nullptr;
         Property* component_collision = nullptr;
+        Property* actor_deleted = nullptr;
+        Property* actor_block = nullptr;
+        Property* component_block = nullptr;
+        Property* block_ray = nullptr;
+        Property* block_box = nullptr;
         uint8_t source = 0;  // CollisionSource
         // Low two bits are ray/box eligibility. Marked mesh groups also
         // store the forced-complex eligibility in bits 2 and 3.
@@ -343,6 +349,8 @@ private:
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);
+    static void bind_group_properties(Group& group);
+    void refit_bounds();
     bool group_enabled(const Group& g, bool ray) const;
     bool trace_group_enabled(const Group& g, uint8_t extent_mask, const Object* only,
                              const LineTraceQuery* query) const;
@@ -402,6 +410,9 @@ bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]);
 
 // Local-space origin and extent from the cooked UStaticMesh FBoxSphereBounds.
 bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent);
+// Gameplay queries use only the bounds prepared during actor admission or a mesh swap.
+bool cached_static_mesh_bounds(const Object* mesh, Vec3& center, Vec3& extent);
+void prepare_breakable_mesh_bounds(Object* actor);
 
 // Cooked FMatrix array of a StaticMeshCollectionActor: one row-major 4x4 per
 // component, translation in M[12..14], after the tagged body. Appends 16

@@ -1957,8 +1957,9 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                 std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
             auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
             if (owner && breakable && owner->is_a(breakable) &&
-                self == get_obj_ref(w, owner, "CollisionComponent") && self->package) {
-                if (!replace_level_static_mesh(w.linker(), self))
+                self == get_obj_ref(w, owner, "CollisionComponent")) {
+                prepare_breakable_mesh_bounds(owner);
+                if (self->package && !replace_level_static_mesh(w.linker(), self))
                     log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                              "breakable replacement collision could not be loaded from resident geometry");
             } else {
