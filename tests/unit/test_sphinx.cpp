@@ -164,7 +164,7 @@ TEST(sphinx_conditions_distance_yaw_health_variant_and_hit) {
 
 TEST(sphinx_reached_unsupported_condition_and_gameplay_action_fail) {
     Image::Tables t;
-    t.conditions = {{Selector(12), Comparison::Equal, 1, 0}};
+    t.conditions = {{Selector::CheckComponentAttach, Comparison::Equal, 1, 0}};
     const auto image = tape({conditions(1, 2), op(Opcode(50)), op(Opcode::Exit)}, std::move(t));
     auto brain = Brain::create(image, 0, owner);
     Probe probe;
