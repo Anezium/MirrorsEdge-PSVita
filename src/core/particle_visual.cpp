@@ -1012,7 +1012,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
 
 void build_particle_probe(const VisualView& v, unsigned quads, VisualFrame& frame) {
     static const VisualMaterial ink{"probe-ink","AliceGame/44096.vtex",VisualBlend::Translucent,false};
-    static const VisualMaterial smoke{"probe-smoke","AliceGame/44107.vtex",VisualBlend::Translucent,false};
+    static const VisualMaterial smoke{"probe-smoke","AliceGame/44345.vtex",VisualBlend::Translucent,false};
     const float z = v.near*2;
     const Vec3 center = add(v.camera.origin,mul(v.camera.axes[0],z));
     const float hh = v.tan_half_vertical*z*.5f;
