@@ -2999,6 +2999,14 @@ TEST(w1_tv0030_breakable_damage_types_are_exact_classes) {
     accepts(nullptr, true);
 }
 
+namespace {
+void put_struct_member(Object* o, const char* name, const char* member, const void* value, size_t size) {
+    Property* p = prop(o, name);
+    Property* m = p ? prop_struct_type(p)->find_prop(names().make(member)) : nullptr;
+    if (m) std::memcpy(o->props + p->offset + m->offset, value, size);
+}
+}  // namespace
+
 TEST(w1_tv0035_breakable_target_location_uses_live_render_origin) {
     Fixture* f = ready();
     if (!f) return;
@@ -5252,7 +5260,7 @@ static void check_breakable_contact(bool lifetime) {
     CHECK(!get<Object*>(blade, "MeleeAttackActorList") ||
           get<Object*>(blade, "MeleeAttackActorList")->outer != blade);
     if (!lifetime) {
-        put(blade, "Instigator", rig.alice);
+        put(blade, "Instigator", alice);
         put(blade, "CurrentCollisionPhysicsAssetID", int32_t(-1));
         auto* unused_asset = f->make("Engine.PhysicsAsset", nullptr, "UnselectedBreakableAsset");
         CHECK(unused_asset);
@@ -5286,7 +5294,7 @@ static void check_breakable_contact(bool lifetime) {
         world.set_float(second_component, "Scale", 1.f);
         world.set_rot(second_component, "Rotation", {});
         world.set_vec(second_component, "Translation", {-local_center.x, -local_center.y, -local_center.z});
-        put(blade, "Instigator", rig.alice);
+        put(blade, "Instigator", alice);
 
         // A cooked receiver can mutate the world recursively. Bind a fixture
         // receiver with the same reflected parameters to exercise those edits.
@@ -5299,7 +5307,7 @@ static void check_breakable_contact(bool lifetime) {
             int mode = 0;
             int calls = 0;
             Object* last_instigator = nullptr;
-        } callback{rig.alice, blade, render, shell, next_controller};
+        } callback{alice, blade, render, shell, next_controller};
         static DamageCallback* active = nullptr;
         active = &callback;
         auto* take_damage = f->vm->find_function(shell, names().make("TakeDamage"));
@@ -5360,7 +5368,7 @@ static void check_breakable_contact(bool lifetime) {
         callback.mode = 2;
         weapon_melee_tick(world, blade);
         CHECK_EQ(callback.calls, 1);
-        CHECK(!world.is_live(rig.alice));
+        CHECK(!world.is_live(alice));
         active = nullptr;
     }
     world.set_object(world.world_info(), "Game", previous_game);
@@ -5371,12 +5379,6 @@ static void check_breakable_contact(bool lifetime) {
 
 // --- TV-0026 · Alice lock-on facing ------------------------------------------
 namespace {
-
-void put_struct_member(Object* o, const char* name, const char* member, const void* value, size_t size) {
-    Property* p = prop(o, name);
-    Property* m = p ? prop_struct_type(p)->find_prop(names().make(member)) : nullptr;
-    if (m) std::memcpy(o->props + p->offset + m->offset, value, size);
-}
 
 struct LockRig {
     Object* alice = nullptr;
