@@ -367,6 +367,9 @@ std::vector<std::string> memory_report_lines(Linker& lk, const char* when,
                          static_cast<unsigned long long>(r.package_tables),
                          static_cast<unsigned long long>(r.package_bodies),
                          static_cast<unsigned long long>(r.package_scratch)));
+    if (r.particle_images)
+        out.push_back(format("  APT1 particle images: %llu B",
+                            static_cast<unsigned long long>(r.particle_images)));
     if (const BodyBlobCounters b = body_blob_counters(); b.packages > 0) {
         uint64_t resident = 0;
         for (const auto& p : lk.packages())
@@ -507,6 +510,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const IoCounters io_link = io_counters();
     const BodyIoCounters bodies_link = body_io_counters();
     const BodyBlobCounters blobs_link = body_blob_counters();
+    if (opt.particle_cook) {
+        std::string error;
+        const std::string directory = opt.particle_cook_dir.empty()
+            ? data_root + "/particles" : opt.particle_cook_dir;
+        if (!lk.configure_particle_cook(directory, &error)) return stop(host, st, 1, error);
+    }
     const bool link_ok = lk.link();
     host.phase_done("link", host.now_ms() - t_link, host.heap());
     log_io(host, "link", io_link);
@@ -1464,6 +1473,9 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
                     throw std::invalid_argument("invalid package name");
                 cfg.levels.push_back(value);
+            } else if (key == "particle_cook") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                cfg.particle_cook = value == "1";
             } else if (key == "memory" || key == "exclusive_profile" || key == "audio_thread") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 if (key == "memory") cfg.memory_report = value == "1";

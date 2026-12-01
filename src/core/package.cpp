@@ -56,7 +56,7 @@ static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
     s.depends_offset = r.i32();
     r.skip(4 * 3);  // import/export guid table offset and counts (v623+)
     r.skip(4);      // thumbnail table offset
-    r.skip(16);     // package guid
+    r.bytes(s.guid.data(), s.guid.size());
     int32_t gens = r.i32();
     if (gens < 0 || gens > 1024) { *err = "bad generation count"; return false; }
     r.skip(size_t(gens) * 12);

@@ -1,0 +1,38 @@
+#pragma once
+
+#include <map>
+#include <set>
+
+#include "core/particle_image.h"
+
+namespace amr {
+class Linker;
+class Package;
+struct Object;
+
+namespace apt {
+
+struct ParticleMaterial;
+
+struct Deadline {
+    Completion completion = Completion::Inconclusive;
+    float seconds = 0;
+};
+
+Deadline classify_template(const Object* system);
+uint32_t texture_cap(const Object* texture);
+
+struct CookedPackage {
+    Bytes bytes;
+    std::map<int32_t, Deadline> templates;
+    std::map<int32_t, std::set<Object*>> template_materials;
+    std::set<Object*> textures;
+    size_t tables = 0;
+    size_t omitted = 0;
+};
+
+CookedPackage cook_package(Linker& linker, const Package& package,
+                           std::map<Object*, ParticleMaterial>& materials);
+
+} // namespace apt
+} // namespace amr
