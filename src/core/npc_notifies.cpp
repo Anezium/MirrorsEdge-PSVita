@@ -5,6 +5,7 @@
 #include <string>
 
 #include "animtree.h"
+#include "natives_engine.h"
 #include "linker.h"
 #include "names.h"
 #include "objects.h"
@@ -33,6 +34,35 @@ struct Row {
         Property* p = field(name);
         if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component))
             std::memcpy(data + p->offset, &value, sizeof value);
+    }
+    float real(const char* name) const {
+        Property* p = field(name);
+        float value = 0;
+        if (p && p->pk == PropKind::Float) std::memcpy(&value, data + p->offset, sizeof value);
+        return value;
+    }
+    void set_real(const char* name, float value) const {
+        Property* p = field(name);
+        if (p && p->pk == PropKind::Float) std::memcpy(data + p->offset, &value, sizeof value);
+    }
+    int32_t integer(const char* name, int32_t fallback) const {
+        Property* p = field(name);
+        int32_t value = fallback;
+        if (p && p->pk == PropKind::Int) std::memcpy(&value, data + p->offset, sizeof value);
+        return value;
+    }
+    bool flag(const char* name) const {
+        Property* p = field(name);
+        return p && p->pk == PropKind::Bool && bool_get(p, data + p->offset);
+    }
+    // Element `index` of a struct-array field.
+    Row element(const char* name, int32_t index) const {
+        Property* p = field(name);
+        if (!p || p->pk != PropKind::Array) return {};
+        Property* inner = prop_inner(p);
+        auto* items = reinterpret_cast<ScriptArray*>(data + p->offset);
+        if (!inner || inner->pk != PropKind::Struct || !items->data || index < 0 || index >= items->num) return {};
+        return {prop_struct_type(inner), static_cast<uint8_t*>(items->data) + size_t(index) * prop_element_stride(inner)};
     }
 };
 
@@ -72,6 +102,14 @@ void set_component(World& world, Object* owner, const char* name, Object* compon
     Property* p = owner && owner->props ? world.prop_of(owner, name) : nullptr;
     if (p && (p->pk == PropKind::Component || p->pk == PropKind::Object))
         std::memcpy(owner->props + p->offset, &component, sizeof component);
+}
+
+Object* get_component(World& world, Object* owner, const char* name) {
+    Property* p = owner && owner->props ? world.prop_of(owner, name) : nullptr;
+    Object* component = nullptr;
+    if (p && (p->pk == PropKind::Component || p->pk == PropKind::Object))
+        std::memcpy(&component, owner->props + p->offset, sizeof component);
+    return component;
 }
 
 int32_t int_field(World& world, Object* object, const char* name, int32_t fallback) {
@@ -132,6 +170,7 @@ bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* d
                                  world.get_rot(pawn, "Rotation"), nullptr, &why) : nullptr;
         if (!drop) return false;
     }
+    Object* asset = npc_attachment_ragdoll_asset(world, pawn, index);
     slot.set_object("CurrentDropActor", drop);
     object_array_remove(world, pawn, "Components", mesh);
     object_array_remove(world, pawn, "AllComponents", mesh);
@@ -143,9 +182,81 @@ bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* d
     object_array_add(world, drop, "Components", mesh);
     set_component(world, drop, "SkelComp", mesh);
     slot.set_object("CurrentAttachmentMeshComponent", nullptr);
-    world.note_once("UnattachCustomComponent: the drop actor's ragdoll, fade and animation configuration "
-                    "is not applied (REQ-0025)");
+    const float ragdoll = slot.real("RagdollTime");
+    slot.set_real("LeftRagdollTime", ragdoll < 0.0001f ? 2.f : ragdoll);
+    npc_drop_play_ragdoll(world, drop, mesh, asset);
     return true;
+}
+
+Object* npc_attachment_ragdoll_asset(World& world, Object* pawn, int32_t index) {
+    const Row slot = row(world, pawn, "NPCAttachmentComponentsArray", index);
+    if (!slot) return nullptr;
+    const Row option = slot.element("ComponentSkeletalMeshArray", slot.integer("CurrentAttachmentMeshComponentIndex", -1));
+    return option ? option.object("RagdollPhysicsAsset") : nullptr;
+}
+
+void npc_drop_play_ragdoll(World& world, Object* drop, Object* mesh, Object* asset) {
+    if (!drop || !world.is_live(drop) || !mesh) return;
+    actor_set_physics(world, drop, 2);  // PHYS_Falling
+    set_component(world, drop, "SkelComp", mesh);
+    world.set_float(mesh, "PhysicsWeight", 1.f);
+    world.set_bool(drop, "bCollideActors", true);
+    world.set_bool(drop, "bBlockActors", false);
+    world.set_object(mesh, "PhysicsAsset", asset);
+    actor_set_physics(world, drop, 10);  // PHYS_RigidBody
+    world.set_byte(mesh, "RBChannel", 16);  // RBCC_DeadPawn
+    world.note_once("PlayRagdoll: no host rigid-body scene; the drop's motors, body unfix, wake, collision "
+                    "filter and (0,0,3) linear velocity are not simulated");
+}
+
+void npc_fade_out_unattached(World& world, Object* pawn, int32_t index) {
+    const Row slot = row(world, pawn, "NPCAttachmentComponentsArray", index);
+    if (!slot) return;
+    const float authored = slot.real("FadeOutTime");
+    const float fade = authored < 0.0001f ? 3.f : authored;
+    slot.set_real("LeftFadeOutTime", fade);
+    if (!slot.flag("FadeOutAlpha")) {
+        world.note_once("FadeOutUnattachedComponent: the material fade lane is not implemented");
+        return;
+    }
+    Object* drop = slot.object("CurrentDropActor");
+    Object* mesh = drop && world.is_live(drop) ? get_component(world, drop, "SkelComp") : nullptr;
+    if (!mesh) return;
+    world.set_bool(mesh, "bForceTranslucency", true);
+    world.set_float(mesh, "ForceTranslucencyTargetAlpha", 0.f);
+    world.set_float(mesh, "ForceTranslucencyBlendTime", fade);
+}
+
+void npc_tick_unattached_components(World& world, Object* pawn, float dt) {
+    const ScriptArray* slots = array_of(world, pawn, "NPCAttachmentComponentsArray");
+    for (int32_t i = slots ? slots->num - 1 : -1; i >= 0; --i) {
+        const Row slot = row(world, pawn, "NPCAttachmentComponentsArray", i);
+        if (!slot) continue;
+        if (const float ragdoll = slot.real("LeftRagdollTime"); ragdoll > 0.f) {
+            const float left = ragdoll - dt;
+            if (left < 0.0001f) {
+                slot.set_real("LeftRagdollTime", -1.f);
+                npc_fade_out_unattached(world, pawn, i);
+            } else {
+                slot.set_real("LeftRagdollTime", left);
+            }
+        }
+        if (const float fade = slot.real("LeftFadeOutTime"); fade > 0.f) {
+            const float left = fade - dt;
+            slot.set_real("LeftFadeOutTime", left);
+            if (left < 0.0001f) {
+                Object* drop = slot.object("CurrentDropActor");
+                if (drop && world.is_live(drop)) world.set_float(drop, "LifeSpan", 0.1f);
+                if (i == 0) world.set_float(pawn, "LifeSpan", 1.f);
+            }
+        }
+    }
+}
+
+float force_translucency_alpha(float alpha, float rate, float target, float delta) {
+    if (!(delta > 0.f) || rate == 0.f) return alpha;
+    const float next = alpha + rate * delta;
+    return rate < 0.f ? std::max(next, target) : std::min(next, target);
 }
 
 #ifdef AMR_HOST_NAVIGATION

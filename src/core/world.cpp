@@ -6,6 +6,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "natives_engine.h"
+#include "npc_notifies.h"
 #include "kismet.h"
 #ifdef AMR_HOST_NAVIGATION
 #include "weapon_contact.h"
@@ -922,6 +923,7 @@ void World::tick(float dt) {
 #ifdef AMR_HOST_NAVIGATION
     Class* melee_weapon = lk_.find_class("AliceGame.AliceGameWeaponBase");
 #endif
+    Class* kynapse_pawn = lk_.find_class("AliceGame.AliceGameKynapsePawn");
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
         const bool ticking = !(tick_disabled_ && a->props &&
@@ -955,6 +957,9 @@ void World::tick(float dt) {
                 if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
 #endif
                     tick_pawn(*this, a, dt);
+                // The Kynapse pawn's native Tick also runs the detached
+                // accessory timers (TickUnattachedComponent).
+                if (kynapse_pawn && is_live(a) && a->is_a(kynapse_pawn)) npc_tick_unattached_components(*this, a, dt);
             }
         }
         if (!is_live(a)) continue;

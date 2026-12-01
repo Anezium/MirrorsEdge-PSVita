@@ -27,8 +27,42 @@ bool npc_set_attached_hidden(World& world, Object* pawn, int32_t index, bool hid
 // AliceGameKynapsePawn.UnattachCustomComponent (retail 0x82ADCCF0): hands the
 // live mesh of NPCAttachmentComponentsArray[index] to a spawned
 // AliceGameDropActor. Returns false for an index outside the table or an empty
-// mesh slot. `drop` overrides the spawned actor (tests inject it).
+// mesh slot. `drop` overrides the spawned actor (tests inject it). Starts
+// LeftRagdollTime from RagdollTime (below 0.0001 uses 2 s) and plays the
+// ragdoll with the slot's physics asset.
 bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* drop = nullptr);
+
+// The ragdoll physics asset of NPCAttachmentComponentsArray[index]: the
+// RagdollPhysicsAsset of the ComponentSkeletalMeshArray variant chosen at
+// attachment creation (CurrentAttachmentMeshComponentIndex). Null when absent.
+Object* npc_attachment_ragdoll_asset(World& world, Object* pawn, int32_t index);
+
+// AliceGameDropActor::PlayRagdoll (retail 0x82ACAB48) on the host: PHYS_Falling,
+// SkelComp, physics weight 1, actor collision without blocking, the physics
+// asset, PHYS_RigidBody, then channel RBCC_DeadPawn. The host has no
+// rigid-body scene, so the motor, unfix, wake, filter and (0,0,3) velocity
+// calls have nothing to act on.
+void npc_drop_play_ragdoll(World& world, Object* drop, Object* mesh, Object* asset);
+
+// FadeOutUnattachedComponent (retail 0x82ADEA60): primes LeftFadeOutTime from
+// FadeOutTime (below 0.0001 uses 3 s). On the FadeOutAlpha lane the drop's
+// mesh gets forced translucency toward alpha 0 over that time. The material
+// lane is not implemented (W1 does not use it).
+void npc_fade_out_unattached(World& world, Object* pawn, int32_t index);
+
+// TickUnattachedComponent (retail 0x82ADB730), from the pawn Tick: slots from
+// the highest index to 0. A positive ragdoll timer counts down; its first
+// value below 0.0001 becomes -1 and starts the fade. A positive fade timer
+// then counts down in the same tick; below 0.0001 the drop gets LifeSpan 0.1
+// and, for slot 0 only, the pawn gets LifeSpan 1.
+void npc_tick_unattached_components(World& world, Object* pawn, float dt);
+
+// UpdateForceTranslucencyAlpha (retail 0x823F98C8), before primitive culling:
+// alpha += rate * delta for a positive delta, clamped to the target in the
+// direction of the rate. No host renderer calls it yet.
+float force_translucency_alpha(float alpha, float rate, float target, float delta);
+// Culling skips a forced-translucency primitive at or below this alpha.
+inline bool force_translucency_culled(float alpha) { return alpha <= 0.0001f; }
 
 // Pawn LockTargetsSet(Index, Set) (AliceGame export 18699), the reflected
 // receiver of Sphinx actions 10 and 39. Returns false when the script call
