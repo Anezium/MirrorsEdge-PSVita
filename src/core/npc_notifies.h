@@ -6,6 +6,7 @@
 
 namespace amr {
 struct Object;
+class Vm;
 class World;
 
 // AActor::SetHidden: a changed value writes bHidden, sets bNetDirty and marks
@@ -71,6 +72,8 @@ bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set);
 
 // Cooked pawn receiver for Sphinx opcode 45. The script owns the loop slots.
 bool npc_toggle_loop_particle(World& world, Object* pawn, int32_t particle_id, bool enable);
+// Bind and call the reflected opcode 44 event using the retail restart rule.
+void register_npc_loop_sound(Vm& vm);
 bool npc_toggle_loop_sound(World& world, Object* pawn, int32_t sound_id, bool enable, float fade_time);
 
 // Pawn ToggleSkeletalControl(ControlName, bSetActived) (export 18734), the

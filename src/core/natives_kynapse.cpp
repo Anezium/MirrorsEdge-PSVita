@@ -17,6 +17,7 @@
 #include "linker.h"
 #include "names.h"
 #include "objects.h"
+#include "npc_notifies.h"
 #include "vm.h"
 #include "world.h"
 #ifdef AMR_HOST_NAVIGATION
@@ -469,6 +470,7 @@ void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t c
 
 void register_kynapse_natives(Vm& vm, World& world) {
     if (vm.world != &world) vm.log().push_back("Kynapse natives bound to a different World than the Vm");
+    register_npc_loop_sound(vm);
     struct Entry {
         const char* path;
         NativeFn fn;

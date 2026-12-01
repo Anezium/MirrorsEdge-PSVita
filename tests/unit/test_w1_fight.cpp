@@ -38,6 +38,7 @@
 #include "core/script.h"
 #include "core/weapon_contact.h"
 #endif
+#include "sphinx_test_support.h"
 #include "test.h"
 
 using namespace amr;
@@ -3621,7 +3622,7 @@ TEST(w1_sphinx_loop_particle_uses_cooked_slots_through_pawn_destruction) {
     CHECK(!world.skeletal_attachment(component).parent);
 }
 
-TEST(w1_tv0033_loop_sound_cooked_event_reuses_and_releases_components) {
+TEST(w1_tv0033_loop_sound_restarts_and_releases_components) {
     if (skip_if_no_data()) return;
     Fixture f;
     CHECK(f.load());
@@ -3632,8 +3633,9 @@ TEST(w1_tv0033_loop_sound_cooked_event_reuses_and_releases_components) {
     Object* drop_mesh = f.make("Engine.SkeletalMeshComponent", pawn, "LoopSoundDropMesh");
     Object* drop = f.make("AliceGame.AliceGameDropActor", pawn, "LoopSoundDrop");
     Object* cue = f.make("Engine.SoundCue", nullptr, "LoopSoundCue");
-    CHECK(pawn && live_mesh && drop_mesh && drop && cue);
-    if (!pawn || !live_mesh || !drop_mesh || !drop || !cue) return;
+    Object* replacement = f.make("Engine.SoundCue", nullptr, "ReplacementLoopSound");
+    CHECK(pawn && live_mesh && drop_mesh && drop && cue && replacement);
+    if (!pawn || !live_mesh || !drop_mesh || !drop || !cue || !replacement) return;
 
     enum class Call { AttachSocket, AttachActor, Stop, FadeIn, FadeOut, Detach };
     struct Record {
@@ -3748,14 +3750,16 @@ TEST(w1_tv0033_loop_sound_cooked_event_reuses_and_releases_components) {
 
     calls.clear();
     set_meshes(nullptr, drop);
+    std::memcpy(row(0) + sound_field->offset, &replacement, sizeof replacement);
     CHECK(npc_toggle_loop_sound(world, pawn, 0, true, 0.2f));
     CHECK(cached(0) == first);
-    // The local cook branches directly to FadeIn when the cache is full.
-    // AudioComponent.FadeIn restarts this component when there is no fade-out.
-    CHECK_EQ(calls.size(), 1u);
-    if (calls.size() != 1) return;
-    CHECK(calls[0].operation == Call::FadeIn && calls[0].receiver == first);
-    CHECK_EQ(calls[0].duration, 0.2f);
+    CHECK_EQ(calls.size(), 2u);
+    if (calls.size() != 2) return;
+    CHECK(calls[0].operation == Call::Stop && calls[0].receiver == first && calls[0].cue_at_call == cue);
+    CHECK(calls[1].operation == Call::FadeIn && calls[1].receiver == first &&
+          calls[1].cue_at_call == replacement);
+    CHECK_EQ(calls[1].duration, 0.2f);
+    CHECK_EQ(calls[1].volume, 1.f);
 
     calls.clear();
     CHECK(npc_toggle_loop_sound(world, pawn, 1, true, 0.1f));
@@ -3767,10 +3771,13 @@ TEST(w1_tv0033_loop_sound_cooked_event_reuses_and_releases_components) {
 
     calls.clear();
     set_meshes(nullptr, nullptr);
+    put(pawn, "Mesh", live_mesh);
     CHECK(npc_toggle_loop_sound(world, pawn, 0, true, 0.1f));
     CHECK(npc_toggle_loop_sound(world, pawn, 2, true, 0.1f));
     CHECK(cached(0) == first && !cached(2));
     CHECK(calls.empty());
+    Object* empty = nullptr;
+    std::memcpy(row(1) + sound_field->offset, &empty, sizeof empty);
     CHECK(npc_toggle_loop_sound(world, pawn, 1, false, 0.3f));
     CHECK_EQ(calls.size(), 1u);
     if (calls.size() != 1) return;
@@ -3778,6 +3785,7 @@ TEST(w1_tv0033_loop_sound_cooked_event_reuses_and_releases_components) {
     CHECK_EQ(calls[0].duration, 0.3f);
     CHECK_EQ(calls[0].volume, 0.f);
     CHECK(cached(1) == second);
+    CHECK(world.get_object(second, "SoundCue") == cue);
 
     calls.clear();
     set_meshes(live_mesh, nullptr);
@@ -3787,7 +3795,6 @@ TEST(w1_tv0033_loop_sound_cooked_event_reuses_and_releases_components) {
     CHECK_EQ(calls.size(), 3u);
     if (!third || calls.size() != 3) return;
     CHECK(calls[0].operation == Call::AttachActor && calls[0].receiver == pawn);
-    Object* empty = nullptr;
     std::memcpy(row(1) + cache_field->offset, &empty, sizeof empty);
     calls.clear();
     CHECK(world.event(pawn, "Destroyed"));
@@ -3798,6 +3805,45 @@ TEST(w1_tv0033_loop_sound_cooked_event_reuses_and_releases_components) {
     CHECK(calls[1].operation == Call::Detach && calls[1].component == first);
     CHECK(calls[2].operation == Call::Stop && calls[2].receiver == third);
     CHECK(calls[3].operation == Call::Detach && calls[3].component == third);
+}
+
+TEST(w1_tv0033_loop_sound_empty_requests_advance_the_graph) {
+    using namespace amr::sphinx;
+    using namespace amr::sphinx::test;
+    Fixture* f = ready();
+    if (!f) return;
+    Object* pawn = f->make("AliceGame.AliceGameBolterflyPawn", nullptr, "EmptyLoopSounds");
+    CHECK(pawn);
+    if (!pawn) return;
+
+    struct Receiver : QueryPort {
+        World& world;
+        Object* pawn;
+        int32_t sound;
+        unsigned calls = 0;
+        Receiver(World& w, Object* p, int32_t id) : world(w), pawn(p), sound(id) {}
+        bool action(Handle, const Image&, const Action& action) override {
+            CHECK(action.opcode == Opcode::ToggleLoopSound);
+            ++calls;
+            return npc_toggle_loop_sound(world, pawn, sound, true, 0.1f);
+        }
+    };
+    for (const uint32_t slot : {2u, 4u}) {
+        Image::Tables tables;
+        tables.waits = {1.f};
+        std::vector<Action> actions(slot, op(Opcode::RandomJump));
+        actions.push_back(op(Opcode::ToggleLoopSound));
+        actions.push_back(op(Opcode::WaitTime, 0));
+        auto image = tape(std::move(actions), std::move(tables));
+        auto brain = Brain::create(image, 0, owner);
+        CHECK(brain && brain->start(0));
+        if (!brain) continue;
+        Receiver receiver(*f->world, slot == 2 ? nullptr : pawn, slot == 2 ? 0 : -1);
+        Ports ports{receiver, nullptr, nullptr};
+        CHECK(brain->step(0.f, {}, ports) == Status::Blocked);
+        CHECK_EQ(receiver.calls, 1u);
+        CHECK_EQ(brain->location().cursor, slot + 2);
+    }
 }
 
 TEST(w1_tv0031_exit_receiver_disables_streaming_volume_and_unloads_npcs) {

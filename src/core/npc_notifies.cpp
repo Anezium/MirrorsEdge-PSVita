@@ -126,6 +126,82 @@ bool is_kynapse_pawn(World& world, Object* actor) {
     return actor && cls && actor->is_a(cls) && world.is_live(actor);
 }
 
+constexpr char kLoopSoundEvent[] = "AliceGame.AliceGameKynapsePawn.ToggleLoopSound";
+
+void n_ToggleLoopSound(Vm& vm, Frame& frame, Object* pawn, uint8_t*) {
+    const bool enable = vm.get_bool(frame);
+    const int32_t sound_id = vm.get_int(frame);
+    const float fade_time = vm.get_float(frame);
+    vm.finish(frame);
+    World& world = *vm.world;
+
+    const Row sound = row(world, pawn, "LoopSounds", sound_id);
+    if (!sound) return;
+    Object* component = sound.object("LoopSoundComponent");
+    // The cooked event uses final calls to these exact Engine functions.
+    auto call = [&](Object* receiver, const char* path, auto fill) {
+        auto* fn = static_cast<Function*>(world.linker().find(path, "Function"));
+        const auto native = vm.native_of(fn);
+        if (!native) vm.fail(&frame, std::string("loop sound native missing: ") + path);
+        std::vector<uint8_t> parms(size_t(fn->props_size));
+        fill(*fn, parms.data());
+        Frame call_frame;
+        call_frame.node = fn;
+        call_frame.object = receiver;
+        call_frame.locals = parms.data();
+        call_frame.parm_buffer = true;
+        native(vm, call_frame, receiver, nullptr);
+    };
+    auto fade = [&](const char* path, const char* duration_name, float gain) {
+        call(component, path, [&](Function& fn, uint8_t* parms) {
+            if (const auto* duration = fn.find_prop(names().make(duration_name)))
+                std::memcpy(parms + duration->offset, &fade_time, sizeof fade_time);
+            if (const auto* volume = fn.find_prop(names().make("FadeVolumeLevel")))
+                std::memcpy(parms + volume->offset, &gain, sizeof gain);
+        });
+    };
+    if (!enable) {
+        if (component) fade("Engine.AudioComponent.FadeOut", "FadeOutDuration", 0.f);
+        return;
+    }
+
+    const Row attachment = row(world, pawn, "NPCAttachmentComponentsArray",
+                               sound.integer("AttachComponentIndex", -1));
+    Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
+    if (!mesh) mesh = get_component(world, attachment.object("CurrentDropActor"), "SkelComp");
+    Object* cue = sound.object("LoopSound");
+    if (!mesh || !cue) return;
+
+    if (!component) {
+        Class* audio_class = world.linker().find_class("Engine.AudioComponent");
+        if (!audio_class) return;
+        component = vm.new_object(audio_class, pawn, Name{});
+        if (!component) return;
+        sound.set_object("LoopSoundComponent", component);
+
+        Name socket;
+        if (const Property* name = sound.field("SocketName"); name && name->pk == PropKind::Name)
+            std::memcpy(&socket, sound.data + name->offset, sizeof socket);
+        if (socket.none()) {
+            call(pawn, "Engine.Actor.AttachComponent", [&](Function& fn, uint8_t* parms) {
+                if (const auto* slot = fn.find_prop(names().make("NewComponent")))
+                    std::memcpy(parms + slot->offset, &component, sizeof component);
+            });
+        } else {
+            call(mesh, "Engine.SkeletalMeshComponent.AttachComponentToSocket", [&](Function& fn, uint8_t* parms) {
+                if (const auto* slot = fn.find_prop(names().make("Component")))
+                    std::memcpy(parms + slot->offset, &component, sizeof component);
+                if (const auto* name = fn.find_prop(names().make("SocketName")))
+                    std::memcpy(parms + name->offset, &socket, sizeof socket);
+            });
+        }
+    }
+
+    call(component, "Engine.AudioComponent.Stop", [](Function&, uint8_t*) {});
+    world.set_object(component, "SoundCue", cue);
+    fade("Engine.AudioComponent.FadeIn", "FadeInDuration", 1.f);
+}
+
 }  // namespace
 
 bool npc_set_actor_hidden(World& world, Object* actor, bool hidden) {
@@ -300,9 +376,18 @@ bool npc_toggle_loop_particle(World& world, Object* pawn, int32_t particle_id, b
     });
 }
 
+void register_npc_loop_sound(Vm& vm) {
+    Object* event = vm.linker().find(kLoopSoundEvent, "Function");
+    if (!event || !vm.register_native(kLoopSoundEvent, n_ToggleLoopSound)) return;
+    // Keep the reflected event and its ABI. The local cook's cached branch
+    // skips Stop and cue assignment, which the retail contract requires.
+    auto* fn = static_cast<Function*>(event);
+    fn->func_flags |= FUNC_Native;
+    fn->script.clear();
+}
+
 bool npc_toggle_loop_sound(World& world, Object* pawn, int32_t sound_id, bool enable, float fade_time) {
-    auto* pawn_class = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
-    if (!pawn || !pawn->is_a(pawn_class) || !world.is_live(pawn)) return true;
+    if (!is_kynapse_pawn(world, pawn)) return true;
     return world.event_parms(pawn, "ToggleLoopSound", [&](Function* fn, uint8_t* parms) {
         if (const Property* id = fn->find_prop(names().make("SoundID")); id && id->pk == PropKind::Int)
             std::memcpy(parms + id->offset, &sound_id, sizeof sound_id);
