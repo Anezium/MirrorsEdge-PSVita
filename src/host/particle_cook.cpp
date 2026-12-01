@@ -48,8 +48,31 @@ std::optional<float> max_scalar(Value raw) {
     return maximum;
 }
 
-bool parameter(Value raw) {
-    return type_name(raw.field("Distribution").object()).find("Parameter") != std::string::npos;
+bool is_spawn_parameter(Value raw) {
+    return type_name(raw.field("Distribution").object()) == "DistributionFloatParticleParameter";
+}
+
+bool raw_draws(Value raw) {
+    const auto op = raw.field("Op").as<uint8_t>(PropKind::Byte);
+    const auto type = type_name(raw.field("Distribution").object());
+    return op == 1 || op == 2 || type == "DistributionFloatUniform" ||
+           type == "DistributionFloatUniformCurve";
+}
+
+bool known_scalar(Value raw) {
+    const auto type = type_name(raw.field("Distribution").object());
+    if (!type.empty())
+        return is_spawn_parameter(raw) || type == "DistributionFloatConstant" ||
+               type == "DistributionFloatConstantCurve" ||
+               type == "DistributionFloatUniform" || type == "DistributionFloatUniformCurve";
+    if (!raw.field("LookupTable").array().num) return false;
+    return raw.field("Op").as<uint8_t>(PropKind::Byte) <= 2;
+}
+
+void add_reason(std::string& list, const std::string& reason) {
+    if (reason.empty() || list == reason) return;
+    if (!list.empty()) list += "; ";
+    list += reason;
 }
 
 Deadline lod_deadline(const Object* lod) {
@@ -57,17 +80,64 @@ Deadline lod_deadline(const Object* lod) {
     const Object* spawn = property(lod, "SpawnModule").object();
     const Object* type = property(lod, "TypeDataModule").object();
     const Value modules = property(lod, "Modules");
-    if (parameter(property(spawn, "Rate")) || parameter(property(spawn, "RateScale")))
-        return {Completion::ParameterSpawn, 0};
+    if (!required || !required->props) return {Completion::Unclassified, 0, 0, "RequiredModule"};
+    const int32_t loops = integer(required, "EmitterLoops");
+    if (!enabled(lod)) return {loops == 0 ? Completion::NeverUnlessDeactivated :
+                               Completion::TimeBound, 0, 0, {}};
+    uint32_t draws = 0;
+    std::string full, unknown;
+    if (is_a(type, "ParticleModuleTypeDataTrail2"))
+        full = property(type, "RenderAsTrailOfBlade").flag()
+            ? "ParticleModuleTypeDataTrail2.MinParticleDistance (edge displacement)"
+            : "ParticleModuleTypeDataTrail2 (trail source motion)";
+    const bool anim_trail = is_a(type, "ParticleModuleTypeDataAnimTrail");
+    if (type && !anim_trail && !is_a(type, "ParticleModuleTypeDataMesh") && full.empty())
+        unknown = "TypeDataModule=" + type_name(type);
 
-    bool supported = required && spawn && (!type || is_a(type, "ParticleModuleTypeDataMesh"));
+    if (property(required, "bEmitterDurationUseRange").flag()) draws |= DrawDuration;
+    if (property(required, "bEmitterDelayUseRange").flag()) draws |= DrawDelay;
+    if (loops < 0) add_reason(unknown, "ParticleModuleRequired.EmitterLoops");
+
+    if (!anim_trail && !spawn) add_reason(unknown, "SpawnModule");
+    const auto rate = property(spawn, "Rate");
+    const auto scale = property(spawn, "RateScale");
+    const Value bursts = property(spawn, "BurstList");
+    // AnimTrail births use ordered notify samples instead of rate or bursts.
+    if (!anim_trail && spawn) {
+        if (raw_draws(rate)) draws |= DrawRate;
+        if (raw_draws(scale)) draws |= DrawRateScale;
+        if (!known_scalar(rate)) add_reason(unknown, "ParticleModuleSpawn.Rate");
+        // No override/table means the retail default scale.
+        if ((scale.field("Distribution").object() || scale.field("LookupTable").array().num) &&
+            !known_scalar(scale)) add_reason(unknown, "ParticleModuleSpawn.RateScale");
+        for (int32_t i = 0; i < bursts.array().num; ++i)
+            if (bursts.element(i).field("CountLow").as<int32_t>(PropKind::Int, -1) >= 0)
+                draws |= DrawBurstCount;
+    }
+
+    bool bounded_lifetime = true;
     float lifetime = 0;
     for (int32_t i = 0; i < modules.array().num; ++i) {
         const Object* module = modules.element(i).object();
         if (!enabled(module)) continue;
-        if (is_a(module, "ParticleModuleKillHeight")) return {Completion::KillHeight, 0};
-        if (is_a(module, "ParticleModuleLocationEmitter")) return {Completion::SiblingRead, 0};
         const auto cls = type_name(module);
+        if (is_a(module, "ParticleModuleKillHeight") ||
+            is_a(module, "ParticleModuleLocationEmitter") ||
+            is_a(module, "ParticleModuleCollision") ||
+            is_a(module, "ParticleModuleSpawnPerUnit") ||
+            cls == "ParticleModuleKillBox" || cls == "ParticleModuleLocationEmitterDirect") {
+            add_reason(full, cls);
+            continue;
+        }
+        if (cls == "ParticleModuleLifetime" || cls == "ParticleModuleLifetime_Seeded") {
+            const Value raw = property(module, "Lifetime");
+            if (raw_draws(raw)) draws |= DrawLifetime;
+            if (!known_scalar(raw)) add_reason(unknown, cls + ".Lifetime");
+            const auto upper = max_scalar(raw);
+            if (!upper) bounded_lifetime = false;
+            else lifetime += *upper;
+            continue;
+        }
         static constexpr const char* visual[] = {
             "ParticleModuleAcceleration", "ParticleModuleAccelerationOverLifetime",
             "ParticleModuleAttractorPoint", "ParticleModuleColor", "ParticleModuleColorOverLife",
@@ -79,43 +149,57 @@ Deadline lod_deadline(const Object* lod) {
             "ParticleModuleSizeScaleByTime", "ParticleModuleSubUV", "ParticleModuleVelocity",
             "ParticleModuleVelocityOverLifetime"
         };
-        if (std::find(std::begin(visual), std::end(visual), cls) == std::end(visual) &&
-            cls != "ParticleModuleLifetime") supported = false;
-        if (is_a(module, "ParticleModuleLifetime")) {
-            const Value raw = property(module, "Lifetime");
-            const auto upper = max_scalar(raw);
-            if (!upper || parameter(raw)) supported = false;
-            else lifetime += *upper;
-        }
+        if (std::find(std::begin(visual), std::end(visual), cls) == std::end(visual))
+            add_reason(unknown, cls);
     }
 
-    // Prove the loop-end time also dominates particle death. Continuous rate,
-    // a randomized loop clock or a burst that could outlive the clock requires
-    // scalar scheduling. This includes an otherwise finite emitter.
-    const int32_t loops = integer(required, "EmitterLoops");
+    if (!full.empty()) {
+        if (!unknown.empty()) add_reason(full, "also unresolved: " + unknown);
+        return {Completion::FullScalar, 0, draws, std::move(full)};
+    }
+    if (!unknown.empty()) return {Completion::Unclassified, 0, draws, std::move(unknown)};
+    if (!loops) return {Completion::NeverUnlessDeactivated, 0, draws,
+                        anim_trail ? "EmitterLoops=0; AnimTrail notify supplies birth times" :
+                                     "ParticleModuleRequired.EmitterLoops=0"};
+    const Deadline scalar{Completion::LifetimeScalar, 0, draws,
+        anim_trail ? "AnimTrail notify supplies birth times" :
+        (is_spawn_parameter(rate) || is_spawn_parameter(scale)) ? "ParticleModuleSpawn parameter input" : ""};
     const float duration = number(required, "EmitterDuration");
     const float delay = number(required, "EmitterDelay");
-    if (!supported || loops <= 0 || !std::isfinite(duration) || !std::isfinite(delay) ||
+    if (anim_trail || !bounded_lifetime || !std::isfinite(duration) || !std::isfinite(delay) ||
         !(duration > 0) || !(delay >= 0) ||
-        (loops > 1 && (property(required, "bDelayFirstLoopOnly").flag() && delay != 0)) ||
-        property(required, "bEmitterDurationUseRange").flag() ||
-        property(required, "bEmitterDelayUseRange").flag())
-        return {};
-    const auto rate = max_scalar(property(spawn, "Rate"));
-    const auto scale = max_scalar(property(spawn, "RateScale"));
-    if (enabled(spawn) && !(rate == 0 || scale == 0)) return {};
-    const Value bursts = property(spawn, "BurstList");
-    for (int32_t i = 0; enabled(spawn) && i < bursts.array().num; ++i) {
-        const Value burst = bursts.element(i);
-        const float time = burst.field("Time").as<float>(PropKind::Float, NAN);
-        // The qualified 30 Hz clock can schedule a burst one tick late and
-        // detect death on the following tick. Require both to precede loop end.
+        (loops > 1 && property(required, "bDelayFirstLoopOnly").flag() && delay != 0) ||
+        (draws & (DrawDuration | DrawDelay))) return scalar;
+    if (spawn && !(max_scalar(rate) == 0 || max_scalar(scale) == 0)) return scalar;
+    for (int32_t i = 0; i < bursts.array().num; ++i) {
+        const float time = bursts.element(i).field("Time").as<float>(PropKind::Float, NAN);
         constexpr float scheduler_margin = 2.0f / 30.0f;
         if (!(time >= 0 && time + lifetime + scheduler_margin < duration) || lifetime == 0)
-            return {};
+            return scalar;
     }
     const float done = (duration + delay) * float(loops);
-    return std::isfinite(done) ? Deadline{Completion::TimeBound, done} : Deadline{};
+    return std::isfinite(done) ? Deadline{Completion::TimeBound, done, draws, {}} : scalar;
+}
+
+void write_trail2(Writer& w, const Object* type) {
+    const bool present = is_a(type, "ParticleModuleTypeDataTrail2");
+    w.u32(present);
+    if (!present) return;
+    w.u32(uint32_t(property(type, "RenderAsTrailOfBlade").flag()) |
+          (uint32_t(property(type, "bUseMinParticleDistanceForTessellation").flag()) << 1) |
+          (uint32_t(property(type, "bUseLoopSpawn").flag()) << 2));
+    Value point = property(type, "LocalBasePoints");
+    if (!point.data || point.property->array_dim != 2)
+        throw std::runtime_error(type->path() + ": invalid LocalBasePoints");
+    for (int i = 0; i < 2; ++i) {
+        for (auto* axis : {"X", "Y", "Z"})
+            w.f32(point.field(axis).as<float>(PropKind::Float, NAN));
+        point.data += prop_element_stride(point.property);
+    }
+    w.f32(number(type, "MinParticleDistance"));
+    w.f32(number(type, "MinTessellationDistance"));
+    w.u32(uint32_t(integer(type, "MaxTrailCount")));
+    w.u32(uint32_t(integer(type, "MaxParticleInTrailCount")));
 }
 
 // Use the original retail flags and Linked reflection values, including CDO
@@ -360,6 +444,8 @@ uint32_t Cook::lod(const Object* object) {
     w.u32(uint32_t(modules.array().num));
     for (int32_t i = 0; i < modules.array().num; ++i)
         w.u32(operation(modules.element(i).object()));
+    w.u32(lod_deadline(object).draws);
+    write_trail2(w, type);
     return lods_[object] = add(Lods, std::move(w));
 }
 
@@ -411,6 +497,8 @@ void Cook::system(const Object* object) {
                 result_.template_materials[export_id].insert(m);
         }
     }
+    w.u32(completion.draws);
+    w.u32(string(completion.reason));
     add(Templates, std::move(w));
 }
 
@@ -455,23 +543,50 @@ CookedPackage Cook::run() {
 
 Deadline classify_template(const Object* system) {
     const Value emitters = property(system, "Emitters");
-    Deadline result{Completion::TimeBound, 0};
+    Deadline result{Completion::TimeBound, 0, 0, {}};
+    bool scalar = false, never = false;
+    std::string full, unknown, timed_reason;
     for (int32_t i = 0; i < emitters.array().num; ++i) {
         const Object* emitter = emitters.element(i).object();
         if (!emitter || property(emitter, "bCookedOut").flag()) continue;
         const Value lods = property(emitter, "LODLevels");
-        // A live emitter with multiple selectable clocks needs scalar state.
-        if (lods.array().num > 1) result.completion = Completion::Inconclusive;
+        bool emitter_never = lods.array().num > 0;
+        scalar |= lods.array().num > 1;
         for (int32_t j = 0; j < lods.array().num; ++j) {
             const Object* lod = lods.element(j).object();
-            if (!enabled(lod)) continue;
-            const Deadline d = lod_deadline(lod);
-            if (d.completion != Completion::TimeBound) {
-                if (d.completion != Completion::Inconclusive) return d;
-                result.completion = d.completion;
+            if (!lod) {
+                emitter_never = false;
+                continue;
+            }
+            const auto d = lod_deadline(lod);
+            result.draws |= d.draws;
+            emitter_never &= integer(property(lod, "RequiredModule").object(), "EmitterLoops") == 0;
+            scalar |= d.completion == Completion::LifetimeScalar ||
+                      d.completion == Completion::NeverUnlessDeactivated;
+            if (d.completion == Completion::Unclassified || d.completion == Completion::FullScalar) {
+                const auto where = "slot " + std::to_string(i) + " LOD " + std::to_string(j);
+                add_reason(d.completion == Completion::Unclassified ? unknown : full,
+                           where + ": " + d.reason);
+            } else if (!d.reason.empty() && timed_reason.find(d.reason) == std::string::npos) {
+                add_reason(timed_reason, d.reason);
             }
             result.seconds = std::max(result.seconds, d.seconds);
         }
+        never |= emitter_never;
+    }
+    if (!full.empty()) {
+        result.completion = Completion::FullScalar;
+        if (!unknown.empty()) add_reason(full, "also unresolved: " + unknown);
+        result.reason = std::move(full);
+    } else if (!unknown.empty()) {
+        result.completion = Completion::Unclassified;
+        result.reason = std::move(unknown);
+    } else if (never) {
+        result.completion = Completion::NeverUnlessDeactivated;
+        result.reason = std::move(timed_reason);
+    } else if (scalar) {
+        result.completion = Completion::LifetimeScalar;
+        result.reason = std::move(timed_reason);
     }
     if (result.completion != Completion::TimeBound) result.seconds = 0;
     return result;

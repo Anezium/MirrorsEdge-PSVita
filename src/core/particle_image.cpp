@@ -12,7 +12,7 @@
 namespace amr::apt {
 namespace {
 
-constexpr uint32_t kVersion = 1;
+constexpr uint32_t kVersion = 2;
 constexpr uint32_t kHeader = 32 + 8 * SectionCount;
 constexpr uint32_t kMaxImage = 32 * 1024 * 1024;
 
@@ -78,15 +78,37 @@ bool read_fields(const Image& image, Reader& r, unsigned depth) {
     return r.ok();
 }
 
+bool read_trail2(Reader& r, Trail2* out) {
+    Trail2 result;
+    const auto flags = r.u32();
+    if (flags > 7) return false;
+    result.render_as_blade = flags & 1;
+    result.use_min_particle_distance = flags & 2;
+    result.loop_spawn = flags & 4;
+    for (auto& point : result.local_base_points)
+        for (auto& v : point) {
+            v = r.f32();
+            if (!std::isfinite(v)) return false;
+        }
+    result.min_particle_distance = r.f32();
+    result.min_tessellation_distance = r.f32();
+    result.max_trails = r.u32();
+    result.max_particles_per_trail = r.u32();
+    if (!r.ok() || !std::isfinite(result.min_particle_distance) ||
+        !std::isfinite(result.min_tessellation_distance)) return false;
+    if (out) *out = result;
+    return true;
+}
+
 } // namespace
 
 const char* completion_name(Completion completion) {
     switch (completion) {
     case Completion::TimeBound: return "TIME_BOUND";
-    case Completion::KillHeight: return "KillHeight";
-    case Completion::SiblingRead: return "LocationEmitter";
-    case Completion::ParameterSpawn: return "parameter-driven spawn";
-    case Completion::Inconclusive: return "inconclusive";
+    case Completion::LifetimeScalar: return "LIFETIME_SCALAR";
+    case Completion::FullScalar: return "FULL_SCALAR";
+    case Completion::NeverUnlessDeactivated: return "NEVER_UNLESS_DEACTIVATED";
+    case Completion::Unclassified: return "UNCLASSIFIED";
     }
     return "invalid";
 }
@@ -271,8 +293,11 @@ bool Image::decode(Bytes bytes, uint64_t expected_source, std::string* error) {
         }) ||
         !validate(Lods, [&](Reader& r) {
             r.u32(); // LOD number, enabled and detail.
-            return ref(r, Operations) && ref(r, Operations) && ref(r, Operations) &&
-                   ref(r, Materials) && ref(r, Assets) && refs(r, Operations);
+            if (!ref(r, Operations) || !ref(r, Operations) || !ref(r, Operations) ||
+                !ref(r, Materials) || !ref(r, Assets) || !refs(r, Operations) ||
+                (r.u32() & ~kCompletionDrawMask)) return false;
+            const auto trail = r.u32();
+            return trail == 0 || (trail == 1 && read_trail2(r, nullptr));
         }) ||
         !validate(Slots, [&](Reader& r) {
             if (!ref(r, Assets) || r.u32() > 1) return false;
@@ -284,13 +309,13 @@ bool Image::decode(Bytes bytes, uint64_t expected_source, std::string* error) {
             previous = index;
             const uint32_t classification = r.u32();
             const float done = r.f32();
-            if (classification > uint32_t(Completion::Inconclusive) ||
+            if (classification > uint32_t(Completion::Unclassified) ||
                 !std::isfinite(done) || done < 0 || !ref(r, Parameters)) return false;
             const uint32_t distances = r.u32();
             if (distances > r.remaining() / 4) return false;
             for (uint32_t i = 0; i < distances; ++i)
                 if (!std::isfinite(r.f32())) return false;
-            return refs(r, Slots);
+            return refs(r, Slots) && !(r.u32() & ~kCompletionDrawMask) && ref(r, Strings);
         })) return fail("record layout or reference");
 
     *this = std::move(image);
@@ -324,6 +349,16 @@ Reader Image::parameter(uint32_t block, const std::string& field) const {
         }
     }
     return {};
+}
+
+bool Image::trail2(uint32_t lod, Trail2* out) const {
+    Reader r = record(Lods, lod);
+    r.skip(6 * 4);
+    const auto operations = r.u32();
+    if (!r.ok() || operations > r.remaining() / 4) return false;
+    r.skip(size_t(operations) * 4);
+    r.u32(); // Completion draws.
+    return r.u32() == 1 && read_trail2(r, out);
 }
 
 bool Image::omits(uint32_t export_id) const {

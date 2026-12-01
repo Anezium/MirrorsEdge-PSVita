@@ -114,8 +114,8 @@ int run(int argc, char** argv) {
                 throw std::runtime_error("fight template mismatch: " + target.second);
             const auto d = deadline->second;
             std::cout << "TEMPLATE\t" << target.second << '\t'
-                      << (d.completion == Completion::TimeBound ? "TIME_BOUND" : "SCALAR") << '\t'
-                      << completion_name(d.completion) << '\t' << d.seconds << '\n';
+                      << completion_name(d.completion) << '\t' << d.reason << '\t'
+                      << d.seconds << '\t' << d.draws << '\n';
             const auto& deps = cooked.template_materials[target.first];
             target_materials.insert(deps.begin(), deps.end());
             ++target_count;

@@ -15,8 +15,10 @@ namespace apt {
 struct ParticleMaterial;
 
 struct Deadline {
-    Completion completion = Completion::Inconclusive;
+    Completion completion = Completion::Unclassified;
     float seconds = 0;
+    uint32_t draws = 0;
+    std::string reason;
 };
 
 Deadline classify_template(const Object* system);

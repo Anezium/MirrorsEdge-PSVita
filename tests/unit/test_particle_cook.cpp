@@ -53,6 +53,45 @@ void check_distribution(const Image& image, uint32_t operation,
     }
 }
 
+size_t check_trail2(const Image& image, const Object* system, float tip, float base,
+                    float distance, uint32_t cap, bool legacy = false) {
+    if (!system) { CHECK(system); return 0; }
+    for (uint32_t t = 1; t <= image.count(Templates); ++t) {
+        Reader templ = image.record(Templates, t);
+        if (templ.i32() != system->export_index + 1) continue;
+        templ.skip(5 * 4);
+        const uint32_t distances = templ.u32();
+        templ.skip(size_t(distances) * 4);
+        const uint32_t slots = templ.u32();
+        size_t count = 0;
+        for (uint32_t i = 0; i < slots; ++i) {
+            const uint32_t slot_id = templ.u32();
+            if (!slot_id) continue;
+            Reader slot = image.record(Slots, slot_id);
+            slot.skip(4 * 4);
+            const uint32_t lods = slot.u32();
+            for (uint32_t j = 0; j < lods; ++j) {
+                Trail2 trail;
+                if (!image.trail2(slot.u32(), &trail)) continue;
+                CHECK(trail.render_as_blade);
+                CHECK(trail.use_min_particle_distance);
+                CHECK(!trail.loop_spawn);
+                const std::array<float, 3> expected_tip{0, 0, legacy && i == 3 ? 40.0f : tip};
+                const std::array<float, 3> expected_base{0, 0, legacy && i == 3 ? -10.0f : base};
+                CHECK(trail.local_base_points[0] == expected_tip);
+                CHECK(trail.local_base_points[1] == expected_base);
+                CHECK_EQ(trail.min_particle_distance, distance);
+                CHECK_EQ(trail.min_tessellation_distance, 0.0f);
+                CHECK_EQ(trail.max_trails, 1u);
+                CHECK_EQ(trail.max_particles_per_trail, cap);
+                ++count;
+            }
+        }
+        return count;
+    }
+    return 0;
+}
+
 } // namespace
 
 TEST(particle_image_roundtrip_and_bad_identity) {
@@ -131,7 +170,11 @@ TEST(particle_retail_cook_templates_distributions_and_materials) {
     for (auto name : {"P_NPC_Grunt_SpawnBubbles", "P_NPC_Grunt_Bubble_Death"}) {
         const Object* system = linker.find(std::string("FX_NPC_DoomGrunt.") + name);
         CHECK(system);
-        if (system) CHECK(classify_template(system).completion == Completion::KillHeight);
+        if (system) {
+            const auto deadline = classify_template(system);
+            CHECK(deadline.completion == Completion::FullScalar);
+            CHECK(deadline.reason.find("ParticleModuleKillHeight") != std::string::npos);
+        }
     }
     const auto* system = linker.find("FX_NPC_Boltfly.P_NPC_Boltfly_ImpactMetal");
     CHECK(system);
@@ -140,7 +183,7 @@ TEST(particle_retail_cook_templates_distributions_and_materials) {
     CHECK(d.completion == Completion::TimeBound);
     CHECK_EQ(d.seconds, 1.0f);
     CHECK(classify_template(linker.find("FX_Wpn_VorpalBlade.Lv01.P_Wpn_VB_ImpactNPC_Lv01"))
-          .completion == Completion::SiblingRead);
+          .completion == Completion::FullScalar);
     Object* dust = linker.find("FX_Wpn_VorpalBlade.M_FX_Dust01");
     CHECK(dust);
     const auto material = resolve_particle_material(linker, dust);
@@ -210,5 +253,33 @@ TEST(particle_retail_cook_templates_distributions_and_materials) {
             }
         }
     }
+    CHECK((templ.u32() & ~kCompletionDrawMask) == 0);
+    CHECK_EQ(templ.u32(), 0u);
     CHECK(templ.ok() && !templ.remaining());
+    for (auto* level : {"Hyst", "Lv01", "Lv02", "Lv03", "Lv04"}) {
+        const auto* idle = linker.find(std::string("FX_Wpn_VorpalBlade.") + level +
+                                       ".P_Wpn_VB_IdleFX_" + level);
+        CHECK_EQ(check_trail2(image, idle, 15, -15, 10, 50), size_t(1));
+        if (idle) CHECK(classify_template(idle).completion == Completion::FullScalar);
+    }
+    CHECK_EQ(check_trail2(image, linker.find("GFX_Weapons.VorpalBlade.VB_M_Trail_L4"),
+                         35, -30, 10, 100, true), size_t(4));
+    const auto* ink = linker.find("FX_NPC_DoomGrunt.P_NPC_Grunt_InkTrail_dot2");
+    CHECK(ink);
+    if (ink) {
+        const auto ink_package = cook_package(linker, *ink->package, materials);
+        Image ink_image;
+        CHECK(ink_image.decode(ink_package.bytes, source_key(*ink->package), &error));
+        CHECK_EQ(check_trail2(ink_image, ink, 100, -40, 20, 200), size_t(2));
+    }
+    const auto anim = classify_template(linker.find("FX_Wpn_VorpalBlade.Lv01.P_VB_BladeTrail_Lv01"));
+    CHECK(anim.completion == Completion::NeverUnlessDeactivated);
+    CHECK((anim.draws & (DrawRate | DrawRateScale | DrawBurstCount)) == 0);
+    const auto hit = classify_template(linker.find("FX_NPC_DoomGrunt.P_NPC_miniGrunt_Dmg_01"));
+    CHECK(hit.completion == Completion::LifetimeScalar);
+    CHECK(hit.draws & DrawLifetime);
+    const auto death = classify_template(linker.find("GFX_Alice.Death.DT_W_NPC"));
+    CHECK(death.completion == Completion::Unclassified);
+    CHECK(death.reason == "slot 0 LOD 0: ParticleModuleSpawn.Rate");
+
 }

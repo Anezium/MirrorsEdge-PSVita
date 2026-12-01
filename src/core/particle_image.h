@@ -21,7 +21,22 @@ enum Section {
 };
 
 enum class Completion : uint32_t {
-    TimeBound, KillHeight, SiblingRead, ParameterSpawn, Inconclusive
+    TimeBound, LifetimeScalar, FullScalar, NeverUnlessDeactivated, Unclassified
+};
+
+enum CompletionDraw : uint32_t {
+    DrawDuration = 1u << 0, DrawDelay = 1u << 1, DrawRate = 1u << 2,
+    DrawRateScale = 1u << 3, DrawBurstCount = 1u << 4, DrawLifetime = 1u << 5
+};
+constexpr uint32_t kCompletionDrawMask = (1u << 6) - 1;
+
+struct Trail2 {
+    bool render_as_blade = false;
+    bool use_min_particle_distance = false;
+    bool loop_spawn = false;
+    std::array<std::array<float, 3>, 2> local_base_points{};
+    float min_particle_distance = 0, min_tessellation_distance = 0;
+    uint32_t max_trails = 0, max_particles_per_trail = 0;
 };
 
 const char* completion_name(Completion completion);
@@ -52,6 +67,7 @@ public:
     Reader parameter(uint32_t block, const std::string& field) const;
     size_t resident() const { return bytes_.capacity(); }
     bool omits(uint32_t export_id) const;
+    bool trail2(uint32_t lod, Trail2* out) const;
 
 private:
     struct Span { uint32_t index = 0, count = 0; };

@@ -37,10 +37,10 @@ exports owned by cooked templates. Class defaults and external archetypes
 keep their existing loader paths. There is no particle tick or draw in this
 step.
 
-## Image version 1
+## Image version 2
 
 All offsets, indices and float32 bits are little-endian. The header has
-`APT1`, version, length, reserved zero, a package key and a content hash
+`APT1`, version 2, length, reserved zero, a package key and a content hash
 (the two-lane CacheHash used by the other offline caches). The package key
 combines name, retail package GUID, source length, export count and format
 version. The content hash covers the section directory and all section data.
@@ -60,15 +60,22 @@ counted list stores a u32 count and that many u32 IDs.
 | Operations | Module class string and parameter block ID |
 | Materials | Material asset, base material asset, packed flags, resolution string, texture list |
 | Textures | Texture asset and maximum mip dimension |
-| LODs | Packed LOD number/enable/detail, required op, spawn op, type-data op, material ID, mesh asset, ordered module list |
+| LODs | Packed LOD number/enable/detail, required op, spawn op, type-data op, material ID, mesh asset, ordered module list, completion draw mask, optional Trail2 block |
 | Slots | Emitter asset, cooked-out flag, name, class, ordered LOD list |
-| Templates | Export number, path string, warm-up, completion code, deadline seconds, parameter block, count and float32 LOD distances, ordered slot list |
+| Templates | Export number, path string, warm-up, completion code, deadline seconds, parameter block, count and float32 LOD distances, ordered slot list, template completion draw mask and diagnostic string ID |
 
 The material flag word stores the retail blend and lighting enum bytes,
 followed by two-sided, distortion, SubUV and native-resource-read bits
 starting at bit 16. The LOD word uses bits 0–15 for the LOD number, bit 16
 for enabled and bits 24–31 for the detail enum (255 when absent). Null
 and cooked-out slots retain their ordinal.
+
+The optional Trail2 block starts with a u32 presence flag. A present block
+stores one u32 with the blade, distance selector and loop-spawn bits, two
+float32 XYZ points, float32 minimum particle and tessellation distances, and
+two u32 counts for trails and particles per trail. Effective tessellation
+uses the selector and the original distances. Version 1 images must be
+recooked for the version 2 loader.
 
 Parameter field lists store a count, then field-name ID, static array
 dimension and typed values for each field. The type byte is the engine
@@ -82,11 +89,29 @@ elements. The cook pools identical tables by bits and property blocks by
 content. Each override block contains only fields that differ from its
 fully resolved class default block, after applying source archetypes.
 
-A TIME_BOUND value is the exact end of a proven fixed emitter clock for
-an uninterrupted activation under the qualified 30 Hz update contract.
-The cook proves that the clock dominates all burst deaths, allowing for
-burst scheduling and death detection across frame boundaries. Continuous
-spawn, a selectable clock, unknown modules and other unproven schedules
-use SCALAR. KillHeight, sibling reads and parameter-driven rates have
-specific reason codes. Step 2 must apply the activation, control and
-delegate rules before using any stored deadline.
+## Completion classes
+
+- `TIME_BOUND` is the exact end of a proven fixed emitter clock for an
+  uninterrupted activation under the qualified 30 Hz update contract.
+  The clock must dominate every burst death across frame boundaries.
+- `LIFETIME_SCALAR` uses spawn/control times and age/lifetime draws. LOD,
+  warm-up, explicit deactivation and authored parameter inputs can change
+  the schedule. A clock may be fixed while the drain still needs this class.
+- `FULL_SCALAR` has an identified particle-state dependency such as
+  KillHeight, sibling reads, collision or Trail2 blade edge displacement.
+  This class takes priority over an infinite loop because the drain still
+  needs position-dependent births or deaths after the deactivate gate opens.
+- `NEVER_UNLESS_DEACTIVATED` requires one emitter with zero loops across its
+  selectable LODs and a proven nonspatial drain. An AnimTrail receives
+  ordered notify sample times and the component deactivation signal.
+- `UNCLASSIFIED` names the unknown source in the diagnostic, including the
+  emitter slot and LOD. A known FULL_SCALAR template can also carry a
+  diagnostic about an additional unresolved field.
+
+The draw mask uses bits 0–5 for duration range, delay range, rate, rate
+scale, burst count (CountLow present), and lifetime (per birth and enabled
+module), respectively. A template's mask is the union across its LODs.
+Step 2 must keep authoritative draws on a deterministic tape-side RNG stream
+independent of visual RNG. Preserve the actual sampling cadence and branch
+conditions, module order and any seeded module stream. The mask identifies
+possible consumers. It does not prescribe a draw on every tick.
