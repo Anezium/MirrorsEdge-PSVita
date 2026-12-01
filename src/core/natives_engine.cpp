@@ -1485,7 +1485,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const auto targets = trace_actors ? ActorTraceTargets::Projectile : ActorTraceTargets::World;
     const auto script = script_line_trace(source, targets, extra);
     auto query = script.geometry_query();
-    const auto filter = desired_volume_trace_filter(w, source);
+    const auto filter = blocking_volume_trace_filter(source);
     query.filter = filter ? &filter : nullptr;
 
     CollisionHit hit;
@@ -1571,7 +1571,7 @@ void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     World& w = W(vm, f);
     auto script = script_line_trace(self, ActorTraceTargets::World, bullet ? TraceBullet : 0);
     auto query = script.geometry_query();
-    const auto filter = desired_volume_trace_filter(w, self);
+    const auto filter = blocking_volume_trace_filter(self);
     query.filter = filter ? &filter : nullptr;
     CollisionHit hit;
     const bool blocked = trace_geometry(&hit, start, end, extent, nullptr, &query) ||
@@ -1656,6 +1656,8 @@ void n_TraceActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
     auto script = script_line_trace(self, ActorTraceTargets::All, extra);
     auto hits = actor_trace_hits(w, self, start, end, extent, false, &script);
     auto query = script.geometry_query(&hits);
+    const auto filter = blocking_volume_trace_filter(self);
+    query.filter = filter ? &filter : nullptr;
     CollisionHit nearest;
     trace_geometry(&nearest, start, end, extent, nullptr, &query);
     std::stable_sort(hits.begin(), hits.end(),

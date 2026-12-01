@@ -247,7 +247,7 @@ LineTraceQuery pawn_collision_query(World& w, Object* pawn, const CollisionActor
 // MoveActor selects the first blocking contact across level and actor shapes.
 bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
                 const Vec3& delta, const PawnShape& s, SweepHit* hit) {
-    const auto filter = desired_volume_trace_filter(w, pawn);
+    const auto filter = blocking_volume_trace_filter(pawn);
     const auto query = pawn_collision_query(w, pawn, filter);
     const bool world_blocked = cw &&
         cw->sweep_cylinder(start, vadd(start, delta), s.radius, s.half_height, hit, &delta, &query);
@@ -267,7 +267,7 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
 bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& s, const Vec3& from, float distance,
                    float walkable, SweepHit* out) {
     const Vec3 end{from.x, from.y, from.z - distance};
-    const auto filter = desired_volume_trace_filter(w, pawn);
+    const auto filter = blocking_volume_trace_filter(pawn);
     const auto query = pawn_collision_query(w, pawn, filter);
     // Only walkable-normal triangles can be the floor: a wall that shares the
     // start contact must not take the hit from the surface the pawn stands on.
@@ -475,7 +475,7 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
         return false;
     };
     SweepHit raised;
-    const auto filter = desired_volume_trace_filter(w, pawn);
+    const auto filter = blocking_volume_trace_filter(pawn);
     const auto query = pawn_collision_query(w, pawn, filter);
     if (cw.line_trace(loc, up, pawn_extent(s), &raised, nullptr, -2.f, true,
                       SweepContact::Clearance, &query) ||
@@ -1107,7 +1107,7 @@ bool place_pawn_on_floor(World& w, Object* pawn) {
     const Vec3 end{loc.x, loc.y, loc.z - (shape.half_height + 200.f)};
     const float walkable = walkable_floor_z(w, pawn);
     SweepHit hit;
-    const auto filter = desired_volume_trace_filter(w, pawn);
+    const auto filter = blocking_volume_trace_filter(pawn);
     const auto query = pawn_collision_query(w, pawn, filter);
     if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true,
                         SweepContact::Blocking, &query)) return false;

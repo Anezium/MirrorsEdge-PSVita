@@ -50,7 +50,8 @@ enum FieldId {
     CollisionRadius, CollisionHeight, BoxExtent, Brush, Touching,
     Owner, CollideWorld, ProjTarget, IgnoreEncroachers, BlockedByInstigator, CollideAsEncroacher,
     IgnoreRigidBodyPawns, PawnsOnly, Physics, Instigator, ComponentBlocksActors, ComponentCollides,
-    BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, FieldCount
+    BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, PawnController, IsPlayer,
+    BlockNPCOnly, BlockingDesiredNPC, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -103,7 +104,8 @@ const CollisionClass& collision_class(Class* cls) {
             "CollisionRadius", "CollisionHeight", "BoxExtent", "Brush", "Touching",
             "Owner", "bCollideWorld", "bProjTarget", "bIgnoreEncroachers", "bBlockedByInstigator",
             "bCollideAsEncroacher", "bIgnoreRigidBodyPawns", "bPawnsOnly", "Physics", "Instigator",
-            "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base"
+            "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base", "Controller", "bIsPlayer",
+            "bBlockNPCOnly", "bBlockingDesiredNPC"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -132,11 +134,11 @@ const CollisionClass& collision_class(Class* cls) {
     return *g_last_access;
 }
 
-Property* own_prop(Object* o, FieldId name) {
+Property* own_prop(const Object* o, FieldId name) {
     return o && o->cls ? collision_class(o->cls).fields[name] : nullptr;
 }
 
-bool bool_prop(Object* o, FieldId name) {
+bool bool_prop(const Object* o, FieldId name) {
     Property* p = own_prop(o, name);
     return p && p->pk == PropKind::Bool && o->props && bool_get(p, o->props + p->offset);
 }
@@ -149,7 +151,7 @@ float float_prop(Object* o, FieldId name, float def) {
     return v;
 }
 
-Object* object_prop(Object* o, FieldId name) {
+Object* object_prop(const Object* o, FieldId name) {
     Property* p = own_prop(o, name);
     Object* v = nullptr;
     if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component) && o->props)
@@ -165,7 +167,7 @@ bool has_class(Object* o, Class* c) {
 }
 
 // Class-name checks preserve the old ancestry/name semantics, bound once.
-bool class_contains(Object* o, ClassId type) {
+bool class_contains(const Object* o, ClassId type) {
     return o && o->cls && collision_class(o->cls).types[type];
 }
 
@@ -1910,15 +1912,16 @@ void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip) {
         pawn->skip_desired_npc_blocking = skip;
 }
 
-CollisionActorFilter desired_volume_trace_filter(World& world, const Object* source) {
-    if (!source || !source->skip_desired_npc_blocking) return {};
-    auto* volume_class = world.linker().find_class("Engine.BlockingVolume");
-    const Name desired = names().make("bBlockingDesiredNPC");
-    return [volume_class, desired](const Object* candidate) {
-        if (!candidate || !candidate->props || !candidate->is_a(volume_class)) return true;
-        const Property* flag = candidate->cls->find_prop(desired);
-        return !flag || flag->pk != PropKind::Bool ||
-               !bool_get(flag, candidate->props + flag->offset);
+CollisionActorFilter blocking_volume_trace_filter(const Object* source) {
+    // Match APawn::IsPlayerPawn using the current controller's player flag.
+    const bool player = class_contains(source, Pawn) &&
+        bool_prop(object_prop(source, PawnController), IsPlayer);
+    const bool skip_desired = source && source->skip_desired_npc_blocking;
+    if (!player && !skip_desired) return {};
+    return [player, skip_desired](const Object* candidate) {
+        if (!class_contains(candidate, BlockingVolume)) return true;
+        return !(player && bool_prop(candidate, BlockNPCOnly)) &&
+               !(skip_desired && bool_prop(candidate, BlockingDesiredNPC));
     };
 }
 
@@ -1963,7 +1966,7 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
                                            const Vec3& end, const Vec3& extent,
                                            bool only_blocking, const ActorLineTrace* script) {
     std::vector<CollisionHit> out;
-    const auto filter = desired_volume_trace_filter(w, self);
+    const auto filter = blocking_volume_trace_filter(self);
     for (Object* other : w.actors()) {
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         if (filter && !filter(other)) continue;
@@ -1987,7 +1990,7 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     // per call and did not change which hit a trace reports.
     bool found = false;
     CollisionHit best;
-    const auto filter = desired_volume_trace_filter(w, self);
+    const auto filter = blocking_volume_trace_filter(self);
     for (Object* other : w.actors()) {
         if (perf::on) perf::bump(perf::kTraceCandidate);
         if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;

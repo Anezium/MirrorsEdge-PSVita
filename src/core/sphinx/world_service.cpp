@@ -778,7 +778,7 @@ struct WorldService::Impl {
                     if (actor_trace(world(), pawn, start, to, extent, true, &actors) && actors.actor != target) return 0;
                     SweepHit geometry;
                     auto* collision = collision_world();
-                    const auto filter = desired_volume_trace_filter(world(), pawn);
+                    const auto filter = blocking_volume_trace_filter(pawn);
                     LineTraceQuery query;
                     query.filter = &filter;
                     return !collision || !collision->line_trace(start, to, extent, &geometry, nullptr, -2.f, true,

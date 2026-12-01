@@ -4899,6 +4899,71 @@ TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
     set_cooked_collision_flags(saved_mode);
 }
 
+TEST(w1_vot06_exclusion_brush_supports_npcs_but_not_the_player) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) {
+        std::puts("    SKIP: VoT_06_NPC level package directory is not configured");
+        return;
+    }
+    const std::string level_name = "Chapter1_W1_VoT_06_NPC";
+    std::string error;
+    auto level = Package::load_file(std::string(dir) + "/" + level_name + ".upk", &error);
+    CHECK(level);
+    if (!level) return;
+    Package* cooked = level.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(level)));
+    if (!fixture.ok) return;
+    auto& world = *fixture.world;
+    auto* volume = fixture.lk.resolve(cooked, 707);
+    auto* brush = get<Object*>(volume, "BrushComponent");
+    auto* pawn = fixture.make("AliceGame.AlicePawn", nullptr, "ExclusionVolumePlayer");
+    auto* npc = fixture.make("AliceGame.AliceGameBolterflyPawn", nullptr, "ExclusionVolumeNPC");
+    auto* controller = fixture.make("AliceGame.AlicePlayerController", nullptr, "ExclusionVolumeController");
+    CHECK(volume && brush && pawn && npc && controller);
+    if (!volume || !brush || !pawn || !npc || !controller) return;
+    CHECK(get_bool(volume, "bBlockNPCOnly"));
+    CHECK(get_bool(volume, "bBlockActors"));
+    CHECK(get_bool(volume, "bCollideActors"));
+    CHECK(get_bool(brush, "BlockNonZeroExtent"));
+    world.set_object(pawn, "Controller", controller);
+    world.set_bool(controller, "bIsPlayer", true);
+
+    GeometryCollisionWorld collision;
+    const bool built = collision.geometry.build(fixture.lk, {level_name}, &error);
+    if (!built) std::puts(error.c_str());
+    CHECK(built);
+    if (!built) return;
+    const Vec3 from{-146272.328f, -99867.4766f, -130180.f};
+    const Vec3 to{from.x, from.y, from.z - 140.f};
+    const Vec3 extent{24.f, 24.f, 79.f};
+    const auto hit = [&](const Object* source, const Object* component = nullptr) {
+        const auto filter = blocking_volume_trace_filter(source);
+        LineTraceQuery query;
+        query.filter = filter ? &filter : nullptr;
+        return collision.geometry.line_trace(from, to, extent, component, 0.7f, true,
+                                             SweepContact::Blocking, nullptr, &query);
+    };
+    CHECK(hit(npc).actor == volume);
+    CHECK(hit(pawn).actor != volume);
+    CHECK(hit(pawn, brush).actor == volume);
+
+    auto* previous = collision_world();
+    set_collision_world(&collision);
+    world.set_vec(pawn, "Location", from);
+    const bool found_floor = place_pawn_on_floor(world, pawn);
+    CHECK(!found_floor || world.get_object(pawn, "Base") != volume);
+    set_collision_world(previous);
+
+    world.set_bool(volume, "bBlockNPCOnly", false);
+    CHECK(hit(pawn).actor == volume);
+    world.set_bool(volume, "bBlockNPCOnly", true);
+    world.set_bool(controller, "bIsPlayer", false);
+    CHECK(hit(pawn).actor == volume);
+}
+
 TEST(w1_tv0031_desired_volume_filter_is_pawn_local_and_reversible) {
     Fixture* f = ready();
     if (!f) return;
@@ -4922,7 +4987,7 @@ TEST(w1_tv0031_desired_volume_filter_is_pawn_local_and_reversible) {
     collision.geometry.add_box({90, 0, 0}, {2, 20, 20}, regular);
     collision.geometry.finalize();
     const auto hit = [&](const Object* source, Vec3 extent) {
-        const auto filter = desired_volume_trace_filter(world, source);
+        const auto filter = blocking_volume_trace_filter(source);
         LineTraceQuery query;
         query.filter = &filter;
         SweepHit result;
