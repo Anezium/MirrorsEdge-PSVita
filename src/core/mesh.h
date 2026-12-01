@@ -83,6 +83,9 @@ struct RenderMesh {
 bool read_static_mesh_lod0(const uint8_t* data, size_t size, size_t pos, Package* pkg,
                            Linker* lk, RenderMesh* out, std::string* error);
 bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* error);
+// The first native LOD0 element in cook order, gated by the separate LODInfo count.
+Object* static_mesh_first_material(Linker& lk, Object* mesh);
+int32_t read_static_mesh_first_material_ref(const uint8_t* data, size_t size, size_t model_count_offset);
 
 // One StaticMeshComponent's cooked lightmap binding. The component's native
 // tail holds LODData[0] with an inline FLightMap2D: three (texture, scale

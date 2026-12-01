@@ -57,6 +57,10 @@ void npc_fade_out_unattached(World& world, Object* pawn, int32_t index);
 // then counts down in the same tick; below 0.0001 the drop gets LifeSpan 0.1
 // and, for slot 0 only, the pawn gets LifeSpan 1.
 void npc_tick_unattached_components(World& world, Object* pawn, float dt);
+void npc_change_material(World& world, Object* pawn, Object* action);
+void npc_refresh_target_sockets(World& world, Object* pawn);
+void npc_set_lock_highlight_material(World& world, Object* pawn, int32_t component, int32_t slot,
+                                     Object* material);
 
 // UpdateForceTranslucencyAlpha (retail 0x823F98C8), before primitive culling:
 // alpha += rate * delta for a positive delta and |rate| > 0.0001, clamped to

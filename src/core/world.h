@@ -37,7 +37,7 @@ public:
     ~World();
 #ifdef AMR_HOST_NAVIGATION
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
-    Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr);
+    Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr, Name name = {});
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
     std::unordered_set<Object*> level_unload_candidates(const std::unordered_set<Object*>& exports) const;
     void associate_spawned_controller(Object* pawn, Object* controller);

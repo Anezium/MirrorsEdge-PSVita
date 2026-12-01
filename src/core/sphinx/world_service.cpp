@@ -175,6 +175,8 @@ struct WorldService::Impl {
         Name animation_name;
         float timed_animation = 0;
         Rot3 saved_rotation_rate{};
+        Rot3 attachment_rotation_rate{};
+        bool attachment_active = false;
         int32_t globe[16]{};
         struct ParticleBinding {
             Object* component = nullptr;
@@ -792,6 +794,12 @@ struct WorldService::Impl {
                     return true;
                 }
                 case 3: return play_particle(action.record, fields);
+                case uint8_t(Opcode::ChangeMaterial): {
+                    const Id asset = data.data().records[action.record].asset;
+                    npc_change_material(world(), pawn, resolve_asset({asset, 0, ValueKind::Object}));
+                    trace("material component=%d slots=%d", fields.integer("ComponentID"), fields.array("MatID").count);
+                    return true;
+                }
                 case 10:
                     // Reflected LockTargetsSet(LockIndex, bEnabled); the script
                     // bounds-checks the signed index.
@@ -806,9 +814,6 @@ struct WorldService::Impl {
                 case 21:
                     actor_set_physics(world(), pawn, uint8_t(fields.integer("SetPhysics")));
                     return true;
-                case 25:
-                    fail("AttachAlice: host pawn attachment is not implemented");
-                    return false;
                 case 27: {
                     Rot3 rate = world().get_rot(pawn, "RotationRate");
                     modify_rotate_and_speed(fields, service.scale, movement_override, rate, &go_to);
@@ -881,8 +886,50 @@ struct WorldService::Impl {
                 case uint8_t(Opcode::ToggleDesiredBlockingCheck):
                     npc_set_skip_desired_blocking(world(), pawn, fields.integer("bSkipBlockCheck") != 0);
                     return true;
+                case uint8_t(Opcode::ToggleNpcGodMode):
+                    world().set_bool(world().get_object(pawn, "Controller"), "bGodMode", fields.integer("Actived") != 0);
+                    return true;
                 default: return false;
             }
+        }
+
+        bool allow_attach(Handle) override {
+            if (!world().is_live(target)) return true;
+            bool allowed = false;
+            const bool ok = world().event_parms(target, "AllowNPCAttach", {},
+                [&](Function* fn, const uint8_t* parms) {
+                    if (const auto* result = fn->return_prop)
+                        allowed = bool_get(result, parms + result->offset);
+                });
+            if (!ok) fail("AttachAlice: AllowNPCAttach failed");
+            return ok && allowed;
+        }
+
+        bool send_attach_notification(const char* event, const char* parameter) {
+            if (!world().is_live(target)) return true;
+            return world().event_parms(target, event, [&](Function* fn, uint8_t* parms) {
+                if (const auto* slot = fn->find_prop(names().make(parameter)))
+                    std::memcpy(parms + slot->offset, &pawn, sizeof pawn);
+            });
+        }
+
+        bool attach_started(Handle, const Image&, const Action&) override {
+            return send_attach_notification("NotifyAttachNPC", "AttachPawn");
+        }
+
+        void attach_admitted(Handle, const Animation& animation) override {
+            attachment_active = true;
+            attachment_rotation_rate = world().get_rot(pawn, "RotationRate");
+            world().set_rot(pawn, "RotationRate", {animation.pitch, animation.yaw, animation.roll});
+        }
+
+        bool attach_timed_out(Handle) override {
+            return send_attach_notification("NotifyDetachNPC", "DetachPawn");
+        }
+
+        void attach_finished(Handle) override {
+            world().set_rot(pawn, "RotationRate", attachment_rotation_rate);
+            attachment_active = false;
         }
 
         void variant_changed(Handle, int32_t current, int32_t previous, bool clean) override {
@@ -912,7 +959,8 @@ struct WorldService::Impl {
             const Config clip{*image, {row.data, row.count}};
             const Range choices = clip.array("AnimationNames");
             if (!choices.count) return reject("no names");
-            if (clip.integer("bLoop")) return reject("loop");
+            const bool looping = clip.integer("bLoop") != 0;
+            if (looping && !attachment_active) return reject("loop");
             if (!clip.integer("bCauseActorAnimEnd")) return reject("no actor anim end");
             Name name = names().make_split(std::string(image->text(table[choices.first +
                 (choices.count > 1 ? draw("anim_variant", choices.count) : 0)].data)));
@@ -922,10 +970,11 @@ struct WorldService::Impl {
                 trace("animation missing name=%s", names().str(name).c_str());
                 return reject("sequence not found");
             }
-            const float rate = clip.real("PlayRate");
+            const float configured_rate = clip.real("PlayRate");
+            const float rate = configured_rate > 0.0001f ? configured_rate : 1.f;
             const float sequence_length = world().get_float(sequence, "SequenceLength");
             const float sequence_rate = world().get_float(sequence, "RateScale");
-            if (!(rate > 0 && sequence_length > 0 && sequence_rate > 0)) return reject("rate or length");
+            if (!(sequence_length > 0 && sequence_rate > 0)) return reject("rate or length");
             int32_t slot_index = clip.integer("BlendNodeIndex");
             if (slot_index < 0) return reject("blend node");
             animation_node = nullptr;
@@ -939,7 +988,7 @@ struct WorldService::Impl {
                     auto* sequence_node = receiver.row("Children", child).get<Object*>("Anim", PropKind::Object);
                     if (sequence_node && tree->set_anim(sequence_node, name) &&
                         tree->playback_length(sequence_node) > 0 &&
-                        tree->play_anim(sequence_node, false, rate, true, 0, false) &&
+                        tree->play_anim(sequence_node, looping, rate, true, 0, false) &&
                         tree->set_active_child(node, child, clip.real("BlendInTime"))) {
                         animation_node = sequence_node;
                         animation_slot = node;
@@ -950,13 +999,15 @@ struct WorldService::Impl {
                 }
                 if (!node->is_a(service.slot_class)) continue;
                 if (slot_index-- != 0) continue;
-                if (tree->play_custom_anim(node, name, rate, clip.real("BlendInTime"), animation_blend_out, false, true, 0) > 0)
+                if (tree->play_custom_anim(node, name, rate, clip.real("BlendInTime"), animation_blend_out,
+                                           looping, true, 0) > 0)
                     animation_node = tree->custom_sequence(node);
                 break;
             }
             if (animation_node) {
                 world().set_bool(animation_node, "bCauseActorAnimEnd", true);
             } else {
+                if (attachment_active) return reject("no attach animation receiver");
                 timed_animation = sequence_length / (rate * sequence_rate);
                 world().note_once("Sphinx: unsupported NPC animation blend receiver, using AnimSequence length for AnimEnd");
             }

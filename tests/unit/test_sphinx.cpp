@@ -23,6 +23,9 @@ struct Probe : QueryPort, AnimationPort, MovementPort {
     int32_t damage_amount = 0;
     bool accept_animation = true;
     bool accept_attach = false;
+    bool attach_allowed = true;
+    unsigned attach_admissions = 0;
+    unsigned attach_completions = 0;
     unsigned attach_timeouts = 0;
     bool accept_movement = true;
     ActionToken anim;
@@ -52,7 +55,10 @@ struct Probe : QueryPort, AnimationPort, MovementPort {
     bool action(Handle, const Image&, const Action& action) override {
         return accept_attach && action.opcode == Opcode::AttachAlice;
     }
+    bool allow_attach(Handle) override { return attach_allowed; }
+    void attach_admitted(Handle, const Animation&) override { ++attach_admissions; }
     bool attach_timed_out(Handle) override { ++attach_timeouts; return true; }
+    void attach_finished(Handle) override { ++attach_completions; }
     bool start(ActionToken token, const Animation& setup, std::string_view name) override {
         anim = token;
         config = setup;
@@ -627,6 +633,39 @@ TEST(sphinx_force_detach_zeroes_the_active_timer_and_defers_detach) {
     CHECK(probe.clip == "detach");
     CHECK_EQ(probe.attach_timeouts, 2u);
     brain->retire();
+}
+
+TEST(sphinx_tv0037_attach_denial_advances_and_inactive_animation_skips_timeout) {
+    Image::Tables t;
+    const char names[] = "\0attach\0detach";
+    t.text.assign(names, names + sizeof names);
+    t.attachments = {{{1, 1}, {8, 2}, 4.8f}};
+    const auto image = tape({op(Opcode::AttachAlice), op(Opcode::Exit)}, std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    Probe probe;
+    probe.attach_allowed = false;
+    Ports ports{probe, &probe};
+    CHECK(brain->start(0));
+    CHECK(brain->step(0.f, {}, ports) == Status::Boundary);
+    CHECK_EQ(probe.attach_admissions, 0u);
+    CHECK(probe.clip.empty());
+
+    probe.attach_allowed = true;
+    probe.accept_attach = true;
+    CHECK(brain->start(0));
+    CHECK(brain->step(0.f, {}, ports) == Status::Blocked);
+    CHECK_EQ(probe.attach_admissions, 1u);
+    CHECK(probe.clip.empty());
+    CHECK(brain->step(0.f, {}, ports) == Status::Blocked);
+    CHECK_EQ(brain->wait_remaining(), 4.8f);
+    CHECK_EQ(probe.config.index, 1);
+    CHECK(brain->deliver_anim_end(probe.anim, AnimationEnd::Completed));
+    CHECK(brain->step(0.f, {}, ports) == Status::Blocked);
+    CHECK_EQ(probe.config.index, 2);
+    CHECK_EQ(probe.attach_timeouts, 0u);
+    CHECK(brain->deliver_anim_end(probe.anim, AnimationEnd::Completed));
+    CHECK(brain->step(0.f, {}, ports) == Status::Boundary);
+    CHECK_EQ(probe.attach_completions, 1u);
 }
 
 // --- TV-0024 · Sphinx action 27 ModifyRotateAndSpeed -------------------------

@@ -36,7 +36,9 @@
 #include "collision.h"
 #include "detmath.h"
 #include "kismet.h"
+#include "mesh.h"
 #include "movement.h"
+#include "npc_notifies.h"
 #include "package.h"
 #include "player.h"
 #include "ue_math.h"
@@ -505,9 +507,22 @@ void n_SetOwner(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
 }
 
-// AActor::SetBase (SUB_826A64D8): forwards NewBase, NewFloor, SkelComp and
-// AttachName to the C++ setter with bNotifyActor=true; only the Base property,
-// the Attached list and the BaseChange notification are script-visible here.
+void set_actor_base(World& world, Object* actor, Object* base, Object* skeletal_component,
+                    Name bone, bool notify_actor) {
+    if (!world.is_live(actor)) return;
+    Object* previous = world.get_object(actor, "Base");
+    if (previous == base && obj_ref(world, actor, "BaseSkelComponent") == skeletal_component &&
+        world.get_name(actor, "BaseBoneName") == bone) return;
+    if (previous) array_remove(previous, "Attached", actor);
+    world.set_object(actor, "Base", base);
+    if (const auto* field = class_prop(actor, "BaseSkelComponent"))
+        std::memcpy(actor->props + field->offset, &skeletal_component, sizeof skeletal_component);
+    world.set_name(actor, "BaseBoneName", bone);
+    if (base) array_add(base, "Attached", actor);
+    if (notify_actor) world.event(actor, "BaseChange");
+}
+
+// AActor::SetBase (SUB_826A64D8) exposes the actor and skeletal base references.
 void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* new_base = vm.get_object(f);
     Vec3 floor{};
@@ -517,21 +532,10 @@ void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     (void)floor;
-    (void)skel;
-    (void)attach;
     World& w = W(vm, f);
-    if (!self || !w.is_live(self)) return;
-    Object* old_base = w.get_object(self, "Base");
-    if (old_base == new_base) return;
-    // AActor::SetBase moves the actor between the two bases' Attached arrays;
-    // BasedActors iterates that list.
-    if (old_base) array_remove(old_base, "Attached", self);
-    w.set_object(self, "Base", new_base);
-    if (new_base) array_add(new_base, "Attached", self);
-    w.event(self, "BaseChange");
+    set_actor_base(w, self, new_base, skel, attach, true);
     log_once(vm, "Engine.Actor.SetBase",
-             "attached movement, floor offset and skeletal attachment are not simulated; Base is "
-             "written, Attached is maintained and BaseChange is sent");
+             "Base, Attached and skeletal base references are maintained; floor and skeletal offsets are not simulated");
 }
 
 // --- queries ---------------------------------------------------------------
@@ -2446,23 +2450,28 @@ void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* material = vm.get_object(f);
     vm.finish(f);
     (void)r;
-    if (self && self->props && index >= 0) {
-        Property* ap = class_prop(self, "Materials");
-        if (ap && ap->pk == PropKind::Array) {
-            auto* arr = reinterpret_cast<ScriptArray*>(self->props + ap->offset);
-            Property* inner = prop_inner(ap);
-            if (inner && inner->elem_size > 0 && inner->pk == PropKind::Object) {
-                int32_t want = index + 1;
-                if (arr->num < want) array_resize(*arr, want, inner->elem_size);
-                if (arr->num > index)
-                    std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(inner->elem_size),
-                                &material, sizeof material);
-            }
-        }
-    }
+    set_mesh_material(W(vm, f), self, index, material);
     log_once(vm, "Engine.MeshComponent.SetMaterial",
              "the renderer builds its scene from the materials resolved at load (material.cpp); a "
              "runtime swap stays in the Materials array and does not reach the rendered scene");
+}
+
+void snapshot_skeletal_materials(World& world, Object* component, bool ignore_user) {
+    const Property* live = class_prop(component, "Materials");
+    const Property* original = class_prop(component, "OriginalMaterials");
+    if (!component || !component->props || !live || !original) return;
+    uint8_t* snapshot = component->props + original->offset;
+    prop_destroy(original, snapshot);
+    uint8_t* overrides = component->props + live->offset;
+    if (reinterpret_cast<ScriptArray*>(overrides)->num > 0 && !ignore_user) {
+        prop_copy(original, snapshot, overrides);
+    } else if (Object* mesh = world.get_object(component, "SkeletalMesh"); mesh && mesh->props) {
+        const Property* authored = class_prop(mesh, "Materials");
+        if (!authored) return;
+        const uint8_t* defaults = mesh->props + authored->offset;
+        prop_copy(live, overrides, defaults);
+        prop_copy(original, snapshot, overrides);
+    }
 }
 
 void n_AutoSetMaterials(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -2477,23 +2486,23 @@ void n_AutoSetMaterials(Vm& vm, Frame& f, Object* self, uint8_t*) {
     for (int32_t i = 0; i < entries->num; ++i) {
         Object* component = static_cast<Object* const*>(entries->data)[i];
         if (!component || !component->props || !component->is_a(skel_component)) continue;
-        const Property* live = class_prop(component, "Materials");
-        const Property* original = class_prop(component, "OriginalMaterials");
-        if (!live || !original) continue;
-        uint8_t* snapshot = component->props + original->offset;
-        prop_destroy(original, snapshot);
-        uint8_t* overrides = component->props + live->offset;
-        if (reinterpret_cast<ScriptArray*>(overrides)->num > 0 && !ignore_user) {
-            prop_copy(original, snapshot, overrides);
-        } else if (Object* mesh = w.get_object(component, "SkeletalMesh"); mesh && mesh->props) {
-            const Property* authored = class_prop(mesh, "Materials");
-            if (!authored) continue;
-            const uint8_t* defaults = mesh->props + authored->offset;
-            // MeshComponent.SetMaterial's current host effect is the slot write.
-            prop_copy(live, overrides, defaults);
-            prop_copy(original, snapshot, overrides);
-        }
+        snapshot_skeletal_materials(w, component, ignore_user);
     }
+}
+
+void n_ScalarStartTime(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const Name parameter = vm.get_name(f);
+    const float offset = vm.get_float(f);
+    vm.finish(f);
+    set_material_scalar_start_time(W(vm, f), self, parameter, offset);
+}
+
+void n_ChangeLockOnHighlightMaterial(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    const int32_t component = vm.get_int(f);
+    const int32_t slot = vm.get_int(f);
+    Object* material = vm.get_object(f);
+    vm.finish(f);
+    npc_set_lock_highlight_material(W(vm, f), pawn, component, slot, material);
 }
 
 void n_GetAliceKeys(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -4255,6 +4264,64 @@ void n_GetActorTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) put_vec(result, W(vm, f).get_vec(self, "Location"));
 }
 
+void n_GetKynapsePawnTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Object* requester = vm.get_object(f);
+    vm.get_bool(f);  // Both alternate-location values use the same getter.
+    vm.finish(f);
+    if (!result) return;
+    World& world = W(vm, f);
+    auto& lk = world.linker();
+    const auto* alice_class = lk.find_class("AliceGame.AlicePawn");
+    Object* alice = requester;
+    if (requester && requester->is_a(lk.find_class("AliceGame.AliceProjectile")))
+        alice = obj_ref(world, obj_ref(world, requester, "WeaponOwner"), "Instigator");
+    else if (requester && requester->is_a(lk.find_class("AliceGame.WeaponForAlice")))
+        alice = obj_ref(world, requester, "Instigator");
+    Object* controller = alice && alice->is_a(alice_class)
+        ? obj_ref(world, alice, "Controller") : nullptr;
+    if (controller && controller->is_a(lk.find_class("AliceGame.AlicePlayerController"))) {
+        const auto* socket = class_prop(controller, "TargetNPCSocket");
+        if (const auto* type = prop_struct_type(socket)) {
+            if (const auto* location = type->find_prop(names().make("CollisionSocketLocation"))) {
+                std::memcpy(result, controller->props + socket->offset + location->offset, sizeof(Vec3));
+                return;
+            }
+        }
+    }
+    put_vec(result, world.get_vec(self, "Location"));
+}
+
+Object* render_physical_material(World& world, Object* material) {
+    const auto* interface_class = world.linker().find_class("Engine.MaterialInterface");
+    const auto* instance_class = world.linker().find_class("Engine.MaterialInstance");
+    std::set<Object*> visited;
+    for (auto* current = material; current && current->is_a(interface_class); ) {
+        const bool instance = current->is_a(instance_class);
+        if (instance && (world.get_bool(current, "ReentrantFlag") || !visited.insert(current).second)) {
+            auto* engine = world.game_engine();
+            auto* fallback = obj_ref(world, engine, "DefaultMaterial");
+            if (!fallback) {
+                const auto* name = class_prop(engine, "DefaultMaterialName");
+                if (name && name->pk == PropKind::Str && engine->props)
+                    fallback = world.linker().find(str_get(*reinterpret_cast<const ScriptArray*>(
+                        engine->props + name->offset)), "Material");
+            }
+            return obj_ref(world, fallback, "PhysMaterial");
+        }
+        if (auto* physical = obj_ref(world, current, "PhysMaterial")) return physical;
+        current = instance ? obj_ref(world, current, "Parent") : nullptr;
+    }
+    return nullptr;
+}
+
+void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    Object* mesh = vm.get_object(f);
+    vm.finish(f);
+    if (!result) return;
+    World& world = W(vm, f);
+    put_object(result, render_physical_material(world, static_mesh_first_material(world.linker(), mesh)));
+}
+
 void n_GetBreakableTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     (void)vm.get_object(f);
     (void)vm.get_bool(f);
@@ -4810,18 +4877,20 @@ void n_GetBoundingCylinder(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (out_h) put_float(out_h, height);
 }
 
-// AActor::SetHardAttach (SUB_826B07E8): stores bHardAttach (the optional
-// parameter defaults to the current value) and rebases when it changes.
+// AActor::SetHardAttach (SUB_826B07E8) silently unbases and rebases on a change.
 void n_SetHardAttach(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool v = vm.get_bool(f);
-    if (!vm.last_parm_given()) v = bool_on(self, "bHardAttach");
+    if (!f.parm_buffer && !vm.last_parm_given()) v = bool_on(self, "bHardAttach");
     vm.finish(f);
     (void)r;
-    if (self && self->props)
-        if (Property* p = class_prop(self, "bHardAttach"))
-            if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, v);
-    log_once(vm, "Engine.Actor.SetHardAttach",
-             "the rebase on a hard-attach change needs the component scene; only bHardAttach is written");
+    if (!self || !self->props || v == bool_on(self, "bHardAttach")) return;
+    World& world = W(vm, f);
+    Object* base = world.get_object(self, "Base");
+    Object* component = obj_ref(world, self, "BaseSkelComponent");
+    const Name bone = world.get_name(self, "BaseBoneName");
+    if (base) set_actor_base(world, self, nullptr, nullptr, Name{}, false);
+    set_bool_on(self, "bHardAttach", v);
+    if (base) set_actor_base(world, self, base, component, bone, false);
 }
 
 // World gravity is cached. A GravityVolume overrides it before rigid-body scaling.
@@ -5678,6 +5747,51 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
 }
 NativeFn alice_camera_project_native() { return n_AliceCameraProject; }
 
+void set_mesh_material(World& world, Object* component, int32_t slot, Object* material) {
+    auto* overrides = object_array(component, "Materials");
+    if (!overrides || slot < 0 || slot == INT32_MAX) return;
+    if (slot < overrides->num && object_array_at(*overrides, slot) == material) return;
+    if (slot >= overrides->num) array_resize(*overrides, slot + 1, sizeof(Object*));
+    static_cast<Object**>(overrides->data)[slot] = material;
+    world.set_bool(component, "bNeedsReattach", true);
+}
+
+void initialize_original_materials(World& world, Object* component) {
+    if (auto* snapshot = object_array(component, "OriginalMaterials"); snapshot && snapshot->num == 0)
+        snapshot_skeletal_materials(world, component, false);
+}
+
+void set_material_scalar_start_time(World& world, Object* instance, Name parameter, float offset) {
+    if (!instance || !instance->is_a(world.linker().find_class("Engine.MaterialInstanceTimeVarying"))) return;
+    const Property* array_prop = class_prop(instance, "ScalarParameterValues");
+    const auto* inner = prop_inner(array_prop);
+    const auto* type = prop_struct_type(inner);
+    if (!array_prop || array_prop->pk != PropKind::Array || !instance->props || !type) return;
+    auto* array = reinterpret_cast<ScriptArray*>(instance->props + array_prop->offset);
+    const auto* name = type->find_prop(names().make("ParameterName"));
+    const auto* time = type->find_prop(names().make("StartTime"));
+    if (!name || !time) return;
+    const size_t stride = prop_element_stride(inner);
+    int32_t index = 0;
+    for (; index < array->num; ++index) {
+        Name current;
+        std::memcpy(&current, static_cast<const uint8_t*>(array->data) + size_t(index) * stride + name->offset,
+                    sizeof current);
+        if (current == parameter) break;
+    }
+    if (index == array->num) {
+        array_resize(*array, index + 1, int32_t(stride));
+        auto* added = static_cast<uint8_t*>(array->data) + size_t(index) * stride;
+        std::memcpy(added + name->offset, &parameter, sizeof parameter);
+        if (const auto* cycle = type->find_prop(names().make("CycleTime"))) {
+            const float one_second = 1.f;
+            std::memcpy(added + cycle->offset, &one_second, sizeof one_second);
+        }
+    }
+    const float start = float(world.time()) + offset;
+    std::memcpy(static_cast<uint8_t*>(array->data) + size_t(index) * stride + time->offset, &start, sizeof start);
+}
+
 void activate_particle_component(Object* component, Object* particle) {
     particle_set_template(component, particle);
     particle_activate(component, false);
@@ -5969,7 +6083,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.IsLocallyControlled", n_IsLocallyControlled),
         NATIVE_CASE("Engine.Pawn.GetBoundingCylinder", n_GetBoundingCylinder),
         NATIVE_CASE("Engine.Actor.GetBoundingCylinder", n_GetBoundingCylinder),
-        NATIVE_CASE("Engine.Actor.SetHardAttach", n_SetHardAttach),
         NATIVE_CASE("Engine.Actor.IsBasedOn", n_IsBasedOn),
         NATIVE_CASE("Engine.Actor.PlayerCanSeeMe", n_PlayerCanSeeMe),
         NATIVE_CASE("Engine.Actor.SetRelativeLocation", n_SetRelativeLocation),
@@ -6003,12 +6116,17 @@ void register_engine_actor_natives(Vm& vm, World& world) {
 
     // Direct host calls use reflected parameters. These cooked wrappers have
     // native-argument tokens without the end token that script callers supply.
-    static const Entry direct_breakable[] = {
+    static const Entry direct_calls[] = {
         NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_IsValidBreakableDamageType),
         NATIVE_CASE("AliceGame.GameBreakableActor.GetTargetLocation", n_GetBreakableTargetLocation),
         NATIVE_CASE("AliceGame.GameBreakableActor.RemoveDecals", n_BreakableRemoveDecals),
+        NATIVE_CASE("AliceGame.AliceGameKynapsePawn.GetTargetLocation", n_GetKynapsePawnTargetLocation),
+        NATIVE_CASE("AliceGame.AlicePhysicalMaterialProperty.GetPhysMatFromStaticMesh", n_GetPhysMatFromStaticMesh),
+        NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarStartTime", n_ScalarStartTime),
+        NATIVE_CASE("AliceGame.AliceGameKynapsePawn.ChangeLockOnHighlightMaterial", n_ChangeLockOnHighlightMaterial),
+        NATIVE_CASE("Engine.Actor.SetHardAttach", n_SetHardAttach),
     };
-    for (const Entry& e : direct_breakable) {
+    for (const Entry& e : direct_calls) {
         if (vm.register_native(e.path, e.fn))
             static_cast<Function*>(vm.linker().find(e.path, "Function"))->script.clear();
         else

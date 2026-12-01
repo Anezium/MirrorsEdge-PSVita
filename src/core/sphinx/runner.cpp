@@ -112,16 +112,19 @@ bool Brain::resume_saved() {
 void Brain::release(MovementStatus movement_reason) {
     auto* animation = active_animation_;
     auto* movement = active_movement_;
+    auto* attachment = active_attachment_;
     const auto end = anim_end_.value_or(AnimationEnd::Cancelled);
     active_ = invalid_id;
     active_animation_ = nullptr;
     active_movement_ = nullptr;
+    active_attachment_ = nullptr;
     anim_end_.reset();
     wait_initialized_ = false;
     attach_phase_ = AttachPhase::Start;
     const ActionToken token{owner_, sequence_};
     if (animation) animation->release(token, end);
     if (movement) movement->release(token, movement_reason);
+    if (attachment) attachment->attach_finished(owner_);
 }
 
 void Brain::cancel(bool reset_variant) {
@@ -288,11 +291,11 @@ bool Brain::poll_attach(const Image& image, const Action& action, float dt, Port
     }
     const auto& setup = attachments[action.operand.first];
     if (attach_phase_ == AttachPhase::Start) {
-        if (!ports.queries.action(owner_, image, action)) {
+        if (!start_animation(image, setup.attach, ports)) return false;
+        if (!ports.queries.attach_started(owner_, image, action)) {
             fail(Failure::UnhandledAction);
             return false;
         }
-        if (!start_animation(image, setup.attach, ports)) return false;
         attach_phase_ = AttachPhase::Holding;
         wait_remaining_ = setup.time;
         return false;
@@ -432,9 +435,18 @@ Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
             case Opcode::PreAttackDist:
             case Opcode::AttachAlice:
             case Opcode::PlayAnim: {
+                if (action.opcode == Opcode::AttachAlice && !ports.queries.allow_attach(owner_)) {
+                    ++cursor;
+                    break;
+                }
                 if (action.opcode != Opcode::WaitTime && !new_token()) return status_;
                 active_ = id;
                 blocker_ = action.opcode;
+                if (blocker_ == Opcode::AttachAlice) {
+                    if (action.operand.first >= t.attachments.size()) return fail(Failure::MissingAction);
+                    active_attachment_ = &ports.queries;
+                    active_attachment_->attach_admitted(owner_, t.attachments[action.operand.first].attach);
+                }
                 if (blocker_ == Opcode::WaitTime || blocker_ == Opcode::AttachAlice) wait_remaining_ = 0;
                 if (blocker_ == Opcode::PlayAnim && !start_animation(*image, t.animations[action.operand.first], ports))
                     return status_;

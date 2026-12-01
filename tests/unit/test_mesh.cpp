@@ -54,25 +54,27 @@ void write_uv_item(Buf* b, float u, float v, float u2, float v2, const Vec3& nor
     b->u16(float_to_half(v2));
 }
 
-std::vector<uint8_t> make_lod0() {
+std::vector<uint8_t> make_lod0(int32_t first_material = 0, bool empty = false) {
     Buf b;
     b.i32(1);   // LOD count
     b.i32(0);   // FByteBulkData flags
     b.i32(0);
     b.i32(0);
     b.i32(0);
-    b.i32(1);   // sections
-    b.i32(0);   // material
-    b.i32(1);
-    b.i32(1);
-    b.i32(1);
-    b.i32(0);   // FirstIndex
-    b.i32(1);   // NumFaces
-    b.i32(0);
-    b.i32(2);
-    b.i32(0);
-    b.i32(0);   // f30 ranges
-    b.d.push_back(0);
+    b.i32(empty ? 0 : 1);   // sections
+    if (!empty) {
+        b.i32(first_material);
+        b.i32(1);
+        b.i32(1);
+        b.i32(1);
+        b.i32(0);   // FirstIndex
+        b.i32(1);   // NumFaces
+        b.i32(0);
+        b.i32(2);
+        b.i32(3);   // MaterialIndex is independent of the array ordinal.
+        b.i32(0);   // f30 ranges
+        b.d.push_back(0);
+    }
     b.i32(12);  // vertex size
     b.i32(3);   // num verts
     b.i32(12);  // bulk elem
@@ -240,6 +242,27 @@ TEST(mesh_lod0_rejects_truncated_stream) {
     CHECK(!error.empty());
 }
 
+TEST(mesh_tv0038_uses_first_element_of_lod0_only_when_lod_info_exists) {
+    const auto cook = [](int32_t info_count, int32_t first_material, bool empty) {
+        Buf stream;
+        stream.i32(2);
+        for (const auto& model : {make_lod0(first_material, empty), make_lod0(35)}) {
+            stream.raw(model.data() + 4, model.size() - 4);
+            stream.i32(2);  // wireframe stride
+            stream.i32(0);
+        }
+        stream.i32(info_count);
+        return stream.d;
+    };
+    const auto material_ref = [&](int32_t lod_info, int32_t material, bool empty) {
+        const auto stream = cook(lod_info, material, empty);
+        return read_static_mesh_first_material_ref(stream.data(), stream.size(), 0);
+    };
+    CHECK_EQ(material_ref(0, 27, false), 0);
+    CHECK_EQ(material_ref(2, 27, false), 27);
+    CHECK_EQ(material_ref(2, 27, true), 0);
+    CHECK_EQ(material_ref(2, 0, false), 0);
+}
 TEST(mesh_bsp_uv_from_vectors) {
     float u = 0, v = 0;
     bsp_surface_uv(Vec3{10, 10, 10}, Vec3{10, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}, 128.0f, &u,

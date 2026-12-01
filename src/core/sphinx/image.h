@@ -24,6 +24,7 @@ enum class Opcode : uint8_t {
     PlayAnim = 0,
     WaitTime = 2,
     PreAttackDist = 4,
+    ChangeMaterial = 7,
     ConditionJump = 14,
     ChangeFightConditionIndex = 15,
     Exit = 17,
@@ -33,7 +34,8 @@ enum class Opcode : uint8_t {
     ToggleSubcondition = 43,
     ToggleLoopSound = 44,
     ToggleLoopParticle = 45,
-    ToggleDesiredBlockingCheck = 46
+    ToggleDesiredBlockingCheck = 46,
+    ToggleNpcGodMode = 50
 };
 
 enum class Selector : uint8_t {

@@ -56,6 +56,22 @@ struct Row {
         Property* p = field(name);
         return p && p->pk == PropKind::Bool && bool_get(p, data + p->offset);
     }
+    ScriptArray* array(const char* name) const {
+        const auto* p = field(name);
+        return p && p->pk == PropKind::Array ? reinterpret_cast<ScriptArray*>(data + p->offset) : nullptr;
+    }
+    template <class T>
+    T value(const char* name) const {
+        T value{};
+        if (const auto* p = field(name); p && p->size() == sizeof(T))
+            std::memcpy(&value, data + p->offset, sizeof value);
+        return value;
+    }
+    template <class T>
+    void store(const char* name, const T& value) const {
+        if (const auto* p = field(name); p && p->size() == sizeof(T))
+            std::memcpy(data + p->offset, &value, sizeof value);
+    }
     // Element `index` of a struct-array field.
     Row element(const char* name, int32_t index) const {
         Property* p = field(name);
@@ -124,6 +140,32 @@ int32_t int_field(World& world, Object* object, const char* name, int32_t fallba
 bool is_kynapse_pawn(World& world, Object* actor) {
     Class* cls = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
     return actor && cls && actor->is_a(cls) && world.is_live(actor);
+}
+
+#ifdef AMR_HOST_NAVIGATION
+Object* duplicate_action_material(World& world, Object* source, bool duplicate) {
+    if (!source || !duplicate) return source;
+    auto* count = world.prop_of(source, "DuplicateCount");
+    if (!source->props || !count || world.get_bool(source, "bDuplicate")) return nullptr;
+    int32_t serial = 0;
+    std::memcpy(&serial, source->props + count->offset, sizeof serial);
+    if (serial == INT32_MAX) return nullptr;
+    ++serial;
+    std::memcpy(source->props + count->offset, &serial, sizeof serial);
+    const Name name = names().make_split(names().str(source->name) + "_" + std::to_string(serial));
+    auto* copy = world.new_subobject(source->cls, source->outer, source, name);
+    world.set_bool(copy, "bDuplicate", true);
+    return copy;
+}
+#endif
+
+void set_material_table_slot(const Row& attachment, const char* table, int32_t slot, Object* material) {
+    const auto mesh = attachment.element("ComponentSkeletalMeshArray",
+                                        attachment.integer("CurrentAttachmentMeshComponentIndex", -1));
+    const auto selection = mesh.element(table, attachment.integer("CurrentAttachmentMeshMaterialIndex", -1));
+    auto* materials = selection.array("Materails");
+    if (materials && slot >= 0 && slot < materials->num)
+        static_cast<Object**>(materials->data)[slot] = material;
 }
 
 constexpr char kLoopSoundEvent[] = "AliceGame.AliceGameKynapsePawn.ToggleLoopSound";
@@ -203,6 +245,111 @@ void n_ToggleLoopSound(Vm& vm, Frame& frame, Object* pawn, uint8_t*) {
 }
 
 }  // namespace
+
+// Sphinx opcode 7 selects one live attachment row and applies each authored
+// material lane in retail order. The action reference belongs to the level.
+#ifdef AMR_HOST_NAVIGATION
+void npc_change_material(World& world, Object* pawn, Object* action) {
+    if (!is_kynapse_pawn(world, pawn) || !action) return;
+    const auto* attachments = array_of(world, pawn, "NPCAttachmentComponentsArray");
+    if (!attachments || attachments->num == 0) return;
+    int32_t index = int_field(world, action, "ComponentID", 0);
+    if (index >= attachments->num) index = 0;
+    const Row attachment = row(world, pawn, "NPCAttachmentComponentsArray", index);
+    if (!attachment) return;
+
+    Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
+    if (Object* drop = attachment.object("CurrentDropActor")) {
+        world.set_float(drop, "DrawScale", world.get_float(pawn, "DrawScale"));
+        mesh = get_component(world, drop, "SkelComp");
+    }
+    if (!mesh) return;
+    initialize_original_materials(world, mesh);
+
+    const auto* slots = array_of(world, action, "MatID");
+    const auto* regular = array_of(world, action, "ChangeMaterial");
+    if (!slots || !regular || regular->num < slots->num) return;
+    const auto* highlights = array_of(world, action, "ChangeLockOnHighlightMaterial");
+    const auto* deaths = array_of(world, action, "ChangeDeathMaterial");
+    const auto* parameters = array_of(world, action, "TimeVaryParamName");
+    const bool use_duplicate = world.get_bool(action, "UseDuplicate");
+    const bool locked_on = world.get_bool(pawn, "bLockedOn");
+    const auto duplicate = [&](Object* source) { return duplicate_action_material(world, source, use_duplicate); };
+    const auto entry = [](const ScriptArray* list, int32_t i) {
+        return list && i < list->num ? static_cast<Object* const*>(list->data)[i] : nullptr;
+    };
+    for (int32_t i = 0; i < slots->num; ++i) {
+        const int32_t slot = static_cast<const int32_t*>(slots->data)[i];
+        if (slot < 0) continue;
+        if (Object* death = entry(deaths, i))
+            set_material_table_slot(attachment, "DeathMaterialArray", slot, duplicate(death));
+        Object* standard = duplicate(entry(regular, i));
+        const auto display = [&](Object* material) {
+            set_mesh_material(world, mesh, slot, material);
+            if (parameters && i < parameters->num)
+                set_material_scalar_start_time(world, material, static_cast<const Name*>(parameters->data)[i], 0.f);
+        };
+        const bool has_highlight = highlights && i < highlights->num;
+        if (!locked_on || !has_highlight) display(standard);
+        else if (auto* snapshot = array_of(world, mesh, "OriginalMaterials"); snapshot && slot < snapshot->num)
+            static_cast<Object**>(snapshot->data)[slot] = standard;
+        if (Object* highlight = entry(highlights, i)) {
+            Object* prepared = duplicate(highlight);
+            set_material_table_slot(attachment, "LockOnHighlightMaterialArray", slot, prepared);
+            if (locked_on) display(prepared);
+        }
+    }
+}
+#endif
+
+void npc_set_lock_highlight_material(World& world, Object* pawn, int32_t component, int32_t slot,
+                                     Object* material) {
+    set_material_table_slot(row(world, pawn, "NPCAttachmentComponentsArray", component),
+                            "LockOnHighlightMaterialArray", slot, material);
+}
+
+void npc_refresh_target_sockets(World& world, Object* pawn) {
+#ifdef AMR_HOST_NAVIGATION
+    const auto* field = world.prop_of(pawn, "LockOnInfo");
+    if (!field || !pawn->props) return;
+    const Row lock_info{prop_struct_type(field), pawn->props + field->offset};
+    auto* sockets = lock_info.array("TargetSockets");
+    if (!sockets || sockets->num == 0) return;
+    Object* mesh = get_component(world, pawn, "Mesh");
+    const auto body = row(world, pawn, "NPCAttachmentComponentsArray", 0);
+    if (auto* drop = body.object("CurrentDropActor")) mesh = get_component(world, drop, "SkelComp");
+    auto* tree = mesh ? animtree_runtime(world, mesh) : nullptr;
+    for (int32_t i = 0; i < sockets->num; ++i) {
+        const auto socket = lock_info.element("TargetSockets", i);
+        const Name primary = socket.value<Name>("SocketName");
+        if (!mesh || primary.none()) {
+            if (const auto* enabled = socket.field("bEnable"))
+                bool_set(enabled, socket.data + enabled->offset, false);
+            continue;
+        }
+        Vec3 location = socket.value<Vec3>("LockOnLocation");
+        Rot3 rotation = socket.value<Rot3>("LockOnRotation");
+        if (tree && tree->socket_transform(primary, 0, &location, &rotation)) {
+            socket.store("LockOnLocation", location);
+            socket.store("LockOnRotation", rotation);
+        }
+        const Name collision = socket.value<Name>("CollisionSocketName");
+        if (tree && !collision.none() && collision != primary) {
+            Vec3 collision_location;
+            Rot3 collision_rotation;
+            if (tree->socket_transform(collision, 0, &collision_location, &collision_rotation)) {
+                location = collision_location;
+                rotation = collision_rotation;
+            }
+        }
+        socket.store("CollisionLocation", location);
+        socket.store("CollisionRotation", rotation);
+    }
+#else
+    (void)world;
+    (void)pawn;
+#endif
+}
 
 bool npc_set_actor_hidden(World& world, Object* actor, bool hidden) {
     if (!actor || !world.is_live(actor) || world.get_bool(actor, "bHidden") == hidden) return false;

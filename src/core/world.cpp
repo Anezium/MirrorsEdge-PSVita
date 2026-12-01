@@ -480,9 +480,10 @@ World::~World() {
 }
 
 #ifdef AMR_HOST_NAVIGATION
-Object* World::new_subobject(Class* cls, Object* owner, Object* model) {
+Object* World::new_subobject(Class* cls, Object* owner, Object* model, Name name) {
     if (!cls) return nullptr;
-    Object* object = vm_.new_object(cls, owner, model ? model->name : Name{});
+    if (name.none() && model) name = model->name;
+    Object* object = vm_.new_object(cls, owner, name);
     if (model) {
         for (Property* p : cls->all_props)
             prop_copy(p, object->props + p->offset, model->props + p->offset);
@@ -1035,7 +1036,10 @@ void World::tick(float dt) {
         // the original delta after its parent tick (physics, state code,
         // timers, LifeSpan) has returned. The falling-state latent-animation
         // scan that precedes it is not implemented.
-        if (kynapse && is_live(a)) npc_tick_unattached_components(*this, a, dt);
+        if (kynapse && is_live(a)) {
+            npc_refresh_target_sockets(*this, a);
+            npc_tick_unattached_components(*this, a, dt);
+        }
     }
     }
     // The local player's PlayerTick runs after the world's actor ticks: the

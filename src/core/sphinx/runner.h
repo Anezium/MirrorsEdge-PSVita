@@ -96,7 +96,13 @@ public:
     // Optional immediate-action dispatch, including cosmetic actions. A deliberate cosmetic-only
     // no-op can return true. Missing gameplay actions must return false.
     virtual bool action(Handle, const Image&, const Action&) { return false; }
+    virtual bool allow_attach(Handle) { return true; }
+    virtual void attach_admitted(Handle, const Animation&) {}
+    virtual bool attach_started(Handle owner, const Image& image, const Action& attachment) {
+        return action(owner, image, attachment);
+    }
     virtual bool attach_timed_out(Handle) { return false; }
+    virtual void attach_finished(Handle) {}
     virtual void variant_changed(Handle, int32_t /*current*/, int32_t /*previous*/,
                                  bool /*clean_old*/) {}
     // Route the typed message to the fight/reaction policy. The runner does
@@ -221,6 +227,7 @@ private:
     AttachPhase attach_phase_ = AttachPhase::Start;
     AnimationPort* active_animation_ = nullptr;
     MovementPort* active_movement_ = nullptr;
+    QueryPort* active_attachment_ = nullptr;
     std::optional<AnimationEnd> anim_end_;
     float wait_remaining_ = 0;
     uint64_t sequence_ = 0;

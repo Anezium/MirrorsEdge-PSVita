@@ -15,6 +15,9 @@ class World;
 // The C++ AActor::setPhysics body behind Engine.Actor.SetPhysics: writes the
 // mode and notifies the physics volume. Returns false when nothing changed.
 bool actor_set_physics(World& world, Object* actor, uint8_t physics);
+void set_mesh_material(World& world, Object* component, int32_t slot, Object* material);
+void initialize_original_materials(World& world, Object* component);
+void set_material_scalar_start_time(World& world, Object* instance, Name parameter, float offset);
 
 // Force-translucency proxy state after a request (retail 0x823F90E8): the
 // signed rate (target - current) / duration on a fade lane longer than

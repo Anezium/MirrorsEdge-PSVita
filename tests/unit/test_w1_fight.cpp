@@ -23,6 +23,7 @@
 #include "core/natives_engine.h"
 #include "core/natives_kynapse.h"
 #include "core/npc_notifies.h"
+#include "core/mesh.h"
 #include "core/projectile.h"
 #include "core/package.h"
 #include "core/props.h"
@@ -5468,3 +5469,270 @@ TEST(w1_tv0026_target_slot_or_stale_delta) {
     world.destroy(rig.controller);
     world.destroy(rig.alice);
 }
+
+#ifdef AMR_HOST_NAVIGATION
+namespace {
+
+template <class T>
+void tv_add(Object* object, const char* field, const T& value) {
+    const auto* property = prop(object, field);
+    CHECK(property && property->pk == PropKind::Array);
+    if (!property || property->pk != PropKind::Array) return;
+    auto& array = *reinterpret_cast<ScriptArray*>(object->props + property->offset);
+    const int32_t old_count = array.num;
+    const int32_t stride = prop_element_stride(prop_inner(property));
+    CHECK_EQ(stride, int32_t(sizeof(T)));
+    if (stride != sizeof(T)) return;
+    array_resize(array, old_count + 1, stride);
+    std::memcpy(static_cast<uint8_t*>(array.data) + size_t(old_count) * stride, &value, sizeof value);
+}
+
+Object* tv_material_slot(Object* mesh, const char* field, int32_t slot = 0) {
+    const auto array = get<ScriptArray>(mesh, field);
+    return slot < array.num ? static_cast<Object* const*>(array.data)[slot] : nullptr;
+}
+
+Object* tv0038_physmat(World& world, Object* receiver, const char* caller, Object* first,
+                       Object* supplied = nullptr) {
+    Object* physical = nullptr;
+    CHECK(world.event_parms(receiver, caller, [&](Function* fn, uint8_t* parms) {
+        for (const auto* field : fn->own_props) {
+            if (!(field->prop_flags & CPF_Parm) || (field->prop_flags & CPF_ReturnParm) ||
+                field->pk != PropKind::Object) continue;
+            const bool supplied_material = field->ref && field->ref->path() == "Engine.PhysicalMaterial";
+            Object* value = supplied_material ? supplied : first;
+            std::memcpy(parms + field->offset, &value, sizeof value);
+        }
+    }, [&](Function* fn, const uint8_t* parms) {
+        if (fn->return_prop) std::memcpy(&physical, parms + fn->return_prop->offset, sizeof physical);
+    }));
+    return physical;
+}
+
+}  // namespace
+
+TEST(w1_tv0037_change_material_uses_live_attachment_and_ordered_material_lanes) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameBolterflyPawn", nullptr, "TV37Fly");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TV37Body");
+    auto* drop = f->make("AliceGame.AliceGameDropActor", nullptr, "TV37Drop");
+    auto* action = f->make("Kynapse.SphinxSequenceEventChangeMaterial", pawn, "TV37Action");
+    auto* regular = f->make("Engine.MaterialInstanceConstant", nullptr, "TV37Normal");
+    auto* highlight = f->make("Engine.MaterialInstanceTimeVarying", nullptr, "TV37Highlight");
+    auto* death = f->make("Engine.MaterialInstanceConstant", nullptr, "TV37Death");
+    CHECK(pawn && mesh && drop && action && regular && highlight && death);
+    if (!pawn || !mesh || !drop || !action || !regular || !highlight || !death) return;
+    const Struct* type = nullptr;
+    auto* attachment = grow_row(pawn->props, prop(pawn, "NPCAttachmentComponentsArray"), 4, &type);
+    attachment = grow_row(pawn->props, prop(pawn, "NPCAttachmentComponentsArray"), 0, &type);
+    put_field(type, attachment, "CurrentAttachmentMeshComponent", mesh);
+    const Struct* variant_type = nullptr;
+    auto* variant = grow_row(attachment, type->find_prop(names().make("ComponentSkeletalMeshArray")), 0, &variant_type);
+    const auto table = [&](const char* name) {
+        const Struct* material_type = nullptr;
+        auto* material_row = grow_row(variant, variant_type->find_prop(names().make(name)), 0, &material_type);
+        const auto* list = material_type->find_prop(names().make("Materails"));
+        auto* slots = reinterpret_cast<ScriptArray*>(material_row + list->offset);
+        array_resize(*slots, 1, sizeof(Object*));
+        return static_cast<Object**>(slots->data);
+    };
+    auto** highlight_slot = table("LockOnHighlightMaterialArray");
+    auto** death_slot = table("DeathMaterialArray");
+    tv_add(mesh, "Materials", death);
+    tv_add(action, "MatID", int32_t(0));
+    tv_add(action, "ChangeMaterial", regular);
+    put(action, "ComponentID", int32_t(5));
+    put_bool(pawn, "bLockedOn", true);
+    npc_change_material(world, nullptr, action);
+    CHECK(tv_material_slot(mesh, "Materials") == death);
+    put_field(type, attachment, "CurrentDropActor", drop);
+    put(pawn, "DrawScale", 1.5f);
+    npc_change_material(world, pawn, action);
+    CHECK_EQ(get<float>(drop, "DrawScale"), 1.5f);
+    CHECK(tv_material_slot(mesh, "Materials") == death);
+    put_field(type, attachment, "CurrentDropActor", static_cast<Object*>(nullptr));
+    npc_change_material(world, pawn, action);
+    CHECK(tv_material_slot(mesh, "Materials") == regular);
+    CHECK(tv_material_slot(mesh, "OriginalMaterials") == death);
+    CHECK(get_bool(mesh, "bNeedsReattach"));
+    put_bool(mesh, "bNeedsReattach", false);
+    npc_change_material(world, pawn, action);
+    CHECK(!get_bool(mesh, "bNeedsReattach"));
+
+    tv_add(action, "ChangeLockOnHighlightMaterial", static_cast<Object*>(nullptr));
+    tv_add(action, "ChangeDeathMaterial", death);
+    put_bool(action, "UseDuplicate", true);
+    npc_change_material(world, pawn, action);
+    CHECK(tv_material_slot(mesh, "Materials") == regular);
+    auto* initial_copy = tv_material_slot(mesh, "OriginalMaterials");
+    CHECK(initial_copy && initial_copy != regular && get_bool(initial_copy, "bDuplicate"));
+    CHECK(*death_slot && *death_slot != death && get_bool(*death_slot, "bDuplicate"));
+    CHECK(*highlight_slot == nullptr);
+    static_cast<Object**>(get<ScriptArray>(action, "ChangeLockOnHighlightMaterial").data)[0] = highlight;
+    const Name glow = names().make("Glow");
+    tv_add(action, "TimeVaryParamName", glow);
+    npc_change_material(world, pawn, action);
+    auto* displayed = tv_material_slot(mesh, "Materials");
+    CHECK(displayed && displayed == *highlight_slot && displayed != highlight);
+    CHECK_EQ(get<int32_t>(highlight, "DuplicateCount"), 1);
+    auto scalars = get<ScriptArray>(displayed, "ScalarParameterValues");
+    CHECK_EQ(scalars.num, 1);
+    if (scalars.num == 1) {
+        const auto* scalar_type = prop_struct_type(prop_inner(prop(displayed, "ScalarParameterValues")));
+        const auto* data = static_cast<const uint8_t*>(scalars.data);
+        CHECK(get_field<Name>(scalar_type, data, "ParameterName") == glow);
+        CHECK_EQ(get_field<float>(scalar_type, data, "StartTime"), float(world.time()));
+    }
+    CHECK_EQ(get<ScriptArray>(highlight, "ScalarParameterValues").num, 0);
+    put_bool(pawn, "bLockedOn", false);
+    static_cast<Object**>(get<ScriptArray>(action, "ChangeMaterial").data)[0] = initial_copy;
+    npc_change_material(world, pawn, action);
+    CHECK(tv_material_slot(mesh, "Materials") == nullptr);
+}
+
+TEST(w1_tv0038_pawn_target_returns_the_published_collision_cache) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* receiver = f->make("AliceGame.AliceGameBolterflyPawn", nullptr, "TV38Fly");
+    auto* alice = f->make("AliceGame.AlicePawn", nullptr, "TV38Alice");
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "TV38Controller");
+    auto* pepper = f->make("AliceGame.EyeStaff", nullptr, "TV38Pepper");
+    auto* projectile = f->make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "TV38Projectile");
+    CHECK(receiver && alice && controller && pepper && projectile);
+    if (!receiver || !alice || !controller || !pepper || !projectile) return;
+    put(alice, "Controller", controller);
+    put(pepper, "Instigator", alice);
+    put(projectile, "WeaponOwner", pepper);
+    const Vec3 origin{10, 14, 19};
+    const Vec3 aim{100, 200, 320};
+    put(receiver, "Location", origin);
+    put_struct_member(controller, "TargetNPCSocket", "CollisionSocketLocation", &aim, sizeof aim);
+    const auto target = [&](Object* requester, bool alternate, Vec3 expected) {
+        Vec3 result{};
+        CHECK(world.event_parms(receiver, "GetTargetLocation", [&](Function* fn, uint8_t* parms) {
+            for (const auto* field : fn->own_props) {
+                if (!(field->prop_flags & CPF_Parm) || field->prop_flags & CPF_ReturnParm) continue;
+                if (field->pk == PropKind::Object) std::memcpy(parms + field->offset, &requester, sizeof requester);
+                if (field->pk == PropKind::Bool) bool_set(field, parms + field->offset, alternate);
+            }
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop) std::memcpy(&result, parms + fn->return_prop->offset, sizeof result);
+        }));
+        CHECK_EQ(result.x, expected.x);
+        CHECK_EQ(result.y, expected.y);
+        CHECK_EQ(result.z, expected.z);
+    };
+    target(pepper, false, aim);
+    target(projectile, true, aim);
+    target(nullptr, false, origin);
+    const Vec3 zero{};
+    put_struct_member(controller, "TargetNPCSocket", "CollisionSocketLocation", &zero, sizeof zero);
+    target(alice, true, zero);
+    put(alice, "Controller", static_cast<Object*>(nullptr));
+    target(pepper, false, origin);
+}
+
+TEST(w1_tv0037_hard_attach_preserves_the_skeletal_base) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameBolterflyPawn", nullptr, "TV37AttachedFly");
+    auto* alice = f->make("AliceGame.AlicePawn", nullptr, "TV37BasePawn");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", alice, "TV37BaseMesh");
+    CHECK(pawn && alice && mesh);
+    if (!pawn || !alice || !mesh) return;
+    const auto hard_attach = [&](bool enabled) {
+        return world.event_parms(pawn, "SetHardAttach", [&](Function* fn, uint8_t* parms) {
+            for (const auto* field : fn->own_props)
+                if (field->pk == PropKind::Bool && (field->prop_flags & CPF_Parm))
+                    bool_set(field, parms + field->offset, enabled);
+        });
+    };
+    CHECK(hard_attach(true));
+    CHECK(get_bool(pawn, "bHardAttach"));
+    CHECK(get<Object*>(pawn, "Base") == nullptr);
+    const Name bone = names().make("Socket");
+    const Vec3 relative{1, 2, 3};
+    put(pawn, "Base", alice);
+    put(pawn, "BaseSkelComponent", mesh);
+    put(pawn, "BaseBoneName", bone);
+    put(pawn, "RelativeLocation", relative);
+    tv_add(alice, "Attached", pawn);
+    CHECK(hard_attach(false));
+    CHECK(!get_bool(pawn, "bHardAttach"));
+    CHECK(get<Object*>(pawn, "Base") == alice);
+    CHECK(get<Object*>(pawn, "BaseSkelComponent") == mesh);
+    CHECK(get<Name>(pawn, "BaseBoneName") == bone);
+    CHECK_EQ(get<Vec3>(pawn, "RelativeLocation").z, 3.f);
+    CHECK_EQ(get<ScriptArray>(alice, "Attached").num, 1);
+}
+
+TEST(w1_tv0038_cooked_physical_material_callers_respect_live_overrides) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    auto& world = *f.world;
+    auto* query = f.lk.find_class("AliceGame.AlicePhysicalMaterialProperty")->cdo;
+    auto* override = f.make("Engine.PhysicalMaterial", nullptr, "TV38Override");
+    auto* surface = f.make("Engine.PhysicalMaterial", nullptr, "TV38Surface");
+    auto* component = f.make("Engine.StaticMeshComponent", nullptr, "TV38Component");
+    auto* breakable = f.make("AliceGame.GameBreakableActor", nullptr, "TV38Shell");
+    auto* interp = f.make("Engine.InterpActor", nullptr, "TV38Platform");
+    auto* weapon = f.make("AliceGame.VorpalBlade", nullptr, "TV38Blade");
+    CHECK(query && override && surface && component && breakable && interp && weapon);
+    if (!query || !override || !surface || !component || !breakable || !interp || !weapon) return;
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromStaticMesh", nullptr) == nullptr);
+    Object* mesh = nullptr;
+    Object* material = nullptr;
+    auto* mesh_class = f.lk.find_class("Engine.StaticMesh");
+    auto* instance_class = f.lk.find_class("Engine.MaterialInstance");
+    for (auto* object : f.lk.objects()) {
+        if (!object || !object->is_a(mesh_class)) continue;
+        auto* first = static_mesh_first_material(f.lk, object);
+        if (first && first->props && first->is_a(instance_class)) {
+            mesh = object;
+            material = first;
+            break;
+        }
+    }
+    CHECK(mesh && material);
+    if (!mesh || !material) return;
+    put(component, "StaticMesh", mesh);
+    put(breakable, "StaticMeshComponent", component);
+    put(interp, "StaticMeshComponent", component);
+    put(material, "PhysMaterial", surface);
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromStaticMesh", mesh) == surface);
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromBreakableActor", breakable) == surface);
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromInterpActor", interp) == surface);
+    CHECK(tv0038_physmat(world, weapon, "GetWeaponHitPhysMat", breakable, override) == override);
+    CHECK(tv0038_physmat(world, weapon, "GetWeaponHitPhysMat", breakable) == surface);
+    put(component, "PhysMaterialOverride", override);
+    put(component, "StaticMesh", static_cast<Object*>(nullptr));
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromBreakableActor", breakable) == override);
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromInterpActor", interp) == override);
+    auto* parent = f.make("Engine.Material", nullptr, "TV38MaterialParent");
+    auto* default_material = f.make("Engine.Material", nullptr, "TV38DefaultMaterial");
+    auto* engine = world.game_engine();
+    CHECK(parent && default_material && engine);
+    if (!parent || !default_material || !engine) return;
+    put(parent, "PhysMaterial", surface);
+    put(default_material, "PhysMaterial", override);
+    put(engine, "DefaultMaterial", default_material);
+    put(material, "PhysMaterial", static_cast<Object*>(nullptr));
+    put(material, "Parent", parent);
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromStaticMesh", mesh) == surface);
+    put(material, "Parent", static_cast<Object*>(nullptr));
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromStaticMesh", mesh) == nullptr);
+    put_bool(material, "ReentrantFlag", true);
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromStaticMesh", mesh) == override);
+    CHECK(get_bool(material, "ReentrantFlag"));
+    put_bool(material, "ReentrantFlag", false);
+    put(material, "Parent", material);
+    CHECK(tv0038_physmat(world, query, "GetPhysMatFromStaticMesh", mesh) == override);
+    CHECK(!get_bool(material, "ReentrantFlag"));
+}
+#endif
