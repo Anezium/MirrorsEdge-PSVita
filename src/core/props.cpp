@@ -211,7 +211,8 @@ void destroy_elem(const Property* p, uint8_t* v) {
         array_destroy(p, *as_array(v));
         break;
     case PropKind::Struct:
-        if (Struct* s = prop_struct_type(p)) struct_destroy(s, v);
+        if (prop_requires_destroy(p))
+            if (Struct* s = prop_struct_type(p)) struct_destroy(s, v);
         break;
     default:
         break;
@@ -238,10 +239,14 @@ void prop_destroy(const Property* p, uint8_t* value) {
 
 void struct_destroy(const Struct* s, uint8_t* value) {
     if (!s || !value) return;
+    if (s->kind == ObjKind::ScriptStruct && static_cast<const ScriptStruct*>(s)->trivial_destroy) {
+        if (s->props_size > 0) std::memset(value, 0, size_t(s->props_size));
+        return;
+    }
     // Scalar kinds cannot own storage: destroy_elem is a no-op for them, and a
     // class carries far more scalars than strings, arrays and structs.
     for (const Property* p : s->all_props) {
-        if (!prop_owns_memory(p)) continue;
+        if (!prop_requires_destroy(p)) continue;
         const int32_t es = prop_element_stride(p);
         if (es <= 0) continue;
         const int32_t dim = std::max(p->array_dim, 1);
@@ -417,6 +422,17 @@ bool prop_identical_elem(const Property* p, const uint8_t* a, const uint8_t* b) 
 
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src) {
     if (!s || !dst || !src || dst == src) return;
+    if (s->kind == ObjKind::ScriptStruct && static_cast<const ScriptStruct*>(s)->trivial_copy) {
+        const uintptr_t a = reinterpret_cast<uintptr_t>(dst);
+        const uintptr_t b = reinterpret_cast<uintptr_t>(src);
+        const size_t size = size_t(s->props_size);
+        // Keep memberwise ordering for overlapping script aliases.
+        if ((a < b ? b - a : a - b) >= size) {
+            if (size == 12) std::memcpy(dst, src, 12);
+            else std::memcpy(dst, src, size);
+            return;
+        }
+    }
     // A scalar property is a memcpy of its element size; only Str, Array and
     // Struct need the deep walk in prop_copy. Instancing copies a whole class
     // scope per object, so the inline case is the common one.

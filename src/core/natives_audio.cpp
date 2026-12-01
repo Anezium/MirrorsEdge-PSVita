@@ -180,6 +180,8 @@ size_t g_poll_object_count = 0;
 
 void copy_signature(Function* dst, const Function* src) {
     dst->own_props = src->own_props;
+    dst->has_out_parms = src->has_out_parms;
+    dst->has_owning_locals = src->has_owning_locals;
     dst->all_props = src->all_props;
     dst->props_size = src->props_size;
     dst->return_prop = src->return_prop;

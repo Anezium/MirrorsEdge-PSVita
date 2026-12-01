@@ -294,6 +294,7 @@ struct MemWalker {
     uint32_t ptr() {
         if (!need(Linker::kScriptPtrSize)) return 0;
         uint32_t id = mem_u32(&code[p]);
+        if (v.on_object_ref) v.on_object_ref(pos(), id);
         p += Linker::kScriptPtrSize;
         return id;
     }

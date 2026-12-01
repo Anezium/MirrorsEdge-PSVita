@@ -55,6 +55,13 @@ inline bool prop_owns_memory(const Property* p) {
     return p && (p->pk == PropKind::Str || p->pk == PropKind::Array || p->pk == PropKind::Struct);
 }
 
+inline bool prop_requires_destroy(const Property* p) {
+    if (p->pk != PropKind::Struct) return prop_owns_memory(p);
+    return !p->ref || p->ref->kind != ObjKind::ScriptStruct ||
+           !static_cast<const ScriptStruct*>(p->ref)->trivial_destroy;
+}
+
+
 // Whole structs (all_props), value points at the struct's first byte.
 void struct_copy(const Struct* s, uint8_t* dst, const uint8_t* src);
 void struct_destroy(const Struct* s, uint8_t* value);
