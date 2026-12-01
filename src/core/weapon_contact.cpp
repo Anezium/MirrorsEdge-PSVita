@@ -634,18 +634,26 @@ MeleeBounds breakable_collision_bounds(World& world, Object* target, Object* com
 }
 
 void inspect_breakable_contacts(World& world, Object* weapon, Object* pawn, float radius) {
-    Object* controller = world.get_object(pawn, "Controller");
     const auto* clone = world.linker().find_class("AliceGame.AliceClonePawn");
     const auto* breakable = world.linker().find_class("AliceGame.GameBreakableActor");
     if (!breakable) return;
-    const bool player = controller && world.get_bool(controller, "bIsPlayer");
-    const bool alice = player || (clone && pawn->is_a(clone));
-    const auto center = world.get_vec(pawn, "Location");
+    const auto attacker_alive = [&] {
+        return world.is_live(pawn) && world.is_live(weapon) &&
+               world.get_object(weapon, "Instigator") == pawn;
+    };
     MeleeBounds weapon_box;
     bool sampled_weapon = false;
+    std::vector<Object*> dispatched_targets;
     size_t cursor = 0;
     while (auto* target = world.next_actor_of_class(breakable, &cursor)) {
-        if (!world.is_live(target) || !world.get_bool(target, "bCollideActors")) continue;
+        if (!attacker_alive()) return;
+        if (!world.is_live(target) || !world.get_bool(target, "bCollideActors") ||
+            std::find(dispatched_targets.begin(), dispatched_targets.end(), target) != dispatched_targets.end())
+            continue;
+        auto* controller = world.get_object(pawn, "Controller");
+        const bool player = controller && world.get_bool(controller, "bIsPlayer");
+        const bool alice = player || (clone && pawn->is_a(clone));
+        const auto center = world.get_vec(pawn, "Location");
         const bool alice_lane = alice && world.get_bool(target, "bCanBreakByAlice");
         const bool npc_lane = !player && world.get_bool(target, "bCanBreakByNPC");
         if (!alice_lane && !npc_lane) continue;
@@ -681,6 +689,12 @@ void inspect_breakable_contacts(World& world, Object* weapon, Object* pawn, floa
         const auto types = field<ScriptArray>(weapon->cls, weapon->props, "InstantHitDamageTypes");
         Object* damage_type = types.num >= 2 ? object_at(weapon, "InstantHitDamageTypes", 1)
                                             : world.linker().find_class("Engine.DamageType");
+        // Script callbacks can remove actors from earlier slots or append
+        // new ones. Restart at a moved cursor without hitting a target twice.
+        const auto repair_cursor = [&] {
+            const auto& actors = world.actors();
+            if (cursor > actors.size() || actors[cursor - 1] != target) cursor = 0;
+        };
         bool valid_type = true;
         world.event_parms(target, "IsValidDamageType", [&](Function* fn, uint8_t* parms) {
             write_field(fn, parms, "DamageType", damage_type);
@@ -688,13 +702,23 @@ void inspect_breakable_contacts(World& world, Object* weapon, Object* pawn, floa
             if (const auto* result = fn->return_prop)
                 valid_type = bool_get(result, parms + result->offset);
         });
+        sampled_weapon = false;
+        weapon_box = {};
+        if (!attacker_alive()) return;
+        if (!world.is_live(target)) {
+            repair_cursor();
+            continue;
+        }
+        controller = world.get_object(pawn, "Controller");
         if (alice_lane && !valid_type)
             world.note_once("Breakable melee: optional rejected-damage effect is unavailable");
+        dispatched_targets.push_back(target);
         const bool dispatched = world.event_parms(target, "TakeDamage", [&](Function* fn, uint8_t* parms) {
             write_field(fn, parms, "Damage", damage);
             write_field(fn, parms, "EventInstigator", controller);
             write_field(fn, parms, "DamageType", damage_type);
         });
+        repair_cursor();
         if (world.kismet() && world.kismet()->trace_enabled()) {
             trace(world, weapon, ("breakable TakeDamage " + target->path() + " damage=" +
                   std::to_string(damage) + " class=" + (damage_type ? damage_type->path() : "None") +

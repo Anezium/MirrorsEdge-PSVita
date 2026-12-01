@@ -3252,6 +3252,34 @@ TEST(w1_slide_to_target_arms_and_drives_the_pawn) {
     world.destroy(rig.alice);
 }
 
+TEST(w1_collision_queries_ignore_deleted_geometry_owners) {
+    auto* f = ready();
+    if (!f) return;
+    auto* owner = f->make("Engine.Actor", nullptr, "DeletedGeometryOwner");
+    auto* component = f->make("Engine.BrushComponent", owner, "DeletedGeometryBrush");
+    CHECK(owner && component);
+    if (!owner || !component) return;
+    put_bool(owner, "bCollideActors", true);
+    put_bool(owner, "bBlockActors", true);
+    put_bool(component, "CollideActors", true);
+    put_bool(component, "BlockActors", true);
+    put_bool(component, "BlockZeroExtent", true);
+    put_bool(component, "BlockNonZeroExtent", true);
+    CollisionGeometry geometry;
+    geometry.add_box({}, {10, 10, 10}, owner, component, CollisionSource::Brush);
+    geometry.finalize();
+    const auto trace = [&](const Object* only) {
+        return geometry.line_trace({-20, 0, 0}, {20, 0, 0}, {}, only).hit;
+    };
+    CHECK(trace(nullptr));
+    CHECK(trace(component));
+    CHECK(geometry.point_check({10, 0, 0}, {1, 1, 1}));
+    put_bool(owner, "bDeleteMe", true);
+    CHECK(!trace(nullptr));
+    CHECK(!trace(component));
+    CHECK(!geometry.point_check({10, 0, 0}, {1, 1, 1}));
+}
+
 TEST(w1_tv0031_exit_touch_enables_the_live_brush_for_extent_only) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
@@ -3325,6 +3353,45 @@ TEST(w1_tv0031_exit_touch_enables_the_live_brush_for_extent_only) {
     world.set_bool(volume, "bBlockActors", false);
     CHECK(!hit({start.x, start.y, start.z + 5000.f},
                {end.x, end.y, end.z + 5000.f}, extent).hit);
+
+    // Equal hits choose the first export even when linker slots are reversed.
+    auto* second_brush = get<Object*>(first_gate, "BrushComponent");
+    CHECK(second_brush);
+    if (!second_brush) return;
+    put_bool(first_gate, "bStatic", false);
+    put(second_brush, "Brush", get<Object*>(brush, "Brush"));
+    world.set_vec(first_gate, "Location", moved);
+    world.set_rot(first_gate, "Rotation", world.get_rot(volume, "Rotation"));
+    world.set_float(first_gate, "DrawScale", world.get_float(volume, "DrawScale"));
+    world.set_vec(first_gate, "DrawScale3D", world.get_vec(volume, "DrawScale3D"));
+    for (auto* gate : {volume, first_gate}) {
+        put_bool(gate, "bCollideActors", true);
+        put_bool(gate, "bBlockActors", true);
+        auto* comp = get<Object*>(gate, "BrushComponent");
+        put_bool(comp, "CollideActors", true);
+        put_bool(comp, "BlockActors", true);
+        put_bool(comp, "BlockNonZeroExtent", true);
+    }
+    collision.bind_moving_brushes(fixture.lk, level_name);
+    const Vec3 from{start.x, start.y, start.z + 5000.f};
+    const Vec3 to{end.x, end.y, end.z + 5000.f};
+    const auto tie = [&] {
+        LineTraceQuery query;
+        query.context = &level_name;
+        query.accept = [](const void* selected, Object* actor, Object*, CollisionSource) {
+            return actor && actor->package && actor->package->name() == *static_cast<const std::string*>(selected);
+        };
+        return collision.line_trace(from, to, extent, nullptr, -2.f, true,
+                                    SweepContact::Any, nullptr, &query);
+    };
+    CHECK(tie().actor == volume);
+
+    // Remove still-live objects to model unload before their storage is freed.
+    collision.remove_objects({brush});
+    CHECK(!hit(from, to, extent).hit);
+    CHECK(tie().actor == first_gate);
+    collision.remove_objects({first_gate});
+    CHECK(!tie().hit);
 }
 
 TEST(w1_jump_rise_applies_launch_velocity_before_falling_physics) {
@@ -3640,7 +3707,7 @@ TEST(w1_tv0035_cooked_breakable_threshold_is_strict_and_carries_over) {
     CHECK_NEAR(world.timer_rate(shell, names().make("HideAndDestroy"), shell), 0.1f, 1e-6);
 }
 
-TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
+static void check_breakable_contact(bool lifetime) {
     if (skip_if_no_data()) return;
     Fixture fixture;
     CHECK(fixture.load());
@@ -3747,10 +3814,113 @@ TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
     }
     CHECK(!get<Object*>(blade, "MeleeAttackActorList") ||
           get<Object*>(blade, "MeleeAttackActorList")->outer != blade);
+    if (lifetime) {
+        auto* second = world.spawn(f->lk.find_class("AliceGame.GameBreakableActor"), nullptr, {},
+                                   {600, 0, 0}, {}, nullptr, nullptr);
+        auto* second_component = second ? get<Object*>(second, "CollisionComponent") : nullptr;
+        auto* next_controller = f->make("AliceGame.AlicePlayerController", nullptr, "ReplacementController");
+        CHECK(second_component && next_controller);
+        if (!second_component || !next_controller) return;
+        put_bool(next_controller, "bIsPlayer", true);
+        put_bool(second, "bCollideActors", true);
+        put_bool(second, "bCanBreakByAlice", true);
+        put_bool(second_component, "CollideActors", true);
+        put(second_component, "StaticMesh", mesh);
+        world.set_vec(second, "DrawScale3D", {1, 1, 1});
+        world.set_float(second, "DrawScale", 1.f);
+        world.set_vec(second_component, "Scale3D", {1, 1, 1});
+        world.set_float(second_component, "Scale", 1.f);
+        world.set_rot(second_component, "Rotation", {});
+        world.set_vec(second_component, "Translation", {-local_center.x, -local_center.y, -local_center.z});
+        put(blade, "Instigator", rig.alice);
+
+        // A cooked receiver can mutate the world recursively. Bind a fixture
+        // receiver with the same reflected parameters to exercise those edits.
+        struct DamageCallback {
+            Object* pawn;
+            Object* blade;
+            Object* mesh;
+            Object* first;
+            Object* next_controller;
+            int mode = 0;
+            int calls = 0;
+            Object* last_instigator = nullptr;
+        } callback{rig.alice, blade, render, shell, next_controller};
+        static DamageCallback* active = nullptr;
+        active = &callback;
+        auto* take_damage = f->vm->find_function(shell, names().make("TakeDamage"));
+        CHECK(take_damage);
+        if (!take_damage) { active = nullptr; return; }
+        take_damage->func_flags |= FUNC_Native;
+        take_damage->script.clear();
+        CHECK(f->vm->register_native("AliceGame.GameBreakableActor.TakeDamage",
+            [](Vm& vm, Frame& frame, Object* target, uint8_t*) {
+                auto& context = *active;
+                ++context.calls;
+                (void)vm.get_int(frame);
+                context.last_instigator = vm.get_object(frame);
+                if (target != context.first) return;
+                auto& world = *vm.world;
+                if (context.mode == 1) {
+                    world.destroy(context.blade);
+                } else if (context.mode == 2) {
+                    world.destroy(context.pawn);
+                } else {
+                    world.set_object(context.pawn, "Controller", context.next_controller);
+                    world.set_vec(context.pawn, "Location", {600, 0, 0});
+                    const Vec3 new_box{600, 0, 0};
+                    put_struct_member(context.mesh, "Bounds", "Origin", &new_box, sizeof new_box);
+                    world.destroy(target);
+                }
+            }));
+        const auto place_weapon = [&](float x) {
+            const Vec3 origin{x, 0, 0};
+            put_struct_member(render, "Bounds", "Origin", &origin, sizeof origin);
+        };
+        place_weapon(boundary);
+        weapon_melee_tick(world, blade);
+        CHECK_EQ(callback.calls, 2);
+        CHECK(callback.last_instigator == next_controller);
+
+        // Both boxes now touch the blade. Losing the weapon or pawn in the
+        // first event must prevent dispatch to the next surviving receiver.
+        auto* last = world.spawn(f->lk.find_class("AliceGame.GameBreakableActor"), nullptr, {},
+                                 {600, 0, 0}, {}, nullptr, nullptr);
+        auto* last_component = last ? get<Object*>(last, "CollisionComponent") : nullptr;
+        CHECK(last_component);
+        if (!last_component) { active = nullptr; return; }
+        put(last, "CollisionComponent", second_component);
+        put_bool(last, "bCollideActors", true);
+        put_bool(last, "bCanBreakByAlice", true);
+        world.set_vec(last, "DrawScale3D", {1, 1, 1});
+        world.set_float(last, "DrawScale", 1.f);
+        callback.first = second;
+        place_weapon(600.f);
+        callback.calls = 0;
+        callback.mode = 1;
+        weapon_melee_tick(world, blade);
+        CHECK_EQ(callback.calls, 1);
+        CHECK(!world.is_live(blade));
+        put_bool(blade, "bDeleteMe", false);
+        callback.calls = 0;
+        callback.mode = 2;
+        weapon_melee_tick(world, blade);
+        CHECK_EQ(callback.calls, 1);
+        CHECK(!world.is_live(rig.alice));
+        active = nullptr;
+    }
     world.set_object(world.world_info(), "Game", previous_game);
     world.destroy(shell);
     world.destroy(rig.controller);
     world.destroy(rig.alice);
+}
+
+TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
+    check_breakable_contact(false);
+}
+
+TEST(w1_breakable_contact_refreshes_after_recursive_damage_events) {
+    check_breakable_contact(true);
 }
 
 TEST(w1_attack5_slide_sweeps_wall_and_pawn) {

@@ -999,7 +999,7 @@ void CollisionGeometry::bind_group_properties(Group& g) {
 size_t CollisionGeometry::native_group_size() { return sizeof(Group); }
 
 bool CollisionGeometry::group_enabled(const Group& g, bool ray) const {
-    if (has_mesh_replacement(g.component) ||
+    if (prop_bool(g.actor, g.actor_deleted, false) || has_mesh_replacement(g.component) ||
         !prop_bool(g.actor, g.actor_collision, true) ||
         !prop_bool(g.component, g.component_collision, true)) return false;
     if (g.source == uint8_t(CollisionSource::Brush) && g.component) {
@@ -1023,7 +1023,8 @@ bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
              source == CollisionSource::Sphere)) return false;
         if (!(g.blocks & extent_mask)) return false;
     }
-    if (only) return g.component == only && !has_mesh_replacement(g.component);
+    if (only) return g.component == only && !prop_bool(g.actor, g.actor_deleted, false) &&
+                     !has_mesh_replacement(g.component);
     return group_enabled(g, extent_mask == 1) &&
            (!query || query->accepts(g.actor, g.component, source));
 }
@@ -2577,6 +2578,9 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
 
 void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& removed) {
     if(level_block_) throw std::logic_error("ALC1 geometry is immutable; drop its level instead");
+    moving_brushes_.erase(std::remove_if(moving_brushes_.begin(), moving_brushes_.end(),
+        [&](const auto& brush) { return removed.count(brush->actor) || removed.count(brush->component); }),
+        moving_brushes_.end());
     replacement_meshes_.erase(std::remove_if(replacement_meshes_.begin(), replacement_meshes_.end(),
         [&](const auto& mesh) { return removed.count(mesh.first) || removed.count(mesh.first->outer); }),
         replacement_meshes_.end());
