@@ -245,6 +245,7 @@ public:
     void clear();
     void remove_objects(const std::unordered_set<Object*>& removed);
     bool append_level(Linker& lk, const std::string& level, std::string* error);
+    bool replace_static_mesh(Linker& lk, Object* component);
     void add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor = nullptr,
                       Object* component = nullptr, CollisionSource source = CollisionSource::Synthetic,
                       bool blocks_ray = true, bool blocks_box = true, uint8_t complex_mask = 0);
@@ -277,6 +278,7 @@ private:
     // so every query result is bit-identical; only the storage shrinks.
     struct MovingBrush;
     std::vector<std::unique_ptr<MovingBrush>> moving_brushes_;
+    std::vector<std::pair<Object*, std::unique_ptr<CollisionGeometry>>> replacement_meshes_;
 
     struct Triangle {
         uint32_t v[3];   // indices into vertices_
@@ -321,7 +323,8 @@ private:
 
     bool build_geometry(Linker& lk, const std::vector<std::string>& levels,
                         std::string* error, bool finish_bvh, bool stable = false,
-                        alc3::Cook* cook = nullptr);
+                        alc3::Cook* cook = nullptr, Object* only_mesh_component = nullptr);
+    bool has_mesh_replacement(const Object* component) const;
     std::vector<uint8_t> level_image_header(const char* magic, uint32_t version,
                                              const std::vector<uint8_t>& key) const;
     bool write_level_image(std::vector<uint8_t>& image, const std::string& path, Linker& lk,
@@ -396,6 +399,9 @@ void collision_rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], fl
 // product; both are identity when the actor is null. Returns false only for a
 // null actor, in which case the outputs are identity.
 bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]);
+
+// Local-space origin and extent from the cooked UStaticMesh FBoxSphereBounds.
+bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent);
 
 // Cooked FMatrix array of a StaticMeshCollectionActor: one row-major 4x4 per
 // component, translation in M[12..14], after the tagged body. Appends 16

@@ -885,6 +885,7 @@ CollisionGeometry::~CollisionGeometry() = default;
 
 void CollisionGeometry::clear() {
     moving_brushes_.clear();
+    replacement_meshes_.clear();
     instanced_.reset();
     level_relocations_ = 0;
     level_block_.reset();
@@ -989,7 +990,8 @@ bool CollisionGeometry::group_enabled(const Group& g, bool ray) const {
         return !object || !object->props || !property || property->pk != PropKind::Bool ||
                bool_get(property, object->props + property->offset);
     };
-    if (!enabled(g.actor, g.actor_collision) || !enabled(g.component, g.component_collision))
+    if (has_mesh_replacement(g.component) ||
+        !enabled(g.actor, g.actor_collision) || !enabled(g.component, g.component_collision))
         return false;
     if (g.source == uint8_t(CollisionSource::Brush) && g.component) {
         return prop_bool(g.actor, "bBlockActors", true) &&
@@ -1014,7 +1016,7 @@ bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
              source == CollisionSource::Sphere)) return false;
         if (!(g.blocks & extent_mask)) return false;
     }
-    if (only) return g.component == only;
+    if (only) return g.component == only && !has_mesh_replacement(g.component);
     return group_enabled(g, extent_mask == 1) &&
            (!query || query->accepts(g.actor, g.component, source));
 }
@@ -1832,6 +1834,17 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
         if (query && query->hits) query->collect(candidate);
         if (!hit.hit || candidate.time < hit.time) hit = candidate;
     }
+    for (const auto& replacement : replacement_meshes_) {
+        if (only_component && only_component != replacement.first) continue;
+        LineTraceQuery replacement_query = query ? *query : LineTraceQuery{};
+        replacement_query.hits = nullptr;
+        auto candidate = replacement.second->line_trace(start, end, extent, only_component,
+            min_normal_z, cull_backfaces, contact, requested_delta, &replacement_query);
+        if (!candidate.hit) continue;
+        candidate.triangle = -1;
+        if (query && query->hits) query->collect(candidate);
+        if (!hit.hit || candidate.time < hit.time) hit = candidate;
+    }
     return hit;
 }
 
@@ -1854,6 +1867,11 @@ bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
     }
     for (const auto& brush : moving_brushes_) {
         if (!brush->admits(nullptr, extent) || !brush->geometry().point_check(location, extent, out)) continue;
+        if (out) out->triangle = -1;
+        return true;
+    }
+    for (const auto& replacement : replacement_meshes_) {
+        if (!replacement.second->point_check(location, extent, out, complex)) continue;
         if (out) out->triangle = -1;
         return true;
     }
@@ -2121,7 +2139,8 @@ bool CollisionGeometry::build_level(Linker& lk,const std::string& level,std::str
 }
 
 bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string>& level_packages,
-                                       std::string* error, bool finish_bvh, bool stable, alc3::Cook* cook) {
+                                       std::string* error, bool finish_bvh, bool stable,
+                                       alc3::Cook* cook, Object* only_mesh_component) {
     clear();
     // Export order survives unlink/reload slot reuse; runtime object IDs do not.
     std::vector<Object*> sorted;
@@ -2133,7 +2152,9 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             return a->export_index < b->export_index;
         });
     }
-    const auto& objects=stable ? sorted : lk.objects();
+    const std::vector<Object*> selected = only_mesh_component
+        ? std::vector<Object*>{only_mesh_component} : std::vector<Object*>{};
+    const auto& objects = only_mesh_component ? selected : stable ? sorted : lk.objects();
     std::unordered_set<std::string> levels;
     for (const std::string& s : level_packages) levels.insert(s);
     if (levels.empty()) {
@@ -2432,6 +2453,18 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
     }
 }
 
+bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent) {
+    if (!class_named(mesh, "StaticMesh") || !mesh->package || mesh->export_index < 0) return false;
+    BodyTags tags;
+    if (!parse_body_tags(*mesh->package, size_t(mesh->export_index), mesh, &tags) ||
+        !in_range(tags.end, 28, tags.size)) return false;
+    center = bevec(tags.data + tags.end);
+    extent = bevec(tags.data + tags.end + 12);
+    return std::isfinite(center.x) && std::isfinite(center.y) && std::isfinite(center.z) &&
+           std::isfinite(extent.x) && std::isfinite(extent.y) && std::isfinite(extent.z) &&
+           extent.x >= 0.f && extent.y >= 0.f && extent.z >= 0.f;
+}
+
 bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]) {
     const InstanceTransform t = actor_transform(actor);
     std::memcpy(matrix, t.m, sizeof t.m);
@@ -2466,6 +2499,9 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
 
 void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& removed) {
     if(level_block_) throw std::logic_error("ALC1 geometry is immutable; drop its level instead");
+    replacement_meshes_.erase(std::remove_if(replacement_meshes_.begin(), replacement_meshes_.end(),
+        [&](const auto& mesh) { return removed.count(mesh.first) || removed.count(mesh.first->outer); }),
+        replacement_meshes_.end());
     std::vector<uint32_t> group_map(groups_.size(), UINT32_MAX);
     std::vector<Group> groups;
     for (size_t i = 0; i < groups_.size(); ++i) {
@@ -2497,6 +2533,25 @@ void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& remove
     }
     vertices_.swap(vertices); triangles_.swap(triangles); groups_.swap(groups);
     finalize();
+}
+
+bool CollisionGeometry::has_mesh_replacement(const Object* component) const {
+    return std::any_of(replacement_meshes_.begin(), replacement_meshes_.end(),
+                       [&](const auto& entry) { return entry.first == component; });
+}
+
+bool CollisionGeometry::replace_static_mesh(Linker& lk, Object* component) {
+    if (!component || !component->package || !class_named(component, "StaticMeshComponent")) return false;
+    auto replacement = std::make_unique<CollisionGeometry>();
+    if (!replacement->build_geometry(lk, {component->package->name()}, nullptr, true, false,
+                                     nullptr, component) || replacement->stats().missing_meshes) return false;
+    for (auto& entry : replacement_meshes_) {
+        if (entry.first != component) continue;
+        entry.second = std::move(replacement);
+        return true;
+    }
+    replacement_meshes_.emplace_back(component, std::move(replacement));
+    return true;
 }
 
 bool CollisionGeometry::append_level(Linker& lk, const std::string& level, std::string* error) {

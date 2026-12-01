@@ -106,6 +106,7 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
 bool add_level_collision(Linker& lk, const std::string& level, std::string* error);
 void uninstall_level_collision();
 void remove_level_collision(const std::string& level, const std::unordered_set<Object*>& removed);
+bool replace_level_static_mesh(Linker& lk, Object* component);
 
 // PHYS_Walking / PHYS_Falling values from Engine.Actor's EPhysics.
 constexpr uint8_t PHYS_None = 0;
