@@ -823,3 +823,169 @@ TEST(particle_life_retail_templates) {
     CHECK_EQ(time_bound_done, 4);
     CHECK_EQ(unclassified_loud, 5);
 }
+
+// --- review follow-up (Devin, 2026-12-01) -------------------------------------
+//
+// Items 1-4 of the review describe a newer UE3 than Alice. These cases pin the
+// retail Alice behaviour (cooked script and the lab's 0x826AC5F0 analysis) and
+// the reference InitParticles/SetupEmitterDuration bodies, so a change toward
+// the reviewed flow fails here.
+
+namespace {
+Object* pool_object(Fixture& f, const char* name) {
+    Object* pool = f.make("AliceGame.AliceGameEmitterPool", name);
+    return pool ? pool : f.make("Engine.EmitterPool", name);
+}
+std::vector<Object*> pool_list(Object* pool, const char* list) {
+    Property* lp = pool->cls->find_prop(names().make(list));
+    auto& arr = *reinterpret_cast<ScriptArray*>(pool->props + lp->offset);
+    return std::vector<Object*>(static_cast<Object**>(arr.data), static_cast<Object**>(arr.data) + arr.num);
+}
+void pool_store(Object* pool, const char* list, const std::vector<Object*>& items) {
+    Property* lp = pool->cls->find_prop(names().make(list));
+    auto& arr = *reinterpret_cast<ScriptArray*>(pool->props + lp->offset);
+    array_resize(arr, int32_t(items.size()), sizeof(Object*));
+    if (!items.empty()) std::memcpy(arr.data, items.data(), items.size() * sizeof(Object*));
+}
+Object* spawn_emitter(Fixture& f, Object* pool, Object* system) {
+    Object* result = nullptr;
+    f.world->event_parms(pool, "SpawnEmitter",
+        [&](Function* fn, uint8_t* parms) {
+            for (Property* p : fn->own_props)
+                if ((p->prop_flags & CPF_Parm) && names().str(p->name) == "EmitterTemplate")
+                    std::memcpy(parms + p->offset, &system, sizeof system);
+        },
+        [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop) std::memcpy(&result, parms + fn->return_prop->offset, sizeof result);
+        });
+    return result;
+}
+}  // namespace
+
+// Item 1: Alice's GetPooledComponent takes the template only, and SpawnEmitter
+// never calls ActivateSystem itself. One checkout through the real script is
+// one activation.
+TEST(particle_life_review_spawn_emitter_activates_once) {
+    Fixture* f = fixture();
+    if (!f) return;
+    Function* gpc = static_cast<Function*>(f->lk.find("Engine.EmitterPool.GetPooledComponent"));
+    CHECK(gpc);
+    if (!gpc) return;
+    int parms = 0;
+    for (Property* p : gpc->own_props)
+        if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm)) ++parms;
+    CHECK_EQ(parms, 1);
+    Object* pool = pool_object(*f, "SpawnPool");
+    Object* system = f->system("SpawnSystem");
+    f->life().set_program(system, program({{lod(1, 1.f, 1, 0.2f)}}));
+    Object* psc = spawn_emitter(*f, pool, system);
+    CHECK(psc);
+    for (const auto& [k, n] : f->world->event_errors()) std::printf("    event error %s x%d\n", k.c_str(), n);
+    if (!psc) return;
+    CHECK_EQ(f->life().generation(psc), 1u);
+    CHECK(flag(psc, "bIsActive"));
+    f->life().give_back(pool, psc);
+    pool_store(pool, "ActiveComponents", {});
+    CHECK(spawn_emitter(*f, pool, system) == psc);
+    CHECK_EQ(f->life().generation(psc), 2u);
+    CHECK_EQ(f->life().kill_calls(psc).size(), size_t(1));  // same-template reuse force-kills
+}
+
+// Item 2: the free list is popped from the tail whatever the template.
+TEST(particle_life_review_pool_tail_ignores_template) {
+    Fixture* f = fixture();
+    if (!f) return;
+    Object* pool = pool_object(*f, "MixedPool");
+    put<Object*>(pool, "PSCTemplate", f->psc("MixedModel"));
+    Object* t1 = f->system("MixedT1");
+    Object* t2 = f->system("MixedT2");
+    f->life().set_program(t1, program({{lod(1, 1.f, 1, 0.2f)}}));
+    f->life().set_program(t2, program({{lod(1, 1.f, 1, 0.2f)}}));
+    Object* a = f->life().checkout(pool, t1);
+    Object* b = f->life().checkout(pool, t2);
+    pool_store(pool, "ActiveComponents", {});
+    pool_store(pool, "PoolComponents", {a, b});
+    CHECK(f->life().checkout(pool, t1) == b);
+    CHECK(value<Object*>(b, "Template") == t1);
+    CHECK(pool_list(pool, "PoolComponents") == std::vector<Object*>({a}));
+}
+
+// Item 3: SetLODLevel keeps LODLevel with a per-emitter fallback, while
+// InitParticles on the next activation clamps LODLevel to the smallest emitter
+// (reference UnParticleComponents.cpp, PreferredLODLevel).
+TEST(particle_life_review_init_particles_clamps_lod) {
+    Fixture* f = fixture();
+    if (!f) return;
+    Running r = start(*f, program({{lod(0, 1, 0, 1), lod(0, 1, 0, 1), lod(0, 1, 0, 1)}, {lod(0, 1, 0, 1)}}),
+                      "InitClamp");
+    f->life().set_lod(r.psc, 2);
+    CHECK_EQ(value<int32_t>(r.psc, "LODLevel"), 2);
+    CHECK_EQ(f->life().instance_lod(r.psc, 0), 2);
+    CHECK_EQ(f->life().instance_lod(r.psc, 1), 0);
+    f->life().activate(r.psc, false);
+    CHECK_EQ(value<int32_t>(r.psc, "LODLevel"), 0);
+    CHECK_EQ(f->life().instance_lod(r.psc, 0), 0);
+    CHECK_EQ(f->life().instance_lod(r.psc, 1), 0);
+}
+
+// Item 4: the spawn window uses CurrentDelay, which SetupEmitterDuration leaves
+// at the last LOD's EmitterDelay. LOD 0 has a 0.5 s delay and LOD 1 none, so
+// the t=0 burst fires on the first tick at LOD 0.
+TEST(particle_life_review_delay_is_last_lod) {
+    Fixture* f = fixture();
+    if (!f) return;
+    Lod delayed = lod(1, 2.f, 3, 1.f);
+    delayed.delay = 0.5f;
+    Lod plain = lod(1, 2.f, 3, 1.f);
+    Running r = start(*f, program({{delayed, plain}}), "LastDelay");
+    CHECK_EQ(f->life().instance_lod(r.psc, 0), 0);
+    f->life().tick(kDt);
+    CHECK_EQ(f->life().live_particles(r.psc), size_t(3));
+}
+
+// Fixes: the TIME_BOUND clock restarts with each generation, so the T_done
+// check runs again; checkout reads the live Template property; ResetToDefaults
+// restores bOverrideLODMethod from the pool archetype.
+TEST(particle_life_review_clock_template_and_defaults) {
+    Fixture* f = fixture();
+    if (!f) return;
+    Program p = program({{lod(1, 1.f, 1, 0.25f)}}, apt::Completion::TimeBound);
+    p.deadline = 1.5f;  // wrong on purpose: every generation should report it
+    std::FILE* trace = std::tmpfile();
+    f->life().set_trace(trace);
+    Running r = start(*f, p, "ClockReset");
+    CHECK(ticks_until_finished(*f, r.psc, 90) > 0);
+    f->life().activate(r.psc, false);
+    CHECK(ticks_until_finished(*f, r.psc, 90) > 0);
+    f->life().set_trace(nullptr);
+    std::rewind(trace);
+    int mismatches = 0;
+    char line[1024];
+    while (std::fgets(line, sizeof line, trace))
+        if (std::strstr(line, "ClockReset") && std::strstr(line, " time_bound_mismatch ")) ++mismatches;
+    std::fclose(trace);
+    CHECK_EQ(mismatches, 2);  // one per generation
+
+    Object* pool = pool_object(*f, "SyncPool");
+    Object* model = f->psc("SyncModel");
+    set_flag(model, "bOverrideLODMethod", true);
+    put<Object*>(pool, "PSCTemplate", model);
+    Object* t1 = f->system("SyncT1");
+    Object* t2 = f->system("SyncT2");
+    f->life().set_program(t1, program({{lod(1, 1.f, 1, 0.2f)}}));
+    f->life().set_program(t2, program({{lod(1, 1.f, 1, 0.2f)}}));
+    Object* c = f->life().checkout(pool, t1);
+    CHECK(flag(c, "bOverrideLODMethod"));
+    set_flag(c, "bOverrideLODMethod", false);
+    put<Object*>(c, "Template", t2);  // a raw script assignment
+    pool_store(pool, "ActiveComponents", {});
+    f->life().give_back(pool, c);
+    const size_t kills = f->life().kill_calls(c).size();
+    CHECK(f->life().checkout(pool, t2) == c);
+    CHECK_EQ(f->life().kill_calls(c).size(), kills + 1);  // same-template path
+    CHECK(!flag(c, "bOverrideLODMethod"));               // that path keeps the flag
+    f->life().give_back(pool, c);
+    pool_store(pool, "ActiveComponents", {});
+    CHECK(f->life().checkout(pool, t1) == c);           // different template
+    CHECK(flag(c, "bOverrideLODMethod"));                // restored from the archetype
+}

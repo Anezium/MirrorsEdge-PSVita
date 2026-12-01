@@ -287,6 +287,10 @@ void ParticleLife::reset_particles(Record& r, bool empty_instances) {
 void ParticleLife::setup_duration(Record& r, Instance& e, size_t slot) {
     const Slot& s = r.program->slots[slot];
     e.durations.assign(s.lods.size(), 0.f);
+    // SetupEmitterDuration overwrites CurrentDelay for every LOD, so the
+    // emitter keeps the last LOD's delay whatever LOD is active; Tick uses it
+    // and SetCurrentLODIndex does not recompute it. Delay and duration range
+    // draws happen once per LOD on each call.
     for (size_t i = 0; i < s.lods.size(); ++i) {
         const Lod& lod = s.lods[i];
         e.delay = lod.delay + r.emitter_delay;
@@ -346,6 +350,7 @@ void ParticleLife::create_instance(Record& r, size_t slot) {
 
 void ParticleLife::init_particles(Record& r) {
     if (!r.program) return;
+    r.clock = 0;  // the TIME_BOUND clock follows SecondsSinceCreation, reset by Init
     set_real(r.component, "WarmupTime", r.program->warmup);
     const size_t slots = r.program->slots.size();
     if (r.instances.empty()) {
@@ -382,12 +387,10 @@ void ParticleLife::init_particles(Record& r) {
         r.lod = std::max(preferred, 0);
         set_int(r.component, "LODLevel", r.lod);
     }
+    // InitParticles assigns CurrentLODLevelIndex only. EmitterDuration keeps
+    // the value SetupEmitterDuration chose for the previous index.
     for (size_t i = 0; i < r.instances.size(); ++i)
-        if (r.instances[i]) {
-            Instance& e = *r.instances[i];
-            e.lod = r.lod;
-            e.duration = e.durations[size_t(e.lod)];
-        }
+        if (r.instances[i]) r.instances[i]->lod = r.lod;
 }
 
 void ParticleLife::initialize_system(Record& r) {
@@ -681,7 +684,14 @@ Object* ParticleLife::checkout(Object* pool, Object* system) {
         }
     }
     Record* r = record(result);
-    if (r && r->system == system && system) {
+    // The live Template property decides, as in retail; a script can assign
+    // it without SetTemplate.
+    Object* live = get_ref(result, "Template");
+    if (r && live != r->system) {
+        r->system = live;
+        r->program = program(live);
+    }
+    if (r && live == system && system) {
         // Same template: reset, force-kill, then reactivate as just attached.
         reset_particles(*r, false);
         kill_forced(result);
@@ -955,6 +965,8 @@ float ParticleLife::spawn(Record& r, size_t slot, float dt) {
     auto& fired = e.fired[size_t(e.lod)];
     for (size_t b = 0; b < lod.bursts.size() && b < fired.size(); ++b) {
         if (fired[b] || !(e.time >= lod.bursts[b].time)) continue;
+        // GetCurrentBurstRateOffset takes DeltaTime by reference: the floor
+        // also applies to the rate spawn below.
         if (dt < 0.00001f) dt = 0.00001f;
         int32_t count = lod.bursts[b].count;
         if (lod.bursts[b].low > -1)
@@ -1530,6 +1542,18 @@ void n_set_particles_lighting(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (ParticleLife* life = life_of(vm)) life->set_particles_lighting(self, emitter);
 }
 
+// UPrimitiveComponent::SetRotation: writes Rotation like SetTranslation does.
+// EmitterPool.SpawnEmitter calls it between checkout and AttachComponent, so
+// the pool path needs it once GetPooledComponent returns components. Bound
+// with the particle natives only when no other registration exists.
+void n_component_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Rot3 rotation{};
+    vm.get_struct(f, &rotation, sizeof rotation);
+    vm.finish(f);
+    const Property* p = prop(self, "Rotation");
+    if (p && p->pk == PropKind::Struct) std::memcpy(self->props + p->offset, &rotation, sizeof rotation);
+}
+
 } // namespace
 
 void register_particle_natives(Vm& vm, World& world) {
@@ -1558,6 +1582,9 @@ void register_particle_natives(Vm& vm, World& world) {
             if (vm.register_native(std::string(package) + e.name, e.fn)) { bound = true; break; }
         if (!bound) vm.log().push_back(std::string("particle native not found: ") + e.name);
     }
+    if (Object* fn = vm.linker().find("Engine.PrimitiveComponent.SetRotation", "Function"))
+        if (!vm.native_of(static_cast<Function*>(fn)))
+            vm.register_native("Engine.PrimitiveComponent.SetRotation", n_component_set_rotation);
 }
 
 } // namespace amr
