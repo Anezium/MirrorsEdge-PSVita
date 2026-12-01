@@ -75,7 +75,8 @@ struct StateFrame {
     // Lifecycle probe overrides made by Enable/Disable, reset on state change.
     uint64_t enabled_lifecycle_probes = 0, disabled_lifecycle_probes = 0;
     bool ending_state = false;    // suppresses reentrant EndState on this object
-    uint32_t epoch = 0;           // bumped by every state or label change
+    bool state_changed = false;   // set by a completed transition to a named state
+    uint32_t epoch = 0;           // bumped when the state code position is replaced
     // Latent action (Sleep, FinishAnim, MoveTo...): polled each tick with the
     // frame time, returns true when it has finished.
     std::function<bool(float)> latent;

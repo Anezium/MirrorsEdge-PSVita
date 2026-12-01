@@ -143,7 +143,9 @@ int32_t ret_int(TestWorld& w, const char* fn, const std::vector<uint8_t>& p) {
 }
 
 // Builds the TCore package with Object (natives) and Thing (script).
-std::vector<uint8_t> build_world(bool reentrant_end = false) {
+enum class RedirectOn { None, BeginState, EndState };
+
+std::vector<uint8_t> build_world(RedirectOn redirect = RedirectOn::None) {
     Fixture x;
     PkgBuilder& b = x.b;
     const int32_t thing = b.add_export(0, x.object, 0, "Thing");
@@ -328,7 +330,7 @@ std::vector<uint8_t> build_world(bool reentrant_end = false) {
     int32_t f_bs = b.add_export(x.fn_class, 0, st, "BeginState");
     int32_t bs_P = b.add_export(x.namep, 0, f_bs, "PreviousStateName");
     int32_t f_es = 0;
-    if (reentrant_end) {
+    if (redirect == RedirectOn::EndState) {
         f_es = b.add_export(x.fn_class, 0, st, "EndState");
         int32_t es_P = b.add_export(x.namep, 0, f_es, "NextStateName");
         Asm s(b);
@@ -340,17 +342,27 @@ std::vector<uint8_t> build_world(bool reentrant_end = false) {
     {
         Asm s(b);
         s.t(EX_Let).inst(counter).byte_int(42);
+        if (redirect == RedirectOn::BeginState)
+            s.t(EX_VirtualFunction).name("RedirectState").t(EX_EndFunctionParms);
         s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
         x.prop_body(bs_P, 0, PARM);
         x.func_body(f_bs, bs_P, &s, FUNC_Defined | FUNC_Event, 0, f_es);
+        Asm state_code(b);
+        state_code.t(EX_Stop);
+        while ((state_code.mem + 1) % 4 != 0) state_code.t(EX_Nothing);
+        state_code.t(EX_LabelTable);
+        const uint16_t labels = uint16_t(state_code.mem);
+        state_code.name("Resume").i32(0).name("None").i32(0xFFFF);
         Bytes& c = b.body(st);
         c.i32(0);
         b.put_name(c, "None");
-        c.i32(0).i32(f_si).i32(f_bs).i32(0).i32(0);
-        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(reentrant_end ? 2 : 1);
+        c.i32(0).i32(f_si).i32(f_bs);
+        c.i32(state_code.mem).i32(int32_t(state_code.code.size())).raw(state_code.code);
+        const uint64_t probes = (uint64_t{1} << 16) | (f_es ? uint64_t{1} << 17 : 0);
+        c.u64(probes).u64(UINT64_MAX).u16(labels).u32(0).i32(f_es ? 2 : 1);
         b.put_name(c, "BeginState");
         c.i32(f_bs);
-        if (reentrant_end) {
+        if (f_es) {
             b.put_name(c, "EndState");
             c.i32(f_es);
         }
@@ -395,10 +407,20 @@ std::vector<uint8_t> build_world(bool reentrant_end = false) {
         s.t(EX_FinalFunction).obj(n_wait).t(EX_EndFunctionParms);
         s.t(EX_Let).inst(counter).t(146).inst(counter).byte_int(10).t(EX_EndFunctionParms);
         s.t(EX_Stop);
+        const int32_t redirected = s.mem;
+        s.t(EX_Let).inst(counter).byte_int(73);
+        s.t(EX_Stop);
+        std::vector<std::pair<std::string, int32_t>> hops;
+        for (int i = 0; i < 6; ++i) {
+            hops.emplace_back("Hop" + std::to_string(i), s.mem);
+            s.t(EX_GotoLabel).t(EX_NameConst).name(i == 5 ? "Redirected" : "Hop" + std::to_string(i + 1));
+        }
         while ((s.mem + 1) % 4 != 0) s.t(EX_Nothing);  // label entries are 4-aligned
         s.t(EX_LabelTable);
         const int32_t table = s.mem;
-        s.name("Begin").i32(0).name("None").i32(0xFFFF);
+        s.name("Begin").i32(0).name("Redirected").i32(redirected);
+        for (const auto& [label, offset] : hops) s.name(label).i32(offset);
+        s.name("None").i32(0xFFFF);
         Bytes& c = b.body(busy);
         c.i32(0);
         b.put_name(c, "None");
@@ -412,6 +434,13 @@ std::vector<uint8_t> build_world(bool reentrant_end = false) {
     x.prop_body(items_inner, 0, 0);
     x.class_body(thing, x.object, busy);
     return b.build();
+}
+
+bool register_state_redirect(TestWorld& world, NativeFn action) {
+    Function* redirect = world.fn("LatentWait");
+    if (!redirect) return false;
+    world.thing->funcs[name_key(names().make("RedirectState"))] = redirect;
+    return world.vm.register_native(redirect->path(), action);
 }
 
 auto no_args = [](Function*, uint8_t*) {};
@@ -497,24 +526,98 @@ TEST(vm_none_context_skips_exact_expression) {
 }
 
 TEST(vm_goto_state_from_end_state_preempts_without_recursing) {
-    TestWorld w(build_world(true));
+    TestWorld w(build_world(RedirectOn::EndState));
     w.vm.goto_state(w.self, names().make("Waiting"), Name{}, false, false);
-    State* waiting = w.vm.state_of(w.self).state;
-    CHECK(waiting);
-    if (!waiting) return;
-    Function* redirect = w.fn("LatentWait");
-    CHECK(redirect);
-    if (!redirect) return;
-    const Name redirect_name = names().make("RedirectState");
-    w.thing->funcs[name_key(redirect_name)] = redirect;
-    w.vm.register_native(redirect->path(), [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+    CHECK(register_state_redirect(w, [](Vm& vm, Frame& f, Object* self, uint8_t*) {
         vm.finish(f);
-        vm.goto_state(self, names().make("Busy"), Name{}, false, false);
-    });
-    w.vm.goto_state(w.self, names().make("None"), Name{}, false, false);
-    State* landed = w.vm.state_of(w.self).state;
-    CHECK(landed && landed->name == names().make("Busy"));
-    CHECK(!w.vm.state_of(w.self).ending_state);
+        CHECK(vm.state_of(self).ending_state);
+        vm.goto_state(self, names().make("Busy"), names().make("Redirected"), false, false);
+    }));
+    const auto result = w.vm.goto_state_core(w.self, Name{}, false, false);
+    CHECK(result == Vm::GotoResult::Preempted);
+    const StateFrame& landed = w.vm.state_of(w.self);
+    CHECK(landed.state && landed.state->name == names().make("Busy"));
+    CHECK(landed.code_offset > 0);
+    CHECK(!landed.ending_state);
+}
+
+TEST(vm_goto_state_from_begin_state_preserves_the_nested_label) {
+    TestWorld w(build_world(RedirectOn::BeginState));
+    CHECK(register_state_redirect(w, [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        vm.finish(f);
+        const StateFrame& entering = vm.state_of(self);
+        CHECK(entering.state && entering.state->name == names().make("Waiting"));
+        vm.goto_state(self, names().make("Busy"), names().make("Redirected"), false, false);
+    }));
+    w.vm.goto_state(w.self, names().make("Waiting"), Name{}, false, false);
+    const StateFrame& landed = w.vm.state_of(w.self);
+    CHECK(landed.state && landed.state->name == names().make("Busy"));
+    CHECK(landed.code_offset > 0);
+    if (landed.code_offset <= 0) return;
+    w.vm.process_state(w.self, 0.f);
+    const Property* counter = w.thing->find_prop(names().make("Counter"));
+    int32_t value = 0;
+    std::memcpy(&value, w.self->props + counter->offset, sizeof value);
+    CHECK_EQ(value, 73);
+    CHECK_EQ(landed.code_offset, -1);
+}
+
+TEST(vm_goto_state_from_end_state_to_a_same_state_label_does_not_preempt) {
+    TestWorld w(build_world(RedirectOn::EndState));
+    w.vm.goto_state(w.self, names().make("Waiting"), Name{}, false, false);
+    CHECK(register_state_redirect(w, [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        vm.finish(f);
+        vm.goto_state(self, names().make("Waiting"), names().make("Resume"), false, false);
+        CHECK_EQ(vm.state_of(self).code_offset, 0);
+    }));
+    const auto result = w.vm.goto_state_core(w.self, names().make("Busy"), false, false);
+    CHECK(result == Vm::GotoResult::Success);
+    CHECK(w.vm.state_of(w.self).state && w.vm.state_of(w.self).state->name == names().make("Busy"));
+}
+
+TEST(vm_goto_state_from_end_state_to_none_does_not_preempt) {
+    TestWorld w(build_world(RedirectOn::EndState));
+    w.vm.goto_state(w.self, names().make("Waiting"), Name{}, false, false);
+    CHECK(register_state_redirect(w, [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        vm.finish(f);
+        vm.goto_state(self, Name{}, Name{}, false, false);
+        CHECK(vm.state_of(self).state == nullptr);
+        CHECK(!vm.state_of(self).state_changed);
+    }));
+    const auto result = w.vm.goto_state_core(w.self, names().make("Busy"), false, false);
+    CHECK(result == Vm::GotoResult::Success);
+    CHECK(w.vm.state_of(w.self).state && w.vm.state_of(w.self).state->name == names().make("Busy"));
+}
+
+TEST(vm_goto_state_respects_disabled_end_state_probe_even_when_forced) {
+    TestWorld w(build_world(RedirectOn::EndState));
+    w.vm.goto_state(w.self, names().make("Waiting"), Name{}, false, false);
+    CHECK(w.vm.set_lifecycle_probe(w.self, names().make("EndState"), false));
+    // The disabled callback would resolve an unregistered RedirectState function.
+    const auto result = w.vm.goto_state_core(w.self, names().make("Busy"), true, false);
+    CHECK(result == Vm::GotoResult::Success);
+}
+
+TEST(vm_state_code_follows_same_node_labels_without_spending_state_transitions) {
+    TestWorld w(build_world());
+    w.vm.goto_state(w.self, names().make("Busy"), names().make("Hop0"), false, false);
+    w.vm.process_state(w.self, 0.f);
+    CHECK_EQ(w.vm.state_of(w.self).code_offset, -1);
+    const Property* counter = w.thing->find_prop(names().make("Counter"));
+    int32_t value = 0;
+    std::memcpy(&value, w.self->props + counter->offset, sizeof value);
+    CHECK_EQ(value, 73);
+}
+
+TEST(vm_goto_state_missing_label_stops_same_state_code_and_latent_action) {
+    TestWorld w(build_world());
+    w.vm.goto_state(w.self, names().make("Busy"), Name{}, false, false);
+    StateFrame& frame = w.vm.state_of(w.self);
+    CHECK_EQ(frame.code_offset, 0);
+    frame.latent = [](float) { return false; };
+    w.vm.goto_state(w.self, names().make("Busy"), names().make("MissingLabel"), false, false);
+    CHECK_EQ(frame.code_offset, -1);
+    CHECK(!frame.latent);
 }
 
 TEST(vm_auto_state_code_with_latent_action) {
