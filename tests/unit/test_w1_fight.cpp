@@ -4871,15 +4871,20 @@ TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
     if (!fixture.ok) return;
     auto* f = &fixture;
     auto& world = *f->world;
-    LockRig rig = lock_rig(*f);
+    auto* alice = world.spawn(f->lk.find_class("AliceGame.AlicePawn"), nullptr, {}, {}, {}, nullptr, nullptr);
+    auto* controller = world.spawn(f->lk.find_class("AliceGame.AlicePlayerController"), nullptr, {}, {}, {},
+                                   nullptr, nullptr);
+    world.set_object(controller, "Pawn", alice);
+    world.set_object(controller, "MyAlicePawn", alice);
+    world.set_object(alice, "Controller", controller);
     auto* blade = f->make("AliceGame.VorpalBlade", nullptr, "BreakableContactBlade");
     auto* render = f->make("Engine.DrawBoxComponent", blade, "BreakableContactBounds");
     auto* shell = world.spawn(f->lk.find_class("AliceGame.GameBreakableActor"), nullptr, {},
                               {60, 0, 0}, {}, nullptr, nullptr);
     auto* game = f->make("AliceGame.AliceGameInfo", nullptr, "BreakableContactGame");
     auto* shell_component = shell ? get<Object*>(shell, "CollisionComponent") : nullptr;
-    CHECK(rig.alice && rig.controller && blade && render && shell_component && game);
-    if (!rig.alice || !rig.controller || !blade || !render || !shell_component || !game) return;
+    CHECK(alice && controller && blade && render && shell_component && game);
+    if (!alice || !controller || !blade || !render || !shell_component || !game) return;
 
     auto* mesh_class = f->lk.find_class("Engine.StaticMesh");
     auto* mesh = static_cast<Object*>(nullptr);
@@ -4894,8 +4899,8 @@ TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
     }
     CHECK(mesh);
     if (!mesh) return;
-    put_bool(rig.controller, "bIsPlayer", true);
-    put(blade, "Instigator", rig.alice);
+    put_bool(controller, "bIsPlayer", true);
+    put(blade, "Instigator", alice);
     put(blade, "Mesh", render);
     put_bool(blade, "bMeleeWeaponAbility", true);
     put_bool(blade, "bMeleeAttackCollisionTestActive", true);
@@ -4928,8 +4933,12 @@ TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
     const auto hit = [&](float weapon_center, float expected) {
         const Vec3 origin{weapon_center, 0, 0};
         const Vec3 extent{5, 5, 5};
-        put_struct_member(render, "Bounds", "Origin", &origin, sizeof origin);
-        put_struct_member(render, "Bounds", "BoxExtent", &extent, sizeof extent);
+        auto* bounds = prop(render, "Bounds");
+        const auto* bounds_type = prop_struct_type(bounds);
+        auto* center = bounds_type->find_prop(names().make("Origin"));
+        auto* half_extent = bounds_type->find_prop(names().make("BoxExtent"));
+        std::memcpy(render->props + bounds->offset + center->offset, &origin, sizeof origin);
+        std::memcpy(render->props + bounds->offset + half_extent->offset, &extent, sizeof extent);
         weapon_melee_tick(world, blade);
         std::memcpy(&remaining, row + threshold->offset, sizeof remaining);
         CHECK_EQ(remaining, expected);
@@ -4946,12 +4955,12 @@ TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
     put(blade, "ComboMaxIndex", int32_t(3));
     put(blade, "CurrentComboState", uint8_t(3));
     CHECK(world.is_live(shell));
-    CHECK(world.get_object(blade, "Instigator") == rig.alice);
-    CHECK(world.get_object(rig.alice, "Controller") == rig.controller);
-    CHECK(world.get_bool(rig.controller, "bIsPlayer"));
+    CHECK(world.get_object(blade, "Instigator") == alice);
+    CHECK(world.get_object(alice, "Controller") == controller);
+    CHECK(world.get_bool(controller, "bIsPlayer"));
     CHECK(world.get_bool(shell, "bCanBreakByAlice"));
     int32_t damage = 0;
-    CHECK(weapon_melee_damage(world, blade, rig.alice, nullptr, false, &damage));
+    CHECK(weapon_melee_damage(world, blade, alice, nullptr, false, &damage));
     CHECK_EQ(damage, 5);
     CHECK(prop(render, "Bounds"));
     const float boundary = 60.f + ((local_center.x - local_extent.x) - local_center.x) - 5.f;
@@ -4959,9 +4968,9 @@ TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
     hit(boundary, 20.f);
     world.set_object(shell_component, "StaticMesh", mesh);
     hit(boundary - 1.f, 20.f);
-    put_bool(rig.controller, "bIsPlayer", false);
+    put_bool(controller, "bIsPlayer", false);
     hit(boundary, 20.f);
-    put_bool(rig.controller, "bIsPlayer", true);
+    put_bool(controller, "bIsPlayer", true);
     hit(boundary, 15.f);
     auto* clone = f->make("AliceGame.AliceClonePawn", nullptr, "BreakableContactClone");
     CHECK(clone);
@@ -4973,6 +4982,6 @@ TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
           get<Object*>(blade, "MeleeAttackActorList")->outer != blade);
     world.set_object(world.world_info(), "Game", previous_game);
     world.destroy(shell);
-    world.destroy(rig.controller);
-    world.destroy(rig.alice);
+    world.destroy(controller);
+    world.destroy(alice);
 }

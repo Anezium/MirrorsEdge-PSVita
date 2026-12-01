@@ -803,6 +803,9 @@ struct WorldService::Impl {
                                              fields.integer("BlockEyeStaff"), fields.integer("BlockTeapotCannon"),
                                              fields.integer("BlockNPCProject"));
                     return true;
+                case 21:
+                    actor_set_physics(world(), pawn, uint8_t(fields.integer("SetPhysics")));
+                    return true;
                 case 25:
                     fail("AttachAlice: host pawn attachment is not implemented");
                     return false;
