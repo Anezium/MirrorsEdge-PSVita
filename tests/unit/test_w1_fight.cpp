@@ -2678,6 +2678,65 @@ TEST(w1_tv0026_forced_alpha_uses_positive_delta_and_clamps) {
     }
 }
 
+// TV-0027 force-alpha-rates: the proxy's signed rate, live alpha, target and
+// fade lane after each accepted request.
+TEST(w1_tv0027_force_alpha_rates) {
+    struct Case { bool enable; float current, alpha, duration; float rate, live, target; bool fade; };
+    const Case cases[] = {
+        {true, 1.f, 0.f, 1.f, -1.f, 1.f, 0.f, true},
+        {true, .25f, 0.f, .5f, -.5f, .25f, 0.f, true},
+        {false, .25f, 0.f, .5f, 1.5f, .25f, 1.f, true},
+        {true, .75f, .25f, 0.f, 0.f, .25f, .25f, true},
+        {false, .25f, 0.f, 0.f, 0.f, 1.f, 1.f, false},
+        {false, 1.f, 0.f, 1.f, 0.f, 1.f, 1.f, false},
+    };
+    for (const Case& c : cases) {
+        const auto proxy = force_translucency_proxy(c.enable, c.current, c.enable ? c.alpha : 1.f, c.duration);
+        CHECK_EQ(proxy.rate, c.rate);
+        CHECK_EQ(proxy.current, c.live);
+        CHECK_EQ(proxy.target, c.target);
+        CHECK_EQ(proxy.fade, c.fade);
+    }
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* owner = world.spawn(f->lk.find_class("AliceGame.AliceGameDropActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+    Object* mesh = f->vm->new_object(f->lk.find_class("Engine.SkeletalMeshComponent"), owner, Name{});
+    CHECK(owner && mesh);
+    if (!owner || !mesh) return;
+    world.set_float(mesh, "ForceTranslucencyAlpha", .25f);
+    CHECK(!primitive_enable_force_translucency(world, mesh, false, 0.f, .5f, 0, false));  // already disabled
+    CHECK(!primitive_enable_force_translucency(world, mesh, true, 0.f, .5f, 0, false));   // no owner
+    world.set_object(mesh, "Owner", owner);
+    CHECK(primitive_enable_force_translucency(world, mesh, true, 0.f, .5f, 3, false));
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyBlendSpeed"), -.5f);
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyTargetAlpha"), 0.f);
+    CHECK(primitive_enable_force_translucency(world, mesh, false, 0.f, .5f, 0, false));
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyTargetAlpha"), 1.f);
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyBlendSpeed"), 1.5f);
+    world.destroy(owner);
+}
+
+// TV-0027 force-alpha-repeated-enable: an enable while enabled is refused and
+// keeps the earlier target and duration.
+TEST(w1_tv0027_force_alpha_repeated_enable_is_refused) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* owner = world.spawn(f->lk.find_class("AliceGame.AliceGameDropActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+    Object* mesh = f->vm->new_object(f->lk.find_class("Engine.SkeletalMeshComponent"), owner, Name{});
+    CHECK(owner && mesh);
+    if (!owner || !mesh) return;
+    world.set_object(mesh, "Owner", owner);
+    put_bool(mesh, "bForceTranslucency", true);
+    world.set_float(mesh, "ForceTranslucencyTargetAlpha", .25f);
+    world.set_float(mesh, "ForceTranslucencyBlendTime", 1.f);
+    CHECK(!primitive_enable_force_translucency(world, mesh, true, .75f, 2.f, 0, false));
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyTargetAlpha"), .25f);
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyBlendTime"), 1.f);
+    world.destroy(owner);
+}
+
 TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {
     Fixture* f = ready();
     if (!f) return;

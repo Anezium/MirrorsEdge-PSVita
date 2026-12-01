@@ -15,6 +15,23 @@ class World;
 // mode and notifies the physics volume. Returns false when nothing changed.
 bool actor_set_physics(World& world, Object* actor, uint8_t physics);
 
+// Force-translucency proxy state after a request (retail 0x823F90E8): the
+// signed rate (target - current) / duration on a fade lane longer than
+// 0.0001 s. A short enable snaps current to target; a disable keeps a fade
+// only below alpha 0.9999 and otherwise restores alpha 1 without one.
+struct ForceTranslucencyProxy {
+    float rate, current, target;
+    bool fade;
+};
+ForceTranslucencyProxy force_translucency_proxy(bool enabled, float current, float target, float duration);
+
+// PrimitiveComponent.EnableForceTranslucency (retail 0x823FC200). Refuses a
+// request equal to the current state or a component without an owner and
+// keeps the parameters. An enable writes the target alpha and sort priority,
+// a disable target alpha 1; both write the duration and the proxy state.
+bool primitive_enable_force_translucency(World& world, Object* component, bool enabled, float alpha,
+                                         float duration, int32_t sort_priority, bool camera);
+
 // The KillParticlesForced walk: visits the component's non-null
 // EmitterInstances slots in ascending order with (slot, instance, argument),
 // where argument is the force-kill call's 0.
