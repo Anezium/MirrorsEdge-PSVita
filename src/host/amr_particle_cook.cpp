@@ -135,6 +135,18 @@ int run(int argc, char** argv) {
         for (auto* t : m.textures) std::cout << '\t' << t->path();
         std::cout << '\n';
         resolved += !m.textures.empty();
+        auto path = [](const Object* o) { return o ? o->path() : std::string(); };
+        std::cout << "MATERIAL_SOURCE\t" << entry.first << '\t' << path(m.parent) << '\t';
+        for (size_t i = 0; i < m.resource_textures.size(); ++i) {
+            if (i) std::cout << '|';
+            std::cout << path(m.resource_textures[i]);
+        }
+        std::cout << '\t';
+        for (size_t i = 0; i < m.overrides.size(); ++i) {
+            if (i) std::cout << '|';
+            std::cout << m.overrides[i].first << '=' << path(m.overrides[i].second);
+        }
+        std::cout << '\n';
     }
     std::cout << "TOTAL\t" << template_count << " templates\t" << image_bytes
               << " image bytes\t" << target_count << " fight templates\t"

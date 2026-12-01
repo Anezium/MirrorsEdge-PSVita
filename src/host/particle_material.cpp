@@ -75,6 +75,7 @@ bool source_refs(Object* root, std::vector<int32_t>* refs) {
 
 ParticleMaterial resolve_particle_material(Linker& linker, Object* material) {
     ParticleMaterial result;
+    result.parent = property(material, "Parent").object();
     auto add = [&](Object* texture) {
         if (is_level_texture(texture) &&
             std::find(result.textures.begin(), result.textures.end(), texture) ==
@@ -93,8 +94,9 @@ ParticleMaterial resolve_particle_material(Linker& linker, Object* material) {
         for (int32_t i = 0; i < params.array().num; ++i) {
             const Value param = params.element(i);
             const Name name = param.field("ParameterName").as<Name>(PropKind::Name);
-            if (seen_params.insert(name_key(name)).second)
-                add(param.field("ParameterValue").object());
+            Object* value = param.field("ParameterValue").object();
+            if (m == material) result.overrides.emplace_back(names().str(name), value);
+            if (seen_params.insert(name_key(name)).second) add(value);
         }
     }
     const size_t overrides = result.textures.size();
@@ -133,7 +135,11 @@ ParticleMaterial resolve_particle_material(Linker& linker, Object* material) {
     const MaterialInfo generic = resolve_material(linker, material);
     if (!generic.unresolved && generic.rule.find("name fallback") != 0) add(generic.texture);
     const size_t after_generic = result.textures.size();
-    for (const int32_t ref : refs) add(linker.resolve(root->package, ref));
+    for (const int32_t ref : refs) {
+        Object* texture = linker.resolve(root->package, ref);
+        if (root == material) result.resource_textures.push_back(texture);
+        add(texture);
+    }
     expression_textures(false);
     if (overrides) result.status = "MIC texture override";
     else if (after_sub_uv) result.status = "SubUV expression";
