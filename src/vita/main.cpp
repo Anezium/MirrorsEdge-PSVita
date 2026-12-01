@@ -506,9 +506,9 @@ void log_audio_summary() {
                  static_cast<unsigned long long>(s.vorbis_frames),
                  static_cast<unsigned long long>(s.vorbis_inline), s.vorbis_decode_ms,
                  s.vorbis_render_ms);
-        // The mix is rendered inside the tick (run_scenario calls audio_tick
-        // between world.tick and the frame timer), so this split is the tick's
-        // audio share: silent voice-frames are the ones a zero-gain voice skips.
+        log_line("audio mix thread: active %d, queue peak %llu ticks, failed %d, runClocks %llu",
+                 int(s.output_threaded), static_cast<unsigned long long>(s.output_queue_high_water),
+                 int(s.output_failed), static_cast<unsigned long long>(s.output_run_clocks));
         log_line("audio mix voices: %llu output frames, %llu of them a silent voice's "
                  "(%llu voice-frames, %.1f%% mixed); ima blocks %llu",
                  static_cast<unsigned long long>(s.frames),
@@ -871,9 +871,10 @@ int main() {
     amr::AudioRuntimeOptions audio_opt;
     audio_opt.asset_dir = "ux0:data/amr/vita-audio";
     audio_opt.trace = true;
+    audio_opt.threaded = run.audio_thread;
     audio_opt.capture = false;
     amr::audio_set_options(audio_opt);
-    if ((run_mode != "scene" || !run_scene.qualification) && amr::vita::audio_out_open(48000, audio_log))
+    if ((run_mode != "scene" || !run_scene.qualification) && amr::vita::audio_out_open(48000, audio_log, false, run.audio_thread))
         amr::audio_set_output_sink(amr::vita::audio_out_push);
 
     if (run_mode == "game") {
@@ -951,6 +952,7 @@ int main() {
                      game_stats.pawn_location.z, game_stats.pawn_rotation.pitch,
                      game_stats.pawn_rotation.yaw, game_stats.pawn_rotation.roll);
         log_perf_report();
+        amr::audio_shutdown_output();
         amr::vita::audio_out_close(nullptr);
         log_audio_summary();
         if (game_opt.autoexit)
@@ -1112,6 +1114,7 @@ int main() {
 
     log_kernel_memory("after");
     log_heap("after");
+    amr::audio_shutdown_output();
     amr::vita::audio_out_close(nullptr);
     log_audio_summary();
     wait_for_start();

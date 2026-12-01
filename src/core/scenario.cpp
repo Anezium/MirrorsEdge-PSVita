@@ -1464,10 +1464,11 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
                     throw std::invalid_argument("invalid package name");
                 cfg.levels.push_back(value);
-            } else if (key == "memory" || key == "exclusive_profile") {
+            } else if (key == "memory" || key == "exclusive_profile" || key == "audio_thread") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 if (key == "memory") cfg.memory_report = value == "1";
-                else cfg.exclusive_profile = value == "1";
+                else if (key == "exclusive_profile") cfg.exclusive_profile = value == "1";
+                else cfg.audio_thread = value == "1";
             } else if (key == "ticks") {
                 cfg.ticks = std::stoi(value);
                 if (cfg.ticks < 0) throw std::out_of_range("negative");

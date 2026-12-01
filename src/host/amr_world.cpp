@@ -9,7 +9,7 @@
 //             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint] [--coalesced FILE]
 //             [--kismet-trace] [--release-packages] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
-//             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
+//             [--audio-thread 0|1] [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
 //             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
@@ -202,7 +202,7 @@ int main(int argc, char** argv) {
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
                      "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
                      "[--start checkpoint|playerstart|w1_combat_checkpoint] "
-                     "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
+                     "[--stream-view X,Y,Z] [--audio-thread 0|1] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
                      "[--vm-fastpath 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
@@ -235,6 +235,7 @@ int main(int argc, char** argv) {
     std::string audio_wav;
     std::string audio_test;
     bool audio_trace = false;
+    bool audio_thread = false;
     bool audio_levels = false;
     bool audio_listener_override = false;
     Vec3 audio_listener{0,0,0};
@@ -357,6 +358,13 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--anim-inplace")) anim_inplace = true;
         else if (!std::strcmp(argv[i], "--anim-legacy-rate")) anim_legacy_rate = true;
         else if (!std::strcmp(argv[i], "--audio-trace")) audio_trace = true;
+        else if (!std::strcmp(argv[i], "--audio-thread")) {
+            if (++i == argc || (std::strcmp(argv[i], "0") && std::strcmp(argv[i], "1"))) {
+                std::fprintf(stderr, "--audio-thread expects 0 or 1\n");
+                return 2;
+            }
+            audio_thread = argv[i][0] == '1';
+        }
         else if (!std::strcmp(argv[i], "--actor-paths") && i + 1 < argc)
             actor_paths.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--audio-activation-audit") && i + 1 < argc)
@@ -654,6 +662,7 @@ int main(int argc, char** argv) {
     AudioRuntimeOptions audio_options;
     audio_options.asset_dir = no_audio ? std::string() : opt.package_dir + "/../vita-audio";
     audio_options.trace = audio_trace;
+    audio_options.threaded = audio_thread;
     audio_options.level_trace = audio_levels;
     audio_options.listener_override = audio_listener_override;
     audio_options.listener_position = audio_listener;
@@ -674,6 +683,7 @@ int main(int argc, char** argv) {
     script_profile::Session script_session(script_file.get());
     ScenarioStats stats;
     int rc = run_scenario(platform, opt, &stats);
+    audio_shutdown_output();
     if (!script_session.finish()) {
         std::perror(script_profile_file.c_str());
         return 2;
@@ -689,7 +699,9 @@ int main(int argc, char** argv) {
                         s.stops, s.native_calls, s.errors,
                         static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams,
                         s.mix_ms);
-            std::printf("audio mix cpu %.2f ms\n", s.mix_cpu_ms);
+            std::printf("audio mix cpu %.2f ms, threaded %d, queue peak %llu ticks, failed %d\n",
+                        s.mix_cpu_ms, int(s.output_threaded),
+                        static_cast<unsigned long long>(s.output_queue_high_water), int(s.output_failed));
             std::printf("audio mix voices %llu output frames, %llu silent voice-frames "
                         "(%llu voice-frames, %.1f%% mixed), ima blocks %llu\n",
                         static_cast<unsigned long long>(s.frames),

@@ -3,6 +3,7 @@
 // build; the host never compiles this file.
 #include "vita/audio_out.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 
@@ -17,8 +18,8 @@ namespace amr {
 namespace vita {
 namespace {
 
-constexpr int kGrain = 1024;           // frames per sceAudioOutOutput call
-constexpr size_t kRingFrames = 16384;  // stereo frames, 341 ms at 48 kHz
+constexpr int kGrain = kAudioOutputGrainFrames;           // frames per sceAudioOutOutput call
+constexpr size_t kRingFrames = kAudioOutputRingFrames;  // stereo frames, 341 ms at 48 kHz
 constexpr int kThreadPriority = 0x40;
 constexpr int kThreadStack = 0x4000;
 constexpr unsigned kEmptyWaitUs = 2000;
@@ -36,6 +37,8 @@ std::atomic<int> g_rate{48000};
 std::atomic<int> g_open_error{0};
 std::atomic<int> g_output_errors{0};
 std::atomic<uint64_t> g_frames_discarded{0};
+std::atomic<uint64_t> g_reprime_grains{0};
+size_t g_prefill = kGrain;
 bool g_test_tone = false; // configured before the thread starts
 SceUID g_thread = -1;
 void (*g_log)(const char*) = nullptr;
@@ -53,6 +56,7 @@ int drain_thread(SceSize, void*) {
     int16_t grains[2][kGrain * 2];
     int which = 0;
     bool primed = false;
+    bool playback_started = false;
     uint64_t tone_cursor = 0;
     while (g_running.load(std::memory_order_acquire)) {
         if (g_test_tone) {
@@ -68,25 +72,30 @@ int drain_thread(SceSize, void*) {
             continue;
         }
         if (!primed) {
-            // Prefill one whole grain so the first device submission is not a
-            // truncated tick. The wait is a sleep, not a spin.
-            if (g_ring.queued_frames() < size_t(kGrain)) {
+            primed = g_ring.queued_frames() >= g_prefill;
+            if (!primed && !playback_started) {
                 sceKernelDelayThread(kEmptyWaitUs);
                 continue;
             }
-            primed = true;
         }
-        // With no queued content, do not submit an endless stream of silent
-        // grains or poll without sleeping. After the initial prefill, the next
-        // available content may resume as a partial, explicitly padded grain.
-        if (g_ring.queued_frames() == 0) {
+        // Inline mode keeps the original empty-ring policy.
+        if (g_prefill == kGrain && g_ring.queued_frames() == 0) {
             sceKernelDelayThread(kEmptyWaitUs);
             continue;
         }
-        size_t padded = 0;
         int16_t* grain = grains[which];
         which ^= 1;
-        g_ring.pop(grain, size_t(kGrain), &padded);
+        if (primed) {
+            size_t padded = 0;
+            g_ring.pop(grain, size_t(kGrain), &padded);
+            if (padded && g_prefill > size_t(kGrain)) primed = false;
+        } else {
+            // Keep the port paced and count every silent re-prime grain.
+            // Queued PCM remains available to rebuild the reserve.
+            std::fill_n(grain, kGrain * 2, int16_t(0));
+            g_reprime_grains.fetch_add(1, std::memory_order_relaxed);
+        }
+        playback_started = true;
         if (sceAudioOutOutput(g_port.load(std::memory_order_relaxed), grain) < 0)
             g_output_errors.fetch_add(1, std::memory_order_relaxed);
     }
@@ -120,27 +129,30 @@ AudioOutStats snapshot() {
     s.frames_played = r.consumed_frames;
     s.frames_dropped = r.dropped_frames;
     s.overruns = r.dropped_frames;
-    s.silence_frames = r.silence_frames;
+    const uint64_t reprime_grains = g_reprime_grains.load(std::memory_order_relaxed);
+    s.silence_frames = r.silence_frames + reprime_grains * kGrain;
     s.frames_queued = r.queued_frames;
     s.queued_samples = r.queued_frames * AudioRing<kRingFrames>::kChannels;
-    s.underruns = r.underrun_grains;
+    s.underruns = r.underrun_grains + reprime_grains;
     s.frames_discarded = g_frames_discarded.load(std::memory_order_relaxed);
     return s;
 }
 
 }  // namespace
 
-bool audio_out_open(int rate, void (*log)(const char*), bool test_tone) {
+bool audio_out_open(int rate, void (*log)(const char*), bool test_tone, bool threaded_mix) {
     if (g_running.load(std::memory_order_acquire)) {
         logf("audio out: already open");
         return true;
     }
     g_log = log;
     g_test_tone = test_tone;
+    g_prefill = threaded_mix ? kAudioThreadPrerollFrames : kGrain;
     g_rate.store(rate > 0 ? rate : 48000, std::memory_order_relaxed);
     g_open_error.store(0, std::memory_order_relaxed);
     g_output_errors.store(0, std::memory_order_relaxed);
     g_frames_discarded.store(0, std::memory_order_relaxed);
+    g_reprime_grains.store(0, std::memory_order_relaxed);
     g_opened.store(false, std::memory_order_relaxed);
     g_port.store(-1, std::memory_order_relaxed);
     g_last_port.store(-1, std::memory_order_relaxed);
@@ -216,7 +228,7 @@ bool audio_out_open(int rate, void (*log)(const char*), bool test_tone) {
                   static_cast<unsigned long long>(kRingFrames),
                   static_cast<unsigned long long>(kRingFrames * AudioRing<kRingFrames>::kChannels),
                   1000.0 * double(kRingFrames) / double(g_rate.load(std::memory_order_relaxed)),
-                  kGrain);
+                  int(g_prefill));
     logf(buf);
     return true;
 }
