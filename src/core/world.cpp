@@ -805,6 +805,11 @@ void World::tick(float dt) {
 #ifndef __vita__
     script_profile::Tick script_tick(frame_);
 #endif
+    if (ui_.runtime().gameplay_paused()) {
+        ui_.tick();
+        if (local_player_) local_player_->begin_frame();
+        return;
+    }
     // The engine updates streaming requests before the actor ticks: a level
     // requested last frame is loaded and its actors join the world here.
     {
@@ -817,6 +822,7 @@ void World::tick(float dt) {
     set_world_time(dt);
     ui_.tick();
     if (local_player_ && ui_.runtime().captures()) local_player_->begin_frame();
+    if (ui_.runtime().gameplay_paused()) return;
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) {
         perf::Zone z(perf::kKismet);

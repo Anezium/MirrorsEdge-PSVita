@@ -2081,44 +2081,21 @@ void Renderer::draw_text(float x, float y, float scale, const char* text, float 
 }
 
 bool Renderer::load_ui(const std::string& path) {
-    std::string error;
-    if (ui_layout_.load(path, &error)) {
-        // Stage only pages referenced by native display lists, at startup on
-        // the render owner. Frame delivery never performs UI file reads.
-        ui_pages_.resize(ui_layout_.page_count());
-        size_t bytes = 0;
-        for (size_t id = 0; id < ui_pages_.size(); ++id) {
-            auto& pixels = ui_pages_[id].pixels;
-            pixels.resize(ui_layout_.page(uint16_t(id)).bytes);
-            if (!ui_layout_.read_page(uint16_t(id), pixels.data())) {
-                error = "atlas staging read failed";
-                break;
-            }
-            bytes += pixels.size();
-        }
-        if (error.empty()) {
-            ui_needed_.reserve(ui_pages_.size());
-            ui_resident_.reserve(ui_pages_.size());
-            stats_.user_bytes += bytes;
-            if (log_) {
-                char line[96];
-                std::snprintf(line, sizeof line, "native UI: %u B staged in system RAM", unsigned(bytes));
-                log_(line);
-            }
-            return true;
-        }
-    }
-    ui_layout_.close();
+    ui_staging_.reset();
     ui_pages_.clear();
-    if (log_) {
-        const std::string message = "native UI: " + error + " (" + path + ")";
-        log_(message.c_str());
+    ui_resident_.clear();
+    ui_atlas_error_logged_ = false;
+    try {
+        ui_staging_ = std::make_unique<UiStaging>(path);
+        return true;
+    } catch (const std::exception& e) {
+        if (log_) log_(e.what());
+        return false;
     }
-    return false;
 }
 
 bool Renderer::bind_ui_page(uint16_t id) {
-    const auto& page = ui_layout_.page(id);
+    const auto& page = ui_staging_->layout()->page(id);
     auto& resident = ui_pages_[id];
     auto* dest = static_cast<uint8_t*>(ui_atlas_mem_.base) + resident.offset;
     const auto format = page.format == 1 ? SCE_GXM_TEXTURE_FORMAT_UBC1 :
@@ -2135,7 +2112,37 @@ bool Renderer::bind_ui_page(uint16_t id) {
 
 void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* language) {
     ui_draws_.clear();
-    if (ui && language) ui_layout_.draws(*ui, *language, ui_draws_);
+    if (!ui_staging_) return;
+    if (const auto* error = ui_staging_->error(); error && !ui_atlas_error_logged_) {
+        if (log_) log_(("native UI: " + *error).c_str());
+        ui_atlas_error_logged_ = true;
+    }
+    const auto* layout = ui_staging_->layout();
+    if (!layout) return;
+    if (ui_pages_.empty()) {
+        ui_pages_.resize(layout->page_count());
+        ui_needed_.reserve(ui_pages_.size());
+        ui_resident_.reserve(ui_pages_.size());
+    }
+
+    UiAsset active = UiAsset::Unknown;
+    if (ui && language) {
+        for (const auto& view : *ui)
+            if (view.asset != UiAsset::Hud) active = view.asset;
+        ui_staging_->request(active, *language);
+        layout->draws(*ui, *language, ui_draws_);
+    }
+    // Preserve a previously uploaded outgoing movie during a handoff. A
+    // newly opening movie is drawn once all its sampled pages are available.
+    std::array<bool, unsigned(UiAsset::Count)> unavailable{};
+    for (const auto& draw : ui_draws_) {
+        const auto id = draw.quad->page;
+        if (!ui_pages_[id].ready && !ui_staging_->pixels(id))
+            unavailable[unsigned(draw.asset)] = true;
+    }
+    ui_draws_.erase(std::remove_if(ui_draws_.begin(), ui_draws_.end(), [&](const UiDraw& draw) {
+        return unavailable[unsigned(draw.asset)];
+    }), ui_draws_.end());
     auto& needed = ui_needed_;
     needed.clear();
     for (const UiDraw& draw : ui_draws_)
@@ -2144,7 +2151,7 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
 
     constexpr size_t budget = 3 * 1024 * 1024;
     auto extent = [&](uint16_t id) {
-        return size_t(align_up(ui_layout_.page(id).bytes, SCE_GXM_TEXTURE_ALIGNMENT));
+        return size_t(align_up(layout->page(id).bytes, SCE_GXM_TEXTURE_ALIGNMENT));
     };
     size_t bytes = 0;
     for (uint16_t id : needed) bytes += extent(id);
@@ -2193,7 +2200,11 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
             for (uint16_t kept : resident) {
                 auto& entry = ui_pages_[kept];
                 if (offset != entry.offset) {
-                    std::memmove(arena + offset, arena + entry.offset, entry.pixels.size());
+                    const size_t size = layout->page(kept).bytes;
+                    if (const auto* pixels = ui_staging_->pixels(kept))
+                        std::memcpy(arena + offset, pixels, size);
+                    else
+                        std::memmove(arena + offset, arena + entry.offset, size);
                     entry.offset = offset;
                     if (!bind_ui_page(kept)) {
                         for (uint16_t invalid : resident) ui_pages_[invalid].ready = false;
@@ -2207,14 +2218,19 @@ void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* lang
             slot = resident.end();
         }
         page.offset = offset;
-        std::memcpy(arena + offset, page.pixels.data(), page.pixels.size());
+        const auto* pixels = ui_staging_->pixels(id);
+        if (!pixels) {
+            ui_draws_.clear();
+            return;
+        }
+        std::memcpy(arena + offset, pixels, layout->page(id).bytes);
         if (!bind_ui_page(id)) {
             fail("native UI: atlas upload failed");
             return;
         }
         page.ready = true;
         resident.insert(slot, id);
-        uploaded += page.pixels.size();
+        uploaded += layout->page(id).bytes;
     }
     if (uploaded && log_) {
         char line[144];
@@ -2806,7 +2822,7 @@ void Renderer::shutdown() {
         }
     }
     free_block(&ui_atlas_mem_);
-    ui_layout_.close();
+    ui_staging_.reset();
     ui_pages_.clear();
     free_block(&ui_mem_);
     free_block(&character_tex_mem_);

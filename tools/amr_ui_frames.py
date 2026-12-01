@@ -75,6 +75,37 @@ tick 69
 frame
 tick 76
 frame""",
+        "inGameMenu": """open 1 HUD hud 0 0
+open 2 inGameMenu menu 1 1
+invoke 2 openMenu
+invoke 1 hideHUD
+tick 20
+frame
+key up 27
+tick 23
+frame""",
+        "weapons": """weapon-fixture 1 175 150
+open 1 HUD hud 0 0
+tick 1
+invoke 1 weaponUpgrade
+frame
+key down 13
+tick 40
+frame
+key down 13
+tick 62
+frame
+tick 80
+key up 13
+tick 120
+frame""",
+        "titlePlayerMenu": """open 1 titlePlayerMenu title 1 1
+invoke 1 showRoot
+tick 30
+frame
+key up 13
+tick 60
+frame""",
         "HUD": """open 1 HUD HUD 0 0
 tick 1
 frame

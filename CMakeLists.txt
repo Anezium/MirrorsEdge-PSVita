@@ -68,6 +68,7 @@ set(AMR_CORE_SOURCES
   src/core/natives_audio.cpp
   src/core/ui_runtime.cpp
   src/core/ui_layout.cpp
+  src/core/ui_staging.cpp
   src/core/ui_bridge.cpp
   src/core/natives_gfx.cpp
 )

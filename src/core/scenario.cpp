@@ -1163,8 +1163,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         uint32_t ui_buttons = 0;
         for (const InputRange& r : opt.inputs) {
             if (i < r.first || i > r.last) continue;
-            if (r.axis == "ui_accept" || r.axis == "ui_back") {
-                if (r.value > 0) ui_buttons |= ui_button(r.axis == "ui_accept" ? UiButton::Accept : UiButton::Back);
+            if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
+                const auto button = r.axis == "ui_accept" ? UiButton::Accept :
+                    r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
+                if (r.value > 0) ui_buttons |= ui_button(button);
             } else {
                 local_player.set_axis(r.axis.c_str(), r.value);
             }
@@ -1230,6 +1232,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                             static_cast<unsigned long long>(ui.event_digest())));
         }
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
+        if (world.ui().title_new_game()) {
+            st->title_new_game = true;
+            break;
+        }
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
         if (opt.every > 0 && (i + 1) % opt.every == 0)
@@ -1458,7 +1464,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "up") range.axis = "aUp";
         else if (name == "mousex") range.axis = "aMouseX";
         else if (name == "mousey") range.axis = "aMouseY";
-        else if (name == "ui_accept" || name == "ui_back") range.axis = name;
+        else if (name == "ui_accept" || name == "ui_back" || name == "ui_start") range.axis = name;
         else {
             *why = "unknown input axis '" + name + "'";
             return false;
@@ -1602,7 +1608,20 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
     ScenarioStats* st = stats ? stats : &local;
     *st = ScenarioStats{};
     try {
-        return run(host, options, st);
+        const int result = run(host, options, st);
+        if (result || !st->title_new_game) return result;
+        ScenarioOptions chapter = options;
+        chapter.ticks -= st->ticks_done;
+        chapter.levels.clear();
+        chapter.packages.clear();
+        chapter.start = "playerstart";
+        chapter.inputs.erase(std::remove_if(chapter.inputs.begin(), chapter.inputs.end(),
+                                            [](const InputRange& input) {
+            return input.axis == "ui_accept" || input.axis == "ui_back" || input.axis == "ui_start";
+        }), chapter.inputs.end());
+        host.log("Title New Game: starting Chapter1_L1_P at PlayerStart");
+        *st = ScenarioStats{};
+        return run(host, chapter, st);
     } catch (const VmError& e) {
         return stop(host, st, 1, "script error " + e.message);
     } catch (const std::bad_alloc&) {

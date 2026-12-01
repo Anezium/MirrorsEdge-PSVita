@@ -2372,6 +2372,19 @@ Object* AudioRuntime::create_component(Object* actor, Object* cue, bool play, bo
     return comp;
 }
 
+Object* AudioRuntime::pooled_component(Object* actor, Object* cue, const Vec3* location) {
+    if (!ready_ || !cue) return nullptr;
+    for (auto& [object, state] : components_) {
+        if (!state.pooled || state.owner != actor || state.cue != cue) continue;
+        state.use_location = location != nullptr;
+        if (location) state.location = *location;
+        return object;
+    }
+    Object* component = create_component(actor, cue, false, location != nullptr, location);
+    if (component) components_.at(component).pooled = true;
+    return component;
+}
+
 void AudioRuntime::component_play(Object* component) {
     ++stats_.native_calls;
     if (!ready_ || !component) return;
@@ -2384,7 +2397,7 @@ void AudioRuntime::component_play(Object* component) {
         c.instance = 0;
     }
     Vec3 loc = c.location;
-    const Vec3* src = c.use_location ? &loc : nullptr;
+    const Vec3* src = c.use_location && !world_.get_bool(component, "bIsUISound") ? &loc : nullptr;
     const float volume = obj_float(component, "VolumeMultiplier", c.volume);
     const float pitch = obj_float(component, "PitchMultiplier", c.pitch);
     const uint32_t id = start_cue(cue, c.owner, component, nullptr, src, volume, pitch, src != nullptr,

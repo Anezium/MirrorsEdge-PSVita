@@ -81,6 +81,8 @@ int main(int argc, char** argv) try {
         if (!layout.load(argv[1], &error)) throw std::runtime_error(error);
     }
     std::unordered_map<UiMovie, std::string> movies;
+    int32_t level = 1, balance = 120, cost = 100;
+    bool checkpoint = false;
     UiRuntime runtime([&](UiMovie id, UiChannel channel, const char* name,
                            std::initializer_list<UiValue> args) {
         std::cout << "{\"tick\":" << runtime.now() << ",\"movie\":" << std::quoted(movies.at(id))
@@ -94,6 +96,13 @@ int main(int argc, char** argv) try {
             json(arg);
         }
         std::cout << "]}\n";
+        const std::string_view callback(name);
+        if (callback == "GetVorpalBladeLevel") return UiValue(level);
+        if (callback == "getTeethNumber") return UiValue(balance);
+        if (callback == "getWeaponUpgradeXp") return UiValue(cost);
+        if (callback == "HaveLastCheckpointFile") return UiValue(checkpoint);
+        if (callback == "upgradeWeapon") level = std::get<int32_t>(*(args.begin() + 1));
+        if (callback == "setTeethNumber") balance = std::get<int32_t>(*args.begin());
         return answer(name);
     });
     for (std::string line; std::getline(std::cin, line);) {
@@ -124,11 +133,16 @@ int main(int argc, char** argv) try {
             if (!(input >> id >> name)) throw std::runtime_error(line);
             const UiValue parameter = input >> std::quoted(arg) ? UiValue(arg) : UiValue();
             if (!runtime.invoke(id, name, parameter)) throw std::runtime_error(line);
-        } else if (operation == "close" || operation == "finish") {
+        } else if (operation == "close") {
             UiMovie id = 0;
             if (!(input >> id)) throw std::runtime_error(line);
-            if (operation == "finish") runtime.finish_weapon_tutorial(id);
-            else runtime.close(id);
+            runtime.close(id);
+        } else if (operation == "weapon-fixture") {
+            if (!(input >> level >> balance >> cost)) throw std::runtime_error(line);
+        } else if (operation == "checkpoint-fixture") {
+            int present = 0;
+            if (!(input >> present)) throw std::runtime_error(line);
+            checkpoint = present != 0;
         } else if (operation == "focus") {
             UiMovie id = 0;
             int focus = 0, capture = 0;
@@ -144,7 +158,8 @@ int main(int argc, char** argv) try {
             if (!(input >> id)) throw std::runtime_error(line);
             std::cout << "{\"state\":" << runtime.now() << ",\"page\":" << runtime.page(id)
                       << ",\"listening\":" << runtime.listening(id) << ",\"focused\":" << runtime.focused()
-                      << ",\"capture\":" << runtime.captures() << ",\"hud\":";
+                      << ",\"capture\":" << runtime.captures() << ",\"paused\":" << runtime.gameplay_paused()
+                      << ",\"hud\":";
             const auto views = runtime.views();
             bool visible = std::any_of(views.begin(), views.end(), [](const UiView& v) {
                 return v.asset == UiAsset::Hud;

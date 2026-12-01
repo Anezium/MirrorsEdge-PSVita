@@ -38,6 +38,8 @@ public:
     void configure(const ConfigDb& config);
     void set_buttons(uint32_t held) { buttons_ = held; }
     void tick();
+    bool has_journal() const;
+    bool title_new_game() const { return title_new_game_; }
     const std::string& language() const { return language_; }
 
 private:
@@ -55,6 +57,7 @@ private:
     }};
     uint32_t buttons_ = 0, previous_buttons_ = 0;
     std::string language_ = "INT";
+    bool title_new_game_ = false;
 };
 
 UiAsset ui_movie_asset(World& world, Object* movie);

@@ -83,7 +83,7 @@ bool UiLayout::load(const std::string& path, std::string* error) {
     uint8_t row[48];
     for (uint32_t i = 0; i < page_count; ++i) {
         if (std::fread(row, 1, 16, file_) != 16) return fail("truncated atlas table");
-        UiAtlasPage page{le32(row), le32(row + 4), le16(row + 8), le16(row + 10), row[12]};
+        UiAtlasPage page{le32(row), le32(row + 4), le16(row + 8), le16(row + 10), row[12], row[13] == 1};
         if (!power_of_two(page.width) || !power_of_two(page.height) || page.width > 1024 ||
             page.height > 1024 ||
             (page.format != 4 && (page.width < 4 || page.height < 4)) || (page.format != 1 && page.format != 3 && page.format != 4) ||
@@ -120,6 +120,28 @@ bool UiLayout::read_page(uint16_t index, void* dest) const {
     return read_at(file_, payload_ + p.offset, dest, p.bytes);
 }
 
+std::vector<uint16_t> UiLayout::pinned_pages() const {
+    auto pinned = movie_pages(UiAsset::Hud, "INT");
+    for (uint16_t id = 0; id < pages_.size(); ++id)
+        if (pages_[id].pinned && std::find(pinned.begin(), pinned.end(), id) == pinned.end())
+            pinned.push_back(id);
+    return pinned;
+}
+
+std::vector<uint16_t> UiLayout::movie_pages(UiAsset asset, const std::string& language) const {
+    std::vector<uint16_t> pages;
+    if (asset == UiAsset::Unknown) return pages;
+    for (int n = asset == UiAsset::Hud ? 0 : 1; n <= 4; ++n) {
+        const auto range = state(asset, language, n);
+        for (uint32_t i = range.first; i < range.first + range.count; ++i) {
+            const auto id = quads_[i].page;
+            if (std::find(pages.begin(), pages.end(), id) == pages.end()) pages.push_back(id);
+        }
+        if (asset == UiAsset::Hud) break;
+    }
+    return pages;
+}
+
 UiLayout::Range UiLayout::state(UiAsset asset, const std::string& language, int n) const {
     std::string key = ui_asset_name(asset);
     if (asset == UiAsset::Hud) {
@@ -152,21 +174,47 @@ void UiLayout::draws(const std::vector<UiView>& views, const std::string& langua
                     const float fill = float(int64_t(v.hud.health) - 16 * (q.group - 1)) / 16;
                     alpha = 0.25f + 0.75f * std::clamp(fill, 0.f, 1.f);
                 }
-                out.push_back({&q, 0, 0, alpha});
+                out.push_back({&q, 0, 0, alpha, v.asset});
             }
             float x = 0;
             for (char digit : teeth) {
                 for (uint32_t i = current.first; i < current.first + current.count; ++i)
-                    if (quads_[i].group == 30 + digit - '0') out.push_back({&quads_[i], x, 0, 1});
+                    if (quads_[i].group == 30 + digit - '0') out.push_back({&quads_[i], x, 0, 1, v.asset});
                 x += 8.f;
             }
             continue;
         }
         const float y = 544.f * v.slide;
+        if (v.asset == UiAsset::Journal || v.asset == UiAsset::Weapons || v.asset == UiAsset::Title) {
+            for (uint32_t i = current.first; i < current.first + current.count; ++i) {
+                const auto& q = quads_[i];
+                float alpha = v.alpha;
+                if (q.group >= 50 && q.group < 60 && q.group - 50 != v.selection) alpha *= 0.6f;
+                if (q.group == 60) alpha *= !v.continue_enabled ? 0.28f : (v.selection ? 1.f : 0.6f);
+                if (q.group == 61 && v.selection) alpha *= 0.6f;
+                if (alpha <= 0) continue;
+                const bool weapon_art = q.group >= 90 && q.group <= 93;
+                if (weapon_art && q.group - 90 != v.selection) continue;
+                if (q.group >= 70 && !weapon_art) {
+                    const unsigned place = q.group / 10;
+                    const int value = place == 7 ? v.hud.teeth :
+                        (place == 8 || int(place) - 10 == v.selection ? v.cost : -1);
+                    if (value < 0) continue;
+                    float x = 0;
+                    for (char digit : std::to_string(value)) {
+                        if (digit - '0' == q.group % 10) out.push_back({&q, x, y, alpha, v.asset});
+                        x += 8.f;
+                    }
+                } else {
+                    out.push_back({&q, 0, y, alpha, v.asset});
+                }
+            }
+            continue;
+        }
         auto add = [&](Range range, int group, float alpha) {
             if (alpha <= 0) return;
             for (uint32_t i = range.first; i < range.first + range.count; ++i)
-                if (quads_[i].group == group) out.push_back({&quads_[i], 0, y, alpha});
+                if (quads_[i].group == group) out.push_back({&quads_[i], 0, y, alpha, v.asset});
         };
         add(current, 0, v.base_alpha);
         if (v.outgoing_alpha > 0) add(state(v.asset, language, v.outgoing_page), 1, v.outgoing_alpha);

@@ -19,7 +19,7 @@
 #include <psp2/kernel/sysmem.h>
 
 #include "core/texture.h"
-#include "core/ui_layout.h"
+#include "core/ui_staging.h"
 #include "vita/alice_file.h"
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
@@ -232,11 +232,10 @@ private:
     void set_ui_wvp();
     void prepare_ui(const std::vector<UiView>* ui, const std::string* language);
     void draw_native_ui();
-    UiLayout ui_layout_;
+    std::unique_ptr<UiStaging> ui_staging_;
     MemBlock ui_atlas_mem_;
     std::vector<UiDraw> ui_draws_;
     struct UiPage {
-        std::vector<uint8_t> pixels;
         SceGxmTexture texture{};
         size_t offset = 0;
         bool ready = false;

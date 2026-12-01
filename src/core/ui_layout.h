@@ -14,6 +14,7 @@ struct UiAtlasPage {
     uint32_t offset, bytes;
     uint16_t width, height;
     uint8_t format;
+    bool pinned;
 };
 struct UiQuad {
     uint16_t page, group;
@@ -25,6 +26,7 @@ struct UiQuad {
 struct UiDraw {
     const UiQuad* quad;
     float x_offset, y_offset, alpha;
+    UiAsset asset;
 };
 
 // Render-side AUI1 index. Only the directory and draw lists are retained in
@@ -41,6 +43,8 @@ public:
     void draws(const std::vector<UiView>& views, const std::string& language,
                std::vector<UiDraw>& out) const;
     bool read_page(uint16_t page, void* dest) const;
+    std::vector<uint16_t> pinned_pages() const;
+    std::vector<uint16_t> movie_pages(UiAsset asset, const std::string& language) const;
     size_t page_count() const { return pages_.size(); }
     const UiAtlasPage& page(uint16_t index) const { return pages_[index]; }
 private:

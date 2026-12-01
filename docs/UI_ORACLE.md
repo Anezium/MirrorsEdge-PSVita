@@ -32,7 +32,7 @@ Drive both controllers with the same scenario, including input edges, clock, gam
 python3 -B tools/ui_oracle/oracle.py compare oracle.jsonl native.jsonl
 ```
 
-Set `AMR_UI_ORACLE_PAYLOADS` to the owner's extracted assets and `AMR_UI_ORACLE_EXCHANGE` to the lab exchange directory at host CMake configure time to enable the retail tests. The TV-0028 runner verifies payload hashes using the lab manifest and uses the lab's Kismet links at the host boundary. Run `ctest --test-dir build/host -R '^ui_oracle_' --output-on-failure`. Vita CMake configurations omit the tool and both tests.
+Set `AMR_UI_ORACLE_PAYLOADS` to the owner's extracted assets and `AMR_UI_ORACLE_EXCHANGE` to the lab exchange directory at host CMake configure time to enable the retail tests. The TV-0028 runner verifies payload hashes using the lab manifest and uses the lab's Kismet links at the host boundary. Run `ctest --test-dir build/host -R '^ui_(native|oracle)_' --output-on-failure`. Vita CMake configurations omit the tool and both tests.
 
 ## Limits
 

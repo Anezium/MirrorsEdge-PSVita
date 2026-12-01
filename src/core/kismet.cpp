@@ -1082,7 +1082,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     if (is_a(op, gfx_open_class_)) {
         Object* movie = world_.get_object(op, "Movie");
         bool started = false;
-        if (world_.local_player() && ui_movie_asset(world_, movie) != UiAsset::Unknown) {
+        const auto asset = ui_movie_asset(world_, movie);
+        if (world_.local_player() && asset != UiAsset::Unknown) {
             const auto owners = var_objects(op, "Player Owner");
             const auto receivers = var_objects(op, "External Interface");
             if (!owners.empty() && owners.front())
@@ -1100,6 +1101,11 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             }, true);
             if (started && world_.get_bool(op, "bTakeFocus"))
                 world_.ui().focus(movie, true, world_.get_bool(op, "bCaptureInput"));
+            if (started && asset == UiAsset::Title) {
+                // The Chapter 1 startup goes directly to the player menu.
+                world_.ui().pause(movie, false);
+                world_.ui().invoke(movie, "showRoot");
+            }
         }
         fire_output(op, started ? 0 : 1);
         return;

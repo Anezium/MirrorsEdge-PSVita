@@ -6,6 +6,7 @@
 
 #include "config.h"
 #include "kismet.h"
+#include "player.h"
 #include "props.h"
 #include "world.h"
 
@@ -97,7 +98,7 @@ UiAsset ui_movie_asset(World& world, Object* movie) {
 UiBridge::UiBridge(World& world) : world_(world),
     runtime_([this](auto id, auto channel, auto name, auto args) {
         return dispatch(id, channel, name, args);
-    }) {}
+    }, [this](const char* text) { world_.note_once(text); }) {}
 
 UiMovie UiBridge::find(Object* movie) const {
     auto it = ids_.find(movie);
@@ -164,11 +165,30 @@ void UiBridge::configure(const ConfigDb& config) {
     }
 }
 
+bool UiBridge::has_journal() const {
+    Object* game = world_.get_object(world_.world_info(), "Game");
+    return find(world_.get_object(game, "inGameMenu")) != 0;
+}
+
 void UiBridge::tick() {
     runtime_.tick();
     const uint32_t changes = previous_buttons_ ^ buttons_;
     previous_buttons_ = buttons_;
-    if (!changes || !runtime_.focused()) return;
+    if (!changes) return;
+    const auto start = ui_button(UiButton::Start);
+    if ((changes & buttons_ & start) && !runtime_.captures() && has_journal()) {
+        Object* game = world_.get_object(world_.world_info(), "Game");
+        Object* active = focused();
+        if (!active || active == world_.get_object(game, "inGameMenu") ||
+            ui_movie_asset(world_, active) == UiAsset::Hud) {
+            // The cooked controller owns the ordered gates, subtitle, focus,
+            // HUD and Bink operations.
+            if (auto* player = world_.local_player())
+                world_.event(player->controller(), "ShowJournalMenu");
+            return;
+        }
+    }
+    if (!runtime_.focused()) return;
     for (unsigned i = 0; i < keymap_.size(); ++i) {
         const uint32_t bit = 1u << i;
         if ((changes & bit) && keymap_[i])
@@ -184,6 +204,11 @@ UiValue UiBridge::dispatch(UiMovie id, UiChannel channel, const char* name,
         if (args.size() != 1) return false;
         const auto* arg = std::get_if<std::string>(args.begin());
         if (!arg) return false;
+        if (ui_movie_asset(world_, source) == UiAsset::Title &&
+            std::string_view(name) == "startNewGame") {
+            Object* level = world_.world_info() ? world_.world_info()->outer : nullptr;
+            title_new_game_ = level && level->package && level->package->name() == "AliceEntry";
+        }
         Object* handler = world_.get_object(source, "FSCmdHandler");
         if (handler && (!handler->cls || handler->cls->path() != "GFxUI.GFxFSCmdHandler_Kismet")) {
             bool accepted = false;
@@ -206,6 +231,13 @@ UiValue UiBridge::dispatch(UiMovie id, UiChannel channel, const char* name,
     }
     Object* target = world_.get_object(source, "ExternalInterface");
     if (!target || std::string_view(name) == "close") target = source;
+    if (ui_movie_asset(world_, source) == UiAsset::Title &&
+        std::string_view(name) == "HaveLastCheckpointFile") {
+        // The scenario checkpoint is a fixed startup record. There is no
+        // persistent slot provider to validate or load a title-menu save.
+        world_.note_once("Title Continue is disabled until persistent checkpoint storage is available");
+        return false;
+    }
     UiValue result;
     world_.event_parms(target, name, [&](Function* fn, uint8_t* data) {
         auto arg = args.begin();

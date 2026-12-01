@@ -40,11 +40,40 @@ for example `ui_accept:20-20,ui_back:60-61` for two short holds.
 A closing popup retains its focus/capture entry until teardown. A board opened
 by its FSCommand can take focus immediately, independently of the older
 popup's exit fade. HUD health, tooth count, and weapon selection are display
-state updated from the existing HUD script calls. Journal open and continue
-use the game's script boundaries. The weapons-menu exit calls
-`finish_weapon_tutorial` after the menu controller reaches the authored exit.
-The native prompt accepts Enter and ticks its fade; the weapons selection and
-purchase logic and the title remain slice 3.
+state updated from the existing HUD script calls.
+
+## Journal, weapons, and title
+
+Start opens the journal through the cooked `ShowJournalMenu` gates. The
+shared replay input is `ui_start`. The journal captures input, opens the
+menu, hides the HUD and pauses the world tick. The UI clock still advances.
+Circle dispatches `continueGame` three ticks after the close edge. The
+cooked `ContinueToGame` receiver resumes gameplay, releases the menu and
+restores the HUD, subtitle render flag and Bink playback request. Subtitle
+rendering and Bink decoding have no playback implementation in this build.
+Journal submenus and restart/return-to-title log once when selected.
+
+The W1 tutorial invokes `weaponUpgrade` on the HUD. Cross starts the
+15-tick prompt fade. Select a card on the press edge and confirm the offer
+on the release edge after its entrance gate. The HUD receiver reads the
+current level, tooth balance, and the per-weapon cost for the next level from
+the cooked controller. Only levels 1–3 can advance. The balance must cover a
+positive cost. A successful offer dispatches `upgradeWeapon(id, level + 1)`
+before `setTeethNumber(balance - cost)`. The confirmation rechecks the
+current offer. Circle exits through `pauseGame(false)`,
+`onWeaponTutorialClose("")`, and `finishFirstWeaponUpgrade()` in that order.
+The close command retains the HUD movie identity for the W1 Kismet listener.
+
+The default scenario startup is selected by its level list. With
+`--level AliceEntry --start playerstart` on the host (or the equivalent
+`level` and `start` entries in `run.cfg`), its cooked Kismet movie opens the
+title selector. New Game advances through the three default setup prompts
+and requests startup through the cooked `StartNewGame` receiver. Its
+acknowledgement schedules `startNewGame` for Kismet, then the scenario
+loads London at its PlayerStart. Continue requires an eligible checkpoint
+from persistent storage. The fixed scenario startup checkpoint is a
+separate path and Continue is disabled until a persistent backend is
+available. Title extras and editable setup options are outside this slice.
 
 ## Prepare the renderer image
 
@@ -65,15 +94,27 @@ Transforms, RGBA multipliers, UVs, and native layer IDs are resolved offline.
 The runtime loader verifies the parent AUI1 checksum, the directory sizes, and
 all references before exposing any draw lists.
 
-The game renderer reads `ux0:data/amr/ui/chapter1.aui` on startup, composites the
-quads on the existing display target after the scene/upscale, and keeps only
-the sampled pages resident in a single 3 MiB CDRAM allocation. The render owner
-stages native pages in system RAM at startup. After GPU retirement it uploads
-newly sampled pages, keeps shared pages at their existing addresses, and
-reclaims pages no longer sampled. GXM offsets are 16-byte aligned. The renderer
-logs staging, active residency, and delta upload sizes. Fades, slides, the selected page and
-HUD values come from the snapshot. Vector/clip fallback rasterization and
-font layout happen offline. Combat filters and secondary UI FBOs are omitted.
+The render owner starts an I/O worker for `ux0:data/amr/ui/chapter1.aui`.
+The worker validates the index and stages the HUD, fonts, and shared
+atlas pages. The first byte after the page format in the `UID1` page
+record marks explicitly pinned pages. Old images can still stage their
+HUD pages. Recook for the new menu lists and shared-page flags.
+
+The worker publishes a ready flag for a single transient movie and
+language. Its bundle contains the union of the movie's display lists,
+including hidden pages required for a page transition. It discards the
+old bundle before doing the new reads. The index and pinned pages are
+immutable after publication. The atlas payload limits are 1.125 MiB
+pinned and 1.5 MiB transient. Render frames poll the worker and keep the
+previously uploaded outgoing movie visible while its successor loads.
+Readiness and file I/O stay outside the game thread and tape.
+
+After GPU retirement, the renderer uploads newly sampled pages into a
+single 3 MiB CDRAM arena, retains shared page addresses and reclaims
+unused ranges. GXM offsets are 16-byte aligned. The renderer logs active
+residency and delta upload sizes. Fades, slides, the selected page and HUD
+values come from the snapshot. Vector/clip fallback rasterization and font
+layout happen offline, and compositing uses the existing display target.
 
 The host frame witness uses the same native draw list and swizzled pages, with
 Pillow sampling in place of GXM.

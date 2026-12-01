@@ -665,7 +665,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 pad.lx = pad.ly = pad.rx = pad.ry = 128;
             }
             if ((pad.buttons & SCE_CTRL_START) && !options.autoexit &&
-                !frame.world->ui().runtime().captures()) {
+                !frame.world->ui().runtime().captures() && !frame.world->ui().has_journal()) {
                 log_line(log, "game: START pressed at frame %d, stopping", frame.frame);
                 frames_stopped = frame.frame;
                 return false;

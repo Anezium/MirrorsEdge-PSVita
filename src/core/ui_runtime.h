@@ -19,7 +19,7 @@ enum class UiChannel : uint8_t { External, Command };
 enum class UiAsset : uint8_t {
     Unknown, Hud, Journal, WeaponFound, Dodge, ShrinkSense, Vents, VorpalBlade,
     FloatCycle, PepperGrinder, Snouts, ClockBombCombat, BlockUmbrella,
-    ClockBombBreakableWall, AimingSwitch, Hysteria, ClockBombPressurePad
+    ClockBombBreakableWall, AimingSwitch, Hysteria, ClockBombPressurePad, Weapons, Title, UpgradePrompt, Count
 };
 
 UiAsset ui_asset(std::string_view name);
@@ -36,13 +36,17 @@ struct UiView {
     int outgoing_page;
     float alpha, outgoing_alpha, slide, base_alpha;
     UiHud hud;
+    int selection = 0, cost = -1;
+    bool continue_enabled = false;
 };
 
 class UiRuntime {
 public:
     using Receiver = std::function<UiValue(UiMovie, UiChannel, const char*,
                                            std::initializer_list<UiValue>)>;
-    explicit UiRuntime(Receiver receiver = {}) : receiver_(std::move(receiver)) {}
+    using Notice = std::function<void(const char*)>;
+    explicit UiRuntime(Receiver receiver = {}, Notice notice = {})
+        : receiver_(std::move(receiver)), notice_(std::move(notice)) {}
 
     // Stable movie instance IDs are supplied by the owning World. A movie can
     // be reopened under the same ID once its previous instance has closed.
@@ -54,7 +58,7 @@ public:
                 const UiValue& second = {});
     bool key(UiEdge edge, int code);
     void tick();
-    void finish_weapon_tutorial(UiMovie id);
+    bool gameplay_paused() const;
     UiMovie focused() const;
     bool captures() const;
     int page(UiMovie id) const;
@@ -71,19 +75,33 @@ private:
         int page = 0, previous = 0;
         bool closing = false, paused = false;
         bool focused = false, capture = false;
-        enum { NoPrompt, Waiting, Fading, Weapons } tutorial = NoPrompt;
-        uint64_t accepted = 0;
+        enum class Upgrade { Inactive, Prompt, Fading, Select, Confirm, Purchased, Exit };
+        Upgrade upgrade = Upgrade::Inactive;
+        int selection = 0, level = 0, cost = -1, balance = 0;
+        bool first_purchased = false;
+        uint64_t menu_deadline = 0;
+        enum class Title { Hidden, Select, Difficulty, Gamma, Invert, Start, Continue, Dispatched };
+        Title title = Title::Hidden;
+        uint64_t new_game_due = 0;
+        bool continue_enabled = false;
+        bool select_continue = false;
         UiHud hud;
     };
 
     UiValue send(UiMovie id, const char* name, std::initializer_list<UiValue> args = {},
                  UiChannel channel = UiChannel::External);
     void record(UiMovie id, const char* event, std::initializer_list<UiValue> args = {});
+    UiValue query(UiMovie id, const char* name, std::initializer_list<UiValue> args = {});
     int query_int(UiMovie id, const char* name);
+    bool upgrade_key(UiMovie id, Movie& movie, UiEdge edge, int code);
+    bool title_key(UiMovie id, Movie& movie, UiEdge edge, int code);
+    void refresh_upgrade(UiMovie id, Movie& movie);
+    void finish_weapon_tutorial(UiMovie id);
     void refresh_health(UiMovie id);
     void advance(UiMovie id);
 
     Receiver receiver_;
+    Notice notice_;
     std::map<UiMovie, Movie> movies_;
     std::vector<UiMovie> layers_;
     std::vector<UiMovie> focus_;

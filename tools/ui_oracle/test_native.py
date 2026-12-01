@@ -1,9 +1,11 @@
 """TV-0028 on the native controller plus exact modal callback comparisons."""
 
+import copy
 import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 import test_tv0028 as assets
@@ -113,7 +115,7 @@ class NativeTests(unittest.TestCase):
     def test_06_weapon_upgrade_prompt_accept(self):
         vector = self.vectors["weapon-upgrade-prompt-accept"]
         rows = self.native(["open 1 HUD hud 0 0", "tick 1", f"invoke 1 {vector['expected']['invoke']}",
-                            "key up 13", "key down 13", "tick 15", "finish 1",
+                            "key up 13", "key down 13", "tick 15", "key up 27",
                             "tick 16", "state 1"])
         self.assertEqual([r["args"] for r in self.callbacks(rows, "pauseGame")], [[True]])
         self.assertEqual([r["name"] for r in rows if r.get("channel") == "FSCommand"],
@@ -122,11 +124,8 @@ class NativeTests(unittest.TestCase):
 
     def test_07_weapon_upgrade_progression_close(self):
         expected = self.vectors["weapon-upgrade-progression-close"]["expected"]
-        # Slice 3 supplies the actual weapons-menu exit. Inject that boundary
-        # only after the native prompt has finished its exit tween.
-        rows = self.native(["open 1 HUD hud 0 0", "tick 1", "invoke 1 weaponUpgrade", "key down 13",
-                            "tick 16", "finish 1", "state 1"])
-        callbacks = [r for r in rows if r.get("tick") == 16]
+        rows = self.native(self.weapon_script(1, 120, 100))
+        callbacks = [r for r in rows if r.get("tick") == 158]
         self.assertEqual([(r["channel"], r["name"], r["args"]) for r in callbacks], [
             ("ExternalInterface", "pauseGame", [False]),
             ("FSCommand", "onWeaponTutorialClose", [""]),
@@ -165,6 +164,86 @@ class NativeTests(unittest.TestCase):
         opening, closing = [r for r in rows if "state" in r]
         self.assertEqual((opening["focused"], opening["capture"], opening["hud"]), (2, True, False))
         self.assertEqual((closing["focused"], closing["capture"], closing["hud"]), (0, False, True))
+
+    def semantic_trace(self, rows, callbacks):
+        return [(r["tick"], r["channel"], r["name"], r["args"])
+                for r in rows if r.get("name") in callbacks]
+
+    @staticmethod
+    def weapon_script(level, teeth, cost):
+        return [f"weapon-fixture {level} {teeth} {cost}", "open 1 HUD hud 0 0", "tick 1",
+                "invoke 1 weaponUpgrade", "key down 13", "key up 13",
+                "tick 40", "key down 13", "key up 13", "tick 80", "key down 13", "key up 13",
+                "tick 150", "key down 27", "key up 27", "tick 158", "state 1"]
+
+    def test_weapon_menu_oracle_parity(self):
+        names = {"setFocus", "pauseGame", "PlaySound", "upgradeWeapon", "setTeethNumber",
+                 "onWeaponTutorialClose", "finishFirstWeaponUpgrade"}
+        # The baseline 100-tooth cost comes from the lab fixture. The three
+        # additional level/cost pairs use the cooked Vorpal table.
+        scenarios = [(1, 120, 100), (2, 675, 675), (3, 799, 800), (4, 10000, 0)]
+        for level, teeth, cost in scenarios:
+            with self.subTest(level=level, teeth=teeth):
+                spec = copy.deepcopy(self.fixture.purchase_spec)
+                spec["movies"] = {name: str(self.fixture.movies[name].path.resolve())
+                                  for name in spec["movies"]}
+                spec["events"] = [ev for ev in spec["events"] if ev["op"] != "respond"]
+                spec["responses"].update(
+                    GetVorpalBladeLevel=level, getTeethNumber=teeth,
+                    getWeaponUpgradeXp={"$cases": [{"args": [0, level + 1], "return": cost}],
+                                        "$default": 0})
+                with tempfile.TemporaryDirectory() as temp:
+                    path = Path(temp) / "scenario.json"
+                    path.write_text(json.dumps(spec), encoding="utf-8")
+                    oracle = assets.replay(path).trace
+                native = self.native(self.weapon_script(level, teeth, cost))
+                self.assertEqual(self.semantic_trace(native, names), self.semantic_trace(oracle, names))
+                self.assertEqual(self.callbacks(native, "upgradeWeapon"),
+                                 [] if level == 4 or teeth < cost else [{
+                                     "tick": 80, "movie": "hud", "channel": "ExternalInterface",
+                                     "name": "upgradeWeapon", "args": [0, level + 1],
+                                 }])
+                self.assertFalse(native[-1]["paused"])
+
+    def test_journal_oracle_parity(self):
+        menu = self.fixture.player("inGameMenu", GetMapName="Chapter1_W1_P", IsPlayingBinkFile=False)
+        menu.call_named("openMenu", menu.root, [])
+        assets.advance(menu, 40)
+        menu.key("up", 27)
+        assets.advance(menu, 43)
+        native = self.native(["open 1 inGameMenu menu 1 1", "invoke 1 openMenu", "state 1",
+                              "tick 40", "key up 27", "tick 43", "state 1"])
+        names = {"continueGame", "PlaySound"}
+        self.assertEqual(self.semantic_trace(native, names), self.semantic_trace(menu.events, names))
+        self.assertTrue(native[1]["paused"])
+        self.assertFalse(native[-1]["paused"])
+
+    def test_title_oracle_parity(self):
+        for checkpoint in (False, True):
+            with self.subTest(checkpoint=checkpoint):
+                oracle = self.fixture.player("titlePlayerMenu", shouldShowAutoSaveWarning=False,
+                                             shouldShowStartScreen=False, HaveLastCheckpointFile=checkpoint,
+                                             getDifficulty=1, getGamma=.5, getInvertY=False)
+                assets.advance(oracle, 1)
+                oracle.call_named("showRoot", oracle.root, [])
+                commands = [f"checkpoint-fixture {int(checkpoint)}",
+                            "open 1 titlePlayerMenu title 1 1", "tick 1", "invoke 1 showRoot"]
+                for tick in ((30,) if checkpoint else (30, 60, 90, 120)):
+                    assets.advance(oracle, tick)
+                    oracle.key("down", 13)
+                    oracle.key("up", 13)
+                    commands.extend([f"tick {tick}", "key down 13", "key up 13"])
+                end = 38 if checkpoint else 126
+                assets.advance(oracle, end)
+                commands.append(f"tick {end}")
+                if not checkpoint:
+                    card = oracle.get(oracle.get(oracle.root, "page_0"), "card_2")
+                    oracle.call_named("newGame", card, [])
+                    assets.advance(oracle, 163)
+                    commands.extend(["invoke 1 _root.page_0.card_2.newGame", "tick 163"])
+                native = self.native(commands)
+                names = {"PlaySound", "StartNewGame", "startNewGame", "continueGame"}
+                self.assertEqual(self.semantic_trace(native, names), self.semantic_trace(oracle.events, names))
 
     def test_all_authored_edges_and_weapon_cards(self):
         names = ("Dodge", "ShrinkSense", "Vents", "VorpalBlade", "FloatCycle", "PepperGrinder",

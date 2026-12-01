@@ -39,7 +39,7 @@ struct InputRange {
 // grammar). The axis names follow the cooked Engine.PlayerInput bindings:
 // forward/back are aBaseY (MoveForward/Backward), strafe aStrafe, turnkey
 // aBaseX (TurnLeft/Right), lookup aLookUp, up aUp, mousex/y aMouseX/Y; turn is
-// the gamepad look axis aTurn. ui_accept and ui_back hold GFx-mapped buttons.
+// the gamepad look axis aTurn. ui_accept, ui_back and ui_start hold GFx-mapped buttons.
 // On failure sets *why and returns false.
 bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why);
 
@@ -287,6 +287,7 @@ struct ScenarioStats {
     size_t runtime_notes = 0;
     size_t vm_log_lines = 0;
 
+    bool title_new_game = false;
     bool have_pawn = false;
     Vec3 pawn_location{0.f, 0.f, 0.f};
     Vec3 pawn_velocity{0.f, 0.f, 0.f};

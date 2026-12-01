@@ -367,6 +367,7 @@ public:
                              bool* started);
     Object* create_component(Object* actor, Object* cue, bool play, bool use_location,
                              const Vec3* location);
+    Object* pooled_component(Object* actor, Object* cue, const Vec3* location);
     void component_play(Object* component);
     void component_stop(Object* component);
     bool component_is_playing(Object* component);
@@ -427,6 +428,7 @@ private:
         Object* cue = nullptr;
         Object* owner = nullptr;
         Vec3 location{0, 0, 0};
+        bool pooled = false;
         bool use_location = false;
         uint32_t instance = 0;
         bool ambient_checked = false;
