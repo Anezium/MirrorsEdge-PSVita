@@ -497,15 +497,21 @@ TEST(configured_pawn_animation_native_uses_cooked_slot_and_ends_required_data) {
                 native(*native_vm, call, object, nullptr);
                 struct_destroy(fn, parms.data());
             };
-            auto stop = [&](Name name) {
+            auto stop = [&](Name name, float blend_out = 0.f, bool notify = false, bool end = false) {
                 invoke(pawn, "StopConfigAnim", [&](Function* fn, uint8_t* parms) {
                     const Property* config = fn->find_prop(names().make("AnimConfig"));
                     const Property* names_field = prop_struct_type(config)->find_prop(names().make("AnimationNames"));
                     auto* clips = reinterpret_cast<ScriptArray*>(parms + config->offset + names_field->offset);
                     array_resize(*clips, 1, sizeof(Name));
                     std::memcpy(clips->data, &name, sizeof name);
+                    const Property* blend = fn->find_prop(names().make("BlendOutTime"));
+                    std::memcpy(parms + blend->offset, &blend_out, sizeof blend_out);
                     const Property* force = fn->find_prop(names().make("bForceStop"));
                     bool_set(force, parms + force->offset, true);
+                    const Property* force_notify = fn->find_prop(names().make("bForceAnimNotify"));
+                    bool_set(force_notify, parms + force_notify->offset, notify);
+                    const Property* force_end = fn->find_prop(names().make("bForceAnimEnd"));
+                    bool_set(force_end, parms + force_end->offset, end);
                 });
             };
             const Name idle = names().make("AliceL_Idle");
@@ -621,6 +627,34 @@ TEST(configured_pawn_animation_native_uses_cooked_slot_and_ends_required_data) {
                 CHECK(world.get_bool(current, "bPlaying"));
                 CHECK(!world.get_bool(slot, "bIsPlayingCustomAnim"));
                 CHECK_EQ(integer(world, slot, "ActiveChildIndex"), 0);
+            } else if (frame.frame == 32 && slot) {
+                CHECK(play(0, 0, {walk}, 1.f, true, true));
+                Object* current = tree->configured_sequence(slot);
+                CHECK(current);
+                if (!current) return false;
+                const int child = integer(world, slot, "CurrentDynamicAnimIndex");
+                stop(walk, -1.f, true);
+                CHECK(!world.get_bool(current, "bPlaying"));
+                CHECK(!world.get_bool(current, "bCauseActorAnimEnd"));
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), child);
+                CHECK(play(0, 0, {walk}, 1.f, true, true));
+                world.set_float(slot, "CurrentPendingBlendOutTime", -1.f);
+            } else if (frame.frame == 35 && slot) {
+                Object* current = tree->configured_sequence(slot);
+                const float elapsed = world.get_float(current, "CurrentTime");
+                CHECK(elapsed > 0.f);
+                CHECK(integer(world, slot, "ActiveChildIndex") > 0);
+                stop(walk, 0.125f, false, true);
+                CHECK(!world.get_bool(current, "bPlaying"));
+                CHECK_EQ(world.get_float(current, "CurrentTime"), elapsed);
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), 0);
+                CHECK(world.get_bool(slot, "bIsPlayingCustomAnim"));
+                CHECK(play(0, 0, {walk}, 1.f, true, true));
+                world.set_float(slot, "CurrentPendingBlendOutTime", -0.0001f);
+                CHECK(integer(world, slot, "ActiveChildIndex") > 0);
+                stop(walk, -1.f, false, true);
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), 0);
+                CHECK(!world.get_bool(slot, "bIsPlayingCustomAnim"));
             }
             return true;
         };

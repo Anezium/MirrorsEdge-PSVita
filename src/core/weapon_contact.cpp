@@ -629,6 +629,7 @@ bool weapon_melee_notify(World& world, Object* pawn, Object* notify) {
 void weapon_melee_tick(World& world, Object* weapon, float dt) {
     const auto queue = queue_of(world, weapon);
     if (!queue.array) return;
+    const bool npc_weapon = queue.array->num > 0 && weapon->is_a(world.linker().find_class("AliceGame.WeaponForNPC"));
     world.set_bool(weapon, "bNeedMeleeAttackCollisionCheckThisFrame", false);
     const auto msg_offset = queue.type->find_prop(names().make("MeleeAttackMsg"))->offset;
     for (int32_t i = 0; i < queue.array->num; ++i) {
@@ -648,10 +649,10 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
             const float authored_damage = field<float>(queue.type, row, "AttackDamage");
             const auto* npc_targets = queue.type->find_prop(names().make("bNPCWeaponCanAttackOtherNPC"));
             world.set_melee_activation(weapon, {authored_damage,
-                npc_targets && bool_get(npc_targets, row + npc_targets->offset),
+                npc_weapon && npc_targets && bool_get(npc_targets, row + npc_targets->offset),
                 field<int32_t>(queue.type, row, "DamageForNPCs", 0, -1)});
             const auto damage = field<ScriptArray>(weapon->cls, weapon->props, "InstantHitDamage");
-            if (weapon->is_a(world.linker().find_class("AliceGame.WeaponForNPC"))) {
+            if (npc_weapon) {
                 world.set_byte(weapon, "CurrentFireMode", 1);
                 if (authored_damage > 0.f && damage.data && damage.num > 1)
                     static_cast<float*>(damage.data)[1] = authored_damage;
@@ -659,11 +660,17 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
             trace(world, weapon, "tick consumes type 1");
             break;
         }
-        case Message::Deactive:
+        case Message::Deactive: {
             world.set_bool(weapon, "bMeleeAttackCollisionTestActive", false);
+            if (npc_weapon) {
+                auto activation = world.melee_activation(weapon);
+                activation.allow_npc_targets = false;
+                world.set_melee_activation(weapon, activation);
+            }
             clear_primary_tracker(world, weapon);
             trace(world, weapon, "tick consumes type 2");
             break;
+        }
         case Message::KeyPose:
             // The retail base weapon tick has no consumer for this record.
             trace(world, weapon, "tick discards type 3");

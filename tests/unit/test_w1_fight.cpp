@@ -577,16 +577,47 @@ TEST(w1_melee_queue_preserves_one_frame_contact_after_same_tick_close) {
     CHECK(weapon);
     if (!weapon) return;
     World& world = *f->world;
-    CHECK(call(world, weapon, "SendActiveMeleeAttackMessage", {{
-        [](Property* p, uint8_t* at) { std::memset(at, 0, size_t(p->elem_size)); }
-    }}));
-    CHECK(call(world, weapon, "SendDeactiveMeleeAttackMessage", {{arg_float(0.f)}}));
+    auto activate = [&] {
+        CHECK(call(world, weapon, "SendActiveMeleeAttackMessage", {{
+            [](Property* p, uint8_t* at) {
+                Struct* message = prop_struct_type(p);
+                Property* targets = member(message, "bNPCWeaponCanAttackOtherNPC");
+                Property* damage = member(message, "AttackDamage");
+                CHECK(targets && damage);
+                if (!targets || !damage) return;
+                bool_set(targets, at + targets->offset, true);
+                const float value = 8.f;
+                std::memcpy(at + damage->offset, &value, sizeof value);
+            }
+        }}));
+    };
+    activate();
+    weapon_melee_tick(world, weapon);
+    CHECK(get_bool(weapon, "bMeleeAttackCollisionTestActive"));
+    CHECK(world.melee_activation(weapon).allow_npc_targets);
+
+    activate();
+    CHECK(call(world, weapon, "SendDeactiveMeleeAttackMessage", {{arg_float(52.f)}}));
+    CHECK(get_bool(weapon, "bMeleeAttackCollisionTestActive"));
+    CHECK(world.melee_activation(weapon).allow_npc_targets);
     CHECK(call(world, weapon, "SendKeyPoseMeleeAttackCollisionMessage", {{arg_float(0.f)}}));
+    Struct* message = nullptr;
+    const uint8_t* close = link(weapon, "MeleeAttackMessageArray", 1, &message);
     CHECK_EQ(get<ScriptArray>(weapon, "MeleeAttackMessageArray").num, 3);
+    const Property* close_type = member(message, "MeleeAttackMsg");
+    const Property* close_time = member(message, "MsgTime");
+    CHECK(close && close_type && close_time);
+    if (!close || !close_type || !close_time) return;
+    CHECK_EQ(close[close_type->offset], 2);
+    float time = 0.f;
+    std::memcpy(&time, close + close_time->offset, sizeof time);
+    CHECK_EQ(time, 52.f);
 
     weapon_melee_tick(world, weapon);
     CHECK(!get_bool(weapon, "bMeleeAttackCollisionTestActive"));
     CHECK(get_bool(weapon, "bNeedMeleeAttackCollisionCheckThisFrame"));
+    CHECK(!world.melee_activation(weapon).allow_npc_targets);
+    CHECK_EQ(world.melee_activation(weapon).override_damage, 8.f);
     CHECK_EQ(get<ScriptArray>(weapon, "MeleeAttackMessageArray").num, 0);
     weapon_melee_tick(world, weapon);
     CHECK(!get_bool(weapon, "bNeedMeleeAttackCollisionCheckThisFrame"));

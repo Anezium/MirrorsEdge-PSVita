@@ -29,6 +29,9 @@ namespace {
 
 constexpr float kEpsilon = 1e-4f;
 constexpr float kPi = 3.1415926535897932f;
+#ifdef AMR_HOST_NAVIGATION
+constexpr double kConfiguredBlendOutThreshold = -0.0001;
+#endif
 
 // --- property access --------------------------------------------------------
 Property* prop(Object* o, const char* name) {
@@ -1140,7 +1143,28 @@ Object* sequence_for_node(AnimTreeRuntime::Impl* im, Object* node) {
     return seq;
 }
 
+#ifdef AMR_HOST_NAVIGATION
+void request_configured_child(AnimTreeRuntime::Impl* im, Object* slot, int child, float blend) {
+    im->configured_slots.insert(slot);
+    im->blends.at(slot).set_target(child, blend);
+    set_int(slot, "ActiveChildIndex", child);
+}
+
+void configured_child_ended(AnimTreeRuntime::Impl* im, Object* slot, Object* sequence) {
+    const auto& children = im->children.at(slot);
+    const int selected = get_int(slot, "CurrentDynamicAnimIndex");
+    if (selected <= 0 || size_t(selected) >= children.size() || children[size_t(selected)] != sequence)
+        return;
+    const float blend_out = get_float(slot, "CurrentPendingBlendOutTime");
+    if (double(blend_out) > kConfiguredBlendOutThreshold) {
+        set_bool(slot, "bIsPlayingCustomAnim", false);
+        request_configured_child(im, slot, 0, blend_out);
+    }
+}
+#endif
+
 void fire_actor_anim_end(AnimTreeRuntime::Impl* im, Object* sequence, float played, float excess) {
+    if (!get_bool(sequence, "bCauseActorAnimEnd")) return;
     im->world->event_parms(im->owner, "OnAnimEnd", [=](Function* fn, uint8_t* parms) {
         for (Property* p : fn->own_props) {
             if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
@@ -1221,22 +1245,11 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
             if (config_ended && configured->second.playback != playback) continue;
 #endif
             set_bool(node, "bPlaying", false);
-            if (get_bool(node, "bCauseActorAnimEnd")) fire_actor_anim_end(im, node, played, excess);
 #ifdef AMR_HOST_NAVIGATION
-            if (config_ended) {
-                Object* slot = configured->second.slot;
-                AnimBlendState& blend = im->blends.at(slot);
-                if (configured->second.playback == playback && blend.target > 0 &&
-                    im->children.at(slot)[size_t(blend.target)] == node) {
-                    set_bool(slot, "bIsPlayingCustomAnim", false);
-                    const float blend_out = get_float(slot, "CurrentPendingBlendOutTime");
-                    if (blend_out > kEpsilon) {
-                        blend.set_target(0, blend_out);
-                        set_int(slot, "ActiveChildIndex", 0);
-                    }
-                }
-            }
+            // The chosen slot processes the child end before the actor can start another clip.
+            if (config_ended) configured_child_ended(im, configured->second.slot, node);
 #endif
+            fire_actor_anim_end(im, node, played, excess);
         }
     }
     im->notes_done = true;
@@ -1699,11 +1712,6 @@ void configured_end_flags(AnimTreeRuntime::Impl* im, Object* slot, bool notify) 
         if (seq_state(im, it->second[i]))
             set_bool(it->second[i], "bCauseActorAnimEnd", notify && int(i) == selected);
 }
-void request_configured_child(AnimTreeRuntime::Impl* im, Object* slot, int child, float blend) {
-    im->configured_slots.insert(slot);
-    im->blends.at(slot).set_target(child, blend);
-    set_int(slot, "ActiveChildIndex", child);
-}
 }
 
 bool AnimTreeRuntime::play_config_anim(Object* pawn, const Struct& type, const uint8_t* config,
@@ -1794,10 +1802,14 @@ bool AnimTreeRuntime::stop_configured_slot(Object* slot, float blend_out, bool f
         playback->playing = false;
         set_bool(sequence, "bPlaying", false);
         set_bool(sequence, "bCauseActorAnimEnd", force_end);
-        if (force_end) fire_actor_anim_end(impl_, sequence, playback->time, 0.f);
+        if (force_end) {
+            configured_child_ended(impl_, slot, sequence);
+            fire_actor_anim_end(impl_, sequence, playback->time, 0.f);
+        }
     }
     if (!sequence || !get_bool(sequence, "bCauseActorAnimEnd")) set_bool(slot, "bIsPlayingCustomAnim", false);
-    if (double(blend_out) > -0.0001) request_configured_child(impl_, slot, 0, blend_out);
+    if (double(blend_out) > kConfiguredBlendOutThreshold)
+        request_configured_child(impl_, slot, 0, blend_out);
     return true;
 }
 
