@@ -25,8 +25,8 @@
 namespace amr {
 namespace {
 
-std::unordered_map<const Object*, KynapseEntity>& entities() {
-    static std::unordered_map<const Object*, KynapseEntity> table;
+std::unordered_map<Object*, KynapseEntity>& entities() {
+    static std::unordered_map<Object*, KynapseEntity> table;
     return table;
 }
 
@@ -194,6 +194,16 @@ void kynapse_cache_entity(Object* controller, const KynapseEntity& entity) {
 }
 
 void kynapse_clear_entity(Object* controller) { entities().erase(controller); }
+
+void kynapse_remove_objects(const std::unordered_set<Object*>& removed) {
+    auto& table = entities();
+    for (auto it = table.begin(); it != table.end(); ) {
+        if (removed.count(it->first) || removed.count(it->second.pawn)) it = table.erase(it);
+        else ++it;
+    }
+}
+
+void kynapse_reset_entities() { entities().clear(); }
 
 KynapseEntity* kynapse_entity(Object* controller) {
     auto it = entities().find(controller);

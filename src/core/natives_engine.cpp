@@ -10,6 +10,7 @@
 // physics simulation, render/attached components, level streaming, local
 // players) would have done more. Nothing is silently stubbed.
 #include "natives_engine.h"
+#include "particle_life.h"
 
 #include "perf.h"
 
@@ -944,6 +945,8 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (component && component->props) {
         if (Property* p = class_prop(component, "AttachedToSkelComponent"))
             if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
+        if (ParticleLife* life = W(vm, f).particle_life())
+            life->attached(component, W(vm, f).get_object(self, "Owner"));
     }
     log_once(vm, "Engine.SkeletalMeshComponent.AttachComponent",
              "skeletal meshes are decoded and animated (animtree.cpp), but bone attachment is "
@@ -1461,6 +1464,7 @@ void n_DetachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     if (!component) return;
+    if (ParticleLife* life = W(vm, f).particle_life()) life->detached(component);
     if (self) array_remove(self, "Components", component);
     if (component->props) {
         Object* none = nullptr;
@@ -1826,6 +1830,7 @@ void n_ActorAttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Object) std::memcpy(component->props + p->offset, &self, sizeof self);
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
+        if (ParticleLife* life = W(vm, f).particle_life()) life->attached(component, self);
     }
     log_once(vm, "Engine.Actor.AttachComponent",
              "the component scene is not simulated; Owner and bAttached are written");
@@ -3372,6 +3377,8 @@ void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (Property* p = class_prop(component, "AttachedToSkelComponent"))
             if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
     attachments_add(self, component, socket);  // component is non-null here
+    if (ParticleLife* life = W(vm, f).particle_life())
+        life->attached(component, W(vm, f).get_object(self, "Owner"));
     log_once(vm, "Engine.SkeletalMeshComponent.AttachComponentToSocket",
              "skeletal mesh assets and their sockets are not loaded; the component is attached to the "
              "socket name as the bone (AttachedToSkelComponent and the Attachments entry are written)");
@@ -3384,6 +3391,7 @@ void n_SkelDetachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     if (!component) return;
+    if (ParticleLife* life = W(vm, f).particle_life()) life->detached(component);
     attachments_remove(self, component);
     if (component->props) {
         Object* none = nullptr;
@@ -3791,6 +3799,26 @@ NativeFn alice_camera_project_native() { return n_AliceCameraProject; }
 void activate_particle_component(Object* component, Object* particle) {
     particle_set_template(component, particle);
     particle_activate(component, false);
+}
+
+void activate_particle_component(World& world, Object* component, Object* particle) {
+    ParticleLife* life = world.particle_life();
+    if (!life || !life->owns(component)) {
+        activate_particle_component(component, particle);
+        return;
+    }
+    Object* owner = world.get_object(component, "Owner");
+    if (owner && world.get_bool(component, "bAttached")) life->attached(component, owner);
+    life->set_template(component, particle);
+    life->activate(component, false);
+}
+
+void particle_legacy_activate(Object* component, bool just_attached) {
+    particle_activate(component, just_attached);
+}
+void particle_legacy_deactivate(Object* component) { particle_deactivate(component); }
+void particle_legacy_set_template(Object* component, Object* system) {
+    particle_set_template(component, system);
 }
 
 void register_engine_actor_natives(Vm& vm, World& world) {

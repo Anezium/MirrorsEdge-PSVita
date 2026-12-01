@@ -7,7 +7,8 @@
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
 //             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint] [--coalesced FILE]
-//             [--kismet-trace] [--release-packages] [--particle-cook DIR] [--memory] [--profile]
+//             [--kismet-trace] [--release-packages] [--particle-cook DIR] [--particle-life 0|1]
+//             [--particle-trace FILE] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
 //             [--audio-thread 0|1] [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
@@ -288,6 +289,12 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
+        else if (!std::strcmp(argv[i], "--particle-life") && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v != "0" && v != "1") { std::fprintf(stderr, "--particle-life expects 0 or 1\n"); return 2; }
+            opt.particle_life = v == "1";
+        }
+        else if (!std::strcmp(argv[i], "--particle-trace") && i + 1 < argc) opt.particle_trace = argv[++i];
         else if (!std::strcmp(argv[i], "--particle-cook") && i + 1 < argc) {
             opt.particle_cook = true;
             opt.particle_cook_dir = argv[++i];

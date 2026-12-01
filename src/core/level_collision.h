@@ -30,6 +30,7 @@ public:
     bool adopt(const std::string&, std::unique_ptr<CollisionGeometry>);
     bool add(Linker& lk, const std::string& level, std::string* error);
     void drop(const std::string& level);
+    void forget_objects(const std::unordered_set<Object*>& removed);
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*,
                         const Vec3* requested_delta = nullptr) override;
     bool line_trace(const Vec3&, const Vec3&, const Vec3&, SweepHit*, const Object* = nullptr,

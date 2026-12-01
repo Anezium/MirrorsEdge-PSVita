@@ -2217,7 +2217,7 @@ void AudioRuntime::set_listener(const Vec3& position, float yaw, float pitch) {
 }
 
 void AudioRuntime::tick(float dt) {
-    if (!ready_) return;
+    if (!attached_ || !ready_) return;
     frame_ = world_.frame() > 0 ? world_.frame() - 1 : 0;
     make_listener();
     scan_ambients();
@@ -2309,6 +2309,7 @@ void AudioRuntime::set_test_cue(const std::string& name, int frame) {
 }
 
 Object* AudioRuntime::find_cue(const std::string& name) const {
+    if (!attached_) return nullptr;
     const std::string want = lower(name);
     for (Object* o : lk_.objects()) {
         if (!o || !o->cls || !class_has(o, "SoundCue")) continue;
@@ -2600,6 +2601,17 @@ void audio_tick(float dt) {
     audio_poll_kismet();
 }
 
+void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed) {
+    if (g_audio && g_audio->owns_world(world)) {
+        g_audio->remove_level(removed);
+        audio_forget_native_objects(removed);
+    }
+}
+
+void audio_detach_world(const World& world) {
+    if (g_audio && g_audio->detach_world(world)) audio_clear_native_state();
+}
+
 void audio_shutdown_output() {
     if (g_audio) g_audio->shutdown_output();
 }
@@ -2735,6 +2747,18 @@ bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int*
     return true;
 }
 
+
+bool AudioRuntime::detach_world(const World& world) {
+    if (!owns_world(world)) return false;
+    shutdown_output();
+    // The host prints the trace and can export the captured WAV after the run.
+    // These records own their data; only the script-side tables borrow objects.
+    bindings_.clear();
+    components_.clear();
+    cues_.clear();
+    attached_ = false;
+    return true;
+}
 
 void AudioRuntime::remove_level(const std::unordered_set<Object*>& removed) {
     std::vector<uint32_t> stop;

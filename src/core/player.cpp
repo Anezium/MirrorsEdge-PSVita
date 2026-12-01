@@ -14,6 +14,16 @@
 #include "movement.h"
 
 namespace amr {
+
+bool LocalPlayer::forget_unloaded_objects(const std::unordered_set<Object*>& removed) {
+    bool lost = false;
+    for (Object** held : {&object_, &controller_, &input_}) {
+        if (*held && removed.count(*held)) { *held = nullptr; lost = true; }
+    }
+    if (camera_ && removed.count(camera_)) camera_ = nullptr;
+    return lost;
+}
+
 namespace {
 
 // The axes the input device writes on the script PlayerInput object. The order

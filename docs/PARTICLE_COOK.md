@@ -34,8 +34,8 @@ retained and references to omitted exports resolve to null.
 
 The omission list covers particle emitter, LOD, module and distribution
 exports owned by cooked templates. Class defaults and external archetypes
-keep their existing loader paths. There is no particle tick or draw in this
-step.
+keep their existing loader paths. The lifecycle that reads these
+images is described in [PARTICLE_LIFE.md](PARTICLE_LIFE.md). Nothing draws yet.
 
 ## Image version 2
 

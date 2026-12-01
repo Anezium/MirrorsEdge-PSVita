@@ -1,0 +1,1600 @@
+#include "particle_life.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <stdexcept>
+#include <unordered_map>
+
+#include "cache_hash.h"
+#include "detmath.h"
+#include "linker.h"
+#include "natives_engine.h"
+#include "package.h"
+#include "particle_program.h"
+#include "particle_source.h"
+#include "ue_math.h"
+#include "world.h"
+
+namespace amr {
+namespace {
+
+using namespace particles;
+
+constexpr uint64_t kPendingKill = 0x0000000002000000ull;  // this build's RF_PendingKill
+constexpr float kWarmupStep = 0.032f;
+
+Property* prop(const Object* o, const char* name) {
+    return o && o->cls && o->props ? const_cast<Property*>(apt::find_property(o->cls, name)) : nullptr;
+}
+bool get_flag(const Object* o, const char* name) {
+    const Property* p = prop(o, name);
+    return p && p->pk == PropKind::Bool && bool_get(p, o->props + p->offset);
+}
+void set_flag(Object* o, const char* name, bool v) {
+    const Property* p = prop(o, name);
+    if (p && p->pk == PropKind::Bool) bool_set(p, o->props + p->offset, v);
+}
+float get_real(const Object* o, const char* name, float def = 0) {
+    const Property* p = prop(o, name);
+    if (!p || p->pk != PropKind::Float) return def;
+    float v;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+void set_real(Object* o, const char* name, float v) {
+    const Property* p = prop(o, name);
+    if (p && p->pk == PropKind::Float) std::memcpy(o->props + p->offset, &v, 4);
+}
+int32_t get_int(const Object* o, const char* name, int32_t def = 0) {
+    const Property* p = prop(o, name);
+    if (!p || p->pk != PropKind::Int) return def;
+    int32_t v;
+    std::memcpy(&v, o->props + p->offset, 4);
+    return v;
+}
+void set_int(Object* o, const char* name, int32_t v) {
+    const Property* p = prop(o, name);
+    if (p && p->pk == PropKind::Int) std::memcpy(o->props + p->offset, &v, 4);
+}
+uint8_t get_byte(const Object* o, const char* name) {
+    const Property* p = prop(o, name);
+    return p && p->pk == PropKind::Byte ? o->props[p->offset] : 0;
+}
+Object* get_ref(const Object* o, const char* name) {
+    const Property* p = prop(o, name);
+    if (!p || (p->pk != PropKind::Object && p->pk != PropKind::Component)) return nullptr;
+    Object* v;
+    std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+void set_ref(Object* o, const char* name, Object* v) {
+    const Property* p = prop(o, name);
+    if (p && (p->pk == PropKind::Object || p->pk == PropKind::Component))
+        std::memcpy(o->props + p->offset, &v, sizeof v);
+}
+ScriptArray* array_of(Object* o, const char* name, const Property** inner_out = nullptr) {
+    const Property* p = prop(o, name);
+    if (!p || p->pk != PropKind::Array) return nullptr;
+    if (inner_out) *inner_out = prop_inner(p);
+    return reinterpret_cast<ScriptArray*>(o->props + p->offset);
+}
+std::vector<Object*> objects_in(Object* o, const char* name) {
+    std::vector<Object*> out;
+    const Property* inner = nullptr;
+    ScriptArray* a = array_of(o, name, &inner);
+    if (!a || !inner) return out;
+    const int stride = prop_element_stride(inner);
+    for (int i = 0; i < a->num; ++i) {
+        Object* v;
+        std::memcpy(&v, static_cast<uint8_t*>(a->data) + size_t(i) * stride, sizeof v);
+        out.push_back(v);
+    }
+    return out;
+}
+void store_objects(Object* o, const char* name, const std::vector<Object*>& items) {
+    const Property* inner = nullptr;
+    ScriptArray* a = array_of(o, name, &inner);
+    if (!a || !inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component)) return;
+    const int stride = prop_element_stride(inner);
+    array_resize(*a, int32_t(items.size()), stride);
+    for (size_t i = 0; i < items.size(); ++i)
+        std::memcpy(static_cast<uint8_t*>(a->data) + i * stride, &items[i], sizeof(Object*));
+}
+
+bool is_template_object(const Object* o) {
+    for (; o; o = o->outer) {
+        if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) return true;
+        if (o->cls && o->cls->cdo == o) return true;
+    }
+    return false;
+}
+
+bool pending_kill(const Object* o) { return !o || !o->props || (o->flags & kPendingKill); }
+
+uint32_t mix(uint32_t a, uint32_t b) {
+    uint32_t h = a ^ (b + 0x9e3779b9u + (a << 6) + (a >> 2));
+    h ^= h >> 16; h *= 0x85ebca6bu; h ^= h >> 13; h *= 0xc2b2ae35u; h ^= h >> 16;
+    return h;
+}
+
+Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Vec3 mul(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+Vec3 mul(Vec3 a, Vec3 b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
+float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 safe_normal(Vec3 a) {
+    const float s = dot(a, a);
+    if (s < 1e-8f) return {};
+    return mul(a, 1.f / detmath::sqrt(s));
+}
+
+// Component LocalToWorld from the owner and the component's relative
+// transform. AMR keeps no attachment transforms for sockets yet.
+struct Pose {
+    Vec3 origin{};
+    Vec3 axes[3]{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+    Vec3 scale{1, 1, 1};
+    Vec3 normal(Vec3 v) const {  // TransformNormal: rotation and scale
+        v = mul(v, scale);
+        return add(add(mul(axes[0], v.x), mul(axes[1], v.y)), mul(axes[2], v.z));
+    }
+    Vec3 inverse_normal(Vec3 v) const {
+        Vec3 l{dot(v, axes[0]), dot(v, axes[1]), dot(v, axes[2])};
+        return {scale.x != 0 ? l.x / scale.x : 0, scale.y != 0 ? l.y / scale.y : 0,
+                scale.z != 0 ? l.z / scale.z : 0};
+    }
+    Vec3 point(Vec3 v) const { return add(origin, normal(v)); }
+    Vec3 inverse_point(Vec3 v) const { return inverse_normal(sub(v, origin)); }
+};
+
+void rotation_axes(Pose& p, Rot3 r) {
+    float x[3], y[3], z[3];
+    rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+    p.axes[0] = {x[0], x[1], x[2]};
+    p.axes[1] = {y[0], y[1], y[2]};
+    p.axes[2] = {z[0], z[1], z[2]};
+}
+
+} // namespace
+
+struct ParticleLife::Instance {
+    int lod = 0;
+    float seconds = 0, time = 0, duration = 0, delay = 0, fraction = 0;
+    int32_t loops = 0;
+    bool halt = false, kill_on_deactivate = false, kill_on_completed = false, fov_marker = false;
+    std::vector<float> durations;
+    std::vector<std::vector<uint8_t>> fired;
+    struct Particle {
+        float relative = 0, inv_life = 0;
+        Vec3 location{}, velocity{}, base_velocity{}, acceleration{};
+    };
+    std::vector<Particle> live;
+    Vec3 location{}, old_location{};
+    Random rng;
+    std::vector<Random> module_streams;
+    std::vector<uint32_t> sibling_cursor;
+    Vec3 blade[2]{};
+    bool blade_head = false;
+};
+
+struct ParticleLife::Record {
+    uint32_t serial = 0;
+    Object* component = nullptr;
+    Object* owner = nullptr;  // the actor whose component tick runs this record
+    Object* system = nullptr;
+    std::shared_ptr<const Program> program;
+    std::vector<std::unique_ptr<Instance>> instances;  // empty: EmitterInstances.Num()==0
+    uint32_t generation = 0, finished = 0, dispatches = 0;
+    uint32_t identity = 0;  // FNV-1a of the component path: stable across runs and load order
+    float emitter_delay = 0, lod_check = 0, clock = 0;
+    int lod = 0;
+    bool has_been_activated = false, attached = false, unclassified_noted = false;
+    Random rng;
+    Pose pose;
+    std::vector<float> warmup_steps;
+    std::vector<size_t> kill_calls;
+};
+
+struct ParticleLife::Programs {
+    std::unordered_map<const Object*, std::shared_ptr<const Program>> by_system;
+    std::unordered_map<const Object*, uint32_t> records;  // component -> serial
+};
+
+struct ParticleLife::OwnerIndex {
+    std::unordered_map<const Object*, std::vector<uint32_t>> by_owner;
+};
+
+ParticleLife::ParticleLife(World& world, Vm& vm, ParticleLifeConfig config)
+    : world_(world), vm_(vm), config_(config), programs_(std::make_unique<Programs>()),
+      owner_index_(std::make_unique<OwnerIndex>()) {}
+
+ParticleLife::~ParticleLife() = default;
+
+bool ParticleLife::owns(const Object* component) const {
+    if (!component || !component->props || is_template_object(component)) return false;
+    if (!component_class_) component_class_ = world_.linker().find_class("Engine.ParticleSystemComponent");
+    return component_class_ && component->is_a(component_class_);
+}
+
+// The tape RNG stream of one emitter slot (0xffff: the component draw) for
+// one activation generation.
+uint32_t ParticleLife::stream_seed(const Record& r, uint32_t slot) const {
+    return mix(mix(mix(config_.seed, r.identity), r.generation), slot);
+}
+
+ParticleLife::Record* ParticleLife::record(Object* component, bool create) {
+    if (!owns(component)) return nullptr;
+    auto it = programs_->records.find(component);
+    if (it != programs_->records.end() && records_[it->second]) return records_[it->second].get();
+    if (!create) return nullptr;
+    auto r = std::make_unique<Record>();
+    r->serial = uint32_t(records_.size());
+    r->component = component;
+    // Seeds come from the component's path, never its address or the order
+    // in which levels attached their components.
+    uint32_t h = 2166136261u;
+    for (char ch : component->path()) h = (h ^ uint8_t(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch)) * 16777619u;
+    r->identity = h;
+    r->lod = std::max(0, get_int(component, "LODLevel"));
+    programs_->records[component] = r->serial;
+    records_.push_back(std::move(r));
+    owner_index_dirty_ = true;
+    return records_.back().get();
+}
+
+const ParticleLife::Record* ParticleLife::find(const Object* component) const {
+    auto it = programs_->records.find(component);
+    return it != programs_->records.end() ? records_[it->second].get() : nullptr;
+}
+
+void ParticleLife::event(const Record* r, const char* what, const std::string& detail) {
+    ++events_;
+    if (!trace_) return;
+    const std::string component = r && r->component ? r->component->path() : std::string("-");
+    const std::string system = r && r->system ? r->system->path() : std::string("-");
+    std::fprintf(trace_, "particle f%d %s psc=%s#%u tmpl=%s gen=%u%s%s\n", world_.frame(), what,
+                 component.c_str(), r ? r->serial : 0u, system.c_str(), r ? r->generation : 0u,
+                 detail.empty() ? "" : " ", detail.c_str());
+}
+
+void ParticleLife::set_program(const Object* system, Program program) {
+    programs_->by_system[system] = std::make_shared<const Program>(std::move(program));
+}
+
+std::shared_ptr<const Program> ParticleLife::program(Object* system) {
+    if (!system) return nullptr;
+    auto it = programs_->by_system.find(system);
+    if (it != programs_->by_system.end()) return it->second;
+    std::shared_ptr<const Program> result;
+    // Cooked image of the package that exports the template. No index is
+    // cached across calls: a streamed package's image is freed on unload and
+    // a later image can reuse its address, so a pointer-keyed cache would go
+    // stale and miss (W1 warm unloads and reloads levels). The program itself
+    // is cached per template object and dropped in remove().
+    if (const apt::Image* image = system->package && system->export_index >= 0
+            ? world_.linker().particle_image(system->package) : nullptr) {
+        const uint32_t export_number = uint32_t(system->export_index + 1);
+        for (uint32_t id = 1; id <= image->count(apt::Templates); ++id)
+            if (image->record(apt::Templates, id).u32() == export_number) {
+                result = std::make_shared<const Program>(decode(*image, id));
+                break;
+            }
+    }
+    if (!result) result = std::make_shared<const Program>(decode(system));
+    programs_->by_system[system] = result;
+    return result;
+}
+
+// --- component operations -------------------------------------------------
+
+void ParticleLife::reset_particles(Record& r, bool empty_instances) {
+    set_flag(r.component, "bIsActive", false);
+    if (empty_instances) r.instances.clear();
+}
+
+void ParticleLife::setup_duration(Record& r, Instance& e, size_t slot) {
+    const Slot& s = r.program->slots[slot];
+    e.durations.assign(s.lods.size(), 0.f);
+    // SetupEmitterDuration overwrites CurrentDelay for every LOD, so the
+    // emitter keeps the last LOD's delay whatever LOD is active; Tick uses it
+    // and SetCurrentLODIndex does not recompute it. Delay and duration range
+    // draws happen once per LOD on each call.
+    for (size_t i = 0; i < s.lods.size(); ++i) {
+        const Lod& lod = s.lods[i];
+        e.delay = lod.delay + r.emitter_delay;
+        if (lod.delay_range)
+            e.delay = lod.delay_low + (lod.delay - lod.delay_low) * e.rng.draw() + r.emitter_delay;
+        if (lod.duration_range) {
+            const float d = lod.duration_low + (lod.duration - lod.duration_low) * e.rng.draw();
+            e.durations[i] = d + e.delay;
+        } else {
+            e.durations[i] = lod.duration + e.delay;
+        }
+        if (e.loops == 1 && lod.delay_first && (lod.loops == 0 || lod.loops > 1))
+            e.durations[i] -= e.delay;
+    }
+    e.duration = e.durations.empty() ? 0.f : e.durations[size_t(e.lod) < e.durations.size() ? e.lod : 0];
+}
+
+void ParticleLife::init_instance(Record& r, Instance& e, size_t slot) {
+    const Slot& s = r.program->slots[slot];
+    const Lod& lod = s.lods[size_t(e.lod)];
+    e.fraction = 0;
+    e.seconds = 0;
+    e.location = e.old_location = r.pose.origin;
+    e.loops = 0;
+    e.kill_on_deactivate = lod.kill_on_deactivate;
+    e.kill_on_completed = lod.kill_on_completed;
+    e.fired.resize(s.lods.size());
+    for (size_t i = 0; i < s.lods.size(); ++i) e.fired[i].assign(s.lods[i].bursts.size(), 0);
+    // Seeded module streams (PrepPerInstanceBlock).
+    e.module_streams.assign(lod.modules.size(), Random{});
+    e.sibling_cursor.assign(lod.modules.size(), 0);
+    const Parameters params{r.component};
+    for (size_t i = 0; i < lod.modules.size(); ++i) {
+        const Module& m = lod.modules[i];
+        if (!m.seeded) continue;
+        float value = 0;
+        if (m.seed_from_instance && params.scalar(m.seed_parameter, &value)) {
+            const int32_t n = int32_t(value);
+            if (!m.seed_is_index) { e.module_streams[i].seed = uint32_t(n); continue; }
+            if (n >= 0 && size_t(n) < m.seeds.size()) { e.module_streams[i].seed = uint32_t(m.seeds[n]); continue; }
+        }
+        size_t index = 0;
+        if (m.random_seed && !m.seeds.empty())
+            index = std::min(m.seeds.size() - 1, size_t(e.rng.draw() * float(m.seeds.size())));
+        e.module_streams[i].seed = m.seeds.empty() ? 0u : uint32_t(m.seeds[index]);
+    }
+}
+
+void ParticleLife::create_instance(Record& r, size_t slot) {
+    auto e = std::make_unique<Instance>();
+    e->rng.seed = stream_seed(r, uint32_t(slot));
+    e->lod = 0;
+    setup_duration(r, *e, slot);
+    init_instance(r, *e, slot);
+    r.instances[slot] = std::move(e);
+}
+
+void ParticleLife::init_particles(Record& r) {
+    if (!r.program) return;
+    r.clock = 0;  // the TIME_BOUND clock follows SecondsSinceCreation, reset by Init
+    set_real(r.component, "WarmupTime", r.program->warmup);
+    const size_t slots = r.program->slots.size();
+    if (r.instances.empty()) {
+        Object* owner = r.owner;
+        const bool show = !get_flag(r.component, "HiddenGame") &&
+            (!owner || !get_flag(owner, "bHidden") || get_flag(r.component, "bIgnoreOwnerHidden") ||
+             get_flag(r.component, "bCastHiddenShadow"));
+        if (!show) return;
+        r.instances.resize(slots);
+        for (size_t i = 0; i < slots; ++i)
+            if (r.program->slots[i].present && !r.program->slots[i].lods.empty()) create_instance(r, i);
+        set_flag(r.component, "bWasCompleted", false);
+        return;
+    }
+    for (auto& e : r.instances) if (e) e->halt = false;
+    if (r.instances.size() < slots) r.instances.resize(slots);
+    int preferred = r.lod;
+    for (size_t i = 0; i < r.instances.size(); ++i) {
+        const bool present = i < slots && r.program->slots[i].present && !r.program->slots[i].lods.empty();
+        if (r.instances[i]) {
+            if (!present) { r.instances[i].reset(); continue; }
+            Instance& e = *r.instances[i];
+            e.rng.seed = stream_seed(r, uint32_t(i));
+            e.lod = std::min<int>(e.lod, int(r.program->slots[i].lods.size()) - 1);
+            setup_duration(r, e, i);
+            init_instance(r, e, i);
+            preferred = std::min(preferred, int(r.program->slots[i].lods.size()) - 1);
+        } else if (present) {
+            create_instance(r, i);
+            preferred = std::min(preferred, int(r.program->slots[i].lods.size()) - 1);
+        }
+    }
+    if (preferred != r.lod) {
+        r.lod = std::max(preferred, 0);
+        set_int(r.component, "LODLevel", r.lod);
+    }
+    // InitParticles assigns CurrentLODLevelIndex only. EmitterDuration keeps
+    // the value SetupEmitterDuration chose for the previous index.
+    for (size_t i = 0; i < r.instances.size(); ++i)
+        if (r.instances[i]) r.instances[i]->lod = r.lod;
+}
+
+void ParticleLife::initialize_system(Record& r) {
+    if (r.program) {
+        r.emitter_delay = r.program->delay;
+        if (r.program->delay_range)
+            r.emitter_delay = r.program->delay_low + (r.program->delay - r.program->delay_low) * r.rng.draw();
+    }
+    init_particles(r);
+    if (r.attached) {
+        set_real(r.component, "AccumTickTime", 0);
+        if (!get_flag(r.component, "bIsActive") && get_flag(r.component, "bAutoActivate") &&
+            !get_flag(r.component, "bWasDeactivated"))
+            set_active(r.component, true);
+    }
+}
+
+void ParticleLife::activate(Object* component, bool just_attached) {
+    Record* rp = record(component);
+    if (!rp) return;
+    Record& r = *rp;
+    Object* c = r.component;
+    const bool direct = (get_flag(c, "bOverrideLODMethod") ? get_byte(c, "LODMethod")
+                         : (r.program ? r.program->lod_method : 0)) == 1;  // PARTICLESYSTEMLODMETHOD_DirectSet
+    // Automatic LOD reads the view distance. Until that is reverse engineered
+    // the tape uses a provisional fixed LOD 0 on both hosts.
+    if (direct) {
+        if (config_.lod_bias > 0) set_lod(c, 0);
+    } else if (r.lod != 0) {
+        set_lod(c, 0);
+    }
+    if (just_attached) set_flag(c, "bJustAttached", true);
+    set_flag(c, "bSuppressSpawning", false);
+    set_flag(c, "bWasCompleted", false);
+    set_flag(c, "bWasDeactivated", false);
+    set_flag(c, "bIsActive", true);
+    ++r.generation;
+    r.rng.seed = stream_seed(r, 0xffffu);
+    event(&r, "activate", just_attached ? "just_attached" : "");
+    if (r.program && r.program->completion == apt::Completion::Unclassified && !r.unclassified_noted) {
+        r.unclassified_noted = true;
+        const std::string text = "particle template " + r.program->path +
+            " is UNCLASSIFIED (" + r.program->diagnostic + "); completion runs the lifetime "
+            "interpreter with the unresolved field as zero";
+        event(&r, "unclassified", r.program->diagnostic);
+        world_.note_once(text);
+        if (config_.strict) throw std::runtime_error(text);
+    }
+    if (r.instances.empty() || !get_flag(c, "bAutoActivate") || r.has_been_activated)
+        initialize_system(r);
+    r.has_been_activated = true;
+    if (!direct && r.lod != 0) set_lod(c, 0);
+    const float warmup = get_real(c, "WarmupTime");
+    r.warmup_steps.clear();
+    if (warmup != 0.f) {
+        const bool skip = get_flag(c, "bSkipUpdateDynamicDataDuringTick");
+        set_flag(c, "bSkipUpdateDynamicDataDuringTick", true);
+        set_flag(c, "bWarmingUp", true);
+        for (auto& e : r.instances)
+            if (e) for (auto& fired : e->fired) std::fill(fired.begin(), fired.end(), 0);
+        float step = kWarmupStep;
+        const float rate = r.program ? r.program->warmup_rate : 0.f;
+        if (rate > 0) step = rate <= warmup ? rate : warmup;
+        for (float elapsed = 0.f; elapsed < warmup; elapsed += step) {
+            r.warmup_steps.push_back(step);
+            tick_component(r, step);
+        }
+        set_flag(c, "bWarmingUp", false);
+        set_real(c, "WarmupTime", 0.f);
+        set_flag(c, "bSkipUpdateDynamicDataDuringTick", skip);
+    }
+    set_real(c, "AccumTickTime", 0.f);
+}
+
+void ParticleLife::deactivate(Object* component) {
+    Record* rp = record(component);
+    if (!rp) return;
+    set_flag(component, "bSuppressSpawning", true);
+    set_flag(component, "bWasDeactivated", true);
+    for (auto& e : rp->instances)
+        if (e && e->kill_on_deactivate) e.reset();
+    event(rp, "deactivate");
+}
+
+void ParticleLife::set_active(Object* component, bool active) {
+    if (!record(component)) return;
+    const bool on = get_flag(component, "bIsActive");
+    const bool deactivated = get_flag(component, "bWasDeactivated");
+    const bool done = get_flag(component, "bWasCompleted");
+    if (active) {
+        if (!on || deactivated || done) activate(component, false);
+    } else if (on && !deactivated && !done) {
+        deactivate(component);
+    }
+}
+
+void ParticleLife::set_template(Object* component, Object* system) {
+    Record* rp = record(component);
+    if (!rp) return;
+    Record& r = *rp;
+    set_flag(component, "bWasCompleted", false);
+    const bool was_active = get_flag(component, "bIsActive") && !get_flag(component, "bWasDeactivated");
+    const bool changed = system != r.system;
+    reset_particles(r, changed);
+    r.system = system;
+    r.program = program(system);
+    set_ref(component, "Template", system);
+    set_real(component, "WarmupTime", r.program ? r.program->warmup : 0.f);
+    event(&r, "set_template", changed ? "changed" : "same");
+    if (!system) return;
+    if (get_flag(component, "bAutoActivate") || was_active) activate(component, false);
+    else initialize_system(r);
+}
+
+void ParticleLife::kill_forced(Object* component) {
+    Record* rp = record(component);
+    if (!rp) return;
+    for (size_t i = 0; i < rp->instances.size(); ++i) {
+        if (!rp->instances[i]) continue;
+        rp->kill_calls.push_back(i);
+        rp->instances[i]->live.clear();
+    }
+    event(rp, "kill_forced");
+}
+
+void ParticleLife::set_instance_lod(Record& r, Instance& e, size_t slot, int lod) {
+    const Slot& s = r.program->slots[slot];
+    e.lod = size_t(lod) < s.lods.size() ? lod : 0;
+    e.duration = e.durations.empty() ? 0.f : e.durations[size_t(e.lod)];
+    const Lod& level = s.lods[size_t(e.lod)];
+    e.kill_on_completed = level.kill_on_completed;
+    e.kill_on_deactivate = level.kill_on_deactivate;
+    if (e.fired.size() < s.lods.size()) e.fired.resize(s.lods.size());
+    auto& fired = e.fired[size_t(e.lod)];
+    if (fired.size() < level.bursts.size()) fired.resize(level.bursts.size(), 0);
+    for (size_t b = 0; b < level.bursts.size(); ++b)
+        if (level.delay + level.bursts[b].time < e.time) fired[b] = 1;
+    if (!level.enabled) e.live.clear();
+}
+
+void ParticleLife::set_lod(Object* component, int32_t lod) {
+    Record* rp = record(component);
+    if (!rp || !rp->system || !rp->program) return;
+    Record& r = *rp;
+    int count = int(r.program->lod_count());
+    if (count == 0) count = int(r.program->distances.size());
+    const int selected = clamp_lod(lod, config_.lod_bias, std::max(count, 1));
+    if (selected == r.lod) return;
+    r.lod = selected;
+    set_int(component, "LODLevel", selected);
+    for (size_t i = 0; i < r.instances.size(); ++i)
+        if (r.instances[i]) set_instance_lod(r, *r.instances[i], i, selected);
+    event(&r, "set_lod", std::to_string(selected));
+}
+
+void ParticleLife::set_parameter(Object* component, Name name, uint8_t type, const void* value) {
+    if (name.none() || !component || !component->props) return;
+    const Property* ap = prop(component, "InstanceParameters");
+    if (!ap || ap->pk != PropKind::Array) return;
+    auto* arr = reinterpret_cast<ScriptArray*>(component->props + ap->offset);
+    const Property* inner = prop_inner(ap);
+    const Struct* s = inner ? prop_struct_type(inner) : nullptr;
+    if (!s) return;
+    const Property* np = apt::find_property(s, "Name");
+    const Property* tp = apt::find_property(s, "ParamType");
+    const Property* fp = apt::find_property(s, "Scalar");
+    const Property* vp = apt::find_property(s, "Vector");
+    const Property* cp = apt::find_property(s, "Color");
+    const Property* op = apt::find_property(s, "Actor");
+    if (!np || !tp) return;
+    const int32_t es = prop_element_stride(inner);
+    uint8_t* entry = nullptr;
+    for (int32_t i = 0; i < arr->num && !entry; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        Name en;
+        std::memcpy(&en, e + np->offset, sizeof en);
+        if (en == name && e[tp->offset] == type) entry = e;
+    }
+    if (!entry) {
+        array_resize(*arr, arr->num + 1, es);
+        entry = static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * size_t(es);
+        std::memset(entry, 0, size_t(es));
+        std::memcpy(entry + np->offset, &name, sizeof name);
+        entry[tp->offset] = type;
+    }
+    if (type == 1 && fp) std::memcpy(entry + fp->offset, value, 4);
+    if (type == 2 && vp) std::memcpy(entry + vp->offset, value, 12);
+    if (type == 3 && cp) std::memcpy(entry + cp->offset, value, 4);
+    if (type == 4 && op) std::memcpy(entry + op->offset, value, sizeof(Object*));
+}
+
+void ParticleLife::set_fov(Object* component, float fov) {
+    Record* rp = record(component);
+    if (!rp) return;
+    set_real(component, "FOV", fov);
+    if (fov == 0.f) return;  // both signed zeros skip the walk
+    for (size_t i = 0; i < rp->instances.size(); ++i) {
+        Instance* e = rp->instances[i].get();
+        if (!e) continue;
+        const Lod& lod = rp->program->slots[i].lods[size_t(e->lod)];
+        if (lod.mesh) e->fov_marker = true;
+    }
+}
+
+void ParticleLife::emitter_set_template(Object* emitter, Object* system, bool destroy_on_finish) {
+    if (!emitter || !emitter->props) return;
+    if (Object* psc = get_ref(emitter, "ParticleSystemComponent")) set_template(psc, system);
+    set_flag(emitter, "bDestroyOnSystemFinish", destroy_on_finish);
+}
+
+void ParticleLife::set_particles_lighting(Object* breakable, Object* emitter) {
+    if (!breakable || !emitter) return;
+    Object* psc = get_ref(emitter, "ParticleSystemComponent");
+    if (!psc) return;
+    set_flag(psc, "bAcceptsLights", get_flag(breakable, "bParticlesAcceptLights"));
+    set_flag(psc, "bAcceptsDynamicLights", get_flag(breakable, "bParticlesAcceptDynamicLights"));
+    const Property* bc = prop(breakable, "ParticleLightingChannels");
+    const Property* ec = prop(psc, "LightingChannels");
+    if (!bc || bc->pk != PropKind::Struct) return;
+    if (const Struct* s = prop_struct_type(bc))
+        if (const Property* init = apt::find_property(s, "bInitialized"))
+            if (init->pk == PropKind::Bool) bool_set(init, breakable->props + bc->offset + init->offset, true);
+    if (ec && ec->pk == PropKind::Struct && ec->elem_size == bc->elem_size)
+        std::memcpy(psc->props + ec->offset, breakable->props + bc->offset, size_t(bc->elem_size));
+}
+
+// --- pool ----------------------------------------------------------------
+
+void ParticleLife::dispatch_finished(Object* component) {
+    const char* names_tried[] = {"__OnSystemFinished__Delegate", "OnSystemFinished"};
+    for (const char* n : names_tried) {
+        const Property* p = prop(component, n);
+        if (!p || p->pk != PropKind::Delegate) continue;
+        ScriptDelegate d;
+        std::memcpy(&d, component->props + p->offset, sizeof d);
+        if (d.function.none()) return;
+        Object* target = d.object ? d.object : component;
+        if (!target->props) return;
+        if (!world_.call_with_object(target, d.function, component, "OnSystemFinished"))
+            world_.note_once("particle OnSystemFinished target " + names().str(d.function) + " not found");
+        return;
+    }
+}
+
+Object* ParticleLife::checkout(Object* pool, Object* system) {
+    if (!pool || !pool->props) return nullptr;
+    if (std::find(pools_.begin(), pools_.end(), pool) == pools_.end()) pools_.push_back(pool);
+    auto valid = [](Object* c) { return c && !pending_kill(c); };
+    std::vector<Object*> free_list = objects_in(pool, "PoolComponents");
+    Object* result = nullptr;
+    while (!free_list.empty() && !result) {
+        Object* c = free_list.back();
+        free_list.pop_back();
+        if (valid(c)) result = c;
+    }
+    store_objects(pool, "PoolComponents", free_list);
+    if (!result) {
+        std::vector<Object*> active = objects_in(pool, "ActiveComponents");
+        active.erase(std::remove_if(active.begin(), active.end(), [&](Object* c) { return !valid(c); }),
+                     active.end());
+        store_objects(pool, "ActiveComponents", active);
+        const int32_t cap = get_int(pool, "MaxActiveEffects");
+        if (cap > 0 && int32_t(active.size()) >= cap) {
+            Object* oldest = active.front();
+            Record* r = record(oldest);
+            event(r, "pool_recycle", "active=" + std::to_string(active.size()));
+            deactivate(oldest);
+            const Property* dp = prop(oldest, "__OnSystemFinished__Delegate");
+            if (dp && dp->pk == PropKind::Delegate) {
+                ScriptDelegate d;
+                std::memcpy(&d, oldest->props + dp->offset, sizeof d);
+                if (!d.function.none() && d.object && d.object != pool) dispatch_finished(oldest);
+                ScriptDelegate none;
+                std::memcpy(oldest->props + dp->offset, &none, sizeof none);
+            }
+            active = objects_in(pool, "ActiveComponents");
+            active.erase(std::remove(active.begin(), active.end(), oldest), active.end());
+            store_objects(pool, "ActiveComponents", active);
+            result = oldest;
+        } else {
+            Object* model = get_ref(pool, "PSCTemplate");
+            if (!model || !model->cls) return nullptr;
+            // ParticleSystemComponent_N with the class name's existing index:
+            // no new name enters the table.
+            result = vm_.new_object(model->cls, pool, Name{model->cls->name.index, int32_t(++pool_created_)});
+            for (Property* p : model->cls->all_props)
+                prop_copy(p, result->props + p->offset, model->props + p->offset);
+            result->archetype = model;
+            event(record(result), "pool_construct");
+        }
+    }
+    Record* r = record(result);
+    // The live Template property decides, as in retail; a script can assign
+    // it without SetTemplate.
+    Object* live = get_ref(result, "Template");
+    if (r && live != r->system) {
+        r->system = live;
+        r->program = program(live);
+    }
+    if (r && live == system && system) {
+        // Same template: reset, force-kill, then reactivate as just attached.
+        reset_particles(*r, false);
+        kill_forced(result);
+        set_flag(result, "bJustAttached", true);
+        activate(result, false);
+    } else if (r) {
+        deactivate(result);
+        set_template(result, nullptr);
+        detach_record(*r);
+        // ResetToDefaults: non-native, non-transient-duplicate, non-component
+        // ActorComponent properties come back from the archetype.
+        if (!actor_component_class_) actor_component_class_ = world_.linker().find_class("Engine.ActorComponent");
+        Class* actor_component = actor_component_class_;
+        if (Object* model = result->archetype; model && model->cls == result->cls && actor_component)
+            for (Property* p : result->cls->all_props) {
+                if (p->prop_flags & (CPF_Native | CPF_Component | 0x0000000000200000ull)) continue;
+                const Object* declared = p->outer;
+                if (!declared || declared->kind != ObjKind::Class) continue;
+                if (!class_is_a(static_cast<const Class*>(declared), actor_component)) continue;
+                prop_copy(p, result->props + p->offset, model->props + p->offset);
+            }
+        set_template(result, system);
+    }
+    std::vector<Object*> active = objects_in(pool, "ActiveComponents");
+    active.push_back(result);
+    store_objects(pool, "ActiveComponents", active);
+    event(r, "pool_checkout", "active=" + std::to_string(active.size()));
+    return result;
+}
+
+void ParticleLife::give_back(Object* pool, Object* component) {
+    if (!pool || !component || pending_kill(component)) return;
+    Record* r = record(component);
+    if (r) detach_record(*r);
+    set_ref(component, "Owner", nullptr);
+    set_flag(component, "bAttached", false);
+    if (const Property* dp = prop(component, "__OnSystemFinished__Delegate"); dp && dp->pk == PropKind::Delegate) {
+        ScriptDelegate none;
+        std::memcpy(component->props + dp->offset, &none, sizeof none);
+    }
+    if (Object* env = get_ref(component, "LightEnvironment")) {
+        (void)env;  // no light environment reference counting exists yet
+        set_ref(component, "LightEnvironment", nullptr);
+    }
+    std::vector<Object*> free_list = objects_in(pool, "PoolComponents");
+    free_list.push_back(component);
+    store_objects(pool, "PoolComponents", free_list);
+    event(r, "pool_return", "free=" + std::to_string(free_list.size()));
+}
+
+// --- attachment ------------------------------------------------------------
+
+void ParticleLife::detach_record(Record& r) {
+    if (!r.attached) return;
+    if (get_flag(r.component, "bResetOnDetach")) reset_particles(r, false);
+    r.attached = false;
+    r.owner = nullptr;
+    owner_index_dirty_ = true;
+}
+
+void ParticleLife::attached(Object* component, Object* owner) {
+    Record* rp = record(component);
+    if (!rp) return;
+    Record& r = *rp;
+    if (r.owner != owner) owner_index_dirty_ = true;
+    r.owner = owner;
+    r.attached = owner != nullptr;
+    if (!r.system) {
+        if (Object* t = get_ref(component, "Template")) {
+            r.system = t;
+            r.program = program(t);
+        }
+    }
+    const bool auto_activate = get_flag(component, "bAutoActivate");
+    if (r.system && auto_activate && (r.instances.empty() || get_flag(component, "bResetOnDetach")))
+        initialize_system(r);
+    if (r.system && !get_flag(component, "bIsActive") && auto_activate && !r.instances.empty() &&
+        !get_flag(component, "bWasDeactivated"))
+        set_active(component, true);
+    set_flag(component, "bJustAttached", true);
+}
+
+void ParticleLife::detached(Object* component) {
+    if (Record* r = record(component, false)) detach_record(*r);
+}
+
+void ParticleLife::begin_actor(Object* actor) {
+    if (!actor || !actor->cls || !actor->props || is_template_object(actor)) return;
+    // The Components array and the component-valued properties: a cooked
+    // level actor keeps its own instanced subobjects in the latter, while
+    // AMR leaves class-default entries in the former.
+    std::vector<Object*> found = objects_in(actor, "Components");
+    for (Property* p : actor->cls->all_props) {
+        if (p->pk != PropKind::Component || p->array_dim != 1) continue;
+        Object* c;
+        std::memcpy(&c, actor->props + p->offset, sizeof c);
+        found.push_back(c);
+    }
+    std::vector<Object*> seen;
+    for (Object* c : found) {
+        if (!c || std::find(seen.begin(), seen.end(), c) != seen.end()) continue;
+        seen.push_back(c);
+        if (owns(c)) attached(c, actor);
+    }
+}
+
+void ParticleLife::actor_destroyed(Object* actor) {
+    for (auto& r : records_)
+        if (r && r->owner == actor) detach_record(*r);
+}
+
+void ParticleLife::remove(const std::unordered_set<Object*>& removed) {
+    for (auto& r : records_) {
+        if (!r) continue;
+        if (removed.count(r->component)) {
+            programs_->records.erase(r->component);
+            r.reset();
+            owner_index_dirty_ = true;
+            continue;
+        }
+        if (r->owner && removed.count(r->owner)) detach_record(*r);
+        if (r->system && removed.count(r->system)) {
+            r->instances.clear();
+            r->system = nullptr;
+            r->program.reset();
+        }
+    }
+    for (auto it = programs_->by_system.begin(); it != programs_->by_system.end();)
+        it = removed.count(const_cast<Object*>(it->first)) ? programs_->by_system.erase(it) : std::next(it);
+    pools_.erase(std::remove_if(pools_.begin(), pools_.end(), [&](Object* p) { return removed.count(p) > 0; }),
+                 pools_.end());
+}
+
+// --- tick ------------------------------------------------------------------
+
+void ParticleLife::ensure_owner_index() {
+    if (!owner_index_dirty_) return;
+    owner_index_->by_owner.clear();
+    for (auto& r : records_)
+        if (r && r->owner) owner_index_->by_owner[r->owner].push_back(r->serial);
+    owner_index_dirty_ = false;
+}
+
+void ParticleLife::tick(float dt) {
+    ensure_owner_index();
+    if (owner_index_->by_owner.empty()) return;
+    std::vector<uint32_t> order;
+    for (Object* a : world_.actors()) {
+        auto it = owner_index_->by_owner.find(a);
+        if (it == owner_index_->by_owner.end() || !world_.ticks_actor(a)) continue;
+        order.insert(order.end(), it->second.begin(), it->second.end());
+    }
+    for (uint32_t serial : order) {
+        Record* r = serial < records_.size() ? records_[serial].get() : nullptr;
+        if (!r || !r->owner || !world_.is_live(r->owner)) continue;
+        tick_component(*r, dt);
+    }
+}
+
+void ParticleLife::tick_component(Record& r, float dt) {
+    Object* c = r.component;
+    if (!get_flag(c, "bIsActive") && !get_flag(c, "bAutoActivate")) return;
+    if (!r.system || !r.program || r.instances.empty() || r.program->slots.empty()) return;
+    if (!get_flag(c, "bWarmingUp")) {
+        r.lod_check += dt;
+        if (r.lod_check > r.program->lod_interval) {
+            r.lod_check = 0;
+            const uint8_t method = get_flag(c, "bOverrideLODMethod") ? get_byte(c, "LODMethod")
+                                                                      : r.program->lod_method;
+            if (method == 0) set_lod(c, 0);  // Automatic: provisional LOD 0
+        }
+    }
+    float dilation = get_real(c, "CustomTimeDilation", 1.f);
+    if (r.owner) dilation *= get_real(r.owner, "CustomTimeDilation", 1.f);
+    dt *= dilation;
+    set_real(c, "AccumTickTime", get_real(c, "AccumTickTime") + dt);
+    if (r.program->update_mode == 1 && r.program->update_delta > 0) dt = r.program->update_delta;
+    // Pose for spatial templates and world-space interpolation.
+    if (r.owner) {
+        Pose p;
+        Pose parent;
+        if (!get_flag(c, "AbsoluteRotation")) rotation_axes(parent, world_.get_rot(r.owner, "Rotation"));
+        rotation_axes(p, world_.get_rot(c, "Rotation"));
+        for (Vec3& axis : p.axes) axis = parent.normal(axis);
+        p.origin = world_.get_vec(c, "Translation");
+        if (!get_flag(c, "AbsoluteTranslation"))
+            p.origin = add(world_.get_vec(r.owner, "Location"), parent.normal(p.origin));
+        const float s = get_real(c, "Scale", 1.f);
+        p.scale = prop(c, "Scale3D") ? mul(world_.get_vec(c, "Scale3D"), s) : Vec3{s, s, s};
+        if (!get_flag(c, "AbsoluteScale") && prop(r.owner, "DrawScale3D"))
+            p.scale = mul(p.scale, mul(world_.get_vec(r.owner, "DrawScale3D"), get_real(r.owner, "DrawScale", 1.f)));
+        r.pose = p;
+    }
+    const bool suppress = get_flag(c, "bSuppressSpawning");
+    for (size_t i = 0; i < r.instances.size() && i < r.program->slots.size(); ++i) {
+        Instance* e = r.instances[i].get();
+        if (!e) continue;
+        if (!r.program->slots[i].lods[size_t(e->lod)].enabled) continue;
+        tick_instance(r, i, dt, suppress);
+    }
+    r.clock += dt;
+    set_flag(c, "bJustAttached", false);
+    const bool done = completed(r);
+    if (done && !get_flag(c, "bWasCompleted")) finish(r);
+    set_flag(c, "bWasCompleted", done);
+}
+
+void ParticleLife::tick_instance(Record& r, size_t slot, float dt, bool suppress) {
+    Instance& e = *r.instances[slot];
+    const Slot& s = r.program->slots[slot];
+    const Lod& lod = s.lods[size_t(e.lod)];
+    const bool first = !(e.seconds > 0.f);
+    if (get_flag(r.component, "bJustAttached")) {
+        e.location = e.old_location = r.pose.origin;
+    } else {
+        e.old_location = e.location;
+        e.location = r.pose.origin;
+    }
+    e.seconds += dt;
+    bool looped = false;
+    if (!lod.legacy) {
+        e.time += dt;
+        looped = e.duration > 0.f && e.time >= e.duration;
+    } else {
+        e.time = e.seconds;
+        if (e.duration > 1e-4f) {
+            e.time = std::fmod(e.seconds, e.duration);
+            looped = (e.seconds - e.duration * float(e.loops)) >= e.duration;
+        }
+    }
+    float delay = e.delay;
+    if (looped) {
+        ++e.loops;
+        for (auto& fired : e.fired) std::fill(fired.begin(), fired.end(), 0);
+        if (!lod.legacy) e.time -= e.duration;
+        if (lod.recalc || (lod.delay_first && e.loops == 1)) setup_duration(r, e, slot);
+        for (size_t i = 0; i < lod.modules.size() && i < e.module_streams.size(); ++i) {
+            const Module& m = lod.modules[i];
+            if (!m.seeded || !m.reset_seed) continue;
+            e.module_streams[i].seed = m.seeds.empty() ? 0u : uint32_t(m.seeds[0]);
+        }
+    }
+    if (lod.delay_first && e.loops > 0) delay = 0;
+    e.time -= delay;
+    // KillParticles: swap the dead index to the back of the active list.
+    for (size_t i = e.live.size(); i-- > 0;) {
+        if (!(e.live[i].relative > 1.f)) continue;
+        std::swap(e.live[i], e.live.back());
+        e.live.pop_back();
+    }
+    if (!e.halt && !suppress && e.time >= 0.f &&
+        (lod.loops == 0 || e.loops < lod.loops || e.seconds < e.duration * float(lod.loops) || first))
+        e.fraction = spawn(r, slot, dt);
+    const bool spatial = r.program->completion == apt::Completion::FullScalar;
+    for (auto& p : e.live) {
+        if (spatial) p.velocity = p.base_velocity;
+        p.relative += p.inv_life * dt;
+    }
+    if (spatial) spatial_update(r, slot, dt);
+    e.time += delay;
+}
+
+float ParticleLife::spawn(Record& r, size_t slot, float dt) {
+    Instance& e = *r.instances[slot];
+    const Lod& lod = r.program->slots[slot].lods[size_t(e.lod)];
+    if (!lod.has_spawn || lod.anim_trail) return e.fraction;  // AnimTrail births follow notify samples
+    const Parameters params{r.component};
+    const float scale = lod.rate_scale.valid() ? lod.rate_scale.scalar(e.time, e.rng, params) : 1.f;
+    const float rate = std::max(0.f, lod.rate.scalar(e.time, e.rng, params) * scale);
+    int32_t burst = 0;
+    auto& fired = e.fired[size_t(e.lod)];
+    for (size_t b = 0; b < lod.bursts.size() && b < fired.size(); ++b) {
+        if (fired[b] || !(e.time >= lod.bursts[b].time)) continue;
+        // GetCurrentBurstRateOffset takes DeltaTime by reference: the floor
+        // also applies to the rate spawn below.
+        if (dt < 0.00001f) dt = 0.00001f;
+        int32_t count = lod.bursts[b].count;
+        if (lod.bursts[b].low > -1)
+            count = lod.bursts[b].low + ue_round(e.rng.draw() * float(lod.bursts[b].count - lod.bursts[b].low));
+        burst += count;
+        fired[b] = 1;
+    }
+    if (!(rate > 0.f) && burst <= 0) return e.fraction;
+    float left = e.fraction + dt * rate;
+    const float floor_left = std::floor(left);
+    const int32_t number = floor_left < 2147483520.f ? int32_t(floor_left) : 0;
+    const float increment = rate > 0.f ? 1.f / rate : 0.f;
+    const float start = dt + e.fraction * increment - increment;
+    left -= float(number);
+    if (lod.trail.render_as_blade) {
+        // Blade trails: births follow edge displacement past the distance gate.
+        Vec3 edge[2];
+        for (int k = 0; k < 2; ++k) {
+            const auto& p = lod.trail.local_base_points[size_t(k)];
+            edge[k] = r.pose.point({p[0], p[1], p[2]});
+        }
+        int requests = 0;
+        if (!e.blade_head) {
+            requests = 1;
+        } else {
+            const float d0 = detmath::sqrt(dot(sub(edge[0], e.blade[0]), sub(edge[0], e.blade[0])));
+            const float d1 = detmath::sqrt(dot(sub(edge[1], e.blade[1]), sub(edge[1], e.blade[1])));
+            if (blade_motion(d0, d1, lod.trail.min_particle_distance)) {
+                const float interval = lod.trail.use_min_particle_distance ? lod.trail.min_particle_distance
+                                                                          : lod.trail.min_tessellation_distance;
+                requests = blade_requests(std::max(d0, d1), interval);
+            }
+        }
+        if (requests > 0) {
+            e.blade[0] = edge[0];
+            e.blade[1] = edge[1];
+            e.blade_head = true;
+            const size_t cap = size_t(std::max(1u, lod.trail.max_trails)) *
+                               size_t(std::max(1u, lod.trail.max_particles_per_trail));
+            size_t drop = 0;
+            const size_t admitted = blade_admit(e.live.size(), requests, cap, lod.trail.loop_spawn, &drop);
+            e.live.erase(e.live.begin(), e.live.begin() + std::ptrdiff_t(drop));  // oldest first
+            for (size_t k = 0; k < admitted; ++k) birth(r, slot, 0.f, 0.f);
+        }
+        return left;
+    }
+    for (int32_t i = 0; i < number; ++i)
+        birth(r, slot, start - float(i) * increment, 1.f - float(i + 1) / float(number));
+    for (int32_t i = 0; i < burst; ++i) birth(r, slot, 0.f, 0.f);
+    return left;
+}
+
+void ParticleLife::birth(Record& r, size_t slot, float spawn_time, float interpolation) {
+    Instance& e = *r.instances[slot];
+    const Lod& lod = r.program->slots[slot].lods[size_t(e.lod)];
+    const bool spatial = r.program->completion == apt::Completion::FullScalar;
+    const Parameters params{r.component};
+    Instance::Particle p;
+    if (!lod.local) p.location = e.location;
+    for (size_t i = 0; i < lod.modules.size(); ++i) {
+        const Module& m = lod.modules[i];
+        if (!spatial && m.kind != Kind::Lifetime) continue;
+        Random& rng = m.seeded && i < e.module_streams.size() ? e.module_streams[i] : e.rng;
+        switch (m.kind) {
+        case Kind::Lifetime: {
+            const float life = m.value.scalar(e.time, rng, params);
+            if (p.inv_life > 0.f) p.inv_life = 1.f / (life + 1.f / p.inv_life);
+            else p.inv_life = life > 0.f ? 1.f / life : 0.f;
+            p.relative = spawn_time * p.inv_life;
+            break;
+        }
+        case Kind::Location: {
+            const Vec3 v = m.value.value(e.time, rng, params);
+            p.location = add(p.location, lod.local ? v : r.pose.normal(v));
+            break;
+        }
+        case Kind::Sphere: case Kind::Cylinder: {
+            const Vec3 center = m.value.value(e.time, rng, params);
+            const float radius = m.extra.scalar(e.time, rng, params);
+            auto axis = [&](unsigned k) {
+                const bool pos = (m.axes & (1u << (k * 2))) != 0, neg = (m.axes & (2u << (k * 2))) != 0;
+                const float u = rng.draw();
+                return pos && neg ? u * 2.f - 1.f : pos ? u : neg ? -u : 0.f;
+            };
+            Vec3 dir{axis(0), axis(1), axis(2)};
+            Vec3 offset;
+            if (m.kind == Kind::Sphere) {
+                if (m.flag1 || dot(dir, dir) > 1.f) dir = safe_normal(dir);
+                offset = add(center, mul(dir, radius));
+                if (m.flag2) {
+                    const Vec3 v = mul(sub(offset, center), m.third.scalar(e.time, rng, params));
+                    const Vec3 w = lod.local ? v : r.pose.normal(v);
+                    p.velocity = add(p.velocity, w);
+                    p.base_velocity = add(p.base_velocity, w);
+                }
+            } else {
+                const float height = m.third.scalar(e.time, rng, params);
+                float* d = &dir.x;
+                const unsigned k = std::min<unsigned>(m.mode, 2);
+                const float axial = d[k] * height * .5f;
+                d[k] = 0;
+                if (m.flag1 || dot(dir, dir) > 1.f) dir = safe_normal(dir);
+                dir = mul(dir, radius);
+                (&dir.x)[k] = axial;
+                offset = add(center, dir);
+            }
+            p.location = add(p.location, lod.local ? offset : r.pose.normal(offset));
+            break;
+        }
+        case Kind::Velocity: {
+            const Vec3 from = safe_normal(sub(p.location, lod.local ? Vec3{} : e.location));
+            Vec3 v = m.value.value(e.time, rng, params);
+            if (m.flag2) v = mul(v, r.pose.scale);
+            if (lod.local) { if (m.flag1) v = r.pose.inverse_normal(v); }
+            else if (!m.flag1) v = r.pose.normal(v);
+            v = add(v, mul(from, m.extra.scalar(e.time, rng, params)));
+            p.velocity = add(p.velocity, v);
+            p.base_velocity = add(p.base_velocity, v);
+            break;
+        }
+        case Kind::Acceleration: {
+            Vec3 a = m.value.value(e.time, rng, params);
+            if (m.flag2) a = mul(a, r.pose.scale);
+            if (lod.local) { if (m.flag1) a = r.pose.inverse_normal(a); }
+            else if (!m.flag1) a = r.pose.normal(a);
+            p.acceleration = add(p.acceleration, a);
+            p.velocity = add(p.velocity, mul(a, spawn_time));
+            p.base_velocity = add(p.base_velocity, mul(a, spawn_time));
+            break;
+        }
+        case Kind::Sibling: {
+            for (size_t k = 0; !m.source.none() && k < r.instances.size(); ++k) {
+                if (!r.instances[k] || r.program->slots[k].name != m.source) continue;
+                const auto& source = r.instances[k]->live;
+                if (source.empty()) break;
+                size_t index;
+                if (m.mode == 0) {  // ELESM_Random
+                    index = std::min(source.size() - 1, size_t(rng.draw() * float(source.size())));
+                } else {
+                    index = e.sibling_cursor[i]++;
+                    if (index >= source.size()) { index = 0; e.sibling_cursor[i] = 1; }
+                }
+                const auto& src = source[index];
+                const bool src_local = r.program->slots[k].lods[size_t(r.instances[k]->lod)].local;
+                Vec3 at = src.location;
+                if (src_local && !lod.local) at = r.pose.point(at);
+                else if (!src_local && lod.local) at = r.pose.inverse_point(at);
+                p.location = at;
+                if (m.flag1) {
+                    p.velocity = add(p.velocity, mul(src.velocity, m.scale));
+                    p.base_velocity = add(p.base_velocity, mul(src.velocity, m.scale));
+                }
+                break;
+            }
+            break;
+        }
+        default: break;
+        }
+    }
+    if (!lod.local && dot(sub(e.old_location, e.location), sub(e.old_location, e.location)) > 1.f)
+        p.location = add(p.location, mul(sub(e.old_location, e.location), interpolation));
+    p.location = add(p.location, mul(p.velocity, spawn_time));
+    e.live.push_back(p);
+}
+
+void ParticleLife::spatial_update(Record& r, size_t slot, float dt) {
+    Instance& e = *r.instances[slot];
+    const Lod& lod = r.program->slots[slot].lods[size_t(e.lod)];
+    const Parameters params{r.component};
+    for (size_t i = 0; i < lod.modules.size(); ++i) {
+        const Module& m = lod.modules[i];
+        Random& rng = e.rng;
+        switch (m.kind) {
+        case Kind::KillHeight: {
+            float height = m.value.scalar(e.time, rng, params);
+            if (m.flag3) height *= r.pose.scale.z;
+            if (!m.flag2) height += r.pose.origin.z;
+            for (size_t k = e.live.size(); k-- > 0;) {
+                const Vec3 at = lod.local ? r.pose.normal(e.live[k].location) : e.live[k].location;
+                if (!killed_by_height(at.z, height, m.flag1)) continue;
+                std::swap(e.live[k], e.live.back());
+                e.live.pop_back();
+            }
+            break;
+        }
+        case Kind::Acceleration:
+            for (auto& p : e.live) {
+                p.velocity = add(p.velocity, mul(p.acceleration, dt));
+                p.base_velocity = add(p.base_velocity, mul(p.acceleration, dt));
+            }
+            break;
+        case Kind::AccelerationOverLife:
+            for (auto& p : e.live) {
+                Vec3 a = m.value.value(p.relative, rng, params);
+                if (!lod.local && !m.flag1) a = r.pose.normal(a);
+                p.velocity = add(p.velocity, mul(a, dt));
+                p.base_velocity = add(p.base_velocity, mul(a, dt));
+            }
+            break;
+        case Kind::VelocityOverLife:
+            for (auto& p : e.live) {
+                Vec3 v = m.value.value(p.relative, rng, params);
+                if (m.flag3) {
+                    if (!lod.local && !m.flag1) v = r.pose.normal(v);
+                    p.velocity = v;
+                } else {
+                    p.velocity = mul(p.velocity, v);
+                }
+            }
+            break;
+        case Kind::AttractorPoint:
+            for (auto& p : e.live) {
+                Vec3 at = m.value.value(e.time, rng, params);
+                if (!lod.local) at = r.pose.point(at);
+                const Vec3 dir = sub(at, p.location);
+                const float distance = detmath::sqrt(dot(dir, dir));
+                const float range = m.extra.scalar(e.time, rng, params);
+                if (!(distance <= range)) continue;
+                const float strength = m.third.scalar(m.flag3 ? (range > 0 ? (range - distance) / range : 0.f)
+                                                              : e.time, rng, params);
+                const Vec3 n = safe_normal(dir);
+                p.velocity = add(p.velocity, mul(n, strength * dt));
+            }
+            break;
+        default: break;
+        }
+    }
+    for (auto& p : e.live) p.location = add(p.location, mul(p.velocity, dt));
+}
+
+// --- completion ------------------------------------------------------------
+
+bool ParticleLife::instance_completed(const Record& r, const Instance& e, size_t slot) const {
+    const Lod& lod = r.program->slots[slot].lods[size_t(e.lod)];
+    if (lod.loops == 0 || e.seconds < e.duration * float(lod.loops)) return false;
+    return e.live.empty();
+}
+
+bool ParticleLife::completed(Record& r) {
+    Object* c = r.component;
+    if (get_byte(c, "ReplayState") != 0) return false;
+    const bool deactivated = get_flag(c, "bWasDeactivated");
+    const bool drain = deactivated && get_flag(c, "bSuppressSpawning");
+    const bool time_bound = r.program && r.program->completion == apt::Completion::TimeBound;
+    bool done = true, interpreted = true;
+    for (size_t i = 0; i < r.instances.size(); ++i) {
+        Instance* e = r.instances[i].get();
+        if (!e || !r.program || i >= r.program->slots.size()) continue;
+        const Lod& lod = r.program->slots[i].lods[size_t(e->lod)];
+        if (lod.enabled) {
+            if (lod.loops > 0) {
+                if (drain) {
+                    if (!e->live.empty()) done = interpreted = false;
+                } else {
+                    const bool clock = !(e->seconds < e->duration * float(lod.loops));
+                    const bool finished = time_bound ? clock : instance_completed(r, *e, i);
+                    if (!instance_completed(r, *e, i)) interpreted = false;
+                    if (finished) {
+                        if (e->kill_on_completed) r.instances[i].reset();
+                    } else {
+                        done = false;
+                    }
+                }
+            } else if (!deactivated || !e->live.empty()) {
+                done = interpreted = false;
+            }
+        } else if (lod.loops == 0 && !deactivated) {
+            done = interpreted = false;
+        }
+    }
+    // TIME_BOUND: the cook's T_done and the emitter clocks must agree, and the
+    // lifetime drain must be over when the clock ends.
+    if (time_bound && !drain && done) {
+        const bool at_deadline = !(r.clock < r.program->deadline);
+        if (!interpreted || !at_deadline) {
+            event(&r, "time_bound_mismatch", "clock=" + std::to_string(r.clock) + " T_done=" +
+                  std::to_string(r.program->deadline) + (interpreted ? "" : " live particles remain"));
+            world_.note_once("particle TIME_BOUND template " + r.program->path +
+                             " disagrees with its scalar drain or T_done");
+            if (config_.strict) throw std::runtime_error("TIME_BOUND mismatch for " + r.program->path);
+        }
+    }
+    return done;
+}
+
+bool ParticleLife::has_completed(Object* component) {
+    Record* r = record(component, false);
+    if (!r) return get_byte(component, "ReplayState") == 0;
+    return completed(*r);
+}
+
+void ParticleLife::finish(Record& r) {
+    Object* c = r.component;
+    const bool first = r.finished != r.generation;
+    if (first) {
+        r.finished = r.generation;
+        ++r.dispatches;
+        event(&r, "finished");
+        dispatch_finished(c);
+    }
+    // The retail continuation runs on this component after the callback,
+    // whatever the callback did to it.
+    if (get_flag(c, "bIsCachedInPool")) {
+        detach_record(r);
+        set_flag(c, "HiddenGame", true);
+    } else {
+        reset_particles(r, false);
+    }
+    deactivate(c);
+}
+
+// --- hashing and test hooks -----------------------------------------------
+
+void ParticleLife::hash(CacheHash& h) const {
+    auto put = [&](const auto& v) { h.update(&v, sizeof v); };
+    auto put_vec = [&](Vec3 v) { put(v.x); put(v.y); put(v.z); };
+    // Nothing until the first component or pool joins, so rows before the
+    // first lifecycle event keep their particle_life 0 hash.
+    if (records_.empty() && pools_.empty()) return;
+    put(uint32_t(records_.size()));
+    for (const auto& rp : records_) {
+        if (!rp) { put(uint8_t(0)); continue; }
+        const Record& r = *rp;
+        put(uint8_t(1));
+        put(r.serial);
+        put(uint32_t(r.component->id));
+        put(uint32_t(r.system ? r.system->id : 0));
+        put(uint8_t(r.attached));
+        put(r.generation); put(r.finished); put(r.dispatches); put(r.identity);
+        put(r.emitter_delay); put(r.clock); put(r.lod); put(r.rng.seed);
+        const Object* c = r.component;
+        put(uint8_t(get_flag(c, "bIsActive") | get_flag(c, "bWasDeactivated") << 1 |
+                    get_flag(c, "bWasCompleted") << 2 | get_flag(c, "bSuppressSpawning") << 3 |
+                    get_flag(c, "bJustAttached") << 4));
+        put(uint32_t(r.instances.size()));
+        for (const auto& ep : r.instances) {
+            if (!ep) { put(uint8_t(0)); continue; }
+            const Instance& e = *ep;
+            put(uint8_t(1));
+            put(e.lod); put(e.seconds); put(e.time); put(e.duration); put(e.delay);
+            put(e.fraction); put(e.loops); put(uint8_t(e.halt | e.fov_marker << 1));
+            put(e.rng.seed);
+            for (const auto& f : e.fired) { put(uint32_t(f.size())); if (!f.empty()) h.update(f.data(), f.size()); }
+            put(uint32_t(e.live.size()));
+            for (const auto& p : e.live) {
+                put(p.relative); put(p.inv_life);
+                put_vec(p.location); put_vec(p.velocity);
+            }
+        }
+    }
+    put(uint32_t(pools_.size()));
+    for (Object* pool : pools_) {
+        for (const char* list : {"PoolComponents", "ActiveComponents"}) {
+            const auto items = objects_in(pool, list);
+            put(uint32_t(items.size()));
+            for (Object* item : items) {
+                const Record* r = find(item);
+                put(r ? r->serial + 1 : 0u);
+            }
+        }
+    }
+}
+
+size_t ParticleLife::live_particles(const Object* component) const {
+    size_t n = 0;
+    if (const Record* r = find(component))
+        for (const auto& e : r->instances) if (e) n += e->live.size();
+    return n;
+}
+uint32_t ParticleLife::generation(const Object* component) const {
+    const Record* r = find(component);
+    return r ? r->generation : 0;
+}
+uint32_t ParticleLife::finished_generation(const Object* component) const {
+    const Record* r = find(component);
+    return r ? r->finished : 0;
+}
+uint32_t ParticleLife::finish_dispatches(const Object* component) const {
+    const Record* r = find(component);
+    return r ? r->dispatches : 0;
+}
+int ParticleLife::instance_lod(const Object* component, size_t slot) const {
+    const Record* r = find(component);
+    if (!r || slot >= r->instances.size() || !r->instances[slot]) return -1;
+    return r->instances[slot]->lod;
+}
+size_t ParticleLife::instance_slots(const Object* component) const {
+    const Record* r = find(component);
+    return r ? r->instances.size() : 0;
+}
+bool ParticleLife::fov_marker(const Object* component, size_t slot) const {
+    const Record* r = find(component);
+    return r && slot < r->instances.size() && r->instances[slot] && r->instances[slot]->fov_marker;
+}
+const std::vector<float>& ParticleLife::warmup_steps(const Object* component) const {
+    static const std::vector<float> none;
+    const Record* r = find(component);
+    return r ? r->warmup_steps : none;
+}
+const std::vector<size_t>& ParticleLife::kill_calls(const Object* component) const {
+    static const std::vector<size_t> none;
+    const Record* r = find(component);
+    return r ? r->kill_calls : none;
+}
+
+int ParticleLife::distance_lod(const std::vector<float>& thresholds, float distance) {
+    int index = 0;
+    for (size_t i = 1; i < thresholds.size(); ++i)
+        if (distance >= thresholds[i]) index = int(i);
+    return index;
+}
+
+int ParticleLife::clamp_lod(int requested, int bias, int count) {
+    const int adjusted = requested + bias;
+    if (adjusted < 0) return 0;
+    return std::min(adjusted, count - 1);
+}
+
+bool ParticleLife::killed_by_height(float z, float threshold, bool floor) {
+    return floor ? z < threshold : z > threshold;
+}
+
+bool ParticleLife::blade_motion(float edge0, float edge1, float min_distance) {
+    return edge0 > min_distance || edge1 > min_distance;
+}
+
+int ParticleLife::blade_requests(float distance, float interval) {
+    // The new pair plus one intermediate per whole interval, only when the
+    // displacement is strictly longer than the interval.
+    if (!(interval > 0.f) || !(distance > interval)) return 1;
+    return 1 + int(std::floor(distance / interval));
+}
+
+size_t ParticleLife::blade_admit(size_t live, int requests, size_t cap, bool loop, size_t* removed) {
+    size_t drop = 0;
+    if (loop && live + size_t(requests) > cap) drop = std::min(live, live + size_t(requests) + 1 - cap);
+    live -= drop;
+    size_t admitted = 0;
+    for (int k = 0; k < requests && live + 1 < cap; ++k, ++live) ++admitted;
+    if (removed) *removed = drop;
+    return admitted;
+}
+
+// --- script natives ----------------------------------------------------------
+
+namespace {
+
+ParticleLife* life_of(Vm& vm) { return vm.world ? vm.world->particle_life() : nullptr; }
+
+void n_activate(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    bool just_attached = vm.get_bool(f);
+    if (!vm.last_parm_given()) just_attached = false;
+    vm.finish(f);
+    ParticleLife* life = life_of(vm);
+    if (life && life->owns(self)) life->activate(self, just_attached);
+    else particle_legacy_activate(self, just_attached);
+}
+
+void n_deactivate(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    ParticleLife* life = life_of(vm);
+    if (life && life->owns(self)) life->deactivate(self);
+    else particle_legacy_deactivate(self);
+}
+
+void n_set_active(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool now = vm.get_bool(f);
+    vm.finish(f);
+    ParticleLife* life = life_of(vm);
+    if (life && life->owns(self)) {
+        life->set_active(self, now);
+        return;
+    }
+    if (!self || !self->props) return;
+    const bool on = get_flag(self, "bIsActive");
+    const bool off = get_flag(self, "bWasDeactivated") || get_flag(self, "bWasCompleted");
+    if (now) { if (!on || off) particle_legacy_activate(self, false); }
+    else if (on && !off) particle_legacy_deactivate(self);
+}
+
+void n_set_template(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* system = vm.get_object(f);
+    vm.finish(f);
+    ParticleLife* life = life_of(vm);
+    if (life && life->owns(self)) life->set_template(self, system);
+    else particle_legacy_set_template(self, system);
+}
+
+void n_kill_forced(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    ParticleLife* life = life_of(vm);
+    if (life && life->owns(self)) life->kill_forced(self);
+}
+
+void n_set_lod(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const int32_t lod = vm.get_int(f);
+    vm.finish(f);
+    ParticleLife* life = life_of(vm);
+    if (life && life->owns(self)) life->set_lod(self, lod);
+}
+
+void n_float_parameter(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const Name name = vm.get_name(f);
+    const float value = vm.get_float(f);
+    vm.finish(f);
+    if (ParticleLife* life = life_of(vm)) life->set_parameter(self, name, 1, &value);
+}
+
+void n_vector_parameter(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const Name name = vm.get_name(f);
+    Vec3 value{};
+    vm.get_struct(f, &value, sizeof value);
+    vm.finish(f);
+    if (ParticleLife* life = life_of(vm)) life->set_parameter(self, name, 2, &value);
+}
+
+void n_color_parameter(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const Name name = vm.get_name(f);
+    uint8_t value[4]{};
+    vm.get_struct(f, value, sizeof value);
+    vm.finish(f);
+    if (ParticleLife* life = life_of(vm)) life->set_parameter(self, name, 3, value);
+}
+
+void n_actor_parameter(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const Name name = vm.get_name(f);
+    Object* value = vm.get_object(f);
+    vm.finish(f);
+    if (ParticleLife* life = life_of(vm)) life->set_parameter(self, name, 4, &value);
+}
+
+void n_emitter_set_template(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* system = vm.get_object(f);
+    bool destroy = vm.get_bool(f);
+    if (!vm.last_parm_given()) destroy = false;
+    vm.finish(f);
+    if (!self || !self->props) return;
+    ParticleLife* life = life_of(vm);
+    Object* psc = get_ref(self, "ParticleSystemComponent");
+    if (life && life->owns(psc)) {
+        life->emitter_set_template(self, system, destroy);
+        return;
+    }
+    particle_legacy_set_template(psc, system);
+    set_flag(self, "bDestroyOnSystemFinish", destroy);
+}
+
+void n_get_pooled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* system = vm.get_object(f);
+    vm.finish(f);
+    Object* result = nullptr;
+    if (ParticleLife* life = life_of(vm)) result = life->checkout(self, system);
+    if (r) put_object(r, result);
+}
+
+void n_return_to_pool(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* component = vm.get_object(f);
+    vm.finish(f);
+    if (ParticleLife* life = life_of(vm)) life->give_back(self, component);
+}
+
+void n_set_fov(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const float fov = vm.get_float(f);
+    vm.finish(f);
+    ParticleLife* life = life_of(vm);
+    if (life && life->owns(self)) life->set_fov(self, fov);
+    else if (self && self->props) set_real(self, "FOV", fov);
+}
+
+void n_set_particles_lighting(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* emitter = vm.get_object(f);
+    vm.finish(f);
+    if (ParticleLife* life = life_of(vm)) life->set_particles_lighting(self, emitter);
+}
+
+// UPrimitiveComponent::SetRotation: writes Rotation like SetTranslation does.
+// EmitterPool.SpawnEmitter calls it between checkout and AttachComponent, so
+// the pool path needs it once GetPooledComponent returns components. Bound
+// with the particle natives only when no other registration exists.
+void n_component_set_rotation(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Rot3 rotation{};
+    vm.get_struct(f, &rotation, sizeof rotation);
+    vm.finish(f);
+    const Property* p = prop(self, "Rotation");
+    if (p && p->pk == PropKind::Struct) std::memcpy(self->props + p->offset, &rotation, sizeof rotation);
+}
+
+} // namespace
+
+void register_particle_natives(Vm& vm, World& world) {
+    if (vm.world != &world) vm.log().push_back("particle natives bound to a different World than the Vm");
+    struct Entry { const char* name; NativeFn fn; };
+    static const Entry table[] = {
+        {"ParticleSystemComponent.ActivateSystem", n_activate},
+        {"ParticleSystemComponent.DeactivateSystem", n_deactivate},
+        {"ParticleSystemComponent.SetActive", n_set_active},
+        {"ParticleSystemComponent.SetTemplate", n_set_template},
+        {"ParticleSystemComponent.KillParticlesForced", n_kill_forced},
+        {"ParticleSystemComponent.SetLODLevel", n_set_lod},
+        {"ParticleSystemComponent.SetFloatParameter", n_float_parameter},
+        {"ParticleSystemComponent.SetVectorParameter", n_vector_parameter},
+        {"ParticleSystemComponent.SetColorParameter", n_color_parameter},
+        {"ParticleSystemComponent.SetActorParameter", n_actor_parameter},
+        {"Emitter.SetTemplate", n_emitter_set_template},
+        {"EmitterPool.GetPooledComponent", n_get_pooled},
+        {"EmitterPool.ReturnToPool", n_return_to_pool},
+        {"AliceParticleSystemComponent.SetFOV", n_set_fov},
+        {"GameBreakableActor.SetParticlesLighting", n_set_particles_lighting},
+    };
+    for (const Entry& e : table) {
+        bool bound = false;
+        for (const char* package : {"Engine.", "AliceGame.", "GameFramework."})
+            if (vm.register_native(std::string(package) + e.name, e.fn)) { bound = true; break; }
+        if (!bound) vm.log().push_back(std::string("particle native not found: ") + e.name);
+    }
+    if (Object* fn = vm.linker().find("Engine.PrimitiveComponent.SetRotation", "Function"))
+        if (!vm.native_of(static_cast<Function*>(fn)))
+            vm.register_native("Engine.PrimitiveComponent.SetRotation", n_component_set_rotation);
+}
+
+} // namespace amr
+

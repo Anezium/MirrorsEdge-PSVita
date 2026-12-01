@@ -395,7 +395,9 @@ public:
     void clear_trace() { trace_lines_.clear(); }
     const AudioRuntimeStats& stats() const { return stats_; }
     const AudioMixer& mixer() const { return mixer_; }
-    Linker& linker() const { return lk_; }
+    Linker* live_linker() const { return attached_ ? &lk_ : nullptr; }
+    bool owns_world(const World& world) const { return attached_ && &world_ == &world; }
+    bool detach_world(const World& world);
 
     // Diagnostics for the host run: play a named first-level cue once, a few
     // frames after startup, and show the finish callback in the trace/WAV.
@@ -457,6 +459,7 @@ private:
 
     Linker& lk_;
     World& world_;
+    bool attached_ = true;
     Vm& vm_;
     AudioRuntimeOptions options_;
     AudioMixer mixer_;
@@ -493,7 +496,10 @@ private:
 // audio_tick(dt).
 void register_audio_runtime(Vm& vm, World& world);  // audio_runtime.cpp
 void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
-void audio_remove_level(const std::unordered_set<Object*>& removed);
+void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed);
+void audio_detach_world(const World& world);
+void audio_clear_native_state();
+void audio_forget_native_objects(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();
 void audio_tick(float dt);

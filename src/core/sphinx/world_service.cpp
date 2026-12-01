@@ -632,7 +632,7 @@ struct WorldService::Impl {
             world().set_bool(binding.component, "bAttached", fields.integer("bAttach"));
             world().set_bool(binding.component, "bIgnoreOwnerHidden", fields.integer("bIgnoreOwnerHiddenIfAttached"));
             world().set_float(binding.component, "Scale", fields.real("DrawScale"));
-            activate_particle_component(binding.component, particle);
+            activate_particle_component(world(), binding.component, particle);
             world().note_once("Sphinx: particles dispatch to component state with socket metadata; host has no particle simulation");
             trace("particle socket=%s component=%d", names().str(binding.socket).c_str(), fields.integer("ComponentIndex"));
             return true;
@@ -1141,8 +1141,12 @@ void WorldService::remove_level(const std::unordered_set<Object*>& removed) {
     }
     p.teams.erase(std::remove_if(p.teams.begin(), p.teams.end(),
         [&](const auto& team) { return removed.count(team->owner); }), p.teams.end());
-    for (auto* object : removed)
-        if (object && object->package && object->cls && names().str(object->cls->name) == "Level") p.images.erase(object->package);
+}
+
+void WorldService::forget_packages(const std::unordered_set<Object*>& removed) {
+    // An image can be compiled from an archetype package with no ULevel export.
+    for (Object* object : removed)
+        if (object && object->package) impl_->images.erase(object->package);
 }
 
 bool WorldService::profile_pawn_tick(Object* pawn, float dt) {

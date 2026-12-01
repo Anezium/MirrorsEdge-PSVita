@@ -277,11 +277,12 @@ void audio_poll_kismet() {
     // The two non-latent music/mode actions are cheap to poll: ActivateCount
     // changes once per input pulse, and their Out fires at activation as the
     // engine does. PlaySound goes through its Activated override instead.
-    Linker& lk = a->linker();
-    if (g_poll_ops.empty() || g_poll_object_count != lk.objects().size()) {
+    const Linker* lk = a->live_linker();
+    if (!lk) return;
+    if (g_poll_ops.empty() || g_poll_object_count != lk->objects().size()) {
         g_poll_ops.clear();
-        g_poll_object_count = lk.objects().size();
-        for (Object* o : lk.objects()) {
+        g_poll_object_count = lk->objects().size();
+        for (Object* o : lk->objects()) {
             if (!o || !o->cls || !o->props || o->kind != ObjKind::Object) continue;
             const std::string cls = o->cls->path();
             if (cls == "Engine.SeqAct_PlayMusicTrack" || cls == "Engine.SeqAct_SetSoundMode")
@@ -304,8 +305,13 @@ void audio_poll_kismet() {
 }
 
 
-void audio_remove_level(const std::unordered_set<Object*>& removed) {
-    if (AudioRuntime* a = audio_instance()) a->remove_level(removed);
+void audio_clear_native_state() {
+    g_activate_counts.clear();
+    g_poll_ops.clear();
+    g_poll_object_count = 0;
+}
+
+void audio_forget_native_objects(const std::unordered_set<Object*>& removed) {
     for (Object* o : removed) g_activate_counts.erase(o);
     g_poll_ops.clear(); g_poll_object_count = 0;
 }

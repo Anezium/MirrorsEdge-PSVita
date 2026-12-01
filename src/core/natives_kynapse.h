@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <unordered_set>
 
 namespace amr {
 
@@ -30,6 +31,8 @@ struct KynapseEntity {
 // kynapse_entity stays valid until the controller's entity is cleared.
 void kynapse_cache_entity(Object* controller, const KynapseEntity& entity);
 void kynapse_clear_entity(Object* controller);
+void kynapse_remove_objects(const std::unordered_set<Object*>& removed);
+void kynapse_reset_entities();
 KynapseEntity* kynapse_entity(Object* controller);
 
 // The brain the accessors select for `controller`: the associated actor

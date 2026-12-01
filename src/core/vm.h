@@ -140,6 +140,13 @@ public:
     Object* new_object(Class* cls, Object* outer, Name name);
     std::unordered_set<Object*> unload_candidates(const std::unordered_set<Object*>& exports) const;
     std::unordered_set<Object*> unload_objects(const std::unordered_set<Object*>& exports);
+    // Called by unload_objects with the final set of objects that are about
+    // to be freed (runtime subobjects included), before anything is freed.
+    // Caches keyed by Object* must drop those keys here: an address can be
+    // reused by the next allocation.
+    using UnloadListener = std::function<void(const std::unordered_set<Object*>&)>;
+    uint32_t add_unload_listener(UnloadListener listener);
+    void remove_unload_listener(uint32_t id);
 
     // State support used by GotoState / IsInState natives.
     StateFrame& state_of(Object* o);
@@ -317,6 +324,8 @@ private:
     VmStats stats_;
     std::set<std::string> missing_;
     std::vector<std::string> log_;
+    std::vector<std::pair<uint32_t, UnloadListener>> unload_listeners_;
+    uint32_t next_unload_listener_ = 1;
 };
 
 void core_natives_seed(uint32_t seed);  // deterministic Rand/FRand for tests

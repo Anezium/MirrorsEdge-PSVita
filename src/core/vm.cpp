@@ -2014,8 +2014,20 @@ std::unordered_set<Object*> Vm::unload_candidates(const std::unordered_set<Objec
     return removed;
 }
 
+uint32_t Vm::add_unload_listener(UnloadListener listener) {
+    const uint32_t id = next_unload_listener_++;
+    unload_listeners_.emplace_back(id, std::move(listener));
+    return id;
+}
+
+void Vm::remove_unload_listener(uint32_t id) {
+    unload_listeners_.erase(std::remove_if(unload_listeners_.begin(), unload_listeners_.end(),
+        [&](const auto& entry) { return entry.first == id; }), unload_listeners_.end());
+}
+
 std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>& exports) {
     auto removed = unload_candidates(exports);
+    for (const auto& entry : unload_listeners_) entry.second(removed);
     for (Object* o : removed) forget_state(o);
     prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
     for (auto& o : created_) {

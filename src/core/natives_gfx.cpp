@@ -548,6 +548,16 @@ std::string gfx_movie_name(Object* movie_object) { return movie_of(movie_object)
 GfxStats& gfx_stats() { return g_stats; }
 std::map<std::string, GfxMovieState>& gfx_movies() { return g_movies; }
 
+void gfx_forget_objects(const std::unordered_set<Object*>& removed) {
+    for (auto& movie : g_movies)
+        for (auto& entry : movie.second.objects)
+            if (removed.count(entry.second)) entry.second = nullptr;
+}
+
+void gfx_clear_objects() {
+    for (auto& movie : g_movies) movie.second.objects.clear();
+}
+
 void gfx_reset() {
     g_stats = GfxStats{};
     g_movies.clear();

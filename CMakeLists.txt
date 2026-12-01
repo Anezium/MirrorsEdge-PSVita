@@ -88,7 +88,8 @@ if(AMR_ATT22_CACHE_AB)
 endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
-list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp)
+list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
+  src/core/particle_program.cpp src/core/particle_life.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
@@ -312,6 +313,8 @@ else()
     tests/unit/test_kismet_ops.cpp
     tests/unit/test_enemy_natives.cpp
     tests/unit/test_tv0002_particle_setactive.cpp
+    tests/unit/test_particle_life.cpp
+    tests/unit/test_unload_keys.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp
@@ -350,6 +353,10 @@ else()
       PROPERTIES LABELS "private-data")
   endif()
   add_test(NAME unit COMMAND amr_unit_tests)
+  # Real APT1 images and packages: set AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR
+  # and AMR_PARTICLE_MANIFEST; the case prints SKIP without them.
+  add_test(NAME particle_life_required_data COMMAND amr_unit_tests particle_life_retail_templates)
+  set_tests_properties(particle_life_required_data PROPERTIES LABELS "private-data")
   # Keep full-world fixtures in separate processes: subsystem native owners
   # currently retain state beyond an individual scenario's lifetime.
   add_executable(amr_player_context_tests tests/unit/test_main.cpp

@@ -56,7 +56,10 @@ void penetration_check(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     if (out) std::memcpy(out, &actor, sizeof actor);
     vm.world->note_once("live camera: penetration uses the shared world/actor primitives; complex materials and obstruction translucency fades are not simulated");
 }
-struct Preset { std::vector<uint8_t> bytes; };
+struct Preset {
+    std::vector<uint8_t> bytes;
+    const Struct* type = nullptr;
+};
 struct Presets { Preset ability, preset; };
 std::map<Object*, Presets> presets;
 void put_bool(uint8_t* out, bool yes) {
@@ -65,7 +68,7 @@ void put_bool(uint8_t* out, bool yes) {
 }
 void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, bool ability, int op) {
     Preset& state = ability ? presets[self].ability : presets[self].preset;
-    if (op == 3) { vm.finish(f); state.bytes.clear(); return; }
+    if (op == 3) { vm.finish(f); state = {}; return; }
     uint8_t temp[2048]{}; Property* prop = nullptr;
     uint8_t* value = vm.get_ref(f, temp, &prop);
     vm.finish(f);
@@ -73,6 +76,7 @@ void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, bool ability
     const size_t size = size_t(prop->size());
     if (op == 0) { // Set: ACP is an input reference, never an output to clear.
         state.bytes.assign(value, value + size);
+        state.type = prop->pk == PropKind::Struct ? prop_struct_type(prop) : nullptr;
     } else if (op == 1) { // Get: copy only when a current preset exists.
         bool have = state.bytes.size() == size;
         if (have) std::memcpy(value, state.bytes.data(), size);
@@ -163,6 +167,17 @@ void check_view_target(Vm& vm, Frame& f, Object*, uint8_t*) {
     if (!vm.world->is_live(actor)) vm.fail(&f, "live camera has no valid view target");
 }
 }
+void live_camera_forget_objects(const std::unordered_set<Object*>& removed) {
+    for (Object* object : removed) presets.erase(object);
+    for (auto& entry : presets) {
+        for (Preset* preset : {&entry.second.ability, &entry.second.preset}) {
+            if (preset->type) struct_clear_references(preset->type, preset->bytes.data(), removed);
+        }
+    }
+}
+
+void live_camera_reset() { presets.clear(); }
+
 void register_live_camera_natives(Vm& vm) {
     vm.register_native("Engine.Camera.CheckViewTarget", check_view_target);
     vm.register_native("AliceGame.AlicePlayerCamera.CameraPenetrationCheck", penetration_check);

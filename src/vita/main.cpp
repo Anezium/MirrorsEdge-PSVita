@@ -946,6 +946,7 @@ int main() {
         game_opt.scenario.level_collision = run.level_collision;
         game_opt.scenario.particle_cook = run.particle_cook;
         game_opt.scenario.particle_cook_in_bundles = run.particle_cook_in_bundles;
+        game_opt.scenario.particle_life = run.particle_life;
         game_opt.scenario.collision_cooked_flags = run.collision_cooked_flags;
         game_opt.scenario.async_load = run.async_load;
         game_opt.scenario.begin_route = run.begin_route;
@@ -1060,6 +1061,7 @@ int main() {
     opt.level_collision = run.level_collision;
     opt.particle_cook = run.particle_cook;
     opt.particle_cook_in_bundles = run.particle_cook_in_bundles;
+    opt.particle_life = run.particle_life;
     opt.collision_cooked_flags = run.collision_cooked_flags;
     opt.async_load = run.async_load;
     opt.begin_route = run.begin_route;
