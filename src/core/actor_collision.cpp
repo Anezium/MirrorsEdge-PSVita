@@ -1211,6 +1211,8 @@ namespace {
 // Keep the live actor-list cursor across callbacks, with the original pass
 // length as the limit. Recollect the suffix after any callback so earlier
 // events can move, spawn, destroy, or change the collision of later actors.
+// next() needs an index; the full scan in tick_actor_collision follows the
+// same cursor rules without it.
 class CollisionPass {
 public:
     CollisionPass(World& world, Object* pawn, const ActorShape& shape, bool volumes,
@@ -1221,7 +1223,7 @@ public:
     bool next(size_t& slot) {
         const size_t end = std::min(limit_, world_.actors().size());
         if (next_ >= end) return false;
-        if (index_ && refresh_) {
+        if (refresh_) {
             if (volumes_) shape_ = actor_shape(world_, pawn_);
             indexed_ = index_->collect(world_, shape_, volumes_, touching_, candidates_);
             candidate_ = indexed_ ? size_t(std::lower_bound(candidates_.begin(), candidates_.end(),
@@ -1314,22 +1316,33 @@ void tick_actor_collision(World& w, Object* pawn) {
     auto in_list = [](const std::vector<Object*>& v, const Object* o) {
         return std::find(v.begin(), v.end(), o) != v.end();
     };
+    // Without an index this is the full scan over the live list, capped at
+    // its length when the pass started. The list pointer is reloaded only
+    // after callbacks, the only code in the pass that can spawn or destroy.
+    const size_t limit = w.actors().size();
+    Object* const* list = w.actors().data();
+    size_t end = limit, slot = 0, next = 0;
     CollisionPass pairs(w, pawn, ps, false, touching, index);
-    size_t slot = 0;
-    while (pairs.next(slot)) {
-        Object* other = w.actors()[slot];
-        if (!eligible_touch(w, pawn, other)) continue;
+    while (index ? pairs.next(slot) : (slot = next++) < end) {
+        Object* other = index ? w.actors()[slot] : list[slot];
+        // eligible_touch, spelled out so the full scan keeps it inline.
+        if (!other || other == pawn || !other->props || !other->cls || !w.is_live(other)) continue;
+        if (is_volume(other) || is_level_streaming_volume(other)) continue;
+        if (!bool_prop(other, CollideActors) || in_world_geometry(other)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid()) continue;
         seen.push_back(other);
         const bool overlap = shapes_overlap(ps, os);
         if (overlap && !touching.count(other)) {
             touch_begin(w, pawn, other, ps, os);
-            pairs.after_callbacks();
         } else if (!overlap && touching.count(other)) {
             touch_end(w, pawn, other, ps, os);
-            pairs.after_callbacks();
+        } else {
+            continue;
         }
+        pairs.after_callbacks();
+        list = w.actors().data();
+        end = std::min(limit, w.actors().size());
     }
     // Pairs that left the actor list or stopped colliding.
     for (auto it = touching.begin(); it != touching.end();) {
@@ -1347,32 +1360,39 @@ void tick_actor_collision(World& w, Object* pawn) {
     std::set<Object*>& inside = g_volumes[pawn];
     Scratch<Object*> now_buffer;
     std::vector<Object*>& now = now_buffer.get();
+    const size_t volume_limit = w.actors().size();
+    list = w.actors().data();
+    end = volume_limit;
+    next = 0;
     CollisionPass volumes(w, pawn, ps, true, touching, index);
-    while (volumes.next(slot)) {
-        Object* vol = w.actors()[slot];
-        if (!eligible_volume(w, pawn, vol)) continue;
+    while (index ? volumes.next(slot) : (slot = next++) < end) {
+        Object* vol = index ? w.actors()[slot] : list[slot];
+        // eligible_volume, spelled out like the touch pass.
+        if (!vol || vol == pawn || !vol->props || !vol->cls || !w.is_live(vol)) continue;
+        if (!is_volume(vol) || is_level_streaming_volume(vol)) continue;
         const bool encompasses = volume_encompasses(w, vol, pawn);
         if (index) index->learn_volume(w, slot);
         if (!encompasses) continue;
         now.push_back(vol);
-        if (!inside.count(vol)) {
-            w.event_parms(vol, "ActorEnteredVolume", [&](Function* fn, uint8_t* p) {
-                fill_object(fn, p, "Other", pawn);
+        if (inside.count(vol)) continue;
+        w.event_parms(vol, "ActorEnteredVolume", [&](Function* fn, uint8_t* p) {
+            fill_object(fn, p, "Other", pawn);
+        });
+        if (g_physics_volume_class && vol->is_a(g_physics_volume_class)) {
+            w.set_object(pawn, "PhysicsVolume", vol);
+            w.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
+                fill_object(fn, p, "NewVolume", vol);
             });
-            if (g_physics_volume_class && vol->is_a(g_physics_volume_class)) {
-                w.set_object(pawn, "PhysicsVolume", vol);
-                w.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
-                    fill_object(fn, p, "NewVolume", vol);
-                });
-            }
-            if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
-                touching_add(pawn, vol);
-                touching_add(vol, pawn);
-                send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "Touch");
-                notify_kismet(vol, pawn, true);
-            }
-            volumes.after_callbacks();
         }
+        if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
+            touching_add(pawn, vol);
+            touching_add(vol, pawn);
+            send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "Touch");
+            notify_kismet(vol, pawn, true);
+        }
+        volumes.after_callbacks();
+        list = w.actors().data();
+        end = std::min(volume_limit, w.actors().size());
     }
     for (Object* vol : inside) {
         if (in_list(now, vol)) continue;
