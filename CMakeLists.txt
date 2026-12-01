@@ -92,11 +92,19 @@ list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
+if(NOT AMR_VITA)
+  list(APPEND AMR_CORE_SOURCES src/core/nav/decode.cpp src/core/nav/geometry.cpp
+    src/core/nav/search.cpp src/core/nav/movement_port.cpp)
+endif()
+
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 if(NOT AMR_VITA)
   target_sources(amr_core PRIVATE src/core/script_profile.cpp)
 endif()
 target_include_directories(amr_core PUBLIC src)
+if(NOT AMR_VITA)
+  target_compile_definitions(amr_core PUBLIC AMR_HOST_NAVIGATION)
+endif()
 target_include_directories(amr_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(NOT MSVC)
   target_compile_options(amr_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -214,12 +222,18 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_post_f.gxp shaders/grade_post_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f.gxp shaders/tex_char_f.gxp)
 else()
+  target_sources(amr_core PRIVATE src/core/sphinx/image.cpp src/core/sphinx/compiler.cpp
+    src/core/sphinx/runner.cpp src/core/sphinx/fight.cpp src/core/sphinx/motion.cpp src/core/sphinx/world_service.cpp)
+  add_executable(amr_sphinx_compile src/host/amr_sphinx_compile.cpp)
+  target_link_libraries(amr_sphinx_compile amr_core)
   add_executable(amr_inspect src/host/amr_inspect.cpp)
   target_link_libraries(amr_inspect amr_core)
   add_executable(amr_post_grade src/host/amr_post_grade.cpp)
   target_link_libraries(amr_post_grade amr_core)
   add_executable(amr_natives src/host/amr_natives.cpp)
   target_link_libraries(amr_natives amr_core)
+  add_executable(amr_nav src/host/amr_nav.cpp)
+  target_link_libraries(amr_nav amr_core)
   add_executable(amr_world src/host/amr_world.cpp src/vita/npc_file.cpp)
   target_link_libraries(amr_world amr_core)
   add_executable(amr_instances src/host/amr_instances.cpp)
@@ -280,7 +294,7 @@ else()
     tests/unit/test_world_data.cpp tests/unit/test_config.cpp tests/unit/test_game.cpp
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
     tests/unit/test_detmath.cpp
-    tests/unit/test_streaming.cpp
+    tests/unit/test_streaming.cpp tests/unit/test_navigation.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
     tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
@@ -309,6 +323,22 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_body_blob.cpp)
   if(AMR_DET_BASELINE)
     target_compile_definitions(amr_unit_tests PRIVATE AMR_DETMATH_STDLIB)
+  endif()
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_sphinx.cpp)
+  add_executable(amr_sphinx_fixture tests/unit/sphinx_fixture_driver.cpp tests/unit/sphinx_boundary_fixtures.cpp)
+  target_link_libraries(amr_sphinx_fixture amr_core)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME sphinx_tv0009 COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0009.py" $<TARGET_FILE:amr_sphinx_fixture>)
+    add_test(NAME sphinx_tv0009_fight_runtime COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0009_fight_runtime.py" $<TARGET_FILE:amr_sphinx_fixture>)
+    foreach(spec IN ITEMS 0013 0014)
+      add_test(NAME sphinx_tv${spec} COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_sphinx_boundaries.py" $<TARGET_FILE:amr_sphinx_fixture> TV-${spec})
+    endforeach()
+    set_tests_properties(sphinx_tv0009 sphinx_tv0009_fight_runtime sphinx_tv0013 sphinx_tv0014
+      PROPERTIES LABELS "private-data")
   endif()
   add_test(NAME unit COMMAND amr_unit_tests)
   # Keep full-world fixtures in separate processes: subsystem native owners

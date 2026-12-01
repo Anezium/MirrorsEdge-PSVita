@@ -88,6 +88,8 @@ public:
     void remove_level(const std::unordered_set<Object*>& removed);
     void update_players_list(Object* var);
     Object* root_sequence() const { return roots_.empty() ? nullptr : roots_.front(); }
+    Object* game_sequence(const Object* world_info) const;
+    std::vector<Object*> find_seq_objects_by_class(Object* seq, Class* cls, bool recursive) const;
     Matinee* matinee() const { return matinee_.get(); }
     // One trace line (Matinee and the Kismet hooks share the --kismet-trace
     // buffer; the frame prefix is added by trace()).
@@ -190,8 +192,8 @@ private:
     void write_link_property(Object* op, Property* prop, const std::vector<Object*>& objs,
                              const std::vector<int>& ints, const std::vector<float>& floats,
                              const std::vector<std::string>& strings);
-    std::vector<Object*> link_objects(Object* op, int link_index, int* link_desc_index = nullptr);
-    std::vector<Object*> var_objects(Object* op, const char* desc);
+    std::vector<Object*> link_objects(Object* op, int link_index, int* link_desc_index = nullptr, bool retain_null = false);
+    std::vector<Object*> var_objects(Object* op, const char* desc, bool retain_null = false);
     std::vector<int> var_ints(Object* op, const char* desc);
     std::vector<Object*> named_variables(Object* op, const char* desc);
     Object* var_object(Object* var);

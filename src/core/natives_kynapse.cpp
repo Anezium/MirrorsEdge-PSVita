@@ -18,6 +18,9 @@
 #include "objects.h"
 #include "vm.h"
 #include "world.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "core/sphinx/world_service.h"
+#endif
 
 namespace amr {
 namespace {
@@ -54,7 +57,7 @@ void n_GetBrainState(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     KynapseBrain* brain = kynapse_controller_brain(*world_of(vm, f), self);
     if (!brain)
         log_once(vm, "Kynapse.KynapseAIController.GetBrainState",
-                 "no Kynapse entity or brain is associated (no Kynapse world); returns -1 "
+                 "no Kynapse entity or brain is associated; returns -1 "
                  "as the retail missing-association path does");
     if (r) put_int(r, brain ? brain->state : -1);
 }
@@ -68,7 +71,7 @@ void n_SetBrainState(Vm& vm, Frame& f, Object* self, uint8_t*) {
         return;
     }
     log_once(vm, "Kynapse.KynapseAIController.SetBrainState",
-             "no Kynapse entity or brain is associated (no Kynapse world); the state is not stored, as on the "
+             "no Kynapse entity or brain is associated; the state is not stored, as on the "
              "retail missing-association path");
 }
 
@@ -81,9 +84,50 @@ void n_ActivateKynapseBrain(Vm& vm, Frame& f, Object* self, uint8_t*) {
         return;
     }
     log_once(vm, "Kynapse.KynapseAIController.ActivateKynapseBrain",
-             "no Kynapse entity or brain is associated (no Kynapse world); nothing is activated, as on the "
+             "no Kynapse entity or brain is associated; nothing is activated, as on the "
              "retail missing-association path");
 }
+
+#ifdef AMR_HOST_NAVIGATION
+void n_ConfigSphinxAgent(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* action = vm.get_object(f);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
+        service->configure(world.get_object(self, "Pawn"), action);
+}
+
+void n_KynapseTakeDamager(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* instigator = vm.get_object(f);
+    Vec3 hit{}, momentum{};
+    vm.get_struct(f, &hit, sizeof hit);
+    const int32_t damage = vm.get_int(f);
+    Object* damage_class = vm.get_object(f);
+    vm.get_struct(f, &momentum, sizeof momentum);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
+        service->queue_damage(world.get_object(self, "Pawn"), instigator, damage, hit, momentum, damage_class);
+}
+
+void n_SphinxAnimEnd(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* node = vm.get_object(f);
+    (void)vm.get_float(f);
+    (void)vm.get_float(f);
+    vm.finish(f);
+    if (auto* service = world_of(vm, f)->sphinx_service()) service->animation_ended(self, node);
+}
+
+void n_InitKynapseEntity(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (auto* service = world_of(vm, f)->sphinx_service()) service->init_handle(self);
+}
+
+void n_AddKynapseEntity(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (auto* service = world_of(vm, f)->sphinx_service()) service->add_handle(self);
+}
+#endif
 
 // Latent commands: SPEC-kynapse.md describes the start of each action (state
 // frame LatentAction 2000..2006 and the controller's saved target), but the
@@ -158,9 +202,10 @@ KynapseEntity* kynapse_entity(Object* controller) {
 
 KynapseBrain* kynapse_controller_brain(World& world, Object* controller) {
     if (!controller || !controller->props) return nullptr;
-    if (!ref_of(world, controller, "Pawn")) return nullptr;
+    Object* pawn = ref_of(world, controller, "Pawn");
+    if (!pawn) return nullptr;
     KynapseEntity* entity = kynapse_entity(controller);
-    if (!entity || !entity->has_brain || !entity->brain.compatible) return nullptr;
+    if (!entity || !entity->has_brain || !entity->brain.compatible || (entity->pawn && entity->pawn != pawn)) return nullptr;
     return &entity->brain;
 }
 
@@ -171,6 +216,13 @@ void register_kynapse_natives(Vm& vm, World& world) {
         NativeFn fn;
     };
     static const Entry table[] = {
+#ifdef AMR_HOST_NAVIGATION
+        {"AliceGame.AliceGameKynapseAIController.ConfigSphinxAgent", n_ConfigSphinxAgent},
+        {"AliceGame.AliceGameKynapseAIController.KynapseTakeDamager", n_KynapseTakeDamager},
+        {"AliceGame.AliceGameKynapsePawn.SphinxAnimEnd", n_SphinxAnimEnd},
+        {"Kynapse.KynapseHandle.InitKynapseEntity", n_InitKynapseEntity},
+        {"Kynapse.KynapseHandle.AddKynapseEntity", n_AddKynapseEntity},
+#endif
         {"Kynapse.KynapseAIController.GetBrainState", n_GetBrainState},
         {"Kynapse.KynapseAIController.SetBrainState", n_SetBrainState},
         {"Kynapse.KynapseAIController.ActivateKynapseBrain", n_ActivateKynapseBrain},

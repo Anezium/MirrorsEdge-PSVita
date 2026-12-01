@@ -38,6 +38,9 @@
 #include "async_level_loader.h"
 #include "checkpoint.h"
 #include "natives_kynapse.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "core/sphinx/world_service.h"
+#endif
 #include "detmath.h"
 
 namespace amr {
@@ -697,15 +700,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                                                                 std::string* err) {
         return host.load_package(package_dir + "/" + name + ".upk", stream_mode, err);
     };
-    register_streaming(vm, world, loader, opt.release_packages);
+    auto stream_owner = register_streaming(vm, world, loader, opt.release_packages);
     // After the engine and streaming natives so these definitions win.
     register_anim_natives(vm, world);
     register_gfx_natives(vm);
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
     vm.configure_fast_paths(opt.vm_fastpath);
-    Streaming* streaming = streaming_instance();
-    if (streaming && (opt.async_load == 2 || (opt.load_bundle && opt.async_load))) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
+    Streaming* streaming = stream_owner.get();
+    if (streaming && (opt.async_load == 2 || (opt.load_bundle && opt.async_load)))
+        streaming->enable_package_worker(package_dir, read_pack_stamp(data_root + "/pack-id"));
     CheckpointStart checkpoint;
     if (streaming) {
         streaming->set_event_sink([&host](const StreamingEvent& e) {
@@ -1181,6 +1185,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         }
         world.tick(dt);
         if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
+#ifdef AMR_HOST_NAVIGATION
+        if (auto* service = world.sphinx_service(); service && !service->failure().empty())
+            return stop(host, st, 1, "Sphinx: " + service->failure());
+#endif
         if (opt.defaults_observer) opt.defaults_observer(lk, i);
         { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
         perf::exclusive_on = false;
@@ -1204,6 +1212,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     perf::exclusive_on = false;
     st->tick_total_ms = host.now_ms() - t_ticks;
+#ifdef AMR_HOST_NAVIGATION
+    if (auto* service = world.sphinx_service()) {
+        const auto report = service->report();
+        if (!report.empty()) host.log(report);
+    }
+#endif
     if (exclusive_requested) host.log("exclusive window remaining ticks (after tick 30)");
     if (exclusive_requested)
         perf::report_exclusive([&](const char* fmt, auto... args) { host.log(format(fmt, args...)); }, st->ticks_done > 30 ? st->ticks_done - 30 : 0);

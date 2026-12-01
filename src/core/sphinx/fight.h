@@ -1,0 +1,169 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <functional>
+#include <optional>
+#include <string>
+#include "runner.h"
+#include "core/vm.h"
+
+namespace amr::sphinx {
+
+// Read-only view of a config record or of a struct within that record.
+struct Config {
+    const Image& image;
+    Range fields;
+    Value get(std::string_view key) const;
+    Config child(std::string_view key) const;
+    Config reference(std::string_view key) const;
+    Range array(std::string_view key) const;
+    int32_t integer(std::string_view key, int32_t fallback = 0) const;
+    float real(std::string_view key) const;
+    std::string_view text(std::string_view key) const;
+};
+
+struct FightVariant {
+    std::vector<float> weights[2];
+    float delay[2]{};
+    bool check_subconditions[2]{};
+    bool restore_limits = false;
+    bool far_default_melee = false;
+    int32_t far_default_slot = 0;
+    float speed = 0;
+    Rot3 turn_rate{};
+    bool scripted_facing_only = false;
+};
+
+struct Subcondition {
+    uint8_t type;
+    std::string name;
+    float parameter, chance;
+    int64_t remaining, backup;
+    int32_t slot;
+    bool active, always, can_break, resume;
+};
+
+struct SubconditionEvent {
+    uint8_t type;
+    std::string name;
+    int32_t lower_squared = 0, upper_squared = 0;
+};
+
+struct SubconditionResult {
+    int32_t slot;
+    bool can_break, resume;
+};
+
+struct FightConfig {
+    // Arrays are indexed by group (0 near, 1 far). Package references use
+    // resolved IDs in the owning pawn's image.
+    std::vector<Id> attacks[2], misc;
+    std::vector<FightVariant> variants;
+    std::vector<std::vector<Subcondition>> subconditions;
+    float near_limit_squared = 0;
+    int32_t capacity[2]{};
+    bool near_first = true;
+    float shuffle_delay = 0;
+};
+
+Id named_package(const Image& image, Range package_list, std::string_view tag);
+FightConfig read_fight_config(Config config, Range packages);
+Config find_fight_config(const Image& image, Id pawn);
+int initial_group(bool near_first, const int32_t (&occupied)[2], const int32_t (&capacity)[2]);
+std::optional<uint32_t> seed_modulus(uint8_t team_type, std::optional<float> delay);
+float seeded_elapsed(uint32_t raw, uint32_t modulus, bool has_config);
+
+bool advance_attack_timer(float& elapsed, float dt, float last_attack, float delay);
+bool advance_shuffle_timer(bool enabled, float& remaining, float dt, float delay);
+int32_t attacking_count(bool active, bool has_target, const std::vector<bool>& attack_process);
+
+template<class T, class Draw>
+void shuffle_roster(std::vector<T>& roster, Draw draw) {
+    if (roster.size() < 2) return;
+    if (roster.size() == 2) {
+        std::swap(roster[0], roster[1]);
+        return;
+    }
+    std::vector<T> shuffled;
+    std::vector<bool> used(roster.size());
+    do {
+        shuffled.clear();
+        std::fill(used.begin(), used.end(), false);
+        while (shuffled.size() < roster.size()) {
+            const size_t index = draw() % roster.size();
+            if (used[index]) continue;
+            shuffled.push_back(roster[index]);
+            used[index] = true;
+        }
+    } while (shuffled == roster);
+    roster.swap(shuffled);
+}
+
+template<class T, class Draw, class Refresh>
+void shuffle_team(std::vector<T> (&rosters)[2], Draw draw, Refresh refresh) {
+    for (int group : {1, 0}) shuffle_roster(rosters[group], draw);
+    for (int group : {1, 0})
+        for (size_t slot = 0; slot < rosters[group].size(); ++slot)
+            refresh(group, slot, rosters[group][slot]);
+}
+
+struct PendingDamage {
+    Handle recipient, instigator;
+    int32_t amount = 0;
+    Vec3 hit_location, momentum;
+    std::string damage_class;
+};
+
+enum class MessageKind { Damage, Arrival, RouteFailure };
+
+struct PendingMessage {
+    MessageKind kind = MessageKind::Damage;
+    PendingDamage damage;
+};
+
+class MessageLane {
+public:
+    bool enqueue(PendingMessage event);
+    size_t size() const { return events_.size(); }
+
+    template<class Receive>
+    void drain(Receive receive) {
+        for (size_t i = 0; i < events_.size(); ++i) {
+            // Callbacks can append. Keep the current message independent of
+            // vector storage and include new records in this blackboard pass.
+            const auto event = std::move(events_[i]);
+            receive(event);
+        }
+        events_.clear();
+    }
+private:
+    static constexpr size_t capacity = 20;
+    std::vector<PendingMessage> events_;
+};
+
+template<class Executor, class Agent, class Receive, class Animation>
+void run_brain_phases(MessageLane& lane, Executor executor, Agent agent, Receive receive, Animation animation) {
+    executor();
+    agent();
+    lane.drain(receive);
+    animation();
+}
+
+int32_t weighted_slot(const std::vector<float>& weights, uint32_t draw);
+
+template<class Draw>
+std::optional<int32_t> ordinary_attempt(float& elapsed, float dt, float& last_attack, float delay,
+    const std::vector<float>& weights, Draw draw) {
+    if (!advance_attack_timer(elapsed, dt, last_attack, delay)) return std::nullopt;
+    const auto slot = weighted_slot(weights, draw());
+    last_attack = elapsed;
+    return slot;
+}
+
+int32_t admit_attack(int32_t slot, bool blocked, bool in_range);
+std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>& rows,
+    const std::vector<SubconditionEvent>& events, bool group_enabled, uint32_t draw);
+int32_t health_threshold(Config package, int32_t max_health);
+Id health_package(const Image& image, Id pawn, int32_t health);
+}  // namespace amr::sphinx

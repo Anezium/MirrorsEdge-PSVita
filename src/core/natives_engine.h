@@ -6,6 +6,8 @@
 #include "objects.h"
 
 namespace amr {
+struct Object;
+void activate_particle_component(Object* component, Object* particle);
 
 class Vm;
 class World;

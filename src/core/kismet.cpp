@@ -4,6 +4,9 @@
 //   each frame: USequence::Update moves output-link impulses to the linked
 //   ops' inputs, then updates the active latent ops.
 #include "kismet.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "core/sphinx/world_service.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -531,6 +534,56 @@ Object* Kismet::sequence_of(Object* obj) const {
     for (Object* o = obj->outer; o; o = o->outer)
         if (o->is_a(seq_class_)) return o;
     return nullptr;
+}
+
+Object* Kismet::game_sequence(const Object* world_info) const {
+    // The persistent WorldInfo lives in the level that owns the game sequence.
+    // The first discovered root may instead belong to a startup sublevel.
+    const Object* level = world_info ? world_info->outer : nullptr;
+    if (!level) return nullptr;
+    for (Object* root : roots_)
+        if (root->outer == level) return root;
+    return nullptr;
+}
+
+std::vector<Object*> Kismet::find_seq_objects_by_class(Object* seq, Class* cls,
+                                                       bool recursive) const {
+    if (!seq || !cls) return {};
+    std::vector<Object*> streamed_roots;
+    if (seq == game_sequence(world_.world_info())) {
+        for (Object* root : roots_) {
+            if (!root->outer || root->outer == seq->outer ||
+                root->outer->cls != seq->outer->cls) continue;
+            if (const Streaming* streaming = streaming_instance(); root->package && streaming) {
+                const auto& package = root->package->name();
+                if (streaming->has_level(package) && !streaming->level_visible(package)) continue;
+            }
+            streamed_roots.push_back(root);
+        }
+    }
+
+    // Streamed roots are children of the game sequence for lookup. Kismet
+    // still owns and ticks them separately so load and unload keep their
+    // existing lifecycle.
+    std::vector<Object*> found;
+    std::unordered_set<Object*> visited;
+    const auto visit = [&](const auto& visit, Object* current) -> void {
+        if (!visited.insert(current).second) return;
+        const auto& objects = sequence_objects(current);
+        for (Object* obj : objects)
+            if (obj->is_a(cls)) found.push_back(obj);
+        if (current == seq) {
+            for (Object* root : streamed_roots)
+                if (root->is_a(cls)) found.push_back(root);
+        }
+        if (!recursive) return;
+        for (Object* obj : objects)
+            if (obj->is_a(seq_class_)) visit(visit, obj);
+        if (current == seq)
+            for (Object* root : streamed_roots) visit(visit, root);
+    };
+    visit(visit, seq);
+    return found;
 }
 
 void Kismet::register_event(Object* ev) {
@@ -1187,13 +1240,30 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
         if (seq) kset_bool(seq, KbActive, false);
     } else if (cls == "Kynapse.SeqAct_ConfigSphinxAgent") {
-        // Native-only action (retail wrapper 0x82A8D7A8 forwards to
-        // 0x82B1BCA0; no behaviour spec yet). The Sphinx agent is not
-        // configured; the generic rule fires its outputs.
-        stop(op, "Sphinx agent configuration is not implemented; the agent is not configured");
-        log_once("Kynapse.SeqAct_ConfigSphinxAgent",
-                 "Kismet ConfigSphinxAgent: the Sphinx agent configuration is not implemented; "
-                 "the controller is not configured and Out fires");
+        // The native action rebuilds ConfigObjects even when the pawn's
+        // controller has no brain. Out is independent of that guard.
+        const auto configs = var_objects(op, "ConfigObject Target", true);
+        Property* field = world_.prop_of(op, "ConfigObjects");
+        if (field && field->pk == PropKind::Array && stride_of(field) == sizeof(Object*)) {
+            auto& array = *reinterpret_cast<ScriptArray*>(op->props + field->offset);
+            array_resize(array, int32_t(configs.size()), sizeof(Object*));
+            auto** items = static_cast<Object**>(array.data);
+            for (size_t i = 0; i < configs.size(); ++i)
+                items[i] = configs[i] && configs[i]->is_a(world_.actor_class()) ? configs[i] : nullptr;
+        }
+#ifdef AMR_HOST_NAVIGATION
+        for (Object* target : var_objects(op, "Target")) {
+            Object* receiver = target->is_a(world_.pawn_class()) ? world_.get_object(target, "Controller") : target;
+            world_.event_parms(receiver, "OnConfigSphinxAgent", [&](Function* fn, uint8_t* parms) {
+                for (Property* p : fn->own_props) {
+                    if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object) {
+                        std::memcpy(parms + p->offset, &op, sizeof op);
+                        break;
+                    }
+                }
+            });
+        }
+#endif
     } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0 ||
                cls.rfind("Kynapse.SeqAct_", 0) == 0) {
         stop(op, "action " + cls + " is not simulated");
@@ -1716,6 +1786,9 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             first = false;
         }
     });
+#ifdef AMR_HOST_NAVIGATION
+    if (auto* service = world_.sphinx_service()) service->possession(pawn);
+#endif
     for (const std::string& line : spawned_report(frame_)) trace(line);
     return pawn;
 }
@@ -2038,7 +2111,7 @@ bool Kismet::set_var_bool(Object* var, bool value) {
     return false;
 }
 
-std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_index) {
+std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_index, bool retain_null) {
     std::vector<Object*> out;
     if (!op || !op->props) return out;
     Property* p = kprop(op, KVariableLinks);
@@ -2054,25 +2127,36 @@ std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_
     for (int32_t i = 0; vars->data && ves > 0 && i < vars->num; ++i) {
         Object* v = nullptr;
         std::memcpy(&v, static_cast<uint8_t*>(vars->data) + size_t(i) * size_t(ves), sizeof v);
-        if (v) out.push_back(v);
+        if (v || retain_null) out.push_back(v);
     }
     return out;
 }
 
-std::vector<Object*> Kismet::var_objects(Object* op, const char* desc) {
+std::vector<Object*> Kismet::var_objects(Object* op, const char* desc, bool retain_null) {
     std::vector<Object*> out;
-    if (!op || !op->props) return out;
-    Property* p = kprop(op, KVariableLinks);
-    if (!p || p->pk != PropKind::Array) return out;
-    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
-    const int32_t es = stride_of(p);
-    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
-        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
-        if (desc && str_at(n_.vl_desc, e) != desc) continue;
-        for (Object* v : link_objects(op, i)) {
-            if (Object* o = var_object(v)) out.push_back(o);
+    auto collect = [&](auto&& recurse, Object* source, const char* label, unsigned depth) -> void {
+        if (!source || !source->props || depth == 32) return;
+        Property* p = kprop(source, KVariableLinks);
+        if (!p || p->pk != PropKind::Array) return;
+        auto* arr = reinterpret_cast<ScriptArray*>(source->props + p->offset);
+        const int32_t es = stride_of(p);
+        for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+            uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+            if (label && str_at(n_.vl_desc, e) != label) continue;
+            for (Object* v : link_objects(source, i, nullptr, retain_null)) {
+                if (v && v->cls && v->cls->path() == "Engine.SeqVar_External") {
+                    const auto external = str_at(world_.prop_of(v, "VariableLabel"), v->props);
+                    const size_t before = out.size();
+                    recurse(recurse, sequence_of(v), external.c_str(), depth + 1);
+                    if (retain_null && before == out.size()) out.push_back(nullptr);
+                } else {
+                    Object* object = var_object(v);
+                    if (object || retain_null) out.push_back(object);
+                }
+            }
         }
-    }
+    };
+    collect(collect, op, desc, 0);
     return out;
 }
 
@@ -2342,13 +2426,16 @@ bool out_array(Vm& vm, Frame& f, uint8_t* temp, Property** out_prop, ScriptArray
     return addr != nullptr && *out_prop && (*out_prop)->pk == PropKind::Array;
 }
 
-void fill_object_array(ScriptArray* arr, Property* prop, const std::vector<Object*>& items) {
+void fill_object_array(ScriptArray* arr, Property* prop, const std::vector<Object*>& items,
+                       bool append = false) {
     Property* inner = prop ? prop_inner(prop) : nullptr;
     const int32_t es = inner ? prop_element_stride(inner) : 0;
     if (!inner || inner->pk != PropKind::Object || es <= 0 || !arr) return;
-    array_resize(*arr, int32_t(items.size()), es);
+    const int32_t first = append ? arr->num : 0;
+    array_resize(*arr, first + int32_t(items.size()), es);
     for (size_t i = 0; i < items.size(); ++i)
-        std::memcpy(static_cast<uint8_t*>(arr->data) + i * size_t(es), &items[i], sizeof(Object*));
+        std::memcpy(static_cast<uint8_t*>(arr->data) + (first + i) * size_t(es),
+                    &items[i], sizeof(Object*));
 }
 
 void n_ScriptLog(Vm& vm, Frame& f, Object*, uint8_t*) {
@@ -2589,24 +2676,13 @@ void n_FindSeqObjectsByClass(Vm& vm, Frame& f, Object* self, uint8_t*) {
     bool have = out_array(vm, f, temp, &op, &arr);
     vm.finish(f);
     if (!have) return;
+    if (arr == reinterpret_cast<ScriptArray*>(temp)) {
+        prop_destroy(op, temp);
+        return;
+    }
+    prop_destroy(op, temp);
     Class* want = cls_obj && cls_obj->kind == ObjKind::Class ? static_cast<Class*>(cls_obj) : nullptr;
-    Kismet& k = K(vm, f);
-    std::vector<Object*> found;
-    for (Object* s : k.sequences()) {
-        for (Object* o : k.sequence_objects(s)) {
-            if (!o || (want && !o->is_a(want))) continue;
-            found.push_back(o);
-        }
-        if (!recursive) break;  // FindSeqObjectsByClass(DesiredClass, bRecursive, ...)
-    }
-    // DesiredClass/bRecursive are on the sequence object itself; nested
-    // sequences are visited when bRecursive is set.
-    if (!recursive) {
-        found.clear();
-        for (Object* o : k.sequence_objects(self))
-            if (o && (!want || o->is_a(want))) found.push_back(o);
-    }
-    fill_object_array(arr, op, found);
+    fill_object_array(arr, op, K(vm, f).find_seq_objects_by_class(self, want, recursive), true);
 }
 
 void n_FindSeqObjectsByName(Vm& vm, Frame& f, Object* self, uint8_t*) {

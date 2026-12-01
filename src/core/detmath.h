@@ -29,6 +29,7 @@ namespace detmath {
 
 #ifdef AMR_DETMATH_STDLIB
 inline float sqrt(float x) { return std::sqrt(x); }
+inline double sqrt(double x) { return std::sqrt(x); }
 inline float sin(float x) { return std::sin(x); }
 inline float cos(float x) { return std::cos(x); }
 inline float tan(float x) { return std::tan(x); }
@@ -44,6 +45,7 @@ inline uint64_t configure_fp() { return 0; }
 inline uint64_t fp_control() { return 0; }
 #else
 float sqrt(float x);
+double sqrt(double x);
 float sin(float x);
 float cos(float x);
 float tan(float x);

@@ -36,6 +36,9 @@ namespace amr {
 
 class World;
 class Package;
+#ifdef AMR_HOST_NAVIGATION
+namespace nav { struct Level; }
+#endif
 
 // Deterministic load timing for the async package streamer. The real game
 // services one sublevel at a time and opens the next package when the previous
@@ -196,6 +199,10 @@ public:
     // mode the preloaded packages are included before their adoption frame:
     // their cooked geometry is already in the linker.
     std::vector<std::string> loaded_levels() const;
+#ifdef AMR_HOST_NAVIGATION
+    // A movement agent keeps this weak reference so stream-out invalidates it.
+    std::weak_ptr<const nav::Level> navigation(const std::string& package) const;
+#endif
     // One frame before the actor ticks: volume coverage from the view location,
     // pending loads, visibility transitions and the streaming-level flags.
     void tick(int frame);
@@ -271,8 +278,15 @@ private:
         std::vector<Object*> actors;
         std::vector<Object*> objects;
         bool adopted = false;
+#ifdef AMR_HOST_NAVIGATION
+        std::shared_ptr<const nav::Level> navigation;
+#endif
     };
 
+#ifdef AMR_HOST_NAVIGATION
+    std::shared_ptr<const nav::Level> compile_navigation(const Package& package);
+    std::map<std::string, std::shared_ptr<const nav::Level>> navigation_;
+#endif
     void bind();
     bool read_levels(const std::set<std::string>& startup, std::string* err);
     void read_volumes();
@@ -348,7 +362,9 @@ private:
 // Host hooks, the same shape as the Kismet ones: the scenario creates the
 // instance, World::begin_play calls streaming_level_start, World::tick calls
 // streaming_tick and the Kismet natives reach streaming_instance().
-void register_streaming(Vm& vm, World& world, Streaming::Loader loader, bool release_packages);
+// The scenario keeps the returned owner alive until the world is torn down.
+std::unique_ptr<Streaming> register_streaming(Vm& vm, World& world, Streaming::Loader loader,
+                                              bool release_packages);
 Streaming* streaming_instance();
 void streaming_level_start();
 void streaming_tick(int frame);

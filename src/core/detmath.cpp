@@ -294,6 +294,10 @@ float sqrt(float x) {
     // asin/acos, where it is off the per-tick path.
     return std::sqrt(x);
 }
+double sqrt(double x) {
+    // IEEE-754 square root, preserving binary64 geometry distances.
+    return std::sqrt(x);
+}
 float sin(float x) {
     double s, c;
     sin_cos_d(double(x), &s, &c);

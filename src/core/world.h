@@ -16,6 +16,9 @@ namespace amr {
 
 class LocalPlayer;
 class Linker;
+#ifdef AMR_HOST_NAVIGATION
+namespace sphinx { class WorldService; }
+#endif
 
 // True when `cls` is `base` or derives from it, with the walk bound per
 // (class, base) pair. Classes are immutable after linking, so the answer is a
@@ -26,6 +29,11 @@ bool class_is_a(const Class* cls, const Class* base);
 class World {
 public:
     World(Linker& lk, Vm& vm);
+    ~World();
+#ifdef AMR_HOST_NAVIGATION
+    sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
+    Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr);
+#endif
 
     // Adopts the instantiated actors of the given level packages (export
     // order) and picks WorldInfo from the first package that has one (the
@@ -148,6 +156,11 @@ public:
 private:
     std::vector<Object*> cooked_actors(Object* level, const std::vector<Object*>& fallback);
     void pre_begin(Object* actor);
+#ifdef AMR_HOST_NAVIGATION
+    void sphinx_begin(Object* actor);
+    Class* kynapse_world_class_ = nullptr;
+    std::unique_ptr<sphinx::WorldService> sphinx_;
+#endif
     void native_begin(Object* actor);
     bool lifecycle_probe(Object* actor, unsigned bit) const;
     void update_timers(Object* actor, float dt);
