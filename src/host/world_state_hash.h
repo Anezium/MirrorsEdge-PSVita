@@ -50,9 +50,17 @@ struct WorldStateHash {
             if (!o || !o->props || !o->cls) continue;
             object(o); object(o->cls); object(o->outer); object(o->archetype);
             for (Property* p : o->cls->all_props) { object(p); value(p, o->props + p->offset); }
-            // Preserve the published tape format: older builds wrote an
-            // unused state marker for each object.
-            scalar(uint8_t(0));
+            const StateFrame* state = w.vm().current_state_frame(o);
+            scalar(uint8_t(state != nullptr));
+            if (state) {
+                object(state->state); object(state->node);
+                scalar(state->code_offset); scalar(state->epoch);
+                scalar(uint8_t(bool(state->latent)));
+                scalar(uint32_t(state->stack.size()));
+                for (const auto& entry : state->stack) {
+                    object(entry.state); object(entry.node); scalar(entry.code_offset);
+                }
+            }
         }
         return hash.digest();
     }
