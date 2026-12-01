@@ -1,4 +1,6 @@
 #include "vm.h"
+#include "core_operators.h"
+#include "script_profile.h"
 
 #include "perf.h"
 #include "ue_math.h"
@@ -90,7 +92,31 @@ std::string fmt_float(float f, int digits = 4) {
 
 }  // namespace
 
-Vm::Vm(Linker& lk) : lk_(lk), by_index_(4096, nullptr) { stack_.resize(kStackBytes); }
+Vm::Vm(Linker& lk)
+    : lk_(lk), by_index_(4096, nullptr), inline_core_by_index_(by_index_.size(), CoreOp::None) {
+    stack_.resize(kStackBytes);
+}
+
+Vm::~Vm() {
+    while (!states_.empty()) forget_state(states_.begin()->first);
+    for (const auto& entry : by_func_) {
+        auto* fn = entry.first;
+        if (fn->native_owner == this) {
+            fn->native_owner = nullptr;
+            fn->native_fn = nullptr;
+        }
+    }
+}
+
+// A cloned class has a new identity and no running script state.
+Object::Object(const Object& other)
+    : kind(other.kind), name(other.name), outer(other.outer), cls(other.cls), package(other.package),
+      export_index(other.export_index), id(other.id), flags(other.flags), archetype(other.archetype),
+      props(other.props), parsed(other.parsed), synthesized(other.synthesized) {}
+
+Object::~Object() {
+    while (state) state->owner->forget_state(this);
+}
 
 void Vm::fail(const Frame* f, const std::string& msg) {
     std::string where;
@@ -102,32 +128,53 @@ void Vm::fail(const Frame* f, const std::string& msg) {
     throw VmError{msg + where};
 }
 
+void Vm::fail(const Frame* f, const char* msg) {
+    fail(f, std::string(msg));
+}
+
 void Vm::warn(const Frame& f, const std::string& msg) {
     if (log_.size() < 10000) log_.push_back((f.node ? f.node->path() + ": " : std::string()) + msg);
 }
 
 bool Vm::register_native(const std::string& path, NativeFn fn) {
+    return bind_native(path, fn, CoreOp::None);
+}
+
+bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op) {
     Object* o = lk_.find(path, "Function");
     if (!o || o->kind != ObjKind::Function) return false;
     auto* f = static_cast<Function*>(o);
     if (native_fn_by_index_.size() < by_index_.size())
         native_fn_by_index_.resize(by_index_.size(), nullptr);
+    // A replacement may change the effects of any audited call.
+    fast_path_mode_ = VmFastPath::Off;
+    if (f == core_acos_) core_acos_ = nullptr;
+    if (f->inative < core_native_indices_.size()) core_native_indices_.reset(f->inative);
     by_func_[f] = fn;
+    f->native_owner = this;
+    f->native_fn = fn;
     if (f->inative && f->inative < by_index_.size()) {
         by_index_[f->inative] = fn;
+        inline_core_by_index_[f->inative] = op;
         native_fn_by_index_[f->inative] = f;
     }
     return true;
 }
 
 NativeFn Vm::native_of(const Function* fn) const {
-    auto it = by_func_.find(fn);
+    if (!fn) return nullptr;
+    if (fn->native_owner == this) return fn->native_fn;
+    auto it = by_func_.find(const_cast<Function*>(fn));
     return it == by_func_.end() ? nullptr : it->second;
 }
 
 // The one place a native implementation runs, so the per-native profile sees
 // every path (bytecode call, host event, timer) and costs a branch when off.
 void Vm::run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uint8_t* result) {
+    if (!perf::exclusive_on && !perf::on) {
+        nf(*this, f, self, result);
+        return;
+    }
     perf::Category family = perf::kNativeCalls;
     if (perf::exclusive_on) {
         static uint64_t generation = 0;
@@ -149,7 +196,13 @@ void Vm::run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uin
         }
         family = it->second;
     }
+#ifndef __vita__
+    auto* native_detail = perf::exclusive_on && script_profile::active ? script_profile::native_row(fn, f) : nullptr;
+    script_profile::Invocation profile_native(fn, self, nullptr, script_profile::Invocation::Kind::Native);
+    perf::ExclusiveZone native_zone(family, native_detail);
+#else
     perf::ExclusiveZone native_zone(family);
+#endif
     if (!perf::on) {
         nf(*this, f, self, result);
         return;
@@ -182,25 +235,25 @@ uint16_t Vm::read_u16(Frame& f) {
     return v;
 }
 
-Object* Vm::obj_at(Frame& f) {
+inline Object* Vm::obj_at(Frame& f) {
     if (f.ip + Linker::kScriptPtrSize > f.code_size) fail(&f, "code overrun");
-    uint32_t id = mem_u32(f.code + f.ip);
+    const uint8_t* operand = f.code + f.ip;
     f.ip += Linker::kScriptPtrSize;
-    return lk_.object(id);
+    return lk_.object(mem_u32(operand));
 }
 
-Name Vm::name_at(Frame& f) {
+inline Name Vm::name_at(Frame& f) {
     if (f.ip + 8 > f.code_size) fail(&f, "code overrun");
     Name n = mem_name(f.code + f.ip);
     f.ip += 8;
     return n;
 }
 
-Property* Vm::prop_at(Frame& f) {
+inline Property* Vm::prop_at(Frame& f) {
     Object* o = obj_at(f);
     if (!o || o->kind != ObjKind::Property) fail(&f, "operand is not a property");
     auto* p = static_cast<Property*>(o);
-    if (o->synthesized) fail(&f, "native-only property " + o->path() + " is not implemented");
+    if (o->synthesized) synthesized_operand(f, o);
     return p;
 }
 
@@ -293,23 +346,29 @@ void Vm::finish(Frame& f) {
 }
 
 // --- object helpers -----------------------------------------------------------
-// The map keeps state only for objects that ever entered one; the one-entry
-// cache turns the repeated lookups of an actor's tick into a pointer compare.
+// The VM owns its frames. The object points directly to its frame, with
+// a chain only when multiple VMs share the same linked object graph.
 StateFrame* Vm::state_frame_of(const Object* o) const {
-    if (o == state_cache_obj_) return state_cache_frame_;
-    auto it = states_.find(o);
-    StateFrame* sf = it == states_.end() ? nullptr : &it->second;
-    state_cache_obj_ = o;
-    state_cache_frame_ = sf;
-    return sf;
+    for (StateFrame* sf = o ? o->state : nullptr; sf; sf = sf->next_owner)
+        if (sf->owner == this) return sf;
+    return nullptr;
 }
 
 StateFrame& Vm::state_of(Object* o) {
     if (StateFrame* sf = state_frame_of(o)) return *sf;
-    auto r = states_.emplace(o, StateFrame{});
-    state_cache_obj_ = o;
-    state_cache_frame_ = &r.first->second;
-    return r.first->second;
+    StateFrame& sf = states_.try_emplace(o).first->second;
+    sf.owner = this;
+    sf.next_owner = o->state;
+    o->state = &sf;
+    return sf;
+}
+
+void Vm::forget_state(Object* o) {
+    StateFrame** slot = &o->state;
+    while (*slot && (*slot)->owner != this) slot = &(*slot)->next_owner;
+    if (!*slot) return;
+    *slot = (*slot)->next_owner;
+    states_.erase(o);
 }
 
 namespace {
@@ -383,36 +442,51 @@ Object* Vm::new_object(Class* cls, Object* outer, Name name) {
     return created_.back().get();
 }
 
+const State* Vm::dispatch_state(const Object* o) const {
+    const StateFrame* sf = state_frame_of(o);
+    return sf && sf->state != o->cls ? sf->state : nullptr;
+}
+
 Function* Vm::find_function(Object* self, Name name, bool global_only) const {
     if (perf::on) perf::bump(perf::kFindFunction);
     if (!self || !self->cls) return nullptr;
-    const State* state = nullptr;
-    if (!global_only) {
-        const StateFrame* sf = state_frame_of(self);
-        if (sf && sf->state && sf->state != self->cls) state = sf->state;
-    }
+    return resolve_function(self->cls, global_only ? nullptr : dispatch_state(self), name);
+}
+
+Function* Vm::resolve_function(const Class* cls, const State* state, Name name) const {
     const uint64_t key = name_key(name);
-    FunctionCache& e = function_cache_[size_t((reinterpret_cast<uintptr_t>(self->cls) >> 4) ^
-                                             (reinterpret_cast<uintptr_t>(state) >> 4) ^ key) &
-                                        (kFunctionCacheSize - 1)];
-    if (e.cls == self->cls && e.state == state && e.name == key) return e.fn;
+    const uint32_t hash = uint32_t(reinterpret_cast<uintptr_t>(cls) >> 4) * 0x9e3779b1u ^
+                          uint32_t(reinterpret_cast<uintptr_t>(state) >> 4) * 0x85ebca77u ^
+                          (name.index + uint32_t(name.number) * 31u) * 0xc2b2ae3du;
+    FunctionCache& e = function_cache_[hash >> 22];
+    if (e.cls == cls && e.state == state && e.name == key) return e.fn;
     Function* fn = nullptr;
     for (const Struct* s = state; s && s->kind == ObjKind::State; s = s->super) {
         auto f = static_cast<const State*>(s)->funcs.find(key);
         if (f != static_cast<const State*>(s)->funcs.end()) { fn = f->second; break; }
     }
-    if (!fn) fn = lk_.find_function(self->cls, name);
-    e.cls = self->cls;
-    e.state = state;
-    e.name = key;
-    e.fn = fn;
+    if (!fn) fn = lk_.find_function(cls, name);
+    e = {cls, state, key, fn};
+    return fn;
+}
+
+Function* Vm::virtual_function(Frame& f, Object* self, Name name, bool global_only) {
+    if (perf::on) perf::bump(perf::kFindFunction);
+    if (!self || !self->cls) return nullptr;
+    const auto* site = f.code + f.ip - 8;
+    const uintptr_t key = reinterpret_cast<uintptr_t>(site);
+    auto& e = virtual_cache_[(key ^ (key >> 9) ^ (key >> 18)) & 511];
+    const State* state = global_only ? nullptr : dispatch_state(self);
+    if (e.site == site && e.target.cls == self->cls && e.target.state == state &&
+        e.target.name == name_key(name)) return e.target.fn;
+    Function* fn = resolve_function(self->cls, state, name);
+    e = {site, {self->cls, state, name_key(name), fn}};
     return fn;
 }
 
 Vm::TickTarget Vm::tick_target(Object* self) const {
     if (!self || !self->cls) return {};
-    const StateFrame* sf = state_frame_of(self);
-    const State* state = sf && sf->state != self->cls ? sf->state : nullptr;
+    const State* state = dispatch_state(self);
     auto& e = tick_cache_[((reinterpret_cast<uintptr_t>(self->cls) >> 4) ^
                           (reinterpret_cast<uintptr_t>(state) >> 4)) & 127];
     if (e.cls == self->cls && e.state == state) return e.target;
@@ -630,6 +704,12 @@ void Vm::process_state(Object* self, float dt) {
         if (!sf.latent(dt)) return;
         sf.latent = nullptr;
     }
+#ifndef __vita__
+    script_profile::Invocation profile_state(sf.node, self, nullptr, script_profile::Invocation::Kind::State);
+    script_profile::Dispatch dispatch(sf.node);
+#else
+    perf::ExclusiveZone dispatch(perf::kVmDispatch);
+#endif
     int resyncs = 0;
     for (int guard = 0; guard < 1000000; ++guard) {
         if (sf.latent || !sf.node || sf.code_offset < 0) return;
@@ -679,11 +759,13 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
         f.node = fn;
         f.object = self;
         f.locals = parms;
-        OutList nouts(fn->own_props.size());
-        for (Property* p : fn->own_props)
-            if ((p->prop_flags & CPF_Parm) && (p->prop_flags & CPF_OutParm) && !(p->prop_flags & CPF_ReturnParm))
-                nouts.push(p, parms + p->offset);
-        f.out_parms = nouts.head();
+        OutList nouts(fn->has_out_parms ? fn->own_props.size() : 0);
+        if (fn->has_out_parms) {
+            for (Property* p : fn->own_props)
+                if ((p->prop_flags & CPF_Parm) && (p->prop_flags & CPF_OutParm) && !(p->prop_flags & CPF_ReturnParm))
+                    nouts.push(p, parms + p->offset);
+            f.out_parms = nouts.head();
+        }
         if (!fn->script.empty()) {
             // UE3 runs natives from ProcessEvent over their EX_NativeParm body.
             f.code = fn->script.data();
@@ -697,6 +779,9 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
         run_native(fn, nf, f, self, ret);
         return;
     }
+#ifndef __vita__
+    script_profile::Invocation profile_call(fn, self);
+#endif
     auto call_scope = perf::make_call_scope(fn, [fn] { return fn->path(); });
     Frame f;
     if (perf::on) perf::bump(perf::kVmFrames);
@@ -706,11 +791,13 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
     f.code_size = int32_t(fn->script.size());
     f.locals = parms;
     // Out parameters of an event write into the caller's buffer itself.
-    OutList outs(fn->own_props.size());
-    for (Property* p : fn->own_props)
-        if ((p->prop_flags & CPF_Parm) && (p->prop_flags & CPF_OutParm) && !(p->prop_flags & CPF_ReturnParm))
-            outs.push(p, parms + p->offset);
-    f.out_parms = outs.head();
+    OutList outs(fn->has_out_parms ? fn->own_props.size() : 0);
+    if (fn->has_out_parms) {
+        for (Property* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && (p->prop_flags & CPF_OutParm) && !(p->prop_flags & CPF_ReturnParm))
+                outs.push(p, parms + p->offset);
+        f.out_parms = outs.head();
+    }
     // Optional parameters given by host code count as passed; skip their
     // default-value prologue.
     while (f.ip < f.code_size && f.code[f.ip] == EX_DefaultParmValue) {
@@ -750,6 +837,9 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
         call_native(caller, self, fn, result);
         return;
     }
+#ifndef __vita__
+    script_profile::Invocation profile_call(fn, self, caller.node);
+#endif
     if (!(fn->func_flags & FUNC_Defined) || fn->script.empty()) {
         // Declared but no body: evaluate and discard each argument in a fresh
         // buffer typed by the callee's parameter, zero the result.
@@ -777,7 +867,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
     nf.code_size = int32_t(fn->script.size());
     nf.locals = locals;
     nf.prev = &caller;
-    OutList outs(fn->own_props.size());
+    OutList outs(fn->has_out_parms ? fn->own_props.size() : 0);
     size_t pi = 0;
     auto next_parm = [&]() -> Property* {
         while (pi < fn->own_props.size()) {
@@ -823,7 +913,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
             skipped_optional_ = true;
             step(nf, self, locals + p->offset);
         }
-        nf.out_parms = outs.head();
+        if (fn->has_out_parms) nf.out_parms = outs.head();
         // Local structs with defaults.
         if (fn->func_flags & FUNC_HasDefaults) {
             for (Property* lp : fn->own_props) {
@@ -846,17 +936,38 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
         free_locals(locals, fn->props_size);
         throw;
     }
-    for (Property* lp : fn->own_props) {
-        if ((lp->prop_flags & CPF_OutParm) && !(lp->prop_flags & CPF_OptionalParm)) continue;
-        if (lp->prop_flags & CPF_ReturnParm) continue;
-        if (prop_owns_memory(lp)) prop_destroy(lp, locals + lp->offset);
+    if (fn->has_owning_locals) {
+        for (Property* lp : fn->own_props) {
+            if ((lp->prop_flags & CPF_OutParm) && !(lp->prop_flags & CPF_OptionalParm)) continue;
+            if (lp->prop_flags & CPF_ReturnParm) continue;
+            if (prop_requires_destroy(lp)) prop_destroy(lp, locals + lp->offset);
+        }
     }
     free_locals(locals, fn->props_size);
     skipped_optional_ = false;
 }
 
 void Vm::process_internal(Frame& f, uint8_t* result) {
+#ifndef __vita__
+    script_profile::Dispatch dispatch(f.node);
+#else
     perf::ExclusiveZone dispatch(perf::kVmDispatch);
+#endif
+    if (fast_path_mode_ != VmFastPath::Off) {
+        auto* fn = static_cast<Function*>(f.node);
+        const auto& body = fast_bodies_[fn->fast_body];
+        if (body.fn == fn && eligible_fast_body(body, f)) {
+            if (fast_path_mode_ == VmFastPath::Check && !fast_path_replay_)
+                check_fast_body(body, f, result);
+            else
+                execute_fast_body(body, f, result);
+            return;
+        }
+    }
+    interpret_body(f, result);
+}
+
+void Vm::interpret_body(Frame& f, uint8_t* result) {
     while (f.ip < f.code_size) {
         uint8_t t = f.code[f.ip];
         if (t == EX_Return) {
@@ -912,26 +1023,35 @@ namespace {
 inline void copy_var(const Property* p, uint8_t* dst, const uint8_t* src) {
     if (p->array_dim <= 1) {
         switch (p->pk) {
-        case PropKind::Byte:
         case PropKind::Int:
         case PropKind::Float:
+            if (p->elem_size == 4) { std::memcpy(dst, src, 4); return; }
+            break;
         case PropKind::Name:
+            if (p->elem_size == 8) { std::memcpy(dst, src, 8); return; }
+            break;
         case PropKind::Object:
         case PropKind::Class:
         case PropKind::Component:
-        case PropKind::Map:
-            std::memcpy(dst, src, size_t(p->elem_size));
-            return;
-        default:
+            if (p->elem_size == sizeof(void*)) { std::memcpy(dst, src, sizeof(void*)); return; }
             break;
+        case PropKind::Byte:
+            if (p->elem_size == 1) { *dst = *src; return; }
+            break;
+        case PropKind::Map:
+            break;
+        default:
+            prop_copy(p, dst, src);
+            return;
         }
+        std::memcpy(dst, src, size_t(p->elem_size));
+        return;
     }
     prop_copy(p, dst, src);
 }
 }  // namespace
 
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
-    perf::ExclusiveZone dispatch(perf::kVmDispatch);
     if (f.ip >= f.code_size) fail(&f, "ran past the end of the code");
     ++stats_.steps;
     const uint8_t t = f.code[f.ip++];
@@ -943,14 +1063,24 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             idx = ((t - EX_ExtendedNative) << 8) | f.code[f.ip++];
         }
         NativeFn nf = idx < int(by_index_.size()) ? by_index_[size_t(idx)] : nullptr;
-        if (!nf) {
-            auto it = lk_.natives_by_index().find(idx);
-            std::string what = it != lk_.natives_by_index().end() ? it->second->path() : std::to_string(idx);
-            missing_.insert(what);
-            fail(&f, "native not implemented: " + what);
-        }
+        if (!nf) missing_indexed_native(f, idx);
         ++stats_.native_calls;
         if (perf::on) perf::bump(perf::kNativeCalls);
+        if (!perf::exclusive_on && !perf::on) {
+            switch (inline_core_by_index_[size_t(idx)]) {
+            case CoreOp::None: nf(*this, f, ctx, result); return;
+            case CoreOp::Not_PreBool: core_op::Not_PreBool(*this, f, result); return;
+            case CoreOp::AndAnd_BoolBool: core_op::AndAnd_BoolBool(*this, f, result); return;
+            case CoreOp::OrOr_BoolBool: core_op::OrOr_BoolBool(*this, f, result); return;
+            case CoreOp::Greater_FloatFloat: core_op::Greater_FloatFloat(*this, f, result); return;
+            case CoreOp::Less_FloatFloat: core_op::Less_FloatFloat(*this, f, result); return;
+            case CoreOp::LessEqual_FloatFloat: core_op::LessEqual_FloatFloat(*this, f, result); return;
+            case CoreOp::GreaterEqual_FloatFloat: core_op::GreaterEqual_FloatFloat(*this, f, result); return;
+            case CoreOp::EqualEqual_ObjectObject: core_op::EqualEqual_ObjectObject(*this, f, result); return;
+            case CoreOp::NotEqual_ObjectObject: core_op::NotEqual_ObjectObject(*this, f, result); return;
+            case CoreOp::VSize: core_op::VSize(*this, f, result); return;
+            }
+        }
         const Function* nfn = idx < int(native_fn_by_index_.size())
                                   ? native_fn_by_index_[size_t(idx)]
                                   : static_cast<const Function*>(f.node);
@@ -971,18 +1101,15 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         Property* p = prop_at(f);
         if (!ctx) fail(&f, "instance variable on an object without storage");
         prop = p;
-        // UObject's intrinsic Class lives in the object header, not in the
-        // serialized property buffer. Cooked objects do not tag that slot.
-        // In particular Evt.Class must expose the dynamic event subclass.
-        if (p->pk == PropKind::Class && names().str(p->name) == "Class" &&
-            p->outer && p->outer->path() == "Core.Object")
-            prop_addr = reinterpret_cast<uint8_t*>(&ctx->cls);
-        else if (p->pk == PropKind::Name && names().str(p->name) == "Name" &&
-                 p->outer && p->outer->path() == "Core.Object")
-            prop_addr = reinterpret_cast<uint8_t*>(&ctx->name);
-        else {
+        // Core.Object's intrinsic fields live in the header.
+        switch (p->header) {
+        case HeaderProperty::Class: prop_addr = reinterpret_cast<uint8_t*>(&ctx->cls); break;
+        case HeaderProperty::Name: prop_addr = reinterpret_cast<uint8_t*>(&ctx->name); break;
+        case HeaderProperty::Unlinked: prop_addr = unlinked_instance_operand(f, ctx, p); break;
+        case HeaderProperty::None:
             if (!ctx->props) fail(&f, "instance variable on an object without storage");
             prop_addr = ctx->props + p->offset;
+            break;
         }
         prop_object = ctx;
         if (result) copy_var(p, result, prop_addr);
@@ -1045,11 +1172,8 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             return;
         }
         uint8_t* var = prop_addr;
-        Property* vp = prop;
         if (!var) {
-            warn(f, "assignment through None");
-            Temp crud(vp, 1024);
-            step(f, ctx, crud.data());
+            missing_assignment(f, ctx);
             return;
         }
         step(f, ctx, var);
@@ -1114,62 +1238,12 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         return;
     }
     case EX_Iterator:
-        return;  // the iterator native that follows runs the loop
-    case EX_DynArrayIterator: {
-        prop = nullptr;
-        prop_addr = nullptr;
-        step(f, ctx, nullptr);
-        Property* ap = prop;
-        auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
-        if (!ap || ap->pk != PropKind::Array || !arr) {
-            // Context was None: execContext already skipped the loop.
-            return;
-        }
-        auto* inner = static_cast<Property*>(ap->ref);
-        prop = nullptr;
-        prop_addr = nullptr;
-        step(f, ctx, nullptr);
-        uint8_t* item = prop_addr;
-        ++f.ip;  // index present flag (the expression is always serialized)
-        prop = nullptr;
-        prop_addr = nullptr;
-        step(f, ctx, nullptr);
-        Property* index_prop = prop;
-        uint8_t* index_addr = prop_addr;
-        const bool skip_null = inner->pk == PropKind::Object || inner->pk == PropKind::Class ||
-                               inner->pk == PropKind::Component;
-        int32_t i = 0;
-        iterate(f, [&]() -> bool {
-            if (skip_null) {
-                Object* o = nullptr;
-                while (!o && i < arr->num) {
-                    std::memcpy(&o, static_cast<uint8_t*>(arr->data) + i * inner->elem_size, sizeof o);
-                    if (item) std::memcpy(item, &o, sizeof o);
-                    if (index_prop && index_addr) put_int(index_addr, i);
-                    ++i;
-                }
-                return o != nullptr;
-            }
-            if (i >= arr->num) return false;
-            if (item) prop_copy_elem(inner, item, static_cast<uint8_t*>(arr->data) + i * inner->elem_size);
-            if (index_prop && index_addr) put_int(index_addr, i);
-            ++i;
-            return true;
-        });
-        return;
-    }
+    case EX_DynArrayIterator:
+        step_cold(f, ctx, t, result); return;
     case EX_Return: fail(&f, "EX_Return inside an expression");
-    case EX_ReturnNothing: {
-        Property* p = prop_at(f);
-        zero_result(p, 0, result);
-        return;
-    }
-    case EX_EatReturnValue: {
-        Property* p = prop_at(f);
-        Temp tmp(p, p->size());
-        step(f, ctx, tmp.data());
-        return;
-    }
+    case EX_ReturnNothing:
+    case EX_EatReturnValue:
+        step_cold(f, ctx, t, result); return;
     case EX_Self: if (result) put_object(result, ctx); return;
     case EX_IntConst: if (result) put_int(result, mem_i32(f.code + f.ip)); f.ip += 4; return;
     case EX_FloatConst: if (result) put_float(result, mem_f32(f.code + f.ip)); f.ip += 4; return;
@@ -1190,24 +1264,9 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     case EX_EmptyDelegate:
         if (result) { ScriptDelegate d; std::memcpy(result, &d, sizeof d); }
         return;
-    case EX_StringConst: {
-        const char* s = reinterpret_cast<const char*>(f.code + f.ip);
-        size_t n = 0;  // bounded strlen (newlib hides strnlen in strict C++17)
-        while (n < size_t(f.code_size - f.ip) && s[n]) ++n;
-        f.ip += int32_t(n + 1);
-        if (result) put_str(result, std::string(s, n));
-        return;
-    }
-    case EX_UnicodeStringConst: {
-        std::string s;
-        for (;;) {
-            uint16_t c = read_u16(f);
-            if (!c) break;
-            s.push_back(c < 0x100 ? char(c) : '?');
-        }
-        if (result) put_str(result, s);
-        return;
-    }
+    case EX_StringConst:
+    case EX_UnicodeStringConst:
+        step_cold(f, ctx, t, result); return;
     case EX_ObjectConst: { Object* o = obj_at(f); if (result) put_object(result, o); return; }
     case EX_NameConst: { Name n = name_at(f); if (result) put_name(result, n); return; }
     case EX_RotationConst: {
@@ -1237,25 +1296,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             f.ip += 2 + Linker::kScriptPtrSize + 1;
             step(f, t == EX_ClassContext ? static_cast<Class*>(nc)->cdo : nc, result);
         } else {
-            warn(f, std::string("Accessed None") + (prop ? " '" + names().str(prop->name) + "'" : ""));
-            read_u16(f);  // stored skip: not reliable in this game's bytecode, see below
-            Object* field = obj_at(f);
-            uint8_t kind = f.code[f.ip++];
-            // The compiler's skip disagrees with the sub-expression size in 421 of
-            // 22,174 contexts of the game (docs/KNOWN_DIVERGENCES.md), so skip the
-            // exact expression by parsing it.
-            int32_t end = script_expr_end(f.code, f.code_size, f.ip);
-            if (end < 0) fail(&f, "cannot skip the expression of a None context");
-            f.ip = end;
-            prop_addr = nullptr;
-            prop = nullptr;
-            prop_object = nullptr;
-            if (result) {
-                if (field && field->kind == ObjKind::Property) zero_result(static_cast<Property*>(field), 0, result);
-                else if (field && field->kind == ObjKind::Function && static_cast<Function*>(field)->return_prop)
-                    zero_result(static_cast<Function*>(field)->return_prop, 0, result);
-                else zero_result(nullptr, kind, result);
-            }
+            none_context(f, result);
         }
         return;
     }
@@ -1337,16 +1378,15 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         ++f.ip;  // struct will be modified (replication only)
         if (!st || st->kind != ObjKind::ScriptStruct) fail(&f, "struct member of a non-struct");
         auto* ss = static_cast<Struct*>(st);
-        SmallBuf buffer(copy ? ss->props_size : 16);
+        if (copy) {
+            copy_struct_member(f, ctx, result, ss, member);
+            return;
+        }
         prop_addr = nullptr;
-        step(f, ctx, copy ? buffer.data : nullptr);
+        step(f, ctx, nullptr);
         prop = member;
         if (prop_addr) prop_addr += member->offset;
-        if (copy) {
-            if (result) prop_copy(member, result, buffer.data + member->offset);
-            struct_destroy(ss, buffer.data);
-            prop_addr = nullptr;
-        } else if (result) {
+        if (result) {
             if (prop_addr) prop_copy(member, result, prop_addr);
             else zero_result(member, 0, result);
         }
@@ -1367,53 +1407,9 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         }
         return;
     }
-    case EX_Switch: {
-        Object* field = obj_at(f);
-        uint8_t kind = f.code[f.ip++];
-        Property* sp = field && field->kind == ObjKind::Property ? static_cast<Property*>(field) : nullptr;
-        if (field && field->kind == ObjKind::Function) sp = static_cast<Function*>(field)->return_prop;
-        int32_t size = sp ? sp->elem_size : 0;
-        if (!sp) {
-            switch (kind) {
-            case 1: size = 1; break;
-            case 2: case 3: case 4: size = 4; break;
-            case 5: size = P; break;
-            case 6: size = 8; break;
-            case 13: size = int32_t(sizeof(ScriptArray)); break;
-            default: size = 4; break;
-            }
-        }
-        if (field && field->kind == ObjKind::Enum) size = 1;
-        const bool is_str = (sp && sp->pk == PropKind::Str) || (!sp && kind == 13);
-        uint8_t sw[256] = {}, cv[256] = {};
-        if (size > 256) fail(&f, "switch value too large");
-        step(f, ctx, sw);
-        for (;;) {
-            if (f.ip >= f.code_size || f.code[f.ip] != EX_Case) fail(&f, "switch without case");
-            ++f.ip;
-            uint16_t next = read_u16(f);
-            if (next == kNoSkip) break;
-            step(f, ctx, cv);
-            bool eq = is_str ? str_get(*reinterpret_cast<ScriptArray*>(sw)) ==
-                                   str_get(*reinterpret_cast<ScriptArray*>(cv))
-                             : std::memcmp(sw, cv, size_t(size)) == 0;
-            if (is_str) array_free(*reinterpret_cast<ScriptArray*>(cv));
-            if (eq) break;
-            f.ip = next;
-        }
-        if (is_str) array_free(*reinterpret_cast<ScriptArray*>(sw));
-        return;
-    }
-    case EX_Case: {
-        // Reached by falling through from the previous case body: skip it.
-        uint16_t next = read_u16(f);
-        if (next != kNoSkip) {
-            // Evaluate and discard the case label so the stream stays in sync.
-            Temp scratch(nullptr, 256);
-            step(f, ctx, scratch.data());
-        }
-        return;
-    }
+    case EX_Switch:
+    case EX_Case:
+        step_cold(f, ctx, t, result); return;
     case EX_PrimitiveCast: {
         uint8_t kind = f.code[f.ip++];
         primitive_cast(f, ctx, kind, result);
@@ -1446,24 +1442,13 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         return;
     }
     case EX_StructCmpEq:
-    case EX_StructCmpNe: {
-        Object* st = obj_at(f);
-        if (!st || st->kind != ObjKind::ScriptStruct) fail(&f, "struct compare on a non-struct");
-        auto* ss = static_cast<Struct*>(st);
-        SmallBuf a(ss->props_size), b(ss->props_size);
-        step(f, ctx, a.data);
-        step(f, ctx, b.data);
-        bool eq = struct_identical(ss, a.data, b.data);
-        struct_destroy(ss, a.data);
-        struct_destroy(ss, b.data);
-        if (result) put_bool(result, t == EX_StructCmpEq ? eq : !eq);
-        return;
-    }
+    case EX_StructCmpNe:
+        step_cold(f, ctx, t, result); return;
     case EX_VirtualFunction:
     case EX_GlobalFunction: {
         Name n = name_at(f);
-        Function* fn = find_function(ctx, n, t == EX_GlobalFunction);
-        if (!fn) fail(&f, "function " + names().str(n) + " not found on " + (ctx ? ctx->path() : "None"));
+        Function* fn = virtual_function(f, ctx, n, t == EX_GlobalFunction);
+        if (!fn) missing_virtual(f, ctx, n);
         call_function(f, ctx, fn, result);
         return;
     }
@@ -1539,20 +1524,8 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     case EX_EmptyParmValue:
         skipped_optional_ = true;
         return;
-    case EX_New: {
-        Object* outer = nullptr;
-        Name nm;
-        uint32_t flags = 0;
-        Object* cls = nullptr;
-        step(f, ctx, reinterpret_cast<uint8_t*>(&outer));
-        step(f, ctx, reinterpret_cast<uint8_t*>(&nm));
-        step(f, ctx, reinterpret_cast<uint8_t*>(&flags));
-        step(f, ctx, reinterpret_cast<uint8_t*>(&cls));
-        if (!cls || cls->kind != ObjKind::Class) fail(&f, "new with a non-class");
-        Object* o = new_object(static_cast<Class*>(cls), outer, nm);
-        if (result) put_object(result, o);
-        return;
-    }
+    case EX_New:
+        step_cold(f, ctx, t, result); return;
     case EX_GotoLabel: {
         Name label;
         step(f, ctx, reinterpret_cast<uint8_t*>(&label));
@@ -1588,6 +1561,245 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
 
 // PRE_ITERATOR / POST_ITERATOR: `advance` fills the loop variables and
 // returns false when the iteration is over.
+void Vm::none_context(Frame& f, uint8_t* result) {
+    warn(f, std::string("Accessed None") + (prop ? " '" + names().str(prop->name) + "'" : ""));
+    read_u16(f);  // stored skip: not reliable in this game's bytecode, see below
+    Object* field = obj_at(f);
+    uint8_t kind = f.code[f.ip++];
+    // The compiler's skip disagrees with the sub-expression size in 421 of
+    // 22,174 contexts of the game (docs/KNOWN_DIVERGENCES.md), so skip the
+    // exact expression by parsing it.
+    int32_t end = script_expr_end(f.code, f.code_size, f.ip);
+    if (end < 0) fail(&f, "cannot skip the expression of a None context");
+    f.ip = end;
+    prop_addr = nullptr;
+    prop = nullptr;
+    prop_object = nullptr;
+    if (result) {
+        if (field && field->kind == ObjKind::Property) zero_result(static_cast<Property*>(field), 0, result);
+        else if (field && field->kind == ObjKind::Function && static_cast<Function*>(field)->return_prop)
+            zero_result(static_cast<Function*>(field)->return_prop, 0, result);
+        else zero_result(nullptr, kind, result);
+    }
+}
+
+uint8_t* Vm::unlinked_instance_operand(Frame& f, Object* ctx, const Property* p) {
+    if (p->pk == PropKind::Class && names().str(p->name) == "Class" &&
+        p->outer && p->outer->path() == "Core.Object")
+        return reinterpret_cast<uint8_t*>(&ctx->cls);
+    if (p->pk == PropKind::Name && names().str(p->name) == "Name" &&
+        p->outer && p->outer->path() == "Core.Object")
+        return reinterpret_cast<uint8_t*>(&ctx->name);
+    if (!ctx->props) fail(&f, "instance variable on an object without storage");
+    return ctx->props + p->offset;
+}
+
+void Vm::missing_assignment(Frame& f, Object* ctx) {
+    Property* p = prop;
+    warn(f, "assignment through None");
+    Temp discarded(p, 1024);
+    step(f, ctx, discarded.data());
+}
+
+void Vm::copy_struct_member(Frame& f, Object* ctx, uint8_t* result,
+                            const Struct* type, Property* member) {
+    SmallBuf buffer(type->props_size);
+    prop_addr = nullptr;
+    step(f, ctx, buffer.data);
+    prop = member;
+    if (result) prop_copy(member, result, buffer.data + member->offset);
+    struct_destroy(type, buffer.data);
+    prop_addr = nullptr;
+}
+
+void Vm::missing_indexed_native(Frame& f, int index) {
+    auto it = lk_.natives_by_index().find(index);
+    std::string what = it != lk_.natives_by_index().end() ? it->second->path() : std::to_string(index);
+    missing_.insert(what);
+    fail(&f, "native not implemented: " + what);
+}
+
+void Vm::missing_virtual(Frame& f, Object* self, Name name) {
+    fail(&f, "function " + names().str(name) + " not found on " + (self ? self->path() : "None"));
+}
+
+void Vm::synthesized_operand(Frame& f, const Object* o) {
+    fail(&f, "native-only property " + o->path() + " is not implemented");
+}
+
+int32_t Vm::iterator_exit(Frame& f) {
+    const uint16_t end = read_u16(f);
+    if (end < f.ip || end >= f.code_size || f.code[end] != EX_IteratorPop)
+        fail(&f, "invalid iterator end");
+    return int32_t(end) + 1;
+}
+
+void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
+    switch (t) {
+    case EX_Iterator: {
+        const int32_t end_operand = script_expr_end(f.code, f.code_size, f.ip);
+        if (end_operand < 0) fail(&f, "invalid iterator expression");
+        step(f, ctx, result);
+        // The native consumes the loop end and runs the body. A None context
+        // skips the native call and leaves us at the serialized end operand.
+        if (f.ip == end_operand) f.ip = iterator_exit(f);
+        return;
+    }
+    case EX_DynArrayIterator: {
+        const int32_t at = f.ip - 1;
+        prop = nullptr;
+        prop_addr = nullptr;
+        step(f, ctx, nullptr);
+        Property* ap = prop;
+        auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
+        if (!ap || ap->pk != PropKind::Array || !arr) {
+            const int32_t header_end = script_expr_end(f.code, f.code_size, at);
+            if (header_end < 0) fail(&f, "invalid array iterator expression");
+            f.ip = header_end - 2;  // the iterator header ends with its loop offset
+            f.ip = iterator_exit(f);
+            return;
+        }
+        auto* inner = static_cast<Property*>(ap->ref);
+        prop = nullptr;
+        prop_addr = nullptr;
+        step(f, ctx, nullptr);
+        uint8_t* item = prop_addr;
+        ++f.ip;  // index present flag (the expression is always serialized)
+        prop = nullptr;
+        prop_addr = nullptr;
+        step(f, ctx, nullptr);
+        Property* index_prop = prop;
+        uint8_t* index_addr = prop_addr;
+        const bool skip_null = inner->pk == PropKind::Object || inner->pk == PropKind::Class ||
+                               inner->pk == PropKind::Component;
+        int32_t i = 0;
+        iterate(f, [&]() -> bool {
+            if (skip_null) {
+                Object* o = nullptr;
+                while (!o && i < arr->num) {
+                    std::memcpy(&o, static_cast<uint8_t*>(arr->data) + i * inner->elem_size, sizeof o);
+                    if (item) std::memcpy(item, &o, sizeof o);
+                    if (index_prop && index_addr) put_int(index_addr, i);
+                    ++i;
+                }
+                return o != nullptr;
+            }
+            if (i >= arr->num) return false;
+            if (item) prop_copy_elem(inner, item, static_cast<uint8_t*>(arr->data) + i * inner->elem_size);
+            if (index_prop && index_addr) put_int(index_addr, i);
+            ++i;
+            return true;
+        });
+        return;
+    }
+    case EX_ReturnNothing: {
+        Property* p = prop_at(f);
+        zero_result(p, 0, result);
+        return;
+    }
+    case EX_EatReturnValue: {
+        Property* p = prop_at(f);
+        Temp tmp(p, p->size());
+        step(f, ctx, tmp.data());
+        return;
+    }
+    case EX_StringConst: {
+        const char* s = reinterpret_cast<const char*>(f.code + f.ip);
+        size_t n = 0;  // bounded strlen (newlib hides strnlen in strict C++17)
+        while (n < size_t(f.code_size - f.ip) && s[n]) ++n;
+        f.ip += int32_t(n + 1);
+        if (result) put_str(result, std::string(s, n));
+        return;
+    }
+    case EX_UnicodeStringConst: {
+        std::string s;
+        for (;;) {
+            uint16_t c = read_u16(f);
+            if (!c) break;
+            s.push_back(c < 0x100 ? char(c) : '?');
+        }
+        if (result) put_str(result, s);
+        return;
+    }
+    case EX_Switch: {
+        Object* field = obj_at(f);
+        uint8_t kind = f.code[f.ip++];
+        Property* sp = field && field->kind == ObjKind::Property ? static_cast<Property*>(field) : nullptr;
+        if (field && field->kind == ObjKind::Function) sp = static_cast<Function*>(field)->return_prop;
+        int32_t size = sp ? sp->elem_size : 0;
+        if (!sp) {
+            switch (kind) {
+            case 1: size = 1; break;
+            case 2: case 3: case 4: size = 4; break;
+            case 5: size = P; break;
+            case 6: size = 8; break;
+            case 13: size = int32_t(sizeof(ScriptArray)); break;
+            default: size = 4; break;
+            }
+        }
+        if (field && field->kind == ObjKind::Enum) size = 1;
+        const bool is_str = (sp && sp->pk == PropKind::Str) || (!sp && kind == 13);
+        uint8_t sw[256] = {}, cv[256] = {};
+        if (size > 256) fail(&f, "switch value too large");
+        step(f, ctx, sw);
+        for (;;) {
+            if (f.ip >= f.code_size || f.code[f.ip] != EX_Case) fail(&f, "switch without case");
+            ++f.ip;
+            uint16_t next = read_u16(f);
+            if (next == kNoSkip) break;
+            step(f, ctx, cv);
+            bool eq = is_str ? str_get(*reinterpret_cast<ScriptArray*>(sw)) ==
+                                   str_get(*reinterpret_cast<ScriptArray*>(cv))
+                             : std::memcmp(sw, cv, size_t(size)) == 0;
+            if (is_str) array_free(*reinterpret_cast<ScriptArray*>(cv));
+            if (eq) break;
+            f.ip = next;
+        }
+        if (is_str) array_free(*reinterpret_cast<ScriptArray*>(sw));
+        return;
+    }
+    case EX_Case: {
+        // Reached by falling through from the previous case body: skip it.
+        uint16_t next = read_u16(f);
+        if (next != kNoSkip) {
+            // Evaluate and discard the case label so the stream stays in sync.
+            Temp scratch(nullptr, 256);
+            step(f, ctx, scratch.data());
+        }
+        return;
+    }
+    case EX_StructCmpEq:
+    case EX_StructCmpNe: {
+        Object* st = obj_at(f);
+        if (!st || st->kind != ObjKind::ScriptStruct) fail(&f, "struct compare on a non-struct");
+        auto* ss = static_cast<Struct*>(st);
+        SmallBuf a(ss->props_size), b(ss->props_size);
+        step(f, ctx, a.data);
+        step(f, ctx, b.data);
+        bool eq = struct_identical(ss, a.data, b.data);
+        struct_destroy(ss, a.data);
+        struct_destroy(ss, b.data);
+        if (result) put_bool(result, t == EX_StructCmpEq ? eq : !eq);
+        return;
+    }
+    case EX_New: {
+        Object* outer = nullptr;
+        Name nm;
+        uint32_t flags = 0;
+        Object* cls = nullptr;
+        step(f, ctx, reinterpret_cast<uint8_t*>(&outer));
+        step(f, ctx, reinterpret_cast<uint8_t*>(&nm));
+        step(f, ctx, reinterpret_cast<uint8_t*>(&flags));
+        step(f, ctx, reinterpret_cast<uint8_t*>(&cls));
+        if (!cls || cls->kind != ObjKind::Class) fail(&f, "new with a non-class");
+        Object* o = new_object(static_cast<Class*>(cls), outer, nm);
+        if (result) put_object(result, o);
+        return;
+    }
+    default: fail(&f, "unexpected cold token");
+    }
+}
+
 void Vm::dyn_array_op(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     prop = nullptr;
     prop_addr = nullptr;
@@ -1857,12 +2069,7 @@ std::unordered_set<Object*> Vm::unload_candidates(const std::unordered_set<Objec
 
 std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>& exports) {
     auto removed = unload_candidates(exports);
-    for (auto it = states_.begin(); it != states_.end(); ) {
-        if (removed.count(const_cast<Object*>(it->first))) it = states_.erase(it);
-        else ++it;
-    }
-    state_cache_obj_ = nullptr;
-    state_cache_frame_ = nullptr;
+    for (Object* o : removed) forget_state(o);
     prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
     for (auto& o : created_) {
         if (removed.count(o.get())) {

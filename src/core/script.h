@@ -139,6 +139,10 @@ struct ScriptVisitor {
     // EX_Context/EX_ClassContext: stored skip and the memory range of the
     // context's sub-expression [start, end).
     std::function<void(int32_t at, uint16_t skip, int32_t start, int32_t end, uint8_t sub)> on_context;
+    std::function<void(int32_t, uint32_t)> on_object_ref;  // any object operand
+    // Serialized branch destinations in memory offsets. For relative skips
+    // with an explicit lexical destination, expected is that offset, else -1.
+    std::function<void(int32_t at, int64_t target, int32_t expected)> on_branch;
 };
 bool walk_script(const std::vector<uint8_t>& code, const ScriptVisitor& v, std::string* err);
 // Offset just past the one expression that starts at `at`, or -1 if it does

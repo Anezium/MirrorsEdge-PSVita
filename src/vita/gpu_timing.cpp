@@ -1,3 +1,4 @@
+#include "core/native_thread.h"
 #include "vita/gpu_timing.h"
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/processmgr.h>
@@ -21,6 +22,7 @@ bool GpuTiming::init() {
     return true;
 }
 int GpuTiming::entry(unsigned int, void* arg) {
+    NativeThreadScope cleanup;
     auto& self = **static_cast<GpuTiming**>(arg);
     for (;;) {
         sceKernelWaitSema(self.wake_, 1, nullptr);

@@ -1,7 +1,7 @@
 // PS Vita audio output for the shared mixer.
 //
 // sceAudioOut is fed from a dedicated thread that drains a bounded lock-free
-// single producer / single consumer ring written by the scenario tick. The
+// single producer / single consumer ring written by the mixer. The
 // port is opened at 48 kHz stereo with 1024-frame grains: one grain is 21.3 ms;
 // the ring holds 16384 stereo frames (32768 int16 samples, 341 ms), so a slow
 // frame or a short stall does not click. The 900-tick first-level run mixes
@@ -10,10 +10,10 @@
 // The ring is a correct SPSC queue (src/core/audio_ring.h): only the producer
 // advances the write index and only the drain thread advances the read index.
 // A full ring drops new frames instead of evicting the oldest queued frame.
-// The drain thread waits until one full grain is queued before its first
+// The drain thread waits for one grain (8192 frames in threaded mode) before its first
 // submission; after that, a short queue is zero-padded to one grain and the
-// padding is counted separately from content. An empty ring sleeps instead of
-// spinning and does not submit a grain.
+// padding is counted separately from content. Threaded output counts the
+// silent grains submitted while re-priming. Inline output sleeps when empty.
 //
 // Counter units are stereo frames (two int16 samples per frame). The counters
 // are live-thread-safe atomics maintained by the ring and by the port state;
@@ -52,7 +52,8 @@ struct AudioOutStats {
 };
 
 // Opens the main audio port and starts the drain thread. `log` may be null.
-bool audio_out_open(int rate, void (*log)(const char*), bool test_tone = false);
+bool audio_out_open(int rate, void (*log)(const char*), bool test_tone = false,
+                    bool threaded_mix = false);
 // Queues interleaved stereo s16 frames. Never blocks.
 void audio_out_push(const int16_t* frames, size_t count);
 // Stops the thread and releases the port; fills `stats` when given. The ring

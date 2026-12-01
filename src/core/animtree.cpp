@@ -1736,7 +1736,7 @@ bool AnimTreeRuntime::play_config_anim(Object* pawn, const Struct& type, const u
     const int slot_index = read("BlendNodeIndex", uint8_t{0});
     const ScriptArray* slots = get_array(pawn, "AnimBlendNodes");
     Object* slot = array_object(slots, slot_index);
-    Kismet* kismet = kismet_instance(*impl_->world);
+    Kismet* kismet = impl_->world->kismet();
     const bool tracing = kismet && kismet->trace_enabled();
     if (!slot) {
         if (tracing) kismet->trace_line("f" + std::to_string(impl_->world->frame()) +
@@ -2175,6 +2175,9 @@ void animtree_world_tick(World& world, float dt) {
         // Only possessed pawns animate; the level also holds archetype
         // previews with the same component path but no controller.
         if (!get_object(a, "Controller")) continue;
+        // UE3 ticks an actor's components only when the actor itself ticked,
+        // so a SetTickIsDisabled pawn's mesh does not animate either.
+        if (world.get_bool(a, "bTickIsDisabled")) continue;
         Object* comp = get_object(a, "Mesh");
         if (!comp || seen.count(comp)) continue;
         if (!get_object(comp, "AnimTreeTemplate")) continue;

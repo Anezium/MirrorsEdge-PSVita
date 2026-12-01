@@ -48,6 +48,10 @@
 
 namespace amr {
 
+constexpr size_t kAudioOutputGrainFrames = 1024;
+constexpr size_t kAudioOutputRingFrames = 16384;
+constexpr size_t kAudioThreadPrerollFrames = 8192;
+
 // Snapshot of a ring's monotonic counters. All fields are frames, not samples.
 struct AudioRingStats {
     uint64_t submitted_frames = 0;  // push() requested, including dropped

@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <functional>
+#include "objects.h"
 
 namespace amr {
 struct Object;
@@ -40,6 +41,7 @@ void for_each_emitter_instance_slot(
 
 class Vm;
 class World;
+NativeFn alice_camera_project_native();
 
 void tick_camera_anims(World& world, Object* camera, float dt);
 

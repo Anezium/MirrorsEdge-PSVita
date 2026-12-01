@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <cstring>
 
 #include "test.h"
@@ -11,6 +12,9 @@ int g_failures = 0;
 }  // namespace amrtest
 
 int main(int argc, char** argv) {
+    // Unbuffered: a crash mid-suite must show its own PASS/FAIL site instead
+    // of losing the last buffered block of output.
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     const char* filter = argc > 1 ? argv[1] : nullptr;
     int run = 0, failed_cases = 0;
     for (auto& c : amrtest::registry()) {

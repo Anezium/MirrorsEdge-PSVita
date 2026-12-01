@@ -1,4 +1,5 @@
 #include "activation_timing.h"
+#include "activation_bundle.h"
 #include "level_collision.h"
 #include "collision_instanced.h"
 #include "cache_hash.h"
@@ -429,7 +430,24 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
     auto geometry=std::make_unique<CollisionGeometry>();bool loaded=false;
     if(identity && cook_dir.empty() && !cache_disabled && !cache_dir.empty()) {
         path=cache_dir+"/"+name+"-"+id.digest+".alc";
-        loaded=geometry->load_level_cooked(path,lk,id.key,id.sources,&why,format);
+        if (bundle_config().enabled) {
+            struct stat st{};
+            BundleImage image;
+            if (stat(path.c_str(), &st) || !bundle_load('c', name, uint64_t(st.st_size), &image, &why)) {
+                if (error) *error = "collision bundle REQUIRED: " + why;
+                return false;
+            }
+            loaded = geometry->prepare_level_cooked(path, id.key, &why, nullptr,
+                std::move(image.data), image.size, image.capacity, format) &&
+                geometry->bind_level_cooked(lk, id.sources, &why);
+            if (!loaded) { if (error) *error = why; return false; }
+        } else {
+            loaded=geometry->load_level_cooked(path,lk,id.key,id.sources,&why,format);
+        }
+    }
+    if (!loaded && cook_dir.empty() && bundle_config().enabled) {
+        if (error) *error = "collision bundle REQUIRED: " + why;
+        return false;
     }
     if (!loaded && format == 3) {
         if (cook_dir.empty() || !identity) {
@@ -521,10 +539,11 @@ void LevelCollisionWorld::update_stats() {
 }
 CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& extent,
                                         const Object* only,float min_z,bool cull,
-                                        const CollisionActorFilter* actor_filter, bool complex) const {
+                                        SweepContact contact, const Vec3* requested_delta,
+                                        const LineTraceQuery* query) const {
     CollisionHit best;size_t base=0;
     for(const auto& e:levels_) {
-        CollisionHit hit=e.geometry->line_trace(a,b,extent,only,min_z,cull,actor_filter,complex);
+        CollisionHit hit=e.geometry->line_trace(a,b,extent,only,min_z,cull,contact,requested_delta,query);
         if(hit.hit && (!best.hit || hit.time<best.time)){best=hit;if(best.triangle>=0)best.triangle+=int32_t(base);}
         base+=e.geometry->triangle_count();
     }return best;
@@ -537,13 +556,18 @@ bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,Collisio
         base+=e.geometry->triangle_count();
     }return false;
 }
-bool LevelCollisionWorld::sweep_cylinder(const Vec3& a,const Vec3& b,float r,float h,SweepHit* out) {
-    r*=.70710678f;return line_trace(a,b,{r,r,h},out,nullptr,-2.f,true);
+bool LevelCollisionWorld::sweep_cylinder(const Vec3& a,const Vec3& b,float r,float h,SweepHit* out,
+                                         const Vec3* requested_delta, const LineTraceQuery* query) {
+    r *= .70710678f;
+    const auto hit = trace(a, b, {r, r, h}, nullptr, -2.f, true, SweepContact::Blocking,
+                           requested_delta, query);
+    sweep_hit(hit, out);
+    return hit.hit;
 }
 bool LevelCollisionWorld::line_trace(const Vec3& a,const Vec3& b,const Vec3& ext,SweepHit* out,
-                                     const Object* only,float z,bool cull,
-                                     const CollisionActorFilter* actor_filter, bool complex) {
-    auto hit=trace(a,b,ext,only,z,cull,actor_filter,complex);sweep_hit(hit,out);return hit.hit;
+                                     const Object* only,float z,bool cull,SweepContact contact,
+                                     const LineTraceQuery* query) {
+    auto hit=trace(a,b,ext,only,z,cull,contact,nullptr,query);sweep_hit(hit,out);return hit.hit;
 }
 bool LevelCollisionWorld::contains(const Vec3& p,float margin) const {
     for(const auto& e:levels_)if(e.geometry->contains(p,margin))return true;return false;

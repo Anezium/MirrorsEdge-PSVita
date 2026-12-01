@@ -10,7 +10,7 @@ inline uint64_t activation_clock() {
 struct ActivationTiming {
     uint64_t defaults = 0, callbacks = 0, collision_wait = 0, collision_adopt = 0;
 };
-inline thread_local ActivationTiming* activation_timing = nullptr;
+inline ActivationTiming* activation_timing = nullptr;
 struct ActivationScope {
     ActivationTiming value;
     ActivationTiming* previous = activation_timing;

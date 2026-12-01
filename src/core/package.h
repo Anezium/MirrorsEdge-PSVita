@@ -14,6 +14,7 @@
 //            curves) is never touched by the runtime, so it stays on disk.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -27,6 +28,8 @@
 namespace amr {
 
 class BodyBlob;
+struct PackageLoadContext;
+PackageLoadContext& owner_package_context();
 
 constexpr uint32_t kPackageTag = 0x9E2A83C1u;
 constexpr int kSupportedVersion = 690;
@@ -51,6 +54,7 @@ struct PackageSummary {
     int32_t engine_version = 0;
     int32_t cooker_version = 0;
     uint32_t compression_flags = 0;
+    std::array<uint8_t, 16> guid{};
 };
 
 struct ImportEntry {
@@ -95,11 +99,11 @@ struct IoCounters {
     uint64_t window_hits = 0;   // requests served from the readahead window
     uint64_t jump_reads = 0;    // a pull that did not continue the window
     uint64_t hist[8] = {};      // card reads by size, see kIoHistLabels
-    uint64_t read_us = 0;       // thread-local physical seek/read wall time
+    uint64_t read_us = 0;       // physical seek/read wall time
 };
 extern const char* const kIoHistLabels[8];
 IoCounters io_counters();
-void package_account_read(size_t bytes, uint64_t read_us);
+void package_account_read(IoCounters& io, size_t bytes, uint64_t read_us);
 IoCounters io_delta(const IoCounters& before);
 // "4K:17 64K:340" - only the non-empty buckets.
 std::string io_histogram(const IoCounters& c);
@@ -129,7 +133,9 @@ size_t package_read_block_bytes();
 
 class PackageFile {
 public:
-    static std::unique_ptr<PackageFile> open(const std::string& path, std::string* error);
+    static std::unique_ptr<PackageFile> open(const std::string& path, std::string* error,
+                                             PackageLoadContext& context = owner_package_context());
+    void use_context(PackageLoadContext& context) { context_ = &context; }
     ~PackageFile();
     PackageFile(const PackageFile&) = delete;
     PackageFile& operator=(const PackageFile&) = delete;
@@ -144,7 +150,8 @@ public:
     bool read(uint64_t offset, void* dst, size_t n);
 
 private:
-    PackageFile() = default;
+    explicit PackageFile(PackageLoadContext& context) : context_(&context) {}
+    PackageLoadContext* context_;
     bool fill(uint64_t offset, size_t n);
     std::FILE* file_ = nullptr;
     uint64_t size_ = 0;
@@ -178,6 +185,9 @@ public:
     static std::unique_ptr<Package> load_file(const std::string& path, Mode mode,
                                               std::string* error);
 
+    static std::unique_ptr<Package> load_stream(const std::string& path, std::string* error,
+                                                PackageLoadContext& context);
+
     const std::string& source_path() const { return source_path_; }
     const std::string& name() const { return name_; }
     Name fname() const { return fname_; }
@@ -197,7 +207,7 @@ public:
     // Worker-only scan into private storage. References are still package-local
     // indices in the immutable body arena; no live object/name pointer is stored.
     bool prepare_tags(std::string* error, size_t budget);
-    void relocate_names(const NameTable& source);
+    void adopt_prepared();
     const PreparedTag* prepared_tag(const uint8_t* address) const;
 
     // A reader positioned over one export's serialized body. In kStream mode
@@ -296,6 +306,10 @@ public:
     const BodyBlob* body_blob() const { return blob_.get(); }
 
 private:
+    explicit Package(PackageLoadContext& context);
+    PackageLoadContext* context_;
+    NameTable& name_table() const;
+
     enum class MapStatus { kOk, kTruncated, kInvalid };
 
     // A cached export body: pointer into an arena block and the bytes kept.
@@ -304,9 +318,10 @@ private:
         uint32_t size = 0;
     };
 
-    static std::unique_ptr<Package> open_stream_raw(const std::string& name, const std::string& path, std::string* error);
+    static std::unique_ptr<Package> open_stream_raw(const std::string& name, const std::string& path,
+                                                    std::string* error, PackageLoadContext& context);
     static std::unique_ptr<Package> open_stream(const std::string& name, const std::string& path,
-                                                std::string* error);
+                                                std::string* error, PackageLoadContext& context);
     bool load_activation(std::string* error);
     MapStatus parse_maps(Reader& r, uint64_t base, int32_t limit, std::string* error);
     const BodyRef& body(size_t export_index) const;

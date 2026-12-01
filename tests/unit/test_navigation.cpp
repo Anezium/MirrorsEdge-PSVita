@@ -71,8 +71,10 @@ void check_resumed_path(const Graph& graph, const Mesh* mesh, uint32_t from, uin
 } // namespace
 
 TEST(navigation_decodes_directed_graph_and_rejects_bad_sections) {
-    constexpr size_t vertices = 0x80, edges = vertices + 2 * 72;
-    std::vector<uint8_t> data(edges + 32);
+    // One eight-word edge row at 0x20 + the array pointer. Its reserved pair
+    // and trailing word are zero, the ordinal is the row index.
+    constexpr size_t vertices = 0x80, rows = vertices + 2 * 72 - 8;
+    std::vector<uint8_t> data(rows + 32);
     le(data, 0, 0x12345678);
     constexpr char magic[] = "Kynapse FPD graph - in place";
     std::memcpy(data.data() + 4, magic, sizeof magic);
@@ -80,14 +82,14 @@ TEST(navigation_decodes_directed_graph_and_rejects_bad_sections) {
     le(data, 0x50, vertices - 0x28);
     le(data, 0x58, 2);
     le(data, 0x5c, 2);
-    le(data, 0x60, edges - 0x28);
+    le(data, 0x60, rows - 0x20);
     le(data, 0x68, 1);
     le(data, 0x6c, 1);
     le(data, vertices + 72 + 4, 1);
     real(data, vertices + 12, 15.f);
     real(data, vertices + 16, -24.f);
     real(data, vertices + 20, -32.f);
-    le(data, edges + 16, 1);
+    le(data, rows + 24, 1);
 
     Graph graph;
     std::string error;
@@ -100,12 +102,21 @@ TEST(navigation_decodes_directed_graph_and_rejects_bad_sections) {
         CHECK_EQ(ue.y, 15.f);
         CHECK_EQ(ue.z, -24.f);
     }
-    le(data, edges + 16, 2);
-    CHECK(!decode_graph(little(data), graph, error));
-    le(data, edges + 16, 1);
+    le(data, rows + 24, 2);
+    CHECK(!decode_graph(little(data), graph, error)); // Destination node ordinal.
+    le(data, rows + 24, 1);
+    le(data, rows + 8, 1);
+    CHECK(!decode_graph(little(data), graph, error)); // Row ordinal.
+    le(data, rows + 8, 0);
+    le(data, rows + 28, 1);
+    CHECK(!decode_graph(little(data), graph, error)); // Trailing word.
+    le(data, rows + 28, 0);
+    le(data, rows + 4, 1);
+    CHECK(!decode_graph(little(data), graph, error)); // Reserved second word.
+    le(data, rows + 4, 0);
     le(data, 0x60, UINT32_MAX);
     CHECK(!decode_graph(little(data), graph, error));
-    le(data, 0x60, edges - 0x28);
+    le(data, 0x60, rows - 0x20);
     real(data, vertices + 12, std::numeric_limits<float>::infinity());
     CHECK(!decode_graph(little(data), graph, error));
     CHECK_EQ(graph.nodes.size(), size_t(2)); // Transactional failure
@@ -139,8 +150,18 @@ TEST(navigation_decodes_mesh_cells_floors_and_obstacle_record) {
     CHECK(mesh.cells == (std::vector<uint32_t>{0, 1}));
     CHECK_EQ(mesh.floors.size(), size_t(1));
     CHECK_EQ(mesh.obstacles.size(), size_t(1));
+    CHECK_EQ(mesh.flags, 0u);
     if (!mesh.floors.empty()) CHECK_EQ(mesh.floors.front().low, -10.f);
     if (!mesh.obstacles.empty()) CHECK_EQ(mesh.obstacles.front().b.x, 15.f);
+    // Version and flag word are separate u16 fields, so a flag bit does not
+    // invalidate the payload and the raw value is retained.
+    le(data, 0x16, 0x0002);
+    CHECK(decode_mesh(little(data), mesh, error));
+    CHECK_EQ(mesh.flags, 2u);
+    le(data, 0x16, 0x0000);
+    le(data, 0x14, 3);
+    CHECK(!decode_mesh(little(data), mesh, error));
+    le(data, 0x14, 2);
     le(data, floor + 84, 113);
     CHECK(!decode_mesh(little(data), mesh, error));
     le(data, floor + 84, 112);
@@ -284,6 +305,7 @@ TEST(navigation_real_w1_counts_and_baked_edge_audit) {
     }
     size_t graphs = 0, vertices = 0, edges = 0, meshes = 0, floors = 0, portals = 0, obstacles = 0;
     size_t layers = 0, udgs = 0, databases = 0, walking = 0, clear = 0, traversable = 0;
+    size_t cells = 0, occupied = 0, walled = 0, flagged = 0;
     std::error_code ec;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
         const std::string stem = entry.path().stem().string();
@@ -302,6 +324,11 @@ TEST(navigation_real_w1_counts_and_baked_edge_audit) {
         udgs += level.empty_udgs.size();
         databases += level.databases.size();
         for (const auto& mesh : level.meshes) {
+            cells += mesh.cells.size() - 1;
+            flagged += mesh.flags != 0;
+            for (size_t c = 0; c + 1 < mesh.cells.size(); ++c)
+                occupied += mesh.cells[c + 1] > mesh.cells[c];
+            for (const Floor& f : mesh.floors) walled += f.obstacle_end > f.obstacle_begin;
             floors += mesh.floors.size();
             portals += mesh.portals.size();
             obstacles += mesh.obstacles.size();
@@ -347,6 +374,10 @@ TEST(navigation_real_w1_counts_and_baked_edge_audit) {
     CHECK_EQ(vertices, size_t(2034));
     CHECK_EQ(edges, size_t(8465));
     CHECK_EQ(meshes, size_t(12));
+    CHECK_EQ(cells, size_t(927));
+    CHECK_EQ(occupied, size_t(314));
+    CHECK_EQ(walled, size_t(353));
+    CHECK_EQ(flagged, size_t(0));
     CHECK_EQ(floors, size_t(361));
     CHECK_EQ(portals, size_t(931));
     CHECK_EQ(obstacles, size_t(3146));

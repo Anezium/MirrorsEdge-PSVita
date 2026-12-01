@@ -21,7 +21,7 @@ struct Name {
 
 class NameTable {
 public:
-    NameTable() { intern("None"); }
+    explicit NameTable(bool profile = true) : profile_(profile) { intern("None"); }
     uint32_t intern(const std::string& s) {
         std::string k = lower(s);
         auto it = map_.find(k);
@@ -44,11 +44,11 @@ public:
         return id;
     }
     Name make(const std::string& s, int32_t number = 0) {
-        if (!perf::private_loader && perf::on) perf::bump(perf::kNameMake);
+        if (profile_ && perf::on) perf::bump(perf::kNameMake);
         return Name{intern(s), number};
     }
     Name make(const char* s, int32_t number = 0) {
-        if (!perf::private_loader && perf::on) perf::bump(perf::kNameMake);
+        if (profile_ && perf::on) perf::bump(perf::kNameMake);
         return Name{intern(s), number};
     }
     // A name built from text the way UE3 FName::Init splits it
@@ -120,20 +120,12 @@ private:
         uint32_t index = 0;
         std::string text;
     };
+    bool profile_;
     std::vector<std::string> text_;
     std::unordered_map<std::string, uint32_t> map_;
     std::unordered_map<const char*, Memo> literal_memo_;
 };
 
-NameTable& names();  // game-owner table, or an explicitly scoped private table
-class PrivateNames {
-public:
-    explicit PrivateNames(NameTable& table);
-    ~PrivateNames();
-    PrivateNames(const PrivateNames&) = delete;
-    PrivateNames& operator=(const PrivateNames&) = delete;
-private:
-    NameTable* previous_;
-};
+NameTable& names();  // game-owner table
 
 }  // namespace amr

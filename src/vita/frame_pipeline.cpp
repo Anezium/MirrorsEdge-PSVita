@@ -1,3 +1,4 @@
+#include "core/native_thread.h"
 #include "vita/frame_pipeline.h"
 #include "core/detmath.h"
 #include <atomic>
@@ -41,7 +42,7 @@ struct FramePipeline::Impl {
     bool pending = false;
 #ifdef __vita__
     SceUID thread = -1;
-    static int entry(SceSize, void* arg) { (**static_cast<Impl**>(arg)).loop(); return 0; }
+    static int entry(SceSize, void* arg) { NativeThreadScope cleanup; (**static_cast<Impl**>(arg)).loop(); return 0; }
 #else
     std::thread thread;
 #endif

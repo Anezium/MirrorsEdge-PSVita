@@ -3710,7 +3710,10 @@ TEST(w1_tv0031_exit_touch_enables_the_live_brush_for_extent_only) {
     const Vec3 extent{24.042f, 24.042f, 79.f};
     const CollisionActorFilter only_gate = [&](const Object* actor) { return actor == volume; };
     const auto hit = [&](Vec3 from, Vec3 to, Vec3 size) {
-        return collision.line_trace(from, to, size, nullptr, -2.f, true, &only_gate);
+        LineTraceQuery query;
+        query.filter = &only_gate;
+        return collision.line_trace(from, to, size, nullptr, -2.f, true,
+                                    SweepContact::Any, nullptr, &query);
     };
     CHECK(!hit(start, end, extent).hit);
 
@@ -3888,7 +3891,10 @@ TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
         if (loaded) {
             CHECK(packed.is_instanced());
             CHECK(!packed.line_trace(start, end, extent, tree, -2.f, true).hit);
-            const auto complex = packed.line_trace(start, end, extent, tree, -2.f, true, nullptr, true);
+            LineTraceQuery query;
+            query.complex = true;
+            const auto complex = packed.line_trace(start, end, extent, tree, -2.f, true,
+                                                   SweepContact::Any, nullptr, &query);
             CHECK(complex.hit);
             CHECK(complex.source == CollisionSource::StaticMesh);
             CHECK_EQ(complex.time, 0.f);
@@ -3922,9 +3928,11 @@ TEST(w1_tv0031_desired_volume_filter_is_pawn_local_and_reversible) {
     collision.geometry.finalize();
     const auto hit = [&](const Object* source, Vec3 extent) {
         const auto filter = desired_volume_trace_filter(world, source);
+        LineTraceQuery query;
+        query.filter = &filter;
         SweepHit result;
         CHECK(collision.line_trace({0, 0, 0}, {120, 0, 0}, extent, &result,
-                                   nullptr, -2.f, true, filter ? &filter : nullptr));
+                                   nullptr, -2.f, true, SweepContact::Any, filter ? &query : nullptr));
         return result.actor;
     };
     CHECK(hit(fly, {}) == desired);

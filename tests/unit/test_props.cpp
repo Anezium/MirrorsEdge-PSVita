@@ -128,7 +128,9 @@ TEST(props_struct_copy) {
         float f;
         ScriptArray a;
     };
-    Struct s;
+    // A plain Struct is smaller than ScriptStruct: struct_copy/struct_destroy
+    // read trivial_copy/trivial_destroy, so the object must really be one.
+    ScriptStruct s;
     s.kind = ObjKind::ScriptStruct;
     s.name = names().make("Pair");
     Property f = make_prop("f", PropKind::Float, 4, int32_t(offsetof(Pair, f)));

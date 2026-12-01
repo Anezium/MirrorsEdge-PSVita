@@ -7,12 +7,13 @@
 //   amr_world <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N]
 //             [--input "axis:first-last[:value],..."] [--every N]
 //             [--route NAME] [--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--coalesced FILE]
-//             [--kismet-trace] [--release-packages] [--memory] [--profile]
+//             [--kismet-trace] [--release-packages] [--particle-cook DIR] [--memory] [--profile]
 //             [--collision-cache FILE] [--collision-cache-verify] [--cook-collision FILE]
-//             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
+//             [--audio-thread 0|1] [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
-//             [--level-collision [0|1|2]] [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
+//             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
+//             [--vm-log-lines N] [--natives-csv FILE]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -54,6 +55,7 @@
 #include "world_state_hash.h"
 #include "core/props.h"
 #include "core/scenario.h"
+#include "core/script_profile.h"
 #include "core/skelmesh.h"
 #include "core/streaming.h"
 #include "vita/npc_file.h"
@@ -200,10 +202,11 @@ int main(int argc, char** argv) {
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
                      "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
                      "[--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] "
-                     "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
+                     "[--stream-view X,Y,Z] [--audio-thread 0|1] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
-                     "[--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]\n",
+                     "[--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
+                     "[--vm-log-lines N] [--natives-csv FILE]\n",
                      argv[0]);
         return 2;
     }
@@ -214,10 +217,12 @@ int main(int argc, char** argv) {
     opt.dt = 1.f / 30.f;
     opt.max_errors = 40;
     int every = 0;
+    size_t vm_log_lines = 60;
+    bool vm_log_distinct = false;
     bool kismet_trace = false;
     bool memory = false;
     bool profile = false;
-    std::string state_hash_file, tick_csv_file;
+    std::string state_hash_file, tick_csv_file, script_profile_file, natives_csv_file;
     std::string input_text;
     std::string pad_script;
     std::string audio_activation_audit;
@@ -230,6 +235,7 @@ int main(int argc, char** argv) {
     std::string audio_wav;
     std::string audio_test;
     bool audio_trace = false;
+    bool audio_thread = false;
     bool audio_levels = false;
     bool audio_listener_override = false;
     Vec3 audio_listener{0,0,0};
@@ -262,6 +268,17 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--level") && i + 1 < argc) opt.levels.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) opt.max_errors = std::stoul(argv[++i]);
         else if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::atoi(argv[++i]);
+        // How many VM log lines the summary prints. Asking for the option also
+        // drops repeated text in the sample, so late notes still appear.
+        else if (!std::strcmp(argv[i], "--vm-log-lines") && i + 1 < argc) {
+            const long long lines = std::atoll(argv[++i]);
+            if (lines < 0) {
+                std::fprintf(stderr, "--vm-log-lines needs a count of 0 or more\n");
+                return 2;
+            }
+            vm_log_lines = static_cast<size_t>(lines);
+            vm_log_distinct = true;
+        }
         else if (!std::strcmp(argv[i], "--pad-script") && i + 1 < argc) pad_script = argv[++i];
         else if (!std::strcmp(argv[i], "--pad-trace")) pad_trace = true;
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
@@ -270,6 +287,10 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
+        else if (!std::strcmp(argv[i], "--particle-cook") && i + 1 < argc) {
+            opt.particle_cook = true;
+            opt.particle_cook_dir = argv[++i];
+        }
         else if (!std::strcmp(argv[i], "--memory")) memory = true;
         else if (!std::strcmp(argv[i], "--collision-cache") && i + 1 < argc)
             opt.collision_cache_file = argv[++i];
@@ -320,6 +341,26 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--stream-probe") && i + 1 < argc) opt.stream_probe = argv[++i];
         else if (!std::strcmp(argv[i], "--state-hash") && i + 1 < argc) state_hash_file = argv[++i];
         else if (!std::strcmp(argv[i], "--tick-csv") && i + 1 < argc) tick_csv_file = argv[++i];
+        else if (std::string_view(argv[i]) == "--vm-fastpath" ||
+                 std::string_view(argv[i]).substr(0, 14) == "--vm-fastpath=") {
+            const std::string_view arg = argv[i];
+            constexpr std::string_view prefix = "--vm-fastpath=";
+            const auto value = arg.size() >= prefix.size() ? arg.substr(prefix.size()) :
+                               (i + 1 < argc ? argv[++i] : "");
+            if (!parse_vm_fastpath(value, opt.vm_fastpath)) {
+                std::fprintf(stderr, "--vm-fastpath expects 0, 1 or check\n");
+                return 2;
+            }
+        }
+        else if (!std::strcmp(argv[i], "--touch-broadphase")) {
+            if (i + 1 >= argc || !parse_touch_broadphase(argv[++i], opt.touch_broadphase)) {
+                std::fprintf(stderr, "--touch-broadphase expects 0, 1 or check\n");
+                return 2;
+            }
+        }
+        else if (!std::strcmp(argv[i], "--script-profile") && i + 1 < argc) script_profile_file = argv[++i];
+        // Every native the run called, with call count and exclusive time; turns profiling on.
+        else if (!std::strcmp(argv[i], "--natives-csv") && i + 1 < argc) natives_csv_file = argv[++i];
         else if (!std::strcmp(argv[i], "--exclusive-profile")) perf::exclusive_on = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
@@ -328,6 +369,13 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--anim-inplace")) anim_inplace = true;
         else if (!std::strcmp(argv[i], "--anim-legacy-rate")) anim_legacy_rate = true;
         else if (!std::strcmp(argv[i], "--audio-trace")) audio_trace = true;
+        else if (!std::strcmp(argv[i], "--audio-thread")) {
+            if (++i == argc || (std::strcmp(argv[i], "0") && std::strcmp(argv[i], "1"))) {
+                std::fprintf(stderr, "--audio-thread expects 0 or 1\n");
+                return 2;
+            }
+            audio_thread = argv[i][0] == '1';
+        }
         else if (!std::strcmp(argv[i], "--actor-paths") && i + 1 < argc)
             actor_paths.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--audio-activation-audit") && i + 1 < argc)
@@ -347,6 +395,8 @@ int main(int argc, char** argv) {
     }
     if (level_collision_mode >= 0) opt.level_collision = unsigned(level_collision_mode);
     opt.every = every;
+    opt.vm_log_lines = vm_log_lines;
+    opt.vm_log_distinct = vm_log_distinct;
     opt.kismet_trace = kismet_trace;
     opt.memory_report = memory;
     if (!input_text.empty()) {
@@ -616,13 +666,14 @@ int main(int argc, char** argv) {
     };
     HostPlatform platform;
     platform.print_memory = memory;
-    if (profile) {
+    if (profile || !natives_csv_file.empty()) {
         perf::on = true;
         perf::reset();
     }
     AudioRuntimeOptions audio_options;
     audio_options.asset_dir = no_audio ? std::string() : opt.package_dir + "/../vita-audio";
     audio_options.trace = audio_trace;
+    audio_options.threaded = audio_thread;
     audio_options.level_trace = audio_levels;
     audio_options.listener_override = audio_listener_override;
     audio_options.listener_position = audio_listener;
@@ -632,7 +683,7 @@ int main(int argc, char** argv) {
     audio_options.capture = !audio_wav.empty();
     audio_set_options(audio_options);
     bool wav_written = false;
-    if (audio_trace || !audio_wav.empty()) opt.audio_finished = [&](const AudioRuntime& audio) {
+    if (audio_trace || !audio_wav.empty()) opt.audio_finished = [&](AudioRuntime& audio) {
         if (audio_trace) {
             for (const std::string& line : audio.trace_lines()) std::printf("%s\n", line.c_str());
             const AudioRuntimeStats& s = audio.stats();
@@ -643,7 +694,9 @@ int main(int argc, char** argv) {
                         s.stops, s.native_calls, s.errors,
                         static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams,
                         s.mix_ms);
-            std::printf("audio mix cpu %.2f ms\n", s.mix_cpu_ms);
+            std::printf("audio mix cpu %.2f ms, threaded %d, queue peak %llu ticks, failed %d\n",
+                        s.mix_cpu_ms, int(s.output_threaded),
+                        static_cast<unsigned long long>(s.output_queue_high_water), int(s.output_failed));
             std::printf("audio mix voices %llu output frames, %llu silent voice-frames "
                         "(%llu voice-frames, %.1f%% mixed), ima blocks %llu\n",
                         static_cast<unsigned long long>(s.frames),
@@ -666,8 +719,23 @@ int main(int argc, char** argv) {
             wav_written = audio.write_wav(audio_wav);
         }
     };
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> script_file(nullptr, &std::fclose);
+    if (!script_profile_file.empty()) {
+        script_file.reset(std::fopen(script_profile_file.c_str(), "w"));
+        if (!script_file) {
+            std::perror(script_profile_file.c_str());
+            return 2;
+        }
+        perf::exclusive_on = true;
+    }
+    script_profile::Session script_session(script_file.get());
     ScenarioStats stats;
     int rc = run_scenario(platform, opt, &stats);
+    audio_shutdown_output();
+    if (!script_session.finish()) {
+        std::perror(script_profile_file.c_str());
+        return 2;
+    }
     if (!audio_wav.empty() && !wav_written)
         std::fprintf(stderr, "audio: no WAV written to %s\n", audio_wav.c_str());
     if (memory) {
@@ -683,6 +751,18 @@ int main(int argc, char** argv) {
             std::fprintf(csv.get(), "%llu,%.9f\n", static_cast<unsigned long long>(i + 1), stats.tick_ms[i]);
     }
     if (profile) print_perf_report(opt.ticks);
+    if (!natives_csv_file.empty()) {
+        std::unique_ptr<std::FILE, decltype(&std::fclose)> csv(std::fopen(natives_csv_file.c_str(), "w"), &std::fclose);
+        if (!csv) { std::perror("natives csv"); return 2; }
+        std::vector<const perf::NativeRow*> rows;
+        for (const perf::NativeRow& r : perf::natives) rows.push_back(&r);
+        std::sort(rows.begin(), rows.end(),
+                  [](const perf::NativeRow* a, const perf::NativeRow* b) { return a->path < b->path; });
+        std::fputs("path,calls,exclusive_us\n", csv.get());
+        for (const perf::NativeRow* r : rows)
+            std::fprintf(csv.get(), "%s,%llu,%llu\n", r->path.c_str(),
+                         static_cast<unsigned long long>(r->calls), static_cast<unsigned long long>(r->us));
+    }
     if (alice_tree_proof) {
         std::printf("alice tree %s\n", proof_mesh.empty() ? "none" : proof_mesh.c_str());
         std::printf("alice pose frames animtree %d van %d\n", proof_animtree, proof_van);

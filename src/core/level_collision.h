@@ -30,11 +30,16 @@ public:
     bool adopt(const std::string&, std::unique_ptr<CollisionGeometry>);
     bool add(Linker& lk, const std::string& level, std::string* error);
     void drop(const std::string& level);
-    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*) override;
+    bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*,
+                        const Vec3* requested_delta = nullptr,
+                        const LineTraceQuery* query = nullptr) override;
     bool line_trace(const Vec3&, const Vec3&, const Vec3&, SweepHit*, const Object* = nullptr,
-                    float = -2.f, bool = false, const CollisionActorFilter* = nullptr, bool complex = false) override;
+                    float = -2.f, bool = false, SweepContact = SweepContact::Any,
+                    const LineTraceQuery* = nullptr) override;
     CollisionHit trace(const Vec3&, const Vec3&, const Vec3& = {}, const Object* = nullptr,
-                       float = -2.f, bool = false, const CollisionActorFilter* = nullptr, bool complex = false) const;
+                       float = -2.f, bool = false, SweepContact = SweepContact::Any,
+                       const Vec3* requested_delta = nullptr,
+                       const LineTraceQuery* query = nullptr) const;
     bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr, bool complex = false) const;
     const CollisionStats& stats() const override { return stats_; }
     bool contains(const Vec3&, float) const override;

@@ -40,7 +40,8 @@ public:
     // (Radius, Radius, HalfHeight), swept from Start to End. Returns true when
     // something blocks the move. `hit` receives the contact.
     virtual bool sweep_cylinder(const Vec3& start, const Vec3& end, float radius, float half_height,
-                                SweepHit* hit) = 0;
+                                SweepHit* hit, const Vec3* requested_delta = nullptr,
+                                const LineTraceQuery* query = nullptr) = 0;
     // The same query with an explicit box extent, for the trace natives.
     // `only_component` limits the hit to triangles owned by that component;
     // `min_normal_z` rejects surfaces below a normal Z (the floor query).
@@ -48,7 +49,8 @@ public:
                             const Object* only_component = nullptr,
                             float min_normal_z = -2.0f,
                             bool cull_backfaces = false,
-                            const CollisionActorFilter* actor_filter = nullptr, bool complex = false) = 0;
+                            SweepContact contact = SweepContact::Any,
+                            const LineTraceQuery* query = nullptr) = 0;
     virtual const CollisionStats& stats() const = 0;
     // True when `p` is inside this world's geometry bounds (for probes and
     // callers that need a coarse bounds check; movement never selects by it).
@@ -66,11 +68,13 @@ class GeometryCollisionWorld : public CollisionWorld {
 public:
     CollisionGeometry geometry;
     bool sweep_cylinder(const Vec3& start, const Vec3& end, float radius, float half_height,
-                        SweepHit* hit) override;
+                        SweepHit* hit, const Vec3* requested_delta = nullptr,
+                                const LineTraceQuery* query = nullptr) override;
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit,
                     const Object* only_component = nullptr, float min_normal_z = -2.0f,
                     bool cull_backfaces = false,
-                    const CollisionActorFilter* actor_filter = nullptr, bool complex = false) override;
+                    SweepContact contact = SweepContact::Any,
+                    const LineTraceQuery* query = nullptr) override;
     const CollisionStats& stats() const override { return geometry.stats(); }
     bool contains(const Vec3& p, float margin) const override {
         return geometry.contains(p, margin);
@@ -133,7 +137,8 @@ float tick_pawn(World& world, Object* pawn, float dt);
 
 // Original finite, substepped zero-acceleration braking (sub_82676888).
 Vec3 brake_walking_velocity(Vec3 velocity, float dt, float friction);
-// Live pawns use native braking; paced route fixtures retain their legacy integrator.
+// Live pawns use native braking and measure the speed a blocked move keeps on
+// the slide itself. Paced route fixtures retain their legacy integrator.
 void set_pawn_native_braking(Object* pawn, bool enabled);
 
 // Rotation interpolation alone, also used by the SetDesiredRotation tests.

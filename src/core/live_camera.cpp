@@ -305,7 +305,9 @@ void crosshair_line_check(Vm& vm, Frame& f, Object* self, uint8_t*) {
     // Any earlier actor of another class is skipped by the retail hit walker.
     if (auto* collision = collision_world()) {
         SweepHit hit;
-        if (collision->line_trace(start, end, {}, &hit, nullptr, -2.f, false, &decides_result) &&
+        LineTraceQuery query;
+        query.filter = &decides_result;
+        if (collision->line_trace(start, end, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query) &&
             (!selected.hit || hit.time <= selected.time)) selected = hit;
     }
     if (selected.actor && selected.actor->is_a(obstruction)) selected = {};

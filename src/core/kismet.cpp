@@ -231,8 +231,9 @@ const KClassFields& kismet_class(Class* cls) {
     auto it = g_kismet_classes.find(cls);
     if (it == g_kismet_classes.end()) {
         KClassFields fields;
+        auto& name_table = names();
         for (int i = 0; i < KFieldCount; ++i)
-            fields.fields[i] = cls->find_prop(names().make(kFieldNames[i]));
+            fields.fields[i] = cls->find_prop(name_table.make(kFieldNames[i]));
         const std::string path = cls->path();
         if (path == "Engine.SeqAct_Delay") fields.update_kind = KindDelay;
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;
@@ -419,22 +420,13 @@ std::string op_label(Object* op) {
     return label;
 }
 
-Kismet* g_kismet = nullptr;
-
-std::unique_ptr<Kismet>& owned_kismet() {
-    static std::unique_ptr<Kismet> owned;
-    return owned;
-}
-
 }  // namespace
 
 Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
     bind();
     matinee_ = std::make_unique<Matinee>(lk_, vm_, world_, *this);
 }
-Kismet::~Kismet() {
-    if (g_kismet == this) g_kismet = nullptr;
-}
+Kismet::~Kismet() = default;
 
 void Kismet::bind() {
     kismet_fields_reset();
@@ -847,8 +839,8 @@ void Kismet::process_impulses(Object* seq) {
     if (!seq || !seq->props) return;
     if (Object* parent = kobject(seq, KParentSequence))
         if (!kbool(seq, KbActive) && !kbool(parent, KbActive)) return;
-    // AttachToEvent can append to the current sequence during activation.
-    // Re-read each slot by index and leave new objects for the next scan.
+    // Activating AttachToEvent can append to the sequence and reallocate
+    // this vector. Scan the original entries without retaining an iterator.
     const auto& objects = objects_of_[seq];
     const size_t count = objects.size();
     for (size_t index = 0; index < count; ++index) {
@@ -1291,7 +1283,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     } else if (cls == "Engine.SeqAct_CameraFade") {
         stop(op, "camera fade needs a camera; Out and Finished fire at once");
         log_once("Engine.SeqAct_CameraFade",
-                 "Kismet camera fade: no camera or post-process system; Out and Finished fire "
+                 "Kismet camera fade: the scripted camera POV and the baked colour grade "
+                 "(post_grade.h) exist, but no fade system runs; Out and Finished fire "
                  "immediately");
         for (int i = 0; i < 2; ++i) fire_output(op, i);
     } else if (cls == "AliceGame.SeqAct_SwitchLand") {
@@ -1371,8 +1364,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     } else if (cls == "AliceGame.SeqAct_Checkpoint") {
         stop(op, "checkpoint save/load data is not implemented");
         log_once("AliceGame.SeqAct_Checkpoint",
-                 "Kismet checkpoint: save/load data is not implemented; the script runs and the "
-                 "checkpoint manager has no data");
+                 "Kismet checkpoint: chapter 1 has a startup restore. This action runs its "
+                 "script without reading or writing save data");
     } else if (cls == "Engine.SeqAct_Gate") {
         // USeqAct_Gate::Activated: Open arms bOpen and the AutoCloseCount
         // threshold, Close clears it, Toggle flips it (arming on open); an In
@@ -2915,7 +2908,8 @@ std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_
         std::vector<Object*> ext = resolve_external(v);
         if (!ext.empty()) {
             for (Object* r : ext)
-                if (std::find(out.begin(), out.end(), r) == out.end()) out.push_back(r);
+                if (retain_null || std::find(out.begin(), out.end(), r) == out.end())
+                    out.push_back(r);
         } else {
             out.push_back(v);
         }
@@ -3206,9 +3200,12 @@ void Kismet::update_players_list(Object* var) {
 namespace {
 
 Kismet& K(Vm& vm, Frame& f) {
-    Kismet* instance = vm.world ? kismet_instance(*vm.world) : nullptr;
-    if (!instance) vm.fail(&f, "Kismet native called without a Kismet instance for this World");
-    return *instance;
+    // A Kismet native runs inside one world's script, and the Vm carries the
+    // world it serves (set by World's constructor, cleared by its destructor),
+    // so a native resolves its own instance instead of a process-wide one.
+    if (!vm.world) vm.fail(&f, "Kismet native called without a World");
+    if (!vm.world->kismet()) vm.fail(&f, "Kismet native called without a Kismet instance");
+    return *vm.world->kismet();
 }
 
 bool out_array(Vm& vm, Frame& f, uint8_t* temp, Property** out_prop, ScriptArray** arr) {
@@ -3582,28 +3579,21 @@ void Kismet::register_natives() {
 // Host hooks
 // ---------------------------------------------------------------------------
 void register_kismet_natives(Vm& vm, World& world, bool trace) {
-    auto& owned = owned_kismet();
-    owned = std::make_unique<Kismet>(vm.linker(), vm, world);
-    g_kismet = owned.get();
-    g_kismet->set_trace(trace);
-    g_kismet->register_natives();
+    world.kismet_ = std::make_unique<Kismet>(vm.linker(), vm, world);
+    world.kismet_->set_trace(trace);
+    world.kismet_->register_natives();
 }
 
-Kismet* kismet_instance() { return g_kismet; }
-
-Kismet* kismet_instance(const World& world) {
-    return g_kismet && g_kismet->owns_world(world) ? g_kismet : nullptr;
-}
-
-void release_world_kismet(const World& world) {
-    if (kismet_instance(world)) owned_kismet().reset();
-}
-
-void kismet_level_start() {
-    if (!g_kismet) return;
+void kismet_level_start(World& world) {
+    Kismet* k = world.kismet();
+    if (!k) return;
     std::string err;
-    g_kismet->initialize({}, &err);
-    g_kismet->level_start();
+    k->initialize({}, &err);
+    k->level_start();
+}
+
+void kismet_tick(World& world, float dt) {
+    if (Kismet* k = world.kismet()) k->tick(dt);
 }
 
 std::vector<std::string> Kismet::touch_trace() const {
@@ -3619,25 +3609,31 @@ std::vector<std::string> Kismet::touch_trace() const {
     return out;
 }
 
-void kismet_print_summary() {
-    if (!g_kismet) return;
-    g_kismet->print_summary();
+void kismet_print_summary(const World& world) {
+    if (const Kismet* k = world.kismet()) k->print_summary();
 }
 
-std::string kismet_matinee_report() {
-    if (!g_kismet || !g_kismet->matinee()) return std::string();
-    return g_kismet->matinee()->summary_line();
+std::string kismet_matinee_report(const World& world) {
+    const Kismet* k = world.kismet();
+    if (!k || !k->matinee()) return std::string();
+    return k->matinee()->summary_line();
 }
 
 void Kismet::print_summary() const {
     if (trace_on_) {
-        std::printf("kismet trace (%zu lines, frame 0 = level start):\n", trace_lines_.size());
+        std::printf("kismet trace (%llu lines, frame 0 = level start):\n",
+                    static_cast<unsigned long long>(trace_lines_.size()));
         for (const auto& t : trace_lines_) std::printf("  %s\n", t.second.c_str());
     }
     size_t objects = 0;
     for (const auto& kv : objects_of_) objects += kv.second.size();
-    std::printf("kismet: %zu sequences (%zu root), %zu objects, %zu events registered, %zu latent now\n",
-                sequences_.size(), roots_.size(), objects, events_.size(), latent_count());
+    std::printf("kismet: %llu sequences (%llu root), %llu objects, %llu events registered, "
+                "%llu latent now\n",
+                static_cast<unsigned long long>(sequences_.size()),
+                static_cast<unsigned long long>(roots_.size()),
+                static_cast<unsigned long long>(objects),
+                static_cast<unsigned long long>(events_.size()),
+                static_cast<unsigned long long>(latent_count()));
     std::printf("kismet: %d op activations, %d event activations, %d frames\n", activations_,
                 event_activations_, frame_);
     std::vector<std::tuple<int, std::string, std::string>> rows;

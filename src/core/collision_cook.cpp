@@ -158,7 +158,8 @@ bool collision_cache_key(Linker& lk, const std::vector<std::string>& levels,
         cost->bytes_read+=n;
         Identity identity;size_t used=0;
         if(!parse_identity(prefix,&identity,&used) || used!=n) return fail("malformed source identity");
-        if(identity.revision!=AMR_COLLISION_REVISION) return fail("core revision mismatch");
+        if(identity.revision!=AMR_COLLISION_REVISION && identity.revision!=AMR_ATT22_CACHE_REVISION)
+            return fail("core revision mismatch");
         if(identity.levels!=levels || identity.sources.size()!=lk.packages().size())
             return fail("ordered level/package set mismatch");
         if(identity.config_size!=config_size || identity.config_hash!=config_hash) return fail("config identity mismatch");

@@ -105,6 +105,7 @@ const std::string& package_body_pack_id();
 // AMR_BODY_BLOB=0 (host) / an explicit call turns the path off for A/B runs.
 void package_body_blob_enabled(bool on);
 bool package_body_blob_enabled();
+bool package_body_blob_enabled(PackageLoadContext& context);
 
 // The .amb path that belongs to a .upk: same directory and stem, .amb suffix.
 std::string body_blob_path(const std::string& package_path);
@@ -115,7 +116,9 @@ public:
     // plus the index), against `pack_id` and the compiled core revision.
     // Returns nullptr and fills *why on any failure; nothing is served then.
     static std::unique_ptr<BodyBlob> open(const std::string& name, const std::string& path,
-                                          uint64_t package_bytes, std::string* why);
+                                          uint64_t package_bytes, std::string* why,
+                                          PackageLoadContext& context);
+    void use_context(PackageLoadContext& context);
     ~BodyBlob();
     BodyBlob(const BodyBlob&) = delete;
     BodyBlob& operator=(const BodyBlob&) = delete;
@@ -165,7 +168,8 @@ private:
         uint32_t length = 0;
     };
 
-    BodyBlob() = default;
+    explicit BodyBlob(PackageLoadContext& context) : context_(&context) {}
+    PackageLoadContext* context_;
     bool decode_section(int index);
 
     std::string name_;

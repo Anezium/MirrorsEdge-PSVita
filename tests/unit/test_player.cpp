@@ -2,474 +2,7 @@
 // movement natives. The packages declare only what these paths read: Engine's
 // Actor/Pawn/Controller/LocalPlayer/PlayerInput/Camera classes, the two events
 // LocalPlayer calls on the controller, and a tiny level that holds the pawn.
-#include <cstdio>
-#include <cstring>
-#include <map>
-#include <memory>
-#include <string>
-#include <vector>
-
-#include "core/instance.h"
-#include "core/linker.h"
-#include "core/movement.h"
-#include "core/natives_engine.h"
-#include "core/player.h"
-#include "core/props.h"
-#include "core/script.h"
-#include "core/vm.h"
-#include "core/world.h"
-#include "pkg_builder.h"
-#include "test.h"
-
-using namespace amr;
-using namespace amrtest;
-
-namespace {
-
-constexpr uint64_t PARM = CPF_Parm;
-constexpr uint64_t OPT = CPF_Parm | CPF_OptionalParm;
-constexpr uint64_t OUT = CPF_Parm | CPF_OutParm;
-constexpr uint64_t RET = CPF_Parm | CPF_OutParm | CPF_ReturnParm;
-constexpr uint64_t CDO_FLAG = 0x0000000000000200ull;
-
-struct PropSpec {
-    const char* name;
-    int32_t cls;
-    uint64_t flags = 0;
-    int32_t ref = 0;
-};
-
-struct FnSpec {
-    const char* name;
-    std::vector<PropSpec> params;
-};
-
-void patch_i32(Bytes& c, size_t at, int32_t v) {
-    c.b[at] = uint8_t(v >> 24);
-    c.b[at + 1] = uint8_t(v >> 16);
-    c.b[at + 2] = uint8_t(v >> 8);
-    c.b[at + 3] = uint8_t(v);
-}
-
-struct Pkg {
-    PkgBuilder b;
-    int32_t class_cls, fn_cls, struct_cls, enum_cls;
-    int32_t intp, floatp, boolp, namep, strp, objp, classp, structp, arrp, bytep, compp;
-    std::map<std::string, int32_t> package_imports;
-
-    int32_t package(const char* name) {
-        auto it = package_imports.find(name);
-        if (it != package_imports.end()) return it->second;
-        int32_t i = b.import(name, "Package", 0, name);
-        package_imports[name] = i;
-        return i;
-    }
-    Pkg() {
-        class_cls = b.import("Core", "Class", package("Core"), "Class");
-        const int32_t core = package("Core");
-        fn_cls = b.import("Core", "Class", core, "Function");
-        struct_cls = b.import("Core", "Class", core, "ScriptStruct");
-        enum_cls = b.import("Core", "Class", core, "Enum");
-        intp = b.import("Core", "Class", core, "IntProperty");
-        floatp = b.import("Core", "Class", core, "FloatProperty");
-        boolp = b.import("Core", "Class", core, "BoolProperty");
-        namep = b.import("Core", "Class", core, "NameProperty");
-        strp = b.import("Core", "Class", core, "StrProperty");
-        objp = b.import("Core", "Class", core, "ObjectProperty");
-        classp = b.import("Core", "Class", core, "ClassProperty");
-        structp = b.import("Core", "Class", core, "StructProperty");
-        arrp = b.import("Core", "Class", core, "ArrayProperty");
-        bytep = b.import("Core", "Class", core, "ByteProperty");
-        compp = b.import("Core", "Class", core, "ComponentProperty");
-    }
-    int ref_slots(int32_t cls) const {
-        if (cls == classp) return 2;
-        if (cls == objp || cls == structp || cls == arrp || cls == compp || cls == bytep) return 1;
-        return 0;
-    }
-    int32_t imp(const char* pkg, const char* cls, const char* name) {
-        return b.import(pkg, cls, package(pkg), name);
-    }
-    int32_t new_export(int32_t cls, int32_t outer, const char* name, uint64_t flags = 0) {
-        return b.add_export(cls, 0, outer, name, flags);
-    }
-    int32_t write_prop(int32_t p, int32_t cls, uint64_t flags, int32_t ref = 0) {
-        Bytes& c = b.body(p);
-        c.i32(0);
-        b.put_name(c, "None");
-        c.i32(0).i32(0).i32(1).u64(flags);
-        if (ref_slots(cls) >= 1) c.i32(ref);
-        if (ref_slots(cls) >= 2) c.i32(0);
-        return p;
-    }
-    int32_t add_prop(int32_t outer, const char* name, int32_t cls, uint64_t flags = 0,
-                     int32_t ref = 0) {
-        return write_prop(new_export(cls, outer, name), cls, flags, ref);
-    }
-    void patch_next(int32_t p, int32_t next) { patch_i32(b.body(p), 16, next); }
-    static int32_t read_i32(const Bytes& c, size_t at) {
-        return int32_t((uint32_t(c.b[at]) << 24) | (uint32_t(c.b[at + 1]) << 16) |
-                       (uint32_t(c.b[at + 2]) << 8) | uint32_t(c.b[at + 3]));
-    }
-    void append_field(int32_t cls, int32_t field) {
-        Bytes& c = b.body(cls);
-        int32_t head = read_i32(c, 12);
-        if (!head) {
-            patch_i32(c, 12, field);
-            return;
-        }
-        for (int guard = 0; guard < 10000; ++guard) {
-            Bytes& body = b.body(head);
-            int32_t next = read_i32(body, 16);
-            if (!next) {
-                patch_i32(body, 16, field);
-                return;
-            }
-            head = next;
-        }
-    }
-    int32_t add_fn(int32_t outer, const FnSpec& f) {
-        int32_t fn = new_export(fn_cls, outer, f.name);
-        std::vector<int32_t> ps;
-        for (const PropSpec& s : f.params)
-            ps.push_back(add_prop(fn, s.name, s.cls, s.flags, s.ref));
-        for (size_t i = 0; i + 1 < ps.size(); ++i) patch_next(ps[i], ps[i + 1]);
-        Bytes& c = b.body(fn);
-        c.i32(0);
-        b.put_name(c, "None");
-        c.i32(0).i32(0);
-        c.i32(ps.empty() ? 0 : ps[0]);
-        c.i32(0).i32(0);
-        c.u16(0).u8(0).u32(FUNC_Native | FUNC_Final | FUNC_Event);
-        return fn;
-    }
-    int32_t add_struct(const char* name, const std::vector<int32_t>& field_classes) {
-        int32_t s = new_export(struct_cls, 0, name);
-        std::vector<int32_t> fields;
-        for (size_t i = 0; i < field_classes.size(); ++i) {
-            const std::string fn = "F" + std::to_string(i);
-            fields.push_back(add_prop(s, fn.c_str(), field_classes[i]));
-        }
-        for (size_t i = 0; i + 1 < fields.size(); ++i) patch_next(fields[i], fields[i + 1]);
-        Bytes& c = b.body(s);
-        c.i32(0);
-        b.put_name(c, "None");
-        c.i32(0).i32(0);
-        c.i32(fields.empty() ? 0 : fields[0]);
-        c.i32(0).i32(0);
-        c.u32(0);
-        b.put_name(c, "None");
-        return s;
-    }
-    // A level actor: an ordinary export whose body is an empty tagged list.
-    int32_t add_actor_export(int32_t cls, const char* name) {
-        int32_t o = new_export(cls, 0, name);
-        Bytes& c = b.body(o);
-        b.put_name(c, "None");
-        return o;
-    }
-    int32_t add_class(const char* name, int32_t super, const std::vector<PropSpec>& props,
-                      const std::vector<FnSpec>& funcs) {
-        int32_t cls = new_export(class_cls, 0, name);
-        int32_t cdo = new_export(cls, 0, (std::string("Default__") + name).c_str(), CDO_FLAG);
-        std::vector<int32_t> chain;
-        for (const PropSpec& s : props) chain.push_back(add_prop(cls, s.name, s.cls, s.flags, s.ref));
-        for (const FnSpec& f : funcs) chain.push_back(add_fn(cls, f));
-        for (size_t i = 0; i + 1 < chain.size(); ++i) patch_next(chain[i], chain[i + 1]);
-        Bytes& c = b.body(cls);
-        c.i32(0).i32(super).i32(0).i32(chain.empty() ? 0 : chain[0]).i32(0).i32(0);
-        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(0);
-        c.u32(0).i32(0);
-        b.put_name(c, "None");
-        c.i32(0).i32(0);
-        b.put_name(c, "None");
-        c.i32(cdo);
-        Bytes& d = b.body(cdo);
-        d.i32(0);
-        b.put_name(d, "None");
-        return cls;
-    }
-};
-
-struct Synth {
-    Pkg eng, level;
-    int32_t vec = 0, rot = 0;
-    int32_t object_cls, actor, pawn, world_info, local_player, player_input, camera, controller,
-        player_controller;
-    int32_t level_cls, level_pawn, level_world_info;
-
-    Synth() {
-        const int32_t core_obj = eng.imp("Core", "Class", "Object");
-        vec = eng.add_struct("Vector", {eng.floatp, eng.floatp, eng.floatp});
-        rot = eng.add_struct("Rotator", {eng.intp, eng.intp, eng.intp});
-        object_cls = eng.add_class("TestObject", core_obj,
-                                   {{"Outer", eng.objp}},
-                                   {});
-        actor = eng.add_class(
-            "Actor", object_cls,
-            {
-                {"Location", eng.structp, 0, vec},
-                {"Rotation", eng.structp, 0, rot},
-                {"Velocity", eng.structp, 0, vec},
-                {"Acceleration", eng.structp, 0, vec},
-                {"RotationRate", eng.structp, 0, rot},
-                {"DesiredRotation", eng.structp, 0, rot},
-                {"Physics", eng.bytep},
-                {"GroundSpeed", eng.floatp},
-                {"AccelRate", eng.floatp},
-                {"bDeleteMe", eng.boolp},
-                {"bStatic", eng.boolp},
-                {"bScriptInitialized", eng.boolp},
-                {"bRouteBeginPlayEvenIfStatic", eng.boolp},
-                {"bNoDelete", eng.boolp},
-                {"bDesiredRotationSet", eng.boolp},
-                {"bLockDesiredRotation", eng.boolp},
-                {"bUnlockWhenReached", eng.boolp},
-                {"RemoteViewPitch", eng.bytep},
-                {"SpecialMove", eng.bytep},
-                {"Floor", eng.structp, 0, vec},
-                {"Base", eng.objp},
-                {"PhysicsVolume", eng.objp},
-                {"CollisionComponent", eng.compp},
-                {"MaxStepHeight", eng.floatp},
-                {"WalkableFloorZ", eng.floatp},
-                {"EyeHeight", eng.floatp},
-            },
-            {{"PreBeginPlay", {}}, {"PostBeginPlay", {}}, {"SetInitialState", {}},
-             {"Tick", {{"DeltaTime", eng.floatp, PARM}}},
-             {"Landed", {{"HitNormal", eng.structp, PARM, vec}, {"FloorActor", eng.objp, PARM}}},
-             {"HitWall",
-              {{"HitNormal", eng.structp, PARM, vec},
-               {"Wall", eng.objp, PARM},
-               {"WallComp", eng.compp, PARM}}},
-             {"Bump",
-              {{"Other", eng.objp, PARM},
-               {"OtherComp", eng.compp, PARM},
-               {"HitNormal", eng.structp, PARM, vec}}},
-             {"Trace",
-              {{"HitLocation", eng.structp, OUT, vec},
-               {"HitNormal", eng.structp, OUT, vec},
-               {"TraceEnd", eng.structp, PARM, vec},
-               {"TraceStart", eng.structp, OPT, vec},
-               {"bTraceActors", eng.boolp, OPT},
-               {"Extent", eng.structp, OPT, vec},
-               {"HitInfo", eng.structp, OPT | CPF_OutParm, vec},
-               {"ExtraTraceFlags", eng.intp, OPT},
-               {"ReturnValue", eng.objp, RET}}},
-             {"FastTrace",
-              {{"TraceEnd", eng.structp, PARM, vec},
-               {"TraceStart", eng.structp, OPT, vec},
-               {"BoxExtent", eng.structp, OPT, vec},
-               {"bTraceBullet", eng.boolp, OPT},
-               {"ReturnValue", eng.boolp, RET}}},
-             {"TraceComponent",
-              {{"HitLocation", eng.structp, OUT, vec},
-               {"HitNormal", eng.structp, OUT, vec},
-               {"InComponent", eng.compp, PARM},
-               {"TraceEnd", eng.structp, PARM, vec},
-               {"TraceStart", eng.structp, OPT, vec},
-               {"Extent", eng.structp, OPT, vec},
-               {"HitInfo", eng.structp, OPT | CPF_OutParm, vec},
-               {"bComplexCollision", eng.boolp, OPT},
-               {"ReturnValue", eng.boolp, RET}}}});
-        pawn = eng.add_class("Pawn", actor, {},
-                             {{"SetRemoteViewPitch",
-                               {{"NewRemoteViewPitch", eng.intp, PARM}}},
-                              {"IsDoingASpecialMove", {{"ReturnValue", eng.boolp, RET}}},
-                              {"IsDoingSpecialMove",
-                               {{"AMove", eng.bytep, PARM}, {"ReturnValue", eng.boolp, RET}}}});
-        world_info = eng.add_class("WorldInfo", actor, {}, {});
-        controller = eng.add_class("Controller", actor, {}, {});
-        local_player = eng.add_class(
-            "LocalPlayer", core_obj,
-            {{"Actor", eng.objp}, {"CurrentNetSpeed", eng.intp},
-             {"ConfiguredLanSpeed", eng.intp}, {"ControllerId", eng.intp}},
-            {});
-        player_input = eng.add_class(
-            "PlayerInput", core_obj,
-            {{"aBaseX", eng.floatp}, {"aBaseY", eng.floatp}, {"aBaseZ", eng.floatp},
-             {"aForward", eng.floatp}, {"aStrafe", eng.floatp}, {"aUp", eng.floatp},
-             {"aTurn", eng.floatp}, {"aLookUp", eng.floatp}, {"aMouseX", eng.floatp},
-             {"aMouseY", eng.floatp}},
-            {});
-        camera = eng.add_class("Camera", actor, {}, {});
-        player_controller = eng.add_class(
-            "PlayerController", controller,
-            {{"Player", eng.objp}, {"PlayerInput", eng.objp}, {"PlayerCamera", eng.objp},
-             {"InputClass", eng.classp}, {"CameraClass", eng.classp}, {"Pawn", eng.objp}},
-            {{"InitInputSystem", {}},
-             {"SpawnPlayerCamera", {}},
-             {"StartContextAction", {}},
-             {"PlayerTick", {{"DeltaTime", eng.floatp, PARM}}},
-             {"IsLocalPlayerController", {{"ReturnValue", eng.boolp, RET}}}});
-
-        // A tiny level package with the pawn and a WorldInfo actor.
-        const int32_t eng_actor = level.imp("Engine", "Class", "Actor");
-        const int32_t eng_pawn = level.imp("Engine", "Class", "Pawn");
-        const int32_t eng_wi = level.imp("Engine", "Class", "WorldInfo");
-        (void)eng_actor;
-        level_cls = level.add_class("Level", level.imp("Core", "Class", "Object"), {}, {});
-        level_pawn = level.add_actor_export(eng_pawn, "ThePawn");
-        level_world_info = level.add_actor_export(eng_wi, "WorldInfo_0");
-    }
-};
-
-std::vector<std::string> g_order;
-Object* g_input = nullptr;
-float g_player_dt = 0.f;
-float g_axis_seen = -1.f;
-
-void n_init_input(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    vm.finish(f);
-    g_order.push_back("init_input");
-    Class* cls = vm.linker().find_class("Engine.PlayerInput");
-    Object* input = vm.new_object(cls, self, names().make("TestInput"));
-    Property* p = self->cls->find_prop(names().make("PlayerInput"));
-    if (p) std::memcpy(self->props + p->offset, &input, sizeof input);
-    g_input = input;
-}
-void n_spawn_camera(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    vm.finish(f);
-    g_order.push_back("camera");
-    Class* cls = vm.linker().find_class("Engine.Camera");
-    Object* cam = vm.new_object(cls, self, names().make("TestCamera"));
-    Property* p = self->cls->find_prop(names().make("PlayerCamera"));
-    if (p) std::memcpy(self->props + p->offset, &cam, sizeof cam);
-}
-void n_player_tick(Vm& vm, Frame& f, Object*, uint8_t*) {
-    g_player_dt = vm.get_float(f);
-    vm.finish(f);
-    g_order.push_back("player_tick");
-    if (g_input) {
-        Property* p = g_input->cls->find_prop(names().make("aBaseY"));
-        if (p) std::memcpy(&g_axis_seen, g_input->props + p->offset, 4);
-    }
-}
-void n_actor_tick(Vm& vm, Frame& f, Object*, uint8_t*) {
-    vm.get_float(f);
-    vm.finish(f);
-    g_order.push_back("actor_tick");
-}
-
-// Movement events the collision tests observe. The parameter readers consume
-// the buffer in declaration order (HitNormal then the actors), as a script call
-// would read its arguments.
-int g_landed = 0;
-int g_hit_wall = 0;
-int g_bump = 0;
-Vec3 g_landed_normal{};
-Vec3 g_wall_normal{};
-Object* g_landed_actor = nullptr;
-Object* g_wall_actor = nullptr;
-
-void n_landed(Vm& vm, Frame& f, Object*, uint8_t*) {
-    vm.get_struct(f, &g_landed_normal, sizeof g_landed_normal);
-    g_landed_actor = vm.get_object(f);
-    vm.finish(f);
-    ++g_landed;
-}
-void n_hit_wall(Vm& vm, Frame& f, Object*, uint8_t*) {
-    vm.get_struct(f, &g_wall_normal, sizeof g_wall_normal);
-    g_wall_actor = vm.get_object(f);
-    vm.get_object(f);  // WallComp
-    vm.finish(f);
-    ++g_hit_wall;
-}
-void n_bump(Vm& vm, Frame& f, Object*, uint8_t*) {
-    vm.get_object(f);  // Other
-    vm.get_object(f);  // OtherComp
-    Vec3 n{};
-    vm.get_struct(f, &n, sizeof n);
-    vm.finish(f);
-    ++g_bump;
-}
-
-struct Fixture {
-    Synth s;
-    Linker lk;
-    Vm vm{lk};
-    std::unique_ptr<World> world;
-    InstanceStats inst;
-    bool ok = false;
-
-    Fixture() {
-        lk.add_package(Package::load("Engine", s.eng.b.build(), nullptr));
-        lk.add_package(Package::load("Chapter1_L1_P", s.level.b.build(), nullptr));
-        lk.link();
-        for (const std::string& e : lk.errors()) std::printf("    linker: %s\n", e.c_str());
-        instantiate_all(lk, &inst);
-        vm.register_core_natives();
-        world = std::make_unique<World>(lk, vm);
-        world->register_natives();
-        register_engine_actor_natives(vm, *world);
-        vm.register_native("Engine.Actor.Tick", n_actor_tick);
-        vm.register_native("Engine.Actor.Landed", n_landed);
-        vm.register_native("Engine.Actor.HitWall", n_hit_wall);
-        vm.register_native("Engine.Actor.Bump", n_bump);
-        vm.register_native("Engine.PlayerController.InitInputSystem", n_init_input);
-        vm.register_native("Engine.PlayerController.SpawnPlayerCamera", n_spawn_camera);
-        vm.register_native("Engine.PlayerController.PlayerTick", n_player_tick);
-        std::vector<std::string> levels{"Chapter1_L1_P"};
-        std::string err;
-        ok = world->adopt_levels(levels, &err) && lk.find_class("Engine.Pawn") != nullptr;
-        if (!ok) std::printf("    adopt: %s\n", err.c_str());
-    }
-    Object* make(const char* path) {
-        Class* c = lk.find_class(path);
-        return c ? vm.new_object(c, nullptr, names().make(std::string("Test_") + path)) : nullptr;
-    }
-    Object* level_pawn_obj() {
-        for (Object* a : world->actors())
-            if (a->cls && a->cls->path() == "Engine.Pawn") return a;
-        return nullptr;
-    }
-};
-
-int32_t int_prop(Object* o, const char* name) {
-    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
-    int32_t v = -1;
-    if (p) std::memcpy(&v, o->props + p->offset, 4);
-    return v;
-}
-void put_int_prop(Object* o, const char* name, int32_t v) {
-    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
-    if (p) std::memcpy(o->props + p->offset, &v, 4);
-}
-void put_byte_prop(Object* o, const char* name, uint8_t v) {
-    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
-    if (p) o->props[p->offset] = v;
-}
-uint8_t byte_prop(Object* o, const char* name) {
-    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
-    return p ? o->props[p->offset] : 0;
-}
-void put_float_prop(Object* o, const char* name, float v) {
-    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
-    if (p) std::memcpy(o->props + p->offset, &v, 4);
-}
-float float_prop(Object* o, const char* name) {
-    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
-    float v = 0;
-    if (p) std::memcpy(&v, o->props + p->offset, 4);
-    return v;
-}
-void put_vec_prop(Object* o, const char* name, Vec3 v) {
-    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
-    if (p) std::memcpy(o->props + p->offset, &v, sizeof v);
-}
-Vec3 vec_prop(Object* o, const char* name) {
-    Property* p = o && o->cls ? o->cls->find_prop(names().make(name)) : nullptr;
-    Vec3 v{};
-    if (p) std::memcpy(&v, o->props + p->offset, sizeof v);
-    return v;
-}
-
-int32_t int_parm(Function* fn, const char* name) {
-    Property* p = fn->find_prop(names().make(name));
-    return p ? p->offset : -1;
-}
-
-}  // namespace
+#include "player_fixture.h"
 
 TEST(player_creates_local_player_and_input) {
     Fixture f;
@@ -642,21 +175,6 @@ TEST(pawn_natives_remote_view_and_special_move) {
 // Pawn physics over synthetic collision geometry: step up, wall slide, fall
 // and Landed, the walkable slope limit and the initial floor placement.
 // ---------------------------------------------------------------------------
-namespace {
-
-void reset_pawn(Object* pawn, const Vec3& loc, uint8_t physics) {
-    put_vec_prop(pawn, "Location", loc);
-    put_vec_prop(pawn, "Velocity", Vec3{0.f, 0.f, 0.f});
-    put_vec_prop(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
-    put_float_prop(pawn, "GroundSpeed", 585.f);
-    put_float_prop(pawn, "AccelRate", 2048.f);
-    put_float_prop(pawn, "MaxStepHeight", 35.f);
-    put_float_prop(pawn, "WalkableFloorZ", 0.7f);
-    put_byte_prop(pawn, "Physics", physics);
-}
-
-}  // namespace
-
 TEST(movement_collision_step_up) {
     Fixture f;
     CHECK(f.ok);
@@ -731,6 +249,330 @@ TEST(movement_collision_rising_pawn_can_slide_up_a_wall_corner) {
     CHECK(vec_prop(pawn, "Velocity").z > 0.f);
     CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Falling));
     set_collision_world(nullptr);
+}
+
+namespace {
+
+template <typename CheckWorld>
+void with_cooked_pawn_world(Fixture& f, CollisionGeometry& geometry, CheckWorld check) {
+    geometry.finalize();
+    char path[] = "/tmp/amr-pawn-wall-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    const std::vector<uint8_t> key{1, 2, 3, 4, 5, 6, 7, 8};
+    for (unsigned format : {1u, 3u}) {
+        std::string error;
+        const bool saved = format == 1
+            ? geometry.save_level_cooked(path, f.lk, key, {}, &error)
+            : geometry.save_level_instanced(path, f.lk, key, {}, &error);
+        CHECK(saved);
+        if (!saved) continue;
+        auto loaded = std::make_unique<CollisionGeometry>();
+        const bool read = loaded->load_level_cooked(path, f.lk, key, {}, &error, format);
+        CHECK(read);
+        if (!read) continue;
+        CHECK_EQ(loaded->is_instanced(), format == 3);
+        LevelCollisionWorld cw;
+        CHECK(cw.adopt("fixture", std::move(loaded)));
+        set_collision_world(&cw);
+        check(cw);
+        set_collision_world(nullptr);
+    }
+    std::remove(path);
+}
+
+constexpr float kPawnHalfWidth = kDefaultCollisionRadius * 0.70710678f;
+
+}  // namespace
+
+TEST(movement_collision_floor_contact_keeps_later_wall_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+
+    constexpr float floor_z = 116704.f;
+    constexpr float wall_y = 2380.f;
+    const Vec3 extent{kPawnHalfWidth, kPawnHalfWidth, kDefaultCollisionHalfHeight};
+    for (float rise : {floor_z - std::nextafter(floor_z, 0.f), 0.5f, 20.f, 100.f}) {
+        CollisionGeometry geometry;
+        geometry.add_triangle({34336.f, 2336.f, floor_z}, {33952.f, 2688.f, floor_z - rise},
+                              {33952.f, 2336.f, floor_z});
+        geometry.add_box({34138.f, wall_y - 10.f, floor_z + 150.f}, {100.f, 10.f, 150.f});
+        with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld& cw) {
+            Vec3 start{34138.f, 2406.f, floor_z + kDefaultCollisionHalfHeight};
+            if (rise >= 0.5f) {
+                reset_pawn(pawn, start, PHYS_Walking);
+                CHECK(place_pawn_on_floor(*f.world, pawn));
+                start = vec_prop(pawn, "Location");
+            } else {
+                const Vec3 end{start.x, start.y - 20.f, start.z};
+                const auto contact = cw.trace(start, end, extent, nullptr, -2.f, true);
+                CHECK(contact.hit);
+                CHECK_EQ(contact.time, 0.f);
+                CHECK_EQ(contact.triangle, 0);
+            }
+            const float exact_z = start.z;
+            for (float z : {exact_z, std::nextafter(exact_z, 0.f)}) {
+                start.z = z;
+                reset_pawn(pawn, start, PHYS_Walking);
+                put_vec_prop(pawn, "Acceleration", Vec3{0.f, -2048.f, 0.f});
+                tick_pawn(*f.world, pawn, 0.1f);
+                CHECK_NEAR(vec_prop(pawn, "Location").y, wall_y + kPawnHalfWidth, 1e-3f);
+                CHECK(pawn_movement_info(pawn).wall_hits > 0);
+                CHECK(pawn_movement_info(pawn).on_floor);
+                CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Walking));
+            }
+        });
+    }
+}
+
+TEST(movement_collision_fall_past_flush_ledge_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry geometry;
+    geometry.add_box({-100.f, 0.f, -100.f}, {100.f, 200.f, 100.f});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, {kPawnHalfWidth, 0.f, kDefaultCollisionHalfHeight}, PHYS_Falling);
+        put_vec_prop(pawn, "Velocity", Vec3{0.f, 0.f, -200.f});
+        float z = kDefaultCollisionHalfHeight;
+        for (int tick = 0; tick < 3; ++tick) {
+            tick_pawn(*f.world, pawn, 0.1f);
+            CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Falling));
+            CHECK(!pawn_movement_info(pawn).on_floor);
+            const float next_z = vec_prop(pawn, "Location").z;
+            CHECK(next_z < z);
+            z = next_z;
+        }
+    });
+}
+
+TEST(movement_collision_grazes_jamb_and_floor_seam_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry doorway;
+    doorway.add_box({0.f, 0.f, -10.f}, {500.f, 500.f, 10.f});
+    doorway.add_triangle({-200.f, 0.f, 0.f}, {0.f, 0.f, 200.f}, {0.f, 0.f, 0.f});
+    doorway.add_triangle({-200.f, 0.f, 0.f}, {-200.f, 0.f, 200.f}, {0.f, 0.f, 200.f});
+
+    CollisionGeometry seam;
+    seam.add_triangle({-200.f, 0.f, 0.f}, {200.f, 0.f, 0.f}, {200.f, 200.f, 0.f});
+    seam.add_triangle({-200.f, 0.f, 0.f}, {200.f, 200.f, 0.f}, {-200.f, 200.f, 0.f});
+    seam.add_triangle({-200.f, -10.f, 0.f}, {200.f, -10.f, 0.f}, {0.f, 0.f, -1e-6f});
+    // The ceiling prevents stepping over the seam from masking a false wall hit.
+    seam.add_box({0.f, 0.f, 170.f}, {300.f, 300.f, 10.f});
+
+    for (auto* geometry : {&doorway, &seam}) {
+        const Vec3 start = geometry == &doorway
+            ? Vec3{kPawnHalfWidth, kPawnHalfWidth + 10.f, kDefaultCollisionHalfHeight}
+            : Vec3{0.f, kPawnHalfWidth + 5.f, kDefaultCollisionHalfHeight};
+        with_cooked_pawn_world(f, *geometry, [&](LevelCollisionWorld&) {
+            reset_pawn(pawn, start, PHYS_Walking);
+            put_vec_prop(pawn, "Acceleration", Vec3{0.f, -2048.f, 0.f});
+            tick_pawn(*f.world, pawn, 0.1f);
+            CHECK_NEAR(vec_prop(pawn, "Location").y, start.y - 20.48f, 1e-3f);
+            CHECK_EQ(pawn_movement_info(pawn).wall_hits, 0);
+            CHECK(pawn_movement_info(pawn).on_floor);
+        });
+    }
+}
+
+TEST(movement_collision_grazes_penetrated_ceiling_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    constexpr float ceiling = 116900.f;
+    CollisionGeometry geometry;
+    geometry.add_triangle({34336.f, 2336.f, ceiling}, {33952.f, 2336.f, ceiling},
+                          {33952.f, 2688.f, std::nextafter(ceiling, INFINITY)});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld& cw) {
+        const Vec3 start{34138.f, 2406.f,
+                         std::nextafter(ceiling - kDefaultCollisionHalfHeight, INFINITY)};
+        SweepHit hit;
+        CHECK(!cw.sweep_cylinder(start, {start.x, start.y - 20.f, start.z},
+                                kDefaultCollisionRadius, kDefaultCollisionHalfHeight, &hit));
+    });
+}
+
+TEST(movement_collision_steps_up_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry geometry;
+    geometry.add_box({0.f, 0.f, -10.f}, {500.f, 500.f, 10.f});
+    geometry.add_box({150.f, 0.f, 10.f}, {100.f, 100.f, 10.f});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, {20.f, 0.f, kDefaultCollisionHalfHeight}, PHYS_Walking);
+        put_vec_prop(pawn, "Acceleration", Vec3{2048.f, 0.f, 0.f});
+        for (int tick = 0; tick < 4; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+        const Vec3 after = vec_prop(pawn, "Location");
+        CHECK(after.x > 50.f);
+        CHECK_NEAR(after.z, kDefaultCollisionHalfHeight + 20.f, 1e-3f);
+        CHECK(pawn_movement_info(pawn).on_floor);
+    });
+}
+
+TEST(movement_collision_corner_blocks_entry_and_allows_escape_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry geometry;
+    geometry.add_box({100.f, 100.f, -10.f}, {300.f, 300.f, 10.f});
+    geometry.add_box({100.f, -10.f, 100.f}, {300.f, 10.f, 120.f});
+    geometry.add_box({-10.f, 100.f, 100.f}, {10.f, 300.f, 120.f});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, {60.f, 60.f, kDefaultCollisionHalfHeight}, PHYS_Walking);
+        put_vec_prop(pawn, "Acceleration", Vec3{-2048.f, -2048.f, 0.f});
+        for (int tick = 0; tick < 10; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+        const Vec3 corner = vec_prop(pawn, "Location");
+        CHECK_NEAR(corner.x, kPawnHalfWidth, 1e-3f);
+        CHECK_NEAR(corner.y, kPawnHalfWidth, 1e-3f);
+        put_vec_prop(pawn, "Acceleration", Vec3{2048.f, 2048.f, 0.f});
+        for (int tick = 0; tick < 4; ++tick) tick_pawn(*f.world, pawn, 0.1f);
+        const Vec3 escaped = vec_prop(pawn, "Location");
+        CHECK(escaped.x > 60.f && escaped.y > 60.f);
+        CHECK(pawn_movement_info(pawn).on_floor);
+    });
+}
+
+TEST(movement_collision_small_uphill_move_at_large_coordinates_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry ramp;
+    constexpr float origin = -100000.f;
+    ramp.add_triangle({origin - 200.f, origin + 200.f, origin},
+                      {origin + 200.f, origin - 200.f, origin + 200.f},
+                      {origin + 200.f, origin + 200.f, origin});
+    ramp.add_triangle({origin - 200.f, origin + 200.f, origin},
+                      {origin - 200.f, origin - 200.f, origin + 200.f},
+                      {origin + 200.f, origin - 200.f, origin + 200.f});
+    with_cooked_pawn_world(f, ramp, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, {origin, origin, origin + 200.f}, PHYS_Walking);
+        CHECK(place_pawn_on_floor(*f.world, pawn));
+        const auto start = vec_prop(pawn, "Location");
+        put_vec_prop(pawn, "Acceleration", Vec3{-88.f, -180.f, 0.f});
+        for (int tick = 0; tick < 15; ++tick) tick_pawn(*f.world, pawn, 1.f / 30.f);
+        const auto end = vec_prop(pawn, "Location");
+        CHECK(end.y < start.y - 10.f);
+        CHECK(end.z > start.z + 5.f);
+        CHECK_EQ(pawn_movement_info(pawn).wall_hits, 0);
+        CHECK(pawn_movement_info(pawn).on_floor);
+    });
+}
+
+TEST(movement_collision_small_slide_along_angled_wall_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    const Vec3 origin{-143937.f, -70605.f, -134665.f};
+    constexpr float tx = 0.11770f, ty = 0.99305f;
+    const float x = origin.x - kPawnHalfWidth - 5.f;
+    const float y = origin.y;
+    const Vec3 bottom_left{x - tx * 500.f, y - ty * 500.f, origin.z - 200.f};
+    const Vec3 bottom_right{x + tx * 500.f, y + ty * 500.f, origin.z - 200.f};
+    const Vec3 top_right{bottom_right.x, bottom_right.y, origin.z + 200.f};
+    const Vec3 top_left{bottom_left.x, bottom_left.y, origin.z + 200.f};
+    CollisionGeometry geometry;
+    geometry.add_box({origin.x, origin.y, origin.z - kDefaultCollisionHalfHeight - 10.f},
+                     {500.f, 500.f, 10.f});
+    geometry.add_triangle(bottom_left, bottom_right, top_right);
+    geometry.add_triangle(bottom_left, top_right, top_left);
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+        reset_pawn(pawn, origin, PHYS_Walking);
+        put_vec_prop(pawn, "Acceleration", Vec3{-1500.f, 1400.f, 0.f});
+        for (int tick = 0; tick < 30; ++tick) tick_pawn(*f.world, pawn, 1.f / 30.f);
+        const Vec3 end = vec_prop(pawn, "Location");
+        CHECK(end.y > origin.y + 250.f);
+        CHECK(end.x > origin.x);
+        CHECK(pawn_movement_info(pawn).wall_hits > 0);
+    });
+}
+
+TEST(movement_collision_shallow_entry_keeps_thin_and_solid_walls_in_alc1_and_alc3) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    for (bool solid : {false, true}) {
+        CollisionGeometry geometry;
+        geometry.add_box({0.f, 0.f, -10.f}, {5000.f, 5000.f, 10.f});
+        if (solid) {
+            geometry.add_box({-50.f, 0.f, 100.f}, {50.f, 4000.f, 100.f});
+        } else {
+            geometry.add_triangle({0.f, -4000.f, 0.f}, {0.f, 4000.f, 0.f}, {0.f, 4000.f, 300.f});
+            geometry.add_triangle({0.f, -4000.f, 0.f}, {0.f, 4000.f, 300.f}, {0.f, -4000.f, 300.f});
+        }
+        with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld&) {
+            const Vec3 start{kPawnHalfWidth + 0.01f, -1000.f, kDefaultCollisionHalfHeight};
+            reset_pawn(pawn, start, PHYS_Walking);
+            put_vec_prop(pawn, "Velocity", Vec3{-0.38f, 400.f, 0.f});
+            put_vec_prop(pawn, "Acceleration", Vec3{-3.8f, 4000.f, 0.f});
+            for (int tick = 0; tick < 30; ++tick) {
+                tick_pawn(*f.world, pawn, 0.1f);
+                CHECK_NEAR(vec_prop(pawn, "Location").x, kPawnHalfWidth, 1e-4f);
+                CHECK(pawn_movement_info(pawn).wall_hits > 0);
+            }
+            CHECK(vec_prop(pawn, "Location").y > start.y + 500.f);
+        });
+    }
+}
+
+TEST(movement_collision_deep_overlap_blocks_inward_drift_and_allows_escape) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry geometry;
+    geometry.add_box({0.f, 0.f, -10.f}, {5000.f, 5000.f, 10.f});
+    geometry.add_triangle({0.f, -8000.f, -50.f}, {0.f, 8000.f, -50.f}, {0.f, 0.f, 1600.f});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld& cw) {
+        const Vec3 start{kPawnHalfWidth - 0.13f, -1000.f, kDefaultCollisionHalfHeight};
+        reset_pawn(pawn, start, PHYS_Walking);
+        set_pawn_native_braking(pawn, true);
+        float min_x = start.x;
+        for (int tick = 0; tick < 90; ++tick) {
+            put_vec_prop(pawn, "Acceleration", Vec3{-0.00019f * 2048.f, 2048.f, 0.f});
+            tick_pawn(*f.world, pawn, 1.f / 30.f);
+            min_x = std::min(min_x, vec_prop(pawn, "Location").x);
+        }
+        CHECK(min_x >= start.x);
+        CHECK(vec_prop(pawn, "Location").y > start.y + 1000.f);
+        SweepHit hit;
+        CHECK(!cw.sweep_cylinder(start, {start.x + 1.f, start.y, start.z},
+                                 kDefaultCollisionRadius, kDefaultCollisionHalfHeight, &hit));
+    });
+}
+
+TEST(movement_collision_grazes_plane_through_origin_in_alc1_and_alc3) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    CollisionGeometry jamb;
+    const float x = -kPawnHalfWidth;
+    jamb.add_triangle({x - 200.f, 0.f, 0.f}, {x, 0.f, 200.f}, {x, 0.f, 0.f});
+    jamb.add_triangle({x - 200.f, 0.f, 0.f}, {x - 200.f, 0.f, 200.f}, {x, 0.f, 200.f});
+    with_cooked_pawn_world(f, jamb, [&](LevelCollisionWorld& cw) {
+        // An overlap inside the contact skin grazes the jamb. A deeper one blocks.
+        for (float dx : {-1e-7f, -1e-6f, -0.01f, -0.5f * kContactSkin, -2.f * kContactSkin, -1.f}) {
+            SweepHit hit;
+            CHECK_EQ(cw.sweep_cylinder({dx, kPawnHalfWidth + 10.f, kDefaultCollisionHalfHeight},
+                                       {dx, kPawnHalfWidth - 10.f, kDefaultCollisionHalfHeight},
+                                       kDefaultCollisionRadius, kDefaultCollisionHalfHeight, &hit),
+                     dx < -kContactSkin);
+        }
+    });
 }
 
 TEST(movement_collision_fall_and_land) {
@@ -1216,4 +1058,172 @@ TEST(begin_route_retains_cooked_ordinals_after_release_and_recaptures_reload) {
         // level pointer would replay the stale order on the second pass.
         patch_i32(tail, 20, first); patch_i32(tail, 28, second);
     }
+}
+
+namespace {
+
+struct TraceFixture : Fixture {
+    GeometryCollisionWorld collision;
+    Object* caller = nullptr;
+
+    TraceFixture() : caller(level_pawn_obj()) {
+        CHECK(ok && caller);
+        set_collision_world(&collision);
+    }
+    ~TraceFixture() { set_collision_world(nullptr); }
+
+    Object* target(float x, bool blocking) {
+        Class* cls = lk.find_class("Engine.Actor");
+        Object* actor = world->spawn(cls, nullptr, {}, {x, 0.f, 0.f}, {}, nullptr, nullptr);
+        CHECK(actor);
+        world->set_bool(actor, "bCollideActors", true);
+        world->set_bool(actor, "bBlockActors", blocking);
+        world->set_bool(actor, "bProjTarget", true);
+        world->set_float(actor, "CollisionRadius", 5.f);
+        world->set_float(actor, "CollisionHeight", 5.f);
+        return actor;
+    }
+
+    Object* trace(Object* source, uint8_t actor_arg, int32_t flags = 0, Vec3 extent = {}) {
+        // Use script tokens so the native sees omitted arguments as well as
+        // explicit false. World::event_parms always supplies its buffer fields.
+        auto* fn = vm.find_function(source, names().make("Trace"));
+        auto native = vm.native_of(fn);
+        CHECK(native);
+        if (!native) return nullptr;
+        std::vector<uint8_t> code{EX_EmptyParmValue, EX_EmptyParmValue};
+        auto append = [&](const auto& value) {
+            const auto* first = reinterpret_cast<const uint8_t*>(&value);
+            code.insert(code.end(), first, first + sizeof(value));
+        };
+        code.push_back(EX_VectorConst);
+        append(Vec3{100.f, 0.f, 0.f});
+        code.push_back(EX_VectorConst);
+        append(Vec3{});
+        code.push_back(actor_arg);
+        code.push_back(EX_VectorConst);
+        append(extent);
+        code.push_back(EX_EmptyParmValue);
+        code.push_back(EX_IntConst);
+        append(flags);
+        code.push_back(EX_EndFunctionParms);
+        Frame frame{fn, source, code.data(), 0, int32_t(code.size())};
+        Object* result = nullptr;
+        native(vm, frame, source, reinterpret_cast<uint8_t*>(&result));
+        CHECK_EQ(frame.ip, frame.code_size);
+        return result;
+    }
+};
+
+}  // namespace
+
+TEST(script_trace_default_uses_callers_collide_actors) {
+    TraceFixture f;
+    Object* target = f.target(20.f, true);
+    CHECK(f.trace(f.caller, EX_EmptyParmValue) == nullptr);
+    f.world->set_bool(f.caller, "bCollideActors", true);
+    CHECK(f.trace(f.caller, EX_EmptyParmValue) == target);
+    CHECK(f.trace(f.caller, EX_False) == nullptr);
+}
+
+TEST(script_trace_blocking_flag_requires_a_block_for_the_source) {
+    TraceFixture f;
+    Object* projectile_target = f.target(20.f, false);
+    Object* blocker = f.target(50.f, true);
+    f.world->set_bool(f.caller, "bBlockActors", true);
+    CHECK(f.trace(f.caller, EX_True) == projectile_target);
+    CHECK(f.trace(f.caller, EX_True, 8) == blocker);
+    f.world->set_bool(f.caller, "bBlockActors", false);
+    CHECK(f.trace(f.caller, EX_True, 8) == nullptr);
+}
+
+TEST(script_trace_excludes_source_and_ownership_from_both_paths) {
+    TraceFixture f;
+    f.world->set_bool(f.caller, "bCollideActors", true);
+    Object* parent = f.target(45.f, true);
+    Object* child = f.target(15.f, true);
+    Object* other = f.target(85.f, true);
+    f.world->set_object(f.caller, "Owner", parent);
+    f.world->set_object(child, "Owner", f.caller);
+    f.collision.geometry.add_box({0, 0, 0}, {2, 2, 2}, f.caller);
+    f.collision.geometry.add_box({30, 0, 0}, {2, 2, 2}, child);
+    f.collision.geometry.add_box({60, 0, 0}, {2, 2, 2}, parent);
+    f.collision.geometry.add_box({90, 0, 0}, {2, 2, 2}, other);
+    f.collision.geometry.finalize();
+    CHECK(f.trace(f.caller, EX_False) == other);
+    CHECK(f.trace(f.caller, EX_True, 0, {1, 1, 1}) == other);
+}
+
+TEST(script_trace_controller_uses_pawn_unless_force_controller_is_set) {
+    TraceFixture f;
+    Object* controller = f.make("Engine.PlayerController");
+    Object* pawn = f.caller;
+    Object* other = f.target(60.f, true);
+    f.world->set_object(controller, "Pawn", pawn);
+    f.world->set_vec(pawn, "Location", {20, 0, 0});
+    f.world->set_bool(pawn, "bCollideActors", true);
+    f.world->set_float(pawn, "CollisionRadius", 5.f);
+    f.world->set_float(pawn, "CollisionHeight", 5.f);
+    CHECK(f.trace(controller, EX_True) == other);
+    CHECK(f.trace(controller, EX_True, 16) == pawn);
+    CHECK(f.trace(controller, EX_EmptyParmValue) == nullptr);
+    f.world->set_object(controller, "Pawn", nullptr);
+    CHECK(f.trace(controller, EX_True) == pawn);
+}
+
+// An event call supplies every declared parameter through the buffer, so
+// TraceComponent takes its start from the buffer and never falls back to the
+// caller's Location. The "optional parameter skipped" flag of an earlier
+// script call must not decide that.
+TEST(script_trace_component_reads_a_parameter_buffer_start) {
+    TraceFixture f;
+    Object* caller = f.caller;
+    f.world->set_vec(caller, "Location", {100.f, 0.f, 0.f});
+    Object* component = f.make("Engine.TestObject");
+    CHECK(component != nullptr);
+    if (!component) return;
+    f.collision.geometry.add_box({50.f, 0.f, 0.f}, {2.f, 2.f, 2.f}, nullptr, component);
+    f.collision.geometry.finalize();
+    // A script call that omits its trailing optional parameters leaves the
+    // shared flag set for the frame that follows.
+    {
+        auto* fn = f.vm.find_function(caller, names().make("FastTrace"));
+        auto native = f.vm.native_of(fn);
+        CHECK(native);
+        if (!native) return;
+        const Vec3 end{100.f, 0.f, 0.f};
+        std::vector<uint8_t> code{EX_VectorConst};
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&end);
+        code.insert(code.end(), bytes, bytes + sizeof end);
+        code.push_back(EX_EndFunctionParms);
+        Frame frame{fn, caller, code.data(), 0, int32_t(code.size())};
+        uint32_t clear = 0;
+        native(f.vm, frame, caller, reinterpret_cast<uint8_t*>(&clear));
+        CHECK_EQ(frame.ip, frame.code_size);
+    }
+    auto* fn = f.vm.find_function(caller, names().make("TraceComponent"));
+    auto native = fn ? f.vm.native_of(fn) : nullptr;
+    CHECK(native);
+    if (!native) return;
+    std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+    auto put = [&](const char* name, const void* value, size_t size) {
+        Property* p = fn->find_prop(names().make(name));
+        CHECK(p != nullptr);
+        if (p) std::memcpy(parms.data() + p->offset, value, size);
+    };
+    const Vec3 start{0.f, 0.f, 0.f};
+    const Vec3 end{100.f, 0.f, 0.f};
+    const Vec3 extent{0.f, 0.f, 0.f};
+    put("InComponent", &component, sizeof component);
+    put("TraceEnd", &end, sizeof end);
+    put("TraceStart", &start, sizeof start);
+    put("Extent", &extent, sizeof extent);
+    Frame frame;
+    frame.node = fn;
+    frame.object = caller;
+    frame.locals = parms.data();
+    frame.parm_buffer = true;
+    uint32_t hit = 0;
+    native(f.vm, frame, caller, reinterpret_cast<uint8_t*>(&hit));
+    CHECK(hit != 0);  // the 0 -> 100 segment crosses the component's box
 }

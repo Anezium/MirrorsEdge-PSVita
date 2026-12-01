@@ -7,6 +7,7 @@
 // are exact: they are incremented once per site visit either way.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <chrono>
 #ifdef __vita__
@@ -100,8 +101,20 @@ inline const char* name(Category c);
 // Exclusive wall-clock accounting, confined to the authoritative game thread.
 // Every child scope pauses its parent, including re-entrant VM/native scopes.
 // Enabled only for ticks; startup and diagnostic logging are excluded.
-inline thread_local bool private_loader = false;
-inline bool exclusive_on = false;
+// The flags do not publish profiler data.
+class ProfileFlag {
+public:
+    constexpr ProfileFlag(bool initial) : value_(initial) {}
+    operator bool() const { return value_.load(std::memory_order_relaxed); }
+    ProfileFlag& operator=(bool value) {
+        value_.store(value, std::memory_order_relaxed);
+        return *this;
+    }
+private:
+    std::atomic<bool> value_;
+};
+
+inline ProfileFlag exclusive_on{false};
 struct ExclusiveRow { uint64_t calls = 0, ns = 0; };
 inline ExclusiveRow exclusive_rows[kCategoryCount];
 inline uint64_t exclusive_reads = 0;
@@ -121,14 +134,26 @@ struct ExclusiveZone {
     ExclusiveZone* parent = nullptr;
     uint64_t start = 0, child = 0;
     bool active;
-    explicit ExclusiveZone(Category cat) : c(cat), active(!private_loader && exclusive_on) {
+#ifndef __vita__
+    ExclusiveRow* detail;
+    ExclusiveRow* root_detail;
+    explicit ExclusiveZone(Category cat, ExclusiveRow* d = nullptr, ExclusiveRow* root = nullptr)
+        : c(cat), active(exclusive_on), detail(d), root_detail(root) {
+#else
+    explicit ExclusiveZone(Category cat) : c(cat), active(exclusive_on) {
+#endif
         if (active) { parent = exclusive_top; exclusive_top = this; start = exclusive_now(); }
     }
     ~ExclusiveZone() {
         if (!active) return;
         const uint64_t elapsed = exclusive_now() - start;
         auto& row = exclusive_rows[c];
-        ++row.calls; row.ns += elapsed - child;
+        const uint64_t self = elapsed - child;
+        ++row.calls; row.ns += self;
+#ifndef __vita__
+        if (detail) { ++detail->calls; detail->ns += self; }
+        if (root_detail) { ++root_detail->calls; root_detail->ns += self; }
+#endif
         exclusive_top = parent;
         if (parent) parent->child += elapsed;
     }
@@ -151,7 +176,7 @@ template<class Log> inline void report_exclusive(Log log, int ticks) {
         static_cast<unsigned long long>(exclusive_reads));
 }
 
-inline bool on = false;
+inline ProfileFlag on{false};
 inline Row rows[kCategoryCount];
 inline uint64_t alloc_calls = 0;
 inline uint64_t alloc_bytes = 0;
@@ -167,9 +192,13 @@ struct TickProbeScope {
 };
 inline uint64_t now_calls = 0;  // clock reads, to price the instrumentation itself
 
-inline uint64_t now_us() {
-    if (!private_loader) ++now_calls;
+inline uint64_t cpu_now_us() {
     return uint64_t(clock()) * (1000000ull / uint64_t(CLOCKS_PER_SEC));
+}
+
+inline uint64_t now_us() {
+    if (on) ++now_calls;
+    return cpu_now_us();
 }
 
 inline void bump(Category c) { ++rows[c].calls; }
@@ -184,10 +213,12 @@ inline void add_us(Category c, uint64_t us) {
 struct Zone {
     Category c;
     ExclusiveZone exclusive;
+    bool active;
     uint64_t t0;
-    explicit Zone(Category cat) : c(cat), exclusive(cat), t0(!private_loader && on ? now_us() : 0) {}
+    explicit Zone(Category cat)
+        : c(cat), exclusive(cat), active(on), t0(active ? now_us() : 0) {}
     ~Zone() {
-        if (!private_loader && on) add_us(c, now_us() - t0);
+        if (active) add_us(c, now_us() - t0);
     }
 };
 

@@ -47,7 +47,7 @@ MeleeQueue queue_of(World& world, Object* weapon) {
 }
 
 void trace(World& world, Object* weapon, const char* message) {
-    auto* kismet = kismet_instance(world);
+    auto* kismet = world.kismet();
     if (kismet && kismet->trace_enabled())
         kismet->trace_line("f" + std::to_string(world.frame()) + " melee " +
                            weapon->path() + " " + message);
@@ -567,7 +567,7 @@ std::string trace_point(const Vec3& p) {
 }
 
 void trace_melee_cylinder(World& world, Object* weapon, Object* victim, const MeleeCylinder& cylinder) {
-    auto* kismet = kismet_instance(world);
+    auto* kismet = world.kismet();
     if (!kismet || !kismet->trace_enabled()) return;
     trace(world, weapon, ("victim cylinder " + victim->path() + " center=" + trace_point(cylinder.center) +
                           " radius=" + std::to_string(cylinder.radius) +
@@ -576,7 +576,7 @@ void trace_melee_cylinder(World& world, Object* weapon, Object* victim, const Me
 
 void trace_melee_bounds(World& world, Object* weapon, Object* actor, const char* role,
                         const std::vector<MeleeBounds>& bounds) {
-    auto* kismet = kismet_instance(world);
+    auto* kismet = world.kismet();
     if (!kismet || !kismet->trace_enabled()) return;
     std::string result = std::string(role) + " bounds " + actor->path();
     for (const auto& box : bounds) result += " [" + trace_point(box.min) + " -> " + trace_point(box.max) + "]";

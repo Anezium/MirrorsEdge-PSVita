@@ -29,7 +29,14 @@ std::vector<std::string> g_level_names;
 std::unique_ptr<LevelCollisionWorld> g_level_forest;
 std::map<const Object*, PawnMovementInfo> g_pawn_info;
 
-constexpr float kContactNudge = 0.05f;
+// Sweeps one slide may spend, and so the surfaces it can remember.
+constexpr int kMaxSlides = 4;
+// The most a slide moves the box back out of one surface in one sweep, uu.
+constexpr float kMaxLift = 2.f * kContactSkin;
+// A remainder this close to a plane, as a share of its length, is along it.
+constexpr float kPlaneTolerance = 1e-4f;
+// A floor this far below the box, in uu, is the one it already stands on.
+constexpr float kRestingDrop = 0.05f;
 
 // AMR_MOVE_TRACE=1 prints every sweep contact the walking/falling pass makes,
 // with the triangle, the normal and the remaining delta, for replay analysis.
@@ -229,14 +236,33 @@ void report_landed(World& w, Object* pawn, const SweepHit& floor) {
 }
 
 // --- queries ---------------------------------------------------------------
-bool trace(World& world, Object* pawn, CollisionWorld& cw, const Vec3& start, const Vec3& end, const PawnShape& s,
-           SweepHit* hit) {
-    const auto filter = desired_volume_trace_filter(world, pawn);
-    const bool complex = cooked_collision_flags() && world.get_bool(pawn, "bCollideComplex");
-    if (filter || complex)
-        return cw.line_trace(start, end, pawn_extent(s), hit, nullptr, -2.f, true,
-                             filter ? &filter : nullptr, complex);
-    return cw.sweep_cylinder(start, end, s.radius, s.half_height, hit);
+bool trace(World& w, Object* pawn, CollisionWorld& cw, const Vec3& start, const Vec3& delta,
+           const PawnShape& s, SweepHit* hit) {
+    const auto filter = desired_volume_trace_filter(w, pawn);
+    LineTraceQuery query;
+    query.filter = &filter;
+    return cw.sweep_cylinder(start, vadd(start, delta), s.radius, s.half_height, hit, &delta,
+                             filter ? &query : nullptr);
+}
+
+// Drops the box from `from` by `distance` onto the first walkable surface.
+// A steeper surface met on the way down is in the way: the box cannot come to
+// rest through it, so there is no floor.
+bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& s, const Vec3& from, float distance,
+                   float walkable, SweepHit* out) {
+    const Vec3 end{from.x, from.y, from.z - distance};
+    const auto filter = desired_volume_trace_filter(w, pawn);
+    LineTraceQuery query;
+    query.filter = &filter;
+    // Only walkable-normal triangles can be the floor: a wall that shares the
+    // start contact must not take the hit from the surface the pawn stands on.
+    if (!cw.line_trace(from, end, pawn_extent(s), out, nullptr, walkable, true,
+                       SweepContact::Blocking, filter ? &query : nullptr)) return false;
+    if (out->time * distance <= kRestingDrop) return true;
+    SweepHit other;
+    return !cw.line_trace(from, end, pawn_extent(s), &other, nullptr, -2.f, true,
+                          SweepContact::Blocking, filter ? &query : nullptr) ||
+           other.time >= out->time || other.normal.z >= walkable;
 }
 
 // Finds the walkable floor under the pawn (APawn::FindFloor): a downward box
@@ -247,24 +273,19 @@ bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     perf::Zone zone(perf::kMoveFloor);
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
-    const Vec3 end{loc.x, loc.y, loc.z - (s.half_height + max_step + 0.1f)};
     SweepHit hit;
-    // Only walkable-normal triangles can be the floor: a t=0 touch of a wall
-    // must not steal the hit from the surface the pawn stands on.
-    const auto filter = desired_volume_trace_filter(w, pawn);
-    if (!cw.line_trace(loc, end, pawn_extent(s), &hit, nullptr, walkable, true, filter ? &filter : nullptr,
-                       cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex"))) return false;
+    if (!drop_to_floor(w, pawn, cw, s, loc, s.half_height + max_step + 0.1f, walkable, &hit)) return false;
     if (hit.normal.z < walkable) return false;
     // A walkable surface up to MaxStepHeight below the centre is the floor
     // (a ramp or a step the horizontal move reached).
     if (hit.location.z > loc.z + max_step + 0.05f) return false;
+    // The floor probe only repairs resting contact. Recovery from a deep
+    // spawn overlap belongs to the swept move, never to an unswept snap.
+    if (hit.depth > 0.f && hit.depth <= kMaxLift) hit.location.z += hit.depth / hit.normal.z;
     if (out) *out = hit;
     return true;
 }
 
-// One move with UE3's sliding: sweep, advance to the contact, remove the
-// into-surface part of the remaining delta and of the velocity, nudge off the
-// surface and repeat. `wall` records the steepest blocking surface.
 struct SlideResult {
     bool full = true;
     int walls = 0;
@@ -272,27 +293,70 @@ struct SlideResult {
     bool floor = false;
     SweepHit floor_hit;
     float leftover = 0.f;  // |remaining delta| when the slide gave up
+    Vec3 moved{0.f, 0.f, 0.f};  // the displacement applied, before position rounding
+    bool cornered = false;  // stopped with no direction left between its surfaces
 };
 
+// A surface that limits the rest of a slide: its unit normal and how far the
+// box still has to move out of it (CollisionHit::depth).
+struct SlidePlane {
+    Vec3 normal;
+    float depth;
+};
+
+// Removes the part of `r` that goes into the plane.
+Vec3 slide_on(const Vec3& r, const Vec3& n) {
+    const float dn = vdot(r, n);
+    return dn < 0.f ? vsub(r, vmul(n, dn)) : r;
+}
+
+// The part of `r` along the line two planes share. Parallel planes share no
+// line and do not limit each other, so `r` is returned unchanged.
+Vec3 slide_between(const Vec3& r, const Vec3& a, const Vec3& b) {
+    const Vec3 line{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    const float n2 = line.x * line.x + line.y * line.y + line.z * line.z;
+    if (!(n2 > 1e-8f)) return r;
+    return vmul(line, vdot(r, line) / n2);
+}
+
+// True when `r` heads into the plane by more than float rounding leaves.
+bool enters(const Vec3& r, const Vec3& n) { return vdot(r, n) < -kPlaneTolerance * vlen(r); }
+
+// One move with sliding (docs/MOVEMENT.md): sweep, advance to the contact,
+// keep the part of the remaining delta that every surface hit so far allows,
+// and repeat. A walking move stays in its support plane, which is the last
+// walkable surface it hit or else the horizontal plane. A falling move slides
+// in 3D. `wall` records the last blocking surface that is not walkable.
 SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
-                       Vec3* loc, Vec3* vel, Vec3 delta) {
+                       Vec3* loc, Vec3* vel, Vec3 delta, bool walking,
+                       const SweepHit* first = nullptr) {
     perf::Zone zone(perf::kMoveSlide);
     SlideResult out;
     const float walkable_z = walkable_floor_z(w, pawn);
-    const Vec3 desired = delta;
-    const bool rising = delta.z > 0.f;
-    Vec3 previous_wall{};
-    for (int iteration = 0; iteration < 3; ++iteration) {
-        if (vlen(delta) < 1e-4f) return out;
+    SlidePlane support{Vec3{0.f, 0.f, 1.f}, 0.f};
+    bool on_floor = false;  // the support is a surface this move hit
+    SlidePlane planes[kMaxSlides];
+    int count = 0;
+    Vec3 lift{0.f, 0.f, 0.f};
+    const Vec3 requested = delta;
+    for (int iteration = 0; iteration < kMaxSlides; ++iteration) {
+        const Vec3 move = vadd(delta, lift);
+        if (vlen(move) < 1e-4f) return out;
         SweepHit hit;
-        bool blocked = trace(w, pawn, cw, *loc, vadd(*loc, delta), s, &hit);
+        bool blocked;
+        if (iteration == 0 && first) {
+            hit = *first;
+            blocked = first->hit;
+        } else {
+            blocked = trace(w, pawn, cw, *loc, move, s, &hit);
+        }
         // A blocking actor (pawn, movable prop) is part of the move as well;
         // the level collision world holds the placed geometry.
         SweepHit actor_hit;
         bool actor_blocked;
         {
             perf::Zone az(perf::kMoveActors);
-            actor_blocked = actor_blocking_sweep(w, pawn, *loc, vadd(*loc, delta), s.radius,
+            actor_blocked = actor_blocking_sweep(w, pawn, *loc, vadd(*loc, move), s.radius,
                                                  s.half_height, &actor_hit);
         }
         if (actor_blocked &&
@@ -301,123 +365,143 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
             blocked = true;
         }
         if (!blocked) {
-            *loc = vadd(*loc, delta);
+            *loc = vadd(*loc, move);
+            out.moved = vadd(out.moved, move);
             return out;
         }
         out.full = false;
-        trace_contact("hit", iteration, hit, delta, *vel);
+        trace_contact("hit", iteration, hit, move, *vel);
         const bool touching = hit.time <= 1e-4f;
-        if (!touching) *loc = hit.location;
-        Vec3 rem = vmul(delta, 1.f - std::max(0.f, std::min(1.f, hit.time)));
-        if (hit.normal.z >= walkable_z) {
-            // A floor or a walkable ramp: stop falling into it and keep the
-            // move along its plane. A t=0 touch (the box rides on the surface)
-            // advances the rest horizontally; the floor pass follows the
-            // surface, so no step is invented here.
+        if (!touching) {
+            *loc = hit.location;
+            out.moved = vadd(out.moved, vmul(move, hit.time));
+        }
+        const float left = 1.f - std::max(0.f, std::min(1.f, hit.time));
+        Vec3 rem = vmul(delta, left);
+        support.depth *= left;
+        for (int i = 0; i < count; ++i) planes[i].depth *= left;
+
+        const SlidePlane contact{hit.normal, hit.depth};
+        const bool floor = hit.normal.z >= walkable_z;
+        if (floor) {
+            // Stop falling into the floor.
             out.floor = true;
             out.floor_hit = hit;
             if (vel->z < 0.f) vel->z = 0.f;
-            if (touching) {
-                const float dn = vdot(rem, hit.normal);
-                if (dn < 0.f) rem = vsub(rem, vmul(hit.normal, dn));
-                *loc = vadd(*loc, rem);
-                return out;
-            }
         } else {
-            const float vn = vdot(*vel, hit.normal);
-            if (!rising && vn > 1.0f) {
-                // The swept box caught a corner with a clipped normal it is
-                // already moving away from: stop instead of letting a nudge
-                // push the pawn backwards along the corner.
-                ++out.walls;
-                out.wall = hit;
-                trace_contact("corner-stop", iteration, hit, delta, *vel);
-                return out;
-            }
             ++out.walls;
             out.wall = hit;
+            const float vn = vdot(*vel, hit.normal);
             if (vn < 0.f) *vel = vsub(*vel, vmul(hit.normal, vn));
-            // A second touching hit in the same move is a corner: the box
-            // cannot slide past it without being pushed through geometry.
-            if (!rising && touching && iteration > 0) {
-                trace_contact("corner-touch", iteration, hit, delta, *vel);
-                return out;
-            }
         }
-        if (hit.normal.z >= walkable_z) {
-            const float dn = vdot(rem, hit.normal);
-            if (dn < 0.f) rem = vsub(rem, vmul(hit.normal, dn));
-        } else if (rising) {
-            // A rising pawn slides along the wall in three dimensions. At a
-            // tight corner, TwoWallAdjust leaves motion along the shared edge.
-            if (out.walls == 2 && vdot(previous_wall, hit.normal) <= 0.f) {
-                const Vec3& n = hit.normal;
-                const Vec3 edge{n.y * previous_wall.z - n.z * previous_wall.y,
-                                n.z * previous_wall.x - n.x * previous_wall.z,
-                                n.x * previous_wall.y - n.y * previous_wall.x};
-                const float length_squared = vdot(edge, edge);
-                rem = length_squared > 1e-8f
-                    ? vmul(edge, vdot(rem, edge) / length_squared)
-                    : Vec3{};
-                if (vdot(desired, rem) < 0.f) rem = vmul(rem, -1.f);
-            } else {
-                const float max_rise = rem.z;
-                rem = vsub(rem, vmul(hit.normal, vdot(rem, hit.normal)));
-                if (rem.z > 0.f) rem.z = std::min(rem.z, max_rise);
-                if (vdot(desired, rem) < 0.f) return out;
-            }
-            previous_wall = hit.normal;
+        if (floor && walking) {
+            // The earlier floor stays as an ordinary surface: two walkable
+            // slopes that meet in a valley are walked along their crease.
+            if (on_floor) planes[count++] = support;
+            support = contact;
+            on_floor = true;
+            rem = slide_on(rem, support.normal);
         } else {
-            // A wall: the walking pass slides in the floor plane, so the
-            // remainder is projected onto the wall's *vertical* direction.
-            // A 3D projection followed by dropping the rise would leave a
-            // residual component into the wall (the two are not the same
-            // vector), and the next sweep would read it as still entering.
-            const float nx = hit.normal.x, ny = hit.normal.y;
-            const float n2 = nx * nx + ny * ny;
-            const float dn2 = rem.x * nx + rem.y * ny;
-            if (n2 > 1e-8f && dn2 < 0.f) {
-                rem.x -= nx * dn2 / n2;
-                rem.y -= ny * dn2 / n2;
+            planes[count++] = contact;
+        }
+
+        // The newest surface the remainder still heads into decides the slide.
+        bool stuck = false;
+        int limit = -1;
+        for (int i = count - 1; i >= 0 && limit < 0; --i)
+            if (vdot(rem, planes[i].normal) < 0.f) limit = i;
+        if (limit >= 0) {
+            const Vec3 wanted = rem;
+            rem = walking ? slide_between(wanted, support.normal, planes[limit].normal)
+                          : slide_on(wanted, planes[limit].normal);
+            for (int i = 0; i < count && !stuck; ++i) {
+                if (i == limit || !enters(rem, planes[i].normal)) continue;
+                // A second surface: a walking move has no direction left.
+                // A falling move follows the crease of the two.
+                if (walking) {
+                    stuck = true;
+                } else {
+                    rem = slide_between(wanted, planes[limit].normal, planes[i].normal);
+                    for (int j = 0; j < count; ++j)
+                        if (j != limit && j != i && enters(rem, planes[j].normal)) stuck = true;
+                }
             }
-            rem.z = 0.f;
         }
-        if (vlen(rem) < 1e-3f) {
-            out.leftover = vlen(rem);
-            return out;
+        // Sliding off one surface and then another can turn the remainder
+        // around. A move never goes against the delta it was asked for.
+        if (stuck || vdot(rem, requested) <= 0.f) {
+            trace_contact("corner", iteration, hit, rem, *vel);
+            rem = Vec3{0.f, 0.f, 0.f};
+            out.cornered = true;
         }
-        delta = rem;
+
+        // Move back out of each surface the box has drifted into. A wall
+        // pushes a walking box along the support plane.
+        lift = on_floor ? vmul(support.normal, std::min(support.depth, kMaxLift))
+                        : Vec3{0.f, 0.f, 0.f};
+        for (int i = 0; i < count; ++i) {
+            if (planes[i].depth <= 0.f) continue;
+            Vec3 out_dir = planes[i].normal;
+            if (walking)
+                out_dir = vsub(out_dir, vmul(support.normal, vdot(out_dir, support.normal)));
+            const float along = vdot(out_dir, planes[i].normal);
+            if (along < 0.01f) continue;
+            lift = vadd(lift, vmul(out_dir, std::min(planes[i].depth / along, kMaxLift)));
+        }
         out.leftover = vlen(rem);
+        if (vlen(vadd(rem, lift)) < 1e-3f || count == kMaxSlides) return out;
+        delta = rem;
     }
     out.full = false;
     return out;
 }
 
-// APawn::MoveSmooth's step-up: raise by MaxStepHeight, move the full delta
+// APawn::MoveSmooth's step-up: raise by MaxStepHeight, move the delta
 // horizontally, then drop onto a walkable floor no more than MaxStepHeight
-// below the raised start. Used only when the flat move is blocked by a wall.
+// below the raised start. Each leg is swept, so the step cannot pass through
+// a ceiling or a slope. Used only when the flat move is blocked by a wall.
+// With `slide`, the raised move slides along walls like any other, and the
+// step counts only if it ends higher than it began: a step in a corner
+// between two walls is still climbed.
 bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
-                 const Vec3& loc, const Vec3& delta, Vec3* out) {
+                 const Vec3& loc, const Vec3& delta, Vec3* out, Vec3* vel = nullptr,
+                 SlideResult* slide = nullptr) {
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
     const Vec3 up{loc.x, loc.y, loc.z + max_step};
+    auto refuse = [&](const char* why, const SweepHit& hit) {
+        trace_contact(why, 0, hit, delta, Vec3{0.f, 0.f, 0.f});
+        return false;
+    };
     SweepHit raised;
     const auto filter = desired_volume_trace_filter(w, pawn);
-    if (cw.line_trace(up, vadd(up, delta), pawn_extent(s), &raised, nullptr, -2.f, true, filter ? &filter : nullptr,
-                       cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex")))
-        return false;
-    const Vec3 top = vadd(up, delta);
+    LineTraceQuery query;
+    query.filter = &filter;
+    if (cw.line_trace(loc, up, pawn_extent(s), &raised, nullptr, -2.f, true,
+                      SweepContact::Clearance, filter ? &query : nullptr)) return refuse("step-ceiling", raised);
+    Vec3 top = vadd(up, delta);
+    Vec3 speed = vel ? *vel : Vec3{0.f, 0.f, 0.f};
+    SlideResult moved;
+    if (slide) {
+        top = up;
+        moved = slide_move(w, cw, pawn, s, &top, &speed, delta, true);
+    } else if (trace(w, pawn, cw, up, delta, s, &raised)) {
+        return refuse("step-blocked", raised);
+    }
     SweepHit floor;
-    if (!cw.line_trace(top, Vec3{top.x, top.y, top.z - (max_step + 1.f)}, pawn_extent(s), &floor,
-                       nullptr, walkable, true, filter ? &filter : nullptr,
-                       cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex")))
-        return false;
+    if (!drop_to_floor(w, pawn, cw, s, top, max_step + 1.f, walkable, &floor))
+        return refuse("step-no-floor", floor);
     // A step's top is flat; a sloped hull is a wall, not a stair. The landing
     // x/y are the target x/y, so a sloped contact cannot drag the pawn back.
-    if (floor.normal.z < std::max(walkable, 0.9f)) return false;
+    if (floor.normal.z < std::max(walkable, 0.9f)) return refuse("step-sloped", floor);
     const float drop = top.z - floor.location.z;
-    if (drop <= 0.01f || drop > max_step + 0.5f) return false;
+    if (drop <= 0.01f || drop > max_step + 0.5f) return refuse("step-drop", floor);
+    if (slide && floor.location.z <= loc.z + kContactSkin) return refuse("step-level", floor);
     *out = Vec3{top.x, top.y, floor.location.z};
+    if (slide) {
+        *vel = speed;
+        *slide = moved;
+    }
     return true;
 }
 
@@ -485,19 +569,29 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         // Try the step first when the flat move is blocked by a steep surface:
         // APawn::MoveSmooth's raised retry.
         SweepHit first;
-        if (trace(w, pawn, *cw, start, vadd(start, delta), s, &first) && first.normal.z < walkable_floor_z(w, pawn)) {
-            Vec3 stepped;
-            if (try_step_up(w, *cw, pawn, s, start, delta, &stepped)) {
-                loc = stepped;
-                slide.full = true;
-            } else {
-                slide = slide_move(w, *cw, pawn, s, &loc, &vel, delta);
-            }
+        first.hit = trace(w, pawn, *cw, start, delta, s, &first);
+        Vec3 stepped;
+        if (first.hit && first.normal.z < walkable_floor_z(w, pawn) &&
+            try_step_up(w, *cw, pawn, s, start, delta, &stepped)) {
+            loc = stepped;
+            slide.full = true;
+            slide.moved = delta;
         } else {
-            slide = slide_move(w, *cw, pawn, s, &loc, &vel, delta);
+            const Vec3 speed = vel;
+            slide = slide_move(w, *cw, pawn, s, &loc, &vel, delta, true, &first);
+            // Cornered on the flat: the way on may be up a step beside a wall.
+            Vec3 raised_speed = speed;
+            SlideResult raised;
+            if (slide.cornered &&
+                try_step_up(w, *cw, pawn, s, start, delta, &stepped, &raised_speed, &raised)) {
+                loc = stepped;
+                vel = raised_speed;
+                slide = raised;
+            }
         }
     } else {
         loc = vadd(loc, delta);
+        slide.moved = delta;
     }
 
     const float moved = vlen(vsub(loc, start));
@@ -547,8 +641,14 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     vel.z = 0.f;
     // Velocity follows the distance actually moved (APawn::physWalking): a
     // blocked or sliding move must not keep reporting the desired speed.
+    // A live pawn measures that distance on the slide itself. The float
+    // positions round it, and far from the origin one float step is a visible
+    // part of a slow move. Paced route fixtures keep the position measure
+    // their recorded bits were made with.
     const float wanted = vlen_xy(delta);
-    const float got = vlen_xy(Vec3{loc.x - start.x, loc.y - start.y, 0.f});
+    const float got = info->native_braking
+                          ? vlen_xy(slide.moved)
+                          : vlen_xy(Vec3{loc.x - start.x, loc.y - start.y, 0.f});
     if (wanted > 1e-3f && got < wanted - 1e-3f) {
         const float k = got / wanted;
         vel.x *= k;
@@ -590,9 +690,10 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     CollisionWorld* cw = movement_collision_for(start);
     SlideResult slide;
     if (cw && vlen(delta) > 1e-4f) {
-        slide = slide_move(w, *cw, pawn, s, &loc, &vel, delta);
+        slide = slide_move(w, *cw, pawn, s, &loc, &vel, delta, false);
     } else {
         loc = vadd(loc, delta);
+        slide.moved = delta;
     }
     info->falling_ticks++;
     if (slide.walls > 0) {
@@ -629,7 +730,7 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     // Falling integrates gravity but a blocked move must not keep reporting
     // the speed it could not apply.
     const float wanted = vlen(delta);
-    const float got = vlen(vsub(loc, start));
+    const float got = info->native_braking ? vlen(slide.moved) : vlen(vsub(loc, start));
     if (wanted > 1e-3f && got < wanted - 1e-3f) {
         const float k = got / wanted;
         vel.x *= k;
@@ -651,9 +752,11 @@ CollisionWorld* movement_collision() { return g_collision; }
 CollisionWorld* movement_collision_for(const Vec3&) { return movement_collision(); }
 
 bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, float radius,
-                                            float half_height, SweepHit* hit) {
+                                            float half_height, SweepHit* hit,
+                                            const Vec3* requested_delta, const LineTraceQuery* query) {
     const float r = radius * 0.70710678f;
-    CollisionHit h = geometry.line_trace(start, end, Vec3{r, r, half_height}, nullptr, -2.f, true);
+    CollisionHit h = geometry.line_trace(start, end, Vec3{r, r, half_height}, nullptr, -2.f,
+                                         true, SweepContact::Blocking, requested_delta, query);
     if (!h.hit) return false;
     if (hit) *hit = h;
     return true;
@@ -662,9 +765,10 @@ bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, 
 bool GeometryCollisionWorld::line_trace(const Vec3& start, const Vec3& end, const Vec3& extent,
                                         SweepHit* hit, const Object* only_component,
                                         float min_normal_z, bool cull_backfaces,
-                                        const CollisionActorFilter* actor_filter, bool complex) {
+                                        SweepContact contact, const LineTraceQuery* query) {
     CollisionHit h =
-        geometry.line_trace(start, end, extent, only_component, min_normal_z, cull_backfaces, actor_filter, complex);
+        geometry.line_trace(start, end, extent, only_component, min_normal_z, cull_backfaces,
+                            contact, nullptr, query);
     if (!h.hit) return false;
     if (hit) *hit = h;
     return true;
@@ -855,8 +959,10 @@ bool place_pawn_on_floor(World& w, Object* pawn) {
     const float walkable = walkable_floor_z(w, pawn);
     SweepHit hit;
     const auto filter = desired_volume_trace_filter(w, pawn);
-    if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true, filter ? &filter : nullptr,
-                       cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex"))) return false;
+    LineTraceQuery query;
+    query.filter = &filter;
+    if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true,
+                        SweepContact::Blocking, filter ? &query : nullptr)) return false;
     if (hit.normal.z < walkable) return false;
     const float max_step = max_step_height(w, pawn);
     if (hit.location.z > loc.z + max_step + 0.05f) return false;

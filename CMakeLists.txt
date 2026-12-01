@@ -33,6 +33,7 @@ set(AMR_CORE_SOURCES
   src/core/config.cpp
   src/core/game.cpp
   src/core/vm.cpp
+  src/core/vm_fastpath.cpp
   src/core/natives_core.cpp
   src/core/natives_engine.cpp
   src/core/natives_kynapse.cpp
@@ -79,9 +80,16 @@ foreach(input IN LISTS AMR_CACHE_INPUTS)
   string(APPEND AMR_CACHE_REVISION_INPUT "${digest}")
 endforeach()
 string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
+# EE's optional att22 A/B consumes the owner's exact immutable baseline pack.
+# Enable only after the retained host recook proves identical cache payloads.
+option(AMR_ATT22_CACHE_AB "Accept the audited att22 cache revision for the EE A/B" OFF)
+set(AMR_ATT22_CACHE_REVISION "")
+if(AMR_ATT22_CACHE_AB)
+  set(AMR_ATT22_CACHE_REVISION "c6d31bf8836166a9bf850845424756f7beaa8be6523ee7b65ffe8a759c636e29")
+endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
-list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp)
+list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
@@ -91,6 +99,9 @@ if(NOT AMR_VITA)
 endif()
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
+if(NOT AMR_VITA)
+  target_sources(amr_core PRIVATE src/core/script_profile.cpp)
+endif()
 target_include_directories(amr_core PUBLIC src)
 if(NOT AMR_VITA)
   target_compile_definitions(amr_core PUBLIC AMR_HOST_NAVIGATION)
@@ -141,6 +152,11 @@ if(AMR_VITA)
   target_sources(amr_vita PRIVATE src/vita/npc_cull.cpp)
   target_sources(amr_vita PRIVATE src/vita/skin_ring.cpp)
   target_sources(amr_vita PRIVATE src/vita/gpu_timing.cpp)
+  set(AMR_VITA_HEAP_MIB 272 CACHE STRING "Newlib heap reservation in MiB")
+  if(NOT AMR_VITA_HEAP_MIB MATCHES "^[1-9][0-9]*$" OR AMR_VITA_HEAP_MIB GREATER 356)
+    message(FATAL_ERROR "AMR_VITA_HEAP_MIB must be an integer from 1 to 356")
+  endif()
+  target_compile_definitions(amr_vita PRIVATE AMR_VITA_HEAP_MIB=${AMR_VITA_HEAP_MIB})
   target_compile_options(amr_vita PRIVATE -mcpu=cortex-a9)
   target_sources(amr_vita PRIVATE src/vita/scene_batch.cpp)
   target_link_libraries(amr_vita amr_core
@@ -149,6 +165,24 @@ if(AMR_VITA)
     SceAudio_stub ScePower_stub m)
   target_link_libraries(amr_vita amr_skin)
   target_link_libraries(amr_vita ScePerf_stub)
+  # Native sceKernel threads still need GCC's emulated TLS. Weak pthread
+  # references alone resolve to zero and silently share every thread_local.
+  # Keep every formerly weak gthread reference strong; audit the final ELF.
+  target_link_options(amr_vita PRIVATE
+    -Wl,-u,pthread_cancel
+    -Wl,-u,pthread_once
+    -Wl,-u,pthread_getspecific
+    -Wl,-u,pthread_setspecific
+    -Wl,-u,pthread_key_create
+    -Wl,-u,pthread_key_delete
+    -Wl,-u,pthread_mutex_lock
+    -Wl,-u,pthread_mutex_unlock
+    -Wl,-u,pthread_mutex_init
+    -Wl,-u,pthread_mutex_destroy
+    -Wl,-u,pthread_cond_wait
+    -Wl,-u,pthread_cond_broadcast
+  )
+  target_link_libraries(amr_vita pthread)
   # vita-elf-create appends its SCE data (module info, exports, relocations)
   # to the end of segment 0 and fails if it runs into segment 1. The default
   # script leaves only the gap to the next 64 KiB boundary, which can shrink
@@ -243,6 +277,10 @@ else()
 
   find_package(Threads REQUIRED)
   enable_testing()
+  add_test(NAME script_determinism_required_data
+    COMMAND "${CMAKE_COMMAND}" "-DAMR_RUN=$<TARGET_FILE:amr_run>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/script_determinism.cmake")
+  set_tests_properties(script_determinism_required_data PROPERTIES LABELS "private-data")
   if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(amr_tick_cost_probe tools/tick_cost_probe.cpp)
     target_link_libraries(amr_tick_cost_probe amr_core ${CMAKE_DL_LIBS})
@@ -262,6 +300,7 @@ else()
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
     tests/unit/test_detmath.cpp
     tests/unit/test_streaming.cpp tests/unit/test_navigation.cpp
+    tests/unit/test_w1_streaming_policy.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
     tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
@@ -272,6 +311,8 @@ else()
     tests/unit/test_gfx.cpp
     tests/unit/test_w1_natives.cpp tests/unit/test_w1_fight.cpp tests/unit/test_alice_outfit.cpp
     tests/unit/test_kismet_ops.cpp
+    tests/unit/test_enemy_natives.cpp
+    tests/unit/test_tv0002_particle_setactive.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp
@@ -289,6 +330,7 @@ else()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_live_pad.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_collision_cook.cpp)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_body_blob.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_morph_natives.cpp)
   if(AMR_DET_BASELINE)
     target_compile_definitions(amr_unit_tests PRIVATE AMR_DETMATH_STDLIB)
   endif()
@@ -331,6 +373,12 @@ else()
   target_sources(amr_player_replay_tests PRIVATE tests/unit/test_live_pad_data.cpp)
   add_test(NAME player_replay_required_data COMMAND amr_player_replay_tests)
   set_tests_properties(player_replay_required_data PROPERTIES LABELS "private-data")
+
+  # Property-based fuzz of pawn movement (docs/MOVEMENT.md). Synthetic scenes only.
+  add_executable(amr_movement_fuzz tests/unit/test_main.cpp tests/unit/test_movement_fuzz.cpp)
+  target_include_directories(amr_movement_fuzz PRIVATE tests/unit)
+  target_link_libraries(amr_movement_fuzz amr_core)
+  add_test(NAME movement_fuzz COMMAND amr_movement_fuzz)
 
   add_executable(amr_scene_binding_tests tests/unit/test_main.cpp
     tests/unit/test_scene_binding.cpp src/vita/scene_file.cpp)
@@ -422,6 +470,7 @@ endif()
 
 if(NOT AMR_VITA)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_async_package_loader.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_native_thread.cpp)
 endif()
 
 # DY activation bundles: portable LZ4 package blocks and zstd-3 ALC1 blocks.
@@ -442,4 +491,15 @@ if(NOT AMR_VITA)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_activation_bundle.cpp)
   add_executable(amr_bundle_cook src/host/amr_bundle_cook.cpp)
   target_link_libraries(amr_bundle_cook amr_core)
+  add_library(amr_particle_cooker STATIC src/host/particle_cook.cpp src/host/particle_material.cpp)
+  target_link_libraries(amr_particle_cooker PUBLIC amr_core)
+  add_executable(amr_particle_cook src/host/amr_particle_cook.cpp)
+  target_link_libraries(amr_particle_cook amr_particle_cooker)
+  add_executable(amr_particle_cook_tests tests/unit/test_main.cpp tests/unit/test_particle_cook.cpp)
+  target_link_libraries(amr_particle_cook_tests amr_particle_cooker)
+  add_test(NAME particle_completion_delay COMMAND amr_particle_cook_tests particle_completion_template_delay)
+  add_test(NAME particle_cook_format COMMAND amr_particle_cook_tests particle_image)
+  add_test(NAME particle_material_resource COMMAND amr_particle_cook_tests particle_material_resource)
+  add_test(NAME particle_cook_required_data COMMAND amr_particle_cook_tests particle_retail)
+  set_tests_properties(particle_cook_required_data PROPERTIES LABELS "private-data")
 endif()

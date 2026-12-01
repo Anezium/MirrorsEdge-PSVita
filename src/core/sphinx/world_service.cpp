@@ -708,8 +708,10 @@ struct WorldService::Impl {
                     SweepHit geometry;
                     auto* collision = collision_world();
                     const auto filter = desired_volume_trace_filter(world(), pawn);
+                    LineTraceQuery query;
+                    query.filter = &filter;
                     return !collision || !collision->line_trace(start, to, extent, &geometry, nullptr, -2.f, true,
-                                                                filter ? &filter : nullptr) ||
+                                                                SweepContact::Any, filter ? &query : nullptr) ||
                            geometry.actor == target || (actors.hit && actors.actor == target && actors.time <= geometry.time);
                 }
                 case Selector::SelfInPlayerCamaraView: {

@@ -1,3 +1,9 @@
+#include "core/native_thread.h"
+#include "core/native_probe.h"
+#include "core/async_package_loader.h"
+#include "core/async_level_loader.h"
+#include "core/activation_bundle.h"
+#include "core/body_blob.h"
 // PS Vita: run the shared engine scenario (src/core/scenario.h) and write the
 // measurements to ux0:data/amr/amr.log. The scenario loads the packages from
 // ux0:data/amr/packages (streamed loader), links them, instantiates their
@@ -10,12 +16,13 @@
 // Memory reservations. Newlib allocates one fixed memblock for malloc at
 // startup; the size comes from this symbol (default 128 MiB in VitaSDK).
 // ATTRIBUTE2=12 grants the extended main pool. Existing device logs leave
-// 100 MiB outside a 256 MiB heap. Reserve 272 MiB, leaving 84 MiB outside:
-// 72 MiB GXM main cap plus 12 MiB for additional stacks/audio/driver margin.
+// 100 MiB outside a 256 MiB heap. The build sets the reservation through
+// AMR_VITA_HEAP_MIB, before run.cfg can be read.
 // This is a reservation, not the resident-heap target. See docs/DI_MEMORY.md.
 // Main stack remains 1 MiB for recursive linking and instantiation.
+constexpr unsigned int kNewlibHeapReservationBytes = AMR_VITA_HEAP_MIB * 1024u * 1024u;
 extern "C" {
-unsigned int _newlib_heap_size_user = 272u * 1024u * 1024u;
+unsigned int _newlib_heap_size_user = kNewlibHeapReservationBytes;
 unsigned int sceUserMainThreadStackSize = 1u * 1024u * 1024u;
 }
 
@@ -64,6 +71,7 @@ std::atomic<unsigned> heap_probe_mode{0};
 std::atomic<unsigned> heap_probe_small_allocs{0};
 std::atomic<unsigned> heap_probe_peak{0};
 std::atomic<unsigned> heap_probe_arena{0};
+std::atomic<unsigned> heap_probe_failures{0};
 
 void record_max(std::atomic<unsigned>& peak, unsigned value) {
     auto previous = peak.load(std::memory_order_relaxed);
@@ -74,6 +82,7 @@ void record_max(std::atomic<unsigned>& peak, unsigned value) {
 void sample_heap_peak(std::size_t size, bool failed) {
     const unsigned mode = heap_probe_mode.load(std::memory_order_relaxed);
     if (!mode) return;
+    if (failed) heap_probe_failures.fetch_add(1, std::memory_order_relaxed);
     if (mode == 2 && !failed && size < 4096 &&
         heap_probe_small_allocs.fetch_add(1, std::memory_order_relaxed) % 64 != 0) return;
     const auto mi = mallinfo();
@@ -151,6 +160,45 @@ void log_line(const char* fmt, ...) {
     std::fputc('\n', stdout);
     std::fflush(stdout);
     if (pipeline_log_lock_ready) sceKernelUnlockLwMutex(&pipeline_log_mutex, 1);
+}
+
+// GCC's emulated TLS silently becomes process-global without libpthread.
+// Check the actual native-thread path before creating any production workers.
+thread_local uint32_t loader_tls_token = 0;
+struct LoaderTlsProbe { bool isolated = false, destroyed = false; };
+struct LoaderTlsWitness {
+    bool* destroyed = nullptr;
+    ~LoaderTlsWitness() { if (destroyed) *destroyed = true; }
+};
+thread_local LoaderTlsWitness loader_tls_witness;
+int loader_tls_entry(SceSize, void* arg) {
+    amr::NativeThreadScope cleanup;
+    auto* probe = *static_cast<LoaderTlsProbe**>(arg);
+    loader_tls_witness.destroyed = &probe->destroyed;
+    probe->isolated = loader_tls_token == 0;
+    loader_tls_token = 0x504b474c;
+    return 0;
+}
+bool check_loader_tls() {
+    loader_tls_token = 0x4f574e52;
+    struct Ops {
+        int create() { return sceKernelCreateThread("amr_tls_check", loader_tls_entry,
+            0x10000110, 64*1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr); }
+        int start(int thread, LoaderTlsProbe** pointer) {
+            return sceKernelStartThread(thread, sizeof *pointer, pointer);
+        }
+        int wait(int thread) { return sceKernelWaitThreadEnd(thread, nullptr, nullptr); }
+        int remove(int thread) { return sceKernelDeleteThread(thread); }
+        void result(const char* op, int rc) {
+            log_line("loader TLS probe %s rc %d %s", op, rc, rc < 0 ? "FAIL" : "PASS");
+        }
+        bool isolated(const LoaderTlsProbe& p) {
+            return p.isolated && p.destroyed && loader_tls_token == 0x4f574e52;
+        }
+    } ops;
+    const bool ok = amr::run_native_probe(std::make_unique<LoaderTlsProbe>(), ops);
+    log_line("loader TLS isolation %s", ok ? "PASS" : "FAIL");
+    return ok;
 }
 
 // sceKernelGetFreeMemorySize reports the kernel memblock counters, which is
@@ -611,9 +659,15 @@ int main() {
     if (!g_log) return 1;
 
     log_line("amr vita world");
+    if (!check_loader_tls()) { std::fclose(g_log); g_log = nullptr; return 1; }
     log_line("build %s %s", __DATE__, __TIME__);
     log_line("heap newlib_request_bytes %u main_stack_bytes %u", _newlib_heap_size_user,
              sceUserMainThreadStackSize);
+    if (_newlib_heap_size_user != kNewlibHeapReservationBytes) {
+        log_line("error: newlib heap reservation expected %u bytes", kNewlibHeapReservationBytes);
+        std::fclose(g_log);
+        return 1;
+    }
     log_line("log %s", kLogPath);
     log_kernel_memory("before");
     log_heap("before");
@@ -682,6 +736,39 @@ int main() {
     } else {
         log_line("run config %s missing; using ticks %d, dt %.6f, input %s", kRunConfigPath,
                  run.ticks, double(run.dt), run.input.c_str());
+    }
+    if (run.loader_cycles) {
+        const std::string root = "ux0:data/amr";
+        std::string pack_id;
+        read_text_file((root + "/pack-id").c_str(), &pack_id);
+        while (!pack_id.empty() && (pack_id.back() == '\n' || pack_id.back() == '\r')) pack_id.pop_back();
+        amr::package_body_pack_id(pack_id);
+        amr::bundle_config({run.load_bundle, root + "/bundles", pack_id});
+        bool ok = true;
+        // Prime reusable library/allocator metadata once, then retain all 50
+        // before/after rows: both newlib free bytes and kernel free blocks.
+        for (int i = 0; i <= run.loader_cycles; ++i) {
+            char label[64]; std::snprintf(label, sizeof label, "loader-cycle-%d-before", i);
+            log_heap(label); log_kernel_memory(label);
+            try {
+                amr::AsyncPackageLoader package(root + "/packages", pack_id);
+                auto p = package.take("Chapter1_W1_VoT_02");
+                amr::AsyncLevelLoader level(root + "/collision/levels", root + "/packages",
+                                           kCoalescedPath, pack_id);
+                auto c = level.take("Chapter1_W1_VoT_02");
+                ok = p.package && p.error.empty() && c.geometry && c.error.empty();
+                log_line("loader cycle %d payload %s package_error %s collision_error %s", i,
+                         ok ? "PASS" : "FAIL", p.error.c_str(), c.error.c_str());
+            } catch (const std::exception& e) {
+                ok = false; log_line("loader cycle %d FAIL %s", i, e.what());
+            }
+            for (const auto& note : amr::bundle_diagnostics()) log_line("%s", note.c_str());
+            std::snprintf(label, sizeof label, "loader-cycle-%d-after", i);
+            log_heap(label); log_kernel_memory(label);
+            if (!ok) break;
+        }
+        log_line("loader lifecycle %s cycles %d plus priming 1", ok ? "PASS" : "FAIL", run.loader_cycles);
+        std::fclose(g_log); g_log = nullptr; return ok ? 0 : 1;
     }
     if (!run.levels.empty()) {
         levels = run.levels;
@@ -757,9 +844,10 @@ int main() {
     amr::AudioRuntimeOptions audio_opt;
     audio_opt.asset_dir = "ux0:data/amr/vita-audio";
     audio_opt.trace = true;
+    audio_opt.threaded = run.audio_thread;
     audio_opt.capture = false;
     amr::audio_set_options(audio_opt);
-    if ((run_mode != "scene" || !run_scene.qualification) && amr::vita::audio_out_open(48000, audio_log))
+    if ((run_mode != "scene" || !run_scene.qualification) && amr::vita::audio_out_open(48000, audio_log, false, run.audio_thread))
         amr::audio_set_output_sink(amr::vita::audio_out_push);
 
     if (run_mode == "game") {
@@ -795,7 +883,10 @@ int main() {
         game_opt.scenario.every = run.every;
         game_opt.scenario.bit_dump = run.bit_dump;
         game_opt.scenario.collision_cache_verify = run.collision_verify;
+        game_opt.scenario.vm_fastpath = run.vm_fastpath;
+        game_opt.scenario.touch_broadphase = run.touch_broadphase;
         game_opt.scenario.level_collision = run.level_collision;
+        game_opt.scenario.particle_cook = run.particle_cook;
         game_opt.scenario.collision_cooked_flags = run.collision_cooked_flags;
         game_opt.scenario.async_load = run.async_load;
         game_opt.scenario.begin_route = run.begin_route;
@@ -823,8 +914,9 @@ int main() {
         }
         heap_probe_mode = 0;
         if (heap_probe_requested)
-            log_line("heap high_water_cpp_alloc_bytes %u arena %u probe_mode %u", heap_probe_peak.load(),
-                     heap_probe_arena.load(), heap_probe_requested);
+            log_line("heap high_water_cpp_alloc_bytes %u arena %u probe_mode %u cpp_alloc_failures %u",
+                     heap_probe_peak.load(), heap_probe_arena.load(), heap_probe_requested,
+                     heap_probe_failures.load());
         log_heap("after_game");
         log_kernel_memory("after_game");
         log_line("game result %s (exit %d), frames %d, %.1f fps, pose frames animtree %d van %d",
@@ -836,6 +928,7 @@ int main() {
                      game_stats.pawn_location.z, game_stats.pawn_rotation.pitch,
                      game_stats.pawn_rotation.yaw, game_stats.pawn_rotation.roll);
         log_perf_report();
+        amr::audio_shutdown_output();
         amr::vita::audio_out_close(nullptr);
         log_audio_out_summary();
         if (game_opt.autoexit)
@@ -899,7 +992,10 @@ int main() {
     opt.every = run.every;
     opt.bit_dump = run.bit_dump;
     opt.collision_cache_verify = run.collision_verify;
+    opt.vm_fastpath = run.vm_fastpath;
+    opt.touch_broadphase = run.touch_broadphase;
     opt.level_collision = run.level_collision;
+    opt.particle_cook = run.particle_cook;
     opt.collision_cooked_flags = run.collision_cooked_flags;
     opt.async_load = run.async_load;
     opt.begin_route = run.begin_route;
@@ -997,6 +1093,7 @@ int main() {
 
     log_kernel_memory("after");
     log_heap("after");
+    amr::audio_shutdown_output();
     amr::vita::audio_out_close(nullptr);
     log_audio_out_summary();
     wait_for_start();
