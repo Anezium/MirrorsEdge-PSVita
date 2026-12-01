@@ -1426,8 +1426,16 @@ TEST(w1_world_teardown_releases_mesh_runtimes) {
     std::optional<World> world(std::in_place, f->lk, vm);
     Object* mesh = world->new_subobject(model->cls, nullptr, model);
     animtree_preload(f->lk);
-    CHECK(animtree_runtime(*world, mesh)->valid());
+    auto* runtime = animtree_runtime(*world, mesh);
+    CHECK(runtime->valid());
+    std::vector<Object*> bound_templates;
+    for (Object* node : runtime->nodes())
+        if (node->package && get<Object*>(node, "SkelComponent") == mesh)
+            bound_templates.push_back(node);
+    CHECK(!bound_templates.empty());
     world.reset();
+    for (Object* node : bound_templates)
+        CHECK(get<Object*>(node, "SkelComponent") == nullptr);
     put<Object*>(mesh, "SkeletalMesh", nullptr);
     world.emplace(f->lk, vm);
     CHECK(!animtree_runtime(*world, mesh)->valid());

@@ -271,6 +271,7 @@ void collect_nodes(Object* root, std::vector<Object*>* out) {
     out->clear();
     if (!root) return;
     static const uint32_t object_scope = names().intern("Object");
+    const Name component_backlink = names().make("SkelComponent");
     std::vector<Object*> stack{root};
     std::set<Object*> seen;
     while (!stack.empty()) {
@@ -284,7 +285,7 @@ void collect_nodes(Object* root, std::vector<Object*>* out) {
             if (x && is_anim_object(x) && !seen.count(x)) stack.push_back(x);
         };
         for (Property* p : o->cls->all_props) {
-            if (!p) continue;
+            if (!p || p->name == component_backlink) continue;
             // Core.Object's ObjectArchetype and Outer lead out of this tree:
             // an instanced root's archetype is the cooked template, whose
             // nodes another spawn's runtime may already reference.
@@ -767,6 +768,7 @@ struct AnimTreeRuntime::Impl {
     Object* tree_root = nullptr;
     MeshEntry* mesh_entry = nullptr;
     std::vector<Object*> nodes;
+    std::vector<Object*> cooked_bound_nodes;
     std::map<Object*, Kind> kinds;
     std::map<Object*, std::vector<Object*>> children;
     std::map<Object*, std::vector<float>> base_weights;
@@ -818,7 +820,14 @@ AnimTreeRuntime::AnimTreeRuntime(World& world, Object* component) : impl_(new Im
     impl_->component = component;
 }
 
-AnimTreeRuntime::~AnimTreeRuntime() { delete impl_; }
+AnimTreeRuntime::~AnimTreeRuntime() {
+    // Cooked nodes outlive this runtime and can be reused by another world.
+    // Instance nodes are owned by the VM with the rest of the component tree.
+    for (auto* node : impl_->cooked_bound_nodes)
+        if (get_object(node, "SkelComponent") == impl_->component)
+            set_object(node, "SkelComponent", nullptr);
+    delete impl_;
+}
 
 Object* AnimTreeRuntime::component() const { return impl_->component; }
 Object* AnimTreeRuntime::owner() const { return impl_->owner; }
@@ -1012,7 +1021,11 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     set_object(im->component, "Animations", im->tree_root);
     set_object(im->component, "AnimTreeRootNode", im->tree_root);
     set_bool(im->component, "bAnimTreeInitialised", true);
-    for (Object* n : im->nodes) set_object(n, "SkelComponent", im->component);
+    for (Object* n : im->nodes) {
+        set_object(n, "SkelComponent", im->component);
+        if (n->package && get_object(n, "SkelComponent") == im->component)
+            im->cooked_bound_nodes.push_back(n);
+    }
     int controls = 0;
     for (Object* n : im->nodes)
         if (im->kinds[n] == Kind::SkelControl) ++controls;
