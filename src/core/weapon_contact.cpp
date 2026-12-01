@@ -609,7 +609,7 @@ MeleeBounds breakable_collision_bounds(World& world, Object* target, Object* com
     Vec3 center{}, extent{};
     if (!cached_static_mesh_bounds(mesh, center, extent)) return {};
     float actor_matrix[16], actor_axes[3];
-    collision_actor_transform(target, actor_matrix, actor_axes);
+    collision_component_parent_transform(target, component, actor_matrix, actor_axes);
     const auto translation = world.get_vec(component, "Translation");
     const auto rotation = world.get_rot(component, "Rotation");
     const auto scale = multiply(world.get_vec(component, "Scale3D"), world.get_float(component, "Scale"));
@@ -623,9 +623,12 @@ MeleeBounds breakable_collision_bounds(World& world, Object* target, Object* com
     };
     const auto origin = to_world(center);
     const Vec3 offset{query_center.x - origin.x, query_center.y - origin.y, query_center.z - origin.z};
-    const float max_scale = std::max({std::fabs(actor_axes[0]), std::fabs(actor_axes[1]), std::fabs(actor_axes[2])});
-    const float reach = max_scale * (std::fabs(extent.x * scale.x) +
-                                    std::fabs(extent.y * scale.y) + std::fabs(extent.z * scale.z));
+    float max_scale = 0.f;
+    for (int row = 0; row < 3; ++row)
+        for (int axis = 0; axis < 3; ++axis)
+            max_scale = std::max(max_scale, std::fabs(actor_matrix[row * 4 + axis] * actor_axes[row]));
+    const float reach = 3.f * max_scale * (std::fabs(extent.x * scale.x) +
+                                          std::fabs(extent.y * scale.y) + std::fabs(extent.z * scale.z));
     // Reject distant components before building their exact world AABB.
     const float limit = radius + reach + 1.f;
     if (std::fabs(offset.x) > limit || std::fabs(offset.y) > limit || std::fabs(offset.z) > limit)
@@ -671,7 +674,9 @@ void inspect_breakable_contacts(World& world, Object* weapon, Object* pawn, floa
             auto* mesh = field<Object*>(weapon->cls, weapon->props, "Mesh");
             const auto assets = field<ScriptArray>(weapon->cls, weapon->props, "SelfCollisionPhysicsAsset");
             const auto index = field<int32_t>(weapon->cls, weapon->props, "CurrentCollisionPhysicsAssetID");
-            auto* asset = assets.num > 0
+            // A negative ID leaves the asset unselected. The render or mesh
+            // component bounds are the fallback for an unselected asset.
+            auto* asset = index >= 0 && assets.num > 0
                 ? object_at(weapon, "SelfCollisionPhysicsAsset", std::min(index, assets.num - 1)) : nullptr;
             if (asset) {
                 std::vector<MeleeBounds> shapes;

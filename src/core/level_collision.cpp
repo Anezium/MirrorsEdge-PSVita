@@ -412,8 +412,7 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
         if(!ready.geometry->bind_level_cooked(lk,ready.sources,error))return false;
         const uint64_t bound=perf::now_us();
         if (verify_corners && format == 3 && !check_corners(name, *ready.geometry, error)) return false;
-        if (format == 3 && cooked_collision_flags())
-            ready.geometry->bind_moving_brushes(lk, name);
+        ready.geometry->bind_moving_brushes(lk, name);
         if(!adopt(name,std::move(ready.geometry))) {if(error)*error="async collision adopt failed";return false;}
         const uint64_t end=perf::now_us();
         if (activation_timing) activation_timing->collision_adopt += end-binding;
@@ -489,8 +488,7 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
     }
     if (verify_corners && format == 3 && !check_corners(name, *geometry, error)) return false;
     const uint64_t prepared=perf::now_us();
-    if (format == 3 && cooked_collision_flags())
-        geometry->bind_moving_brushes(lk, name);
+    if (loaded || format == 3) geometry->bind_moving_brushes(lk, name);
     if(!adopt(name,std::move(geometry))){if(error)*error="resident triangle index overflow";return false;}
     const uint64_t end=perf::now_us();
     char line[1024];

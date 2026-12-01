@@ -114,7 +114,6 @@ struct AsyncLevelLoader::Impl {
             throw std::runtime_error("async collision header/size");
         uint32_t nk=word(h+12),ng=word(h+24);
         const uint64_t resident=(uint64_t(expected)+alignof(void*)-1)/alignof(void*)*alignof(void*)+uint64_t(ng)*CollisionGeometry::native_group_size();
-        // 64 >= native CollisionGeometry::Group on either supported ABI.
         const uint64_t validation_scratch = format==3 ?
             uint64_t(word(h+136))*4 + (uint64_t(word(h+20))+7)/8 + 8192 : 0;
         if(nk<8 || nk>2*1024*1024 || uint64_t(nk)+160>expected || resident+uint64_t(nk)*2+65536+validation_scratch>kBudget)

@@ -185,6 +185,7 @@ public:
     bool has_terrain_section() const;
     static size_t native_group_size();
     void bind_moving_brushes(Linker& lk, const std::string& level);
+    void bind_moving_brushes(Linker& lk, const std::vector<std::string>& levels);
     bool instanced_corner_hash(uint64_t& stored, uint64_t& computed,
                                bool& contains_corners, std::string* error) const;
 
@@ -285,6 +286,13 @@ private:
         uint32_t v[3];   // indices into vertices_
         uint32_t group;  // index into groups_
     };
+    // Cache the reflected offset and bit together so native groups still
+    // fit the reservation in existing collision bundles.
+    struct BoundFlag {
+        uint32_t binding = UINT32_MAX;
+        void bind(const Property* property);
+        bool read(const Object* object, bool fallback) const;
+    };
     // One run of triangles that share owner objects and flags (a BSP model, a
     // brush volume, one placed StaticMesh instance, ...). Groups replace the
     // two pointers and two bytes the old Triangle carried.
@@ -295,10 +303,10 @@ private:
         Property* actor_collision = nullptr;
         Property* component_collision = nullptr;
         Property* actor_deleted = nullptr;
-        Property* actor_block = nullptr;
-        Property* component_block = nullptr;
-        Property* block_ray = nullptr;
-        Property* block_box = nullptr;
+        BoundFlag actor_block;
+        BoundFlag component_block;
+        BoundFlag block_ray;
+        BoundFlag block_box;
         uint8_t source = 0;  // CollisionSource
         // Low two bits are ray/box eligibility. Marked mesh groups also
         // store the forced-complex eligibility in bits 2 and 3.
@@ -312,6 +320,7 @@ private:
                    ((bits & MeshPolicy) || !(bits & (KdopRay | KdopBox)));
         }
         uint8_t blocks = 0;
+        bool replaced_brush = false;  // Live overlay supersedes an older cached pose.
 
         bool admits(bool ray, bool complex) const {
             if (complex && (blocks & MeshPolicy))
@@ -407,6 +416,9 @@ void collision_rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], fl
 // product; both are identity when the actor is null. Returns false only for a
 // null actor, in which case the outputs are identity.
 bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]);
+// Parent portion of UE3's primitive transform, including PrePivot and the
+// component's inheritance flags. Compose the component's local transform next.
+void collision_component_parent_transform(Object* owner, Object* component, float matrix[16], float scale[3]);
 
 // Local-space origin and extent from the cooked UStaticMesh FBoxSphereBounds.
 bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent);

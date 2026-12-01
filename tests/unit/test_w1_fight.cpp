@@ -3312,19 +3312,22 @@ TEST(w1_tv0031_exit_touch_enables_the_live_brush_for_extent_only) {
 
     CollisionGeometry collision;
     collision.bind_moving_brushes(fixture.lk, level_name);
+    CollisionGeometry uncooked;
+    CHECK(uncooked.build_level(fixture.lk, level_name, &error));
     const Vec3 start{-147762.453f, -90737.492f, -130570.219f};
     const Vec3 end{start.x - 35.f, start.y - 27.f, start.z};
     const Vec3 extent{24.042f, 24.042f, 79.f};
-    const auto hit = [&](Vec3 from, Vec3 to, Vec3 size) {
+    const auto hit = [&](Vec3 from, Vec3 to, Vec3 size, const CollisionGeometry* geometry = nullptr) {
         LineTraceQuery query;
         query.context = volume;
         query.accept = [](const void* selected, Object* actor, Object*, CollisionSource) {
             return selected == actor;
         };
-        return collision.line_trace(from, to, size, nullptr, -2.f, true,
+        return (geometry ? *geometry : collision).line_trace(from, to, size, nullptr, -2.f, true,
                                     SweepContact::Any, nullptr, &query);
     };
     CHECK(!hit(start, end, extent).hit);
+    CHECK(!hit(start, end, extent, &uncooked).hit);
 
     // TV-0031, different-blocker-after-exit-touch: drive the real touch output.
     Kismet k(fixture.lk, *fixture.vm, world);
@@ -3340,6 +3343,7 @@ TEST(w1_tv0031_exit_touch_enables_the_live_brush_for_extent_only) {
     CHECK(!world.get_bool(brush, "BlockZeroExtent"));
     CHECK_EQ(world.get_byte(first_gate, "CollisionType"), 0);
     CHECK(hit(start, end, extent).component == brush);
+    CHECK(hit(start, end, extent, &uncooked).component == brush);
     CHECK(!hit(start, end, {}).hit);
 
     // The collider follows the actor. A later trace at the cached position
@@ -3348,6 +3352,9 @@ TEST(w1_tv0031_exit_touch_enables_the_live_brush_for_extent_only) {
     moved.z += 5000.f;
     world.set_vec(volume, "Location", moved);
     CHECK(!hit(start, end, extent).hit);
+    CHECK(!hit(start, end, extent, &uncooked).hit);
+    CHECK(hit({start.x, start.y, start.z + 5000.f}, {end.x, end.y, end.z + 5000.f},
+              extent, &uncooked).component == brush);
     CHECK(hit({start.x, start.y, start.z + 5000.f},
               {end.x, end.y, end.z + 5000.f}, extent).component == brush);
     world.set_bool(volume, "bBlockActors", false);
@@ -3623,15 +3630,33 @@ TEST(w1_tv0035_breakable_target_location_uses_live_render_bounds) {
         }, [&](Function* fn, const uint8_t* parms) {
             if (const auto* p = fn->return_prop) std::memcpy(&result, parms + p->offset, sizeof result);
         }));
-        CHECK_EQ(result.x, expected.x);
-        CHECK_EQ(result.y, expected.y);
-        CHECK_EQ(result.z, expected.z);
+        CHECK_NEAR(result.x, expected.x, 1e-5f);
+        CHECK_NEAR(result.y, expected.y, 1e-5f);
+        CHECK_NEAR(result.z, expected.z, 1e-5f);
     };
     put(shell, "RenderComponent", static_cast<Object*>(nullptr));
     query(true, position);
     put(shell, "RenderComponent", render);
     world.set_vec(render, "Translation", {center.x - position.x, center.y - position.y, center.z - position.z});
     query(false, center);
+    const Vec3 published{15, 20, 25};
+    put_struct_member(render, "Bounds", "Origin", &published, sizeof published);
+    query(false, published);
+    const Vec3 zero{};
+    const Vec3 extent{8, 8, 8};
+    put_struct_member(render, "Bounds", "Origin", &zero, sizeof zero);
+    put_struct_member(render, "Bounds", "BoxExtent", &extent, sizeof extent);
+    query(false, zero);
+    put_struct_member(render, "Bounds", "BoxExtent", &zero, sizeof zero);
+    world.set_rot(shell, "Rotation", {0, 16384, 0});
+    world.set_float(shell, "DrawScale", 2.f);
+    world.set_vec(shell, "PrePivot", {90, 40, 30});
+    world.set_vec(render, "Translation", {10, 0, 0});
+    put_bool(render, "AbsoluteTranslation", true);
+    query(false, {0, 20, 0});
+    put_bool(render, "AbsoluteRotation", true);
+    put_bool(render, "AbsoluteScale", true);
+    query(false, {10, 0, 0});
     const std::vector<uint8_t> before(shell->props, shell->props + shell->cls->props_size);
     CHECK(world.event_parms(shell, "RemoveDecals", {}));
     CHECK(std::memcmp(before.data(), shell->props, before.size()) == 0);
@@ -3819,6 +3844,23 @@ static void check_breakable_contact(bool lifetime) {
     }
     CHECK(!get<Object*>(blade, "MeleeAttackActorList") ||
           get<Object*>(blade, "MeleeAttackActorList")->outer != blade);
+    if (!lifetime) {
+        put(blade, "Instigator", rig.alice);
+        put(blade, "CurrentCollisionPhysicsAssetID", int32_t(-1));
+        auto* unused_asset = f->make("Engine.PhysicsAsset", nullptr, "UnselectedBreakableAsset");
+        CHECK(unused_asset);
+        add_object(blade, "SelfCollisionPhysicsAsset", unused_asset);
+        world.set_vec(shell, "PrePivot", {10, 0, 0});
+        hit(boundary - 10.f, 5.f);
+        put_bool(shell_component, "AbsoluteTranslation", true);
+        world.set_vec(shell, "Location", {600, 0, 0});
+        // Absolute translation discards the parent's translation and pivot.
+        hit(boundary - 60.f - 1.f, 5.f);
+        hit(boundary - 60.f + 0.1f, 0.f);
+        put(blade, "CurrentCollisionPhysicsAssetID", int32_t(100));
+        // A selected but unusable asset cannot fall back to component bounds.
+        hit(boundary - 60.f + 0.1f, 0.f);
+    }
     if (lifetime) {
         auto* second = world.spawn(f->lk.find_class("AliceGame.GameBreakableActor"), nullptr, {},
                                    {600, 0, 0}, {}, nullptr, nullptr);
@@ -3926,6 +3968,39 @@ TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
 
 TEST(w1_breakable_contact_refreshes_after_recursive_damage_events) {
     check_breakable_contact(true);
+}
+
+TEST(w1_pawn_sweep_skips_based_descendants_and_safely_normalizes) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    auto* rider = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr, {},
+                              {150, 0, 0}, {}, nullptr, nullptr);
+    auto* intermediate = f->make("Engine.Actor", nullptr, "IntermediateBase");
+    CHECK(rig.alice && rider && intermediate);
+    if (!rig.alice || !rider || !intermediate) return;
+    for (auto* pawn : {rig.alice, rider}) {
+        put_bool(pawn, "bCollideActors", true);
+        put_bool(pawn, "bBlockActors", true);
+    }
+    CollisionHit hit;
+    const auto sweep = [&] { return actor_blocking_sweep(world, rig.alice, {}, {225, 0, 0}, 34, 79, &hit); };
+    CHECK(sweep());
+    CHECK(hit.actor == rider);
+    put(intermediate, "Base", rig.alice);
+    put(rider, "Base", intermediate);
+    CHECK(!sweep());
+    put(rider, "Base", static_cast<Object*>(nullptr));
+    world.set_vec(rider, "Location", {});
+    CHECK(actor_blocking_sweep(world, rig.alice, {0.00005f, 0, 0}, {-10000, 0, 0}, 34, 79, &hit));
+    CHECK_EQ(hit.time, 0.f);
+    CHECK_EQ(hit.normal.x, 0.f);
+    CHECK_EQ(hit.normal.y, 0.f);
+    CHECK_EQ(hit.normal.z, 0.f);
+    world.destroy(rider);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
 }
 
 TEST(w1_attack5_slide_sweeps_wall_and_pawn) {

@@ -376,12 +376,17 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
 }
 
 void World::capture_level_actor_arrays(const std::vector<Object*>& objects) {
-    if (!original_begin_route) return;
-    Class* level_class = lk_.find_class("Engine.Level");
-    for (Object* o : objects)
-        if (o && o->kind == ObjKind::Object && level_class && o->is_a(level_class) &&
+    Class* level_class = original_begin_route ? lk_.find_class("Engine.Level") : nullptr;
+    for (Object* o : objects) {
+        if (!o || o->kind != ObjKind::Object) continue;
+#ifdef AMR_HOST_NAVIGATION
+        // Capture authored breakable meshes before non-level packages close.
+        prepare_breakable_mesh_bounds(o);
+#endif
+        if (level_class && o->is_a(level_class) &&
             !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)))
             cooked_actors(o, {});
+    }
 }
 
 // ULevel's native tail begins with TTransArray<AActor*>: owner, count, refs. Read only

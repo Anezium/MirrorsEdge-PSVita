@@ -34,6 +34,7 @@
 #endif
 #include "audio_runtime.h"
 #include "collision.h"
+#include "collision_instanced.h"
 #include "detmath.h"
 #include "kismet.h"
 #include "movement.h"
@@ -1805,44 +1806,38 @@ void n_BreakableGetTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         std::memcpy(r, &point, sizeof point);
         return;
     }
-    if (!component->is_a(w.linker().find_class("Engine.DrawSphereComponent"))) {
-        Vec3 point{};
-        const Property* bounds = class_prop(component, "Bounds");
-        const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
-        const auto* origin = type ? type->find_prop(names().make("Origin")) : nullptr;
-        if (origin && origin->size() == sizeof point && component->props)
-            std::memcpy(&point, component->props + bounds->offset + origin->offset, sizeof point);
-        std::memcpy(r, &point, sizeof point);
-        return;
-    }
-
-    // DrawSphere's local bounds are centered at zero. The host does not run
-    // UpdateBounds, so transform that origin using the live parent and component.
-    Object* owner = obj_ref(w, component, "Owner");
-    if (!owner) owner = self;
-    float parent[16], scale[3];
-    collision_actor_transform(owner, parent, scale);
-    const auto pivot = w.get_vec(owner, "PrePivot");
-    const float pivot_scaled[] = {pivot.x * scale[0], pivot.y * scale[1], pivot.z * scale[2]};
-    const auto translation = w.get_vec(component, "Translation");
-    const float offset[] = {translation.x, translation.y, translation.z};
-    float result[3]{};
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!w.get_bool(component, "AbsoluteTranslation")) {
-            result[axis] = parent[12 + axis] - parent[axis] * pivot_scaled[0] -
-                parent[4 + axis] * pivot_scaled[1] - parent[8 + axis] * pivot_scaled[2];
+    Vec3 point{};
+    const Property* bounds = class_prop(component, "Bounds");
+    const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
+    if (type && component->props) {
+        const auto* data = component->props + bounds->offset;
+        if (const auto* origin = type->find_prop(names().make("Origin"));
+            origin && origin->size() == sizeof point)
+            std::memcpy(&point, data + origin->offset, sizeof point);
+        Vec3 extent{};
+        float radius = 0.f;
+        if (const auto* extent_prop = type->find_prop(names().make("BoxExtent"));
+            extent_prop && extent_prop->size() == sizeof extent)
+            std::memcpy(&extent, data + extent_prop->offset, sizeof extent);
+        if (const auto* radius_prop = type->find_prop(names().make("SphereRadius"));
+            radius_prop && radius_prop->size() == sizeof radius)
+            std::memcpy(&radius, data + radius_prop->offset, sizeof radius);
+        if (point.x != 0.f || point.y != 0.f || point.z != 0.f ||
+            extent.x != 0.f || extent.y != 0.f || extent.z != 0.f || radius != 0.f) {
+            std::memcpy(r, &point, sizeof point);
+            return;
         }
     }
-    const bool absolute_scale = w.get_bool(component, "AbsoluteScale");
-    const bool absolute_rotation = w.get_bool(component, "AbsoluteRotation");
-    for (int row = 0; row < 3; ++row) {
-        const float factor = absolute_scale && scale[row] != 0.f
-            ? std::copysign(1.f, scale[row]) : scale[row];
-        if (absolute_rotation) result[row] += std::fabs(factor) * offset[row];
-        else for (int axis = 0; axis < 3; ++axis)
-            result[axis] += parent[4 * row + axis] * factor * offset[row];
+
+    // DrawSphere's local bounds are centered at zero. If no bounds have been
+    // published, compute the live origin that UpdateBounds would supply.
+    if (component->is_a(w.linker().find_class("Engine.DrawSphereComponent"))) {
+        Object* owner = obj_ref(w, component, "Owner");
+        float parent[16], scale[3];
+        collision_component_parent_transform(owner ? owner : self, component, parent, scale);
+        point = transform_collision_point<4>(parent, {scale[0], scale[1], scale[2]},
+                                             w.get_vec(component, "Translation"));
     }
-    const Vec3 point{result[0], result[1], result[2]};
     std::memcpy(r, &point, sizeof point);
 }
 
