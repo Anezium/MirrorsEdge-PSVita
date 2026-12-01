@@ -4788,3 +4788,191 @@ TEST(w1_tv0031_cooked_grant_uses_controller_row_three_and_level_one) {
     }
     grant->func_flags = flags;
 }
+
+TEST(w1_tv0035_cooked_breakable_threshold_is_strict_and_carries_over) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* shell = f->make("AliceGame.GameBreakableActor", nullptr, "ThresholdShell");
+    auto* damage_type = f->lk.find_class("Engine.DamageType");
+    CHECK(shell && damage_type);
+    if (!shell || !damage_type) return;
+
+    auto* steps = prop(shell, "BreakableSteps");
+    CHECK(steps);
+    if (!steps) return;
+    const Struct* type = nullptr;
+    auto* row = grow_row(shell->props, steps, 1, &type);
+    CHECK(row && type);
+    if (!row || !type) return;
+    const auto* threshold = type->find_prop(names().make("DamageThreshold"));
+    CHECK(threshold);
+    if (!threshold) return;
+
+    const auto step = [&](int32_t index) {
+        return grow_row(shell->props, steps, index, &type) + threshold->offset;
+    };
+    float start = 10.f;
+    std::memcpy(step(0), &start, sizeof start);
+    std::memcpy(step(1), &start, sizeof start);
+    put(shell, "CurrentBreakableStep", int32_t(0));
+    put_bool(shell, "bHidden", false);
+    const auto hit = [&](int32_t packet) {
+        return world.event_parms(shell, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+            if (const auto* p = fn->find_prop(names().make("Damage")))
+                std::memcpy(parms + p->offset, &packet, sizeof packet);
+            if (const auto* p = fn->find_prop(names().make("DamageType")))
+                std::memcpy(parms + p->offset, &damage_type, sizeof damage_type);
+        });
+    };
+    const auto remaining = [&](int32_t index) {
+        float value = 0.f;
+        std::memcpy(&value, step(index), sizeof value);
+        return value;
+    };
+    CHECK(hit(0));
+    CHECK_EQ(remaining(0), 10.f);
+    CHECK(hit(2));
+    CHECK_EQ(remaining(0), 8.f);
+    CHECK_EQ(remaining(1), 10.f);
+    for (int i = 0; i < 4; ++i) CHECK(hit(2));
+    CHECK_EQ(remaining(0), 0.f);
+    CHECK_EQ(get<int32_t>(shell, "CurrentBreakableStep"), 0);
+    CHECK(hit(2));
+    CHECK_EQ(get<int32_t>(shell, "CurrentBreakableStep"), 1);
+    CHECK_EQ(remaining(1), 8.f);
+
+    auto* player = f->make("AliceGame.AlicePlayerController", nullptr, "BreakableDelayPlayer");
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "BreakableDelayPawn");
+    CHECK(player && pawn);
+    if (!player || !pawn) return;
+    put(player, "MyAlicePawn", pawn);
+    put(shell, "APC", player);
+    // BreakLastApart's cooked false branch schedules HideAndDestroy.
+    put_bool(pawn, "bEnableTargetOnDestroyedActor", false);
+    put_bool(shell, "bCollideActors", true);
+    put_bool(shell, "bBlockActors", true);
+    for (int i = 0; i < 4; ++i) CHECK(hit(2));
+    CHECK_EQ(remaining(1), 0.f);
+    CHECK(get_bool(shell, "bCollideActors"));
+    CHECK(hit(2));
+    CHECK_EQ(remaining(1), -2.f);
+    CHECK(!get_bool(shell, "bCollideActors"));
+    CHECK(!get_bool(shell, "bBlockActors"));
+    CHECK(!get_bool(shell, "bHidden"));
+    CHECK(get<Object*>(shell, "DropFactory") == nullptr);
+    CHECK_NEAR(world.timer_rate(shell, names().make("HideAndDestroy"), shell), 0.1f, 1e-6);
+}
+
+TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
+    if (skip_if_no_data()) return;
+    Fixture fixture;
+    CHECK(fixture.load());
+    if (!fixture.ok) return;
+    auto* f = &fixture;
+    auto& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    auto* blade = f->make("AliceGame.VorpalBlade", nullptr, "BreakableContactBlade");
+    auto* render = f->make("Engine.DrawBoxComponent", blade, "BreakableContactBounds");
+    auto* shell = world.spawn(f->lk.find_class("AliceGame.GameBreakableActor"), nullptr, {},
+                              {60, 0, 0}, {}, nullptr, nullptr);
+    auto* game = f->make("AliceGame.AliceGameInfo", nullptr, "BreakableContactGame");
+    auto* shell_component = shell ? get<Object*>(shell, "CollisionComponent") : nullptr;
+    CHECK(rig.alice && rig.controller && blade && render && shell_component && game);
+    if (!rig.alice || !rig.controller || !blade || !render || !shell_component || !game) return;
+
+    auto* mesh_class = f->lk.find_class("Engine.StaticMesh");
+    auto* mesh = static_cast<Object*>(nullptr);
+    Vec3 local_center{}, local_extent{};
+    for (auto* object : f->lk.objects()) {
+        if (object && object->is_a(mesh_class) && collision_static_mesh_bounds(object, local_center, local_extent) &&
+            local_extent.x > 0.f && local_extent.x < 40.f &&
+            local_extent.y < 40.f && local_extent.z < 40.f) {
+            mesh = object;
+            break;
+        }
+    }
+    CHECK(mesh);
+    if (!mesh) return;
+    put_bool(rig.controller, "bIsPlayer", true);
+    put(blade, "Instigator", rig.alice);
+    put(blade, "Mesh", render);
+    put_bool(blade, "bMeleeWeaponAbility", true);
+    put_bool(blade, "bMeleeAttackCollisionTestActive", true);
+    put(blade, "WeaponMeleeRange", 300.f);
+    auto* assets = prop(blade, "SelfCollisionPhysicsAsset");
+    CHECK(assets);
+    if (!assets) return;
+    auto& array = *reinterpret_cast<ScriptArray*>(blade->props + assets->offset);
+    array_resize(array, 0, prop_element_stride(prop_inner(assets)));
+    put_bool(shell, "bCollideActors", true);
+    put_bool(shell, "bHidden", false);
+    put_bool(shell, "bCanBreakByAlice", true);
+    put_bool(shell, "bCanBreakByNPC", false);
+    put_bool(shell_component, "CollideActors", true);
+    world.set_vec(shell, "DrawScale3D", {1, 1, 1});
+    world.set_float(shell, "DrawScale", 1.f);
+    world.set_vec(shell_component, "Scale3D", {1, 1, 1});
+    world.set_float(shell_component, "Scale", 1.f);
+    world.set_rot(shell_component, "Rotation", {});
+    world.set_vec(shell_component, "Translation", {-local_center.x, -local_center.y, -local_center.z});
+
+    auto* steps = prop(shell, "BreakableSteps");
+    const Struct* type = nullptr;
+    auto* row = steps ? grow_row(shell->props, steps, 0, &type) : nullptr;
+    const auto* threshold = type ? type->find_prop(names().make("DamageThreshold")) : nullptr;
+    CHECK(row && threshold);
+    if (!row || !threshold) return;
+    float remaining = 20.f;
+    std::memcpy(row + threshold->offset, &remaining, sizeof remaining);
+    const auto hit = [&](float weapon_center, float expected) {
+        const Vec3 origin{weapon_center, 0, 0};
+        const Vec3 extent{5, 5, 5};
+        put_struct_member(render, "Bounds", "Origin", &origin, sizeof origin);
+        put_struct_member(render, "Bounds", "BoxExtent", &extent, sizeof extent);
+        weapon_melee_tick(world, blade);
+        std::memcpy(&remaining, row + threshold->offset, sizeof remaining);
+        CHECK_EQ(remaining, expected);
+    };
+    auto* previous_game = world.get_object(world.world_info(), "Game");
+    world.set_object(world.world_info(), "Game", game);
+    put(game, "GameDifficulty", 1.f);
+    put(game, "AliceWeaponDamageMultiplier", std::array<float, 4>{1.f, 1.f, 1.f, 1.f});
+    const ConfigDb config{{ConfigFile{"", "AliceWeapon.ini", "AliceWeapon", {
+        ConfigSection{"AliceGame.VorpalBlade", {{"MeleeDamage[0]", "(DamageVelue[0]=5,DamageVelue[1]=5,DamageVelue[2]=5)"}}}
+    }}}};
+    world.set_game_config(config);
+    put(blade, "WeaponLevel", int32_t(1));
+    put(blade, "ComboMaxIndex", int32_t(3));
+    put(blade, "CurrentComboState", uint8_t(3));
+    CHECK(world.is_live(shell));
+    CHECK(world.get_object(blade, "Instigator") == rig.alice);
+    CHECK(world.get_object(rig.alice, "Controller") == rig.controller);
+    CHECK(world.get_bool(rig.controller, "bIsPlayer"));
+    CHECK(world.get_bool(shell, "bCanBreakByAlice"));
+    int32_t damage = 0;
+    CHECK(weapon_melee_damage(world, blade, rig.alice, nullptr, false, &damage));
+    CHECK_EQ(damage, 5);
+    CHECK(prop(render, "Bounds"));
+    const float boundary = 60.f + ((local_center.x - local_extent.x) - local_center.x) - 5.f;
+    world.set_object(shell_component, "StaticMesh", nullptr);
+    hit(boundary, 20.f);
+    world.set_object(shell_component, "StaticMesh", mesh);
+    hit(boundary - 1.f, 20.f);
+    put_bool(rig.controller, "bIsPlayer", false);
+    hit(boundary, 20.f);
+    put_bool(rig.controller, "bIsPlayer", true);
+    hit(boundary, 15.f);
+    auto* clone = f->make("AliceGame.AliceClonePawn", nullptr, "BreakableContactClone");
+    CHECK(clone);
+    if (clone) {
+        put(blade, "Instigator", clone);
+        hit(boundary, 10.f);
+    }
+    CHECK(!get<Object*>(blade, "MeleeAttackActorList") ||
+          get<Object*>(blade, "MeleeAttackActorList")->outer != blade);
+    world.set_object(world.world_info(), "Game", previous_game);
+    world.destroy(shell);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}

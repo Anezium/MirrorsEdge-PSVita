@@ -2025,6 +2025,11 @@ void n_ParticleSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "instance is created");
 }
 
+// REQ-0035: the GameBreakableActor receiver's virtual is a return-only body.
+void n_BreakableRemoveDecals(Vm& vm, Frame& f, Object*, uint8_t*) {
+    vm.finish(f);
+}
+
 // ADecalManager::AreDynamicDecalsEnabled (SUB_8250A3F0): a static native that
 // returns GSystemSettings.bAllowDynamicDecals, the SystemSettings default
 // (TRUE) of this never-configured build.
@@ -2113,7 +2118,8 @@ void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t*) {
 #endif
 
 // UStaticMeshComponent::SetStaticMesh (SUB_82742F88): refuses a no-op without
-// bForce and a static owner, otherwise stores the mesh. No mesh data is loaded.
+// bForce and a static owner, otherwise stores the mesh. A placed breakable
+// collision component switches to its replacement mesh on the same tick.
 void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* mesh = vm.get_object(f);
     bool force = vm.get_bool(f);
@@ -2126,18 +2132,26 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         std::memcpy(&current, self->props + p->offset, sizeof current);
     bool changed = false;
     if (mesh != current || force) {
-        Object* owner = get_obj_ref(w, self, "Owner");
+        Object* owner = obj_ref(w, self, "Owner");
+        if (!owner && self) owner = self->outer;
         const bool owner_static =
             owner && (w.get_bool(owner, "bStatic") || w.get_bool(owner, "bNoDelete"));
         if (!owner_static) {
             if (p && p->pk == PropKind::Object)
                 std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
+            auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
+            if (owner && breakable && owner->is_a(breakable) &&
+                self == get_obj_ref(w, owner, "CollisionComponent") && self->package) {
+                if (!replace_level_static_mesh(w.linker(), self))
+                    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+                             "breakable replacement collision could not be loaded from resident geometry");
+            } else {
+                log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+                         "the mesh is written without rebuilding world geometry");
+            }
             changed = true;
         }
     }
-    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
-             "the placed meshes were cooked into the collision world at load and this runtime "
-             "swap rebuilds no collision or physics body; StaticMesh is written");
     if (r) put_bool(r, changed);
 }
 
@@ -3100,12 +3114,16 @@ void colliding_actors_iterator(Vm& vm, Frame& f, Object* self, bool visible_only
     const bool have_loc = vm.last_parm_given();
     bool flag = vm.get_bool(f);
     if (!vm.last_parm_given()) flag = false;
+    if (visible_only) {
+        Vec3 extent{};
+        vm.get_struct(f, &extent, sizeof extent);
+        (void)vm.get_bool(f);  // bTraceActors
+    }
     Object* interface_obj = vm.get_object(f);
     uint8_t hit_temp[256] = {0};
     Property* hit_prop = nullptr;
     vm.get_ref(f, hit_temp, &hit_prop);
     vm.finish(f);
-    (void)visible_only;
     if (interface_obj)
         log_once(vm, "Engine.Actor.CollidingActors",
                  "InterfaceClass filtering is not implemented; only BaseClass is checked");
@@ -3113,7 +3131,7 @@ void colliding_actors_iterator(Vm& vm, Frame& f, Object* self, bool visible_only
     const Vec3 center = have_loc ? loc : (self ? w.get_vec(self, "Location") : Vec3{});
     const std::vector<Object*> list =
         w.actors().empty() ? std::vector<Object*>{}
-                           : overlapping_actors(w, self, base, radius, &center, false);
+                           : overlapping_actors(w, self, base, radius, &center, visible_only && flag);
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
         if (next >= list.size()) return false;
@@ -4207,8 +4225,6 @@ void n_GetActorTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     if (result) put_vec(result, W(vm, f).get_vec(self, "Location"));
 }
-
-constexpr char kBreakableTargetLocation[] = "AliceGame.GameBreakableActor.GetTargetLocation";
 
 void n_GetBreakableTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     (void)vm.get_object(f);
@@ -5320,6 +5336,34 @@ void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object*, uint8_t*) {
              "no rigid body exists (the engine's GetNxActor is null)");
 }
 
+// The host has no rigid bodies to receive the impulse. UE3 also forwards
+// the optional fracture event to overlapping fracture actors.
+void n_FireRadialImpulse(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 origin{};
+    vm.get_struct(f, &origin, sizeof origin);
+    vm.finish(f);
+    auto& w = W(vm, f);
+    Object* owner = obj_ref(w, self, "Owner");
+    if (!owner || !w.get_bool(self, "bCauseFracture")) return;
+    auto* fractured = w.linker().find_class("Engine.FracturedStaticMeshActor");
+    if (!fractured) return;
+    const float radius = w.get_float(self, "ImpulseRadius");
+    const float strength = w.get_float(self, "ImpulseStrength");
+    if (!(radius > 0.f)) return;
+    for (auto* actor : overlapping_actors(w, owner, fractured, radius, &origin, false)) {
+        w.event_parms(actor, "BreakOffPartsInRadius", [&](Function* fn, uint8_t* parms) {
+            for (const Property* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm)) continue;
+                if (p->pk == PropKind::Struct && p->size() == sizeof origin)
+                    std::memcpy(parms + p->offset, &origin, sizeof origin);
+                if (p->pk == PropKind::Float)
+                    std::memcpy(parms + p->offset, p->name == names().make("Radius") ? &radius : &strength, sizeof radius);
+                if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, true);
+            }
+        });
+    }
+}
+
 // URB_BodyInstance::EnableBoneSpring (SUB_824F4B18): stores the linear/angular
 // spring flags; the PhysX spring joint to the supplied target is not created.
 void n_EnableBoneSpring(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -5692,7 +5736,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.ActivateShieldBlocking", n_ActivateShieldBlocking),
         NATIVE_CASE("AliceGame.AlicePawn.EnableTranslateIK", n_EnableTranslateIK),
         NATIVE_CASE("AliceGame.AliceGamePawn.EnableCollision", n_EnableAliceCollision),
-        NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_IsValidBreakableDamageType),
         NATIVE_CASE("AliceGame.GameBreakableActor.SetParticlesLighting", n_SetBreakableParticlesLighting),
         NATIVE_CASE("AliceGame.AliceGameKynapsePawn.EnableKynapsePawnPhysicalAssetCollision",
                     n_EnableKynapsePawnPhysicalAssetCollision),
@@ -5915,6 +5958,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
                     n_SetRBCollidesWithChannel),
         NATIVE_CASE("Engine.PrimitiveComponent.WakeRigidBody", n_WakeRigidBody),
         NATIVE_CASE("Engine.PrimitiveComponent.PutRigidBodyToSleep", n_PutRigidBodyToSleep),
+        NATIVE_CASE("Engine.RB_RadialImpulseComponent.FireImpulse", n_FireRadialImpulse),
         NATIVE_CASE("Engine.RB_BodyInstance.EnableBoneSpring", n_EnableBoneSpring),
         NATIVE_CASE("Engine.SkeletalMeshComponent.FindBodyInstanceNamed", n_FindBodyInstanceNamed),
         NATIVE_CASE("Engine.UILabel.SetValue", n_UILabelSetValue),
@@ -5953,11 +5997,19 @@ void register_engine_actor_natives(Vm& vm, World& world) {
     for (const Entry& e : table)
         if (!vm.register_native(e.path, e.fn))
             vm.log().push_back(std::string("engine native not found: ") + e.path);
-    if (vm.register_native(kBreakableTargetLocation, n_GetBreakableTargetLocation)) {
-        // The cooked wrapper has native-parameter tokens and no end-of-args
-        // token. ProcessEvent uses the same reflected layout as script calls.
-        auto* fn = static_cast<Function*>(vm.linker().find(kBreakableTargetLocation, "Function"));
-        fn->script.clear();
+
+    // Direct host calls use reflected parameters. These cooked wrappers have
+    // native-argument tokens without the end token that script callers supply.
+    static const Entry direct_breakable[] = {
+        NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_IsValidBreakableDamageType),
+        NATIVE_CASE("AliceGame.GameBreakableActor.GetTargetLocation", n_GetBreakableTargetLocation),
+        NATIVE_CASE("AliceGame.GameBreakableActor.RemoveDecals", n_BreakableRemoveDecals),
+    };
+    for (const Entry& e : direct_breakable) {
+        if (vm.register_native(e.path, e.fn))
+            static_cast<Function*>(vm.linker().find(e.path, "Function"))->script.clear();
+        else
+            vm.log().push_back(std::string("engine native not found: ") + e.path);
     }
 }
 

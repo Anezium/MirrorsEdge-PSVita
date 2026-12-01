@@ -9,6 +9,7 @@
 #include "config.h"
 #include "detmath.h"
 #include "collision.h"
+#include "collision_instanced.h"
 #include "ue_math.h"
 
 #include "kismet.h"
@@ -583,6 +584,118 @@ void trace_melee_bounds(World& world, Object* weapon, Object* actor, const char*
     trace(world, weapon, result.c_str());
 }
 
+bool boxes_overlap(const MeleeBounds& a, const MeleeBounds& b) {
+    return a.valid && b.valid &&
+        a.min.x <= b.max.x && a.max.x >= b.min.x &&
+        a.min.y <= b.max.y && a.max.y >= b.min.y &&
+        a.min.z <= b.max.z && a.max.z >= b.min.z;
+}
+
+MeleeBounds component_bounds(Object* component) {
+    if (!component || !component->props) return {};
+    const auto* bounds = component->cls->find_prop(names().make("Bounds"));
+    const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
+    if (!type) return {};
+    const uint8_t* data = component->props + bounds->offset;
+    const auto center = field<Vec3>(type, data, "Origin");
+    const auto extent = field<Vec3>(type, data, "BoxExtent");
+    if (extent.x <= 0.f && extent.y <= 0.f && extent.z <= 0.f) return {};
+    return {add(center, multiply(extent, -1.f)), add(center, extent), true};
+}
+
+MeleeBounds breakable_collision_bounds(World& world, Object* target, Object* component) {
+    Object* mesh = world.get_object(component, "StaticMesh");
+    Vec3 center{}, extent{};
+    if (!collision_static_mesh_bounds(mesh, center, extent)) return {};
+    float actor_matrix[16], actor_axes[3];
+    collision_actor_transform(target, actor_matrix, actor_axes);
+    const auto translation = world.get_vec(component, "Translation");
+    const auto rotation = world.get_rot(component, "Rotation");
+    const auto scale = multiply(world.get_vec(component, "Scale3D"), world.get_float(component, "Scale"));
+    float x[3], y[3], z[3];
+    collision_rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
+    return transform_box(add(center, multiply(extent, -1.f)), add(center, extent), [&](Vec3 p) {
+        const auto q = add(translation, {p.x*scale.x*x[0] + p.y*scale.y*y[0] + p.z*scale.z*z[0],
+                                         p.x*scale.x*x[1] + p.y*scale.y*y[1] + p.z*scale.z*z[1],
+                                         p.x*scale.x*x[2] + p.y*scale.y*y[2] + p.z*scale.z*z[2]});
+        return transform_collision_point<4>(actor_matrix, {actor_axes[0], actor_axes[1], actor_axes[2]}, q);
+    });
+}
+
+void inspect_breakable_contacts(World& world, Object* weapon, Object* pawn, float radius) {
+    Object* controller = world.get_object(pawn, "Controller");
+    const auto* clone = world.linker().find_class("AliceGame.AliceClonePawn");
+    const auto* breakable = world.linker().find_class("AliceGame.GameBreakableActor");
+    if (!breakable) return;
+    const bool player = controller && world.get_bool(controller, "bIsPlayer");
+    const bool alice = player || (clone && pawn->is_a(clone));
+    const auto center = world.get_vec(pawn, "Location");
+    MeleeBounds weapon_box;
+    bool sampled_weapon = false;
+    // The damage callback can spawn pickups and debris into the actor list.
+    const std::vector<Object*> actors = world.actors();
+    for (auto* target : actors) {
+        if (!target || !target->is_a(breakable) || !world.is_live(target) ||
+            !world.get_bool(target, "bCollideActors")) continue;
+        const bool alice_lane = alice && world.get_bool(target, "bCanBreakByAlice");
+        const bool npc_lane = !player && world.get_bool(target, "bCanBreakByNPC");
+        if (!alice_lane && !npc_lane) continue;
+        auto* component = field<Object*>(target->cls, target->props, "CollisionComponent");
+        if (!component || !world.get_bool(component, "CollideActors")) continue;
+        const auto target_box = breakable_collision_bounds(world, target, component);
+        if (!target_box.valid) continue;
+        const float dx = center.x - std::clamp(center.x, target_box.min.x, target_box.max.x);
+        const float dy = center.y - std::clamp(center.y, target_box.min.y, target_box.max.y);
+        const float dz = center.z - std::clamp(center.z, target_box.min.z, target_box.max.z);
+        if (dx*dx + dy*dy + dz*dz > radius*radius) continue;
+
+        if (!sampled_weapon) {
+            sampled_weapon = true;
+            auto* mesh = field<Object*>(weapon->cls, weapon->props, "Mesh");
+            const auto assets = field<ScriptArray>(weapon->cls, weapon->props, "SelfCollisionPhysicsAsset");
+            const auto index = field<int32_t>(weapon->cls, weapon->props, "CurrentCollisionPhysicsAssetID");
+            auto* asset = assets.num > 0
+                ? object_at(weapon, "SelfCollisionPhysicsAsset", std::min(index, assets.num - 1)) : nullptr;
+            if (asset) {
+                std::vector<MeleeBounds> shapes;
+                if (weapon_melee_bounds(world, weapon, mesh, asset, shapes, pawn))
+                    for (const auto& box : shapes) { weapon_box.include(box.min); weapon_box.include(box.max); }
+            } else {
+                weapon_box = component_bounds(field<Object*>(weapon->cls, weapon->props, "RenderComponent"));
+                if (!weapon_box.valid) weapon_box = component_bounds(mesh);
+            }
+            if (!weapon_box.valid) return;
+        }
+        if (!boxes_overlap(weapon_box, target_box)) continue;
+        int32_t damage = 0;
+        if (!weapon_melee_damage(world, weapon, pawn, nullptr, !alice_lane, &damage)) continue;
+        const auto types = field<ScriptArray>(weapon->cls, weapon->props, "InstantHitDamageTypes");
+        Object* damage_type = types.num >= 2 ? object_at(weapon, "InstantHitDamageTypes", 1)
+                                            : world.linker().find_class("Engine.DamageType");
+        bool valid_type = true;
+        world.event_parms(target, "IsValidDamageType", [&](Function* fn, uint8_t* parms) {
+            write_field(fn, parms, "DamageType", damage_type);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (const auto* result = fn->return_prop)
+                valid_type = bool_get(result, parms + result->offset);
+        });
+        if (alice_lane && !valid_type)
+            world.note_once("Breakable melee: optional rejected-damage effect is unavailable");
+        const bool dispatched = world.event_parms(target, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+            write_field(fn, parms, "Damage", damage);
+            write_field(fn, parms, "EventInstigator", controller);
+            write_field(fn, parms, "DamageType", damage_type);
+        });
+        if (world.kismet() && world.kismet()->trace_enabled()) {
+            trace(world, weapon, ("breakable TakeDamage " + target->path() + " damage=" +
+                  std::to_string(damage) + " class=" + (damage_type ? damage_type->path() : "None") +
+                  " dispatched=" + std::to_string(dispatched) +
+                  " collides=" + std::to_string(world.get_bool(target, "bCollideActors")) +
+                  " hidden=" + std::to_string(world.get_bool(target, "bHidden"))).c_str());
+        }
+    }
+}
+
 void inspect_pawn_contacts(World& world, Object* weapon) {
     if (!world.get_bool(weapon, "bMeleeWeaponAbility")) return;
     Object* owner = world.get_object(weapon, "Owner");
@@ -674,7 +787,7 @@ bool weapon_melee_damage(World& world, Object* weapon, Object* owner, Object* ta
     const auto active = world.melee_activation(weapon);
     if (npc_attack) {
         const Class* npc = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
-        if (target->is_a(npc)) {
+        if (target && target->is_a(npc)) {
             if (!active.allow_npc_targets) return false;
             const int32_t override = active.npc_damage >= 0 ? active.npc_damage :
                 field<int32_t>(weapon->cls, weapon->props, "DamageForNPCs", 0, -1);
@@ -798,6 +911,11 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
     if (world.get_bool(weapon, "bMeleeAttackCollisionTestActive") ||
         world.get_bool(weapon, "bNeedMeleeAttackCollisionCheckThisFrame")) {
         inspect_pawn_contacts(world, weapon);
+        auto* instigator = world.get_object(weapon, "Instigator");
+        const float range = world.get_float(weapon, "WeaponMeleeRange");
+        if (range > 0.f && world.get_bool(weapon, "bMeleeWeaponAbility") &&
+            instigator && world.is_live(instigator) && instigator->is_a(world.pawn_class()))
+            inspect_breakable_contacts(world, weapon, instigator, range);
     }
 }
 

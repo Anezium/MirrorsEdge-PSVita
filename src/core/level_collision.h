@@ -29,6 +29,7 @@ public:
     // Adopt an already prepared private level; never rewrites resident arrays.
     bool adopt(const std::string&, std::unique_ptr<CollisionGeometry>);
     bool add(Linker& lk, const std::string& level, std::string* error);
+    bool replace_static_mesh(Linker& lk, Object* component);
     void drop(const std::string& level);
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*,
                         const Vec3* requested_delta = nullptr,

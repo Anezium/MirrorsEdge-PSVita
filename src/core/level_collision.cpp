@@ -548,6 +548,15 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
         base+=e.geometry->triangle_count();
     }return best;
 }
+bool LevelCollisionWorld::replace_static_mesh(Linker& lk, Object* component) {
+    if (!component || !component->package) return false;
+    for (auto& entry : levels_) {
+        if (entry.name == component->package->name())
+            return entry.geometry->replace_static_mesh(lk, component);
+    }
+    return false;
+}
+
 bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex) const {
     if(out)*out={};size_t base=0;
     for(const auto& e:levels_) {

@@ -1018,4 +1018,9 @@ void remove_level_collision(const std::string& level, const std::unordered_set<O
     }
 }
 
+bool replace_level_static_mesh(Linker& lk, Object* component) {
+    if (g_level_forest) return g_level_forest->replace_static_mesh(lk, component);
+    return g_level_world && g_level_world->geometry.replace_static_mesh(lk, component);
+}
+
 }  // namespace amr
