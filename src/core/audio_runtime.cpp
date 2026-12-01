@@ -691,6 +691,7 @@ struct AudioMixer::Output {
         Vec3 listener{};
         float yaw = 0, pitch = 0;
         bool have_listener = false;
+        bool paused = false;
         std::vector<Command> commands;
         std::vector<uint32_t> finished;
     };
@@ -787,7 +788,7 @@ struct AudioMixer::Output {
         renderer.set_master_volume(frame.master);
         if (frame.have_listener) renderer.set_listener(frame.listener, frame.yaw, frame.pitch);
         else renderer.clear_listener();
-        renderer.tick_frames(frame.frames);
+        renderer.tick_frames(frame.frames, frame.paused);
         // Decoder failure can end a render voice early. Only the game clock
         // decides when its instance ends or gives up its slot.
         for (uint32_t id : frame.finished) renderer.stop(id);
@@ -1371,8 +1372,9 @@ void AudioMixer::voice_event(Voice& v, Event::Kind kind) {
 
 uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
                           const std::string& sound_class, const Vec3* source, float volume,
-                          float pitch) {
+                          float pitch, bool ui) {
     Instance inst;
+    inst.ui = ui;
     inst.cue = cue;
     inst.sound_class = sound_class;
     inst.volume = volume;
@@ -1420,7 +1422,16 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
     // Voice budget: the first level needs 7 simultaneous ambience loops; a
     // full pool steals the oldest instance rather than growing without bound.
     while (instances_.size() >= size_t(max_voices_) && !instances_.empty()) {
-        stop(instances_.begin()->first);
+        auto victim = instances_.begin();
+        if (ui || instances_.size() > size_t(max_voices_)) {
+            const auto menu = std::find_if(instances_.begin(), instances_.end(),
+                                          [](const auto& entry) { return entry.second.ui; });
+            // A full game pool still permits one menu voice. Menu cues can
+            // replace each other without stopping a frozen gameplay instance.
+            if (menu != instances_.end()) victim = menu;
+            else if (ui) break;
+        }
+        stop(victim->first);
         ++stats_.voice_steals;
     }
     const uint32_t id = next_instance_++;
@@ -1509,17 +1520,18 @@ void AudioMixer::set_listener(const Vec3& position, float yaw_radians, float pit
 
 void AudioMixer::clear_listener() { have_listener_ = false; }
 
-uint32_t AudioMixer::frames_for_dt(float dt) {
+uint32_t AudioMixer::frames_for_dt(float dt, bool paused) {
     if (!(dt > 0.0f)) dt = 1.0f / 30.0f;
-    sample_accum_ += double(dt) * double(rate_);
-    const uint32_t frames = uint32_t(sample_accum_);
-    sample_accum_ -= double(frames);
+    double& accumulator = paused ? pause_sample_accum_ : sample_accum_;
+    accumulator += double(dt) * double(rate_);
+    const uint32_t frames = uint32_t(accumulator);
+    accumulator -= double(frames);
     return std::min(frames, uint32_t(rate_) * 10);
 }
 
-void AudioMixer::tick(float dt) { tick_frames(frames_for_dt(dt)); }
+void AudioMixer::tick(float dt, bool paused) { tick_frames(frames_for_dt(dt, paused), paused); }
 
-void AudioMixer::tick_frames(uint32_t frames) {
+void AudioMixer::tick_frames(uint32_t frames, bool paused) {
     using Clock = std::chrono::steady_clock;
     const bool measure = timing_ && !output_;
     const auto t0 = measure ? Clock::now() : Clock::time_point{};
@@ -1534,6 +1546,7 @@ void AudioMixer::tick_frames(uint32_t frames) {
     }
     done_.clear();
     for (auto& kv : instances_) {
+        if (paused && !kv.second.ui) continue;
         for (Voice& v : kv.second.voices) {
             if (v.finished) continue;
             if (output_) advance_voice(v, frames);
@@ -1542,6 +1555,7 @@ void AudioMixer::tick_frames(uint32_t frames) {
     }
     for (auto& kv : instances_) {
         Instance& inst = kv.second;
+        if (paused && !inst.ui) continue;
         bool any = false;
         for (Voice& v : inst.voices)
             if (!v.finished) any = true;
@@ -1565,7 +1579,7 @@ void AudioMixer::tick_frames(uint32_t frames) {
     }
     if (output_) {
         Output::Frame frame{frame_counter_, frames, rate_, master_, listener_,
-                            listener_yaw_, listener_pitch_, have_listener_,
+                            listener_yaw_, listener_pitch_, have_listener_, paused,
                             std::move(output_->commands), {}};
         frame.finished.swap(done_);
         output_->submit(std::move(frame));
@@ -1934,7 +1948,12 @@ void AudioRuntime::on_audio_event(const AudioMixer::Event& e) {
         return;
     }
     if (e.kind == AudioMixer::Event::Kind::Finish) {
-        finish_binding(e.instance);
+        // UI output can end in a paused frame, but its script callback
+        // must wait for the next gameplay tick.
+        if (paused_ && bindings_.count(e.instance))
+            deferred_finishes_.push_back(e.instance);
+        else
+            finish_binding(e.instance);
         char buf[512];
         std::snprintf(buf, sizeof buf, "audio f%d finished cue=%s", frame_, e.cue.c_str());
         trace_line(buf);
@@ -2025,7 +2044,7 @@ bool AudioRuntime::load_encoded(const AudioAsset& asset) {
 
 uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, Object* op,
                                  const Vec3* location, float volume, float pitch, bool spatial,
-                                 bool ambient, const char* label, Object* origin) {
+                                 bool ambient, const char* label, Object* origin, bool ui) {
     if (!ready_ || !cue || !mix_ ) return 0;
     CueEntry* entry = cue_entry(cue);
     if (!entry || !entry->captured) return 0;
@@ -2096,7 +2115,7 @@ uint32_t AudioRuntime::start_cue(Object* cue, Object* owner, Object* component, 
         }
     }
     const uint32_t id = mixer_.play(plan, cue_label(cue), entry->info.sound_class, location, volume,
-                                    pitch);
+                                    pitch, ui || (component && world_.get_bool(component, "bIsUISound")));
     if (id == 0) return 0;
     Binding b;
     b.instance = id;
@@ -2216,9 +2235,17 @@ void AudioRuntime::set_listener(const Vec3& position, float yaw, float pitch) {
     mixer_.set_listener(position, yaw, pitch);
 }
 
-void AudioRuntime::tick(float dt) {
+void AudioRuntime::tick(float dt, bool paused) {
     if (!attached_ || !ready_) return;
     frame_ = world_.frame() > 0 ? world_.frame() - 1 : 0;
+    paused_ = paused;
+    if (paused) {
+        mixer_.tick(dt, true);
+        stats_.frames = mixer_.stats().frames;
+        return;
+    }
+    for (uint32_t instance : deferred_finishes_) finish_binding(instance);
+    deferred_finishes_.clear();
     make_listener();
     scan_ambients();
     if (!test_cue_.empty() && !test_played_ && test_frame_ >= 0 && frame_ >= test_frame_) {
@@ -2341,6 +2368,11 @@ Object* AudioRuntime::actor_play_sound(Object* actor, Object* cue, const Vec3* l
     return nullptr;  // AActor::PlaySound returns nothing in this cook
 }
 
+void AudioRuntime::play_ui_sound(Object* cue) {
+    start_cue(cue, nullptr, nullptr, nullptr, nullptr, 1.f, 1.f, false, false,
+              "PlayMenuSound", nullptr, true);
+}
+
 Object* AudioRuntime::create_component(Object* actor, Object* cue, bool play, bool use_location,
                                        const Vec3* location) {
     ++stats_.native_calls;
@@ -2377,6 +2409,19 @@ Object* AudioRuntime::create_component(Object* actor, Object* cue, bool play, bo
     return comp;
 }
 
+Object* AudioRuntime::pooled_component(Object* actor, Object* cue, const Vec3* location) {
+    if (!ready_ || !cue) return nullptr;
+    for (auto& [object, state] : components_) {
+        if (!state.pooled || state.owner != actor || state.cue != cue) continue;
+        state.use_location = location != nullptr;
+        if (location) state.location = *location;
+        return object;
+    }
+    Object* component = create_component(actor, cue, false, location != nullptr, location);
+    if (component) components_.at(component).pooled = true;
+    return component;
+}
+
 void AudioRuntime::component_play(Object* component) {
     ++stats_.native_calls;
     if (!ready_ || !component) return;
@@ -2389,7 +2434,7 @@ void AudioRuntime::component_play(Object* component) {
         c.instance = 0;
     }
     Vec3 loc = c.location;
-    const Vec3* src = c.use_location ? &loc : nullptr;
+    const Vec3* src = c.use_location && !world_.get_bool(component, "bIsUISound") ? &loc : nullptr;
     const float volume = obj_float(component, "VolumeMultiplier", c.volume);
     const float pitch = obj_float(component, "PitchMultiplier", c.pitch);
     const uint32_t id = start_cue(cue, c.owner, component, nullptr, src, volume, pitch, src != nullptr,
@@ -2407,6 +2452,7 @@ void AudioRuntime::component_stop(Object* component) {
     if (it == components_.end() || it->second.instance == 0) return;
     const uint32_t id = it->second.instance;
     mixer_.stop(id);
+    bindings_.erase(id); // Also cancel a finish deferred from a paused UI frame.
     it->second.instance = 0;
     world_.set_bool(component, "bIsPlaying", false);
 }
@@ -2596,9 +2642,9 @@ void register_audio_runtime(Vm& vm, World& world) {
         world.note_once("audio: " + why + " (sound is silent)");
 }
 
-void audio_tick(float dt) {
-    if (g_audio) g_audio->tick(dt);
-    audio_poll_kismet();
+void audio_tick(float dt, bool paused) {
+    if (g_audio) g_audio->tick(dt, paused);
+    if (!paused) audio_poll_kismet();
 }
 
 void audio_remove_level(const World& world, const std::unordered_set<Object*>& removed) {
@@ -2756,6 +2802,7 @@ bool AudioRuntime::detach_world(const World& world) {
     bindings_.clear();
     components_.clear();
     cues_.clear();
+    deferred_finishes_.clear();
     attached_ = false;
     return true;
 }

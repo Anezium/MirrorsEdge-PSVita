@@ -873,3 +873,48 @@ TEST(audio_thread_preroll_covers_stalled_game_ticks) {
     CHECK_EQ(ring.stats().underrun_grains, uint64_t(0));
     CHECK_EQ(ring.stats().dropped_frames, uint64_t(0));
 }
+
+TEST(audio_pause_keeps_menu_pcm_and_freezes_gameplay_in_both_mixers) {
+    constexpr int rate = 32768;
+    constexpr float block = 1.f / 64;
+    const auto pcm = block_constants({12000, 12000}, 1);
+    const auto asset = make_asset("P", "pause", rate, 1, uint32_t(pcm.size()));
+    std::vector<uint8_t> encoded;
+    CHECK(ima_encode(pcm.data(), asset.frames, 1, &encoded));
+    AudioPlan plan;
+    plan.leaves.push_back(leaf_for(asset));
+    for (bool threaded : {false, true}) {
+        AudioMixer mixer;
+        std::vector<int16_t> output;
+        mixer.set_output_rate(rate);
+        mixer.set_max_voices(1);
+        mixer.add_asset(asset, encoded);
+        if (threaded) {
+            CHECK(mixer.configure_output(true, [&](const int16_t* samples, size_t frames) {
+                output.insert(output.end(), samples, samples + frames * 2);
+            }));
+        } else {
+            mixer.set_capture(true);
+        }
+        const auto game = mixer.play(plan, "game", "", nullptr);
+        mixer.tick(block);
+        const auto ui = mixer.play(plan, "menu", "", nullptr, .25f, 1.f, true);
+        for (int i = 0; i < 3; ++i) mixer.tick(block, true);
+        CHECK(mixer.playing(game));
+        CHECK(!mixer.playing(ui));
+        mixer.tick(block);
+        mixer.tick(block);
+        CHECK(!mixer.playing(game));
+        mixer.flush_output();
+        const auto& samples = threaded ? output : mixer.captured();
+        constexpr size_t stereo_block = 1024;
+        CHECK_EQ(samples.size(), size_t(6 * stereo_block));
+        if (samples.size() == 6 * stereo_block) {
+            CHECK(samples[0] > 0);
+            CHECK(samples[stereo_block] > 0);
+            CHECK(samples[stereo_block] < samples[0]);
+            CHECK_EQ(samples[3 * stereo_block], 0);
+            CHECK_EQ(samples[4 * stereo_block], samples[0]);
+        }
+    }
+}

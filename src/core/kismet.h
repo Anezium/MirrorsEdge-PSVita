@@ -74,6 +74,7 @@ public:
     // Originator is the actor. Returns the number of events fired.
     int notify_destroyed(Object* actor);
     bool activate_input(Object* op, int input_index);
+    bool ui_command(Object* movie, const std::string& command, const std::string& argument);
     // Restore a serialized DelayedActivatedOps entry without replaying its
     // activator or applying the authored input delay a second time. The level
     // may still be in the streaming load queue.
@@ -253,6 +254,8 @@ private:
     // a path string (an exact class test, not an ancestry test).
     Class* delay_class_ = nullptr;
     Class* checkpoint_class_ = nullptr;
+    Class* gfx_open_class_ = nullptr;
+    Class* gfx_event_class_ = nullptr;
 
     OpNames n_;
     std::unique_ptr<Matinee> matinee_;
@@ -265,6 +268,7 @@ private:
     std::map<Object*, bool> initialized_seq_;
     std::map<std::string, std::vector<Object*>> remote_events_;
     std::map<Object*, std::vector<Object*>> touch_events_;
+    std::unordered_map<Object*, std::vector<Object*>> ui_events_;
     std::map<std::string, int> log_once_;
     std::map<std::string, std::map<std::string, int>> stops_;
 

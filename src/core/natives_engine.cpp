@@ -1854,8 +1854,7 @@ void n_SetAnimTreeTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "written");
 }
 
-// AActor::EnableForceTranslucency: stores the translucency override on the
-// actor. Nothing renders, so the material cannot be faded.
+// Cooked actor and component variants share the override fields.
 void n_EnableForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool enable = vm.get_bool(f);
     float alpha = vm.get_float(f);
@@ -1865,7 +1864,7 @@ void n_EnableForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool camera = vm.get_bool(f);
     if (!vm.last_parm_given()) camera = true;
     vm.finish(f);
-    (void)r;
+    if (r) put_bool(r, self && self->props);
     (void)blend;
     (void)sort;
     (void)camera;
@@ -2303,6 +2302,37 @@ void n_SetFocalPoint(Vm& vm, Frame& f, Object* self, uint8_t*) {
     }
     if (uint8_t* p = field("Base")) std::memcpy(p, &base, sizeof base);
     if (uint8_t* p = field("Position")) std::memcpy(p, &position, sizeof position);
+}
+
+// The engine's rendering gate is separate from the user's subtitle option.
+void n_SetRenderSubtitles(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const bool render = vm.get_bool(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    world.set_bool(world.game_engine(), "bSubtitlesRenderingDisabled", !render);
+}
+
+// AliceEntry's New Game Chapterpoint selects chapter index zero. Defer
+// travel until the current World has finished dispatching the Kismet action.
+void n_LoadChapter(Vm& vm, Frame& f, Object*, uint8_t*) {
+    const uint8_t chapter = vm.get_byte(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* level = world.world_info() ? world.world_info()->outer : nullptr;
+    if (chapter == 0 && level && level->package && level->package->name() == "AliceEntry")
+        world.ui().request_title_new_game();
+    else
+        log_once(vm, "Engine.CheckPointManager.LoadChapter",
+                 "only the New Game transition from AliceEntry is implemented");
+}
+
+// The journal and title both test the pending checkpoint lane. The default
+// state is zero even when no storage backend is installed.
+void n_IsInSavingLoadingProcess(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    vm.finish(f);
+    if (!r) return;
+    World& world = W(vm, f);
+    put_bool(r, world.get_byte(world.game_engine(), "PendingCheckpointAction") != 0);
 }
 
 // AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint(GFxMovie)
@@ -3932,6 +3962,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
+        NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),
         NATIVE_CASE("AliceGame.AlicePawn.GetPreviousAbilityCamera", n_GetPreviousAbilityCamera),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurCameraPreset", n_GetCurCameraPreset),
@@ -3944,6 +3975,9 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.GetHobbyHorse", n_GetHobbyHorse),
         NATIVE_CASE("Engine.PlayerController.ClientFlushLevelStreaming",
                     n_ClientFlushLevelStreaming),
+        NATIVE_CASE("Engine.PlayerController.SetRenderSubtitles", n_SetRenderSubtitles),
+        NATIVE_CASE("Engine.CheckPointManager.LoadChapter", n_LoadChapter),
+        NATIVE_CASE("AliceGame.AliceGameInfo.IsInSavingLoadingProcess", n_IsInSavingLoadingProcess),
         NATIVE_CASE("AliceGame.AliceGameInfo.SavePersistentSaveDataAndCheckPoint",
                     n_SavePersistentSaveDataAndCheckPoint),
         NATIVE_CASE("AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay",
@@ -3957,6 +3991,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.LocalPlayerControllers", n_LocalPlayerControllers),
         NATIVE_CASE("Engine.Actor.GetALocalPlayerController", n_GetALocalPlayerController),
         NATIVE_CASE("Engine.Actor.ConsoleCommand", n_ConsoleCommand),
+        NATIVE_CASE("Engine.PlayerController.ConsoleCommand", n_ConsoleCommand),
         NATIVE_CASE("Engine.Actor.GetLanguage", n_GetLanguage),
         NATIVE_CASE("Engine.Actor.SetForcedInitialReplicatedProperty",
                     n_SetForcedInitialReplicatedProperty),

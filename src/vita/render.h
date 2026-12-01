@@ -21,6 +21,7 @@
 #include <psp2/kernel/sysmem.h>
 
 #include "core/texture.h"
+#include "core/ui_staging.h"
 #include "vita/alice_file.h"
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
@@ -140,8 +141,10 @@ public:
     void wait_previous_frame();
     bool init_particles(const std::string& texture_dir, LogFn log);
     particles::VisualView particle_view(const Camera& camera) const;
+    bool load_ui(const std::string& path);
     void draw_frame(const Camera& camera, const char* overlay_text,
-                    const particles::VisualFrame* particles = nullptr, bool particle_probe = false);
+                    const particles::VisualFrame* particles = nullptr, bool particle_probe = false,
+                    const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr);
     void shutdown();
 
     const RenderStats& stats() const { return stats_; }
@@ -235,6 +238,21 @@ private:
     void draw_upscale_quad();
     void set_identity_wvp();
     void set_ui_wvp();
+    void prepare_ui(const std::vector<UiView>* ui, const std::string* language);
+    void draw_native_ui();
+    std::unique_ptr<UiStaging> ui_staging_;
+    MemBlock ui_atlas_mem_;
+    std::vector<UiDraw> ui_draws_;
+    struct UiPage {
+        SceGxmTexture texture{};
+        size_t offset = 0;
+        bool ready = false;
+    };
+    bool bind_ui_page(uint16_t id);
+    std::vector<UiPage> ui_pages_;
+    std::vector<uint16_t> ui_needed_, ui_resident_;
+    bool ui_atlas_error_logged_ = false;
+    bool ui_overflow_logged_ = false;
     void set_vertex_matrix(const float m[16], bool lit = false);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).

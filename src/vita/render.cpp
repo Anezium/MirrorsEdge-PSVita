@@ -2091,6 +2091,213 @@ void Renderer::draw_text(float x, float y, float scale, const char* text, float 
     }
 }
 
+bool Renderer::load_ui(const std::string& path) {
+    ui_staging_.reset();
+    ui_pages_.clear();
+    ui_resident_.clear();
+    ui_atlas_error_logged_ = false;
+    try {
+        ui_staging_ = std::make_unique<UiStaging>(path);
+        return true;
+    } catch (const std::exception& e) {
+        if (log_) log_(e.what());
+        return false;
+    }
+}
+
+bool Renderer::bind_ui_page(uint16_t id) {
+    const auto& page = ui_staging_->layout()->page(id);
+    auto& resident = ui_pages_[id];
+    auto* dest = static_cast<uint8_t*>(ui_atlas_mem_.base) + resident.offset;
+    const auto format = page.format == 1 ? SCE_GXM_TEXTURE_FORMAT_UBC1 :
+        page.format == 3 ? SCE_GXM_TEXTURE_FORMAT_UBC3 : SCE_GXM_TEXTURE_FORMAT_U8_R111;
+    auto& texture = resident.texture;
+    if (sceGxmTextureInitSwizzled(&texture, dest, format, page.width, page.height, 1) < 0)
+        return false;
+    sceGxmTextureSetMinFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetUAddrMode(&texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    return true;
+}
+
+void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* language) {
+    ui_draws_.clear();
+    if (!ui_staging_) return;
+    if (const auto* error = ui_staging_->error(); error && !ui_atlas_error_logged_) {
+        if (log_) log_(("native UI: " + *error).c_str());
+        ui_atlas_error_logged_ = true;
+    }
+    const auto* layout = ui_staging_->layout();
+    if (!layout) return;
+    if (ui_pages_.empty()) {
+        ui_pages_.resize(layout->page_count());
+        ui_needed_.reserve(ui_pages_.size());
+        ui_resident_.reserve(ui_pages_.size());
+    }
+
+    UiAsset active = UiAsset::Unknown;
+    if (ui && language) {
+        for (const auto& view : *ui)
+            if (view.asset != UiAsset::Hud) active = view.asset;
+        ui_staging_->request(active, *language);
+        layout->draws(*ui, *language, ui_draws_);
+    }
+    // Preserve a previously uploaded outgoing movie during a handoff. A
+    // newly opening movie is drawn once all its sampled pages are available.
+    std::array<bool, unsigned(UiAsset::Count)> unavailable{};
+    for (const auto& draw : ui_draws_) {
+        const auto id = draw.quad->page;
+        if (!ui_pages_[id].ready && !ui_staging_->pixels(id))
+            unavailable[unsigned(draw.asset)] = true;
+    }
+    ui_draws_.erase(std::remove_if(ui_draws_.begin(), ui_draws_.end(), [&](const UiDraw& draw) {
+        return unavailable[unsigned(draw.asset)];
+    }), ui_draws_.end());
+    auto& needed = ui_needed_;
+    needed.clear();
+    for (const UiDraw& draw : ui_draws_)
+        if (std::find(needed.begin(), needed.end(), draw.quad->page) == needed.end())
+            needed.push_back(draw.quad->page);
+
+    constexpr size_t budget = 3 * 1024 * 1024;
+    auto extent = [&](uint16_t id) {
+        return size_t(align_up(layout->page(id).bytes, SCE_GXM_TEXTURE_ALIGNMENT));
+    };
+    size_t bytes = 0;
+    for (uint16_t id : needed) bytes += extent(id);
+    auto fail = [&](const char* reason) {
+        ui_draws_.clear();
+        if (!ui_atlas_error_logged_ && log_) log_(reason);
+        ui_atlas_error_logged_ = true;
+    };
+    if (bytes > budget) {
+        fail("native UI: active pages exceed 3 MiB CDRAM");
+        return;
+    }
+    if (bytes && !ui_atlas_mem_.base) {
+        if (!alloc_block(&ui_atlas_mem_, budget, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                         SCE_GXM_MEMORY_ATTRIB_READ, "amr_aui", log_)) {
+            fail("native UI: CDRAM arena allocation failed");
+            return;
+        }
+        stats_.cdram_bytes += ui_atlas_mem_.size;
+    }
+
+    // draw_frame has retired the previous GPU use. Keep the pages shared
+    // with this frame in place and reclaim only the unused ranges.
+    auto& resident = ui_resident_;
+    resident.erase(std::remove_if(resident.begin(), resident.end(), [&](uint16_t id) {
+        if (std::find(needed.begin(), needed.end(), id) != needed.end()) return false;
+        ui_pages_[id].ready = false;
+        return true;
+    }), resident.end());
+    auto* arena = static_cast<uint8_t*>(ui_atlas_mem_.base);
+    size_t uploaded = 0;
+    for (uint16_t id : needed) {
+        auto& page = ui_pages_[id];
+        if (page.ready) continue;
+        size_t offset = 0;
+        auto slot = resident.begin();
+        for (; slot != resident.end(); ++slot) {
+            const size_t next = ui_pages_[*slot].offset;
+            if (offset + extent(id) <= next) break;
+            offset = next + extent(*slot);
+        }
+        if (offset + extent(id) > budget) {
+            // Fragmentation can prevent a fit even within the byte budget.
+            // Compact the retained GPU bytes without a second upload.
+            offset = 0;
+            for (uint16_t kept : resident) {
+                auto& entry = ui_pages_[kept];
+                if (offset != entry.offset) {
+                    const size_t size = layout->page(kept).bytes;
+                    if (const auto* pixels = ui_staging_->pixels(kept))
+                        std::memcpy(arena + offset, pixels, size);
+                    else
+                        std::memmove(arena + offset, arena + entry.offset, size);
+                    entry.offset = offset;
+                    if (!bind_ui_page(kept)) {
+                        for (uint16_t invalid : resident) ui_pages_[invalid].ready = false;
+                        resident.clear();
+                        fail("native UI: atlas compaction failed");
+                        return;
+                    }
+                }
+                offset += extent(kept);
+            }
+            slot = resident.end();
+        }
+        page.offset = offset;
+        const auto* pixels = ui_staging_->pixels(id);
+        if (!pixels) {
+            ui_draws_.clear();
+            return;
+        }
+        std::memcpy(arena + offset, pixels, layout->page(id).bytes);
+        if (!bind_ui_page(id)) {
+            fail("native UI: atlas upload failed");
+            return;
+        }
+        page.ready = true;
+        resident.insert(slot, id);
+        uploaded += layout->page(id).bytes;
+    }
+    if (uploaded && log_) {
+        char line[144];
+        std::snprintf(line, sizeof line, "native UI atlas: %u active pages, %u B active, %u B uploaded, %u B CDRAM",
+                      unsigned(resident.size()), unsigned(bytes), unsigned(uploaded),
+                      unsigned(ui_atlas_mem_.size));
+        log_(line);
+    }
+}
+
+void Renderer::draw_native_ui() {
+    if (ui_draws_.empty() || !ui_vertices_[ui_frame_]) return;
+    sceGxmSetVertexProgram(context_, vertex_program_);
+    set_ui_wvp();
+    bind_material_fragment(0, true, 1);
+    sceGxmSetCullMode(context_, SCE_GXM_CULL_NONE);
+    sceGxmSetTwoSidedEnable(context_, SCE_GXM_TWO_SIDED_DISABLED);
+    sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_ALWAYS);
+    sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_DISABLED);
+
+    auto* vertices = static_cast<UiVertex*>(ui_vertices_[ui_frame_]);
+    const size_t count = std::min(ui_draws_.size(), size_t(kMaxUiQuads));
+    if (ui_draws_.size() > count && !ui_overflow_logged_) {
+        ui_overflow_logged_ = true;
+        if (log_) log_("native UI: display list exceeds the GXM vertex stream");
+    }
+    for (size_t start = 0; start < count;) {
+        const UiDraw& batch = ui_draws_[start];
+        const UiQuad& first = *batch.quad;
+        size_t end = start;
+        for (; end < count; ++end) {
+            const UiDraw& draw = ui_draws_[end];
+            const UiQuad& q = *draw.quad;
+            if (q.page != first.page || q.tint != first.tint || draw.alpha != batch.alpha) break;
+            const float x = q.x + draw.x_offset, y = q.y + draw.y_offset;
+            const auto u0 = half_bits(q.u0), u1 = half_bits(q.u1);
+            const auto v0 = half_bits(q.v0), v1 = half_bits(q.v1);
+            UiVertex* quad = vertices + end * 4;
+            quad[0] = {x, y, 0, u0, v0, 0, 0, 0, 0, 0, 0};
+            quad[1] = {x + q.ux, y + q.uy, 0, u1, v0, 0, 0, 0, 0, 0, 0};
+            quad[2] = {x + q.ux + q.vx, y + q.uy + q.vy, 0, u1, v1, 0, 0, 0, 0, 0, 0};
+            quad[3] = {x + q.vx, y + q.vy, 0, u0, v1, 0, 0, 0, 0, 0, 0};
+        }
+        const float tint[] = {first.tint[0] / 255.f, first.tint[1] / 255.f,
+                              first.tint[2] / 255.f, first.tint[3] * batch.alpha / 255.f};
+        set_fragment_tint(tint, false);
+        sceGxmSetFragmentTexture(context_, texture_unit_, &ui_pages_[first.page].texture);
+        sceGxmSetVertexStream(context_, 0, vertices + start * 4);
+        sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
+                   ui_indices_, unsigned(end - start) * 6);
+        ++draw_calls_;
+        start = end;
+    }
+    ui_frame_ ^= 1;
+}
+
 void Renderer::draw_upscale_quad() {
     if (!upscale_vertices_) return;
     sceGxmSetVertexProgram(context_, vertex_program_);
@@ -2121,7 +2328,8 @@ void Renderer::draw_upscale_quad() {
 }
 
 void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
-                          const particles::VisualFrame* particle_frame, bool particle_probe) {
+                          const particles::VisualFrame* particle_frame, bool particle_probe,
+                          const std::vector<UiView>* ui, const std::string* language) {
     if (!context_ || !render_target_) return;
     if (fragment_post_ && post_impl_ == "lut") {
         if (post_lut_.rebuild(display_gamma_)) {
@@ -2150,6 +2358,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     ++audit_frame_;
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
+    prepare_ui(ui, language);
 
     if (particle_frame) prepare_particle_textures(*particle_frame);
     if (particle_probe && particle_frame) {
@@ -2523,6 +2732,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         draw_upscale_quad();
     }
 
+    draw_native_ui();
+
     // Debug overlay: no depth, no culling, point-sampled font atlas.
     if (overlay_text && overlay_text[0]) {
         sceGxmSetVertexProgram(context_, vertex_program_);
@@ -2647,6 +2858,9 @@ void Renderer::shutdown() {
             display_sync_[i] = nullptr;
         }
     }
+    free_block(&ui_atlas_mem_);
+    ui_staging_.reset();
+    ui_pages_.clear();
     free_block(&ui_mem_);
     free_block(&character_tex_mem_);
     free_block(&character_mem_);

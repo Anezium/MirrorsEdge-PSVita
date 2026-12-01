@@ -625,13 +625,25 @@ int main(int argc, char** argv) {
     }
 
     std::unique_ptr<std::FILE, decltype(&std::fclose)> state_file(nullptr, &std::fclose);
+    const bool ui_state_audit = std::getenv("AMR_UI_STATE_AUDIT") != nullptr;
     if (!state_hash_file.empty()) {
         state_file.reset(std::fopen(state_hash_file.c_str(), "w"));
         if (!state_file) { std::perror("state hash"); return 2; }
         const auto previous = opt.frames.end;
         opt.frames.end = [&, previous](const ScenarioFrame& f, double ms) {
-            if (f.world) std::fprintf(state_file.get(), "%d %016llx\n", f.frame + 1,
-                static_cast<unsigned long long>(WorldStateHash{}.world(*f.world)));
+            if (f.world) {
+                uint64_t before_ui = 0;
+                const uint64_t state = WorldStateHash{}.world(*f.world, ui_state_audit ? &before_ui : nullptr);
+                std::fprintf(state_file.get(), "%d %016llx\n", f.frame + 1,
+                             static_cast<unsigned long long>(state));
+                if (ui_state_audit) {
+                    const auto& ui = f.world->ui().runtime();
+                    std::printf("ui-state %d %016llx %llu %016llx\n", f.frame + 1,
+                                static_cast<unsigned long long>(before_ui),
+                                static_cast<unsigned long long>(ui.event_count()),
+                                static_cast<unsigned long long>(ui.event_digest()));
+                }
+            }
             return !previous || previous(f, ms);
         };
     }

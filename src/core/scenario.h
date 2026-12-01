@@ -27,7 +27,7 @@ class Package;
 class LocalPlayer;
 struct GameStartup;
 
-// One axis deflection over an inclusive frame range ("forward:30-150").
+// One axis or UI button hold over an inclusive frame range ("forward:30-150").
 struct InputRange {
     std::string axis;  // aBaseY, aStrafe, aTurn, aLookUp, aUp, aMouseX, aMouseY
     int first = 0;
@@ -39,7 +39,8 @@ struct InputRange {
 // grammar). The axis names follow the cooked Engine.PlayerInput bindings:
 // forward/back are aBaseY (MoveForward/Backward), strafe aStrafe, turnkey
 // aBaseX (TurnLeft/Right), lookup aLookUp, up aUp, mousex/y aMouseX/Y; turn is
-// the gamepad look axis aTurn. On failure sets *why and returns false.
+// the gamepad look axis aTurn. ui_accept, ui_back and ui_start hold GFx-mapped buttons.
+// On failure sets *why and returns false.
 bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why);
 
 // The short run file the Vita app reads from ux0:data/amr/run.cfg:
@@ -109,16 +110,19 @@ struct ScenarioFrame {
     // The linker the scenario built (host tools that census the cooked object
     // graph read it; the runtime never does). Null only in synthetic tests.
     Linker* linker = nullptr;
+    bool gameplay_tick = false;  // determined after the UI-input hook
 };
 
-// Per-frame callbacks around World::tick. `begin` runs after the scripted input
-// schedule is written and may replace *dt (the value starts at
-// ScenarioOptions::dt); it returns false to stop the run before the tick.
+// Per-frame callbacks around World::tick. `ui_input` sets held UI buttons
+// before the pause decision. `begin` runs after scheduled and route input
+// and may replace *dt (which starts at ScenarioOptions::dt). Either can
+// return false to stop before the gameplay phase.
 // `end` runs after the tick and its measured wall time; it returns false to
 // stop after that frame. Both are optional.
 struct ScenarioFrameHooks {
     std::function<bool(const ScenarioFrame&, float* dt)> begin;
     std::function<bool(const ScenarioFrame&, double tick_ms)> end;
+    std::function<bool(const ScenarioFrame&)> ui_input;
 };
 
 struct HeapSample {
@@ -308,6 +312,7 @@ struct ScenarioStats {
     size_t runtime_notes = 0;
     size_t vm_log_lines = 0;
 
+    bool title_new_game = false;
     bool have_pawn = false;
     Vec3 pawn_location{0.f, 0.f, 0.f};
     Vec3 pawn_velocity{0.f, 0.f, 0.f};

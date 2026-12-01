@@ -172,7 +172,7 @@ public:
 
     // Starts a plan at `source` (null = 2D). `cue` is the trace label.
     uint32_t play(const AudioPlan& plan, const std::string& cue, const std::string& sound_class,
-                  const Vec3* source, float volume = 1.0f, float pitch = 1.0f);
+                  const Vec3* source, float volume = 1.0f, float pitch = 1.0f, bool ui = false);
     bool playing(uint32_t instance) const;
     void stop(uint32_t instance);
     void fade(uint32_t instance, float duration, float target_volume);
@@ -184,7 +184,7 @@ public:
     void clear_listener();
 
     // Renders the next dt worth of frames into `block()` (stereo interleaved).
-    void tick(float dt);
+    void tick(float dt, bool paused = false);
     const std::vector<int16_t>& block() const { return block_; }
     size_t block_frames() const { return block_frames_; }
 
@@ -247,6 +247,7 @@ private:
         uint64_t frames_played = 0;
     };
     struct Instance {
+        bool ui = false;
         std::string cue;
         std::string sound_class;
         std::vector<Voice> voices;
@@ -256,8 +257,8 @@ private:
     };
 
     struct Output;
-    uint32_t frames_for_dt(float dt);
-    void tick_frames(uint32_t frames);
+    uint32_t frames_for_dt(float dt, bool paused);
+    void tick_frames(uint32_t frames, bool paused);
     size_t skip_delay(Voice& v, size_t frames) const;
     void advance_voice(Voice& v, size_t frames);
     void voice_event(Voice& v, Event::Kind kind);
@@ -275,7 +276,7 @@ private:
     int rate_ = 48000;
     int max_voices_ = 32;
     float master_ = 1.0f;
-    double sample_accum_ = 0.0;
+    double sample_accum_ = 0.0, pause_sample_accum_ = 0.0;
     uint64_t frame_counter_ = 0;
     AudioRandom rng_;
     std::map<std::string, const Asset*> assets_;
@@ -368,8 +369,10 @@ public:
     // Native surface.
     Object* actor_play_sound(Object* actor, Object* cue, const Vec3* location, bool use_location,
                              bool* started);
+    void play_ui_sound(Object* cue);
     Object* create_component(Object* actor, Object* cue, bool play, bool use_location,
                              const Vec3* location);
+    Object* pooled_component(Object* actor, Object* cue, const Vec3* location);
     void component_play(Object* component);
     void component_stop(Object* component);
     bool component_is_playing(Object* component);
@@ -386,7 +389,7 @@ public:
     void kismet_music(Object* op);
     void kismet_sound_mode(Object* op);
 
-    void tick(float dt);
+    void tick(float dt, bool paused = false);
     void remove_level(const std::unordered_set<Object*>& removed);
     void set_listener(const Vec3& position, float yaw, float pitch);
     void set_output_sink(AudioMixer::OutputSink sink);
@@ -432,6 +435,7 @@ private:
         Object* cue = nullptr;
         Object* owner = nullptr;
         Vec3 location{0, 0, 0};
+        bool pooled = false;
         bool use_location = false;
         uint32_t instance = 0;
         bool ambient_checked = false;
@@ -445,7 +449,7 @@ private:
     bool load_encoded(const AudioAsset& asset);
     uint32_t start_cue(Object* cue, Object* owner, Object* component, Object* op,
                        const Vec3* location, float volume, float pitch, bool spatial, bool ambient,
-                       const char* label, Object* origin = nullptr);
+                       const char* label, Object* origin = nullptr, bool ui = false);
     void scan_ambients();
     void make_listener();
     std::string cue_label(Object* cue) const;
@@ -470,6 +474,8 @@ private:
     std::map<Object*, CueEntry> cues_;
     std::map<Object*, ComponentState> components_;
     std::map<uint32_t, Binding> bindings_;
+    std::vector<uint32_t> deferred_finishes_;
+    bool paused_ = false;
     std::map<std::string, AudioAsset> assets_;
     std::set<std::string> loaded_assets_;
     std::vector<std::string> trace_lines_;
@@ -502,7 +508,7 @@ void audio_clear_native_state();
 void audio_forget_native_objects(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();
-void audio_tick(float dt);
+void audio_tick(float dt, bool paused);
 void audio_shutdown_output();
 void audio_set_options(const AudioRuntimeOptions& options);
 const AudioRuntimeOptions& audio_options();

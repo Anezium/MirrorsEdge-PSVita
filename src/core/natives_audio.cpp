@@ -93,6 +93,20 @@ void n_CreateAudioComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_object(r, comp);
 }
 
+void n_GetPooledAudioComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* cue = vm.get_object(f);
+    Object* owner = vm.get_object(f);
+    (void)vm.get_bool(f); // stop with owner
+    const bool use_location = vm.get_bool(f);
+    Vec3 location{0, 0, 0};
+    vm.get_struct(f, &location, sizeof location);
+    vm.finish(f);
+    AudioRuntime* audio = audio_instance();
+    if (r) put_object(r, audio ? audio->pooled_component(owner ? owner : self, cue,
+                                                          use_location ? &location : nullptr)
+                               : nullptr);
+}
+
 void n_ComponentPlay(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     if (AudioRuntime* a = audio_instance()) a->component_play(self);
@@ -254,6 +268,7 @@ void register_audio_natives(Vm& vm, World& world) {
     static const Entry table[] = {
         {"Engine.Actor.PlaySound", n_PlaySound},
         {"Engine.Actor.CreateAudioComponent", n_CreateAudioComponent},
+        {"Engine.PlayerController.GetPooledAudioComponent", n_GetPooledAudioComponent},
         {"Engine.AudioComponent.Play", n_ComponentPlay},
         {"Engine.AudioComponent.Stop", n_ComponentStop},
         {"Engine.AudioComponent.IsPlaying", n_ComponentIsPlaying},

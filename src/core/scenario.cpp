@@ -667,6 +667,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     Vm vm(lk);
     vm.register_core_natives();
     World world(lk, vm);
+    if (have_config) world.ui().configure(config);
     world.original_begin_route = opt.begin_route == "original";
     world.capture_level_actor_arrays(lk.objects());
     if (opt.release_packages) {
@@ -1219,50 +1220,81 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     std::vector<perf::RootTick> roots;
     if (opt.root_profile) roots.reserve(opt.ticks);
     perf::reset_exclusive();
+    ScenarioFrame frame{&world, &local_player, &game, 0, &lk};
+    double ti = 0;
+    float frame_dt = opt.dt;
+    bool stop_frame = false, request_failed = false;
+    const std::function<bool(bool, float&)> prepare_tick = [&](bool gameplay, float& dt) {
+        const int i = frame.frame;
+        frame.gameplay_tick = gameplay;
+        if (gameplay && !opt.route.empty() && route.active() && game.pawn && game.player_controller)
+            route.tick(world, vm, game.pawn, game.player_controller, local_player, i, host, opt.route);
+        if (opt.frames.begin && !opt.frames.begin(frame, &dt)) {
+            stop_frame = true;
+            return false;
+        }
+        if (!(dt > 0.f)) dt = opt.dt;
+        if (gameplay) probe_blade_combo(i);
+        frame_dt = dt;
+        ti = host.now_ms();
+        perf::exclusive_on = exclusive_requested;
+        if (!gameplay) return true;
+        if (request_frame >= 0 && i >= request_frame) {
+            if (!streaming || !streaming->request(request_level,true))
+                request_failed = true;
+            if (request_failed) return false;
+            request_frame = -1;
+            host.log(format("scripted stream request frame %d level %s",i,request_level.c_str()));
+        }
+        if (!opt.stream_probe.empty() && streaming) {
+            const std::string level="Chapter1_W1_VoT_06b";
+            streaming->set_view_location(Vec3{1.e8f,1.e8f,1.e8f});
+            if ((opt.stream_probe=="overlap" && i<70) ||
+                (opt.stream_probe=="warm" && (i<10 || (i>=70 && i<130))))
+                streaming->release_request(level);
+            if (opt.stream_probe=="warm") {
+                if (i==10 || i==130) { streaming->request(level,true); host.log(format("warm request f%d",i)); }
+                if (i==70) { streaming->release_request(level); host.log("warm release f70"); }
+            } else {
+                if (i==10) {
+                    if (auto* forest=level_collision_world(); forest && forest->async_loader)
+                        forest->async_loader->prefetch(level, true);
+                    host.log("overlap prefetch f10");
+                }
+                if (i==70) { streaming->request(level,true); host.log("overlap demand f70"); }
+            }
+        }
+        return true;
+    };
     for (int i = 0; i < opt.ticks; ++i) {
         // The input device state at the start of the frame: every axis zeroed,
         // then the schedule's current values written on PlayerInput.
         local_player.begin_frame();
-        for (const InputRange& r : opt.inputs)
-            if (i >= r.first && i <= r.last) local_player.set_axis(r.axis.c_str(), r.value);
-        if (!opt.route.empty() && route.active() && game.pawn && game.player_controller)
-            route.tick(world, vm, game.pawn, game.player_controller, local_player, i, host, opt.route);
-        // The interactive frame hook replaces the fixed delta (the Vita game
-        // loop passes the measured frame time) and can stop before the tick.
-        float dt = opt.dt;
-        const ScenarioFrame frame{&world, &local_player, &game, i, &lk};
-        if (opt.frames.begin && !opt.frames.begin(frame, &dt)) break;
-        if (!(dt > 0.f)) dt = opt.dt;
-        probe_blade_combo(i);
-        const double ti = host.now_ms();
-        perf::exclusive_on = exclusive_requested;
+        uint32_t ui_buttons = 0;
+        for (const InputRange& r : opt.inputs) {
+            if (i < r.first || i > r.last) continue;
+            if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
+                const auto button = r.axis == "ui_accept" ? UiButton::Accept :
+                    r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
+                if (r.value > 0) ui_buttons |= ui_button(button);
+            } else {
+                local_player.set_axis(r.axis.c_str(), r.value);
+            }
+        }
+        world.ui().set_buttons(ui_buttons);
+        frame.frame = i;
+        frame.gameplay_tick = false;
+        if (opt.frames.ui_input && !opt.frames.ui_input(frame)) break;
         if (opt.root_profile) roots.emplace_back();
+        bool gameplay_tick = false;
         {
             perf::RootTickScope root_sample(opt.root_profile ? &roots.back() : nullptr);
-            if (i==request_frame) {
-                if (!streaming || !streaming->request(request_level,true))
-                    return stop(host,st,1,"scripted stream request failed: "+request_level);
-                host.log(format("scripted stream request frame %d level %s",i,request_level.c_str()));
+            gameplay_tick = world.tick(opt.dt, prepare_tick);
+            if (stop_frame) {
+                if (opt.root_profile) roots.pop_back();
+                break;
             }
-            if (!opt.stream_probe.empty() && streaming) {
-                const std::string level="Chapter1_W1_VoT_06b";
-                streaming->set_view_location(Vec3{1.e8f,1.e8f,1.e8f});
-                if ((opt.stream_probe=="overlap" && i<70) ||
-                    (opt.stream_probe=="warm" && (i<10 || (i>=70 && i<130))))
-                    streaming->release_request(level);
-                if (opt.stream_probe=="warm") {
-                    if (i==10 || i==130) { streaming->request(level,true); host.log(format("warm request f%d",i)); }
-                    if (i==70) { streaming->release_request(level); host.log("warm release f70"); }
-                } else {
-                    if (i==10) {
-                        if (auto* forest=level_collision_world(); forest && forest->async_loader)
-                            forest->async_loader->prefetch(level, true);
-                        host.log("overlap prefetch f10");
-                    }
-                    if (i==70) { streaming->request(level,true); host.log("overlap demand f70"); }
-                }
-            }
-            world.tick(dt);
+            if (request_failed) return stop(host, st, 1, "scripted stream request failed: " + request_level);
             if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
 #ifdef AMR_HOST_NAVIGATION
             if (auto* service = world.sphinx_service(); service && !service->failure().empty()) {
@@ -1277,7 +1309,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             {
                 perf::RootZone<perf::RootAudio> root_audio;
                 perf::ExclusiveZone audio(perf::kAudioMix);
-                audio_tick(dt);
+                audio_tick(frame_dt, !gameplay_tick);
             }
         }
         perf::exclusive_on = false;
@@ -1299,7 +1331,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             }
             if (bit_dump) host.log(row);
         }
+        if (bit_dump) {
+            const auto& ui = world.ui().runtime();
+            host.log(format("ui-bits f%d %llu %016llx", i + 1,
+                            static_cast<unsigned long long>(ui.event_count()),
+                            static_cast<unsigned long long>(ui.event_digest())));
+        }
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
+        if (world.ui().title_new_game()) {
+            st->title_new_game = true;
+            break;
+        }
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
         if (opt.every > 0 && (i + 1) % opt.every == 0)
@@ -1567,6 +1609,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "up") range.axis = "aUp";
         else if (name == "mousex") range.axis = "aMouseX";
         else if (name == "mousey") range.axis = "aMouseY";
+        else if (name == "ui_accept" || name == "ui_back" || name == "ui_start") range.axis = name;
         else {
             *why = "unknown input axis '" + name + "'";
             return false;
@@ -1735,7 +1778,20 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
     ScenarioStats* st = stats ? stats : &local;
     *st = ScenarioStats{};
     try {
-        return run(host, options, st);
+        const int result = run(host, options, st);
+        if (result || !st->title_new_game) return result;
+        ScenarioOptions chapter = options;
+        chapter.ticks -= st->ticks_done;
+        chapter.levels.clear();
+        chapter.packages.clear();
+        chapter.start = "playerstart";
+        chapter.inputs.erase(std::remove_if(chapter.inputs.begin(), chapter.inputs.end(),
+                                            [](const InputRange& input) {
+            return input.axis == "ui_accept" || input.axis == "ui_back" || input.axis == "ui_start";
+        }), chapter.inputs.end());
+        host.log("Title New Game: starting Chapter1_L1_P at PlayerStart");
+        *st = ScenarioStats{};
+        return run(host, chapter, st);
     } catch (const VmError& e) {
         return stop(host, st, 1, "script error " + e.message);
     } catch (const std::bad_alloc&) {

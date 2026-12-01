@@ -248,6 +248,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         log_line(log,"game: particle renderer init failed: %s",renderer.error());
         return 1;
     }
+    render_owner.call([&] { return renderer.load_ui("ux0:data/amr/ui/chapter1.aui"); });
 
     // Upload owns its copies of draw data and vertices. Release the input
     // image before the world competes with it for the same newlib heap.
@@ -623,6 +624,44 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     std::vector<double> wall_ms;
     wall_ms.reserve(4096);
     unsigned long long wall_last_begin_us = 0, wall_last_sleep_us = 0;
+    SceCtrlData pad{};
+    opt.frames.ui_input = [&](const ScenarioFrame& frame) {
+        if (options.autopilot) return true;
+        pad = {};
+        const int n = sceCtrlPeekBufferPositive(0, &pad, 1);
+        if (n <= 0) {
+            ++pad_errors;
+            std::memset(&pad, 0, sizeof pad);
+            pad.lx = pad.ly = pad.rx = pad.ry = 128;
+        }
+        if ((pad.buttons & SCE_CTRL_START) && !options.autoexit &&
+            !frame.world->ui().runtime().captures() && !frame.world->ui().has_journal()) {
+            log_line(log, "game: START pressed at frame %d, stopping", frame.frame);
+            frames_stopped = frame.frame;
+            return false;
+        }
+        uint32_t ui_held = 0;
+        const std::pair<UiButton, uint32_t> buttons[] = {
+            {UiButton::Accept, SCE_CTRL_CROSS}, {UiButton::Back, SCE_CTRL_CIRCLE},
+            {UiButton::Start, SCE_CTRL_START}, {UiButton::Select, SCE_CTRL_SELECT},
+            {UiButton::Left, SCE_CTRL_LEFT}, {UiButton::Right, SCE_CTRL_RIGHT},
+            {UiButton::Up, SCE_CTRL_UP}, {UiButton::Down, SCE_CTRL_DOWN},
+            {UiButton::LeftShoulder, SCE_CTRL_LTRIGGER}, {UiButton::RightShoulder, SCE_CTRL_RTRIGGER},
+            {UiButton::Top, SCE_CTRL_TRIANGLE}, {UiButton::LeftFace, SCE_CTRL_SQUARE}
+        };
+        for (const auto& binding : buttons)
+            if (pad.buttons & binding.second) ui_held |= ui_button(binding.first);
+        const auto stick = [&](uint8_t value, UiButton low, UiButton high) {
+            if (value < 90) ui_held |= ui_button(low);
+            if (value > 166) ui_held |= ui_button(high);
+        };
+        stick(pad.lx, UiButton::MoveLeft, UiButton::MoveRight);
+        stick(pad.ly, UiButton::MoveUp, UiButton::MoveDown);
+        stick(pad.rx, UiButton::CameraLeft, UiButton::CameraRight);
+        stick(pad.ry, UiButton::CameraUp, UiButton::CameraDown);
+        frame.world->ui().set_buttons(ui_held);
+        return true;
+    };
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
         {
             const unsigned long long t = now_us();
@@ -680,25 +719,14 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             if (real < kMinFrameDt) real = kMinFrameDt;
             if (real > kMaxFrameDt) real = kMaxFrameDt;
             *dt = real;
-            SceCtrlData pad{};
-            const int n = sceCtrlPeekBufferPositive(0, &pad, 1);
-            if (n <= 0) {
-                ++pad_errors;
-                std::memset(&pad, 0, sizeof pad);
-                pad.lx = pad.ly = pad.rx = pad.ry = 128;
-            }
-            if ((pad.buttons & SCE_CTRL_START) && !options.autoexit) {
-                log_line(log, "game: START pressed at frame %d, stopping", frame.frame);
-                frames_stopped = frame.frame;
-                return false;
-            }
             if (frame.player) {
                 live_sample = PadSample{*dt, pad.lx, pad.ly, pad.rx, pad.ry,
                     (pad.buttons & SCE_CTRL_SQUARE) != 0};
-                const auto action = frame.player->apply_pad(live_sample);
                 if (pad_record) std::fprintf(pad_record.get(), "%.9g %d %d %d %d %d\n",
                     double(*dt), live_sample.lx,live_sample.ly,live_sample.rx,live_sample.ry,
                     int(live_sample.context_down));
+                const auto action = frame.gameplay_tick ? frame.player->apply_pad(live_sample)
+                                                        : ContextActionResult{};
                 if (action.changed)
                     log_line(log, "game: context %s accepted %d dispatched %d script_ok %d started %d",
                              action.pressed ? "press" : "release", action.accepted,
@@ -749,6 +777,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         std::vector<SceneBindingState> bindings;
         std::vector<BoneXform> body_pose, fallback_pose;
         std::vector<NpcSkinJob> jobs;
+        std::vector<UiView> ui;
+        std::string language;
         std::vector<size_t> rows;
         std::vector<uint8_t> visible;
         Mat4 body_world;
@@ -970,6 +1000,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                     if (!tree || !tree->component_bones(&snap.body_pose)) snap.body_pose.clear();
                 }
             }
+            snap.ui = world.ui().runtime().views();
+            snap.language = world.ui().language();
             snap.pose = alice.active;
             pipeline_snapshot_ms.push_back(double(now_us()-frame_start)/1000.);
             // No World/Object/VM/Streaming/AnimTree reads below this handoff.
@@ -1065,7 +1097,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                         s.camera.x,s.camera.y,s.camera.z,double(s.speed),s.pose,renderer.stats().draws);
                     renderer.apply_scene_snapshot(s.bindings);
                     renderer.draw_frame(s.camera,overlay,particle_draw?&particle_frame:nullptr,
-                                        options.scenario.particle_vis_probe);
+                                        options.scenario.particle_vis_probe,&s.ui,&s.language);
                 }
                 const double submit = double(now_us()-submit_start)/1000.;
                 skin_ms.push_back(skin); wait_ms.push_back(wait); submit_ms.push_back(submit);
@@ -1320,8 +1352,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             const unsigned long long submit_start = now_us();
             const Streaming* stream = streaming_instance();
             renderer.synchronize_scene(world, stream ? &stream->state() : nullptr);
+            const auto ui = world.ui().runtime().views();
             renderer.draw_frame(camera,overlay,particle_draw?&particle_frame:nullptr,
-                                options.scenario.particle_vis_probe);
+                                options.scenario.particle_vis_probe,&ui,&world.ui().language());
             submit_value = double(now_us() - submit_start) / 1000.0;
         }
         wait_ms.push_back(wait_value);

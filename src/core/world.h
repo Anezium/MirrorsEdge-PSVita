@@ -4,6 +4,7 @@
 // collision, physics, components, networking roles).
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -13,6 +14,7 @@
 
 #include "actor_collision.h"
 #include "vm.h"
+#include "ui_bridge.h"
 
 namespace amr {
 
@@ -63,7 +65,10 @@ public:
     // One frame: WorldInfo time, then for every live actor in list order
     // TickAuthoritative: Tick event, state code, timers, LifeSpan. Actors
     // with bTickIsDisabled are skipped whole, as UE3's tickable list does.
-    void tick(float dt);
+    // Returns whether the gameplay phase ran. UI input and its clock run even
+    // on a paused frame. The callback receives gameplay eligibility and may
+    // change the delta or cancel the frame before the simulation starts.
+    bool tick(float dt, const std::function<bool(bool, float&)>& prepare = {});
 
     // UWorld::SpawnActor (no collision checks yet). Returns nullptr and sets
     // *why on refusal.
@@ -101,6 +106,8 @@ public:
     // through here rather than through a process-wide pointer, so two live
     // worlds never share one instance. Null in a world that never registered
     // the natives (the host tools that only measure script).
+    UiBridge& ui() { return ui_; }
+    const UiBridge& ui() const { return ui_; }
     Kismet* kismet() const { return kismet_.get(); }
 
     // The local player whose PlayerTick runs after the actor ticks. It is owned
@@ -182,7 +189,8 @@ public:
     // released. Missing events are not an error.
     bool event_parms(Object* o, const char* name,
                      const std::function<void(Function*, uint8_t*)>& fill,
-                     const std::function<void(Function*, const uint8_t*)>& read = {});
+                     const std::function<void(Function*, const uint8_t*)>& read = {},
+                     bool native_buffer = false);
 
 private:
     std::vector<Object*> cooked_actors(Object* level, const std::vector<Object*>& fallback);
@@ -204,6 +212,7 @@ private:
     void forget_unloaded_objects(const std::unordered_set<Object*>& removed);
     void prune_level_objects(const std::unordered_set<Object*>& removed);
     uint32_t unload_listener_ = 0;
+    UiBridge ui_;
     Linker& lk_;
     Vm& vm_;
     Class* actor_class_ = nullptr;

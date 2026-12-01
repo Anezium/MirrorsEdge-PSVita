@@ -45,7 +45,7 @@ struct WorldStateHash {
         default: hash.update(bytes, size_t(prop_element_stride(p))); break;
         }
     }
-    uint64_t world(World& w) {
+    uint64_t world(World& w, uint64_t* before_ui = nullptr) {
         scalar(w.frame()); scalar(w.time());
         for (Object* a : w.actors()) object(a); // actor order is observable
         // Attribution witness (AMR_STATE_HASH_SKIP_PARTICLES=1): leave out
@@ -73,6 +73,12 @@ struct WorldStateHash {
         // Lifecycle state outside object properties (instances, clocks,
         // logical particles, pool order). Absent with particle_life 0.
         if (const ParticleLife* life = w.particle_life(); life && !skip_particles) life->hash(hash);
+        if (before_ui) *before_ui = hash.digest();
+        const auto& ui = w.ui().runtime();
+        if (ui.event_count()) {
+            scalar(ui.event_count());
+            scalar(ui.event_digest());
+        }
         return hash.digest();
     }
 };

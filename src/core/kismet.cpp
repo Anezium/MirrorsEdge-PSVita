@@ -19,6 +19,7 @@
 
 #include "matinee.h"
 #include "perf.h"
+#include "player.h"
 #include "props.h"
 #include "streaming.h"
 #include "world.h"
@@ -428,6 +429,8 @@ Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(worl
 Kismet::~Kismet() = default;
 
 void Kismet::bind() {
+    gfx_open_class_ = lk_.find_class("GFxUI.GFxAction_OpenMovie");
+    gfx_event_class_ = lk_.find_class("GFxUI.GFxEvent_FsCommand");
     kismet_fields_reset();
     seq_class_ = lk_.find_class("Engine.Sequence");
     seq_op_class_ = lk_.find_class("Engine.SequenceOp");
@@ -612,6 +615,8 @@ std::vector<Object*> Kismet::find_seq_objects_by_class(Object* seq, Class* cls,
 void Kismet::register_event(Object* ev) {
     if (!ev || !ev->is_a(seq_event_class_)) return;
     events_.push_back(ev);
+    if (is_a(ev, gfx_event_class_))
+        if (Object* movie = world_.get_object(ev, "Movie")) ui_events_[movie].push_back(ev);
     world_.event(ev, "RegisterEvent");
     kset_bool(ev, KbRegistered, true);
     Object* originator = kobject(ev, KOriginator);
@@ -1053,7 +1058,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
         a.activated_frame = frame_;
         if (seq) active_ops_[seq].push_back(a);
     } else {
-        if (kbool(op, KbAutoActivateOutputLinks)) {
+        if (!is_a(op, gfx_open_class_) && kbool(op, KbAutoActivateOutputLinks) &&
+            (!op->cls || op->cls->path() != "AliceGame.SeqCond_IsPlayTest")) {
             Property* p = kprop(op, KOutputLinks);
             if (p && p->pk == PropKind::Array) {
                 auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
@@ -1069,6 +1075,63 @@ bool Kismet::activate_input(Object* op, int input_index) {
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
     const std::string cls = op->cls->path();
+    if (cls == "AliceGame.SeqCond_IsPlayTest") {
+        activate_named_output_link(op, "False");
+        return;
+    }
+    if (is_a(op, gfx_open_class_)) {
+        Object* movie = world_.get_object(op, "Movie");
+        bool started = false;
+        const auto asset = ui_movie_asset(world_, movie);
+        if (world_.local_player() && asset != UiAsset::Unknown) {
+            const auto owners = var_objects(op, "Player Owner");
+            const auto receivers = var_objects(op, "External Interface");
+            if (!owners.empty() && owners.front())
+                world_.set_object(movie, "PlayerOwner", owners.front());
+            if (!receivers.empty() && receivers.front())
+                world_.set_object(movie, "ExternalInterface", receivers.front());
+            const bool paused = world_.get_bool(op, "bStartPaused");
+            world_.event_parms(movie, "Start", [&](Function* fn, uint8_t* data) {
+                for (Property* p : fn->own_props)
+                    if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) &&
+                        p->pk == PropKind::Bool) bool_set(p, data + p->offset, paused);
+            }, [&](Function* fn, const uint8_t* data) {
+                Property* p = fn->return_prop;
+                started = p && p->pk == PropKind::Bool && bool_get(p, data + p->offset);
+            }, true);
+            if (started && world_.get_bool(op, "bTakeFocus"))
+                world_.ui().focus(movie, true, world_.get_bool(op, "bCaptureInput"));
+            if (started && asset == UiAsset::Title) {
+                // The Chapter 1 startup goes directly to the player menu.
+                world_.ui().pause(movie, false);
+                world_.ui().invoke(movie, "showRoot");
+            }
+        }
+        fire_output(op, started ? 0 : 1);
+        return;
+    }
+    if (cls == "GFxUI.GFxAction_CloseMovie") {
+        Object* movie = world_.get_object(op, "Movie");
+        const bool unload = world_.get_bool(op, "bUnload");
+        world_.event_parms(movie, "Close", [&](Function* fn, uint8_t* data) {
+            for (Property* p : fn->own_props)
+                if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Bool)
+                    bool_set(p, data + p->offset, unload);
+        }, {}, true);
+        return;
+    }
+    if (cls == "GFxUI.GFxAction_SetFocus") {
+        world_.ui().focus(world_.get_object(op, "Movie"), true, world_.get_bool(op, "bCaptureInput"));
+        return;
+    }
+    if (cls == "GFxUI.GFxAction_Invoke") {
+        auto* method = world_.prop_of(op, "MethodName");
+        auto* arguments = world_.prop_of(op, "Arguments");
+        const uint8_t* data = arguments ? op->props + arguments->offset : nullptr;
+        world_.ui().invoke(world_.get_object(op, "Movie"), str_at(method, op->props),
+                           ui_argument(arguments, data), ui_argument(arguments, data, 1));
+        return;
+    }
     auto targets = [&]() { return var_objects(op, "Targets"); };
     // The op's Targets after PopulateLinkedVariableValues (the "Target"/"Targets"
     // variable links all carry PropertyName=Targets), then the var links.
@@ -2139,6 +2202,27 @@ std::vector<std::string> Kismet::spawned_report(int frame) {
 // ---------------------------------------------------------------------------
 // Events
 // ---------------------------------------------------------------------------
+bool Kismet::ui_command(Object* movie, const std::string& command, const std::string& argument) {
+    auto entry = ui_events_.find(movie);
+    if (entry == ui_events_.end()) return false;
+    bool matched = false;
+    for (Object* event : entry->second) {
+        if (world_.get_object(event, "Movie") != movie ||
+            str_at(world_.prop_of(event, "FSCommand"), event->props) != command) continue;
+        matched = true;
+        Object* originator = world_.local_player() ? world_.local_player()->controller() : nullptr;
+        Object* instigator = world_.get_object(originator, "Pawn");
+        if (!activate_event(event, originator, instigator, nullptr, true)) continue;
+        for (Object* var : variables_matching(event, nullptr, "Argument")) {
+            Property* p = kprop(var, KStrValue);
+            if (p && p->pk == PropKind::Str && var->props)
+                str_set(*reinterpret_cast<ScriptArray*>(var->props + p->offset), argument);
+        }
+        activate_event(event, originator, instigator);
+    }
+    return matched;
+}
+
 bool Kismet::activate_event(Object* ev, Object* originator, Object* instigator,
                             const std::vector<int>* output_indices, bool test) {
     if (!ev || !ev->props) return false;
@@ -3356,6 +3440,11 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
     for (auto it = initialized_seq_.begin(); it != initialized_seq_.end(); )
         if (removed.count(it->first)) it = initialized_seq_.erase(it); else ++it;
     for (auto& kv : remote_events_) prune(kv.second);
+    for (auto it = ui_events_.begin(); it != ui_events_.end();) {
+        prune(it->second);
+        if (removed.count(it->first) || it->second.empty()) it = ui_events_.erase(it);
+        else ++it;
+    }
     delayed_inputs_.erase(std::remove_if(delayed_inputs_.begin(), delayed_inputs_.end(),
         [&](const DelayedInput& pending) {
             return removed.count(pending.source) || removed.count(pending.target);
