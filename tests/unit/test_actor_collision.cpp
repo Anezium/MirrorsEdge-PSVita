@@ -240,10 +240,13 @@ struct Synth {
     Pkg eng, level;
     int32_t vec = 0, rot = 0;
     int32_t actor = 0, pawn = 0, trigger = 0, volume = 0, trigger_volume = 0, physics_volume = 0,
-            cylinder = 0;
+            cylinder = 0, brush = 0, interp_actor = 0, kactor = 0, kasset = 0,
+            pawns_only_trigger = 0, streaming_volume = 0;
     int32_t touch_inner = 0;
     int32_t level_pawn = 0, level_trigger = 0, level_volume = 0, level_physics = 0,
-            level_blocker = 0, level_info = 0;
+            level_blocker = 0, level_info = 0, level_brush_trigger = 0,
+            level_pawns_only_trigger = 0, level_brush_stream = 0, level_interp_actor = 0,
+            level_kactor = 0, level_kasset = 0;
 
     Synth() {
         const int32_t core_obj = eng.imp("Core", "Class", "Object");
@@ -304,6 +307,12 @@ struct Synth {
         cylinder = eng.add_class("CylinderComponent", core_obj,
                                  {{"CollisionRadius", eng.floatp}, {"CollisionHeight", eng.floatp}},
                                  {});
+        brush = eng.add_class("BrushComponent", core_obj, {{"Brush", eng.objp}}, {});
+        interp_actor = eng.add_class("InterpActor", actor, {}, {});
+        kactor = eng.add_class("KActor", actor, {}, {});
+        kasset = eng.add_class("KAsset", actor, {}, {});
+        pawns_only_trigger = eng.add_class("Trigger_PawnsOnly", trigger, {}, {});
+        streaming_volume = eng.add_class("LevelStreamingVolume", volume, {}, {});
         eng.add_class("Controller", actor, {}, {});
         eng.add_class("WorldInfo", actor, {}, {});
 
@@ -323,6 +332,18 @@ struct Synth {
         level_physics = level.add_actor_export(eng_pv, "PhysicsVolume_0");
         level_blocker = level.add_actor_export(eng_pawn, "Blocker");
         level_info = level.add_actor_export(eng_wi, "WorldInfo_0");
+        level_brush_trigger =
+            level.add_actor_export(eng_trigger, "BrushTrigger_0");
+        level_pawns_only_trigger = level.add_actor_export(
+            level.imp("Engine", "Class", "Trigger_PawnsOnly"), "PawnsOnlyTrigger_0");
+        level_brush_stream = level.add_actor_export(
+            level.imp("Engine", "Class", "LevelStreamingVolume"), "BrushStreaming_0");
+        level_interp_actor =
+            level.add_actor_export(level.imp("Engine", "Class", "InterpActor"), "InterpActor_0");
+        level_kactor =
+            level.add_actor_export(level.imp("Engine", "Class", "KActor"), "KActor_0");
+        level_kasset =
+            level.add_actor_export(level.imp("Engine", "Class", "KAsset"), "KAsset_0");
     }
 };
 
@@ -651,4 +672,129 @@ TEST(actor_trace_zero_entry_matches_the_full_scan) {
         CHECK(hits.front().time == h.time);
         CHECK(hits.front().component == h.component);
     }
+}
+
+// UE3 gates AInterpActor, AKActor and AKAsset on TRACE_Movers (UnActor.cpp:3774,
+// UnPhysActor.cpp:1165, UnPhysAsset.cpp:2852), and SkipMovers clears only that
+// bit (UnScript.cpp:827). The mover test covers all three classes, in the actor
+// leg and in a cooked geometry group.
+TEST(actor_trace_mover_gate_covers_kactors_and_kassets) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.by_name("ThePawn");
+    Object* kactor = f.by_name("KActor_0");
+    Object* kasset = f.by_name("KAsset_0");
+    Object* interp = f.by_name("InterpActor_0");
+    CHECK(pawn && kactor && kasset && interp);
+    if (!pawn || !kactor || !kasset || !interp) return;
+    const Vec3 start{0.f, 0.f, 78.f};
+    const Vec3 end{400.f, 0.f, 78.f};
+    for (Object* mover : {kactor, kasset, interp}) {
+        f.component(mover, 20.f, 20.f);
+        put_bool(mover, "bCollideActors", true);
+    }
+    put_vec(kactor, "Location", Vec3{100.f, 0.f, 78.f});
+    put_vec(kasset, "Location", Vec3{200.f, 0.f, 78.f});
+    put_vec(interp, "Location", Vec3{300.f, 0.f, 78.f});
+    CollisionHit hit;
+    // The world channel keeps movers: the nearest rigid-body actor is the hit.
+    const ActorLineTrace world{pawn, ActorTraceTargets::World, false, false, false};
+    CHECK(actor_trace(*f.world, pawn, start, end, Vec3{}, false, &hit, &world));
+    CHECK(hit.actor == kactor);
+    CHECK(world.accepts(kactor, nullptr, CollisionSource::Brush));
+    CHECK(world.accepts(kasset, nullptr, CollisionSource::Brush));
+    CHECK(world.accepts(interp, nullptr, CollisionSource::Brush));
+    // SkipMovers drops all three, in both paths.
+    const ActorLineTrace skip{pawn, ActorTraceTargets::World, false, true, false};
+    CHECK(!actor_trace(*f.world, pawn, start, end, Vec3{}, false, &hit, &skip));
+    CHECK(!skip.accepts(kactor, nullptr, CollisionSource::Brush));
+    CHECK(!skip.accepts(kasset, nullptr, CollisionSource::Brush));
+    CHECK(!skip.accepts(interp, nullptr, CollisionSource::Brush));
+}
+
+// UE3's octree skips a primitive whose owner is null before ShouldTrace runs
+// (UnOctree.cpp:944, :1337, :1554). BSP and terrain are outside it and the
+// synthetic bucket is AMR's own test geometry, so both stay traceable.
+TEST(actor_trace_skips_geometry_without_an_owning_actor) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.by_name("ThePawn");
+    Object* owner = f.by_name("InterpActor_0");
+    CHECK(pawn && owner);
+    if (!pawn || !owner) return;
+    put_bool(owner, "bCollideActors", true);
+    const ActorLineTrace script{pawn, ActorTraceTargets::World, false, false, false};
+    CHECK(script.accepts(nullptr, nullptr, CollisionSource::Bsp));
+    CHECK(script.accepts(nullptr, nullptr, CollisionSource::Terrain));
+    CHECK(script.accepts(nullptr, nullptr, CollisionSource::Synthetic));
+    CHECK(!script.accepts(nullptr, nullptr, CollisionSource::Brush));
+    CHECK(!script.accepts(nullptr, nullptr, CollisionSource::StaticMesh));
+    // The ownerless brush is nearer but invisible; the owned one is the hit.
+    GeometryCollisionWorld cw;
+    cw.geometry.add_box({100.f, 0.f, 78.f}, {20.f, 20.f, 20.f}, nullptr, nullptr,
+                        CollisionSource::Brush);
+    cw.geometry.add_box({300.f, 0.f, 78.f}, {20.f, 20.f, 20.f}, owner, nullptr,
+                        CollisionSource::Brush);
+    cw.geometry.finalize();
+    LineTraceQuery query = script.geometry_query();
+    CollisionHit hit;
+    CHECK(cw.line_trace(Vec3{0.f, 0.f, 78.f}, Vec3{400.f, 0.f, 78.f}, Vec3{}, &hit, nullptr,
+                        -2.f, false, SweepContact::Any, &query));
+    CHECK(hit.actor == owner);
+}
+
+// UE3's octree holds every brush primitive, whatever its actor class: a Trigger
+// that is not a Volume is traced like any other colliding actor, while a
+// LevelStreamingVolume brush still is not collision (collision.cpp:2081).
+TEST(actor_trace_reaches_brush_triggers_that_are_not_volumes) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.by_name("ThePawn");
+    Object* trigger = f.by_name("BrushTrigger_0");
+    Object* pawns_only = f.by_name("PawnsOnlyTrigger_0");
+    Object* streaming = f.by_name("BrushStreaming_0");
+    CHECK(pawn && trigger && pawns_only && streaming);
+    if (!pawn || !trigger || !pawns_only || !streaming) return;
+    auto attach_brush = [&](Object* owner) {
+        Class* cls = f.lk.find_class("Engine.BrushComponent");
+        CHECK(cls != nullptr);
+        if (!cls) return;
+        Object* comp = f.vm.new_object(cls, owner, names().make("TestBrush"));
+        Property* p = owner->cls->find_prop(names().make("CollisionComponent"));
+        if (p) std::memcpy(owner->props + p->offset, &comp, sizeof comp);
+        // The synthetic package carries no brush model, so the shape comes from
+        // the actor's own collision radius and height.
+        put_float(owner, "CollisionRadius", 20.f);
+        put_float(owner, "CollisionHeight", 20.f);
+        put_bool(owner, "bCollideActors", true);
+    };
+    attach_brush(trigger);
+    attach_brush(pawns_only);
+    attach_brush(streaming);
+    put_vec(trigger, "Location", Vec3{100.f, 0.f, 78.f});
+    put_vec(pawns_only, "Location", Vec3{200.f, 0.f, 78.f});
+    put_vec(streaming, "Location", Vec3{50.f, 0.f, 78.f});
+    const Vec3 start{0.f, 0.f, 78.f};
+    const Vec3 end{400.f, 0.f, 78.f};
+    const ActorLineTrace all{pawn, ActorTraceTargets::All, false, false, false};
+    const std::vector<CollisionHit> hits =
+        actor_trace_hits(*f.world, pawn, start, end, Vec3{}, false, &all);
+    bool saw_trigger = false, saw_pawns_only = false, saw_streaming = false;
+    for (const CollisionHit& h : hits) {
+        saw_trigger = saw_trigger || h.actor == trigger;
+        saw_pawns_only = saw_pawns_only || h.actor == pawns_only;
+        saw_streaming = saw_streaming || h.actor == streaming;
+    }
+    CHECK(saw_trigger);
+    CHECK(saw_pawns_only);
+    CHECK(!saw_streaming);
+    // The Trigger_PawnsOnly rule now applies on the actor leg, not only to
+    // cooked groups: a non-pawn source is refused, the pawn is not.
+    CHECK(all.accepts(pawns_only, nullptr, CollisionSource::None));
+    Object* spectator = f.by_name("WorldInfo_0");
+    const ActorLineTrace from_info{spectator, ActorTraceTargets::All, false, false, false};
+    CHECK(!from_info.accepts(pawns_only, nullptr, CollisionSource::None));
 }

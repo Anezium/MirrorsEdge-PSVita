@@ -51,7 +51,7 @@ enum FieldId {
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
     InterpActor, BrushActor, DynamicBlockingVolume, BlockingVolume, TriggerPawnsOnly,
-    KActorFromStatic, PlayerController, Projectile, Vehicle, ClassCount
+    KActor, KAsset, KActorFromStatic, PlayerController, Projectile, Vehicle, ClassCount
 };
 struct CollisionClass {
     Property* fields[FieldCount]{};
@@ -104,8 +104,8 @@ const CollisionClass& collision_class(Class* cls) {
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
             "LevelStreamingVolume", "Pawn", "Controller", "InterpActor", "Brush",
-            "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActorFromStatic",
-            "PlayerController", "Projectile", "Vehicle"
+            "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActor", "KAsset",
+            "KActorFromStatic", "PlayerController", "Projectile", "Vehicle"
         };
         for (int i = 0; i < Owner; ++i)
             access.fields[i] = cls->find_prop(names().make(fields[i]));
@@ -393,6 +393,13 @@ bool is_level_streaming_volume(Object* o) {
 
 bool is_volume(Object* o) { return has_class(o, g_volume_class); }
 
+// The actors UE3 gates on TRACE_Movers: InterpActor, and the rigid-body KActor
+// and KAsset, which answer ShouldTrace with the same mover test
+// (UnActor.cpp:3774, UnPhysActor.cpp:1165, UnPhysAsset.cpp:2852).
+bool is_mover(Object* o) {
+    return class_contains(o, InterpActor) || class_contains(o, KActor) || class_contains(o, KAsset);
+}
+
 // True when the actor's primitive is already in the level collision world: a
 // placed StaticMeshComponent or a world-geometry brush. Those are reported by
 // the world trace/sweep, not by the actor pass.
@@ -543,14 +550,16 @@ bool trace_actor_candidate(World& w, Object* other, Object* source, bool only_bl
     if (only_blocking && !bool_prop(other, BlockActors)) return false;
     if (!script) return !in_world_geometry(other);
     if (script->targets == ActorTraceTargets::World && !script->physics_volumes &&
-        !bool_prop(other, WorldGeometry) && !class_contains(other, InterpActor) &&
+        !bool_prop(other, WorldGeometry) && !is_mover(other) &&
         !class_contains(other, DynamicBlockingVolume)) return false;
     Object* component = object_prop(other, CollisionComponent);
     if (class_contains(component, StaticMesh) || class_contains(other, BlockingVolume)) return false;
     if (!class_contains(component, BrushComp)) return true;
-    // The level cook includes blocking brushes and static meshes. Other
-    // volumes can still participate through their brush bounds.
-    return is_volume(other) && !is_level_streaming_volume(other);
+    // Only BlockingVolume brushes are cooked into the level collision world
+    // (dropped just above). UE3 keeps every other brush in the collision
+    // octree whatever its actor class, Volume or not, so triggers with brush
+    // bounds participate too.
+    return !is_level_streaming_volume(other);
 }
 
 bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
@@ -573,14 +582,17 @@ Object* script_trace_source(Object* caller, bool force_controller) {
 
 bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource geometry) const {
     // BSP is queried outside the octree and has no actor ownership filter.
-    if (geometry == CollisionSource::Bsp || !actor) return true;
+    if (geometry == CollisionSource::Bsp) return true;
     if (source && (is_owned_by(actor, source) || is_owned_by(source, actor))) return false;
     if (geometry == CollisionSource::Terrain || geometry == CollisionSource::Synthetic) return true;
+    // UE3's octree skips a primitive whose owner is null before it consults
+    // ShouldTrace (UnOctree.cpp:944, :1337, :1554).
+    if (!actor) return false;
     if ((class_contains(actor, TriggerPawnsOnly) ||
          (is_volume(actor) && bool_prop(actor, PawnsOnly))) &&
         !class_contains(source, Pawn)) return false;
     if (physics_volumes && has_class(actor, g_physics_volume_class)) return true;
-    const bool mover = class_contains(actor, InterpActor);
+    const bool mover = is_mover(actor);
     if (mover && skip_movers) return false;
     if (!mover && (bool_prop(actor, WorldGeometry) || class_contains(actor, DynamicBlockingVolume)))
         return true;
