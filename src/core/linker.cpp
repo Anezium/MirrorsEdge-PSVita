@@ -693,8 +693,10 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
     }
     if (!r.ok() || r.remaining() != 0) {
         char buf[160];
-        std::snprintf(buf, sizeof buf, ": body parse %s (pos %zu of %zu)%s%s",
-                      r.ok() ? "left bytes" : "failed", r.pos(), r.size(),
+        std::snprintf(buf, sizeof buf, ": body parse %s (pos %llu of %llu)%s%s",
+                      r.ok() ? "left bytes" : "failed",
+                      static_cast<unsigned long long>(r.pos()),
+                      static_cast<unsigned long long>(r.size()),
                       why.empty() ? "" : ": ", why.c_str());
         error(o->path() + buf);
         return false;

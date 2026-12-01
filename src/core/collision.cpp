@@ -1794,7 +1794,9 @@ bool CollisionGeometry::write_obj(const std::string& path) const {
     }
     for (size_t i = 0; i < triangle_count(); ++i) {
         const size_t base = i * 3 + 1;
-        std::fprintf(f, "f %zu %zu %zu\n", base, base + 1, base + 2);
+        std::fprintf(f, "f %llu %llu %llu\n", static_cast<unsigned long long>(base),
+                     static_cast<unsigned long long>(base + 1),
+                     static_cast<unsigned long long>(base + 2));
     }
     const bool ok = std::fclose(f) == 0;
     return ok;

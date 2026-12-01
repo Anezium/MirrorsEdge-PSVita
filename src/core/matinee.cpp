@@ -1373,10 +1373,11 @@ std::string Matinee::summary_line() const {
 }
 
 void Matinee::print_summary() const {
-    std::printf("matinee: %zu interp(s), %d start(s), %d playing, %d completed, %d reversed, %d "
-                "event(s), %d loop wrap(s), %zu latent\n",
-                plays_.size(), starts_, playing(), completions_, reversals_, events_fired_, loops_,
-                latent_count());
+    std::printf("matinee: %llu interp(s), %d start(s), %d playing, %d completed, %d reversed, %d "
+                "event(s), %d loop wrap(s), %llu latent\n",
+                static_cast<unsigned long long>(plays_.size()), starts_, playing(), completions_,
+                reversals_, events_fired_, loops_,
+                static_cast<unsigned long long>(latent_count()));
     if (!track_classes_.empty()) {
         std::vector<std::pair<int, std::string>> rows;
         for (const auto& kv : track_classes_) rows.emplace_back(kv.second, kv.first);

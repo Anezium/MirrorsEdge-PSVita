@@ -1,12 +1,15 @@
-// src/vita is built into the Vita app, whose printf understands `%u`/`%d` but
-// prints a literal "zu" for `%zu` and does not consume the argument (tonight's
-// "game npc: manifest zu rows", "8/zu actors bound"). Keep the size_t formats
-// out of the device sources: this test fails if `%z` comes back.
+// src/vita and src/core are built into the Vita app, whose printf understands
+// `%u`/`%d` but prints a literal "zu" for `%zu` and does not consume the
+// argument (tonight's "game npc: manifest zu rows", "8/zu actors bound").
+// Keep the size_t formats out of the device sources: this test fails if `%z`
+// comes back. Host-only subtrees (src/core/sphinx, src/core/nav) and host-only
+// trees (src/host, tools) are excluded; they never reach the Vita printf.
 #include "test.h"
 
 #include <cstdio>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #ifndef AMR_SOURCE_DIR
 #error "AMR_SOURCE_DIR must name the repository root for the format check"
@@ -30,21 +33,33 @@ int scan(const std::filesystem::path& path) {
     return hits;
 }
 
+bool host_only(const std::string& rel) {
+    // Built only by the host branch of CMakeLists (sphinx, navigation).
+    return rel.rfind("core/sphinx/", 0) == 0 || rel.rfind("core/nav/", 0) == 0;
+}
+
+bool source_extension(const std::filesystem::path& path) {
+    const std::string ext = path.extension().string();
+    return ext == ".cpp" || ext == ".h" || ext == ".hpp" || ext == ".inl" || ext == ".cc";
+}
+
 }  // namespace
 
 TEST(vita_sources_have_no_size_t_printf_formats) {
-    const std::filesystem::path root = std::string(AMR_SOURCE_DIR) + "/src/vita";
+    const std::filesystem::path root = std::string(AMR_SOURCE_DIR) + "/src";
     int files = 0, hits = 0;
     CHECK(std::filesystem::is_directory(root));
-    for (const auto& entry : std::filesystem::directory_iterator(root)) {
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(root)) {
         if (!entry.is_regular_file()) continue;
-        const std::string ext = entry.path().extension().string();
-        if (ext != ".cpp" && ext != ".h") continue;
+        const std::string rel = entry.path().lexically_relative(root).string();
+        if (rel.rfind("vita/", 0) != 0 && rel.rfind("core/", 0) != 0) continue;
+        if (host_only(rel)) continue;
+        if (!source_extension(entry.path())) continue;
         ++files;
         const int found = scan(entry.path());
         CHECK(found >= 0);
         hits += found > 0 ? found : 0;
     }
-    CHECK(files > 10);
+    CHECK(files > 60);
     CHECK_EQ(hits, 0);
 }
