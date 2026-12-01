@@ -19,6 +19,7 @@
 #include "animtree.h"
 #include "audio_runtime.h"
 #include "body_blob.h"
+#include "cache_hash.h"
 #include "config.h"
 #include "game.h"
 #include "instance.h"
@@ -468,7 +469,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const bool perf_was_on_at_entry = perf::on;
     const bool exclusive_at_entry = perf::exclusive_on;
     perf::exclusive_on = false;
-    perf::on = true;
+    perf::on = opt.startup_profile;
     const double t_load = host.now_ms();
     const IoCounters io_load = io_counters();
     const BodyIoCounters bodies_load = body_io_counters();
@@ -513,7 +514,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (opt.particle_cook) {
         std::string error;
         const std::string directory = opt.particle_cook_dir.empty()
-            ? data_root + "/particles" : opt.particle_cook_dir;
+            ? data_root + (opt.particle_cook_in_bundles ? "/bundles" : "/particles")
+            : opt.particle_cook_dir;
         if (!lk.configure_particle_cook(directory, &error)) return stop(host, st, 1, error);
     }
     const bool link_ok = lk.link();
@@ -1154,6 +1156,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         request_level=opt.stream_request.substr(colon+1);
     }
     const bool exclusive_requested = perf_was_on_at_entry || exclusive_at_entry;
+    CacheHash pawn_bits;
+    unsigned pawn_rows = 0;
+    std::vector<perf::RootTick> roots;
+    if (opt.root_profile) roots.reserve(opt.ticks);
     perf::reset_exclusive();
     for (int i = 0; i < opt.ticks; ++i) {
         // The input device state at the start of the frame: every axis zeroed,
@@ -1171,37 +1177,45 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (!(dt > 0.f)) dt = opt.dt;
         const double ti = host.now_ms();
         perf::exclusive_on = exclusive_requested;
-        if (i==request_frame) {
-            if (!streaming || !streaming->request(request_level,true))
-                return stop(host,st,1,"scripted stream request failed: "+request_level);
-            host.log(format("scripted stream request frame %d level %s",i,request_level.c_str()));
-        }
-        if (!opt.stream_probe.empty() && streaming) {
-            const std::string level="Chapter1_W1_VoT_06b";
-            streaming->set_view_location(Vec3{1.e8f,1.e8f,1.e8f});
-            if ((opt.stream_probe=="overlap" && i<70) ||
-                (opt.stream_probe=="warm" && (i<10 || (i>=70 && i<130))))
-                streaming->release_request(level);
-            if (opt.stream_probe=="warm") {
-                if (i==10 || i==130) { streaming->request(level,true); host.log(format("warm request f%d",i)); }
-                if (i==70) { streaming->release_request(level); host.log("warm release f70"); }
-            } else {
-                if (i==10) {
-                    if (auto* forest=level_collision_world(); forest && forest->async_loader)
-                        forest->async_loader->prefetch(level, true);
-                    host.log("overlap prefetch f10");
+        if (opt.root_profile) roots.emplace_back();
+        {
+            perf::RootTickScope root_sample(opt.root_profile ? &roots.back() : nullptr);
+            if (i==request_frame) {
+                if (!streaming || !streaming->request(request_level,true))
+                    return stop(host,st,1,"scripted stream request failed: "+request_level);
+                host.log(format("scripted stream request frame %d level %s",i,request_level.c_str()));
+            }
+            if (!opt.stream_probe.empty() && streaming) {
+                const std::string level="Chapter1_W1_VoT_06b";
+                streaming->set_view_location(Vec3{1.e8f,1.e8f,1.e8f});
+                if ((opt.stream_probe=="overlap" && i<70) ||
+                    (opt.stream_probe=="warm" && (i<10 || (i>=70 && i<130))))
+                    streaming->release_request(level);
+                if (opt.stream_probe=="warm") {
+                    if (i==10 || i==130) { streaming->request(level,true); host.log(format("warm request f%d",i)); }
+                    if (i==70) { streaming->release_request(level); host.log("warm release f70"); }
+                } else {
+                    if (i==10) {
+                        if (auto* forest=level_collision_world(); forest && forest->async_loader)
+                            forest->async_loader->prefetch(level, true);
+                        host.log("overlap prefetch f10");
+                    }
+                    if (i==70) { streaming->request(level,true); host.log("overlap demand f70"); }
                 }
-                if (i==70) { streaming->request(level,true); host.log("overlap demand f70"); }
+            }
+            world.tick(dt);
+            if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
+#ifdef AMR_HOST_NAVIGATION
+            if (auto* service = world.sphinx_service(); service && !service->failure().empty())
+                return stop(host, st, 1, "Sphinx: " + service->failure());
+#endif
+            if (opt.defaults_observer) opt.defaults_observer(lk, i);
+            {
+                perf::RootZone<perf::RootAudio> root_audio;
+                perf::ExclusiveZone audio(perf::kAudioMix);
+                audio_tick(dt);
             }
         }
-        world.tick(dt);
-        if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
-#ifdef AMR_HOST_NAVIGATION
-        if (auto* service = world.sphinx_service(); service && !service->failure().empty())
-            return stop(host, st, 1, "Sphinx: " + service->failure());
-#endif
-        if (opt.defaults_observer) opt.defaults_observer(lk, i);
-        { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
         perf::exclusive_on = false;
         const double tick_ms = host.now_ms() - ti;
         st->tick_ms.push_back(tick_ms);
@@ -1211,9 +1225,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             perf::report_exclusive([&](const char* fmt, auto... args) { host.log(format(fmt, args...)); }, 30);
             perf::reset_exclusive();
         }
-        if (bit_dump && game.pawn)
-            host.log(bit_dump_line(world, game.pawn, game.player_controller, i + 1,
-                                   route.current(), route.current_index()));
+        if ((bit_dump || opt.pawn_bit_hash) && game.pawn) {
+            const auto row = bit_dump_line(world, game.pawn, game.player_controller, i + 1,
+                                           route.current(), route.current_index());
+            if (opt.pawn_bit_hash) {
+                pawn_bits.update(row.data(), row.size());
+                pawn_bits.update("\n", 1);
+                ++pawn_rows;
+            }
+            if (bit_dump) host.log(row);
+        }
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
@@ -1223,6 +1244,35 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     perf::exclusive_on = false;
     st->tick_total_ms = host.now_ms() - t_ticks;
+    if (opt.pawn_bit_hash)
+        host.log(format("pawn bit hash rows %u digest %016llx", pawn_rows,
+                        static_cast<unsigned long long>(pawn_bits.digest())));
+    if (opt.root_profile && !roots.empty()) {
+        static constexpr const char* labels[perf::RootCount] = {
+            "world tick", "script VM", "audio mix", "anim tree", "collision", "Kismet"
+        };
+        const size_t from = std::min<size_t>(30, roots.size() - 1);
+        const size_t count = roots.size() - from;
+        unsigned long long reads = 0;
+        for (int phase = 0; phase < perf::RootCount; ++phase) {
+            unsigned long long calls = 0;
+            uint64_t total = 0;
+            std::vector<uint64_t> values;
+            values.reserve(count);
+            for (size_t i = from; i < roots.size(); ++i) {
+                calls += roots[i].calls[phase];
+                total += roots[i].ns[phase];
+                values.push_back(roots[i].ns[phase]);
+            }
+            reads += 2 * calls;
+            std::sort(values.begin(), values.end());
+            host.log(format("root profile steady %s ms p50 %.6f p95 %.6f mean %.6f calls/tick %.3f",
+                labels[phase], values[(count - 1) / 2] / 1e6, values[(95 * count - 1) / 100] / 1e6,
+                total / (1e6 * count), double(calls) / count));
+        }
+        host.log(format("root profile steady ticks %u clock reads %llu reads/tick %.3f (simulation only)",
+                        static_cast<unsigned>(count), reads, double(reads) / count));
+    }
 #ifdef AMR_HOST_NAVIGATION
     if (auto* service = world.sphinx_service()) {
         const auto report = service->report();
@@ -1339,7 +1389,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         const std::string matinee_report = kismet_matinee_report(world);
         if (!matinee_report.empty()) host.log(matinee_report);
     }
-    if (opt.kismet_trace) kismet_print_summary(world);
+    if (opt.kismet_trace) {
+        kismet_print_summary(world);
+        if (const Kismet* k = world.kismet()) {
+            for (const auto& entry : k->trace_lines()) {
+                const auto& line = entry.second;
+                if (line.find(" out ") != std::string::npos &&
+                    line.find(" \"Finished\"") != std::string::npos)
+                    host.log("kismet finished " + line);
+            }
+        }
+    }
     if (!opt.route.empty()) {
         if (const Kismet* k = world.kismet()) {
             host.log(format("route %s kismet: %d touch firings, %d event activations, %d op "
@@ -1477,9 +1537,18 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
                     throw std::invalid_argument("invalid package name");
                 cfg.levels.push_back(value);
+            } else if (key == "particle_cook_in_bundles" || key == "pawn_bit_hash") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                if (key == "pawn_bit_hash") cfg.pawn_bit_hash = value == "1";
+                else cfg.particle_cook_in_bundles = value == "1";
             } else if (key == "particle_cook") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 cfg.particle_cook = value == "1";
+            } else if (key == "root_profile" || key == "audio_diagnostics" || key == "startup_profile") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                if (key == "root_profile") cfg.root_profile = value == "1";
+                else if (key == "audio_diagnostics") cfg.audio_diagnostics = value == "1";
+                else cfg.startup_profile = value == "1";
             } else if (key == "memory" || key == "exclusive_profile" || key == "audio_thread") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 if (key == "memory") cfg.memory_report = value == "1";

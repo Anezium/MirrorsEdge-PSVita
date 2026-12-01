@@ -1071,6 +1071,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool found;
     bool from_actor = false;
     {
+        perf::RootZone<perf::RootCollision> root;
         perf::Zone z(perf::kTraceBody);
         found = trace_geometry(&hit, start, end, extent, nullptr, &query);
     }

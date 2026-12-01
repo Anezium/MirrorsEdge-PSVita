@@ -155,6 +155,7 @@ public:
     AudioMixer();
     ~AudioMixer();
 
+    void set_timing(bool enabled) { timing_ = enabled; }
     void set_output_rate(int rate) { rate_ = rate > 0 ? rate : 48000; }
     int output_rate() const { return rate_; }
     void set_max_voices(int n) { max_voices_ = n > 0 ? n : 32; }
@@ -270,6 +271,7 @@ private:
     void emit(const Event& e);
 
     std::function<void(const std::string&)> level_sink_;
+    bool timing_ = true;
     int rate_ = 48000;
     int max_voices_ = 32;
     float master_ = 1.0f;
@@ -315,6 +317,7 @@ struct AudioRuntimeOptions {
     bool listener_override = false;
     Vec3 listener_position{0, 0, 0};
     bool mix = true;
+    bool timing = true;
     bool threaded = false;
     // Host diagnostic: play this cue at this frame (empty = none).
     std::string test_cue;

@@ -1150,7 +1150,14 @@ bool Streaming::preload_level(size_t index) {
             "async owner %s package %.3f ms link %.3f ms instantiate %.3f ms collision/barrier %.3f ms",
             l.package.c_str(),double(load_end-load_begin)/1000.,double(link_end-load_end)/1000.,
             double(instance_end-link_end)/1000.,double(wall_us()-instance_end)/1000.);
-        if (package_worker_) package_diagnostics_.push_back(timing);
+        if (package_worker_) {
+            package_diagnostics_.push_back(timing);
+            const auto io = io_delta(owner_io);
+            package_diagnostics_.push_back(format(
+                "async owner counters f%d %s objects=%u card_bytes=%llu reads=%llu served_bytes=%llu",
+                frame_, l.package.c_str(), static_cast<unsigned>(objects.size()), (unsigned long long)io.disk_bytes,
+                (unsigned long long)io.reads, (unsigned long long)io.served_bytes));
+        }
         note(timing);
     }
     package_diagnostics_.push_back(format(
@@ -1275,7 +1282,14 @@ void Streaming::load_level(size_t index) {
             "async owner %s package %.3f ms link %.3f ms instantiate %.3f ms collision/barrier %.3f ms",
             l.package.c_str(),double(load_end-load_begin)/1000.,double(link_end-load_end)/1000.,
             double(instance_end-link_end)/1000.,double(wall_us()-instance_end)/1000.);
-        if (package_worker_) package_diagnostics_.push_back(timing);
+        if (package_worker_) {
+            package_diagnostics_.push_back(timing);
+            const auto io = io_delta(owner_io);
+            package_diagnostics_.push_back(format(
+                "async owner counters f%d %s objects=%u card_bytes=%llu reads=%llu served_bytes=%llu",
+                frame_, l.package.c_str(), static_cast<unsigned>(objects.size()), (unsigned long long)io.disk_bytes,
+                (unsigned long long)io.reads, (unsigned long long)io.served_bytes));
+        }
         note(timing);
     }
     // Capture actor ordinals before dropping per-export prefixes; collision

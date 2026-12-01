@@ -235,6 +235,7 @@ int main(int argc, char** argv) {
     std::string audio_wav;
     std::string audio_test;
     bool audio_trace = false;
+    bool audio_timing = true;
     bool audio_thread = false;
     bool audio_levels = false;
     bool audio_listener_override = false;
@@ -367,6 +368,10 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--anim-slide") && i + 1 < argc) anim_slide = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-inplace")) anim_inplace = true;
         else if (!std::strcmp(argv[i], "--anim-legacy-rate")) anim_legacy_rate = true;
+        else if (!std::strcmp(argv[i], "--root-profile")) opt.root_profile = true;
+        else if (!std::strcmp(argv[i], "--pawn-bit-hash")) opt.pawn_bit_hash = true;
+        else if (!std::strcmp(argv[i], "--no-startup-profile")) opt.startup_profile = false;
+        else if (!std::strcmp(argv[i], "--no-audio-timing")) audio_timing = false;
         else if (!std::strcmp(argv[i], "--audio-trace")) audio_trace = true;
         else if (!std::strcmp(argv[i], "--audio-thread")) {
             if (++i == argc || (std::strcmp(argv[i], "0") && std::strcmp(argv[i], "1"))) {
@@ -672,6 +677,7 @@ int main(int argc, char** argv) {
     AudioRuntimeOptions audio_options;
     audio_options.asset_dir = no_audio ? std::string() : opt.package_dir + "/../vita-audio";
     audio_options.trace = audio_trace;
+    audio_options.timing = audio_timing;
     audio_options.threaded = audio_thread;
     audio_options.level_trace = audio_levels;
     audio_options.listener_override = audio_listener_override;

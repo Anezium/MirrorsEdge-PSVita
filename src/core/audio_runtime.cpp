@@ -460,7 +460,7 @@ public:
     };
     static constexpr size_t kSlots = 4;
 
-    VorbisPrefetch(void* stream, int channels, size_t block_frames, bool background);
+    VorbisPrefetch(void* stream, int channels, size_t block_frames, bool background, bool timing);
     ~VorbisPrefetch();
     VorbisPrefetch(const VorbisPrefetch&) = delete;
     VorbisPrefetch& operator=(const VorbisPrefetch&) = delete;
@@ -480,6 +480,7 @@ private:
     void* stream_;
     int channels_;
     size_t block_frames_;
+    const bool timing_;
     std::optional<AudioWorkerSync> sync_;
     std::vector<float> slots_[kSlots];
     size_t frames_[kSlots] = {};
@@ -501,8 +502,8 @@ private:
 #endif
 };
 
-VorbisPrefetch::VorbisPrefetch(void* stream, int channels, size_t block_frames, bool background)
-    : stream_(stream), channels_(channels > 0 ? channels : 1), block_frames_(block_frames) {
+VorbisPrefetch::VorbisPrefetch(void* stream, int channels, size_t block_frames, bool background, bool timing)
+    : stream_(stream), channels_(channels > 0 ? channels : 1), block_frames_(block_frames), timing_(timing) {
     if (!background) return;
     sync_.emplace();
     if (!sync_->ok()) return;
@@ -566,9 +567,9 @@ void VorbisPrefetch::run() {
         const uint64_t gen = generation_;
         in_flight_ = true;
         sync_->unlock();
-        const double t0 = cpu_now_ms();
+        const double t0 = timing_ ? cpu_now_ms() : 0.0;
         const int got = amr_vorbis_read(stream_, scratch_.data(), int(block_frames_));
-        const double ms = cpu_ms(t0);
+        const double ms = timing_ ? cpu_ms(t0) : 0.0;
         sync_->lock();
         in_flight_ = false;
         decode_ms_ += ms;
@@ -590,9 +591,9 @@ void VorbisPrefetch::run() {
 VorbisPrefetch::Block VorbisPrefetch::next(std::vector<float>* out) {
     Block block;
     if (!started_) {
-        const double t0 = cpu_now_ms();
+        const double t0 = timing_ ? cpu_now_ms() : 0.0;
         block.frames = size_t(amr_vorbis_read(stream_, out->data(), int(block_frames_)));
-        block.decode_ms = cpu_ms(t0);
+        if (timing_) block.decode_ms = cpu_ms(t0);
         block.inline_read = true;
         return block;
     }
@@ -613,9 +614,9 @@ VorbisPrefetch::Block VorbisPrefetch::next(std::vector<float>* out) {
         sync_->wait_releasing();
     }
     if (count_ == 0 && !eof_) {
-        const double t0 = cpu_now_ms();
+        const double t0 = timing_ ? cpu_now_ms() : 0.0;
         const int got = amr_vorbis_read(stream_, slots_[head_].data(), int(block_frames_));
-        decode_ms_ += cpu_ms(t0);
+        if (timing_) decode_ms_ += cpu_ms(t0);
         block.inline_read = true;
         if (got > 0) {
             frames_[head_] = size_t(got);
@@ -853,6 +854,7 @@ struct AudioMixer::Output {
 bool AudioMixer::configure_output(bool threaded, OutputSink sink) {
     assert(!output_ && !frame_counter_ && instances_.empty());
     output_ = std::make_unique<Output>(std::move(sink), bool(level_sink_));
+    output_->renderer.set_timing(timing_);
     if (!threaded) return true;
     output_->renderer.inline_vorbis_ = true;
     if (output_->start()) return true;
@@ -1079,7 +1081,7 @@ bool AudioMixer::open_vorbis(Voice& v, const std::string& path) {
     state->path = path;
     v.vorbis = state;
     state->prefetch = std::make_unique<VorbisPrefetch>(state->v, std::max(1, channels),
-                                                       VorbisState::kBlockFrames, !inline_vorbis_);
+                                                       VorbisState::kBlockFrames, !inline_vorbis_, timing_);
     v.vbuf.assign(VorbisState::kBlockFrames * size_t(std::max(1, channels)), 0.0f);
     v.vstart = 0.0;
     v.vpos = 0.0;
@@ -1126,7 +1128,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const size_t vch = size_t(a.channels > 0 ? a.channels : 1);
     const uint32_t block_frames = uint32_t(kImaSamplesPerBlock);
     const float fade_step = float(1.0 / double(rate_));
-    const double loop_t0 = cpu_now_ms();
+    const double loop_t0 = timing_ ? cpu_now_ms() : 0.0;
     // Per-voice invariants the loop used to reload or recompute per output
     // frame. None of them can change inside it: the loop only advances the
     // cursor, the fade envelope and the frame counter.
@@ -1320,7 +1322,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
         }
         if (is_ima && v.cursor < 0.0) v.cursor = 0.0;
     }
-    if (vorbis_codec) stats_.vorbis_render_ms += cpu_ms(loop_t0);
+    if (timing_ && vorbis_codec) stats_.vorbis_render_ms += cpu_ms(loop_t0);
     if (level_sink_) {
         const double dx = double(v.source.x) - listener_.x, dy = double(v.source.y) - listener_.y,
                      dz = double(v.source.z) - listener_.z;
@@ -1518,9 +1520,10 @@ uint32_t AudioMixer::frames_for_dt(float dt) {
 void AudioMixer::tick(float dt) { tick_frames(frames_for_dt(dt)); }
 
 void AudioMixer::tick_frames(uint32_t frames) {
-    const auto t0 = output_ ? std::chrono::steady_clock::time_point{}
-                            : std::chrono::steady_clock::now();
-    const double c0 = output_ ? 0.0 : cpu_now_ms();
+    using Clock = std::chrono::steady_clock;
+    const bool measure = timing_ && !output_;
+    const auto t0 = measure ? Clock::now() : Clock::time_point{};
+    const double c0 = measure ? cpu_now_ms() : 0.0;
     in_tick_ = true;
     pending_.clear();
     if (!output_) {
@@ -1588,8 +1591,8 @@ void AudioMixer::tick_frames(uint32_t frames) {
             if (!v.finished) ++active;
     if (active > stats_.max_active) stats_.max_active = active;
     ++frame_counter_;
-    if (!output_) {
-        const auto t1 = std::chrono::steady_clock::now();
+    if (measure) {
+        const auto t1 = Clock::now();
         stats_.mix_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
         stats_.mix_cpu_ms += cpu_ms(c0);
     }
@@ -1810,6 +1813,7 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     options_ = options;
     trace_ = options.trace;
     mix_ = options.mix;
+    mixer_.set_timing(options.timing);
     mixer_.set_output_rate(48000);
     mixer_.set_max_voices(options.max_voices);
     mixer_.set_seed(options.seed);

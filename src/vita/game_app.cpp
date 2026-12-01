@@ -1308,6 +1308,16 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // drain final frame once; no stale/first-frame zero sample
     if (!fragment_done.empty()) timing_log("summary", 0, fragment_done.size());
 
+    if (!options.scenario.startup_profile && tick_ms.size() > 30) {
+        const auto steady_tick = percentiles(tick_ms, 30, tick_ms.size());
+        const auto steady_frame = percentiles(frame_ms, 30, frame_ms.size());
+        const auto steady_submit = percentiles(submit_ms, 30, submit_ms.size());
+        log_line(log, "game steady ticks 31..%u tick %.3f/%.3f/%.3f frame %.3f/%.3f/%.3f "
+                 "submit %.3f/%.3f/%.3f ms (p50/p95/p99)",
+                 static_cast<unsigned>(tick_ms.size()), steady_tick.median, steady_tick.p95, steady_tick.p99,
+                 steady_frame.median, steady_frame.p95, steady_frame.p99,
+                 steady_submit.median, steady_submit.p95, steady_submit.p99);
+    }
     const Percentiles t = percentiles(tick_ms, 0, tick_ms.size());
     const Percentiles s = percentiles(skin_ms, 0, skin_ms.size());
     const Percentiles sub = percentiles(submit_ms, 0, submit_ms.size());

@@ -60,6 +60,9 @@ struct RunConfig {
     std::vector<std::string> levels; // repeated level keys override the console startup set
     bool memory_report = false;
     bool exclusive_profile = false;
+    bool root_profile = false;
+    bool audio_diagnostics = true;
+    bool startup_profile = true;
     bool audio_thread = false;
     int ticks = 900;
     float dt = 1.f / 30.f;
@@ -71,10 +74,12 @@ struct RunConfig {
     std::string start = "checkpoint";
     // Print the pawn/controller float bits every frame (the determinism diff).
     bool bit_dump = false;
+    bool pawn_bit_hash = false;
     bool collision_verify = false;
     VmFastPath vm_fastpath = VmFastPath::Off;
     TouchBroadphaseMode touch_broadphase = TouchBroadphaseMode::Off;
     bool particle_cook = false;
+    bool particle_cook_in_bundles = false;
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     int loader_cycles = 0; // opt-in Vita worker lifecycle diagnostic (0..50)
@@ -141,6 +146,8 @@ struct ScenarioOptions {
     // keeps the host loop: the same scripted input written before every tick,
     // ticks at options.dt, no drawing.
     ScenarioFrameHooks frames;
+    bool root_profile = false;
+    bool startup_profile = true;
     std::string game_options = "?Name=Player";
     int ticks = 900;
     float dt = 1.f / 30.f;
@@ -156,6 +163,7 @@ struct ScenarioOptions {
     // Print the pawn and controller floats as raw hex bits every frame (the
     // host/Vita determinism diff). Also enabled by AMR_BITDUMP=1.
     bool bit_dump = false;
+    bool pawn_bit_hash = false;
     bool stream_packages = false;   // false -> Package::load_file's default mode
     bool release_packages = false;  // free export bodies and close files after instantiate
     // Fill stats.memory_after_startup/memory_end with the resident-byte report
@@ -171,6 +179,7 @@ struct ScenarioOptions {
     VmFastPath vm_fastpath = VmFastPath::Off;
     TouchBroadphaseMode touch_broadphase = TouchBroadphaseMode::Off;
     bool particle_cook = false;
+    bool particle_cook_in_bundles = false;
     std::string particle_cook_dir; // defaults to <data root>/particles
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;

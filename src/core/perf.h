@@ -118,8 +118,7 @@ inline ProfileFlag exclusive_on{false};
 struct ExclusiveRow { uint64_t calls = 0, ns = 0; };
 inline ExclusiveRow exclusive_rows[kCategoryCount];
 inline uint64_t exclusive_reads = 0;
-inline uint64_t exclusive_now() {
-    ++exclusive_reads;
+inline uint64_t bench_now() {
 #ifdef __vita__
     return sceKernelGetProcessTimeWide() * 1000ull;
 #else
@@ -127,6 +126,53 @@ inline uint64_t exclusive_now() {
         std::chrono::steady_clock::now().time_since_epoch()).count());
 #endif
 }
+inline uint64_t exclusive_now() {
+    ++exclusive_reads;
+    return bench_now();
+}
+
+// Only simulation entry points opt into these inclusive timers. Re-entry
+// into the same phase shares its outer timer (e.g. VM -> native -> VM).
+enum RootPhase { RootWorld, RootScript, RootAudio, RootAnimTree, RootCollision, RootKismet, RootCount };
+struct RootTick {
+    uint64_t ns[RootCount]{};
+    unsigned calls[RootCount]{};
+    unsigned active = 0;
+};
+inline thread_local RootTick* root_tick = nullptr;
+
+struct RootTickScope {
+    explicit RootTickScope(RootTick* sample) : previous(root_tick) { root_tick = sample; }
+    ~RootTickScope() { root_tick = previous; }
+    RootTickScope(const RootTickScope&) = delete;
+    RootTickScope& operator=(const RootTickScope&) = delete;
+    RootTick* previous;
+};
+
+template<RootPhase Phase>
+class RootZone {
+    static constexpr unsigned mask = 1u << Phase;
+    RootTick* sample_ = nullptr;
+    uint64_t start_ = 0;
+
+public:
+    RootZone() {
+        auto* sample = root_tick;
+        if (!sample || (sample->active & mask)) return;
+        sample_ = sample;
+        sample_->active |= mask;
+        start_ = bench_now();
+    }
+    ~RootZone() {
+        if (!sample_) return;
+        sample_->ns[Phase] += bench_now() - start_;
+        ++sample_->calls[Phase];
+        sample_->active &= ~mask;
+    }
+    RootZone(const RootZone&) = delete;
+    RootZone& operator=(const RootZone&) = delete;
+};
+
 struct ExclusiveZone;
 inline ExclusiveZone* exclusive_top = nullptr;
 struct ExclusiveZone {

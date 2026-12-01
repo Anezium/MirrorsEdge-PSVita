@@ -652,6 +652,7 @@ void Vm::process_state(Object* self, float dt) {
     if (!frame) return;
     StateFrame& sf = *frame;
     if (!sf.node || sf.code_offset < 0) return;
+    perf::RootZone<perf::RootScript> root;
     if (sf.latent) {
         if (!sf.latent(dt)) return;
         sf.latent = nullptr;
@@ -697,6 +698,7 @@ void Vm::process_state(Object* self, float dt) {
 
 // --- calls ------------------------------------------------------------------
 void Vm::call(Object* self, Function* fn, uint8_t* parms) {
+    perf::RootZone<perf::RootScript> root;
     if (!fn) fail(nullptr, "call: null function");
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
