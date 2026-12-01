@@ -1580,10 +1580,7 @@ void Streaming::unload_level(size_t index) {
     world_.remove_level(removed);
     // Destroyed can construct level-owned subobjects; include those too.
     removed = vm_.unload_candidates(removed);
-    if (Kismet* k = kismet_instance()) k->remove_level(removed);
-    audio_remove_level(removed);
-    animtree_remove_level(removed);
-    remove_level_collision(l.package, removed);
+    remove_level_collision(l.package);
     volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
         [&](const Volume& v) { return removed.count(v.actor); }), volumes_.end());
     preloaded_.erase(l.name);
@@ -1592,7 +1589,7 @@ void Streaming::unload_level(size_t index) {
 #endif
     entry.level = nullptr;
     if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
-    vm_.unload_objects(removed);
+    removed = vm_.unload_objects(removed);
     lk_.unload_package(l.package, removed);
     state_.unloaded(index);
     startup_levels_.erase(std::remove(startup_levels_.begin(), startup_levels_.end(), l.package), startup_levels_.end());

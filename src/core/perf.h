@@ -239,7 +239,6 @@ struct TickAllocScope {
 // One native function's share of the tick, keyed by the function pointer (the
 // path text is copied once, so the report outlives the linker).
 struct NativeRow {
-    const void* key = nullptr;
     std::string path;
     uint64_t calls = 0;
     uint64_t us = 0;
@@ -263,7 +262,7 @@ inline void note_native(const void* key, PathFn path, uint64_t us) {
     auto it = native_slot.find(key);
     if (it == native_slot.end()) {
         it = native_slot.emplace(key, natives.size()).first;
-        natives.push_back(NativeRow{key, path(), 0, 0});
+        natives.push_back(NativeRow{path(), 0, 0});
     }
     NativeRow& r = natives[it->second];
     ++r.calls;

@@ -185,7 +185,9 @@ private:
     friend void register_kismet_natives(Vm&, World&, bool);
     std::unique_ptr<Kismet> kismet_;
     std::unique_ptr<ParticleLife> particle_life_;
-    uint32_t particle_unload_listener_ = 0;
+    void forget_unloaded_objects(const std::unordered_set<Object*>& removed);
+    void prune_level_objects(const std::unordered_set<Object*>& removed);
+    uint32_t unload_listener_ = 0;
     Linker& lk_;
     Vm& vm_;
     Class* actor_class_ = nullptr;

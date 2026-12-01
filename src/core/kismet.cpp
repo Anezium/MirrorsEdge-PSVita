@@ -3331,6 +3331,10 @@ void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
             [&](Object* o) { return removed.count(o); }), list.end());
     };
     matinee_->remove_level(removed);
+    for (auto& spawn : spawned_) {
+        if (removed.count(spawn.pawn)) spawn.pawn = nullptr;
+        if (removed.count(spawn.controller)) spawn.controller = nullptr;
+    }
     prune(sequences_); prune(roots_); prune(events_);
     for (auto it = objects_of_.begin(); it != objects_of_.end(); ) {
         if (removed.count(it->first)) it = objects_of_.erase(it);

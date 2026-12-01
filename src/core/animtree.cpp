@@ -1816,7 +1816,10 @@ std::map<Object*, std::unique_ptr<AnimTreeRuntime>>& registry() {
 AnimTreeRuntime* animtree_runtime(World& world, Object* component) {
     if (!component) return nullptr;
     auto it = registry().find(component);
-    if (it != registry().end()) return it->second.get();
+    if (it != registry().end()) {
+        if (it->second->impl()->world == &world) return it->second.get();
+        registry().erase(it);  // another world's runtime at a reused address
+    }
     auto p = std::unique_ptr<AnimTreeRuntime>(new AnimTreeRuntime(world, component));
     AnimTreeRuntime* raw = p.get();
     registry().emplace(component, std::move(p));
@@ -1965,6 +1968,20 @@ void animtree_world_tick(World& world, float dt) {
     }
 }
 
+
+void animtree_release(World& world, Linker& lk) {
+    // A runtime holds its World; drop the ones of the world that is going.
+    auto& r = registry();
+    for (auto it = r.begin(); it != r.end(); )
+        if (it->second->impl()->world == &world) it = r.erase(it); else ++it;
+    // The decoded cache is keyed by the Linker's address and by its objects.
+    // A Linker built later at the same address must start from nothing.
+    if (cache().lk != &lk) return;
+    r.clear();
+    cache() = AnimCache{};
+    g_class_linker = nullptr;
+    g_anim_node_class = nullptr;
+}
 
 void animtree_remove_level(const std::unordered_set<Object*>& removed) {
     // Runtimes can bind tracks/sequences in another package. Rebuild lazily

@@ -12,6 +12,8 @@
 // actor ticks, as the engine's viewport tick does.
 #pragma once
 
+#include <unordered_set>
+
 #include <array>
 #include <string>
 #include <vector>
@@ -33,6 +35,8 @@ bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std:
 float pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f);
 struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
 void register_live_camera_natives(Vm& vm);
+void live_camera_forget_objects(const std::unordered_set<Object*>& removed);
+void live_camera_reset();
 
 // A context-button sample, not a generic Use command. Shipped Xe-AliceInput.ini
 // Engine.PlayerInput.Bindings (XboxTypeS_X/C) executes StartContextAction on
@@ -72,6 +76,9 @@ public:
     Object* controller() const { return controller_; }
     Object* player_input() const { return input_; }
     Object* player_camera() const { return camera_; }
+    // Clears the objects in `removed`. Returns true when the player lost its
+    // engine object, controller or input, so the world must drop it.
+    bool forget_unloaded_objects(const std::unordered_set<Object*>& removed);
     int ticks() const { return ticks_; }
 
     // Raw input axes as the input device writes them before PlayerInput runs:

@@ -2291,7 +2291,16 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
 
 
 void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& removed) {
-    if(level_block_) throw std::logic_error("ALC1 geometry is immutable; drop its level instead");
+    if (level_block_) {
+        for (size_t i = 0; i < stats_.groups; ++i) {
+            Group& group = level_groups_[i];
+            if (removed.count(group.actor) || removed.count(group.component)) {
+                group = Group{};
+                group.blocks = 0;
+            }
+        }
+        return;
+    }
     std::vector<uint32_t> group_map(groups_.size(), UINT32_MAX);
     std::vector<Group> groups;
     for (size_t i = 0; i < groups_.size(); ++i) {

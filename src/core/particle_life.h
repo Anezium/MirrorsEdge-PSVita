@@ -145,6 +145,8 @@ private:
     struct OwnerIndex;
     std::unique_ptr<OwnerIndex> owner_index_;
     mutable Class* component_class_ = nullptr;
+    // Per world, not a function static: a second run builds a new Linker.
+    Class* actor_component_class_ = nullptr;
 };
 
 // Binds the fifteen particle natives to this world's ParticleLife. Call after

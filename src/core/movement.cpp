@@ -981,14 +981,22 @@ std::string movement_pose_suffix(const Object* pawn) {
 }
 
 
-void remove_level_collision(const std::string& level, const std::unordered_set<Object*>& removed) {
+void remove_level_collision(const std::string& level) {
     if (g_level_forest) g_level_forest->drop(level);
-    if (g_level_world) g_level_world->geometry.remove_objects(removed);
     g_level_names.erase(std::remove(g_level_names.begin(), g_level_names.end(), level), g_level_names.end());
+}
+
+void reset_pawn_movement() { g_pawn_info.clear(); }
+
+void forget_movement_objects(const std::unordered_set<Object*>& removed) {
+    if (g_level_forest) g_level_forest->forget_objects(removed);
+    if (g_level_world) g_level_world->geometry.remove_objects(removed);
     for (auto it = g_pawn_info.begin(); it != g_pawn_info.end(); ) {
         if (removed.count(const_cast<Object*>(it->first))) it = g_pawn_info.erase(it);
         else {
-            if (removed.count(it->second.last_wall_actor)) it->second.last_wall_actor = nullptr;
+            PawnMovementInfo& info = it->second;
+            if (removed.count(info.last_wall_actor)) info.last_wall_actor = nullptr;
+            if (removed.count(info.last_wall_component)) info.last_wall_component = nullptr;
             ++it;
         }
     }

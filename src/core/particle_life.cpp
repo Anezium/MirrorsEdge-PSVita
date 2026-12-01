@@ -712,8 +712,8 @@ Object* ParticleLife::checkout(Object* pool, Object* system) {
         detach_record(*r);
         // ResetToDefaults: non-native, non-transient-duplicate, non-component
         // ActorComponent properties come back from the archetype.
-        static Class* actor_component = nullptr;
-        if (!actor_component) actor_component = world_.linker().find_class("Engine.ActorComponent");
+        if (!actor_component_class_) actor_component_class_ = world_.linker().find_class("Engine.ActorComponent");
+        Class* actor_component = actor_component_class_;
         if (Object* model = result->archetype; model && model->cls == result->cls && actor_component)
             for (Property* p : result->cls->all_props) {
                 if (p->prop_flags & (CPF_Native | CPF_Component | 0x0000000000200000ull)) continue;
