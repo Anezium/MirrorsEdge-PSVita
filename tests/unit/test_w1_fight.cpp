@@ -3065,6 +3065,43 @@ TEST(w1_tv0026_backward_diagonal_vorpal_strafe_speed) {
     world.destroy(rig.alice);
 }
 
+// SPEC-W1-vorpal-combo-notifies: each combo notify dispatches one event,
+// on the pawn's Weapon by default or on its AlicePlayerController with
+// bAffectDodge. The cooked receivers set one latch and clear the other.
+TEST(w1_combo_notifies_dispatch_to_weapon_or_controller) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* blade = world.spawn(f->lk.find_class("AliceGame.VorpalBlade"), nullptr, {}, {}, {}, nullptr, nullptr);
+    Object* start = f->make("AliceGame.AliceAnimNotify_ComboInputAcceptStart", nullptr, "TestComboStart");
+    Object* finish = f->make("AliceGame.AliceAnimNotify_ComboInputAcceptFinish", nullptr, "TestComboFinish");
+    Object* blending = f->make("AliceGame.AliceAnimNotify_ComboBlendingStart", nullptr, "TestComboBlend");
+    CHECK(rig.alice && rig.controller && blade && start && finish && blending);
+    if (!rig.alice || !rig.controller || !blade || !start || !finish || !blending) return;
+    world.set_object(rig.alice, "Weapon", blade);
+    world.set_object(blade, "Instigator", rig.alice);
+    world.set_object(blade, "Owner", rig.alice);
+    CHECK(alice_combo_notify(world, rig.alice, start));
+    CHECK(get_bool(blade, "FlagComboInputAcceptStart"));
+    CHECK(!get_bool(rig.controller, "FlagComboInputAcceptStart"));
+    CHECK(alice_combo_notify(world, rig.alice, finish));
+    CHECK(get_bool(blade, "FlagComboInputAcceptFinish"));
+    CHECK(!get_bool(blade, "FlagComboInputAcceptStart"));
+    CHECK(alice_combo_notify(world, rig.alice, blending));
+    CHECK(get_bool(blade, "FlagComboBlendingStart"));
+    put_bool(start, "bAffectDodge", true);
+    CHECK(alice_combo_notify(world, rig.alice, start));
+    CHECK(get_bool(rig.controller, "FlagComboInputAcceptStart"));
+    CHECK(!get_bool(rig.controller, "FlagComboInputAcceptFinish"));
+    // Not a combo notify.
+    CHECK(!alice_combo_notify(world, rig.alice, rig.controller));
+    world.set_object(rig.alice, "Weapon", nullptr);
+    world.destroy(blade);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
 // target-slot-or-stale-delta: no target clears the delta, an actor that fills
 // no target slot leaves the previous delta, a matched mesh actor faces its
 // stored lock-on point.

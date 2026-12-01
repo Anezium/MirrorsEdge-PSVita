@@ -741,6 +741,30 @@ bool weapon_melee_notify(World& world, Object* pawn, Object* notify) {
     return true;
 }
 
+bool alice_combo_notify(World& world, Object* owner, Object* notify) {
+    if (!notify || !notify->cls) return false;
+    const std::string cls = notify->cls->path();
+    const char* event = cls == "AliceGame.AliceAnimNotify_ComboInputAcceptStart" ? "ComboInputAcceptStart"
+                      : cls == "AliceGame.AliceAnimNotify_ComboInputAcceptFinish" ? "ComboInputAcceptFinish"
+                      : cls == "AliceGame.AliceAnimNotify_ComboBlendingStart" ? "NotifyComboBlendingStart"
+                      : nullptr;
+    if (!event) return false;
+    // Node -> mesh -> Owner -> pawn; a missing link returns.
+    Class* pawn_class = world.pawn_class();
+    if (!owner || !world.is_live(owner) || !pawn_class || !owner->is_a(pawn_class)) return true;
+    Object* receiver = nullptr;
+    if (world.get_bool(notify, "bAffectDodge")) {
+        Object* controller = world.get_object(owner, "Controller");
+        Class* alice = world.linker().find_class("AliceGame.AlicePlayerController");
+        if (controller && alice && controller->is_a(alice)) receiver = controller;
+    } else {
+        receiver = world.get_object(owner, "Weapon");
+    }
+    // The dispatch helper returns when the receiver has no such function.
+    if (receiver && world.is_live(receiver)) world.event(receiver, event);
+    return true;
+}
+
 void weapon_melee_tick(World& world, Object* weapon, float dt) {
     const auto queue = queue_of(world, weapon);
     if (!queue.array) return;
