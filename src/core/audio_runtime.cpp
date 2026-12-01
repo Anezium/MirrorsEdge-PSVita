@@ -891,7 +891,15 @@ void AudioMixer::flush_output() {
 }
 
 void AudioMixer::shutdown_output() {
-    if (output_) output_->shutdown();
+    if (!output_) return;
+    output_->shutdown();
+#ifdef __vita__
+    // The device exits explicitly after logging the audio summary. Close
+    // voices here so a live decoder joins and releases TLS before that exit.
+    auto& renderer = output_->renderer;
+    for (auto& instance : renderer.instances_)
+        for (auto& voice : instance.second.voices) renderer.close_vorbis(voice);
+#endif
 }
 
 void AudioMixer::set_capture(bool on) {
