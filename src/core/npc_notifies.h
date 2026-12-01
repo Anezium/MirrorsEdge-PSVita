@@ -86,10 +86,11 @@ Object* npc_toggle_attached_actor(World& world, Object* pawn, int32_t actor_id, 
 // bits 29, 28, 27, 27, 25 go to pawn bits 30, 29, 28, 27, 26.
 uint32_t no_damage_effect_word(uint32_t pawn_word, uint32_t node_word);
 
-// Applies action 19 to the pawn's five bSkipEffectWhen*Damaged bools. The
-// node's Block flags go to retail bits 29..25, so VorpalBlade, HobbyHorse,
-// EyeStaff and NPCProject reach their own skip flags and TeapotCannon's skip
-// repeats EyeStaff (retail reads source bit 27 twice).
+// Applies action 19 to the pawn's five bSkipEffectWhen*Damaged bools on the
+// retail word layouts (Block flags at node bits 30..26, skip flags at pawn
+// bits 30..26). The literal repack gives VorpalBlade's skip the HobbyHorse
+// flag, HobbyHorse's the EyeStaff flag, EyeStaff's and TeapotCannon's the
+// TeapotCannon flag, and leaves NPCProject's false (node bit 25 is unused).
 void npc_set_no_damage_effect(World& world, Object* pawn, bool master, bool vorpal, bool hobby_horse,
                               bool eye_staff, bool teapot, bool npc_project);
 

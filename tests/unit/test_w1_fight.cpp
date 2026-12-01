@@ -2315,11 +2315,12 @@ TEST(w1_tv0025_strikeback_effect_flags_pack_and_clear) {
     CHECK_EQ(no_damage_effect_word(0xDC000005u, 0u), 0x80000005u);
 }
 
-// Action 19 through the pawn adapter: the node's Block flags occupy retail
-// bits 29..25 (VorpalBlade first), so VorpalBlade, HobbyHorse and EyeStaff map
-// to their own skip flags, TeapotCannon's skip repeats EyeStaff (the retail
-// second read of bit 27) and NPCProject maps to its own. A clear master
-// clears all five.
+// Action 19 through the pawn adapter on the retail word layouts: the node's
+// Block flags sit at bits 30..26 (MSB-first, after the master at 31), so the
+// repack's reads of 29, 28, 27, 27 and 25 route HobbyHorse to the VorpalBlade
+// skip, EyeStaff to HobbyHorse, TeapotCannon to EyeStaff and to itself, and
+// nothing to NPCProject. A clear master clears all five; the pawn's other
+// bools keep their values in both cases.
 TEST(w1_tv0025_no_damage_effect_adapter_maps_block_flags) {
     Fixture* f = ready();
     if (!f) return;
@@ -2329,14 +2330,21 @@ TEST(w1_tv0025_no_damage_effect_adapter_maps_block_flags) {
     if (!rig.pawn) return;
     const char* skip[] = {"bSkipEffectWhenVBDamaged", "bSkipEffectWhenHHDamaged", "bSkipEffectWhenESDamaged",
                           "bSkipEffectWhenTCDamaged", "bSkipEffectWhenNPCProjectDamaged"};
+    put_bool(rig.pawn, "EnableInjuredState", true);
+    put_bool(rig.pawn, "bDamageAllowPlayInNotify", true);
     npc_set_no_damage_effect(world, rig.pawn, true, true, false, true, false, true);
-    const bool enabled[] = {true, false, true, true, true};
-    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), enabled[i]);
+    const bool first[] = {false, true, false, false, false};
+    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), first[i]);
     npc_set_no_damage_effect(world, rig.pawn, true, false, true, false, true, false);
-    const bool swapped[] = {false, true, false, false, false};
-    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), swapped[i]);
+    const bool second[] = {true, false, true, true, false};
+    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), second[i]);
+    npc_set_no_damage_effect(world, rig.pawn, true, true, true, true, true, true);
+    const bool all[] = {true, true, true, true, false};
+    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), all[i]);
     npc_set_no_damage_effect(world, rig.pawn, false, true, true, true, true, true);
     for (const char* flag : skip) CHECK(!get_bool(rig.pawn, flag));
+    CHECK(get_bool(rig.pawn, "EnableInjuredState"));
+    CHECK(get_bool(rig.pawn, "bDamageAllowPlayInNotify"));
     destroy_rig(world, rig);
 }
 
