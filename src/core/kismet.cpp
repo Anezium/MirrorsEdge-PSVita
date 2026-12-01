@@ -100,7 +100,10 @@ bool has_class(Object* o, Class* c) {
     X(bLooping)                       \
     X(bMakeVisibleAfterLoad)          \
     X(bNewBlockRigidBody)             \
+    X(bOpen)                          \
     X(bPlayerOnly)                    \
+    X(bPreferController)               \
+    X(bResult)                        \
     X(bRegistered)                    \
     X(bStatusIsOk)                    \
     X(bStopped)                       \
@@ -108,15 +111,24 @@ bool has_class(Object* o, Class* c) {
     X(bUpdateRotation)                \
     X(bUseInstigator)                 \
     X(bValue)                         \
+    X(bCollideActors)                 \
+    X(bBlockActors)                   \
+    X(bGodMode)                       \
+    X(bIgnoreEncroachers)             \
     X(ActivateCount)                  \
+    X(AutoCloseCount)                 \
     X(ActivationTime)                 \
     X(BlockRigidBody)                 \
+    X(CollisionType)                  \
     X(ClassProximityTypes)            \
     X(Controller)                     \
+    X(CurrentCloseCount)              \
     X(CurrentContextActor)            \
     X(DefaultValue)                   \
     X(Duration)                       \
+    X(EventLinks)                     \
     X(EventName)                      \
+    X(ExpectedType)                   \
     X(ExtraDelay)                     \
     X(FindVarName)                    \
     X(FloatValue)                     \
@@ -126,6 +138,7 @@ bool has_class(Object* o, Class* c) {
     X(IgnoredClassProximityTypes)     \
     X(IncrementAmount)                \
     X(Index)                          \
+    X(IntValue)                       \
     X(Indices)                        \
     X(InputLinks)                     \
     X(Instigator)                     \
@@ -153,8 +166,12 @@ bool has_class(Object* o, Class* c) {
     X(SequenceObjects)                \
     X(SoundDuration)                  \
     X(StrValue)                       \
+    X(Targets)                        \
     X(TriggerCount)                   \
+    X(ValueA)                         \
+    X(ValueB)                         \
     X(VarName)                        \
+    X(VariableLabel)                  \
     X(VariableLinks)
 
 enum KFieldId {
@@ -416,10 +433,14 @@ void Kismet::bind() {
     sequence_activated_class_ = lk_.find_class("Engine.SeqEvent_SequenceActivated");
     seq_var_class_ = lk_.find_class("Engine.SequenceVariable");
     seq_var_object_class_ = lk_.find_class("Engine.SeqVar_Object");
+    seq_var_external_class_ = lk_.find_class("Engine.SeqVar_External");
     seq_action_class_ = lk_.find_class("Engine.SequenceAction");
     latent_class_ = lk_.find_class("Engine.SeqAct_Latent");
     interp_class_ = lk_.find_class("Engine.SeqAct_Interp");
     touch_class_ = lk_.find_class("Engine.SeqEvent_Touch");
+    controller_class_ = lk_.find_class("Engine.Controller");
+    death_event_class_ = lk_.find_class("Engine.SeqEvent_Death");
+    destroyed_event_class_ = lk_.find_class("Engine.SeqEvent_Destroyed");
     delay_class_ = lk_.find_class("Engine.SeqAct_Delay");
     checkpoint_class_ = lk_.find_class("AliceGame.SeqAct_Checkpoint");
 
@@ -449,6 +470,8 @@ void Kismet::bind() {
     n_.vl_var = prop_of(n_.var_link, "LinkVar");
     n_.vl_prop = prop_of(n_.var_link, "PropertyName");
     n_.vl_write = prop_of(n_.var_link, "bWriteable");
+    n_.ev_link = struct_of_array(prop_of(op, "EventLinks"));
+    n_.el_events = prop_of(n_.ev_link, "LinkedEvents");
     n_.queued = struct_of_array(prop_of(seq_class_, "QueuedActivations"));
     n_.q_event = prop_of(n_.queued, "ActivatedEvent");
     n_.q_originator = prop_of(n_.queued, "InOriginator");
@@ -988,6 +1011,32 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
     const std::string cls = op->cls->path();
     auto targets = [&]() { return var_objects(op, "Targets"); };
+    // The op's Targets after PopulateLinkedVariableValues (the "Target"/"Targets"
+    // variable links all carry PropertyName=Targets), then the var links.
+    auto target_objs = [&]() {
+        std::vector<Object*> out;
+        if (Property* p = kprop(op, KTargets); p && p->pk == PropKind::Array && op->props) {
+            auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+            Property* inner = prop_inner(p);
+            const int32_t es = inner ? prop_element_stride(inner) : 0;
+            for (int32_t i = 0;
+                 arr->data && inner && inner->pk == PropKind::Object && es > 0 && i < arr->num; ++i) {
+                Object* o = nullptr;
+                std::memcpy(&o, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof o);
+                if (o) out.push_back(o);
+            }
+        }
+        for (const char* desc : {"Target", "Targets"})
+            for (Object* v : named_variables(op, desc))
+                if (Object* o = var_object(v))
+                    if (std::find(out.begin(), out.end(), o) == out.end()) out.push_back(o);
+        return out;
+    };
+    // The impulse on an input link while the op runs its Activated step.
+    auto input_impulse = [&](int i) {
+        uint8_t* in = input_link(op, i);
+        return in && bool_at(n_.il_impulse, in);
+    };
     auto play_sound = [&]() {
         // USeqAct_PlaySound (and its AliceGame.SeqAct_Speak subclass): the
         // action starts the cue, fires Out at once and stays latent for the
@@ -1160,6 +1209,195 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         log_once("AliceGame.SeqAct_Checkpoint",
                  "Kismet checkpoint: save/load data is not implemented; the script runs and the "
                  "checkpoint manager has no data");
+    } else if (cls == "Engine.SeqAct_Gate") {
+        // USeqAct_Gate::Activated: Open arms bOpen and the AutoCloseCount
+        // threshold, Close clears it, Toggle flips it (arming on open); an In
+        // impulse then passes only while the gate is open, and an open gate
+        // whose ActivateCount reached CurrentCloseCount closes itself.
+        const bool in_impulse = input_impulse(0);
+        const int activate_count = kint(op, KActivateCount);
+        const int auto_close = kint(op, KAutoCloseCount);
+        if (input_impulse(1)) {
+            kset_bool(op, KbOpen, true);
+            int ccc = activate_count + auto_close;
+            if (in_impulse) --ccc;
+            if (uint8_t* a = kaddr(op, KCurrentCloseCount)) std::memcpy(a, &ccc, 4);
+        } else if (input_impulse(2)) {
+            kset_bool(op, KbOpen, false);
+        } else if (input_impulse(3)) {
+            const bool open = !kbool(op, KbOpen);
+            kset_bool(op, KbOpen, open);
+            if (open) {
+                int ccc = activate_count + auto_close;
+                if (in_impulse) --ccc;
+                if (uint8_t* a = kaddr(op, KCurrentCloseCount)) std::memcpy(a, &ccc, 4);
+            }
+        }
+        trace("f" + std::to_string(frame_) + " gate " + op_label(op) +
+              (kbool(op, KbOpen) ? " open" : " closed") +
+              (in_impulse ? " (In impulse)" : ""));
+        if (kbool(op, KbOpen) && in_impulse) {
+            fire_output(op, 0);
+            if (auto_close > 0 && activate_count >= kint(op, KCurrentCloseCount))
+                kset_bool(op, KbOpen, false);  // closed due to autocount exceeded
+        }
+    } else if (cls == "Engine.SeqCond_CompareBool") {
+        // USeqCond_CompareBool::Activated: bResult is the AND of every linked
+        // "Bool" variable; True (0) or False (1) fires from it, and the
+        // writeable "Result" link receives bResult.
+        bool result = true;
+        for (Object* v : named_variables(op, "Bool")) {
+            bool ok = false;
+            const bool b = var_bool(v, &ok);
+            if (ok) result = result && b;
+        }
+        kset_bool(op, KbResult, result);
+        for (Object* v : named_variables(op, "Result")) set_var_bool(v, result);
+        trace("f" + std::to_string(frame_) + " compare bool " + op_label(op) +
+              (result ? " true" : " false"));
+        fire_output(op, result ? 0 : 1);
+    } else if (cls == "Engine.SeqCond_CompareInt" || cls == "Engine.SeqCond_Increment") {
+        // USeqCond_CompareInt / USeqCond_Increment::Activated: ValueA and
+        // ValueB come from the "A"/"B" links (SeqVar_Int.IntValue); Increment
+        // adds IncrementAmount to ValueA first and writes it back to the link.
+        // The five outputs are A<=B, A>B, A==B, A<B, A>=B.
+        std::vector<Object*> va = named_variables(op, "A");
+        std::vector<Object*> vb = named_variables(op, "B");
+        int32_t a = kint(op, KValueA);
+        int32_t b = kint(op, KValueB);
+        bool ok = false;
+        if (!va.empty()) {
+            const int32_t v = var_int(va.front(), &ok);
+            if (ok) a = v;
+        }
+        ok = false;
+        if (!vb.empty()) {
+            const int32_t v = var_int(vb.front(), &ok);
+            if (ok) b = v;
+        }
+        if (cls == "Engine.SeqCond_Increment") {
+            a += kint(op, KIncrementAmount);
+            if (uint8_t* p = kaddr(op, KValueA)) std::memcpy(p, &a, 4);
+            for (Object* v : va) set_var_int(v, a);
+        }
+        if (uint8_t* p = kaddr(op, KValueB)) std::memcpy(p, &b, 4);
+        trace("f" + std::to_string(frame_) + " compare int " + op_label(op) +
+              format_string(" A=%d B=%d", a, b));
+        if (a <= b) fire_output(op, 0);
+        if (a > b) fire_output(op, 1);
+        if (a == b) fire_output(op, 2);
+        if (a < b) fire_output(op, 3);
+        if (a >= b) fire_output(op, 4);
+    } else if (cls == "Engine.SeqAct_ToggleGodMode") {
+        // USeqAct_ToggleGodMode::Activated -> AController::OnToggleGodMode:
+        // the Enable input sets bGodMode, Disable clears it, Toggle flips it.
+        // A pawn target resolves to its controller, as the retail cast does.
+        bool handled = false;
+        for (Object* t : target_objs()) {
+            Object* controller = t;
+            if (controller_class_ && t && !t->is_a(controller_class_))
+                controller = kobject(t, KController);
+            if (!controller || !controller->props || !kprop(controller, KbGodMode)) continue;
+            const bool next = input_index == 0 ? true : input_index == 1 ? false
+                                                               : !kbool(controller, KbGodMode);
+            kset_bool(controller, KbGodMode, next);
+            handled = true;
+        }
+        if (!handled) {
+            stop(op, "no target resolved to a controller; bGodMode is unchanged");
+            log_once("Engine.SeqAct_ToggleGodMode",
+                     "Kismet ToggleGodMode: a target without a controller leaves bGodMode "
+                     "unchanged");
+        }
+    } else if (cls == "Engine.SeqAct_ChangeCollision") {
+        // USeqAct_ChangeCollision: UpdateObject derives CollisionType from
+        // bBlockActors / bCollideActors; Activated applies SetCollision to
+        // every Target. This runtime has no physics components, so the
+        // actor's collision flags are written and no untouch/reattach runs.
+        uint8_t collision = 1;  // COLLIDE_NoCollision
+        if (kbool(op, KbBlockActors)) collision = 2;        // COLLIDE_BlockAll
+        else if (kbool(op, KbCollideActors)) collision = 4;  // COLLIDE_TouchAll
+        if (uint8_t* a = kaddr(op, KCollisionType)) *a = collision;
+        const bool ignore_encroachers = kbool(op, KbIgnoreEncroachers);
+        bool any = false;
+        for (Object* t : target_objs()) {
+            if (!t || !t->props || !t->cls) continue;
+            kset_bool(t, KbCollideActors, collision == 4);
+            kset_bool(t, KbBlockActors, collision == 2);
+            kset_bool(t, KbIgnoreEncroachers, ignore_encroachers);
+            if (uint8_t* a = kaddr(t, KCollisionType)) *a = collision;
+            any = true;
+        }
+        if (!any) stop(op, "ChangeCollision has no Target");
+        stop(op, "no physics components to untouch/reattach; the collision flags are written");
+        log_once("Engine.SeqAct_ChangeCollision",
+                 "Kismet ChangeCollision: the actors' bCollideActors/bBlockActors/"
+                 "bIgnoreEncroachers/CollisionType are written; component untouch and "
+                 "reattach are not simulated");
+    } else if (cls == "Engine.SeqAct_AttachToEvent") {
+        // USeqAct_AttachToEvent::Activated: for every Attachee (a controller
+        // resolves to its pawn unless bPreferController, a pawn to its
+        // controller when set) each linked event is duplicated into the parent
+        // sequence with Originator set to the target and registered, so the
+        // actor's TriggerEventClass -> FindEventsOfClass path fires it.
+        std::vector<Object*> attachees = var_objects(op, "Attachee");
+        std::vector<Object*> events = event_link_events(op);
+        Object* seq = sequence_of(op);
+        if (attachees.empty()) {
+            stop(op, "AttachToEvent has no Attachee");
+            log_once("Engine.SeqAct_AttachToEvent:noattachee",
+                     "Kismet AttachToEvent with no Attachee does nothing");
+        }
+        if (events.empty()) {
+            stop(op, "AttachToEvent has no linked Event");
+            log_once("Engine.SeqAct_AttachToEvent:noevent",
+                     "Kismet AttachToEvent with no linked Event does nothing");
+        }
+        static int dup_counter = 0;
+        int made = 0;
+        for (Object* a : attachees) {
+            if (!a || !a->props || !seq) continue;
+            Object* actor = a;
+            const bool prefer_controller = kbool(op, KbPreferController);
+            if (!prefer_controller && controller_class_ && actor->is_a(controller_class_)) {
+                if (Object* pawn = kobject(actor, KPawn)) actor = pawn;
+            } else if (prefer_controller) {
+                if (Object* c = kobject(actor, KController)) actor = c;
+            }
+            for (Object* ev : events) {
+                if (!ev || !ev->cls) continue;
+                const std::string base =
+                    ev->name.none() ? std::string("Event") : names().str(ev->name);
+                Object* dup = vm_.new_object(
+                    ev->cls, seq, names().make(base + "_AttachDup" + std::to_string(++dup_counter)));
+                if (!dup || !dup->props) continue;
+                // StaticConstructObject with the source event as the template.
+                std::memcpy(dup->props, ev->props, size_t(ev->cls->props_size));
+                kset_object(dup, KParentSequence, seq);
+                kset_object(dup, KOriginator, actor);
+                objects_of_[seq].push_back(dup);
+                register_event(dup);
+                // The source event keeps its duplicates (editor bookkeeping).
+                if (Property* dp = ev->cls->find_prop(names().make("DuplicateEvts"));
+                    dp && dp->pk == PropKind::Array && ev->props) {
+                    Property* inner = prop_inner(dp);
+                    const int32_t des = inner ? prop_element_stride(inner) : 0;
+                    auto* darr = reinterpret_cast<ScriptArray*>(ev->props + dp->offset);
+                    if (inner && des > 0) {
+                        const int32_t at = darr->num;
+                        array_resize(*darr, at + 1, des);
+                        std::memcpy(static_cast<uint8_t*>(darr->data) + size_t(at) * size_t(des),
+                                    &dup, sizeof dup);
+                    }
+                }
+                ++made;
+                trace("f" + std::to_string(frame_) + " attach " + op_label(ev) + " -> " +
+                      op_label(actor) + " as " + (dup->name.none() ? std::string("?")
+                                                                  : names().str(dup->name)));
+            }
+        }
+        if (made == 0 && !attachees.empty() && !events.empty())
+            stop(op, "AttachToEvent could not create the event duplicate");
     } else if (cls == "Engine.SeqAct_ActorFactory") {
         actor_factory_activated(op, input_index);
     } else if (cls == "Engine.SeqAct_FinishSequence") {
@@ -1969,6 +2207,36 @@ void Kismet::notify_touch(Object* originator, Object* instigator, bool begin) {
     for (Object* ev : events) touch_check(ev, originator, instigator, begin, false);
 }
 
+// APawn::Died / AController death notification: TriggerEventClass fires the
+// registered SeqEvent_Death events of the pawn and of its controller.
+int Kismet::notify_death(Object* pawn, Object* instigator) {
+    if (!pawn || !death_event_class_) return 0;
+    Object* controller = kobject(pawn, KController);
+    // Copy: firing an event can attach new ones (SeqAct_AttachToEvent).
+    const std::vector<Object*> events = events_;
+    int fired = 0;
+    for (Object* ev : events) {
+        if (!ev || !ev->props || !ev->is_a(death_event_class_)) continue;
+        Object* originator = kobject(ev, KOriginator);
+        if (!originator || (originator != pawn && originator != controller)) continue;
+        if (activate_event(ev, originator, instigator ? instigator : pawn, nullptr, false)) ++fired;
+    }
+    return fired;
+}
+
+// AActor::Destroyed: the engine fires the actor's SeqEvent_Destroyed events.
+int Kismet::notify_destroyed(Object* actor) {
+    if (!actor || !destroyed_event_class_) return 0;
+    const std::vector<Object*> events = events_;
+    int fired = 0;
+    for (Object* ev : events) {
+        if (!ev || !ev->props || !ev->is_a(destroyed_event_class_)) continue;
+        if (kobject(ev, KOriginator) != actor) continue;
+        if (activate_event(ev, actor, actor, nullptr, false)) ++fired;
+    }
+    return fired;
+}
+
 // ---------------------------------------------------------------------------
 // Variables
 // ---------------------------------------------------------------------------
@@ -1989,6 +2257,12 @@ Object* Kismet::resolve_named(Object* var) {
 
 Object* Kismet::var_object(Object* var) {
     if (!var || !var->props || !var->cls) return nullptr;
+    if (Object* named = resolve_named(var)) {
+        if (named != var) return var_object(named);
+    }
+    for (Object* ext : resolve_external(var)) {
+        if (Object* o = var_object(ext)) return o;
+    }
     Function* fn = vm_.find_function(var, names().make("GetObjectValue"));
     const bool own_getter = fn && fn->outer && fn->outer != seq_var_object_class_;
     if (!own_getter) {
@@ -2015,6 +2289,14 @@ bool Kismet::var_bool(Object* var, bool* ok) {
     if (Object* named = resolve_named(var)) {
         if (named != var) return var_bool(named, ok);
     }
+    for (Object* ext : resolve_external(var)) {
+        bool eok = false;
+        bool v = var_bool(ext, &eok);
+        if (eok) {
+            *ok = true;
+            return v;
+        }
+    }
     if (Property* p = kprop(var, KbValue)) {
         int32_t v = 0;
         std::memcpy(&v, var->props + p->offset, 4);
@@ -2037,6 +2319,117 @@ bool Kismet::set_var_bool(Object* var, bool value) {
     return false;
 }
 
+// USeqVar_External: a link to an external variable redirects through the
+// parent sequence's VariableLinks (the entry whose LinkVar is the external's
+// name), recursing through nested externals (AddExternalVariablesToLink).
+std::vector<Object*> Kismet::resolve_external(Object* var) {
+    std::vector<Object*> out;
+    if (!var || !var->cls || !seq_var_external_class_ || !var->is_a(seq_var_external_class_))
+        return out;
+    std::vector<Object*> seen{var};
+    std::vector<Object*> work{var};
+    while (!work.empty()) {
+        Object* ext = work.back();
+        work.pop_back();
+        const std::string want = ext->name.none() ? std::string() : names().str(ext->name);
+        for (Object* seq = sequence_of(ext); seq; seq = kobject(seq, KParentSequence)) {
+            if (!seq->props) continue;
+            Property* p = kprop(seq, KVariableLinks);
+            if (!p || p->pk != PropKind::Array) continue;
+            auto* arr = reinterpret_cast<ScriptArray*>(seq->props + p->offset);
+            const int32_t es = stride_of(p);
+            for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+                uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+                Name lv = name_at(n_.vl_var, e);
+                if (lv.none() || names().str(lv) != want) continue;
+                if (!n_.vl_vars) continue;
+                auto* vars = reinterpret_cast<ScriptArray*>(e + n_.vl_vars->offset);
+                const int32_t ves = stride_of(n_.vl_vars);
+                for (int32_t k = 0; vars->data && ves > 0 && k < vars->num; ++k) {
+                    Object* v = nullptr;
+                    std::memcpy(&v, static_cast<uint8_t*>(vars->data) + size_t(k) * size_t(ves),
+                                sizeof v);
+                    if (!v) continue;
+                    if (v->is_a(seq_var_external_class_)) {
+                        if (std::find(seen.begin(), seen.end(), v) == seen.end()) {
+                            seen.push_back(v);
+                            work.push_back(v);
+                        }
+                    } else if (std::find(out.begin(), out.end(), v) == out.end()) {
+                        out.push_back(v);
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+int32_t Kismet::var_int(Object* var, bool* ok) {
+    *ok = false;
+    if (!var || !var->props) return 0;
+    if (Object* named = resolve_named(var)) {
+        if (named != var) return var_int(named, ok);
+    }
+    for (Object* ext : resolve_external(var)) {
+        int32_t v = var_int(ext, ok);
+        if (*ok) return v;
+    }
+    if (Property* p = kprop(var, KIntValue)) {
+        int32_t v = 0;
+        std::memcpy(&v, var->props + p->offset, 4);
+        *ok = true;
+        return v;
+    }
+    if (Property* p = kprop(var, KbValue)) {
+        int32_t v = 0;
+        std::memcpy(&v, var->props + p->offset, 4);
+        *ok = true;
+        return v != 0 ? 1 : 0;
+    }
+    return 0;
+}
+
+bool Kismet::set_var_int(Object* var, int32_t value) {
+    if (!var || !var->props) return false;
+    if (Object* named = resolve_named(var)) {
+        if (named != var) return set_var_int(named, value);
+    }
+    for (Object* ext : resolve_external(var))
+        if (set_var_int(ext, value)) return true;
+    if (Property* p = kprop(var, KIntValue)) {
+        std::memcpy(var->props + p->offset, &value, 4);
+        return true;
+    }
+    if (Property* p = kprop(var, KbValue)) {
+        int32_t v = value != 0 ? 1 : 0;
+        std::memcpy(var->props + p->offset, &v, 4);
+        return true;
+    }
+    return false;
+}
+
+// The events linked to an op's EventLinks (SeqAct_AttachToEvent's "Event").
+std::vector<Object*> Kismet::event_link_events(Object* op) {
+    std::vector<Object*> out;
+    if (!op || !op->props || !n_.el_events) return out;
+    Property* p = kprop(op, KEventLinks);
+    if (!p || p->pk != PropKind::Array) return out;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    const int32_t es = stride_of(p);
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        auto* events = reinterpret_cast<ScriptArray*>(e + n_.el_events->offset);
+        const int32_t ves = stride_of(n_.el_events);
+        for (int32_t k = 0; events->data && ves > 0 && k < events->num; ++k) {
+            Object* ev = nullptr;
+            std::memcpy(&ev, static_cast<uint8_t*>(events->data) + size_t(k) * size_t(ves), sizeof ev);
+            if (ev) out.push_back(ev);
+        }
+    }
+    return out;
+}
+
 std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_index) {
     std::vector<Object*> out;
     if (!op || !op->props) return out;
@@ -2053,7 +2446,16 @@ std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_
     for (int32_t i = 0; vars->data && ves > 0 && i < vars->num; ++i) {
         Object* v = nullptr;
         std::memcpy(&v, static_cast<uint8_t*>(vars->data) + size_t(i) * size_t(ves), sizeof v);
-        if (v) out.push_back(v);
+        if (!v) continue;
+        // A linked SeqVar_External redirects to the variables the parent
+        // sequence connects to its LinkVar entry.
+        std::vector<Object*> ext = resolve_external(v);
+        if (!ext.empty()) {
+            for (Object* r : ext)
+                if (std::find(out.begin(), out.end(), r) == out.end()) out.push_back(r);
+        } else {
+            out.push_back(v);
+        }
     }
     return out;
 }

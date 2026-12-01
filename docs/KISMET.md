@@ -375,3 +375,43 @@ without property storage. A separate synthetic case covers this. Treating Name
 as an ordinary stored field after fixing Class would turn eight previously
 successful synthetic UI calls into storage errors; the header-backed Name read
 closes that directly exposed regression without changing the UI scripts.
+
+## Standard Engine ops (kismet-ops branch)
+
+`src/core/kismet.cpp` also implements the plain Engine ops the W1 fight graph
+reaches, all dispatched in `run_native_activated` by exact class path, with
+one unit case per op in `tests/unit/test_kismet_ops.cpp`:
+
+- `Engine.SeqAct_Gate`: In/Open/Close/Toggle. Open and a fresh Toggle arm
+  `CurrentCloseCount = ActivateCount + AutoCloseCount` (one less when the In
+  impulse is present in the same activation); an In impulse fires Out only
+  while `bOpen`, and an open gate closes itself when `ActivateCount` reaches
+  the threshold.
+- `Engine.SeqCond_CompareBool`: `bResult` = AND of the linked "Bool" vars
+  (written to the writeable "Result" link when present); True (0) or False (1)
+  fires.
+- `Engine.SeqCond_CompareInt` / `Engine.SeqCond_Increment`: `ValueA`/`ValueB`
+  are read from the "A"/"B" `SeqVar_Int` links (`IntValue`), Increment adds
+  `IncrementAmount` to A and writes it back to the linked "A" var; outputs
+  0..4 are A<=B, A>B, A==B, A<B, A>=B.
+- `Engine.SeqAct_ToggleGodMode`: Enable/Disable/Toggle set the target
+  controller's `bGodMode` (a pawn target resolves to its `Controller`).
+- `Engine.SeqAct_ChangeCollision`: `CollisionType` is derived from
+  `bBlockActors`/`bCollideActors` (COLLIDE_BlockAll=2, COLLIDE_TouchAll=4,
+  else COLLIDE_NoCollision=1) and applied to every Target's
+  `bCollideActors`/`bBlockActors`/`bIgnoreEncroachers`/`CollisionType`; the
+  component untouch/reattach has no physics system to run on and is logged
+  once.
+- `Engine.SeqAct_AttachToEvent`: each linked event of `EventLinks[0]` is
+  duplicated into the parent sequence (template copy of the source event),
+  its `Originator` set to the resolved attachee and registered, so the
+  actor's `TriggerEventClass` -> `FindEventsOfClass` path fires the copy.
+- `Engine.SeqEvent_Death` / `Engine.SeqEvent_Destroyed`: registered like every
+  event; `Kismet::notify_death` (pawn or its controller as originator) and
+  `Kismet::notify_destroyed` (called from `World::destroy`) fire them. With no
+  damage system, the only death signal is a dead pawn being destroyed, noted
+  once.
+- `Engine.SeqVar_External`: linked variables resolve through the parent
+  sequence's `VariableLinks` entry whose `LinkVar` is the external's name,
+  recursing through nested externals, in `link_objects`/`var_object`/`var_bool`/
+  `var_int`.
