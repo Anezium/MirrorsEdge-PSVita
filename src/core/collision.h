@@ -88,8 +88,7 @@ struct LineTraceQuery {
     bool complex = false;
     const CollisionActorFilter* filter = nullptr;
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
-        return (!filter || (*filter)(actor)) &&
-               (!accept || accept(context, actor, component, source));
+        return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }
     void collect(const CollisionHit& hit) const;
 };

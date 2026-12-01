@@ -58,8 +58,25 @@ struct AnimBlendState {
 
 // AnimNodeSequence playback position. Loop wraps the time; a non-looping
 // sequence clamps at the length and reports the end exactly once.
+class World;
+struct Object;
+// True when the pawn's mesh is in RMM_Accel and its AnimTree is ticked: its
+// physics then runs right after root-motion extraction, not in the regular
+// actor tick (reference APawn::performPhysics / ProcessRootMotion).
+bool animtree_drives_pawn_physics(World& world, Object* pawn);
+
+// Whether an advance from `from` to `to` fires a notify keyed at `key`: keys
+// in [from, to) fire, so a key at the advance start fires and one at its end
+// waits for the next advance (TV-0032 instant-notify cases). A non-looping
+// advance that reaches the clip end also takes a key exactly at the end; a
+// looping advance that wraps takes [from, length] and [0, to).
+bool anim_notify_fires(float key, float from, float to, float length, bool looping);
+
 struct AnimSequenceState {
     float time = 0.0f;
+    // Time before the last advance (UAnimNodeSequence::PreviousTime); a jump
+    // or a new play sets it to `time`, so root motion sees no delta.
+    float prev_time = 0.0f;
     float rate = 1.0f;
     float length = 0.0f;
     bool playing = false;
@@ -144,6 +161,9 @@ void animtree_preload(Linker& lk);
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);
+// Drops every cached runtime, decoded asset and class binding. Called from
+// ~World so the registry cannot outlive the World its runtimes point back to.
+void animtree_teardown();
 void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed);
 void animtree_release_world(World& world);
 

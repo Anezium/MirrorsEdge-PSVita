@@ -473,6 +473,9 @@ World::~World() {
 #endif
     release_world_camera_presets(*this);
     animtree_release_world(*this);
+    // The decoded-asset cache is keyed by this world's linker objects; it
+    // must not outlive it with dangling keys.
+    animtree_teardown();
     release_world_audio(*this);
 }
 
@@ -989,6 +992,9 @@ void World::tick(float dt) {
             } else {
                 pawn = it->second;
             }
+            // A pawn in RMM_Accel runs its physics after the root motion is
+            // extracted (animtree_world_tick), as APawn::performPhysics does.
+            if (pawn && animtree_drives_pawn_physics(*this, a)) pawn = false;
             if (pawn) {
                 perf::Zone z(perf::kPawn);
 #ifdef AMR_HOST_NAVIGATION

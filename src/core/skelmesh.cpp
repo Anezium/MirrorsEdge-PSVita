@@ -8,6 +8,7 @@
 
 #include "core/anim.h"  // read_cooked_body (generic tagged-list tail helper)
 #include "core/linker.h"
+#include "core/props.h"
 #include "core/mesh.h"  // half_to_float, decode_packed_normal
 
 namespace amr {
@@ -303,7 +304,8 @@ bool read_skeletal_mesh(const uint8_t* d, size_t n, size_t pos, Package* pkg, Li
 
     if (!in_range(pos, 12 + 12, n)) return fail("truncated mesh origin");
     pos += 12;  // MeshOrigin: the GPU position bias, not a bind-pose transform
-    pos += 12;  // RotOrigin (three rotator ints)
+    for (int i = 0; i < 3; ++i) out->rot_origin[i] = bei32(d + pos + 4 * i);  // RotOrigin
+    pos += 12;
 
     if (!in_range(pos, 4, n)) return fail("truncated bone count");
     const int32_t bone_count = bei32(d + pos);
@@ -611,7 +613,14 @@ bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* er
         return false;
     }
     out->name = names().str(mesh->name);
-    return read_skeletal_mesh(body.data, body.size, body.tail, mesh->package, &lk, out, error);
+    if (!read_skeletal_mesh(body.data, body.size, body.tail, mesh->package, &lk, out, error)) return false;
+    // Retail GetAnimationPose (SPEC-W1-vorpal-slide-and-pose): a mesh with
+    // bUseRefBoxBone extracts and locks root motion on the RefBox bone.
+    Property* flag = mesh->cls ? mesh->cls->find_prop(names().make("bUseRefBoxBone")) : nullptr;
+    if (flag && flag->pk == PropKind::Bool && mesh->props && bool_get(flag, mesh->props + flag->offset))
+        for (size_t i = 0; i < out->bones.size(); ++i)
+            if (out->bones[i].name == "RefBox") out->root_motion_bone = int32_t(i);
+    return true;
 }
 
 }  // namespace amr

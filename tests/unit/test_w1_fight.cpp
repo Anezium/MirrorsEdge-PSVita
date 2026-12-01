@@ -36,8 +36,10 @@
 #include "core/config.h"
 #include "core/level_collision.h"
 #include "core/movement.h"
+#include "core/level_collision.h"
 #include "core/player.h"
 #include "core/script.h"
+#include "core/skelmesh.h"
 #include "core/weapon_contact.h"
 #endif
 #include "sphinx_test_support.h"
@@ -2787,6 +2789,100 @@ TEST(w1_tv0027_detached_clock_runs_after_the_parent_tick) {
     }
 }
 
+// APawn::CalcVelocity root motion (reference UnPhysic.cpp): in RMM_Accel, once
+// the mesh's PreviousRMM is not RMM_Ignore, the accumulated world root delta
+// over dt is the velocity, input acceleration is ignored and the delta is
+// consumed. With PreviousRMM still RMM_Ignore the regular velocity runs.
+TEST(w1_root_motion_accel_drives_walking_velocity) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    Object* mesh = rig.pawn ? get<Object*>(rig.pawn, "Mesh") : nullptr;
+    CHECK(rig.pawn && mesh);
+    if (!rig.pawn || !mesh) return;
+    const Property* atom = prop(mesh, "RootMotionDelta");
+    const Struct* type = atom ? prop_struct_type(const_cast<Property*>(atom)) : nullptr;
+    const Property* translation = type ? type->find_prop(names().make("Translation")) : nullptr;
+    CHECK(translation);
+    if (!translation) return;
+    auto set_delta = [&](Vec3 v) { std::memcpy(mesh->props + atom->offset + translation->offset, &v, sizeof v); };
+    auto delta = [&] {
+        Vec3 v{};
+        std::memcpy(&v, mesh->props + atom->offset + translation->offset, sizeof v);
+        return v;
+    };
+    for (bool previous_ignore : {false, true}) {
+        world.set_byte(rig.pawn, "Physics", 1);
+        world.set_vec(rig.pawn, "Location", {0, 0, 100});
+        world.set_vec(rig.pawn, "Velocity", {0, 0, 0});
+        world.set_vec(rig.pawn, "Acceleration", {0, 2048, 0});
+        world.set_float(rig.pawn, "GroundSpeed", 400.f);
+        world.set_float(rig.pawn, "AccelRate", 2048.f);
+        world.set_byte(mesh, "RootMotionMode", 3);
+        world.set_byte(mesh, "PreviousRMM", previous_ignore ? 2 : 3);
+        set_delta({5, 0, 0});
+        tick_pawn(world, rig.pawn, 0.1f);
+        const Vec3 v = world.get_vec(rig.pawn, "Velocity");
+        if (previous_ignore) {
+            CHECK(v.y > 1.f);  // input acceleration, regular velocity
+            CHECK_EQ(delta().x, 5.f);
+        } else {
+            CHECK_NEAR(v.x, 50.f, 1e-3);
+            CHECK_NEAR(v.y, 0.f, 1e-3);
+            CHECK_EQ(delta().x, 0.f);
+            CHECK_NEAR(world.get_vec(rig.pawn, "Acceleration").x, 500.f, 1e-2);
+        }
+    }
+    world.set_byte(mesh, "RootMotionMode", 0);
+    destroy_rig(world, rig);
+}
+
+// SPEC-W1-vorpal-slide-and-pose: SK_AliceW sets bUseRefBoxBone, so root
+// motion uses RefBox (bone 1, a sibling of Bip01 under Root), not bone 0.
+TEST(w1_root_motion_uses_the_refbox_bone_on_alice) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* mesh = alice_export(*f, 41613);
+    CHECK(mesh);
+    if (!mesh) return;
+    SkelMesh skel;
+    std::string error;
+    CHECK(load_skeletal_mesh(f->lk, mesh, &skel, &error));
+    CHECK(skel.root_motion_bone > 0 && size_t(skel.root_motion_bone) < skel.bones.size());
+    if (skel.root_motion_bone > 0 && size_t(skel.root_motion_bone) < skel.bones.size()) {
+        CHECK(skel.bones[size_t(skel.root_motion_bone)].name == "RefBox");
+        CHECK_EQ(skel.bones[size_t(skel.root_motion_bone)].parent, 0);
+    }
+}
+
+// TV-0032 area-records-candidate-only, area-rejects-yaw-at-boundary and
+// area-accepts-inclusive-distance (export 17317: 200 UU, 8192/8192): yaw
+// and pitch thresholds are exclusive, the distance is inclusive.
+TEST(w1_tv0032_prediction_cone) {
+    const Rot3 cone{8192, 8192, 0};
+    const double r = 8191.0 * 3.14159265358979323846 / 32768.0;
+    CHECK(melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {float(180 * std::cos(r)), float(180 * std::sin(r)), 0}, 200.f, cone));
+    const double edge = 8192.0 * 3.14159265358979323846 / 32768.0;
+    CHECK(!melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {float(180 * std::cos(edge)), float(180 * std::sin(edge)), 0}, 200.f, cone));
+    CHECK(melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {200, 0, 0}, 200.f, cone));
+    CHECK(!melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {200.5f, 0, 0}, 200.f, cone));
+    CHECK(melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {0, 0, 0}, 200.f, cone));  // below 0.0001
+    // The wielder's rotation is subtracted.
+    CHECK(melee_prediction_cone({0, 0, 0}, {0, 16384, 0}, {0, 180, 0}, 200.f, cone));
+}
+
+// TV-0032 slomo-* admission cases.
+TEST(w1_tv0032_slomo_admission) {
+    CHECK(melee_slomo_admitted(2, true, false, true, true, false));    // death, authored
+    CHECK(!melee_slomo_admitted(2, true, false, true, true, true));    // secondary bit vetoes
+    CHECK(!melee_slomo_admitted(2, false, false, true, true, false));  // global gate vetoes
+    CHECK(!melee_slomo_admitted(1, true, false, true, true, false));   // area success required
+    CHECK(melee_slomo_admitted(1, false, true, false, false, false));  // area freeze
+    CHECK(melee_slomo_admitted(0, false, false, false, false, false));
+    CHECK(!melee_slomo_admitted(3, true, true, true, true, false));
+}
+
 TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {
     Fixture* f = ready();
     if (!f) return;
@@ -4065,18 +4161,17 @@ TEST(w1_tv0030_vot06_weapon_announcement_closes_into_the_pepper_chalkboard) {
         }
     };
     tick(2);
-    CHECK(!k.weapon_popup_key(13, true));
+    CHECK(!k.gfx_key_up(13));
     tick(16);
-    CHECK(!k.weapon_popup_key(13, false));
-    CHECK(!k.weapon_popup_key(9, true));
-    CHECK(k.weapon_popup_key(13, true));
+    CHECK(!k.gfx_key_up(9));
+    CHECK(k.gfx_key_up(13));
     tick(2);
     CHECK_EQ(get<int32_t>(close_event, "TriggerCount"), 1);
     CHECK_EQ(k.op_class_counts().at("GFxUI.GFxAction_OpenMovie"), 2);
-    CHECK(!k.weapon_popup_key(27, true)); // Pepper chalkboard is still fading in.
+    CHECK(!k.gfx_key_up(27)); // Pepper chalkboard is still fading in.
     tick(16);
-    CHECK(k.weapon_popup_key(27, true)); // No authored subscriber is required.
-    CHECK(!k.weapon_popup_key(13, true));
+    CHECK(k.gfx_key_up(27)); // No authored subscriber is required.
+    CHECK(!k.gfx_key_up(13));
     CHECK_EQ(k.op_class_counts().at("GFxUI.GFxAction_OpenMovie"), 2);
 }
 #endif
@@ -4984,4 +5079,392 @@ TEST(w1_tv0035_vorpal_breakable_contact_requires_inclusive_asset_overlap) {
     world.destroy(shell);
     world.destroy(controller);
     world.destroy(alice);
+}
+
+// --- TV-0026 · Alice lock-on facing ------------------------------------------
+namespace {
+
+void put_struct_member(Object* o, const char* name, const char* member, const void* value, size_t size) {
+    Property* p = prop(o, name);
+    Property* m = p ? prop_struct_type(p)->find_prop(names().make(member)) : nullptr;
+    if (m) std::memcpy(o->props + p->offset + m->offset, value, size);
+}
+
+struct LockRig {
+    Object* alice = nullptr;
+    Object* controller = nullptr;
+    Function* delta = nullptr;
+};
+
+LockRig lock_rig(Fixture& f) {
+    World& world = *f.world;
+    LockRig rig;
+    rig.alice = world.spawn(f.lk.find_class("AliceGame.AlicePawn"), nullptr, {}, {0, 0, 0}, {}, nullptr, nullptr);
+    rig.controller = world.spawn(f.lk.find_class("AliceGame.AlicePlayerController"), nullptr, {}, {}, {}, nullptr,
+                                 nullptr);
+    rig.delta = static_cast<Function*>(f.lk.find("AliceGame.AlicePlayerController.PlayerLockOnTarget.UpdateLockonDeltaRot"));
+    if (rig.alice && rig.controller) {
+        world.set_object(rig.controller, "Pawn", rig.alice);
+        world.set_object(rig.controller, "MyAlicePawn", rig.alice);
+        world.set_object(rig.alice, "Controller", rig.controller);
+        world.set_rot(rig.alice, "Rotation", {0, 0, 0});
+    }
+    return rig;
+}
+
+int32_t run_delta(Fixture& f, const LockRig& rig) {
+    std::vector<uint8_t> parms(size_t(std::max(rig.delta->props_size, 1)));
+    try {
+        f.vm->call(rig.controller, rig.delta, parms.data());
+    } catch (const VmError& e) {
+        std::printf("    UpdateLockonDeltaRot: %s\n", e.message.c_str());
+        CHECK(false);
+    }
+    return get<int32_t>(rig.controller, "LockonModeDeltaYaw");
+}
+
+}  // namespace
+
+// neutral-left-stick-still-faces-npc: the locked state's delta faces the
+// NPC, and the Walking tail adds the whole delta with no DeltaTime factor.
+TEST(w1_tv0026_neutral_left_stick_still_faces_npc) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* npc = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr, {}, {0, 300, 90}, {},
+                              nullptr, nullptr);
+    CHECK(rig.alice && rig.controller && rig.delta && npc);
+    if (!rig.alice || !rig.controller || !rig.delta || !npc) return;
+    world.set_object(rig.controller, "TargetingActor", npc);
+    put_struct_member(rig.controller, "TargetNPCSocket", "Pawn", &npc, sizeof npc);
+    CHECK_EQ(run_delta(*f, rig), 16384);
+    // The global UpdateLockonDeltaRot is empty, so the stored delta remains
+    // for the tail; two different frame lengths give the same yaw.
+    for (int frame = 0; frame < 2; ++frame) {
+        world.set_rot(rig.alice, "Rotation", {0, 0, 0});
+        alice_lockon_walking_tail(world, rig.alice);
+        CHECK_EQ(world.get_rot(rig.alice, "Rotation").yaw, 16384);
+    }
+    world.destroy(npc);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+TEST(w1_tv0026_special_move_facing_strict_distance_gate) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    CHECK(rig.alice && rig.controller && rig.delta);
+    if (!rig.alice || !rig.controller || !rig.delta) return;
+    put(rig.alice, "SpecialMove", uint8_t(1));
+    put_bool(rig.alice, "bEndingSpecialMove", false);
+    put_bool(rig.alice, "bAllowFacingTargetInSpeicalMove", true);
+    put(rig.alice, "AdditionalOffsetForAutoRotateDistanceCheck", 20.f);
+    Object* alice_cylinder = get<Object*>(rig.alice, "CylinderComponent");
+    CHECK(alice_cylinder);
+    if (alice_cylinder) world.set_float(alice_cylinder, "CollisionRadius", 30.f);
+    // The distance helper is local to PlayerLockOnTarget.
+    try {
+        f->vm->goto_state(rig.controller, names().make("PlayerLockOnTarget"), Name{}, false, false);
+    } catch (const VmError& e) {
+        std::printf("    GotoState: %s\n", e.message.c_str());
+    }
+    const int32_t expected[] = {0, 16384};
+    const float y[] = {80.f, 81.f};
+    for (int i = 0; i < 2; ++i) {
+        Object* npc = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr, {}, {0, y[i], 0},
+                                  {}, nullptr, nullptr);
+        CHECK(npc);
+        if (!npc) continue;
+        Object* cylinder = get<Object*>(npc, "CylinderComponent");
+        CHECK(cylinder);
+        if (cylinder) world.set_float(cylinder, "CollisionRadius", 30.f);
+        world.set_object(rig.controller, "TargetingActor", npc);
+        put_struct_member(rig.controller, "TargetNPCSocket", "Pawn", &npc, sizeof npc);
+        put(rig.controller, "LockonModeDeltaYaw", int32_t(123));
+        CHECK_EQ(run_delta(*f, rig), expected[i]);
+        world.destroy(npc);
+    }
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+TEST(w1_tv0026_backward_diagonal_vorpal_strafe_speed) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* input = f->make("AliceGame.AlicePlayerInput", rig.controller, "TestStrafeInput");
+    Object* blade = world.spawn(f->lk.find_class("AliceGame.VorpalBlade"), nullptr, {}, {}, {}, nullptr, nullptr);
+    Function* speed = static_cast<Function*>(f->lk.find("AliceGame.AlicePawn.GetMaxStrafeSpeed"));
+    CHECK(rig.alice && rig.controller && input && blade && speed);
+    if (!rig.alice || !rig.controller || !input || !blade || !speed) return;
+    world.set_object(rig.controller, "PlayerInput", input);
+    world.set_object(rig.alice, "Weapon", blade);
+    world.set_object(blade, "Instigator", rig.alice);
+    world.set_object(blade, "Owner", rig.alice);
+    put(input, "aForward", -1.f);
+    put(input, "aStrafe", 1.f);
+    std::vector<uint8_t> parms(size_t(std::max(speed->props_size, 1)));
+    f->vm->call(rig.alice, speed, parms.data());
+    float result = 0;
+    if (speed->return_prop) std::memcpy(&result, parms.data() + speed->return_prop->offset, sizeof result);
+    CHECK(std::fabs(result - 316.227766f) < 0.001f);
+    world.set_object(rig.alice, "Weapon", nullptr);
+    world.destroy(blade);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+TEST(w1_combo_notifies_dispatch_to_weapon_or_controller) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* blade = world.spawn(f->lk.find_class("AliceGame.VorpalBlade"), nullptr, {}, {}, {}, nullptr, nullptr);
+    Object* start = f->make("AliceGame.AliceAnimNotify_ComboInputAcceptStart", nullptr, "TestComboStart");
+    Object* finish = f->make("AliceGame.AliceAnimNotify_ComboInputAcceptFinish", nullptr, "TestComboFinish");
+    Object* blending = f->make("AliceGame.AliceAnimNotify_ComboBlendingStart", nullptr, "TestComboBlend");
+    CHECK(rig.alice && rig.controller && blade && start && finish && blending);
+    if (!rig.alice || !rig.controller || !blade || !start || !finish || !blending) return;
+    world.set_object(rig.alice, "Weapon", blade);
+    world.set_object(blade, "Instigator", rig.alice);
+    world.set_object(blade, "Owner", rig.alice);
+    CHECK(alice_combo_notify(world, rig.alice, start));
+    CHECK(get_bool(blade, "FlagComboInputAcceptStart"));
+    CHECK(!get_bool(rig.controller, "FlagComboInputAcceptStart"));
+    CHECK(alice_combo_notify(world, rig.alice, finish));
+    CHECK(get_bool(blade, "FlagComboInputAcceptFinish"));
+    CHECK(!get_bool(blade, "FlagComboInputAcceptStart"));
+    CHECK(alice_combo_notify(world, rig.alice, blending));
+    CHECK(get_bool(blade, "FlagComboBlendingStart"));
+    put_bool(start, "bAffectDodge", true);
+    CHECK(alice_combo_notify(world, rig.alice, start));
+    CHECK(get_bool(rig.controller, "FlagComboInputAcceptStart"));
+    CHECK(!get_bool(rig.controller, "FlagComboInputAcceptFinish"));
+    // Not a combo notify.
+    CHECK(!alice_combo_notify(world, rig.alice, rig.controller));
+    world.set_object(rig.alice, "Weapon", nullptr);
+    world.destroy(blade);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+TEST(w1_tv0032_weapon_blend_consumes_buffer_only_walking) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    for (bool walking : {true, false}) {
+        LockRig rig = lock_rig(*f);
+        Object* blade = world.spawn(f->lk.find_class("AliceGame.VorpalBlade"), nullptr, {}, {}, {}, nullptr, nullptr);
+        Object* blend = f->make("AliceGame.AliceAnimNotify_ComboBlendingStart", nullptr, "TestBlendBuffer");
+        CHECK(rig.alice && blade && blend);
+        if (!rig.alice || !blade || !blend) return;
+        world.set_object(rig.alice, "Weapon", blade);
+        world.set_object(blade, "Instigator", rig.alice);
+        world.set_object(blade, "Owner", rig.alice);
+        world.set_byte(rig.alice, "Physics", walking ? 1 : 2);
+        put_bool(blade, "FlagHasComboInputBeforeBlendingStart", true);
+        CHECK(alice_combo_notify(world, rig.alice, blend));
+        CHECK_EQ(get_bool(blade, "FlagComboBlendingStart"), !walking);
+        CHECK_EQ(get_bool(blade, "FlagHasComboInputBeforeBlendingStart"), !walking);
+        world.set_object(rig.alice, "Weapon", nullptr);
+        world.destroy(blade);
+        world.destroy(rig.controller);
+        world.destroy(rig.alice);
+    }
+}
+
+TEST(w1_allow_facing_notify_copies_the_pawn_flag) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* notify = f->make("AliceGame.AliceAnimNotify_AllowFacingTarget", nullptr, "TestAllowFacing");
+    CHECK(rig.alice && notify);
+    if (!rig.alice || !notify) return;
+    world.set_rot(rig.alice, "Rotation", {0, 1234, 0});
+    put_bool(rig.alice, "bSlideOffPawnWhenFalling", true);
+    for (bool allow : {false, true, false}) {
+        put_bool(notify, "bAllowFacingTargetInSpecialMove", allow);
+        CHECK(alice_allow_facing_notify(world, rig.alice, notify));
+        CHECK_EQ(get_bool(rig.alice, "bAllowFacingTargetInSpeicalMove"), allow);
+    }
+    CHECK(get_bool(rig.alice, "bSlideOffPawnWhenFalling"));
+    CHECK_EQ(world.get_rot(rig.alice, "Rotation").yaw, 1234);
+    CHECK(!alice_allow_facing_notify(world, rig.alice, rig.controller));
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+TEST(w1_slide_to_target_arms_and_drives_the_pawn) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* npc = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr, {}, {300, 0, 0}, {},
+                              nullptr, nullptr);
+    Object* notify = f->make("Engine.AnimNotify_SlideToTarget", nullptr, "TestSlideToTarget");
+    Object* mesh = rig.alice ? get<Object*>(rig.alice, "Mesh") : nullptr;
+    CHECK(rig.alice && rig.controller && npc && notify && mesh);
+    if (!rig.alice || !rig.controller || !npc || !notify || !mesh) return;
+    world.set_object(rig.controller, "TargetingActor", npc);
+    const float alice_radius = world.get_float(get<Object*>(rig.alice, "CylinderComponent"), "CollisionRadius");
+    const float npc_radius = world.get_float(get<Object*>(npc, "CylinderComponent"), "CollisionRadius");
+    const float duration = 0.250067f;
+    const Vec3 sampled{0, 24.2f, 0};
+    // Force-max lane: 150 along the direction to the NPC.
+    put(notify, "MaxDistance", 150.f);
+    put_bool(notify, "bSlideToMaxDistance", true);
+    put_bool(notify, "bDistanceLimit", false);  // the Attack_1_A instance's value
+    CHECK(anim_notify_slide_to_target(world, rig.alice, notify, sampled, duration));
+    CHECK(get_bool(rig.alice, "bSlidingToTarget"));
+    CHECK_NEAR(world.get_vec(rig.alice, "SlideToTargetDeltaPos").x, 150.f, 1e-3);
+    CHECK_NEAR(world.get_vec(rig.alice, "SlideToTargetDeltaVel").x, 150.f / duration, 1e-2);
+    CHECK_NEAR(world.get_float(rig.alice, "SlideToTargetDuration"), duration, 1e-6);
+    // Gap lane: the clearance gap minus the RefBox travel.
+    put(notify, "MaxDistance", 1000.f);
+    put_bool(notify, "bSlideToMaxDistance", false);
+    CHECK(anim_notify_slide_to_target(world, rig.alice, notify, sampled, duration));
+    CHECK_NEAR(world.get_vec(rig.alice, "SlideToTargetDeltaPos").x, 300.f - alice_radius - npc_radius - 24.2f, 1e-2);
+    // A distance limit rejects a gap beyond MaxDistance and arms nothing.
+    put(notify, "MaxDistance", 100.f);
+    put_bool(notify, "bDistanceLimit", true);
+    world.set_bool(rig.alice, "bSlidingToTarget", false);
+    CHECK(!anim_notify_slide_to_target(world, rig.alice, notify, sampled, duration));
+    CHECK(!get_bool(rig.alice, "bSlidingToTarget"));
+    // Consumer: two frames of DeltaVel for a 0.04 s slide at 1/30 s.
+    world.set_bool(rig.alice, "bSlidingToTarget", true);
+    world.set_float(rig.alice, "SlideToTargetDuration", 0.04f);
+    world.set_float(rig.alice, "SlideToTargetTimeAccumulated", 0.f);
+    world.set_vec(rig.alice, "SlideToTargetDeltaVel", {1000, 0, 0});
+    world.set_byte(mesh, "RootMotionMode", 3);
+    world.set_byte(mesh, "PreviousRMM", 3);
+    world.set_byte(rig.alice, "Physics", 1);
+    world.set_vec(rig.alice, "Location", {0, 0, 100});
+    tick_pawn(world, rig.alice, 1.f / 30.f);
+    CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 1000.f, 1e-2);
+    CHECK(get_bool(rig.alice, "bSlidingToTarget"));
+    tick_pawn(world, rig.alice, 1.f / 30.f);
+    CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 1000.f, 1e-2);
+    CHECK(!get_bool(rig.alice, "bSlidingToTarget"));
+    CHECK_EQ(world.get_float(rig.alice, "SlideToTargetDuration"), 0.f);
+    tick_pawn(world, rig.alice, 1.f / 30.f);
+    CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 0.f, 1e-2);
+    world.set_byte(mesh, "RootMotionMode", 0);
+    world.destroy(npc);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+TEST(w1_attack5_slide_sweeps_wall_and_pawn) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* grunt = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr,
+                                {}, {175.f, 0.f, 0.f}, {}, nullptr, nullptr);
+    Object* mesh = rig.alice ? get<Object*>(rig.alice, "Mesh") : nullptr;
+    Object* cylinder = rig.alice ? get<Object*>(rig.alice, "CylinderComponent") : nullptr;
+    Object* grunt_cylinder = grunt ? get<Object*>(grunt, "CylinderComponent") : nullptr;
+    CHECK(mesh && cylinder && grunt_cylinder);
+    if (!mesh || !cylinder || !grunt_cylinder) return;
+    const float radius = world.get_float(cylinder, "CollisionRadius");
+    const float height = world.get_float(cylinder, "CollisionHeight");
+    const float grunt_radius = world.get_float(grunt_cylinder, "CollisionRadius");
+    const float grunt_height = world.get_float(grunt_cylinder, "CollisionHeight");
+    for (Object* pawn : {rig.alice, grunt}) {
+        world.set_bool(pawn, "bCollideActors", true);
+        world.set_bool(pawn, "bBlockActors", true);
+    }
+    world.set_vec(grunt, "Location", {175.f, 0.f, grunt_height});
+    world.set_byte(mesh, "RootMotionMode", 3);
+    world.set_byte(mesh, "PreviousRMM", 3);
+
+    enum class Obstacle { Wall, Pawn, StepAndPawn };
+    for (auto obstacle : {Obstacle::Wall, Obstacle::Pawn, Obstacle::StepAndPawn}) {
+        const bool wall = obstacle == Obstacle::Wall;
+        GeometryCollisionWorld collision;
+        collision.geometry.add_box({0, 0, -10}, {1000, 1000, 10});
+        if (wall) collision.geometry.add_box({100, 0, 200}, {1, 200, 200});
+        if (obstacle == Obstacle::StepAndPawn)
+            collision.geometry.add_box({236, 0, 10}, {180, 200, 10});
+        collision.geometry.finalize();
+        set_collision_world(&collision);
+        world.set_vec(rig.alice, "Location", {0.f, 0.f, height});
+        world.set_byte(rig.alice, "Physics", PHYS_Walking);
+        world.set_bool(rig.alice, "bSlidingToTarget", true);
+        world.set_float(rig.alice, "SlideToTargetDuration", 0.04f);
+        world.set_float(rig.alice, "SlideToTargetTimeAccumulated", 0.f);
+        world.set_vec(rig.alice, "SlideToTargetDeltaVel", {225.f / 0.04f, 0.f, 0.f});
+
+        // At 30 Hz the first step already exceeds either contact distance.
+        // The crossing tick also sweeps the full requested velocity.
+        for (int step = 0; step < 2; ++step) tick_pawn(world, rig.alice, 1.f / 30.f);
+        const float stop = wall ? 99.f - radius * 0.70710678f
+                                : 175.f - grunt_radius - radius * 1.001f;
+        CHECK_NEAR(world.get_vec(rig.alice, "Location").x, stop, 0.5f);
+        CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 0.f, 0.1f);
+        CHECK(pawn_movement_info(rig.alice).last_wall_actor == (wall ? nullptr : grunt));
+        CHECK(!world.get_bool(rig.alice, "bSlidingToTarget"));
+        set_collision_world(nullptr);
+    }
+    world.destroy(grunt);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+TEST(w1_falling_root_motion_sweeps_wall) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* mesh = rig.alice ? get<Object*>(rig.alice, "Mesh") : nullptr;
+    Object* cylinder = rig.alice ? get<Object*>(rig.alice, "CylinderComponent") : nullptr;
+    CHECK(mesh && cylinder);
+    if (!mesh || !cylinder) return;
+    GeometryCollisionWorld collision;
+    collision.geometry.add_box({100, 0, 200}, {1, 200, 200});
+    collision.geometry.finalize();
+    set_collision_world(&collision);
+    world.set_vec(rig.alice, "Location", {0.f, 0.f, 250.f});
+    world.set_byte(rig.alice, "Physics", PHYS_Falling);
+    world.set_byte(mesh, "RootMotionMode", 3);
+    world.set_byte(mesh, "PreviousRMM", 3);
+    const Vec3 delta{225.f, 0.f, 100.f};
+    put_struct_member(mesh, "RootMotionDelta", "Translation", &delta, sizeof delta);
+    tick_pawn(world, rig.alice, 0.04f);
+    const Vec3 location = world.get_vec(rig.alice, "Location");
+    const float radius = world.get_float(cylinder, "CollisionRadius");
+    CHECK_NEAR(location.x, 99.f - radius * 0.70710678f, 0.5f);
+    CHECK(location.z < 250.f);
+    CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 0.f, 0.1f);
+    set_collision_world(nullptr);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+TEST(w1_tv0026_target_slot_or_stale_delta) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* other = world.spawn(f->lk.find_class("Engine.Emitter"), nullptr, {}, {-100, 0, 0}, {}, nullptr, nullptr);
+    CHECK(rig.alice && rig.controller && rig.delta && other);
+    if (!rig.alice || !rig.controller || !rig.delta || !other) return;
+    put(rig.controller, "LockonModeDeltaYaw", int32_t(123));
+    world.set_object(rig.controller, "TargetingActor", nullptr);
+    CHECK_EQ(run_delta(*f, rig), 0);
+    put(rig.controller, "LockonModeDeltaYaw", int32_t(123));
+    world.set_object(rig.controller, "TargetingActor", other);
+    CHECK_EQ(run_delta(*f, rig), 123);
+    put_struct_member(rig.controller, "TargetSMAInfo", "Actor", &other, sizeof other);
+    const Vec3 point{-100, 0, 0};
+    put_struct_member(rig.controller, "TargetSMAInfo", "CollisionLockOnLoc", &point, sizeof point);
+    CHECK_EQ(run_delta(*f, rig) & 65535, 32768);
+    world.destroy(other);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
 }

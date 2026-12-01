@@ -854,6 +854,148 @@ bool weapon_melee_notify(World& world, Object* pawn, Object* notify) {
     return true;
 }
 
+bool melee_prediction_cone(Vec3 wielder, Rot3 wielder_rotation, Vec3 target, float max_distance, Rot3 angle) {
+    const Vec3 d{target.x - wielder.x, target.y - wielder.y, target.z - wielder.z};
+    const float distance = detmath::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+    if (distance < 0.0001f) return true;
+    if (distance > max_distance) return false;
+    constexpr double kUnits = 32768.0 / 3.14159265358979323846;
+    const int32_t yaw = int32_t(std::lround(std::atan2(double(d.y), double(d.x)) * kUnits));
+    const int32_t pitch = int32_t(std::lround(std::atan2(double(d.z), std::sqrt(double(d.x) * d.x + double(d.y) * d.y)) * kUnits));
+    auto normalize = [](int32_t a) { a &= 65535; return a > 32767 ? a - 65536 : a; };
+    const int32_t dyaw = normalize(yaw - wielder_rotation.yaw), dpitch = normalize(pitch - wielder_rotation.pitch);
+    return std::abs(dyaw) < angle.yaw && std::abs(dpitch) < angle.pitch;
+}
+
+bool melee_slomo_admitted(uint8_t condition, bool death_gate, bool area_success, bool death_success,
+                          bool has_death_target, bool secondary_death) {
+    switch (condition) {
+    case 0: return true;
+    case 1: return area_success;
+    case 2: return death_gate && death_success && has_death_target && !secondary_death;
+    default: return false;
+    }
+}
+
+bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify) {
+    if (!notify || !notify->cls) return false;
+    const std::string cls = notify->cls->path();
+    const bool area = cls == "AliceGame.AliceAnimNotify_TriggerMeleeAttackPrePawnAreaCollision";
+    const bool death = cls == "AliceGame.AliceAnimNotify_TriggerMeleeAttackPrePawnDeathCheck";
+    const bool slomo = cls == "AliceGame.AliceAnimNotify_TriggerMeleeAttackSlomo";
+    if (!area && !death && !slomo) return false;
+    Class* pawn_class = world.pawn_class();
+    if (!owner || !world.is_live(owner) || !pawn_class || !owner->is_a(pawn_class)) return true;
+    if (!world.get_object(owner, "InvManager")) return true;
+    // W1 Alice authorings omit WeaponClass: the live weapon. The authored-
+    // class branch (inventory lookup, SetNewWeapon) is not implemented.
+    if (world.get_object(notify, "WeaponClass")) {
+        world.note_once("TriggerMeleeAttack*: the authored WeaponClass branch is not implemented");
+        return true;
+    }
+    Object* weapon = world.get_object(owner, "Weapon");
+    Class* game_weapon = world.linker().find_class("AliceGame.AliceGameWeapon");
+    if (!weapon || !game_weapon || !weapon->is_a(game_weapon) || !world.get_bool(weapon, "bMeleeWeaponAbility"))
+        return true;
+    if (slomo) {
+        Object* info = world.world_info();
+        const bool admitted = melee_slomo_admitted(world.get_byte(notify, "SlomoTriggerCondition"),
+            world.get_bool(info, "bDeathSlomoEnable"), world.get_bool(weapon, "bPreCalcAreaCheckSucess"),
+            world.get_bool(weapon, "bPreCalcDeathCheckSucess"), world.get_object(weapon, "PreCalcDeathDamageTarget") != nullptr,
+            world.get_bool(weapon, "bPreCalcDeathDamageTargetShield"));
+        if (admitted) {
+            trace(world, weapon, "slomo admitted (no host game-speed controller; not applied)");
+            world.note_once("TriggerMeleeAttackSlomo: admitted requests are not applied; the host has no "
+                            "GameEffectSpeedSlomoController runtime");
+            if (world.get_bool(notify, "EnableSlomoSound")) world.event(notify, "SetSlomoSoundMode");
+        }
+        return true;
+    }
+    const float distance = world.get_float(notify, "AttackRangeDist");
+    const Rot3 angle = world.get_rot(notify, "AttackRangeAngle");
+    world.set_float(weapon, "PreCalcDist", distance);
+    world.set_rot(weapon, "PreCalcAngle", angle);
+    const char* success = area ? "bPreCalcAreaCheckSucess" : "bPreCalcDeathCheckSucess";
+    const char* secondary = area ? "bPreCalcDamageTargetShield" : "bPreCalcDeathDamageTargetShield";
+    const char* target_field = area ? "PreCalcDamageTarget" : "PreCalcDeathDamageTarget";
+    world.set_bool(weapon, success, false);
+    world.set_bool(weapon, secondary, false);
+    world.set_object(weapon, target_field, nullptr);
+    // Candidates: the controller's TargetingActor first, then the pawns
+    // within AttackRangeDist + 100 in world order (the retail spatial list
+    // order is not specified). The weapon victim predicate is approximated
+    // by a live pawn other than the wielder with positive health.
+    const Vec3 at = world.get_vec(owner, "Location");
+    const Rot3 facing = world.get_rot(owner, "Rotation");
+    std::vector<Object*> candidates;
+    if (Object* controller = world.get_object(owner, "Controller"))
+        if (Object* preferred = world.get_object(controller, "TargetingActor")) candidates.push_back(preferred);
+    for (Object* actor : world.actors()) {
+        if (!actor || actor == owner || !actor->is_a(pawn_class) ||
+            std::find(candidates.begin(), candidates.end(), actor) != candidates.end()) continue;
+        const Vec3 p = world.get_vec(actor, "Location");
+        const float dx = p.x - at.x, dy = p.y - at.y, dz = p.z - at.z;
+        if (dx * dx + dy * dy + dz * dz <= (distance + 100.f) * (distance + 100.f)) candidates.push_back(actor);
+    }
+    for (Object* candidate : candidates) {
+        if (!candidate || candidate == owner || !world.is_live(candidate) || !candidate->is_a(pawn_class) ||
+            field<int32_t>(candidate->cls, candidate->props, "Health") <= 0) continue;
+        if (death) {
+            int32_t damage = 0;
+            if (!weapon_melee_damage(world, weapon, owner, candidate, false, &damage)) continue;
+            bool lethal = false;
+            world.event_parms(candidate, "WillBeKilledByDamage", [&](Function* fn, uint8_t* parms) {
+                const float value = float(damage);
+                for (Property* p : fn->own_props)
+                    if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) && p->pk == PropKind::Float)
+                        std::memcpy(parms + p->offset, &value, sizeof value);
+            }, [&](Function* fn, const uint8_t* parms) {
+                if (fn->return_prop && fn->return_prop->pk == PropKind::Bool)
+                    lethal = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+            });
+            if (!lethal) continue;
+        }
+        if (!melee_prediction_cone(at, facing, world.get_vec(candidate, "Location"), distance, angle)) continue;
+        world.set_bool(weapon, success, true);
+        world.set_object(weapon, target_field, candidate);
+        trace(world, weapon, (std::string(area ? "area" : "death") + " prediction " + candidate->path()).c_str());
+        break;
+    }
+    return true;
+}
+
+bool alice_combo_notify(World& world, Object* owner, Object* notify) {
+    if (!notify || !notify->cls) return false;
+    const std::string cls = notify->cls->path();
+    const char* event = cls == "AliceGame.AliceAnimNotify_ComboInputAcceptStart" ? "ComboInputAcceptStart"
+                      : cls == "AliceGame.AliceAnimNotify_ComboInputAcceptFinish" ? "ComboInputAcceptFinish"
+                      : cls == "AliceGame.AliceAnimNotify_ComboBlendingStart" ? "NotifyComboBlendingStart"
+                      : nullptr;
+    if (!event) return false;
+    // Node -> mesh -> Owner -> pawn; a missing link returns.
+    Class* pawn_class = world.pawn_class();
+    if (!owner || !world.is_live(owner) || !pawn_class || !owner->is_a(pawn_class)) return true;
+    Object* receiver = nullptr;
+    if (world.get_bool(notify, "bAffectDodge")) {
+        Object* controller = world.get_object(owner, "Controller");
+        Class* alice = world.linker().find_class("AliceGame.AlicePlayerController");
+        if (controller && alice && controller->is_a(alice)) receiver = controller;
+    } else {
+        receiver = world.get_object(owner, "Weapon");
+    }
+    // The dispatch helper returns when the receiver has no such function.
+    if (receiver && world.is_live(receiver)) world.event(receiver, event);
+    return true;
+}
+
+bool alice_allow_facing_notify(World& world, Object* owner, Object* notify) {
+    if (!notify || !notify->cls || notify->cls->path() != "AliceGame.AliceAnimNotify_AllowFacingTarget") return false;
+    Class* alice = world.linker().find_class("AliceGame.AlicePawn");
+    if (owner && alice && owner->is_a(alice) && world.is_live(owner))
+        world.set_bool(owner, "bAllowFacingTargetInSpeicalMove", world.get_bool(notify, "bAllowFacingTargetInSpecialMove"));
+    return true;
+}
+
 void weapon_melee_tick(World& world, Object* weapon, float dt) {
     const auto queue = queue_of(world, weapon);
     if (!queue.array) return;

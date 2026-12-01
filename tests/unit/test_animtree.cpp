@@ -215,3 +215,19 @@ TEST(animtree_slot_never_loops_forever) {
     slot.tick(0.1f);
     CHECK_NEAR(slot.weight_of(0), 1.0f, 1e-5f);
 }
+
+// TV-0032 instant-notify-at-first-advance-start and
+// instant-notify-at-advance-end-deferred: an advance fires keys in
+// [from, to); a key at the end waits for the next advance.
+TEST(animtree_tv0032_notify_window_is_start_inclusive_end_exclusive) {
+    CHECK(anim_notify_fires(0.0f, 0.0f, 0.04375f, 0.966667f, false));
+    CHECK(!anim_notify_fires(0.375f, 0.25f, 0.375f, 0.966667f, false));
+    CHECK(anim_notify_fires(0.375f, 0.375f, 0.5f, 0.966667f, false));
+    // A non-looping advance that reaches the end takes the end key; a
+    // wrapped looping advance takes [from, length] and [0, to).
+    CHECK(anim_notify_fires(0.966667f, 0.9f, 0.966667f, 0.966667f, false));
+    CHECK(anim_notify_fires(0.95f, 0.9f, 0.05f, 1.0f, true));
+    CHECK(anim_notify_fires(0.0f, 0.9f, 0.05f, 1.0f, true));
+    CHECK(!anim_notify_fires(0.05f, 0.9f, 0.05f, 1.0f, true));
+    CHECK(!anim_notify_fires(0.1f, 0.1f, 0.1f, 1.0f, false));  // no advance
+}

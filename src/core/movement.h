@@ -69,7 +69,7 @@ public:
     CollisionGeometry geometry;
     bool sweep_cylinder(const Vec3& start, const Vec3& end, float radius, float half_height,
                         SweepHit* hit, const Vec3* requested_delta = nullptr,
-                                const LineTraceQuery* query = nullptr) override;
+                        const LineTraceQuery* query = nullptr) override;
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit,
                     const Object* only_component = nullptr, float min_normal_z = -2.0f,
                     bool cull_backfaces = false,
@@ -136,8 +136,23 @@ constexpr float kDefaultCollisionHalfHeight = 78.0f;
 // distance moved.
 float tick_pawn(World& world, Object* pawn, float dt);
 
+// AnimNotify_SlideToTarget, player path (SPEC-W1-vorpal-slide-and-pose).
+// `sampled` is the clip's RefBox travel between StartTime and EndTime in the
+// mesh origin basis and `duration` is EndTime - StartTime in raw seconds.
+// Picks TargetingActor, else the facing slide target, else the nearest NPC
+// or breakable in the input cone (caching it), forms the clearance gap and
+// submits dir * MaxDistance (bSlideToMaxDistance or beyond MaxDistance) or
+// gap - dir * |sampled|. Sets bSlidingToTarget and, for a positive duration
+// and nonzero displacement, the pawn's SlideToTarget parameters. Returns
+// whether a slide was armed. The non-player path is not implemented.
+bool anim_notify_slide_to_target(World& world, Object* pawn, Object* notify, Vec3 sampled, float duration);
+
 // Original finite, substepped zero-acceleration braking (sub_82676888).
 Vec3 brake_walking_velocity(Vec3 velocity, float dt, float friction);
+
+// The AlicePawn Walking tail: dispatches the controller's UpdateLockonDeltaRot
+// and adds a nonzero LockonModeDeltaYaw to the pawn yaw (no DeltaTime factor).
+void alice_lockon_walking_tail(World& w, Object* pawn);
 // Live pawns use native braking and measure the speed a blocked move keeps on
 // the slide itself. Paced route fixtures retain their legacy integrator.
 void set_pawn_native_braking(Object* pawn, bool enabled);

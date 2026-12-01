@@ -1214,18 +1214,20 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             if (r.button == InputButton::Circle) { circle = true; continue; }
             if (r.button == InputButton::Context) { context = true; continue; }
             if (r.button == InputButton::Jump) { jump = true; continue; }
+            if (r.button == InputButton::GfxKey) continue;
 #endif
             local_player.set_axis(r.axis.c_str(), r.value);
         }
 #ifdef AMR_HOST_NAVIGATION
-        if (accept != accept_down) {
+        // The owner's [GFxUI.KeyMap] maps Cross to GFx key 13; the movies
+        // act on key-up, the release edge.
+        if (!accept && accept_down) {
             Kismet* k = world.kismet();
-            const bool handled = k && k->weapon_popup_key(13, !accept);
-            if (accept)
-                host.log(format("input f%d UI Accept %s", i, handled ? "closed movie" : "no pending movie"));
+            const bool heard = k && k->gfx_key_up(13);
+            host.log(format("input f%d UI key-up 13 %s", i, heard ? "reached the movie" : "no listener"));
         }
         if (!circle && circle_down)
-            if (Kismet* k = world.kismet()) k->weapon_popup_key(27, true);
+            if (Kismet* k = world.kismet()) k->gfx_key_up(27);
         accept_down = accept;
         circle_down = circle;
         if (context || context_down) {
@@ -1233,6 +1235,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             if (used.dispatched)
                 host.log(format("input f%d StartContextAction %s", i, used.script_ok ? "dispatched" : "failed"));
             context_down = context;
+        }
+        for (const InputRange& r : opt.inputs) {
+            if (r.button != InputButton::GfxKey || i != r.last + 1) continue;
+            Kismet* k = world.kismet();
+            const bool heard = k && k->gfx_key_up(int(r.value));
+            host.log(format("input f%d UI key-up %d %s", i, int(r.value), heard ? "reached the movie" : "no listener"));
         }
         // Cooked XboxTypeS_LeftTrigger and XboxTypeS_X combat binding edges.
         if (lockon != lockon_down) {
@@ -1595,6 +1603,17 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
                            name == "circle" ? InputButton::Circle :
                            name == "use" ? InputButton::Context : InputButton::Accept;
             range.axis = name;
+        }
+        else if (name == "circle" || name == "gfxkey") {
+            // A GFx key-up on release: "circle" is key 27 in the owner's
+            // [GFxUI.KeyMap]; "gfxkey:F-L:code" sends any code.
+            if ((name == "circle") == (c2 != std::string::npos)) {
+                *why = "input '" + name + "' " + (name == "circle" ? "does not take" : "needs") + " a key code";
+                return false;
+            }
+            range.button = InputButton::GfxKey;
+            range.axis = name;
+            if (name == "circle") value = 27.f;
         }
 #endif
         else {

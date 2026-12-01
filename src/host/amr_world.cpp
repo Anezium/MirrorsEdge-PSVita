@@ -716,7 +716,9 @@ int main(int argc, char** argv) {
             std::error_code ec;
             const auto directory = std::filesystem::path(audio_wav).parent_path();
             if (!directory.empty()) std::filesystem::create_directories(directory, ec);
-            wav_written = audio.write_wav(audio_wav);
+            // write_wav flushes the mixer first, so it is non-const; the
+            // runtime is still alive here, before the scenario tears it down.
+            wav_written = const_cast<AudioRuntime&>(audio).write_wav(audio_wav);
         }
     };
     std::unique_ptr<std::FILE, decltype(&std::fclose)> script_file(nullptr, &std::fclose);

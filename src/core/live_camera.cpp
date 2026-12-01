@@ -293,10 +293,15 @@ void crosshair_line_check(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const Class* categories[] = {vm.linker().find_class("AliceGame.AliceGameKynapsePawn"),
         vm.linker().find_class("AliceGame.GameBreakableActor"), vm.linker().find_class("AliceGame.NoseActorBase"),
         vm.linker().find_class("AliceGame.AimSwitchActorBase")};
-    const CollisionActorFilter decides_result = [&](const Object* actor) {
+    const auto decides_result = [&](const Object* actor) {
         return actor && (actor->is_a(obstruction) ||
             std::any_of(std::begin(categories), std::end(categories),
                         [&](const auto* cls) { return actor->is_a(cls); }));
+    };
+    LineTraceQuery query;
+    query.context = &decides_result;
+    query.accept = [](const void* context, Object* actor, Object*, CollisionSource) {
+        return (*static_cast<const decltype(decides_result)*>(context))(actor);
     };
     const auto hits = actor_trace_hits(world, self, start, end, {}, false);
     const auto first = std::find_if(hits.begin(), hits.end(),
@@ -305,8 +310,6 @@ void crosshair_line_check(Vm& vm, Frame& f, Object* self, uint8_t*) {
     // Any earlier actor of another class is skipped by the retail hit walker.
     if (auto* collision = collision_world()) {
         SweepHit hit;
-        LineTraceQuery query;
-        query.filter = &decides_result;
         if (collision->line_trace(start, end, {}, &hit, nullptr, -2.f, false, SweepContact::Any, &query) &&
             (!selected.hit || hit.time <= selected.time)) selected = hit;
     }

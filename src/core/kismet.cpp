@@ -9,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <limits>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
@@ -1083,47 +1084,70 @@ bool Kismet::activate_input(Object* op, int input_index) {
 }
 
 #ifdef AMR_HOST_NAVIGATION
-bool Kismet::weapon_popup_key(int code, bool released) {
-    if (!weapon_popup_ready_ || !weapon_popup_movie_ || released != weapon_popup_key_up_ ||
-        world_.time() < weapon_popup_listen_at_ || (code != 13 && code != 27)) return false;
-    if (code == 13 && weapon_popup_page_ < weapon_popup_pages_) {
-        ++weapon_popup_page_;
-        trace("f" + std::to_string(frame_) + " GFx page " + std::to_string(weapon_popup_page_) +
-              " on " + weapon_popup_movie_->path());
+// Chapter 1 weapon announcement and chalkboard tweens (SPEC-Chapter1-GFx), in
+// movie seconds on the fixed simulation clock.
+constexpr double kGfxEntrance = 0.5;     // fade-in before the key listener
+constexpr double kGfxCloseSlide = 0.5;   // slide whose completion calls close(1)
+constexpr double kGfxPageOut = 0.5, kGfxPageInDelay = 0.2, kGfxPageIn = 0.5;
+
+bool Kismet::gfx_modal_listening() const {
+    return modal_.movie && world_.time() >= modal_.listen_at;
+}
+
+bool Kismet::gfx_key_up(int code) {
+    if (!gfx_modal_listening()) return false;
+    if (code == 13 && modal_.page < modal_.pages) {
+        ++modal_.page;
+        trace("f" + std::to_string(frame_) + " GFx page " + std::to_string(modal_.page) + " on " +
+              modal_.movie->path() + " (out " + std::to_string(kGfxPageOut) + " s, in " +
+              std::to_string(kGfxPageIn) + " s after " + std::to_string(kGfxPageInDelay) + " s)");
         return true;
     }
+    if (code != 13 && code != 27) return false;
+    return close_gfx_modal();
+}
 
-    Object* close_event = nullptr;
+// The close routine removes the listener and emits onClose with an empty
+// argument in the same callback; the 1 s alpha fade and the 0.5 s slide
+// follow, and the slide's completion calls ExternalInterface close(1).
+bool Kismet::close_gfx_modal() {
     for (Object* event : events_) {
         if (!event || !event->props || !event->cls ||
             event->cls->path() != "GFxUI.GFxEvent_FsCommand" ||
-            event->package != weapon_popup_action_->package ||
-            world_.get_object(event, "Movie") != weapon_popup_movie_) continue;
+            event->package != modal_.action->package ||
+            world_.get_object(event, "Movie") != modal_.movie) continue;
         Property* cmd = world_.prop_of(event, "FSCommand");
         if (!cmd || cmd->pk != PropKind::Str ||
             str_get(*reinterpret_cast<ScriptArray*>(event->props + cmd->offset)) != "onClose")
             continue;
-        close_event = event;
-        break;
-    }
-    const bool pepper_chalkboard = weapon_popup_key_up_ && weapon_popup_action_->export_index == 89;
-    if (!close_event && !pepper_chalkboard) {
-        stop(weapon_popup_action_, "the active movie has no matching onClose event");
-        return false;
-    }
-    if (close_event) {
+        Object* movie = modal_.movie;
+        modal_ = {};
+        gfx_closing_.push_back({movie, world_.time() + kGfxCloseSlide});
         auto* player = world_.local_player();
         Object* controller = player ? player->controller() : nullptr;
         Object* pawn = world_.get_object(controller, "Pawn");
-        if (!activate_event(close_event, controller, pawn) && !weapon_popup_key_up_) return false;
+        trace("f" + std::to_string(frame_) + " GFx onClose " + movie->path());
+        return activate_event(event, controller, pawn);
     }
-    trace("f" + std::to_string(frame_) + " GFx onClose " + weapon_popup_movie_->path());
-    if (weapon_popup_key_up_)
-        closing_weapon_popups_.emplace_back(weapon_popup_movie_, world_.time() + 0.5);
-    weapon_popup_ready_ = false;
-    weapon_popup_movie_ = nullptr;
-    weapon_popup_action_ = nullptr;
-    return true;
+    if (modal_.action->package && modal_.action->package->name() == "Chapter1_W1_VoT_06_S" &&
+        modal_.action->export_index == 89) {
+        gfx_closing_.push_back({modal_.movie, world_.time() + kGfxCloseSlide});
+        modal_ = {};
+        return true;
+    }
+    stop(modal_.action, "the active weapon movie has no matching onClose event");
+    return false;
+}
+
+void Kismet::tick_gfx() {
+    for (size_t i = 0; i < gfx_closing_.size();) {
+        if (world_.time() < gfx_closing_[i].second) {
+            ++i;
+            continue;
+        }
+        trace("f" + std::to_string(frame_) + " GFx close(1) " + gfx_closing_[i].first->path());
+        gfx_closing_.erase(gfx_closing_.begin() + i);
+    }
 }
 #endif
 
@@ -1668,34 +1692,35 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 (vot06 && (op->export_index == 88 || op->export_index == 89 || op->export_index == 90)))) {
         kset_bool(op, KbAutoActivateOutputLinks, false);
         Object* movie = world_.get_object(op, "Movie");
-        if (!movie || weapon_popup_movie_) {
-            stop(op, "Weapon tutorial popup could not open its cooked movie");
+        if (!movie || modal_.movie) {
+            stop(op, "Vorpal popup could not open its cooked movie");
             fire_output(op, 1);
             return;
         }
-        // VoT_06 uses the key-up listener and its entrance tween. The
-        // earlier replay's VoT_05 stand-in handles the existing press edge.
-        weapon_popup_movie_ = movie;
-        weapon_popup_action_ = op;
-        weapon_popup_ready_ = op->export_index != (vot06 ? 90 : 72);
-        weapon_popup_key_up_ = vot06;
-        weapon_popup_listen_at_ = vot06 ? world_.time() + 0.5 : 0.0;
-        weapon_popup_page_ = 1;
-        weapon_popup_pages_ = vot06 && op->export_index == 88 ? 2 : 1;
-        if (vot05)
-            log_once("vorpal-gfx", "Vorpal GFx movies use a host stand-in with explicit accept and no rendering");
+        // The chalkboard (export 72) fades in on its first frame; the
+        // announcement (73) starts its fade-in when `found` attaches it.
+        modal_.movie = movie;
+        modal_.action = op;
+        modal_.page = 1;
+        modal_.pages = vot06 && op->export_index == 88 ? 2 : 1;
+        const bool wait_for_found = vot06 ? op->export_index == 90 : op->export_index == 72;
+        modal_.listen_at = !wait_for_found ? world_.time() + kGfxEntrance
+                                                  : std::numeric_limits<double>::infinity();
+        log_once("vorpal-gfx", "Vorpal GFx movies use a host stand-in with retail key-up rules and tween "
+                               "timings and no rendering");
         trace("f" + std::to_string(frame_) + " GFx open " + movie->path());
         fire_output(op, 0);
     } else if (cls == "GFxUI.GFxAction_Invoke" &&
                ((vot05 && op->export_index == 70) || (vot06 && op->export_index == 87))) {
         Property* method = world_.prop_of(op, "MethodName");
-        if (world_.get_object(op, "Movie") != weapon_popup_movie_ || !weapon_popup_movie_ ||
+        if (world_.get_object(op, "Movie") != modal_.movie || !modal_.movie ||
             !method || method->pk != PropKind::Str ||
             str_get(*reinterpret_cast<const ScriptArray*>(op->props + method->offset)) != "found") {
             stop(op, "Weapon tutorial popup could not invoke found on its open movie");
             return;
         }
-        std::string invocation = "found";
+        modal_.listen_at = world_.time() + kGfxEntrance;
+        std::string invocation = vot06 ? "found" : "found(\"1\")";
         if (vot06) {
             Property* args = world_.prop_of(op, "Arguments");
             Struct* arg_type = args ? prop_struct_type(prop_inner(args)) : nullptr;
@@ -1714,12 +1739,11 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             }
             const auto weapon = str_get(*reinterpret_cast<const ScriptArray*>(arg + value->offset));
             invocation += "(\"" + weapon + "\")";
-            weapon_popup_listen_at_ = world_.time() + 0.5;
+            modal_.listen_at = world_.time() + 0.5;
         }
-        weapon_popup_ready_ = true;
         trace("f" + std::to_string(frame_) + " GFx invoke " + invocation +
-              " on " + weapon_popup_movie_->path());
-    } else if ((vot05 || (vot06 && op->export_index == 1339)) &&
+              " on " + modal_.movie->path());
+    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
                cls == "AliceGame.SeqAct_AliceAbilityControl") {
         kset_bool(op, KbAutoActivateOutputLinks, false);
         auto* player = world_.local_player();
@@ -2015,12 +2039,7 @@ void Kismet::tick(float dt) {
     const uint64_t name0 = perf::rows[perf::kNameMake].calls;
     ++frame_;
 #ifdef AMR_HOST_NAVIGATION
-    closing_weapon_popups_.erase(std::remove_if(closing_weapon_popups_.begin(), closing_weapon_popups_.end(),
-        [&](const auto& pending) {
-            if (world_.time() < pending.second) return false;
-            trace("f" + std::to_string(frame_) + " GFx close(1) " + pending.first->path());
-            return true;
-        }), closing_weapon_popups_.end());
+    tick_gfx();
 #endif
     for (size_t i = 0; i < delayed_inputs_.size();) {
         auto& pending = delayed_inputs_[i];
@@ -3655,13 +3674,9 @@ void Kismet::print_summary() const {
 
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
 #ifdef AMR_HOST_NAVIGATION
-    closing_weapon_popups_.erase(std::remove_if(closing_weapon_popups_.begin(), closing_weapon_popups_.end(),
-        [&](const auto& pending) { return removed.count(pending.first); }), closing_weapon_popups_.end());
-    if (removed.count(weapon_popup_movie_) || removed.count(weapon_popup_action_)) {
-        weapon_popup_ready_ = false;
-        weapon_popup_movie_ = nullptr;
-        weapon_popup_action_ = nullptr;
-    }
+    if (removed.count(modal_.movie) || removed.count(modal_.action)) modal_ = {};
+    gfx_closing_.erase(std::remove_if(gfx_closing_.begin(), gfx_closing_.end(),
+        [&](const auto& closing) { return removed.count(closing.first); }), gfx_closing_.end());
 #endif
     auto prune = [&](auto& list) {
         list.erase(std::remove_if(list.begin(), list.end(),

@@ -24,6 +24,8 @@
 #include "package.h"
 #include "props.h"
 #include "world.h"
+#include "collision.h"
+#include "movement.h"
 
 namespace amr {
 namespace {
@@ -550,12 +552,25 @@ struct PoseAcc {
     std::vector<Quat> rot;
     std::vector<float> weight;
     std::map<Object*, float> leaves;
+    // Root motion of the leaves that extract it, weighted; UAnimNodeBlendBase
+    // normalises over those children only.
+    Vec3 root_delta{0, 0, 0};
+    float root_weight = 0.0f;
 
     void reset(size_t bones) {
         pos.assign(bones, Vec3{0, 0, 0});
         rot.assign(bones, Quat{});
         weight.assign(bones, 0.0f);
         leaves.clear();
+        root_delta = Vec3{0, 0, 0};
+        root_weight = 0.0f;
+    }
+    void add_root(const Vec3& delta, float w) {
+        if (w <= 0.0f) return;
+        root_delta.x += delta.x * w;
+        root_delta.y += delta.y * w;
+        root_delta.z += delta.z * w;
+        root_weight += w;
     }
     void add_bone(size_t b, const Vec3& p, const Quat& q, float w) {
         if (w <= 0.0f) return;
@@ -590,6 +605,12 @@ struct PoseAcc {
 }  // namespace
 
 // --- pure blend/sequence state ---------------------------------------------
+bool anim_notify_fires(float key, float from, float to, float length, bool looping) {
+    if (looping && to < from) return key >= from || key < to;  // wrapped advance
+    if (!(to > from)) return false;
+    return key >= from && (key < to || (!looping && to >= length && key <= to));
+}
+
 float animtree_loop_travel(const std::vector<Vec3>& keys) {
     if (keys.size() < 2) return 0.0f;
     const float dx = keys.back().x - keys.front().x;
@@ -649,6 +670,7 @@ float AnimBlendState::weight_of(int index) const {
 }
 
 bool AnimSequenceState::tick(float dt, float global_rate) {
+    prev_time = time;
     if (!playing || length <= 1e-6f || rate == 0.0f) return false;
     time += dt * rate * global_rate;
     if (looping) {
@@ -673,12 +695,14 @@ void AnimSequenceState::play(bool loop, float in_rate, float start_time) {
     looping = loop;
     if (in_rate != 0.0f) rate = in_rate;
     time = std::max(0.0f, std::min(start_time, length));
+    prev_time = time;
     playing = true;
 }
 
 void AnimSequenceState::stop() {
     playing = false;
     time = 0.0f;
+    prev_time = 0.0f;
 }
 
 void AnimSequenceState::set_position(float t) {
@@ -692,6 +716,7 @@ void AnimSequenceState::set_position(float t) {
     } else {
         time = std::max(0.0f, std::min(t, length));
     }
+    prev_time = time;
 }
 
 // --- runtime ----------------------------------------------------------------
@@ -715,6 +740,9 @@ struct AnimTreeRuntime::Impl {
     std::map<Object*, float> last_weights;
     std::set<Object*> blend_ticked;
     std::map<Object*, Object*> slot_sequence;
+    // Root motion extracted by the last pose, in mesh space.
+    Vec3 root_motion{0, 0, 0};
+    bool has_root_motion = false;
 #ifdef AMR_HOST_NAVIGATION
     struct ConfiguredSequence {
         Object* slot = nullptr;
@@ -1092,6 +1120,34 @@ void visit_weights(AnimTreeRuntime::Impl* im, Object* node, float weight, int de
     }
 }
 
+// AnimNotify_SlideToTarget (SPEC-W1-vorpal-slide-and-pose): sample the
+// clip's RefBox translation at StartTime and EndTime without looping, take
+// the difference through the mesh origin basis and arm the owner's slide
+// for the raw EndTime - StartTime.
+void slide_to_target_notify(AnimTreeRuntime::Impl* im, Object* seq_object, Object* notify) {
+    SeqEntry* entry = nullptr;
+    if (!im->world || !im->owner || !im->mesh_entry ||
+        !ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry) || !entry->ok) return;
+    const SkelMesh& mesh = im->mesh_entry->mesh;
+    const auto refbox = im->mesh_entry->bone_by_name.find("RefBox");
+    const float start = get_float(notify, "StartTime"), end = get_float(notify, "EndTime");
+    const float length = get_float(seq_object, "SequenceLength");
+    Vec3 sampled{0, 0, 0};
+    if (refbox != im->mesh_entry->bone_by_name.end() && size_t(refbox->second) < entry->tracks_of_bone.size()) {
+        auto at = [&](float t) {
+            BoneXform r = mesh.bones[size_t(refbox->second)].ref;
+            for (int track : entry->tracks_of_bone[size_t(refbox->second)])
+                if (size_t(track) < entry->seq.tracks.size())
+                    sample_track(entry->seq.tracks[size_t(track)], t, length, false, &r.pos, &r.rot);
+            return r.pos;
+        };
+        const Vec3 a = at(start), b = at(end);
+        const Quat basis = quat_from_rot(Rot3{mesh.rot_origin[0], mesh.rot_origin[1], mesh.rot_origin[2]});
+        sampled = quat_rotate(basis, Vec3{b.x - a.x, b.y - a.y, b.z - a.z});
+    }
+    anim_notify_slide_to_target(*im->world, im->owner, notify, sampled, end - start);
+}
+
 void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_object, float from,
                        float to, float length, bool looping) {
     ScriptArray* arr = get_array(seq_object, "Notifies");
@@ -1104,18 +1160,25 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
     Property* time_prop = ev->find_prop(names().make("Time"));
     Property* notify_prop = ev->find_prop(names().make("Notify"));
     if (!time_prop || !notify_prop || stride <= 0) return;
-    auto fire_range = [&](float start, float end) {
+    auto fire_range = [&]() {
         for (int32_t i = 0; i < arr->num; ++i) {
             const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
             float et = 0.0f;
             std::memcpy(&et, e + time_prop->offset, 4);
-            if (!(et > start && et <= end)) continue;
+            if (!anim_notify_fires(et, from, to, length, looping)) continue;
             Object* notify = nullptr;
             std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
             if (!notify) continue;
             Object* owner = im->owner;
 #ifdef AMR_HOST_NAVIGATION
             if (weapon_melee_notify(*im->world, owner, notify)) continue;
+            if (alice_combo_notify(*im->world, owner, notify)) continue;
+            if (alice_melee_prediction_notify(*im->world, owner, notify)) continue;
+            if (notify->cls && notify->cls->path() == "Engine.AnimNotify_SlideToTarget") {
+                slide_to_target_notify(im, seq_object, notify);
+                continue;
+            }
+            if (alice_allow_facing_notify(*im->world, owner, notify)) continue;
 #endif
             if (npc_native_notify(*im->world, owner, notify)) continue;
             im->world->event_parms(notify, "Notify",
@@ -1129,12 +1192,7 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
                 });
         }
     };
-    if (looping && to < from) {
-        fire_range(from - 1e-6f, length + 1e-6f);
-        fire_range(-std::numeric_limits<float>::infinity(), to);
-    } else {
-        fire_range(from - 1e-6f, to + 1e-6f);
-    }
+    fire_range();
 }
 
 Object* sequence_for_node(AnimTreeRuntime::Impl* im, Object* node) {
@@ -1277,6 +1335,28 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
         if (entry->tracks_of_bone.empty()) return;  // sequence from an unloaded AnimSet
         const AnimSequenceState& st = sit->second;
         const SkelMesh& mesh = im->mesh_entry->mesh;
+        // UAnimNodeSequence root bone handling: RBA_Default (0) keeps the
+        // animated root, RBA_Discard (1) and RBA_Translate (2) lock that axis
+        // to the first frame, and RBA_Translate also extracts the delta from
+        // PreviousTime to CurrentTime as root motion (in component axes,
+        // through the mesh RotOrigin). The root-motion bone is RefBox on a
+        // mesh with bUseRefBoxBone (SPEC-W1-vorpal-slide-and-pose), else 0.
+        uint8_t options[3]{};
+        if (const Property* p = prop(node, "RootBoneOption"); p && node->props)
+            std::memcpy(options, node->props + p->offset, 3);
+        const bool lock_root = options[0] || options[1] || options[2];
+        const bool extract = options[0] == 2 || options[1] == 2 || options[2] == 2;
+        const size_t root_bone = size_t(mesh.root_motion_bone);
+        auto root_at = [&](float t) {
+            BoneXform r = root_bone < mesh.bones.size() ? mesh.bones[root_bone].ref : BoneXform{};
+            if (root_bone < entry->tracks_of_bone.size())
+                for (int track : entry->tracks_of_bone[root_bone])
+                    if (size_t(track) < entry->seq.tracks.size())
+                        sample_track(entry->seq.tracks[size_t(track)], t, st.length, st.looping, &r.pos, &r.rot);
+            return r.pos;
+        };
+        const Quat mesh_to_comp = quat_from_rot(Rot3{mesh.rot_origin[0], mesh.rot_origin[1], mesh.rot_origin[2]});
+        const Quat comp_to_mesh{-mesh_to_comp.x, -mesh_to_comp.y, -mesh_to_comp.z, mesh_to_comp.w};
         BoneXform x;
         for (size_t b = 0; b < mesh.bones.size(); ++b) {
             x = mesh.bones[b].ref;
@@ -1285,7 +1365,29 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
                 sample_track(entry->seq.tracks[size_t(t)], st.time, st.length, st.looping, &x.pos,
                              &x.rot);
             }
+            if (b == root_bone && lock_root) {
+                const Vec3 first = quat_rotate(mesh_to_comp, root_at(0.0f));
+                Vec3 current = quat_rotate(mesh_to_comp, x.pos);
+                if (options[0]) current.x = first.x;
+                if (options[1]) current.y = first.y;
+                if (options[2]) current.z = first.z;
+                x.pos = quat_rotate(comp_to_mesh, current);
+            }
             acc->add_bone(b, x.pos, x.rot, weight);
+        }
+        if (extract && st.prev_time != st.time) {
+            const Vec3 end = root_at(st.time), start = root_at(st.prev_time);
+            Vec3 delta{end.x - start.x, end.y - start.y, end.z - start.z};
+            if (st.looping && st.applied_rate >= 0.0f && st.prev_time > st.time) {
+                const Vec3 last = root_at(st.length), first = root_at(0.0f);
+                delta = Vec3{last.x - start.x + end.x - first.x, last.y - start.y + end.y - first.y,
+                             last.z - start.z + end.z - first.z};
+            }
+            Vec3 comp = quat_rotate(mesh_to_comp, delta);
+            if (options[0] != 2) comp.x = 0.0f;
+            if (options[1] != 2) comp.y = 0.0f;
+            if (options[2] != 2) comp.z = 0.0f;
+            acc->add_root(quat_rotate(comp_to_mesh, comp), weight);
         }
         acc->leaves[node] += weight;
         return;
@@ -1336,6 +1438,14 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
         }
         for (const auto& l : a.leaves) acc->leaves[l.first] += l.second * (1.0f - child2) * weight;
         for (const auto& l : b.leaves) acc->leaves[l.first] += l.second * child2 * weight;
+        for (const auto* part : {&a, &b}) {
+            const float k = (part == &a ? 1.0f - child2 : child2) * weight;
+            if (part->root_weight <= 0.0f || k <= 0.0f) continue;
+            acc->root_delta.x += part->root_delta.x * k;
+            acc->root_delta.y += part->root_delta.y * k;
+            acc->root_delta.z += part->root_delta.z * k;
+            acc->root_weight += part->root_weight * k;
+        }
         break;
     }
     case Kind::Additive: {
@@ -1362,6 +1472,10 @@ void build_pose(AnimTreeRuntime::Impl* im) {
     if (im->tree_root) eval_pose(im, im->tree_root, 1.0f, &acc, 0);
     im->local_pose.resize(mesh.bones.size());
     for (size_t b = 0; b < mesh.bones.size(); ++b) im->local_pose[b] = acc.bone(b, mesh.bones[b].ref);
+    im->has_root_motion = acc.root_weight > 0.0f;
+    im->root_motion = im->has_root_motion
+        ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}
+        : Vec3{0, 0, 0};
     // Normalise the leaf weights for the trace.
     im->leaves.clear();
     float total = 0.0f;
@@ -1486,6 +1600,70 @@ const SkelMesh* AnimTreeRuntime::mesh() const {
     return &impl_->mesh_entry->mesh;
 }
 
+namespace {
+constexpr uint8_t kRmmTranslate = 0, kRmmVelocity = 1, kRmmIgnore = 2, kRmmAccel = 3;
+
+// USkeletalMeshComponent::ProcessRootMotion (reference UnSkeletalComponent.cpp):
+// apply a pending RootMotionMode, move the extracted mesh-space delta to world
+// space with the component and owner rotation and scale, scale it by
+// RootMotionAccelScale, accumulate it in RootMotionDelta (cleared by physics)
+// and set RootMotionVelocity. In RMM_Accel the pawn's physics runs here, right
+// after extraction, instead of in its regular tick. RMM_Translate, RMM_Relative
+// and root rotation are not used by the W1 combat clips and are not applied.
+void process_root_motion(AnimTreeRuntime::Impl* im, float dt) {
+    Object* mesh = im->component;
+    World* world = im->world;
+    if (!mesh || !world || !mesh->props || dt <= 0.0f) return;
+    const uint8_t pending = get_byte(mesh, "PendingRMM", kRmmIgnore);
+    if (pending != get_byte(mesh, "OldPendingRMM", kRmmIgnore)) {
+        if (get_byte(mesh, "RootMotionMode") != pending) world->set_byte(mesh, "RootMotionMode", pending);
+        world->set_byte(mesh, "OldPendingRMM", pending);
+    }
+    const uint8_t mode = get_byte(mesh, "RootMotionMode");
+    const Property* atom = prop(mesh, "RootMotionDelta");
+    const Struct* atom_type = atom ? prop_struct_type(const_cast<Property*>(atom)) : nullptr;
+    const Property* translation = atom_type ? atom_type->find_prop(names().make("Translation")) : nullptr;
+    Vec3 accumulated{0, 0, 0};
+    if (translation) std::memcpy(&accumulated, mesh->props + atom->offset + translation->offset, sizeof accumulated);
+    Vec3 velocity{0, 0, 0};
+    if (im->has_root_motion && mode != kRmmIgnore) {
+        Object* owner = im->owner;
+        auto rotate = [](Rot3 r, Vec3 v) {
+            float x[3], y[3], z[3];
+            collision_rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+            return Vec3{v.x * x[0] + v.y * y[0] + v.z * z[0], v.x * x[1] + v.y * y[1] + v.z * z[1],
+                        v.x * x[2] + v.y * y[2] + v.z * z[2]};
+        };
+        auto scaled = [](Vec3 v, Vec3 s, float k) { return Vec3{v.x * s.x * k, v.y * s.y * k, v.z * s.z * k}; };
+        Vec3 delta = scaled(im->root_motion, get_vec(mesh, "Scale3D"), get_float(mesh, "Scale", 1.0f));
+        delta = rotate(world->get_rot(mesh, "Rotation"), delta);
+        if (owner) {
+            delta = scaled(delta, get_vec(owner, "DrawScale3D"), get_float(owner, "DrawScale", 1.0f));
+            delta = rotate(world->get_rot(owner, "Rotation"), delta);
+        }
+        const Vec3 accel_scale = get_vec(mesh, "RootMotionAccelScale");
+        delta = Vec3{delta.x * accel_scale.x, delta.y * accel_scale.y, delta.z * accel_scale.z};
+        accumulated = Vec3{accumulated.x + delta.x, accumulated.y + delta.y, accumulated.z + delta.z};
+        velocity = Vec3{delta.x / dt, delta.y / dt, delta.z / dt};
+    } else {
+        accumulated = Vec3{0, 0, 0};
+    }
+    if (translation) std::memcpy(mesh->props + atom->offset + translation->offset, &accumulated, sizeof accumulated);
+    world->set_vec(mesh, "RootMotionVelocity", velocity);
+    if (mode == kRmmAccel && im->owner && world->is_live(im->owner) && world->pawn_class() &&
+        im->owner->is_a(world->pawn_class()))
+        tick_pawn(*world, im->owner, dt);
+    if (world->is_live(mesh) && mode != get_byte(mesh, "PreviousRMM", kRmmIgnore))
+        world->set_byte(mesh, "PreviousRMM", mode);
+}
+}  // namespace
+
+bool animtree_drives_pawn_physics(World& world, Object* pawn) {
+    Object* mesh = pawn && pawn->props ? get_object(pawn, "Mesh") : nullptr;
+    return mesh && get_byte(mesh, "RootMotionMode") == kRmmAccel && get_object(pawn, "Controller") &&
+           get_object(mesh, "AnimTreeTemplate") && world.is_live(pawn);
+}
+
 void AnimTreeRuntime::tick(float dt) {
     if (!init_runtime(impl_)) return;
     post_init_tree(impl_);
@@ -1499,6 +1677,7 @@ void AnimTreeRuntime::tick(float dt) {
     if (impl_->tree_root) visit_weights(impl_, impl_->tree_root, 1.0f, 0);
     advance_sequences(impl_, dt);
     build_pose(impl_);
+    process_root_motion(impl_, dt);
     if (frame_observer()) {
         const int every = trace_every();
         if (every <= 0 || impl_->frame == 1 || impl_->frame % every == 0) {
@@ -1789,7 +1968,9 @@ bool AnimTreeRuntime::play_config_anim(Object* pawn, const Struct& type, const u
     set_float(slot, "CurrentPendingBlendOutTime", read("BlendOutTime", 0.0f));
     if (tracing) kismet->trace_line("f" + std::to_string(world.frame()) + " PlayConfigAnim " +
         slot->path() + " child " + std::to_string(child) + " clip " + names().str(animation) +
-        " length " + std::to_string(st ? st->length : 0.0f));
+        " length " + std::to_string(st ? st->length : 0.0f) + " rate " +
+        std::to_string(sequence ? get_float(sequence, "Rate") : 0.0f) + " config rate " +
+        std::to_string(read("PlayRate", 0.0f)));
     return true;
 }
 Object* AnimTreeRuntime::configured_sequence(Object* slot) const {
@@ -2202,6 +2383,16 @@ void animtree_remove_level(World& world, const std::unordered_set<Object*>& remo
     }
     for (auto it = c.seq_set.begin(); it != c.seq_set.end(); )
         if (removed.count(it->second)) it = c.seq_set.erase(it); else ++it;
+}
+
+void animtree_teardown() {
+    // The cached Object*s belong to the World's linker; after ~World they
+    // dangle. The World's own runtimes go with animtree_release_world; this
+    // clears the process-wide decoded-asset cache and class bindings, so a
+    // later world preloads and rebuilds from scratch.
+    g_class_linker = nullptr;
+    g_anim_node_class = nullptr;
+    cache() = AnimCache{};
 }
 
 }  // namespace amr
