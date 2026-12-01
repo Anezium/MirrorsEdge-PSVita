@@ -4,6 +4,7 @@
 #include <cstring>
 #include <string>
 
+#include "animtree.h"
 #include "linker.h"
 #include "names.h"
 #include "objects.h"
@@ -145,6 +146,25 @@ bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* d
                     "is not applied (REQ-0025)");
     return true;
 }
+
+#ifdef AMR_HOST_NAVIGATION
+AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id, int32_t anim_index) {
+    if (!pawn || !world.is_live(pawn)) return AttachedAnim::NoActor;
+    Object* actor = row(world, pawn, "NPCAttachedActors", actor_id).object("AttachedActor");
+    if (!actor || !world.is_live(actor)) return AttachedAnim::NoActor;
+    const Row config = row(world, actor, "AnimationParaConfigs", anim_index);
+    if (!config) return AttachedAnim::BadIndex;
+    const Property* blend = config.field("BlendNodeIndex");
+    const int32_t slot = blend ? int32_t(config.data[blend->offset]) : -1;
+    const ScriptArray* nodes = array_of(world, actor, "AnimBlendNodes");
+    Object* node = nullptr;
+    if (nodes && nodes->data && slot >= 0 && slot < nodes->num) node = static_cast<Object**>(nodes->data)[slot];
+    if (!node) return AttachedAnim::NoNode;
+    AnimTreeRuntime* runtime = animtree_runtime_for_object(world, node);
+    if (!runtime || !runtime->play_config_anim(actor, *config.type, config.data, -1)) return AttachedAnim::Rejected;
+    return AttachedAnim::Played;
+}
+#endif
 
 bool npc_native_notify(World& world, Object* owner, Object* notify) {
     if (!notify || !notify->cls) return false;

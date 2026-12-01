@@ -170,18 +170,23 @@ Action 27, ModifyRotateAndSpeed, follows REQ-0024. It sets the entity's
 movement-override flag, copies `SetRotation` verbatim to the pawn's
 RotationRate and the GoTo cached rate, and writes `SetSpeed` times
 `World_OneMeter` as the GoTo speed. An omitted speed is a real zero. The
-action does not block. When a package finishes normally with the flag set,
-the entity clears it and, while it holds a roster place, restores the current
-variant's rotator and converted speed (zero without a variant). A transfer
-leaves the override in place. Whether a damage, death or subcondition
-interrupt runs the same restore is open. TV-0024 is covered by the
-`sphinx_tv0024_*` unit cases.
+action does not block. SPEC-W1-grunt-attached-anim-and-interrupts fixes
+when `SequencePackageFinshed` restores the current variant's rotator and
+converted speed: a normal finish, the receiving end of a transfer, a resume,
+entering a health, death or accepted subcondition package, and the fight
+cancel after the target is lost. The transfer sender, a stopped animation,
+damage enqueue and a rejected subcondition leave the override. A resume then
+reinstalls the pawn rate and GoTo speed saved with that context, without
+re-arming the flag. TV-0024 and TV-0025 are covered by the
+`sphinx_tv0024_*` and `sphinx_tv0025_*` unit cases.
 
-Action 41, PlayAnimOnAttachedActor, is partial: receiver inferred from
-cooked data, pending REQ-0025. It resolves the attached actor and its
-`AnimationParaConfigs[AnimIndex]` row, plays nothing, and advances without
-blocking. A rejected animation start traces its reason, and an `OnAnimEnd`
-for a node other than the active one is traced as ignored.
+Action 41, PlayAnimOnAttachedActor, plays
+`AnimationParaConfigs[AnimIndex]` of the live `NPCAttachedActors[ActorID]`
+actor on its cached `AnimBlendNodes[BlendNodeIndex]` through the configured
+slot player with configtype -1. A missing actor, bad index or empty node
+skips playback; the action never spawns and never blocks. A rejected
+animation start traces its reason, and an `OnAnimEnd` for a node other than
+the active one is traced as ignored.
 
 Clip, socket, bone and skeletal-control names come back from image text
 through `NameTable::make_split`, which applies UE3 FName number splitting.

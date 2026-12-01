@@ -156,6 +156,7 @@ struct WorldService::Impl {
         bool attack_process = false;
         GoToAgent go_to;
         uint8_t movement_override = 0;  // executor +0xEC
+        std::vector<SavedMovement> saved_movement;
         bool configured = false;
         bool added = false;
         int32_t warning_index = -1;
@@ -256,6 +257,7 @@ struct WorldService::Impl {
                 fail("unresolved fight event package");
                 return false;
             }
+            saved_movement.clear();
             return true;
         }
 
@@ -321,9 +323,11 @@ struct WorldService::Impl {
                 const bool accepted = phase == Phase::Idle || health_break || (phase == Phase::Attack && sub->can_break);
                 if (accepted && sub->slot >= 0 && size_t(sub->slot) < fight.misc.size()) {
                     return_phase = sub->resume ? phase : Phase::Idle;
-                    if (brain->interrupt(fight.misc[sub->slot], sub->resume && phase != Phase::Idle))
+                    if (brain->interrupt(fight.misc[sub->slot], sub->resume && phase != Phase::Idle)) {
+                        sync_saved_movement();
+                        cleanup(CleanupPath::EnteredSubcondition);
                         phase = Phase::Subcondition;
-                    else fail("unresolved subcondition package");
+                    } else fail("unresolved subcondition package");
                 }
                 return;
             }
@@ -371,8 +375,11 @@ struct WorldService::Impl {
                   unsigned(message.strength), int(message.damage_class.size()), message.damage_class.data(), hp,
                   reaction != invalid_id);
             if (reaction != invalid_id) {
-                if ((phase != Phase::Health || health_reaction != reaction) && !brain->interrupt(reaction, false))
-                    return false;
+                if (phase != Phase::Health || health_reaction != reaction) {
+                    if (!brain->interrupt(reaction, false)) return false;
+                    sync_saved_movement();
+                    cleanup(CleanupPath::EnteredHealth);
+                }
                 phase = Phase::Health;
                 health_reaction = reaction;
             }
@@ -387,22 +394,45 @@ struct WorldService::Impl {
         }
 
         // SequencePackageFinshed on a normal finish, restore true.
-        void finish_package() {
-            if (movement_override != 1) return;
+        // SequencePackageFinshed's movement part on `path`. The DoomGeneral
+        // entity always owns its fight agent.
+        void cleanup(CleanupPath path) {
+            if (!cleanup_restores(path) || movement_override != 1) return;
             const int32_t index = brain->variant();
             std::optional<VariantMovement> variant;
             if (index >= 0 && size_t(index) < fight.variants.size())
                 variant = VariantMovement{fight.variants[index].turn_rate, fight.variants[index].speed * service.scale};
             Rot3 rate = world().get_rot(pawn, "RotationRate");
-            finish_package_movement(true, roster != nullptr, variant ? &*variant : nullptr, movement_override, rate, &go_to);
+            finish_package_movement(true, true, variant ? &*variant : nullptr, movement_override, rate, &go_to);
             world().set_rot(pawn, "RotationRate", rate);
-            trace("package finish restore rate=%d,%d,%d goto_speed=%.3f", rate.pitch, rate.yaw, rate.roll, go_to.speed);
+            trace("package cleanup path=%d restore rate=%d,%d,%d goto_speed=%.3f", int(path), rate.pitch, rate.yaw,
+                  rate.roll, go_to.speed);
+        }
+
+        // Keeps one SavedMovement per saved brain context: a new context saves
+        // the current pawn rate and GoTo speed, a cleared stack drops them.
+        void sync_saved_movement() {
+            while (saved_movement.size() > brain->saved_contexts()) saved_movement.pop_back();
+            while (saved_movement.size() < brain->saved_contexts())
+                saved_movement.push_back(save_movement(world().get_rot(pawn, "RotationRate"), go_to));
         }
 
         void settle_complete() {
             if (brain->status() != Status::Complete) return;
-            finish_package();
+            cleanup(CleanupPath::NormalFinish);
+            sync_saved_movement();
+            const std::optional<SavedMovement> saved = saved_movement.empty() ? std::nullopt
+                : std::optional<SavedMovement>(saved_movement.back());
             if (brain->resume_saved()) {
+                // The resume Enter runs the forced cleanup, then pops the
+                // saved frame's pawn rate and GoTo speed.
+                cleanup(CleanupPath::Resume);
+                if (saved) {
+                    Rot3 rate = world().get_rot(pawn, "RotationRate");
+                    resume_movement(*saved, rate, go_to);
+                    world().set_rot(pawn, "RotationRate", rate);
+                }
+                sync_saved_movement();
                 if (phase == Phase::Subcondition) phase = return_phase;
             } else {
                 attack_process = false;
@@ -412,6 +442,7 @@ struct WorldService::Impl {
 
         void cancel_fight() {
             brain->cancel(true);
+            saved_movement.clear();
             leave_roster();
             attack_process = false;
             phase = Phase::Admission;
@@ -440,6 +471,7 @@ struct WorldService::Impl {
                 ++target_generation;
             }
             if (lost_team || lost_target || lost_controller || lost_animation) cancel_fight();
+            if (lost_target) cleanup(CleanupPath::TargetDeadCancel);
             if (lost_team) {
                 team = nullptr;
                 world().set_object(pawn, "MyTeam", nullptr);
@@ -470,7 +502,10 @@ struct WorldService::Impl {
             auto* player = world().local_player();
             auto* next_target = player ? world().get_object(player->controller(), "Pawn") : nullptr;
             if (target != next_target) {
-                if (target) cancel_fight();
+                if (target) {
+                    cancel_fight();
+                    cleanup(CleanupPath::TargetDeadCancel);
+                }
                 target = next_target;
                 ++target_generation;
             }
@@ -484,7 +519,13 @@ struct WorldService::Impl {
             const Inputs in{{target->id, target_generation}, convert(world().get_vec(pawn, "Location")),
                             convert(world().get_vec(target, "Location")), world().get_rot(pawn, "Rotation").yaw,
                             view(pawn, &world()).get<int32_t>("Health", PropKind::Int), service.scale};
-            if (brain->status() == Status::Transfer) brain->enter_transfer();
+            if (brain->status() == Status::Transfer) {
+                // The sender kept the override (cleanup false); the receiving
+                // jump-state Enter runs the forced cleanup first.
+                sync_saved_movement();
+                cleanup(CleanupPath::TransferReceiver);
+                brain->enter_transfer();
+            }
             settle_complete();
             if (phase == Phase::Health) {
                 const Id reaction = health_package(*image, pawn_id, in.health);
@@ -494,7 +535,12 @@ struct WorldService::Impl {
                         brain->cancel();
                         phase = Phase::Idle;
                         attack_process = false;
-                    } else if (!enter(reaction)) return;
+                    } else if (!enter(reaction)) {
+                        return;
+                    } else {
+                        sync_saved_movement();
+                        cleanup(CleanupPath::EnteredHealth);
+                    }
                 }
             }
 
@@ -518,7 +564,11 @@ struct WorldService::Impl {
                     if (!(event.recipient == handle)) return;
                     trace("death notify source=%u", event.auxiliary_source.slot);
                     const Id death = named_package(*image, pawn_def().packages, "Death");
-                    if (death != invalid_id) brain->interrupt(death, false);
+                    if (death != invalid_id && brain->interrupt(death, false)) {
+                        // FightDead Enter restores before the Death package.
+                        sync_saved_movement();
+                        cleanup(CleanupPath::EnteredDeath);
+                    }
                     return;
                 }
                 if (event.kind != MessageKind::Damage) {
@@ -726,17 +776,13 @@ struct WorldService::Impl {
                     npc_set_attached_hidden(world(), pawn, fields.integer("ActorID"), fields.integer("bHidden"));
                     return true;
                 case 41: {
-                    // PlayAnimOnAttachedActor does not block (SPEC-W1-sphinx-action-graphs
-                    // row 41). The attached actor's own script plays an indexed clip as
-                    // PlayConfigAnim(AnimationParaConfigs[AnimIndex]) after a range check.
-                    // That native's body is unspecified, so nothing plays (REQ-0025).
+                    // PlayAnimOnAttachedActor (SPEC-W1-grunt-attached-anim-and-interrupts):
+                    // the receiver plays the attached actor's config; the
+                    // action never blocks and advances even when skipped.
                     const int32_t id = fields.integer("ActorID");
                     const int32_t index = fields.integer("AnimIndex");
-                    Object* actor = attached_actor(id, false);
-                    const bool row = actor && bool(view(actor, &world()).row("AnimationParaConfigs", index));
-                    world().note_once("Sphinx: action 41 skipped: receiver unspecified (REQ-0025)");
-                    trace("attached anim actor=%d index=%d resolved=%d config=%d played=0", id, index,
-                          actor != nullptr, row);
+                    const AttachedAnim result = npc_play_attached_anim(world(), pawn, id, index);
+                    trace("attached anim actor=%d index=%d result=%d", id, index, int(result));
                     return true;
                 }
                 case 42:

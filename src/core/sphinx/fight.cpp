@@ -270,4 +270,34 @@ void finish_package_movement(bool restore, bool fight_agent, const VariantMoveme
     if (go_to) go_to->speed = current.speed;
 }
 
+bool cleanup_restores(CleanupPath path) {
+    switch (path) {
+        case CleanupPath::NormalFinish:
+        case CleanupPath::TransferReceiver:
+        case CleanupPath::Resume:
+        case CleanupPath::EnteredHealth:
+        case CleanupPath::EnteredStrikeback:
+        case CleanupPath::EnteredShieldReaction:
+        case CleanupPath::EnteredDeath:
+        case CleanupPath::EnteredSubcondition:
+        case CleanupPath::TargetDeadCancel:
+            return true;
+        case CleanupPath::TransferSender:
+        case CleanupPath::AnimationStopped:
+        case CleanupPath::DamageEnqueued:
+        case CleanupPath::RejectedSubcondition:
+            return false;
+    }
+    return false;
+}
+
+SavedMovement save_movement(Rot3 pawn_rotation_rate, const GoToAgent& go_to) {
+    return {pawn_rotation_rate, go_to.speed};
+}
+
+void resume_movement(const SavedMovement& saved, Rot3& pawn_rotation_rate, GoToAgent& go_to) {
+    pawn_rotation_rate = saved.pawn_rotation_rate;
+    go_to.speed = saved.goto_speed;
+}
+
 }  // namespace amr::sphinx

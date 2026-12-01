@@ -732,3 +732,52 @@ TEST(sphinx_tv0025_bridge_tail_walks_only_from_none) {
     CHECK(!initial_walking(true, 2).has_value());  // Falling
     CHECK(!initial_walking(false, 0).has_value());  // no valid action at the tail
 }
+
+// TV-0025-attached-and-restore: transfer, resume and interrupt paths.
+TEST(sphinx_tv0025_transfer_preserves_at_sender_restores_on_entry) {
+    uint8_t flag = 1;
+    amr::Rot3 pawn{0, 65536, 0};
+    GoToAgent go_to{0.f, {0, 65536, 0}};
+    const VariantMovement variant{{0, 21845, 0}, 400.f};
+    finish_package_movement(cleanup_restores(CleanupPath::TransferSender), true, &variant, flag, pawn, &go_to);
+    CHECK_EQ(flag, 1);
+    CHECK(same(pawn, {0, 65536, 0}));
+    CHECK_EQ(go_to.speed, 0.f);
+    finish_package_movement(cleanup_restores(CleanupPath::TransferReceiver), true, &variant, flag, pawn, &go_to);
+    CHECK_EQ(flag, 0);
+    CHECK(same(pawn, {0, 21845, 0}));
+    CHECK_EQ(go_to.speed, 400.f);
+}
+
+TEST(sphinx_tv0025_resume_reapplies_values_without_rearming_override) {
+    uint8_t flag = 0;  // after the resume cleanup
+    amr::Rot3 pawn{0, 21845, 0};
+    GoToAgent go_to{400.f, {0, 21845, 0}};
+    const SavedMovement saved = save_movement({0, 65536, 0}, GoToAgent{0.f, {0, 65536, 0}});
+    CHECK(cleanup_restores(CleanupPath::Resume));
+    resume_movement(saved, pawn, go_to);
+    CHECK(same(pawn, {0, 65536, 0}));
+    CHECK_EQ(go_to.speed, 0.f);
+    CHECK(same(go_to.rotation_rate, {0, 21845, 0}));
+    CHECK_EQ(flag, 0);
+}
+
+TEST(sphinx_tv0025_interrupt_restores_on_replacement_not_on_enqueue) {
+    const CleanupPath paths[] = {CleanupPath::DamageEnqueued, CleanupPath::AnimationStopped,
+                                 CleanupPath::RejectedSubcondition, CleanupPath::EnteredHealth,
+                                 CleanupPath::EnteredStrikeback, CleanupPath::EnteredDeath,
+                                 CleanupPath::EnteredSubcondition, CleanupPath::TargetDeadCancel};
+    const bool expected[] = {false, false, false, true, true, true, true, true};
+    for (size_t i = 0; i < 8; ++i) {
+        uint8_t flag = 1;
+        amr::Rot3 pawn{0, 65536, 0};
+        GoToAgent go_to{0.f, {0, 65536, 0}};
+        const VariantMovement variant{{0, 21845, 0}, 400.f};
+        CHECK_EQ(cleanup_restores(paths[i]), expected[i]);
+        finish_package_movement(cleanup_restores(paths[i]), true, &variant, flag, pawn, &go_to);
+        CHECK_EQ(flag, expected[i] ? 0 : 1);
+        CHECK(same(pawn, expected[i] ? amr::Rot3{0, 21845, 0} : amr::Rot3{0, 65536, 0}));
+    }
+    CHECK(cleanup_restores(CleanupPath::EnteredShieldReaction));
+    CHECK(cleanup_restores(CleanupPath::NormalFinish));
+}

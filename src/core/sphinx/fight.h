@@ -207,6 +207,26 @@ void modify_rotate_and_speed(Config action, float world_one_meter, uint8_t& over
 void finish_package_movement(bool restore, bool fight_agent, const VariantMovement* variant,
                              uint8_t& override_flag, Rot3& pawn_rotation_rate, GoToAgent* go_to);
 
+// The sequence paths of SPEC-W1-grunt-attached-anim-and-interrupts. Each
+// either runs SequencePackageFinshed with restore true (the forced cleanup
+// 0x822A4578 or the normal terminal cleanup) or leaves the override alone.
+enum class CleanupPath {
+    NormalFinish, TransferSender, TransferReceiver, Resume, AnimationStopped, DamageEnqueued,
+    RejectedSubcondition, EnteredHealth, EnteredStrikeback, EnteredShieldReaction, EnteredDeath,
+    EnteredSubcondition, TargetDeadCancel
+};
+bool cleanup_restores(CleanupPath path);
+
+// The pawn RotationRate and GoTo speed a saved package frame keeps. Resuming
+// reinstalls both after the resume cleanup; it does not re-arm the override
+// flag or touch the GoTo cached rotator.
+struct SavedMovement {
+    Rot3 pawn_rotation_rate{};
+    float goto_speed = 0;
+};
+SavedMovement save_movement(Rot3 pawn_rotation_rate, const GoToAgent& go_to);
+void resume_movement(const SavedMovement& saved, Rot3& pawn_rotation_rate, GoToAgent& go_to);
+
 int32_t admit_attack(int32_t slot, bool blocked, bool in_range);
 std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>& rows,
     const std::vector<SubconditionEvent>& events, bool group_enabled, uint32_t draw);

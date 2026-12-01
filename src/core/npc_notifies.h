@@ -30,6 +30,17 @@ bool npc_set_attached_hidden(World& world, Object* pawn, int32_t index, bool hid
 // mesh slot. `drop` overrides the spawned actor (tests inject it).
 bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* drop = nullptr);
 
+enum class AttachedAnim { Played, NoActor, BadIndex, NoNode, Rejected };
+
+#ifdef AMR_HOST_NAVIGATION
+// Sphinx action 41 receiver (retail 0x82B235F8): the live
+// NPCAttachedActors[actor_id] actor plays AnimationParaConfigs[anim_index] on
+// its cached AnimBlendNodes[BlendNodeIndex] through the configured-slot
+// player with configtype -1. Never spawns and makes no visibility, HP or
+// awake check. The caller advances the cursor whatever the result.
+AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id, int32_t anim_index);
+#endif
+
 // Runs the native Notify of AliceAnimNotify_HidePawn, _SetHideNPCAttachActor
 // and _UnattachNPCComponent for the notify's mesh owner. Returns false for any
 // other notify class.

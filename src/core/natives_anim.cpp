@@ -265,6 +265,10 @@ void n_AllAnimNodes(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
     AnimTreeRuntime* rt = runtime(vm, self);
+    // UE3 initialises the tree when the component attaches, so the nodes exist
+    // by PostBeginPlay (AliceGameNPCAttachedActor.CacheAnimNodes iterates them
+    // there). Build the runtime on first use instead of returning nothing.
+    if (rt && !rt->valid()) rt = nullptr;
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
         if (!rt) return false;

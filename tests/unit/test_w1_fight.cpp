@@ -2279,3 +2279,30 @@ TEST(w1_tv0025_detach_invalid_or_empty_slots) {
     struct_rows(rig.pawn, "NPCAttachmentComponentsArray", 0, &type);
     destroy_rig(world, rig);
 }
+
+#ifdef AMR_HOST_NAVIGATION
+// TV-0025 bad-actor-bad-config-and-missing-node-advance: every skip path
+// leaves the attached actor's animation alone and spawns nothing.
+TEST(w1_tv0025_attached_anim_skips_without_spawning) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {true}, {false}, {false});
+    CHECK(rig.pawn && rig.attached.size() == 1);
+    if (!rig.pawn || rig.attached.size() != 1) return;
+    const Struct* type = nullptr;
+    CHECK(struct_rows(rig.attached[0], "AnimationParaConfigs", 4, &type) != nullptr);
+    const size_t actors = world.actors().size();
+    CHECK(npc_play_attached_anim(world, rig.pawn, -1, 0) == AttachedAnim::NoActor);
+    CHECK(npc_play_attached_anim(world, rig.pawn, 1, 0) == AttachedAnim::NoActor);
+    CHECK(npc_play_attached_anim(world, rig.pawn, 0, -1) == AttachedAnim::BadIndex);
+    CHECK(npc_play_attached_anim(world, rig.pawn, 0, 4) == AttachedAnim::BadIndex);
+    CHECK(npc_play_attached_anim(world, rig.pawn, 0, 0) == AttachedAnim::NoNode);  // no cached node
+    Object* dead = rig.attached[0];
+    world.destroy(dead);
+    CHECK(npc_play_attached_anim(world, rig.pawn, 0, 0) == AttachedAnim::NoActor);
+    CHECK(world.actors().size() <= actors);
+    rig.attached.clear();
+    destroy_rig(world, rig);
+}
+#endif
