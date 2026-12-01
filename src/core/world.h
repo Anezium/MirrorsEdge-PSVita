@@ -46,6 +46,7 @@ public:
     // its actors the persistent WorldInfo. Before BeginPlay they join the
     // pending per-level list; afterwards the complete level uses route_level.
     size_t adopt_streamed_level(Object* level, const std::vector<Object*>& actors);
+    void set_streamed_level_visible(Object* level, bool visible);
     // One frame: WorldInfo time, then for every live actor in list order
     // TickAuthoritative: Tick event, state code, timers, LifeSpan.
     void tick(float dt);
@@ -161,6 +162,7 @@ private:
     LocalPlayer* local_player_ = nullptr;
     struct LevelRoute { Object* level; std::vector<Object*> actors; };
     std::vector<LevelRoute> level_routes_;
+    std::unordered_set<Object*> invisible_streamed_levels_;
     std::unordered_map<Object*, std::vector<int32_t>> cooked_actor_refs_;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;

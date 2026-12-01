@@ -1284,6 +1284,10 @@ void Streaming::release_package_bytes() {
 
 void Streaming::emit(int frame, size_t index, bool loaded, bool visible) {
     const StreamingState::Level& l = state_.levels()[index];
+    if (loaded) {
+        auto it = objects_.find(l.name);
+        if (it != objects_.end()) world_.set_streamed_level_visible(it->second.level, visible);
+    }
     StreamingEvent ev;
     ev.frame = frame;
     ev.level = l.name;
