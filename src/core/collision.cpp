@@ -78,6 +78,8 @@ struct CollisionAssetCache {
         if (!package.collision_assets_) package.collision_assets_ = std::make_shared<CollisionAssetCache>();
         return *package.collision_assets_;
     }
+
+    static void seed_bounds(Package& package, size_t index, const uint8_t* bounds);
 };
 
 namespace { bool cooked_flags_mode = false; }
@@ -230,8 +232,14 @@ bool parse_tags_at(const Package& pkg, const uint8_t* data, size_t size, size_t 
 bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owner,
                      BodyTags* out, bool need_native_tail = true) {
     const auto& ex = pkg.exports()[export_index];
-    if (pkg.released()) return false;
-    Reader r = pkg.export_reader(export_index);
+    Reader r;
+    if (pkg.released()) {
+        if (!pkg.retained_native_export_bytes(export_index) ||
+            !pkg.read_native_export(export_index, out->owned)) return false;
+        r = Reader(out->owned.data(), out->owned.size(), true);
+    } else {
+        r = pkg.export_reader(export_index);
+    }
     if (!r.ok() || r.size() == 0) return false;
     // A streamed package keeps only the tagged prefix of an instance body; the
     // cooked native tail (BSP nodes, UPolys, kDOP, collection matrices) is read
@@ -436,7 +444,7 @@ bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
 
 // Reads a UStaticMesh body and keeps the kDOP triangles, LOD0 positions and
 // the simple-collision primitives.
-bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out) {
+bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bounds = false) {
     if (!mesh || !mesh->package || mesh->export_index < 0) return false;
     Package& pkg = *mesh->package;
     BodyTags tags;
@@ -445,6 +453,7 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out) {
     const size_t n = tags.size;
     size_t p = tags.end;
     if (!in_range(p, 28, n)) return false;
+    if (cache_bounds) CollisionAssetCache::seed_bounds(pkg, size_t(mesh->export_index), d + p);
     p += 28;  // FBoxSphereBounds
     if (!in_range(p, 4, n)) return false;
     const int32_t body_idx = bei32(d + p);
@@ -2241,20 +2250,38 @@ static const MeshData* prepared_collision_mesh(const Object* mesh) {
     return found == cache->meshes.end() ? nullptr : &found->second;
 }
 
+static const MeshData* prepare_collision_mesh(Linker& linker, Object* mesh) {
+    if (const auto* cached = prepared_collision_mesh(mesh)) return cached;
+    auto& package = *mesh->package;
+    const auto index = size_t(mesh->export_index);
+    if (package.released() && !package.retained_native_export_bytes(index)) return nullptr;
+    auto& decoded = CollisionAssetCache::prepare(package).meshes[index];
+    decoded.ok = parse_static_mesh(linker, mesh, &decoded, true);
+    decoded.body_setup = nullptr;
+    return &decoded;
+}
+
+void retain_shared_collision_exports(Package& package, NativeExportEncoder& encoder) {
+    const auto mesh_class = names().make("StaticMesh");
+    const auto* cached = CollisionAssetCache::get(package);
+    std::string error;
+    for (size_t i = 0; i < package.exports().size(); ++i) {
+        const auto& info = package.exports()[i];
+        if (info.serial_size <= 0 || package.index_name(info.class_index) != mesh_class) continue;
+        if (cached && cached->meshes.count(i)) continue;
+        if (!package.retain_native_export(i, &error, &encoder))
+            package.report_native_export_error(i, error.c_str());
+    }
+}
+
 void prepare_breakable_collision_assets(Linker& linker, Object* actor) {
     if (!actor || !actor->props || !class_named(actor, "GameBreakableActor")) return;
     auto prepare = [&](Object* mesh) {
         if (!mesh || !mesh->package || mesh->export_index < 0 || !class_named(mesh, "StaticMesh")) return;
-        auto& package = *mesh->package;
-        if (package.released()) return;
-        Vec3 center{}, extent{};
-        collision_static_mesh_bounds(mesh, center, extent);
-        auto& assets = CollisionAssetCache::prepare(package).meshes;
-        auto [entry, first] = assets.try_emplace(size_t(mesh->export_index));
-        if (first) {
-            entry->second.ok = parse_static_mesh(linker, mesh, &entry->second);
-            entry->second.body_setup = nullptr;
-        }
+        const auto* decoded = prepare_collision_mesh(linker, mesh);
+        if (mesh->package->released() && (!decoded || !decoded->ok))
+            mesh->package->report_native_export_error(size_t(mesh->export_index),
+                "breakable collision is unavailable after package release");
     };
     prepare(prop_object(prop_object(actor, "CollisionComponent"), "StaticMesh"));
     const auto* inner = prop_inner(find_prop(actor, "BreakableSteps"));
@@ -2271,22 +2298,30 @@ void prepare_breakable_collision_assets(Linker& linker, Object* actor) {
     }
 }
 
+CollisionNativeAssetMemory collision_native_asset_memory(const Package& package) {
+    CollisionNativeAssetMemory memory;
+    const auto* cache = CollisionAssetCache::get(package);
+    if (!cache) return memory;
+    for (const auto& entry : cache->terrain) {
+        const auto& terrain = entry.second;
+        memory.terrain_bytes += sizeof(terrain) + terrain.maps.capacity() * sizeof(std::vector<uint8_t>);
+        for (const auto& map : terrain.maps) memory.terrain_bytes += map.capacity();
+    }
+    for (const auto& entry : cache->meshes) {
+        const auto& mesh = entry.second;
+        memory.breakable_mesh_bytes +=
+            sizeof(mesh) + (mesh.verts.capacity() + mesh.prim_verts.capacity()) * sizeof(Vec3) +
+            (mesh.tris.capacity() + mesh.prims.capacity()) * sizeof(MeshData::PrimTri);
+    }
+    return memory;
+}
+
 CollisionNativeAssetMemory collision_native_asset_memory(const Linker& linker) {
     CollisionNativeAssetMemory memory;
     for (const auto& package : linker.packages()) {
-        const auto* cache = CollisionAssetCache::get(*package);
-        if (!cache) continue;
-        for (const auto& entry : cache->terrain) {
-            const auto& terrain = entry.second;
-            memory.terrain_bytes += sizeof(terrain) + terrain.maps.capacity() * sizeof(std::vector<uint8_t>);
-            for (const auto& map : terrain.maps) memory.terrain_bytes += map.capacity();
-        }
-        for (const auto& entry : cache->meshes) {
-            const auto& mesh = entry.second;
-            memory.breakable_mesh_bytes +=
-                sizeof(mesh) + (mesh.verts.capacity() + mesh.prim_verts.capacity()) * sizeof(Vec3) +
-                (mesh.tris.capacity() + mesh.prims.capacity()) * sizeof(MeshData::PrimTri);
-        }
+        const auto row = collision_native_asset_memory(*package);
+        memory.terrain_bytes += row.terrain_bytes;
+        memory.breakable_mesh_bytes += row.breakable_mesh_bytes;
     }
     return memory;
 }
@@ -2372,7 +2407,10 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     std::unordered_set<Object*> collection_components;
     auto mesh_for = [&](Object* mesh) -> const MeshData* {
         if (!mesh) return nullptr;
-        if (const auto* prepared = prepared_collision_mesh(mesh)) {
+        const auto* prepared = prepared_collision_mesh(mesh);
+        if (!prepared && mesh->package && mesh->package->released() && mesh->export_index >= 0)
+            prepared = prepare_collision_mesh(lk, mesh);
+        if (prepared) {
             if (prepared->ok) {
                 if (prepared_counted.insert(mesh).second) {
                     stats_.convex_hulls += prepared->convex_hulls;
@@ -2670,6 +2708,7 @@ bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent) {
     auto& pkg = *mesh->package;
     const size_t index = size_t(mesh->export_index);
     if (index >= pkg.exports().size()) return false;
+    if (pkg.released()) return cached_static_mesh_bounds(mesh, center, extent);
     auto [entry, first_read] = pkg.static_mesh_bounds_.try_emplace(index);
     if (!first_read) return cached_static_mesh_bounds(mesh, center, extent);
 
@@ -2683,15 +2722,18 @@ bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent) {
             !pkg.read_range(uint64_t(ex.serial_offset) + tags.end, native, sizeof native)) return false;
         bounds = native;
     }
+    CollisionAssetCache::seed_bounds(pkg, index, bounds);
+    return cached_static_mesh_bounds(mesh, center, extent);
+}
+
+void CollisionAssetCache::seed_bounds(Package& package, size_t index, const uint8_t* bounds) {
     const auto origin = bevec(bounds);
     const auto size = bevec(bounds + 12);
     if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||
         !std::isfinite(size.x) || !std::isfinite(size.y) || !std::isfinite(size.z) ||
-        size.x < 0.f || size.y < 0.f || size.z < 0.f) return false;
-    entry->second = std::array<float, 6>{origin.x, origin.y, origin.z, size.x, size.y, size.z};
-    center = origin;
-    extent = size;
-    return true;
+        size.x < 0.f || size.y < 0.f || size.z < 0.f) return;
+    package.static_mesh_bounds_[index] =
+        std::array<float, 6>{origin.x, origin.y, origin.z, size.x, size.y, size.z};
 }
 
 void prepare_breakable_mesh_bounds(Object* actor) {

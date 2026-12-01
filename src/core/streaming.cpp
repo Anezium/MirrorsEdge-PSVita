@@ -1194,8 +1194,12 @@ bool Streaming::preload_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
-    if (release_after_load_) animtree_retain_level_assets(lk_, objects);
+    if (release_after_load_ && pkg_ptr) {
+        NativeExportEncoder encoder;
+        animtree_retain_package_assets(lk_, *pkg_ptr, encoder);
+    }
     Preload pre;
+    pre.package = pkg_ptr;
 #ifdef AMR_HOST_NAVIGATION
     // Deferred startup can close the package before the actor adoption frame.
     pre.navigation = compile_navigation(*pkg_ptr);
@@ -1252,10 +1256,8 @@ void Streaming::finish_load(size_t index) {
     emit(frame_, index, true, state_.is_visible(l.name));
     if (release_after_load_) {
         auto it = preloaded_.find(l.name);
-        if (it != preloaded_.end() && !it->second.objects.empty()) {
-            if (Object* o = it->second.objects.front(); o && o->package)
-                o->package->release_bytes();
-        }
+        if (it != preloaded_.end() && it->second.package)
+            it->second.package->release_bytes();
     }
 }
 
@@ -1322,7 +1324,10 @@ void Streaming::load_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
-    if (release_after_load_) animtree_retain_level_assets(lk_, objects);
+    if (release_after_load_ && pkg_ptr) {
+        NativeExportEncoder encoder;
+        animtree_retain_package_assets(lk_, *pkg_ptr, encoder);
+    }
 #ifdef AMR_HOST_NAVIGATION
     auto navigation = compile_navigation(*pkg_ptr);
 #endif

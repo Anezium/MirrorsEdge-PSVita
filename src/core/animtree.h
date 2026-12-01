@@ -156,10 +156,9 @@ void animtree_set_speed_rate(bool enabled);
 bool animtree_speed_rate();
 
 // Prepares the starting Alice trees, including their original mesh bindings.
-// In release mode, keep the clips cooked until the first playback.
-void animtree_preload(Linker& lk, bool retain_sequences = false);
-void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
-                                 const std::vector<std::string>& level_packages = {});
+void animtree_preload(Linker& lk);
+class NativeExportEncoder;
+void animtree_retain_package_assets(Linker& lk, Package& package, NativeExportEncoder& encoder);
 struct AnimAssetClassMemory {
     size_t retained = 0;
     size_t cooked_bytes = 0;
@@ -176,7 +175,7 @@ struct AnimAssetMemory {
     AnimAssetClassMemory sequence;
     AnimAssetClassMemory mesh;
 };
-AnimAssetMemory animtree_asset_memory();
+AnimAssetMemory animtree_asset_memory(const Linker& lk);
 void animtree_measure_deferred_decodes(bool enable);
 const AnimAssetDecodeSample& animtree_largest_deferred_sequence();
 const AnimAssetDecodeSample& animtree_largest_deferred_mesh();

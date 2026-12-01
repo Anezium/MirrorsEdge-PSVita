@@ -26,6 +26,9 @@
 #include "names.h"
 #include "stream.h"
 
+struct ZSTD_CCtx_s;
+struct ZSTD_DCtx_s;
+
 namespace amr {
 
 class BodyBlob;
@@ -171,6 +174,19 @@ private:
     size_t window_len_ = 0;
 };
 
+class NativeExportEncoder {
+public:
+    NativeExportEncoder() = default;
+    ~NativeExportEncoder();
+    NativeExportEncoder(const NativeExportEncoder&) = delete;
+    NativeExportEncoder& operator=(const NativeExportEncoder&) = delete;
+
+private:
+    friend class Package;
+    ZSTD_CCtx_s* context_ = nullptr;
+    std::vector<uint8_t> scratch_;
+};
+
 class Package {
     friend struct CollisionAssetCache;
     std::shared_ptr<struct CollisionAssetCache> collision_assets_;
@@ -289,12 +305,15 @@ public:
 
     // Keep an export's cooked bytes for first use after release_bytes().
     // A native read consumes the retained bytes.
-    bool retain_native_export(size_t index, std::string* error = nullptr);
+    bool retain_native_export(size_t index, std::string* error = nullptr,
+                              NativeExportEncoder* encoder = nullptr);
+    // Store the native bytes of an animation whose tagged properties are linked.
+    bool retain_native_tail(size_t index, std::vector<uint8_t> cooked, size_t tail);
     size_t retained_native_export_bytes(size_t index) const;
     // Reads one export into caller-owned memory. Released packages only serve
     // retained data and report misses through the scenario's script-error gate.
     bool read_native_export(size_t index, std::vector<uint8_t>& bytes,
-                            std::string* error = nullptr) const;
+                            std::string* error = nullptr, size_t* omitted_prefix = nullptr) const;
     void report_native_export_error(size_t index, const char* reason) const;
     bool released() const { return released_; }
 
@@ -366,7 +385,11 @@ private:
     std::vector<Name> names_;
     std::vector<ImportEntry> imports_;
     std::vector<ExportEntry> exports_;
-    mutable std::unordered_map<size_t, std::vector<uint8_t>> retained_native_exports_;
+    struct RetainedNativeExport {
+        std::vector<uint8_t> bytes;
+        size_t omitted_prefix = 0;
+    };
+    mutable std::unordered_map<size_t, RetainedNativeExport> retained_native_exports_;
     Mode mode_ = Mode::kWhole;
     std::string source_path_;
     uint64_t file_size_ = 0;

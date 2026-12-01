@@ -256,7 +256,8 @@ TEST(package_retained_native_export_survives_release_and_is_consumed) {
     constexpr size_t instance = 2;
     std::vector<uint8_t> expected;
     CHECK(package->read_native_export(instance, expected, &error));
-    CHECK(package->retain_native_export(instance, &error));
+    NativeExportEncoder encoder;
+    CHECK(package->retain_native_export(instance, &error, &encoder));
     const size_t resident = package->retained_native_export_bytes(instance);
     CHECK(resident > 0);
     CHECK(resident < expected.size());

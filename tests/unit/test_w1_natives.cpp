@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/audio_runtime.h"
+#include "core/collision.h"
 #include "core/detmath.h"
 #include "core/instance.h"
 #include "core/linker.h"
@@ -2169,6 +2170,27 @@ TEST(w1_get_layer_alpha_rounds_in_rotated_cooked_terrain_space) {
     if (alphas->num == 2)
         CHECK_NEAR(static_cast<const float*>(alphas->data)[1], 0.0, 1e-6);
     array_free(*alphas);
+}
+
+TEST(w1_retained_terrain_alpha_survives_release_and_uncached_reads_fail_closed) {
+    if (skip_if_no_data()) return;
+    W1World fixture;
+    CHECK(fixture.load());
+    if (!fixture.vot_terrain) return;
+    (void)take_native_export_errors();
+    const auto before = io_counters();
+    const auto* cached = terrain_alpha_maps(fixture.vot_terrain);
+    CHECK(cached != nullptr);
+    fixture.vot_terrain->package->release_bytes();
+    CHECK(terrain_alpha_maps(fixture.vot_terrain) == cached);
+    CHECK(take_native_export_errors().empty());
+    if (fixture.rotated_terrain) {
+        fixture.rotated_terrain->package->release_bytes();
+        CHECK(terrain_alpha_maps(fixture.rotated_terrain) == nullptr);
+        CHECK(terrain_alpha_maps(fixture.rotated_terrain) == nullptr);
+        CHECK_EQ(take_native_export_errors().size(), size_t(1));
+    }
+    CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
 }
 
 // Engine.Terrain.GetLayerAlpha on a terrain without a cooked alpha-map tail

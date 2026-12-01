@@ -444,10 +444,13 @@ struct TerrainAlphaMaps {
 };
 const TerrainAlphaMaps* terrain_alpha_maps(const Object* terrain);
 void prepare_breakable_collision_assets(Linker& linker, Object* actor);
+class NativeExportEncoder;
+void retain_shared_collision_exports(Package& package, NativeExportEncoder& encoder);
 struct CollisionNativeAssetMemory {
     size_t terrain_bytes = 0;
     size_t breakable_mesh_bytes = 0;
 };
 CollisionNativeAssetMemory collision_native_asset_memory(const Linker& linker);
+CollisionNativeAssetMemory collision_native_asset_memory(const Package& package);
 
 }  // namespace amr

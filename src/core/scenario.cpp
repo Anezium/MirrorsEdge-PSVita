@@ -112,7 +112,7 @@ void log_io(ScenarioHost& host, const char* phase, const IoCounters& before) {
 }
 
 void log_native_asset_memory(ScenarioHost& host, const Linker& lk, const char* phase) {
-    const auto anim = animtree_asset_memory();
+    const auto anim = animtree_asset_memory(lk);
     const auto collision = collision_native_asset_memory(lk);
     auto log_class = [&](const char* name, const AnimAssetClassMemory& row) {
         host.log(format("native assets %s %s retained %llu exports, %llu cooked bytes, "
@@ -128,6 +128,22 @@ void log_native_asset_memory(ScenarioHost& host, const Linker& lk, const char* p
     host.log(format("native assets %s decoded terrain %llu bytes, breakable mesh %llu bytes",
                     phase, static_cast<unsigned long long>(collision.terrain_bytes),
                     static_cast<unsigned long long>(collision.breakable_mesh_bytes)));
+    for (const auto& pkg : lk.packages()) {
+        std::map<std::string, size_t> retained;
+        for (size_t i = 0; i < pkg->exports().size(); ++i) {
+            const size_t bytes = pkg->retained_native_export_bytes(i);
+            if (bytes) retained[pkg->class_name_of_export(i)] += bytes;
+        }
+        for (const auto& entry : retained)
+            host.log(format("native package %s %s %s retained %llu bytes, released %d",
+                            phase, pkg->name().c_str(), entry.first.c_str(),
+                            static_cast<unsigned long long>(entry.second), int(pkg->released())));
+        const auto row = collision_native_asset_memory(*pkg);
+        if (row.terrain_bytes || row.breakable_mesh_bytes)
+            host.log(format("native package %s %s decoded Terrain %llu bytes, StaticMesh %llu bytes",
+                            phase, pkg->name().c_str(), static_cast<unsigned long long>(row.terrain_bytes),
+                            static_cast<unsigned long long>(row.breakable_mesh_bytes)));
+    }
 }
 
 // One startup phase's AMB1 work: the sections it decoded (one sequential read
@@ -656,7 +672,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                         opt.coalesced.c_str(), config_error.c_str()));
     else
         host.log("config: no Coalesced_INT.bin found; level objects use cooked defaults");
-    animtree_preload(lk, opt.release_packages);
+    animtree_preload(lk);
     animtree_measure_deferred_decodes(opt.memory_report);
 
     // Package read accounting, sampled before any release. The streamed bodies
@@ -911,7 +927,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (opt.release_packages) {
         const double preload_start = host.now_ms();
         const auto io_preload = io_counters();
-        animtree_retain_level_assets(lk, lk.objects(), collision_levels);
+        {
+            NativeExportEncoder encoder;
+            for (const auto& pkg : lk.packages()) {
+                if (!pkg || pkg->released()) continue;
+                animtree_retain_package_assets(lk, *pkg, encoder);
+                if (std::find(collision_levels.begin(), collision_levels.end(), pkg->name()) ==
+                    collision_levels.end())
+                    retain_shared_collision_exports(*pkg, encoder);
+            }
+        }
         host.phase_done("native_asset_retain", host.now_ms() - preload_start, host.heap());
         log_io(host, "native_asset_retain", io_preload);
         const double release_start = host.now_ms();

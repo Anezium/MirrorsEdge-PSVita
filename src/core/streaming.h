@@ -279,6 +279,7 @@ private:
     // checkpoint start). The collision build reads the package bytes while the
     // level is still not in the world.
     struct Preload {
+        Package* package = nullptr;
         Object* level = nullptr;
         std::vector<Object*> actors;
         std::vector<Object*> objects;
