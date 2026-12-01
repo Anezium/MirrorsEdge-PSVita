@@ -1031,6 +1031,7 @@ void Matinee::terminate(Play* play, bool restore) {
                         if (y) std::memcpy(a + y->offset, &ti.saved_vec.y, 4);
                         if (z) std::memcpy(a + z->offset, &ti.saved_vec.z, 4);
                     }
+                    world_.touch_property_written(a);
                 }
                 set_bool(ti.actor, "bHidden", ti.saved_hidden);
             }
@@ -1201,6 +1202,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             } else if (ti->prop->pk == PropKind::Bool) {
                 bool_set(ti->prop, actor->props + ti->prop->offset, v != 0.f);
             }
+            world_.touch_property_written(actor->props + ti->prop->offset);
         }
         break;
     case TrackVectorProp:
@@ -1212,6 +1214,7 @@ void Matinee::update_track(Play* play, GroupInst* gi, TrackInst* ti, float time,
             if (x) std::memcpy(actor->props + ti->prop->offset + x->offset, &v.x, 4);
             if (y) std::memcpy(actor->props + ti->prop->offset + y->offset, &v.y, 4);
             if (z) std::memcpy(actor->props + ti->prop->offset + z->offset, &v.z, 4);
+            world_.touch_property_written(actor->props + ti->prop->offset);
         }
         break;
     case TrackColorProp:

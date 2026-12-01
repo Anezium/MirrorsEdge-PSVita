@@ -1404,10 +1404,10 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 // the Block* family sets both, the Touch* family only collides.
                 const bool block = collision == 2 || collision == 3 || collision == 6 ||
                                    collision == 8;
-                kset_bool(t, KbCollideActors, collision != 1);
+                world_.set_bool(t, "bCollideActors", collision != 1);
                 kset_bool(t, KbBlockActors, block);
             } else {
-                kset_bool(t, KbCollideActors, kbool(op, KbCollideActors));
+                world_.set_bool(t, "bCollideActors", kbool(op, KbCollideActors));
                 kset_bool(t, KbBlockActors, kbool(op, KbBlockActors));
                 kset_bool(t, KbIgnoreEncroachers, kbool(op, KbIgnoreEncroachers));
             }

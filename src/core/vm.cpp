@@ -4,6 +4,7 @@
 
 #include "perf.h"
 #include "ue_math.h"
+#include "world.h"
 
 #include <algorithm>
 #include <cmath>
@@ -336,6 +337,7 @@ uint8_t* Vm::get_ref(Frame& f, uint8_t* temp, Property** prop_out) {
     skipped_optional_ = false;
     step(f, f.object, temp);
     if (prop_out) *prop_out = prop;
+    if (world && prop_addr) world->touch_property_written(prop_addr, true);
     return prop_addr ? prop_addr : temp;
 }
 void Vm::finish(Frame& f) {
@@ -855,6 +857,7 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
                 }
                 // Run (or skip) this parameter's EX_DefaultParmValue in the callee.
                 step(nf, self, cur);
+                if (world && (p->prop_flags & CPF_OutParm)) world->touch_property_written(cur);
             }
         }
         ++caller.ip;  // EX_EndFunctionParms
@@ -1129,6 +1132,7 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
             return;
         }
         step(f, ctx, var);
+        if (world) world->touch_property_written(var);
         return;
     }
     case EX_LetBool: {
@@ -1139,7 +1143,10 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         Property* vp = prop;
         uint32_t v = 0;
         step(f, ctx, reinterpret_cast<uint8_t*>(&v));
-        if (var && vp && vp->pk == PropKind::Bool) bool_set(vp, var, v != 0);
+        if (var && vp && vp->pk == PropKind::Bool) {
+            if (world && bool_get(vp, var) != (v != 0)) world->touch_property_written(var);
+            bool_set(vp, var, v != 0);
+        }
         else if (!var) warn(f, "bool assignment through None");
         return;
     }
@@ -1632,6 +1639,10 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
                     std::memcpy(&o, static_cast<uint8_t*>(arr->data) + i * inner->elem_size, sizeof o);
                     if (item) std::memcpy(item, &o, sizeof o);
                     if (index_prop && index_addr) put_int(index_addr, i);
+                    if (world) {
+                        world->touch_property_written(item);
+                        world->touch_property_written(index_addr);
+                    }
                     ++i;
                 }
                 return o != nullptr;
@@ -1639,6 +1650,10 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
             if (i >= arr->num) return false;
             if (item) prop_copy_elem(inner, item, static_cast<uint8_t*>(arr->data) + i * inner->elem_size);
             if (index_prop && index_addr) put_int(index_addr, i);
+            if (world) {
+                world->touch_property_written(item);
+                world->touch_property_written(index_addr);
+            }
             ++i;
             return true;
         });

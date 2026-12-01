@@ -190,14 +190,19 @@ int g_touch = 0, g_untouch = 0, g_post_touch = 0, g_bump = 0;
 int g_entered = 0, g_left = 0, g_physics_change = 0;
 Object* g_last_other = nullptr;
 Object* g_last_volume = nullptr;
+Object* g_move_on_touch = nullptr;
 
-void n_touch(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_touch(Vm& vm, Frame& f, Object* self, uint8_t*) {
     g_last_other = vm.get_object(f);
     vm.get_object(f);
     Vec3 n{};
     vm.get_struct(f, &n, sizeof n);
     vm.finish(f);
     ++g_touch;
+    if (g_move_on_touch && self->name == names().make("Trigger_0")) {
+        vm.world->set_vec(g_move_on_touch, "Location", Vec3{520.f, 0.f, 78.f});
+        g_move_on_touch = nullptr;
+    }
 }
 void n_untouch(Vm& vm, Frame& f, Object*, uint8_t*) {
     g_last_other = vm.get_object(f);
@@ -275,6 +280,7 @@ struct Synth {
                 {"CollisionRadius", eng.floatp},
                 {"CollisionHeight", eng.floatp},
                 {"PhysicsVolume", eng.objp},
+                {"Brush", eng.objp},
                 {"Controller", eng.objp},
                 {"Player", eng.objp},
                 {"Floor", eng.structp, 0, vec},
@@ -323,6 +329,14 @@ struct Synth {
         level_physics = level.add_actor_export(eng_pv, "PhysicsVolume_0");
         level_blocker = level.add_actor_export(eng_pawn, "Blocker");
         level_info = level.add_actor_export(eng_wi, "WorldInfo_0");
+        const int32_t model = level.add_class("Model", level.imp("Core", "Class", "Object"), {}, {});
+        const int32_t brush = level.new_export(model, 0, "TestBrush");
+        Bytes& bounds = level.b.body(brush);
+        bounds.i32(0);
+        level.b.put_name(bounds, "None");
+        bounds.f32(128.f).f32(0.f).f32(0.f);      // center relative to the actor
+        bounds.f32(160.f).f32(64.f).f32(100.f);   // box half-extents
+        bounds.f32(220.f);                        // sphere radius
     }
 };
 
@@ -364,8 +378,9 @@ struct Fixture {
         actor_collision_bind(lk);
     }
     Object* by_name(const char* name) {
+        const Name wanted = names().make(name);
         for (Object* a : world->actors())
-            if (a && !a->name.none() && names().str(a->name) == name) return a;
+            if (a && a->name == wanted) return a;
         return nullptr;
     }
     Object* component(Object* owner, float radius, float height) {
@@ -374,7 +389,11 @@ struct Fixture {
         put_float(comp, "CollisionRadius", radius);
         put_float(comp, "CollisionHeight", height);
         Property* p = owner->cls->find_prop(names().make("CollisionComponent"));
-        if (p) std::memcpy(owner->props + p->offset, &comp, sizeof comp);
+        if (p) {
+            uint8_t* address = owner->props + p->offset;
+            std::memcpy(address, &comp, sizeof comp);
+            world->touch_property_written(address);
+        }
         return comp;
     }
 };
@@ -408,6 +427,7 @@ void reset_counters() {
     g_entered = g_left = g_physics_change = 0;
     g_last_other = nullptr;
     g_last_volume = nullptr;
+    g_move_on_touch = nullptr;
 }
 
 }  // namespace
@@ -651,4 +671,139 @@ TEST(actor_trace_zero_entry_matches_the_full_scan) {
         CHECK(hits.front().time == h.time);
         CHECK(hits.front().component == h.component);
     }
+}
+
+TEST(touch_broadphase_tracks_spawn_move_collision_and_destroy) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    f.component(pawn, 34.f, 78.f);
+    w.set_vec(pawn, "Location", Vec3{510.f, 0.f, 78.f});
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    tick_actor_collision(w, pawn);
+
+    Object* spawned = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {},
+                              Vec3{2048.f, 0.f, 78.f}, {}, nullptr, nullptr);
+    CHECK(spawned != nullptr);
+    if (!spawned) return;
+    w.set_bool(spawned, "bCollideActors", true);
+    Object* cylinder = f.component(spawned, 25.f, 25.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 0);
+
+    // UnrealScript writes Location directly through EX_Let.
+    Property* location = spawned->cls->find_prop(names().make("Location"));
+    uint32_t id = 0;
+    for (; id < f.lk.objects().size() && f.lk.object(id) != location; ++id) {}
+    uint8_t move[2 + Linker::kScriptPtrSize + 1 + 12] = {EX_Let, EX_InstanceVariable};
+    std::memcpy(move + 2, &id, sizeof id);
+    move[2 + Linker::kScriptPtrSize] = EX_VectorConst;
+    const Vec3 nearby{520.f, 0.f, 78.f};
+    std::memcpy(move + 3 + Linker::kScriptPtrSize, &nearby, sizeof nearby);
+    Frame frame;
+    frame.object = spawned;
+    frame.code = move;
+    frame.code_size = sizeof move;
+    f.vm.step(frame, spawned, nullptr);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 2);
+    CHECK_EQ(g_post_touch, 1);
+
+    w.set_bool(spawned, "bCollideActors", false);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 2);
+    w.set_float(cylinder, "CollisionRadius", 0.f);
+    w.set_bool(spawned, "bCollideActors", true);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 2);  // zero radius and no fallback shape
+    w.set_float(cylinder, "CollisionRadius", 25.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 4);
+
+    w.set_vec(spawned, "Location", Vec3{2048.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 4);
+    w.set_vec(spawned, "Location", nearby);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 6);
+
+    f.component(spawned, 0.f, 0.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 6);
+    f.component(spawned, 25.f, 25.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 8);
+    CHECK(w.destroy(spawned));
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 8);
+    CHECK_EQ(array_count(pawn, "Touching"), 0);
+    CHECK(w.touch_broadphase_checks() >= 16);
+}
+
+TEST(touch_broadphase_refreshes_later_actors_after_touch_callback) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* first = f.by_name("Trigger_0");
+    Object* later = f.by_name("Blocker");
+    CHECK(pawn && first && later);
+    if (!pawn || !first || !later) return;
+    f.component(pawn, 34.f, 78.f);
+    f.component(first, 22.f, 25.f);
+    f.component(later, 22.f, 25.f);
+    w.set_bool(first, "bCollideActors", true);
+    w.set_bool(later, "bCollideActors", true);
+    w.set_vec(pawn, "Location", Vec3{510.f, 0.f, 78.f});
+    w.set_vec(first, "Location", Vec3{520.f, 0.f, 78.f});
+    w.set_vec(later, "Location", Vec3{2048.f, 0.f, 78.f});
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    g_move_on_touch = later;
+    tick_actor_collision(w, pawn);
+
+    CHECK_EQ(g_post_touch, 2);
+    Property* touching = pawn->cls->find_prop(names().make("Touching"));
+    const auto& pairs = *reinterpret_cast<ScriptArray*>(pawn->props + touching->offset);
+    CHECK_EQ(pairs.num, 2);
+    if (pairs.num == 2) {
+        const auto* actors = static_cast<Object* const*>(pairs.data);
+        CHECK(actors[0] == first);
+        CHECK(actors[1] == later);
+    }
+    reset_counters();
+}
+
+TEST(touch_broadphase_uses_transformed_brush_volume_bounds) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* volume = f.by_name("PhysicsVolume_0");
+    Object* brush = f.lk.find("Chapter1_L1_P.TestBrush");
+    CHECK(pawn && volume && brush);
+    if (!pawn || !volume || !brush) return;
+
+    f.component(pawn, 34.f, 78.f);
+    w.set_object(volume, "Brush", brush);
+    w.set_vec(volume, "Location", Vec3{440.f, 0.f, 78.f});
+    CHECK(actor_shape(w, volume).kind == ActorShape::Kind::Bounds);
+    w.set_vec(pawn, "Location", Vec3{2048.f, 0.f, 78.f});
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 0);
+    w.set_vec(pawn, "Location", Vec3{728.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 1);
+    CHECK(w.get_object(pawn, "PhysicsVolume") == volume);
+    w.set_vec(pawn, "Location", Vec3{2048.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_left, 1);
+    CHECK(w.get_object(pawn, "PhysicsVolume") == nullptr);
 }

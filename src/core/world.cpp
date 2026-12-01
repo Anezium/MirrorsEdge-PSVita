@@ -175,7 +175,9 @@ bool World::get_bool(Object* o, const char* n) {
 void World::set_bool(Object* o, const char* n, bool v) {
     Property* p = prop_of(o, n);
     if (!o || !o->props || !p || p->pk != PropKind::Bool) return;
-    bool_set(p, o->props + p->offset, v);
+    uint8_t* address = o->props + p->offset;
+    if (touch_broadphase_ && bool_get(p, address) != v) touch_property_written(address);
+    bool_set(p, address, v);
 }
 uint8_t World::get_byte(Object* o, const char* n) {
     uint8_t* a = field(o, n, PropKind::Byte);
@@ -190,7 +192,10 @@ float World::get_float(Object* o, const char* n) {
     return v;
 }
 void World::set_float(Object* o, const char* n, float v) {
-    if (uint8_t* a = field(o, n, PropKind::Float)) std::memcpy(a, &v, 4);
+    if (uint8_t* a = field(o, n, PropKind::Float)) {
+        if (touch_broadphase_ && std::memcmp(a, &v, 4) != 0) touch_property_written(a);
+        std::memcpy(a, &v, 4);
+    }
 }
 Object* World::get_object(Object* o, const char* n) {
     Object* v = nullptr;
@@ -198,7 +203,10 @@ Object* World::get_object(Object* o, const char* n) {
     return v;
 }
 void World::set_object(Object* o, const char* n, Object* v) {
-    if (uint8_t* a = field(o, n, PropKind::Object)) std::memcpy(a, &v, sizeof v);
+    if (uint8_t* a = field(o, n, PropKind::Object)) {
+        if (touch_broadphase_ && std::memcmp(a, &v, sizeof v) != 0) touch_property_written(a);
+        std::memcpy(a, &v, sizeof v);
+    }
 }
 Name World::get_name(Object* o, const char* n) {
     Name v;
@@ -214,7 +222,10 @@ Vec3 World::get_vec(Object* o, const char* n) {
     return v;
 }
 void World::set_vec(Object* o, const char* n, const Vec3& v) {
-    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(a, &v, sizeof v);
+    if (uint8_t* a = field(o, n, PropKind::Struct)) {
+        if (touch_broadphase_ && std::memcmp(a, &v, sizeof v) != 0) touch_property_written(a);
+        std::memcpy(a, &v, sizeof v);
+    }
 }
 Rot3 World::get_rot(Object* o, const char* n) {
     Rot3 v{};
@@ -316,6 +327,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             if (!world_info_ && wi_class && o->is_a(wi_class)) world_info_ = o;
             actors_.push_back(o);
             actor_class_slots_.clear();
+            ++actor_list_revision_;
             if (actor_classes_.capacity() < actors_.capacity())
                 actor_classes_.reserve(actors_.capacity());
             actor_classes_.push_back(o->cls);
@@ -358,6 +370,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             for (Object* a : route.actors) if (a) actors_.push_back(a);
         actor_classes_.clear();
         actor_class_slots_.clear();
+        ++actor_list_revision_;
     }
     for (Object* a : actors_) set_object(a, "WorldInfo", world_info_);
     return true;
@@ -457,6 +470,7 @@ World::~World() {
     sphinx_.reset();
 #endif
     kismet_.reset();
+    if (vm_.world == this) vm_.world = nullptr;
 }
 
 #ifdef AMR_HOST_NAVIGATION
@@ -541,6 +555,7 @@ void World::prepare_begin_play() {
         [&](Object* a) { return a && a->outer != persistent; }), actors_.end());
     actor_classes_.clear();
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     begun_play_ = true;
 }
 
@@ -569,6 +584,7 @@ void World::begin_play() {
                 actors_.push_back(a);
         actor_classes_.clear();
         actor_class_slots_.clear();
+        ++actor_list_revision_;
         route_level(level);
         if (Kismet* k = kismet_instance()) k->start_level(level, true);
     }
@@ -590,6 +606,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         actors_.push_back(a);
         level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
+        ++actor_list_revision_;
         actor_classes_.clear();
         ++added;
         if (begun_play_ && !original_begin_route) {
@@ -684,6 +701,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_rot(a, "Rotation", rot);
     actors_.push_back(a);
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.
     if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
@@ -768,6 +786,7 @@ bool World::destroy(Object* a) {
     if (at < actors_.size() && actor_classes_.size() == actors_.size())
         actor_classes_.erase(actor_classes_.begin() + std::ptrdiff_t(at));
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
     return true;
 }
@@ -1287,6 +1306,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     level_routes_.erase(std::remove_if(level_routes_.begin(), level_routes_.end(),
         [&](const LevelRoute& route) { return removed.count(route.level); }), level_routes_.end());
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
         [&](Object* a) { return removed.count(a); }), actors_.end());
     actor_classes_.clear();
