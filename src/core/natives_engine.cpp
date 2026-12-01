@@ -236,6 +236,79 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
     if (r) put_bool(r, true);
 }
 
+struct PortalAxes {
+    float x[3], y[3], z[3];
+
+    explicit PortalAxes(Rot3 rotation) {
+        rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
+    }
+
+    Vec3 project(Vec3 direction) const {
+        return {direction.x * x[0] + direction.y * x[1] + direction.z * x[2],
+                direction.x * y[0] + direction.y * y[1] + direction.z * y[2],
+                direction.x * z[0] + direction.y * z[1] + direction.z * z[2]};
+    }
+
+    Vec3 expand(Vec3 local) const {
+        return {local.x * x[0] + local.y * y[0] + local.z * z[0],
+                local.x * x[1] + local.y * y[1] + local.z * z[1],
+                local.x * x[2] + local.y * y[2] + local.z * z[2]};
+    }
+};
+
+Vec3 portal_scale(World& world, Object* actor) {
+    const float scalar = world.get_float(actor, "DrawScale");
+    const auto axes = world.get_vec(actor, "DrawScale3D");
+    return {axes.x * scalar, axes.y * scalar, axes.z * scalar};
+}
+
+Object* sister_portal(World& world, Object* portal) {
+    auto* capture = obj_ref(world, portal, "SceneCapture");
+    auto* capture_class = world.linker().find_class("Engine.SceneCapturePortalComponent");
+    if (!capture || !capture->is_a(capture_class)) return nullptr;
+    return world.get_object(portal, "SisterPortal");
+}
+
+// The direction path uses orientation only. A hit point goes through the
+// actor transforms, including PrePivot, and reflects across the portal plane.
+void n_TransformPortalDirection(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 value{};
+    vm.get_struct(f, &value, sizeof value);
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (auto* sister = sister_portal(world, self)) {
+        const PortalAxes source(world.get_rot(self, "Rotation"));
+        const PortalAxes destination(world.get_rot(sister, "Rotation"));
+        value = destination.expand(source.project(value));
+    }
+    if (result) put_vec(result, value);
+}
+
+void n_TransformPortalHit(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 value{};
+    vm.get_struct(f, &value, sizeof value);
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (auto* sister = sister_portal(world, self)) {
+        const PortalAxes source(world.get_rot(self, "Rotation"));
+        const auto origin = world.get_vec(self, "Location");
+        const auto pivot = world.get_vec(self, "PrePivot");
+        const auto scale = portal_scale(world, self);
+        const auto relative = source.project({value.x - origin.x, value.y - origin.y, value.z - origin.z});
+        Vec3 local{-(relative.x / scale.x + pivot.x),
+                   relative.y / scale.y + pivot.y, relative.z / scale.z + pivot.z};
+        const PortalAxes destination(world.get_rot(sister, "Rotation"));
+        const auto destination_origin = world.get_vec(sister, "Location");
+        const auto destination_pivot = world.get_vec(sister, "PrePivot");
+        const auto destination_scale = portal_scale(world, sister);
+        const auto offset = destination.expand({(local.x - destination_pivot.x) * destination_scale.x,
+                                                (local.y - destination_pivot.y) * destination_scale.y,
+                                                (local.z - destination_pivot.z) * destination_scale.z});
+        value = {destination_origin.x + offset.x, destination_origin.y + offset.y, destination_origin.z + offset.z};
+    }
+    if (result) put_vec(result, value);
+}
+
 // AActor Move (native 266, retail 0x82588738): GWorld->MoveActor(this, Delta,
 // Rotation, 0, Hit), the same mover call moveSmooth makes. Without collision
 // sweeps the live actor moves by the whole delta and the move succeeds.
@@ -1390,17 +1463,108 @@ void n_TraceActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
              "by the world trace");
 }
 
-// AActor::MakeNoise (SUB_8258xxxx, native 512): tells the AI hearing system.
-// There is no AI or navigation graph.
-void n_MakeNoise(Vm& vm, Frame& f, Object*, uint8_t* r) {
+float distance_squared(Vec3 a, Vec3 b) {
+    const Vec3 delta{a.x - b.x, a.y - b.y, a.z - b.z};
+    return delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+}
+
+bool record_pawn_noise(World& world, Object* pawn, Vec3 location, float loudness) {
+    struct NoiseSlot {
+        const char* time;
+        const char* position;
+        const char* loudness;
+    };
+    constexpr NoiseSlot slots[] = {
+        {"noise1time", "noise1spot", "noise1loudness"},
+        {"noise2time", "noise2spot", "noise2loudness"},
+    };
+    const float now = float(world.time());
+    constexpr float max_overlap = .2f;
+    constexpr float min_overlap = .18f;
+    constexpr float nearby_squared = 50.f * 50.f;
+    float time[2], old_loudness[2];
+    bool nearby[2];
+    for (size_t i = 0; i < 2; ++i) {
+        time[i] = world.get_float(pawn, slots[i].time);
+        old_loudness[i] = world.get_float(pawn, slots[i].loudness);
+        nearby[i] = distance_squared(location, world.get_vec(pawn, slots[i].position)) < nearby_squared;
+        if (time[i] > now - max_overlap && nearby[i] && old_loudness[i] >= .9f * loudness)
+            return false;
+    }
+    const NoiseSlot* selected = nullptr;
+    if (time[0] < now - min_overlap) selected = &slots[0];
+    else if (time[1] < now - min_overlap) selected = &slots[1];
+    else if ((nearby[0] && old_loudness[0] <= loudness) || old_loudness[1] <= loudness)
+        selected = &slots[0];
+
+    if (selected) {
+        world.set_float(pawn, selected->time, now);
+        world.set_vec(pawn, selected->position, location);
+        world.set_float(pawn, selected->loudness, loudness);
+    }
+    return true;
+}
+
+bool hears_noise(World& world, Object* listener, Vec3 noise, float loudness) {
+    const Vec3 location = world.get_vec(listener, "Location");
+    const float distance = distance_squared(location, noise);
+    const float threshold = world.get_float(listener, "HearingThreshold");
+    const float perceived = loudness * threshold * threshold *
+                            std::max(0.f, 1.f + world.get_float(listener, "Alertness"));
+    if (perceived < distance) return false;
+    if (!world.get_bool(listener, "bLOSHearing")) return true;
+    if (world.get_bool(listener, "bMuffledHearing") && perceived > 4.f * distance) return true;
+    auto* geometry = collision_world();
+    if (!geometry) return true;
+    // Stock TRACE_Level contains the BSP. Its cooked triangles are owned
+    // by the level object, independently of placed actor collision.
+    auto* level_class = world.linker().find_class("Engine.Level");
+    const CollisionActorFilter bsp = [level_class](const Object* actor) {
+        return actor && actor->is_a(level_class);
+    };
+    const Vec3 eye{location.x, location.y, location.z + world.get_float(listener, "BaseEyeHeight")};
+    CollisionHit hit;
+    return !geometry->line_trace(eye, noise, {}, &hit, nullptr, -2.f, false, &bsp);
+}
+
+// AActor::MakeNoise uses the instigating pawn's sound history. Each eligible
+// controller still receives the original NoiseMaker, type and damped level.
+void n_MakeNoise(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float loudness = vm.get_float(f);
-    Name type = vm.get_name(f);
-    if (!vm.last_parm_given()) type = Name{};
+    const Name type = vm.get_name(f);
     vm.finish(f);
-    (void)r;
-    (void)loudness;
-    (void)type;
-    log_once(vm, "Engine.Actor.MakeNoise", "AI and hearing are not simulated; the noise is dropped");
+    World& world = W(vm, f);
+    auto* info = world.world_info();
+    constexpr uint8_t client = 3;
+    if (world.get_byte(info, "NetMode") == client || world.get_bool(info, "bPlayersOnly")) return;
+    auto* instigator = world.get_object(self, "Instigator");
+    if (!instigator || !world.get_object(instigator, "Controller")) return;
+    if (self == instigator || world.get_object(self, "Owner") == instigator)
+        if (auto* source = world.get_object(instigator, "Instigator"))
+            loudness *= world.get_float(source, "SoundDampening");
+
+    const auto location = world.get_vec(self, "Location");
+    if (!record_pawn_noise(world, instigator, location, loudness)) return;
+
+    auto* controller_class = vm.linker().find_class("Engine.Controller");
+    auto* player_class = vm.linker().find_class("Engine.PlayerController");
+    if (!controller_class) return;
+    const Name event = names().make("HearNoise");
+    std::vector<Object*> listeners;
+    size_t cursor = 0;
+    while (auto* controller = world.next_actor_of_class(controller_class, &cursor))
+        if (!controller->is_a(player_class)) listeners.push_back(controller);
+
+    for (auto* controller : listeners) {
+        if (!world.is_live(controller) || !vm.is_event_probed(controller, event)) continue;
+        auto* listener = world.get_object(controller, "Pawn");
+        if (!listener || listener == instigator || !hears_noise(world, listener, location, loudness)) continue;
+        world.event_parms(controller, "HearNoise", [&](Function* fn, uint8_t* parms) {
+            if (const auto* p = fn->find_prop(names().make("Loudness"))) put_float(parms + p->offset, loudness);
+            if (const auto* p = fn->find_prop(names().make("NoiseMaker"))) put_object(parms + p->offset, self);
+            if (const auto* p = fn->find_prop(names().make("NoiseType"))) put_name(parms + p->offset, type);
+        });
+    }
 }
 
 // USkeletalMeshComponent::SetParentAnimComponent: stores the component whose
@@ -4569,6 +4733,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.SetLocation", n_SetLocation),
         NATIVE_CASE("Engine.Actor.SetLocationNoCheck", n_SetLocationNoCheck),
         NATIVE_CASE("Engine.Actor.SetRotation", n_SetRotation),
+        NATIVE_CASE("Engine.PortalTeleporter.TransformVectorDir", n_TransformPortalDirection),
+        NATIVE_CASE("Engine.PortalTeleporter.TransformHitLocation", n_TransformPortalHit),
         NATIVE_CASE("Engine.Actor.Move", n_Move),
         NATIVE_CASE("Engine.Actor.SetPhysics", n_SetPhysics),
         NATIVE_CASE("Engine.Actor.GetGravityZ", n_GetGravityZ),

@@ -330,16 +330,21 @@ bool state_probes(const Object* object, const StateFrame& frame, uint64_t probe)
             ~frame.disabled_lifecycle_probes & probe) != 0;
 }
 
+uint64_t engine_probe_mask(Name event) {
+    if (event == names().make("BeginState")) return kBeginStateProbe;
+    if (event == names().make("EndState")) return kEndStateProbe;
+    if (event == names().make("PreBeginPlay")) return uint64_t{1} << 55;
+    if (event == names().make("PostBeginPlay")) return uint64_t{1} << 57;
+    // The cooked KynapseAIController adds this probe to AIController.
+    if (event == names().make("HearNoise")) return uint64_t{1} << 42;
+    return 0;
+}
+
 }  // namespace
 
 bool Vm::set_lifecycle_probe(Object* o, Name event, bool enabled) {
-    uint64_t mask;
-    if (event == names().make("BeginState")) mask = kBeginStateProbe;
-    else if (event == names().make("EndState")) mask = kEndStateProbe;
-    else if (event == names().make("PreBeginPlay")) mask = uint64_t{1} << 55;
-    else if (event == names().make("PostBeginPlay")) mask = uint64_t{1} << 57;
-    else return false;
-    if (!o || !o->cls) return false;
+    uint64_t mask = engine_probe_mask(event);
+    if (!mask || !o || !o->cls) return false;
     // Enable may only restore probes allowed by the class and current state.
     StateFrame* frame = state_frame_of(o);
     if (!frame) return false;
@@ -353,6 +358,13 @@ bool Vm::set_lifecycle_probe(Object* o, Name event, bool enabled) {
         st.enabled_lifecycle_probes &= ~mask;
     }
     return true;
+}
+
+bool Vm::is_event_probed(const Object* object, Name event) const {
+    if (!object || !object->cls) return false;
+    const auto* frame = state_frame_of(object);
+    const auto mask = engine_probe_mask(event);
+    return !frame || !mask || state_probes(object, *frame, mask);
 }
 
 Object* Vm::new_object(Class* cls, Object* outer, Name name) {

@@ -3035,6 +3035,258 @@ TEST(w1_tv0033_muzzle_socket_uses_the_cooked_wp3_attachment) {
     world.destroy(alice);
 }
 
+namespace {
+
+struct MuzzleFallbackTrace {
+    NativeFn get_weapon_mesh = nullptr;
+    int getter_calls = 0;
+    std::vector<Name> socket_queries;
+};
+MuzzleFallbackTrace muzzle_fallback_trace;
+
+void trace_weapon_mesh(Vm& vm, Frame& frame, Object* self, uint8_t* result) {
+    ++muzzle_fallback_trace.getter_calls;
+    muzzle_fallback_trace.get_weapon_mesh(vm, frame, self, result);
+}
+
+void trace_fallback_socket(Vm& vm, Frame& frame, Object*, uint8_t* result) {
+    const auto socket = vm.get_name(frame);
+    uint8_t location_scratch[sizeof(Vec3)]{};
+    uint8_t rotation_scratch[sizeof(Rot3)]{};
+    auto* location = vm.get_ref(frame, location_scratch);
+    vm.get_ref(frame, rotation_scratch);
+    vm.get_int(frame);
+    vm.finish(frame);
+    muzzle_fallback_trace.socket_queries.push_back(socket);
+    const bool found = socket == names().make("MuzzleFX_Gen");
+    if (location && found) put_vec(location, {15.f, 25.f, 35.f});
+    if (result) amr::put_bool(result, found);
+}
+
+struct HeardNoise {
+    float loudness;
+    Object* maker;
+    Name type;
+};
+std::vector<HeardNoise> heard_noises;
+
+void capture_heard_noise(Vm& vm, Frame& frame, Object*, uint8_t*) {
+    const auto loudness = vm.get_float(frame);
+    auto* maker = vm.get_object(frame);
+    const auto type = vm.get_name(frame);
+    vm.finish(frame);
+    heard_noises.push_back({loudness, maker, type});
+}
+
+}  // namespace
+
+TEST(w1_tv0033_missing_muzzle_light_socket_queries_the_ordinary_muzzle) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    auto& world = *f.world;
+    auto& vm = *f.vm;
+    auto* weapon = f.make("AliceGame.EyeStaff", nullptr, "PepperFallbackWeapon");
+    auto* model = alice_export(f, 41729);
+    CHECK(weapon && model && model->cls && model->props);
+    if (!weapon || !model || !model->cls || !model->props) return;
+    auto* mesh = world.new_subobject(model->cls, weapon, model);
+    CHECK(mesh);
+    if (!mesh) return;
+    put(weapon, "Mesh", mesh);
+    world.set_byte(weapon, "WeaponPositionType", 0);
+    world.set_name(weapon, "MuzzleLightSocket", names().make("Muzzle_Light"));
+    world.set_name(weapon, "WeaponMuzzleSocket", names().make("MuzzleFX_Gen"));
+
+    auto* getter = vm.find_function(weapon, names().make("GetWeaponMesh"));
+    CHECK(getter && vm.native_of(getter));
+    if (!getter || !vm.native_of(getter)) return;
+    muzzle_fallback_trace = {};
+    muzzle_fallback_trace.get_weapon_mesh = vm.native_of(getter);
+    CHECK(vm.register_native(getter->path(), trace_weapon_mesh));
+    CHECK(vm.register_native("Engine.SkeletalMeshComponent.GetSocketWorldLocationAndRotation",
+                             trace_fallback_socket));
+    Vec3 point{};
+    CHECK(world.event_parms(weapon, "GetMuzzleLightLoc", {},
+        [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop) std::memcpy(&point, parms + fn->return_prop->offset, sizeof point);
+        }));
+    CHECK_EQ(muzzle_fallback_trace.getter_calls, 2);
+    const std::vector<Name> expected{names().make("Muzzle_Light"), names().make("MuzzleFX_Gen")};
+    CHECK(muzzle_fallback_trace.socket_queries == expected);
+    CHECK_EQ(point.x, 15.f);
+    CHECK_EQ(point.y, 25.f);
+    CHECK_EQ(point.z, 35.f);
+}
+
+TEST(w1_tv0033_cooked_flash_precedes_authority_spawn_and_flight_effects) {
+    Fixture* f = ready();
+    if (!f) return;
+    const auto ordered = [&](const char* path, std::initializer_list<const char*> expected) {
+        auto* object = f->lk.find(path);
+        CHECK(object && object->kind == ObjKind::Function);
+        if (!object || object->kind != ObjKind::Function) return;
+        auto next = expected.begin();
+        auto visit = [&](Name name) {
+            if (next != expected.end() && name == names().make(*next)) ++next;
+        };
+        ScriptVisitor visitor;
+        visitor.on_virtual_call = [&](int32_t, Name name) { visit(name); };
+        visitor.on_function_ref = [&](int32_t, uint32_t id) {
+            if (auto* target = f->lk.object(id)) visit(target->name);
+        };
+        CHECK(walk_script(static_cast<Function*>(object)->script, visitor, nullptr));
+        CHECK(next == expected.end());
+    };
+    ordered("Engine.Weapon.ProjectileFire", {"IncrementFlashCount", "Spawn", "Spawn",
+                                             "InitFromWeaponLevelData", "Init"});
+    ordered("Engine.Weapon.IncrementFlashCount", {"IncrementFlashCount"});
+    ordered("Engine.Pawn.IncrementFlashCount", {"Internal_IncrementFlashCount"});
+    ordered("Engine.Pawn.Internal_IncrementFlashCount", {"FlashCountUpdated"});
+    ordered("Engine.Pawn.FlashCountUpdated", {"WeaponFired"});
+    ordered("Engine.Pawn.WeaponFired", {"PlayFireEffects"});
+    ordered("AliceGame.AliceGameWeapon.PlayFireEffects", {"CauseMuzzleFlash"});
+    ordered("AliceGame.AliceGameWeapon.CauseMuzzleFlash", {"CauseMuzzleFlashLight"});
+    ordered("AliceGame.EyeStaff.CauseMuzzleFlashLight", {"GetMuzzleLightLoc",
+         "SpawnTemplateExplosionLight", "ResetLight"});
+    ordered("AliceGame.EyeStaff.GetMuzzleLightLoc", {"GetWeaponMesh", "GetWeaponMesh",
+         "GetSocketWorldLocationAndRotation"});
+    ordered("AliceGame.AliceGameEmitterPool.SpawnTemplateExplosionLight",
+            {"SetTemplate", "SetTranslation", "AttachComponent"});
+    ordered("AliceGame.AliceGameWeapon.ProjectileFire",
+            {"ProjectileFire", "ResetProjectileInitPara", "SpawnFlightEffects"});
+}
+
+TEST(w1_portal_projectile_transforms_distinguish_points_from_directions) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* from = f->make("Engine.PortalTeleporter", nullptr, "PepperSourcePortal");
+    auto* to = f->make("Engine.PortalTeleporter", nullptr, "PepperDestinationPortal");
+    auto* capture = f->make("Engine.SceneCapturePortalComponent", from, "PepperPortalCapture");
+    CHECK(from && to && capture);
+    if (!from || !to || !capture) return;
+    put(from, "SceneCapture", capture);
+    world.set_vec(from, "Location", {10.f, 20.f, 30.f});
+    world.set_vec(from, "PrePivot", {1.f, 2.f, -3.f});
+    world.set_rot(from, "Rotation", {0, 16384, 0});
+    world.set_float(from, "DrawScale", 2.f);
+    world.set_vec(from, "DrawScale3D", {1.f, 2.f, 3.f});
+    world.set_vec(to, "Location", {100.f, 200.f, 300.f});
+    world.set_vec(to, "PrePivot", {1.f, 1.f, 1.f});
+    world.set_rot(to, "Rotation", {0, 32768, 0});
+    world.set_float(to, "DrawScale", 1.f);
+    world.set_vec(to, "DrawScale3D", {3.f, 2.f, 4.f});
+    const auto transform = [&](const char* native, Vec3 input) {
+        Vec3 output{};
+        CHECK(call(world, from, native,
+                   {{[&](Property*, uint8_t* out) { put_vec(out, input); }}},
+                   reinterpret_cast<uint8_t*>(&output), sizeof output));
+        return output;
+    };
+    const Vec3 point{-2.f, 24.f, 36.f};
+    const Vec3 direction{2.f, 3.f, 4.f};
+    CHECK_EQ(transform("TransformHitLocation", point).y, point.y);
+    CHECK_EQ(transform("TransformVectorDir", direction).x, direction.x);
+
+    world.set_object(from, "SisterPortal", to);
+    const auto exit_point = transform("TransformHitLocation", point);
+    CHECK_NEAR(exit_point.x, 112.f, .001f);
+    CHECK_NEAR(exit_point.y, 192.f, .001f);
+    CHECK_NEAR(exit_point.z, 288.f, .001f);
+    const auto exit_direction = transform("TransformVectorDir", direction);
+    CHECK_NEAR(exit_direction.x, -3.f, .001f);
+    CHECK_NEAR(exit_direction.y, 2.f, .001f);
+    CHECK_NEAR(exit_direction.z, 4.f, .001f);
+
+    put(from, "SceneCapture", static_cast<Object*>(nullptr));
+    CHECK_EQ(transform("TransformHitLocation", point).y, point.y);
+    CHECK_EQ(transform("TransformVectorDir", direction).x, direction.x);
+}
+
+TEST(w1_weapon_noise_uses_live_hearing_and_suppresses_duplicate_reports) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    auto& world = *f.world;
+    auto& vm = *f.vm;
+    auto* weapon = f.make("Engine.Actor", nullptr, "PepperNoiseMaker");
+    auto* player = f.make("Engine.Pawn", nullptr, "PepperNoiseInstigator");
+    auto* player_controller = f.make("Engine.PlayerController", nullptr, "PepperNoiseController");
+    auto* listener = f.make("Engine.Pawn", nullptr, "PepperNoiseListener");
+    auto* controller_class = f.lk.find_class("AliceGame.AliceGameKynapseAIController");
+    CHECK(weapon && player && player_controller && listener && controller_class);
+    if (!weapon || !player || !player_controller || !listener || !controller_class) return;
+    auto* controller = world.spawn(controller_class, nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(controller);
+    if (!controller) return;
+    auto* callback = vm.find_function(controller, names().make("HearNoise"));
+    CHECK(callback);
+    if (!callback) return;
+    callback->func_flags |= FUNC_Native;
+    callback->script.clear();
+    CHECK(vm.register_native(callback->path(), capture_heard_noise));
+    const auto probe = names().make("HearNoise");
+    vm.state_of(controller);
+    CHECK(vm.is_event_probed(controller, probe));
+
+    world.set_object(weapon, "Owner", player);
+    world.set_object(weapon, "Instigator", player);
+    world.set_object(player, "Instigator", player);
+    world.set_object(player, "Controller", player_controller);
+    world.set_object(controller, "Pawn", listener);
+    world.set_float(player, "SoundDampening", .5f);
+    world.set_vec(listener, "Location", {140.f, 0.f, 0.f});
+    world.set_float(listener, "HearingThreshold", 200.f);
+    world.set_bool(listener, "bLOSHearing", false);
+    const auto type = names().make("PepperFire");
+    auto* make_noise = vm.find_function(weapon, names().make("MakeNoise"));
+    CHECK(make_noise && vm.native_of(make_noise));
+    if (!make_noise || !vm.native_of(make_noise)) return;
+    const auto emit = [&](float loudness) {
+        uint8_t arguments[1 + sizeof(float) + 1 + sizeof(Name) + 1]{};
+        arguments[0] = EX_FloatConst;
+        put_float(arguments + 1, loudness);
+        arguments[1 + sizeof(float)] = EX_NameConst;
+        put_name(arguments + 2 + sizeof(float), type);
+        arguments[sizeof(arguments) - 1] = EX_EndFunctionParms;
+        Frame frame;
+        frame.node = make_noise;
+        frame.object = weapon;
+        frame.code = arguments;
+        frame.code_size = sizeof arguments;
+        vm.native_of(make_noise)(vm, frame, weapon, nullptr);
+    };
+
+    heard_noises.clear();
+    emit(1.f);
+    CHECK_EQ(heard_noises.size(), size_t(1));
+    if (!heard_noises.empty()) {
+        CHECK_EQ(heard_noises[0].loudness, .5f);
+        CHECK(heard_noises[0].maker == weapon);
+        CHECK(heard_noises[0].type == type);
+    }
+    emit(1.f);
+    CHECK_EQ(heard_noises.size(), size_t(1));
+    emit(2.f);
+    CHECK_EQ(heard_noises.size(), size_t(2));
+
+    CHECK(vm.set_lifecycle_probe(controller, probe, false));
+    emit(4.f);
+    CHECK_EQ(heard_noises.size(), size_t(2));
+    CHECK(vm.set_lifecycle_probe(controller, probe, true));
+    world.set_byte(world.world_info(), "NetMode", 3);
+    emit(8.f);
+    CHECK_EQ(heard_noises.size(), size_t(2));
+    world.set_byte(world.world_info(), "NetMode", 0);
+    world.set_vec(listener, "Location", {1000.f, 0.f, 0.f});
+    emit(8.f);
+    CHECK_EQ(heard_noises.size(), size_t(2));
+    heard_noises.clear();
+}
+
 TEST(w1_tv0033_explosion_light_copies_template_and_resets_clock) {
     Fixture* f = ready();
     if (!f) return;
@@ -3160,21 +3412,22 @@ TEST(w1_tv0031_primary_reset_prepares_the_untargeted_trace) {
     CHECK(!world.get_name(trace, "ReplacedFireSocket").none());
 }
 
-TEST(w1_projectile_start_pulls_cooked_muzzle_back_to_the_instigator) {
+TEST(w1_tv0033_projectile_physical_start_uses_the_cooked_backoff) {
     Fixture* f = ready();
     if (!f) return;
-    Object* weapon = f->make("Engine.Weapon", nullptr, "ProjectileStartWeapon");
-    Object* pawn = f->make("Engine.Pawn", nullptr, "ProjectileStartPawn");
-    Object* cylinder = f->make("Engine.CylinderComponent", pawn, "Cylinder");
+    auto& world = *f->world;
+    auto* weapon = f->make("Engine.Weapon", nullptr, "ProjectileStartWeapon");
+    auto* pawn = f->make("Engine.Pawn", nullptr, "ProjectileStartPawn");
+    auto* cylinder = f->make("Engine.CylinderComponent", pawn, "Cylinder");
     CHECK(weapon && pawn && cylinder);
     if (!weapon || !pawn || !cylinder) return;
 
     auto start = [&](Vec3 aim) {
         Vec3 point{};
-        CHECK(call(*f->world, weapon, "GetPhysicalFireStartLoc",
+        CHECK(call(world, weapon, "GetPhysicalFireStartLoc",
             Args{{[&](Property* param, uint8_t* out) {
                 CHECK(param->pk == PropKind::Struct);
-                std::memcpy(out, &aim, sizeof aim);
+                put_vec(out, aim);
             }}}, reinterpret_cast<uint8_t*>(&point), sizeof point));
         return point;
     };
@@ -3182,21 +3435,35 @@ TEST(w1_projectile_start_pulls_cooked_muzzle_back_to_the_instigator) {
     CHECK_EQ(start({1, 0, 0}).x, 100.f);
 
     put(weapon, "Instigator", pawn);
-    put(weapon, "FireOffset", Vec3{100, 0, 20});
-    put(pawn, "Location", Vec3{10, 0, 0});
-    put(pawn, "Rotation", Rot3{0, 0, 0});
-    put(pawn, "BaseEyeHeight", 40.f);
+    put(weapon, "FireOffset", Vec3{150, 0, 10});
+    put(pawn, "Location", Vec3{});
+    put(pawn, "Rotation", Rot3{});
+    put(pawn, "BaseEyeHeight", 0.f);
     put(pawn, "CylinderComponent", cylinder);
-    put(cylinder, "CollisionRadius", 25.f);
-    put(cylinder, "Translation", Vec3{0, 0, 0});
-    CHECK_EQ(start({0, 0, 0}).x, 110.f);
+    put(cylinder, "CollisionRadius", 50.f);
+    put(cylinder, "Translation", Vec3{});
+    auto* physical = f->vm->find_function(weapon, names().make("GetPhysicalFireStartLoc"));
+    CHECK(physical && f->vm->native_of(physical));
+    if (!physical || !f->vm->native_of(physical)) return;
+    const uint8_t omitted_argument[] = {EX_EndFunctionParms};
+    Frame frame;
+    frame.object = weapon;
+    frame.node = physical;
+    frame.code = omitted_argument;
+    frame.code_size = sizeof omitted_argument;
+    Vec3 muzzle{};
+    f->vm->native_of(physical)(*f->vm, frame, weapon, reinterpret_cast<uint8_t*>(&muzzle));
+    CHECK_EQ(muzzle.x, 150.f);
+    CHECK_EQ(muzzle.y, 0.f);
+    CHECK_EQ(muzzle.z, 10.f);
     const Vec3 pulled = start({1, 0, 0});
-    CHECK_EQ(pulled.x, 10.f);
+    CHECK_EQ(pulled.x, 0.f);
     CHECK_EQ(pulled.y, 0.f);
-    CHECK_EQ(pulled.z, 60.f);
-    const Vec3 corrected = start({0, 1, 0});
-    CHECK(std::fabs(std::hypot(corrected.x - 10.f, corrected.y) - 23.f) < 0.001f);
-    CHECK_EQ(corrected.z, 60.f);
+    CHECK_EQ(pulled.z, 10.f);
+    const Vec3 corrected = start({-1, 0, 0});
+    CHECK_NEAR(corrected.x, 48.f, .0001f);
+    CHECK_EQ(corrected.y, 0.f);
+    CHECK_EQ(corrected.z, 10.f);
 }
 
 #ifdef AMR_HOST_NAVIGATION

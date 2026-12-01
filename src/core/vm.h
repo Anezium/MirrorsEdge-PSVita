@@ -129,6 +129,7 @@ public:
     // State support used by GotoState / IsInState natives.
     StateFrame& state_of(Object* o);
     bool set_lifecycle_probe(Object* o, Name event, bool enabled);
+    bool is_event_probed(const Object* o, Name event) const;
     const StateFrame* current_state_frame(const Object* o) const { return state_frame_of(o); }
     void goto_state(Object* self, Name state, Name label, bool force_events, bool keep_stack);
     enum class GotoResult { Success, NotFound, Preempted };
