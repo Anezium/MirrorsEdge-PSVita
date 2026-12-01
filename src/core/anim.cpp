@@ -148,7 +148,7 @@ int32_t key_size(int32_t format, bool quat) {
 }  // namespace
 
 // --- generic cooked body ----------------------------------------------------
-bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out) {
+bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t limit, CookedBody* out) {
     out->ok = false;
     out->owned.clear();
     out->data = nullptr;
@@ -163,7 +163,7 @@ bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out) 
         out->error = "empty export body";
         return false;
     }
-    out->owned.resize(size_t(ex.serial_size));
+    out->owned.resize(std::min(size_t(ex.serial_size),limit));
     if (!pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), out->owned.size())) {
         out->error = "short package read";
         return false;
@@ -246,6 +246,10 @@ bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out) 
     out->tail = best_end;
     out->ok = true;
     return true;
+}
+
+bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out) {
+    return read_cooked_body_prefix(pkg,export_index,SIZE_MAX,out);
 }
 
 // --- key decoders -----------------------------------------------------------

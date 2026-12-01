@@ -616,13 +616,27 @@ static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string*
         if (error) *error = out->error;
         return false;
     }
+    const auto index = size_t(mesh->export_index);
+    const auto& package = *mesh->package;
     CookedBody body;
-    if (!read_cooked_body(*mesh->package, size_t(mesh->export_index), &body)) {
+    out->name = names().str(mesh->name);
+    constexpr size_t skeleton_prefix = 16*1024;
+    if (bones_only && index < package.exports().size() &&
+        package.exports()[index].serial_size > int32_t(skeleton_prefix) &&
+        read_cooked_body_prefix(package,index,skeleton_prefix,&body)) {
+        SkelMesh prefix;
+        if (read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,&prefix,nullptr,true)) {
+            prefix.name = std::move(out->name);
+            *out = std::move(prefix);
+            if (error) error->clear();
+            return true;
+        }
+    }
+    if (!read_cooked_body(package,index,&body)) {
         out->error = body.error;
         if (error) *error = out->error;
         return false;
     }
-    out->name = names().str(mesh->name);
     return read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,error,bones_only);
 }
 
