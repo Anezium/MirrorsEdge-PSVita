@@ -96,6 +96,26 @@ FightConfig read_fight_config(Config config, Range packages) {
         const auto rotation = row.child("m_RotationRate");
         variant.turn_rate = {rotation.integer("Pitch"), rotation.integer("Yaw"), rotation.integer("Roll")};
         variant.scripted_facing_only = row.integer("m_bFaceAliceOnlyInScriptedSphinxSequenceEvent");
+        const Range strikebacks = row.array("StrikBackDataArray");
+        for (Id j = strikebacks.first; j < strikebacks.first + strikebacks.count; ++j) {
+            const Config data{config.image, {t.values[j].data, t.values[j].count}};
+            StrikebackRow strikeback;
+            strikeback.weapon = data.integer("WeaponType");
+            strikeback.shield = data.integer("bIsShield");
+            strikeback.special_index = data.integer("bUseSpecialAssignShieldIndex");
+            strikeback.shield_index[0] = data.integer("SpecialAssignShieldIndex1");
+            strikeback.shield_index[1] = data.integer("SpecialAssignShieldIndex2");
+            strikeback.ability = data.integer("bHaveStrikBackAblity");
+            strikeback.min_combo = data.integer("MinComboCountActiveStrikBack");
+            strikeback.interval = data.real("ComboInterval");
+            strikeback.chance = data.real("ChangeActiveStrikBack");
+            // The cooked index is -1 until the runtime resolves the name tag.
+            const int32_t slot = data.integer("StrikBackEventsIndex", -1);
+            strikeback.package = slot >= 0 && uint32_t(slot) < packages.count
+                ? t.package_lists[packages.first + slot]
+                : named_package(config.image, packages, data.text("StrikBackEventsNameTag"));
+            variant.strikebacks.push_back(strikeback);
+        }
         fight.variants.push_back(std::move(variant));
 
         auto& subconditions = fight.subconditions.emplace_back();
@@ -181,6 +201,46 @@ bool MessageLane::post_damage(int32_t amount, std::string damage_class, uint8_t 
 
 bool MessageLane::post_death() {
     return enqueue({MessageKind::Death, {}, recipient_, auxiliary_source_});
+}
+
+bool MessageLane::post_strikeback(int32_t weapon, bool shield) {
+    PendingMessage event{MessageKind::Strikeback, {}, recipient_, auxiliary_source_};
+    event.weapon = weapon;
+    event.shield = shield;
+    return enqueue(std::move(event));
+}
+
+const StrikebackRow* find_strikeback(const std::vector<StrikebackRow>& rows, int32_t weapon, bool shield) {
+    for (const auto& row : rows)
+        if (row.weapon == weapon && row.shield == shield) return &row;
+    return nullptr;
+}
+
+bool strikeback_hit(const std::vector<StrikebackRow>& rows, ComboState& state, int32_t weapon, bool shield,
+                    int32_t shield_index, uint64_t pawn, float now, const std::function<uint32_t()>& draw) {
+    const StrikebackRow* row = find_strikeback(rows, weapon, shield);
+    if (!row) return false;
+    if (!state.pawn) state.pawn = pawn;
+    bool streak = state.pawn == pawn && state.last_shield == shield && now - state.last_time < row->interval;
+    if (streak && row->shield && row->special_index)
+        streak = shield_index == row->shield_index[0] || shield_index == row->shield_index[1];
+    if (streak) {
+        ++state.count;
+    } else {
+        state.count = 1;
+        state.auxiliary = 0;
+    }
+    state.last_time = now;
+    state.last_shield = shield;
+    if (state.count < row->min_combo || state.latch || !row->ability) return false;
+    if (!(row->chance > float(draw() % 100))) return false;
+    state.latch = true;
+    return true;
+}
+
+void strikeback_exit(ComboState& state) {
+    state.count = 0;
+    state.latch = false;
 }
 
 int32_t weighted_slot(const std::vector<float>& weights, uint32_t draw) {

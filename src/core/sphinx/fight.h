@@ -23,6 +23,19 @@ struct Config {
     std::string_view text(std::string_view key) const;
 };
 
+// One StrikBackDataArray row of a fight condition
+// (SPEC-W1-grunt-head-look-strikeback). `package` is the resolved event
+// package, invalid_id when the row names none.
+struct StrikebackRow {
+    int32_t weapon = 0;
+    bool shield = false, special_index = false, ability = false;
+    int32_t shield_index[2]{};
+    int32_t min_combo = 0;
+    float interval = 0;
+    float chance = 0;
+    Id package = invalid_id;
+};
+
 struct FightVariant {
     std::vector<float> weights[2];
     float delay[2]{};
@@ -33,6 +46,7 @@ struct FightVariant {
     float speed = 0;
     Rot3 turn_rate{};
     bool scripted_facing_only = false;
+    std::vector<StrikebackRow> strikebacks;
 };
 
 struct Subcondition {
@@ -123,13 +137,15 @@ struct PendingDamage {
     uint8_t strength = 0;
 };
 
-enum class MessageKind { Arrival = 2, RouteFailure = 3, Damage = 4, Death = 14 };
+enum class MessageKind { Arrival = 2, RouteFailure = 3, Damage = 4, Death = 14, Strikeback = 16 };
 
 struct PendingMessage {
     MessageKind kind = MessageKind::Damage;
     PendingDamage damage;
     Handle recipient{};
     Handle auxiliary_source{};
+    int32_t weapon = 0;   // Strikeback only
+    bool shield = false;  // Strikeback only
 };
 
 class MessageLane {
@@ -138,6 +154,7 @@ public:
         : recipient_(recipient), auxiliary_source_(auxiliary_source) {}
     bool post_damage(int32_t amount, std::string damage_class, uint8_t strength);
     bool post_death();
+    bool post_strikeback(int32_t weapon, bool shield);
     bool enqueue(PendingMessage event);
     size_t size() const { return events_.size(); }
 
@@ -226,6 +243,36 @@ struct SavedMovement {
 };
 SavedMovement save_movement(Rot3 pawn_rotation_rate, const GoToAgent& go_to);
 void resume_movement(const SavedMovement& saved, Rot3& pawn_rotation_rate, GoToAgent& go_to);
+
+// The brain's combat info for strikeback admission: the tracked pawn (0 when
+// empty), the streak count and its last hit, the auxiliary combo word and the
+// strikeback latch.
+struct ComboState {
+    uint64_t pawn = 0;
+    int32_t count = 0;
+    float last_time = 0;
+    bool last_shield = false;
+    uint32_t auxiliary = 0;
+    bool latch = false;
+};
+
+// The first row matching both weapon type and shield bool, or null.
+const StrikebackRow* find_strikeback(const std::vector<StrikebackRow>& rows, int32_t weapon, bool shield);
+
+// One positive pre-hit repetition (retail 0x822A45F8). Without a matching row
+// nothing changes and nothing is drawn. Otherwise the streak extends only for
+// the same tracked pawn and shield bool, strictly inside ComboInterval and,
+// for a shield row with the special-index rule, on one of its two indices; a
+// broken streak restarts at one and clears the auxiliary word, keeping the
+// tracked pawn. With count >= the row minimum, the latch clear and the
+// ability set, `draw` runs once (rand() % 100) and the latch is set when the
+// row chance is greater. Returns true when the latch was set, which is when
+// retail posts brain message 16.
+bool strikeback_hit(const std::vector<StrikebackRow>& rows, ComboState& state, int32_t weapon, bool shield,
+                    int32_t shield_index, uint64_t pawn, float now, const std::function<uint32_t()>& draw);
+
+// FightStrikBack Exit (0x822A4798 with false): drops the count and the latch.
+void strikeback_exit(ComboState& state);
 
 int32_t admit_attack(int32_t slot, bool blocked, bool in_range);
 std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>& rows,
