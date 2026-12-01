@@ -143,7 +143,7 @@ int32_t ret_int(TestWorld& w, const char* fn, const std::vector<uint8_t>& p) {
 }
 
 // Builds the TCore package with Object (natives) and Thing (script).
-std::vector<uint8_t> build_world() {
+std::vector<uint8_t> build_world(bool reentrant_end = false) {
     Fixture x;
     PkgBuilder& b = x.b;
     const int32_t thing = b.add_export(0, x.object, 0, "Thing");
@@ -327,19 +327,33 @@ std::vector<uint8_t> build_world() {
     int32_t st = b.add_export(x.state_class, 0, thing, "Waiting");
     int32_t f_bs = b.add_export(x.fn_class, 0, st, "BeginState");
     int32_t bs_P = b.add_export(x.namep, 0, f_bs, "PreviousStateName");
+    int32_t f_es = 0;
+    if (reentrant_end) {
+        f_es = b.add_export(x.fn_class, 0, st, "EndState");
+        int32_t es_P = b.add_export(x.namep, 0, f_es, "NextStateName");
+        Asm s(b);
+        s.t(EX_VirtualFunction).name("RedirectState").t(EX_EndFunctionParms);
+        s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
+        x.prop_body(es_P, 0, PARM);
+        x.func_body(f_es, es_P, &s, FUNC_Defined | FUNC_Event, 0, 0);
+    }
     {
         Asm s(b);
         s.t(EX_Let).inst(counter).byte_int(42);
         s.t(EX_Return).t(EX_Nothing).t(EX_EndOfScript);
         x.prop_body(bs_P, 0, PARM);
-        x.func_body(f_bs, bs_P, &s, FUNC_Defined | FUNC_Event, 0, 0);
+        x.func_body(f_bs, bs_P, &s, FUNC_Defined | FUNC_Event, 0, f_es);
         Bytes& c = b.body(st);
         c.i32(0);
         b.put_name(c, "None");
         c.i32(0).i32(f_si).i32(f_bs).i32(0).i32(0);
-        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(1);
+        c.u64(0).u64(0).u16(0xFFFF).u32(0).i32(reentrant_end ? 2 : 1);
         b.put_name(c, "BeginState");
         c.i32(f_bs);
+        if (reentrant_end) {
+            b.put_name(c, "EndState");
+            c.i32(f_es);
+        }
     }
     int32_t f_enter = b.add_export(x.fn_class, 0, thing, "Enter");
     int32_t en_R = b.add_export(x.intp, 0, f_enter, "ReturnValue");
@@ -480,6 +494,27 @@ TEST(vm_none_context_skips_exact_expression) {
     bool warned = false;
     for (const auto& l : w.vm.log()) warned |= l.find("Accessed None") != std::string::npos;
     CHECK(warned);
+}
+
+TEST(vm_goto_state_from_end_state_preempts_without_recursing) {
+    TestWorld w(build_world(true));
+    w.vm.goto_state(w.self, names().make("Waiting"), Name{}, false, false);
+    State* waiting = w.vm.state_of(w.self).state;
+    CHECK(waiting);
+    if (!waiting) return;
+    Function* redirect = w.fn("LatentWait");
+    CHECK(redirect);
+    if (!redirect) return;
+    const Name redirect_name = names().make("RedirectState");
+    w.thing->funcs[name_key(redirect_name)] = redirect;
+    w.vm.register_native(redirect->path(), [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        vm.finish(f);
+        vm.goto_state(self, names().make("Busy"), Name{}, false, false);
+    });
+    w.vm.goto_state(w.self, names().make("None"), Name{}, false, false);
+    State* landed = w.vm.state_of(w.self).state;
+    CHECK(landed && landed->name == names().make("Busy"));
+    CHECK(!w.vm.state_of(w.self).ending_state);
 }
 
 TEST(vm_auto_state_code_with_latent_action) {

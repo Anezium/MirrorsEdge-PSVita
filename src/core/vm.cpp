@@ -480,7 +480,12 @@ Vm::GotoResult Vm::goto_state_core(Object* self, Name new_state, bool force_even
         if (sf.state && !sf.stack.empty()) pop_state(self, true);
         else sf.stack.clear();
     }
-    if (force_events || (!old_name.none() && new_state != old_name)) {
+    if (!sf.ending_state && (force_events || (!old_name.none() && new_state != old_name))) {
+        struct EndStateScope {
+            bool& active;
+            explicit EndStateScope(bool& value) : active(value) { active = true; }
+            ~EndStateScope() { active = false; }
+        } end_state(sf.ending_state);
         const uint32_t e = sf.epoch;
         fire_state_event(*this, self, "EndState", new_state);
         if (sf.epoch != e) return GotoResult::Preempted;
