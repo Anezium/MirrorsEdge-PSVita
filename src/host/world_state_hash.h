@@ -1,5 +1,6 @@
 // Opt-in host parity witness. Serialize values, never addresses/capacity/padding.
 #pragma once
+#include <cstdlib>
 #include "core/cache_hash.h"
 #include "core/particle_life.h"
 #include "core/world.h"
@@ -47,8 +48,14 @@ struct WorldStateHash {
     uint64_t world(World& w) {
         scalar(w.frame()); scalar(w.time());
         for (Object* a : w.actors()) object(a); // actor order is observable
+        // Attribution witness (AMR_STATE_HASH_SKIP_PARTICLES=1): leave out
+        // particle components and the lifecycle record, so the remaining
+        // differences against particle_life 0 come from finish callbacks.
+        static const bool skip_particles = std::getenv("AMR_STATE_HASH_SKIP_PARTICLES") != nullptr;
+        const Class* psc = skip_particles ? w.linker().find_class("Engine.ParticleSystemComponent") : nullptr;
         for (Object* o : w.linker().objects()) {
             if (!o || !o->props || !o->cls) continue;
+            if (psc && o->is_a(psc)) continue;
             object(o); object(o->cls); object(o->outer); object(o->archetype);
             for (Property* p : o->cls->all_props) { object(p); value(p, o->props + p->offset); }
             const StateFrame* state = w.vm().current_state_frame(o);
@@ -65,7 +72,7 @@ struct WorldStateHash {
         }
         // Lifecycle state outside object properties (instances, clocks,
         // logical particles, pool order). Absent with particle_life 0.
-        if (const ParticleLife* life = w.particle_life()) life->hash(hash);
+        if (const ParticleLife* life = w.particle_life(); life && !skip_particles) life->hash(hash);
         return hash.digest();
     }
 };
