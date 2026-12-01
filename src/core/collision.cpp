@@ -1349,7 +1349,7 @@ bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf le
 
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
-                                                bool any) const {
+                                                bool any, const CollisionActorFilter* actor_filter) const {
     const auto& view = *instanced_;
     CollisionHit hit;
     float best = 1.0f;
@@ -1398,6 +1398,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         for (unsigned source = 1; source < alc3::kSources; ++source) {
             if (in.groups[source] == alc3::kNoGroup) continue;
             const Group& group = level_groups_[in.groups[source]];
+            if (actor_filter && !(*actor_filter)(group.actor)) continue;
             if ((group.blocks & block) && (only ? group.component == only : group_enabled(group)))
                 eligible |= 1u << source;
         }
@@ -1431,6 +1432,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         const auto& tile = view.tiles[i];
         if (!intersects(tile.box)) continue;
         const Group& group = level_groups_[tile.group];
+        if (actor_filter && !(*actor_filter)(group.actor)) continue;
         if (!(group.blocks & block) || !(only ? group.component == only : group_enabled(group))) continue;
         const auto* samples = view.terrain_data + tile.offset;
         uint32_t id = tile.first_id;
@@ -1493,7 +1495,8 @@ bool CollisionGeometry::instanced_triangle(size_t index, Vec3 out[3], uint32_t* 
 bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const Vec3& dir,
                                    const Vec3& extent, float max_time, float* best,
                                    CollisionHit* hit, const Object* only_component,
-                                   float min_normal_z, bool cull_backfaces) const {
+                                   float min_normal_z, bool cull_backfaces,
+                                   const CollisionActorFilter* actor_filter) const {
     const BvhNode& node = node_data()[node_index];
     float tnear = 0.0f;
     const Vec3 bmin = sub(node.bmin, extent);
@@ -1511,6 +1514,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             const Triangle& t = triangle_data()[order_data()[node.start + i]];
             const Group& g = group_data()[t.group];
             if (only_component && g.component != only_component) continue;
+            if (actor_filter && !(*actor_filter)(g.actor)) continue;
             // World collision eligibility is separate from the extent flags.
             // TraceComponent calls its supplied primitive directly (target
             // SUB_826A7620), so it does not use this broadphase enable gate.
@@ -1547,9 +1551,9 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
     }
     // Depth-first layout: the left child is the next node.
     const bool a = trace_node(node_index + 1, start, dir, extent, max_time, best, hit,
-                              only_component, min_normal_z, cull_backfaces);
+                              only_component, min_normal_z, cull_backfaces, actor_filter);
     const bool b = trace_node(node.start, start, dir, extent, max_time, best, hit, only_component,
-                              min_normal_z, cull_backfaces);
+                              min_normal_z, cull_backfaces, actor_filter);
     return a || b;
 }
 
@@ -1591,19 +1595,20 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
 
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            const Vec3& extent, const Object* only_component,
-                                           float min_normal_z, bool cull_backfaces) const {
+                                           float min_normal_z, bool cull_backfaces,
+                                           const CollisionActorFilter* actor_filter) const {
     perf::Zone zone(perf::kCollision);
     CollisionHit hit;
     if (triangle_count() == 0) return hit;
     const Vec3 delta = sub(end, start);
     if (instanced_)
         return query_instanced(start, delta, extent, only_component, min_normal_z,
-                               cull_backfaces, false, false);
+                               cull_backfaces, false, false, actor_filter);
     if (!stats_.bvh_nodes) return hit;
     const float max_time = 1.0f;
     float best = max_time;
     trace_node(0, start, delta, extent, max_time, &best, &hit, only_component, min_normal_z,
-               cull_backfaces);
+               cull_backfaces, actor_filter);
     if (!hit.hit) {
         hit = CollisionHit{};
         return hit;

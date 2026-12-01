@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -27,6 +28,7 @@ namespace amr {
 
 class Linker;
 namespace alc3 { struct Cook; struct View; }
+using CollisionActorFilter = std::function<bool(const Object*)>;
 
 enum class CollisionSource : uint8_t {
     None = 0,
@@ -190,11 +192,13 @@ public:
     // `cull_backfaces` skips triangles whose normal points along the segment
     // (a surface the sweep moves away from); the pawn sweeps use it so a
     // t=0 touch of a surface behind the move cannot pin the box.
+    // `actor_filter` limits which actors can supply the nearest hit.
     CollisionHit line_trace(const Vec3& start, const Vec3& end,
                             const Vec3& extent = Vec3{0, 0, 0},
                             const Object* only_component = nullptr,
                             float min_normal_z = -2.0f,
-                            bool cull_backfaces = false) const;
+                            bool cull_backfaces = false,
+                            const CollisionActorFilter* actor_filter = nullptr) const;
 
     // True when an axis-aligned box centred at `location` with half-size
     // `extent` overlaps a triangle that blocks that query. When `out` is
@@ -273,7 +277,7 @@ private:
     bool prepare_terrain(size_t offset, std::string* error);
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                  const Object* only, float min_z, bool cull, bool point,
-                                 bool any) const;
+                                 bool any, const CollisionActorFilter* actor_filter = nullptr) const;
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;
@@ -292,7 +296,7 @@ private:
     bool trace_node(uint32_t node, const Vec3& start, const Vec3& dir, const Vec3& extent,
                     float max_time, float* best, CollisionHit* hit,
                     const Object* only_component, float min_normal_z,
-                    bool cull_backfaces) const;
+                    bool cull_backfaces, const CollisionActorFilter* actor_filter) const;
     bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out) const;
 
     const Vec3* vertex_data() const { return level_block_ ? level_vertices_ : vertices_.data(); }

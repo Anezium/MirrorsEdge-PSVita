@@ -171,14 +171,24 @@ void calc_view_matrix(Vm& vm, Frame& f, Object*, uint8_t* out) {
     vm.get_struct(f, &origin, sizeof origin);
     vm.finish(f);
     CameraMatrix matrix{};
-    float x[3], y[3], z[3];
-    rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
-    const float* axes[] = {y, z, x};
-    for (int col = 0; col < 3; ++col) {
-        const float* axis = axes[col];
-        for (int row = 0; row < 3; ++row) matrix.m[row][col] = axis[row];
-        matrix.m[3][col] = -(axis[0]*origin.x + axis[1]*origin.y + axis[2]*origin.z);
+    const auto& math = UeMath::get();
+    // Keep the 16-bit phase before adding the quarter turn for cosine.
+    const auto phase = [](int32_t angle) { return int32_t(uint32_t(angle) & 0xffffu); };
+    const float sy = math.sin_u(phase(rotation.yaw)), cy = math.cos_u(phase(rotation.yaw));
+    const float sp = math.sin_u(phase(rotation.pitch)), cp = math.cos_u(phase(rotation.pitch));
+    const float sr = math.sin_u(phase(rotation.roll)), cr = math.cos_u(phase(rotation.roll));
+    // Apply inverse yaw and pitch, then inverse roll. Store the columns in Y,Z,X order.
+    const float yaw_pitch[3][3] = {{cy * cp, -sy, -cy * sp},
+                                  {sy * cp, cy, -sy * sp}, {sp, 0.f, cp}};
+    for (int row = 0; row < 3; ++row) {
+        const auto& axis = yaw_pitch[row];
+        matrix.m[row][0] = axis[1] * cr - axis[2] * sr;
+        matrix.m[row][1] = axis[1] * sr + axis[2] * cr;
+        matrix.m[row][2] = axis[0];
     }
+    for (int col = 0; col < 3; ++col)
+        matrix.m[3][col] = -(matrix.m[0][col] * origin.x + matrix.m[1][col] * origin.y +
+                             matrix.m[2][col] * origin.z);
     matrix.m[3][3] = 1.f;
     if (out) std::memcpy(out, &matrix, sizeof matrix);
 }
@@ -255,7 +265,7 @@ void camera_track_position(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     auto axis = [fraction](int32_t from, int32_t to) {
         int32_t delta = int32_t((uint32_t(to) - uint32_t(from)) & 0xffff);
         if (delta > 32767) delta -= 65536;
-        return from + int32_t(float(delta) * fraction);
+        return int32_t(uint32_t(from) + uint32_t(ue_trunc(float(delta) * fraction)));
     };
     const Vec3 point{p0.x + (p1.x-p0.x)*fraction, p0.y + (p1.y-p0.y)*fraction, p0.z + (p1.z-p0.z)*fraction};
     const Rot3 facing{axis(r0.pitch,r1.pitch), axis(r0.yaw,r1.yaw), axis(r0.roll,r1.roll)};
@@ -270,41 +280,37 @@ void crosshair_line_check(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.get_struct(f, &end, sizeof end);
     vm.finish(f);
     World& world = *vm.world;
-    Object* pawn = world.get_object(self, "Pawn");
+    Object* pawn = world.get_object(self, "MyAlicePawn");
     if (pawn) {
         const Vec3 p = world.get_vec(pawn, "Location");
-        const Vec3 d{end.x-start.x,end.y-start.y,end.z-start.z};
-        const float t = std::clamp(((p.x-start.x)*d.x + (p.y-start.y)*d.y + (p.z-start.z)*d.z) /
-                                  (d.x*d.x + d.y*d.y + d.z*d.z), 0.f, 1.f);
-        start = {start.x + d.x*t, start.y + d.y*t, start.z + d.z*t};
+        const Vec3 d{end.x - start.x, end.y - start.y, end.z - start.z};
+        const float reciprocal = 1.f / (d.x * d.x + d.y * d.y + d.z * d.z);
+        const float along = (p.x - start.x) * d.x + (p.y - start.y) * d.y + (p.z - start.z) * d.z;
+        const float t = std::clamp(along * reciprocal, 0.f, 1.f);
+        start = {start.x + d.x * t, start.y + d.y * t, start.z + d.z * t};
     }
     const Class* obstruction = vm.linker().find_class("Engine.InterpActor");
     const Class* categories[] = {vm.linker().find_class("AliceGame.AliceGameKynapsePawn"),
         vm.linker().find_class("AliceGame.GameBreakableActor"), vm.linker().find_class("AliceGame.NoseActorBase"),
         vm.linker().find_class("AliceGame.AimSwitchActorBase")};
-    auto hits = actor_trace_hits(world, self, start, end, {}, false);
+    const CollisionActorFilter decides_result = [&](const Object* actor) {
+        return actor && (actor->is_a(obstruction) ||
+            std::any_of(std::begin(categories), std::end(categories),
+                        [&](const auto* cls) { return actor->is_a(cls); }));
+    };
+    const auto hits = actor_trace_hits(world, self, start, end, {}, false);
+    const auto first = std::find_if(hits.begin(), hits.end(),
+                                    [&](const auto& hit) { return decides_result(hit.actor); });
+    CollisionHit selected = first == hits.end() ? CollisionHit{} : *first;
+    // Any earlier actor of another class is skipped by the retail hit walker.
     if (auto* collision = collision_world()) {
         SweepHit hit;
-        if (collision->line_trace(start, end, {}, &hit) && hit.actor && hit.actor->is_a(obstruction)) {
-            CollisionHit stop{};
-            stop.actor = hit.actor; stop.time = hit.time; stop.location = hit.location;
-            const auto before = std::lower_bound(hits.begin(), hits.end(), stop,
-                [](const auto& a, const auto& b) { return a.time < b.time; });
-            hits.insert(before, stop);
-        }
+        if (collision->line_trace(start, end, {}, &hit, nullptr, -2.f, false, &decides_result) &&
+            (!selected.hit || hit.time <= selected.time)) selected = hit;
     }
-    Object* accepted = nullptr;
-    Vec3 impact{};
-    for (const auto& hit : hits) {
-        if (!hit.actor) continue;
-        if (hit.actor->is_a(obstruction)) break;
-        if (std::any_of(std::begin(categories), std::end(categories),
-                        [&](const auto* cls) { return hit.actor->is_a(cls); })) {
-            accepted = hit.actor; impact = hit.location; break;
-        }
-    }
-    world.set_object(self, "AimingReticuleTarget", accepted);
-    world.set_vec(self, "AimingReticuleLocation", impact);
+    if (selected.actor && selected.actor->is_a(obstruction)) selected = {};
+    world.set_object(self, "AimingReticuleTarget", selected.actor);
+    world.set_vec(self, "AimingReticuleLocation", selected.location);
     world.set_vec(self, "CrossHairLocation", end);
 }
 #endif

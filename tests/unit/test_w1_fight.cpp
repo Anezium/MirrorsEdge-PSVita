@@ -5,6 +5,7 @@
 // provides a WorldInfo. Without the user's unpacked packages every case
 // prints SKIP and passes.
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -24,6 +25,7 @@
 #ifdef AMR_HOST_NAVIGATION
 #include "core/animtree.h"
 #include "core/config.h"
+#include "core/movement.h"
 #include "core/player.h"
 #include "core/script.h"
 #include "core/weapon_contact.h"
@@ -922,11 +924,15 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     with_record("SetCurCameraPreset", first);
     uint32_t status = 0;
     auto read_preset = [&](int32_t expected) {
+        std::vector<uint8_t> untouched(size_t(first->size()), 0);
+        const int32_t sentinel = -99;
+        std::memcpy(untouched.data() + camera_id->offset, &sentinel, sizeof sentinel);
         CHECK(call(world, pawn, "GetCurCameraPreset", {{[&](Property*, uint8_t* at) {
-            const int32_t sentinel = -99;
-            std::memcpy(at + camera_id->offset, &sentinel, sizeof sentinel);
+            std::memcpy(at, untouched.data(), untouched.size());
         }}}, reinterpret_cast<uint8_t*>(&status), sizeof status, [&](Function* fn, const uint8_t* parms) {
             const Property* param = fn->own_props.front();
+            const auto* expected_record = status ? pawn->props + first->offset : untouched.data();
+            CHECK(std::memcmp(parms + param->offset, expected_record, untouched.size()) == 0);
             int32_t id = 0;
             std::memcpy(&id, parms + param->offset + camera_id->offset, sizeof id);
             CHECK_EQ(id, expected);
@@ -1353,7 +1359,15 @@ TEST(w1_attack_target_uses_the_selected_lane_and_compatible_primary) {
     CHECK(target() == other);
     world.set_bool(pc, "bTargetingModeActive", true);
     CHECK(target() == alternate);
+    store_lane("TargetNPCSocket", nullptr);
+    CHECK(target() == grunt);
     world.set_object(pc, "TargetingActor", nullptr);
+    CHECK(target() == nullptr);
+    world.set_object(pc, "PreTargetingActor", grunt);
+    store_lane("PreTargetNPCSocket", alternate);
+    world.set_bool(pc, "bTargetingModeActive", false);
+    CHECK(target() == alternate);
+    world.set_object(pawn, "Controller", f->make("Engine.PlayerController", nullptr, "NonAliceController"));
     CHECK(target() == nullptr);
 }
 
@@ -1374,6 +1388,16 @@ TEST(w1_player_camera_native_math_and_track_keep_script_visible_outputs) {
     CHECK(call(world, camera, "CalcViewMatrix", {{bytes(Rot3{}), arg_vec({10,20,30})}},
                reinterpret_cast<uint8_t*>(view.data()), sizeof view));
     CHECK((view == Matrix{0,0,1,0, 1,0,0,0, 0,1,0,0, -20,-30,-10,1}));
+    CHECK(call(world, camera, "CalcViewMatrix", {{bytes(Rot3{0,16384,16384}), arg_vec({10,20,30})}},
+               reinterpret_cast<uint8_t*>(view.data()), sizeof view));
+    const Matrix inverse{0,-1,0,0, 0,0,1,0, -1,0,0,0, 30,10,-20,1};
+    for (size_t i = 0; i < view.size(); ++i) CHECK_NEAR(view[i], inverse[i], 1e-4);
+    Matrix wrapped{};
+    CHECK(call(world, camera, "CalcViewMatrix", {{bytes(Rot3{0,INT32_MAX,16387}), arg_vec({10,20,30})}},
+               reinterpret_cast<uint8_t*>(view.data()), sizeof view));
+    CHECK(call(world, camera, "CalcViewMatrix", {{bytes(Rot3{0,65532,16384}), arg_vec({10,20,30})}},
+               reinterpret_cast<uint8_t*>(wrapped.data()), sizeof wrapped));
+    CHECK(view == wrapped);
     const Matrix perspective{1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0};
     put(camera, "PerspectiveMatrix", perspective);
     Matrix cached{};
@@ -1385,6 +1409,12 @@ TEST(w1_player_camera_native_math_and_track_keep_script_visible_outputs) {
     CHECK(call(world, camera, "ProjectWithMatrix", {{bytes(perspective), arg_vec({2,-3,-2})}},
                reinterpret_cast<uint8_t*>(plane.data()), sizeof plane));
     CHECK((plane == std::array<float,4>{-60,60,1,-2}));
+    CHECK(call(world, camera, "ProjectWithMatrix", {{bytes(perspective), arg_vec({2,-3,0})}},
+               reinterpret_cast<uint8_t*>(plane.data()), sizeof plane));
+    CHECK(std::isinf(plane[0]) && plane[0] > 0);
+    CHECK(std::isinf(plane[1]) && plane[1] < 0);
+    CHECK(std::isnan(plane[2]));
+    CHECK_EQ(plane[3], 0.f);
 
     const Property* track = prop(camera, "CameraTrackInst");
     Struct* track_type = track ? prop_struct_type(track) : nullptr;
@@ -1422,6 +1452,10 @@ TEST(w1_player_camera_native_math_and_track_keep_script_visible_outputs) {
     }
     sample(1.f, true, {0,0,0}, {0,65530,0});
     sample(3.f, true, {5,0,0}, {0,65538,0});
+    const float zero = 0.f;
+    auto* last = static_cast<uint8_t*>(array->data) + prop_element_stride(inner);
+    std::memcpy(last + member(row, "KeyTime")->offset, &zero, sizeof zero);
+    sample(2.f, true, {9,0,0}, {0,65546,0});
     float elapsed = 0.f;
     CHECK(call(world, camera, "GetCameraTrackElapsedTime", {{arg_float(2.f)}},
                reinterpret_cast<uint8_t*>(&elapsed), sizeof elapsed));
@@ -1432,6 +1466,58 @@ TEST(w1_player_camera_native_math_and_track_keep_script_visible_outputs) {
     CHECK(call(world, pc, "DoCrossHairLineCheck", {{arg_vec({999999,0,0}), arg_vec({999999,1,0})}}));
     CHECK(world.get_object(pc, "AimingReticuleTarget") == nullptr);
     CHECK_EQ(world.get_vec(pc, "CrossHairLocation").y, 1.f);
+}
+
+TEST(w1_crosshair_orders_baked_and_live_hits_after_input_pawn_projection) {
+    Fixture* f = ready();
+    if (!f) return;
+    register_ability_camera_natives(*f->vm);
+    World& world = *f->world;
+    Object* pc = f->make("AliceGame.AlicePlayerController", nullptr, "TraceController");
+    Object* input_pawn = f->make("AliceGame.AlicePawn", nullptr, "TraceInputPawn");
+    Object* base_pawn = f->make("Engine.Pawn", nullptr, "TraceControllerPawn");
+    Object* baked_target = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "TraceBakedTarget");
+    Object* unrelated = f->make("Engine.Actor", nullptr, "TraceUnrelated");
+    Object* obstruction = f->make("Engine.InterpActor", nullptr, "TraceObstruction");
+    Object* live_target = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"),
+                                      nullptr, {}, {8,0,0}, {}, nullptr, nullptr);
+    CHECK(pc && input_pawn && base_pawn && baked_target && unrelated && obstruction && live_target);
+    if (!pc || !input_pawn || !base_pawn || !baked_target || !unrelated || !obstruction || !live_target) return;
+    Object* cylinder = f->make("Engine.CylinderComponent", live_target, "TraceCylinder");
+    CHECK(cylinder);
+    if (!cylinder) return;
+    world.set_float(cylinder, "CollisionRadius", 1.f);
+    world.set_float(cylinder, "CollisionHeight", 2.f);
+    put(live_target, "CollisionComponent", cylinder);
+    for (auto* object : {baked_target, unrelated, obstruction, live_target})
+        world.set_bool(object, "bCollideActors", true);
+    world.set_vec(input_pawn, "Location", {4,3,0});
+    world.set_vec(base_pawn, "Location", {8,0,0});
+    world.set_object(pc, "MyAlicePawn", input_pawn);
+    world.set_object(pc, "Pawn", base_pawn);
+    world.set_object(pc, "TargetingActor", live_target);
+
+    GeometryCollisionWorld collision;
+    collision.geometry.add_box({3,0,0}, {.25f,1,1}, baked_target);
+    collision.geometry.add_box({5,0,0}, {.25f,1,1}, unrelated);
+    collision.geometry.add_box({6,0,0}, {.25f,1,1}, obstruction);
+    collision.geometry.finalize();
+    auto* previous = collision_world();
+    set_collision_world(&collision);
+    auto check = [&](Object* want, float x) {
+        CHECK(call(world, pc, "DoCrossHairLineCheck", {{arg_vec({0,0,0}), arg_vec({10,0,0})}}));
+        CHECK(world.get_object(pc, "AimingReticuleTarget") == want);
+        CHECK_NEAR(world.get_vec(pc, "AimingReticuleLocation").x, x, 1e-5);
+        CHECK_EQ(world.get_vec(pc, "CrossHairLocation").x, 10.f);
+        CHECK(world.get_object(pc, "TargetingActor") == live_target);
+    };
+    check(nullptr, 0.f);
+    world.set_bool(obstruction, "bCollideActors", false);
+    check(live_target, 7.f);
+    world.set_object(pc, "MyAlicePawn", nullptr);
+    check(baked_target, 2.75f);
+    set_collision_world(previous);
+    CHECK(world.destroy(live_target));
 }
 
 TEST(w1_alice_key_natives_read_full_names_and_keep_signed_index_rules) {
