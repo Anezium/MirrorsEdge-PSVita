@@ -35,7 +35,7 @@ struct AudioOutStats {
     uint64_t frames_pushed = 0;    // accepted into the ring (legacy name)
     uint64_t frames_played = 0;    // content frames copied out and submitted
     uint64_t overruns = 0;         // dropped frames; same value as frames_dropped
-    uint64_t underruns = 0;        // grains that contained any silence padding
+    uint64_t underruns = 0;        // all silent or padded grains (shortage + re-prime)
     int open_error = 0;
     int output_errors = 0;
 
@@ -43,7 +43,12 @@ struct AudioOutStats {
     // stereo frames; multiply by two for int16 samples.
     uint64_t frames_submitted = 0;  // requested by the mixer, including dropped
     uint64_t frames_dropped = 0;    // rejected because the ring was full
-    uint64_t silence_frames = 0;    // zero padding submitted with a short grain
+    uint64_t silence_frames = 0;    // all zero frames submitted (shortage + re-prime)
+    // The two causes behind the totals above:
+    uint64_t shortage_grains = 0;   // popped grains the ring could not fill with PCM
+    uint64_t shortage_frames = 0;   // zero padding inside those grains
+    uint64_t reprime_grains = 0;    // full silent grains while threaded mode rebuilds its reserve
+    uint64_t reprime_frames = 0;    // reprime_grains * grain
     uint64_t frames_queued = 0;     // current ring occupancy at snapshot time
     uint64_t queued_samples = 0;    // frames_queued * 2 int16 samples
     uint64_t frames_discarded = 0;  // residual queued frames dropped at close

@@ -86,6 +86,24 @@ def memory_blocks(text):
             current = None
     return blocks
 
+def audio_out_causes(text):
+    """Split of the final output counters. The causes must add up to the older
+    totals (silence frames and underrun grains) on the final line."""
+    final = find_rows(text, r"^audio out final: .*, silence (\d+), .*underrun grains (\d+), output errors \d+$")
+    causes = find_rows(text, r"^audio out causes: pcm shortage grains (\d+) frames (\d+), "
+                             r"silent re-prime grains (\d+) frames (\d+)$")
+    if not final or not causes:
+        return None, ["audio output cause counters missing"]
+    silence, grains = map(int, final[-1])
+    shortage_grains, shortage_frames, reprime_grains, reprime_frames = map(int, causes[-1])
+    split = {"pcm_shortage_grains": shortage_grains, "pcm_shortage_frames": shortage_frames,
+             "silent_reprime_grains": reprime_grains, "silent_reprime_frames": reprime_frames,
+             "total_underrun_grains": grains, "total_silence_frames": silence}
+    issues = []
+    if shortage_grains + reprime_grains != grains or shortage_frames + reprime_frames != silence:
+        issues.append("audio output causes do not add up to the totals")
+    return split, issues
+
 def compare_bits(name, text):
     path = KIT / "expected" / (bit_reference(name) + ".bits")
     expected = path.read_text().splitlines()
@@ -189,6 +207,8 @@ def assess(name, text, config, corners):
              "threaded queue peak or runClocks missing")
         need(bool(find_rows(text, r"^audio out final: .*dropped \d+, silence \d+, .*underrun grains \d+, output errors 0$"))
              and "audio out: opened 1 " in text, "output port or final ring counters")
+        result["audio_out_causes"], rejected = audio_out_causes(text)
+        issues.extend(rejected)
     if name in TIMING:
         need(not any(marker in text for marker in ("bits f", "exclusive window", "profile on",
                                                     "heap high_water_cpp_alloc_bytes", "kismet finished ")),

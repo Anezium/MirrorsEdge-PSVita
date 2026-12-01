@@ -84,5 +84,31 @@ class ParticleMemoryTests(unittest.TestCase):
         self.assertEqual(len(issues), 2)
 
 
+FINAL = ("audio out final: capacity 16384 frames (32768 samples), submitted 1440000, accepted 1166272, "
+         "played 1166272, dropped 273728, silence {silence}, queued 0 frames (0 samples), discarded 0, "
+         "underrun grains {grains}, output errors 0\n")
+CAUSES = ("audio out causes: pcm shortage grains {sg} frames {sf}, silent re-prime grains {rg} "
+          "frames {rf}\n")
+
+
+class AudioCauseTests(unittest.TestCase):
+    def test_causes_split_the_old_totals(self):
+        text = FINAL.format(silence=363584, grains=356) + CAUSES.format(sg=20, sf=19520, rg=336, rf=344064)
+        split, issues = summarize.audio_out_causes(text)
+        self.assertEqual(issues, [])
+        self.assertEqual(split["pcm_shortage_grains"], 20)
+        self.assertEqual(split["silent_reprime_grains"], 336)
+        self.assertEqual(split["total_underrun_grains"], 356)
+
+    def test_causes_that_do_not_add_up_are_rejected(self):
+        text = FINAL.format(silence=363584, grains=356) + CAUSES.format(sg=20, sf=19520, rg=335, rf=344064)
+        self.assertEqual(summarize.audio_out_causes(text)[1],
+                         ["audio output causes do not add up to the totals"])
+
+    def test_missing_cause_line_is_reported(self):
+        self.assertEqual(summarize.audio_out_causes(FINAL.format(silence=6080, grains=14))[1],
+                         ["audio output cause counters missing"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

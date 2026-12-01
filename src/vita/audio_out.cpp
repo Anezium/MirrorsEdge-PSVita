@@ -129,11 +129,15 @@ AudioOutStats snapshot() {
     s.frames_played = r.consumed_frames;
     s.frames_dropped = r.dropped_frames;
     s.overruns = r.dropped_frames;
-    const uint64_t reprime_grains = g_reprime_grains.load(std::memory_order_relaxed);
-    s.silence_frames = r.silence_frames + reprime_grains * kGrain;
+    s.shortage_grains = r.underrun_grains;
+    s.shortage_frames = r.silence_frames;
+    s.reprime_grains = g_reprime_grains.load(std::memory_order_relaxed);
+    s.reprime_frames = s.reprime_grains * kGrain;
+    // The older totals, kept for comparison with earlier receipts.
+    s.silence_frames = s.shortage_frames + s.reprime_frames;
+    s.underruns = s.shortage_grains + s.reprime_grains;
     s.frames_queued = r.queued_frames;
     s.queued_samples = r.queued_frames * AudioRing<kRingFrames>::kChannels;
-    s.underruns = r.underrun_grains + reprime_grains;
     s.frames_discarded = g_frames_discarded.load(std::memory_order_relaxed);
     return s;
 }
@@ -272,6 +276,14 @@ void audio_out_close(AudioOutStats* stats) {
                   static_cast<unsigned long long>(s.queued_samples),
                   static_cast<unsigned long long>(s.frames_discarded),
                   static_cast<unsigned long long>(s.underruns), s.output_errors);
+    logf(buf);
+    std::snprintf(buf, sizeof buf,
+                  "audio out causes: pcm shortage grains %llu frames %llu, silent re-prime grains "
+                  "%llu frames %llu",
+                  static_cast<unsigned long long>(s.shortage_grains),
+                  static_cast<unsigned long long>(s.shortage_frames),
+                  static_cast<unsigned long long>(s.reprime_grains),
+                  static_cast<unsigned long long>(s.reprime_frames));
     logf(buf);
     if (stats) *stats = s;
 }
