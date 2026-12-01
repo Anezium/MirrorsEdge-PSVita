@@ -847,7 +847,8 @@ std::vector<std::string> touching_names(Object* o) {
 // index, and returns both event logs (the Touching array of the pawn is
 // appended after each tick).
 template<class Scenario>
-void compare_modes(Scenario scenario) {
+void compare_modes(Scenario scenario,
+                   TouchBroadphaseMode indexed = TouchBroadphaseMode::Check) {
     std::vector<std::string> logs[2];
     for (int mode = 0; mode < 2; ++mode) {
         Fixture f;
@@ -856,11 +857,11 @@ void compare_modes(Scenario scenario) {
         reset_counters();
         actor_collision_reset();
         actor_collision_bind(f.lk);
-        f.world->configure_touch_broadphase(mode ? TouchBroadphaseMode::Check
-                                                 : TouchBroadphaseMode::Off);
+        f.world->configure_touch_broadphase(mode ? indexed : TouchBroadphaseMode::Off);
         g_events = &logs[mode];
         scenario(f, logs[mode]);
-        if (mode) CHECK(f.world->touch_broadphase_checks() > 0);
+        if (mode && indexed == TouchBroadphaseMode::Check)
+            CHECK(f.world->touch_broadphase_checks() > 0);
         reset_counters();
         actor_collision_reset();
     }
@@ -1099,4 +1100,87 @@ TEST(touch_broadphase_matches_full_scan_for_huge_and_zero_bounds) {
         put_float(pawn_comp, "CollisionRadius", 34.f);
         tick_and_log(f, pawn, log);
     });
+}
+
+namespace {
+
+// Emulates the allocator handing a freed object's address to a new object:
+// `reused` takes over the class, properties and name of `fresh`, which keeps
+// the old ones so the test never touches freed memory.
+void reuse_address(Object* reused, Object* fresh) {
+    std::swap(reused->cls, fresh->cls);
+    std::swap(reused->props, fresh->props);
+    std::swap(reused->name, fresh->name);
+    std::swap(reused->archetype, fresh->archetype);
+    std::swap(reused->state, fresh->state);
+}
+
+// A streaming unload frees a level's actors and components. A later load or
+// spawn can get the same addresses before the pawn queries again.
+//   Actor reuse: the next query comes after the new actor took the address
+//   of the removed one at the same list position (needs the epoch bump in
+//   actor_collision_remove).
+//   Component reuse: a query runs between the unload notifications and the
+//   free, then a new component takes the freed address (needs the linker
+//   generation check).
+void unload_and_reuse(Fixture& f, std::vector<std::string>& log, bool component) {
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* trigger = f.by_name("Trigger_0");
+    f.component(pawn, 34.f, 78.f);
+    put_vec(pawn, "Location", Vec3{510.f, 0.f, 78.f});
+
+    // The last actor of the list is a volume of a streamed level, and a far
+    // trigger uses a component from that level.
+    Object* volume = w.spawn(f.lk.find_class("Engine.PhysicsVolume"), nullptr, {},
+                             Vec3{5000.f, 0.f, 0.f}, {}, nullptr, nullptr);
+    if (!volume) return;
+    put_float(volume, "CollisionRadius", 100.f);
+    put_float(volume, "CollisionHeight", 100.f);
+    Object* comp = f.component(trigger, 22.f, 25.f);
+    put_bool(trigger, "bCollideActors", true);
+    put_vec(trigger, "Location", Vec3{1500.f, 0.f, 78.f});
+    tick_and_log(f, pawn, log);
+
+    // The notifications of Streaming::unload_level.
+    std::unordered_set<Object*> removed{volume};
+    actor_collision_remove(w, removed);
+    w.remove_level(removed);
+
+    if (component) {
+        tick_and_log(f, pawn, log);
+        // The package unload frees the component and ends the linker
+        // generation; the next level's component, four times wider, gets
+        // the same address.
+        Object* wide = f.vm.new_object(f.lk.find_class("Engine.CylinderComponent"), nullptr,
+                                       names().make("WideCylinder"));
+        put_float(wide, "CollisionRadius", 1200.f);
+        put_float(wide, "CollisionHeight", 25.f);
+        reuse_address(comp, wide);
+        Linker ended;
+    } else {
+        // A trigger of the next level gets the volume's address and the same
+        // list position, on top of the pawn.
+        Object* fresh = f.vm.new_object(f.lk.find_class("Engine.Trigger"), nullptr,
+                                        names().make("Reloaded"));
+        reuse_address(volume, fresh);
+        w.adopt_streamed_level(nullptr, {volume});
+        f.component(volume, 22.f, 25.f);
+        put_bool(volume, "bCollideActors", true);
+        put_vec(volume, "Location", Vec3{520.f, 0.f, 78.f});
+    }
+    tick_and_log(f, pawn, log);
+    tick_and_log(f, pawn, log);
+}
+
+}  // namespace
+
+TEST(touch_broadphase_drops_entries_when_unloaded_addresses_are_reused) {
+    for (bool component : {false, true}) {
+        const auto scenario = [component](Fixture& f, std::vector<std::string>& log) {
+            unload_and_reuse(f, log, component);
+        };
+        compare_modes(scenario, TouchBroadphaseMode::On);
+        compare_modes(scenario);
+    }
 }

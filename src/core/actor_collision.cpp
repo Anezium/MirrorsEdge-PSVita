@@ -1041,8 +1041,17 @@ private:
     // Bring the entries in step with the actor list. Kept actors keep their
     // entries and bins; only their slot numbers move. Spawned actors are
     // appended and destroyed ones released, so neither rebuilds the index.
+    //
+    // Entries are keyed by Object pointer and watch raw addresses inside
+    // property blocks, so they must not outlive the objects. Objects and
+    // their property blocks are freed only by a level unload (which calls
+    // actor_collision_remove and then unloads the package) or by destroying a
+    // linker; both change the epoch or the linker generation, and the next
+    // sync starts from scratch without reading any old entry. A freed address
+    // reused by a new actor or component can therefore never match a kept
+    // entry. Object::id is recycled by the linker too, so it is no better key.
     void sync(World& w) {
-        const bool reset = epoch_ != g_touch_epoch;
+        const bool reset = epoch_ != g_touch_epoch || linker_generation_ != linker_generation();
         const bool volumes = volume_generation_ != g_volume_shape_generation;
         if (!reset && !volumes && revision_ == w.actor_list_revision()) return;
         if (reset) {
@@ -1059,6 +1068,7 @@ private:
             slot_entry_.clear();
             duplicate_ = false;
             epoch_ = g_touch_epoch;
+            linker_generation_ = linker_generation();
         }
         if (revision_ != w.actor_list_revision() || reset) {
             const std::vector<Object*>& now = w.actors();
@@ -1092,6 +1102,7 @@ private:
 
     uint64_t revision_ = UINT64_MAX;
     uint64_t epoch_ = UINT64_MAX;
+    uint64_t linker_generation_ = UINT64_MAX;
     uint64_t volume_generation_ = UINT64_MAX;
     bool duplicate_ = false;
     std::vector<Entry> entries_;
@@ -1598,6 +1609,9 @@ void actor_collision_remove(World& world, const std::unordered_set<Object*>& rem
         g_volumes.erase(o);
         if (g_volume_shapes.erase(o)) ++g_volume_shape_generation;
     }
+    // The removed objects are about to be freed and their addresses can be
+    // reused before the next query; drop every broad-phase entry.
+    ++g_touch_epoch;
 }
 
 }  // namespace amr
