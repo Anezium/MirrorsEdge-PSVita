@@ -976,11 +976,6 @@ void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
     W(vm, f).detach_skeletal_attachment(self, component);
 }
 
-void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    vm.finish(f);
-    World& world = W(vm, f);
-    world.detach_component(world.get_object(self, "Owner"), self);
-}
 #endif
 
 // AActor::Trace (SUB_826A70C8, native 277): the line/volume trace against the
@@ -3225,13 +3220,15 @@ void n_SetNetUpdateTime(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // UActorComponent::DetachFromAny (SUB_82571BE0): when attached, detach from the
 // owner (AActor::DetachComponent) or, without an owner, clear bAttached; then
 // drop any skeletal attachment.
-void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    (void)r;
     if (!self || !self->props) return;
-    if (!bool_on(self, "bAttached")) return;
     World& w = W(vm, f);
     Object* owner = obj_ref(w, self, "Owner");
+#ifdef AMR_HOST_NAVIGATION
+    w.detach_component(owner, self);
+#else
+    if (!bool_on(self, "bAttached")) return;
     if (!owner) {
         set_bool_on(self, "bAttached", false);
     } else {
@@ -3251,6 +3248,7 @@ void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     log_once(vm, "Engine.ActorComponent.DetachFromAny",
              "the component is detached from its owner and skeletal attachment; there is no "
              "component scene, streaming notification or PhysX attachment release");
+#endif
 }
 
 // ACamera::PlayCameraAnim (SUB_825728E0) / StopCameraAnim (SUB_82572D78): the
@@ -3876,7 +3874,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
 #ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
         NATIVE_CASE("Engine.SkeletalMeshComponent.DetachComponent", n_DetachSkeletalComponent),
-        NATIVE_CASE("Engine.ActorComponent.DetachFromAny", n_DetachFromAny),
 #endif
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
         NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),
