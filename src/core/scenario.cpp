@@ -708,6 +708,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
     vm.configure_fast_paths(opt.vm_fastpath);
+    world.configure_touch_broadphase(opt.touch_broadphase);
     Streaming* streaming = stream_owner.get();
     if (streaming && (opt.async_load == 2 || (opt.load_bundle && opt.async_load)))
         streaming->enable_package_worker(package_dir, read_pack_stamp(data_root + "/pack-id"));
@@ -1360,6 +1361,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         }
         route.report(host, opt.route);
     }
+    if (opt.touch_broadphase == TouchBroadphaseMode::Check)
+        host.log(format("touch_broadphase checked %llu ordered queries",
+                        static_cast<unsigned long long>(world.touch_broadphase_checks())));
     if (opt.vm_fastpath == VmFastPath::Check) {
         const auto& fast = vm.fast_path_stats();
         host.log(format("vm_fastpath checked %llu mismatches %llu",
@@ -1515,6 +1519,9 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                     return false;
                 }
                 cfg.collision_cooked_flags = value == "cooked_flags";
+            } else if (key == "touch_broadphase") {
+                if (!parse_touch_broadphase(value, cfg.touch_broadphase))
+                    throw std::invalid_argument("expected 0, 1 or check");
             } else if (key == "vm_fastpath") {
                 if (!parse_vm_fastpath(value, cfg.vm_fastpath))
                     throw std::invalid_argument("expected 0, 1 or check");

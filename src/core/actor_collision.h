@@ -20,6 +20,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "collision.h"
@@ -29,6 +30,14 @@ namespace amr {
 
 class World;
 class Linker;
+class TouchBroadphase;
+
+enum class TouchBroadphaseMode { Off, On, Check };
+bool parse_touch_broadphase(std::string_view value, TouchBroadphaseMode& mode);
+
+struct DeleteTouchBroadphase {
+    void operator()(TouchBroadphase* index) const;
+};
 
 // The collision primitive of one actor, read from its CollisionComponent.
 //   Cylinder: CollisionRadius / CollisionHeight (the height is the half

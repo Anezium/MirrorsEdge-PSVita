@@ -9,9 +9,13 @@
 #include "perf.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <limits>
 #include <map>
 #include <set>
 #include <string>
@@ -281,6 +285,8 @@ bool bounds_shape(Object* actor, Object* model, ActorShape* out) {
 std::map<Object*, std::set<Object*>> g_touching;  // pawn -> actors it touches
 std::map<Object*, std::set<Object*>> g_volumes;   // pawn -> volumes it is inside
 std::map<Object*, ActorShape> g_volume_shapes;    // static volume primitives
+uint64_t g_volume_shape_generation = 0;           // bumped when a cached shape is dropped
+uint64_t g_touch_epoch = 0;
 Class* g_volume_class = nullptr;
 Class* g_physics_volume_class = nullptr;
 Class* g_trigger_volume_class = nullptr;
@@ -610,6 +616,665 @@ LineTraceQuery ActorLineTrace::geometry_query(std::vector<CollisionHit>* hits) c
             this, hits, complex};
 }
 
+// Index the XY projection. Z and all eligibility rules are still checked by
+// the original narrow phase. Bounds with unusual coordinates or a large cell
+// footprint go through an always-tested list.
+namespace {
+
+struct CellRect {
+    int x0 = 0, x1 = -1, y0 = 0, y1 = -1;
+    bool empty() const { return x0 > x1; }
+    bool operator==(const CellRect& r) const {
+        return x0 == r.x0 && x1 == r.x1 && y0 == r.y0 && y1 == r.y1;
+    }
+};
+
+CellRect shape_cells(const ActorShape& shape) {
+    constexpr double cell_size = 512.0;
+    constexpr double coordinate_limit = 268435456.0;
+    const auto axis = [&](float center, float extent, int& first, int& last) {
+        if (!std::isfinite(center) || !std::isfinite(extent) || extent < 0.f) return false;
+        // The narrow phase rounds both the center difference and extent sum
+        // to float. Round the projected bounds out far enough to include
+        // contacts accepted at that precision, even on a cell boundary.
+        const double magnitude = std::fabs(double(center)) + extent;
+        const double pad = 4.0 * std::numeric_limits<float>::epsilon() * (magnitude + 1.0);
+        if (magnitude + pad >= coordinate_limit) return false;
+        first = int(std::floor((double(center) - extent - pad) / cell_size));
+        last = int(std::floor((double(center) + extent + pad) / cell_size));
+        return true;
+    };
+    CellRect cells;
+    if (!axis(shape.location.x, shape.half_extent.x, cells.x0, cells.x1) ||
+        !axis(shape.location.y, shape.half_extent.y, cells.y0, cells.y1) ||
+        int64_t(cells.x1 - cells.x0 + 1) * (cells.y1 - cells.y0 + 1) > 64)
+        return {};
+    return cells;
+}
+
+constexpr uint32_t kNil = UINT32_MAX;
+
+// Multiplicative hashes with power-of-two tables: no integer division, which
+// the Cortex-A9 runs in software.
+inline uint32_t mix_cell(uint64_t key) {
+    uint32_t h = uint32_t(key >> 32) * 0x9e3779b1u ^ uint32_t(key) * 0x85ebca6bu;
+    return h ^ (h >> 15);
+}
+inline uint32_t mix_pointer(const void* p) {
+    const uint64_t v = uint64_t(reinterpret_cast<uintptr_t>(p));
+    uint32_t h = uint32_t(v >> 3) * 0x9e3779b1u ^ uint32_t(v >> 35) * 0x85ebca6bu;
+    return h ^ (h >> 16);
+}
+
+// Entry ids per 512-unit cell. Cell lists are singly linked through a shared
+// node pool, so moving an actor reuses freed nodes and a new cell needs only a
+// table slot. A cell that becomes empty keeps its slot; the table is cleared
+// only when the whole index is rebuilt.
+class TouchGrid {
+public:
+    void clear() {
+        for (Cell& c : table_) c = Cell{};
+        used_ = 0;
+        nodes_.clear();
+        free_ = kNil;
+    }
+
+    void insert(uint32_t entry, const CellRect& r) {
+        for_cells(r, [&](uint64_t key) {
+            Cell& cell = table_[find_or_add(key)];
+            uint32_t node = free_;
+            if (node != kNil) {
+                free_ = nodes_[node].next;
+            } else {
+                node = uint32_t(nodes_.size());
+                nodes_.push_back(Node{});
+            }
+            nodes_[node] = Node{entry, cell.head};
+            cell.head = node;
+        });
+    }
+
+    void remove(uint32_t entry, const CellRect& r) {
+        for_cells(r, [&](uint64_t key) {
+            const uint32_t at = find(key);
+            if (at == kNil) return;
+            uint32_t* link = &table_[at].head;
+            while (*link != kNil && nodes_[*link].entry != entry) link = &nodes_[*link].next;
+            if (*link == kNil) return;
+            const uint32_t node = *link;
+            *link = nodes_[node].next;
+            nodes_[node].next = free_;
+            free_ = node;
+        });
+    }
+
+    template<class F>
+    void gather(const CellRect& r, F visit) const {
+        if (table_.empty()) return;
+        for_cells(r, [&](uint64_t key) {
+            const uint32_t at = find(key);
+            if (at == kNil) return;
+            for (uint32_t node = table_[at].head; node != kNil; node = nodes_[node].next)
+                visit(nodes_[node].entry);
+        });
+    }
+
+private:
+    struct Cell {
+        uint64_t key = 0;
+        uint32_t head = kNil;
+        bool used = false;
+    };
+    struct Node {
+        uint32_t entry = kNil;
+        uint32_t next = kNil;
+    };
+
+    template<class F>
+    static void for_cells(const CellRect& rect, F visit) {
+        for (int x = rect.x0; x <= rect.x1; ++x)
+            for (int y = rect.y0; y <= rect.y1; ++y)
+                visit((uint64_t(uint32_t(x)) << 32) | uint32_t(y));
+    }
+
+    uint32_t find(uint64_t key) const {
+        const uint32_t mask = uint32_t(table_.size() - 1);
+        for (uint32_t i = mix_cell(key) & mask;; i = (i + 1) & mask) {
+            const Cell& c = table_[i];
+            if (!c.used) return kNil;
+            if (c.key == key) return i;
+        }
+    }
+
+    uint32_t find_or_add(uint64_t key) {
+        if (table_.empty() || (used_ + 1) * 2 > table_.size()) grow();
+        const uint32_t mask = uint32_t(table_.size() - 1);
+        for (uint32_t i = mix_cell(key) & mask;; i = (i + 1) & mask) {
+            Cell& c = table_[i];
+            if (c.used && c.key == key) return i;
+            if (!c.used) {
+                c = Cell{key, kNil, true};
+                ++used_;
+                return i;
+            }
+        }
+    }
+
+    void grow() {
+        std::vector<Cell> old(table_.empty() ? 256 : table_.size() * 2);
+        old.swap(table_);
+        const uint32_t mask = uint32_t(table_.size() - 1);
+        for (const Cell& c : old) {
+            if (!c.used) continue;
+            uint32_t i = mix_cell(c.key) & mask;
+            while (table_[i].used) i = (i + 1) & mask;
+            table_[i] = c;
+        }
+    }
+
+    std::vector<Cell> table_;
+    size_t used_ = 0;
+    std::vector<Node> nodes_;
+    uint32_t free_ = kNil;
+};
+
+// Object pointer to entry id, open addressed with backward-shift deletion.
+class EntryMap {
+public:
+    void clear() {
+        for (Slot& s : table_) s = Slot{};
+        count_ = 0;
+    }
+
+    // False when the object is already present.
+    bool insert(const Object* key, uint32_t value) {
+        if (table_.empty() || (count_ + 1) * 2 > table_.size()) grow();
+        const uint32_t mask = uint32_t(table_.size() - 1);
+        for (uint32_t i = mix_pointer(key) & mask;; i = (i + 1) & mask) {
+            if (table_[i].key == key) return false;
+            if (!table_[i].key) {
+                table_[i] = Slot{key, value};
+                ++count_;
+                return true;
+            }
+        }
+    }
+
+    uint32_t find(const Object* key) const {
+        if (table_.empty() || !key) return kNil;
+        const uint32_t mask = uint32_t(table_.size() - 1);
+        for (uint32_t i = mix_pointer(key) & mask;; i = (i + 1) & mask) {
+            if (table_[i].key == key) return table_[i].value;
+            if (!table_[i].key) return kNil;
+        }
+    }
+
+    void erase(const Object* key, uint32_t value) {
+        if (table_.empty() || !key) return;
+        const uint32_t mask = uint32_t(table_.size() - 1);
+        uint32_t i = mix_pointer(key) & mask;
+        while (table_[i].key && !(table_[i].key == key && table_[i].value == value))
+            i = (i + 1) & mask;
+        if (!table_[i].key) return;
+        // Shift later members of the probe run back into the hole.
+        for (uint32_t j = (i + 1) & mask; table_[j].key; j = (j + 1) & mask) {
+            const uint32_t home = mix_pointer(table_[j].key) & mask;
+            if (((j - home) & mask) >= ((j - i) & mask)) {
+                table_[i] = table_[j];
+                i = j;
+            }
+        }
+        table_[i] = Slot{};
+        --count_;
+    }
+
+private:
+    struct Slot {
+        const Object* key = nullptr;
+        uint32_t value = kNil;
+    };
+
+    void grow() {
+        std::vector<Slot> old(table_.empty() ? 1024 : table_.size() * 2);
+        old.swap(table_);
+        const uint32_t mask = uint32_t(table_.size() - 1);
+        for (const Slot& s : old) {
+            if (!s.key) continue;
+            uint32_t i = mix_pointer(s.key) & mask;
+            while (table_[i].key) i = (i + 1) & mask;
+            table_[i] = s;
+        }
+    }
+
+    std::vector<Slot> table_;
+    size_t count_ = 0;
+};
+
+Object* collision_component(Object* actor) {
+    if (Object* comp = object_prop(actor, CollisionComponent)) return comp;
+    if (Object* comp = object_prop(actor, CollisionCylinder)) return comp;
+    return object_prop(actor, CylinderComponent);
+}
+
+bool eligible_touch(World& w, Object* pawn, Object* other) {
+    return other && other != pawn && other->props && other->cls && w.is_live(other) &&
+           !is_volume(other) && !is_level_streaming_volume(other) &&
+           bool_prop(other, CollideActors) && !in_world_geometry(other);
+}
+
+bool eligible_volume(World& w, Object* pawn, Object* other) {
+    return other && other != pawn && other->props && other->cls && w.is_live(other) &&
+           is_volume(other) && !is_level_streaming_volume(other);
+}
+
+// Reusable vectors for the pass. A callback can start a nested pass, so each
+// nesting depth owns its own buffer; after warm-up no pass allocates.
+template<class T>
+class Scratch {
+public:
+    Scratch() : depth_(level()++) {
+        auto& p = pool();
+        if (p.size() <= depth_) p.resize(depth_ + 1);
+        p[depth_].clear();
+    }
+    ~Scratch() { --level(); }
+    Scratch(const Scratch&) = delete;
+    Scratch& operator=(const Scratch&) = delete;
+    std::vector<T>& get() { return pool()[depth_]; }
+
+private:
+    // A deque keeps every buffer in place while a deeper pass adds one.
+    static std::deque<std::vector<T>>& pool() {
+        static std::deque<std::vector<T>> buffers;
+        return buffers;
+    }
+    static size_t& level() {
+        static size_t depth = 0;
+        return depth;
+    }
+    size_t depth_;
+};
+
+}  // namespace
+
+// The broad phase reads no write hooks. Each indexed actor keeps the addresses
+// and values of every word its eligibility and bounds were computed from. A
+// touch query first compares those words with their current values and re-bins
+// only the actors whose words changed, so any writer (script, natives holding
+// out pointers, Kismet, Matinee, C++) is seen at the next query. Volumes use
+// the static shape cache the full scan uses and need no comparison.
+class TouchBroadphase {
+public:
+    explicit TouchBroadphase(TouchBroadphaseMode mode) : mode(mode) {}
+
+    // Candidate actor-list slots for one query, ascending and unique. False
+    // means the caller must scan the whole list.
+    bool collect(World& w, const ActorShape& query, bool volumes,
+                 const std::set<Object*>& touching, std::vector<uint32_t>& slots) {
+        sync(w);
+        if (duplicate_) return false;
+        const CellRect cells = shape_cells(query);
+        if (!query.valid() || cells.empty()) return false;
+        slots.clear();
+        if (volumes) {
+            gather(volume_grid_, volume_fallback_, cells, slots);
+        } else {
+            poll(w);
+            gather(touch_grid_, touch_fallback_, cells, slots);
+            // An existing pair must separate in actor-list order even when the
+            // other actor is now far from the pawn.
+            for (Object* other : touching) {
+                const uint32_t e = map_.find(other);
+                if (e != kNil) slots.push_back(entries_[e].slot);
+            }
+        }
+        std::sort(slots.begin(), slots.end());
+        slots.erase(std::unique(slots.begin(), slots.end()), slots.end());
+        return true;
+    }
+
+    // The legacy pass caches a volume shape on its first visit; bin the
+    // volume by that shape from then on.
+    void learn_volume(World& w, size_t slot) {
+        if (revision_ != w.actor_list_revision() || slot >= slot_entry_.size()) return;
+        const uint32_t e = slot_entry_[slot];
+        if (e != kNil && entries_[e].kind == Kind::Volume && !entries_[e].cached_volume)
+            refresh_volume(e);
+    }
+
+    // Check mode: the snapshot must equal the live list after sync.
+    bool list_matches(const World& w) const {
+        return list_.size() == w.actors().size() &&
+               std::equal(list_.begin(), list_.end(), w.actors().begin());
+    }
+
+    TouchBroadphaseMode mode;
+    uint64_t checks = 0;
+
+private:
+    enum class Kind : uint8_t { Ignored, Touch, Volume };
+    enum class Bin : uint8_t { None, Cells, Fallback };
+
+    // One watched word. Bool fields compare only their own bit.
+    struct Word {
+        const uint8_t* address;
+        uint32_t mask;
+        uint32_t value;
+    };
+    // Actor: CollideActors, WorldGeometry, three component pointers, Location,
+    // CollisionRadius, CollisionHeight, Brush. Component: CollisionRadius,
+    // CollisionHeight, BoxExtent, Brush. Pointers take two words on a 64-bit
+    // host.
+    static constexpr int kPointerWords = int(sizeof(void*) / 4);
+    static constexpr int kMaxWords = 12 + 5 * kPointerWords;
+
+    struct Entry {
+        Object* actor = nullptr;
+        uint32_t slot = 0;
+        uint32_t fallback_at = kNil;
+        Kind kind = Kind::Ignored;
+        Bin bin = Bin::None;
+        bool cached_volume = false;
+        uint8_t words = 0;
+        CellRect cells;
+        Word watch[kMaxWords];
+    };
+
+    static uint32_t load(const uint8_t* address) {
+        uint32_t v;
+        std::memcpy(&v, address, 4);
+        return v;
+    }
+
+    // Recorders mirror bool_prop/float_prop/object_prop and log the words
+    // they read.
+    struct Recorder {
+        Entry& e;
+        void word(const uint8_t* address, uint32_t mask) {
+            e.watch[e.words++] = Word{address, mask, load(address) & mask};
+        }
+        bool flag(Object* o, FieldId id) {
+            Property* p = own_prop(o, id);
+            if (!p || p->pk != PropKind::Bool || !o->props) return false;
+            const uint8_t* a = o->props + p->offset;
+            word(a, p->bool_mask);
+            return bool_get(p, a);
+        }
+        Object* object(Object* o, FieldId id) {
+            Property* p = own_prop(o, id);
+            if (!p || (p->pk != PropKind::Object && p->pk != PropKind::Component) || !o->props)
+                return nullptr;
+            const uint8_t* a = o->props + p->offset;
+            for (int i = 0; i < kPointerWords; ++i) word(a + 4 * i, ~0u);
+            Object* v = nullptr;
+            std::memcpy(&v, a, sizeof v);
+            return v;
+        }
+        void number(Object* o, FieldId id) {
+            Property* p = own_prop(o, id);
+            if (p && p->pk == PropKind::Float && o->props && p->size() >= 4)
+                word(o->props + p->offset, ~0u);
+        }
+        void vector(Object* o, FieldId id) {
+            Property* p = own_prop(o, id);
+            if (p && p->pk == PropKind::Struct && p->size() >= 12 && o->props)
+                for (int i = 0; i < 3; ++i) word(o->props + p->offset + 4 * i, ~0u);
+        }
+    };
+
+    // Recompute one touch actor from live data and record what it read.
+    // Eligibility gates come first, so an actor that cannot collide is
+    // compared on one word. The words of the bounds come before any read
+    // through a component pointer, so a changed pointer is seen before the old
+    // component is dereferenced.
+    void refresh_touch(World& w, uint32_t id) {
+        Entry& e = entries_[id];
+        Object* actor = e.actor;
+        e.words = 0;
+        Recorder r{e};
+        Bin bin = Bin::None;
+        CellRect cells;
+        if (r.flag(actor, CollideActors) && !r.flag(actor, WorldGeometry)) {
+            Object* primary = r.object(actor, CollisionComponent);
+            if (!primary || (!class_contains(primary, StaticMesh) &&
+                             !class_contains(primary, BrushComp))) {
+                Object* cylinder = r.object(actor, CollisionCylinder);
+                Object* named = r.object(actor, CylinderComponent);
+                Object* brush = r.object(actor, Brush);
+                r.vector(actor, Location);
+                r.number(actor, CollisionRadius);
+                r.number(actor, CollisionHeight);
+                Object* comp = primary ? primary : cylinder ? cylinder : named;
+                if (comp && comp->cls) {
+                    r.number(comp, CollisionRadius);
+                    r.number(comp, CollisionHeight);
+                    r.vector(comp, BoxExtent);
+                    r.object(comp, Brush);
+                }
+                // Brush bounds also depend on the transform and on package data
+                // that can be released. Those actors are always candidates.
+                if (brush || class_contains(comp, BrushComp)) {
+                    bin = Bin::Fallback;
+                } else {
+                    const ActorShape shape = actor_shape(w, actor);
+                    if (shape.valid()) {
+                        cells = shape_cells(shape);
+                        bin = cells.empty() ? Bin::Fallback : Bin::Cells;
+                    }
+                }
+            }
+        }
+        place(e, id, bin, cells, touch_grid_, touch_fallback_);
+    }
+
+    void refresh_volume(uint32_t id) {
+        Entry& e = entries_[id];
+        const auto cached = g_volume_shapes.find(e.actor);
+        Bin bin = Bin::Fallback;  // until the first legacy visit caches it
+        CellRect cells;
+        e.cached_volume = cached != g_volume_shapes.end();
+        if (e.cached_volume) {
+            bin = Bin::None;
+            if (cached->second.valid()) {
+                cells = shape_cells(cached->second);
+                bin = cells.empty() ? Bin::Fallback : Bin::Cells;
+            }
+        }
+        place(e, id, bin, cells, volume_grid_, volume_fallback_);
+    }
+
+    void place(Entry& e, uint32_t id, Bin bin, const CellRect& cells, TouchGrid& grid,
+               std::vector<uint32_t>& fallback) {
+        if (bin == e.bin && (bin != Bin::Cells || cells == e.cells)) return;
+        unplace(e, grid, fallback);
+        e.bin = bin;
+        if (bin == Bin::Cells) {
+            e.cells = cells;
+            grid.insert(id, cells);
+        } else if (bin == Bin::Fallback) {
+            e.fallback_at = uint32_t(fallback.size());
+            fallback.push_back(id);
+        }
+    }
+
+    void unplace(Entry& e, TouchGrid& grid, std::vector<uint32_t>& fallback) {
+        if (e.bin == Bin::Cells) {
+            grid.remove(uint32_t(&e - entries_.data()), e.cells);
+        } else if (e.bin == Bin::Fallback) {
+            const uint32_t last = fallback.back();
+            fallback[e.fallback_at] = last;
+            entries_[last].fallback_at = e.fallback_at;
+            fallback.pop_back();
+            e.fallback_at = kNil;
+        }
+        e.bin = Bin::None;
+        e.cells = CellRect{};
+    }
+
+    void poll(World& w) {
+        for (const uint32_t id : touch_ids_) {
+            const Entry& e = entries_[id];
+            for (int i = 0; i < e.words; ++i) {
+                const Word& word = e.watch[i];
+                if ((load(word.address) & word.mask) != word.value) {
+                    refresh_touch(w, id);
+                    break;
+                }
+            }
+        }
+    }
+
+    void gather(const TouchGrid& grid, const std::vector<uint32_t>& fallback,
+                const CellRect& cells, std::vector<uint32_t>& slots) const {
+        for (const uint32_t id : fallback) slots.push_back(entries_[id].slot);
+        grid.gather(cells, [&](uint32_t id) { slots.push_back(entries_[id].slot); });
+    }
+
+    uint32_t add(World& w, Object* actor, uint32_t slot) {
+        uint32_t id;
+        if (!free_ids_.empty()) {
+            id = free_ids_.back();
+            free_ids_.pop_back();
+        } else {
+            id = uint32_t(entries_.size());
+            entries_.emplace_back();
+        }
+        Entry& e = entries_[id];
+        e = Entry{};
+        e.actor = actor;
+        e.slot = slot;
+        if (!map_.insert(actor, id)) duplicate_ = true;
+        if (!actor || !actor->props || !actor->cls || is_level_streaming_volume(actor)) {
+            e.kind = Kind::Ignored;
+        } else if (is_volume(actor)) {
+            e.kind = Kind::Volume;
+            refresh_volume(id);
+        } else {
+            e.kind = Kind::Touch;
+            touch_at(id) = uint32_t(touch_ids_.size());
+            touch_ids_.push_back(id);
+            refresh_touch(w, id);
+        }
+        return id;
+    }
+
+    void release(uint32_t id) {
+        Entry& e = entries_[id];
+        if (e.kind == Kind::Touch) {
+            unplace(e, touch_grid_, touch_fallback_);
+            const uint32_t at = touch_at(id);
+            const uint32_t last = touch_ids_.back();
+            touch_ids_[at] = last;
+            touch_at(last) = at;
+            touch_ids_.pop_back();
+        } else if (e.kind == Kind::Volume) {
+            unplace(e, volume_grid_, volume_fallback_);
+        }
+        map_.erase(e.actor, id);
+        e = Entry{};
+        free_ids_.push_back(id);
+    }
+
+    uint32_t& touch_at(uint32_t id) {
+        if (touch_pos_.size() <= id) touch_pos_.resize(entries_.size(), kNil);
+        return touch_pos_[id];
+    }
+
+    // Bring the entries in step with the actor list. Kept actors keep their
+    // entries and bins; only their slot numbers move. Spawned actors are
+    // appended and destroyed ones released, so neither rebuilds the index.
+    //
+    // Entries are keyed by Object pointer and watch raw addresses inside
+    // property blocks, so they must not outlive the objects. Objects and
+    // their property blocks are freed only by a level unload (which calls
+    // actor_collision_remove and then unloads the package) or by destroying a
+    // linker; both change the epoch or the linker generation, and the next
+    // sync starts from scratch without reading any old entry. A freed address
+    // reused by a new actor or component can therefore never match a kept
+    // entry. Object::id is recycled by the linker too, so it is no better key.
+    void sync(World& w) {
+        const bool reset = epoch_ != g_touch_epoch || linker_generation_ != linker_generation();
+        const bool volumes = volume_generation_ != g_volume_shape_generation;
+        if (!reset && !volumes && revision_ == w.actor_list_revision()) return;
+        if (reset) {
+            entries_.clear();
+            free_ids_.clear();
+            touch_ids_.clear();
+            touch_pos_.clear();
+            touch_fallback_.clear();
+            volume_fallback_.clear();
+            touch_grid_.clear();
+            volume_grid_.clear();
+            map_.clear();
+            list_.clear();
+            slot_entry_.clear();
+            duplicate_ = false;
+            epoch_ = g_touch_epoch;
+            linker_generation_ = linker_generation();
+        }
+        if (revision_ != w.actor_list_revision() || reset) {
+            const std::vector<Object*>& now = w.actors();
+            next_slot_entry_.assign(now.size(), kNil);
+            size_t j = 0;
+            for (size_t i = 0; i < list_.size(); ++i) {
+                const uint32_t id = slot_entry_[i];
+                if (j < now.size() && list_[i] == now[j]) {
+                    entries_[id].slot = uint32_t(j);
+                    next_slot_entry_[j++] = id;
+                } else {
+                    release(id);
+                }
+            }
+            for (; j < now.size(); ++j) next_slot_entry_[j] = add(w, now[j], uint32_t(j));
+            slot_entry_.swap(next_slot_entry_);
+            list_.assign(now.begin(), now.end());
+            revision_ = w.actor_list_revision();
+            if (duplicate_) {
+                // actors_ never holds an object twice; if it ever does, scan
+                // the list until the next rebuild instead of guessing.
+                epoch_ = ~g_touch_epoch;
+            }
+        }
+        if (volumes) {
+            for (uint32_t id : slot_entry_)
+                if (entries_[id].kind == Kind::Volume) refresh_volume(id);
+            volume_generation_ = g_volume_shape_generation;
+        }
+    }
+
+    uint64_t revision_ = UINT64_MAX;
+    uint64_t epoch_ = UINT64_MAX;
+    uint64_t linker_generation_ = UINT64_MAX;
+    uint64_t volume_generation_ = UINT64_MAX;
+    bool duplicate_ = false;
+    std::vector<Entry> entries_;
+    std::vector<uint32_t> free_ids_;
+    std::vector<uint32_t> touch_ids_, touch_pos_;
+    std::vector<uint32_t> touch_fallback_, volume_fallback_;
+    TouchGrid touch_grid_, volume_grid_;
+    EntryMap map_;
+    std::vector<Object*> list_;
+    std::vector<uint32_t> slot_entry_, next_slot_entry_;
+};
+
+void DeleteTouchBroadphase::operator()(TouchBroadphase* index) const { delete index; }
+
+bool parse_touch_broadphase(std::string_view value, TouchBroadphaseMode& mode) {
+    if (value == "0") mode = TouchBroadphaseMode::Off;
+    else if (value == "1") mode = TouchBroadphaseMode::On;
+    else if (value == "check") mode = TouchBroadphaseMode::Check;
+    else return false;
+    return true;
+}
+
+void World::configure_touch_broadphase(TouchBroadphaseMode mode) {
+    touch_broadphase_.reset(mode == TouchBroadphaseMode::Off ? nullptr : new TouchBroadphase(mode));
+}
+
+uint64_t World::touch_broadphase_checks() const {
+    return touch_broadphase_ ? touch_broadphase_->checks : 0;
+}
+
 const char* actor_shape_kind_name(ActorShape::Kind kind) {
     switch (kind) {
     case ActorShape::Kind::Cylinder: return "cylinder";
@@ -627,9 +1292,7 @@ ActorShape actor_shape(World& w, Object* actor) {
         if (p->pk == PropKind::Struct && p->size() >= 12)
             std::memcpy(&s.location, actor->props + p->offset, 12);
     s.blocks = bool_prop(actor, BlockActors);
-    Object* comp = object_prop(actor, CollisionComponent);
-    if (!comp) comp = object_prop(actor, CollisionCylinder);
-    if (!comp) comp = object_prop(actor, CylinderComponent);
+    Object* comp = collision_component(actor);
     if (comp && comp->cls) {
         s.component = comp;
         if (class_contains(comp, CylinderComp)) {
@@ -678,20 +1341,212 @@ bool shapes_overlap(const ActorShape& a, const ActorShape& b) {
 }
 
 void actor_collision_reset() {
+    ++g_touch_epoch;
     clear_collision_classes();
     g_touching.clear();
     g_volumes.clear();
     g_volume_shapes.clear();
+    ++g_volume_shape_generation;
     g_volume_class = nullptr;
     g_physics_volume_class = nullptr;
     g_trigger_volume_class = nullptr;
 }
 
 void actor_collision_bind(Linker& linker) {
+    ++g_touch_epoch;
     g_volume_class = linker.find_class("Engine.Volume");
     g_physics_volume_class = linker.find_class("Engine.PhysicsVolume");
     g_trigger_volume_class = linker.find_class("Engine.TriggerVolume");
 }
+
+namespace {
+
+// Keep the live actor-list cursor across callbacks, with the original pass
+// length as the limit. Recollect the suffix after any callback so earlier
+// events can move, spawn, destroy, or change the collision of later actors.
+// next() needs an index; the full scan in tick_actor_collision follows the
+// same cursor rules without it.
+class CollisionPass {
+public:
+    CollisionPass(World& world, Object* pawn, const ActorShape& shape, bool volumes,
+                  const std::set<Object*>& touching, TouchBroadphase* index)
+        : world_(world), pawn_(pawn), shape_(shape), volumes_(volumes), touching_(touching),
+          index_(index), limit_(world.actors().size()) {}
+
+    bool next(size_t& slot) {
+        const size_t end = std::min(limit_, world_.actors().size());
+        if (next_ >= end) return false;
+        if (refresh_) {
+            if (volumes_) shape_ = actor_shape(world_, pawn_);
+            indexed_ = index_->collect(world_, shape_, volumes_, touching_, candidates_);
+            candidate_ = indexed_ ? size_t(std::lower_bound(candidates_.begin(), candidates_.end(),
+                                                            uint32_t(next_)) -
+                                           candidates_.begin()) : 0;
+            refresh_ = false;
+            if (index_->mode == TouchBroadphaseMode::Check) check(end);
+        }
+        if (indexed_ && (candidate_ == candidates_.size() || candidates_[candidate_] >= end))
+            return false;
+        slot = indexed_ ? candidates_[candidate_++] : next_;
+        next_ = slot + 1;
+        return true;
+    }
+
+    void after_callbacks() { refresh_ = true; }
+
+private:
+    // Compare the ordered accepted actors and in-pass separations before any
+    // callbacks run. The uncached volume probe leaves the legacy lazy cache
+    // alone. Subsequent comparisons see the results of actual callbacks.
+    void check(size_t end) {
+        ++index_->checks;
+        if (!indexed_) return;
+        if (!index_->list_matches(world_)) {
+            std::fprintf(stderr, "touch_broadphase list mismatch at frame %d\n", world_.frame());
+            std::abort();
+        }
+        const auto accepted = [&](size_t slot) {
+            Object* other = world_.actors()[slot];
+            if (volumes_) {
+                if (!eligible_volume(world_, pawn_, other)) return false;
+                const auto cached = g_volume_shapes.find(other);
+                const ActorShape shape = cached == g_volume_shapes.end() ?
+                    actor_shape(world_, other) : cached->second;
+                return shapes_overlap(shape, shape_);
+            }
+            if (!eligible_touch(world_, pawn_, other)) return false;
+            const ActorShape shape = actor_shape(world_, other);
+            return shape.valid() && (shapes_overlap(shape_, shape) || touching_.count(other));
+        };
+        size_t candidate = candidate_;
+        for (size_t slot = next_; slot < end; ++slot) {
+            if (!accepted(slot)) continue;
+            while (candidate < candidates_.size() && candidates_[candidate] < end &&
+                   !accepted(candidates_[candidate]))
+                ++candidate;
+            if (candidate == candidates_.size() || candidates_[candidate] != slot) mismatch(slot);
+            ++candidate;
+        }
+        for (; candidate < candidates_.size() && candidates_[candidate] < end; ++candidate)
+            if (accepted(candidates_[candidate])) mismatch(candidates_[candidate]);
+    }
+
+    [[noreturn]] void mismatch(size_t slot) const {
+        std::fprintf(stderr, "touch_broadphase mismatch at frame %d in %s, slot %zu (%s), pawn %s\n",
+                     world_.frame(), volumes_ ? "volumes" : "touch", slot,
+                     world_.actors()[slot]->path().c_str(), pawn_->path().c_str());
+        std::abort();
+    }
+
+    World& world_;
+    Object* pawn_;
+    ActorShape shape_;
+    bool volumes_;
+    const std::set<Object*>& touching_;
+    TouchBroadphase* index_;
+    size_t limit_, next_ = 0, candidate_ = 0;
+    bool refresh_ = true, indexed_ = false;
+    Scratch<uint32_t> scratch_;
+    std::vector<uint32_t>& candidates_ = scratch_.get();
+};
+
+// Full scan: the live list, capped at its length when the pass started. The
+// list pointer is reloaded only after callbacks, the only code in a pass that
+// can spawn or destroy, so it stays in a register.
+struct ScanCursor {
+    explicit ScanCursor(World& world)
+        : w(world), list(world.actors().data()), limit(world.actors().size()), end(limit) {}
+    bool next(size_t& slot) {
+        if (at >= end) return false;
+        slot = at++;
+        return true;
+    }
+    Object* actor(size_t slot) const { return list[slot]; }
+    void after_callbacks() {
+        list = w.actors().data();
+        end = std::min(limit, w.actors().size());
+    }
+    void visited_volume(size_t) {}
+    World& w;
+    Object* const* list;
+    size_t limit, end, at = 0;
+};
+
+// Indexed pass: the same cursor rules over the broad-phase candidates.
+struct IndexCursor {
+    IndexCursor(World& world, Object* pawn, const ActorShape& shape, bool volumes,
+                const std::set<Object*>& touching, TouchBroadphase* broadphase)
+        : w(world), index(broadphase), pass(world, pawn, shape, volumes, touching, broadphase) {}
+    bool next(size_t& slot) { return pass.next(slot); }
+    Object* actor(size_t slot) const { return w.actors()[slot]; }
+    void after_callbacks() { pass.after_callbacks(); }
+    void visited_volume(size_t slot) { index->learn_volume(w, slot); }
+    World& w;
+    TouchBroadphase* index;
+    CollisionPass pass;
+};
+
+// 1. Touch pairs: every non-volume collision actor that can take part.
+template<class Cursor>
+void touch_pairs(World& w, Object* pawn, const ActorShape& ps, std::set<Object*>& touching,
+                 std::vector<Object*>& seen, Cursor cursor) {
+    size_t slot = 0;
+    while (cursor.next(slot)) {
+        Object* other = cursor.actor(slot);
+        // eligible_touch, spelled out so the full scan keeps it inline.
+        if (!other || other == pawn || !other->props || !other->cls || !w.is_live(other)) continue;
+        if (is_volume(other) || is_level_streaming_volume(other)) continue;
+        if (!bool_prop(other, CollideActors) || in_world_geometry(other)) continue;
+        const ActorShape os = actor_shape(w, other);
+        if (!os.valid()) continue;
+        seen.push_back(other);
+        const bool overlap = shapes_overlap(ps, os);
+        if (overlap && !touching.count(other)) {
+            touch_begin(w, pawn, other, ps, os);
+        } else if (!overlap && touching.count(other)) {
+            touch_end(w, pawn, other, ps, os);
+        } else {
+            continue;
+        }
+        cursor.after_callbacks();
+    }
+}
+
+// 2. Volumes the pawn is inside: ActorEnteredVolume and PhysicsVolume.
+template<class Cursor>
+void volume_pass(World& w, Object* pawn, const std::set<Object*>& inside,
+                 std::vector<Object*>& now, Cursor cursor) {
+    size_t slot = 0;
+    while (cursor.next(slot)) {
+        Object* vol = cursor.actor(slot);
+        // eligible_volume, spelled out like the touch pass.
+        if (!vol || vol == pawn || !vol->props || !vol->cls || !w.is_live(vol)) continue;
+        if (!is_volume(vol) || is_level_streaming_volume(vol)) continue;
+        const bool encompasses = volume_encompasses(w, vol, pawn);
+        cursor.visited_volume(slot);
+        if (!encompasses) continue;
+        now.push_back(vol);
+        if (inside.count(vol)) continue;
+        w.event_parms(vol, "ActorEnteredVolume", [&](Function* fn, uint8_t* p) {
+            fill_object(fn, p, "Other", pawn);
+        });
+        if (g_physics_volume_class && vol->is_a(g_physics_volume_class)) {
+            w.set_object(pawn, "PhysicsVolume", vol);
+            w.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
+                fill_object(fn, p, "NewVolume", vol);
+            });
+        }
+        if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
+            touching_add(pawn, vol);
+            touching_add(vol, pawn);
+            send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "Touch");
+            notify_kismet(w, vol, pawn, true);
+        }
+        cursor.after_callbacks();
+    }
+}
+
+}  // namespace
 
 void tick_actor_collision(World& w, Object* pawn) {
     perf::Zone zone(perf::kActorTouch);
@@ -701,29 +1556,16 @@ void tick_actor_collision(World& w, Object* pawn) {
     if (!ps.valid()) return;
     std::set<Object*>& touching = g_touching[pawn];
 
-    // 1. Touch pairs: every non-volume collision actor that can take part.
     // The membership lists are vectors: a set node per actor per tick was an
     // allocation for every actor in the level.
-    std::vector<Object*> seen;
-    seen.reserve(w.actors().size());
+    auto* index = w.touch_broadphase_.get();
+    Scratch<Object*> seen_buffer;
+    std::vector<Object*>& seen = seen_buffer.get();
     auto in_list = [](const std::vector<Object*>& v, const Object* o) {
         return std::find(v.begin(), v.end(), o) != v.end();
     };
-    for (Object* other : w.actors()) {
-        if (!other || other == pawn || !other->props || !other->cls || !w.is_live(other)) continue;
-        if (is_volume(other) || is_level_streaming_volume(other)) continue;
-        if (!bool_prop(other, CollideActors)) continue;
-        if (in_world_geometry(other)) continue;
-        const ActorShape os = actor_shape(w, other);
-        if (!os.valid()) continue;
-        seen.push_back(other);
-        const bool overlap = shapes_overlap(ps, os);
-        if (overlap && !touching.count(other)) {
-            touch_begin(w, pawn, other, ps, os);
-        } else if (!overlap && touching.count(other)) {
-            touch_end(w, pawn, other, ps, os);
-        }
-    }
+    if (index) touch_pairs(w, pawn, ps, touching, seen, IndexCursor(w, pawn, ps, false, touching, index));
+    else touch_pairs(w, pawn, ps, touching, seen, ScanCursor(w));
     // Pairs that left the actor list or stopped colliding.
     for (auto it = touching.begin(); it != touching.end();) {
         Object* other = *it;
@@ -738,31 +1580,10 @@ void tick_actor_collision(World& w, Object* pawn) {
 
     // 2. Volumes: ActorEnteredVolume/ActorLeavingVolume and PhysicsVolume.
     std::set<Object*>& inside = g_volumes[pawn];
-    std::vector<Object*> now;
-    now.reserve(inside.size() + 4);
-    for (Object* vol : w.actors()) {
-        if (!vol || vol == pawn || !vol->props || !vol->cls || !w.is_live(vol)) continue;
-        if (!is_volume(vol) || is_level_streaming_volume(vol)) continue;
-        if (!volume_encompasses(w, vol, pawn)) continue;
-        now.push_back(vol);
-        if (!inside.count(vol)) {
-            w.event_parms(vol, "ActorEnteredVolume", [&](Function* fn, uint8_t* p) {
-                fill_object(fn, p, "Other", pawn);
-            });
-            if (g_physics_volume_class && vol->is_a(g_physics_volume_class)) {
-                w.set_object(pawn, "PhysicsVolume", vol);
-                w.event_parms(pawn, "PhysicsVolumeChange", [&](Function* fn, uint8_t* p) {
-                    fill_object(fn, p, "NewVolume", vol);
-                });
-            }
-            if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
-                touching_add(pawn, vol);
-                touching_add(vol, pawn);
-                send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "Touch");
-                notify_kismet(w, vol, pawn, true);
-            }
-        }
-    }
+    Scratch<Object*> now_buffer;
+    std::vector<Object*>& now = now_buffer.get();
+    if (index) volume_pass(w, pawn, inside, now, IndexCursor(w, pawn, ps, true, touching, index));
+    else volume_pass(w, pawn, inside, now, ScanCursor(w));
     for (Object* vol : inside) {
         if (in_list(now, vol)) continue;
         w.event_parms(vol, "ActorLeavingVolume", [&](Function* fn, uint8_t* p) {
@@ -781,7 +1602,12 @@ void tick_actor_collision(World& w, Object* pawn) {
             notify_kismet(w, vol, pawn, false);
         }
     }
-    g_volumes[pawn] = std::set<Object*>(now.begin(), now.end());
+    // Rebuild the set only when membership changed; each node is an
+    // allocation. Volumes in `now` are distinct actor-list entries.
+    std::set<Object*>& after = g_volumes[pawn];
+    bool same = after.size() == now.size();
+    for (size_t i = 0; same && i < now.size(); ++i) same = after.count(now[i]) != 0;
+    if (!same) after = std::set<Object*>(now.begin(), now.end());
 }
 
 bool volume_encompasses(World& w, Object* volume, Object* actor) {
@@ -916,7 +1742,13 @@ void actor_collision_remove(World& world, const std::unordered_set<Object*>& rem
             g_volumes[pawn].erase(vol);
         }
     }
-    for (Object* o : removed) { g_volumes.erase(o); g_volume_shapes.erase(o); }
+    for (Object* o : removed) {
+        g_volumes.erase(o);
+        if (g_volume_shapes.erase(o)) ++g_volume_shape_generation;
+    }
+    // The removed objects are about to be freed and their addresses can be
+    // reused before the next query; drop every broad-phase entry.
+    ++g_touch_epoch;
 }
 
 }  // namespace amr

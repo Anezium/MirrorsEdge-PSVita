@@ -316,6 +316,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             if (!world_info_ && wi_class && o->is_a(wi_class)) world_info_ = o;
             actors_.push_back(o);
             actor_class_slots_.clear();
+            ++actor_list_revision_;
             if (actor_classes_.capacity() < actors_.capacity())
                 actor_classes_.reserve(actors_.capacity());
             actor_classes_.push_back(o->cls);
@@ -358,6 +359,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             for (Object* a : route.actors) if (a) actors_.push_back(a);
         actor_classes_.clear();
         actor_class_slots_.clear();
+        ++actor_list_revision_;
     }
     for (Object* a : actors_) set_object(a, "WorldInfo", world_info_);
     return true;
@@ -548,6 +550,7 @@ void World::prepare_begin_play() {
         [&](Object* a) { return a && a->outer != persistent; }), actors_.end());
     actor_classes_.clear();
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     begun_play_ = true;
 }
 
@@ -576,6 +579,7 @@ void World::begin_play() {
                 actors_.push_back(a);
         actor_classes_.clear();
         actor_class_slots_.clear();
+        ++actor_list_revision_;
         route_level(level);
         if (kismet_) kismet_->start_level(level, true);
     }
@@ -597,6 +601,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         actors_.push_back(a);
         level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
+        ++actor_list_revision_;
         actor_classes_.clear();
         ++added;
         if (begun_play_ && !original_begin_route) {
@@ -691,6 +696,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_rot(a, "Rotation", rot);
     actors_.push_back(a);
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.
     if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
@@ -775,6 +781,7 @@ bool World::destroy(Object* a) {
     if (at < actors_.size() && actor_classes_.size() == actors_.size())
         actor_classes_.erase(actor_classes_.begin() + std::ptrdiff_t(at));
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
     return true;
 }
@@ -1294,6 +1301,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     level_routes_.erase(std::remove_if(level_routes_.begin(), level_routes_.end(),
         [&](const LevelRoute& route) { return removed.count(route.level); }), level_routes_.end());
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
         [&](Object* a) { return removed.count(a); }), actors_.end());
     actor_classes_.clear();

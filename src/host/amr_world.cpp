@@ -12,7 +12,7 @@
 //             [--audio-thread 0|1] [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
-//             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
+//             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
 //             [--vm-log-lines N] [--natives-csv FILE]
 //
 // The local player is created between Login and PostLogin (player.h); every
@@ -205,7 +205,7 @@ int main(int argc, char** argv) {
                      "[--stream-view X,Y,Z] [--audio-thread 0|1] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
-                     "[--vm-fastpath 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
+                     "[--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
                      "[--vm-log-lines N] [--natives-csv FILE]\n",
                      argv[0]);
         return 2;
@@ -344,6 +344,12 @@ int main(int argc, char** argv) {
                                (i + 1 < argc ? argv[++i] : "");
             if (!parse_vm_fastpath(value, opt.vm_fastpath)) {
                 std::fprintf(stderr, "--vm-fastpath expects 0, 1 or check\n");
+                return 2;
+            }
+        }
+        else if (!std::strcmp(argv[i], "--touch-broadphase")) {
+            if (i + 1 >= argc || !parse_touch_broadphase(argv[++i], opt.touch_broadphase)) {
+                std::fprintf(stderr, "--touch-broadphase expects 0, 1 or check\n");
                 return 2;
             }
         }
