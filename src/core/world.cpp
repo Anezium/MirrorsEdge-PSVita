@@ -722,9 +722,12 @@ void World::tick(float dt) {
         // excludes visibility-pending levels outside the association pass.
         if (static_prop_ && a->props && bool_get(static_prop_, a->props + static_prop_->offset)) continue;
         if (!invisible_streamed_levels_.empty() && invisible_streamed_levels_.count(a->outer)) continue;
-        const bool ticking = !(tick_disabled_ && a->props &&
-                               bool_get(tick_disabled_, a->props + tick_disabled_->offset));
-        if (ticking) {
+        // SetTickIsDisabled removes the actor from the tickable list, so the
+        // whole AActor::Tick is skipped: script Tick, pawn physics, state code,
+        // timers, and LifeSpan all wait until the flag is cleared.
+        if (tick_disabled_ && a->props &&
+            bool_get(tick_disabled_, a->props + tick_disabled_->offset)) continue;
+        {
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty) {
@@ -737,7 +740,7 @@ void World::tick(float dt) {
         if (!is_live(a)) continue;
         // APawn's Tick override runs the pawn physics after the script Tick
         // event and before the state code, as AActor::TickAuthoritative does.
-        if (ticking && pawn_class_) {
+        if (pawn_class_) {
             auto it = is_pawn_.find(a->cls);
             bool pawn;
             if (it == is_pawn_.end()) {

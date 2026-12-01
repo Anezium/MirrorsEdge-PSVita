@@ -1953,6 +1953,9 @@ void animtree_world_tick(World& world, float dt) {
         // Only possessed pawns animate; the level also holds archetype
         // previews with the same component path but no controller.
         if (!get_object(a, "Controller")) continue;
+        // UE3 ticks an actor's components only when the actor itself ticked,
+        // so a SetTickIsDisabled pawn's mesh does not animate either.
+        if (world.get_bool(a, "bTickIsDisabled")) continue;
         Object* comp = get_object(a, "Mesh");
         if (!comp || seen.count(comp)) continue;
         if (!get_object(comp, "AnimTreeTemplate")) continue;

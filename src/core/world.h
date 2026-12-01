@@ -48,7 +48,8 @@ public:
     size_t adopt_streamed_level(Object* level, const std::vector<Object*>& actors);
     void set_streamed_level_visible(Object* level, bool visible);
     // One frame: WorldInfo time, then for every live actor in list order
-    // TickAuthoritative: Tick event, state code, timers, LifeSpan.
+    // TickAuthoritative: Tick event, state code, timers, LifeSpan. Actors
+    // with bTickIsDisabled are skipped whole, as UE3's tickable list does.
     void tick(float dt);
 
     // UWorld::SpawnActor (no collision checks yet). Returns nullptr and sets
