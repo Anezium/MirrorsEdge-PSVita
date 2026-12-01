@@ -19,6 +19,21 @@ renderer. The entire list preserves the known dependencies of the stripped
 shader, including MIC overrides, SubUV expressions and the counted v690
 FMaterialResource texture references.
 
+## Spawn rates
+
+The loader applies tagged `ParticleModuleSpawn.Rate` and `RateScale` fields
+over the class or archetype defaults. An omitted nested lookup table
+inherits the default table and metadata. An authored zero table keeps the
+rate at zero and the local burst list still applies. AnimTrail uses notify
+samples for births. Recook images made before this inheritance fix.
+
+For the W1 fight coverage check, use the route manifest derived from the
+lab's candidate CSV and breakable inventory. Placed breakables reach both
+package-local copies of `BR_Tears.BR_TearsA.BR_TearsA_Break_P`. The two
+templates referenced solely by removed prefab archetypes are excluded
+from the fight coverage check. The package images still cover all
+`ParticleSystem` exports in the selected packages.
+
 ## Loader
 
 The default path loads the original object graph. Use

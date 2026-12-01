@@ -756,6 +756,44 @@ TEST(particle_life_retail_templates) {
     Class* emitter = lk.find_class("Engine.Emitter");
     Class* psc_class = lk.find_class("Engine.ParticleSystemComponent");
 
+    // TV-0022-spawn-sources. Isolate a cooked LOD and hold its clock in the
+    // initial loop so live counts measure requests under the vector gates.
+    auto check_requests = [&](const char* path, size_t lod_index, float dt,
+                              size_t first, size_t second) {
+        ParticleLife life(world, vm, ParticleLifeConfig{0, true});
+        Object* source = lk.find(path);
+        CHECK(source);
+        if (!source) return;
+        const auto cooked = life.program(source);
+        CHECK(!cooked->slots.empty() && cooked->slots[0].lods.size() > lod_index);
+        if (cooked->slots.empty() || cooked->slots[0].lods.size() <= lod_index) return;
+        Lod request_lod = cooked->slots[0].lods[lod_index];
+        request_lod.delay = request_lod.delay_low = 0;
+        request_lod.delay_range = false;
+        request_lod.duration = request_lod.duration_low = 1;
+        request_lod.duration_range = false;
+        request_lod.loops = 1;
+        request_lod.modules = lod(1, 1, 0, 1).modules;
+        Object* system = vm.new_object(source->cls, nullptr, names().make("SpawnVectorTemplate"));
+        life.set_program(system, program({{request_lod}}));
+
+        std::string why;
+        Object* owner = world.spawn(emitter, nullptr, Name{}, {0, 0, 0}, {0, 0, 0}, nullptr, &why);
+        Object* psc = vm.new_object(psc_class, nullptr, names().make("SpawnVectorPSC"));
+        set_flag(psc, "bAutoActivate", true);
+        life.attached(psc, owner);
+        life.set_template(psc, system);
+        life.tick(dt);
+        CHECK_EQ(life.live_particles(psc), first);
+        life.tick(dt);
+        CHECK_EQ(life.live_particles(psc), second);
+        world.destroy(owner);
+    };
+    check_requests("FX_NPC_DoomGrunt.P_NPC_Grunt_SpawnBubbles", 0, .1f, 2, 4);
+    check_requests("FX_NPC_DoomGrunt.P_NPC_Grunt_SpawnBubbles", 1, .1f, 1, 2);
+    check_requests("BR_Tears.BR_TearsA.BR_TearsA_Break_P", 0, .02f, 2, 2);
+    check_requests("FX_Wpn_VorpalBlade.Lv01.P_VB_BladeTrail_Lv01", 0, .1f, 0, 0);
+
     std::set<std::string> paths;
     std::ifstream in(manifest);
     std::string line;
@@ -814,14 +852,14 @@ TEST(particle_life_retail_templates) {
                 counts[apt::Completion::TimeBound], counts[apt::Completion::LifetimeScalar],
                 counts[apt::Completion::FullScalar], counts[apt::Completion::NeverUnlessDeactivated],
                 counts[apt::Completion::Unclassified], time_bound_done, unclassified_loud, deterministic);
-    CHECK_EQ(found, 70);
+    CHECK_EQ(found, 68);
     CHECK_EQ(counts[apt::Completion::TimeBound], 4);
-    CHECK_EQ(counts[apt::Completion::LifetimeScalar], 32);
+    CHECK_EQ(counts[apt::Completion::LifetimeScalar], 35);
     CHECK_EQ(counts[apt::Completion::FullScalar], 17);
     CHECK_EQ(counts[apt::Completion::NeverUnlessDeactivated], 12);
-    CHECK_EQ(counts[apt::Completion::Unclassified], 5);
+    CHECK_EQ(counts[apt::Completion::Unclassified], 0);
     CHECK_EQ(time_bound_done, 4);
-    CHECK_EQ(unclassified_loud, 5);
+    CHECK_EQ(unclassified_loud, 0);
 }
 
 // --- review follow-up (Devin, 2026-12-01) -------------------------------------

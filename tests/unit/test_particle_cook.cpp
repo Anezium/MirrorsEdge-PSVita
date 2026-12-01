@@ -4,9 +4,12 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <set>
 
 #include "core/instance.h"
+#include "core/particle_program.h"
 #include "core/scenario.h"
+#include "core/script.h"
 #include "host/particle_cook.h"
 #include "host/particle_material.h"
 #include "host/particle_source.h"
@@ -377,7 +380,179 @@ TEST(particle_retail_cook_templates_distributions_and_materials) {
     CHECK(hit.completion == Completion::LifetimeScalar);
     CHECK(hit.draws & DrawLifetime);
     const auto death = classify_template(linker.find("GFX_Alice.Death.DT_W_NPC"));
-    CHECK(death.completion == Completion::Unclassified);
-    CHECK(death.reason == "slot 0 LOD 0: ParticleModuleSpawn.Rate");
+    CHECK(death.completion == Completion::LifetimeScalar);
+    CHECK(death.reason.empty());
+    CHECK((death.draws & (DrawRate | DrawRateScale)) == 0);
+    const auto smoke = classify_template(linker.find("FX_NPC_DoomGrunt.P_NPC_Grunt_SmokeMain_Inter"));
+    CHECK(smoke.draws & DrawRate);
+}
 
+// TV-0022-spawn-sources and the retail spawn-rate census. Check the same
+// distributions both in the instantiated objects and after APT1 encoding.
+TEST(particle_retail_spawn_sources_and_breakable_exports) {
+    const char* data = std::getenv("AMR_PARTICLE_DATA_DIR");
+    CHECK(data);
+    if (!data) return;
+    Linker linker;
+    for (const char* name : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
+                             "Startup", "AliceGame", "Chapter1_W1_VoT_04_S",
+                             "Chapter1_W1_VoT_05_NPC", "Chapter1_W1_VoT_05_S"}) {
+        auto package = load(data, name);
+        if (!package) return;
+        linker.add_package(std::move(package));
+    }
+    CHECK(linker.link());
+    CHECK(instantiate_all(linker, nullptr));
+    std::map<Object*, ParticleMaterial> materials;
+    std::map<const Package*, Image> images;
+    auto programs = [&](const Object* system) {
+        std::array<particles::Program, 2> result;
+        CHECK(system);
+        if (!system) return result;
+        const auto* package = system->package;
+        auto [image, inserted] = images.try_emplace(package);
+        if (inserted) {
+            auto cooked = cook_package(linker, *package, materials);
+            std::string error;
+            CHECK(image->second.decode(std::move(cooked.bytes), source_key(*package), &error));
+        }
+        result[0] = particles::decode(system);
+        for (uint32_t t = 1; t <= image->second.count(Templates); ++t) {
+            if (image->second.record(Templates, t).i32() != system->export_index + 1) continue;
+            result[1] = particles::decode(image->second, t);
+            break;
+        }
+        CHECK(result[1].path == system->path());
+        return result;
+    };
+    auto scale_one = std::vector<float>{1, 1, 1, 1};
+    auto zero = std::vector<float>{0, 0, 0, 0};
+    struct Row {
+        const char* path;
+        size_t emitter, lod;
+        int spawn;
+        std::vector<float> rate, scale;
+        uint8_t op;
+        bool anim_trail;
+        int burst;
+    };
+    const Row rows[] = {
+        {"FX_Wpn_VorpalBlade.Lv01.P_VB_BladeTrail_Lv01", 0, 0, 36707,
+         {20, 20, 20, 20}, scale_one, 1, true, 0},
+        {"FX_NPC_DoomGrunt.P_NPC_Grunt_SpawnBubbles", 0, 0, 1250,
+         {20, 20, 20, 20}, scale_one, 1, false, 0},
+        {"FX_NPC_DoomGrunt.P_NPC_Grunt_SpawnBubbles", 0, 1, 1249,
+         {10, 10, 10, 10}, scale_one, 1, false, 0},
+        {"FX_NPC_DoomGrunt.P_NPC_Grunt_Bubble_Death", 0, 0, 1219,
+         {20, 20, 20, 20}, scale_one, 1, false, 0},
+        {"BR_Tears.BR_TearsA.BR_TearsA_Break_P", 0, 0, 1091, zero, scale_one, 1, false, 2},
+        {"BR_Tears.BR_TearsA.BR_TearsA_Break_P", 2, 0, 1093, zero, zero, 1, false, 2},
+        {"FX_NPC_DoomGrunt.P_NPC_Grunt_SmokeMain_Inter", 1, 0, 1239,
+         {2, 5, 2, 5, 2, 5}, scale_one, 2, false, 0},
+        {"GFX_Alice.Death.DT_W_NPC", 0, 0, 36767,
+         {20, 20, 20, 20}, scale_one, 1, false, 0},
+    };
+    const Package* shells04 = nullptr;
+    const Package* shells05 = nullptr;
+    const Package* npcs = nullptr;
+    for (const auto& pkg : linker.packages()) {
+        if (pkg->name() == "Chapter1_W1_VoT_04_S") shells04 = pkg.get();
+        if (pkg->name() == "Chapter1_W1_VoT_05_S") shells05 = pkg.get();
+        if (pkg->name() == "Chapter1_W1_VoT_05_NPC") npcs = pkg.get();
+    }
+    CHECK(shells04 && shells05 && npcs);
+    if (!shells04 || !shells05 || !npcs) return;
+    for (const Row& row : rows) {
+        const Object* system = row.spawn == 1091 || row.spawn == 1093
+            ? linker.resolve(shells04, 1300) : linker.find(row.path);
+        const auto* emitter = property(system, "Emitters").element(int32_t(row.emitter)).object();
+        const auto* lod = property(emitter, "LODLevels").element(int32_t(row.lod)).object();
+        const auto* spawn = property(lod, "SpawnModule").object();
+        CHECK(spawn);
+        if (!spawn) continue;
+        CHECK_EQ(spawn->export_index + 1, row.spawn);
+        CHECK(!property(spawn, "Rate").field("Distribution").object());
+        for (const auto& program : programs(system)) {
+            CHECK(program.slots.size() > row.emitter);
+            if (program.slots.size() <= row.emitter) continue;
+            const auto& lods = program.slots[row.emitter].lods;
+            CHECK(lods.size() > row.lod);
+            if (lods.size() <= row.lod) continue;
+            const auto& decoded = lods[row.lod];
+            CHECK(decoded.enabled && decoded.has_spawn);
+            CHECK_EQ(decoded.anim_trail, row.anim_trail);
+            CHECK(decoded.rate.valid() && decoded.rate_scale.valid());
+            CHECK_EQ(decoded.rate.op, row.op);
+            CHECK_EQ(decoded.rate.chunk, row.op);
+            CHECK(decoded.rate.lookup == row.rate);
+            CHECK(decoded.rate_scale.lookup == row.scale);
+            CHECK_EQ(decoded.bursts.size(), row.burst ? size_t(1) : size_t(0));
+            if (!decoded.bursts.empty()) {
+                CHECK_EQ(decoded.bursts[0].time, 0.0f);
+                CHECK_EQ(decoded.bursts[0].count, row.burst);
+                CHECK_EQ(decoded.bursts[0].low, -1);
+            }
+        }
+    }
+
+    // Both placed snail-shell sets inherit their own package's export. The
+    // step offset is in world units. No final-piece emitter is authored.
+    for (const auto* package : {shells04, shells05}) {
+        const bool early = package == shells04;
+        const int first = early ? 260 : 62;
+        const int last = early ? 265 : 70;
+        const auto* system = linker.resolve(package, early ? 1300 : 588);
+        const auto* archetype = linker.resolve(package, early ? 240 : 27);
+        CHECK(system && archetype);
+        for (int id = first; id <= last; ++id) {
+            const auto* actor = linker.resolve(package, id);
+            CHECK(actor && actor->archetype == archetype);
+            const auto effect = property(actor, "BreakableSteps").element(0)
+                .field("ParticleEmitters").element(0);
+            CHECK(effect.field("Emitter").object() == system);
+            const auto offset = effect.field("Offset");
+            CHECK_EQ(offset.field("X").as<float>(PropKind::Float), 0.0f);
+            CHECK_EQ(offset.field("Y").as<float>(PropKind::Float), 0.0f);
+            CHECK_EQ(offset.field("Z").as<float>(PropKind::Float), 50.0f);
+            if (!early && id == 62) {
+                const auto location = property(actor, "Location");
+                CHECK_EQ(location.field("X").as<float>(PropKind::Float) +
+                         offset.field("X").as<float>(PropKind::Float), -153012.0f);
+                CHECK_EQ(location.field("Y").as<float>(PropKind::Float) +
+                         offset.field("Y").as<float>(PropKind::Float), -89015.0f);
+                CHECK_EQ(location.field("Z").as<float>(PropKind::Float) +
+                         offset.field("Z").as<float>(PropKind::Float), -131430.0f);
+            }
+            const auto pieces = property(actor, "FinalPieces");
+            for (int j = 0; j < pieces.array().num; ++j)
+                CHECK(!pieces.element(j).field("Emitter").object());
+        }
+        CHECK(programs(system)[1].completion == Completion::LifetimeScalar);
+    }
+
+    const auto* break_last = linker.find("AliceGame.GameBreakableActor.BreakLastApart");
+    CHECK(break_last && break_last->kind == ObjKind::Function);
+    if (break_last && break_last->kind == ObjKind::Function) {
+        const auto script = disassemble(linker, static_cast<const Struct*>(break_last));
+        const auto lighting = script.find("SetParticlesLighting");
+        CHECK(lighting != std::string::npos);
+        CHECK(script.find("SetTemplate", lighting) != std::string::npos);
+    }
+
+    std::set<int> removed;
+    for (int prefab_id : {1534, 1535}) {
+        const auto* prefab = linker.resolve(npcs, prefab_id);
+        CHECK(prefab);
+        const auto active = property(prefab, "PrefabArchetypes");
+        const auto exclusions = property(prefab, "RemovedArchetypes");
+        for (int id : {354, 355, 356, 357}) {
+            const auto* candidate = linker.resolve(npcs, id);
+            CHECK(candidate);
+            for (int j = 0; j < active.array().num; ++j)
+                CHECK(active.element(j).object() != candidate);
+            for (int j = 0; j < exclusions.array().num; ++j)
+                if (exclusions.element(j).object() == candidate) removed.insert(id);
+        }
+    }
+    CHECK(removed == std::set<int>({354, 355, 356, 357}));
 }
