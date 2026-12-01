@@ -142,6 +142,11 @@ TEST(async_package_owner_names_and_profiling_during_worker_reads) {
         }
     }
 
+    CHECK(names().make("OwnerStreamingAnchor") == anchor);
+    ++owner_calls;
+    {
+        perf::Zone zone(perf::kIo);
+    }
     perf::on = profiling;
     perf::exclusive_on = exclusive;
     CHECK(!saw_private_table);
