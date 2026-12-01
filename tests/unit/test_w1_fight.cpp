@@ -375,6 +375,58 @@ TEST(w1_nested_sequence_output_fires_through_finish_sequence) {
     CHECK(get<int32_t>(value, "bValue") != 0);
 }
 
+// USeqAct_FinishSequence only fires the parent output; the nested sequence
+// keeps updating, so an action inside it that fires later still routes its
+// output (the regular grunt spawner's ConfigSphinxAgent runs after "NPC
+// Spawned").
+TEST(w1_finish_sequence_keeps_the_nested_sequence_running) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* root = f->make("Engine.Sequence", nullptr, "KeepRoot");
+    Object* nested = f->make("Engine.Sequence", root, "KeepNested");
+    Object* entry = f->make("Engine.SeqEvent_SequenceActivated", nested, "KeepEntry");
+    Object* finish = f->make("Engine.SeqAct_FinishSequence", nested, "KeepFinish");
+    Object* later = f->make("Engine.SeqAct_SetBool", nested, "KeepLater");
+    Object* next = f->make("Engine.SeqAct_SetBool", nested, "KeepNext");
+    Object* value = f->make("Engine.SeqVar_Bool", nested, "KeepValue");
+    Object* outside = f->make("Engine.SeqAct_SetBool", root, "KeepOutside");
+    Object* outside_value = f->make("Engine.SeqVar_Bool", root, "KeepOutsideValue");
+    CHECK(root && nested && entry && finish && later && next && value && outside && outside_value);
+    if (!root || !nested || !entry || !finish || !later || !next || !value || !outside || !outside_value) return;
+    add_object(root, "SequenceObjects", nested);
+    add_object(root, "SequenceObjects", outside);
+    add_object(root, "SequenceObjects", outside_value);
+    for (Object* o : {entry, finish, later, next, value}) {
+        add_object(nested, "SequenceObjects", o);
+        put(o, "ParentSequence", nested);
+    }
+    put(nested, "ParentSequence", root);
+    put_bool(entry, "bEnabled", true);
+    put_bool(next, "DefaultValue", true);
+    put_bool(outside, "DefaultValue", true);
+    input(nested, 0, "Start", entry);
+    output(nested, 0, "Done", outside, 0, finish);
+    input(outside, 0, "In");
+    variable(outside, 0, "Target", outside_value, true);
+    input(finish, 0, "In");
+    input(later, 0, "In");
+    output(later, 0, "Out", next, 0);
+    input(next, 0, "In");
+    variable(next, 0, "Target", value, true);
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(root, nullptr));
+    CHECK(k.activate_input(nested, 0));
+    k.tick(1.f / 30.f);
+    CHECK(k.activate_input(finish, 0));
+    k.tick(1.f / 30.f);
+    CHECK(get<int32_t>(outside_value, "bValue") != 0);
+    CHECK(k.activate_input(later, 0));
+    k.tick(1.f / 30.f);
+    k.tick(1.f / 30.f);
+    CHECK(get<int32_t>(value, "bValue") != 0);
+}
+
 // SeqAct_ActorFactory with AliceActorFactoryArchetypeAI: spawn from the
 // archetype at the spawn point on the first update, the CDO's controller
 // possesses the pawn, "Spawned" receives it, output 0 fires and the action

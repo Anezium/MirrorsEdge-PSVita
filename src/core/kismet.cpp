@@ -1605,8 +1605,9 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 }
             }
         }
+        // The reference does not deactivate the sequence: ops inside it keep
+        // running, so an action that finishes after the output still fires.
         if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
-        if (seq) kset_bool(seq, KbActive, false);
 #ifdef AMR_HOST_NAVIGATION
     } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
                cls == "GFxUI.GFxAction_OpenMovie" &&
