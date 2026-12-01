@@ -90,11 +90,18 @@ struct Caller {
         return *this;
     }
     Caller& boolean(bool v) { u8(v ? EX_True : EX_False); return *this; }
+    Caller& local(const Property& prop) {
+        u8(EX_LocalVariable);
+        i32(int32_t(prop.id));
+        for (size_t i = sizeof(uint32_t); i < Linker::kScriptPtrSize; ++i) u8(0);
+        return *this;
+    }
     Caller& no_object() { u8(EX_NoObject); return *this; }
     Caller& end() { u8(EX_EndFunctionParms); return *this; }
 };
 
-bool call(Vm& vm, const char* path, Object* self, const Caller& c, uint8_t* result) {
+bool call(Vm& vm, const char* path, Object* self, const Caller& c, uint8_t* result,
+          uint8_t* locals = nullptr) {
     Object* o = vm.linker().find(path);
     if (!o || o->kind != ObjKind::Function) return false;
     NativeFn nf = vm.native_of(static_cast<Function*>(o));
@@ -102,6 +109,7 @@ bool call(Vm& vm, const char* path, Object* self, const Caller& c, uint8_t* resu
     Frame f;
     f.node = static_cast<Function*>(o);
     f.object = self;
+    f.locals = locals;
     f.code = c.code.data();
     f.code_size = int32_t(c.code.size());
     nf(vm, f, self, result);
@@ -189,6 +197,38 @@ TEST(gfx_variable_store_round_trips) {
         auto* b = reinterpret_cast<ScriptArray*>(ret);
         CHECK(str_get(*b) == "");
     }
+}
+
+TEST(gfx_invoke_accepts_a_populated_script_array) {
+    if (skip_if_no_data()) return;
+    Ui& u = shared();
+    if (!u.ok) return;
+    gfx_reset();
+    const char* path = "GFxUI.GFxMovie.Invoke";
+    auto* fn = static_cast<Function*>(u.lk.find(path));
+    CHECK(fn);
+    if (!fn) return;
+    Property* args = nullptr;
+    for (Property* p : fn->own_props) {
+        if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Array) args = p;
+    }
+    CHECK(args);
+    if (!args) return;
+    const int stride = prop_element_stride(prop_inner(args));
+    CHECK(stride > 0);
+    if (stride <= 0) return;
+    std::vector<uint8_t> locals(size_t(fn->props_size), 0);
+    auto* values = reinterpret_cast<ScriptArray*>(locals.data() + args->offset);
+    array_resize(*values, 2, stride);
+    void* original = values->data;
+    Caller caller;
+    caller.str("_root.updateWeaponIcon").local(*args).end();
+    uint8_t result[128] = {};
+    CHECK(call(*u.vm, path, u.hud, caller, result, locals.data()));
+    CHECK(gfx_stats().invokes.count("AliceGameUI.HUD.HUD|_root.updateWeaponIcon|2") == 1);
+    CHECK_EQ(values->num, 2);
+    CHECK(values->data == original);
+    prop_destroy(args, locals.data() + args->offset);
 }
 
 TEST(gfx_invoke_and_stage_size) {

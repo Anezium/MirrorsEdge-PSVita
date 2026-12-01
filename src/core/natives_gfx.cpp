@@ -344,12 +344,16 @@ void n_ActionScriptSetFunction(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 void n_Invoke(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     std::string method = vm.get_str(f);
-    uint8_t tmp[64];
+    ScriptArray temporary{};
     Property* p = nullptr;
-    uint8_t* args = vm.get_ref(f, tmp, &p);
+    uint8_t* args = vm.get_ref(f, reinterpret_cast<uint8_t*>(&temporary), &p);
     int count = 0;
-    if (p && p->pk == PropKind::Array && args)
+    if (p && p->pk == PropKind::Array && args) {
         count = reinterpret_cast<ScriptArray*>(args)->num;
+        // get_ref may evaluate an array expression into the scratch value
+        // even when it returns the original variable's address.
+        prop_destroy(p, reinterpret_cast<uint8_t*>(&temporary));
+    }
     vm.finish(f);
     const std::string movie = movie_of(self);
     g_stats.invokes[movie + "|" + method + "|" + std::to_string(count)]++;
