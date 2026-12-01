@@ -859,6 +859,9 @@ struct WorldService::Impl {
                     if (index >= 0 && index < 16) globe[index] = fields.integer("Value");
                     return true;
                 }
+                case uint8_t(Opcode::ToggleLoopSound):
+                    return npc_toggle_loop_sound(world(), pawn, fields.integer("SoundID"),
+                                                 fields.integer("bEnable") != 0, fields.real("FadeTime"));
                 case uint8_t(Opcode::ToggleLoopParticle):
                     return npc_toggle_loop_particle(world(), pawn, fields.integer("ParticleID"),
                                                     fields.integer("bEnable") != 0);

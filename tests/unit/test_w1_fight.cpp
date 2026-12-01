@@ -3621,6 +3621,185 @@ TEST(w1_sphinx_loop_particle_uses_cooked_slots_through_pawn_destruction) {
     CHECK(!world.skeletal_attachment(component).parent);
 }
 
+TEST(w1_tv0033_loop_sound_cooked_event_reuses_and_releases_components) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    auto& world = *f.world;
+    Object* pawn = f.make("AliceGame.AliceGameBolterflyPawn", nullptr, "LoopSoundPawn");
+    Object* live_mesh = f.make("Engine.SkeletalMeshComponent", pawn, "LoopSoundLiveMesh");
+    Object* drop_mesh = f.make("Engine.SkeletalMeshComponent", pawn, "LoopSoundDropMesh");
+    Object* drop = f.make("AliceGame.AliceGameDropActor", pawn, "LoopSoundDrop");
+    Object* cue = f.make("Engine.SoundCue", nullptr, "LoopSoundCue");
+    CHECK(pawn && live_mesh && drop_mesh && drop && cue);
+    if (!pawn || !live_mesh || !drop_mesh || !drop || !cue) return;
+
+    enum class Call { AttachSocket, AttachActor, Stop, FadeIn, FadeOut, Detach };
+    struct Record {
+        Call operation;
+        Object* receiver;
+        Object* component = nullptr;
+        Object* cue_at_call = nullptr;
+        float duration = 0.f;
+        float volume = 0.f;
+    };
+    static std::vector<Record> calls;
+    calls.clear();
+    CHECK(f.vm->register_native("Engine.SkeletalMeshComponent.AttachComponentToSocket",
+        [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+            Object* component = vm.get_object(frame);
+            const Name socket = vm.get_name(frame);
+            vm.finish(frame);
+            CHECK(socket == names().make("LockSocket"));
+            calls.push_back({Call::AttachSocket, receiver, component});
+        }));
+    CHECK(f.vm->register_native("Engine.Actor.AttachComponent",
+        [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+            auto* component = vm.get_object(frame);
+            vm.finish(frame);
+            calls.push_back({Call::AttachActor, receiver, component});
+        }));
+    CHECK(f.vm->register_native("Engine.Actor.DetachComponent",
+        [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+            auto* component = vm.get_object(frame);
+            vm.finish(frame);
+            calls.push_back({Call::Detach, receiver, component});
+        }));
+    CHECK(f.vm->register_native("Engine.AudioComponent.Stop",
+        [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+            vm.finish(frame);
+            calls.push_back({Call::Stop, receiver, receiver, vm.world->get_object(receiver, "SoundCue")});
+        }));
+    CHECK(f.vm->register_native("Engine.AudioComponent.FadeIn",
+        [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+            const float duration = vm.get_float(frame);
+            const float volume = vm.get_float(frame);
+            vm.finish(frame);
+            calls.push_back({Call::FadeIn, receiver, receiver,
+                             vm.world->get_object(receiver, "SoundCue"), duration, volume});
+        }));
+    CHECK(f.vm->register_native("Engine.AudioComponent.FadeOut",
+        [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+            const float duration = vm.get_float(frame);
+            const float volume = vm.get_float(frame);
+            vm.finish(frame);
+            calls.push_back({Call::FadeOut, receiver, receiver,
+                             vm.world->get_object(receiver, "SoundCue"), duration, volume});
+        }));
+
+    Struct* attachment_type = nullptr;
+    auto* attachment = link(pawn, "NPCAttachmentComponentsArray", 0, &attachment_type);
+    const auto* mesh_field = member(attachment_type, "CurrentAttachmentMeshComponent");
+    const auto* drop_field = member(attachment_type, "CurrentDropActor");
+    Struct* slot_type = nullptr;
+    CHECK(link(pawn, "LoopSounds", 2, &slot_type));
+    const auto* sound_field = member(slot_type, "LoopSound");
+    const auto* socket_field = member(slot_type, "SocketName");
+    const auto* index_field = member(slot_type, "AttachComponentIndex");
+    const auto* cache_field = member(slot_type, "LoopSoundComponent");
+    const auto* enable_field = member(slot_type, "bEnable");
+    CHECK(attachment && mesh_field && drop_field && sound_field && socket_field && index_field &&
+          cache_field && enable_field);
+    if (!attachment || !mesh_field || !drop_field || !sound_field || !socket_field || !index_field ||
+        !cache_field || !enable_field) return;
+    const auto set_meshes = [&](Object* attached, Object* dropped) {
+        std::memcpy(attachment + mesh_field->offset, &attached, sizeof attached);
+        std::memcpy(attachment + drop_field->offset, &dropped, sizeof dropped);
+    };
+    put(drop, "SkelComp", drop_mesh);
+    const auto row = [&](int index) { return link(pawn, "LoopSounds", index, &slot_type); };
+    const auto set_row = [&](int index, Name socket) {
+        uint8_t* slot = row(index);
+        const int32_t attachment_index = 0;
+        std::memcpy(slot + sound_field->offset, &cue, sizeof cue);
+        std::memcpy(slot + socket_field->offset, &socket, sizeof socket);
+        std::memcpy(slot + index_field->offset, &attachment_index, sizeof attachment_index);
+        bool_set(enable_field, slot + enable_field->offset, false);
+    };
+    const auto cached = [&](int index) {
+        Object* component = nullptr;
+        std::memcpy(&component, row(index) + cache_field->offset, sizeof component);
+        return component;
+    };
+
+    set_row(0, names().make("LockSocket"));
+    set_row(1, names().make("LockSocket"));
+    set_row(2, Name{});
+    set_meshes(live_mesh, drop);
+    CHECK(npc_toggle_loop_sound(world, nullptr, 0, true, 0.1f));
+    CHECK(npc_toggle_loop_sound(world, world.world_info(), 0, true, 0.1f));
+    CHECK(npc_toggle_loop_sound(world, pawn, -1, true, 0.1f));
+    CHECK(npc_toggle_loop_sound(world, pawn, 3, true, 0.1f));
+    CHECK(npc_toggle_loop_sound(world, pawn, 0, false, 0.1f));
+    CHECK(calls.empty());
+
+    CHECK(npc_toggle_loop_sound(world, pawn, 0, true, 0.1f));
+    Object* first = cached(0);
+    CHECK(first && first->outer == pawn);
+    CHECK_EQ(calls.size(), 3u);
+    if (!first || calls.size() != 3) return;
+    CHECK(calls[0].operation == Call::AttachSocket && calls[0].receiver == live_mesh);
+    CHECK(calls[1].operation == Call::Stop && calls[1].receiver == first && !calls[1].cue_at_call);
+    CHECK(calls[2].operation == Call::FadeIn && calls[2].receiver == first && calls[2].cue_at_call == cue);
+    CHECK_EQ(calls[2].duration, 0.1f);
+    CHECK_EQ(calls[2].volume, 1.f);
+    CHECK(!bool_get(enable_field, row(0) + enable_field->offset));
+
+    calls.clear();
+    set_meshes(nullptr, drop);
+    CHECK(npc_toggle_loop_sound(world, pawn, 0, true, 0.2f));
+    CHECK(cached(0) == first);
+    // The local cook branches directly to FadeIn when the cache is full.
+    // AudioComponent.FadeIn restarts this component when there is no fade-out.
+    CHECK_EQ(calls.size(), 1u);
+    if (calls.size() != 1) return;
+    CHECK(calls[0].operation == Call::FadeIn && calls[0].receiver == first);
+    CHECK_EQ(calls[0].duration, 0.2f);
+
+    calls.clear();
+    CHECK(npc_toggle_loop_sound(world, pawn, 1, true, 0.1f));
+    Object* second = cached(1);
+    CHECK(second);
+    CHECK_EQ(calls.size(), 3u);
+    if (!second || calls.size() != 3) return;
+    CHECK(calls[0].operation == Call::AttachSocket && calls[0].receiver == drop_mesh);
+
+    calls.clear();
+    set_meshes(nullptr, nullptr);
+    CHECK(npc_toggle_loop_sound(world, pawn, 0, true, 0.1f));
+    CHECK(npc_toggle_loop_sound(world, pawn, 2, true, 0.1f));
+    CHECK(cached(0) == first && !cached(2));
+    CHECK(calls.empty());
+    CHECK(npc_toggle_loop_sound(world, pawn, 1, false, 0.3f));
+    CHECK_EQ(calls.size(), 1u);
+    if (calls.size() != 1) return;
+    CHECK(calls[0].operation == Call::FadeOut && calls[0].receiver == second);
+    CHECK_EQ(calls[0].duration, 0.3f);
+    CHECK_EQ(calls[0].volume, 0.f);
+    CHECK(cached(1) == second);
+
+    calls.clear();
+    set_meshes(live_mesh, nullptr);
+    CHECK(npc_toggle_loop_sound(world, pawn, 2, true, 0.1f));
+    Object* third = cached(2);
+    CHECK(third);
+    CHECK_EQ(calls.size(), 3u);
+    if (!third || calls.size() != 3) return;
+    CHECK(calls[0].operation == Call::AttachActor && calls[0].receiver == pawn);
+    Object* empty = nullptr;
+    std::memcpy(row(1) + cache_field->offset, &empty, sizeof empty);
+    calls.clear();
+    CHECK(world.event(pawn, "Destroyed"));
+    CHECK(!cached(0) && !cached(1) && !cached(2));
+    CHECK_EQ(calls.size(), 4u);
+    if (calls.size() != 4) return;
+    CHECK(calls[0].operation == Call::Stop && calls[0].receiver == first);
+    CHECK(calls[1].operation == Call::Detach && calls[1].component == first);
+    CHECK(calls[2].operation == Call::Stop && calls[2].receiver == third);
+    CHECK(calls[3].operation == Call::Detach && calls[3].component == third);
+}
+
 TEST(w1_tv0031_exit_receiver_disables_streaming_volume_and_unloads_npcs) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");

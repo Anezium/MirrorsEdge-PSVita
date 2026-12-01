@@ -528,17 +528,16 @@ World::SkeletalAttachment World::skeletal_attachment(Object* component) const {
 void World::set_skeletal_attachment(Object* component, Object* parent, Name socket) {
     if (!component || !component->props) return;
     Property* p = prop_of(component, "AttachedToSkelComponent");
-    if (!p || p->pk != PropKind::Component) return;
-    std::memcpy(component->props + p->offset, &parent, sizeof parent);
+    if (p && p->pk == PropKind::Component)
+        std::memcpy(component->props + p->offset, &parent, sizeof parent);
     if (parent) skeletal_attachments_[component] = {parent, socket};
     else skeletal_attachments_.erase(component);
 }
 
 void World::detach_skeletal_attachment(Object* parent, Object* component) {
-    Object* current = nullptr;
-    if (Property* p = prop_of(component, "AttachedToSkelComponent"); p && component->props)
-        std::memcpy(&current, component->props + p->offset, sizeof current);
-    if (current == parent) set_skeletal_attachment(component, nullptr);
+    if (!component || !component->props) return;
+    if (skeletal_attachment(component).parent == parent)
+        set_skeletal_attachment(component, nullptr);
 }
 
 World::MeleeActivation World::melee_activation(Object* weapon) const {

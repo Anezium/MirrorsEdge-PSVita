@@ -300,6 +300,19 @@ bool npc_toggle_loop_particle(World& world, Object* pawn, int32_t particle_id, b
     });
 }
 
+bool npc_toggle_loop_sound(World& world, Object* pawn, int32_t sound_id, bool enable, float fade_time) {
+    auto* pawn_class = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
+    if (!pawn || !pawn->is_a(pawn_class) || !world.is_live(pawn)) return true;
+    return world.event_parms(pawn, "ToggleLoopSound", [&](Function* fn, uint8_t* parms) {
+        if (const Property* id = fn->find_prop(names().make("SoundID")); id && id->pk == PropKind::Int)
+            std::memcpy(parms + id->offset, &sound_id, sizeof sound_id);
+        if (const Property* active = fn->find_prop(names().make("bEnable")); active && active->pk == PropKind::Bool)
+            bool_set(active, parms + active->offset, enable);
+        if (const Property* fade = fn->find_prop(names().make("FadeTime")); fade && fade->pk == PropKind::Float)
+            std::memcpy(parms + fade->offset, &fade_time, sizeof fade_time);
+    });
+}
+
 bool npc_toggle_skeletal_control(World& world, Object* pawn, const char* control, bool active) {
     if (!pawn || !world.is_live(pawn)) return false;
     const Name name = names().make_split(control);

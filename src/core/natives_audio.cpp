@@ -114,7 +114,7 @@ void n_ComponentFadeIn(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float level = vm.get_float(f);
     if (!vm.last_parm_given()) level = 1.0f;
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance(vm)) a->component_fade(self, duration, level);
+    if (AudioRuntime* a = audio_instance(vm)) a->component_fade_in(self, duration, level);
 }
 
 void n_ComponentFadeOut(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -122,7 +122,7 @@ void n_ComponentFadeOut(Vm& vm, Frame& f, Object* self, uint8_t*) {
     float level = vm.get_float(f);
     if (!vm.last_parm_given()) level = 0.0f;
     vm.finish(f);
-    if (AudioRuntime* a = audio_instance(vm)) a->component_fade(self, duration, level);
+    if (AudioRuntime* a = audio_instance(vm)) a->component_fade_out(self, duration, level);
 }
 
 void n_ComponentAdjustVolume(Vm& vm, Frame& f, Object* self, uint8_t*) {

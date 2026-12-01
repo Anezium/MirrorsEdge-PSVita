@@ -21,6 +21,7 @@
 #include <variant>
 #include <vector>
 
+#include "animtree.h"
 #include "instance.h"
 #include "kismet.h"
 #include "linker.h"
@@ -2416,7 +2417,7 @@ void AudioRuntime::component_play(Object* component) {
     ++stats_.native_calls;
     if (!ready_ || !component) return;
     ComponentState& c = components_[component];
-    Object* cue = c.cue ? c.cue : obj_object(component, "SoundCue");
+    Object* cue = obj_object(component, "SoundCue");
     if (!cue) return;
     if (c.instance) {
         mixer_.stop(c.instance);
@@ -2425,9 +2426,22 @@ void AudioRuntime::component_play(Object* component) {
     }
     Vec3 loc = c.location;
     const Vec3* src = c.use_location ? &loc : nullptr;
+#ifdef AMR_HOST_NAVIGATION
+    const auto attachment = world_.skeletal_attachment(component);
+    if (attachment.parent && !attachment.socket.none()) {
+        auto* tree = animtree_runtime(world_, attachment.parent);
+        if (tree && tree->socket_transform(attachment.socket, 0, &loc, nullptr)) src = &loc;
+    }
+#endif
+    Object* owner = c.owner ? c.owner : obj_object(component, "Owner");
+    if (!src && owner && obj_bool(component, "bUseOwnerLocation", true)) {
+        loc = world_.get_vec(owner, "Location");
+        src = &loc;
+    }
     const float volume = obj_float(component, "VolumeMultiplier", c.volume);
     const float pitch = obj_float(component, "PitchMultiplier", c.pitch);
-    const uint32_t id = start_cue(cue, c.owner, component, nullptr, src, volume, pitch, src != nullptr,
+    const uint32_t id = start_cue(cue, owner, component, nullptr, src, volume, pitch,
+                                  src && obj_bool(component, "bAllowSpatialization", true),
                                   false, "AudioComponent.Play");
     if (id) {
         c.instance = id;
@@ -2453,15 +2467,23 @@ bool AudioRuntime::component_is_playing(Object* component) {
     return mixer_.playing(it->second.instance);
 }
 
-void AudioRuntime::component_fade(Object* component, float duration, float target) {
+void AudioRuntime::component_fade_in(Object* component, float duration, float target) {
+    // When the cooked caller has stopped the component, FadeIn starts it again.
+    component_play(component);
+    auto it = components_.find(component);
+    if (duration >= 0.f && it != components_.end() && it->second.instance)
+        mixer_.fade_in(it->second.instance, duration, target);
+}
+
+void AudioRuntime::component_fade_out(Object* component, float duration, float target) {
+    if (duration < 0.f) {
+        component_stop(component);
+        return;
+    }
     ++stats_.native_calls;
     auto it = components_.find(component);
-    if (it == components_.end() || it->second.instance == 0) return;
-    mixer_.fade(it->second.instance, duration, target);
-    if (target <= 0.0f && duration <= 0.0f) {
-        mixer_.stop(it->second.instance);
-        it->second.instance = 0;
-    }
+    if (it != components_.end() && it->second.instance)
+        mixer_.fade(it->second.instance, duration, target);
 }
 
 void AudioRuntime::component_adjust(Object* component, float duration, float target) {

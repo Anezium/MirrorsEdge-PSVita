@@ -71,6 +71,7 @@ bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set);
 
 // Cooked pawn receiver for Sphinx opcode 45. The script owns the loop slots.
 bool npc_toggle_loop_particle(World& world, Object* pawn, int32_t particle_id, bool enable);
+bool npc_toggle_loop_sound(World& world, Object* pawn, int32_t sound_id, bool enable, float fade_time);
 
 // Pawn ToggleSkeletalControl(ControlName, bSetActived) (export 18734), the
 // reflected receiver of Sphinx action 28.

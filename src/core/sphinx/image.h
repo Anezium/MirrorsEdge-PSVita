@@ -30,6 +30,7 @@ enum class Opcode : uint8_t {
     RandomJump = 23,
     AttachAlice = 25,
     RunAnotherPackage = 26,
+    ToggleLoopSound = 44,
     ToggleLoopParticle = 45,
     ToggleDesiredBlockingCheck = 46
 };
