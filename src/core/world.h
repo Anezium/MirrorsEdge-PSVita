@@ -4,6 +4,7 @@
 // collision, physics, components, networking roles).
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -62,7 +63,10 @@ public:
     // One frame: WorldInfo time, then for every live actor in list order
     // TickAuthoritative: Tick event, state code, timers, LifeSpan. Actors
     // with bTickIsDisabled are skipped whole, as UE3's tickable list does.
-    void tick(float dt);
+    // Returns whether the gameplay phase ran. UI input and its clock run even
+    // on a paused frame. The callback receives gameplay eligibility and may
+    // change the delta or cancel the frame before the simulation starts.
+    bool tick(float dt, const std::function<bool(bool, float&)>& prepare = {});
 
     // UWorld::SpawnActor (no collision checks yet). Returns nullptr and sets
     // *why on refusal.

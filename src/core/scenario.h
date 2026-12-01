@@ -100,16 +100,19 @@ struct ScenarioFrame {
     // The linker the scenario built (host tools that census the cooked object
     // graph read it; the runtime never does). Null only in synthetic tests.
     Linker* linker = nullptr;
+    bool gameplay_tick = false;  // determined after the UI-input hook
 };
 
-// Per-frame callbacks around World::tick. `begin` runs after the scripted input
-// schedule is written and may replace *dt (the value starts at
-// ScenarioOptions::dt); it returns false to stop the run before the tick.
+// Per-frame callbacks around World::tick. `ui_input` sets held UI buttons
+// before the pause decision. `begin` runs after scheduled and route input
+// and may replace *dt (which starts at ScenarioOptions::dt). Either can
+// return false to stop before the gameplay phase.
 // `end` runs after the tick and its measured wall time; it returns false to
 // stop after that frame. Both are optional.
 struct ScenarioFrameHooks {
     std::function<bool(const ScenarioFrame&, float* dt)> begin;
     std::function<bool(const ScenarioFrame&, double tick_ms)> end;
+    std::function<bool(const ScenarioFrame&)> ui_input;
 };
 
 struct HeapSample {

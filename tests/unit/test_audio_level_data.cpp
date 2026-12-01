@@ -8,6 +8,8 @@
 #include "core/audio_runtime.h"
 #include "core/package.h"
 #include "core/linker.h"
+#include "core/game.h"
+#include "core/world.h"
 #include "core/scenario.h"
 #include "test.h"
 using namespace amr;
@@ -22,7 +24,8 @@ public:
     std::unique_ptr<Package> load_package(const std::string& path, bool stream, std::string* why) override {
         return Package::load_file(path, stream ? Package::Mode::kStream : Package::default_mode(), why);
     }
-    void log(const std::string&) override {}
+    void log(const std::string& line) override { lines.push_back(line); }
+    std::vector<std::string> lines;
     void error(const std::string& s) override { std::printf("%s\n",s.c_str()); }
 };
 double field(const std::string& line, const std::string& key) {
@@ -31,6 +34,162 @@ double field(const std::string& line, const std::string& key) {
     return at == std::string::npos ? 0 : std::stod(line.substr(at + key.size() + 2));
 }
 }
+namespace {
+
+constexpr UiMovie pause_hud = 9001;
+constexpr int pause_start = 61, pause_end = 370;
+
+void open_pause_prompt(World& world) {
+    auto& ui = world.ui().runtime();
+    CHECK(ui.open(pause_hud, UiAsset::Hud, false, false));
+    CHECK(ui.invoke(pause_hud, "weaponUpgrade"));
+}
+
+void pause_input(const ScenarioFrame& frame, int enter = pause_start) {
+    uint32_t buttons = 0;
+    if (frame.frame == enter) buttons = ui_button(UiButton::Accept);
+    if (frame.frame == pause_end - 9) buttons = ui_button(UiButton::Back);
+    frame.world->ui().set_buttons(buttons);
+}
+
+ScenarioOptions pause_options() {
+    ScenarioOptions opt;
+    const char* dir = std::getenv("AMR_PACKAGE_DIR");
+    opt.package_dir = dir ? dir : "../amr-data/packages";
+    opt.start = "checkpoint";
+    return opt;
+}
+
+void isolated(void (*test)()) {
+    const pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        const int before = amrtest::g_failures;
+        test();
+        _exit(amrtest::g_failures == before ? 0 : 1);
+    }
+    if (child > 0) {
+        int result = 0;
+        CHECK_EQ(waitpid(child, &result, 0), child);
+        CHECK(WIFEXITED(result) && WEXITSTATUS(result) == 0);
+    }
+}
+
+} // namespace
+
+TEST(menu_pause_freezes_world_time_on_entry_and_until_resume) {
+    isolated([] {
+        Host host;
+        auto opt = pause_options();
+        opt.ticks = pause_end + 2;
+        double before = 0;
+        opt.frames.ui_input = [](const ScenarioFrame& frame) {
+            pause_input(frame);
+            return true;
+        };
+        opt.frames.end = [&](const ScenarioFrame& frame, double) {
+            World& world = *frame.world;
+            if (frame.frame == pause_start - 1) {
+                before = world.time();
+                open_pause_prompt(world);
+            }
+            if (frame.frame == pause_start || frame.frame == pause_end) {
+                CHECK_NEAR(world.time(), before, 1e-7);
+                CHECK_NEAR(world.get_float(world.world_info(), "TimeSeconds"), before, 1e-6);
+            }
+            if (frame.frame == pause_end + 1)
+                CHECK_NEAR(world.time(), before + opt.dt, 1e-7);
+            return true;
+        };
+        CHECK_EQ(run_scenario(host, opt, nullptr), 0);
+    });
+}
+
+TEST(menu_pause_freezes_scripted_route_waypoint) {
+    isolated([] {
+        Host host;
+        auto opt = pause_options();
+        opt.ticks = pause_end + 2;
+        opt.route = "chapter1_progress";
+        const std::string arrival = "route chapter1_progress stop 1/";
+        auto arrived = [&] {
+            for (const auto& line : host.lines)
+                if (line.rfind(arrival, 0) == 0) return true;
+            return false;
+        };
+        opt.frames.ui_input = [](const ScenarioFrame& frame) {
+            pause_input(frame, 1);
+            return true;
+        };
+        opt.frames.end = [&](const ScenarioFrame& frame, double) {
+            if (frame.frame == 0) {
+                CHECK(!arrived());
+                World& world = *frame.world;
+                Vec3 pos = world.get_vec(frame.game->pawn, "Location");
+                pos.x = 35800.f;
+                pos.y = 1740.f;
+                world.set_vec(frame.game->pawn, "Location", pos);
+                open_pause_prompt(world);
+            }
+            if (frame.frame == pause_end) CHECK(!arrived());
+            if (frame.frame == pause_end + 1) CHECK(arrived());
+            return true;
+        };
+        CHECK_EQ(run_scenario(host, opt, nullptr), 0);
+    });
+}
+
+TEST(menu_pause_defers_cooked_gameplay_sound_finished) {
+    isolated([] {
+        Host host;
+        auto opt = pause_options();
+        opt.ticks = pause_end + 300;
+        // Adopt the sound level at startup so the runtime owns this
+        // SeqAct_PlaySound's Finished output rather than the latent shim.
+        opt.levels = {"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins", "Chapter1_L1_Sound_01"};
+        AudioRuntimeOptions audio;
+        audio.asset_dir = opt.package_dir + "/../vita-audio";
+        audio.trace = true;
+        audio_set_options(audio);
+        std::string cue_name;
+        auto finished = [&] {
+            if (cue_name.empty()) return false;
+            for (const auto& line : audio_instance()->trace_lines())
+                if (line.find("callback cue=" + cue_name + " output=Finished") != line.npos)
+                    return true;
+            return false;
+        };
+        opt.frames.ui_input = [](const ScenarioFrame& frame) {
+            pause_input(frame);
+            return true;
+        };
+        opt.frames.end = [&](const ScenarioFrame& frame, double) {
+            if (frame.frame == pause_start - 1) {
+                World& world = *frame.world;
+                auto* sound = audio_instance();
+                CHECK(sound && sound->ready());
+                auto* op = frame.linker->find(
+                    "Chapter1_L1_Sound_01.TheWorld.PersistentLevel.Main_Sequence.SeqAct_PlaySound_3");
+                CHECK(op);
+                if (sound && op) {
+                    if (auto* cue = world.get_object(op, "PlaySound")) {
+                        cue_name = cue->path();
+                        if (cue->package && cue_name.rfind(cue->package->name() + ".", 0) != 0)
+                            cue_name = cue->package->name() + "." + cue_name;
+                    }
+                    sound->kismet_play_sound(op);
+                }
+                CHECK(!cue_name.empty());
+                open_pause_prompt(world);
+            }
+            if (frame.frame == pause_end) CHECK(!finished());
+            return true;
+        };
+        CHECK_EQ(run_scenario(host, opt, nullptr), 0);
+        CHECK(finished());
+    });
+}
+
 TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
     Host host;
     ScenarioOptions opt;

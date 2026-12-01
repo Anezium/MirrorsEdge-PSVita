@@ -46,7 +46,11 @@ state updated from the existing HUD script calls.
 
 Start opens the journal through the cooked `ShowJournalMenu` gates. The
 shared replay input is `ui_start`. The journal captures input, opens the
-menu, hides the HUD and pauses the world tick. The UI clock still advances.
+menu, hides the HUD and pauses the world tick. The UI clock and input run
+before the gameplay phase. Pause entry and the close callback tick skip
+world time, streaming, route input, and gameplay audio. The mixer advances
+UI cues on those ticks, and audio script callbacks wait until gameplay
+resumes.
 Circle dispatches `continueGame` three ticks after the close edge. The
 cooked `ContinueToGame` receiver resumes gameplay, releases the menu and
 restores the HUD, subtitle render flag and Bink playback request. Subtitle

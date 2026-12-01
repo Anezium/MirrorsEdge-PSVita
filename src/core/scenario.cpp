@@ -1156,35 +1156,29 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     const bool exclusive_requested = perf_was_on_at_entry || exclusive_at_entry;
     perf::reset_exclusive();
-    for (int i = 0; i < opt.ticks; ++i) {
-        // The input device state at the start of the frame: every axis zeroed,
-        // then the schedule's current values written on PlayerInput.
-        local_player.begin_frame();
-        uint32_t ui_buttons = 0;
-        for (const InputRange& r : opt.inputs) {
-            if (i < r.first || i > r.last) continue;
-            if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
-                const auto button = r.axis == "ui_accept" ? UiButton::Accept :
-                    r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
-                if (r.value > 0) ui_buttons |= ui_button(button);
-            } else {
-                local_player.set_axis(r.axis.c_str(), r.value);
-            }
-        }
-        world.ui().set_buttons(ui_buttons);
-        if (!opt.route.empty() && route.active() && game.pawn && game.player_controller)
+    ScenarioFrame frame{&world, &local_player, &game, 0, &lk};
+    double ti = 0;
+    float frame_dt = opt.dt;
+    bool stop_frame = false, request_failed = false;
+    const std::function<bool(bool, float&)> prepare_tick = [&](bool gameplay, float& dt) {
+        const int i = frame.frame;
+        frame.gameplay_tick = gameplay;
+        if (gameplay && !opt.route.empty() && route.active() && game.pawn && game.player_controller)
             route.tick(world, vm, game.pawn, game.player_controller, local_player, i, host, opt.route);
-        // The interactive frame hook replaces the fixed delta (the Vita game
-        // loop passes the measured frame time) and can stop before the tick.
-        float dt = opt.dt;
-        const ScenarioFrame frame{&world, &local_player, &game, i, &lk};
-        if (opt.frames.begin && !opt.frames.begin(frame, &dt)) break;
+        if (opt.frames.begin && !opt.frames.begin(frame, &dt)) {
+            stop_frame = true;
+            return false;
+        }
         if (!(dt > 0.f)) dt = opt.dt;
-        const double ti = host.now_ms();
+        frame_dt = dt;
+        ti = host.now_ms();
         perf::exclusive_on = exclusive_requested;
-        if (i==request_frame) {
+        if (!gameplay) return true;
+        if (request_frame >= 0 && i >= request_frame) {
             if (!streaming || !streaming->request(request_level,true))
-                return stop(host,st,1,"scripted stream request failed: "+request_level);
+                request_failed = true;
+            if (request_failed) return false;
+            request_frame = -1;
             host.log(format("scripted stream request frame %d level %s",i,request_level.c_str()));
         }
         if (!opt.stream_probe.empty() && streaming) {
@@ -1205,14 +1199,37 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 if (i==70) { streaming->request(level,true); host.log("overlap demand f70"); }
             }
         }
-        world.tick(dt);
+        return true;
+    };
+    for (int i = 0; i < opt.ticks; ++i) {
+        // The input device state at the start of the frame: every axis zeroed,
+        // then the schedule's current values written on PlayerInput.
+        local_player.begin_frame();
+        uint32_t ui_buttons = 0;
+        for (const InputRange& r : opt.inputs) {
+            if (i < r.first || i > r.last) continue;
+            if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
+                const auto button = r.axis == "ui_accept" ? UiButton::Accept :
+                    r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
+                if (r.value > 0) ui_buttons |= ui_button(button);
+            } else {
+                local_player.set_axis(r.axis.c_str(), r.value);
+            }
+        }
+        world.ui().set_buttons(ui_buttons);
+        frame.frame = i;
+        frame.gameplay_tick = false;
+        if (opt.frames.ui_input && !opt.frames.ui_input(frame)) break;
+        const bool gameplay_tick = world.tick(opt.dt, prepare_tick);
+        if (stop_frame) break;
+        if (request_failed) return stop(host, st, 1, "scripted stream request failed: " + request_level);
         if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
 #ifdef AMR_HOST_NAVIGATION
         if (auto* service = world.sphinx_service(); service && !service->failure().empty())
             return stop(host, st, 1, "Sphinx: " + service->failure());
 #endif
         if (opt.defaults_observer) opt.defaults_observer(lk, i);
-        { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
+        { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(frame_dt, !gameplay_tick); }
         perf::exclusive_on = false;
         const double tick_ms = host.now_ms() - ti;
         st->tick_ms.push_back(tick_ms);

@@ -797,7 +797,7 @@ void World::set_world_time(float dt) {
     set_float(world_info_, "DeltaSeconds", dt);
 }
 
-void World::tick(float dt) {
+bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::TickProbeScope tick_probe;
     perf::TickAllocScope tick_allocations;
     perf::Zone tick_zone(perf::kTick);
@@ -805,10 +805,13 @@ void World::tick(float dt) {
 #ifndef __vita__
     script_profile::Tick script_tick(frame_);
 #endif
-    if (ui_.runtime().gameplay_paused()) {
-        ui_.tick();
+    const bool was_paused = ui_.runtime().gameplay_paused();
+    ui_.tick();
+    const bool paused = was_paused || ui_.runtime().gameplay_paused();
+    if (prepare && !prepare(!paused, dt)) return false;
+    if (paused) {
         if (local_player_) local_player_->begin_frame();
-        return;
+        return false;
     }
     // The engine updates streaming requests before the actor ticks: a level
     // requested last frame is loaded and its actors join the world here.
@@ -820,9 +823,7 @@ void World::tick(float dt) {
         streaming_tick(frame_);
     }
     set_world_time(dt);
-    ui_.tick();
     if (local_player_ && ui_.runtime().captures()) local_player_->begin_frame();
-    if (ui_.runtime().gameplay_paused()) return;
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) {
         perf::Zone z(perf::kKismet);
@@ -931,6 +932,7 @@ void World::tick(float dt) {
 #endif
         kismet_tick(*this, dt);
     }
+    return true;
 }
 
 // AActor::UpdateTimers.

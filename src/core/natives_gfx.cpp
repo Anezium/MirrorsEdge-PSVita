@@ -3,6 +3,7 @@
 // the AS2 entry points the UnrealScript side names are recorded so a native
 // widget runtime can implement them one by one.
 #include "natives_gfx.h"
+#include "audio_runtime.h"
 
 #include <cstdio>
 #include <cstring>
@@ -591,13 +592,7 @@ void n_PlayMenuSound(Vm& vm, Frame& f, Object*, uint8_t*) {
     Object* controller = player->controller();
     auto* alice = vm.world->linker().find_class("AliceGame.AlicePlayerController");
     if (!controller || !class_is_a(controller->cls, alice)) return;
-    vm.world->event_parms(controller, "PlaySound", [&](Function* fn, uint8_t* data) {
-        for (Property* p : fn->own_props) {
-            if (!(p->prop_flags & CPF_Parm) || p->pk != PropKind::Object) continue;
-            std::memcpy(data + p->offset, &cue, sizeof cue);
-            break;
-        }
-    }, {}, true);
+    if (auto* audio = audio_instance()) audio->play_ui_sound(cue);
 }
 
 struct Entry {

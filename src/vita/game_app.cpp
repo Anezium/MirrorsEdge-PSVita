@@ -600,6 +600,44 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     std::vector<double> wall_ms;
     wall_ms.reserve(4096);
     unsigned long long wall_last_begin_us = 0, wall_last_sleep_us = 0;
+    SceCtrlData pad{};
+    opt.frames.ui_input = [&](const ScenarioFrame& frame) {
+        if (options.autopilot) return true;
+        pad = {};
+        const int n = sceCtrlPeekBufferPositive(0, &pad, 1);
+        if (n <= 0) {
+            ++pad_errors;
+            std::memset(&pad, 0, sizeof pad);
+            pad.lx = pad.ly = pad.rx = pad.ry = 128;
+        }
+        if ((pad.buttons & SCE_CTRL_START) && !options.autoexit &&
+            !frame.world->ui().runtime().captures() && !frame.world->ui().has_journal()) {
+            log_line(log, "game: START pressed at frame %d, stopping", frame.frame);
+            frames_stopped = frame.frame;
+            return false;
+        }
+        uint32_t ui_held = 0;
+        const std::pair<UiButton, uint32_t> buttons[] = {
+            {UiButton::Accept, SCE_CTRL_CROSS}, {UiButton::Back, SCE_CTRL_CIRCLE},
+            {UiButton::Start, SCE_CTRL_START}, {UiButton::Select, SCE_CTRL_SELECT},
+            {UiButton::Left, SCE_CTRL_LEFT}, {UiButton::Right, SCE_CTRL_RIGHT},
+            {UiButton::Up, SCE_CTRL_UP}, {UiButton::Down, SCE_CTRL_DOWN},
+            {UiButton::LeftShoulder, SCE_CTRL_LTRIGGER}, {UiButton::RightShoulder, SCE_CTRL_RTRIGGER},
+            {UiButton::Top, SCE_CTRL_TRIANGLE}, {UiButton::LeftFace, SCE_CTRL_SQUARE}
+        };
+        for (const auto& binding : buttons)
+            if (pad.buttons & binding.second) ui_held |= ui_button(binding.first);
+        const auto stick = [&](uint8_t value, UiButton low, UiButton high) {
+            if (value < 90) ui_held |= ui_button(low);
+            if (value > 166) ui_held |= ui_button(high);
+        };
+        stick(pad.lx, UiButton::MoveLeft, UiButton::MoveRight);
+        stick(pad.ly, UiButton::MoveUp, UiButton::MoveDown);
+        stick(pad.rx, UiButton::CameraLeft, UiButton::CameraRight);
+        stick(pad.ry, UiButton::CameraUp, UiButton::CameraDown);
+        frame.world->ui().set_buttons(ui_held);
+        return true;
+    };
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
         {
             const unsigned long long t = now_us();
@@ -657,46 +695,14 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             if (real < kMinFrameDt) real = kMinFrameDt;
             if (real > kMaxFrameDt) real = kMaxFrameDt;
             *dt = real;
-            SceCtrlData pad{};
-            const int n = sceCtrlPeekBufferPositive(0, &pad, 1);
-            if (n <= 0) {
-                ++pad_errors;
-                std::memset(&pad, 0, sizeof pad);
-                pad.lx = pad.ly = pad.rx = pad.ry = 128;
-            }
-            if ((pad.buttons & SCE_CTRL_START) && !options.autoexit &&
-                !frame.world->ui().runtime().captures() && !frame.world->ui().has_journal()) {
-                log_line(log, "game: START pressed at frame %d, stopping", frame.frame);
-                frames_stopped = frame.frame;
-                return false;
-            }
-            uint32_t ui_held = 0;
-            const std::pair<UiButton, uint32_t> buttons[] = {
-                {UiButton::Accept, SCE_CTRL_CROSS}, {UiButton::Back, SCE_CTRL_CIRCLE},
-                {UiButton::Start, SCE_CTRL_START}, {UiButton::Select, SCE_CTRL_SELECT},
-                {UiButton::Left, SCE_CTRL_LEFT}, {UiButton::Right, SCE_CTRL_RIGHT},
-                {UiButton::Up, SCE_CTRL_UP}, {UiButton::Down, SCE_CTRL_DOWN},
-                {UiButton::LeftShoulder, SCE_CTRL_LTRIGGER}, {UiButton::RightShoulder, SCE_CTRL_RTRIGGER},
-                {UiButton::Top, SCE_CTRL_TRIANGLE}, {UiButton::LeftFace, SCE_CTRL_SQUARE}
-            };
-            for (const auto& binding : buttons)
-                if (pad.buttons & binding.second) ui_held |= ui_button(binding.first);
-            const auto stick = [&](uint8_t value, UiButton low, UiButton high) {
-                if (value < 90) ui_held |= ui_button(low);
-                if (value > 166) ui_held |= ui_button(high);
-            };
-            stick(pad.lx, UiButton::MoveLeft, UiButton::MoveRight);
-            stick(pad.ly, UiButton::MoveUp, UiButton::MoveDown);
-            stick(pad.rx, UiButton::CameraLeft, UiButton::CameraRight);
-            stick(pad.ry, UiButton::CameraUp, UiButton::CameraDown);
-            frame.world->ui().set_buttons(ui_held);
             if (frame.player) {
                 live_sample = PadSample{*dt, pad.lx, pad.ly, pad.rx, pad.ry,
                     (pad.buttons & SCE_CTRL_SQUARE) != 0};
-                const auto action = frame.player->apply_pad(live_sample);
                 if (pad_record) std::fprintf(pad_record.get(), "%.9g %d %d %d %d %d\n",
                     double(*dt), live_sample.lx,live_sample.ly,live_sample.rx,live_sample.ry,
                     int(live_sample.context_down));
+                const auto action = frame.gameplay_tick ? frame.player->apply_pad(live_sample)
+                                                        : ContextActionResult{};
                 if (action.changed)
                     log_line(log, "game: context %s accepted %d dispatched %d script_ok %d started %d",
                              action.pressed ? "press" : "release", action.accepted,
