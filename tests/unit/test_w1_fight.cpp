@@ -547,6 +547,35 @@ TEST(w1_kynapse_brain_state_follows_tv0001) {
 }
 
 #ifdef AMR_HOST_NAVIGATION
+TEST(w1_tv0021_damage_notifications_preserve_health_on_missing_brain_and_alice_receiver) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* npc = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "NotifyDamageNpc");
+    Object* npc_controller = f->make("AliceGame.AliceGameKynapseAIController", nullptr, "NotifyDamageAi");
+    Object* alice = f->make("AliceGame.AlicePawn", nullptr, "NotifyDamageAlice");
+    Object* player_controller = f->make("AliceGame.AlicePlayerController", nullptr, "NotifyDamagePlayer");
+    Object* vorpal = f->lk.find_class("AliceGame.DmgType_VorpalBlade_Melee");
+    Object* blunt = f->lk.find_class("AliceGame.DmgType_General_Melee_Blunt1");
+    CHECK(npc && npc_controller && alice && player_controller && vorpal && blunt);
+    if (!npc || !npc_controller || !alice || !player_controller || !vorpal || !blunt) return;
+    put(npc_controller, "Pawn", npc);
+    put(player_controller, "Pawn", alice);
+    put(npc, "Health", int32_t{25});
+    put(alice, "Health", int32_t{64});
+    put(npc, "CurrentDmgStrength", uint8_t{3});
+    CHECK(!kynapse_controller_brain(world, npc_controller));
+    CHECK(call(world, npc_controller, "KynapseTakeDamager", {{arg_object(player_controller), arg_vec({1,2,3}),
+        arg_int(12), arg_object(vorpal), arg_vec({4,5,6})}}));
+    CHECK_EQ(get<int32_t>(npc, "Health"), 25);
+    CHECK(!kynapse_controller_brain(world, npc_controller));
+
+    CHECK(call(world, player_controller, "KynapseTakeDamager", {{arg_object(npc_controller), arg_vec({4,5,6}),
+        arg_int(17), arg_object(blunt), arg_vec({1,2,3})}}));
+    CHECK_EQ(get<int32_t>(alice, "Health"), 64);
+    CHECK(!kynapse_controller_brain(world, player_controller));
+}
+
 TEST(w1_damage_notifications_use_brain_state_typed_events_and_world_blindness) {
     Fixture* f = ready();
     if (!f) return;
@@ -914,8 +943,10 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     with_record("SetCurAbilityCamera", first);
     CHECK(with_record("IsCurAbilityCamera", first));
     CHECK(!with_record("IsCurAbilityCamera", second));
-    set_id(first, 9);
-    set_id(second, 9);
+    set_id(first, 3);
+    with_record("SetCurAbilityCamera", first);
+    set_id(first, 7);
+    set_id(second, 7);
     CHECK(with_record("IsCurAbilityCamera", second));
     set_id(second, 8);
     CHECK(!with_record("IsCurAbilityCamera", second));
@@ -925,7 +956,7 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     uint32_t status = 0;
     auto read_preset = [&](int32_t expected) {
         std::vector<uint8_t> untouched(size_t(first->size()), 0);
-        const int32_t sentinel = -99;
+        const int32_t sentinel = 16;
         std::memcpy(untouched.data() + camera_id->offset, &sentinel, sizeof sentinel);
         CHECK(call(world, pawn, "GetCurCameraPreset", {{[&](Property*, uint8_t* at) {
             std::memcpy(at, untouched.data(), untouched.size());
@@ -948,7 +979,7 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
         array_resize(*list, 1, prop_element_stride(prop_inner(active)));
     }
     CHECK(call(world, pawn, "SetCurCameraPresetNull", {}));
-    read_preset(-99);
+    read_preset(16);
     CHECK_EQ(status, 0u);
     CHECK_EQ(get<ScriptArray>(pawn, "ActiveCameraPresets").max, 0);
     CHECK(with_record("IsCurAbilityCamera", first));
@@ -1305,26 +1336,101 @@ TEST(w1_alice_pawn_state_natives_use_live_bits_and_repeat_air_control_saves) {
     CHECK(world.get_bool(pawn, "bUseTranslateIK"));
     CHECK(call(world, pawn, "EnableTranslateIK", {{arg_bool(false)}}));
     CHECK(!world.get_bool(pawn, "bUseTranslateIK"));
-    world.set_float(pawn, "AirControl", .75f);
-    CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(false)}}));
-    CHECK_EQ(world.get_float(pawn, "OldAirControl"), .75f);
+    // TV-0021 air-control-repeated-disable-overwrites-backup.
+    world.set_float(pawn, "AirControl", .5f);
+    world.set_float(pawn, "OldAirControl", .25f);
+    for (const auto& [enable, backup] : {std::pair{false, .5f}, std::pair{false, 0.f}, std::pair{true, 0.f}}) {
+        CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(enable)}}));
+        CHECK_EQ(world.get_float(pawn, "AirControl"), 0.f);
+        CHECK_EQ(world.get_float(pawn, "OldAirControl"), backup);
+    }
+    world.set_float(pawn, "OldAirControl", .5f);
     CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(true)}}));
-    CHECK_EQ(world.get_float(pawn, "AirControl"), .75f);
-    CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(false)}}));
-    CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(false)}}));
-    CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(true)}}));
-    CHECK_EQ(world.get_float(pawn, "AirControl"), 0.f);
+    CHECK_EQ(world.get_float(pawn, "AirControl"), .5f);
+    CHECK_EQ(world.get_float(pawn, "OldAirControl"), .5f);
+
+    // TV-0021 enable-collision-controller-suppresses-blocking.
+    Object* cylinder = f->make("Engine.CylinderComponent", pawn, "CombatStateCylinder");
+    CHECK(cylinder);
+    if (!cylinder) return;
+    put(pawn, "CollisionComponent", cylinder);
     world.set_object(pawn, "Controller", pc);
+    world.set_bool(pc, "bCinematicMode", true);
     CHECK(call(world, pawn, "EnableCollision", {{arg_bool(true)}}));
     CHECK_EQ(world.get_byte(pawn, "CollisionType"), 2);
+    CHECK_EQ(world.get_byte(pawn, "ReplicatedCollisionType"), 2);
     CHECK(world.get_bool(pawn, "bCollideWorld"));
-    world.set_bool(pc, "bCinematicMode", true);
+    CHECK(world.get_bool(cylinder, "BlockActors"));
+    CHECK(world.get_bool(cylinder, "BlockRigidBody"));
+    world.set_bool(pc, "bCheatFlying", true);
     CHECK(call(world, pawn, "EnableCollision", {{arg_bool(true)}}));
     CHECK_EQ(world.get_byte(pawn, "CollisionType"), 4);
     CHECK(!world.get_bool(pawn, "bCollideWorld"));
     CHECK(world.get_bool(pawn, "bCollideActors"));
+    CHECK(world.get_bool(cylinder, "CollideActors"));
+    CHECK(!world.get_bool(cylinder, "BlockActors"));
+    CHECK(!world.get_bool(cylinder, "BlockRigidBody"));
     put<Object*>(pawn, "CylinderComponent", nullptr);
     CHECK(predicate(pawn, "CanUnShrinking"));
+}
+
+TEST(w1_unshrink_uses_live_play_fallback_and_base_floor_threshold) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "UnshrinkPawn");
+    Object* pc = f->make("AliceGame.AlicePlayerController", nullptr, "UnshrinkController");
+    Object* cheat = f->make("AliceGame.AliceCheatManager", pc, "UnshrinkOffsets");
+    Object* cylinder = f->make("Engine.CylinderComponent", pawn, "UnshrinkCylinder");
+    Object* base = world.spawn(f->lk.find_class("Engine.Trigger"), nullptr, {}, {900000,0,20}, {}, nullptr, nullptr);
+    Object* base_cylinder = f->make("Engine.CylinderComponent", base, "UnshrinkBaseCylinder");
+    CHECK(pawn && pc && cheat && cylinder && base && base_cylinder);
+    if (!pawn || !pc || !cheat || !cylinder || !base || !base_cylinder) return;
+
+    put(pawn, "CylinderComponent", cylinder);
+    world.set_object(pawn, "Controller", pc);
+    world.set_object(pawn, "Base", base);
+    world.set_object(pc, "CheatManager", cheat);
+    world.set_float(cheat, "fUnshrinkBaseOffsetZ", 3.f);
+    world.set_vec(pawn, "Location", {900000,0,12});
+    world.set_float(pawn, "UnshrinkRadius", 8.f);
+    world.set_float(pawn, "UnshrinkHeight", 10.f);
+    world.set_float(cylinder, "CollisionHeight", 5.f);
+    put(base, "CollisionComponent", base_cylinder);
+    world.set_float(base_cylinder, "CollisionHeight", 2.f);
+    world.set_float(base_cylinder, "CollisionRadius", 2.f);
+    world.set_bool(base, "bCollideActors", true);
+    world.set_byte(base, "CollisionType", 2);
+    pawn->archetype = base;
+
+    auto verify = [&](bool allowed, float stored_z) {
+        uint32_t result = 0;
+        CHECK(call(world, pawn, "CanUnShrinking", {}, reinterpret_cast<uint8_t*>(&result), sizeof result));
+        CHECK_EQ(result != 0, allowed);
+        CHECK_EQ(world.get_vec(pawn, "LastSafeVerifyUnShrinkPoint").z, stored_z);
+        CHECK_EQ(world.get_vec(pawn, "Location").z, 12.f);
+        CHECK_EQ(world.get_float(cylinder, "CollisionHeight"), 5.f);
+    };
+    Object* info = world.world_info();
+    const bool saved_play = world.get_bool(info, "bBegunPlay");
+    Object* cdo = pawn->cls->cdo;
+    Object* original_cylinder = get<Object*>(cdo, "CylinderComponent");
+    put<Object*>(cdo, "CylinderComponent", nullptr);
+    world.set_bool(info, "bBegunPlay", true);
+    world.set_vec(pawn, "LastSafeVerifyUnShrinkPoint", {1,2,3});
+    verify(true, 3.f);
+    put(cdo, "CylinderComponent", original_cylinder);
+
+    world.set_bool(info, "bBegunPlay", false);
+    world.set_vec(pawn, "Floor", {0,0,.79f});
+    verify(false, 0.f);
+    world.set_byte(pawn, "Physics", 15);
+    verify(true, 0.f);
+    world.set_vec(pawn, "Floor", {0,0,.8f});
+    verify(true, 20.f);
+    world.set_bool(info, "bBegunPlay", saved_play);
+    world.remove_level({base, base_cylinder});
+    CHECK(std::find(world.actors().begin(), world.actors().end(), base) == world.actors().end());
 }
 
 TEST(w1_attack_target_uses_the_selected_lane_and_compatible_primary) {
@@ -1409,6 +1515,12 @@ TEST(w1_player_camera_native_math_and_track_keep_script_visible_outputs) {
     CHECK(call(world, camera, "ProjectWithMatrix", {{bytes(perspective), arg_vec({2,-3,-2})}},
                reinterpret_cast<uint8_t*>(plane.data()), sizeof plane));
     CHECK((plane == std::array<float,4>{-60,60,1,-2}));
+    const Matrix negative_w{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,-2};
+    world.set_float(camera, "ClipX", 640.f);
+    world.set_float(camera, "ClipY", 480.f);
+    CHECK(call(world, camera, "ProjectWithMatrix", {{bytes(negative_w), arg_vec({2,4,8})}},
+               reinterpret_cast<uint8_t*>(plane.data()), sizeof plane));
+    CHECK((plane == std::array<float,4>{-320,-480,-4,-2}));
     CHECK(call(world, camera, "ProjectWithMatrix", {{bytes(perspective), arg_vec({2,-3,0})}},
                reinterpret_cast<uint8_t*>(plane.data()), sizeof plane));
     CHECK(std::isinf(plane[0]) && plane[0] > 0);
@@ -1443,19 +1555,19 @@ TEST(w1_player_camera_native_math_and_track_keep_script_visible_outputs) {
         auto write = [&](const char* field, auto value) {
             if (Property* p = member(row, field)) std::memcpy(entry + p->offset, &value, sizeof value);
         };
-        write("ElapsedTime", 2.f);
+        write("ElapsedTime", 4.f);
         write("KeyTime", 2.f);
-        write("PrevPos", Vec3{float(i),0,0});
-        write("CurrentPos", Vec3{float(i+8),0,0});
-        write("PrevRot", Rot3{0,65530,0});
-        write("CurrentRot", Rot3{0,10,0});
+        write("PrevPos", i == 0 ? Vec3{1,1,1} : Vec3{});
+        write("CurrentPos", i == 0 ? Vec3{1,1,1} : Vec3{10,20,30});
+        write("PrevRot", i == 0 ? Rot3{} : Rot3{65530,10,0});
+        write("CurrentRot", i == 0 ? Rot3{} : Rot3{6,65526,0});
     }
-    sample(1.f, true, {0,0,0}, {0,65530,0});
-    sample(3.f, true, {5,0,0}, {0,65538,0});
+    sample(1.f, true, {1,1,1}, {});
+    sample(5.f, true, {5,10,15}, {65536,0,0});
     const float zero = 0.f;
     auto* last = static_cast<uint8_t*>(array->data) + prop_element_stride(inner);
     std::memcpy(last + member(row, "KeyTime")->offset, &zero, sizeof zero);
-    sample(2.f, true, {9,0,0}, {0,65546,0});
+    sample(4.f, true, {10,20,30}, {65542,-10,0});
     float elapsed = 0.f;
     CHECK(call(world, camera, "GetCameraTrackElapsedTime", {{arg_float(2.f)}},
                reinterpret_cast<uint8_t*>(&elapsed), sizeof elapsed));

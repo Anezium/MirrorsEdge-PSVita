@@ -2850,11 +2850,22 @@ void n_EnableAliceCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     World& w = W(vm, f);
     Object* controller = w.get_object(self, "Controller");
     const bool suppressed = controller && controller->is_a(w.linker().find_class("Engine.PlayerController")) &&
-                            w.get_bool(controller, "bCinematicMode");
+                            w.get_bool(controller, "bCheatFlying");
     const bool block = enable && !suppressed;
     w.set_byte(self, "CollisionType", block ? 2 : 4);
-    w.set_bool(self, "bCollideActors", true);
-    w.set_bool(self, "bBlockActors", block);
+    w.set_byte(self, "ReplicatedCollisionType", block ? 2 : 4);
+    w.set_bool(self, "bNetDirty", true);
+    if (Object* component = obj_ref(w, self, "CollisionComponent")) {
+        // Both profiles participate in overlap queries. TouchAll does not block actors.
+        w.set_bool(self, "bCollideActors", true);
+        w.set_bool(self, "bBlockActors", block);
+        w.set_bool(self, "BlockRigidBody", block);
+        w.set_bool(component, "CollideActors", true);
+        w.set_bool(component, "BlockActors", block);
+        w.set_bool(component, "BlockRigidBody", block);
+        w.set_bool(component, "BlockZeroExtent", true);
+        w.set_bool(component, "BlockNonZeroExtent", true);
+    }
     w.set_bool(self, "bCollideWorld", block);
 }
 
@@ -2864,7 +2875,8 @@ void n_CanUnShrinking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* cylinder = obj_ref(w, self, "CylinderComponent");
     Class* pawn_class = w.linker().find_class("Engine.Pawn");
     Object* archetype = self->archetype;
-    if (!archetype || !archetype->is_a(pawn_class)) archetype = self;
+    if (!archetype || !archetype->is_a(pawn_class))
+        archetype = w.get_bool(w.world_info(), "bBegunPlay") ? self->cls->cdo : self;
     if (!cylinder || !obj_ref(w, archetype, "CylinderComponent")) {
         if (r) put_bool(r, true);
         return;
@@ -2883,12 +2895,14 @@ void n_CanUnShrinking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     auto test_hit = [&](Object* actor, Object* component) {
         bool blocked = false;
         if (actor && actor == base) {
-            if (Object* mesh_component = obj_ref(w, actor, "Mesh")) component = mesh_component;
-            Object* mesh = w.get_object(component, "SkeletalMesh");
-            if (!mesh) mesh = w.get_object(component, "StaticMesh");
+            Object* mesh_component = obj_ref(w, actor, "Mesh");
+            if (!mesh_component) mesh_component = component;
+            Object* mesh = w.get_object(mesh_component, "SkeletalMesh");
+            if (!mesh) mesh = w.get_object(mesh_component, "StaticMesh");
             const std::string mesh_name = mesh ? names().str(mesh->name) : std::string{};
             if (mesh_name.find("KeyHole") != std::string::npos) return false;
             blocked = mesh_name.find("JellyfishPlatA") != std::string::npos;
+            if (!blocked && double(w.get_vec(self, "Floor").z) > 0.8) return false;
         }
         bool collides = false;
         w.event_parms(controller, "shouldAliceCollide", [&](Function* fn, uint8_t* parms) {
