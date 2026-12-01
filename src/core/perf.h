@@ -7,6 +7,7 @@
 // are exact: they are incremented once per site visit either way.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <chrono>
 #ifdef __vita__
@@ -101,7 +102,21 @@ inline const char* name(Category c);
 // Every child scope pauses its parent, including re-entrant VM/native scopes.
 // Enabled only for ticks; startup and diagnostic logging are excluded.
 inline thread_local bool private_loader = false;
-inline bool exclusive_on = false;
+// Loader threads read these gates before looking up their thread-local role.
+// The flags do not publish profiler data.
+class ProfileFlag {
+public:
+    constexpr ProfileFlag(bool initial) : value_(initial) {}
+    operator bool() const { return value_.load(std::memory_order_relaxed); }
+    ProfileFlag& operator=(bool value) {
+        value_.store(value, std::memory_order_relaxed);
+        return *this;
+    }
+private:
+    std::atomic<bool> value_;
+};
+
+inline ProfileFlag exclusive_on{false};
 struct ExclusiveRow { uint64_t calls = 0, ns = 0; };
 inline ExclusiveRow exclusive_rows[kCategoryCount];
 inline uint64_t exclusive_reads = 0;
@@ -125,9 +140,9 @@ struct ExclusiveZone {
     ExclusiveRow* detail;
     ExclusiveRow* root_detail;
     explicit ExclusiveZone(Category cat, ExclusiveRow* d = nullptr, ExclusiveRow* root = nullptr)
-        : c(cat), active(!private_loader && exclusive_on), detail(d), root_detail(root) {
+        : c(cat), active(exclusive_on && !private_loader), detail(d), root_detail(root) {
 #else
-    explicit ExclusiveZone(Category cat) : c(cat), active(!private_loader && exclusive_on) {
+    explicit ExclusiveZone(Category cat) : c(cat), active(exclusive_on && !private_loader) {
 #endif
         if (active) { parent = exclusive_top; exclusive_top = this; start = exclusive_now(); }
     }
@@ -163,7 +178,7 @@ template<class Log> inline void report_exclusive(Log log, int ticks) {
         static_cast<unsigned long long>(exclusive_reads));
 }
 
-inline bool on = false;
+inline ProfileFlag on{false};
 inline Row rows[kCategoryCount];
 inline uint64_t alloc_calls = 0;
 inline uint64_t alloc_bytes = 0;
@@ -180,7 +195,7 @@ struct TickProbeScope {
 inline uint64_t now_calls = 0;  // clock reads, to price the instrumentation itself
 
 inline uint64_t now_us() {
-    if (!private_loader) ++now_calls;
+    if (on && !private_loader) ++now_calls;
     return uint64_t(clock()) * (1000000ull / uint64_t(CLOCKS_PER_SEC));
 }
 
@@ -196,10 +211,12 @@ inline void add_us(Category c, uint64_t us) {
 struct Zone {
     Category c;
     ExclusiveZone exclusive;
+    bool active;
     uint64_t t0;
-    explicit Zone(Category cat) : c(cat), exclusive(cat), t0(!private_loader && on ? now_us() : 0) {}
+    explicit Zone(Category cat)
+        : c(cat), exclusive(cat), active(on && !private_loader), t0(active ? now_us() : 0) {}
     ~Zone() {
-        if (!private_loader && on) add_us(c, now_us() - t0);
+        if (active) add_us(c, now_us() - t0);
     }
 };
 
@@ -268,7 +285,7 @@ struct CallScope {
     const void* key;
     PathFn path;
     bool active;
-    explicit CallScope(const void* k, PathFn p) : key(k), path(p), active(on) {
+    explicit CallScope(const void* k, PathFn p) : key(k), path(p), active(on && !private_loader) {
         if (active) native_stack.push_back(NativeFrame{now_us(), 0});
     }
     ~CallScope() {

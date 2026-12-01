@@ -48,12 +48,13 @@ struct Origin {
     Object* actor;
     World* world;
     float rate;
+    bool entered = false;
 
     Origin(Phase p, World* w = nullptr, Object* a = nullptr, float timer_rate = 0)
         : phase(p), actor(a), world(w), rate(timer_rate) {
-        if (active) { previous = origin; origin = this; }
+        if (perf::exclusive_on && active) { previous = origin; origin = this; entered = true; }
     }
-    ~Origin() { if (active) origin = previous; }
+    ~Origin() { if (entered) origin = previous; }
 
     Origin(const Origin&) = delete;
     Origin& operator=(const Origin&) = delete;
@@ -67,7 +68,7 @@ struct Invocation {
 
     Invocation(const Object* node, const Object* self, const Object* caller = nullptr,
                Kind kind = Kind::Script) {
-        if (active) begin(node, self, caller, kind);
+        if (perf::exclusive_on && active) begin(node, self, caller, kind);
     }
     ~Invocation() { if (code) end(); }
 
@@ -94,14 +95,14 @@ extern thread_local Invocation* invocation;
 perf::ExclusiveRow* dispatch_row(const Object* executing_node);
 perf::ExclusiveRow* native_row(const Object* fn, const Frame& frame);
 
-// FFrame remains the executing code owner even when a native evaluates its
-// arguments or a function evaluates optional defaults in a different frame.
+// Time a whole script body (or state-code slice). Native scopes and nested
+// script bodies pause this timer. No clock is read for individual expressions.
 struct Dispatch {
     perf::ExclusiveZone zone;
     explicit Dispatch(const Object* executing_node)
         : zone(perf::kVmDispatch,
-               active ? dispatch_row(executing_node) : nullptr,
-               invocation ? invocation->root_row() : nullptr) {}
+               perf::exclusive_on && active ? dispatch_row(executing_node) : nullptr,
+               perf::exclusive_on && invocation ? invocation->root_row() : nullptr) {}
 };
 
 }  // namespace amr::script_profile

@@ -129,6 +129,10 @@ NativeFn Vm::native_of(const Function* fn) const {
 // The one place a native implementation runs, so the per-native profile sees
 // every path (bytecode call, host event, timer) and costs a branch when off.
 void Vm::run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uint8_t* result) {
+    if (!perf::exclusive_on && !perf::on) {
+        nf(*this, f, self, result);
+        return;
+    }
     perf::Category family = perf::kNativeCalls;
     if (perf::exclusive_on) {
         static uint64_t generation = 0;
@@ -151,7 +155,7 @@ void Vm::run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uin
         family = it->second;
     }
 #ifndef __vita__
-    auto* native_detail = script_profile::active ? script_profile::native_row(fn, f) : nullptr;
+    auto* native_detail = perf::exclusive_on && script_profile::active ? script_profile::native_row(fn, f) : nullptr;
     script_profile::Invocation profile_native(fn, self, nullptr, script_profile::Invocation::Kind::Native);
     perf::ExclusiveZone native_zone(family, native_detail);
 #else
@@ -591,6 +595,9 @@ void Vm::process_state(Object* self, float dt) {
     }
 #ifndef __vita__
     script_profile::Invocation profile_state(sf.node, self, nullptr, script_profile::Invocation::Kind::State);
+    script_profile::Dispatch dispatch(sf.node);
+#else
+    perf::ExclusiveZone dispatch(perf::kVmDispatch);
 #endif
     int resyncs = 0;
     for (int guard = 0; guard < 1000000; ++guard) {
@@ -903,11 +910,6 @@ inline void copy_var(const Property* p, uint8_t* dst, const uint8_t* src) {
 }  // namespace
 
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
-#ifndef __vita__
-    script_profile::Dispatch dispatch(f.node);
-#else
-    perf::ExclusiveZone dispatch(perf::kVmDispatch);
-#endif
     if (f.ip >= f.code_size) fail(&f, "ran past the end of the code");
     ++stats_.steps;
     const uint8_t t = f.code[f.ip++];

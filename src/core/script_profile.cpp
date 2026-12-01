@@ -80,11 +80,11 @@ Session::Session(std::FILE* out) {
     std::fputs(
         "# ticks: count\n"
         "# symbol: id path\n"
-        "# code: id calls inclusive_ns dispatch_calls exclusive_vm_ns\n"
+        "# code: id calls inclusive_ns body_scopes exclusive_vm_ns\n"
         "# code_tick: frame id calls\n"
         "# edge: caller callee calls\n"
         "# native: caller callee calls exclusive_native_ns\n"
-        "# root: frame code receiver class phase owner flags tickgroup rate calls dispatch_calls exclusive_vm_ns\n"
+        "# root: frame code receiver class phase owner flags tickgroup rate calls body_scopes exclusive_vm_ns\n"
         "# phase: 0 event, 1 streaming, 2 tick, 3 state, 4 timer, 5 player, 6 animtree, 7 kismet\n"
         "# owner flags: 1 static, 2 no-delete, 4 tick-disabled, 8 hidden; 0 symbol means absent\n", out);
 }
