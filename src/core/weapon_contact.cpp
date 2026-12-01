@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "animtree.h"
+#include "config.h"
 #include "detmath.h"
 #include "collision.h"
 #include "ue_math.h"
@@ -107,12 +108,12 @@ Object* notify_weapon(World& world, Object* pawn, Object* notify) {
     return world.get_object(pawn, "Weapon");
 }
 
-template<class T> T field(const Struct* type, const uint8_t* data, const char* name) {
-    T value{};
+template<class T> T field(const Struct* type, const uint8_t* data, const char* name,
+                          int index = 0, T fallback = {}) {
     Property* prop = type ? type->find_prop(names().make(name)) : nullptr;
-    if (prop && data && prop->elem_size == sizeof value)
-        std::memcpy(&value, data + prop->offset, sizeof value);
-    return value;
+    if (prop && data && prop->elem_size == sizeof fallback && index >= 0 && index < prop->array_dim)
+        std::memcpy(&fallback, data + prop->offset + size_t(index) * prop->elem_size, sizeof fallback);
+    return fallback;
 }
 
 Object* object_at(Object* object, const char* name, int32_t index) {
@@ -122,36 +123,28 @@ Object* object_at(Object* object, const char* name, int32_t index) {
     return static_cast<Object* const*>(array.data)[index];
 }
 
-struct Bounds {
-    Vec3 min{}, max{};
-    bool valid = false;
-    void include(Vec3 p) {
-        if (!valid) { min = max = p; valid = true; return; }
-        min = {std::min(min.x, p.x), std::min(min.y, p.y), std::min(min.z, p.z)};
-        max = {std::max(max.x, p.x), std::max(max.y, p.y), std::max(max.z, p.z)};
-    }
-};
-
 Vec3 add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 multiply(Vec3 a, float b) { return {a.x * b, a.y * b, a.z * b}; }
 
-Name authored_weapon_socket(Object* pawn, Object* weapon) {
-    auto* property = pawn->cls->find_prop(names().make("WeaponParas"));
-    auto* inner = property ? prop_inner(property) : nullptr;
-    auto* type = inner ? prop_struct_type(inner) : nullptr;
-    if (!type) return {};
-    auto rows = field<ScriptArray>(pawn->cls, pawn->props, "WeaponParas");
-    for (int32_t i = 0; i < rows.num; ++i) {
-        const auto* row = static_cast<const uint8_t*>(rows.data) + size_t(i) * prop_element_stride(inner);
-        auto* candidate = field<Object*>(type, row, "WeaponClass");
-        if (candidate && candidate->kind == ObjKind::Class && weapon->is_a(static_cast<Class*>(candidate)))
-            return field<Name>(type, row, "DefaultAttachedSocketName");
-    }
-    return {};
+Vec3 matrix_plane(const Struct* matrix, const uint8_t* data, const char* name) {
+    const Property* row = matrix ? matrix->find_prop(names().make(name)) : nullptr;
+    if (!row) return {};
+    const Struct* type = prop_struct_type(row);
+    const uint8_t* plane = data + row->offset;
+    return {field<float>(type, plane, "X"), field<float>(type, plane, "Y"),
+            field<float>(type, plane, "Z")};
 }
 
-bool physics_asset_bounds(World& world, Object* mesh_owner, Object* mesh, Object* asset,
-                          std::vector<Bounds>& out, Object* attached_pawn = nullptr) {
+}  // namespace
+
+void MeleeBounds::include(Vec3 p) {
+    if (!valid) { min = max = p; valid = true; return; }
+    min = {std::min(min.x, p.x), std::min(min.y, p.y), std::min(min.z, p.z)};
+    max = {std::max(max.x, p.x), std::max(max.y, p.y), std::max(max.z, p.z)};
+}
+
+bool weapon_melee_bounds(World& world, Object* mesh_owner, Object* mesh, Object* asset,
+                         std::vector<MeleeBounds>& out, Object* attached_pawn) {
     auto* tree = mesh ? animtree_runtime(world, mesh) : nullptr;
     if (!tree || !asset || !asset->props) return false;
     const auto bodies = field<ScriptArray>(asset->cls, asset->props, "BodySetup");
@@ -168,10 +161,10 @@ bool physics_asset_bounds(World& world, Object* mesh_owner, Object* mesh, Object
     float attachment_scale = 1.f;
     if (attached_pawn) {
         auto* parent = field<Object*>(attached_pawn->cls, attached_pawn->props, "Mesh");
-        auto* actual_parent = field<Object*>(mesh->cls, mesh->props, "AttachedToSkelComponent");
+        const auto binding = world.skeletal_attachment(mesh);
         auto* parent_tree = parent ? animtree_runtime(world, parent) : nullptr;
-        if (parent != actual_parent || !parent_tree ||
-            !parent_tree->socket_transform(authored_weapon_socket(attached_pawn, mesh_owner),
+        if (parent != binding.parent || binding.socket.none() || !parent_tree ||
+            !parent_tree->socket_transform(binding.socket,
                                           0, &attachment_location, nullptr, &attachment_rotation,
                                           &attachment_scale)) return false;
         Vec3 offset = world.get_vec(parent, "Translation");
@@ -213,17 +206,23 @@ bool physics_asset_bounds(World& world, Object* mesh_owner, Object* mesh, Object
             for (int32_t i = 0; i < array.num; ++i) {
                 const uint8_t* data = static_cast<const uint8_t*>(array.data) +
                                       size_t(i) * prop_element_stride(inner);
-                struct Matrix { float values[16]; };
-                const auto tm = field<Matrix>(shape, data, "TM");
-                const float* m = tm.values;
-                Bounds bounds;
+                const Property* transform = shape->find_prop(names().make("TM"));
+                const Struct* matrix = transform ? prop_struct_type(transform) : nullptr;
+                if (!matrix) return false;
+                const uint8_t* tm = data + transform->offset;
+                const Vec3 axis_x = matrix_plane(matrix, tm, "XPlane");
+                const Vec3 axis_y = matrix_plane(matrix, tm, "YPlane");
+                const Vec3 axis_z = matrix_plane(matrix, tm, "ZPlane");
+                const Vec3 origin = matrix_plane(matrix, tm, "WPlane");
+                MeleeBounds bounds;
                 const auto world_point = [&](Vec3 p) {
-                    const Vec3 local{m[0]*p.x + m[4]*p.y + m[8]*p.z + m[12],
-                                     m[1]*p.x + m[5]*p.y + m[9]*p.z + m[13],
-                                     m[2]*p.x + m[6]*p.y + m[10]*p.z + m[14]};
+                    const Vec3 local = add(origin, add(multiply(axis_x, p.x),
+                                                       add(multiply(axis_y, p.y), multiply(axis_z, p.z))));
                     const Vec3 scaled{local.x * component_scale.x, local.y * component_scale.y,
                                       local.z * component_scale.z};
-                    return add(bone, quat_rotate(rotation, multiply(scaled, mesh_scale * attachment_scale)));
+                    // The socket scales the sampled bone origin. Its basis is
+                    // unit length, so only the component/owner scale sizes shapes.
+                    return add(bone, quat_rotate(rotation, multiply(scaled, mesh_scale)));
                 };
                 if (std::strcmp(family, "BoxElems") == 0) {
                     const float x = .5f * field<float>(shape, data, "X");
@@ -235,11 +234,17 @@ bool physics_asset_bounds(World& world, Object* mesh_owner, Object* mesh, Object
                 } else {
                     const float half = std::strcmp(family, "SphylElems") == 0
                         ? .5f * field<float>(shape, data, "Length") : 0.f;
-                    const float radius = std::abs(mesh_scale * attachment_scale) * field<float>(shape, data, "Radius");
-                    for (float z : {-half, half}) {
-                        const Vec3 p = world_point({0, 0, z});
-                        bounds.include({p.x - radius, p.y - radius, p.z - radius});
-                        bounds.include({p.x + radius, p.y + radius, p.z + radius});
+                    const float radius = std::abs(mesh_scale) * field<float>(shape, data, "Radius");
+                    const Vec3 x = quat_rotate(rotation, {component_scale.x, 0, 0});
+                    const Vec3 y = quat_rotate(rotation, {0, component_scale.y, 0});
+                    const Vec3 z = quat_rotate(rotation, {0, 0, component_scale.z});
+                    const Vec3 extent{radius * detmath::sqrt(x.x*x.x + y.x*y.x + z.x*z.x),
+                                      radius * detmath::sqrt(x.y*x.y + y.y*y.y + z.y*z.y),
+                                      radius * detmath::sqrt(x.z*x.z + y.z*y.z + z.z*z.z)};
+                    for (float offset : {-half, half}) {
+                        const Vec3 p = world_point({0, 0, offset});
+                        bounds.include({p.x - extent.x, p.y - extent.y, p.z - extent.z});
+                        bounds.include(add(p, extent));
                     }
                 }
                 out.push_back(bounds);
@@ -251,7 +256,9 @@ bool physics_asset_bounds(World& world, Object* mesh_owner, Object* mesh, Object
     return !out.empty();
 }
 
-bool cylinder_contact(World& world, Object* pawn, const Bounds& box) {
+namespace {
+
+bool cylinder_contact(World& world, Object* pawn, const MeleeBounds& box) {
     auto* cylinder = field<Object*>(pawn->cls, pawn->props, "CylinderComponent");
     if (!cylinder) return false;
     const float r = world.get_float(cylinder, "CollisionRadius");
@@ -297,8 +304,18 @@ void advance_tracker(Object* info, float dt) {
     }
 }
 
+const ConfigKey* weapon_config(World& world, Object* weapon, const std::string& key) {
+    const ConfigDb* db = world.game_config();
+    const ConfigFile* file = db ? db->file_for_config("AliceWeapon") : nullptr;
+    if (!file) return nullptr;
+    for (const Class* cls = weapon->cls; cls; cls = cls->super_class())
+        if (const ConfigSection* section = file->section(cls->path()))
+            if (const ConfigKey* entry = section->find(key)) return entry;
+    return nullptr;
+}
+
 void project_body_knockback(World& world, Object* weapon, Object* target,
-                            Vec3 owner_location, Vec3 victim_location, bool npc_attack) {
+                            Vec3 owner_location, Vec3 victim_location) {
     Object* mesh = field<Object*>(target->cls, target->props, "Mesh");
     if (!mesh) return;
     bool knockback = false;
@@ -321,12 +338,13 @@ void project_body_knockback(World& world, Object* weapon, Object* target,
         if (override_scale > -.0001f && override_time > -.0001f) {
             scale = override_scale;
             total_time = override_time;
-        } else if (!npc_attack && (row == 2 || row == 3)) {
-            scale = row == 2 ? -130.f : -150.f;
-            total_time = .9f;
         } else {
-            world.note_once("MeleeAttackPawnCollisionCheck: selected knockback config is unavailable");
-            return;
+            const ConfigKey* entry = weapon_config(world, weapon, "KnockBackParameter[" + std::to_string(row) + "]");
+            if (!entry || !entry->read_float(&scale, "KnockBackScale") ||
+                !entry->read_float(&total_time, "KnockBackTotalTime")) {
+                world.note_once("MeleeAttackPawnCollisionCheck: selected knockback config is unavailable for " + weapon->cls->path());
+                return;
+            }
         }
         constexpr float units_per_rad = 65536.f / 6.28318530718f;
         rotation.yaw = ue_round(detmath::atan2(owner_location.y - victim_location.y,
@@ -365,7 +383,8 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
     if (auto* r = tracked_actor(other, target))
         if (field<int32_t>(other.type, r, "LeftTriggerCount") > 0) return true;
 
-    Object* damage_type = object_at(weapon, "InstantHitDamageTypes", 1);
+    const int mode = npc_attack ? world.get_byte(weapon, "CurrentFireMode") : 1;
+    Object* damage_type = object_at(weapon, "InstantHitDamageTypes", mode);
     Object* controller = world.get_object(owner, "Controller");
     if (!damage_type || !controller) return false;
     const auto hit = world.get_vec(owner, "Location");
@@ -377,19 +396,7 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
     momentum.y = 0.f;
 
     int32_t damage = 0;
-    const auto instant = field<ScriptArray>(weapon->cls, weapon->props, "InstantHitDamage");
-    if (npc_attack) {
-        if (instant.num < 2) return false;
-        damage = ue_trunc(static_cast<float*>(instant.data)[1]);
-    } else {
-        const auto combo = world.get_byte(weapon, "CurrentComboState");
-        const int32_t authored[] = {4,4,4,5,6,7};
-        if (combo < 1 || combo > sizeof authored / sizeof authored[0]) return false;
-        const int difficulty = ue_trunc(world.get_float(world.get_object(world.world_info(), "Game"), "GameDifficulty"));
-        const float multipliers[] = {1.5f,1.f,1.f,.75f};
-        if (difficulty < 0 || difficulty > 3) return false;
-        damage = ue_trunc(authored[combo-1] * multipliers[difficulty]);
-    }
+    if (!weapon_melee_damage(world, weapon, owner, target, npc_attack, &damage)) return false;
     if (world.get_bool(target, "bInShield") ||
         field<ScriptArray>(target->cls, target->props, "ShieldComponentsArray").num > 0) {
         world.note_once("MeleeAttackPawnCollisionCheck: shield shape selection is not implemented");
@@ -404,7 +411,7 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
     write_field(list.type, row, "LeftTriggerCount", std::max(0, count - 1));
     write_field(list.type, row, "LeftRetriggerTime", world.get_float(weapon, "MeleeAttackRetriggerTime"));
     world.set_byte(target, "CurrentDmgStrength", world.get_byte(weapon, "CurrentDamageStrength"));
-    project_body_knockback(world, weapon, target, hit, victim, npc_attack);
+    project_body_knockback(world, weapon, target, hit, victim);
     const int32_t before = field<int32_t>(target->cls, target->props, "Health");
     const bool dispatched = world.event_parms(target, "TakeDamage", [&](Function* fn, uint8_t* parms) {
         write_field(fn, parms, "Damage", damage);
@@ -430,18 +437,19 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
     const Vec3 from = world.get_vec(owner, "Location");
     Class* npc = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
     const bool npc_attack = owner->is_a(npc);
+    const bool allow_npc_targets = world.melee_activation(weapon).allow_npc_targets;
     std::vector<Object*> candidates;
     for (Object* target : world.actors()) {
         if (!target || target == owner || !target->is_a(world.pawn_class()) ||
             !world.is_live(target) || world.get_bool(target, "bHidden") ||
             field<int32_t>(target->cls, target->props, "Health") <= 0 ||
-            (npc_attack && target->is_a(npc))) continue;
+            (npc_attack && target->is_a(npc) && !allow_npc_targets)) continue;
         const Vec3 to = world.get_vec(target, "Location");
         const Vec3 delta{from.x - to.x, from.y - to.y, from.z - to.z};
         if (delta.x*delta.x + delta.y*delta.y + delta.z*delta.z <= radius*radius)
             candidates.push_back(target);
     }
-    std::vector<Bounds> attack;
+    std::vector<MeleeBounds> attack;
     for (Object* target : candidates) {
         if (!world.is_live(target)) continue;
         if (world.get_byte(weapon, "SelfCollisionMode") != 1) {
@@ -454,7 +462,7 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
             const int32_t selected = field<int32_t>(weapon->cls, weapon->props, "CurrentCollisionPhysicsAssetID");
             Object* asset = object_at(weapon, "SelfCollisionPhysicsAsset", selected);
             if (!asset) asset = world.get_object(mesh, "PhysicsAsset");
-            if (!physics_asset_bounds(world, mesh_owner, mesh, asset, attack, npc_attack ? nullptr : owner)) {
+            if (!weapon_melee_bounds(world, mesh_owner, mesh, asset, attack, npc_attack ? nullptr : owner)) {
                 world.note_once("MeleeAttackPawnCollisionCheck: selected attacking asset has no supported live bone bounds");
                 return;
             }
@@ -466,15 +474,15 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
             for (const auto& shape : attack)
                 if (cylinder_contact(world, target, shape)) { overlap = true; break; }
         } else if (mode == 1) {
-            std::vector<Bounds> victim;
+            std::vector<MeleeBounds> victim;
             Object* mesh = field<Object*>(target->cls, target->props, "Mesh");
             const int32_t index = field<int32_t>(target->cls, target->props, "CurrentCollisionPhysicsAssetID");
             Object* asset = object_at(target, "CollisionPhysicsAssets", index);
             if (!asset) asset = world.get_object(mesh, "PhysicsAsset");
             if (!asset) asset = world.get_object(world.get_object(mesh, "SkeletalMesh"), "PhysicsAsset");
-            if (asset && !physics_asset_bounds(world, target, mesh, asset, victim)) {
+            if (asset && !weapon_melee_bounds(world, target, mesh, asset, victim)) {
                 world.note_once("MeleeAttackPawnCollisionCheck: selected victim asset has no supported live bone bounds");
-                return;
+                continue;
             }
             for (const auto& a : attack) {
                 if (victim.empty()) overlap = cylinder_contact(world, target, a);
@@ -488,7 +496,7 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
             }
         } else {
             world.note_once("MeleeAttackPawnCollisionCheck: per-bone shapes are not implemented");
-            return;
+            continue;
         }
         if (overlap) {
             trace(world, weapon, ("shape overlap " + owner->path() + " -> " + target->path()).c_str());
@@ -499,6 +507,48 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
 }
 
 }  // namespace
+
+bool weapon_melee_damage(World& world, Object* weapon, Object* owner, Object* target,
+                         bool npc_attack, int32_t* damage) {
+    const auto active = world.melee_activation(weapon);
+    if (npc_attack) {
+        const Class* npc = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
+        if (target->is_a(npc)) {
+            if (!active.allow_npc_targets) return false;
+            const int32_t override = active.npc_damage >= 0 ? active.npc_damage :
+                field<int32_t>(weapon->cls, weapon->props, "DamageForNPCs", 0, -1);
+            if (override >= 0) { *damage = override; return true; }
+        }
+        const auto instant = field<ScriptArray>(weapon->cls, weapon->props, "InstantHitDamage");
+        const int32_t mode = world.get_byte(weapon, "CurrentFireMode");
+        if (!instant.data || mode >= instant.num) return false;
+        *damage = ue_trunc(static_cast<const float*>(instant.data)[mode]);
+        return true;
+    }
+    const Property* damage_field = world.prop_of(weapon, "MeleeDamage");
+    if (!damage_field || damage_field->pk != PropKind::Int) return false;
+    const int32_t bound = field<int32_t>(weapon->cls, weapon->props, "ComboMaxIndex");
+    const int32_t combo = world.get_byte(weapon, "CurrentComboState");
+    const int32_t index = combo > 0 && combo <= bound && combo <= damage_field->array_dim ? combo - 1 : 0;
+    int32_t base = field<int32_t>(weapon->cls, weapon->props, "MeleeDamage", index);
+    if (active.override_damage > 0.f) {
+        base = ue_trunc(active.override_damage);
+    } else {
+        const int32_t level = std::max(1, field<int32_t>(weapon->cls, weapon->props, "WeaponLevel"));
+        if (const auto* row = weapon_config(world, weapon, "MeleeDamage[" + std::to_string(level - 1) + "]"))
+            if (!row->read_int(&base, "DamageVelue[" + std::to_string(index) + "]")) return false;
+    }
+    auto* game = world.get_object(world.world_info(), "Game");
+    if (!game) return false;
+    const int difficulty = ue_trunc(world.get_float(game, "GameDifficulty"));
+    const Property* multipliers = game->cls->find_prop(names().make("AliceWeaponDamageMultiplier"));
+    if (!multipliers || multipliers->pk != PropKind::Float || difficulty < 0 || difficulty >= multipliers->array_dim)
+        return false;
+    const float multiplier = field<float>(game->cls, game->props, "AliceWeaponDamageMultiplier", difficulty);
+    const float bonus = world.get_float(owner, "IncraseDamagePercent");
+    *damage = ue_trunc(float(base) * (1.f + bonus) * multiplier);
+    return true;
+}
 
 bool weapon_melee_notify(World& world, Object* pawn, Object* notify) {
     if (!notify || !notify->cls ||
@@ -549,9 +599,16 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
                 for (const char* name : {"AttackActorList", "AttackPawnList"})
                     if (auto list = hit_list(tracker, name); list.array) list.array->num = 0;
             const float authored_damage = field<float>(queue.type, row, "AttackDamage");
+            const auto* npc_targets = queue.type->find_prop(names().make("bNPCWeaponCanAttackOtherNPC"));
+            world.set_melee_activation(weapon, {authored_damage,
+                npc_targets && bool_get(npc_targets, row + npc_targets->offset),
+                field<int32_t>(queue.type, row, "DamageForNPCs", 0, -1)});
             const auto damage = field<ScriptArray>(weapon->cls, weapon->props, "InstantHitDamage");
-            if (authored_damage > 0.f && damage.num > 1)
-                static_cast<float*>(damage.data)[1] = authored_damage;
+            if (weapon->is_a(world.linker().find_class("AliceGame.WeaponForNPC"))) {
+                world.set_byte(weapon, "CurrentFireMode", 1);
+                if (authored_damage > 0.f && damage.data && damage.num > 1)
+                    static_cast<float*>(damage.data)[1] = authored_damage;
+            }
             trace(world, weapon, "tick consumes type 1");
             break;
         }

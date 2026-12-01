@@ -1791,11 +1791,18 @@ void Vm::primitive_cast(Frame& f, Object* ctx, uint8_t kind, uint8_t* result) {
 std::unordered_set<Object*> Vm::unload_candidates(const std::unordered_set<Object*>& exports) const {
     auto removed = exports;
     // Runtime subobjects inherit the lifetime of their outer, transitively.
+#ifdef AMR_HOST_NAVIGATION
+    const Class* actor = lk_.find_class("Engine.Actor");
+#endif
     bool changed;
     do {
         changed = false;
         for (const auto& o : created_)
-            if (removed.count(o->outer)) changed |= removed.insert(o.get()).second;
+            if (removed.count(o->outer)
+#ifdef AMR_HOST_NAVIGATION
+                || (o->is_a(actor) && removed.count(o->archetype))
+#endif
+            ) changed |= removed.insert(o.get()).second;
     } while (changed);
     return removed;
 }

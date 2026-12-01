@@ -8,6 +8,7 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,8 @@
 #include "core/vm.h"
 #include "core/world.h"
 #ifdef AMR_HOST_NAVIGATION
+#include "core/animtree.h"
+#include "core/config.h"
 #include "core/player.h"
 #include "core/script.h"
 #include "core/weapon_contact.h"
@@ -850,5 +853,346 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     CHECK(with_record("IsCurAbilityCamera", first));
     CHECK(call(*f->world, pawn, "SetCurAbilityCameraNull", {}));
     CHECK(!with_record("IsCurAbilityCamera", first));
+}
+#endif
+
+#ifdef AMR_HOST_NAVIGATION
+namespace {
+Object* alice_export(Fixture& fixture, int index) {
+    for (const auto& pkg : fixture.lk.packages())
+        if (pkg->name() == "AliceGame") return fixture.lk.resolve(pkg.get(), index);
+    return nullptr;
+}
+}
+
+TEST(w1_spawn_instances_body_components_and_their_animation_nodes) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* component_model = alice_export(*f, 41764);
+    Object* model = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "ReviewGruntTemplate");
+    CHECK(model && component_model);
+    if (!model || !component_model) return;
+    Object* body = world.new_subobject(component_model->cls, model, component_model);
+    Object* light = f->make("Engine.DynamicLightEnvironmentComponent", model, "GruntLight");
+    CHECK(body && light);
+    if (!body || !light) return;
+    put(model, "Mesh", body);
+    put(body, "LightEnvironment", light);
+    put_bool(body, "bAttached", true);
+    add_object(model, "Components", body);
+    add_object(model, "Components", light);
+
+    Object* first = world.spawn(model->cls, nullptr, {}, {}, {}, model, nullptr);
+    Object* second = world.spawn(model->cls, nullptr, {}, {}, {}, model, nullptr);
+    CHECK(first && second);
+    if (!first || !second) return;
+    Object* first_body = get<Object*>(first, "Mesh");
+    Object* second_body = get<Object*>(second, "Mesh");
+    CHECK(first_body && second_body && first_body != second_body && first_body != body && second_body != body);
+    if (!first_body || !second_body) return;
+    CHECK(first_body->outer == first && second_body->outer == second);
+    CHECK(get<ScriptArray>(first, "Components").num > 0);
+    const auto first_components = get<ScriptArray>(first, "Components");
+    auto** items = static_cast<Object**>(first_components.data);
+    CHECK(items && std::find(items, items + first_components.num, first_body) != items + first_components.num);
+    Object* first_light = get<Object*>(first_body, "LightEnvironment");
+    CHECK(first_light && first_light != light && first_light->outer == first);
+    put(first_body, "Scale", 0.375f);
+    CHECK(get<float>(second_body, "Scale") != 0.375f);
+    CHECK(get<float>(body, "Scale") != 0.375f);
+
+    animtree_preload(f->lk);
+    AnimTreeRuntime* first_tree = animtree_runtime(world, first_body);
+    AnimTreeRuntime* second_tree = animtree_runtime(world, second_body);
+    CHECK(first_tree->valid() && second_tree->valid());
+    if (!first_tree->valid() || !second_tree->valid()) return;
+    CHECK(get<Object*>(first_body, "Animations") != get<Object*>(second_body, "Animations"));
+    CHECK(first_tree->nodes().size() > 1 && second_tree->nodes().size() > 1);
+    if (first_tree->nodes().size() > 1 && second_tree->nodes().size() > 1)
+        CHECK(first_tree->nodes()[1] != second_tree->nodes()[1]);
+
+    CHECK(world.destroy(first));
+    CHECK_EQ(get<ScriptArray>(first, "Components").num, 0);
+    CHECK(get<Object*>(first_body, "Owner") == nullptr);
+    CHECK(!get_bool(first_body, "bAttached"));
+    CHECK(get_bool(second_body, "bAttached"));
+    CHECK(world.destroy(second));
+}
+
+TEST(w1_stream_unload_culls_spawned_pawn_controller_and_owned_meshes) {
+    Fixture* f = ready();
+    if (!f) return;
+    Vm vm(f->lk);
+    World world(f->lk, vm);
+    Class* pawn_class = f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn");
+    Class* controller_class = f->lk.find_class("AliceGame.AliceGameKynapseAIController");
+    Class* component_class = f->lk.find_class("Engine.SkeletalMeshComponent");
+    CHECK(pawn_class && controller_class && component_class);
+    if (!pawn_class || !controller_class || !component_class) return;
+    Object* model = vm.new_object(pawn_class, nullptr, {});
+    Object* mesh_model = vm.new_object(component_class, model, {});
+    put(model, "Mesh", mesh_model);
+    add_object(model, "Components", mesh_model);
+    Object* pawn = world.spawn(pawn_class, nullptr, {}, {}, {}, model, nullptr);
+    Object* controller = world.spawn(controller_class, nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(pawn && controller);
+    if (!pawn || !controller) return;
+    world.associate_spawned_controller(pawn, controller);
+    Object* body = get<Object*>(pawn, "Mesh");
+    Object* adornment = world.new_subobject(component_class, pawn, nullptr);
+    put(adornment, "ParentAnimComponent", body);
+    add_object(pawn, "Components", adornment);
+    put_bool(adornment, "bAttached", true);
+    const auto removed = world.level_unload_candidates({model, mesh_model});
+    CHECK(removed.count(pawn) && removed.count(controller) && removed.count(body) && removed.count(adornment));
+    world.remove_level(removed);
+    CHECK(!world.is_live(pawn) && !world.is_live(controller));
+    CHECK(world.actors().empty());
+    CHECK(!get_bool(adornment, "bAttached"));
+    CHECK(get<Object*>(adornment, "Owner") == nullptr);
+    CHECK(vm.unload_objects(removed).count(adornment));
+}
+
+TEST(w1_world_teardown_releases_mesh_runtimes) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* model = alice_export(*f, 41764);
+    CHECK(model);
+    if (!model) return;
+    Vm vm(f->lk);
+    std::optional<World> world(std::in_place, f->lk, vm);
+    Object* mesh = world->new_subobject(model->cls, nullptr, model);
+    animtree_preload(f->lk);
+    CHECK(animtree_runtime(*world, mesh)->valid());
+    world.reset();
+    put<Object*>(mesh, "SkeletalMesh", nullptr);
+    world.emplace(f->lk, vm);
+    CHECK(!animtree_runtime(*world, mesh)->valid());
+}
+
+TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* alice_model = alice_export(*f, 17780);
+    Object* blade_model = alice_export(*f, 44472);
+    Object* asset = alice_export(*f, 41023);
+    CHECK(alice_model && blade_model && asset);
+    if (!alice_model || !blade_model || !asset) return;
+    const Vec3 origin{40000, 40000, 40000};
+    Object* alice = world.spawn(alice_model->cls, nullptr, {}, origin, {}, alice_model, nullptr);
+    Object* blade = world.spawn(blade_model->cls, alice, {}, origin, {}, blade_model, nullptr);
+    CHECK(alice && blade);
+    if (!alice || !blade) return;
+    Object* parent = get<Object*>(alice, "Mesh");
+    Object* mesh = get<Object*>(blade, "Mesh");
+    CHECK(parent && mesh && mesh != get<Object*>(blade_model, "Mesh"));
+    if (!parent || !mesh) return;
+    animtree_preload(f->lk);
+    const Name knife = names().make("knife");
+    auto socket = [knife](Property*, uint8_t* at) { std::memcpy(at, &knife, sizeof knife); };
+    CHECK(call(world, parent, "AttachComponentToSocket", {{arg_object(mesh), socket}}));
+    CHECK(world.skeletal_attachment(mesh).parent == parent);
+    CHECK(world.skeletal_attachment(mesh).socket == knife);
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == parent);
+    Quat socket_rotation{}, root_rotation{};
+    Vec3 socket_location{}, root_location{};
+    float socket_scale = 0.f;
+    CHECK(animtree_runtime(world, parent)->socket_transform(knife, 0, &socket_location, nullptr,
+                                                            &socket_rotation, &socket_scale));
+    CHECK_NEAR(socket_scale, 1.25, 1e-5);
+    CHECK(animtree_runtime(world, mesh)->bone_transform(names().make("Bone_WP1"), 1,
+                                                       &root_location, &root_rotation));
+    put(mesh, "Scale", 1.f);
+    put(mesh, "Scale3D", Vec3{1.f, 1.f, 1.f});
+    put(blade, "DrawScale", 1.f);
+    std::vector<MeleeBounds> shapes;
+    CHECK(weapon_melee_bounds(world, blade, mesh, asset, shapes, alice));
+    CHECK_EQ(shapes.size(), size_t(1));
+    if (shapes.size() != 1) return;
+    const Quat basis = quat_mul(socket_rotation, root_rotation);
+    const Vec3 ux = quat_rotate(basis, {4.442717f, 0, 0});
+    const Vec3 uy = quat_rotate(basis, {0, 16.244156f, 0});
+    const Vec3 uz = quat_rotate(basis, {0, 0, 30.492199f});
+    const auto& box = shapes.front();
+    CHECK_NEAR(box.max.x - box.min.x, std::abs(ux.x) + std::abs(uy.x) + std::abs(uz.x), 0.012);
+    CHECK_NEAR(box.max.y - box.min.y, std::abs(ux.y) + std::abs(uy.y) + std::abs(uz.y), 0.012);
+    CHECK_NEAR(box.max.z - box.min.z, std::abs(ux.z) + std::abs(uy.z) + std::abs(uz.z), 0.012);
+
+    // Both unsupported targets precede a cylinder that overlaps the blade.
+    const Vec3 center{(box.min.x + box.max.x) * .5f, (box.min.y + box.max.y) * .5f,
+                      (box.min.z + box.max.z) * .5f};
+    const Vec3 weapon_offset = get<Vec3>(mesh, "Translation");
+    const Vec3 pawn_offset = get<Vec3>(parent, "Translation");
+    const Vec3 bone_offset = quat_rotate(socket_rotation,
+        {(root_location.x + weapon_offset.x) * socket_scale,
+         (root_location.y + weapon_offset.y) * socket_scale,
+         (root_location.z + weapon_offset.z) * socket_scale});
+    const Vec3 box_offset = quat_rotate(basis, {-0.008269f, -1.900006f, -23.887163f});
+    CHECK_NEAR(center.x, socket_location.x + pawn_offset.x + bone_offset.x + box_offset.x, 0.012);
+    CHECK_NEAR(center.y, socket_location.y + pawn_offset.y + bone_offset.y + box_offset.y, 0.012);
+    CHECK_NEAR(center.z, socket_location.z + pawn_offset.z + bone_offset.z + box_offset.z, 0.012);
+    Class* pawn_class = f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn");
+    Object* bad_asset = world.spawn(pawn_class, nullptr, {}, center, {}, nullptr, nullptr);
+    Object* shapes_only = world.spawn(pawn_class, nullptr, {}, center, {}, nullptr, nullptr);
+    Object* valid = world.spawn(pawn_class, nullptr, {}, center, {}, nullptr, nullptr);
+    CHECK(bad_asset && shapes_only && valid);
+    if (!bad_asset || !shapes_only || !valid) return;
+    for (Object* target : {bad_asset, shapes_only, valid}) {
+        put_bool(target, "bHidden", false);
+        put(target, "Health", int32_t(25));
+    }
+    put(bad_asset, "PawnDamageCollisionModeFilter", uint8_t(1));
+    put(shapes_only, "PawnDamageCollisionModeFilter", uint8_t(2));
+    put(valid, "PawnDamageCollisionModeFilter", uint8_t(0));
+    put(valid, "AbsKnockBackScale", -1.f);
+    put(valid, "AbsKnockBackTotalTime", -1.f);
+    Struct* reaction_type = nullptr;
+    uint8_t* reaction = link(valid, "TakeDamageAnimArray", 2, &reaction_type);
+    CHECK(reaction && reaction_type);
+    if (reaction && reaction_type) {
+        Property* knockback = member(reaction_type, "bKnockBack");
+        bool_set(knockback, reaction + knockback->offset, true);
+    }
+    put(bad_asset, "CurrentCollisionPhysicsAssetID", int32_t(24));
+    Object* bad_mesh = get<Object*>(bad_asset, "Mesh");
+    put(bad_mesh, "PhysicsAsset", asset);
+    put<Object*>(bad_mesh, "SkeletalMesh", nullptr);
+    Object* cylinder = get<Object*>(valid, "CylinderComponent");
+    put(cylinder, "CollisionRadius", 20.f);
+    put(cylinder, "CollisionHeight", 20.f);
+    Object* controller = f->make("Engine.PlayerController", nullptr, "ReviewMeleeInstigator");
+    Object* game = f->make("AliceGame.AliceGameInfo", nullptr, "ReviewMeleeGame");
+    Object* original_game = world.get_object(world.world_info(), "Game");
+    world.set_object(world.world_info(), "Game", game);
+    put(alice, "Controller", controller);
+    put(blade, "AttackCollisionMode", uint8_t(2));
+    put(blade, "SelfCollisionMode", uint8_t(1));
+    put(blade, "CurrentDamageStrength", uint8_t(2));
+    put(blade, "CurrentKnockBackParamID", int32_t(4));
+    static const ConfigDb config{{ConfigFile{"", "AliceWeapon.ini", "AliceWeapon", {
+        ConfigSection{"AliceGame.VorpalBlade", {{"KnockBackParameter[4]", "(KnockBackScale=-75,KnockBackTotalTime=0.25)"}}}
+    }}}};
+    world.set_game_config(config);
+    Object* valid_mesh = get<Object*>(valid, "Mesh");
+    CHECK(valid_mesh);
+    put(blade, "WeaponMeleeRange", 300.f);
+    put_bool(blade, "bMeleeWeaponAbility", true);
+    put_bool(blade, "bMeleeAttackCollisionTestActive", true);
+    weapon_melee_tick(world, blade);
+    world.set_object(world.world_info(), "Game", original_game);
+    CHECK(world.notes().count("MeleeAttackPawnCollisionCheck: selected victim asset has no supported live bone bounds"));
+    CHECK(world.notes().count("MeleeAttackPawnCollisionCheck: per-bone shapes are not implemented"));
+    const auto hits = get<ScriptArray>(get<Object*>(blade, "MeleeAttackActorList"), "AttackPawnList");
+    CHECK_EQ(hits.num, 1);
+    CHECK_NEAR(get<float>(valid_mesh, "FakeRootMotionScale"), -75.f, 1e-5);
+    CHECK_NEAR(get<float>(valid_mesh, "FakeRootMotionTotalTime"), .25f, 1e-5);
+    CHECK_EQ(get<uint8_t>(valid_mesh, "FakeRootMotionMode"), 3);
+    if (hits.num == 1) {
+        put(valid, "AbsKnockBackScale", 14.f);
+        put(valid, "AbsKnockBackTotalTime", .75f);
+        put_bool(blade, "bNeedMeleeAttackCollisionCheckThisFrame", false);
+        auto* tracker = get<Object*>(blade, "MeleeAttackActorList");
+        auto* rows = reinterpret_cast<ScriptArray*>(tracker->props + prop(tracker, "AttackPawnList")->offset);
+        rows->num = 0;
+        world.set_object(world.world_info(), "Game", game);
+        weapon_melee_tick(world, blade);
+        world.set_object(world.world_info(), "Game", original_game);
+        CHECK_NEAR(get<float>(valid_mesh, "FakeRootMotionScale"), 14.f, 1e-5);
+        CHECK_NEAR(get<float>(valid_mesh, "FakeRootMotionTotalTime"), .75f, 1e-5);
+    }
+    CHECK(call(world, parent, "DetachComponent", {{arg_object(mesh)}}));
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == nullptr);
+    CHECK(world.skeletal_attachment(mesh).socket.none());
+    CHECK(call(world, parent, "AttachComponentToSocket", {{arg_object(mesh), socket}}));
+    put(mesh, "Owner", alice);
+    put_bool(mesh, "bAttached", true);
+    add_object(alice, "Components", mesh);
+    CHECK(call(world, alice, "DetachComponent", {{arg_object(mesh)}}));
+    CHECK(get<Object*>(mesh, "Owner") == nullptr);
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == nullptr);
+    CHECK(world.skeletal_attachment(mesh).socket.none());
+    CHECK(call(world, parent, "AttachComponentToSocket", {{arg_object(mesh), socket}}));
+    put(mesh, "Owner", alice);
+    add_object(alice, "Components", mesh);
+    CHECK(call(world, mesh, "DetachFromAny", {}));
+    CHECK(world.skeletal_attachment(mesh).socket.none());
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == nullptr);
+    for (Object* actor : {valid, shapes_only, bad_asset, blade, alice}) CHECK(world.destroy(actor));
+}
+
+TEST(w1_damage_uses_weapon_config_live_multiplier_and_npc_activation_overrides) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* blade = f->make("AliceGame.VorpalBlade", nullptr, "ReviewDamageBlade");
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "ReviewDamageOwner");
+    Object* npc = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "ReviewDamageNpc");
+    Object* weapon = f->make("AliceGame.NPCWeapon_General_Melee_Blunt1", nullptr, "ReviewDamageNpcWeapon");
+    Object* game = f->make("AliceGame.AliceGameInfo", nullptr, "ReviewDamageInfo");
+    CHECK(blade && pawn && npc && weapon && game);
+    if (!blade || !pawn || !npc || !weapon || !game) return;
+    static const ConfigDb config{{ConfigFile{"", "AliceWeapon.ini", "AliceWeapon", {
+        ConfigSection{"AliceGame.VorpalBlade", {{"MeleeDamage[0]", "(DamageVelue[0]=5,DamageVelue[1]=7)"},
+                                                {"MeleeDamage[1]", "(DamageVelue[0]=11,DamageVelue[1]=13)"}}}
+    }}}};
+    world.set_game_config(config);
+    Object* original_game = world.get_object(world.world_info(), "Game");
+    world.set_object(world.world_info(), "Game", game);
+    put(game, "GameDifficulty", 2.f);
+    put(game, "AliceWeaponDamageMultiplier", std::array<float, 4>{1.f, 1.f, 1.5f, 1.f});
+    put(pawn, "IncraseDamagePercent", 0.25f);
+    put(blade, "WeaponLevel", int32_t(2));
+    put(blade, "ComboMaxIndex", int32_t(2));
+    int32_t damage = -1;
+    for (const auto& sample : {std::pair{uint8_t(0), 20}, std::pair{uint8_t(2), 24},
+                               std::pair{uint8_t(3), 20}}) {
+        put(blade, "CurrentComboState", sample.first);
+        CHECK(weapon_melee_damage(world, blade, pawn, npc, false, &damage));
+        CHECK_EQ(damage, sample.second);
+    }
+    put(blade, "WeaponLevel", int32_t(3));
+    put(blade, "MeleeDamage", std::array<int32_t, 6>{6, 8, 1, 1, 1, 1});
+    CHECK(weapon_melee_damage(world, blade, pawn, npc, false, &damage));
+    CHECK_EQ(damage, 11);
+    world.set_melee_activation(blade, {9.f, false, -1});
+    CHECK(weapon_melee_damage(world, blade, pawn, npc, false, &damage));
+    CHECK_EQ(damage, 16);
+    CHECK(call(world, weapon, "SendActiveMeleeAttackMessage", {{[](Property* p, uint8_t* record) {
+        Struct* type = prop_struct_type(p);
+        const float amount = 8.75f;
+        const int32_t override = 3;
+        Property* active = member(type, "bNPCWeaponCanAttackOtherNPC");
+        bool_set(active, record + active->offset, true);
+        std::memcpy(record + member(type, "AttackDamage")->offset, &amount, sizeof amount);
+        std::memcpy(record + member(type, "DamageForNPCs")->offset, &override, sizeof override);
+    }}}));
+    weapon_melee_tick(world, weapon);
+    CHECK(weapon_melee_damage(world, weapon, npc, pawn, true, &damage));
+    CHECK_EQ(damage, 8);
+    CHECK(weapon_melee_damage(world, weapon, npc, npc, true, &damage));
+    CHECK_EQ(damage, 3);
+    world.set_melee_activation(weapon, {});
+    CHECK(!weapon_melee_damage(world, weapon, npc, npc, true, &damage));
+    world.set_object(world.world_info(), "Game", original_game);
+}
+
+TEST(w1_unqualified_player_projections_report_once) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "ReviewProjections");
+    CHECK(pawn);
+    if (!pawn) return;
+    const char* names[] = {"GetCurrentAttackTargetActor", "IsShieldBlocking", "EnableAirControl"};
+    Args set{{arg_bool(true)}};
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 2; ++j) CHECK(call(world, pawn, names[i], i == 2 ? set : Args{}));
+        const std::string prefix = std::string("AlicePawn.") + names[i] + ": projects";
+        CHECK_EQ(std::count_if(f->vm->log().begin(), f->vm->log().end(), [&](const std::string& line) {
+            return line.rfind(prefix, 0) == 0;
+        }), 1);
+    }
 }
 #endif

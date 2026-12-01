@@ -2225,6 +2225,7 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             }))
             stop(op, "factory controller Possess failed");
 #ifdef AMR_HOST_NAVIGATION
+        world_.associate_spawned_controller(pawn, ctrl);
         if (auto* service = world_.sphinx_service()) service->possession(pawn);
         if (Object* pri = world_.get_object(ctrl, "PlayerReplicationInfo")) {
             Property* field = world_.prop_of(factory, "PawnName");

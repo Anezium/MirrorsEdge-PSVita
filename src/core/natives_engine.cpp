@@ -943,10 +943,14 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)loc;
     (void)rot;
     (void)scale;
+#ifdef AMR_HOST_NAVIGATION
+    W(vm, f).set_skeletal_attachment(component, self);
+#else
     if (component && component->props) {
         if (Property* p = class_prop(component, "AttachedToSkelComponent"))
             if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
     }
+#endif
     log_once(vm, "Engine.SkeletalMeshComponent.AttachComponent",
              "skeletal meshes and bone attachment are not simulated; AttachedToSkelComponent is "
              "written and the attachment transform is dropped");
@@ -960,9 +964,19 @@ void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!component || !component->props) return;
     auto* tree = animtree_runtime(W(vm, f), self);
     if (!tree || !tree->socket_transform(socket, 1, nullptr, nullptr)) return;
-    if (Property* p = class_prop(component, "AttachedToSkelComponent"))
-        if (p->pk == PropKind::Component)
-            std::memcpy(component->props + p->offset, &self, sizeof self);
+    W(vm, f).set_skeletal_attachment(component, self, socket);
+}
+
+void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* component = vm.get_object(f);
+    vm.finish(f);
+    W(vm, f).detach_skeletal_attachment(self, component);
+}
+
+void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    world.detach_component(world.get_object(self, "Owner"), self);
 }
 #endif
 
@@ -1439,14 +1453,7 @@ void n_DetachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     if (!component) return;
-    if (self) array_remove(self, "Components", component);
-    if (component->props) {
-        Object* none = nullptr;
-        if (Property* p = class_prop(component, "Owner"))
-            if (p->pk == PropKind::Object) std::memcpy(component->props + p->offset, &none, sizeof none);
-        if (Property* p = class_prop(component, "bAttached"))
-            if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, false);
-    }
+    W(vm, f).detach_component(self, component);
     log_once(vm, "Engine.Actor.DetachComponent",
              "the component is removed from Components and loses Owner/bAttached; there is no "
              "component scene or streaming notification");
@@ -2645,18 +2652,22 @@ void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     World& w = W(vm, f);
+    w.note_once("AlicePawn.GetCurrentAttackTargetActor: projects Controller.TargetingActor; retail target admission is unqualified");
     if (r) put_object(r, w.get_object(w.get_object(self, "Controller"), "TargetingActor"));
 }
 
 void n_IsShieldBlocking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
-    if (r) put_bool(r, W(vm, f).get_bool(self, "bInShield"));
+    World& w = W(vm, f);
+    w.note_once("AlicePawn.IsShieldBlocking: projects bInShield; retail shield transitions are unqualified");
+    if (r) put_bool(r, w.get_bool(self, "bInShield"));
 }
 
 void n_EnableAirControl(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool enabled = vm.get_bool(f);
     vm.finish(f);
     World& w = W(vm, f);
+    w.note_once("AlicePawn.EnableAirControl: projects AirControl from OldAirControl and the input flag; retail field updates are unqualified");
     w.set_float(self, "AirControl", enabled ? w.get_float(self, "OldAirControl") : 0.f);
 }
 
@@ -2865,6 +2876,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
 #ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
+        NATIVE_CASE("Engine.SkeletalMeshComponent.DetachComponent", n_DetachSkeletalComponent),
+        NATIVE_CASE("Engine.ActorComponent.DetachFromAny", n_DetachFromAny),
 #endif
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
         NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),

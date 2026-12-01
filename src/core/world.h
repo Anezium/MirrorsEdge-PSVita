@@ -15,7 +15,9 @@
 namespace amr {
 
 class LocalPlayer;
+class AnimTreeRuntime;
 class Linker;
+struct ConfigDb;
 #ifdef AMR_HOST_NAVIGATION
 namespace sphinx { class WorldService; }
 #endif
@@ -33,7 +35,22 @@ public:
 #ifdef AMR_HOST_NAVIGATION
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
     Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr);
+    void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
+    std::unordered_set<Object*> level_unload_candidates(const std::unordered_set<Object*>& exports) const;
+    void associate_spawned_controller(Object* pawn, Object* controller);
+
+    struct SkeletalAttachment { Object* parent = nullptr; Name socket; };
+    SkeletalAttachment skeletal_attachment(Object* component) const;
+    void set_skeletal_attachment(Object* component, Object* parent, Name socket = {});
+    void detach_skeletal_attachment(Object* parent, Object* component);
+
+    void set_game_config(const ConfigDb& config) { game_config_ = &config; }
+    const ConfigDb* game_config() const { return game_config_; }
+    struct MeleeActivation { float override_damage = 0.f; bool allow_npc_targets = false; int32_t npc_damage = -1; };
+    MeleeActivation melee_activation(Object* weapon) const;
+    void set_melee_activation(Object* weapon, MeleeActivation activation) { melee_activations_[weapon] = activation; }
 #endif
+    void detach_component(Object* actor, Object* component);
 
     // Adopts the instantiated actors of the given level packages (export
     // order) and picks WorldInfo from the first package that has one (the
@@ -153,10 +170,21 @@ public:
                      const std::function<void(Function*, const uint8_t*)>& read = {});
 
 private:
+    friend AnimTreeRuntime* animtree_runtime(World&, Object*);
+    friend AnimTreeRuntime* animtree_runtime_for_object(World&, Object*);
+    friend void animtree_reset_component(World&, Object*);
+    friend void animtree_release_world(World&);
+    std::map<Object*, std::unique_ptr<AnimTreeRuntime>> animtree_runtimes_;
+
+    void detach_actor_components(Object* actor);
     std::vector<Object*> cooked_actors(Object* level, const std::vector<Object*>& fallback);
     void pre_begin(Object* actor);
 #ifdef AMR_HOST_NAVIGATION
     void sphinx_begin(Object* actor);
+    std::unordered_map<Object*, Object*> spawned_controllers_;
+    std::unordered_map<Object*, SkeletalAttachment> skeletal_attachments_;
+    const ConfigDb* game_config_ = nullptr;
+    std::unordered_map<Object*, MeleeActivation> melee_activations_;
     Class* kynapse_world_class_ = nullptr;
     std::unique_ptr<sphinx::WorldService> sphinx_;
 #endif

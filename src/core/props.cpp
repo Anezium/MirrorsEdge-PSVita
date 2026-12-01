@@ -55,6 +55,39 @@ void struct_clear_references(const Struct* s, uint8_t* value,
     for (Property* p : s->all_props) clear_reference(p, value + p->offset, removed);
 }
 
+#ifdef AMR_HOST_NAVIGATION
+namespace {
+void remap_object(const Property* p, uint8_t* value,
+                  const std::function<Object*(Object*)>& remap) {
+    const int32_t stride = prop_element_stride(p);
+    for (int32_t i = 0; i < p->array_dim; ++i) {
+        uint8_t* entry = value + size_t(i) * stride;
+        if (p->pk == PropKind::Object || p->pk == PropKind::Component) {
+            Object* original = nullptr;
+            std::memcpy(&original, entry, sizeof original);
+            Object* instance = remap(original);
+            if (instance != original) std::memcpy(entry, &instance, sizeof instance);
+        } else if (p->pk == PropKind::Struct) {
+            struct_remap_objects(prop_struct_type(p), entry, remap);
+        } else if (p->pk == PropKind::Array) {
+            const Property* inner = prop_inner(p);
+            const int32_t item_size = inner ? prop_element_stride(inner) : 0;
+            const auto& array = *reinterpret_cast<ScriptArray*>(entry);
+            if (item_size > 0)
+                for (int32_t j = 0; j < array.num; ++j)
+                    remap_object(inner, static_cast<uint8_t*>(array.data) + size_t(j) * item_size, remap);
+        }
+    }
+}
+}
+
+void struct_remap_objects(const Struct* s, uint8_t* value,
+                          const std::function<Object*(Object*)>& remap) {
+    if (!s || !value) return;
+    for (Property* p : s->all_props) remap_object(p, value + p->offset, remap);
+}
+#endif
+
 namespace {
 
 constexpr int32_t P = int32_t(sizeof(void*));

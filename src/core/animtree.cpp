@@ -789,6 +789,19 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->world->note_once("animtree: component has no AnimTreeTemplate");
         return false;
     }
+#ifdef AMR_HOST_NAVIGATION
+    // Spawned components need their own mutable tree and sequence nodes as
+    // well as separate skeletal component storage.
+    if (Object* owner = im->component->outer; im->tree_root->cls && owner && owner->is_a(im->world->actor_class()) &&
+        !owner->package && !(owner->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) {
+        Object* instance = get_object(im->component, "Animations");
+        if (!instance || instance->outer != im->component || instance->archetype != im->tree_root) {
+            instance = im->world->new_subobject(im->tree_root->cls, im->component, im->tree_root);
+            im->world->instance_template_children(instance, im->tree_root);
+        }
+        if (instance) im->tree_root = instance;
+    }
+#endif
     build_seq_associations(im->component);
     collect_nodes(im->tree_root, &im->nodes);
     for (Object* n : im->nodes) {
@@ -1805,11 +1818,15 @@ bool AnimTreeRuntime::component_bones(std::vector<BoneXform>* out) {
 
 bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
                                      Quat* rotation) const {
-    if (!init_runtime(impl_)) return false;
+    if (!init_runtime(impl_)) {
+        if (!impl_->mesh_entry || !impl_->mesh_entry->ok || impl_->tree_root) return false;
+        if (!impl_->owner) impl_->owner = find_owner(*impl_->world, impl_->component);
+    }
+    if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) build_pose(impl_);
     int index = -1;
     if (!find_bone(impl_->mesh_entry->mesh, bone_name, &index)) return false;
     std::vector<BoneXform> comp;
-    compose_component_bones(impl_, &comp);
+    if (!compose_component_bones(impl_, &comp)) return false;
     BoneXform x = comp[size_t(index)];
     if (space == 0 && impl_->owner) {
         BoneXform actor;
@@ -1833,33 +1850,18 @@ bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* locati
     if (!init_runtime(impl_)) return false;
     Object* mesh_object = impl_->mesh_object;
     ScriptArray* arr = get_array(mesh_object, "Sockets");
-    Property* sp = prop(mesh_object, "Sockets");
-    Property* inner = sp ? prop_inner(sp) : nullptr;
-    Struct* ss = inner ? prop_struct_type(inner) : nullptr;
-    if (!arr || !ss) return false;
-    const int32_t stride = prop_element_stride(inner);
-    Property* name_p = ss->find_prop(names().make("SocketName"));
-    Property* bone_p = ss->find_prop(names().make("BoneName"));
-    Property* loc_p = ss->find_prop(names().make("RelativeLocation"));
-    Property* rot_p = ss->find_prop(names().make("RelativeRotation"));
-    Property* scale_p = ss->find_prop(names().make("RelativeScale"));
-    if (!name_p || !bone_p || stride <= 0) return false;
+    if (!arr) return false;
     for (int32_t i = 0; i < arr->num; ++i) {
-        const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
-        Name n;
-        std::memcpy(&n, e + name_p->offset, sizeof n);
-        if (n != socket_name) continue;
-        Name bone;
-        std::memcpy(&bone, e + bone_p->offset, sizeof bone);
+        Object* socket = array_object(arr, i);
+        if (!socket || get_name(socket, "SocketName") != socket_name) continue;
         int index = -1;
-        if (!find_bone(impl_->mesh_entry->mesh, bone, &index)) return false;
+        if (!find_bone(impl_->mesh_entry->mesh, get_name(socket, "BoneName"), &index)) return false;
         std::vector<BoneXform> comp;
-        compose_component_bones(impl_, &comp);
+        if (impl_->local_pose.size() != impl_->mesh_entry->mesh.bones.size()) build_pose(impl_);
+        if (!compose_component_bones(impl_, &comp)) return false;
         BoneXform rel;
-        if (loc_p) std::memcpy(&rel.pos, e + loc_p->offset, sizeof rel.pos);
-        Rot3 rr{0, 0, 0};
-        if (rot_p) std::memcpy(&rr, e + rot_p->offset, sizeof rr);
-        rel.rot = quat_from_rot(rr);
+        rel.pos = get_vec(socket, "RelativeLocation");
+        rel.rot = quat_from_rot(impl_->world->get_rot(socket, "RelativeRotation"));
         BoneXform x = xform_mul(comp[size_t(index)], rel);
         if (space == 0 && impl_->owner) {
             BoneXform actor;
@@ -1872,8 +1874,7 @@ bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* locati
             x = xform_mul(actor, x);
         }
         if (uniform_scale) {
-            Vec3 scale{1,1,1};
-            if (scale_p) std::memcpy(&scale, e + scale_p->offset, sizeof scale);
+            const Vec3 scale = get_vec(socket, "RelativeScale");
             if (scale.x != scale.y || scale.x != scale.z) return false;
             *uniform_scale = scale.x;
         }
@@ -1893,20 +1894,13 @@ bool AnimTreeRuntime::skinned_vertices(std::vector<SkelVertex>* out, Vec3* bound
 }
 
 // --- registry and world hook ------------------------------------------------
-namespace {
-std::map<Object*, std::unique_ptr<AnimTreeRuntime>>& registry() {
-    static std::map<Object*, std::unique_ptr<AnimTreeRuntime>> r;
-    return r;
-}
-}  // namespace
-
 AnimTreeRuntime* animtree_runtime(World& world, Object* component) {
     if (!component) return nullptr;
-    auto it = registry().find(component);
-    if (it != registry().end()) return it->second.get();
+    auto it = world.animtree_runtimes_.find(component);
+    if (it != world.animtree_runtimes_.end()) return it->second.get();
     auto p = std::unique_ptr<AnimTreeRuntime>(new AnimTreeRuntime(world, component));
     AnimTreeRuntime* raw = p.get();
-    registry().emplace(component, std::move(p));
+    world.animtree_runtimes_.emplace(component, std::move(p));
     return raw;
 }
 
@@ -1914,17 +1908,17 @@ AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object) {
     if (!object) return nullptr;
     if (is_component_object(object)) return animtree_runtime(world, object);
     if (Object* comp = get_object(object, "SkelComponent")) return animtree_runtime(world, comp);
-    for (auto& kv : registry())
+    for (auto& kv : world.animtree_runtimes_) {
         for (Object* n : kv.second->nodes())
             if (n == object) return kv.second.get();
+    }
     if (class_is(object, "Engine.Pawn"))
         if (Object* mesh = get_object(object, "Mesh")) return animtree_runtime(world, mesh);
     return nullptr;
 }
 
-void animtree_reset_component(World&, Object* component) {
-    auto it = registry().find(component);
-    if (it != registry().end()) registry().erase(it);
+void animtree_reset_component(World& world, Object* component) {
+    world.animtree_runtimes_.erase(component);
 }
 
 const std::vector<Object*>& animtree_nodes(AnimTreeRuntime& tree) { return tree.nodes(); }
@@ -1977,7 +1971,6 @@ void animtree_preload(Linker& lk) {
         // amr_run runs the scenario twice in one process with a fresh Linker;
         // the decoded data, node objects and runtimes of the first run must not
         // be reused (their Object* keys belong to the destroyed linker).
-        registry().clear();
         g_class_linker = nullptr;
         g_anim_node_class = nullptr;
         c = AnimCache{};
@@ -2050,10 +2043,14 @@ void animtree_world_tick(World& world, float dt) {
 }
 
 
-void animtree_remove_level(const std::unordered_set<Object*>& removed) {
-    // Runtimes can bind tracks/sequences in another package. Rebuild lazily
-    // after a collection, retaining only the independent decoded base assets.
-    registry().clear();
+void animtree_release_world(World& world) {
+    world.animtree_runtimes_.clear();
+}
+
+void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed) {
+    // Runtimes can bind tracks/sequences in another package. Rebuild the
+    // affected world's runtime views while keeping its owned tree instances.
+    animtree_release_world(world);
     auto& c = cache();
     for (Object* o : removed) {
         c.meshes.erase(o); c.sequences.erase(o); c.set_bones.erase(o); c.seq_set.erase(o);

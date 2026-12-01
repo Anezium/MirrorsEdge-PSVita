@@ -215,6 +215,27 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
         const bool binary =
             script && (script->struct_flags & (kStructImmutable | kStructImmutableWhenCooked)) != 0;
         if (binary) {
+#ifdef AMR_HOST_NAVIGATION
+            // PhysX primitive matrices serialize W first in each Plane row.
+            // Decode these named rows here before the generic immutable
+            // reader projects the Plane layout into host fields.
+            const Name owner = pr->outer ? pr->outer->name : Name{};
+            if (pr->name == names().make("TM") && ss->name == names().make("Matrix") &&
+                (owner == names().make("KBoxElem") || owner == names().make("KSphereElem") ||
+                 owner == names().make("KSphylElem"))) {
+                for (const char* axis : {"XPlane", "YPlane", "ZPlane", "WPlane"}) {
+                    const Property* row = ss->find_prop(names().make(axis));
+                    const Struct* type = row ? prop_struct_type(row) : nullptr;
+                    if (!type) return false;
+                    for (const char* name : {"W", "X", "Y", "Z"}) {
+                        Property* coordinate = type->find_prop(names().make(name));
+                        if (!coordinate || !parse_value(c, coordinate, r,
+                                dst + row->offset + coordinate->offset, depth + 1, -1)) return false;
+                    }
+                }
+                return r.ok();
+            }
+#endif
             for (Property* sp : ss->all_props) {
                 if (!sp) continue;
                 if (sp->prop_flags & kBinarySkip) continue;

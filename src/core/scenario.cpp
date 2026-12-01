@@ -256,12 +256,12 @@ public:
                 s.wait_left <= s.wait - 5) {
                 s.acted = true;
                 ++action_attempts_;
-                const int before = kismet_instance() ? kismet_instance()->event_activations() : 0;
+                const int before = kismet_instance(world) ? kismet_instance(world)->event_activations() : 0;
                 const ContextActionResult result = player.set_context_button(true);
                 action_accepted_ += result.accepted;
                 action_started_ += result.context_started;
-                const int events = kismet_instance() ?
-                    kismet_instance()->event_activations() - before : 0;
+                const int events = kismet_instance(world) ?
+                    kismet_instance(world)->event_activations() - before : 0;
                 action_events_ += events;
                 host.log(format("route %s stop %u %s: context press accepted %d, dispatched %d, "
                                 "script ok %d, context started %d, synchronous event delta %d; "
@@ -657,6 +657,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     Vm vm(lk);
     vm.register_core_natives();
     World world(lk, vm);
+#ifdef AMR_HOST_NAVIGATION
+    world.set_game_config(config);
+#endif
     world.original_begin_route = opt.begin_route == "original";
     world.capture_level_actor_arrays(lk.objects());
     if (opt.release_packages) {
@@ -683,7 +686,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_kynapse_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);
     if (!opt.route.empty()) {
-        if (Kismet* k = kismet_instance()) k->set_trace(true);
+        if (Kismet* k = kismet_instance(world)) k->set_trace(true);
     }
 
     std::string adopt_err;
@@ -1142,7 +1145,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const double t_ticks = host.now_ms();
     if (opt.defaults_observer) opt.defaults_observer(lk, -1);
     if (opt.start == "checkpoint" && checkpoint.prepared) {
-        if (Kismet* k = kismet_instance())
+        if (Kismet* k = kismet_instance(world))
             for (const auto& saved : chapter1_checkpoint().delayed_audio)
                 k->restore_delayed_activation(saved.op, saved.input, saved.remaining);
     }
@@ -1188,7 +1191,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         }
 #ifdef AMR_HOST_NAVIGATION
         if (accept && !accept_down) {
-            Kismet* k = kismet_instance();
+            Kismet* k = kismet_instance(world);
             const bool closed = k && k->accept_weapon_popup();
             host.log(format("input f%d UI Accept %s", i, closed ? "closed movie" : "no pending movie"));
         }
@@ -1296,7 +1299,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
         if (opt.every > 0 && (i + 1) % opt.every == 0)
-            if (Kismet* k = kismet_instance())
+            if (Kismet* k = kismet_instance(world))
                 for (const std::string& line : k->spawned_report(i + 1)) host.log(line);
     }
     perf::exclusive_on = false;
@@ -1419,7 +1422,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     if (opt.kismet_trace) kismet_print_summary();
     if (!opt.route.empty()) {
-        if (const Kismet* k = kismet_instance()) {
+        if (const Kismet* k = kismet_instance(world)) {
             host.log(format("route %s kismet: %d touch firings, %d event activations, %d op "
                             "activations",
                             opt.route.c_str(), k->touch_activations(), k->event_activations(),
