@@ -41,9 +41,8 @@ KynapseBrain* kynapse_controller_brain(World& world, Object* controller);
 // Registers Kynapse.KynapseAIController.GetBrainState, SetBrainState,
 // ActivateKynapseBrain and the latent commands (GoTo, Wander, Flee, Hide,
 // Shoot, Follow). The latent commands consume their arguments, log once that
-// they are not implemented and return false. Also registers
-// AliceGame.AliceGameKynapsePawn.CustomNPC, which has no spec and changes
-// nothing (logged once).
+// they are not implemented and return false. The host also registers
+// CustomNPC attachment setup and the Sphinx runtime callbacks.
 void register_kynapse_natives(Vm& vm, World& world);
 
 }  // namespace amr

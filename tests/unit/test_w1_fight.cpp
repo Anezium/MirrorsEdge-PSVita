@@ -565,18 +565,65 @@ TEST(w1_kynapse_latent_commands_return_false) {
     CHECK_EQ(get<float>(ctrl, "latentDuration"), 0.f);
 }
 
-// AliceGameKynapsePawn.CustomNPC has no spec: no error, one log line.
-TEST(w1_custom_npc_is_a_logged_no_op) {
+TEST(w1_custom_npc_reuses_the_body_and_owns_decoration_components) {
     Fixture* f = ready();
     if (!f) return;
     Object* pawn = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "TestCustomNpc");
-    CHECK(pawn);
-    if (!pawn) return;
-    const auto errors = f->world->event_errors().size();
-    CHECK(call(*f->world, pawn, "CustomNPC", {}));
-    CHECK_EQ(f->world->event_errors().size(), errors);
+    Object* body = f->make("Engine.SkeletalMeshComponent", pawn, "Body");
+    Object* body_asset = f->make("Engine.SkeletalMesh", nullptr, "BodyAsset");
+    Object* decoration_asset = f->make("Engine.SkeletalMesh", nullptr, "DecorationAsset");
+    CHECK(pawn && body && body_asset && decoration_asset);
+    if (!pawn || !body || !body_asset || !decoration_asset) return;
+    put(pawn, "Mesh", body);
 
-    CHECK(f->logged("AliceGame.AliceGameKynapsePawn.CustomNPC"));
+    Property* selected_component = nullptr;
+    Property* selected_index = nullptr;
+    for (int i = 0; i < 2; ++i) {
+        Struct* type = nullptr;
+        uint8_t* row = link(pawn, "NPCAttachmentComponentsArray", i, &type);
+        CHECK(row && type);
+        if (!row || !type) return;
+        auto put_field = [&](const char* name, auto value) {
+            std::memcpy(row + member(type, name)->offset, &value, sizeof value);
+        };
+        put_field("ComponentChance", int32_t(100));
+        put_field("ExclusiveArrayIndex", int32_t(-1));
+        put_field("NPCAttachmentComponentType", uint8_t(i == 0 ? 1 : 0));
+        put_field("ScaleValue", i == 0 ? .75f : 1.f);
+        Property* choices = member(type, "ComponentSkeletalMeshArray");
+        auto& candidates = *reinterpret_cast<ScriptArray*>(row + choices->offset);
+        Property* inner = prop_inner(choices);
+        array_resize(candidates, 1, prop_element_stride(inner));
+        Object* asset = i == 0 ? body_asset : decoration_asset;
+        Property* skeletal_mesh = member(prop_struct_type(inner), "ComponentSkeletalMesh");
+        std::memcpy(static_cast<uint8_t*>(candidates.data) + skeletal_mesh->offset,
+                    &asset, sizeof asset);
+        selected_component = member(type, "CurrentAttachmentMeshComponent");
+        selected_index = member(type, "CurrentAttachmentMeshComponentIndex");
+    }
+
+    CHECK(call(*f->world, pawn, "CustomNPC", {}));
+    for (int i = 0; i < 2; ++i) {
+        Struct* type = nullptr;
+        uint8_t* row = link(pawn, "NPCAttachmentComponentsArray", i, &type);
+        Object* component = nullptr;
+        int32_t index = -1;
+        std::memcpy(&component, row + selected_component->offset, sizeof component);
+        std::memcpy(&index, row + selected_index->offset, sizeof index);
+        CHECK_EQ(index, 0);
+        CHECK(component);
+        if (!component) continue;
+        if (i == 0) {
+            CHECK(component == body);
+            CHECK(get<Object*>(component, "SkeletalMesh") == body_asset);
+            CHECK_EQ(get<float>(component, "Scale"), .75f);
+            CHECK(get_bool(component, "bHasPhysicsAssetInstance"));
+        } else {
+            CHECK(component->outer == pawn);
+            CHECK(get<Object*>(component, "SkeletalMesh") == decoration_asset);
+            CHECK(get<Object*>(component, "ParentAnimComponent") == body);
+        }
+    }
 }
 
 // Controller.SetFocalPoint stores the world position without a movable base
