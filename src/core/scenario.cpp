@@ -1265,11 +1265,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     perf::reset_exclusive();
     const char* failed_button = nullptr;
     const auto gameplay_io = io_counters();
-#ifdef AMR_HOST_NAVIGATION
     bool lockon_down = false;
     bool vorpal_down = false;
     bool jump_down = false;
-#endif
     ScenarioFrame frame{&world, &local_player, &game, 0, &lk};
     double ti = 0;
     float frame_dt = opt.dt;
@@ -1320,35 +1318,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         // The input device state at the start of the frame: every axis zeroed,
         // then the schedule's current values written on PlayerInput.
         local_player.begin_frame();
-        uint32_t ui_buttons = 0;
-#ifdef AMR_HOST_NAVIGATION
-        bool lockon = false;
-        bool vorpal = false;
-        bool jump = false;
-#endif
-        for (const InputRange& r : opt.inputs) {
-            if (i < r.first || i > r.last) continue;
-#ifdef AMR_HOST_NAVIGATION
-            if (r.button == InputButton::LockOn) { lockon = true; continue; }
-            if (r.button == InputButton::Vorpal) { vorpal = true; continue; }
-            if (r.button == InputButton::Jump) { jump = true; continue; }
-#endif
-            // Host "accept" and "circle" hold the same GFx-mapped buttons as
-            // ui_accept and ui_back (Cross and Circle).
-            if (r.button == InputButton::Accept) { ui_buttons |= ui_button(UiButton::Accept); continue; }
-            if (r.button == InputButton::Back) { ui_buttons |= ui_button(UiButton::Back); continue; }
-            if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
-                const auto button = r.axis == "ui_accept" ? UiButton::Accept :
-                    r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
-                if (r.value > 0) ui_buttons |= ui_button(button);
-            } else {
-                local_player.set_axis(r.axis.c_str(), r.value);
-            }
-        }
-        world.ui().set_buttons(ui_buttons);
-#ifdef AMR_HOST_NAVIGATION
-        // Host combat bindings act on gameplay ticks only; a menu pause holds
-        // their edges until gameplay resumes.
+        const FrameInput sample = frame_input(opt.inputs, i);
+        for (const auto& [axis, value] : sample.axes) local_player.set_axis(axis.c_str(), value);
+        const bool lockon = sample.lockon, vorpal = sample.vorpal, jump = sample.jump;
+        world.ui().set_buttons(sample.ui_buttons);
+        // Combat bindings act on gameplay ticks only; a menu pause holds their
+        // edges until gameplay resumes.
         if (!world.ui().runtime().gameplay_paused()) {
             // Cooked XboxTypeS_LeftTrigger and XboxTypeS_X combat binding edges.
             if (lockon != lockon_down) {
@@ -1397,7 +1372,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 vorpal_down = vorpal;
             }
         }
-#endif
         frame.frame = i;
         frame.gameplay_tick = false;
         if (opt.frames.ui_input && !opt.frames.ui_input(frame)) break;
@@ -1750,7 +1724,6 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "mousex") range.axis = "aMouseX";
         else if (name == "mousey") range.axis = "aMouseY";
         else if (name == "ui_accept" || name == "ui_back" || name == "ui_start") range.axis = name;
-#ifdef AMR_HOST_NAVIGATION
         else if (name == "lockon" || name == "vorpal" || name == "accept" || name == "jump") {
             if (c2 != std::string::npos) {
                 *why = "input button '" + name + "' does not take an axis value";
@@ -1770,7 +1743,6 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
             range.button = InputButton::Back;
             range.axis = name;
         }
-#endif
         else {
             *why = "unknown input axis '" + name + "'";
             return false;
@@ -1779,6 +1751,31 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         out->push_back(range);
     }
     return true;
+}
+
+FrameInput frame_input(const std::vector<InputRange>& inputs, int frame) {
+    FrameInput out;
+    for (const InputRange& r : inputs) {
+        if (frame < r.first || frame > r.last) continue;
+        switch (r.button) {
+        case InputButton::LockOn: out.lockon = true; continue;
+        case InputButton::Vorpal: out.vorpal = true; continue;
+        case InputButton::Jump: out.jump = true; continue;
+        // accept and circle hold the GFx-mapped Cross and Circle, as ui_accept
+        // and ui_back do.
+        case InputButton::Accept: out.ui_buttons |= ui_button(UiButton::Accept); continue;
+        case InputButton::Back: out.ui_buttons |= ui_button(UiButton::Back); continue;
+        case InputButton::None: break;
+        }
+        if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
+            const auto button = r.axis == "ui_accept" ? UiButton::Accept :
+                r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
+            if (r.value > 0) out.ui_buttons |= ui_button(button);
+        } else {
+            out.axes.emplace_back(r.axis, r.value);
+        }
+    }
+    return out;
 }
 
 bool parse_run_config(const std::string& text, RunConfig* out, std::string* why) {

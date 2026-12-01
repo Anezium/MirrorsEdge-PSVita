@@ -44,10 +44,21 @@ struct InputRange {
 // forward/back are aBaseY (MoveForward/Backward), strafe aStrafe, turnkey
 // aBaseX (TurnLeft/Right), lookup aLookUp, up aUp, mousex/y aMouseX/Y; turn is
 // the gamepad look axis aTurn. ui_accept, ui_back and ui_start hold GFx-mapped buttons.
-// Host lockon/vorpal/jump ranges hold their buttons and dispatch the cooked binding on
-// each edge; host accept and circle hold the UI Accept and Back buttons. On failure
-// sets *why and returns false.
+// lockon/vorpal/jump ranges hold their buttons and dispatch the cooked binding on each
+// edge; accept and circle hold the UI Accept and Back buttons. The grammar is the
+// same on host and Vita. On failure sets *why and returns false.
 bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why);
+
+// The device state a parsed schedule asks for on one frame: PlayerInput axes in
+// schedule order (a later range on the same axis wins), held UI buttons (the
+// ui_button bits), and the combat buttons whose edges dispatch the cooked
+// bindings. Host and Vita runs both call this.
+struct FrameInput {
+    std::vector<std::pair<std::string, float>> axes;
+    uint32_t ui_buttons = 0;
+    bool lockon = false, vorpal = false, jump = false;
+};
+FrameInput frame_input(const std::vector<InputRange>& inputs, int frame);
 
 // The short run file the Vita app reads from ux0:data/amr/run.cfg:
 //
