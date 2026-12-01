@@ -40,7 +40,8 @@ public:
     // (Radius, Radius, HalfHeight), swept from Start to End. Returns true when
     // something blocks the move. `hit` receives the contact.
     virtual bool sweep_cylinder(const Vec3& start, const Vec3& end, float radius, float half_height,
-                                SweepHit* hit, const Vec3* requested_delta = nullptr) = 0;
+                                SweepHit* hit, const Vec3* requested_delta = nullptr,
+                                const LineTraceQuery* query = nullptr) = 0;
     // The same query with an explicit box extent, for the trace natives.
     // `only_component` limits the hit to triangles owned by that component;
     // `min_normal_z` rejects surfaces below a normal Z (the floor query).
@@ -67,7 +68,8 @@ class GeometryCollisionWorld : public CollisionWorld {
 public:
     CollisionGeometry geometry;
     bool sweep_cylinder(const Vec3& start, const Vec3& end, float radius, float half_height,
-                        SweepHit* hit, const Vec3* requested_delta = nullptr) override;
+                        SweepHit* hit, const Vec3* requested_delta = nullptr,
+                        const LineTraceQuery* query = nullptr) override;
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit,
                     const Object* only_component = nullptr, float min_normal_z = -2.0f,
                     bool cull_backfaces = false,

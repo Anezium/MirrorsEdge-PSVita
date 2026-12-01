@@ -92,6 +92,7 @@ bool has_class(Object* o, Class* c) {
 // object on ARM; the owning map keeps every class with its full pointer key.
 // ---------------------------------------------------------------------------
 #define AMR_KISMET_FIELDS(X)          \
+    X(BrushComponent)                 \
     X(bActive)                        \
     X(bAutoActivateOutputLinks)       \
     X(bCallHandler)                   \
@@ -1506,6 +1507,18 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                                    collision == 8;
                 kset_bool(t, KbCollideActors, collision != 1);
                 kset_bool(t, KbBlockActors, block);
+                // AActor::SetCollisionFromCollisionType changes the brush
+                // primitive as well as the owning actor.
+                if (Object* brush = kobject(t, KBrushComponent)) {
+                    world_.set_bool(brush, "CollideActors", collision != 1);
+                    world_.set_bool(brush, "BlockRigidBody", collision == 2 || collision == 6 || collision == 8);
+                    if (collision != 1) {
+                        world_.set_bool(brush, "BlockActors", block);
+                        world_.set_bool(brush, "BlockZeroExtent", (collision >= 2 && collision <= 5) || collision == 8);
+                        world_.set_bool(brush, "BlockNonZeroExtent", collision == 2 || collision == 4 ||
+                                        collision == 6 || collision == 7);
+                    }
+                }
             } else {
                 kset_bool(t, KbCollideActors, kbool(op, KbCollideActors));
                 kset_bool(t, KbBlockActors, kbool(op, KbBlockActors));

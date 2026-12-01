@@ -1315,13 +1315,14 @@ void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Property* info_prop = nullptr;
     uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
     const bool complex_collision = vm.get_bool(f);
-    if (!f.parm_buffer && !vm.last_parm_given()) (void)complex_collision;
     vm.finish(f);
 
     CollisionHit hit;
     // The target checks the supplied component, then calls its LineCheck
     // directly (SUB_826A7620, loc_826A7A08); None must not become a world trace.
-    const bool found = component && trace_geometry(&hit, start, end, extent, component);
+    LineTraceQuery query;
+    query.complex = complex_collision;
+    const bool found = component && trace_geometry(&hit, start, end, extent, component, &query);
     if (found) {
         const Vec3 contact{hit.location.x - extent.x * hit.normal.x,
                            hit.location.y - extent.y * hit.normal.y,

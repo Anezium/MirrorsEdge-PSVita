@@ -15,6 +15,8 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 #include "core/instance.h"
 #include "core/kismet.h"
 #include "core/natives_engine.h"
@@ -28,6 +30,7 @@
 #include "core/animtree.h"
 #include "core/config.h"
 #include "core/movement.h"
+#include "core/level_collision.h"
 #include "core/player.h"
 #include "core/script.h"
 #include "core/skelmesh.h"
@@ -170,7 +173,7 @@ struct Fixture {
     std::unique_ptr<World> world;
     bool ok = false;
 
-    bool load() {
+    bool load(std::unique_ptr<Package> level = {}) {
         if (!data_available()) return false;
         for (const char* n : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
                               "AliceGame", "Chapter1_L1_P"}) {
@@ -179,6 +182,7 @@ struct Fixture {
             if (!p) return false;
             lk.add_package(std::move(p));
         }
+        if (level) lk.add_package(std::move(level));
         lk.link();
         instantiate_all(lk, &inst);
         vm = std::make_unique<Vm>(lk);
@@ -3246,6 +3250,208 @@ TEST(w1_slide_to_target_arms_and_drives_the_pawn) {
     world.destroy(npc);
     world.destroy(rig.controller);
     world.destroy(rig.alice);
+}
+
+TEST(w1_tv0031_exit_touch_enables_the_live_brush_for_extent_only) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) return;
+    const std::string level_name = "Chapter1_W1_VoT_05_S";
+    std::string error;
+    auto package = Package::load_file(std::string(dir) + "/" + level_name + ".upk", &error);
+    CHECK(package);
+    if (!package) return;
+    Package* cooked = package.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(package)));
+    if (!fixture.ok) return;
+    World& world = *fixture.world;
+    Object* volume = fixture.lk.resolve(cooked, 38);
+    Object* brush = fixture.lk.resolve(cooked, 7);
+    Object* trigger = fixture.lk.resolve(cooked, 811);
+    Object* touch = fixture.lk.resolve(cooked, 698);
+    Object* first_gate = fixture.lk.resolve(cooked, 39);
+    CHECK(volume && brush && trigger && touch && first_gate);
+    if (!volume || !brush || !trigger || !touch || !first_gate) return;
+
+    CHECK(get<Object*>(volume, "BrushComponent") == brush);
+    CHECK(!world.get_bool(volume, "bCollideActors"));
+    CHECK(!world.get_bool(brush, "CollideActors"));
+    // PostBeginPlay enables this actor from bEnabled but retains the brush flags.
+    CHECK(world.event(volume, "PostBeginPlay"));
+    CHECK(world.get_bool(volume, "bCollideActors"));
+    CHECK(!world.get_bool(brush, "CollideActors"));
+
+    CollisionGeometry collision;
+    collision.bind_moving_brushes(fixture.lk, level_name);
+    const Vec3 start{-147762.453f, -90737.492f, -130570.219f};
+    const Vec3 end{start.x - 35.f, start.y - 27.f, start.z};
+    const Vec3 extent{24.042f, 24.042f, 79.f};
+    const auto hit = [&](Vec3 from, Vec3 to, Vec3 size) {
+        LineTraceQuery query;
+        query.context = volume;
+        query.accept = [](const void* selected, Object* actor, Object*, CollisionSource) {
+            return selected == actor;
+        };
+        return collision.line_trace(from, to, size, nullptr, -2.f, true,
+                                    SweepContact::Any, nullptr, &query);
+    };
+    CHECK(!hit(start, end, extent).hit);
+
+    // TV-0031, different-blocker-after-exit-touch: drive the real touch output.
+    Kismet k(fixture.lk, *fixture.vm, world);
+    CHECK(k.adopt_sequence(touch->outer, nullptr));
+    auto* player = fixture.make("AliceGame.AlicePawn", nullptr, "ExitPlayer");
+    CHECK(player);
+    if (!player) return;
+    CHECK(k.activate_event(touch, trigger, player));
+    for (int i = 0; i < 4; ++i) k.tick(1.f / 30.f);
+    CHECK_EQ(world.get_byte(volume, "CollisionType"), 6);
+    CHECK(world.get_bool(brush, "CollideActors"));
+    CHECK(world.get_bool(brush, "BlockNonZeroExtent"));
+    CHECK(!world.get_bool(brush, "BlockZeroExtent"));
+    CHECK_EQ(world.get_byte(first_gate, "CollisionType"), 0);
+    CHECK(hit(start, end, extent).component == brush);
+    CHECK(!hit(start, end, {}).hit);
+
+    // The collider follows the actor. A later trace at the cached position
+    // sees only the static level, while the component can block at its new pose.
+    Vec3 moved = world.get_vec(volume, "Location");
+    moved.z += 5000.f;
+    world.set_vec(volume, "Location", moved);
+    CHECK(!hit(start, end, extent).hit);
+    CHECK(hit({start.x, start.y, start.z + 5000.f},
+              {end.x, end.y, end.z + 5000.f}, extent).component == brush);
+    world.set_bool(volume, "bBlockActors", false);
+    CHECK(!hit({start.x, start.y, start.z + 5000.f},
+               {end.x, end.y, end.z + 5000.f}, extent).hit);
+}
+
+TEST(w1_jump_rise_applies_launch_velocity_before_falling_physics) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "JumpRisePawn");
+    CHECK(pawn);
+    if (!pawn) return;
+
+    GeometryCollisionWorld floor;
+    floor.geometry.add_box({0, 0, -10}, {100, 100, 10});
+    floor.geometry.finalize();
+    auto* previous = collision_world();
+    set_collision_world(&floor);
+    world.set_vec(pawn, "Location", {0, 0, 100});
+    CHECK(place_pawn_on_floor(world, pawn));
+    const auto start = world.get_vec(pawn, "Location");
+    const auto landings = pawn_movement_info(pawn).landings;
+
+    // The properties at the end of the cooked DoJump call, before PlayRise.
+    world.set_byte(pawn, "Physics", PHYS_Falling);
+    world.set_byte(pawn, "SpecialMove", 3);
+    world.set_byte(pawn, "CurrentJumpStatus", 1);
+    world.set_vec(pawn, "PendingVelocity", {0, 0, 839.643f});
+    world.set_vec(pawn, "Velocity", {});
+    CHECK_EQ(tick_pawn(world, pawn, 1.f / 30), 0.f);
+    CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Falling);
+    CHECK_EQ(world.get_vec(pawn, "Location").z, start.z);
+    CHECK_EQ(world.get_vec(pawn, "Velocity").z, 0.f);
+    CHECK_EQ(pawn_movement_info(pawn).landings, landings);
+
+    // PlayRise copies the pending velocity and advances EMT_Jump to EMT_Rise.
+    world.set_vec(pawn, "Velocity", world.get_vec(pawn, "PendingVelocity"));
+    world.set_byte(pawn, "CurrentJumpStatus", 2);
+    CHECK(tick_pawn(world, pawn, 1.f / 30) > 0.f);
+    CHECK(world.get_vec(pawn, "Location").z > start.z);
+    CHECK(world.get_vec(pawn, "Velocity").z > 0.f);
+    CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Falling);
+    CHECK_EQ(pawn_movement_info(pawn).landings, landings);
+
+    // A previous jump's PendingVelocity can still be set during an ordinary fall.
+    world.set_byte(pawn, "SpecialMove", 0);
+    world.set_vec(pawn, "Location", start);
+    world.set_vec(pawn, "Velocity", {});
+    tick_pawn(world, pawn, 1.f / 30);
+    CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Walking);
+    CHECK_EQ(pawn_movement_info(pawn).landings, landings + 1);
+    set_collision_world(previous);
+}
+
+TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) {
+        std::puts("    SKIP: VoT_05 level package directory is not configured");
+        return;
+    }
+    const std::string level_name = "Chapter1_W1_VoT_05";
+    std::string error;
+    auto level = Package::load_file(std::string(dir) + "/" + level_name + ".upk", &error);
+    CHECK(level);
+    if (!level) return;
+    Package* cooked = level.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(level)));
+    if (!fixture.ok) return;
+    Object* tree = fixture.lk.resolve(cooked, 1619);
+    CHECK(tree);
+    if (!tree) return;
+
+    // Replay contact at f3711. This is a geometry query at the recorded
+    // transform. The scene and its collision flags come from the cooked asset.
+    const Vec3 start{-147916.500f, -89842.742f, -131055.609f};
+    const Vec3 end{start.x, start.y - 19.5f, start.z};
+    const float xy_extent = 34.f * 0.70710678f;
+    const Vec3 extent{xy_extent, xy_extent, 79.f};
+    const bool saved_mode = cooked_collision_flags();
+    for (bool use_cooked_flags : {false, true}) {
+        set_cooked_collision_flags(use_cooked_flags);
+        CollisionGeometry geometry;
+        const bool built = geometry.build(fixture.lk, {level_name}, &error);
+        CHECK(built);
+        if (!built) continue;
+        const auto hit = geometry.line_trace(start, end, extent, tree, -2.f, true);
+        CHECK_EQ(hit.hit, !use_cooked_flags);
+        if (!use_cooked_flags && hit.hit) {
+            CHECK(hit.source == CollisionSource::StaticMesh);
+            CHECK_EQ(hit.time, 0.f);
+        }
+    }
+    set_cooked_collision_flags(true);
+    char path[] = "/tmp/amr-w1-tree-alc3-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        close(fd);
+        LevelCollisionIdentity identity;
+        const bool identified = level_collision_identity(fixture.lk, level_name, "", &identity, &error, nullptr, 3);
+        CollisionGeometry packer;
+        CollisionGeometry packed;
+        const bool loaded = identified &&
+            packer.cook_level_instanced(path, fixture.lk, level_name, identity.key, identity.sources, &error) &&
+            packed.load_level_cooked(path, fixture.lk, identity.key, identity.sources, &error, 3);
+        if (!loaded) std::puts(error.c_str());
+        CHECK(loaded);
+        if (loaded) {
+            CHECK(packed.is_instanced());
+            const Vec3 below{-147550.f, -90950.f, -130760.f};
+            const Vec3 above{below.x, below.y, -130600.f};
+            const auto ceiling = packed.line_trace(below, above, extent, tree, -2.f, true);
+            CHECK(ceiling.hit);
+            CHECK(ceiling.source == CollisionSource::Convex);
+            CHECK(ceiling.normal.z < -.99f);
+            CHECK(!packed.line_trace(start, end, extent, tree, -2.f, true).hit);
+            LineTraceQuery query;
+            query.complex = true;
+            const auto complex = packed.line_trace(start, end, extent, tree, -2.f, true,
+                                                   SweepContact::Any, nullptr, &query);
+            CHECK(complex.hit);
+            CHECK(complex.source == CollisionSource::StaticMesh);
+            CHECK_EQ(complex.time, 0.f);
+        }
+        std::remove(path);
+    }
+    set_cooked_collision_flags(saved_mode);
 }
 
 TEST(w1_attack5_slide_sweeps_wall_and_pawn) {

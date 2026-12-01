@@ -228,7 +228,8 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
         level_relocations_=size_t(total)-size_t(ng)*20;
         for(size_t i=0;i<ng;++i) {
             const uint32_t flags=u32(b+level_relocations_+i*20+16);
-            if(flags>>16 || (flags&255)>uint8_t(terrain ? CollisionSource::Terrain : CollisionSource::Synthetic) || ((flags>>8)&255)>3)
+            if (flags >> 16 || (flags & 255) > uint8_t(terrain ? CollisionSource::Terrain : CollisionSource::Synthetic) ||
+                !Group::valid_policy(uint8_t(flags >> 8)))
                 return fail("group reference/flags");
             if ((flags & 255) == uint8_t(CollisionSource::Terrain))
                 stats_.terrain_bytes += 20 + sizeof(Group);
@@ -412,6 +413,8 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
         if(!ready.geometry->bind_level_cooked(lk,ready.sources,error))return false;
         const uint64_t bound=perf::now_us();
         if (verify_corners && format == 3 && !check_corners(name, *ready.geometry, error)) return false;
+        if (format == 3 && cooked_collision_flags())
+            ready.geometry->bind_moving_brushes(lk, name);
         if(!adopt(name,std::move(ready.geometry))) {if(error)*error="async collision adopt failed";return false;}
         const uint64_t end=perf::now_us();
         if (activation_timing) activation_timing->collision_adopt += end-binding;
@@ -487,6 +490,8 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
     }
     if (verify_corners && format == 3 && !check_corners(name, *geometry, error)) return false;
     const uint64_t prepared=perf::now_us();
+    if (format == 3 && cooked_collision_flags())
+        geometry->bind_moving_brushes(lk, name);
     if(!adopt(name,std::move(geometry))){if(error)*error="resident triangle index overflow";return false;}
     const uint64_t end=perf::now_us();
     char line[1024];
@@ -539,23 +544,23 @@ CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& 
     CollisionHit best;size_t base=0;
     for(const auto& e:levels_) {
         CollisionHit hit=e.geometry->line_trace(a,b,extent,only,min_z,cull,contact,requested_delta,query);
-        if(hit.hit && (!best.hit || hit.time<best.time)){best=hit;best.triangle+=int32_t(base);}
+        if(hit.hit && (!best.hit || hit.time<best.time)){best=hit;if(best.triangle>=0)best.triangle+=int32_t(base);}
         base+=e.geometry->triangle_count();
     }return best;
 }
-bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out) const {
+bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex) const {
     if(out)*out={};size_t base=0;
     for(const auto& e:levels_) {
         CollisionHit hit;
-        if(e.geometry->point_check(at,extent,out ? &hit : nullptr)){hit.triangle+=int32_t(base);if(out)*out=hit;return true;}
+        if(e.geometry->point_check(at,extent,out ? &hit : nullptr,complex)){if(hit.triangle>=0)hit.triangle+=int32_t(base);if(out)*out=hit;return true;}
         base+=e.geometry->triangle_count();
     }return false;
 }
 bool LevelCollisionWorld::sweep_cylinder(const Vec3& a,const Vec3& b,float r,float h,SweepHit* out,
-                                         const Vec3* requested_delta) {
+                                         const Vec3* requested_delta, const LineTraceQuery* query) {
     r *= .70710678f;
     const auto hit = trace(a, b, {r, r, h}, nullptr, -2.f, true, SweepContact::Blocking,
-                           requested_delta);
+                           requested_delta, query);
     sweep_hit(hit, out);
     return hit.hit;
 }

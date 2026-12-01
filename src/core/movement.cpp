@@ -236,15 +236,18 @@ void report_landed(World& w, Object* pawn, const SweepHit& floor) {
 }
 
 // --- queries ---------------------------------------------------------------
-bool trace(CollisionWorld& cw, const Vec3& start, const Vec3& delta, const PawnShape& s,
-           SweepHit* hit) {
-    return cw.sweep_cylinder(start, vadd(start, delta), s.radius, s.half_height, hit, &delta);
+LineTraceQuery pawn_collision_query(World& w, Object* pawn) {
+    LineTraceQuery query;
+    query.complex = cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex");
+    return query;
 }
 
 // MoveActor selects the first blocking contact across level and actor shapes.
 bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
                 const Vec3& delta, const PawnShape& s, SweepHit* hit) {
-    const bool world_blocked = cw && trace(*cw, start, delta, s, hit);
+    const auto query = pawn_collision_query(w, pawn);
+    const bool world_blocked = cw &&
+        cw->sweep_cylinder(start, vadd(start, delta), s.radius, s.half_height, hit, &delta, &query);
     SweepHit actor_hit;
     perf::Zone zone(perf::kMoveActors);
     if (actor_blocking_sweep(w, pawn, start, vadd(start, delta), s.radius, s.half_height, &actor_hit) &&
@@ -258,17 +261,18 @@ bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
 // Drops the box from `from` by `distance` onto the first walkable surface.
 // A steeper surface met on the way down is in the way: the box cannot come to
 // rest through it, so there is no floor.
-bool drop_to_floor(CollisionWorld& cw, const PawnShape& s, const Vec3& from, float distance,
+bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& s, const Vec3& from, float distance,
                    float walkable, SweepHit* out) {
     const Vec3 end{from.x, from.y, from.z - distance};
+    const auto query = pawn_collision_query(w, pawn);
     // Only walkable-normal triangles can be the floor: a wall that shares the
     // start contact must not take the hit from the surface the pawn stands on.
     if (!cw.line_trace(from, end, pawn_extent(s), out, nullptr, walkable, true,
-                       SweepContact::Blocking)) return false;
+                       SweepContact::Blocking, &query)) return false;
     if (out->time * distance <= kRestingDrop) return true;
     SweepHit other;
     return !cw.line_trace(from, end, pawn_extent(s), &other, nullptr, -2.f, true,
-                          SweepContact::Blocking) ||
+                          SweepContact::Blocking, &query) ||
            other.time >= out->time || other.normal.z >= walkable;
 }
 
@@ -281,7 +285,7 @@ bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     const float max_step = max_step_height(w, pawn);
     const float walkable = walkable_floor_z(w, pawn);
     SweepHit hit;
-    if (!drop_to_floor(cw, s, loc, s.half_height + max_step + 0.1f, walkable, &hit)) return false;
+    if (!drop_to_floor(w, pawn, cw, s, loc, s.half_height + max_step + 0.1f, walkable, &hit)) return false;
     if (hit.normal.z < walkable) return false;
     // A walkable surface up to MaxStepHeight below the centre is the floor
     // (a ramp or a step the horizontal move reached).
@@ -467,8 +471,9 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
         return false;
     };
     SweepHit raised;
+    const auto query = pawn_collision_query(w, pawn);
     if (cw.line_trace(loc, up, pawn_extent(s), &raised, nullptr, -2.f, true,
-                      SweepContact::Clearance) ||
+                      SweepContact::Clearance, &query) ||
         actor_blocking_sweep(w, pawn, loc, up, s.radius, s.half_height, &raised))
         return refuse("step-ceiling", raised);
     Vec3 top = vadd(up, delta);
@@ -481,7 +486,7 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
         return refuse("step-blocked", raised);
     }
     SweepHit floor;
-    if (!drop_to_floor(cw, s, top, max_step + 1.f, walkable, &floor))
+    if (!drop_to_floor(w, pawn, cw, s, top, max_step + 1.f, walkable, &floor))
         return refuse("step-no-floor", floor);
     // A step's top is flat; a sloped hull is a wall, not a stair. The landing
     // x/y are the target x/y, so a sloped contact cannot drag the pawn back.
@@ -746,9 +751,19 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     return vlen(vsub(loc, start));
 }
 
+// DoJump stages PendingVelocity until ASM_JumpStart.PlayRise applies it.
+bool waiting_for_jump_rise(World& w, Object* pawn, const Vec3& velocity) {
+    constexpr uint8_t kJumpStart = 3;   // SM_PHYS_Trans_Jump
+    constexpr uint8_t kJumpWindup = 1;  // EMT_Jump
+    return velocity.z == 0.f && w.get_byte(pawn, "SpecialMove") == kJumpStart &&
+           w.get_byte(pawn, "CurrentJumpStatus") == kJumpWindup &&
+           w.get_vec(pawn, "PendingVelocity").z > 0.f;
+}
+
 float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMovementInfo* info) {
     Vec3 loc = w.get_vec(pawn, "Location");
     Vec3 vel = w.get_vec(pawn, "Velocity");
+    if (waiting_for_jump_rise(w, pawn, vel)) return 0.f;
     Vec3 acc = w.get_vec(pawn, "Acceleration");
     const float gz = gravity_z(w, pawn);
     const float terminal = terminal_velocity(w, pawn);
@@ -838,10 +853,10 @@ CollisionWorld* movement_collision_for(const Vec3&) { return movement_collision(
 
 bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, float radius,
                                             float half_height, SweepHit* hit,
-                                            const Vec3* requested_delta) {
+                                            const Vec3* requested_delta, const LineTraceQuery* query) {
     const float r = radius * 0.70710678f;
     CollisionHit h = geometry.line_trace(start, end, Vec3{r, r, half_height}, nullptr, -2.f,
-                                         true, SweepContact::Blocking, requested_delta);
+                                         true, SweepContact::Blocking, requested_delta, query);
     if (!h.hit) return false;
     if (hit) *hit = h;
     return true;
@@ -1043,8 +1058,9 @@ bool place_pawn_on_floor(World& w, Object* pawn) {
     const Vec3 end{loc.x, loc.y, loc.z - (shape.half_height + 200.f)};
     const float walkable = walkable_floor_z(w, pawn);
     SweepHit hit;
+    const auto query = pawn_collision_query(w, pawn);
     if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true,
-                        SweepContact::Blocking)) return false;
+                        SweepContact::Blocking, &query)) return false;
     if (hit.normal.z < walkable) return false;
     const float max_step = max_step_height(w, pawn);
     if (hit.location.z > loc.z + max_step + 0.05f) return false;
