@@ -333,6 +333,13 @@ bool class_named(const Object* o, const char* name) {
     return false;
 }
 
+bool package_export_less(const Object* a, const Object* b) {
+    if (!a || !b) return !a && b;
+    if (a->package != b->package)
+        return (a->package ? a->package->name() : "") < (b->package ? b->package->name() : "");
+    return a->export_index < b->export_index;
+}
+
 bool is_in_levels(const Object* o, const std::unordered_set<std::string>& levels) {
     return o && o->package && levels.count(o->package->name()) != 0;
 }
@@ -2185,11 +2192,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     std::vector<Object*> sorted;
     if (stable) {
         sorted=lk.objects();
-        std::sort(sorted.begin(),sorted.end(),[](const Object* a,const Object* b){
-            if(!a || !b)return !a && b;
-            if(a->package!=b->package) return (a->package?a->package->name():"") < (b->package?b->package->name():"");
-            return a->export_index < b->export_index;
-        });
+        std::sort(sorted.begin(), sorted.end(), package_export_less);
     }
     const std::vector<Object*> selected = only_mesh_component
         ? std::vector<Object*>{only_mesh_component} : std::vector<Object*>{};
@@ -2434,9 +2437,12 @@ void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string& level
             polys_of_model.emplace(object->outer, object);
     }
     const std::unordered_set<std::string> levels{level};
-    for (Object* actor : lk.objects()) {
-        if (!is_in_levels(actor, levels) || !class_named(actor, "BlockingVolume") ||
-            prop_bool(actor, "bStatic", true)) continue;
+    std::vector<Object*> actors;
+    for (Object* actor : lk.objects())
+        if (is_in_levels(actor, levels) && class_named(actor, "BlockingVolume") &&
+            !prop_bool(actor, "bStatic", true)) actors.push_back(actor);
+    std::sort(actors.begin(), actors.end(), package_export_less);
+    for (Object* actor : actors) {
         Object* component = prop_object(actor, "BrushComponent");
         if (!component) continue;
         Object* model = prop_object(component, "Brush");

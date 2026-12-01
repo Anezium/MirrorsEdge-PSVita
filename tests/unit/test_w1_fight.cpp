@@ -3372,7 +3372,12 @@ TEST(w1_tv0031_exit_touch_enables_the_live_brush_for_extent_only) {
         put_bool(comp, "BlockActors", true);
         put_bool(comp, "BlockNonZeroExtent", true);
     }
+    // Streaming can reuse linker slots out of export order. Swap only the
+    // iteration slots during binding, then restore ID lookups before tracing.
+    auto& slots = const_cast<std::vector<Object*>&>(fixture.lk.objects());
+    std::swap(slots[volume->id], slots[first_gate->id]);
     collision.bind_moving_brushes(fixture.lk, level_name);
+    std::swap(slots[volume->id], slots[first_gate->id]);
     const Vec3 from{start.x, start.y, start.z + 5000.f};
     const Vec3 to{end.x, end.y, end.z + 5000.f};
     const auto tie = [&] {
