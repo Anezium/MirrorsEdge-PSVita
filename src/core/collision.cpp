@@ -2057,19 +2057,11 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         }
         const size_t mesh_added = triangles_.size() - mesh_before;
         stats_.mesh_triangles += mesh_added;
-        // UE3's convex face planes use the opposite winding from FaceTriData.
-        // Apply the world transform's parity so mirrored instances still face outward.
-        const Vec3 basis_x{matrix[0], matrix[1], matrix[2]};
-        const Vec3 basis_y{matrix[4], matrix[5], matrix[6]};
-        const Vec3 basis_z{matrix[8], matrix[9], matrix[10]};
-        const bool mirrored = dot(cross(basis_x, basis_y), basis_z) * scale.x * scale.y * scale.z < 0.f;
-        const bool flip_convex = cooked_flags_mode && !mirrored;
         const size_t prim_before = triangles_.size();
         if (include_prims) for (const MeshData::PrimTri& t : data->prims) {
             const size_t before = triangles_.size();
-            const bool flip = flip_convex && t.source == CollisionSource::Convex;
-            add_transformed(data->prim_verts[size_t(t.a)], data->prim_verts[size_t(flip ? t.c : t.b)],
-                            data->prim_verts[size_t(flip ? t.b : t.c)], matrix, scale,
+            add_transformed(data->prim_verts[size_t(t.a)], data->prim_verts[size_t(t.b)],
+                            data->prim_verts[size_t(t.c)], matrix, scale,
                             component ? component->outer : nullptr, component, t.source,
                             prim_ray, prim_box, mesh_policy);
             if (triangles_.size() == before) continue;
@@ -2081,8 +2073,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             }
         }
         if (cook && triangles_.size() != mesh_before) {
-            const unsigned mask = unsigned(include_mesh) | unsigned(include_prims) << 1 |
-                                  unsigned(include_prims && flip_convex) << 2;
+            const unsigned mask = unsigned(include_mesh) | unsigned(include_prims) << 1;
             const size_t count = triangles_.size() - mesh_before;
             const size_t candidates = ((mask & 1) ? data->tris.size() : 0) +
                                       ((mask & 2) ? data->prims.size() : 0);
@@ -2097,12 +2088,9 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
                     auto& local = cook->meshes.emplace_back();
                     local.reserve(candidates);
                     auto append = [&](const auto& vertices, const auto& triangles, bool kdop) {
-                        for (const auto& t : triangles) {
-                            const bool flip = !kdop && flip_convex && t.source == CollisionSource::Convex;
-                            local.push_back({{vertices[t.a], vertices[flip ? t.c : t.b],
-                                              vertices[flip ? t.b : t.c]},
+                        for (const auto& t : triangles)
+                            local.push_back({{vertices[t.a], vertices[t.b], vertices[t.c]},
                                              kdop ? CollisionSource::StaticMesh : t.source});
-                        }
                     };
                     if (mask & 1) append(data->verts, data->tris, true);
                     if (mask & 2) append(data->prim_verts, data->prims, false);
@@ -2217,7 +2205,7 @@ void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string& level
 void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_names,
                             std::vector<uint8_t>* out, bool stable) {
     if (cooked_flags_mode) {
-        const char tag[] = "ea-cooked-flags-5";
+        const char tag[] = "ea-cooked-flags-4";
         out->insert(out->end(), tag, tag + sizeof(tag));
     }
 

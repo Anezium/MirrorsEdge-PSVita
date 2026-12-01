@@ -3393,14 +3393,6 @@ TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
         CHECK(loaded);
         if (loaded) {
             CHECK(packed.is_instanced());
-            // The broad tree convex begins above the lower path. Its bottom
-            // face is a ceiling while rising through the simple extent lane.
-            const Vec3 below{-147550.f, -90950.f, -130760.f};
-            const Vec3 above{below.x, below.y, -130600.f};
-            const auto ceiling = packed.line_trace(below, above, extent, tree, -2.f, true);
-            CHECK(ceiling.hit);
-            CHECK(ceiling.source == CollisionSource::Convex);
-            CHECK(ceiling.normal.z < -.99f);
             CHECK(!packed.line_trace(start, end, extent, tree, -2.f, true).hit);
             const auto complex = packed.line_trace(start, end, extent, tree, -2.f, true, nullptr, true);
             CHECK(complex.hit);
