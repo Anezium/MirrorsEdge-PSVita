@@ -2261,19 +2261,6 @@ static const MeshData* prepare_collision_mesh(Linker& linker, Object* mesh) {
     return &decoded;
 }
 
-void retain_shared_collision_exports(Package& package, NativeExportEncoder& encoder) {
-    const auto mesh_class = names().make("StaticMesh");
-    const auto* cached = CollisionAssetCache::get(package);
-    std::string error;
-    for (size_t i = 0; i < package.exports().size(); ++i) {
-        const auto& info = package.exports()[i];
-        if (info.serial_size <= 0 || package.index_name(info.class_index) != mesh_class) continue;
-        if (cached && cached->meshes.count(i)) continue;
-        if (!package.retain_native_export(i, &error, &encoder))
-            package.report_native_export_error(i, error.c_str());
-    }
-}
-
 void prepare_breakable_collision_assets(Linker& linker, Object* actor) {
     if (!actor || !actor->props || !class_named(actor, "GameBreakableActor")) return;
     auto prepare = [&](Object* mesh) {

@@ -927,16 +927,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (opt.release_packages) {
         const double preload_start = host.now_ms();
         const auto io_preload = io_counters();
-        {
-            NativeExportEncoder encoder;
-            for (const auto& pkg : lk.packages()) {
-                if (!pkg || pkg->released()) continue;
-                animtree_retain_package_assets(lk, *pkg, encoder);
-                if (std::find(collision_levels.begin(), collision_levels.end(), pkg->name()) ==
-                    collision_levels.end())
-                    retain_shared_collision_exports(*pkg, encoder);
-            }
-        }
+        animtree_retain_level_assets(lk, lk.objects(), collision_levels);
         host.phase_done("native_asset_retain", host.now_ms() - preload_start, host.heap());
         log_io(host, "native_asset_retain", io_preload);
         const double release_start = host.now_ms();

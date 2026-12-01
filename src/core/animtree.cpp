@@ -2358,39 +2358,193 @@ void animtree_preload(Linker& lk) {
     c.lk = &lk;
 }
 
-void animtree_retain_package_assets(Linker& lk, Package& package, NativeExportEncoder& encoder) {
-    if (package.released()) return;
+namespace {
+
+class AnimDependencies {
+public:
+    explicit AnimDependencies(Linker& lk)
+        : mesh_(lk.find_class("Engine.SkeletalMesh")),
+          sequence_(lk.find_class("Engine.AnimSequence")),
+          anim_set_(lk.find_class("Engine.AnimSet")),
+          component_(lk.find_class("Engine.SkeletalMeshComponent")) {
+        for (const char* path : {"Engine.Pawn", "Engine.Weapon", "AliceGame.Umbrella",
+                                 "AliceGame.AliceGameNPCAttachedActor", "Engine.ActorFactory",
+                                 "Engine.SequenceObject", "Engine.Prefab", "Engine.PrefabInstance",
+                                 "Engine.Controller", "Engine.SkeletalMeshActor",
+                                 "Engine.MorphSkeletalMeshActor"}) {
+            if (const auto* cls = lk.find_class(path)) level_owners_.push_back(cls);
+        }
+        for (const char* path : {"Engine.AnimNode", "Engine.AnimTree"})
+            if (const auto* cls = lk.find_class(path)) animation_owners_.push_back(cls);
+    }
+
+    void collect_level_object(Object* object) {
+        if (object && is_a_one_of(*object, level_owners_)) collect(object);
+    }
+
+    void collect(Object* object) {
+        if (!object) return;
+        if (sequence_ && object->is_a(sequence_)) {
+            sequences_.insert(object);
+            return;
+        }
+        if (mesh_ && object->is_a(mesh_)) {
+            meshes_.insert(object);
+            return;
+        }
+        if (anim_set_ && object->is_a(anim_set_)) {
+            sets_.insert(object);
+            return;
+        }
+        if (object->kind == ObjKind::Class) {
+            if (visited_.insert(object).second) collect(static_cast<Class*>(object)->cdo);
+            return;
+        }
+        if (!object->props || !object->cls || !is_dependency_owner(object) ||
+            !visited_.insert(object).second) return;
+        collect(object->archetype);
+        collect_fields(object->cls, object->props);
+    }
+
+    std::vector<Object*> selection() {
+        for (auto* set : sets_) {
+            const auto* seqs = get_array(set, "Sequences");
+            if (!seqs || !seqs->data) continue;
+            for (int32_t i = 0; i < seqs->num; ++i) {
+                auto* seq = array_object(seqs, i);
+                if (seq && names_.count(name_key(get_name(seq, "SequenceName"))))
+                    sequences_.insert(seq);
+            }
+        }
+        sequences_.insert(meshes_.begin(), meshes_.end());
+        return export_order(sequences_);
+    }
+
+private:
+    static bool is_a_one_of(const Object& object, const std::vector<const Class*>& classes) {
+        return std::any_of(classes.begin(), classes.end(),
+                           [&](const Class* cls) { return object.is_a(cls); });
+    }
+
+    void add_name(Name name) {
+        if (!name.none()) names_.insert(name_key(name));
+    }
+
+    static std::vector<Object*> export_order(const std::unordered_set<Object*>& assets) {
+        std::vector<Object*> ordered(assets.begin(), assets.end());
+        std::sort(ordered.begin(), ordered.end(), [](Object* a, Object* b) { return a->id < b->id; });
+        return ordered;
+    }
+
+    bool is_dependency_owner(const Object* object) const {
+        return (component_ && object->is_a(component_)) ||
+               is_a_one_of(*object, level_owners_) || is_a_one_of(*object, animation_owners_);
+    }
+
+    void collect_fields(const Struct* type, const uint8_t* bytes) {
+        for (const Property* property : type->all_props)
+            for (int32_t i = 0; i < property->array_dim; ++i)
+                collect_value(property, bytes + property->offset + size_t(i) * property->elem_size);
+    }
+
+    void collect_value(const Property* property, const uint8_t* bytes) {
+        switch (property->pk) {
+            case PropKind::Name: {
+                Name name;
+                std::memcpy(&name, bytes, sizeof name);
+                add_name(name);
+                break;
+            }
+            case PropKind::Object:
+            case PropKind::Class:
+            case PropKind::Component: {
+                Object* object = nullptr;
+                std::memcpy(&object, bytes, sizeof object);
+                collect(object);
+                break;
+            }
+            case PropKind::Struct:
+                if (const auto* type = prop_struct_type(property)) collect_fields(type, bytes);
+                break;
+            case PropKind::Array: {
+                const auto& array = *reinterpret_cast<const ScriptArray*>(bytes);
+                const auto* inner = prop_inner(property);
+                if (!inner || !array.data) break;
+                const auto* data = static_cast<const uint8_t*>(array.data);
+                const size_t stride = prop_element_stride(inner);
+                for (int32_t i = 0; i < array.num; ++i)
+                    collect_value(inner, data + size_t(i) * stride);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    const Class* mesh_;
+    const Class* sequence_;
+    const Class* anim_set_;
+    const Class* component_;
+    std::vector<const Class*> level_owners_;
+    std::vector<const Class*> animation_owners_;
+    std::unordered_set<Object*> visited_;
+    std::unordered_set<Object*> meshes_;
+    std::unordered_set<Object*> sequences_;
+    std::unordered_set<uint64_t> names_;
+    std::unordered_set<Object*> sets_;
+};
+
+// A cooked per-level manifest can resolve its package/export rows to this
+// same selection. Staging does not depend on how the references were found.
+void retain_native_asset_selection(const std::vector<Object*>& assets) {
+    NativeExportEncoder encoder;
     auto& c = cache();
     std::string error;
-    for (size_t i = 0; i < package.exports().size(); ++i) {
+    for (auto* object : assets) {
+        if (!object->package || object->export_index < 0 || object->package->released()) continue;
+        auto& package = *object->package;
+        const auto i = size_t(object->export_index);
         const auto& info = package.exports()[i];
-        if (info.serial_size <= 0 || (info.object_flags & RF_ClassDefaultObject)) continue;
-        const auto cls = package.index_name(info.class_index);
-        const bool sequence = cls == names().make("AnimSequence");
-        if (!sequence && cls != names().make("SkeletalMesh")) continue;
-        Object* object = lk.resolve(&package, int32_t(i) + 1);
+        if (info.serial_size <= 0 || (info.object_flags & RF_ClassDefaultObject) ||
+            package.retained_native_export_bytes(i)) continue;
+        const bool sequence = package.index_name(info.class_index) == names().make("AnimSequence");
+        bool retained = false;
         if (sequence) {
             const auto found = c.sequences.find(object);
             if (found != c.sequences.end() && found->second.ok) continue;
-        } else {
-            const auto found = c.meshes.find(object);
-            if (found != c.meshes.end() && found->second.ok) continue;
-        }
-        if (package.retained_native_export_bytes(i)) continue;
-        bool retained = false;
-        if (sequence) {
-            // The tagged props are already instantiated. The native tail
-            // holds UE3's compressed key streams in their original format.
             CookedBody body;
             const bool found_tail = read_cooked_body(package, i, &body) && body.tail < body.size;
             retained = package.retain_native_tail(i, std::move(body.owned), found_tail ? body.tail : 0);
             error = std::move(body.error);
         } else {
+            const auto found = c.meshes.find(object);
+            if (found != c.meshes.end() && found->second.ok) continue;
             retained = package.retain_native_export(i, &error, &encoder);
         }
-        if (!retained)
-            package.report_native_export_error(i, error.c_str());
+        if (!retained) package.report_native_export_error(i, error.c_str());
     }
+}
+
+}  // namespace
+
+void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
+                                 const std::vector<std::string>& level_packages) {
+    AnimDependencies dependencies(lk);
+    for (auto* object : objects) {
+        if (!object) continue;
+        if (level_packages.empty() ||
+            (object->package && std::find(level_packages.begin(), level_packages.end(),
+                                          object->package->name()) != level_packages.end()))
+            dependencies.collect_level_object(object);
+    }
+    // Alice can switch weapons and outfits from the checkpoint and inventory
+    // without a reference from the current level's actor array.
+    for (const char* path : {"AliceGame.Default__AlicePawn", "AliceGame.Default__VorpalBlade",
+                             "AliceGame.Default__Umbrella",
+                             "CHAR_ArcheTypes.Archetype_AliceLondon",
+                             "CHAR_ArcheTypes.Archetype_AliceWonderland"})
+        dependencies.collect(lk.find(path));
+    retain_native_asset_selection(dependencies.selection());
 }
 
 AnimAssetMemory animtree_asset_memory(const Linker& lk) {

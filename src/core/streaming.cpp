@@ -1194,10 +1194,7 @@ bool Streaming::preload_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
-    if (release_after_load_ && pkg_ptr) {
-        NativeExportEncoder encoder;
-        animtree_retain_package_assets(lk_, *pkg_ptr, encoder);
-    }
+    if (release_after_load_) animtree_retain_level_assets(lk_, objects);
     Preload pre;
     pre.package = pkg_ptr;
 #ifdef AMR_HOST_NAVIGATION
@@ -1324,10 +1321,7 @@ void Streaming::load_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
-    if (release_after_load_ && pkg_ptr) {
-        NativeExportEncoder encoder;
-        animtree_retain_package_assets(lk_, *pkg_ptr, encoder);
-    }
+    if (release_after_load_) animtree_retain_level_assets(lk_, objects);
 #ifdef AMR_HOST_NAVIGATION
     auto navigation = compile_navigation(*pkg_ptr);
 #endif

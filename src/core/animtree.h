@@ -157,8 +157,8 @@ bool animtree_speed_rate();
 
 // Prepares the starting Alice trees, including their original mesh bindings.
 void animtree_preload(Linker& lk);
-class NativeExportEncoder;
-void animtree_retain_package_assets(Linker& lk, Package& package, NativeExportEncoder& encoder);
+void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
+                                 const std::vector<std::string>& level_packages = {});
 struct AnimAssetClassMemory {
     size_t retained = 0;
     size_t cooked_bytes = 0;
