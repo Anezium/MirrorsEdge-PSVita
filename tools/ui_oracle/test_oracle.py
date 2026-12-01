@@ -9,8 +9,8 @@ import unittest
 import detmath
 from avm import OPCODES, Object, UNDEFINED
 from movie import Movie, decode
-from oracle import Session, trace_equal
-from player import Player
+from oracle import Session
+from player import Player, json_equal
 
 
 def push(*items):
@@ -75,15 +75,16 @@ class OracleTests(unittest.TestCase):
             player = session.players[key]
             self.assertEqual(player.external(["query", 0.0, 2.0]), 100)
             self.assertIs(player.external(["query", 1.0, 2.0]), False)
+            self.assertIs(player.external(["query", False, 2.0]), False)
             session.collect(key)
         self.assertEqual([(e["tick"], e["movie"]) for e in session.trace],
-                         [(12, "first"), (12, "first"), (12, "second"), (12, "second")])
+                         [(12, "first")] * 3 + [(12, "second")] * 3)
 
     def test_trace_compare_preserves_callback_and_argument_types(self):
-        self.assertTrue(trace_equal({"tick": 1, "args": [0.0]}, {"args": [0], "tick": 1}))
-        self.assertFalse(trace_equal([False], [0]))
-        self.assertFalse(trace_equal([{"$avm1": "undefined"}], [None]))
-        self.assertFalse(trace_equal(["first", "second"], ["second", "first"]))
+        self.assertTrue(json_equal({"tick": 1, "args": [0.0]}, {"args": [0], "tick": 1}))
+        self.assertFalse(json_equal([False], [0]))
+        self.assertFalse(json_equal([{"$avm1": "undefined"}], [None]))
+        self.assertFalse(json_equal(["first", "second"], ["second", "first"]))
 
     def test_detmath(self):
         for fn in (detmath.sin, detmath.cos, detmath.tan, detmath.asin):

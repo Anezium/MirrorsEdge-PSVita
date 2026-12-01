@@ -11,7 +11,7 @@ import zlib
 
 from avm import OPCODES
 from movie import Movie
-from player import Player
+from player import Player, json_equal
 
 
 def load_json(path):
@@ -103,19 +103,6 @@ def replay(scenario_path):
     return session
 
 
-def trace_equal(left, right):
-    """JSON number spellings may differ. Booleans are distinct from numbers."""
-    if type(left) in (int, float) and type(right) in (int, float):
-        return left == right
-    if type(left) is not type(right):
-        return False
-    if isinstance(left, dict):
-        return left.keys() == right.keys() and all(trace_equal(left[key], right[key]) for key in left)
-    if isinstance(left, list):
-        return len(left) == len(right) and all(trace_equal(a, b) for a, b in zip(left, right))
-    return left == right
-
-
 def read_trace(path):
     with path.open(encoding="utf-8") as file:
         for index, line in enumerate(file, 1):
@@ -127,7 +114,7 @@ def read_trace(path):
 
 def compare(oracle, native):
     for index, (expected, actual) in enumerate(zip_longest(read_trace(oracle), read_trace(native)), 1):
-        if not trace_equal(expected, actual):
+        if not json_equal(expected, actual):
             print(f"callback {index} differs", file=sys.stderr)
             print(f"oracle {trace_line(expected) if expected is not None else '<end>'}", file=sys.stderr)
             print(f"native {trace_line(actual) if actual is not None else '<end>'}", file=sys.stderr)

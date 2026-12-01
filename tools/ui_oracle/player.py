@@ -49,6 +49,19 @@ def json_value(value, active=()):
     return value
 
 
+def json_equal(left, right):
+    """JSON number spellings may differ. Booleans are distinct from numbers."""
+    if type(left) in (int, float) and type(right) in (int, float):
+        return left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(json_equal(left[key], right[key]) for key in left)
+    if isinstance(left, list):
+        return len(left) == len(right) and all(json_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 class Player(VM):
     def __init__(self, movie, imports=None, responses=None, seed=1, variables=None):
         super().__init__()
@@ -103,7 +116,7 @@ class Player(VM):
         if isinstance(response, dict) and "$cases" in response:
             values = [json_value(arg) for arg in args]
             response = next((case["return"] for case in response["$cases"]
-                             if case["args"] == values), response.get("$default", UNDEFINED))
+                             if json_equal(case["args"], values)), response.get("$default", UNDEFINED))
         return self.from_json(response)
 
     def rng_next(self, *_):
