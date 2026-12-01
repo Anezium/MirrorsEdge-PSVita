@@ -24,7 +24,8 @@ eligibility checks and link order. The bridge writes the argument only for an
 eligible event. Alice's own FSCommand native independently acknowledges calls
 without activating sequence events. Movie events enter a cumulative state-hash
 stream in tick and dispatch order. It includes a stable registration ID and
-movie object path on OpenMovie. Addresses and GPU state stay outside the hash.
+movie object path on OpenMovie. Addresses and GPU state stay outside the hash. The shared bit dump emits
+`ui-bits` rows with the cumulative count and digest alongside the pawn rows.
 
 Button names are read from the owner's `[GFxUI.KeyMap]` in the input coalesced
 file. Vita Cross and Circle correspond to `XboxTypeS_A` and `XboxTypeS_B`, which

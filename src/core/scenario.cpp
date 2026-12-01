@@ -1223,6 +1223,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (bit_dump && game.pawn)
             host.log(bit_dump_line(world, game.pawn, game.player_controller, i + 1,
                                    route.current(), route.current_index()));
+        if (bit_dump) {
+            const auto& ui = world.ui().runtime();
+            host.log(format("ui-bits f%d %llu %016llx", i + 1,
+                            static_cast<unsigned long long>(ui.event_count()),
+                            static_cast<unsigned long long>(ui.event_digest())));
+        }
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
