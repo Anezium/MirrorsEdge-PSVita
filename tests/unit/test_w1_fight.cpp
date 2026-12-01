@@ -3454,6 +3454,80 @@ TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
     set_cooked_collision_flags(saved_mode);
 }
 
+TEST(w1_breakable_damage_types_use_exact_class_membership) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* shell = f->make("AliceGame.GameBreakableActor", nullptr, "DamageTypeShell");
+    Class* damage = f->lk.find_class("Engine.DamageType");
+    Class* crushed = f->lk.find_class("Engine.DmgType_Crushed");
+    CHECK(shell && damage && crushed);
+    if (!shell || !damage || !crushed) return;
+
+    auto accepts = [&](Object* damage_type) {
+        bool accepted = false;
+        CHECK(call(world, shell, "IsValidDamageType", {{arg_object(damage_type)}},
+                   nullptr, 0, [&](Function* fn, const uint8_t* parms) {
+            accepted = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+        }));
+        return accepted;
+    };
+    CHECK(accepts(damage));
+    CHECK(accepts(nullptr));
+    auto* p = prop(shell, "DamageTypes");
+    CHECK(p && p->pk == PropKind::Array);
+    if (!p || p->pk != PropKind::Array) return;
+    auto& allowed = *reinterpret_cast<ScriptArray*>(shell->props + p->offset);
+    array_resize(allowed, 2, sizeof(Object*));
+    auto* entries = static_cast<Object**>(allowed.data);
+    entries[0] = damage;
+    entries[1] = nullptr;
+    CHECK(accepts(damage));
+    CHECK(!accepts(crushed));
+    CHECK(accepts(nullptr));
+    array_resize(allowed, 1, sizeof(Object*));
+    CHECK(!accepts(nullptr));
+}
+
+TEST(w1_breakable_particle_lighting_copies_initialized_channels) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* shell = f->make("AliceGame.GameBreakableActor", nullptr, "ParticleLightingShell");
+    Class* emitter_class = f->lk.find_class("Engine.EmitterSpawnable");
+    CHECK(shell && emitter_class);
+    if (!shell || !emitter_class) return;
+    Object* emitter = world.spawn(emitter_class, nullptr, {}, {}, {}, nullptr, nullptr);
+    Object* component = emitter ? get<Object*>(emitter, "ParticleSystemComponent") : nullptr;
+    CHECK(component);
+    if (!component) return;
+
+    auto* source = prop(shell, "ParticleLightingChannels");
+    auto* destination = prop(component, "LightingChannels");
+    const auto* type = source ? prop_struct_type(source) : nullptr;
+    const auto* initialized = type ? type->find_prop(names().make("bInitialized")) : nullptr;
+    const auto* static_channel = type ? type->find_prop(names().make("Static")) : nullptr;
+    CHECK(source && destination && type && initialized && static_channel);
+    if (!source || !destination || !type || !initialized || !static_channel) return;
+
+    auto* from = shell->props + source->offset;
+    auto* to = component->props + destination->offset;
+    put_bool(shell, "bParticlesAcceptLights", true);
+    put_bool(shell, "bParticlesAcceptDynamicLights", false);
+    put_bool(component, "bAcceptsLights", false);
+    put_bool(component, "bAcceptsDynamicLights", true);
+    bool_set(initialized, from + initialized->offset, false);
+    bool_set(static_channel, from + static_channel->offset, true);
+    bool_set(static_channel, to + static_channel->offset, false);
+    CHECK(call(world, shell, "SetParticlesLighting", {{arg_object(emitter)}}));
+    CHECK(get_bool(component, "bAcceptsLights"));
+    CHECK(!get_bool(component, "bAcceptsDynamicLights"));
+    CHECK(bool_get(initialized, from + initialized->offset));
+    CHECK(bool_get(initialized, to + initialized->offset));
+    CHECK(bool_get(static_channel, to + static_channel->offset));
+    world.destroy(emitter);
+}
+
 TEST(w1_attack5_slide_sweeps_wall_and_pawn) {
     Fixture* f = ready();
     if (!f) return;

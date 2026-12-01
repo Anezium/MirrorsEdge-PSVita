@@ -1747,6 +1747,47 @@ void n_ParticleSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "instance is created");
 }
 
+// The cooked TakeDamage event owns the step and visibility checks. Its
+// native admission predicate accepts an empty list or an exact class match.
+void n_BreakableIsValidDamageType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Object* damage_type = vm.get_object(f);
+    vm.finish(f);
+    if (!r) return;
+    auto* p = class_prop(self, "DamageTypes");
+    const auto* types = p && p->pk == PropKind::Array && self->props
+        ? reinterpret_cast<const ScriptArray*>(self->props + p->offset) : nullptr;
+    if (!types || types->num == 0) {
+        put_bool(r, true);
+        return;
+    }
+    const auto* entries = static_cast<Object* const*>(types->data);
+    put_bool(r, entries && std::find(entries, entries + types->num, damage_type) != entries + types->num);
+}
+
+// SPEC-particles: initialize the breakable's channel mask before copying it
+// to the component. The cooked break script owns the spawn and template.
+void n_BreakableSetParticlesLighting(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* emitter = vm.get_object(f);
+    vm.finish(f);
+    if (!self || !self->props || !emitter) return;
+    auto& w = W(vm, f);
+    Object* component = obj_ref(w, emitter, "ParticleSystemComponent");
+    if (!component || !component->props) return;
+    set_bool_on(component, "bAcceptsLights", bool_on(self, "bParticlesAcceptLights"));
+    set_bool_on(component, "bAcceptsDynamicLights", bool_on(self, "bParticlesAcceptDynamicLights"));
+
+    const Property* source = class_prop(self, "ParticleLightingChannels");
+    const Property* destination = class_prop(component, "LightingChannels");
+    const Struct* type = source && source->pk == PropKind::Struct ? prop_struct_type(source) : nullptr;
+    if (!type || !destination || destination->pk != PropKind::Struct ||
+        prop_struct_type(destination) != type) return;
+    uint8_t* channels = self->props + source->offset;
+    if (const Property* initialized = type->find_prop(names().make("bInitialized"));
+        initialized && initialized->pk == PropKind::Bool)
+        bool_set(initialized, channels + initialized->offset, true);
+    prop_copy(destination, component->props + destination->offset, channels);
+}
+
 // ADecalManager::AreDynamicDecalsEnabled (SUB_8250A3F0): a static native that
 // returns GSystemSettings.bAllowDynamicDecals, the SystemSettings default
 // (TRUE) of this never-configured build.
@@ -4706,6 +4747,15 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "there is no rigid body; the wake (and the named bone) is dropped");
 }
 
+// The host has no PhysX actor for this primitive. UE3's sleep operation
+// has no effect when GetNxActor returns null.
+void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object*, uint8_t*) {
+    (void)vm.get_name(f);
+    vm.finish(f);
+    log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
+             "there is no rigid body to put to sleep");
+}
+
 // URB_BodyInstance::EnableBoneSpring (SUB_824F4B18): stores the linear/angular
 // spring flags; the PhysX spring joint to the supplied target is not created.
 void n_EnableBoneSpring(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -5312,6 +5362,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ParticleSystemComponent.KillParticlesForced", n_ParticleKillParticlesForced),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetTemplate", n_ParticleSetTemplate),
         NATIVE_CASE("Engine.Emitter.SetTemplate", n_EmitterSetTemplate),
+        NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_BreakableIsValidDamageType),
+        NATIVE_CASE("AliceGame.GameBreakableActor.SetParticlesLighting", n_BreakableSetParticlesLighting),
         NATIVE_CASE("Engine.DecalManager.AreDynamicDecalsEnabled", n_AreDynamicDecalsEnabled),
         NATIVE_CASE("Engine.MaterialInstance.SetParent", n_MaterialInstanceSetParent),
         NATIVE_CASE("Engine.MaterialInstanceConstant.SetParent", n_MICSetParent),
@@ -5381,6 +5433,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel",
                     n_SetRBCollidesWithChannel),
         NATIVE_CASE("Engine.PrimitiveComponent.WakeRigidBody", n_WakeRigidBody),
+        NATIVE_CASE("Engine.PrimitiveComponent.PutRigidBodyToSleep", n_PutRigidBodyToSleep),
         NATIVE_CASE("Engine.RB_BodyInstance.EnableBoneSpring", n_EnableBoneSpring),
         NATIVE_CASE("Engine.SkeletalMeshComponent.FindBodyInstanceNamed", n_FindBodyInstanceNamed),
         NATIVE_CASE("Engine.UILabel.SetValue", n_UILabelSetValue),
