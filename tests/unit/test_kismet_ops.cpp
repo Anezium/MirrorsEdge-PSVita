@@ -1,0 +1,611 @@
+// Standard Engine Kismet ops: SeqAct_Gate, SeqCond_CompareBool,
+// SeqCond_CompareInt, SeqCond_Increment, SeqAct_ToggleGodMode,
+// SeqAct_ChangeCollision, SeqAct_AttachToEvent, SeqEvent_Death,
+// SeqEvent_Destroyed and SeqVar_External resolution. Hand-built objects over
+// the game's own classes; the persistent London level only provides a
+// WorldInfo. Without the user's unpacked packages every case prints SKIP and
+// passes.
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/instance.h"
+#include "core/kismet.h"
+#include "core/natives_engine.h"
+#include "core/package.h"
+#include "core/props.h"
+#include "core/vm.h"
+#include "core/world.h"
+#include "test.h"
+
+using namespace amr;
+
+namespace {
+
+const char* kDataDir = "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
+
+bool data_available() {
+    std::FILE* f = std::fopen((std::string(kDataDir) + "/AliceGame.upk").c_str(), "rb");
+    if (!f) return false;
+    std::fclose(f);
+    return true;
+}
+
+bool skip_if_no_data() {
+    if (data_available()) return false;
+    std::printf("    SKIP: %s is not present\n", kDataDir);
+    return true;
+}
+
+Property* prop(Object* o, const char* n) {
+    return o && o->cls ? o->cls->find_prop(names().make(n)) : nullptr;
+}
+
+template <typename T>
+void put(Object* o, const char* n, const T& v) {
+    if (Property* p = prop(o, n)) std::memcpy(o->props + p->offset, &v, sizeof v);
+}
+
+template <typename T>
+T get(Object* o, const char* n) {
+    T v{};
+    if (Property* p = prop(o, n)) std::memcpy(&v, o->props + p->offset, sizeof v);
+    return v;
+}
+
+void put_bool(Object* o, const char* n, bool v) {
+    if (Property* p = prop(o, n); p && p->pk == PropKind::Bool) bool_set(p, o->props + p->offset, v);
+}
+
+bool get_bool(Object* o, const char* n) {
+    Property* p = prop(o, n);
+    return p && p->pk == PropKind::Bool && bool_get(p, o->props + p->offset);
+}
+
+void add_object(Object* o, const char* n, Object* v) {
+    Property* p = prop(o, n);
+    if (!p || p->pk != PropKind::Array) return;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* a = reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    const int32_t at = a->num;
+    array_resize(*a, at + 1, es);
+    std::memcpy(static_cast<uint8_t*>(a->data) + size_t(at) * size_t(es), &v, sizeof v);
+}
+
+// One element of an op's InputLinks/OutputLinks/VariableLinks/EventLinks
+// array, grown on demand, and a named member of it.
+uint8_t* link(Object* op, const char* array, int index, Struct** s_out) {
+    Property* p = prop(op, array);
+    if (!p || p->pk != PropKind::Array) return nullptr;
+    Property* inner = prop_inner(p);
+    const int32_t es = inner ? prop_element_stride(inner) : 0;
+    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
+    if (index >= arr->num) array_resize(*arr, index + 1, es);
+    *s_out = prop_struct_type(inner);
+    return static_cast<uint8_t*>(arr->data) + size_t(index) * size_t(es);
+}
+
+Property* member(Struct* s, const char* n) { return s ? s->find_prop(names().make(n)) : nullptr; }
+
+void input(Object* op, int index, const char* desc, Object* entry = nullptr) {
+    Struct* s = nullptr;
+    uint8_t* e = link(op, "InputLinks", index, &s);
+    if (!e) return;
+    if (Property* d = member(s, "LinkDesc")) str_set(*reinterpret_cast<ScriptArray*>(e + d->offset), desc);
+    if (Property* l = member(s, "LinkedOp")) std::memcpy(e + l->offset, &entry, sizeof entry);
+}
+
+bool input_impulse(Object* op, int index) {
+    Struct* s = nullptr;
+    uint8_t* e = link(op, "InputLinks", index, &s);
+    Property* p = member(s, "bHasImpulse");
+    return e && p && bool_get(p, e + p->offset);
+}
+
+void output(Object* op, int index, const char* desc, Object* target = nullptr, int target_input = 0) {
+    Struct* s = nullptr;
+    uint8_t* e = link(op, "OutputLinks", index, &s);
+    if (!e) return;
+    if (Property* d = member(s, "LinkDesc")) str_set(*reinterpret_cast<ScriptArray*>(e + d->offset), desc);
+    Property* lp = member(s, "Links");
+    if (!lp || !target) return;
+    Property* li = prop_inner(lp);
+    Struct* ls = prop_struct_type(li);
+    auto* links = reinterpret_cast<ScriptArray*>(e + lp->offset);
+    array_resize(*links, 1, prop_element_stride(li));
+    if (Property* op_p = member(ls, "LinkedOp")) std::memcpy(static_cast<uint8_t*>(links->data) + op_p->offset, &target, sizeof target);
+    if (Property* idx_p = member(ls, "InputLinkIdx"))
+        std::memcpy(static_cast<uint8_t*>(links->data) + idx_p->offset, &target_input, 4);
+}
+
+bool output_impulse(Object* op, int index) {
+    Struct* s = nullptr;
+    uint8_t* e = link(op, "OutputLinks", index, &s);
+    Property* p = member(s, "bHasImpulse");
+    return e && p && bool_get(p, e + p->offset);
+}
+
+void variable(Object* op, int index, const char* desc, Object* var, bool writeable,
+              const char* property_name = "") {
+    Struct* s = nullptr;
+    uint8_t* e = link(op, "VariableLinks", index, &s);
+    if (!e) return;
+    if (Property* d = member(s, "LinkDesc")) str_set(*reinterpret_cast<ScriptArray*>(e + d->offset), desc);
+    if (Property* w = member(s, "bWriteable")) bool_set(w, e + w->offset, writeable);
+    if (Property* pn = member(s, "PropertyName"); pn && *property_name) {
+        Name n = names().make(property_name);
+        std::memcpy(e + pn->offset, &n, sizeof n);
+    }
+    Property* lp = member(s, "LinkedVariables");
+    if (!lp) return;
+    auto* vars = reinterpret_cast<ScriptArray*>(e + lp->offset);
+    array_resize(*vars, 1, prop_element_stride(prop_inner(lp)));
+    std::memcpy(vars->data, &var, sizeof var);
+}
+
+// An op's EventLinks entry (SeqAct_AttachToEvent) with its LinkedEvents.
+void event_link(Object* op, int index, const char* desc, Object* ev) {
+    Struct* s = nullptr;
+    uint8_t* e = link(op, "EventLinks", index, &s);
+    if (!e) return;
+    if (Property* d = member(s, "LinkDesc")) str_set(*reinterpret_cast<ScriptArray*>(e + d->offset), desc);
+    Property* lp = member(s, "LinkedEvents");
+    if (!lp) return;
+    auto* events = reinterpret_cast<ScriptArray*>(e + lp->offset);
+    array_resize(*events, 1, prop_element_stride(prop_inner(lp)));
+    std::memcpy(events->data, &ev, sizeof ev);
+}
+
+// A VariableLinks entry on a Sequence itself: LinkVar names the external
+// variable, LinkedVariables holds what the sequence connects it to.
+void seq_variable(Object* seq, int index, const char* link_var, Object* var) {
+    Struct* s = nullptr;
+    uint8_t* e = link(seq, "VariableLinks", index, &s);
+    if (!e) return;
+    if (Property* lv = member(s, "LinkVar")) {
+        Name n = names().make(link_var);
+        std::memcpy(e + lv->offset, &n, sizeof n);
+    }
+    Property* lp = member(s, "LinkedVariables");
+    if (!lp) return;
+    auto* vars = reinterpret_cast<ScriptArray*>(e + lp->offset);
+    array_resize(*vars, 1, prop_element_stride(prop_inner(lp)));
+    std::memcpy(vars->data, &var, sizeof var);
+}
+
+struct Fixture {
+    Linker lk;
+    InstanceStats inst;
+    std::unique_ptr<Vm> vm;
+    std::unique_ptr<World> world;
+    bool ok = false;
+
+    bool load() {
+        if (!data_available()) return false;
+        for (const char* n : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
+                              "AliceGame", "Chapter1_L1_P"}) {
+            std::string err;
+            auto p = Package::load_file(std::string(kDataDir) + "/" + n + ".upk", &err);
+            if (!p) return false;
+            lk.add_package(std::move(p));
+        }
+        lk.link();
+        instantiate_all(lk, &inst);
+        vm = std::make_unique<Vm>(lk);
+        vm->register_core_natives();
+        world = std::make_unique<World>(lk, *vm);
+        world->register_natives();
+        register_engine_actor_natives(*vm, *world);
+        std::string err;
+        ok = world->adopt_levels({"Chapter1_L1_P"}, &err) && world->world_info();
+        return ok;
+    }
+
+    Object* make(const char* cls, Object* outer, const char* name) {
+        Class* c = lk.find_class(cls);
+        return c ? vm->new_object(c, outer, names().make(name)) : nullptr;
+    }
+};
+
+Fixture& fixture() {
+    static Fixture f;
+    static bool once = false;
+    if (!once) {
+        once = true;
+        f.load();
+    }
+    return f;
+}
+
+Fixture* ready() {
+    if (skip_if_no_data()) return nullptr;
+    Fixture& f = fixture();
+    CHECK(f.ok);
+    return f.ok ? &f : nullptr;
+}
+
+}  // namespace
+
+// SeqAct_Gate: an open gate passes In, a closed one blocks it; Open/Close/
+// Toggle set bOpen, and AutoCloseCount closes the gate after that many uses.
+TEST(kismet_ops_gate_open_close_toggle_autoclose) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "GateSeq");
+    Object* gate = f->make("Engine.SeqAct_Gate", seq, "Gate");
+    Object* after = f->make("Engine.SeqAct_SetBool", seq, "After");
+    Object* value = f->make("Engine.SeqVar_Bool", seq, "Value");
+    CHECK(seq && gate && after && value);
+    if (!seq || !gate || !after || !value) return;
+    for (Object* o : {gate, after, value}) add_object(seq, "SequenceObjects", o);
+    put(gate, "ParentSequence", seq);
+    put(after, "ParentSequence", seq);
+    put(value, "ParentSequence", seq);
+    put_bool(after, "DefaultValue", true);
+    input(gate, 0, "In");
+    input(gate, 1, "Open");
+    input(gate, 2, "Close");
+    input(gate, 3, "Toggle");
+    output(gate, 0, "Out", after, 0);
+    input(after, 0, "In");
+    variable(after, 0, "Target", value, true);
+    put<int32_t>(gate, "AutoCloseCount", 2);
+    put_bool(gate, "bOpen", false);  // start closed
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    const float dt = 1.f / 30.f;
+    // Closed gate: In passes nothing (ActivateCount 1).
+    CHECK(k.activate_input(gate, 0));
+    CHECK(!output_impulse(gate, 0));
+    k.tick(dt);
+    // Open arms the auto-close threshold: ActivateCount 2 + AutoCloseCount 2.
+    CHECK(k.activate_input(gate, 1));
+    CHECK(get_bool(gate, "bOpen"));
+    CHECK_EQ(get<int32_t>(gate, "CurrentCloseCount"), 4);
+    k.tick(dt);
+    // In passes while ActivateCount < CurrentCloseCount (3 < 4).
+    CHECK(k.activate_input(gate, 0));
+    CHECK(output_impulse(gate, 0));
+    CHECK(get_bool(gate, "bOpen"));
+    k.tick(dt);
+    CHECK_EQ(get<int32_t>(value, "bValue"), 1);  // the Out link ran the SetBool
+    // The second use reaches the threshold: it passes, then the gate closes.
+    CHECK(k.activate_input(gate, 0));
+    CHECK(output_impulse(gate, 0));
+    CHECK(!get_bool(gate, "bOpen"));  // autocount exceeded
+    k.tick(dt);
+    // Now closed: In is blocked again.
+    CHECK(k.activate_input(gate, 0));
+    CHECK(!output_impulse(gate, 0));
+    k.tick(dt);
+    // Toggle opens, Toggle closes.
+    CHECK(k.activate_input(gate, 3));
+    CHECK(get_bool(gate, "bOpen"));
+    k.tick(dt);
+    CHECK(k.activate_input(gate, 3));
+    CHECK(!get_bool(gate, "bOpen"));
+    k.tick(dt);
+    // Open then Close: In is blocked.
+    CHECK(k.activate_input(gate, 1));
+    CHECK(get_bool(gate, "bOpen"));
+    k.tick(dt);
+    CHECK(k.activate_input(gate, 2));
+    CHECK(!get_bool(gate, "bOpen"));
+    k.tick(dt);
+    CHECK(k.activate_input(gate, 0));
+    CHECK(!output_impulse(gate, 0));
+}
+
+// SeqCond_CompareBool: bResult is the AND of the linked "Bool" variables, the
+// True/False output follows it and the writeable "Result" link receives it.
+TEST(kismet_ops_compare_bool) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "CmpBoolSeq");
+    Object* cond = f->make("Engine.SeqCond_CompareBool", seq, "Cmp");
+    Object* b1 = f->make("Engine.SeqVar_Bool", seq, "B1");
+    Object* b2 = f->make("Engine.SeqVar_Bool", seq, "B2");
+    Object* result = f->make("Engine.SeqVar_Bool", seq, "Result");
+    CHECK(seq && cond && b1 && b2 && result);
+    if (!seq || !cond || !b1 || !b2 || !result) return;
+    for (Object* o : {cond, b1, b2, result}) add_object(seq, "SequenceObjects", o);
+    for (Object* o : {cond, b1, b2, result}) put(o, "ParentSequence", seq);
+    input(cond, 0, "In");
+    output(cond, 0, "True");
+    output(cond, 1, "False");
+    variable(cond, 0, "Bool", b1, false);
+    variable(cond, 1, "Bool", b2, false);
+    variable(cond, 2, "Result", result, true, "bResult");
+    put<int32_t>(b1, "bValue", 1);
+    put<int32_t>(b2, "bValue", 1);
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    CHECK(k.activate_input(cond, 0));
+    CHECK(output_impulse(cond, 0));
+    CHECK(!output_impulse(cond, 1));
+    CHECK_EQ(get<int32_t>(result, "bValue"), 1);
+    k.tick(1.f / 30.f);
+    put<int32_t>(b2, "bValue", 0);
+    CHECK(k.activate_input(cond, 0));
+    CHECK(!output_impulse(cond, 0));
+    CHECK(output_impulse(cond, 1));
+    CHECK_EQ(get<int32_t>(result, "bValue"), 0);
+}
+
+// SeqCond_CompareInt: the "A"/"B" SeqVar_Int values drive the five outputs
+// A<=B, A>B, A==B, A<B, A>=B.
+TEST(kismet_ops_compare_int) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "CmpIntSeq");
+    Object* cond = f->make("Engine.SeqCond_CompareInt", seq, "Cmp");
+    Object* a = f->make("Engine.SeqVar_Int", seq, "A");
+    Object* b = f->make("Engine.SeqVar_Int", seq, "B");
+    CHECK(seq && cond && a && b);
+    if (!seq || !cond || !a || !b) return;
+    for (Object* o : {cond, a, b}) add_object(seq, "SequenceObjects", o);
+    for (Object* o : {cond, a, b}) put(o, "ParentSequence", seq);
+    input(cond, 0, "In");
+    for (int i = 0; i < 5; ++i) output(cond, i, "Out");
+    variable(cond, 0, "A", a, false, "ValueA");
+    variable(cond, 1, "B", b, false, "ValueB");
+    put<int32_t>(a, "IntValue", 2);
+    put<int32_t>(b, "IntValue", 2);
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    CHECK(k.activate_input(cond, 0));
+    CHECK(output_impulse(cond, 0));   // A <= B
+    CHECK(!output_impulse(cond, 1));  // A > B
+    CHECK(output_impulse(cond, 2));   // A == B
+    CHECK(!output_impulse(cond, 3));  // A < B
+    CHECK(output_impulse(cond, 4));   // A >= B
+    k.tick(1.f / 30.f);
+    put<int32_t>(a, "IntValue", 1);
+    CHECK(k.activate_input(cond, 0));
+    CHECK(output_impulse(cond, 0));
+    CHECK(!output_impulse(cond, 2));
+    CHECK(output_impulse(cond, 3));
+    CHECK(!output_impulse(cond, 4));  // 1 >= 2 is false
+    k.tick(1.f / 30.f);
+    put<int32_t>(a, "IntValue", 5);
+    CHECK(k.activate_input(cond, 0));
+    CHECK(!output_impulse(cond, 0));
+    CHECK(output_impulse(cond, 1));
+    CHECK(!output_impulse(cond, 3));
+    CHECK(output_impulse(cond, 4));  // 5 >= 2
+}
+
+// SeqCond_Increment: ValueA grows by IncrementAmount per activation, is
+// written back to the linked "A" variable and compared against B.
+TEST(kismet_ops_increment_counter) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "IncSeq");
+    Object* cond = f->make("Engine.SeqCond_Increment", seq, "Inc");
+    Object* a = f->make("Engine.SeqVar_Int", seq, "A");
+    Object* b = f->make("Engine.SeqVar_Int", seq, "B");
+    CHECK(seq && cond && a && b);
+    if (!seq || !cond || !a || !b) return;
+    for (Object* o : {cond, a, b}) add_object(seq, "SequenceObjects", o);
+    for (Object* o : {cond, a, b}) put(o, "ParentSequence", seq);
+    input(cond, 0, "In");
+    for (int i = 0; i < 5; ++i) output(cond, i, "Out");
+    variable(cond, 0, "A", a, false, "ValueA");
+    variable(cond, 1, "B", b, false, "ValueB");
+    put<int32_t>(cond, "IncrementAmount", 1);
+    put<int32_t>(a, "IntValue", 0);
+    put<int32_t>(b, "IntValue", 2);
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    CHECK(k.activate_input(cond, 0));
+    CHECK_EQ(get<int32_t>(a, "IntValue"), 1);
+    CHECK(output_impulse(cond, 0));   // 1 <= 2
+    CHECK(output_impulse(cond, 3));   // 1 < 2
+    CHECK(!output_impulse(cond, 2));  // not equal yet
+    k.tick(1.f / 30.f);
+    CHECK(k.activate_input(cond, 0));
+    CHECK_EQ(get<int32_t>(a, "IntValue"), 2);
+    CHECK(output_impulse(cond, 2));   // A == B now
+    CHECK_EQ(get<int32_t>(cond, "ValueA"), 2);
+    k.tick(1.f / 30.f);
+    CHECK(k.activate_input(cond, 0));
+    CHECK_EQ(get<int32_t>(a, "IntValue"), 3);
+    CHECK(output_impulse(cond, 1));   // 3 > 2
+    CHECK(!output_impulse(cond, 2));
+}
+
+// SeqAct_ToggleGodMode: Enable sets, Disable clears, Toggle flips the target's
+// controller bGodMode; a pawn target resolves to its controller.
+TEST(kismet_ops_toggle_god_mode) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "GodSeq");
+    Object* op = f->make("Engine.SeqAct_ToggleGodMode", seq, "God");
+    Object* pawn = f->make("Engine.Pawn", nullptr, "P");
+    Object* controller = f->make("Engine.Controller", nullptr, "C");
+    Object* target = f->make("Engine.SeqVar_Object", seq, "Target");
+    CHECK(seq && op && pawn && controller && target);
+    if (!seq || !op || !pawn || !controller || !target) return;
+    for (Object* o : {op, target}) add_object(seq, "SequenceObjects", o);
+    put(op, "ParentSequence", seq);
+    put(target, "ParentSequence", seq);
+    put(pawn, "Controller", controller);
+    put(target, "ObjValue", pawn);
+    input(op, 0, "Enable");
+    input(op, 1, "Disable");
+    input(op, 2, "Toggle");
+    output(op, 0, "Out");
+    variable(op, 0, "Target", target, false, "Targets");
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    CHECK(!get_bool(controller, "bGodMode"));
+    CHECK(k.activate_input(op, 0));
+    CHECK(get_bool(controller, "bGodMode"));
+    CHECK(k.activate_input(op, 2));
+    CHECK(!get_bool(controller, "bGodMode"));
+    CHECK(k.activate_input(op, 2));
+    CHECK(get_bool(controller, "bGodMode"));
+    CHECK(k.activate_input(op, 1));
+    CHECK(!get_bool(controller, "bGodMode"));
+}
+
+// SeqAct_ChangeCollision: bBlockActors/bCollideActors select the actor's
+// CollisionType (BlockAll=2, TouchAll=4, neither=NoCollision=1) and the
+// bCollideActors/bBlockActors/bIgnoreEncroachers flags.
+TEST(kismet_ops_change_collision) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "CollSeq");
+    Object* op = f->make("Engine.SeqAct_ChangeCollision", seq, "Coll");
+    Object* actor = f->make("Engine.Trigger", nullptr, "T");
+    Object* target = f->make("Engine.SeqVar_Object", seq, "Target");
+    CHECK(seq && op && actor && target);
+    if (!seq || !op || !actor || !target) return;
+    for (Object* o : {op, target}) add_object(seq, "SequenceObjects", o);
+    put(op, "ParentSequence", seq);
+    put(target, "ParentSequence", seq);
+    put(target, "ObjValue", actor);
+    input(op, 0, "In");
+    output(op, 0, "Out");
+    variable(op, 0, "Target", target, false, "Targets");
+    put_bool(op, "bBlockActors", true);
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    CHECK(k.activate_input(op, 0));
+    CHECK_EQ(int(get<uint8_t>(op, "CollisionType")), 2);
+    CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), 2);
+    CHECK(get_bool(actor, "bBlockActors"));
+    CHECK(!get_bool(actor, "bCollideActors"));
+    put_bool(op, "bBlockActors", false);
+    put_bool(op, "bCollideActors", true);
+    CHECK(k.activate_input(op, 0));
+    CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), 4);
+    CHECK(get_bool(actor, "bCollideActors"));
+    CHECK(!get_bool(actor, "bBlockActors"));
+    put_bool(op, "bCollideActors", false);
+    CHECK(k.activate_input(op, 0));
+    CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), 1);
+}
+
+// SeqAct_AttachToEvent + SeqEvent_Death: attaching duplicates the event onto
+// the attachee, and notify_death (APawn::Died's TriggerEventClass) fires the
+// duplicate, which routes its output like the original.
+TEST(kismet_ops_attach_to_event_and_death) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "AttachSeq");
+    Object* attach = f->make("Engine.SeqAct_AttachToEvent", seq, "Attach");
+    Object* death = f->make("Engine.SeqEvent_Death", seq, "Death");
+    Object* after = f->make("Engine.SeqAct_SetBool", seq, "After");
+    Object* value = f->make("Engine.SeqVar_Bool", seq, "Value");
+    Object* pawn = f->make("Engine.Pawn", nullptr, "DeadPawn");
+    Object* attachee = f->make("Engine.SeqVar_Object", seq, "Attachee");
+    CHECK(seq && attach && death && after && value && pawn && attachee);
+    if (!seq || !attach || !death || !after || !value || !pawn || !attachee) return;
+    for (Object* o : {attach, death, after, value, attachee}) add_object(seq, "SequenceObjects", o);
+    for (Object* o : {attach, death, after, value, attachee}) put(o, "ParentSequence", seq);
+    put(attachee, "ObjValue", pawn);
+    input(attach, 0, "In");
+    output(attach, 0, "Out");
+    variable(attach, 0, "Attachee", attachee, false);
+    event_link(attach, 0, "Event", death);
+    put_bool(after, "DefaultValue", true);
+    input(after, 0, "In");
+    output(death, 0, "Out", after, 0);
+    variable(after, 0, "Target", value, true);
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    const size_t events_before = k.events().size();
+    CHECK(k.activate_input(attach, 0));
+    CHECK_EQ(k.events().size(), events_before + 1);  // the duplicate registered
+    // The duplicate is in the pawn's GeneratedEvents and carries the links.
+    bool in_generated = false;
+    if (Property* ge = prop(pawn, "GeneratedEvents"); ge && ge->pk == PropKind::Array) {
+        auto* arr = reinterpret_cast<ScriptArray*>(pawn->props + ge->offset);
+        Property* inner = prop_inner(ge);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+            Object* ev = nullptr;
+            std::memcpy(&ev, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof ev);
+            if (ev && ev->cls && ev->cls->path() == "Engine.SeqEvent_Death") in_generated = true;
+        }
+    }
+    CHECK(in_generated);
+    // Death of the pawn fires the duplicate; its output reaches the SetBool.
+    CHECK_EQ(k.notify_death(pawn, nullptr), 1);  // only the duplicate (originator = pawn)
+    k.tick(1.f / 30.f);
+    CHECK_EQ(get<int32_t>(value, "bValue"), 1);
+    // The duplicate carries the CDO's MaxTriggerCount=1: a second death does
+    // not fire it again.
+    CHECK_EQ(k.notify_death(pawn, nullptr), 0);
+}
+
+// SeqEvent_Destroyed: World::destroy fires the actor's registered
+// SeqEvent_Destroyed (retail AActor::Destroyed).
+TEST(kismet_ops_destroyed_event) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "DestroyedSeq");
+    Object* ev = f->make("Engine.SeqEvent_Destroyed", seq, "Destroyed");
+    Object* after = f->make("Engine.SeqAct_SetBool", seq, "After");
+    Object* value = f->make("Engine.SeqVar_Bool", seq, "Value");
+    Object* actor = f->make("Engine.Pawn", nullptr, "Doomed");
+    CHECK(seq && ev && after && value && actor);
+    if (!seq || !ev || !after || !value || !actor) return;
+    for (Object* o : {ev, after, value}) add_object(seq, "SequenceObjects", o);
+    for (Object* o : {ev, after, value}) put(o, "ParentSequence", seq);
+    put(ev, "Originator", actor);
+    output(ev, 0, "Out", after, 0);
+    put_bool(after, "DefaultValue", true);
+    input(after, 0, "In");
+    variable(after, 0, "Target", value, true);
+
+    // The process-wide instance, so World::destroy's Kismet hook is installed.
+    register_kismet_natives(*f->vm, *f->world);
+    Kismet* k = kismet_instance();
+    CHECK(k != nullptr);
+    if (!k) return;
+    CHECK(k->adopt_sequence(seq, nullptr));
+    CHECK(f->world->destroy(actor));  // AActor::Destroyed fires SeqEvent_Destroyed
+    CHECK(output_impulse(ev, 0));
+    k->tick(1.f / 30.f);
+    CHECK_EQ(get<int32_t>(value, "bValue"), 1);
+}
+
+// SeqVar_External: a link to an external variable redirects through the
+// parent sequence's VariableLinks (LinkVar == the external's name), so an op
+// wired to the external writes the real variable.
+TEST(kismet_ops_external_variable_resolution) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "ExtSeq");
+    Object* setbool = f->make("Engine.SeqAct_SetBool", seq, "Set");
+    Object* ext = f->make("Engine.SeqVar_External", seq, "ExtTarget");
+    Object* real = f->make("Engine.SeqVar_Bool", seq, "RealTarget");
+    CHECK(seq && setbool && ext && real);
+    if (!seq || !setbool || !ext || !real) return;
+    for (Object* o : {setbool, ext, real}) add_object(seq, "SequenceObjects", o);
+    for (Object* o : {setbool, ext, real}) put(o, "ParentSequence", seq);
+    put_bool(setbool, "DefaultValue", true);
+    input(setbool, 0, "In");
+    output(setbool, 0, "Out");
+    variable(setbool, 0, "Target", ext, true);  // the op links the external
+    seq_variable(seq, 0, "ExtTarget", real);     // the sequence connects it
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    CHECK(k.activate_input(setbool, 0));
+    CHECK_EQ(get<int32_t>(real, "bValue"), 1);  // the real var got the write
+    CHECK_EQ(get<int32_t>(ext, "bValue"), 0);   // the external itself untouched
+}

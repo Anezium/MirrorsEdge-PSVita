@@ -66,6 +66,13 @@ public:
     // The engine's touch notification: every registered SeqEvent_Touch whose
     // Originator is `originator` is checked against `instigator`.
     void notify_touch(Object* originator, Object* instigator, bool begin);
+    // APawn::Died / AController death notification: fires every registered
+    // SeqEvent_Death whose Originator is the pawn or its controller.
+    // Returns the number of events fired.
+    int notify_death(Object* pawn, Object* instigator);
+    // AActor::Destroyed: fires every registered SeqEvent_Destroyed whose
+    // Originator is the actor. Returns the number of events fired.
+    int notify_destroyed(Object* actor);
     bool activate_input(Object* op, int input_index);
     // Restore a serialized DelayedActivatedOps entry without replaying its
     // activator or applying the authored input delay a second time. The level
@@ -151,6 +158,8 @@ private:
         Struct* var_link = nullptr;
         Property *vl_type = nullptr, *vl_vars = nullptr, *vl_desc = nullptr, *vl_var = nullptr,
                  *vl_prop = nullptr, *vl_write = nullptr;
+        Struct* ev_link = nullptr;  // an op's EventLinks array element
+        Property *el_events = nullptr;  // its LinkedEvents array
         Struct* queued = nullptr;
         Property *q_event = nullptr, *q_originator = nullptr, *q_instigator = nullptr,
                  *q_indices = nullptr, *q_push = nullptr;
@@ -196,10 +205,17 @@ private:
     std::vector<Object*> var_objects(Object* op, const char* desc, bool retain_null = false);
     std::vector<int> var_ints(Object* op, const char* desc);
     std::vector<Object*> named_variables(Object* op, const char* desc);
+    // The events linked to an op's EventLinks (SeqAct_AttachToEvent).
+    std::vector<Object*> event_link_events(Object* op);
     Object* var_object(Object* var);
     bool var_bool(Object* var, bool* ok);
     bool set_var_bool(Object* var, bool value);
+    int32_t var_int(Object* var, bool* ok);
+    bool set_var_int(Object* var, int32_t value);
     Object* resolve_named(Object* var);
+    // A SeqVar_External resolves through its parent sequence's VariableLinks
+    // (LinkVar == the external's name), recursing through nested externals.
+    std::vector<Object*> resolve_external(Object* var);
 
     void trace(const std::string& text);
     void stop(Object* op, const std::string& why);
@@ -224,10 +240,14 @@ private:
     Class* sequence_activated_class_ = nullptr;
     Class* seq_var_class_ = nullptr;
     Class* seq_var_object_class_ = nullptr;
+    Class* seq_var_external_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
     Class* latent_class_ = nullptr;
     Class* interp_class_ = nullptr;
     Class* touch_class_ = nullptr;
+    Class* controller_class_ = nullptr;
+    Class* death_event_class_ = nullptr;
+    Class* destroyed_event_class_ = nullptr;
     // The per-tick latent loop tests these two exact classes without building
     // a path string (an exact class test, not an ancestry test).
     Class* delay_class_ = nullptr;

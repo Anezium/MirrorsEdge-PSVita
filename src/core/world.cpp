@@ -720,6 +720,34 @@ bool World::destroy(Object* a) {
     if (sphinx_) sphinx_->destroy_actor(a);
 #endif
     event(a, "Destroyed");
+    if (Kismet* k = kismet_instance()) {
+        // APawn::Died fires SeqEvent_Death before destruction; this runtime has
+        // no damage system, so a pawn destroyed while its Health is at or
+        // below zero is the only death signal (noted once in Kismet).
+        if (Property* hp = prop_of(a, "Health")) {
+            double health = 0.0;
+            const uint8_t* ha = a->props + hp->offset;
+            if (hp->pk == PropKind::Float) {
+                float v = 0.f;
+                std::memcpy(&v, ha, 4);
+                health = v;
+            } else if (hp->pk == PropKind::Int) {
+                int32_t v = 0;
+                std::memcpy(&v, ha, 4);
+                health = v;
+            } else if (hp->pk == PropKind::Byte) {
+                health = *ha;
+            }
+            if (health <= 0.0) {
+                k->note("kismet-death-no-damage",
+                        "Kismet: TakeDamage is not simulated; SeqEvent_Death fires from "
+                        "World::destroy for a pawn destroyed while dead");
+                k->notify_death(a, nullptr);
+            }
+        }
+        // AActor::Destroyed fires the actor's SeqEvent_Destroyed events.
+        k->notify_destroyed(a);
+    }
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     set_bool(a, "bDeleteMe", true);
     for (auto& route : level_routes_)
@@ -1175,6 +1203,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         if (!removed.count(a)) continue;
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
         event(a, "Destroyed");
+        if (Kismet* k = kismet_instance()) k->notify_destroyed(a);
         if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
