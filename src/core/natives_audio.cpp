@@ -9,7 +9,7 @@
 // install_kismet_shim() gives the class an Activated override and swaps the
 // level's instances to a class copy whose chain skips SeqAct_Latent, with
 // bAutoActivateOutputLinks off. Kismet then calls this file's Activated and
-// waits for the mixer's finish event, which fires the Finished output.
+// waits for the game-side audio clock, which fires the Finished output.
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -233,7 +233,7 @@ void install_kismet_shim(Vm& vm, World& world) {
         ++swapped;
     }
     if (swapped)
-        world.note_once("audio: SeqAct_PlaySound instances wait for the mixer and fire Finished");
+        world.note_once("audio: SeqAct_PlaySound instances wait for the audio clock and fire Finished");
     (void)latent;
 }
 

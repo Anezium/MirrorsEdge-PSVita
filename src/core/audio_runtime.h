@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -142,6 +143,10 @@ public:
         // Mixer CPU time (not wall time): the frame-budget number when the
         // host or the console is busy with something else.
         double mix_cpu_ms = 0.0;
+        bool output_failed = false;
+        bool output_threaded = false;
+        size_t output_queue_high_water = 0;
+        uint64_t output_run_clocks = 0;
         size_t encoded_bytes = 0;
         int assets_resident = 0;
         int vorbis_streams = 0;
@@ -182,8 +187,14 @@ public:
     const std::vector<int16_t>& block() const { return block_; }
     size_t block_frames() const { return block_frames_; }
 
-    void set_capture(bool on) { capture_ = on; }
-    const std::vector<int16_t>& captured() const { return captured_; }
+    using OutputSink = std::function<void(const int16_t*, size_t)>;
+    // Call before playback. Inline and threaded output use the same commands.
+    bool configure_output(bool threaded, OutputSink sink);
+    void flush_output();
+    void shutdown_output();
+    void set_output_sink(OutputSink sink);
+    void set_capture(bool on);
+    const std::vector<int16_t>& captured() const;
     void clear_capture();
 
     const Stats& stats() const { return stats_; }
@@ -243,6 +254,12 @@ private:
         float pitch = 1.0f;
     };
 
+    struct Output;
+    uint32_t frames_for_dt(float dt);
+    void tick_frames(uint32_t frames);
+    size_t skip_delay(Voice& v, size_t frames) const;
+    void advance_voice(Voice& v, size_t frames);
+    void voice_event(Voice& v, Event::Kind kind);
     void render_voice(Voice& v, float* out_l, float* out_r, size_t frames);
     bool ensure_block(Voice& v, uint32_t frame);
     bool ensure_vorbis(Voice& v, double frame);
@@ -259,7 +276,10 @@ private:
     double sample_accum_ = 0.0;
     uint64_t frame_counter_ = 0;
     AudioRandom rng_;
-    std::map<std::string, Asset> assets_;
+    std::map<std::string, const Asset*> assets_;
+    // Immutable assets outlive every queued or playing voice. Only the game
+    // thread accesses the registry; the mixer reads the published assets.
+    std::vector<std::unique_ptr<const Asset>> asset_storage_;
     std::map<uint32_t, Instance> instances_;
     uint32_t next_instance_ = 1;
     std::map<std::string, float> class_volume_;
@@ -272,6 +292,9 @@ private:
     Stats stats_;
     std::function<void(const Event&)> events_;
     std::vector<Event> pending_;
+    std::vector<uint32_t> done_;
+    std::unique_ptr<Output> output_;
+    bool inline_vorbis_ = false;
     bool in_tick_ = false;
     Vec3 listener_{0, 0, 0};
     float listener_yaw_ = 0;
@@ -292,6 +315,7 @@ struct AudioRuntimeOptions {
     bool listener_override = false;
     Vec3 listener_position{0, 0, 0};
     bool mix = true;
+    bool threaded = false;
     // Host diagnostic: play this cue at this frame (empty = none).
     std::string test_cue;
     int test_frame = -1;
@@ -319,6 +343,10 @@ struct AudioRuntimeStats {
     uint64_t silent_frames = 0;
     uint64_t ima_blocks = 0;
     double mix_cpu_ms = 0.0;
+    bool output_failed = false;
+    bool output_threaded = false;
+    size_t output_queue_high_water = 0;
+    uint64_t output_run_clocks = 0;
     size_t encoded_bytes = 0;
     int assets_resident = 0;
     int vorbis_streams = 0;
@@ -358,9 +386,7 @@ public:
     void tick(float dt);
     void remove_level(const std::unordered_set<Object*>& removed);
     void set_listener(const Vec3& position, float yaw, float pitch);
-    void set_output_sink(std::function<void(const int16_t*, size_t)> sink) {
-        sink_ = std::move(sink);
-    }
+    void set_output_sink(AudioMixer::OutputSink sink);
     void set_trace(bool on) { trace_ = on; }
     const std::vector<std::string>& trace_lines() const { return trace_lines_; }
     void clear_trace() { trace_lines_.clear(); }
@@ -373,7 +399,9 @@ public:
     void set_test_cue(const std::string& name, int frame);
     // Capture (host WAV): the mixed blocks of the run.
     void set_capture(bool on);
-    bool write_wav(const std::string& path) const;
+    bool write_wav(const std::string& path);
+    void flush_output();
+    void shutdown_output();
 
     // Cue lookup by asset path (package-prefixed or bare), for diagnostics.
     Object* find_cue(const std::string& name) const;
@@ -418,7 +446,7 @@ private:
     std::string cue_label(Object* cue) const;
     std::string wave_name(const std::string& asset_key) const;
     void trace_line(const std::string& line);
-    void on_mixer_event(const AudioMixer::Event& e);
+    void on_audio_event(const AudioMixer::Event& e);
     void finish_binding(uint32_t instance);
     void stop_binding(uint32_t instance, bool stopped);
     void apply_action(Object* op, Object* cue, float volume, float pitch, bool spatial,
@@ -444,13 +472,12 @@ private:
     bool scanned_ambients_ = false;
     size_t ambient_actor_count_ = 0;
     int frame_ = 0;
-    std::function<void(const int16_t*, size_t)> sink_;
+    AudioMixer::OutputSink sink_;
     std::string test_cue_;
     int test_frame_ = -1;
     bool test_played_ = false;
     bool test_request_ = false;
     bool test_request_done_ = false;
-    bool capture_ = false;
     Vec3 listener_{0, 0, 0};
     float listener_yaw_ = 0;
     float listener_pitch_ = 0;
@@ -467,6 +494,7 @@ void audio_remove_level(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();
 void audio_tick(float dt);
+void audio_shutdown_output();
 void audio_set_options(const AudioRuntimeOptions& options);
 const AudioRuntimeOptions& audio_options();
 // Installs the platform output (Vita audio_out.cpp). Safe before the runtime

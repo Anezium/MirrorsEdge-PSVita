@@ -1,11 +1,14 @@
 // Unit tests for the audio runtime: cue plan evaluation (random, mixer,
 // concatenator, looping, delay, modulator), deterministic random, the IMA
 // mixer and the WAV writer. Synthetic buffers only; no game data.
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "core/audio_data.h"
@@ -753,4 +756,120 @@ TEST(audio_component_2d_suppression_differs_from_nonspatial_node) {
     };
     CHECK_EQ(render(true),0);  // non-panned, located sound remains out of range
     CHECK(render(false)>5000); // explicit component-level 2D suppression is audible
+}
+
+TEST(audio_tick_commands_match_legacy_pcm_and_events) {
+    constexpr uint32_t frames = 8003;
+    const auto pcm = tone(44100, frames, 1, 242.0, 9000);
+    std::vector<uint8_t> encoded;
+    CHECK(ima_encode(pcm.data(), frames, 1, &encoded));
+    auto asset = make_asset("P", "clock", 44100, 1, frames);
+    asset.loop_begin = 131;
+    asset.loop_length = 7003;
+
+    struct Run {
+        std::vector<int16_t> pcm;
+        std::vector<std::string> events;
+    };
+    auto run = [&](int mode) {
+        Run result;
+        std::atomic<bool> release_output{false};
+        AudioMixer mixer;
+        int tick = 0;
+        const auto game = std::this_thread::get_id();
+        mixer.set_max_voices(3);
+        mixer.add_asset(asset, encoded);
+        mixer.set_event_sink([&](const AudioMixer::Event& event) {
+            CHECK(std::this_thread::get_id() == game);
+            result.events.push_back(std::to_string(tick) + "/" +
+                std::to_string(int(event.kind)) + "/" + std::to_string(event.instance) + "/" +
+                std::to_string(event.leaf) + "/" + std::to_string(event.duration));
+        });
+        if (mode == 0) CHECK(mixer.configure_output(false, {}));
+        if (mode == 1 && !mixer.configure_output(true, [&](const int16_t*, size_t) {
+                while (!release_output.load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            })) {
+            CHECK(false);
+            return result;
+        }
+        mixer.set_capture(true);
+        AudioPlan plan;
+        auto leaf = leaf_for(asset);
+        leaf.loop_count = 3;
+        leaf.delay = 0.029;
+        leaf.pitch = 1.13f;
+        plan.leaves.push_back(leaf);
+        leaf.loop_count = 1;
+        leaf.delay = 0.084;
+        leaf.pitch = 0.99f;
+        plan.leaves.push_back(leaf);
+        const Vec3 position{10, 0, 0};
+
+        const auto stolen = mixer.play(plan, "stolen", "Default", &position);
+        const auto natural = mixer.play(plan, "natural", "Default", &position);
+        const auto faded = mixer.play(plan, "faded", "Default", nullptr);
+        for (; tick < 93; ++tick) {
+            if (tick == 1) {
+                mixer.play(plan, "last", "Default", &position);
+                CHECK(!mixer.playing(stolen));
+            }
+            if (tick == 3) mixer.adjust_volume(faded, 0.021f, 0.25f);
+            if (tick == 5) mixer.fade(faded, 0.075f, 0);
+            if (tick == 60) {
+                // In threaded mode output is still parked on its first packet.
+                CHECK(!mixer.playing(natural));
+                CHECK(!mixer.playing(faded));
+                release_output.store(true);
+            }
+            mixer.set_listener({0, 2, 0}, float(tick) / 10.0f, 0);
+            mixer.tick(tick % 5 == 0 ? 1.f / 60.f : 1.f / 120.f);
+        }
+        CHECK(!mixer.playing(natural));
+        CHECK(!mixer.playing(faded));
+        mixer.flush_output();
+        result.pcm = mixer.captured();
+        return result;
+    };
+
+    const auto legacy = run(-1);
+    for (int mode : {0, 1}) {
+        const auto actual = run(mode);
+        CHECK(actual.events == legacy.events);
+        CHECK(actual.pcm == legacy.pcm);
+    }
+}
+
+TEST(audio_thread_preroll_covers_stalled_game_ticks) {
+    AudioRing<kAudioOutputRingFrames> ring;
+    AudioMixer mixer;
+    const auto game = std::this_thread::get_id();
+    bool output_on_worker = false;
+    CHECK(mixer.configure_output(true, [&](const int16_t* pcm, size_t frames) {
+        output_on_worker = std::this_thread::get_id() != game;
+        ring.push(pcm, frames);
+    }));
+
+    constexpr size_t grain = kAudioOutputGrainFrames;
+    constexpr size_t prefill = kAudioThreadPrerollFrames;
+    const float tick_dt = std::nextafter(float(grain) / 48000.f, 1.0f);
+    int16_t pcm[grain * 2];
+    for (size_t i = 0; i < prefill / grain; ++i) mixer.tick(tick_dt);
+    mixer.flush_output();
+    CHECK(output_on_worker);
+    CHECK(ring.queued_frames() >= prefill);
+
+    // Advance a simulated 48 kHz device by 6 grains (128 ms) during each
+    // game-thread stall. Game ticks then catch up until the next stall.
+    for (int stall = 0; stall < 12; ++stall) {
+        for (int i = 0; i < 6; ++i) {
+            CHECK_EQ(ring.pop(pcm, grain), grain);
+        }
+        for (int i = 0; i < 6; ++i) mixer.tick(tick_dt);
+        mixer.flush_output();
+        CHECK(ring.queued_frames() >= prefill);
+    }
+    mixer.shutdown_output();
+    CHECK_EQ(ring.stats().underrun_grains, uint64_t(0));
+    CHECK_EQ(ring.stats().dropped_frames, uint64_t(0));
 }

@@ -59,6 +59,7 @@ struct RunConfig {
     std::vector<std::string> levels; // repeated level keys override the console startup set
     bool memory_report = false;
     bool exclusive_profile = false;
+    bool audio_thread = false;
     int ticks = 900;
     float dt = 1.f / 30.f;
     int every = 0;

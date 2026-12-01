@@ -500,20 +500,52 @@ an ASan build that had to decode one block inline because the queue was empty
 still produced that hash. Memory: five 32 KiB blocks per Vorbis voice instead of
 one, plus a 64 KiB thread stack on the Vita.
 
+### Game clock and threaded rendering
+
+Use `--audio-thread 1` on the host or `audio_thread 1` in Vita's `run.cfg`.
+The default, `0`, renders the same tick packets inline. The game thread
+evaluates cues, allocates/steals instances, applies fades, and owns all
+`bIsPlaying`, `OnAudioFinished`, and Kismet `Finished` updates. At the end
+of each game tick it publishes the frame number, sample count, listener and
+ordered voice commands. The renderer owns codec state, resampling, attenuation,
+panning and PCM. It only receives immutable asset pointers and value data.
+In threaded mode the mixer decodes Vorbis on its own thread as well as IMA.
+The inline mode retains its Vorbis decode-ahead helper.
+
+The game clock uses the same fractional samples-per-tick accumulator as the
+original mixer. A leaf starts after the same sample-rounded delay and ends
+after crossing the cooked loop/end sample at its chosen pitch, or on its
+terminal fade step. The clock batches identical rounded cursor/envelope
+increments within each floating-point exponent to preserve the legacy
+sample boundary without running a sample mixing loop. An instance finishes
+after its last leaf, and callbacks run in the same game tick after all due
+instances are retired. Callbacks that start a sound feed the next packet.
+Decoder failures can silence output while the game deadline still follows
+the cooked duration.
+
+Up to 64 packets can queue before the game waits for space. The same
+packet order is used for WAV capture and for output. Host `--audio-levels`
+waits for each packet so voice diagnostics stay in trace order. End of run
+joins the mixer before closing the Vita port or writing the host WAV.
+
 ### Vita output
 
 `src/vita/audio_out.cpp` opens
 `sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, 1024, 48000,
 SCE_AUDIO_OUT_MODE_STEREO)` and drains a 16,384-frame lock-free ring from a
 dedicated thread (priority `0x40`, 16 KiB stack, all user cores). One grain is
-1024 frames = 21.3 ms; the ring is 341 ms. The guest mixes 1600 frames per
-1/30 s tick, so normal play keeps the ring shallow. Vita3K runs the guest
-faster than real time, so the producer drops the oldest queued frames and
-counts them as overruns instead of growing memory. The thread submits silence
-when the ring is empty and counts an underrun; the port is released and the
-counters logged at the end of the run. The app reads the assets from
-`ux0:data/amr/vita-audio`; stage `../amr-data/vita-audio` there once (the
-35 MB set is game data and stays out of git).
+1024 frames = 21.3 ms. The ring holds 341 ms and drops new frames when
+full. Threaded mode primes at 8,192 frames (171 ms at 48 kHz), then drains
+a grain at a time. If the reserve runs out, it counts the padded grain
+and each silent grain submitted while the reserve refills. Inline mode primes at one grain and sleeps when
+the ring is empty. Long stalls can exhaust the reserve, and sustained
+production below 48 kHz will eventually do so. The app reads converted game
+assets from `ux0:data/amr/vita-audio`.
+
+For a device A/B on the same input tape, log clean game-thread tick times,
+mixer `runClocks` and queue peak, output underrun/padding/drop counts, and
+the tick of each Kismet `output=Finished` callback. Use separate profiled
+runs if collecting exclusive attribution.
 
 The headless Vita3K run `20261114T114843` (900 ticks) opened the port and
 pushed 1,439,998 frames; the thread played 1,357,631, with 546 underruns and
