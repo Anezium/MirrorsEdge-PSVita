@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <unordered_set>
 #include <vector>
 
 #include <psp2/ctrl.h>
@@ -432,7 +433,20 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // Looks up the manifest rows' actors in the live world. Cheap enough to run
     // until every row is bound (the streamed levels adopt their actors by frame
     // ~120 on the checkpoint route); then it stays off.
+    // A streamed level's unload frees its actors. The rows let go of them
+    // before the free and bind again when the level streams back in.
+    World* npc_world = nullptr;
     auto bind_npcs = [&](World& world, int frame) {
+        if (npc_world != &world) {
+            npc_world = &world;
+            world.add_unload_listener([&npcs](const std::unordered_set<Object*>& removed) {
+                for (NpcActorState& inst : npcs.instances) {
+                    if (!inst.actor || !removed.count(inst.actor)) continue;
+                    inst.actor = nullptr;
+                    npcs.bind_logged = false;
+                }
+            });
+        }
         if (npcs.instances.empty() || npcs.bind_logged) return;
         if (frame % 30 != 0 || frame > 6000) return;
         int bound = 0;

@@ -116,6 +116,11 @@ public:
     // component by path); the runtime otherwise only holds the reference.
     Linker& linker() { return lk_; }
     const Vm& vm() const { return vm_; }
+    // For hosts that keep their own object pointers (the Vita NPC rows): see
+    // Vm::add_unload_listener. The listener stays until the Vm goes.
+    uint32_t add_unload_listener(Vm::UnloadListener listener) {
+        return vm_.add_unload_listener(std::move(listener));
+    }
     double time() const { return time_; }
     int frame() const { return frame_; }
     const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }
