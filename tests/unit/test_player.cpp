@@ -1114,6 +1114,7 @@ TEST(script_trace_blocking_flag_requires_a_block_for_the_source) {
 
 TEST(script_trace_excludes_source_and_ownership_from_both_paths) {
     TraceFixture f;
+    f.world->set_bool(f.caller, "bCollideActors", true);
     Object* parent = f.target(45.f, true);
     Object* child = f.target(15.f, true);
     Object* other = f.target(85.f, true);
