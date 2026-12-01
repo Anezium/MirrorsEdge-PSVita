@@ -43,7 +43,7 @@ MeleeQueue queue_of(World& world, Object* weapon) {
 }
 
 void trace(World& world, Object* weapon, const char* message) {
-    auto* kismet = kismet_instance();
+    auto* kismet = kismet_instance(world);
     if (kismet && kismet->trace_enabled())
         kismet->trace_line("f" + std::to_string(world.frame()) + " melee " +
                            weapon->path() + " " + message);

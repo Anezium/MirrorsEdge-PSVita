@@ -35,6 +35,7 @@ public:
     // already set) and registers its events.
     bool adopt_sequence(Object* seq, std::string* err);
     bool initialized() const { return initialized_; }
+    bool owns_world(const World& world) const { return &world_ == &world; }
 
     // Fires the "Level Loaded" event of every root sequence with the
     // "Loaded and Visible" (and "Beginning of Level") outputs.
@@ -298,6 +299,8 @@ private:
 void register_kismet_natives(Vm& vm, World& world, bool trace = false);
 // The process-wide instance (null before register_kismet_natives).
 Kismet* kismet_instance();
+Kismet* kismet_instance(const World& world);
+void release_world_kismet(const World& world);
 // Called by World::begin_play (one call line): initializes and fires the
 // level's events on the first call.
 void kismet_level_start();

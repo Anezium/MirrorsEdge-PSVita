@@ -1456,6 +1456,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     st->max_depth = vm.stats().max_depth;
     if (failed_button)
         return stop(host, st, 1, std::string("input: ") + failed_button + " failed");
+    if (opt.start == "w1_blade_approach" && !errs.empty())
+        return stop(host, st, 1, "w1_blade_approach: " + errs.front().second);
     return 0;
 }
 

@@ -458,6 +458,7 @@ World::~World() {
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
 #endif
+    release_world_kismet(*this);
 }
 
 #ifdef AMR_HOST_NAVIGATION
@@ -571,7 +572,7 @@ void World::begin_play() {
         actor_classes_.clear();
         actor_class_slots_.clear();
         route_level(level);
-        if (Kismet* k = kismet_instance()) k->start_level(level, true);
+        if (Kismet* k = kismet_instance(*this)) k->start_level(level, true);
     }
 }
 
@@ -730,7 +731,7 @@ bool World::destroy(Object* a) {
 #endif
     if (local_player_ && local_player_->controller() == a) local_player_ = nullptr;
     event(a, "Destroyed");
-    if (Kismet* k = kismet_instance()) {
+    if (Kismet* k = kismet_instance(*this)) {
         // APawn::Died fires SeqEvent_Death before destruction; this runtime has
         // no damage system, so a pawn destroyed while its Health is at or
         // below zero is the only death signal (noted once in Kismet).
@@ -1227,7 +1228,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         if (!removed.count(a)) continue;
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
         event(a, "Destroyed");
-        if (Kismet* k = kismet_instance()) k->notify_destroyed(a);
+        if (Kismet* k = kismet_instance(*this)) k->notify_destroyed(a);
         if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);

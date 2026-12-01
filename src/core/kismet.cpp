@@ -421,6 +421,11 @@ std::string op_label(Object* op) {
 
 Kismet* g_kismet = nullptr;
 
+std::unique_ptr<Kismet>& owned_kismet() {
+    static std::unique_ptr<Kismet> owned;
+    return owned;
+}
+
 }  // namespace
 
 Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
@@ -3082,8 +3087,9 @@ void Kismet::update_players_list(Object* var) {
 namespace {
 
 Kismet& K(Vm& vm, Frame& f) {
-    if (!g_kismet) vm.fail(&f, "Kismet native called without a Kismet instance");
-    return *g_kismet;
+    Kismet* instance = vm.world ? kismet_instance(*vm.world) : nullptr;
+    if (!instance) vm.fail(&f, "Kismet native called without a Kismet instance for this World");
+    return *instance;
 }
 
 bool out_array(Vm& vm, Frame& f, uint8_t* temp, Property** out_prop, ScriptArray** arr) {
@@ -3457,7 +3463,7 @@ void Kismet::register_natives() {
 // Host hooks
 // ---------------------------------------------------------------------------
 void register_kismet_natives(Vm& vm, World& world, bool trace) {
-    static std::unique_ptr<Kismet> owned;
+    auto& owned = owned_kismet();
     owned = std::make_unique<Kismet>(vm.linker(), vm, world);
     g_kismet = owned.get();
     g_kismet->set_trace(trace);
@@ -3465,6 +3471,14 @@ void register_kismet_natives(Vm& vm, World& world, bool trace) {
 }
 
 Kismet* kismet_instance() { return g_kismet; }
+
+Kismet* kismet_instance(const World& world) {
+    return g_kismet && g_kismet->owns_world(world) ? g_kismet : nullptr;
+}
+
+void release_world_kismet(const World& world) {
+    if (kismet_instance(world)) owned_kismet().reset();
+}
 
 void kismet_level_start() {
     if (!g_kismet) return;
