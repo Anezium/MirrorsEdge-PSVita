@@ -176,16 +176,148 @@ void n_KynapseFollow(Vm& vm, Frame& f, Object*, uint8_t* r) {
     target_command(vm, f, r, "Kynapse.KynapseAIController.KynapseFollow");
 }
 
-// AliceGame.AliceGameKynapsePawn.CustomNPC() (retail anchor 0x82AABCB0, no
-// behaviour spec). The cooked PostBeginPlay calls it first, before the NPC
-// attachment components and the parent PostBeginPlay. Its body is native
-// only; what it customises is not known, so nothing is applied.
+#ifdef AMR_HOST_NAVIGATION
+struct AttachmentFields {
+    const Struct* type;
+    uint8_t* data;
+
+    uint8_t* field(const char* name) const {
+        return data + type->find_prop(names().make(name))->offset;
+    }
+
+    template<class T> T get(const char* name) const {
+        T value;
+        std::memcpy(&value, field(name), sizeof value);
+        return value;
+    }
+
+    template<class T> void set(const char* name, T value) const {
+        std::memcpy(field(name), &value, sizeof value);
+    }
+};
+
+struct AttachmentRows {
+    const Property* inner;
+    ScriptArray& array;
+
+    AttachmentFields at(int32_t index) const {
+        return {prop_struct_type(inner), static_cast<uint8_t*>(array.data) +
+                                         size_t(index) * prop_element_stride(inner)};
+    }
+};
+
+AttachmentRows rows(const AttachmentFields& item, const char* name) {
+    const Property* p = item.type->find_prop(names().make(name));
+    return {prop_inner(p), *reinterpret_cast<ScriptArray*>(item.data + p->offset)};
+}
+
+void set_component(World& world, Object* owner, const char* name, Object* component) {
+    const Property* field = world.prop_of(owner, name);
+    if (field && field->pk == PropKind::Component)
+        std::memcpy(owner->props + field->offset, &component, sizeof component);
+}
+
+void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    Object* mesh = ref_of(world, pawn, "Mesh");
+    if (!mesh) return;
+    set_component(world, pawn, "HeadComponent", nullptr);
+
+    const AttachmentRows attachments = rows({pawn->cls, pawn->props}, "NPCAttachmentComponentsArray");
+    Class* component_class = vm.linker().find_class("Engine.SkeletalMeshComponent");
+    int selected_count = 0;
+    for (int32_t i = 0; i < attachments.array.num; ++i) {
+        const auto row = attachments.at(i);
+        const int32_t chance = row.get<int32_t>("ComponentChance");
+        if (int32_t(core_natives_random_draw() % 100) >= chance) continue;
+        const auto candidates = rows(row, "ComponentSkeletalMeshArray");
+        if (candidates.array.num <= 0) continue;
+        int32_t index = int32_t(core_natives_random_draw() % uint32_t(candidates.array.num));
+        const int32_t exclusive = row.get<int32_t>("ExclusiveArrayIndex");
+        if (exclusive >= 0 && exclusive < i) {
+            const int32_t previous = attachments.at(exclusive).get<int32_t>(
+                "CurrentAttachmentMeshComponentIndex");
+            std::vector<int32_t> matches;
+            for (int32_t j = 0; j < candidates.array.num; ++j)
+                if (candidates.at(j).get<int32_t>("ExclusiveSubArrayIndex") == previous)
+                    matches.push_back(j);
+            if (matches.empty()) continue;
+            index = matches[size_t(index) % matches.size()];
+        }
+        const auto candidate = candidates.at(index);
+        Object* skeletal_mesh = candidate.get<Object*>("ComponentSkeletalMesh");
+        if (!skeletal_mesh) continue;
+
+        const auto kind = row.get<uint8_t>("NPCAttachmentComponentType");
+        const auto attach = row.get<uint8_t>("NPCAttachmentComponentAttachType");
+        constexpr uint8_t Body = 1;
+        constexpr uint8_t Head = 2;
+        constexpr uint8_t ParentAttach = 0;
+        constexpr uint8_t SocketAttach = 1;
+        if (kind == Head)
+            vm.fail(&f, "CustomNPC: alternate reference skeleton for Head attachment is not implemented");
+        if (kind != Body && attach == SocketAttach) {
+            const int32_t socket_row = row.get<int32_t>("AttachSocketComponentIndex");
+            if (socket_row >= 0 && socket_row < i &&
+                attachments.at(socket_row).get<Object*>("CurrentAttachmentMeshComponent"))
+                vm.fail(&f, "CustomNPC: SocketAttach transform is not implemented");
+        }
+        Object* component = kind == Body ? mesh : vm.new_object(component_class, pawn, Name{});
+        if (!component) vm.fail(&f, "CustomNPC: failed to create skeletal mesh component");
+        row.set("CurrentAttachmentMeshComponent", component);
+        row.set("CurrentAttachmentMeshComponentIndex", index);
+        world.set_object(component, "SkeletalMesh", skeletal_mesh);
+
+        const auto alternatives = rows(candidate, "MaterialArray");
+        int32_t material_index = -1;
+        if (alternatives.array.num > 0) {
+            material_index = int32_t(core_natives_random_draw() % uint32_t(alternatives.array.num));
+            const auto materials = rows(alternatives.at(material_index), "Materails");
+            const Property* storage = world.prop_of(component, "Materials");
+            if (storage && storage->pk == PropKind::Array) {
+                auto& dest = *reinterpret_cast<ScriptArray*>(component->props + storage->offset);
+                if (materials.array.num > dest.num)
+                    array_resize(dest, materials.array.num, sizeof(Object*));
+                if (materials.array.num > 0)
+                    std::memcpy(dest.data, materials.array.data,
+                                size_t(materials.array.num) * sizeof(Object*));
+            }
+        }
+        row.set("CurrentAttachmentMeshMaterialIndex", material_index);
+        const float scale = row.get<float>("ScaleValue");
+        if (scale > .0001f) world.set_float(component, "Scale", scale);
+
+        if (kind != Body) {
+            if (attach == ParentAttach) set_component(world, component, "ParentAnimComponent", mesh);
+            set_component(world, component, "LightEnvironment", ref_of(world, mesh, "LightEnvironment"));
+            world.set_bool(component, "BlockZeroExtent", false);
+            world.set_bool(component, "BlockNonZeroExtent", false);
+            world.set_object(component, "Owner", pawn);
+            world.set_bool(component, "bAttached", true);
+            const Property* field = world.prop_of(pawn, "Components");
+            if (!field || field->pk != PropKind::Array)
+                vm.fail(&f, "CustomNPC: pawn has no Components array");
+            auto& components = *reinterpret_cast<ScriptArray*>(pawn->props + field->offset);
+            const int32_t next = components.num;
+            array_resize(components, next + 1, sizeof(Object*));
+            static_cast<Object**>(components.data)[next] = component;
+            const Property* hidden = row.type->find_prop(names().make("bHiddenComponent"));
+            world.set_bool(component, "HiddenGame", bool_get(hidden, row.data + hidden->offset));
+        }
+        ++selected_count;
+    }
+    world.set_bool(mesh, "bHasPhysicsAssetInstance", true);
+    vm.log().push_back("CustomNPC: " + pawn->path() + " selected " +
+                       std::to_string(selected_count) + " skeletal mesh attachments");
+}
+#else
 void n_CustomNPC(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
     log_once(vm, "AliceGame.AliceGameKynapsePawn.CustomNPC",
-             "the NPC customisation native has no behaviour spec; nothing is customised and "
-             "PostBeginPlay continues");
+             "NPC customization is implemented on the host only");
 }
+#endif
 
 }  // namespace
 

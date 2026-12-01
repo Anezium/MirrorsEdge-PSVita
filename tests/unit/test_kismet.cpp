@@ -886,6 +886,7 @@ TEST(kismet_check_activate_consumes_indices_and_optional_priority) {
     for (Object* obj : {ev, a, c}) Builder::add_object(seq, "SequenceObjects", obj);
     Builder::set_int(ev, "MaxTriggerCount", 0);
     Builder::set_float(ev, "ReTriggerDelay", 0);
+    Builder::set_int(ev, "bPlayerOnly", 0);
     Builder::input(a, 0, "In"); Builder::input(c, 0, "In");
     Builder::output(ev, 0, "First", {{a, 0}});
     Builder::output(ev, 1, "Second", {{c, 0}});
@@ -893,6 +894,7 @@ TEST(kismet_check_activate_consumes_indices_and_optional_priority) {
     Kismet& k = *kismet_instance();
     std::string err;
     CHECK(k.adopt_sequence(seq, &err));
+    f.world->begin_play();
     for (int selected : {0, 1, -1}) {
         auto* fn = f.lk.find_function(ev->cls, names().make("CheckActivate"));
         CHECK(fn != nullptr);
@@ -901,8 +903,10 @@ TEST(kismet_check_activate_consumes_indices_and_optional_priority) {
         auto fill = [&](uint8_t* parms) {
             auto* ip = fn->find_prop(names().make("ActivateIndices"));
             auto* top = fn->find_prop(names().make("bPushTop"));
-            CHECK(ip && top);
-            if (!ip || !top) return;
+            auto* originator = fn->find_prop(names().make("InOriginator"));
+            CHECK(ip && top && originator);
+            if (!ip || !top || !originator) return;
+            std::memcpy(parms + originator->offset, &seq, sizeof seq);
             auto* arr = reinterpret_cast<ScriptArray*>(parms + ip->offset);
             if (selected >= 0) {
                 array_resize(*arr, 1, 4);
@@ -947,6 +951,7 @@ TEST(kismet_cooked_global_event_reaches_persistent_and_streamed_sequences) {
     std::string err;
     CHECK(world.adopt_levels({"Chapter1_L1_P"}, &err));
     if (!world.world_info()) return;
+    world.prepare_begin_play();
     Kismet& k = *kismet_instance();
     Builder b{lk, vm, world};
 

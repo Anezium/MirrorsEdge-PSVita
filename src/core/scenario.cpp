@@ -1138,12 +1138,64 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     const bool exclusive_requested = perf_was_on_at_entry || exclusive_at_entry;
     perf::reset_exclusive();
+    const char* failed_button = nullptr;
+#ifdef AMR_HOST_NAVIGATION
+    bool lockon_down = false;
+    bool vorpal_down = false;
+#endif
     for (int i = 0; i < opt.ticks; ++i) {
         // The input device state at the start of the frame: every axis zeroed,
         // then the schedule's current values written on PlayerInput.
         local_player.begin_frame();
-        for (const InputRange& r : opt.inputs)
-            if (i >= r.first && i <= r.last) local_player.set_axis(r.axis.c_str(), r.value);
+#ifdef AMR_HOST_NAVIGATION
+        bool lockon = false;
+        bool vorpal = false;
+#endif
+        for (const InputRange& r : opt.inputs) {
+            if (i < r.first || i > r.last) continue;
+#ifdef AMR_HOST_NAVIGATION
+            if (r.button == InputButton::LockOn) { lockon = true; continue; }
+            if (r.button == InputButton::Vorpal) { vorpal = true; continue; }
+#endif
+            local_player.set_axis(r.axis.c_str(), r.value);
+        }
+#ifdef AMR_HOST_NAVIGATION
+        // Cooked XboxTypeS_LeftTrigger and XboxTypeS_X combat binding edges.
+        if (lockon != lockon_down) {
+            const bool ok = world.event_parms(game.player_controller, "ChangeCameraMode",
+                [&](Function* fn, uint8_t* parms) {
+                    if (Property* toggle = fn->find_prop(names().make("bToggleTargeting")))
+                        bool_set(toggle, parms + toggle->offset, lockon);
+                });
+            host.log(format("input f%d ChangeCameraMode %s %s", i, lockon ? "true" : "false",
+                            ok ? "dispatched" : "failed"));
+            if (!ok) {
+                failed_button = "ChangeCameraMode";
+                break;
+            }
+            Object* target = world.get_object(game.player_controller, "TargetingActor");
+            Object* weapon = world.get_object(game.pawn, "Weapon");
+            Object* inventory = world.get_object(game.pawn, "InvManager");
+            Object* item = world.get_object(inventory, "InventoryChain");
+            host.log(format("input f%d lock target %s combat %d lock allowed %d equipped %s inventory %s",
+                            i, target ? target->path().c_str() : "None",
+                            world.get_bool(game.pawn, "bCanCombat"),
+                            world.get_bool(game.pawn, "bCanLockon"),
+                            weapon ? weapon->path().c_str() : "None",
+                            item ? item->path().c_str() : "None"));
+            lockon_down = lockon;
+        }
+        if (vorpal != vorpal_down) {
+            const char* exec = vorpal ? "VorpalBladeFirePress" : "VorpalBladeFireRelease";
+            const bool ok = world.event(game.player_controller, exec);
+            host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+            if (!ok) {
+                failed_button = exec;
+                break;
+            }
+            vorpal_down = vorpal;
+        }
+#endif
         if (!opt.route.empty() && route.active() && game.pawn && game.player_controller)
             route.tick(world, vm, game.pawn, game.player_controller, local_player, i, host, opt.route);
         // The interactive frame hook replaces the fixed delta (the Vita game
@@ -1363,15 +1415,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     st->vm_calls = vm.stats().calls;
     st->native_calls = vm.stats().native_calls;
     st->max_depth = vm.stats().max_depth;
+    if (failed_button)
+        return stop(host, st, 1, std::string("input: ") + failed_button + " failed");
     return 0;
 }
 
 }  // namespace
 
 bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why) {
-    InputRange range;
     size_t at = 0;
     while (at < text.size()) {
+        InputRange range;
         size_t comma = text.find(',', at);
         std::string item = text.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
         at = comma == std::string::npos ? text.size() : comma + 1;
@@ -1405,6 +1459,16 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "up") range.axis = "aUp";
         else if (name == "mousex") range.axis = "aMouseX";
         else if (name == "mousey") range.axis = "aMouseY";
+#ifdef AMR_HOST_NAVIGATION
+        else if (name == "lockon" || name == "vorpal") {
+            if (c2 != std::string::npos) {
+                *why = "input button '" + name + "' does not take an axis value";
+                return false;
+            }
+            range.button = name == "lockon" ? InputButton::LockOn : InputButton::Vorpal;
+            range.axis = name;
+        }
+#endif
         else {
             *why = "unknown input axis '" + name + "'";
             return false;

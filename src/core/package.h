@@ -32,6 +32,7 @@ constexpr uint32_t kPackageTag = 0x9E2A83C1u;
 constexpr int kSupportedVersion = 690;
 
 // Object flags, high and low 32-bit halves of UE3's 64-bit EObjectFlags.
+constexpr uint64_t RF_PendingKill = 0x2000000000000000ull;
 constexpr uint64_t RF_Native = 0x0400000000000000ull;
 constexpr uint64_t RF_ClassDefaultObject = 0x0000000000000200ull;
 constexpr uint64_t RF_ArchetypeObject = 0x0000000000000400ull;

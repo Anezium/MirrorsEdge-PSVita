@@ -55,6 +55,8 @@ public:
     // Test and host entry points.
     bool activate_event(Object* event, Object* originator, Object* instigator,
                         const std::vector<int>* output_indices = nullptr, bool test = false);
+    bool check_activate(Object* event, Object* originator, Object* instigator,
+                        const std::vector<int>* output_indices, bool test);
     // SeqEvent_Touch.CheckTouchActivate / CheckUnTouchActivate: validates
     // bPlayerOnly, ClassProximityTypes, the dead-pawn flag and the trigger
     // counters, then fires "Touched" (0) or "UnTouched" (1).
@@ -243,6 +245,8 @@ private:
     Class* seq_var_external_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
     Class* latent_class_ = nullptr;
+    bool deliver_event(Object* event, Object* originator, Object* instigator,
+                       const std::vector<int>* output_indices);
     Class* interp_class_ = nullptr;
     Class* touch_class_ = nullptr;
     Class* controller_class_ = nullptr;

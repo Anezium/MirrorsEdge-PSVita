@@ -266,6 +266,7 @@ private:
     std::vector<std::string> log_;
 };
 
+uint32_t core_natives_random_draw();
 void core_natives_seed(uint32_t seed);  // deterministic Rand/FRand for tests
 
 // Helpers for natives.

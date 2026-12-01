@@ -570,7 +570,7 @@ Object* Kismet::game_sequence(const Object* world_info) const {
 
 std::vector<Object*> Kismet::find_seq_objects_by_class(Object* seq, Class* cls,
                                                        bool recursive) const {
-    if (!seq || !cls) return {};
+    if (!seq) return {};
     std::vector<Object*> streamed_roots;
     if (seq == game_sequence(world_.world_info())) {
         for (Object* root : roots_) {
@@ -593,14 +593,14 @@ std::vector<Object*> Kismet::find_seq_objects_by_class(Object* seq, Class* cls,
         if (!visited.insert(current).second) return;
         const auto& objects = sequence_objects(current);
         for (Object* obj : objects)
-            if (obj->is_a(cls)) found.push_back(obj);
+            if (obj && (!cls || obj->is_a(cls))) found.push_back(obj);
         if (current == seq) {
             for (Object* root : streamed_roots)
-                if (root->is_a(cls)) found.push_back(root);
+                if (!cls || root->is_a(cls)) found.push_back(root);
         }
         if (!recursive) return;
         for (Object* obj : objects)
-            if (obj->is_a(seq_class_)) visit(visit, obj);
+            if (obj && obj->is_a(seq_class_)) visit(visit, obj);
         if (current == seq)
             for (Object* root : streamed_roots) visit(visit, root);
     };
@@ -1354,6 +1354,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             const bool next = input_index == 0 ? true : input_index == 1 ? false
                                                                : !kbool(controller, KbGodMode);
             kset_bool(controller, KbGodMode, next);
+            trace("f" + std::to_string(frame_) + " god mode " + op_label(op) + " " +
+                  controller->path() + (next ? " on" : " off"));
             handled = true;
         }
         if (!handled) {
@@ -1476,6 +1478,14 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
         if (seq) kset_bool(seq, KbActive, false);
+    } else if (cls == "AliceGame.SeqAct_ToggleSpawnXPAndHP") {
+        for (Object* target : target_objs()) {
+            if (!world_.event_parms(target, "OnToggleSpawnXPAndHP", [&](Function* fn, uint8_t* parms) {
+                    if (Property* action = fn->find_prop(names().make("Action")))
+                        std::memcpy(parms + action->offset, &op, sizeof op);
+                }))
+                stop(op, "OnToggleSpawnXPAndHP failed on " + target->path());
+        }
     } else if (cls == "Kynapse.SeqAct_ConfigSphinxAgent") {
         // The native action rebuilds ConfigObjects even when the pawn's
         // controller has no brain. Out is independent of that guard.
@@ -1974,10 +1984,6 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
     // ArchetypePawn's class with the archetype as template at the point, then
     // the ControllerClass (the factory CDO's when the instance leaves it
     // unset), which possesses the pawn.
-    log_once("factory-alice-ai",
-             "Kismet actor factory: AliceActorFactoryArchetypeAI spawns the archetype pawn and "
-             "its controller and possesses; the spawn-room check, team, inventory and PawnName "
-             "steps are not run");
     Object* arch = object_ref(world_, factory, "ArchetypePawn");
     if (!arch || !arch->cls) {
         stop(op, "AliceActorFactoryArchetypeAI has no ArchetypePawn");
@@ -1999,32 +2005,52 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
     Object* ctrl_obj = object_ref(world_, factory, "ControllerClass");
     Class* ctrl_cls = ctrl_obj && ctrl_obj->kind == ObjKind::Class ? static_cast<Class*>(ctrl_obj)
                                                                     : nullptr;
-    if (!ctrl_cls) {
-        stop(op, "AliceActorFactoryArchetypeAI has no ControllerClass; the pawn is not possessed");
-        return pawn;
-    }
-    Object* ctrl = world_.spawn(ctrl_cls, nullptr, Name{}, loc, rot, nullptr, &why);
+    Object* ctrl = ctrl_cls ? world_.spawn(ctrl_cls, nullptr, Name{}, loc, rot, nullptr, &why)
+                            : nullptr;
     if (!ctrl) {
-        stop(op, "controller spawn refused: " + why);
-        log_once("factory-ctrl:" + ctrl_cls->path(), "Kismet actor factory: spawning controller " +
-                                                         ctrl_cls->path() + " was refused (" + why +
-                                                         ")");
-        return pawn;
-    }
-    trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " + ctrl->path() +
-          " class " + ctrl_cls->path() + " Possess " + pawn->path());
-    spawned_.back().controller = ctrl;
-    world_.event_parms(ctrl, "Possess", [&](Function* fn, uint8_t* parms) {
-        bool first = true;
-        for (Property* p : fn->own_props) {
-            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
-            if (first && p->pk == PropKind::Object) std::memcpy(parms + p->offset, &pawn, sizeof pawn);
-            else if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, false);
-            first = false;
-        }
-    });
+        stop(op, ctrl_cls ? "controller spawn refused: " + why
+                          : "AliceActorFactoryArchetypeAI has no ControllerClass");
+    } else {
+        trace("f" + std::to_string(frame_) + " factory " + op_label(op) + " controller " +
+              ctrl->path() + " class " + ctrl_cls->path() + " Possess " + pawn->path());
+        spawned_.back().controller = ctrl;
+        if (!world_.event_parms(ctrl, "Possess", [&](Function* fn, uint8_t* parms) {
+                bool first = true;
+                for (Property* p : fn->own_props) {
+                    if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                    if (first && p->pk == PropKind::Object)
+                        std::memcpy(parms + p->offset, &pawn, sizeof pawn);
+                    else if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, false);
+                    first = false;
+                }
+            }))
+            stop(op, "factory controller Possess failed");
 #ifdef AMR_HOST_NAVIGATION
-    if (auto* service = world_.sphinx_service()) service->possession(pawn);
+        if (auto* service = world_.sphinx_service()) service->possession(pawn);
+        if (Object* pri = world_.get_object(ctrl, "PlayerReplicationInfo")) {
+            Property* field = world_.prop_of(factory, "PawnName");
+            const std::string name = field && field->pk == PropKind::Str
+                ? str_get(*reinterpret_cast<ScriptArray*>(factory->props + field->offset))
+                : std::string();
+            if (!name.empty() &&
+                !world_.event_parms(pri, "SetPlayerName", [&](Function* fn, uint8_t* parms) {
+                    for (Property* p : fn->own_props) {
+                        if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm) ||
+                            p->pk != PropKind::Str) continue;
+                        str_set(*reinterpret_cast<ScriptArray*>(parms + p->offset), name);
+                        break;
+                    }
+                }))
+                stop(op, "factory PlayerReplicationInfo.SetPlayerName failed");
+        }
+#endif
+    }
+#ifdef AMR_HOST_NAVIGATION
+    if (Class* npc = lk_.find_class("AliceGame.AliceGameKynapsePawn"); npc && pawn->is_a(npc))
+        world_.set_bool(pawn, "bIsUsingSphinxConfigInit", true);
+    const auto points = object_array(world_, op, "SpawnPoints");
+    if (!points.empty() && points.front())
+        world_.set_object(pawn, "SteamingLevel", points.front()->outer);
 #endif
     for (const std::string& line : spawned_report(frame_)) trace(line);
     return pawn;
@@ -2089,8 +2115,47 @@ bool Kismet::activate_event(Object* ev, Object* originator, Object* instigator,
         const float last = kfloat(ev, KActivationTime);
         if (float(world_.time()) - last < delay) return false;
     }
-    if (test) return true;
+    return test || deliver_event(ev, originator, instigator, output_indices);
+}
 
+bool Kismet::check_activate(Object* ev, Object* originator, Object* instigator,
+                           const std::vector<int>* output_indices, bool test) {
+    if (!ev || !ev->props || !ev->is_a(seq_event_class_) || !originator ||
+        !world_.begun_play() || (ev->flags & RF_PendingKill)) return false;
+
+    const uint8_t net_mode = world_.get_byte(world_.world_info(), "NetMode");
+    if (world_.get_bool(ev, "bClientSideOnly") ? net_mode == 1 : net_mode == 3)
+        return false;  // NM_DedicatedServer, NM_Client
+
+    Object* root = nullptr;
+    for (Object* seq = sequence_of(ev); seq; seq = kobject(seq, KParentSequence)) {
+        if (kprop(seq, KbEnabled) && !kbool(seq, KbEnabled)) return false;
+        root = seq;
+    }
+    // Streamed sequence roots are associated with the persistent game
+    // sequence in find_seq_objects_by_class without rewriting their outers.
+    Object* persistent = game_sequence(world_.world_info());
+    if (root && persistent && root != persistent &&
+        kprop(persistent, KbEnabled) && !kbool(persistent, KbEnabled)) return false;
+
+    if (kbool(ev, KbPlayerOnly)) {
+        Object* controller = instigator && instigator->is_a(controller_class_)
+            ? instigator : kobject(instigator, KController);
+        if (!controller || !kobject(controller, KPlayer)) return false;
+    }
+    const int triggers = kint(ev, KTriggerCount);
+    const int max_triggers = kint(ev, KMaxTriggerCount);
+    if (max_triggers != 0 && triggers >= max_triggers) return false;
+    const float delay = kfloat(ev, KReTriggerDelay);
+    if (triggers > 0 && delay != 0.f &&
+        float(world_.time()) - kfloat(ev, KActivationTime) <= delay) return false;
+    return test || (kprop(ev, KbEnabled) && !kbool(ev, KbEnabled)) ||
+           deliver_event(ev, originator, instigator, output_indices);
+}
+
+bool Kismet::deliver_event(Object* ev, Object* originator, Object* instigator,
+                           const std::vector<int>* output_indices) {
+    const int triggers = kint(ev, KTriggerCount);
     kset_object(ev, KOriginator, originator);
     kset_object(ev, KInstigator, instigator);
     if (uint8_t* a = kaddr(ev, KActivationTime)) {
@@ -3006,8 +3071,8 @@ void n_CheckActivate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_bool(f);
     vm.finish(f);
     // SUB_826C2390 passes a null index list for an empty array (all outputs).
-    bool ok = K(vm, f).activate_event(self, originator, instigator,
-                                     have_indices && !indices.empty() ? &indices : nullptr, test);
+    bool ok = K(vm, f).check_activate(self, originator, instigator,
+                                    have_indices && !indices.empty() ? &indices : nullptr, test);
     if (r) put_bool(r, ok);
 }
 
@@ -3089,6 +3154,25 @@ void n_FindSeqObjectsByClass(Vm& vm, Frame& f, Object* self, uint8_t*) {
     fill_object_array(arr, op, K(vm, f).find_seq_objects_by_class(self, want, recursive), true);
 }
 
+#ifdef AMR_HOST_NAVIGATION
+void n_GetContextEvents(Vm& vm, Frame& f, Object*, uint8_t*) {
+    Object* cls_obj = vm.get_object(f);
+    uint8_t temp[sizeof(ScriptArray)] = {};
+    Property* prop = nullptr;
+    ScriptArray* arr = nullptr;
+    const bool have = out_array(vm, f, temp, &prop, &arr);
+    vm.finish(f);
+    if (!have) return;
+    if (arr != reinterpret_cast<ScriptArray*>(temp)) {
+        Kismet& k = K(vm, f);
+        Class* cls = cls_obj && cls_obj->kind == ObjKind::Class ? static_cast<Class*>(cls_obj) : nullptr;
+        fill_object_array(arr, prop, k.find_seq_objects_by_class(
+            k.game_sequence(vm.world->world_info()), cls, true), true);
+    }
+    prop_destroy(prop, temp);
+}
+#endif
+
 void n_FindSeqObjectsByName(Vm& vm, Frame& f, Object* self, uint8_t*) {
     std::string name = vm.get_str(f);
     bool check_comment = vm.get_bool(f);
@@ -3130,6 +3214,9 @@ void Kismet::register_natives() {
     static const E table[] = {
         {"Engine.SequenceObject.ScriptLog", n_ScriptLog},
         {"Engine.Sequence.SetEnabled", n_SetEnabled},
+#ifdef AMR_HOST_NAVIGATION
+        {"AliceGame.AlicePawn.GetContextEvents", n_GetContextEvents},
+#endif
         {"Engine.Sequence.FindSeqObjectsByClass", n_FindSeqObjectsByClass},
         {"Engine.Sequence.FindSeqObjectsByName", n_FindSeqObjectsByName},
         {"Engine.SequenceOp.ActivateOutputLink", n_ActivateOutputLink},
