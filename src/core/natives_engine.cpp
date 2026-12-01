@@ -1027,11 +1027,11 @@ void fill_trace_hit(uint8_t* info, Property* info_prop, const CollisionHit& hit)
 }
 
 bool trace_geometry(World& world, Object* source, CollisionHit* hit, const Vec3& start, const Vec3& end, const Vec3& extent,
-                    const Object* only_component = nullptr) {
+                    const Object* only_component = nullptr, bool complex = false) {
     CollisionWorld* cw = collision_world();
     if (!cw) return false;
     const auto filter = only_component ? CollisionActorFilter{} : desired_volume_trace_filter(world, source);
-    return cw->line_trace(start, end, extent, hit, only_component, -2.f, false, filter ? &filter : nullptr);
+    return cw->line_trace(start, end, extent, hit, only_component, -2.f, false, filter ? &filter : nullptr, complex);
 }
 
 void log_trace_gap(Vm& vm, const char* native) {
@@ -1106,14 +1106,15 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     int32_t extra = vm.get_int(f);
     if (!vm.last_parm_given()) extra = 0;
     vm.finish(f);
-    (void)extra;
+    constexpr int32_t kTraceFlagBullet = 1; // Engine.Actor.TRACEFLAG_Bullet
+    const bool complex = (extra & kTraceFlagBullet) != 0;
 
     CollisionHit hit;
     bool found;
     bool from_actor = false;
     {
         perf::Zone z(perf::kTraceBody);
-        found = trace_geometry(W(vm, f), self, &hit, start, end, extent);
+        found = trace_geometry(W(vm, f), self, &hit, start, end, extent, nullptr, complex);
     }
     if (trace_actors) {
         CollisionHit actor_hit;
@@ -1186,10 +1187,9 @@ void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 extent{};
     vm.get_struct(f, &extent, sizeof extent);
     const bool bullet = vm.get_bool(f);
-    if (!vm.last_parm_given()) (void)bullet;
     vm.finish(f);
     CollisionHit hit;
-    const bool blocked = trace_geometry(W(vm, f), self, &hit, start, end, extent);
+    const bool blocked = trace_geometry(W(vm, f), self, &hit, start, end, extent, nullptr, bullet);
     log_trace_gap(vm, "Engine.Actor.FastTrace");
     if (r) put_bool(r, !blocked);
 }
@@ -1214,13 +1214,12 @@ void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Property* info_prop = nullptr;
     uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
     const bool complex_collision = vm.get_bool(f);
-    if (!vm.last_parm_given()) (void)complex_collision;
     vm.finish(f);
 
     CollisionHit hit;
     // The target checks the supplied component, then calls its LineCheck
     // directly (SUB_826A7620, loc_826A7A08); None must not become a world trace.
-    const bool found = component && trace_geometry(W(vm, f), self, &hit, start, end, extent, component);
+    const bool found = component && trace_geometry(W(vm, f), self, &hit, start, end, extent, component, complex_collision);
     if (found) {
         const Vec3 contact{hit.location.x - extent.x * hit.normal.x,
                            hit.location.y - extent.y * hit.normal.y,

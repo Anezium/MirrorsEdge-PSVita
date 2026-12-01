@@ -973,10 +973,10 @@ Vec3 CollisionGeometry::triangle_max(const Triangle& t) const {
 
 void CollisionGeometry::add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor,
                                      Object* component, CollisionSource source, bool blocks_ray,
-                                     bool blocks_box) {
+                                     bool blocks_box, uint8_t complex_mask) {
     if(level_block_) throw std::logic_error("ALC1 geometry is immutable");
-    const uint8_t blocks = uint8_t((blocks_ray ? 1 : 0) | (blocks_box ? 2 : 0));
-    if (!blocks) return;
+    const uint8_t blocks = (blocks_ray ? Group::Ray : 0) | (blocks_box ? Group::Box : 0) | complex_mask;
+    if (!(blocks & (Group::Ray | Group::Box | Group::KdopRay | Group::KdopBox))) return;
     const Vec3 ab = sub(b, a), ac = sub(c, a);
     const Vec3 nrm = normalize(cross(ab, ac));
     if (length(nrm) < 0.5f) return;  // degenerate
@@ -1010,7 +1010,7 @@ void CollisionGeometry::add_box(const Vec3& center, const Vec3& half_extents, Ob
 void CollisionGeometry::add_transformed(const Vec3& a, const Vec3& b, const Vec3& c,
                                         const float* m, const Vec3& scale, Object* actor,
                                         Object* component, CollisionSource source,
-                                        bool blocks_ray, bool blocks_box) {
+                                        bool blocks_ray, bool blocks_box, uint8_t complex_mask) {
     Vec3 ta, tb, tc;
     transform_point(m, scale, a, &ta);
     transform_point(m, scale, b, &tb);
@@ -1019,7 +1019,7 @@ void CollisionGeometry::add_transformed(const Vec3& a, const Vec3& b, const Vec3
         !std::isfinite(tb.x) || !std::isfinite(tb.y) || !std::isfinite(tb.z) ||
         !std::isfinite(tc.x) || !std::isfinite(tc.y) || !std::isfinite(tc.z))
         return;
-    add_triangle(ta, tb, tc, actor, component, source, blocks_ray, blocks_box);
+    add_triangle(ta, tb, tc, actor, component, source, blocks_ray, blocks_box, complex_mask);
 }
 
 void CollisionGeometry::finalize() {
@@ -1349,13 +1349,12 @@ bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf le
 
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
-                                                bool any, const CollisionActorFilter* actor_filter) const {
+                                                bool any, const CollisionActorFilter* actor_filter, bool complex) const {
     const auto& view = *instanced_;
     CollisionHit hit;
     float best = 1.0f;
     uint32_t best_rank = UINT32_MAX;
-    const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) < kEpsilon;
-    const uint8_t block = ray ? 1 : 2;
+    const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
     const bool filter_normal = cull || min_z > -2.0f;
     auto intersects = [&](const alc3::Box& box) {
         const Vec3 lo = sub(box.lo, extent), hi = add(box.hi, extent);
@@ -1399,7 +1398,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
             if (in.groups[source] == alc3::kNoGroup) continue;
             const Group& group = level_groups_[in.groups[source]];
             if (actor_filter && !(*actor_filter)(group.actor)) continue;
-            if ((group.blocks & block) && (only ? group.component == only : group_enabled(group)))
+            if (group.admits(ray, complex) && (only ? group.component == only : group_enabled(group)))
                 eligible |= 1u << source;
         }
         if (!eligible || !intersects(in.box)) return false;
@@ -1433,7 +1432,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         if (!intersects(tile.box)) continue;
         const Group& group = level_groups_[tile.group];
         if (actor_filter && !(*actor_filter)(group.actor)) continue;
-        if (!(group.blocks & block) || !(only ? group.component == only : group_enabled(group))) continue;
+        if (!group.admits(ray, complex) || !(only ? group.component == only : group_enabled(group))) continue;
         const auto* samples = view.terrain_data + tile.offset;
         uint32_t id = tile.first_id;
         for (uint32_t cell = 0; cell < tile.cells(); ++cell) {
@@ -1496,7 +1495,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
                                    const Vec3& extent, float max_time, float* best,
                                    CollisionHit* hit, const Object* only_component,
                                    float min_normal_z, bool cull_backfaces,
-                                   const CollisionActorFilter* actor_filter) const {
+                                   const CollisionActorFilter* actor_filter, bool complex) const {
     const BvhNode& node = node_data()[node_index];
     float tnear = 0.0f;
     const Vec3 bmin = sub(node.bmin, extent);
@@ -1505,8 +1504,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
     if (tnear > *best) return false;
     if (node.count) {
         bool found = false;
-        const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
-                         kEpsilon;
+        const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
         // The normal is only needed for the filters or for a hit's result; a
         // plain ray miss does not compute it.
         const bool filter_normal = cull_backfaces || min_normal_z > -2.0f;
@@ -1519,8 +1517,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             // TraceComponent calls its supplied primitive directly (target
             // SUB_826A7620), so it does not use this broadphase enable gate.
             if (!only_component && !group_enabled(g)) continue;
-            if (ray && !(g.blocks & 1)) continue;
-            if (!ray && !(g.blocks & 2)) continue;
+            if (!g.admits(ray, complex)) continue;
             Vec3 normal{0, 0, 0};
             if (filter_normal || !ray) normal = triangle_normal(t);
             if (normal.z < min_normal_z) continue;
@@ -1551,28 +1548,26 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
     }
     // Depth-first layout: the left child is the next node.
     const bool a = trace_node(node_index + 1, start, dir, extent, max_time, best, hit,
-                              only_component, min_normal_z, cull_backfaces, actor_filter);
+                              only_component, min_normal_z, cull_backfaces, actor_filter, complex);
     const bool b = trace_node(node.start, start, dir, extent, max_time, best, hit, only_component,
-                              min_normal_z, cull_backfaces, actor_filter);
+                              min_normal_z, cull_backfaces, actor_filter, complex);
     return a || b;
 }
 
 bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, const Vec3& extent,
-                                   CollisionHit* out) const {
+                                   CollisionHit* out, bool complex) const {
     const BvhNode& node = node_data()[node_index];
     if (node.bmin.x - extent.x > center.x || node.bmax.x + extent.x < center.x ||
         node.bmin.y - extent.y > center.y || node.bmax.y + extent.y < center.y ||
         node.bmin.z - extent.z > center.z || node.bmax.z + extent.z < center.z)
         return false;
     if (node.count) {
-        const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <
-                         kEpsilon;
+        const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
         for (uint32_t i = 0; i < node.count; ++i) {
             const Triangle& t = triangle_data()[order_data()[node.start + i]];
             const Group& g = group_data()[t.group];
             if (!group_enabled(g)) continue;
-            if (ray && !(g.blocks & 1)) continue;
-            if (!ray && !(g.blocks & 2)) continue;
+            if (!g.admits(ray, complex)) continue;
             const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
             if (!triangle_box_overlap(a, b, c, center, extent)) continue;
             if (out) {
@@ -1589,26 +1584,26 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
         }
         return false;
     }
-    return point_node(node_index + 1, center, extent, out) ||
-           point_node(node.start, center, extent, out);
+    return point_node(node_index + 1, center, extent, out, complex) ||
+           point_node(node.start, center, extent, out, complex);
 }
 
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            const Vec3& extent, const Object* only_component,
                                            float min_normal_z, bool cull_backfaces,
-                                           const CollisionActorFilter* actor_filter) const {
+                                           const CollisionActorFilter* actor_filter, bool complex) const {
     perf::Zone zone(perf::kCollision);
     CollisionHit hit;
     if (triangle_count() == 0) return hit;
     const Vec3 delta = sub(end, start);
     if (instanced_)
         return query_instanced(start, delta, extent, only_component, min_normal_z,
-                               cull_backfaces, false, false, actor_filter);
+                               cull_backfaces, false, false, actor_filter, complex);
     if (!stats_.bvh_nodes) return hit;
     const float max_time = 1.0f;
     float best = max_time;
     trace_node(0, start, delta, extent, max_time, &best, &hit, only_component, min_normal_z,
-               cull_backfaces, actor_filter);
+               cull_backfaces, actor_filter, complex);
     if (!hit.hit) {
         hit = CollisionHit{};
         return hit;
@@ -1618,17 +1613,17 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
 }
 
 bool CollisionGeometry::point_check(const Vec3& location, const Vec3& extent,
-                                    CollisionHit* out) const {
+                                    CollisionHit* out, bool complex) const {
     perf::Zone zone(perf::kCollision);
     CollisionHit local;
     if (out) *out = CollisionHit{};
     if (triangle_count() == 0) return false;
     if (instanced_) {
-        const auto hit = query_instanced(location, {}, extent, nullptr, -2.0f, false, true, !out);
+        const auto hit = query_instanced(location, {}, extent, nullptr, -2.0f, false, true, !out, nullptr, complex);
         if (out) *out = hit;
         return hit.hit;
     }
-    const bool found = stats_.bvh_nodes && point_node(0, location, extent, out ? out : &local);
+    const bool found = stats_.bvh_nodes && point_node(0, location, extent, out ? out : &local, complex);
     return found;
 }
 
@@ -1987,21 +1982,29 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         const bool mesh_box = blocks_box && (!cooked_flags_mode || !data->simple_box);
         const bool prim_ray = blocks_ray && (!cooked_flags_mode || data->simple_line);
         const bool prim_box = blocks_box && (!cooked_flags_mode || data->simple_box);
-        if (mesh_ray || mesh_box || !cooked_flags_mode) for (const MeshData::PrimTri& t : data->tris) {
+        // Keep the kDOP for forced-complex queries even when both ordinary
+        // checks select BodySetup. The aggregate never answers a complex check.
+        const uint8_t mesh_policy = cooked_flags_mode ? Group::MeshPolicy : 0;
+        const uint8_t mesh_complex = mesh_policy |
+            (mesh_policy && blocks_ray ? Group::KdopRay : 0) |
+            (mesh_policy && blocks_box ? Group::KdopBox : 0);
+        const bool include_mesh = blocks_ray || blocks_box;
+        const bool include_prims = prim_ray || prim_box;
+        if (include_mesh) for (const MeshData::PrimTri& t : data->tris) {
             add_transformed(data->verts[size_t(t.a)], data->verts[size_t(t.b)],
                             data->verts[size_t(t.c)], matrix, scale,
                             component ? component->outer : nullptr, component,
-                            CollisionSource::StaticMesh, mesh_ray, mesh_box);
+                            CollisionSource::StaticMesh, mesh_ray, mesh_box, mesh_complex);
         }
         const size_t mesh_added = triangles_.size() - mesh_before;
         stats_.mesh_triangles += mesh_added;
         const size_t prim_before = triangles_.size();
-        if (prim_ray || prim_box || !cooked_flags_mode) for (const MeshData::PrimTri& t : data->prims) {
+        if (include_prims) for (const MeshData::PrimTri& t : data->prims) {
             const size_t before = triangles_.size();
             add_transformed(data->prim_verts[size_t(t.a)], data->prim_verts[size_t(t.b)],
                             data->prim_verts[size_t(t.c)], matrix, scale,
                             component ? component->outer : nullptr, component, t.source,
-                            prim_ray, prim_box);
+                            prim_ray, prim_box, mesh_policy);
             if (triangles_.size() == before) continue;
             switch (t.source) {
             case CollisionSource::Convex: ++stats_.convex_triangles; break;
@@ -2011,7 +2014,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
             }
         }
         if (cook && triangles_.size() != mesh_before) {
-            const unsigned mask = unsigned(mesh_ray || mesh_box) | unsigned(prim_ray || prim_box) << 1;
+            const unsigned mask = unsigned(include_mesh) | unsigned(include_prims) << 1;
             const size_t count = triangles_.size() - mesh_before;
             const size_t candidates = ((mask & 1) ? data->tris.size() : 0) +
                                       ((mask & 2) ? data->prims.size() : 0);
@@ -2117,7 +2120,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
 void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_names,
                             std::vector<uint8_t>* out, bool stable) {
     if (cooked_flags_mode) {
-        const char tag[] = "ea-cooked-flags-1";
+        const char tag[] = "ea-cooked-flags-2";
         out->insert(out->end(), tag, tag + sizeof(tag));
     }
 

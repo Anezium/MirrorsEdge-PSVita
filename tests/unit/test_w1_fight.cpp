@@ -27,8 +27,11 @@
 #include "core/vm.h"
 #include "core/world.h"
 #ifdef AMR_HOST_NAVIGATION
+#include <unistd.h>
+
 #include "core/animtree.h"
 #include "core/config.h"
+#include "core/level_collision.h"
 #include "core/movement.h"
 #include "core/player.h"
 #include "core/script.h"
@@ -3058,6 +3061,55 @@ TEST(w1_jump_gravity_uses_cached_world_gravity_and_volume_override) {
     world.set_float(info, "RBPhysicsGravityScaling", prior_scaling);
 }
 
+TEST(w1_jump_rise_applies_launch_velocity_before_falling_physics) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "JumpRisePawn");
+    CHECK(pawn);
+    if (!pawn) return;
+
+    GeometryCollisionWorld floor;
+    floor.geometry.add_box({0, 0, -10}, {100, 100, 10});
+    floor.geometry.finalize();
+    auto* previous = collision_world();
+    set_collision_world(&floor);
+    world.set_vec(pawn, "Location", {0, 0, 100});
+    CHECK(place_pawn_on_floor(world, pawn));
+    const auto start = world.get_vec(pawn, "Location");
+    const auto landings = pawn_movement_info(pawn).landings;
+
+    // The properties at the end of the cooked DoJump call, before PlayRise.
+    world.set_byte(pawn, "Physics", PHYS_Falling);
+    world.set_byte(pawn, "SpecialMove", 3);
+    world.set_byte(pawn, "CurrentJumpStatus", 1);
+    world.set_vec(pawn, "PendingVelocity", {0, 0, 839.643f});
+    world.set_vec(pawn, "Velocity", {});
+    CHECK_EQ(tick_pawn(world, pawn, 1.f / 30), 0.f);
+    CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Falling);
+    CHECK_EQ(world.get_vec(pawn, "Location").z, start.z);
+    CHECK_EQ(world.get_vec(pawn, "Velocity").z, 0.f);
+    CHECK_EQ(pawn_movement_info(pawn).landings, landings);
+
+    // PlayRise copies the pending velocity and advances EMT_Jump to EMT_Rise.
+    world.set_vec(pawn, "Velocity", world.get_vec(pawn, "PendingVelocity"));
+    world.set_byte(pawn, "CurrentJumpStatus", 2);
+    CHECK(tick_pawn(world, pawn, 1.f / 30) > 0.f);
+    CHECK(world.get_vec(pawn, "Location").z > start.z);
+    CHECK(world.get_vec(pawn, "Velocity").z > 0.f);
+    CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Falling);
+    CHECK_EQ(pawn_movement_info(pawn).landings, landings);
+
+    // A previous jump's PendingVelocity can still be set during an ordinary fall.
+    world.set_byte(pawn, "SpecialMove", 0);
+    world.set_vec(pawn, "Location", start);
+    world.set_vec(pawn, "Velocity", {});
+    tick_pawn(world, pawn, 1.f / 30);
+    CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Walking);
+    CHECK_EQ(pawn_movement_info(pawn).landings, landings + 1);
+    set_collision_world(previous);
+}
+
 TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
@@ -3098,6 +3150,31 @@ TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
             CHECK(hit.source == CollisionSource::StaticMesh);
             CHECK_EQ(hit.time, 0.f);
         }
+    }
+    set_cooked_collision_flags(true);
+    char path[] = "/tmp/amr-w1-tree-alc3-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        close(fd);
+        LevelCollisionIdentity identity;
+        const bool identified = level_collision_identity(fixture.lk, level_name, "", &identity, &error, nullptr, 3);
+        CollisionGeometry packer;
+        CollisionGeometry packed;
+        const bool loaded = identified &&
+            packer.cook_level_instanced(path, fixture.lk, level_name, identity.key, identity.sources, &error) &&
+            packed.load_level_cooked(path, fixture.lk, identity.key, identity.sources, &error, 3);
+        if (!loaded) std::puts(error.c_str());
+        CHECK(loaded);
+        if (loaded) {
+            CHECK(packed.is_instanced());
+            CHECK(!packed.line_trace(start, end, extent, tree, -2.f, true).hit);
+            const auto complex = packed.line_trace(start, end, extent, tree, -2.f, true, nullptr, true);
+            CHECK(complex.hit);
+            CHECK(complex.source == CollisionSource::StaticMesh);
+            CHECK_EQ(complex.time, 0.f);
+        }
+        std::remove(path);
     }
     set_cooked_collision_flags(saved_mode);
 }

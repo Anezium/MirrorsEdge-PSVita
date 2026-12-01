@@ -32,10 +32,10 @@ public:
     void drop(const std::string& level);
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*) override;
     bool line_trace(const Vec3&, const Vec3&, const Vec3&, SweepHit*, const Object* = nullptr,
-                    float = -2.f, bool = false, const CollisionActorFilter* = nullptr) override;
+                    float = -2.f, bool = false, const CollisionActorFilter* = nullptr, bool complex = false) override;
     CollisionHit trace(const Vec3&, const Vec3&, const Vec3& = {}, const Object* = nullptr,
-                       float = -2.f, bool = false, const CollisionActorFilter* = nullptr) const;
-    bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr) const;
+                       float = -2.f, bool = false, const CollisionActorFilter* = nullptr, bool complex = false) const;
+    bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr, bool complex = false) const;
     const CollisionStats& stats() const override { return stats_; }
     bool contains(const Vec3&, float) const override;
     bool triangle_vertices(size_t index, Vec3 out[3]) const;

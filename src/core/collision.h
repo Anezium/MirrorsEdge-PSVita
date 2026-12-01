@@ -198,13 +198,14 @@ public:
                             const Object* only_component = nullptr,
                             float min_normal_z = -2.0f,
                             bool cull_backfaces = false,
-                            const CollisionActorFilter* actor_filter = nullptr) const;
+                            const CollisionActorFilter* actor_filter = nullptr,
+                            bool complex = false) const;
 
     // True when an axis-aligned box centred at `location` with half-size
     // `extent` overlaps a triangle that blocks that query. When `out` is
     // non-null it receives the overlapping triangle (time is 0).
     bool point_check(const Vec3& location, const Vec3& extent,
-                     CollisionHit* out = nullptr) const;
+                     CollisionHit* out = nullptr, bool complex = false) const;
 
     // Synthetic geometry for tests and tools. finalize() must be called after
     // the last add_* and before a query; build() calls it itself.
@@ -213,7 +214,7 @@ public:
     bool append_level(Linker& lk, const std::string& level, std::string* error);
     void add_triangle(const Vec3& a, const Vec3& b, const Vec3& c, Object* actor = nullptr,
                       Object* component = nullptr, CollisionSource source = CollisionSource::Synthetic,
-                      bool blocks_ray = true, bool blocks_box = true);
+                      bool blocks_ray = true, bool blocks_box = true, uint8_t complex_mask = 0);
     // Axis-aligned box, 12 triangles.
     void add_box(const Vec3& center, const Vec3& half_extents, Object* actor = nullptr,
                  Object* component = nullptr, CollisionSource source = CollisionSource::Synthetic,
@@ -255,7 +256,24 @@ private:
         Property* actor_collision = nullptr;
         Property* component_collision = nullptr;
         uint8_t source = 0;  // CollisionSource
-        uint8_t blocks = 0;  // 1 = zero extent (ray), 2 = non-zero extent (box)
+        // Low two bits are ray/box eligibility. Marked mesh groups also
+        // store the forced-complex eligibility in bits 2 and 3.
+        static constexpr uint8_t Ray = 1;
+        static constexpr uint8_t Box = 2;
+        static constexpr uint8_t KdopRay = 4;
+        static constexpr uint8_t KdopBox = 8;
+        static constexpr uint8_t MeshPolicy = 16;
+        static bool valid_policy(uint8_t bits) {
+            return (bits & ~(Ray | Box | KdopRay | KdopBox | MeshPolicy)) == 0 &&
+                   ((bits & MeshPolicy) || !(bits & (KdopRay | KdopBox)));
+        }
+        uint8_t blocks = 0;
+
+        bool admits(bool ray, bool complex) const {
+            if (complex && (blocks & MeshPolicy))
+                return (blocks & (ray ? KdopRay : KdopBox)) != 0;
+            return (blocks & (ray ? Ray : Box)) != 0;
+        }
     };
     // 32 bytes. Leaf: `start` is the first order entry, `count` the number of
     // triangles (non-zero). Internal: `count` is 0, `start` is the right child
@@ -277,7 +295,8 @@ private:
     bool prepare_terrain(size_t offset, std::string* error);
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                  const Object* only, float min_z, bool cull, bool point,
-                                 bool any, const CollisionActorFilter* actor_filter = nullptr) const;
+                                 bool any, const CollisionActorFilter* actor_filter = nullptr,
+                                 bool complex = false) const;
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;
@@ -291,13 +310,15 @@ private:
 
     void add_transformed(const Vec3& a, const Vec3& b, const Vec3& c, const float* m,
                          const Vec3& scale, Object* actor, Object* component,
-                         CollisionSource source, bool blocks_ray, bool blocks_box);
+                         CollisionSource source, bool blocks_ray, bool blocks_box,
+                         uint8_t complex_mask = 0);
     uint32_t build_node(uint32_t start, uint32_t count, const std::vector<Vec3>& centroids);
     bool trace_node(uint32_t node, const Vec3& start, const Vec3& dir, const Vec3& extent,
                     float max_time, float* best, CollisionHit* hit,
                     const Object* only_component, float min_normal_z,
-                    bool cull_backfaces, const CollisionActorFilter* actor_filter) const;
-    bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out) const;
+                    bool cull_backfaces, const CollisionActorFilter* actor_filter, bool complex) const;
+    bool point_node(uint32_t node, const Vec3& center, const Vec3& extent,
+                    CollisionHit* out, bool complex) const;
 
     const Vec3* vertex_data() const { return level_block_ ? level_vertices_ : vertices_.data(); }
     const Triangle* triangle_data() const { return level_block_ ? level_triangles_ : triangles_.data(); }

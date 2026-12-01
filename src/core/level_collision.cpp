@@ -227,7 +227,8 @@ bool CollisionGeometry::prepare_level_cooked(const std::string& path,
         level_relocations_=size_t(total)-size_t(ng)*20;
         for(size_t i=0;i<ng;++i) {
             const uint32_t flags=u32(b+level_relocations_+i*20+16);
-            if(flags>>16 || (flags&255)>uint8_t(terrain ? CollisionSource::Terrain : CollisionSource::Synthetic) || ((flags>>8)&255)>3)
+            if (flags >> 16 || (flags & 255) > uint8_t(terrain ? CollisionSource::Terrain : CollisionSource::Synthetic) ||
+                !Group::valid_policy(uint8_t(flags >> 8)))
                 return fail("group reference/flags");
             if ((flags & 255) == uint8_t(CollisionSource::Terrain))
                 stats_.terrain_bytes += 20 + sizeof(Group);
@@ -516,19 +517,19 @@ void LevelCollisionWorld::update_stats() {
 }
 CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& extent,
                                         const Object* only,float min_z,bool cull,
-                                        const CollisionActorFilter* actor_filter) const {
+                                        const CollisionActorFilter* actor_filter, bool complex) const {
     CollisionHit best;size_t base=0;
     for(const auto& e:levels_) {
-        CollisionHit hit=e.geometry->line_trace(a,b,extent,only,min_z,cull,actor_filter);
+        CollisionHit hit=e.geometry->line_trace(a,b,extent,only,min_z,cull,actor_filter,complex);
         if(hit.hit && (!best.hit || hit.time<best.time)){best=hit;best.triangle+=int32_t(base);}
         base+=e.geometry->triangle_count();
     }return best;
 }
-bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out) const {
+bool LevelCollisionWorld::point_check(const Vec3& at,const Vec3& extent,CollisionHit* out,bool complex) const {
     if(out)*out={};size_t base=0;
     for(const auto& e:levels_) {
         CollisionHit hit;
-        if(e.geometry->point_check(at,extent,out ? &hit : nullptr)){hit.triangle+=int32_t(base);if(out)*out=hit;return true;}
+        if(e.geometry->point_check(at,extent,out ? &hit : nullptr,complex)){hit.triangle+=int32_t(base);if(out)*out=hit;return true;}
         base+=e.geometry->triangle_count();
     }return false;
 }
@@ -537,8 +538,8 @@ bool LevelCollisionWorld::sweep_cylinder(const Vec3& a,const Vec3& b,float r,flo
 }
 bool LevelCollisionWorld::line_trace(const Vec3& a,const Vec3& b,const Vec3& ext,SweepHit* out,
                                      const Object* only,float z,bool cull,
-                                     const CollisionActorFilter* actor_filter) {
-    auto hit=trace(a,b,ext,only,z,cull,actor_filter);sweep_hit(hit,out);return hit.hit;
+                                     const CollisionActorFilter* actor_filter, bool complex) {
+    auto hit=trace(a,b,ext,only,z,cull,actor_filter,complex);sweep_hit(hit,out);return hit.hit;
 }
 bool LevelCollisionWorld::contains(const Vec3& p,float margin) const {
     for(const auto& e:levels_)if(e.geometry->contains(p,margin))return true;return false;

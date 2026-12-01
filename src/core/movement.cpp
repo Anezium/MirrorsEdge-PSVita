@@ -232,8 +232,10 @@ void report_landed(World& w, Object* pawn, const SweepHit& floor) {
 bool trace(World& world, Object* pawn, CollisionWorld& cw, const Vec3& start, const Vec3& end, const PawnShape& s,
            SweepHit* hit) {
     const auto filter = desired_volume_trace_filter(world, pawn);
-    if (filter)
-        return cw.line_trace(start, end, pawn_extent(s), hit, nullptr, -2.f, true, &filter);
+    const bool complex = cooked_collision_flags() && world.get_bool(pawn, "bCollideComplex");
+    if (filter || complex)
+        return cw.line_trace(start, end, pawn_extent(s), hit, nullptr, -2.f, true,
+                             filter ? &filter : nullptr, complex);
     return cw.sweep_cylinder(start, end, s.radius, s.half_height, hit);
 }
 
@@ -250,7 +252,8 @@ bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     // Only walkable-normal triangles can be the floor: a t=0 touch of a wall
     // must not steal the hit from the surface the pawn stands on.
     const auto filter = desired_volume_trace_filter(w, pawn);
-    if (!cw.line_trace(loc, end, pawn_extent(s), &hit, nullptr, walkable, true, filter ? &filter : nullptr)) return false;
+    if (!cw.line_trace(loc, end, pawn_extent(s), &hit, nullptr, walkable, true, filter ? &filter : nullptr,
+                       cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex"))) return false;
     if (hit.normal.z < walkable) return false;
     // A walkable surface up to MaxStepHeight below the centre is the floor
     // (a ramp or a step the horizontal move reached).
@@ -377,12 +380,14 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     const Vec3 up{loc.x, loc.y, loc.z + max_step};
     SweepHit raised;
     const auto filter = desired_volume_trace_filter(w, pawn);
-    if (cw.line_trace(up, vadd(up, delta), pawn_extent(s), &raised, nullptr, -2.f, true, filter ? &filter : nullptr))
+    if (cw.line_trace(up, vadd(up, delta), pawn_extent(s), &raised, nullptr, -2.f, true, filter ? &filter : nullptr,
+                       cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex")))
         return false;
     const Vec3 top = vadd(up, delta);
     SweepHit floor;
     if (!cw.line_trace(top, Vec3{top.x, top.y, top.z - (max_step + 1.f)}, pawn_extent(s), &floor,
-                       nullptr, walkable, true, filter ? &filter : nullptr))
+                       nullptr, walkable, true, filter ? &filter : nullptr,
+                       cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex")))
         return false;
     // A step's top is flat; a sloped hull is a wall, not a stair. The landing
     // x/y are the target x/y, so a sloped contact cannot drag the pawn back.
@@ -531,9 +536,20 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     return vlen(vsub(loc, start));
 }
 
+bool waiting_for_jump_rise(World& w, Object* pawn, const Vec3& velocity) {
+    // AlicePawn.DoJump stages PendingVelocity and enters PHYS_Falling.
+    // ASM_JumpStart.PlayRise applies the launch velocity on its own tick.
+    constexpr uint8_t kJumpStart = 3;  // SM_PHYS_Trans_Jump
+    constexpr uint8_t kJumpWindup = 1; // EMT_Jump
+    return velocity.z == 0.f && w.get_byte(pawn, "SpecialMove") == kJumpStart &&
+           w.get_byte(pawn, "CurrentJumpStatus") == kJumpWindup &&
+           w.get_vec(pawn, "PendingVelocity").z > 0.f;
+}
+
 float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMovementInfo* info) {
     Vec3 loc = w.get_vec(pawn, "Location");
     Vec3 vel = w.get_vec(pawn, "Velocity");
+    if (waiting_for_jump_rise(w, pawn, vel)) return 0.f;
     Vec3 acc = w.get_vec(pawn, "Acceleration");
     const float gz = gravity_z(w, pawn);
     const float terminal = terminal_velocity(w, pawn);
@@ -623,9 +639,9 @@ bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, 
 bool GeometryCollisionWorld::line_trace(const Vec3& start, const Vec3& end, const Vec3& extent,
                                         SweepHit* hit, const Object* only_component,
                                         float min_normal_z, bool cull_backfaces,
-                                        const CollisionActorFilter* actor_filter) {
+                                        const CollisionActorFilter* actor_filter, bool complex) {
     CollisionHit h =
-        geometry.line_trace(start, end, extent, only_component, min_normal_z, cull_backfaces, actor_filter);
+        geometry.line_trace(start, end, extent, only_component, min_normal_z, cull_backfaces, actor_filter, complex);
     if (!h.hit) return false;
     if (hit) *hit = h;
     return true;
@@ -816,7 +832,8 @@ bool place_pawn_on_floor(World& w, Object* pawn) {
     const float walkable = walkable_floor_z(w, pawn);
     SweepHit hit;
     const auto filter = desired_volume_trace_filter(w, pawn);
-    if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true, filter ? &filter : nullptr)) return false;
+    if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true, filter ? &filter : nullptr,
+                       cooked_collision_flags() && w.get_bool(pawn, "bCollideComplex"))) return false;
     if (hit.normal.z < walkable) return false;
     const float max_step = max_step_height(w, pawn);
     if (hit.location.z > loc.z + max_step + 0.05f) return false;
