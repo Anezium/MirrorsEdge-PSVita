@@ -27,7 +27,6 @@
 #include "actor_collision.h"
 #ifdef AMR_HOST_NAVIGATION
 #include "animtree.h"
-#include "package.h"
 #include "streaming.h"
 #include "weapon_contact.h"
 #endif
@@ -36,6 +35,7 @@
 #include "detmath.h"
 #include "kismet.h"
 #include "movement.h"
+#include "package.h"
 #include "player.h"
 #include "ue_math.h"
 #include "vm.h"
@@ -3375,14 +3375,12 @@ Object* unlink_owner_skeletal_attachment(Object* owner, Object* component) {
 // UE3 uses bAttached for scene attachment and verifies direct membership in
 // Owner.Components before detaching from the actor. AMR's skeletal natives
 // also have an attachment path that sets a parent pointer without bAttached.
-void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    vm.finish(f);
-    if (!self || !self->props) return;
-    World& w = W(vm, f);
+bool detach_component(World& w, Object* self) {
+    if (!self || !self->props) return false;
     Object* owner = obj_ref(w, self, "Owner");
     Object* mesh = obj_ref(w, self, "AttachedToSkelComponent");
     const bool attached = bool_on(self, "bAttached");
-    if (!mesh && !attached) return;
+    if (!mesh && !attached) return false;
     const bool cross_actor = mesh && owner != obj_ref(w, mesh, "Owner");
     const bool direct = attached && !cross_actor &&
                         (!owner || array_remove(owner, "Components", self));
@@ -3399,14 +3397,47 @@ void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
     } else if (!direct) {
         mesh = unlink_owner_skeletal_attachment(owner, self);
     }
-    if (!direct && !mesh) return;
+    if (!direct && !mesh) return false;
     if (direct || (owner && owner == obj_ref(w, mesh, "Owner"))) {
         array_remove(owner, "AllComponents", self);
         w.set_object(self, "Owner", nullptr);
     }
     set_bool_on(self, "bAttached", false);
-    log_once(vm, "Engine.ActorComponent.DetachFromAny",
-             "attachment state is cleared; scene and physics notifications are omitted");
+    return true;
+}
+
+void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (detach_component(W(vm, f), self))
+        log_once(vm, "Engine.ActorComponent.DetachFromAny",
+                 "attachment state is cleared; scene and physics notifications are omitted");
+}
+
+// UDecalComponent::ResetToDefaults: detach a live component and restore
+// its script-visible component fields from the archetype.
+void n_DecalResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (!self || !self->cls || !self->props) return;
+    for (const Object* owner = self; owner; owner = owner->outer) {
+        if (owner->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) return;
+    }
+
+    set_bool_on(self, "bHasBeenAttached", false);
+    detach_component(W(vm, f), self);
+    auto* defaults = self->archetype ? self->archetype : self->cls->cdo;
+    Class* component = vm.linker().find_class("Engine.ActorComponent");
+    if (component && defaults && defaults->props) {
+        constexpr uint64_t skip = CPF_Native | CPF_DuplicateTransient | CPF_Component;
+        for (const Property* prop : self->cls->all_props) {
+            if ((prop->prop_flags & skip) || !prop->outer || prop->outer->kind != ObjKind::Class ||
+                !class_is_a(static_cast<const Class*>(prop->outer), component)) continue;
+            const Property* source = defaults->cls ? defaults->cls->find_prop(prop->name) : nullptr;
+            if (source == prop)
+                prop_copy(prop, self->props + prop->offset, defaults->props + source->offset);
+        }
+    }
+    log_once(vm, "Engine.DecalComponent.ResetToDefaults",
+             "component state is restored from its archetype; the host has no projected decal resources");
 }
 
 // Stock cameras preallocate eight instances in PostBeginPlay. Cameras that
@@ -4444,6 +4475,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.MaterialInstance.SetScalarParameterValue",
                     n_MISetScalarParameterValue),
         NATIVE_CASE("Engine.DecalComponent.SetDecalMaterial", n_SetDecalMaterial),
+        NATIVE_CASE("Engine.DecalComponent.ResetToDefaults", n_DecalResetToDefaults),
         NATIVE_CASE("Engine.KActor.GetKActorPhysMaterial", n_GetKActorPhysMaterial),
         NATIVE_CASE("Engine.MaterialInterface.GetScalarParameterValue", n_GetScalarParameterValue),
         NATIVE_CASE("Engine.MaterialInterface.GetTextureParameterValue",

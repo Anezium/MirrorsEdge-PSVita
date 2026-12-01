@@ -24,6 +24,7 @@
 #include "core/npc_notifies.h"
 #include "core/package.h"
 #include "core/props.h"
+#include "core/streaming.h"
 #include "core/vm.h"
 #include "core/world.h"
 #ifdef AMR_HOST_NAVIGATION
@@ -174,7 +175,7 @@ struct Fixture {
     std::unique_ptr<World> world;
     bool ok = false;
 
-    bool load(std::unique_ptr<Package> level = {}) {
+    bool load(std::unique_ptr<Package> level = {}, std::unique_ptr<Package> sublevel = {}) {
         if (!data_available()) return false;
         for (const char* n : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
                               "AliceGame", "Chapter1_L1_P"}) {
@@ -184,6 +185,7 @@ struct Fixture {
             lk.add_package(std::move(p));
         }
         if (level) lk.add_package(std::move(level));
+        if (sublevel) lk.add_package(std::move(sublevel));
         lk.link();
         instantiate_all(lk, &inst);
         vm = std::make_unique<Vm>(lk);
@@ -3059,6 +3061,164 @@ TEST(w1_jump_gravity_uses_cached_world_gravity_and_volume_override) {
     world.set_float(info, "GlobalGravityZ", prior_global);
     world.set_float(info, "DefaultGravityZ", prior_default);
     world.set_float(info, "RBPhysicsGravityScaling", prior_scaling);
+}
+
+TEST(w1_tv0031_exit_receiver_disables_streaming_volume_and_unloads_npcs) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) return;
+    const std::string level_name = "Chapter1_W1_P";
+    const std::string npcs = "Chapter1_W1_VoT_05_NPC";
+    std::string error;
+    auto package = Package::load_file(std::string(dir) + "/" + level_name + ".upk", &error);
+    CHECK(package);
+    if (!package) return;
+    auto npc_package = Package::load_file(std::string(dir) + "/" + npcs + ".upk", &error);
+    CHECK(npc_package);
+    if (!npc_package) return;
+    Package* cooked = package.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(package), std::move(npc_package)));
+    if (!fixture.ok) return;
+    fixture.world.reset();
+    fixture.world = std::make_unique<World>(fixture.lk, *fixture.vm);
+    World& world = *fixture.world;
+    world.register_natives();
+    register_engine_actor_natives(*fixture.vm, world);
+    CHECK(world.adopt_levels({level_name, npcs}, &error));
+    auto* volume = fixture.lk.resolve(cooked, 268);
+    auto* receiver = fixture.lk.resolve(cooked, 586);
+    auto* unload = fixture.lk.resolve(cooked, 511);
+    auto* checkpoint = fixture.lk.resolve(cooked, 485);
+    CHECK(volume && receiver && unload && checkpoint);
+    if (!volume || !receiver || !unload || !checkpoint) return;
+
+    auto streaming = register_streaming(*fixture.vm, world, {}, false);
+    CHECK(streaming->initialize({npcs}, &error));
+    CHECK(streaming->level_loaded(npcs));
+    Kismet k(fixture.lk, *fixture.vm, world);
+    CHECK(k.initialize({level_name}, &error));
+    CHECK(k.activate_event(receiver, nullptr, nullptr));
+    for (int i = 0; i < 10; ++i) {
+        k.tick(1.f / 30.f);
+        if (!streaming->state().wants_loaded(npcs)) break;
+    }
+    CHECK(world.get_bool(volume, "bDisabled"));
+    CHECK(get<int32_t>(unload, "ActivateCount") > 0);
+    CHECK(!streaming->state().wants_loaded(npcs));
+    CHECK(streaming->level_loaded(npcs));
+
+    streaming->tick(1);
+    CHECK(!streaming->level_loaded(npcs));
+    for (int i = 0; i < 10; ++i) k.tick(1.f / 30.f);
+    CHECK(get<int32_t>(checkpoint, "ActivateCount") > 0);
+}
+
+TEST(w1_tv0031_exit_touch_enables_the_live_brush_for_extent_only) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) return;
+    const std::string level_name = "Chapter1_W1_VoT_05_S";
+    std::string error;
+    auto package = Package::load_file(std::string(dir) + "/" + level_name + ".upk", &error);
+    CHECK(package);
+    if (!package) return;
+    Package* cooked = package.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(package)));
+    if (!fixture.ok) return;
+    World& world = *fixture.world;
+    Object* volume = fixture.lk.resolve(cooked, 38);
+    Object* brush = fixture.lk.resolve(cooked, 7);
+    Object* trigger = fixture.lk.resolve(cooked, 811);
+    Object* touch = fixture.lk.resolve(cooked, 698);
+    Object* first_gate = fixture.lk.resolve(cooked, 39);
+    CHECK(volume && brush && trigger && touch && first_gate);
+    if (!volume || !brush || !trigger || !touch || !first_gate) return;
+
+    CHECK(get<Object*>(volume, "BrushComponent") == brush);
+    CHECK(!world.get_bool(volume, "bCollideActors"));
+    CHECK(!world.get_bool(brush, "CollideActors"));
+    // PostBeginPlay enables this actor from bEnabled but retains the brush flags.
+    CHECK(world.event(volume, "PostBeginPlay"));
+    CHECK(world.get_bool(volume, "bCollideActors"));
+    CHECK(!world.get_bool(brush, "CollideActors"));
+
+    CollisionGeometry collision;
+    collision.bind_moving_brushes(fixture.lk, level_name);
+    const Vec3 start{-147762.453f, -90737.492f, -130570.219f};
+    const Vec3 end{start.x - 35.f, start.y - 27.f, start.z};
+    const Vec3 extent{24.042f, 24.042f, 79.f};
+    const CollisionActorFilter only_gate = [&](const Object* actor) { return actor == volume; };
+    const auto hit = [&](Vec3 from, Vec3 to, Vec3 size) {
+        return collision.line_trace(from, to, size, nullptr, -2.f, true, &only_gate);
+    };
+    CHECK(!hit(start, end, extent).hit);
+
+    // TV-0031, different-blocker-after-exit-touch: drive the real touch output.
+    Kismet k(fixture.lk, *fixture.vm, world);
+    CHECK(k.adopt_sequence(touch->outer, nullptr));
+    auto* player = fixture.make("AliceGame.AlicePawn", nullptr, "ExitPlayer");
+    CHECK(player);
+    if (!player) return;
+    CHECK(k.activate_event(touch, trigger, player));
+    for (int i = 0; i < 4; ++i) k.tick(1.f / 30.f);
+    CHECK_EQ(world.get_byte(volume, "CollisionType"), 6);
+    CHECK(world.get_bool(brush, "CollideActors"));
+    CHECK(world.get_bool(brush, "BlockNonZeroExtent"));
+    CHECK(!world.get_bool(brush, "BlockZeroExtent"));
+    CHECK_EQ(world.get_byte(first_gate, "CollisionType"), 0);
+    CHECK(hit(start, end, extent).component == brush);
+    CHECK(!hit(start, end, {}).hit);
+
+    // The collider follows the actor. A later trace at the cached position
+    // sees only the static level, while the component can block at its new pose.
+    Vec3 moved = world.get_vec(volume, "Location");
+    moved.z += 5000.f;
+    world.set_vec(volume, "Location", moved);
+    CHECK(!hit(start, end, extent).hit);
+    CHECK(hit({start.x, start.y, start.z + 5000.f},
+              {end.x, end.y, end.z + 5000.f}, extent).component == brush);
+    world.set_bool(volume, "bBlockActors", false);
+    CHECK(!hit({start.x, start.y, start.z + 5000.f},
+               {end.x, end.y, end.z + 5000.f}, extent).hit);
+}
+
+TEST(w1_decal_reset_detaches_and_restores_the_component_archetype) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    auto* owner = f->make("Engine.Actor", nullptr, "DecalOwner");
+    auto* model = f->make("Engine.DecalComponent", owner, "DecalTemplate");
+    auto* decal = f->make("Engine.DecalComponent", owner, "PooledDecal");
+    CHECK(owner && model && decal);
+    if (!owner || !model || !decal) return;
+
+    model->flags |= RF_ArchetypeObject;
+    decal->archetype = model;
+    world.set_float(model, "Width", 24.f);
+    world.set_float(model, "Height", 48.f);
+    world.set_float(decal, "Width", 77.f);
+    world.set_float(decal, "Height", 91.f);
+    world.set_object(decal, "Owner", owner);
+    world.set_bool(decal, "bAttached", true);
+    add_object(owner, "Components", decal);
+    add_object(owner, "AllComponents", decal);
+
+    CHECK(call(world, decal, "ResetToDefaults", {}));
+    CHECK_EQ(world.get_float(decal, "Width"), 24.f);
+    CHECK_EQ(world.get_float(decal, "Height"), 48.f);
+    CHECK(!world.get_bool(decal, "bAttached"));
+    CHECK(!world.get_object(decal, "Owner"));
+    CHECK_EQ(get<ScriptArray>(owner, "Components").num, 0);
+    CHECK_EQ(get<ScriptArray>(owner, "AllComponents").num, 0);
+
+    auto* child = f->make("Engine.DecalComponent", model, "DecalTemplateChild");
+    CHECK(child);
+    if (!child) return;
+    world.set_float(child, "Width", 12.f);
+    CHECK(call(world, child, "ResetToDefaults", {}));
+    CHECK_EQ(world.get_float(child, "Width"), 12.f);
 }
 
 TEST(w1_jump_rise_applies_launch_velocity_before_falling_physics) {

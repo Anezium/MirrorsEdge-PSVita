@@ -265,8 +265,6 @@ private:
         Rot3 rotation{0, 0, 0};
         float scale = 1.f;
         uint8_t usage = 0;
-        bool disabled = false;
-        bool enabled = false;
         bool has_geometry = false;
     };
 

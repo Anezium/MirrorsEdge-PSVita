@@ -116,7 +116,7 @@ struct CollisionDecodeCost {
 };
 
 // Scenario-wide, fixed before building or starting asynchronous loaders.
-// Experimental ordinary-query source selection; complex trace flags are not yet modeled.
+// Selects the cooked mesh and movable brush policy for host scenarios.
 void set_cooked_collision_flags(bool enabled);
 bool cooked_collision_flags();
 
@@ -154,6 +154,7 @@ public:
                               const alc3::Cook* cook = nullptr) const;
     bool is_instanced() const { return bool(instanced_); }
     bool has_terrain_section() const;
+    void bind_moving_brushes(Linker& lk, const std::string& level);
     bool instanced_corner_hash(uint64_t& stored, uint64_t& computed,
                                bool& contains_corners, std::string* error) const;
 
@@ -242,6 +243,9 @@ private:
     // unit normal, the triangle bounds and the world bounds are recomputed from
     // those positions with the same expressions the old per-triangle copy used,
     // so every query result is bit-identical; only the storage shrinks.
+    struct MovingBrush;
+    std::vector<std::unique_ptr<MovingBrush>> moving_brushes_;
+
     struct Triangle {
         uint32_t v[3];   // indices into vertices_
         uint32_t group;  // index into groups_
@@ -303,7 +307,7 @@ private:
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);
-    bool group_enabled(const Group& g) const;
+    bool group_enabled(const Group& g, bool ray) const;
     Vec3 triangle_normal(const Triangle& t) const;
     Vec3 triangle_min(const Triangle& t) const;
     Vec3 triangle_max(const Triangle& t) const;

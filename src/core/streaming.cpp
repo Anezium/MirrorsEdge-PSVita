@@ -824,8 +824,6 @@ void Streaming::read_volumes() {
         v.scale = get_float(a, "DrawScale");
         if (v.scale == 0.f) v.scale = 1.f;
         v.usage = get_byte(a, "StreamingUsage");
-        v.disabled = get_bool(a, "bDisabled");
-        v.enabled = !v.disabled;
         Property* p = a->cls->find_prop(names().make("StreamingLevels"));
         if (p && p->pk == PropKind::Array) {
             auto* arr = reinterpret_cast<ScriptArray*>(a->props + p->offset);
@@ -879,7 +877,8 @@ void Streaming::read_volumes() {
 }
 
 bool Streaming::point_in_volume(const Volume& v, const Vec3& p) const {
-    if (!v.has_geometry || !v.enabled) return false;
+    if (!v.has_geometry || (refs_.b_disabled && bool_get(
+            refs_.b_disabled, v.actor->props + refs_.b_disabled->offset))) return false;
     float ax[3], ay[3], az[3];
     rot_axes(v.rotation.pitch, v.rotation.yaw, v.rotation.roll, ax, ay, az);
     const float s = v.scale != 0.f ? v.scale : 1.f;
@@ -955,7 +954,7 @@ void Streaming::apply_volume_coverage() {
     const Vec3 view = view_location();
     state_.clear_volume_requests();
     for (const Volume& v : volumes_) {
-        if (!v.enabled || !point_in_volume(v, view)) continue;
+        if (!point_in_volume(v, view)) continue;
         const bool load = v.usage == 0 || v.usage == 1 || v.usage == 2 || v.usage == 3 || v.usage == 4;
         const bool visible = v.usage == 1 || v.usage == 2;
         for (const std::string& name : v.levels) state_.volume_request(name, load, visible);
@@ -965,7 +964,7 @@ void Streaming::apply_volume_coverage() {
 std::vector<Streaming::Coverage> Streaming::coverage_at(const Vec3& point) const {
     std::map<std::string, std::pair<bool, bool>> wanted;
     for (const Volume& v : volumes_) {
-        if (!v.enabled || !point_in_volume(v, point)) continue;
+        if (!point_in_volume(v, point)) continue;
         const bool load = v.usage == 0 || v.usage == 1 || v.usage == 2 || v.usage == 3 || v.usage == 4;
         const bool visible = v.usage == 1 || v.usage == 2;
         for (const std::string& name : v.levels) {

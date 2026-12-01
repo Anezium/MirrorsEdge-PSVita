@@ -91,6 +91,7 @@ bool has_class(Object* o, Class* c) {
 // object on ARM; the owning map keeps every class with its full pointer key.
 // ---------------------------------------------------------------------------
 #define AMR_KISMET_FIELDS(X)          \
+    X(BrushComponent)                 \
     X(bActive)                        \
     X(bAutoActivateOutputLinks)       \
     X(bCallHandler)                   \
@@ -1226,6 +1227,16 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             bool cur = var_bool(v, &ok);
             if (ok) set_var_bool(v, !cur);
         }
+        if (kbool(op, KbCallHandler)) {
+            const Class* volume_class = vm_.linker().find_class("Engine.LevelStreamingVolume");
+            for (Object* target : target_objs()) {
+                if (!target->is_a(volume_class) || !world_.is_live(target)) continue;
+                if (!world_.event_parms(target, "OnToggle", [&](Function* fn, uint8_t* parms) {
+                    if (Property* action = fn->find_prop(names().make("Action")))
+                        std::memcpy(parms + action->offset, &op, sizeof op);
+                })) stop(op, "OnToggle failed on " + target->path());
+            }
+        }
     } else if (cls == "Engine.SeqAct_SetPhysics") {
         if (!kbool(op, KbCallHandler)) return;
         for (Object* target : target_objs()) {
@@ -1287,25 +1298,21 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         log_once("AliceGame.SeqAct_SwitchLand",
                  "Kismet SwitchLand: the land/archetype switch is not simulated; the output fires "
                  "as on completion");
-    } else if (cls == "Engine.SeqAct_MultiLevelStreaming") {
-        // ULevelStreaming::SetShouldBeLoaded for every name in Levels; the
-        // latency runs in Update until the levels are loaded (and visible,
-        // when bMakeVisibleAfterLoad).
-        std::vector<std::string> levels = combo_level_names(op, KLevels);
-        Streaming* streaming = streaming_instance();
-        if (streaming) {
-            bool visible = kbool(op, KbMakeVisibleAfterLoad);
-            for (const std::string& name : levels) streaming->request(name, visible);
+    } else if (cls == "Engine.SeqAct_MultiLevelStreaming" || cls == "Engine.SeqAct_LevelStreaming") {
+        // Both subclasses use the Load and Unload impulses of
+        // USeqAct_LevelStreamingBase::ActivateLevel.
+        if (Streaming* streaming = streaming_instance()) {
+            const auto levels = cls == "Engine.SeqAct_MultiLevelStreaming"
+                ? combo_level_names(op, KLevels) : std::vector<std::string>{single_level_name(op)};
+            const bool visible = kbool(op, KbMakeVisibleAfterLoad);
+            for (const std::string& name : levels) {
+                if (name.empty()) continue;
+                if (input_index == 0) streaming->request(name, visible);
+                else if (input_index == 1) streaming->release_request(name);
+            }
             kset_bool(op, KbStatusIsOk, false);
             if (kbool(op, KbUnloadAllOtherLevels))
-                stop(op, "bUnloadAllOtherLevels is not simulated; the named levels only load");
-        }
-    } else if (cls == "Engine.SeqAct_LevelStreaming") {
-        Streaming* streaming = streaming_instance();
-        if (streaming) {
-            const std::string name = single_level_name(op);
-            if (!name.empty()) streaming->request(name, kbool(op, KbMakeVisibleAfterLoad));
-            kset_bool(op, KbStatusIsOk, false);
+                stop(op, "bUnloadAllOtherLevels is not simulated; only named levels change");
         }
     } else if (cls == "Engine.SeqAct_SetSoundMode") {
         stop(op, "the SoundClassesAndModes asset is absent; the sound mode is unchanged");
@@ -1499,6 +1506,18 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                                    collision == 8;
                 kset_bool(t, KbCollideActors, collision != 1);
                 kset_bool(t, KbBlockActors, block);
+                // AActor::SetCollisionFromCollisionType changes the brush
+                // primitive as well as the owning actor.
+                if (Object* brush = kobject(t, KBrushComponent)) {
+                    world_.set_bool(brush, "CollideActors", collision != 1);
+                    world_.set_bool(brush, "BlockRigidBody", collision == 2 || collision == 6 || collision == 8);
+                    if (collision != 1) {
+                        world_.set_bool(brush, "BlockActors", block);
+                        world_.set_bool(brush, "BlockZeroExtent", (collision >= 2 && collision <= 5) || collision == 8);
+                        world_.set_bool(brush, "BlockNonZeroExtent", collision == 2 || collision == 4 ||
+                                        collision == 6 || collision == 7);
+                    }
+                }
             } else {
                 kset_bool(t, KbCollideActors, kbool(op, KbCollideActors));
                 kset_bool(t, KbBlockActors, kbool(op, KbBlockActors));
@@ -1829,53 +1848,34 @@ void Kismet::run_native_update(Object* op, float dt, bool* finished, bool* produ
         }
         break;
     }
-    case KindMultiLevelStreaming: {
+    case KindMultiLevelStreaming:
+    case KindLevelStreaming: {
         Streaming* streaming = streaming_instance();
-        if (!streaming) {
-            stop(op, "level streaming is not simulated; levels count visible, Finished fires");
-            log_once("Engine.SeqAct_MultiLevelStreaming",
-                     "Kismet level streaming: the level packages are loaded whole, so the streamed "
-                     "levels count as visible and Finished fires");
+        const auto kind = kismet_class(op->cls).update_kind;
+        if (!streaming && kind == KindLevelStreaming) {
+            *finished = true;
+            break;
+        }
+        bool ready = true;
+        if (streaming) {
+            const auto levels = kind == KindMultiLevelStreaming
+                ? combo_level_names(op, KLevels) : std::vector<std::string>{single_level_name(op)};
+            const bool visible = kbool(op, KbMakeVisibleAfterLoad);
+            for (const std::string& name : levels) {
+                if (!streaming->has_level(name) || streaming->any_failed({name})) continue;
+                const bool loaded = streaming->level_loaded(name);
+                if (streaming->state().wants_loaded(name))
+                    ready = loaded && (!visible || streaming->level_visible(name));
+                else
+                    ready = !loaded;
+                if (!ready) break;
+            }
+        }
+        if (ready) {
+            kset_bool(op, KbStatusIsOk, true);
             fire_output(op, 0);
             *produced_output = true;
             *finished = true;
-        } else {
-            const std::vector<std::string> levels = combo_level_names(op, KLevels);
-            const bool visible = kbool(op, KbMakeVisibleAfterLoad);
-            bool ready = streaming->all_loaded(levels) &&
-                         (!visible || streaming->all_visible(levels));
-            if (!ready && streaming->any_failed(levels)) {
-                stop(op, "a streamed level failed to load; Finished fires to release the sequence");
-                log_once("stream:" + op->path(),
-                         "Kismet level streaming: a requested level failed to load; the action "
-                         "completes so the sequence does not hang");
-                ready = true;
-            }
-            if (ready) {
-                kset_bool(op, KbStatusIsOk, true);
-                fire_output(op, 0);
-                *produced_output = true;
-                *finished = true;
-            }
-        }
-        break;
-    }
-    case KindLevelStreaming: {
-        Streaming* streaming = streaming_instance();
-        if (!streaming) {
-            *finished = true;
-        } else {
-            const std::string name = single_level_name(op);
-            const bool visible = kbool(op, KbMakeVisibleAfterLoad);
-            bool ready = !name.empty() && streaming->level_loaded(name) &&
-                         (!visible || streaming->level_visible(name));
-            if (!ready && streaming->any_failed({name})) ready = true;
-            if (ready) {
-                kset_bool(op, KbStatusIsOk, true);
-                fire_output(op, 0);
-                *produced_output = true;
-                *finished = true;
-            }
         }
         break;
     }

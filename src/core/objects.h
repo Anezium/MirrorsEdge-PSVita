@@ -199,6 +199,7 @@ constexpr uint64_t CPF_Transient = 0x0000000000002000ull;
 constexpr uint64_t CPF_Config = 0x0000000000004000ull;
 constexpr uint64_t CPF_Localized = 0x0000000000008000ull;
 constexpr uint64_t CPF_Component = 0x0000000000080000ull;
+constexpr uint64_t CPF_DuplicateTransient = 0x0000000000200000ull;
 constexpr uint64_t CPF_NeedCtorLink = 0x0000000000400000ull;
 
 // State flags.
