@@ -30,6 +30,7 @@
 #include "core/movement.h"
 #include "core/player.h"
 #include "core/script.h"
+#include "core/skelmesh.h"
 #include "core/weapon_contact.h"
 #endif
 #include "test.h"
@@ -2818,6 +2819,24 @@ TEST(w1_root_motion_accel_drives_walking_velocity) {
     }
     world.set_byte(mesh, "RootMotionMode", 0);
     destroy_rig(world, rig);
+}
+
+// SPEC-W1-vorpal-slide-and-pose: SK_AliceW sets bUseRefBoxBone, so root
+// motion uses RefBox (bone 1, a sibling of Bip01 under Root), not bone 0.
+TEST(w1_root_motion_uses_the_refbox_bone_on_alice) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* mesh = alice_export(*f, 41613);
+    CHECK(mesh);
+    if (!mesh) return;
+    SkelMesh skel;
+    std::string error;
+    CHECK(load_skeletal_mesh(f->lk, mesh, &skel, &error));
+    CHECK(skel.root_motion_bone > 0 && size_t(skel.root_motion_bone) < skel.bones.size());
+    if (skel.root_motion_bone > 0 && size_t(skel.root_motion_bone) < skel.bones.size()) {
+        CHECK(skel.bones[size_t(skel.root_motion_bone)].name == "RefBox");
+        CHECK_EQ(skel.bones[size_t(skel.root_motion_bone)].parent, 0);
+    }
 }
 
 TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {

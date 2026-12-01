@@ -115,6 +115,7 @@ struct SkelMesh {
     std::vector<Object*> materials;
     Vec3 bounds_origin{0, 0, 0};
     int32_t rot_origin[3]{};  // RotOrigin (pitch, yaw, roll), the mesh-to-component rotation
+    int32_t root_motion_bone = 0;  // RefBox when the mesh sets bUseRefBoxBone, else bone 0
     Vec3 bounds_extent{0, 0, 0};
     float bounds_radius = 0.0f;
     int32_t skeletal_depth = 0;

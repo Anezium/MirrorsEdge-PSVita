@@ -1303,16 +1303,18 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
         // animated root, RBA_Discard (1) and RBA_Translate (2) lock that axis
         // to the first frame, and RBA_Translate also extracts the delta from
         // PreviousTime to CurrentTime as root motion (in component axes,
-        // through the mesh RotOrigin).
+        // through the mesh RotOrigin). The root-motion bone is RefBox on a
+        // mesh with bUseRefBoxBone (SPEC-W1-vorpal-slide-and-pose), else 0.
         uint8_t options[3]{};
         if (const Property* p = prop(node, "RootBoneOption"); p && node->props)
             std::memcpy(options, node->props + p->offset, 3);
         const bool lock_root = options[0] || options[1] || options[2];
         const bool extract = options[0] == 2 || options[1] == 2 || options[2] == 2;
+        const size_t root_bone = size_t(mesh.root_motion_bone);
         auto root_at = [&](float t) {
-            BoneXform r = mesh.bones.empty() ? BoneXform{} : mesh.bones[0].ref;
-            if (!entry->tracks_of_bone.empty())
-                for (int track : entry->tracks_of_bone[0])
+            BoneXform r = root_bone < mesh.bones.size() ? mesh.bones[root_bone].ref : BoneXform{};
+            if (root_bone < entry->tracks_of_bone.size())
+                for (int track : entry->tracks_of_bone[root_bone])
                     if (size_t(track) < entry->seq.tracks.size())
                         sample_track(entry->seq.tracks[size_t(track)], t, st.length, st.looping, &r.pos, &r.rot);
             return r.pos;
@@ -1327,7 +1329,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
                 sample_track(entry->seq.tracks[size_t(t)], st.time, st.length, st.looping, &x.pos,
                              &x.rot);
             }
-            if (b == 0 && lock_root) {
+            if (b == root_bone && lock_root) {
                 const Vec3 first = quat_rotate(mesh_to_comp, root_at(0.0f));
                 Vec3 current = quat_rotate(mesh_to_comp, x.pos);
                 if (options[0]) current.x = first.x;
