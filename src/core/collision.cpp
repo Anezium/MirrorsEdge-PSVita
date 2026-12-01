@@ -1183,6 +1183,16 @@ bool slab_test(const Vec3& bmin, const Vec3& bmax, const Vec3& start, const Vec3
     return true;
 }
 
+// Use the same move-relative subtraction as the blocking triangle kernel.
+// Adding the extent to a world coordinate first can round a node boundary
+// inward and prune the triangle that should win an equal-time tie.
+bool blocking_node(const Vec3& lo, const Vec3& hi, const Vec3& extent,
+                   const Vec3& start, const Vec3& dir, float best) {
+    float near;
+    return slab_test(sub(sub(lo, start), extent), add(sub(hi, start), extent),
+                     v3(0, 0, 0), dir, 1.0f, &near) && near <= best + 4e-6f;
+}
+
 bool ray_triangle(const Vec3& start, const Vec3& dir, const Vec3& a, const Vec3& b, const Vec3& c,
                   float* t) {
     const Vec3 e1 = sub(b, a), e2 = sub(c, a);
@@ -1345,12 +1355,17 @@ bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
                     std::fabs(extent.x * side.x) + std::fabs(extent.y * side.y)))
             return false;
     }
-    // Past the skin the box may only move out through its nearest plane. Up
-    // to twice the skin the slide lifts it out, so no slack is needed. A
-    // deeper overlap is not one a move made, and may slide along that plane.
-    if (nearest < -kContactSkin &&
-        nearest_speed > (nearest < -2.0f * kContactSkin ? -slack : 0.0f))
-        return false;
+    // A deeply overlapping box already exceeds the entire contact allowance.
+    // Even a very small inward component must block on every tick. Correct
+    // towards the nearest boundary by at most one recovery step per sweep.
+    if (nearest < -2.0f * kContactSkin) {
+        if (nearest_speed >= 0.0f) return false;
+        *t = 0.0f;
+        *hit_normal = nearest_normal;
+        *depth = -nearest;
+        return true;
+    }
+    if (nearest < -kContactSkin && nearest_speed > 0.0f) return false;
     // Where the box stops and on which plane. The move becomes blocked at the
     // limiting plane, so the box stops where it touches that one. If it heads
     // into the triangle's own face and is on it by then, or reaches it before
@@ -1476,6 +1491,8 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     const uint8_t block = ray ? 1 : 2;
     const bool filter_normal = cull || min_z > -2.0f;
     auto intersects = [&](const alc3::Box& box) {
+        if (contact != SweepContact::Any)
+            return blocking_node(box.lo, box.hi, extent, start, dir, best);
         const Vec3 lo = sub(box.lo, extent), hi = add(box.hi, extent);
         if (point) return alc3::encloses({lo, hi}, {start, start});
         float near;
@@ -1569,11 +1586,13 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
                                    SweepContact contact, const Vec3* requested_delta) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const BvhNode& node = node_data()[node_index];
-    float tnear = 0.0f;
-    const Vec3 bmin = sub(node.bmin, extent);
-    const Vec3 bmax = add(node.bmax, extent);
-    if (!slab_test(bmin, bmax, start, dir, max_time, &tnear)) return false;
-    if (tnear > *best) return false;
+    if (contact != SweepContact::Any) {
+        if (!blocking_node(node.bmin, node.bmax, extent, start, dir, *best)) return false;
+    } else {
+        float near;
+        if (!slab_test(sub(node.bmin, extent), add(node.bmax, extent),
+                       start, dir, max_time, &near) || near > *best) return false;
+    }
     if (node.count) {
         bool found = false;
         const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) <

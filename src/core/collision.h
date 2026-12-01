@@ -71,8 +71,8 @@ struct CollisionHit {
     CollisionSource source = CollisionSource::None;
     int32_t triangle = -1;  // index in the built triangle list, for debugging
     // Blocking sweeps only: how far inside the contact plane the box starts,
-    // when that is between half the contact skin and twice the skin. The
-    // slide moves the box back out by it. Zero otherwise.
+    // when recovery is needed. The slide caps the correction per sweep.
+    // Zero for an entry or a contact too shallow to require recovery.
     float depth = 0.0f;
 };
 

@@ -504,6 +504,32 @@ TEST(movement_collision_shallow_entry_keeps_thin_and_solid_walls_in_alc1_and_alc
     }
 }
 
+TEST(movement_collision_deep_overlap_blocks_inward_drift_and_allows_escape) {
+    Fixture f;
+    Object* pawn = f.ok ? f.level_pawn_obj() : nullptr;
+    CHECK(pawn != nullptr);
+    if (!pawn) return;
+    CollisionGeometry geometry;
+    geometry.add_box({0.f, 0.f, -10.f}, {5000.f, 5000.f, 10.f});
+    geometry.add_triangle({0.f, -8000.f, -50.f}, {0.f, 8000.f, -50.f}, {0.f, 0.f, 1600.f});
+    with_cooked_pawn_world(f, geometry, [&](LevelCollisionWorld& cw) {
+        const Vec3 start{kPawnHalfWidth - 0.13f, -1000.f, kDefaultCollisionHalfHeight};
+        reset_pawn(pawn, start, PHYS_Walking);
+        set_pawn_native_braking(pawn, true);
+        float min_x = start.x;
+        for (int tick = 0; tick < 90; ++tick) {
+            put_vec_prop(pawn, "Acceleration", Vec3{-0.00019f * 2048.f, 2048.f, 0.f});
+            tick_pawn(*f.world, pawn, 1.f / 30.f);
+            min_x = std::min(min_x, vec_prop(pawn, "Location").x);
+        }
+        CHECK(min_x >= start.x);
+        CHECK(vec_prop(pawn, "Location").y > start.y + 1000.f);
+        SweepHit hit;
+        CHECK(!cw.sweep_cylinder(start, {start.x + 1.f, start.y, start.z},
+                                 kDefaultCollisionRadius, kDefaultCollisionHalfHeight, &hit));
+    });
+}
+
 TEST(movement_collision_grazes_plane_through_origin_in_alc1_and_alc3) {
     Fixture f;
     CHECK(f.ok);

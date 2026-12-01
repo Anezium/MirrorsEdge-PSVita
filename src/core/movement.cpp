@@ -272,9 +272,9 @@ bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     // A walkable surface up to MaxStepHeight below the centre is the floor
     // (a ramp or a step the horizontal move reached).
     if (hit.location.z > loc.z + max_step + 0.05f) return false;
-    // A box that has drifted more than half the contact skin into its floor
-    // goes back onto it.
-    if (hit.depth > 0.f) hit.location.z += hit.depth / hit.normal.z;
+    // The floor probe only repairs resting contact. Recovery from a deep
+    // spawn overlap belongs to the swept move, never to an unswept snap.
+    if (hit.depth > 0.f && hit.depth <= kMaxLift) hit.location.z += hit.depth / hit.normal.z;
     if (out) *out = hit;
     return true;
 }
