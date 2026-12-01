@@ -348,12 +348,6 @@ void apply_modifiers(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
     vm.world->note_once("live camera: native post-process/shake modifiers are not simulated; pawn CalcCamera and scripted rotation/penetration remain active");
 }
-void pawn_view_rotation(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    vm.finish(f);
-    Object* pc = vm.world->get_object(self, "Controller");
-    Rot3 rot = vm.world->get_rot(pc ? pc : self, "Rotation");
-    if (out) std::memcpy(out, &rot, sizeof rot);
-}
 void check_view_target(Vm& vm, Frame& f, Object*, uint8_t*) {
     uint8_t temp[512]{};
     Property* prop = nullptr;
@@ -408,6 +402,5 @@ void register_live_camera_natives(Vm& vm) {
     vm.register_native("GameFramework.GamePlayerCamera.CacheLastTargetBaseInfo", cache_target_base);
     vm.register_native("GameFramework.GameThirdPersonCamera.PlayerUpdateCamera", player_update_camera);
     register_ability_camera_natives(vm);
-    vm.register_native("Engine.Pawn.GetViewRotation", pawn_view_rotation);
 }
 }

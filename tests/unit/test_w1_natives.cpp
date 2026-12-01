@@ -650,6 +650,40 @@ TEST(w1_pawn_view_location_uses_base_eye_height) {
     CHECK_EQ(result.z, 99.f);
 }
 
+TEST(w1_pawn_view_rotation_prefers_the_controller) {
+    if (skip_if_no_data()) return;
+    W1World& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    Vm& vm = *r.vm;
+    Function* get_view = linker_function(r.lk, "Engine.Pawn.GetViewRotation");
+    Object* pawn = instance(vm, r.lk, "AliceGame.AlicePawn");
+    Object* controller = instance(vm, r.lk, "Engine.AIController");
+    CHECK(get_view && pawn && controller);
+    if (!get_view || !pawn || !controller) return;
+    r.world->set_rot(pawn, "Rotation", {10, 20, 30});
+    r.world->set_rot(controller, "Rotation", {-4, 16384, 7});
+    r.world->set_byte(pawn, "Role", 3);  // ROLE_Authority
+
+    auto view = [&] {
+        Caller caller(r.lk);
+        caller.end_parms();
+        Rot3 result{};
+        CHECK(call_native(vm, get_view, pawn, caller, reinterpret_cast<uint8_t*>(&result)));
+        return result;
+    };
+    r.world->set_object(pawn, "Controller", controller);
+    Rot3 with_controller = view();
+    CHECK_EQ(with_controller.pitch, -4);
+    CHECK_EQ(with_controller.yaw, 16384);
+    CHECK_EQ(with_controller.roll, 7);
+    r.world->set_object(pawn, "Controller", nullptr);
+    Rot3 own = view();
+    CHECK_EQ(own.pitch, 10);
+    CHECK_EQ(own.yaw, 20);
+    CHECK_EQ(own.roll, 30);
+}
+
 // --- Emitter.SetTemplate and ParticleSystemComponent.SetTemplate ------------
 TEST(w1_emitter_set_template_forwards_to_the_component) {
     if (skip_if_no_data()) return;

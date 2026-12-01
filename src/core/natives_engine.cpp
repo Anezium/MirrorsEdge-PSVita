@@ -36,6 +36,7 @@
 #include "detmath.h"
 #include "kismet.h"
 #include "movement.h"
+#include "player.h"
 #include "ue_math.h"
 #include "vm.h"
 #include "world.h"
@@ -3651,6 +3652,26 @@ void n_GetPawnViewLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) std::memcpy(r, &view, sizeof view);
 }
 
+// APawn::GetViewRotation (retail 0x825752A0, a native event): the
+// controller's Rotation; without a controller, a non-authority pawn that a
+// local PlayerController views uses its BlendedTargetViewRotation; otherwise
+// the pawn's own Rotation. The cooked AliceGame script declares no override.
+void n_GetViewRotation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    constexpr uint8_t kRoleAuthority = 3;
+    Rot3 view = w.get_rot(self, "Rotation");
+    if (Object* controller = w.get_object(self, "Controller")) {
+        view = w.get_rot(controller, "Rotation");
+    } else if (w.get_byte(self, "Role") < kRoleAuthority) {
+        LocalPlayer* player = w.local_player();
+        Object* pc = player ? player->controller() : nullptr;
+        if (pc && w.get_object(pc, "ViewTarget") == self)
+            view = w.get_rot(pc, "BlendedTargetViewRotation");
+    }
+    if (r) std::memcpy(r, &view, sizeof view);
+}
+
 // APawn::IsPlayerPawn (SUB_82575258): Controller && Controller->bIsPlayer.
 void n_IsPlayerPawn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
@@ -4292,6 +4313,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.EmitterCameraLensEffectBase.UpdateLocation", n_LensUpdateLocation),
         NATIVE_CASE("Engine.Engine.IsEditor", n_IsEditor),
         NATIVE_CASE("Engine.Pawn.GetPawnViewLocation", n_GetPawnViewLocation),
+        NATIVE_CASE("Engine.Pawn.GetViewRotation", n_GetViewRotation),
         NATIVE_CASE("Engine.Pawn.IsPlayerPawn", n_IsPlayerPawn),
         NATIVE_CASE("Engine.Pawn.SetRootMotionInterpCurrentTime", n_SetRootMotionInterpCurrentTime),
         NATIVE_CASE("Engine.PhysicsAssetInstance.GetTotalMassBelowBone", n_GetTotalMassBelowBone),

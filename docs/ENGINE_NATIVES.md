@@ -155,6 +155,7 @@ One unit case per native lives in `tests/unit/test_w1_natives.cpp`.
 | Engine.Engine.IsEditor | SUB_825853E0 | returns false (this is the game) | complete |
 | Engine.Pawn.GetPawnViewLocation | 0x82575308 | `Location + (0,0,BaseEyeHeight)`; native event with no override in the cooked AliceGame script | complete |
 | Engine.ParticleSystemComponent.KillParticlesForced | SUB_824FF798 | walks `EmitterInstances` in ascending order, skips null slots, force-kills each instance with argument 0 | partial: no emitter instance exists before the ARCH7 particle runtime, so the walk kills nothing |
+| Engine.Pawn.GetViewRotation | 0x825752A0 | `Controller.Rotation`; without a controller, a non-authority pawn viewed by the local PlayerController takes its `BlendedTargetViewRotation`; otherwise the pawn `Rotation` | complete for the single local player |
 | Engine.Pawn.IsPlayerPawn | SUB_82575258 | `Controller && Controller->bIsPlayer` | complete |
 | Engine.Pawn.SetRootMotionInterpCurrentTime | SUB_82575708 | `RootMotionInterpCurrentTime = inTime` | partial: skel-pose root-motion extraction not simulated |
 | Engine.PhysicsAsset.DetectAABBHitGround | SUB_824F2AE8 | builds the receiver asset's bounds from the current host bone pose, tests the ground box and writes contact and material on overlap | host pose only, with optional debug bounds recorded in the VM log |
