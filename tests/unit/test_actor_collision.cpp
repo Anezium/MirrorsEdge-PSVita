@@ -642,6 +642,35 @@ TEST(actor_projectile_trace_skips_a_passed_through_trigger) {
     CHECK(hit.time > 0.f);
 }
 
+TEST(actor_extent_trace_can_leave_a_trigger_cylinder_upward) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* source = f.by_name("blocker");
+    auto* trigger = f.by_name("Trigger_0");
+    auto* pawn = f.by_name("ThePawn");
+    CHECK(source && trigger && pawn);
+    if (!source || !trigger || !pawn) return;
+    f.component(trigger, 40.f, 40.f);
+    f.component(pawn, 34.f, 78.f);
+    put_vec(trigger, "Location", {10.f, 0.f, 0.f});
+    put_vec(pawn, "Location", {0.f, 0.f, 140.f});
+    put_bool(trigger, "bCollideActors", true);
+    put_bool(trigger, "bProjTarget", true);
+    put_bool(pawn, "bCollideActors", true);
+    const ActorLineTrace query{source, ActorTraceTargets::Projectile};
+    const Vec3 extent{0.f, 0.f, 1.f};
+    CollisionHit hit;
+    CHECK(actor_trace(*f.world, source, {}, {0.f, 0.f, 200.f}, extent, false, &hit, &query));
+    CHECK(hit.actor == pawn);
+    CHECK(hit.normal.z < 0.f);
+    const auto hits = actor_trace_hits(*f.world, source, {}, {0.f, 0.f, 200.f}, extent, false, &query);
+    CHECK_EQ(hits.size(), 1u);
+    CHECK(actor_trace(*f.world, source, {}, {10.f, 0.f, 0.f}, extent, false, &hit, &query));
+    CHECK(hit.actor == trigger);
+    CHECK_EQ(hit.time, 0.f);
+}
+
 TEST(actor_blocking_sweep_stops_the_pawn_move) {
     Fixture f;
     CHECK(f.ok);

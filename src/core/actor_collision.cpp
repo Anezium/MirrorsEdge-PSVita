@@ -1886,6 +1886,23 @@ bool sweep_pawn_cylinder(const ActorShape& shape, const Vec3& start, const Vec3&
     return true;
 }
 
+bool line_check_actor_shape(const ActorShape& shape, const Vec3& start, const Vec3& end,
+                            const Vec3& extent, const ActorLineTrace* script, CollisionHit* hit) {
+    // UCylinderComponent's initial-overlap lane only admits further inward
+    // motion in XY. An upward extent trace can leave a trigger at its origin.
+    const bool swept = extent.x != 0.f || extent.y != 0.f || extent.z != 0.f;
+    if (script && swept && shape.kind == ActorShape::Kind::Cylinder) {
+        const Vec3 offset = vsub(start, shape.location);
+        const float radius = shape.half_extent.x + extent.x;
+        const float radial_sq = offset.x * offset.x + offset.y * offset.y;
+        if (radial_sq - radius * radius < 1.f && std::fabs(offset.z) < shape.half_extent.z + extent.z) {
+            const Vec3 delta = vsub(end, start);
+            if (offset.x * delta.x + offset.y * delta.y >= -0.1f) return false;
+        }
+    }
+    return shape_sweep(shape, start, end, extent, hit);
+}
+
 }  // namespace
 
 void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip) {
@@ -1953,7 +1970,7 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || !script_shape_enabled(other, os.component, extent, script)) continue;
         CollisionHit h;
-        if (!shape_sweep(os, start, end, extent, &h)) continue;
+        if (!line_check_actor_shape(os, start, end, extent, script, &h)) continue;
         h.actor = other;
         out.push_back(h);
     }
@@ -1978,12 +1995,12 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || !script_shape_enabled(other, os.component, extent, script)) continue;
         CollisionHit h;
-        if (!shape_sweep(os, start, end, extent, &h)) continue;
+        if (!line_check_actor_shape(os, start, end, extent, script, &h)) continue;
         if (found && !(h.time < best.time)) continue;
         h.actor = other;
         best = h;
         found = true;
-        // t is the entry fraction of the swept box inside [0, 1] and the loop
+        // t is the entry fraction of the sweep inside [0, 1] and the loop
         // keeps the first actor at the smallest t (a tie never replaces the
         // earlier one), so nothing after an actor entered at the start can
         // change the answer. The pawn stand/trigger probes hit at t = 0
