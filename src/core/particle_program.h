@@ -1,0 +1,121 @@
+// The tape-side view of one ParticleSystem template: the fields the
+// authoritative lifecycle reads (emitter clocks, spawn rate and bursts,
+// lifetime and the modules a FULL_SCALAR completion depends on). Built from
+// the APT1 image when the particle cook is loaded, otherwise from the
+// original object graph. Nothing here is visual.
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "particle_image.h"
+#include "vm.h"
+
+namespace amr::particles {
+
+// FRandomStream: the retail linear congruential step and mantissa fill.
+struct Random {
+    uint32_t seed = 0;
+    float draw();
+};
+
+// The parameters a distribution can read: the component's ordered
+// InstanceParameters, scalar entries only (first match by name).
+struct Parameters {
+    const Object* component = nullptr;
+    bool scalar(Name name, float* out) const;
+};
+
+struct CurvePoint {
+    float in = 0, out = 0, arrive = 0, leave = 0;
+    uint8_t mode = 0;  // EInterpCurveMode
+};
+
+// FRawDistributionFloat/Vector. On the console a distribution object that
+// survived the cook wins over the baked lookup table.
+struct Distribution {
+    enum class Source : uint8_t { Missing, Table, Constant, Uniform, ConstantCurve, Parameter };
+    Source source = Source::Missing;
+    bool vector = false;
+    // Baked lookup table (header pair, then chunks).
+    std::vector<float> lookup;
+    uint8_t op = 0, chunk = 0, type = 0;
+    float time_scale = 0, start_time = 0;
+    // Constant (a) or Uniform (a..b).
+    Vec3 a{}, b{};
+    std::vector<CurvePoint> curve[3];
+    // DistributionFloatParticleParameter.
+    Name parameter;
+    uint8_t parameter_mode = 0;
+    float input_min = 0, input_max = 1, output_min = 0, output_max = 1;
+
+    bool valid() const { return source != Source::Missing; }
+    // True when an evaluation consumes the random stream.
+    bool draws() const;
+    float scalar(float time, Random& rng, const Parameters& params) const;
+    Vec3 value(float time, Random& rng, const Parameters& params) const;
+};
+
+enum class Kind : uint8_t {
+    Lifetime, Location, Sphere, Cylinder, Velocity, Acceleration,
+    AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, Sibling
+};
+
+struct Module {
+    Kind kind = Kind::Lifetime;
+    Distribution value, extra, third;
+    Name source;                 // LocationEmitter.EmitterName
+    bool flag1 = false, flag2 = false, flag3 = false;
+    uint8_t mode = 0, axes = 0;
+    float scale = 1;             // InheritSourceVelocityScale
+    // _Seeded variants: the module owns an FRandomStream.
+    bool seeded = false, reset_seed = false, seed_from_instance = false,
+         seed_is_index = false, random_seed = false;
+    Name seed_parameter;
+    std::vector<int32_t> seeds;
+};
+
+struct Burst {
+    float time = 0;
+    int32_t count = 0, low = -1;
+};
+
+struct Lod {
+    bool enabled = false, legacy = false, local = false;
+    bool duration_range = false, delay_range = false, delay_first = false, recalc = false;
+    bool kill_on_deactivate = false, kill_on_completed = false;
+    bool mesh = false, anim_trail = false, has_spawn = false;
+    float duration = 0, duration_low = 0, delay = 0, delay_low = 0;
+    int32_t loops = 0;
+    Distribution rate, rate_scale;
+    std::vector<Burst> bursts;
+    std::vector<Module> modules;  // enabled modules the tape needs, in order
+    apt::Trail2 trail;
+    bool spatial() const;         // a module or Trail2 blade needs positions
+};
+
+struct Slot {
+    Name name;
+    bool present = false;         // null and cooked-out slots keep their ordinal
+    std::vector<Lod> lods;
+};
+
+struct Program {
+    std::string path;
+    apt::Completion completion = apt::Completion::LifetimeScalar;
+    std::string diagnostic;
+    float deadline = 0, warmup = 0, warmup_rate = 0;
+    float delay = 0, delay_low = 0;
+    bool delay_range = false;
+    uint8_t lod_method = 0, update_mode = 0;
+    float lod_interval = 0.25f, update_delta = 0;
+    std::vector<float> distances;
+    std::vector<Slot> slots;
+    size_t lod_count() const;
+};
+
+Program decode(const apt::Image& image, uint32_t template_id);
+Program decode(const Object* system);
+
+} // namespace amr::particles

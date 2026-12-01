@@ -632,7 +632,7 @@ struct WorldService::Impl {
             world().set_bool(binding.component, "bAttached", fields.integer("bAttach"));
             world().set_bool(binding.component, "bIgnoreOwnerHidden", fields.integer("bIgnoreOwnerHiddenIfAttached"));
             world().set_float(binding.component, "Scale", fields.real("DrawScale"));
-            activate_particle_component(binding.component, particle);
+            activate_particle_component(world(), binding.component, particle);
             world().note_once("Sphinx: particles dispatch to component state with socket metadata; host has no particle simulation");
             trace("particle socket=%s component=%d", names().str(binding.socket).c_str(), fields.integer("ComponentIndex"));
             return true;

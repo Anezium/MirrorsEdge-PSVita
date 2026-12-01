@@ -88,7 +88,8 @@ if(AMR_ATT22_CACHE_AB)
 endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
-list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp)
+list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
+  src/core/particle_program.cpp src/core/particle_life.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
@@ -312,6 +313,7 @@ else()
     tests/unit/test_kismet_ops.cpp
     tests/unit/test_enemy_natives.cpp
     tests/unit/test_tv0002_particle_setactive.cpp
+    tests/unit/test_particle_life.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp

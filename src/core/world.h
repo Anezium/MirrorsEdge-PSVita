@@ -17,6 +17,8 @@ namespace amr {
 
 class Kismet;
 class LocalPlayer;
+class ParticleLife;
+struct ParticleLifeConfig;
 class Linker;
 #ifdef AMR_HOST_NAVIGATION
 namespace sphinx { class WorldService; }
@@ -70,6 +72,16 @@ public:
     bool destroy(Object* actor);
     void remove_level(const std::unordered_set<Object*>& removed);
     bool is_live(const Object* actor) const;
+    // The actor loop's filters: live, not bStatic, not in a visibility-pending
+    // streamed level and not tick-disabled. Components tick with their actor.
+    bool ticks_actor(const Object* actor) const;
+
+    // The authoritative particle lifecycle (particle_life 1). Null when off.
+    ParticleLife* particle_life() const { return particle_life_.get(); }
+    void enable_particle_life(const ParticleLifeConfig& config);
+    // Calls `function` on `target` with `arg` in its first object parameter;
+    // script errors are counted like event errors. False when not found.
+    bool call_with_object(Object* target, Name function, Object* arg, const char* label);
 
     // AActor timers, stored in the actor's script-visible Timers array.
     void set_timer(Object* actor, float rate, bool loop, Name func, Object* obj);
@@ -172,6 +184,7 @@ private:
 
     friend void register_kismet_natives(Vm&, World&, bool);
     std::unique_ptr<Kismet> kismet_;
+    std::unique_ptr<ParticleLife> particle_life_;
     Linker& lk_;
     Vm& vm_;
     Class* actor_class_ = nullptr;

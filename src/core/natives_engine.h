@@ -8,6 +8,16 @@
 namespace amr {
 struct Object;
 void activate_particle_component(Object* component, Object* particle);
+class World;
+// Routes through the world's ParticleLife when it owns the component.
+void activate_particle_component(World& world, Object* component, Object* particle);
+
+// The flag writes the particle natives make without the lifecycle
+// (particle_life 0), kept as the comparison path and for components that
+// belong to class defaults or archetypes.
+void particle_legacy_activate(Object* component, bool just_attached);
+void particle_legacy_deactivate(Object* component);
+void particle_legacy_set_template(Object* component, Object* system);
 
 class Vm;
 class World;

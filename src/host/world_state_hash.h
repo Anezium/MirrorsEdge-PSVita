@@ -1,6 +1,7 @@
 // Opt-in host parity witness. Serialize values, never addresses/capacity/padding.
 #pragma once
 #include "core/cache_hash.h"
+#include "core/particle_life.h"
 #include "core/world.h"
 namespace amr {
 struct WorldStateHash {
@@ -62,6 +63,9 @@ struct WorldStateHash {
                 }
             }
         }
+        // Lifecycle state outside object properties (instances, clocks,
+        // logical particles, pool order). Absent with particle_life 0.
+        if (const ParticleLife* life = w.particle_life()) life->hash(hash);
         return hash.digest();
     }
 };

@@ -73,6 +73,7 @@ struct RunConfig {
     bool collision_verify = false;
     VmFastPath vm_fastpath = VmFastPath::Off;
     bool particle_cook = false;
+    bool particle_life = true;  // authoritative particle lifecycle (ARCH7 step 2)
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     int loader_cycles = 0; // opt-in Vita worker lifecycle diagnostic (0..50)
@@ -169,6 +170,10 @@ struct ScenarioOptions {
     VmFastPath vm_fastpath = VmFastPath::Off;
     bool particle_cook = false;
     std::string particle_cook_dir; // defaults to <data root>/particles
+    // The authoritative particle lifecycle: component flags, the emitter pool
+    // and completion inside the tape. Off keeps the legacy flag writes.
+    bool particle_life = true;
+    std::string particle_trace;    // optional per-event lifecycle log
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     bool collision_cooked_flags = false;

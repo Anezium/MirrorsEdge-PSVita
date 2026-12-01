@@ -29,6 +29,7 @@
 #include "names.h"
 #include "natives_engine.h"
 #include "package.h"
+#include "particle_life.h"
 #include "player.h"
 #include "props.h"
 #include "streaming.h"
@@ -684,6 +685,15 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     world.register_natives();
     register_engine_actor_natives(vm, world);
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> particle_trace(nullptr, &std::fclose);
+    if (opt.particle_life) {
+        world.enable_particle_life(ParticleLifeConfig{});
+        register_particle_natives(vm, world);
+        if (!opt.particle_trace.empty()) {
+            particle_trace.reset(std::fopen(opt.particle_trace.c_str(), "w"));
+            if (particle_trace) world.particle_life()->set_trace(particle_trace.get());
+        }
+    }
     register_kynapse_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);
     if (!opt.route.empty()) {
@@ -1476,6 +1486,9 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "particle_cook") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 cfg.particle_cook = value == "1";
+            } else if (key == "particle_life") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                cfg.particle_life = value == "1";
             } else if (key == "memory" || key == "exclusive_profile" || key == "audio_thread") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 if (key == "memory") cfg.memory_report = value == "1";

@@ -6,6 +6,7 @@
 #endif
 #include "animtree.h"
 #include "kismet.h"
+#include "particle_life.h"
 #include "perf.h"
 #include "streaming.h"
 
@@ -456,7 +457,41 @@ World::~World() {
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
 #endif
+    particle_life_.reset();
     kismet_.reset();
+}
+
+void World::enable_particle_life(const ParticleLifeConfig& config) {
+    particle_life_ = std::make_unique<ParticleLife>(*this, vm_, config);
+}
+
+bool World::call_with_object(Object* target, Name function, Object* arg, const char* label) {
+    if (!target) return false;
+    Function* fn = vm_.find_function(target, function);
+    if (!fn) return false;
+    ParmBuf parms(fn->props_size);
+    for (Property* p : fn->own_props)
+        if ((p->prop_flags & CPF_Parm) &&
+            (p->pk == PropKind::Object || p->pk == PropKind::Component)) {
+            std::memcpy(parms.data + p->offset, &arg, sizeof arg);
+            break;
+        }
+    try {
+        vm_.call(target, fn, parms.data);
+    } catch (const VmError& e) {
+        ++event_errors_[std::string(label) + ": " + e.message.substr(0, e.message.find(" in "))];
+    }
+    for (Property* p : fn->own_props)
+        if (prop_owns_memory(p)) prop_destroy(p, parms.data + p->offset);
+    return true;
+}
+
+bool World::ticks_actor(const Object* a) const {
+    if (!is_live(a)) return false;
+    if (static_prop_ && bool_get(static_prop_, a->props + static_prop_->offset)) return false;
+    if (!invisible_streamed_levels_.empty() && invisible_streamed_levels_.count(a->outer)) return false;
+    if (tick_disabled_ && bool_get(tick_disabled_, a->props + tick_disabled_->offset)) return false;
+    return true;
 }
 
 #ifdef AMR_HOST_NAVIGATION
@@ -487,6 +522,9 @@ void World::sphinx_begin(Object* actor) {
 
 void World::pre_begin(Object* a) {
     if (!is_live(a)) return;
+    // Level actors attach their components before BeginPlay; a particle
+    // component with bAutoActivate starts there.
+    if (particle_life_) particle_life_->begin_actor(a);
     if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_NATIVE\tPre\t%s\n",a->path().c_str());
     if (lifecycle_probe(a, 55)) event(a, "PreBeginPlay");
 }
@@ -548,7 +586,11 @@ void World::begin_play() {
     streaming_level_start();
     if (!original_begin_route) {
         const auto list = actors_;
-        for (Object* a : list) if (is_live(a)) event(a, "PreBeginPlay");
+        for (Object* a : list) {
+            if (!is_live(a)) continue;
+            if (particle_life_) particle_life_->begin_actor(a);
+            event(a, "PreBeginPlay");
+        }
         for (Object* a : list) {
             if (!is_live(a)) continue;
 #ifdef AMR_HOST_NAVIGATION
@@ -594,6 +636,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         ++added;
         if (begun_play_ && !original_begin_route) {
             ActivationCounter timer(activation_timing ? &activation_timing->callbacks : nullptr);
+            if (particle_life_) particle_life_->begin_actor(a);
             event(a, "PreBeginPlay");
             if (!is_live(a)) continue;
 #ifdef AMR_HOST_NAVIGATION
@@ -702,6 +745,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
         native_begin(a);
         if (!is_live(a)) return refuse("destroyed in BeginPlay");
     } else if (begun_play_) {
+        if (particle_life_) particle_life_->begin_actor(a);
         event(a, "PreBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
 #ifdef AMR_HOST_NAVIGATION
@@ -760,6 +804,7 @@ bool World::destroy(Object* a) {
     }
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     set_bool(a, "bDeleteMe", true);
+    if (particle_life_) particle_life_->actor_destroyed(a);
     for (auto& route : level_routes_)
         for (Object*& entry : route.actors) if (entry == a) entry = nullptr;
     clear_all_timers(a, nullptr);
@@ -898,6 +943,9 @@ void World::tick(float dt) {
 #endif
         animtree_world_tick(*this, dt);
     }
+    // Emitter and pool components tick in TG_DuringAsyncWork, after the
+    // pre-async actors; this runtime's Kismet update closes the frame.
+    if (particle_life_) particle_life_->tick(dt);
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) sphinx_->tick(dt);
     else
@@ -1225,6 +1273,7 @@ void World::set_streamed_level_visible(Object* level, bool visible) {
 
 void World::remove_level(const std::unordered_set<Object*>& removed) {
     for (Object* o : removed) invisible_streamed_levels_.erase(o);
+    if (particle_life_) particle_life_->remove(removed);
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) {
         sphinx_->remove_level(removed);
