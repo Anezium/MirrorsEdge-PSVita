@@ -1969,6 +1969,9 @@ void animtree_world_tick(World& world, float dt) {
 }
 
 
+size_t animtree_runtime_count() { return registry().size(); }
+const Linker* animtree_cache_linker() { return cache().lk; }
+
 void animtree_release(World& world, Linker& lk) {
     // A runtime holds its World; drop the ones of the world that is going.
     auto& r = registry();

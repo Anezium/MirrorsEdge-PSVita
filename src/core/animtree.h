@@ -143,6 +143,10 @@ void animtree_preload(Linker& lk);
 // Drops the runtimes of `world`, and the decoded cache when it belongs to
 // `lk`. World's destructor calls it.
 void animtree_release(World& world, Linker& lk);
+// Diagnostics for the unit tests: live tree runtimes, and the Linker the
+// decoded cache belongs to (null when empty).
+size_t animtree_runtime_count();
+const Linker* animtree_cache_linker();
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);
