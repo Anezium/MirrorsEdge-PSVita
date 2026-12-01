@@ -196,6 +196,7 @@ Rot3 rot_from_quat(const Quat& q) {
 struct SeqEntry {
     AnimSequence seq;
     std::vector<std::vector<int>> tracks_of_bone;  // mesh bone -> track indices
+    Object* startup_mesh = nullptr;
     float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
     bool attempted = false;
     bool bound = false;
@@ -470,6 +471,7 @@ bool ensure_sequence(Object* seq_object, Object* set_hint, MeshEntry* mesh, SeqE
     }
     if (e.bound) return true;
     e.bound = true;
+    if (e.startup_mesh) ensure_mesh(e.startup_mesh, &mesh);
     Object* set = set_hint;
     if (!set) {
         const auto it = cache().seq_set.find(seq_object);
@@ -2296,7 +2298,11 @@ void animtree_set_trace_in_place(bool in_place) { trace_in_place() = in_place; }
 void animtree_set_speed_rate(bool enabled) { speed_rate_enabled() = enabled; }
 bool animtree_speed_rate() { return speed_rate_enabled(); }
 
-void animtree_preload(Linker& lk) {
+namespace {
+void retain_native_asset_selection(const std::vector<Object*>& assets);
+}
+
+void animtree_preload(Linker& lk, bool defer_optional_clips) {
     AnimCache& c = cache();
     if (c.preloaded && c.lk == &lk) return;
     if (c.lk != &lk) {
@@ -2323,26 +2329,36 @@ void animtree_preload(Linker& lk) {
         std::vector<Object*> nodes;
         collect_nodes(tree, &nodes);
         std::set<Object*> seq_objects;
-        auto add_name = [&](Name n) {
-            if (n.none()) return;
-            if (Object* seq = find_sequence_object(component, n)) seq_objects.insert(seq);
-        };
-        for (Object* n : nodes) add_name(get_name(n, "AnimSeqName"));
+        std::set<Object*> core_sequences;
         for (const char* n : {"AliceW_Idle", "AliceW_Walk", "AliceW_Run", "AliceL_Idle",
                               "AliceL_Walk", "AliceL_Run", "AliceW_Idle_Random_1",
                               "AliceW_Idle_Random_2", "AliceW_Idle_Random_3",
                               "AliceW_Idle_Random_4", "AliceW_Idle_Random_5",
                               "AliceW_Idle_Random_6"})
-            add_name(names().make(n));
+            if (auto* clip = find_sequence_object(component, names().make(n))) core_sequences.insert(clip);
+        seq_objects = core_sequences;
+        for (Object* node : nodes) {
+            const Name name = get_name(node, "AnimSeqName");
+            if (!name.none())
+                if (auto* clip = find_sequence_object(component, name)) seq_objects.insert(clip);
+        }
         if (!mesh) return;
         for (const auto& kv : c.seq_set) {
             std::vector<std::string>* bones = nullptr;
             ensure_set_bones(kv.second, &bones);
         }
+        std::vector<Object*> deferred;
         for (Object* seq : seq_objects) {
+            if (defer_optional_clips && !core_sequences.count(seq)) {
+                auto& entry = c.sequences[seq];
+                if (!entry.attempted && !entry.startup_mesh) entry.startup_mesh = mesh_object;
+                deferred.push_back(seq);
+                continue;
+            }
             SeqEntry* entry = nullptr;
             ensure_sequence(seq, nullptr, mesh, &entry);
         }
+        retain_native_asset_selection(deferred);
     };
     // London first: the AliceL sequences are then mapped by bone name against
     // SK_AliceL before the CDO pass maps anything against SK_AliceW.
@@ -2645,6 +2661,8 @@ void animtree_remove_level(World& world, const std::unordered_set<Object*>& remo
     }
     for (auto it = c.seq_set.begin(); it != c.seq_set.end(); )
         if (removed.count(it->second)) it = c.seq_set.erase(it); else ++it;
+    for (auto& entry : c.sequences)
+        if (removed.count(entry.second.startup_mesh)) entry.second.startup_mesh = nullptr;
 }
 
 void animtree_teardown() {

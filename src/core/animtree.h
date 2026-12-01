@@ -156,7 +156,10 @@ void animtree_set_speed_rate(bool enabled);
 bool animtree_speed_rate();
 
 // Prepares the starting Alice trees, including their original mesh bindings.
-void animtree_preload(Linker& lk);
+// With defer_optional_clips, only the core locomotion and combat clips are
+// decoded. The other tree clips keep their cooked export and bind to the
+// starting mesh on first use.
+void animtree_preload(Linker& lk, bool defer_optional_clips = false);
 void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
                                  const std::vector<std::string>& level_packages = {});
 struct AnimAssetClassMemory {

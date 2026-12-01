@@ -672,7 +672,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                         opt.coalesced.c_str(), config_error.c_str()));
     else
         host.log("config: no Coalesced_INT.bin found; level objects use cooked defaults");
-    animtree_preload(lk);
+    animtree_preload(lk, opt.release_packages);
     animtree_measure_deferred_decodes(opt.memory_report);
 
     // Package read accounting, sampled before any release. The streamed bodies
