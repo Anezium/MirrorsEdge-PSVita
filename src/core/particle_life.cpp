@@ -200,6 +200,7 @@ struct ParticleLife::Record {
 struct ParticleLife::Programs {
     std::unordered_map<const Object*, std::shared_ptr<const Program>> by_system;
     std::unordered_map<const apt::Image*, std::unordered_map<uint32_t, uint32_t>> templates;
+    std::unordered_map<const Object*, uint32_t> records;  // component -> serial
 };
 
 struct ParticleLife::OwnerIndex {
@@ -220,22 +221,22 @@ bool ParticleLife::owns(const Object* component) const {
 
 ParticleLife::Record* ParticleLife::record(Object* component, bool create) {
     if (!owns(component)) return nullptr;
-    for (auto& r : records_)
-        if (r && r->component == component) return r.get();
+    auto it = programs_->records.find(component);
+    if (it != programs_->records.end() && records_[it->second]) return records_[it->second].get();
     if (!create) return nullptr;
     auto r = std::make_unique<Record>();
     r->serial = uint32_t(records_.size());
     r->component = component;
     r->lod = std::max(0, get_int(component, "LODLevel"));
+    programs_->records[component] = r->serial;
     records_.push_back(std::move(r));
     owner_index_dirty_ = true;
     return records_.back().get();
 }
 
 const ParticleLife::Record* ParticleLife::find(const Object* component) const {
-    for (auto& r : records_)
-        if (r && r->component == component) return r.get();
-    return nullptr;
+    auto it = programs_->records.find(component);
+    return it != programs_->records.end() ? records_[it->second].get() : nullptr;
 }
 
 void ParticleLife::event(const Record* r, const char* what, const std::string& detail) {
@@ -794,7 +795,12 @@ void ParticleLife::actor_destroyed(Object* actor) {
 void ParticleLife::remove(const std::unordered_set<Object*>& removed) {
     for (auto& r : records_) {
         if (!r) continue;
-        if (removed.count(r->component)) { r.reset(); owner_index_dirty_ = true; continue; }
+        if (removed.count(r->component)) {
+            programs_->records.erase(r->component);
+            r.reset();
+            owner_index_dirty_ = true;
+            continue;
+        }
         if (r->owner && removed.count(r->owner)) detach_record(*r);
         if (r->system && removed.count(r->system)) {
             r->instances.clear();
