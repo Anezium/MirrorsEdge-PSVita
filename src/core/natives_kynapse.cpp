@@ -9,6 +9,7 @@
 #include "natives_kynapse.h"
 
 #include <cstring>
+#include <functional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -165,28 +166,20 @@ void n_GetLookatPawn(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) put_object(result, enemy);
 }
 
+PreAttackHitObserver& pre_attack_hit_observer() {
+    static PreAttackHitObserver observer;
+    return observer;
+}
+
 // AliceGameWeaponBase.ScriptPreAttackHit (0x82A8E468) calls the weapon's
-// PreAttackHit virtual. The WeaponForAlice family (0x82AFD408) needs the hit
-// pawn and its Alice Kynapse controller, and runs one Sphinx combat-row update
-// per positive repetition with the weapon type, world time and shield data.
-// It is separate from the type-4 damage notification.
+// PreAttackHit virtual (+0x41C), as the native contact lanes do.
 void n_ScriptPreAttackHit(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* pawn = vm.get_object(f);
     const int32_t count = vm.get_int(f);
     const bool shield = vm.get_bool(f);
     const int32_t shield_index = vm.get_int(f);
     vm.finish(f);
-    World& world = *world_of(vm, f);
-    auto* family = vm.linker().find_class("AliceGame.WeaponForAlice");
-    auto* controller_class = vm.linker().find_class("AliceGame.AliceGameKynapseAIController");
-    if (!self || !family || !self->is_a(family) || !pawn || !world.is_live(pawn)) return;
-    Object* controller = world.get_object(pawn, "Controller");
-    if (!controller || !controller_class || !controller->is_a(controller_class)) return;
-    auto* service = world.sphinx_service();
-    const int32_t weapon = world.get_byte(self, "WeaponTypeEnum");
-    for (int32_t i = 0; i < count; ++i)
-        if (service && kynapse_controller_brain(world, controller))
-            service->pre_attack_hit(pawn, weapon, shield, shield_index);
+    weapon_pre_attack_hit(*world_of(vm, f), self, pawn, count, shield, shield_index);
 }
 
 void n_ForceDetechFromAlice(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -449,6 +442,28 @@ bool kynapse_damage_notification_allowed(World& world, Object* pawn, int32_t bra
         if (!interruptible) return false;
     }
     return !world.get_bool(world.world_info(), "bNPCBlindOn");
+}
+#endif
+
+#ifdef AMR_HOST_NAVIGATION
+void set_pre_attack_hit_observer(PreAttackHitObserver observer) { pre_attack_hit_observer() = std::move(observer); }
+
+void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t count, bool shield, int32_t shield_index) {
+    if (auto& observer = pre_attack_hit_observer()) observer(weapon, pawn, count, shield, shield_index);
+    // The WeaponForAlice family body (0x82AFD408) needs the hit pawn and its
+    // Alice Kynapse controller, then runs one Sphinx combat-row update per
+    // positive repetition with the weapon type, world time and shield data.
+    // It is separate from the type-4 damage notification.
+    auto* family = world.linker().find_class("AliceGame.WeaponForAlice");
+    auto* controller_class = world.linker().find_class("AliceGame.AliceGameKynapseAIController");
+    if (!weapon || !family || !weapon->is_a(family) || !pawn || !world.is_live(pawn)) return;
+    Object* controller = world.get_object(pawn, "Controller");
+    if (!controller || !controller_class || !controller->is_a(controller_class)) return;
+    auto* service = world.sphinx_service();
+    const int32_t type = world.get_byte(weapon, "WeaponTypeEnum");
+    for (int32_t i = 0; i < count; ++i)
+        if (service && kynapse_controller_brain(world, controller))
+            service->pre_attack_hit(pawn, type, shield, shield_index);
 }
 #endif
 

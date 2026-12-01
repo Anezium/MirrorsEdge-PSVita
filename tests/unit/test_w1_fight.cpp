@@ -1537,8 +1537,27 @@ TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     put(blade, "WeaponMeleeRange", 300.f);
     put_bool(blade, "bMeleeWeaponAbility", true);
     put_bool(blade, "bMeleeAttackCollisionTestActive", true);
+    // TV-0027 body-contact-prehit: PreAttackHit(victim, 1, false, -1) comes
+    // before the contact is registered and before the damage.
+    struct PreHit { Object* pawn; int32_t count; bool shield; int32_t index; int32_t rows; int32_t health; };
+    std::vector<PreHit> prehits;
+    set_pre_attack_hit_observer([&](Object* weapon, Object* pawn, int32_t count, bool shield, int32_t index) {
+        if (weapon != blade) return;
+        Object* tracker = get<Object*>(blade, "MeleeAttackActorList");
+        const int32_t rows = tracker ? get<ScriptArray>(tracker, "AttackPawnList").num : 0;
+        prehits.push_back({pawn, count, shield, index, rows, get<int32_t>(pawn, "Health")});
+    });
     weapon_melee_tick(world, blade);
     world.set_object(world.world_info(), "Game", original_game);
+    CHECK_EQ(prehits.size(), size_t(1));
+    if (!prehits.empty()) {
+        CHECK(prehits[0].pawn == valid);
+        CHECK_EQ(prehits[0].count, 1);
+        CHECK(!prehits[0].shield);
+        CHECK_EQ(prehits[0].index, -1);
+        CHECK_EQ(prehits[0].rows, 0);
+        CHECK_EQ(prehits[0].health, 25);
+    }
     CHECK(world.notes().count("MeleeAttackPawnCollisionCheck: selected victim asset has no supported live bone bounds"));
     CHECK(world.notes().count("MeleeAttackPawnCollisionCheck: per-bone shapes are not implemented"));
     const auto hits = get<ScriptArray>(get<Object*>(blade, "MeleeAttackActorList"), "AttackPawnList");
@@ -1546,6 +1565,14 @@ TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     CHECK_NEAR(get<float>(valid_mesh, "FakeRootMotionScale"), -75.f, 1e-5);
     CHECK_NEAR(get<float>(valid_mesh, "FakeRootMotionTotalTime"), .25f, 1e-5);
     CHECK_EQ(get<uint8_t>(valid_mesh, "FakeRootMotionMode"), 3);
+    // TV-0027 rejected-candidate-no-prehit: the repeat gate rejects the same
+    // victim before either lane, so there is no PreAttackHit.
+    world.set_object(world.world_info(), "Game", game);
+    weapon_melee_tick(world, blade);
+    world.set_object(world.world_info(), "Game", original_game);
+    CHECK_EQ(prehits.size(), size_t(1));
+    CHECK_EQ(get<ScriptArray>(get<Object*>(blade, "MeleeAttackActorList"), "AttackPawnList").num, 1);
+    set_pre_attack_hit_observer({});
     if (hits.num == 1) {
         put(valid, "AbsKnockBackScale", 14.f);
         put(valid, "AbsKnockBackTotalTime", .75f);
@@ -2315,6 +2342,22 @@ TEST(w1_tv0025_strikeback_effect_flags_pack_and_clear) {
     CHECK_EQ(no_damage_effect_word(0xDC000005u, 0u), 0x80000005u);
 }
 
+// TV-0027 opcode-19-single-source-bits and the pawn side of
+// authored-opcode-19-instances: the repack reads node bits 29, 28, 27, 27, 25
+// (never 30 or 26) into pawn bits 30..26 and keeps the unrelated pawn bits.
+TEST(w1_tv0027_opcode_19_reads_the_retail_source_bits) {
+    const uint32_t prior = 0x7C000402u;
+    const uint32_t nodes[] = {0xC0000000u, 0xA0000000u, 0x90000000u, 0x88000000u, 0x84000000u, 0x82000000u};
+    const uint32_t policy[] = {0x00000000u, 0x40000000u, 0x20000000u, 0x18000000u, 0x00000000u, 0x04000000u};
+    for (int i = 0; i < 6; ++i) {
+        const uint32_t word = no_damage_effect_word(prior, nodes[i]);
+        CHECK_EQ(word & 0x7C000000u, policy[i]);
+        CHECK_EQ(word & ~0x7C000000u, 0x00000402u);
+    }
+    CHECK_EQ(no_damage_effect_word(prior, 0xFC000000u), 0x78000402u);  // node 2261
+    CHECK_EQ(no_damage_effect_word(prior, 0x7C000000u), 0x00000402u);  // node 2262
+}
+
 // Action 19 through the pawn adapter on the retail word layouts: the node's
 // Block flags sit at bits 30..26 (MSB-first, after the master at 31), so the
 // repack's reads of 29, 28, 27, 27 and 25 route HobbyHorse to the VorpalBlade
@@ -2632,6 +2675,99 @@ TEST(w1_tv0026_forced_alpha_uses_positive_delta_and_clamps) {
         const float alpha = force_translucency_alpha(0.75f, -1.f, 0.f, deltas[i]);
         CHECK_EQ(alpha, alphas[i]);
         CHECK_EQ(force_translucency_culled(alpha), culled[i]);
+    }
+}
+
+// TV-0027 force-alpha-rates: the proxy's signed rate, live alpha, target and
+// fade lane after each accepted request.
+TEST(w1_tv0027_force_alpha_rates) {
+    struct Case { bool enable; float current, alpha, duration; float rate, live, target; bool fade; };
+    const Case cases[] = {
+        {true, 1.f, 0.f, 1.f, -1.f, 1.f, 0.f, true},
+        {true, .25f, 0.f, .5f, -.5f, .25f, 0.f, true},
+        {false, .25f, 0.f, .5f, 1.5f, .25f, 1.f, true},
+        {true, .75f, .25f, 0.f, 0.f, .25f, .25f, true},
+        {false, .25f, 0.f, 0.f, 0.f, 1.f, 1.f, false},
+        {false, 1.f, 0.f, 1.f, 0.f, 1.f, 1.f, false},
+    };
+    for (const Case& c : cases) {
+        const auto proxy = force_translucency_proxy(c.enable, c.current, c.enable ? c.alpha : 1.f, c.duration);
+        CHECK_EQ(proxy.rate, c.rate);
+        CHECK_EQ(proxy.current, c.live);
+        CHECK_EQ(proxy.target, c.target);
+        CHECK_EQ(proxy.fade, c.fade);
+    }
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* owner = world.spawn(f->lk.find_class("AliceGame.AliceGameDropActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+    Object* mesh = f->vm->new_object(f->lk.find_class("Engine.SkeletalMeshComponent"), owner, Name{});
+    CHECK(owner && mesh);
+    if (!owner || !mesh) return;
+    world.set_float(mesh, "ForceTranslucencyAlpha", .25f);
+    CHECK(!primitive_enable_force_translucency(world, mesh, false, 0.f, .5f, 0, false));  // already disabled
+    CHECK(!primitive_enable_force_translucency(world, mesh, true, 0.f, .5f, 0, false));   // no owner
+    world.set_object(mesh, "Owner", owner);
+    CHECK(primitive_enable_force_translucency(world, mesh, true, 0.f, .5f, 3, false));
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyBlendSpeed"), -.5f);
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyTargetAlpha"), 0.f);
+    CHECK(primitive_enable_force_translucency(world, mesh, false, 0.f, .5f, 0, false));
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyTargetAlpha"), 1.f);
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyBlendSpeed"), 1.5f);
+    world.destroy(owner);
+}
+
+// TV-0027 force-alpha-repeated-enable: an enable while enabled is refused and
+// keeps the earlier target and duration.
+TEST(w1_tv0027_force_alpha_repeated_enable_is_refused) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* owner = world.spawn(f->lk.find_class("AliceGame.AliceGameDropActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+    Object* mesh = f->vm->new_object(f->lk.find_class("Engine.SkeletalMeshComponent"), owner, Name{});
+    CHECK(owner && mesh);
+    if (!owner || !mesh) return;
+    world.set_object(mesh, "Owner", owner);
+    put_bool(mesh, "bForceTranslucency", true);
+    world.set_float(mesh, "ForceTranslucencyTargetAlpha", .25f);
+    world.set_float(mesh, "ForceTranslucencyBlendTime", 1.f);
+    CHECK(!primitive_enable_force_translucency(world, mesh, true, .75f, 2.f, 0, false));
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyTargetAlpha"), .25f);
+    CHECK_EQ(world.get_float(mesh, "ForceTranslucencyBlendTime"), 1.f);
+    world.destroy(owner);
+}
+
+// TV-0027 pawn-physics-before-detached-clock, ...-parent-false-... and
+// pawn-early-return-skips-detached-clock, through one world tick: the
+// detached clock runs after the parent's LifeSpan update with the original
+// delta (its slot-0 expiry write of 1 s survives the tick), and bPauseTick
+// skips the parent and the clock.
+TEST(w1_tv0027_detached_clock_runs_after_the_parent_tick) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    for (bool paused : {false, true}) {
+        GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+        CHECK(rig.pawn);
+        if (!rig.pawn) return;
+        const Struct* type = nullptr;
+        uint8_t* slot = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 0, &type);
+        put_field(type, slot, "LeftRagdollTime", -1.f);
+        put_field(type, slot, "LeftFadeOutTime", 0.1f);
+        uint8_t* other = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 1, &type);
+        slot = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 0, &type);
+        put_field(type, other, "LeftRagdollTime", 1.f);
+        world.set_float(rig.pawn, "LifeSpan", 5.f);
+        put_bool(rig.pawn, "bPauseTick", paused);
+        world.tick(0.125f);
+        CHECK(world.is_live(rig.pawn));
+        if (!world.is_live(rig.pawn)) continue;
+        slot = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 0, &type);
+        other = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 1, &type);
+        CHECK_EQ(world.get_float(rig.pawn, "LifeSpan"), paused ? 5.f : 1.f);
+        CHECK_EQ(get_field<float>(type, other, "LeftRagdollTime"), paused ? 1.f : 0.875f);
+        CHECK_EQ(get_field<float>(type, slot, "LeftFadeOutTime"), paused ? 0.1f : 0.1f - 0.125f);
+        destroy_rig(world, rig);
     }
 }
 

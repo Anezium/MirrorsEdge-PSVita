@@ -243,6 +243,10 @@ void strikeback_exit(ComboState& state) {
     state.latch = false;
 }
 
+bool fight_strikeback_accepts(int32_t message_id) {
+    return message_id == 4 || message_id == 14 || message_id == 17;
+}
+
 int32_t weighted_slot(const std::vector<float>& weights, uint32_t draw) {
     int32_t total = 0;
     for (size_t i = 0; i < weights.size(); ++i) {

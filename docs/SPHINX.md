@@ -204,7 +204,9 @@ the node's flags into the pawn's five `bSkipEffectWhen*Damaged` bits on
 retail-numbered words. Retail packs the node's bools MSB-first (master 31,
 BlockVorpalBlade 30 .. BlockNPCProject 26), so the repack's reads of bits 29,
 28, 27, 27 and 25 give each skip flag the next weapon's Block flag, keep
-TeapotCannon's own, and leave the NPCProject skip false. Action
+TeapotCannon's own, and leave the NPCProject skip false. This is retail
+behaviour, confirmed by REQ-0027: the adapter `0x82293700` reads `+0x40` of the
+serialized node itself, and the retail bool linker packs it MSB-first. Action
 28 calls the pawn's `ToggleSkeletalControl` script. Action 29 sets or clears
 the attack-process bit of the current event package, and the general
 cleanup clears the leaving package's bit. The teammate count reads those

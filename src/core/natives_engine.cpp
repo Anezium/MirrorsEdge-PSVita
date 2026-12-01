@@ -1676,18 +1676,9 @@ void n_PrimitiveForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t sort_priority = vm.get_int(f);
     const bool camera = vm.get_bool(f);
     vm.finish(f);
-    World& w = W(vm, f);
-    const bool bound = w.prop_of(self, "bForceTranslucency") != nullptr;
-    if (bound) {
-        w.set_bool(self, "bForceTranslucency", enabled);
-        w.set_bool(self, "bCameraForceTranslucency", camera && enabled);
-        w.set_float(self, "ForceTranslucencyTargetAlpha", alpha);
-        w.set_float(self, "ForceTranslucencyBlendTime", blend_time);
-        if (blend_time <= 0.f) w.set_float(self, "ForceTranslucencyAlpha", alpha);
-        set_int_on(self, "TranslucencySortPriority", sort_priority);
-        w.note_once("EnableForceTranslucency: host records component state without a translucency renderer");
-    }
-    if (r) put_bool(r, bound);
+    const bool accepted = primitive_enable_force_translucency(W(vm, f), self, enabled, alpha, blend_time,
+                                                              sort_priority, camera);
+    if (r) put_bool(r, accepted);
 }
 
 void n_InitRBPhys(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -4089,6 +4080,45 @@ void for_each_emitter_instance_slot(
                     sizeof instance);
         if (instance) kill(i, instance, 0);
     }
+}
+
+ForceTranslucencyProxy force_translucency_proxy(bool enabled, float current, float target, float duration) {
+    ForceTranslucencyProxy proxy{0.f, current, target, true};
+    if (enabled) {
+        if (duration > 0.0001f) proxy.rate = (target - current) / duration;
+        else proxy.current = target;
+    } else if (current < 0.9999f && duration > 0.0001f) {
+        proxy.rate = (target - current) / duration;
+    } else {
+        proxy.current = 1.f;
+        proxy.fade = false;
+    }
+    return proxy;
+}
+
+bool primitive_enable_force_translucency(World& w, Object* component, bool enabled, float alpha, float duration,
+                                         int32_t sort_priority, bool camera) {
+    if (!component || !w.prop_of(component, "bForceTranslucency")) return false;
+    // Retail 0x823FC200 refuses a request equal to the current state or a
+    // component without an attached owner, keeping its parameters. The host
+    // does not maintain bAttached on spawned actors' components, so the owner
+    // test is Owner alone.
+    if (w.get_bool(component, "bForceTranslucency") == enabled || !w.get_object(component, "Owner")) return false;
+    const float target = enabled ? alpha : 1.f;
+    w.set_bool(component, "bForceTranslucency", enabled);
+    w.set_bool(component, "bCameraForceTranslucency", camera && enabled);
+    w.set_float(component, "ForceTranslucencyTargetAlpha", target);
+    w.set_float(component, "ForceTranslucencyBlendTime", duration);
+    if (enabled) set_int_on(component, "TranslucencySortPriority", sort_priority);
+    // The proxy recreation (0x823F90E8) derives the signed rate from the live
+    // alpha. The host has no scene proxy; it keeps the rate in
+    // ForceTranslucencyBlendSpeed, which no cooked script reads.
+    const auto proxy = force_translucency_proxy(enabled, w.get_float(component, "ForceTranslucencyAlpha"), target,
+                                                duration);
+    w.set_float(component, "ForceTranslucencyAlpha", proxy.current);
+    w.set_float(component, "ForceTranslucencyBlendSpeed", proxy.rate);
+    w.note_once("EnableForceTranslucency: host records component state without a translucency renderer");
+    return true;
 }
 
 bool actor_set_physics(World& w, Object* actor, uint8_t physics) {

@@ -58,8 +58,8 @@ void npc_fade_out_unattached(World& world, Object* pawn, int32_t index);
 void npc_tick_unattached_components(World& world, Object* pawn, float dt);
 
 // UpdateForceTranslucencyAlpha (retail 0x823F98C8), before primitive culling:
-// alpha += rate * delta for a positive delta, clamped to the target in the
-// direction of the rate. No host renderer calls it yet.
+// alpha += rate * delta for a positive delta and |rate| > 0.0001, clamped to
+// the target in the direction of the rate. No host renderer calls it yet.
 float force_translucency_alpha(float alpha, float rate, float target, float delta);
 // Culling skips a forced-translucency primitive at or below this alpha.
 inline bool force_translucency_culled(float alpha) { return alpha <= 0.0001f; }

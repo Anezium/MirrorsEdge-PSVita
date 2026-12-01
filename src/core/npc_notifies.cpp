@@ -1,6 +1,7 @@
 #include "npc_notifies.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -222,9 +223,8 @@ void npc_fade_out_unattached(World& world, Object* pawn, int32_t index) {
     Object* drop = slot.object("CurrentDropActor");
     Object* mesh = drop && world.is_live(drop) ? get_component(world, drop, "SkelComp") : nullptr;
     if (!mesh) return;
-    world.set_bool(mesh, "bForceTranslucency", true);
-    world.set_float(mesh, "ForceTranslucencyTargetAlpha", 0.f);
-    world.set_float(mesh, "ForceTranslucencyBlendTime", fade);
+    primitive_enable_force_translucency(world, mesh, true, 0.f, fade, int_field(world, mesh, "TranslucencySortPriority", 0),
+                                        false);
 }
 
 void npc_tick_unattached_components(World& world, Object* pawn, float dt) {
@@ -254,7 +254,7 @@ void npc_tick_unattached_components(World& world, Object* pawn, float dt) {
 }
 
 float force_translucency_alpha(float alpha, float rate, float target, float delta) {
-    if (!(delta > 0.f) || rate == 0.f) return alpha;
+    if (!(delta > 0.f) || std::fabs(rate) <= 0.0001f) return alpha;
     const float next = alpha + rate * delta;
     return rate < 0.f ? std::max(next, target) : std::min(next, target);
 }

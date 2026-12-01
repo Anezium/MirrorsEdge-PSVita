@@ -1,4 +1,5 @@
 #include "weapon_contact.h"
+#include "natives_kynapse.h"
 
 #include <algorithm>
 #include <cstring>
@@ -529,6 +530,9 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
         world.note_once("MeleeAttackPawnCollisionCheck: shield shape selection is not implemented");
         return false;
     }
+    // The body lane calls PreAttackHit(victim, 1, false, -1) before it
+    // registers the contact and applies damage.
+    weapon_pre_attack_hit(world, weapon, target, 1, false, -1);
     if (!row) {
         const auto i = list.array->num;
         array_resize(*list.array, i + 1, list.stride);

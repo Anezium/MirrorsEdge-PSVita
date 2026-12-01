@@ -395,6 +395,10 @@ struct WorldService::Impl {
         // pair in the current condition gives the package; FightStrikBack
         // Enter runs the action-27 restore and Execute starts the package.
         void strikeback(int32_t weapon, bool shield) {
+            if (phase == Phase::Strikeback && !fight_strikeback_accepts(int32_t(MessageKind::Strikeback))) {
+                trace("strikeback message disabled in FightStrikBack");
+                return;
+            }
             const StrikebackRow* row = brain->variant() >= 0 && size_t(brain->variant()) < fight.variants.size()
                 ? find_strikeback(fight.variants[brain->variant()].strikebacks, weapon, shield) : nullptr;
             if (!row || row->package == invalid_id) {
@@ -413,22 +417,28 @@ struct WorldService::Impl {
             trace("strikeback package=%.*s", int(name.size()), name.data());
         }
 
+        // The DoomGeneral agent's own TakeDamage subscription. The FightAgent
+        // handler for message 4 is a no-op, FightStrikBack included.
         bool damage(const DamageMessage& message) override {
             const int32_t hp = view(pawn, &world()).get<int32_t>("Health", PropKind::Int);
-            const Id reaction = health_package(*image, pawn_id, hp);
+            const auto change = health_event_switch(hp, message.amount, phase != Phase::Idle,
+                [&](int32_t health) { return health_package(*image, pawn_id, health); },
+                [&](Id package) {
+                    return Config{*image, image->data().records[image->data().packages[package].record].fields}.
+                        integer("ShouldReturnOriginalPackage") != 0;
+                });
             trace("damage amount=%d strength=%u class=%.*s health=%d reaction=%d", message.amount,
                   unsigned(message.strength), int(message.damage_class.size()), message.damage_class.data(), hp,
-                  reaction != invalid_id);
-            if (reaction != invalid_id) {
-                if (phase != Phase::Health || health_reaction != reaction) {
-                    close_package();
-                    if (!brain->interrupt(reaction, false)) return false;
-                    sync_saved_movement();
-                    cleanup(CleanupPath::EnteredHealth);
-                }
+                  change.change);
+            if (change.change) {
+                close_package();
+                if (!brain->interrupt(change.after, change.save)) return false;
+                sync_saved_movement();
+                cleanup(CleanupPath::EnteredHealth);
                 leave_strikeback();
+                return_phase = change.save ? phase : Phase::Idle;
                 phase = Phase::Health;
-                health_reaction = reaction;
+                health_reaction = change.after;
             }
             return true;
         }
@@ -489,7 +499,7 @@ struct WorldService::Impl {
                     world().set_rot(pawn, "RotationRate", rate);
                 }
                 sync_saved_movement();
-                if (phase == Phase::Subcondition) phase = return_phase;
+                if (phase == Phase::Subcondition || phase == Phase::Health) phase = return_phase;
             } else {
                 leave_strikeback();
                 phase = Phase::Idle;

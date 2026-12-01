@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 namespace amr {
 
@@ -32,6 +33,18 @@ struct KynapseEntity {
 // Caches or clears the entity of a controller. The pointer returned by
 // kynapse_entity stays valid until the controller's entity is cleared.
 void kynapse_cache_entity(Object* controller, const KynapseEntity& entity);
+
+#ifdef AMR_HOST_NAVIGATION
+// The weapon PreAttackHit virtual (+0x41C), reached from ScriptPreAttackHit
+// and from the native body contact lane before it registers the contact and
+// applies damage (SPEC-W1-combat-retail-followups, question 9).
+void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t count, bool shield,
+                           int32_t shield_index);
+// Test hook: sees every PreAttackHit dispatch.
+using PreAttackHitObserver = std::function<void(Object* weapon, Object* pawn, int32_t count, bool shield,
+                                                int32_t shield_index)>;
+void set_pre_attack_hit_observer(PreAttackHitObserver observer);
+#endif
 void kynapse_clear_entity(Object* controller);
 KynapseEntity* kynapse_entity(Object* controller);
 
