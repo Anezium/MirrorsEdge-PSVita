@@ -538,6 +538,11 @@ else()
 endif()
 target_sources(amr_core PRIVATE src/core/activation_bundle.cpp)
 target_link_libraries(amr_core PUBLIC ${AMR_ZSTD_LIBRARY})
+if(AMR_VITA)
+  # Retained exports use the zstd compressor, whose worker pool needs pthread
+  # after zstd on the static link line.
+  target_link_libraries(amr_core PUBLIC pthread)
+endif()
 if(NOT AMR_VITA)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_activation_bundle.cpp)
   add_executable(amr_bundle_cook src/host/amr_bundle_cook.cpp)
