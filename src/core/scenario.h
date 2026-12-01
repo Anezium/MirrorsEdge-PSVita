@@ -141,6 +141,11 @@ struct ScenarioOptions {
     int ticks = 900;
     float dt = 1.f / 30.f;
     int every = 0;         // print the pawn pose every N frames, 0 = final only
+    // The run summary prints the first VM log lines as evidence. The default 60
+    // keeps the historical sample; a larger count also drops repeated text so a
+    // note first logged late still prints once.
+    size_t vm_log_lines = 60;
+    bool vm_log_distinct = false;
     size_t max_errors = 40;
     bool kismet_trace = false;
     bool live_pad = false; // enable cooked camera glue before startup; autopilot unchanged

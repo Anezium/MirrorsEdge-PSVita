@@ -13,6 +13,7 @@
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
 //             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
+//             [--vm-log-lines N] [--natives-csv FILE]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -204,7 +205,8 @@ int main(int argc, char** argv) {
                      "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
-                     "[--vm-fastpath 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]\n",
+                     "[--vm-fastpath 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
+                     "[--vm-log-lines N] [--natives-csv FILE]\n",
                      argv[0]);
         return 2;
     }
@@ -215,10 +217,12 @@ int main(int argc, char** argv) {
     opt.dt = 1.f / 30.f;
     opt.max_errors = 40;
     int every = 0;
+    size_t vm_log_lines = 60;
+    bool vm_log_distinct = false;
     bool kismet_trace = false;
     bool memory = false;
     bool profile = false;
-    std::string state_hash_file, tick_csv_file, script_profile_file;
+    std::string state_hash_file, tick_csv_file, script_profile_file, natives_csv_file;
     std::string input_text;
     std::string pad_script;
     std::string audio_activation_audit;
@@ -263,6 +267,17 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--level") && i + 1 < argc) opt.levels.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) opt.max_errors = std::stoul(argv[++i]);
         else if (!std::strcmp(argv[i], "--every") && i + 1 < argc) every = std::atoi(argv[++i]);
+        // How many VM log lines the summary prints. Asking for the option also
+        // drops repeated text in the sample, so late notes still appear.
+        else if (!std::strcmp(argv[i], "--vm-log-lines") && i + 1 < argc) {
+            const long long lines = std::atoll(argv[++i]);
+            if (lines < 0) {
+                std::fprintf(stderr, "--vm-log-lines needs a count of 0 or more\n");
+                return 2;
+            }
+            vm_log_lines = static_cast<size_t>(lines);
+            vm_log_distinct = true;
+        }
         else if (!std::strcmp(argv[i], "--pad-script") && i + 1 < argc) pad_script = argv[++i];
         else if (!std::strcmp(argv[i], "--pad-trace")) pad_trace = true;
         else if (!std::strcmp(argv[i], "--input") && i + 1 < argc) input_text = argv[++i];
@@ -332,6 +347,8 @@ int main(int argc, char** argv) {
             }
         }
         else if (!std::strcmp(argv[i], "--script-profile") && i + 1 < argc) script_profile_file = argv[++i];
+        // Every native the run called, with call count and exclusive time; turns profiling on.
+        else if (!std::strcmp(argv[i], "--natives-csv") && i + 1 < argc) natives_csv_file = argv[++i];
         else if (!std::strcmp(argv[i], "--exclusive-profile")) perf::exclusive_on = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
@@ -359,6 +376,8 @@ int main(int argc, char** argv) {
     }
     if (level_collision_mode >= 0) opt.level_collision = unsigned(level_collision_mode);
     opt.every = every;
+    opt.vm_log_lines = vm_log_lines;
+    opt.vm_log_distinct = vm_log_distinct;
     opt.kismet_trace = kismet_trace;
     opt.memory_report = memory;
     if (!input_text.empty()) {
@@ -628,7 +647,7 @@ int main(int argc, char** argv) {
     };
     HostPlatform platform;
     platform.print_memory = memory;
-    if (profile) {
+    if (profile || !natives_csv_file.empty()) {
         perf::on = true;
         perf::reset();
     }
@@ -706,6 +725,18 @@ int main(int argc, char** argv) {
             std::fprintf(csv.get(), "%llu,%.9f\n", static_cast<unsigned long long>(i + 1), stats.tick_ms[i]);
     }
     if (profile) print_perf_report(opt.ticks);
+    if (!natives_csv_file.empty()) {
+        std::unique_ptr<std::FILE, decltype(&std::fclose)> csv(std::fopen(natives_csv_file.c_str(), "w"), &std::fclose);
+        if (!csv) { std::perror("natives csv"); return 2; }
+        std::vector<const perf::NativeRow*> rows;
+        for (const perf::NativeRow& r : perf::natives) rows.push_back(&r);
+        std::sort(rows.begin(), rows.end(),
+                  [](const perf::NativeRow* a, const perf::NativeRow* b) { return a->path < b->path; });
+        std::fputs("path,calls,exclusive_us\n", csv.get());
+        for (const perf::NativeRow* r : rows)
+            std::fprintf(csv.get(), "%s,%llu,%llu\n", r->path.c_str(),
+                         static_cast<unsigned long long>(r->calls), static_cast<unsigned long long>(r->us));
+    }
     if (alice_tree_proof) {
         std::printf("alice tree %s\n", proof_mesh.empty() ? "none" : proof_mesh.c_str());
         std::printf("alice pose frames animtree %d van %d\n", proof_animtree, proof_van);

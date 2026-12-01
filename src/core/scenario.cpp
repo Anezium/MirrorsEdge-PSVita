@@ -12,6 +12,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1373,10 +1374,15 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     st->vm_log_lines = vm.log().size();
     host.log(format("vm log lines %llu", static_cast<unsigned long long>(vm.log().size())));
-    // AMR_VM_LOG_ALL=1 prints every VM log line instead of the first 60.
     const bool vm_log_all = std::getenv("AMR_VM_LOG_ALL") != nullptr;
-    for (size_t i = 0; i < vm.log().size() && (i < 60 || vm_log_all); ++i)
-        host.log("  | " + vm.log()[i]);
+    std::unordered_set<std::string> shown;
+    size_t shown_lines = 0;
+    for (const std::string& line : vm.log()) {
+        if (!vm_log_all && shown_lines >= opt.vm_log_lines) break;
+        if (opt.vm_log_distinct && !shown.insert(line).second) continue;
+        host.log("  | " + line);
+        ++shown_lines;
+    }
 
     st->steps_total = vm.stats().steps;
     st->vm_calls = vm.stats().calls;
