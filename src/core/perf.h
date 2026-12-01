@@ -101,8 +101,6 @@ inline const char* name(Category c);
 // Exclusive wall-clock accounting, confined to the authoritative game thread.
 // Every child scope pauses its parent, including re-entrant VM/native scopes.
 // Enabled only for ticks; startup and diagnostic logging are excluded.
-inline thread_local bool private_loader = false;
-// Loader threads read these gates before looking up their thread-local role.
 // The flags do not publish profiler data.
 class ProfileFlag {
 public:
@@ -140,9 +138,9 @@ struct ExclusiveZone {
     ExclusiveRow* detail;
     ExclusiveRow* root_detail;
     explicit ExclusiveZone(Category cat, ExclusiveRow* d = nullptr, ExclusiveRow* root = nullptr)
-        : c(cat), active(exclusive_on && !private_loader), detail(d), root_detail(root) {
+        : c(cat), active(exclusive_on), detail(d), root_detail(root) {
 #else
-    explicit ExclusiveZone(Category cat) : c(cat), active(exclusive_on && !private_loader) {
+    explicit ExclusiveZone(Category cat) : c(cat), active(exclusive_on) {
 #endif
         if (active) { parent = exclusive_top; exclusive_top = this; start = exclusive_now(); }
     }
@@ -194,9 +192,13 @@ struct TickProbeScope {
 };
 inline uint64_t now_calls = 0;  // clock reads, to price the instrumentation itself
 
-inline uint64_t now_us() {
-    if (on && !private_loader) ++now_calls;
+inline uint64_t cpu_now_us() {
     return uint64_t(clock()) * (1000000ull / uint64_t(CLOCKS_PER_SEC));
+}
+
+inline uint64_t now_us() {
+    if (on) ++now_calls;
+    return cpu_now_us();
 }
 
 inline void bump(Category c) { ++rows[c].calls; }
@@ -214,7 +216,7 @@ struct Zone {
     bool active;
     uint64_t t0;
     explicit Zone(Category cat)
-        : c(cat), exclusive(cat), active(on && !private_loader), t0(active ? now_us() : 0) {}
+        : c(cat), exclusive(cat), active(on), t0(active ? now_us() : 0) {}
     ~Zone() {
         if (active) add_us(c, now_us() - t0);
     }
@@ -285,7 +287,7 @@ struct CallScope {
     const void* key;
     PathFn path;
     bool active;
-    explicit CallScope(const void* k, PathFn p) : key(k), path(p), active(on && !private_loader) {
+    explicit CallScope(const void* k, PathFn p) : key(k), path(p), active(on) {
         if (active) native_stack.push_back(NativeFrame{now_us(), 0});
     }
     ~CallScope() {

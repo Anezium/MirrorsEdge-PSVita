@@ -2,6 +2,7 @@
 #include "async_level_loader.h"
 #include "cache_hash.h"
 #include "activation_bundle.h"
+#include "package.h"
 #include "detmath.h"
 #include <algorithm>
 #include <atomic>
@@ -103,7 +104,8 @@ struct AsyncLevelLoader::Impl {
         const std::string path=directory+"/"+file;
         std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen(path.c_str(),"rb"),std::fclose);
         BundleImage image;std::string bundle_error;
-        if(bundles.enabled && !bundle_load('c',level,expected,&image,&bundle_error))
+        IoCounters bundle_io;
+        if(bundles.enabled && !bundle_load('c',level,expected,&image,&bundle_error,bundles,bundle_io))
             throw std::runtime_error("collision bundle REQUIRED: "+bundle_error);
         uint8_t h[160];
         if(image.data){if(image.size<160)throw std::runtime_error("bundle collision size");std::memcpy(h,image.data.get(),160);}
@@ -140,7 +142,6 @@ struct AsyncLevelLoader::Impl {
     }
     void loop() {
         detmath::configure_fp();
-        bundle_config(bundles);
         for(;;) {
             wake.wait();if(stop.load(std::memory_order_acquire))break;
             if(!published.exchange(false,std::memory_order_acquire))continue;

@@ -4,6 +4,7 @@
 #include "core/instance.h"
 #include "core/body_blob.h"
 #include "core/body_blob_cook.h"
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <thread>
@@ -75,10 +76,81 @@ TEST(async_package_cancel_shutdown_missing_and_fields_fail_closed) {
     f.write(true);
     { AsyncPackageLoader worker(f.dir, ""); auto r=worker.take("Level");CHECK(!r.package);CHECK(r.error.find("instance-only")!=std::string::npos); }
 }
-TEST(async_package_private_scope_restores_owner_names) {
-    auto* live = &names();NameTable local;
-    { PrivateNames scope(local);CHECK(&names()==&local);names().make("DT_Scoped_Name"); }
-    CHECK(&names()==live); CHECK(names().find("DT_Scoped_Name")==UINT32_MAX);
+TEST(async_package_owner_names_and_profiling_during_worker_reads) {
+    Fixture f;
+    PkgBuilder builder;
+    const auto core = builder.import("Core", "Package", 0, "Core");
+    const auto cls = builder.import("Core", "Class", core, "Object");
+    for (int i = 0; i < 8192; ++i) {
+        const auto e = builder.add_export(cls, 0, 0, "WorkerExport" + std::to_string(i));
+        auto& body = builder.body(e);
+        body.i32(0);
+        builder.put_name(body, "None");
+    }
+    const auto bytes = builder.build();
+    {
+        std::ofstream out(f.dir + "/Level.upk", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    }
+
+    auto& owner = names();
+    const Name anchor = owner.make("OwnerStreamingAnchor");
+    const bool profiling = perf::on, exclusive = perf::exclusive_on;
+    perf::on = true;
+    perf::exclusive_on = true;
+    const auto name_calls = perf::rows[perf::kNameMake].calls;
+    const auto zones = perf::exclusive_rows[perf::kIo].calls;
+    const auto io = io_counters();
+
+    unsigned owner_calls = 0;
+    bool saw_private_table = false, stable_names = true, overlapped = false;
+    auto clock_us = [] {
+        return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count());
+    };
+    {
+        AsyncPackageLoader worker(f.dir, "");
+        for (int cycle = 0; cycle < 6; ++cycle) {
+            CHECK(worker.prefetch("Level", true));
+            std::vector<uint64_t> samples;
+            const auto deadline = clock_us() + 600000;
+            do {
+                samples.push_back(clock_us());
+                if (&names() != &owner) {
+                    saw_private_table = true;
+                    break;
+                }
+                // Compare indices and returned strings while interning on the owner.
+                stable_names &= owner.make("OwnerStreamingAnchor") == anchor &&
+                    owner.find("OwnerStreamingAnchor") == anchor.index &&
+                    owner.str(anchor) == "OwnerStreamingAnchor";
+                ++owner_calls;
+                {
+                    perf::Zone zone(perf::kIo);
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(100));
+            } while (clock_us() < deadline && samples.size() < 1000);
+
+            auto result = worker.take("Level");
+            CHECK(result.package != nullptr);
+            CHECK(result.reads > 0);
+            for (const auto sample : samples)
+                overlapped |= result.start_us < sample && sample < result.finish_us;
+            if (result.package)
+                CHECK(owner.str(result.package->exports().back().name) == "WorkerExport8191");
+            if (saw_private_table) break;
+        }
+    }
+
+    perf::on = profiling;
+    perf::exclusive_on = exclusive;
+    CHECK(!saw_private_table);
+    CHECK(stable_names);
+    CHECK(overlapped);
+    CHECK_EQ(perf::rows[perf::kNameMake].calls - name_calls, owner_calls);
+    CHECK_EQ(perf::exclusive_rows[perf::kIo].calls - zones, owner_calls);
+    CHECK_EQ(io_counters().reads, io.reads);
+    CHECK_EQ(io_counters().disk_bytes, io.disk_bytes);
 }
 
 TEST(async_package_large_arena_body_survives_next_small_body) {

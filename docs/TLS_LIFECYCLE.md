@@ -18,6 +18,18 @@ and the handle until process exit, then fails closed before production
 workers. It never deletes a possibly running thread or returns stack storage
 to a worker. A failed create/start and an isolation mismatch also fail closed.
 
+## Loader state and profiling
+
+The game name table is owner-only. Each package job has a private name table
+and reader context for I/O geometry, counters, body blobs and bundle decoding.
+Taking a result relocates its names and rebinds its readers to the owner before
+linking. The collision worker receives its own bundle configuration and I/O
+accounting. CRC lookup tables are immutable and shared.
+
+Worker reads take no game profiling scopes. Game profiling stays available
+during package and collision prefetch and after either worker exits. The Vita
+TLS probe deliberately exercises emulated TLS and destructor delivery.
+
 `loader_cycles 50` is an opt-in Vita diagnostic, default zero. It primes once,
 then creates, runs and destroys BOTH loaders 50 times using the staged
 Chapter1_W1_VoT_02 package/collision bundle. Each cycle logs payload success,

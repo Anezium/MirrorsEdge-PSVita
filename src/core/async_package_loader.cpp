@@ -1,7 +1,6 @@
 #include "core/native_thread.h"
 #include "async_package_loader.h"
-#include "body_blob.h"
-#include "activation_bundle.h"
+#include "package_load_context.h"
 #include "detmath.h"
 #include <atomic>
 #include <chrono>
@@ -53,10 +52,14 @@ struct AsyncPackageLoader::Impl {
     std::atomic<bool> stop{false}, published{false}, completed{false};
     bool pending = false, cancelled = false;
     std::string directory, pack_id, level;
-    size_t window;
+    size_t window, block;
     bool blobs;
     BundleConfig bundles=bundle_config();
-    std::unique_ptr<NameTable> local_names;
+    struct ReadContext {
+        NameTable names{false};
+        PackageLoadContext load{names, false};
+    };
+    std::unique_ptr<ReadContext> context;
     Result result;
     uint64_t previous_finish=0, busy_declines=0;
 #ifdef __vita__
@@ -68,7 +71,7 @@ struct AsyncPackageLoader::Impl {
 #endif
     Impl(std::string dir, std::string id)
         : directory(std::move(dir)), pack_id(std::move(id)),
-          window(package_read_window_bytes()), blobs(package_body_blob_enabled()) {
+          window(package_read_window_bytes()), block(package_read_block_bytes()), blobs(package_body_blob_enabled()) {
 #ifdef __vita__
         // Default160 +16 =176, within the supported user range 64..191.
         thread = sceKernelCreateThread("amr_package", entry, 0x10000110, 256*1024,
@@ -99,26 +102,27 @@ struct AsyncPackageLoader::Impl {
 #endif
     }
     void read() {
-        local_names = std::make_unique<NameTable>();
-        PrivateNames scope(*local_names);
-        const auto io = io_counters();
-        const auto bytes = package_disk_bytes(), reads = package_disk_reads(), begin = now();
-        result.package = Package::load_file(directory + "/" + level + ".upk", Package::Mode::kStream, &result.error);
+        context = std::make_unique<ReadContext>();
+        auto& load = context->load;
+        load.window = window;
+        load.block = block;
+        load.geometry_fixed = true;
+        load.blob_enabled = blobs;
+        load.blob_env_read = true;
+        load.pack_id = pack_id;
+        load.bundles = bundles;
+        const auto begin = now();
+        result.package = Package::load_stream(directory + "/" + level + ".upk", &result.error, load);
         const auto opened = now(); result.open_us = opened - begin;
         if (result.package && !result.package->prepare_tags(&result.error, kBudget)) result.package.reset();
         result.tags_us = now() - opened;
-        result.read_us = io_delta(io).read_us;
+        result.read_us = load.io.read_us;
         result.parse_us = result.open_us + result.tags_us - std::min(result.open_us + result.tags_us, result.read_us);
-        result.bytes = package_disk_bytes() - bytes; result.reads = package_disk_reads() - reads;
-        if (result.package) result.resident = result.package->memory().total() + local_names->memory().total();
+        result.bytes = load.io.disk_bytes; result.reads = load.io.reads;
+        if (result.package) result.resident = result.package->memory().total() + context->names.memory().total();
     }
     void loop() {
         detmath::configure_fp();
-        // All diagnostics and names below are thread-confined. In particular,
-        // none of the package/blob timers may update game perf counters.
-        perf::private_loader = true;
-        bundle_config(bundles);
-        package_read_window(window); package_body_pack_id(pack_id); package_body_blob_enabled(blobs);
         for (;;) {
             wake.wait(); if (stop.load(std::memory_order_acquire)) break;
             if (!published.exchange(false, std::memory_order_acquire)) continue;
@@ -143,7 +147,7 @@ bool AsyncPackageLoader::prefetch(const std::string& level, bool demand) {
         if (std::string(enabled) == "0") return false;
 #endif
     if (impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
-        impl_->wait(); impl_->result = {}; impl_->local_names.reset();
+        impl_->wait(); impl_->result = {}; impl_->context.reset();
     }
     if (impl_->pending) { ++impl_->busy_declines; return false; }
     if (!safe(level)) return false;
@@ -154,16 +158,16 @@ bool AsyncPackageLoader::prefetch(const std::string& level, bool demand) {
 AsyncPackageLoader::Result AsyncPackageLoader::take(const std::string& level) {
     const uint64_t begin = now();
     if (impl_->pending && (impl_->level != level || impl_->cancelled)) {
-        impl_->wait(); impl_->result = {}; impl_->local_names.reset();
+        impl_->wait(); impl_->result = {}; impl_->context.reset();
     }
     if (!impl_->pending && !prefetch(level, true)) { Result r; r.error = "unsafe package name"; return r; }
     impl_->wait(); Result result = std::move(impl_->result); result.take_us=begin; result.overlap_us=begin > result.start_us ? std::min(begin,result.finish_us)-result.start_us : 0; result.busy_declines=impl_->busy_declines; impl_->busy_declines=0; result.wait_us = now() - begin;
     if (result.package) {
         const uint64_t relocation = now();
-        result.package->relocate_names(*impl_->local_names);
+        result.package->adopt_prepared();
         result.relocate_us = now() - relocation;
     }
-    impl_->local_names.reset(); return result;
+    impl_->context.reset(); return result;
 }
 void AsyncPackageLoader::cancel(const std::string& level) {
     if (impl_->pending && impl_->level == level) impl_->cancelled = true;

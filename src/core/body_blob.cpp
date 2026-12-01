@@ -1,4 +1,4 @@
-#include "body_blob.h"
+#include "package_load_context.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -29,47 +29,43 @@ bool hex_ish(const char* text, size_t n) {
     return true;
 }
 
-thread_local BodyBlobCounters g_blob;
-thread_local std::string g_pack_id;
-thread_local bool g_enabled = true;
-thread_local bool g_env_read = false;
 
 // AMR_BODY_BLOB=0 turns the blob path off for an A/B run from one build.
-void init_blob_env() {
-    if (g_env_read) return;
-    g_env_read = true;
+void init_blob_env(PackageLoadContext& context) {
+    if (context.blob_env_read) return;
+    context.blob_env_read = true;
     const char* v = std::getenv("AMR_BODY_BLOB");
     if (!v || !*v) return;
-    if (*v == '0' || *v == 'n' || *v == 'N' || *v == 'o' || *v == 'O') g_enabled = false;
+    if (*v == '0' || *v == 'n' || *v == 'N' || *v == 'o' || *v == 'O') context.blob_enabled = false;
 }
 
-void note_miss(const std::string& name, const std::string& why) {
-    if (g_blob.misses.size() > 240) return;
-    if (!g_blob.misses.empty()) g_blob.misses += ' ';
-    g_blob.misses += name + "(" + why + ")";
-    g_blob.miss_bytes = g_blob.misses.size();
+void note_miss(BodyBlobCounters& counters, const std::string& name, const std::string& why) {
+    if (counters.misses.size() > 240) return;
+    if (!counters.misses.empty()) counters.misses += ' ';
+    counters.misses += name + "(" + why + ")";
+    counters.miss_bytes = counters.misses.size();
 }
 
 // Slicing-by-8 tables: the same CRC-32 as zlib, about three times the byte-at-
 // a-time loop on the A9 and no pass over the payload beyond the one the decode
 // already makes.
-thread_local uint32_t g_crc_table[8][256];
-thread_local bool g_crc_ready = false;
 
-void init_crc() {
-    if (g_crc_ready) return;
-    g_crc_ready = true;
-    for (uint32_t i = 0; i < 256; ++i) {
-        uint32_t c = i;
-        for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-        g_crc_table[0][i] = c;
-    }
-    for (int t = 1; t < 8; ++t)
+struct CrcTable {
+    uint32_t rows[8][256] = {};
+    constexpr CrcTable() {
         for (uint32_t i = 0; i < 256; ++i) {
-            const uint32_t prev = g_crc_table[t - 1][i];
-            g_crc_table[t][i] = g_crc_table[0][prev & 0xFF] ^ (prev >> 8);
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            rows[0][i] = c;
         }
-}
+        for (int t = 1; t < 8; ++t)
+            for (uint32_t i = 0; i < 256; ++i) {
+                const uint32_t prev = rows[t - 1][i];
+                rows[t][i] = rows[0][prev & 0xFF] ^ (prev >> 8);
+            }
+    }
+};
+constexpr CrcTable kCrcTable;
 
 // Varint (LEB128) over the index stream.
 bool read_varint(const std::vector<uint8_t>& raw, size_t* at, uint64_t* out) {
@@ -89,7 +85,6 @@ bool read_varint(const std::vector<uint8_t>& raw, size_t* at, uint64_t* out) {
 }  // namespace
 
 uint32_t body_blob_crc32(const void* data, size_t n, uint32_t seed) {
-    init_crc();
     const uint8_t* p = static_cast<const uint8_t*>(data);
     uint32_t crc = ~seed;
     while (n >= 8) {
@@ -97,32 +92,33 @@ uint32_t body_blob_crc32(const void* data, size_t n, uint32_t seed) {
                                     uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24);
         const uint32_t two = uint32_t(p[4]) | uint32_t(p[5]) << 8 | uint32_t(p[6]) << 16 |
                              uint32_t(p[7]) << 24;
-        crc = g_crc_table[7][one & 0xFF] ^ g_crc_table[6][(one >> 8) & 0xFF] ^
-              g_crc_table[5][(one >> 16) & 0xFF] ^ g_crc_table[4][one >> 24] ^
-              g_crc_table[3][two & 0xFF] ^ g_crc_table[2][(two >> 8) & 0xFF] ^
-              g_crc_table[1][(two >> 16) & 0xFF] ^ g_crc_table[0][two >> 24];
+        crc = kCrcTable.rows[7][one & 0xFF] ^ kCrcTable.rows[6][(one >> 8) & 0xFF] ^
+              kCrcTable.rows[5][(one >> 16) & 0xFF] ^ kCrcTable.rows[4][one >> 24] ^
+              kCrcTable.rows[3][two & 0xFF] ^ kCrcTable.rows[2][(two >> 8) & 0xFF] ^
+              kCrcTable.rows[1][(two >> 16) & 0xFF] ^ kCrcTable.rows[0][two >> 24];
         p += 8;
         n -= 8;
     }
-    while (n--) crc = g_crc_table[0][(crc ^ *p++) & 0xFF] ^ (crc >> 8);
+    while (n--) crc = kCrcTable.rows[0][(crc ^ *p++) & 0xFF] ^ (crc >> 8);
     return ~crc;
 }
 
-BodyBlobCounters body_blob_counters() { return g_blob; }
+BodyBlobCounters body_blob_counters() { return owner_package_context().blobs; }
 
 BodyBlobCounters body_blob_delta(const BodyBlobCounters& before) {
-    BodyBlobCounters d = g_blob;
+    const auto& counters = owner_package_context().blobs;
+    BodyBlobCounters d = counters;
     d.packages -= before.packages;
     d.used -= before.used;
     d.bodies -= before.bodies;
     d.body_bytes -= before.body_bytes;
     // Only the misses recorded since `before`: a phase reports what went wrong
     // in it, not the load phase's list again.
-    if (before.miss_bytes < g_blob.misses.size())
-        d.misses = g_blob.misses.substr(size_t(before.miss_bytes));
+    if (before.miss_bytes < counters.misses.size())
+        d.misses = counters.misses.substr(size_t(before.miss_bytes));
     else
         d.misses.clear();
-    d.miss_bytes = g_blob.misses.size();
+    d.miss_bytes = counters.misses.size();
     for (int i = 0; i < kBlobSections; ++i) {
         d.sections[i] -= before.sections[i];
         d.reads[i] -= before.reads[i];
@@ -147,31 +143,37 @@ const char* body_blob_section_name(int index) {
 const char* body_blob_revision() { return AMR_COLLISION_REVISION; }
 
 std::string body_blob_path_line() {
-    if (!g_enabled)
+    const auto& context = owner_package_context();
+    const auto& counters = context.blobs;
+    if (!context.blob_enabled)
         return "body blob: off (AMR_BODY_BLOB=0), every body comes from the package file";
-    if (g_pack_id.size() != 64)
+    if (context.pack_id.size() != 64)
         return "body blob: no pack-id stamp, every body comes from the package file";
-    std::string out = "body blob: " + std::to_string(g_blob.used) + "/" +
-                      std::to_string(g_blob.packages) + " packages use AMB1 (pack id " +
-                      g_pack_id.substr(0, 8) + ", core revision " +
+    std::string out = "body blob: " + std::to_string(counters.used) + "/" +
+                      std::to_string(counters.packages) + " packages use AMB1 (pack id " +
+                      context.pack_id.substr(0, 8) + ", core revision " +
                       std::string(AMR_COLLISION_REVISION).substr(0, 8) + ")";
-    if (g_blob.misses.empty()) {
+    if (counters.misses.empty()) {
         out += ", no fallbacks";
     } else {
-        out += ", package file for " + g_blob.misses;
+        out += ", package file for " + counters.misses;
     }
     return out;
 }
 
-void package_body_pack_id(const std::string& id) { g_pack_id = id; }
-const std::string& package_body_pack_id() { return g_pack_id; }
+void package_body_pack_id(const std::string& id) { owner_package_context().pack_id = id; }
+const std::string& package_body_pack_id() { return owner_package_context().pack_id; }
 void package_body_blob_enabled(bool on) {
-    g_env_read = true;
-    g_enabled = on;
+    auto& context = owner_package_context();
+    context.blob_env_read = true;
+    context.blob_enabled = on;
 }
 bool package_body_blob_enabled() {
-    init_blob_env();
-    return g_enabled;
+    return package_body_blob_enabled(owner_package_context());
+}
+bool package_body_blob_enabled(PackageLoadContext& context) {
+    init_blob_env(context);
+    return context.blob_enabled;
 }
 
 std::string body_blob_path(const std::string& package_path) {
@@ -185,17 +187,18 @@ std::string body_blob_path(const std::string& package_path) {
 }
 
 std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::string& path,
-                                         uint64_t package_bytes, std::string* why) {
+                                         uint64_t package_bytes, std::string* why,
+                                         PackageLoadContext& context) {
+    auto& counters = context.blobs;
     auto fail = [&](const std::string& text) {
-        note_miss(name, text);
+        note_miss(counters, name, text);
         if (why) *why = text;
         return nullptr;
     };
-    ++g_blob.packages;
-    init_blob_env();
-    if (!g_enabled) return fail("off");
-    if (g_pack_id.size() != 64) return fail("pack-id absent");
-    auto file = PackageFile::open(path, nullptr);
+    ++counters.packages;
+    if (!package_body_blob_enabled(context)) return fail("off");
+    if (context.pack_id.size() != 64) return fail("pack-id absent");
+    auto file = PackageFile::open(path, nullptr, context);
     if (!file) return fail("absent");
     const uint64_t size = file->size();
     if (size < kHeaderBase) return fail("truncated header");
@@ -209,7 +212,7 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
     const std::string revision(reinterpret_cast<const char*>(head + kOffRevision), 64);
     if (revision != kRevision && revision != AMR_ATT22_CACHE_REVISION)
         return fail("core revision");
-    if (std::memcmp(head + kOffPackId, g_pack_id.data(), 64) != 0) return fail("pack id");
+    if (std::memcmp(head + kOffPackId, context.pack_id.data(), 64) != 0) return fail("pack id");
     const uint32_t export_count = get32(head + kOffExportCount);
     const uint32_t index_bytes = get32(head + kOffIndexBytes);
     const uint32_t block_count = get32(head + kOffBlockCount);
@@ -221,7 +224,7 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
     if (header_bytes != kHeaderBase + size_t(block_count) * kBlockDesc) return fail("header size");
     if (file_bytes != size) return fail("file size");
     if (source_size != package_bytes) return fail("package size");
-    auto blob = std::unique_ptr<BodyBlob>(new BodyBlob());
+    auto blob = std::unique_ptr<BodyBlob>(new BodyBlob(context));
     blob->name_ = name;
     blob->path_ = path;
     blob->package_bytes_ = package_bytes;
@@ -292,11 +295,16 @@ std::unique_ptr<BodyBlob> BodyBlob::open(const std::string& name, const std::str
         return fail("index size");
     // Section 0 is needed by the caller at once: the tables come from it.
     if (!blob->decode_section(0)) return fail("tables");
-    ++g_blob.used;
+    ++counters.used;
     return blob;
 }
 
 BodyBlob::~BodyBlob() = default;
+
+void BodyBlob::use_context(PackageLoadContext& context) {
+    context_ = &context;
+    if (file_) file_->use_context(context);
+}
 
 bool BodyBlob::decode_section(int index) {
     if (index < 0 || index >= kBlobSections) return false;
@@ -306,15 +314,17 @@ bool BodyBlob::decode_section(int index) {
     // re-read and re-checked for every one of the 30,160 export bodies.
     if (sec.failed) return false;
     if (!file_ || sec.ncomp == 0) return false;
+    auto& counters = context_->blobs;
+    const auto now = context_->profile ? perf::now_us : perf::cpu_now_us;
     std::vector<uint8_t> stored(sec.ncomp);
-    const uint64_t t_read = perf::now_us();
+    const uint64_t t_read = now();
     if (!file_->read(uint64_t(sec.payload_off), stored.data(), stored.size())) {
         sec.failed = true;
-        note_miss(name_, std::string("section ") + body_blob_section_name(index) + " read");
+        note_miss(counters, name_, std::string("section ") + body_blob_section_name(index) + " read");
         return false;
     }
-    g_blob.read_us[index] += perf::now_us() - t_read;
-    const uint64_t t_decode = perf::now_us();
+    counters.read_us[index] += now() - t_read;
+    const uint64_t t_decode = now();
     sec.data.resize(sec.raw_len);
     size_t at = 0;
     uint32_t raw_off = 0;
@@ -325,7 +335,7 @@ bool BodyBlob::decode_section(int index) {
         // needed. `stored == raw` is a block LZ4 could not shrink.
         if (body_blob_crc32(stored.data() + at, blk.stored) != blk.crc) {
             sec.failed = true;
-            note_miss(name_, std::string("section ") + body_blob_section_name(index) + " crc");
+            note_miss(counters, name_, std::string("section ") + body_blob_section_name(index) + " crc");
             return false;
         }
         if (blk.stored == blk.raw) {
@@ -333,26 +343,26 @@ bool BodyBlob::decode_section(int index) {
         } else if (!lz4_block_decode(stored.data() + at, blk.stored, sec.data.data() + raw_off,
                                      blk.raw)) {
             sec.failed = true;
-            note_miss(name_, std::string("section ") + body_blob_section_name(index) + " codec");
+            note_miss(counters, name_, std::string("section ") + body_blob_section_name(index) + " codec");
             return false;
         }
         at += blk.stored;
         raw_off += blk.raw;
     }
     if (raw_off != sec.raw_len) return false;
-    g_blob.decode_us[index] += perf::now_us() - t_decode;
+    counters.decode_us[index] += now() - t_decode;
     sec.decoded = true;
-    ++g_blob.sections[index];
-    ++g_blob.reads[index];
-    g_blob.stored[index] += sec.ncomp;
-    g_blob.raw[index] += sec.raw_len;
+    ++counters.sections[index];
+    ++counters.reads[index];
+    counters.stored[index] += sec.ncomp;
+    counters.raw[index] += sec.raw_len;
     return true;
 }
 
 bool BodyBlob::bind(const std::vector<ExportEntry>& exports, std::string* why) {
     auto fail = [&](const char* text) {
         entries_.clear();
-        note_miss(name_, text);
+        note_miss(context_->blobs, name_, text);
         if (why) *why = text;
         return false;
     };
@@ -404,8 +414,8 @@ bool BodyBlob::body(size_t e, const uint8_t** data, uint32_t* bytes) const {
     if (uint64_t(en.offset) + en.length > raw.size()) return false;
     if (data) *data = raw.data() + en.offset;
     if (bytes) *bytes = en.length;
-    ++g_blob.bodies;
-    g_blob.body_bytes += en.length;
+    ++context_->blobs.bodies;
+    context_->blobs.body_bytes += en.length;
     return true;
 }
 
