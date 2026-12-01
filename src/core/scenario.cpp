@@ -1460,6 +1460,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     std::vector<std::pair<int, std::string>> errs;
     for (const auto& kv : world.event_errors()) errs.emplace_back(kv.second, kv.first);
+    for (auto& error : take_native_export_errors()) errs.emplace_back(1, std::move(error));
     std::sort(errs.rbegin(), errs.rend());
     st->script_error_groups = errs.size();
     host.log(format("script error groups %llu", static_cast<unsigned long long>(errs.size())));
@@ -1750,6 +1751,7 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
 }
 
 int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioStats* stats) {
+    (void)take_native_export_errors();
     ScenarioStats local;
     ScenarioStats* st = stats ? stats : &local;
     *st = ScenarioStats{};

@@ -1954,8 +1954,12 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                 self == get_obj_ref(w, owner, "CollisionComponent")) {
                 if (self->package && !replace_level_static_mesh(w.linker(), self)) {
                     std::memcpy(self->props + p->offset, &current, sizeof current);
-                    log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
-                             "breakable collision replacement failed; kept the previous mesh and collision");
+                    if (mesh && mesh->package && mesh->package->released() && mesh->export_index >= 0)
+                        mesh->package->report_native_export_error(size_t(mesh->export_index),
+                            "breakable collision replacement is unavailable after package release");
+                    else
+                        log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
+                                 "breakable collision replacement failed; kept the previous mesh and collision");
                     if (r) put_bool(r, false);
                     return;
                 }
@@ -4928,7 +4932,7 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t les = layers_inner ? layers_inner->elem_size : 0;
     // The cooked alpha maps from this export's native tail.
     const auto* alpha = terrain_alpha_maps(self);
-    if (self && !alpha)
+    if (self && !alpha && (!self->package || !self->package->released()))
         log_once(vm, "Engine.Terrain.GetLayerAlpha",
                  "this terrain export has no readable cooked alpha-map tail, so every layer "
                  "reports alpha 0, as ATerrain::Alpha returns without an alpha map");

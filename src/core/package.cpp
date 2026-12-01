@@ -1119,6 +1119,7 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
     bytes.clear();
     auto fail = [&](const char* reason) {
         if (error) *error = reason;
+        if (released_) report_native_export_error(index, reason);
         return false;
     };
     if (error) error->clear();
@@ -1146,22 +1147,30 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
         return fail("invalid retained native export");
     }
 
-    std::unique_ptr<PackageFile> reopened;
-    if (released_) {
-        if (source_path_.empty()) return fail("released package has no source path");
-        ++context_->io.native_reopens;
-        reopened = PackageFile::open(source_path_, error, *context_);
-        if (!reopened) return false;
-        if (reopened->size() != file_size_) return fail("reopened package size changed");
-    }
+    if (released_) return fail("native export is unavailable after package release");
     bytes.resize(size);
-    const bool ok = reopened ? reopened->read(offset, bytes.data(), size)
-                             : read_range(offset, bytes.data(), size);
-    if (!ok) {
+    if (!read_range(offset, bytes.data(), size)) {
         bytes.clear();
         return fail("short package read");
     }
     return true;
+}
+
+void Package::report_native_export_error(size_t index, const char* reason) const {
+    const auto key = name_ + " export " + std::to_string(index + 1);
+    auto& errors = context_->native_export_errors;
+    if (errors.count(key)) return;
+    const auto path = index < exports_.size() ? " " + path_of(int32_t(index) + 1) : "";
+    errors.emplace(key, "native asset " + key + path + ": " + reason);
+}
+
+std::vector<std::string> take_native_export_errors() {
+    auto& errors = owner_package_context().native_export_errors;
+    std::vector<std::string> result;
+    result.reserve(errors.size());
+    for (auto& entry : errors) result.push_back(std::move(entry.second));
+    errors.clear();
+    return result;
 }
 
 }  // namespace amr

@@ -2,6 +2,7 @@
 
 #include "activation_bundle.h"
 #include "body_blob.h"
+#include <map>
 
 namespace amr {
 
@@ -22,6 +23,7 @@ struct PackageLoadContext {
     std::string pack_id;
     BundleConfig bundles;
     IoCounters io;
+    std::map<std::string, std::string> native_export_errors;
     BodyIoCounters bodies;
     BodyBlobCounters blobs;
 };

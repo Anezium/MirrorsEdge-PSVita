@@ -2218,10 +2218,13 @@ const TerrainAlphaMaps* terrain_alpha_maps(const Object* terrain) {
     const auto index = size_t(terrain->export_index);
     if (const auto* cache = CollisionAssetCache::get(package)) {
         const auto found = cache->terrain.find(index);
-        if (found != cache->terrain.end())
-            return found->second.num_vertices_x ? &found->second : nullptr;
+        if (found != cache->terrain.end() && found->second.num_vertices_x) return &found->second;
+        if (found != cache->terrain.end() && !package.released()) return nullptr;
     }
-    if (package.released()) return nullptr;
+    if (package.released()) {
+        package.report_native_export_error(index, "terrain alpha maps are unavailable after package release");
+        return nullptr;
+    }
     auto& decoded = CollisionAssetCache::prepare(package).terrain[index];
     if (!decode_terrain_alpha_maps(terrain, &decoded)) {
         decoded = {};

@@ -247,6 +247,7 @@ TEST(package_release_drops_streamed_bodies) {
 }
 
 TEST(package_retained_native_export_survives_release_and_is_consumed) {
+    (void)take_native_export_errors();
     TempPackage file("amr_retained_native", build_instance_package(4096));
     std::string error;
     auto package = Package::load_file(file.path(), Package::Mode::kStream, &error);
@@ -269,7 +270,13 @@ TEST(package_retained_native_export_survives_release_and_is_consumed) {
     CHECK(package->read_native_export(instance, actual, &error));
     CHECK(actual == expected);
     CHECK_EQ(package->retained_native_export_bytes(instance), size_t(0));
+    CHECK(!package->read_native_export(instance, actual, &error));
+    CHECK(!package->read_native_export(instance, actual, &error));
+    CHECK(!package->read_native_export(1, actual, &error));
+    CHECK(actual.empty());
+    CHECK(error.find("unavailable after package release") != std::string::npos);
     CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
+    CHECK_EQ(take_native_export_errors().size(), size_t(2));
 }
 
 TEST(package_release_bodies_rereads_without_double_counting) {

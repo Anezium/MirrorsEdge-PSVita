@@ -109,6 +109,7 @@ extern const char* const kIoHistLabels[8];
 IoCounters io_counters();
 void package_account_read(IoCounters& io, size_t bytes, uint64_t read_us);
 IoCounters io_delta(const IoCounters& before);
+std::vector<std::string> take_native_export_errors();
 // "4K:17 64K:340" - only the non-empty buckets.
 std::string io_histogram(const IoCounters& c);
 
@@ -290,9 +291,11 @@ public:
     // A native read consumes the retained bytes.
     bool retain_native_export(size_t index, std::string* error = nullptr);
     size_t retained_native_export_bytes(size_t index) const;
-    // Reads one export into caller-owned memory and closes any temporary handle.
+    // Reads one export into caller-owned memory. Released packages only serve
+    // retained data and report misses through the scenario's script-error gate.
     bool read_native_export(size_t index, std::vector<uint8_t>& bytes,
                             std::string* error = nullptr) const;
+    void report_native_export_error(size_t index, const char* reason) const;
     bool released() const { return released_; }
 
     // Reads an on-disk FName (int32 index into this package's name map, int32 number).

@@ -375,18 +375,24 @@ bool decode_native_asset(Object& object, std::string& error, AnimAssetDecodeSamp
         if (object.export_index < 0 ||
             !object.package->retained_native_export_bytes(size_t(object.export_index))) {
             if (error.empty()) error = "native export was not retained before package release";
+            if (object.export_index >= 0)
+                object.package->report_native_export_error(size_t(object.export_index), error.c_str());
             return false;
         }
         cooked_bytes = size_t(object.package->exports()[size_t(object.export_index)].serial_size);
     }
-    if (!cache().measure_deferred_decodes || cooked_bytes < largest.cooked_bytes ||
-        cooked_bytes == 0) return decode();
-    const auto start = std::chrono::steady_clock::now();
-    if (!decode()) return false;
-    const auto duration = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - start);
-    largest = {object.path(), cooked_bytes, duration.count()};
-    return true;
+    const bool measure = cache().measure_deferred_decodes && cooked_bytes != 0 &&
+                         cooked_bytes >= largest.cooked_bytes;
+    const auto start = measure ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const bool ok = decode();
+    if (ok && measure) {
+        const auto duration = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start);
+        largest = {object.path(), cooked_bytes, duration.count()};
+    }
+    if (!ok && cooked_bytes)
+        object.package->report_native_export_error(size_t(object.export_index), error.c_str());
+    return ok;
 }
 
 bool ensure_mesh(Object* mesh_object, MeshEntry** out) {
@@ -457,7 +463,8 @@ bool ensure_sequence(Object* seq_object, Object* set_hint, MeshEntry* mesh, SeqE
     SeqEntry& e = decode_sequence(seq_object);
     *out = &e;
     if (!e.ok) {
-        if (world) world->note_once("animtree: sequence decode failed for " + seq_object->path() +
+        if (world && seq_object && (!seq_object->package || !seq_object->package->released()))
+            world->note_once("animtree: sequence decode failed for " + seq_object->path() +
                                     ": " + e.error);
         return false;
     }
@@ -852,7 +859,8 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     im->mesh_object = get_object(im->component, "SkeletalMesh");
     if (!im->mesh_object) return false;
     if (!ensure_mesh(im->mesh_object, &im->mesh_entry)) {
-        im->world->note_once("animtree: skeletal mesh decode failed for " + im->mesh_object->path() +
+        if (!im->mesh_object->package || !im->mesh_object->package->released())
+            im->world->note_once("animtree: skeletal mesh decode failed for " + im->mesh_object->path() +
                              ": " + im->mesh_entry->error);
         return false;
     }
@@ -2593,6 +2601,8 @@ void animtree_remove_level(World& world, const std::unordered_set<Object*>& remo
     }
     for (auto it = c.seq_set.begin(); it != c.seq_set.end(); )
         if (removed.count(it->second)) it = c.seq_set.erase(it); else ++it;
+    for (auto& entry : c.sequences)
+        if (removed.count(entry.second.preload_mesh)) entry.second.preload_mesh = nullptr;
 }
 
 void animtree_teardown() {
