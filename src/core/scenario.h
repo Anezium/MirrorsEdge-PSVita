@@ -159,6 +159,7 @@ struct ScenarioOptions {
     bool vm_log_distinct = false;
     size_t max_errors = 40;
     bool kismet_trace = false;
+    int kismet_trace_from = 0;  // First frame to record when tracing a late gate.
     bool live_pad = false; // enable cooked camera glue before startup; autopilot unchanged
     // Print the pawn and controller floats as raw hex bits every frame (the
     // host/Vita determinism diff). Also enabled by AMR_BITDUMP=1.

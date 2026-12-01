@@ -52,6 +52,13 @@ public:
                             SweepContact contact = SweepContact::Any,
                             const LineTraceQuery* query = nullptr) = 0;
     virtual const CollisionStats& stats() const = 0;
+    virtual bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit,
+                             bool complex) const {
+        LineTraceQuery query;
+        query.complex = complex;
+        return const_cast<CollisionWorld*>(this)->line_trace(location, location, extent, hit, nullptr,
+                                                            -2.f, false, SweepContact::Any, &query);
+    }
     // True when `p` is inside this world's geometry bounds (for probes and
     // callers that need a coarse bounds check; movement never selects by it).
     virtual bool contains(const Vec3& p, float margin) const {
@@ -76,6 +83,9 @@ public:
                     SweepContact contact = SweepContact::Any,
                     const LineTraceQuery* query = nullptr) override;
     const CollisionStats& stats() const override { return geometry.stats(); }
+    bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit, bool complex) const override {
+        return geometry.point_check(location, extent, hit, complex);
+    }
     bool contains(const Vec3& p, float margin) const override {
         return geometry.contains(p, margin);
     }

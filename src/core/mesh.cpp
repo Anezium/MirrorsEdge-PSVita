@@ -61,14 +61,12 @@ bool native_tail(const Package& pkg, size_t export_index, std::vector<uint8_t>* 
                  size_t* tail, const uint8_t** data, size_t* size) {
     const auto& ex = pkg.exports()[export_index];
     Reader r = pkg.export_reader(export_index);
-    if (!r.ok() || r.size() == 0) return false;
-    if (r.loaded() < r.size()) {
-        // Streaming keeps only the tagged prefix; read the cooked tail whole
-        // for the duration of the parse.
-        owned->resize(r.size());
-        if (!pkg.read_range(uint64_t(ex.serial_offset), owned->data(), owned->size())) return false;
+    if (pkg.released() || !r.ok() || r.loaded() < r.size()) {
+        // Native assets can be queried after package startup storage is released.
+        if (!pkg.read_native_export(export_index, *owned)) return false;
         r = Reader(owned->data(), owned->size(), true);
     }
+    if (!r.ok() || r.size() == 0) return false;
     const uint8_t* d = r.data();
     const size_t n = r.size();
     size_t base = 0;

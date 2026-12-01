@@ -539,6 +539,137 @@ void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "Base, Attached and skeletal base references are maintained; floor and skeletal offsets are not simulated");
 }
 
+bool find_destination_spot(World& world, Object* actor, Vec3& destination) {
+    auto* collision = movement_collision_for(destination);
+    if (!collision) return true;
+    const auto extent = actor_shape(world, actor).half_extent;
+    const bool complex = world.get_bool(actor, "bCollideComplex");
+    const auto blocked = [&](const Vec3& at, const Vec3& size) {
+        return collision->point_check(at, size, nullptr, complex);
+    };
+    if (!blocked(destination, extent)) return true;
+    if (extent.x == 0.f && extent.y == 0.f && extent.z == 0.f) return false;
+
+    LineTraceQuery query;
+    query.complex = complex;
+    const auto trace = [&](const Vec3& from, const Vec3& to, const Vec3& size, SweepHit& hit) {
+        return collision->line_trace(from, to, size, &hit, nullptr, -2.f, false,
+                                     SweepContact::Any, &query);
+    };
+    const Vec3 slice{extent.x, extent.y, 1.f};
+    // Fit a full-width slice before attempting nearby half-width samples.
+    const auto fit_slice = [&](Vec3& at) {
+        SweepHit floor;
+        const Vec3 below{at.x, at.y, at.z - 2.f * extent.z};
+        const bool got_floor = trace(at, below, slice, floor);
+        const bool adjust_up = got_floor && floor.time <= 0.5f;
+        const Vec3 start = at;
+        at.z += got_floor ? (1.f - 2.f * floor.time) * extent.z + 1.f : -extent.z;
+        if (!blocked(at, extent)) {
+            if (!adjust_up) {
+                SweepHit ceiling;
+                if (trace(at, {at.x, at.y, at.z + extent.z}, extent, ceiling)) at = ceiling.location;
+            }
+            return true;
+        }
+        if (got_floor) {
+            at.x += floor.normal.x * extent.x;
+            at.y += floor.normal.y * extent.x;
+            if (!blocked(at, extent)) return true;
+        }
+        at = start;
+        return false;
+    };
+    if (!blocked(destination, slice)) return fit_slice(destination);
+
+    const Vec3 origin = destination;
+    const Vec3 half_slice{0.5f * extent.x, 0.5f * extent.y, 1.f};
+    Vec3 sum{};
+    int fits = 0;
+    for (const int x : {-1, 1}) {
+        for (const int y : {-1, 1}) {
+            const Vec3 offset{0.55f * extent.x * x, 0.55f * extent.y * y, 0.f};
+            if (fits == 2 || blocked({origin.x + offset.x, origin.y + offset.y, origin.z}, half_slice))
+                continue;
+            sum.x += offset.x;
+            sum.y += offset.y;
+            ++fits;
+        }
+    }
+    if (!fits) return false;
+    const float weight = fits == 1 ? 2.2f : 1.1f;
+    Vec3 candidate{origin.x + weight * sum.x, origin.y + weight * sum.y, origin.z};
+    SweepHit hit;
+    if (trace(origin, candidate, {}, hit)) return false;
+    if (blocked(candidate, extent) && (blocked(candidate, slice) || !fit_slice(candidate))) return false;
+    const Vec3 toward_center{1.2f * origin.x - 0.2f * candidate.x,
+                             1.2f * origin.y - 0.2f * candidate.y, origin.z};
+    destination = trace(candidate, toward_center, extent, hit) ? hit.location : candidate;
+    return true;
+}
+
+bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check, bool attached_move) {
+    if (!world.is_live(actor)) return false;
+    if ((world.begun_play() || world.get_bool(world.world_info(), "bBegunPlay")) &&
+        (world.get_bool(actor, "bStatic") || !world.get_bool(actor, "bMovable")))
+        return false;
+    const Vec3 before = world.get_vec(actor, "Location");
+    bool placed = true;
+    if (!no_check) {
+        const bool fit_world = world.get_bool(actor, "bCollideWorld") ||
+            (world.get_bool(actor, "bCollideWhenPlacing") && world.get_byte(world.world_info(), "NetMode") != 3);
+        if (fit_world) placed = find_destination_spot(world, actor, destination);
+        if (placed && !world.get_bool(actor, "bNoEncroachCheck"))
+            placed = !actor_destination_encroached(world, actor, destination);
+        const auto now = world.get_vec(actor, "Location");
+        const uint8_t physics = world.get_byte(actor, "Physics");
+        const bool encroacher = world.get_bool(actor, "bCollideActors") &&
+            (physics == 7 || physics == 10 || world.get_bool(actor, "bCollideAsEncroacher"));
+        if (!encroacher && (now.x != before.x || now.y != before.y || now.z != before.z)) return placed;
+    }
+    if (placed) {
+        world.set_bool(actor, "bJustTeleported", true);
+        if (!attached_move) {
+            if (actor->is_a(world.linker().find_class("Engine.Pawn")))
+                world.set_vec(actor, "Floor", {0.f, 0.f, 1.f});
+            set_actor_base(world, actor, nullptr, nullptr, Name{}, true);
+        }
+        if (const auto* children = object_array(actor, "Attached"); children && children->num > 0) {
+            const auto* begin = static_cast<Object* const*>(children->data);
+            const std::vector<Object*> based(begin, begin + children->num);
+            for (Object* child : based) {
+                if (!child || child == actor || world.get_object(child, "Base") != actor) continue;
+                const Vec3 origin = world.get_vec(child, "Location");
+                far_move_actor(world, child, {origin.x + (destination.x - before.x),
+                                               origin.y + (destination.y - before.y),
+                                               origin.z + (destination.z - before.z)}, no_check, true);
+            }
+        }
+        world.set_vec(actor, "Location", destination);
+    }
+    actor_refresh_collision_components(actor);
+    if (attached_move && !world.get_bool(actor, "bHardAttach") &&
+        world.get_byte(actor, "Physics") != 7 && !obj_ref(world, actor, "BaseSkelComponent")) {
+        if (auto* base = world.get_object(actor, "Base")) {
+            const auto origin = world.get_vec(base, "Location");
+            const auto location = world.get_vec(actor, "Location");
+            world.set_vec(actor, "RelativeLocation",
+                          {location.x - origin.x, location.y - origin.y, location.z - origin.z});
+        }
+    }
+    if (world.get_bool(actor, "bCollideActors")) actor_refresh_destination_touches(world, actor);
+    if (placed) actor_refresh_destination_zone(world, actor);
+    return placed;
+}
+
+void n_FarMoveSetLocation(Vm& vm, Frame& frame, Object* self, uint8_t*) {
+    Vec3 destination;
+    vm.get_struct(frame, &destination, sizeof destination);
+    const bool no_check = vm.get_bool(frame);
+    vm.finish(frame);
+    far_move_actor(W(vm, frame), self, destination, no_check, false);
+}
+
 // --- queries ---------------------------------------------------------------
 // AActor::IsInPersistentLevel (SUB_8258C690): the actor's outer level is
 // compared with WorldInfo.PersistentLevel; the optional flag also accepts the
@@ -6126,6 +6257,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarStartTime", n_ScalarStartTime),
         NATIVE_CASE("AliceGame.AliceGameKynapsePawn.ChangeLockOnHighlightMaterial", n_ChangeLockOnHighlightMaterial),
         NATIVE_CASE("Engine.Actor.SetHardAttach", n_SetHardAttach),
+        NATIVE_CASE("AliceGame.AlicePawn.FarMoveSetLocation", n_FarMoveSetLocation),
     };
     for (const Entry& e : direct_calls) {
         if (vm.register_native(e.path, e.fn))

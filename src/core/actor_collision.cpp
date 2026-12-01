@@ -1628,6 +1628,175 @@ bool volume_encompasses(World& w, Object* volume, Object* actor) {
            std::fabs(vs.location.z - as.location.z) <= vs.half_extent.z + as.half_extent.z;
 }
 
+namespace {
+
+bool destination_pair(World& w, Object* actor, Object* other) {
+    return other != actor && other != w.world_info() && w.is_live(other) &&
+           bool_prop(other, CollideActors) && !is_based_on(other, actor) &&
+           !is_level_streaming_volume(other);
+}
+
+bool overlaps_destination(const ActorShape& moved, const ActorShape& other) {
+    const bool point = moved.half_extent.x == 0.f && moved.half_extent.y == 0.f &&
+                       moved.half_extent.z == 0.f;
+    return other.valid() &&
+           trace_flag(other.component, point ? BlockZeroExtent : BlockNonZeroExtent) &&
+           (moved.valid() ? shapes_overlap(moved, other)
+                          : segment_box(moved.location, moved.location, other.location, other.half_extent,
+                                        nullptr, nullptr));
+}
+
+int32_t volume_priority(World& world, Object* volume) {
+    int32_t result = 0;
+    if (const auto* p = world.prop_of(volume, "Priority"); p && p->pk == PropKind::Int)
+        std::memcpy(&result, volume->props + p->offset, sizeof result);
+    return result;
+}
+
+void volume_callback(World& world, Object* receiver, const char* event,
+                     const char* parameter, Object* value) {
+    world.event_parms(receiver, event, [&](Function* fn, uint8_t* parms) {
+        fill_object(fn, parms, parameter, value);
+    });
+}
+
+}  // namespace
+
+bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination) {
+    if (!bool_prop(actor, CollideActors)) return false;
+    const Vec3 origin = world.get_vec(actor, "Location");
+    const auto rotation = world.get_rot(actor, "Rotation");
+    auto shape = actor_shape(world, actor);
+    shape.location = shape.valid()
+        ? vadd(shape.location, vsub(destination, origin)) : destination;
+    const auto actors = world.actors();
+    std::vector<Object*> encroached;
+    for (Object* other : actors) {
+        if (!destination_pair(world, actor, other) || in_world_geometry(other)) continue;
+        const auto candidate = actor_shape(world, other);
+        if (!overlaps_destination(shape, candidate) || !blocks_source(actor, other, candidate.component)) continue;
+        bool veto = false;
+        world.event_parms(actor, "EncroachingOn", [&](Function* fn, uint8_t* parms) {
+            fill_object(fn, parms, "Other", other);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (const auto* ret = fn->return_prop) veto = bool_get(ret, parms + ret->offset);
+        });
+        if (veto) {
+            world.set_vec(actor, "Location", origin);
+            world.set_rot(actor, "Rotation", rotation);
+            return true;
+        }
+        volume_callback(world, actor, "RanInto", "Other", other);
+        encroached.push_back(other);
+    }
+    for (Object* other : encroached)
+        if (world.is_live(other))
+            volume_callback(world, other, "EncroachedBy", "Other", actor);
+    return false;
+}
+
+void actor_refresh_collision_components(Object* actor) {
+    // Collision derives component transforms from the committed actor pose.
+    // Discard any volume bounds previously cached at the old pose.
+    if (g_volume_shapes.erase(actor)) ++g_volume_shape_generation;
+}
+
+void actor_refresh_destination_touches(World& world, Object* actor) {
+    auto shape = actor_shape(world, actor);
+    if (!shape.valid()) shape.location = world.get_vec(actor, "Location");
+    const auto actors = world.actors();
+    std::set<Object*> accepted;
+    std::vector<Object*> old;
+    if (auto* property = own_prop(actor, Touching); property && actor->props) {
+        const auto& items = *reinterpret_cast<const ScriptArray*>(actor->props + property->offset);
+        const int32_t stride = prop_element_stride(prop_inner(property));
+        if (stride >= int32_t(sizeof(Object*))) {
+            for (int32_t i = 0; i < items.num; ++i) {
+                Object* other = nullptr;
+                std::memcpy(&other, static_cast<const uint8_t*>(items.data) + size_t(i) * stride,
+                            sizeof other);
+                if (other) old.push_back(other);
+            }
+        }
+    }
+    for (Object* other : actors) {
+        if (!world.is_live(actor)) return;
+        if (!destination_pair(world, actor, other)) continue;
+        const auto candidate = actor_shape(world, other);
+        if (blocks_source(actor, other, candidate.component) || !overlaps_destination(shape, candidate)) continue;
+        accepted.insert(other);
+        const bool volume = is_volume(other);
+        if (std::find(old.begin(), old.end(), other) == old.end())
+            touch_begin(world, actor, other, shape, candidate);
+        if (volume) {
+            // Walking's volume pass owns volume membership between moves.
+            g_touching[actor].erase(other);
+            g_volumes[actor].insert(other);
+        } else {
+            g_touching[actor].insert(other);
+        }
+    }
+    for (Object* other : old) {
+        if (!world.is_live(actor)) return;
+        if (accepted.count(other)) continue;
+        g_volumes[actor].erase(other);
+        touch_end(world, actor, other, shape, actor_shape(world, other));
+    }
+}
+
+void actor_refresh_destination_zone(World& world, Object* actor) {
+    if (!world.is_live(actor) || !g_physics_volume_class) return;
+    const bool pawn = class_contains(actor, Pawn);
+    const auto location = world.get_vec(actor, "Location");
+    const auto head = vadd(location, {0.f, 0.f, world.get_float(actor, "BaseEyeHeight")});
+    const auto* default_class = world.linker().find_class("Engine.DefaultPhysicsVolume");
+    Object* fallback = world.get_object(world.world_info(), "DefaultPhysicsVolume");
+    Object* body_volume = nullptr;
+    Object* head_volume = nullptr;
+    for (Object* volume : world.actors()) {
+        if (!world.is_live(volume) || !volume->is_a(g_physics_volume_class)) continue;
+        if (volume->is_a(default_class)) {
+            fallback = volume;
+            continue;
+        }
+        const auto bounds = actor_shape(world, volume);
+        if (!bounds.valid()) continue;
+        const auto inside = [&](const Vec3& point) {
+            return segment_box(point, point, bounds.location, bounds.half_extent, nullptr, nullptr);
+        };
+        if ((inside(location) || (world.get_bool(volume, "bPhysicsOnContact") &&
+                                  shapes_overlap(actor_shape(world, actor), bounds))) &&
+            (!body_volume || volume_priority(world, volume) > volume_priority(world, body_volume)))
+            body_volume = volume;
+        if (pawn && inside(head) &&
+            (!head_volume || volume_priority(world, volume) > volume_priority(world, head_volume)))
+            head_volume = volume;
+    }
+    if (!body_volume) body_volume = fallback;
+    if (!head_volume) head_volume = fallback;
+    Object* old_body = world.get_object(actor, "PhysicsVolume");
+    Object* controller = pawn ? world.get_object(actor, "Controller") : nullptr;
+    if (body_volume != old_body) {
+        if (old_body) {
+            volume_callback(world, old_body, pawn ? "PawnLeavingVolume" : "ActorLeavingVolume", "Other", actor);
+            volume_callback(world, actor, "PhysicsVolumeChange", "NewVolume", body_volume);
+        }
+        if (controller) volume_callback(world, controller, "NotifyPhysicsVolumeChange", "NewVolume", body_volume);
+        world.set_object(actor, "PhysicsVolume", body_volume);
+        volume_callback(world, body_volume, pawn ? "PawnEnteredVolume" : "ActorEnteredVolume", "Other", actor);
+    }
+    if (pawn && head_volume != world.get_object(actor, "HeadVolume")) {
+        bool handled = false;
+        world.event_parms(controller, "NotifyHeadVolumeChange", [&](Function* fn, uint8_t* parms) {
+            fill_object(fn, parms, "NewVolume", head_volume);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (const auto* ret = fn->return_prop) handled = bool_get(ret, parms + ret->offset);
+        });
+        if (!handled) volume_callback(world, actor, "HeadVolumeChange", "NewHeadVolume", head_volume);
+        world.set_object(actor, "HeadVolume", head_volume);
+    }
+}
+
 std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, float radius,
                                         const Vec3* loc, bool ignore_hidden) {
     std::vector<Object*> out;

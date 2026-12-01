@@ -6066,3 +6066,290 @@ TEST(w1_tv0038_cooked_physical_material_callers_respect_live_overrides) {
     CHECK(!get_bool(material, "ReentrantFlag"));
 }
 #endif
+
+namespace {
+
+void far_move_test(World& world, Object* pawn, const Vec3& destination, bool no_check) {
+    CHECK(world.event_parms(pawn, "FarMoveSetLocation", [&](Function* fn, uint8_t* parms) {
+        const auto* location = fn->find_prop(names().make("SetLocation"));
+        const auto* check = fn->find_prop(names().make("bNoCheck"));
+        CHECK(location && check);
+        if (location && check) {
+            std::memcpy(parms + location->offset, &destination, sizeof destination);
+            bool_set(check, parms + check->offset, no_check);
+        }
+    }));
+}
+
+void check_far_move_location(World& world, Object* actor, Vec3 expected) {
+    const auto location = world.get_vec(actor, "Location");
+    CHECK_EQ(location.x, expected.x);
+    CHECK_EQ(location.y, expected.y);
+    CHECK_EQ(location.z, expected.z);
+}
+
+class FarMoveTestCollision : public GeometryCollisionWorld {
+public:
+    mutable int fits = 0;
+    int traces = 0;
+    float blocked_at_and_above = 30000.f;
+
+    bool point_check(const Vec3& location, const Vec3& extent, SweepHit* hit,
+                     bool complex) const override {
+        ++fits;
+        return location.z >= blocked_at_and_above ||
+               GeometryCollisionWorld::point_check(location, extent, hit, complex);
+    }
+
+    bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent,
+                    SweepHit* hit, const Object* component, float normal, bool cull,
+                    SweepContact contact, const LineTraceQuery* query) override {
+        ++traces;
+        return GeometryCollisionWorld::line_trace(start, end, extent, hit, component, normal,
+                                                 cull, contact, query);
+    }
+};
+
+}  // namespace
+
+TEST(w1_tv0039_pad_location_correction_preserves_flight_and_moves_based_actors) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "PadCorrectionPawn");
+    auto* old_base = f->make("AliceGame.JumpPadGrowing", nullptr, "PadCorrectionOldBase");
+    auto* child = f->make("Engine.Trigger", nullptr, "PadCorrectionChild");
+    CHECK(pawn && old_base && child);
+    if (!pawn || !old_base || !child) return;
+    const Vec3 before{-148322.f, -92286.f, -130700.f};
+    const Vec3 after{-148329.f, before.y, before.z};
+    world.set_vec(pawn, "Location", before);
+    world.set_vec(pawn, "Velocity", {25, 30, 1650});
+    world.set_vec(pawn, "Acceleration", {10, -5, 0});
+    world.set_vec(pawn, "Floor", {1, 0, 0});
+    world.set_rot(pawn, "Rotation", {15, 20, 25});
+    world.set_byte(pawn, "Physics", 17);
+    world.set_bool(pawn, "bCollideWorld", true);
+    world.set_bool(pawn, "bCollideActors", true);
+    world.set_bool(pawn, "bMovable", true);
+    world.set_bool(child, "bMovable", true);
+    world.set_object(pawn, "Base", old_base);
+    world.set_object(child, "Base", pawn);
+#ifdef AMR_HOST_NAVIGATION
+    tv_add(old_base, "Attached", pawn);
+    tv_add(pawn, "Attached", child);
+#endif
+    world.set_vec(child, "Location", {before.x, before.y + 1, before.z + 2});
+
+    FarMoveTestCollision collision;
+    collision.geometry.add_box({after.x, after.y, after.z}, {100, 100, 100});
+    collision.geometry.finalize();
+    auto* previous = movement_collision();
+    set_collision_world(&collision);
+    far_move_test(world, pawn, after, true);
+    set_collision_world(previous);
+
+    check_far_move_location(world, pawn, after);
+#ifdef AMR_HOST_NAVIGATION
+    check_far_move_location(world, child, {after.x, after.y + 1, after.z + 2});
+    CHECK_EQ(get<ScriptArray>(old_base, "Attached").num, 0);
+#endif
+    CHECK(world.get_object(child, "Base") == pawn);
+    CHECK(world.get_object(pawn, "Base") == nullptr);
+    CHECK(world.get_bool(pawn, "bJustTeleported"));
+    CHECK_EQ(world.get_vec(pawn, "Floor").z, 1.f);
+    CHECK_EQ(world.get_vec(pawn, "Velocity").x, 25.f);
+    CHECK_EQ(world.get_vec(pawn, "Velocity").y, 30.f);
+    CHECK_EQ(world.get_vec(pawn, "Velocity").z, 1650.f);
+    CHECK_EQ(world.get_vec(pawn, "Acceleration").x, 10.f);
+    CHECK_EQ(world.get_rot(pawn, "Rotation").yaw, 20);
+    CHECK_EQ(world.get_byte(pawn, "Physics"), 17);
+    CHECK_EQ(collision.fits, 0);
+    CHECK_EQ(collision.traces, 0);
+
+    world.set_bool(pawn, "bJustTeleported", false);
+    far_move_test(world, pawn, after, true);
+    CHECK(world.get_bool(pawn, "bJustTeleported"));
+    const bool begun = world.get_bool(world.world_info(), "bBegunPlay");
+    world.set_bool(world.world_info(), "bBegunPlay", true);
+    world.set_bool(pawn, "bMovable", false);
+    world.set_bool(pawn, "bJustTeleported", false);
+    far_move_test(world, pawn, before, true);
+    world.set_bool(world.world_info(), "bBegunPlay", begun);
+    check_far_move_location(world, pawn, after);
+    CHECK(!world.get_bool(pawn, "bJustTeleported"));
+}
+
+TEST(w1_tv0039_checked_fit_and_destination_only_touch) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    const auto spawn = [&](const char* class_path, Vec3 position) {
+        return world.spawn(f->lk.find_class(class_path), nullptr, {}, position, {}, nullptr, nullptr);
+    };
+    auto* pawn = spawn("AliceGame.AlicePawn", {0, 0, 10000});
+    auto* old = spawn("Engine.Trigger", {0, 0, 10000});
+    auto* middle = spawn("Engine.Trigger", {300, 0, 10000});
+    auto* next = spawn("Engine.Trigger", {600, 0, 10000});
+    CHECK(pawn && old && middle && next);
+    if (!pawn || !old || !middle || !next) return;
+    for (auto* object : {pawn, old, middle, next}) world.set_bool(object, "bCollideActors", true);
+    world.set_bool(pawn, "bMovable", true);
+    actor_refresh_destination_touches(world, pawn);
+    const auto touching = [](Object* source, Object* other) {
+        const auto members = get<ScriptArray>(source, "Touching");
+        const auto* values = static_cast<Object* const*>(members.data);
+        for (int32_t i = 0; i < members.num; ++i)
+            if (values[i] == other) return true;
+        return false;
+    };
+    CHECK(touching(pawn, old));
+    CHECK(touching(old, pawn));
+    far_move_test(world, pawn, {600, 0, 10000}, true);
+    CHECK(!touching(pawn, old));
+    CHECK(!touching(old, pawn));
+    CHECK(!touching(middle, pawn));
+    CHECK(touching(next, pawn));
+    CHECK(touching(pawn, next));
+    world.set_bool(pawn, "bCollideActors", false);
+    far_move_test(world, pawn, {0, 0, 10000}, true);
+    CHECK(!touching(old, pawn));
+    CHECK(touching(next, pawn));
+
+    const auto extent = actor_shape(world, pawn).half_extent;
+    CHECK(extent.z > 2.f);
+    const Vec3 target{10, 0, 20000};
+    FarMoveTestCollision collision;
+    collision.geometry.add_box({10, 0, target.z - extent.z - 10.f}, {250, 250, 11.f});
+    collision.blocked_at_and_above = 25000.f;
+    collision.geometry.finalize();
+    auto* previous = movement_collision();
+    set_collision_world(&collision);
+    world.set_bool(pawn, "bCollideWorld", true);
+    world.set_bool(pawn, "bJustTeleported", false);
+    far_move_test(world, pawn, target, false);
+    CHECK(world.get_bool(pawn, "bJustTeleported"));
+    CHECK(collision.fits > 0);
+    CHECK(collision.traces > 0);
+    CHECK(world.get_vec(pawn, "Location").z > target.z);
+    const auto adjusted = world.get_vec(pawn, "Location");
+    world.set_bool(pawn, "bJustTeleported", false);
+    far_move_test(world, pawn, {10, 0, 25000}, false);
+    check_far_move_location(world, pawn, adjusted);
+    CHECK(!world.get_bool(pawn, "bJustTeleported"));
+    set_collision_world(previous);
+
+    world.destroy(next);
+    world.destroy(middle);
+    world.destroy(old);
+    world.destroy(pawn);
+}
+
+TEST(w1_tv0039_checked_encroachment_veto_keeps_current_pose) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    const Vec3 start{2, 0, 25000};
+    const Vec3 destination{600, 0, 25000};
+    auto* type = f->lk.find_class("AliceGame.AlicePawn");
+    auto* pawn = world.spawn(type, nullptr, {}, start, {}, nullptr, nullptr);
+    auto* blocker = world.spawn(type, nullptr, {}, destination, {}, nullptr, nullptr);
+    auto* veto = pawn ? f->vm->find_function(pawn, names().make("EncroachingOn")) : nullptr;
+    CHECK(pawn && blocker && veto && veto->return_prop);
+    if (!pawn || !blocker || !veto || !veto->return_prop) return;
+    for (auto* object : {pawn, blocker}) {
+        world.set_bool(object, "bCollideActors", true);
+        world.set_bool(object, "bBlockActors", true);
+        world.set_bool(object, "bMovable", true);
+        if (auto* component = get<Object*>(object, "CollisionComponent")) {
+            world.set_bool(component, "CollideActors", true);
+            world.set_bool(component, "BlockActors", true);
+            world.set_bool(component, "BlockNonZeroExtent", true);
+        }
+    }
+    world.set_bool(pawn, "bNoEncroachCheck", false);
+    world.set_bool(pawn, "bCollideWorld", false);
+    world.set_bool(pawn, "bCollideWhenPlacing", false);
+    world.set_bool(pawn, "bJustTeleported", false);
+    const auto flags = veto->func_flags;
+    CHECK(f->vm->register_native(veto->path(), [](Vm& vm, Frame& frame, Object* self, uint8_t* result) {
+        (void)vm.get_object(frame);
+        vm.finish(frame);
+        vm.world->set_vec(self, "Location", {700, 0, 25000});
+        const int32_t blocked = 1;
+        if (result) std::memcpy(result, &blocked, sizeof blocked);
+    }));
+    veto->func_flags |= FUNC_Native;
+    auto script = std::move(veto->script);
+    veto->script.clear();
+    far_move_test(world, pawn, destination, false);
+    veto->script = std::move(script);
+    veto->func_flags = flags;
+    check_far_move_location(world, pawn, start);
+    CHECK(!world.get_bool(pawn, "bJustTeleported"));
+    world.destroy(blocker);
+    world.destroy(pawn);
+}
+
+TEST(w1_tv0039_cooked_player_move_compares_x_and_runs_float_input_tail) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "PadStatePawn");
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "PadStateController");
+    auto* input = f->make("AliceGame.AlicePlayerInput", controller, "PadStateInput");
+    auto* move = static_cast<Function*>(f->lk.find("AliceGame.AlicePlayerController.PlayerJumpPad.PlayerMove"));
+    CHECK(pawn && controller && input && move);
+    if (!pawn || !controller || !input || !move) return;
+
+    world.set_object(controller, "Pawn", pawn);
+    world.set_object(controller, "MyAlicePawn", pawn);
+    world.set_object(controller, "PlayerInput", input);
+    world.set_float(controller, "AliceShadowModePos_X", 5.f);
+    world.set_float(input, "aUp", 0.75f);
+    world.set_bool(pawn, "bMovable", true);
+    world.set_bool(pawn, "bFloatDown", true);
+    world.set_byte(pawn, "Physics", 17);
+    world.set_vec(pawn, "Velocity", {0, 0, 0});
+    std::vector<uint8_t> parms(size_t(std::max(move->props_size, 1)));
+    const auto* dt = move->find_prop(names().make("DeltaTime"));
+    CHECK(dt);
+    if (!dt) return;
+    const float step = 1.f / 30.f;
+    const auto run = [&](bool entering_float = false) {
+        std::fill(parms.begin(), parms.end(), 0);
+        std::memcpy(parms.data() + dt->offset, &step, sizeof step);
+        try {
+            f->vm->call(controller, move, parms.data());
+        } catch (const VmError& error) {
+            if (entering_float && error.message.find("AlicePawn.SavePreviousAbilityCamera") != std::string::npos)
+                return;
+            std::printf("    Pad PlayerMove: %s\n", error.message.c_str());
+            CHECK(false);
+        }
+    };
+    world.set_vec(pawn, "Location", {5, -12, 42});
+    world.set_bool(pawn, "bJustTeleported", false);
+    run();
+    CHECK(!world.get_bool(pawn, "bJustTeleported"));
+    check_far_move_location(world, pawn, {5, -12, 42});
+    CHECK_EQ(world.get_float(controller, "InputaUp"), 0.75f);
+    CHECK_EQ(world.get_byte(pawn, "Physics"), 17);
+
+    world.set_vec(pawn, "Location", {5.000001f, -12, 42});
+    run();
+    CHECK(world.get_bool(pawn, "bJustTeleported"));
+    check_far_move_location(world, pawn, {5, -12, 42});
+    CHECK_EQ(world.get_float(controller, "InputaUp"), 0.75f);
+    CHECK_EQ(world.get_byte(pawn, "Physics"), 17);
+
+    world.set_bool(pawn, "bFloatDown", false);
+    world.set_vec(pawn, "Velocity", {0, 0, -1});
+    run();
+    CHECK_EQ(world.get_byte(pawn, "Physics"), 2);
+    world.set_bool(pawn, "bFloatDown", true);
+    world.set_vec(pawn, "Velocity", {0, 0, -1});
+    run(true);
+    const auto* state = f->vm->current_state_frame(controller);
+    CHECK(state && state->state && state->state->name == names().make("PlayerFloat"));
+}

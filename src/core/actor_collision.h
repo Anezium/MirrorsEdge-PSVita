@@ -75,6 +75,11 @@ void actor_collision_bind(Linker& linker);
 // sends Touch/UnTouch, ActorEnteredVolume/ActorLeavingVolume,
 // PhysicsVolumeChange and checks the actors' SeqEvent_Touch events.
 void tick_actor_collision(World& world, Object* pawn);
+// FarMoveActor uses destination queries and does not generate swept move hits.
+bool actor_destination_encroached(World& world, Object* actor, const Vec3& destination);
+void actor_refresh_collision_components(Object* actor);
+void actor_refresh_destination_touches(World& world, Object* actor);
+void actor_refresh_destination_zone(World& world, Object* actor);
 
 // The blocking-actor sweep of the pawn movement: cylinders/boxes with
 // Bump and EncroachingOn/EncroachedBy. Returns true when an actor limits the

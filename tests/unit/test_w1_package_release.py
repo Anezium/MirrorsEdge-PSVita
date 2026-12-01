@@ -17,7 +17,7 @@ def main():
         sys.argv[1], packages, "--coalesced", coalesced, "--level", "Chapter1_W1_P",
         "--start", "w1_blade_approach", "--level-collision-cache", collision,
         "--level-collision", "2", "--collision-source", "cooked_flags", "--ticks",
-        "3950", "--every", "1", "--kismet-trace", "--input", tape.read_text(encoding="utf-8").strip(),
+        "3950", "--every", "1", "--kismet-trace-from", "3775", "--input", tape.read_text(encoding="utf-8").strip(),
     ]
     env = dict(os.environ, AMR_BITDUMP="1")
     tapes = []

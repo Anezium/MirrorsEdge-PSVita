@@ -697,7 +697,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     world.register_natives();
     register_engine_actor_natives(vm, world);
     register_kynapse_natives(vm, world);
-    register_kismet_natives(vm, world, opt.kismet_trace);
+    register_kismet_natives(vm, world, opt.kismet_trace && opt.kismet_trace_from == 0);
     if (!opt.route.empty()) {
         if (Kismet* k = world.kismet()) k->set_trace(true);
     }
@@ -1190,6 +1190,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     bool jump_down = false;
 #endif
     for (int i = 0; i < opt.ticks; ++i) {
+        if (opt.kismet_trace && opt.kismet_trace_from > 0 && i + 1 == opt.kismet_trace_from)
+            world.kismet()->set_trace(true);
         // The input device state at the start of the frame: every axis zeroed,
         // then the schedule's current values written on PlayerInput.
         local_player.begin_frame();

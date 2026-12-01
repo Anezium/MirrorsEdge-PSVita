@@ -13,7 +13,7 @@
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
 //             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
-//             [--vm-log-lines N] [--natives-csv FILE]
+//             [--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -206,7 +206,7 @@ int main(int argc, char** argv) {
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
                      "[--vm-fastpath 0|1|check] [--touch-broadphase 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy] "
-                     "[--vm-log-lines N] [--natives-csv FILE]\n",
+                     "[--vm-log-lines N] [--kismet-trace-from N] [--natives-csv FILE]\n",
                      argv[0]);
         return 2;
     }
@@ -286,6 +286,10 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--start") && i + 1 < argc) opt.start = argv[++i];
         else if (!std::strcmp(argv[i], "--coalesced") && i + 1 < argc) opt.coalesced = argv[++i];
         else if (!std::strcmp(argv[i], "--kismet-trace")) kismet_trace = true;
+        else if (!std::strcmp(argv[i], "--kismet-trace-from") && i + 1 < argc) {
+            kismet_trace = true;
+            opt.kismet_trace_from = std::max(0, std::atoi(argv[++i]));
+        }
         else if (!std::strcmp(argv[i], "--release-packages")) opt.release_packages = true;
         else if (!std::strcmp(argv[i], "--particle-cook") && i + 1 < argc) {
             opt.particle_cook = true;
