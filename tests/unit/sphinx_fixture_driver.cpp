@@ -497,6 +497,30 @@ bool strikeback(const std::shared_ptr<const Image>& image) {
     return true;
 }
 
+// TV-0027 cooked checks. "node-word EXPORT" prints the SetNoDamageEffect
+// node's six bools packed MSB-first in declared order (retail +0x40);
+// "health-table" prints the VoT_05 grunt's HealthEventPackages count.
+bool tv0027(const std::shared_ptr<const Image>& image, const std::string& command) {
+    if (command == "health-table") {
+        const Id pawn = image->find_pawn(host::first_fight, 80);
+        if (pawn == invalid_id) return false;
+        std::cout << "\thealth_event_package_count=" << image->data().pawns[pawn].health_packages.count;
+        return true;
+    }
+    uint32_t export_no = 0;
+    if (!(std::cin >> export_no)) return false;
+    const Config node = exported_config(*image, host::first_fight, export_no);
+    if (!node.fields.count) return false;
+    static const char* const bools[] = {"NoDamageEffect", "BlockVorpalBlade", "BlockHobbyHorse",
+                                        "BlockEyeStaff", "BlockTeapotCannon", "BlockNPCProject"};
+    uint32_t word = 0;
+    for (int i = 0; i < 6; ++i) word |= uint32_t(node.integer(bools[i]) != 0) << (31 - i);
+    char text[16];
+    std::snprintf(text, sizeof text, "0x%08X", word);
+    std::cout << "\tnode_word=" << text;
+    return true;
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     amr::detmath::configure_fp();
@@ -533,7 +557,9 @@ int main(int argc, char** argv) {
                 runtime_fixture(images, argv[1], command) :
             command == "scale" ? distance_scale() :
             command == "flow" ? flow(image) :
-            command == "strikeback" ? strikeback(image) : sphinx_boundary_fixture(command, *image);
+            command == "strikeback" ? strikeback(image) :
+            command == "node-word" || command == "health-table" ? tv0027(image, command) :
+            sphinx_boundary_fixture(command, *image);
         std::cout << '\n';
         if (!ok || !std::cin) {
             std::fprintf(stderr, "fixture failed to reach its expected boundary: %s\n", id.c_str());

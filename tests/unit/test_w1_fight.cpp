@@ -2315,6 +2315,22 @@ TEST(w1_tv0025_strikeback_effect_flags_pack_and_clear) {
     CHECK_EQ(no_damage_effect_word(0xDC000005u, 0u), 0x80000005u);
 }
 
+// TV-0027 opcode-19-single-source-bits and the pawn side of
+// authored-opcode-19-instances: the repack reads node bits 29, 28, 27, 27, 25
+// (never 30 or 26) into pawn bits 30..26 and keeps the unrelated pawn bits.
+TEST(w1_tv0027_opcode_19_reads_the_retail_source_bits) {
+    const uint32_t prior = 0x7C000402u;
+    const uint32_t nodes[] = {0xC0000000u, 0xA0000000u, 0x90000000u, 0x88000000u, 0x84000000u, 0x82000000u};
+    const uint32_t policy[] = {0x00000000u, 0x40000000u, 0x20000000u, 0x18000000u, 0x00000000u, 0x04000000u};
+    for (int i = 0; i < 6; ++i) {
+        const uint32_t word = no_damage_effect_word(prior, nodes[i]);
+        CHECK_EQ(word & 0x7C000000u, policy[i]);
+        CHECK_EQ(word & ~0x7C000000u, 0x00000402u);
+    }
+    CHECK_EQ(no_damage_effect_word(prior, 0xFC000000u), 0x78000402u);  // node 2261
+    CHECK_EQ(no_damage_effect_word(prior, 0x7C000000u), 0x00000402u);  // node 2262
+}
+
 // Action 19 through the pawn adapter on the retail word layouts: the node's
 // Block flags sit at bits 30..26 (MSB-first, after the master at 31), so the
 // repack's reads of 29, 28, 27, 27 and 25 route HobbyHorse to the VorpalBlade

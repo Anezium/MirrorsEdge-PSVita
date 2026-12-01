@@ -309,8 +309,10 @@ else()
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0025_wave2.py" $<TARGET_FILE:amr_sphinx_fixture>)
     add_test(NAME sphinx_tv0026_strikeback COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0026_sphinx.py" $<TARGET_FILE:amr_sphinx_fixture>)
+    add_test(NAME sphinx_tv0027 COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0027.py" $<TARGET_FILE:amr_sphinx_fixture>)
     set_tests_properties(sphinx_tv0009 sphinx_tv0009_fight_runtime sphinx_tv0013 sphinx_tv0014 sphinx_tv0025_wave2
-      sphinx_tv0026_strikeback PROPERTIES LABELS "private-data")
+      sphinx_tv0026_strikeback sphinx_tv0027 PROPERTIES LABELS "private-data")
   endif()
   add_test(NAME unit COMMAND amr_unit_tests)
   # Keep full-world fixtures in separate processes: subsystem native owners
