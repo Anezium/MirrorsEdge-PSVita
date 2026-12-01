@@ -744,10 +744,10 @@ bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, 
 bool GeometryCollisionWorld::line_trace(const Vec3& start, const Vec3& end, const Vec3& extent,
                                         SweepHit* hit, const Object* only_component,
                                         float min_normal_z, bool cull_backfaces,
-                                        SweepContact contact) {
+                                        SweepContact contact, const LineTraceQuery* query) {
     CollisionHit h =
         geometry.line_trace(start, end, extent, only_component, min_normal_z, cull_backfaces,
-                            contact);
+                            contact, nullptr, query);
     if (!h.hit) return false;
     if (hit) *hit = h;
     return true;

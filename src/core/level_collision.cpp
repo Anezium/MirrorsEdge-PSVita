@@ -534,10 +534,11 @@ void LevelCollisionWorld::update_stats() {
 }
 CollisionHit LevelCollisionWorld::trace(const Vec3& a,const Vec3& b,const Vec3& extent,
                                         const Object* only,float min_z,bool cull,
-                                        SweepContact contact, const Vec3* requested_delta) const {
+                                        SweepContact contact, const Vec3* requested_delta,
+                                        const LineTraceQuery* query) const {
     CollisionHit best;size_t base=0;
     for(const auto& e:levels_) {
-        CollisionHit hit=e.geometry->line_trace(a,b,extent,only,min_z,cull,contact,requested_delta);
+        CollisionHit hit=e.geometry->line_trace(a,b,extent,only,min_z,cull,contact,requested_delta,query);
         if(hit.hit && (!best.hit || hit.time<best.time)){best=hit;best.triangle+=int32_t(base);}
         base+=e.geometry->triangle_count();
     }return best;
@@ -559,8 +560,9 @@ bool LevelCollisionWorld::sweep_cylinder(const Vec3& a,const Vec3& b,float r,flo
     return hit.hit;
 }
 bool LevelCollisionWorld::line_trace(const Vec3& a,const Vec3& b,const Vec3& ext,SweepHit* out,
-                                     const Object* only,float z,bool cull,SweepContact contact) {
-    auto hit=trace(a,b,ext,only,z,cull,contact);sweep_hit(hit,out);return hit.hit;
+                                     const Object* only,float z,bool cull,SweepContact contact,
+                                     const LineTraceQuery* query) {
+    auto hit=trace(a,b,ext,only,z,cull,contact,nullptr,query);sweep_hit(hit,out);return hit.hit;
 }
 bool LevelCollisionWorld::contains(const Vec3& p,float margin) const {
     for(const auto& e:levels_)if(e.geometry->contains(p,margin))return true;return false;

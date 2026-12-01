@@ -1034,3 +1034,171 @@ TEST(begin_route_retains_cooked_ordinals_after_release_and_recaptures_reload) {
         patch_i32(tail, 20, first); patch_i32(tail, 28, second);
     }
 }
+
+namespace {
+
+struct TraceFixture : Fixture {
+    GeometryCollisionWorld collision;
+    Object* caller = nullptr;
+
+    TraceFixture() : caller(level_pawn_obj()) {
+        CHECK(ok && caller);
+        set_collision_world(&collision);
+    }
+    ~TraceFixture() { set_collision_world(nullptr); }
+
+    Object* target(float x, bool blocking) {
+        Class* cls = lk.find_class("Engine.Actor");
+        Object* actor = world->spawn(cls, nullptr, {}, {x, 0.f, 0.f}, {}, nullptr, nullptr);
+        CHECK(actor);
+        world->set_bool(actor, "bCollideActors", true);
+        world->set_bool(actor, "bBlockActors", blocking);
+        world->set_bool(actor, "bProjTarget", true);
+        world->set_float(actor, "CollisionRadius", 5.f);
+        world->set_float(actor, "CollisionHeight", 5.f);
+        return actor;
+    }
+
+    Object* trace(Object* source, uint8_t actor_arg, int32_t flags = 0, Vec3 extent = {}) {
+        // Use script tokens so the native sees omitted arguments as well as
+        // explicit false. World::event_parms always supplies its buffer fields.
+        auto* fn = vm.find_function(source, names().make("Trace"));
+        auto native = vm.native_of(fn);
+        CHECK(native);
+        if (!native) return nullptr;
+        std::vector<uint8_t> code{EX_EmptyParmValue, EX_EmptyParmValue};
+        auto append = [&](const auto& value) {
+            const auto* first = reinterpret_cast<const uint8_t*>(&value);
+            code.insert(code.end(), first, first + sizeof(value));
+        };
+        code.push_back(EX_VectorConst);
+        append(Vec3{100.f, 0.f, 0.f});
+        code.push_back(EX_VectorConst);
+        append(Vec3{});
+        code.push_back(actor_arg);
+        code.push_back(EX_VectorConst);
+        append(extent);
+        code.push_back(EX_EmptyParmValue);
+        code.push_back(EX_IntConst);
+        append(flags);
+        code.push_back(EX_EndFunctionParms);
+        Frame frame{fn, source, code.data(), 0, int32_t(code.size())};
+        Object* result = nullptr;
+        native(vm, frame, source, reinterpret_cast<uint8_t*>(&result));
+        CHECK_EQ(frame.ip, frame.code_size);
+        return result;
+    }
+};
+
+}  // namespace
+
+TEST(script_trace_default_uses_callers_collide_actors) {
+    TraceFixture f;
+    Object* target = f.target(20.f, true);
+    CHECK(f.trace(f.caller, EX_EmptyParmValue) == nullptr);
+    f.world->set_bool(f.caller, "bCollideActors", true);
+    CHECK(f.trace(f.caller, EX_EmptyParmValue) == target);
+    CHECK(f.trace(f.caller, EX_False) == nullptr);
+}
+
+TEST(script_trace_blocking_flag_requires_a_block_for_the_source) {
+    TraceFixture f;
+    Object* projectile_target = f.target(20.f, false);
+    Object* blocker = f.target(50.f, true);
+    f.world->set_bool(f.caller, "bBlockActors", true);
+    CHECK(f.trace(f.caller, EX_True) == projectile_target);
+    CHECK(f.trace(f.caller, EX_True, 8) == blocker);
+    f.world->set_bool(f.caller, "bBlockActors", false);
+    CHECK(f.trace(f.caller, EX_True, 8) == nullptr);
+}
+
+TEST(script_trace_excludes_source_and_ownership_from_both_paths) {
+    TraceFixture f;
+    f.world->set_bool(f.caller, "bCollideActors", true);
+    Object* parent = f.target(45.f, true);
+    Object* child = f.target(15.f, true);
+    Object* other = f.target(85.f, true);
+    f.world->set_object(f.caller, "Owner", parent);
+    f.world->set_object(child, "Owner", f.caller);
+    f.collision.geometry.add_box({0, 0, 0}, {2, 2, 2}, f.caller);
+    f.collision.geometry.add_box({30, 0, 0}, {2, 2, 2}, child);
+    f.collision.geometry.add_box({60, 0, 0}, {2, 2, 2}, parent);
+    f.collision.geometry.add_box({90, 0, 0}, {2, 2, 2}, other);
+    f.collision.geometry.finalize();
+    CHECK(f.trace(f.caller, EX_False) == other);
+    CHECK(f.trace(f.caller, EX_True, 0, {1, 1, 1}) == other);
+}
+
+TEST(script_trace_controller_uses_pawn_unless_force_controller_is_set) {
+    TraceFixture f;
+    Object* controller = f.make("Engine.PlayerController");
+    Object* pawn = f.caller;
+    Object* other = f.target(60.f, true);
+    f.world->set_object(controller, "Pawn", pawn);
+    f.world->set_vec(pawn, "Location", {20, 0, 0});
+    f.world->set_bool(pawn, "bCollideActors", true);
+    f.world->set_float(pawn, "CollisionRadius", 5.f);
+    f.world->set_float(pawn, "CollisionHeight", 5.f);
+    CHECK(f.trace(controller, EX_True) == other);
+    CHECK(f.trace(controller, EX_True, 16) == pawn);
+    CHECK(f.trace(controller, EX_EmptyParmValue) == nullptr);
+    f.world->set_object(controller, "Pawn", nullptr);
+    CHECK(f.trace(controller, EX_True) == pawn);
+}
+
+// An event call supplies every declared parameter through the buffer, so
+// TraceComponent takes its start from the buffer and never falls back to the
+// caller's Location. The "optional parameter skipped" flag of an earlier
+// script call must not decide that.
+TEST(script_trace_component_reads_a_parameter_buffer_start) {
+    TraceFixture f;
+    Object* caller = f.caller;
+    f.world->set_vec(caller, "Location", {100.f, 0.f, 0.f});
+    Object* component = f.make("Engine.TestObject");
+    CHECK(component != nullptr);
+    if (!component) return;
+    f.collision.geometry.add_box({50.f, 0.f, 0.f}, {2.f, 2.f, 2.f}, nullptr, component);
+    f.collision.geometry.finalize();
+    // A script call that omits its trailing optional parameters leaves the
+    // shared flag set for the frame that follows.
+    {
+        auto* fn = f.vm.find_function(caller, names().make("FastTrace"));
+        auto native = f.vm.native_of(fn);
+        CHECK(native);
+        if (!native) return;
+        const Vec3 end{100.f, 0.f, 0.f};
+        std::vector<uint8_t> code{EX_VectorConst};
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&end);
+        code.insert(code.end(), bytes, bytes + sizeof end);
+        code.push_back(EX_EndFunctionParms);
+        Frame frame{fn, caller, code.data(), 0, int32_t(code.size())};
+        uint32_t clear = 0;
+        native(f.vm, frame, caller, reinterpret_cast<uint8_t*>(&clear));
+        CHECK_EQ(frame.ip, frame.code_size);
+    }
+    auto* fn = f.vm.find_function(caller, names().make("TraceComponent"));
+    auto native = fn ? f.vm.native_of(fn) : nullptr;
+    CHECK(native);
+    if (!native) return;
+    std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+    auto put = [&](const char* name, const void* value, size_t size) {
+        Property* p = fn->find_prop(names().make(name));
+        CHECK(p != nullptr);
+        if (p) std::memcpy(parms.data() + p->offset, value, size);
+    };
+    const Vec3 start{0.f, 0.f, 0.f};
+    const Vec3 end{100.f, 0.f, 0.f};
+    const Vec3 extent{0.f, 0.f, 0.f};
+    put("InComponent", &component, sizeof component);
+    put("TraceEnd", &end, sizeof end);
+    put("TraceStart", &start, sizeof start);
+    put("Extent", &extent, sizeof extent);
+    Frame frame;
+    frame.node = fn;
+    frame.object = caller;
+    frame.locals = parms.data();
+    frame.parm_buffer = true;
+    uint32_t hit = 0;
+    native(f.vm, frame, caller, reinterpret_cast<uint8_t*>(&hit));
+    CHECK(hit != 0);  // the 0 -> 100 segment crosses the component's box
+}

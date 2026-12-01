@@ -955,6 +955,35 @@ bool CollisionGeometry::group_enabled(const Group& g) const {
     return enabled(g.actor, g.actor_collision) && enabled(g.component, g.component_collision);
 }
 
+bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
+                                            const Object* only, const LineTraceQuery* query) const {
+    const auto source = CollisionSource(g.source);
+    if (query && query->complex && source == CollisionSource::StaticMesh) {
+        Property* block = find_prop(g.component, extent_mask == 1 ? "BlockZeroExtent" : "BlockNonZeroExtent");
+        if (block && g.component->props && block->pk == PropKind::Bool &&
+            !bool_get(block, g.component->props + block->offset)) return false;
+    } else {
+        if (query && query->complex &&
+            (source == CollisionSource::Convex || source == CollisionSource::Box ||
+             source == CollisionSource::Sphere)) return false;
+        if (!(g.blocks & extent_mask)) return false;
+    }
+    if (only) return g.component == only;
+    return group_enabled(g) &&
+           (!query || !query->accept || query->accept(query->context, g.actor, g.component, source));
+}
+
+void LineTraceQuery::collect(const CollisionHit& hit) const {
+    for (CollisionHit& entry : *hits) {
+        if ((entry.source == CollisionSource::Bsp && hit.source == CollisionSource::Bsp) ||
+            (entry.actor == hit.actor && entry.component == hit.component)) {
+            if (hit.time < entry.time) entry = hit;
+            return;
+        }
+    }
+    hits->push_back(hit);
+}
+
 Vec3 CollisionGeometry::triangle_normal(const Triangle& t) const {
     const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
     return normalize(cross(sub(b, a), sub(c, a)));
@@ -1482,7 +1511,7 @@ bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf le
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
                                                 bool any, SweepContact contact,
-                                                const Vec3* requested_delta) const {
+                                                const Vec3* requested_delta, const LineTraceQuery* query) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const auto& view = *instanced_;
     CollisionHit hit;
@@ -1490,6 +1519,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     uint32_t best_rank = UINT32_MAX;
     const bool ray = std::fabs(extent.x) + std::fabs(extent.y) + std::fabs(extent.z) < kEpsilon;
     const uint8_t block = ray ? 1 : 2;
+    const bool collect = query && query->hits;
     const bool filter_normal = cull || min_z > -2.0f;
     auto intersects = [&](const alc3::Box& box) {
         if (contact != SweepContact::Any)
@@ -1500,7 +1530,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         // ALC1's strict rounded slab/best comparison can prune coincident
         // candidates. Keep boundary ties reachable, then compare kernel times
         // exactly. The guard affects traversal only.
-        return slab_test(lo, hi, start, dir, 1.0f, &near) && near <= best + 4e-6f;
+        return slab_test(lo, hi, start, dir, 1.0f, &near) && (collect || near <= best + 4e-6f);
     };
     auto triangle = [&](const Vec3& a, const Vec3& b, const Vec3& c, uint32_t rank,
                         uint32_t id, const Group& group) {
@@ -1520,26 +1550,32 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                                     &time, &normal, &depth))
                     return false;
             }
-            if (!(time >= 0.0f && time < 1.0f) || time > best) return false;
+            if (!(time >= 0.0f && time < 1.0f)) return false;
         }
-        if (time == best && rank >= best_rank) return false;
-        best = time;
-        best_rank = rank;
+        const bool closer = time < best || (time == best && rank < best_rank);
+        if (!closer && !collect) return false;
         if (point || (ray && !filter_normal)) normal = normalize(cross(sub(b, a), sub(c, a)));
-        hit = {true, time, point ? start : add(start, mul(dir, time)), normal,
-               group.actor, group.component, CollisionSource(group.source), int32_t(id)};
-        hit.depth = depth;
+        CollisionHit candidate{true, time, point ? start : add(start, mul(dir, time)), normal,
+                               group.actor, group.component, CollisionSource(group.source), int32_t(id)};
+        candidate.depth = depth;
+        if (collect) query->collect(candidate);
+        if (closer) {
+            best = time;
+            best_rank = rank;
+            hit = candidate;
+        }
         return false;
     };
     auto instance = [&](const alc3::Instance& in) {
+        if (query && !intersects(in.box)) return false;
         uint32_t eligible = 0;
         for (unsigned source = 1; source < alc3::kSources; ++source) {
             if (in.groups[source] == alc3::kNoGroup) continue;
             const Group& group = level_groups_[in.groups[source]];
-            if ((group.blocks & block) && (only ? group.component == only : group_enabled(group)))
+            if (trace_group_enabled(group, block, only, query))
                 eligible |= 1u << source;
         }
-        if (!eligible || !intersects(in.box)) return false;
+        if (!eligible || (!query && !intersects(in.box))) return false;
         const auto& mesh = view.meshes[in.mesh()];
         const auto* positions = view.vertices + mesh.vertex;
         auto triangles = [&](uint32_t first, uint32_t count) {
@@ -1569,7 +1605,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
         const auto& tile = view.tiles[i];
         if (!intersects(tile.box)) continue;
         const Group& group = level_groups_[tile.group];
-        if (!(group.blocks & block) || !(only ? group.component == only : group_enabled(group))) continue;
+        if (!trace_group_enabled(group, block, only, query)) continue;
         const auto* samples = view.terrain_data + tile.offset;
         uint32_t id = tile.first_id;
         for (uint32_t cell = 0; cell < tile.cells(); ++cell) {
@@ -1632,15 +1668,16 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
                                    const Vec3& extent, float max_time, float* best,
                                    CollisionHit* hit, const Object* only_component,
                                    float min_normal_z, bool cull_backfaces,
-                                   SweepContact contact, const Vec3* requested_delta) const {
+                                   SweepContact contact, const Vec3* requested_delta, const LineTraceQuery* query) const {
     const Vec3& motion = requested_delta ? *requested_delta : dir;
     const BvhNode& node = node_data()[node_index];
+    const bool collect = query && query->hits;
     if (contact != SweepContact::Any) {
         if (!blocking_node(node.bmin, node.bmax, extent, start, dir, *best)) return false;
     } else {
         float near;
         if (!slab_test(sub(node.bmin, extent), add(node.bmax, extent),
-                       start, dir, max_time, &near) || near > *best) return false;
+                       start, dir, max_time, &near) || (!collect && near > *best)) return false;
     }
     if (node.count) {
         bool found = false;
@@ -1652,13 +1689,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
         for (uint32_t i = 0; i < node.count; ++i) {
             const Triangle& t = triangle_data()[order_data()[node.start + i]];
             const Group& g = group_data()[t.group];
-            if (only_component && g.component != only_component) continue;
-            // World collision eligibility is separate from the extent flags.
-            // TraceComponent calls its supplied primitive directly (target
-            // SUB_826A7620), so it does not use this broadphase enable gate.
-            if (!only_component && !group_enabled(g)) continue;
-            if (ray && !(g.blocks & 1)) continue;
-            if (!ray && !(g.blocks & 2)) continue;
+            if (!trace_group_enabled(g, ray ? 1 : 2, only_component, query)) continue;
             Vec3 normal{0, 0, 0};
             if (filter_normal || !ray) normal = triangle_normal(t);
             if (normal.z < min_normal_z) continue;
@@ -1674,26 +1705,24 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
                                     &tt, &nrm, &depth))
                     continue;
             }
-            if (tt < 0.0f || tt > max_time || tt >= *best) continue;
-            *best = tt;
-            hit->hit = true;
-            hit->time = tt;
-            hit->location = add(start, mul(dir, tt));
-            hit->normal = nrm;
-            hit->actor = g.actor;
-            hit->component = g.component;
-            hit->source = CollisionSource(g.source);
-            hit->triangle = int32_t(order_data()[node.start + i]);
-            hit->depth = depth;
-            found = true;
+            if (tt < 0.0f || tt >= max_time || (!collect && tt >= *best)) continue;
+            CollisionHit candidate{true, tt, add(start, mul(dir, tt)), nrm, g.actor, g.component,
+                                   CollisionSource(g.source), int32_t(order_data()[node.start + i])};
+            candidate.depth = depth;
+            if (collect) query->collect(candidate);
+            if (tt < *best) {
+                *best = tt;
+                *hit = candidate;
+                found = true;
+            }
         }
         return found;
     }
     // Depth-first layout: the left child is the next node.
     const bool a = trace_node(node_index + 1, start, dir, extent, max_time, best, hit,
-                              only_component, min_normal_z, cull_backfaces, contact, requested_delta);
+                              only_component, min_normal_z, cull_backfaces, contact, requested_delta, query);
     const bool b = trace_node(node.start, start, dir, extent, max_time, best, hit, only_component,
-                              min_normal_z, cull_backfaces, contact, requested_delta);
+                              min_normal_z, cull_backfaces, contact, requested_delta, query);
     return a || b;
 }
 
@@ -1736,19 +1765,20 @@ bool CollisionGeometry::point_node(uint32_t node_index, const Vec3& center, cons
 CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
                                            const Vec3& extent, const Object* only_component,
                                            float min_normal_z, bool cull_backfaces,
-                                           SweepContact contact, const Vec3* requested_delta) const {
+                                           SweepContact contact, const Vec3* requested_delta,
+                                           const LineTraceQuery* query) const {
     perf::Zone zone(perf::kCollision);
     CollisionHit hit;
     if (triangle_count() == 0) return hit;
     const Vec3 delta = requested_delta ? *requested_delta : sub(end, start);
     if (instanced_)
         return query_instanced(start, delta, extent, only_component, min_normal_z,
-                               cull_backfaces, false, false, contact, requested_delta);
+                               cull_backfaces, false, false, contact, requested_delta, query);
     if (!stats_.bvh_nodes) return hit;
     const float max_time = 1.0f;
     float best = max_time;
     trace_node(0, start, delta, extent, max_time, &best, &hit, only_component, min_normal_z,
-               cull_backfaces, contact, requested_delta);
+               cull_backfaces, contact, requested_delta, query);
     if (!hit.hit) {
         hit = CollisionHit{};
         return hit;

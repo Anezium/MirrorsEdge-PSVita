@@ -13,6 +13,7 @@
 
 #include "perf.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -969,24 +970,23 @@ void fill_trace_hit(uint8_t* info, Property* info_prop, const CollisionHit& hit)
 }
 
 bool trace_geometry(CollisionHit* hit, const Vec3& start, const Vec3& end, const Vec3& extent,
-                    const Object* only_component = nullptr) {
+                    const Object* only_component = nullptr, const LineTraceQuery* query = nullptr) {
     CollisionWorld* cw = collision_world();
     if (!cw) return false;
-    return cw->line_trace(start, end, extent, hit, only_component);
+    return cw->line_trace(start, end, extent, hit, only_component, -2.f, false,
+                          SweepContact::Any, query);
 }
 
 void log_trace_gap(Vm& vm, const char* native) {
     if (collision_world())
         log_once(vm, native,
-                 "traces hit the level's world geometry (BSP, brushes, placed meshes); Actor.Trace "
-                 "adds the actors' cylinders/boxes only when bTraceActors is set, and decals, "
-                 "terrain and complex collision are not traced");
+                 "traces use cooked level collision and actor primitives; material and full rigid "
+                 "body results are unavailable and level caches can omit complex-only mesh data");
     else
-        log_once(vm, native, "no collision world is installed; every trace misses");
+        log_once(vm, native, "no level collision world is installed");
 }
 
-// Host-only record of Engine.Actor.Trace calls, for proving that a change to
-// the trace path keeps every input and output bit. AMR_TRACE_RECORD names the
+// Host-only record of Engine.Actor.Trace inputs and outputs. AMR_TRACE_RECORD names the
 // file; when it is unset or empty, nothing is written and nothing is built.
 // It is compiled out on the Vita: the eboot's segment layout has no room for
 // the stdio and string code, and the console cannot read a host path anyway.
@@ -1024,6 +1024,21 @@ void put_hex(FILE* out, const void* data, size_t size) {
 #endif  // !__vita__
 
 
+enum ScriptTraceFlag : int32_t {
+    TraceBullet = 1,
+    TracePhysicsVolumes = 2,
+    TraceSkipMovers = 4,
+    TraceBlocking = 8,
+    TraceForceController = 16,
+};
+
+ActorLineTrace script_line_trace(Object* source, ActorTraceTargets targets, int32_t extra) {
+    if (targets != ActorTraceTargets::World && (extra & TraceBlocking))
+        targets = ActorTraceTargets::Blocking;
+    return {source, targets, bool(extra & TracePhysicsVolumes), bool(extra & TraceSkipMovers),
+            bool(extra & TraceBullet)};
+}
+
 void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t loc_tmp[16] = {0}, norm_tmp[16] = {0};
     Property* loc_prop = nullptr;
@@ -1034,36 +1049,37 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &end, sizeof end);
     Vec3 start{};
     vm.get_struct(f, &start, sizeof start);
-    const bool start_given = vm.last_parm_given();
+    const bool start_given = f.parm_buffer || vm.last_parm_given();
     if (!start_given) start = W(vm, f).get_vec(self, "Location");
     bool trace_actors = vm.get_bool(f);
-    const bool actors_given = vm.last_parm_given();
-    if (!actors_given) trace_actors = false;
+    const bool actors_given = f.parm_buffer || vm.last_parm_given();
+    World& w = W(vm, f);
+    if (!actors_given) trace_actors = w.get_bool(self, "bCollideActors");
     Vec3 extent{};
     vm.get_struct(f, &extent, sizeof extent);
     uint8_t info_tmp[64] = {0};
     Property* info_prop = nullptr;
     uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
-    int32_t extra = vm.get_int(f);
-    if (!vm.last_parm_given()) extra = 0;
+    const int32_t extra = vm.get_int(f);
     vm.finish(f);
-    (void)extra;
+    Object* source = script_trace_source(self, (extra & TraceForceController) != 0);
+    const auto targets = trace_actors ? ActorTraceTargets::Projectile : ActorTraceTargets::World;
+    const auto script = script_line_trace(source, targets, extra);
+    auto query = script.geometry_query();
 
     CollisionHit hit;
     bool found;
     bool from_actor = false;
     {
         perf::Zone z(perf::kTraceBody);
-        found = trace_geometry(&hit, start, end, extent);
+        found = trace_geometry(&hit, start, end, extent, nullptr, &query);
     }
-    if (trace_actors) {
-        CollisionHit actor_hit;
-        if (actor_trace(W(vm, f), self, start, end, extent, false, &actor_hit) &&
-            (!found || actor_hit.time <= hit.time)) {
-            hit = actor_hit;
-            found = true;
-            from_actor = true;
-        }
+    CollisionHit actor_hit;
+    if (actor_trace(w, source, start, end, extent, false, &actor_hit, &script) &&
+        (!found || actor_hit.time <= hit.time)) {
+        hit = actor_hit;
+        found = true;
+        from_actor = true;
     }
     Object* hit_actor = nullptr;
     if (found) {
@@ -1126,14 +1142,17 @@ void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &end, sizeof end);
     Vec3 start{};
     vm.get_struct(f, &start, sizeof start);
-    if (!vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
+    if (!f.parm_buffer && !vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
     Vec3 extent{};
     vm.get_struct(f, &extent, sizeof extent);
     const bool bullet = vm.get_bool(f);
-    if (!vm.last_parm_given()) (void)bullet;
     vm.finish(f);
+    World& w = W(vm, f);
+    auto script = script_line_trace(self, ActorTraceTargets::World, bullet ? TraceBullet : 0);
+    auto query = script.geometry_query();
     CollisionHit hit;
-    const bool blocked = trace_geometry(&hit, start, end, extent);
+    const bool blocked = trace_geometry(&hit, start, end, extent, nullptr, &query) ||
+                         actor_trace(w, self, start, end, extent, false, &hit, &script);
     log_trace_gap(vm, "Engine.Actor.FastTrace");
     if (r) put_bool(r, !blocked);
 }
@@ -1151,14 +1170,14 @@ void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &end, sizeof end);
     Vec3 start{};
     vm.get_struct(f, &start, sizeof start);
-    if (!vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
+    if (!f.parm_buffer && !vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
     Vec3 extent{};
     vm.get_struct(f, &extent, sizeof extent);
     uint8_t info_tmp[64] = {0};
     Property* info_prop = nullptr;
     uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
     const bool complex_collision = vm.get_bool(f);
-    if (!vm.last_parm_given()) (void)complex_collision;
+    if (!f.parm_buffer && !vm.last_parm_given()) (void)complex_collision;
     vm.finish(f);
 
     CollisionHit hit;
@@ -1185,8 +1204,7 @@ void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // AActor::TraceActors (SUB_826A97C0, native 309): a foreach over the actors a
 // segment hits, nearest first. Each iteration writes Actor, HitLoc and HitNorm;
 // the trace runs once, before the loop. Actor primitives are the same ones the
-// touch pass uses (cylinders/boxes/bounds); placed static meshes are reported
-// by the world trace instead.
+// touch pass uses (cylinders/boxes/bounds), together with level geometry.
 void n_TraceActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
     World& w = W(vm, f);
     Object* base_obj = vm.get_object(f);
@@ -1202,23 +1220,27 @@ void n_TraceActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.get_struct(f, &end, sizeof end);
     Vec3 start{};
     vm.get_struct(f, &start, sizeof start);
-    if (!vm.last_parm_given()) start = w.get_vec(self, "Location");
+    if (!f.parm_buffer && !vm.last_parm_given()) start = w.get_vec(self, "Location");
     Vec3 extent{};
     vm.get_struct(f, &extent, sizeof extent);
     uint8_t info_tmp[64] = {0};
     Property* info_prop = nullptr;
     uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
-    int32_t extra = vm.get_int(f);
-    if (!vm.last_parm_given()) extra = 0;
+    const int32_t extra = vm.get_int(f);
     vm.finish(f);
-    (void)extra;
     Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
-    const std::vector<CollisionHit> hits = actor_trace_hits(w, self, start, end, extent, false);
+    auto script = script_line_trace(self, ActorTraceTargets::All, extra);
+    auto hits = actor_trace_hits(w, self, start, end, extent, false, &script);
+    auto query = script.geometry_query(&hits);
+    CollisionHit nearest;
+    trace_geometry(&nearest, start, end, extent, nullptr, &query);
+    std::stable_sort(hits.begin(), hits.end(),
+                     [](const CollisionHit& a, const CollisionHit& b) { return a.time < b.time; });
     size_t next = 0;
     vm.iterate(f, [&]() -> bool {
         while (next < hits.size()) {
             const CollisionHit& h = hits[next++];
-            if (base && !(h.actor && h.actor->is_a(base))) continue;
+            if (!h.actor || w.get_bool(h.actor, "bDeleteMe") || (base && !h.actor->is_a(base))) continue;
             if (out_actor) std::memcpy(out_actor, &h.actor, sizeof h.actor);
             const Vec3 contact{h.location.x - extent.x * h.normal.x,
                                h.location.y - extent.y * h.normal.y,
@@ -1231,11 +1253,10 @@ void n_TraceActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
             }
             return true;
         }
+        if (out_actor) std::memset(out_actor, 0, sizeof(Object*));
         return false;
     });
-    log_once(vm, "Engine.Actor.TraceActors",
-             "actor traces use the actors' cylinders/boxes; placed static mesh geometry is reported "
-             "by the world trace");
+    log_trace_gap(vm, "Engine.Actor.TraceActors");
 }
 
 // AActor::MakeNoise (SUB_8258xxxx, native 512): tells the AI hearing system.

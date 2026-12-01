@@ -33,10 +33,12 @@ public:
     bool sweep_cylinder(const Vec3&, const Vec3&, float, float, SweepHit*,
                         const Vec3* requested_delta = nullptr) override;
     bool line_trace(const Vec3&, const Vec3&, const Vec3&, SweepHit*, const Object* = nullptr,
-                    float = -2.f, bool = false, SweepContact = SweepContact::Any) override;
+                    float = -2.f, bool = false, SweepContact = SweepContact::Any,
+                    const LineTraceQuery* = nullptr) override;
     CollisionHit trace(const Vec3&, const Vec3&, const Vec3& = {}, const Object* = nullptr,
                        float = -2.f, bool = false, SweepContact = SweepContact::Any,
-                       const Vec3* requested_delta = nullptr) const;
+                       const Vec3* requested_delta = nullptr,
+                       const LineTraceQuery* query = nullptr) const;
     bool point_check(const Vec3&, const Vec3&, CollisionHit* = nullptr) const;
     const CollisionStats& stats() const override { return stats_; }
     bool contains(const Vec3&, float) const override;

@@ -48,7 +48,8 @@ public:
                             const Object* only_component = nullptr,
                             float min_normal_z = -2.0f,
                             bool cull_backfaces = false,
-                            SweepContact contact = SweepContact::Any) = 0;
+                            SweepContact contact = SweepContact::Any,
+                            const LineTraceQuery* query = nullptr) = 0;
     virtual const CollisionStats& stats() const = 0;
     // True when `p` is inside this world's geometry bounds (for probes and
     // callers that need a coarse bounds check; movement never selects by it).
@@ -70,7 +71,8 @@ public:
     bool line_trace(const Vec3& start, const Vec3& end, const Vec3& extent, SweepHit* hit,
                     const Object* only_component = nullptr, float min_normal_z = -2.0f,
                     bool cull_backfaces = false,
-                    SweepContact contact = SweepContact::Any) override;
+                    SweepContact contact = SweepContact::Any,
+                    const LineTraceQuery* query = nullptr) override;
     const CollisionStats& stats() const override { return geometry.stats(); }
     bool contains(const Vec3& p, float margin) const override {
         return geometry.contains(p, margin);
