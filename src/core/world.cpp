@@ -5,6 +5,9 @@
 #endif
 #include "animtree.h"
 #include "kismet.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "weapon_contact.h"
+#endif
 #include "perf.h"
 #include "streaming.h"
 
@@ -804,11 +807,17 @@ void World::tick(float dt) {
     {
     perf::ExclusiveZone iteration(perf::kActorIteration);
     tick_list_ = actors_;
+#ifdef AMR_HOST_NAVIGATION
+    Class* melee_weapon = lk_.find_class("AliceGame.AliceGameWeaponBase");
+#endif
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
         const bool ticking = !(tick_disabled_ && a->props &&
                                bool_get(tick_disabled_, a->props + tick_disabled_->offset));
         if (ticking) {
+#ifdef AMR_HOST_NAVIGATION
+            if (melee_weapon && a->is_a(melee_weapon)) weapon_melee_tick(*this, a);
+#endif
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
             if (target.fn && !target.empty)

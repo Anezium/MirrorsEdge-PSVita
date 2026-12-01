@@ -85,7 +85,7 @@ list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
 if(NOT AMR_VITA)
-  list(APPEND AMR_CORE_SOURCES src/core/nav/decode.cpp src/core/nav/geometry.cpp
+  list(APPEND AMR_CORE_SOURCES src/core/weapon_contact.cpp src/core/nav/decode.cpp src/core/nav/geometry.cpp
     src/core/nav/search.cpp src/core/nav/movement_port.cpp)
 endif()
 

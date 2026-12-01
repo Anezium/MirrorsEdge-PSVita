@@ -22,6 +22,10 @@
 
 #include "props.h"
 #include "actor_collision.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "animtree.h"
+#include "weapon_contact.h"
+#endif
 #include "detmath.h"
 #include "kismet.h"
 #include "movement.h"
@@ -561,6 +565,19 @@ void n_ConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                        ": console output is not implemented, returning an empty string");
     if (r) put_str(r, "");
 }
+
+#ifdef AMR_HOST_NAVIGATION
+void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    const std::string command = vm.get_str(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    if (command != "trophy unlock=13" && command != "trophy unlock=14" &&
+        command != "trophy unlock=15" && command != "trophy unlock=16")
+        vm.fail(&f, "PlayerController.ConsoleCommand: unsupported command " + command);
+    vm.log().push_back("Host trophy request: " + command);
+    if (r) put_str(r, "");
+}
+#endif
 
 // AActor::GetALocalPlayerController (SUB_8258BDB8) is implemented with the
 // local player, after the iterator section: it returns the first controller
@@ -1585,6 +1602,63 @@ void n_GetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_object(r, material);
 }
 
+#ifdef AMR_HOST_NAVIGATION
+void n_PrimitiveForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const bool enabled = vm.get_bool(f);
+    const float alpha = vm.get_float(f);
+    const float blend_time = vm.get_float(f);
+    const int32_t sort_priority = vm.get_int(f);
+    const bool camera = vm.get_bool(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    const bool bound = w.prop_of(self, "bForceTranslucency") != nullptr;
+    if (bound) {
+        w.set_bool(self, "bForceTranslucency", enabled);
+        w.set_bool(self, "bCameraForceTranslucency", camera && enabled);
+        w.set_float(self, "ForceTranslucencyTargetAlpha", alpha);
+        w.set_float(self, "ForceTranslucencyBlendTime", blend_time);
+        if (blend_time <= 0.f) w.set_float(self, "ForceTranslucencyAlpha", alpha);
+        set_int_on(self, "TranslucencySortPriority", sort_priority);
+        w.note_once("EnableForceTranslucency: host records component state without a translucency renderer");
+    }
+    if (r) put_bool(r, bound);
+}
+
+void n_InitRBPhys(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* owner = w.get_object(self, "Owner");
+    if (!owner || !w.get_bool(self, "bAttached")) return;
+    if (w.get_byte(owner, "Physics") == 10)
+        vm.fail(&f, "InitRBPhys: a dynamic rigid body requires a host physics scene");
+    w.note_once("InitRBPhys: host has no rigid-body scene for fixed component bodies");
+}
+
+void n_StopAllConfigAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    (void)vm.get_float(f);
+    (void)vm.get_bool(f);
+    (void)vm.get_bool(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    auto* tree = animtree_runtime_for_object(W(vm, f), self);
+    if (!tree) return;
+    for (Object* node : tree->nodes())
+        if (Object* sequence = tree->custom_sequence(node);
+            sequence && W(vm, f).get_bool(sequence, "bPlaying"))
+            vm.fail(&f, "StopAllConfigAnim: active configured animation callbacks are not implemented");
+}
+
+void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* asset = vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (w.get_object(self, "PhysicsAssetInstance"))
+        vm.fail(&f, "SetPhysicsAsset: replacing live articulated bodies is not implemented");
+    w.set_object(self, "PhysicsAsset", asset);
+}
+#endif
+
 // UStaticMeshComponent::SetStaticMesh (SUB_82742F88): refuses a no-op without
 // bForce and a static owner, otherwise stores the mesh. No mesh data is loaded.
 void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -2553,6 +2627,16 @@ void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, move != 0);
 }
 
+#ifdef AMR_HOST_NAVIGATION
+void n_IsDoingSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const uint8_t move = vm.get_byte(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (r) put_bool(r, w.get_byte(self, "SpecialMove") == move &&
+                         !w.get_bool(self, "bEndingSpecialMove"));
+}
+#endif
+
 // APawn::IsAliveAndWell (SUB_825746A8): the recompiled body reads the pawn's
 // Health float and returns whether it is above zero (the compat matrix marks it
 // a partial match; bDeleteMe is the only other test the engine interface adds,
@@ -2659,6 +2743,10 @@ void activate_particle_component(Object* component, Object* particle) {
 }
 
 void register_engine_actor_natives(Vm& vm, World& world) {
+#ifdef AMR_HOST_NAVIGATION
+    register_weapon_melee_natives(vm);
+#endif
+
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
     struct Entry {
         const char* path;
@@ -2698,6 +2786,9 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.ClearPathStep", n_ClearPathStep),
         NATIVE_CASE("Engine.Pawn.SetDesiredRotation", n_SetDesiredRotation),
         NATIVE_CASE("Engine.Pawn.SetRemoteViewPitch", n_SetRemoteViewPitch),
+#ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingSpecialMove", n_IsDoingSpecialMove),
+#endif
         NATIVE_CASE("Engine.Pawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
         NATIVE_CASE("Engine.Actor.AllOwnedComponents", n_AllOwnedComponents),
@@ -2794,6 +2885,9 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.LocalPlayerControllers", n_LocalPlayerControllers),
         NATIVE_CASE("Engine.Actor.GetALocalPlayerController", n_GetALocalPlayerController),
         NATIVE_CASE("Engine.Actor.ConsoleCommand", n_ConsoleCommand),
+#ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("Engine.PlayerController.ConsoleCommand", n_PlayerConsoleCommand),
+#endif
         NATIVE_CASE("Engine.Actor.GetLanguage", n_GetLanguage),
         NATIVE_CASE("Engine.Actor.SetForcedInitialReplicatedProperty",
                     n_SetForcedInitialReplicatedProperty),
@@ -2823,6 +2917,12 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ParticleSystemComponent.DeactivateSystem", n_ParticleDeactivateSystem),
         NATIVE_CASE("Engine.MeshComponent.GetMaterial", n_GetMaterial),
         NATIVE_CASE("Engine.StaticMeshComponent.SetStaticMesh", n_SetStaticMesh),
+#ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("Engine.SkeletalMeshComponent.SetPhysicsAsset", n_SetPhysicsAsset),
+        NATIVE_CASE("Engine.PrimitiveComponent.InitRBPhys", n_InitRBPhys),
+        NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_PrimitiveForceTranslucency),
+        NATIVE_CASE("AliceGame.AliceGamePawn.StopAllConfigAnim", n_StopAllConfigAnim),
+#endif
         NATIVE_CASE("Engine.MaterialInstanceConstant.SetScalarParameterValue",
                     n_MICSetScalarParameterValue),
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarParameterValue",

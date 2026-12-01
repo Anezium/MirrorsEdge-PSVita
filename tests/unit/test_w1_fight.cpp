@@ -19,6 +19,9 @@
 #include "core/props.h"
 #include "core/vm.h"
 #include "core/world.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "core/weapon_contact.h"
+#endif
 #include "test.h"
 
 using namespace amr;
@@ -530,6 +533,71 @@ TEST(w1_kynapse_brain_state_follows_tv0001) {
     kynapse_clear_entity(ctrl);
     CHECK_EQ(get_state(), -1);
 }
+
+#ifdef AMR_HOST_NAVIGATION
+TEST(w1_notify_kismet_control_changes_only_brain_states_two_and_three) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* ctrl = f->make("AliceGame.AliceGameKynapseAIController", nullptr, "TestKismetCtrl");
+    Object* pawn = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "TestKismetPawn");
+    CHECK(ctrl && pawn);
+    if (!ctrl || !pawn) return;
+    put(ctrl, "Pawn", pawn);
+    CHECK(call(*f->world, ctrl, "NotifyKismetControll", {{arg_bool(true)}}));
+    for (int initial : {1, 2, 3, 6}) {
+        for (bool set : {false, true}) {
+            kynapse_cache_entity(ctrl, KynapseEntity{true, KynapseBrain{true, initial, false}});
+            CHECK(call(*f->world, ctrl, "NotifyKismetControll", {{arg_bool(set)}}));
+            CHECK_EQ(kynapse_entity(ctrl)->brain.state,
+                     initial == 2 || initial == 3 ? (set ? 3 : 2) : initial);
+        }
+    }
+    kynapse_clear_entity(ctrl);
+}
+
+TEST(w1_melee_queue_preserves_one_frame_contact_after_same_tick_close) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* weapon = f->make("AliceGame.NPCWeapon_General_Melee_Blunt1", nullptr, "TestMeleeWeapon");
+    CHECK(weapon);
+    if (!weapon) return;
+    World& world = *f->world;
+    CHECK(call(world, weapon, "SendActiveMeleeAttackMessage", {{
+        [](Property* p, uint8_t* at) { std::memset(at, 0, size_t(p->elem_size)); }
+    }}));
+    CHECK(call(world, weapon, "SendDeactiveMeleeAttackMessage", {{arg_float(0.f)}}));
+    CHECK(call(world, weapon, "SendKeyPoseMeleeAttackCollisionMessage", {{arg_float(0.f)}}));
+    CHECK_EQ(get<ScriptArray>(weapon, "MeleeAttackMessageArray").num, 3);
+
+    weapon_melee_tick(world, weapon);
+    CHECK(!get_bool(weapon, "bMeleeAttackCollisionTestActive"));
+    CHECK(get_bool(weapon, "bNeedMeleeAttackCollisionCheckThisFrame"));
+    CHECK_EQ(get<ScriptArray>(weapon, "MeleeAttackMessageArray").num, 0);
+    weapon_melee_tick(world, weapon);
+    CHECK(!get_bool(weapon, "bNeedMeleeAttackCollisionCheckThisFrame"));
+}
+
+TEST(w1_doing_special_move_compares_the_byte_and_checks_ending) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "TestSpecialMove");
+    CHECK(pawn);
+    if (!pawn) return;
+    for (uint8_t current : {uint8_t(0), uint8_t(13), uint8_t(255)}) {
+        put(pawn, "SpecialMove", current);
+        for (bool ending : {false, true}) {
+            put_bool(pawn, "bEndingSpecialMove", ending);
+            for (uint8_t requested : {uint8_t(0), uint8_t(13), uint8_t(255)}) {
+                uint32_t result = 0;
+                CHECK(call(*f->world, pawn, "IsDoingSpecialMove", {{
+                    [requested](Property*, uint8_t* at) { *at = requested; }
+                }}, reinterpret_cast<uint8_t*>(&result), sizeof result));
+                CHECK_EQ(result != 0, !ending && current == requested);
+            }
+        }
+    }
+}
+#endif
 
 // The latent Kynapse commands are not implemented: they consume their
 // arguments, return false, write no latent state and log once.

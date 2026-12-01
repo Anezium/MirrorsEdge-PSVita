@@ -19,6 +19,7 @@
 
 #include "matinee.h"
 #include "perf.h"
+#include "player.h"
 #include "props.h"
 #include "streaming.h"
 #include "world.h"
@@ -1035,6 +1036,21 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // on InputLinks[i].bHasImpulse); the sequence clears the inputs after the
     // op's step.
     if (input) bool_put(n_.il_impulse, input, true);
+#ifdef AMR_HOST_NAVIGATION
+    if (op->package && op->package->name() == "Chapter1_W1_Cin_121b" &&
+        op->export_index == 389 && op->cls->path() == "Engine.SeqAct_ToggleCinematicMode") {
+        auto* player = world_.local_player();
+        Object* controller = player ? player->controller() : nullptr;
+        const bool enabled = input_index == 0;
+        const bool ok = world_.event_parms(controller, "OnToggleCinematicMode",
+            [&](Function* fn, uint8_t* parms) {
+                if (Property* action = fn->find_prop(names().make("Action")))
+                    std::memcpy(parms + action->offset, &op, sizeof op);
+            });
+        if (ok) trace("f" + std::to_string(frame_) + (enabled ? " cinematic on" : " cinematic off"));
+        else stop(op, "AlicePlayerController.SetCinematicMode failed");
+    }
+#endif
     if (script_override(op, "Activated")) call_event(op, "Activated");
     else run_native_activated(op, input_index);
     if (uint8_t* in = input_link(op, input_index)) bool_put(n_.il_impulse, in, false);
@@ -1059,6 +1075,33 @@ bool Kismet::activate_input(Object* op, int input_index) {
     }
     return true;
 }
+
+#ifdef AMR_HOST_NAVIGATION
+bool Kismet::accept_weapon_popup() {
+    if (!weapon_popup_ready_ || !weapon_popup_movie_) return false;
+    for (Object* event : events_) {
+        if (!event || !event->props || !event->cls ||
+            event->cls->path() != "GFxUI.GFxEvent_FsCommand" ||
+            event->package != weapon_popup_action_->package ||
+            world_.get_object(event, "Movie") != weapon_popup_movie_) continue;
+        Property* cmd = world_.prop_of(event, "FSCommand");
+        if (!cmd || cmd->pk != PropKind::Str ||
+            str_get(*reinterpret_cast<ScriptArray*>(event->props + cmd->offset)) != "onClose")
+            continue;
+        auto* player = world_.local_player();
+        Object* controller = player ? player->controller() : nullptr;
+        Object* pawn = world_.get_object(controller, "Pawn");
+        if (!activate_event(event, controller, pawn)) return false;
+        trace("f" + std::to_string(frame_) + " GFx onClose " + weapon_popup_movie_->path());
+        weapon_popup_ready_ = false;
+        weapon_popup_movie_ = nullptr;
+        weapon_popup_action_ = nullptr;
+        return true;
+    }
+    stop(weapon_popup_action_, "the active Vorpal movie has no matching onClose event");
+    return false;
+}
+#endif
 
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
@@ -1478,6 +1521,86 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
         if (seq) kset_bool(seq, KbActive, false);
+#ifdef AMR_HOST_NAVIGATION
+    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
+               cls == "GFxUI.GFxAction_OpenMovie" &&
+               (op->export_index == 71 || op->export_index == 72)) {
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        Object* movie = world_.get_object(op, "Movie");
+        if (!movie || weapon_popup_movie_) {
+            stop(op, "Vorpal popup could not open its cooked movie");
+            fire_output(op, 1);
+            return;
+        }
+        weapon_popup_movie_ = movie;
+        weapon_popup_action_ = op;
+        weapon_popup_ready_ = op->export_index == 71;
+        log_once("vorpal-gfx", "Vorpal GFx movies use a host stand-in with explicit accept and no rendering");
+        trace("f" + std::to_string(frame_) + " GFx open " + movie->path());
+        fire_output(op, 0);
+    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
+               cls == "GFxUI.GFxAction_Invoke" && op->export_index == 70) {
+        Property* method = world_.prop_of(op, "MethodName");
+        if (world_.get_object(op, "Movie") != weapon_popup_movie_ || !weapon_popup_movie_ ||
+            !method || method->pk != PropKind::Str ||
+            str_get(*reinterpret_cast<ScriptArray*>(op->props + method->offset)) != "found") {
+            stop(op, "Vorpal popup could not invoke found on its open movie");
+            return;
+        }
+        weapon_popup_ready_ = true;
+        trace("f" + std::to_string(frame_) + " GFx invoke found on " + weapon_popup_movie_->path());
+    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
+               cls == "AliceGame.SeqAct_AliceAbilityControl") {
+        kset_bool(op, KbAutoActivateOutputLinks, false);
+        auto* player = world_.local_player();
+        Object* controller = player ? player->controller() : nullptr;
+        Object* pawn = world_.get_object(controller, "Pawn");
+        const auto linked = target_objs();
+        if (!pawn || (std::find(linked.begin(), linked.end(), pawn) == linked.end() &&
+                      std::find(linked.begin(), linked.end(), controller) == linked.end())) {
+            stop(op, "AliceAbilityControl did not resolve the local Alice target");
+            return;
+        }
+        const bool add = input_impulse(0);
+        const uint8_t ability = world_.get_byte(op, "AbilityToControl");
+        if (!add || (ability != 0 && ability != 8 && ability != 11 && ability != 14)) {
+            stop(op, "AliceAbilityControl has an unsupported input or ability");
+            return;
+        }
+        world_.set_object(op, "APC", controller);
+        world_.set_object(op, "Alice", pawn);
+        if (!world_.event_parms(controller, "SetAbility", [&](Function* fn, uint8_t* parms) {
+                if (auto* index = fn->find_prop(names().make("Index")))
+                    parms[index->offset] = ability;
+            })) {
+            stop(op, "AlicePlayerController.SetAbility failed");
+            return;
+        }
+        switch (ability) {
+        case 0: world_.set_bool(pawn, "bCanCombat", true); break;
+        case 8: world_.set_bool(pawn, "bCanDodge", true); break;
+        case 11: world_.set_bool(pawn, "bCanLockon", true); break;
+        case 14: {
+            if (!world_.event(op, "AddVorpalBlade")) {
+                stop(op, "SeqAct_AliceAbilityControl.AddVorpalBlade failed");
+                return;
+            }
+            auto* inventory = world_.get_object(pawn, "InvManager");
+            Class* blade_class = lk_.find_class("AliceGame.VorpalBlade");
+            Object* blade = world_.get_object(inventory, "InventoryChain");
+            while (blade && !blade->is_a(blade_class))
+                blade = world_.get_object(blade, "Inventory");
+            if (!blade) {
+                stop(op, "AddVorpalBlade returned without a VorpalBlade inventory object");
+                return;
+            }
+            trace("f" + std::to_string(frame_) + " inventory added " + blade->path());
+            break;
+        }
+        }
+        trace("f" + std::to_string(frame_) + " ability Add " + std::to_string(ability));
+        fire_output(op, 0);
+#endif
     } else if (cls == "AliceGame.SeqAct_ToggleSpawnXPAndHP") {
         for (Object* target : target_objs()) {
             if (!world_.event_parms(target, "OnToggleSpawnXPAndHP", [&](Function* fn, uint8_t* parms) {
@@ -3331,6 +3454,13 @@ void Kismet::print_summary() const {
 
 
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
+#ifdef AMR_HOST_NAVIGATION
+    if (removed.count(weapon_popup_movie_) || removed.count(weapon_popup_action_)) {
+        weapon_popup_ready_ = false;
+        weapon_popup_movie_ = nullptr;
+        weapon_popup_action_ = nullptr;
+    }
+#endif
     auto prune = [&](auto& list) {
         list.erase(std::remove_if(list.begin(), list.end(),
             [&](Object* o) { return removed.count(o); }), list.end());

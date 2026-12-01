@@ -48,6 +48,9 @@ public:
     // package scan will find them.
     size_t add_level_package(const std::string& package, const std::vector<Object*>& objects);
 
+#ifdef AMR_HOST_NAVIGATION
+    bool accept_weapon_popup();
+#endif
     void set_trace(bool on) { trace_on_ = on; }
     bool trace_enabled() const { return trace_on_; }
     void print_summary() const;
@@ -272,6 +275,11 @@ private:
     std::map<std::string, std::map<std::string, int>> stops_;
 
     bool initialized_ = false;
+#ifdef AMR_HOST_NAVIGATION
+    Object* weapon_popup_movie_ = nullptr;
+    Object* weapon_popup_action_ = nullptr;
+    bool weapon_popup_ready_ = false;
+#endif
     bool trace_on_ = false;
     bool level_started_ = false;
     int frame_ = 0;

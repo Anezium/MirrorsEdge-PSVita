@@ -26,7 +26,7 @@ class Package;
 class LocalPlayer;
 struct GameStartup;
 
-enum class InputButton { None, LockOn, Vorpal };
+enum class InputButton { None, LockOn, Vorpal, Accept, Jump };
 
 // An axis deflection or button hold over an inclusive frame range.
 struct InputRange {

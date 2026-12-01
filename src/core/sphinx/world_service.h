@@ -27,6 +27,7 @@ public:
     bool queue_damage(Object* pawn, Object* instigator, int32_t amount,
                       const Vec3& hit, const Vec3& momentum, Object* damage_class);
     void set_team_shuffle(Object* team, bool enabled);
+    void release_scripted_go_to(Object* pawn);
     void animation_ended(Object* pawn, Object* node);
     bool active() const;
     void destroy_actor(Object* actor);

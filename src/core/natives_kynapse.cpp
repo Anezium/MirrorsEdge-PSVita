@@ -97,6 +97,20 @@ void n_ConfigSphinxAgent(Vm& vm, Frame& f, Object* self, uint8_t*) {
         service->configure(world.get_object(self, "Pawn"), action);
 }
 
+void n_NotifyKismetControll(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool set = vm.get_bool(f);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    KynapseBrain* brain = kynapse_controller_brain(world, self);
+    if (!brain || (brain->state != 2 && brain->state != 3)) return;
+    if (!set) {
+        if (auto* service = world.sphinx_service())
+            service->release_scripted_go_to(world.get_object(self, "Pawn"));
+        world.note_once("NotifyKismetControll(false): retail mesh animation latch is not projected");
+    }
+    brain->state = set ? 3 : 2;
+}
+
 void n_KynapseTakeDamager(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* instigator = vm.get_object(f);
     Vec3 hit{}, momentum{};
@@ -350,6 +364,7 @@ void register_kynapse_natives(Vm& vm, World& world) {
     static const Entry table[] = {
 #ifdef AMR_HOST_NAVIGATION
         {"AliceGame.AliceGameKynapseAIController.ConfigSphinxAgent", n_ConfigSphinxAgent},
+        {"AliceGame.AliceGameKynapseAIController.NotifyKismetControll", n_NotifyKismetControll},
         {"AliceGame.AliceGameKynapseAIController.KynapseTakeDamager", n_KynapseTakeDamager},
         {"AliceGame.AliceGameKynapsePawn.SphinxAnimEnd", n_SphinxAnimEnd},
         {"Kynapse.KynapseHandle.InitKynapseEntity", n_InitKynapseEntity},

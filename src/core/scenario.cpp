@@ -422,13 +422,22 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // runs; no flush-to-zero, no default-NaN mode, round to nearest.
     detmath::configure_fp();
     if (!checkpoint_start_mode(opt.start))
-        return stop(host, st, 2, "unknown start '" + opt.start + "' (checkpoint|playerstart|w1_combat_checkpoint)");
+        return stop(host, st, 2, "unknown start '" + opt.start + "' (checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach)");
     // The per-frame float bit dump: --bitdump on the host is the AMR_BITDUMP
     // environment variable, the Vita app sets it from run.cfg's bitdump key.
     const char* bit_env = std::getenv("AMR_BITDUMP");
     const bool bit_dump = opt.bit_dump || (bit_env && *bit_env && std::strcmp(bit_env, "0"));
     if (opt.levels.empty())
         opt.levels.assign(std::begin(kDefaultLevels), std::end(kDefaultLevels));
+#ifdef AMR_HOST_NAVIGATION
+    if (opt.start == "w1_blade_approach" &&
+        std::find(opt.levels.begin(), opt.levels.end(), kW1BladeStartLevel) == opt.levels.end()) {
+        opt.levels.push_back(kW1BladeStartLevel);
+        if (!opt.packages.empty() &&
+            std::find(opt.packages.begin(), opt.packages.end(), kW1BladeStartLevel) == opt.packages.end())
+            opt.packages.push_back(kW1BladeStartLevel);
+    }
+#endif
     if (opt.packages.empty()) {
         for (const char* n : kDefaultScriptPackages) opt.packages.push_back(n);
         opt.packages.insert(opt.packages.end(), opt.levels.begin(), opt.levels.end());
@@ -729,6 +738,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             } else {
                 host.log("checkpoint start unavailable (" + cp_why + "); using PlayerStart");
             }
+#ifdef AMR_HOST_NAVIGATION
+        } else if (opt.start == "w1_blade_approach") {
+            if (!w1_blade_approach_begin(world, *streaming, &checkpoint))
+                return stop(host, st, 1, "w1_blade_approach: authored Trigger_9 start is unavailable");
+            host.log("start w1_blade_approach at " + checkpoint.node->path());
+#endif
         } else if (opt.start == "w1_combat_checkpoint") {
             std::string cp_why;
             if (w1_combat_checkpoint_begin(world, *streaming, &checkpoint, &cp_why)) {
@@ -940,7 +955,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             host.log("checkpoint restore failed: " + cp_why);
         }
     }
-    if (opt.start == "w1_combat_checkpoint" && checkpoint.prepared && game.pawn) {
+    if ((opt.start == "w1_combat_checkpoint" || opt.start == "w1_blade_approach") &&
+        checkpoint.prepared && game.pawn) {
         std::string cp_why;
         if (w1_combat_checkpoint_place_pawn(world, checkpoint, game.pawn, &cp_why)) {
             const Rot3 placed = world.get_rot(game.pawn, "Rotation");
@@ -948,13 +964,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             if (game.player_controller) world.set_rot(game.player_controller, "Rotation", placed);
             const bool snapped = place_pawn_on_floor(world, game.pawn);
             const Vec3 loc = world.get_vec(game.pawn, "Location");
-            host.log(format("w1_combat_checkpoint pawn on %s (%.2f, %.2f, %.2f) yaw %d; floor "
+            host.log(format("%s pawn on %s (%.2f, %.2f, %.2f) yaw %d; floor "
                             "snap %d (%.2f, %.2f, %.2f)",
-                            checkpoint.node_name.c_str(), checkpoint.location.x,
+                            opt.start.c_str(), checkpoint.node_name.c_str(), checkpoint.location.x,
                             checkpoint.location.y, checkpoint.location.z, checkpoint.yaw,
                             snapped ? 1 : 0, loc.x, loc.y, loc.z));
         } else {
-            host.log("w1_combat_checkpoint placement failed: " + cp_why);
+            host.log(opt.start + " placement failed: " + cp_why);
         }
     }
     if (opt.route == "chapter1_first_event") {
@@ -1142,6 +1158,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 #ifdef AMR_HOST_NAVIGATION
     bool lockon_down = false;
     bool vorpal_down = false;
+    bool accept_down = false;
+    bool jump_down = false;
 #endif
     for (int i = 0; i < opt.ticks; ++i) {
         // The input device state at the start of the frame: every axis zeroed,
@@ -1150,16 +1168,26 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 #ifdef AMR_HOST_NAVIGATION
         bool lockon = false;
         bool vorpal = false;
+        bool accept = false;
+        bool jump = false;
 #endif
         for (const InputRange& r : opt.inputs) {
             if (i < r.first || i > r.last) continue;
 #ifdef AMR_HOST_NAVIGATION
             if (r.button == InputButton::LockOn) { lockon = true; continue; }
             if (r.button == InputButton::Vorpal) { vorpal = true; continue; }
+            if (r.button == InputButton::Accept) { accept = true; continue; }
+            if (r.button == InputButton::Jump) { jump = true; continue; }
 #endif
             local_player.set_axis(r.axis.c_str(), r.value);
         }
 #ifdef AMR_HOST_NAVIGATION
+        if (accept && !accept_down) {
+            Kismet* k = kismet_instance();
+            const bool closed = k && k->accept_weapon_popup();
+            host.log(format("input f%d UI Accept %s", i, closed ? "closed movie" : "no pending movie"));
+        }
+        accept_down = accept;
         // Cooked XboxTypeS_LeftTrigger and XboxTypeS_X combat binding edges.
         if (lockon != lockon_down) {
             const bool ok = world.event_parms(game.player_controller, "ChangeCameraMode",
@@ -1184,6 +1212,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                             weapon ? weapon->path().c_str() : "None",
                             item ? item->path().c_str() : "None"));
             lockon_down = lockon;
+        }
+        if (jump != jump_down) {
+            const char* exec = jump ? "Jump" : "JumpButtonReleased";
+            Object* receiver = jump ? world.get_object(game.player_controller, "PlayerInput") : game.pawn;
+            const bool ok = world.event(receiver, exec);
+            host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+            if (!ok) {
+                failed_button = exec;
+                break;
+            }
+            jump_down = jump;
         }
         if (vorpal != vorpal_down) {
             const char* exec = vorpal ? "VorpalBladeFirePress" : "VorpalBladeFireRelease";
@@ -1460,12 +1499,14 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "mousex") range.axis = "aMouseX";
         else if (name == "mousey") range.axis = "aMouseY";
 #ifdef AMR_HOST_NAVIGATION
-        else if (name == "lockon" || name == "vorpal") {
+        else if (name == "lockon" || name == "vorpal" || name == "accept" || name == "jump") {
             if (c2 != std::string::npos) {
                 *why = "input button '" + name + "' does not take an axis value";
                 return false;
             }
-            range.button = name == "lockon" ? InputButton::LockOn : InputButton::Vorpal;
+            range.button = name == "lockon" ? InputButton::LockOn :
+                           name == "vorpal" ? InputButton::Vorpal :
+                           name == "jump" ? InputButton::Jump : InputButton::Accept;
             range.axis = name;
         }
 #endif

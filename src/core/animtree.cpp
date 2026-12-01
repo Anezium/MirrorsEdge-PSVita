@@ -1,9 +1,13 @@
 // Animation tree runtime (animtree.h): component tree instances, node ticking,
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "weapon_contact.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <cstring>
 #include <cstdio>
 #include <map>
@@ -1053,100 +1057,36 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
     Property* time_prop = ev->find_prop(names().make("Time"));
     Property* notify_prop = ev->find_prop(names().make("Notify"));
     if (!time_prop || !notify_prop || stride <= 0) return;
-    auto fire = [&](float t) {
+    auto fire_range = [&](float start, float end) {
         for (int32_t i = 0; i < arr->num; ++i) {
             const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
             float et = 0.0f;
             std::memcpy(&et, e + time_prop->offset, 4);
-            if (!(et > t - 1e-6f && et <= t + 1e-6f)) continue;
+            if (!(et > start && et <= end)) continue;
             Object* notify = nullptr;
             std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
             if (!notify) continue;
             Object* owner = im->owner;
-            Object* self = node;
-            im->world->event_parms(
-                notify, "Notify",
-                [owner, self](Function* fn, uint8_t* parms) {
+#ifdef AMR_HOST_NAVIGATION
+            if (weapon_melee_notify(*im->world, owner, notify)) continue;
+#endif
+            im->world->event_parms(notify, "Notify",
+                [owner, node](Function* fn, uint8_t* parms) {
                     for (Property* q : fn->own_props) {
                         if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm)) continue;
                         if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
-                        Object* v = names().str(q->name) == "Owner" ? owner : self;
-                        std::memcpy(parms + q->offset, &v, sizeof v);
+                        Object* value = names().str(q->name) == "Owner" ? owner : node;
+                        std::memcpy(parms + q->offset, &value, sizeof value);
                     }
                 });
         }
     };
     if (looping && to < from) {
-        for (int32_t i = 0; i < arr->num; ++i) {
-            const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
-            float et = 0.0f;
-            std::memcpy(&et, e + time_prop->offset, 4);
-            if (et > from - 1e-6f && et <= length + 1e-6f) {
-                Object* notify = nullptr;
-                std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
-                if (!notify) continue;
-                Object* owner = im->owner;
-                Object* self = node;
-                im->world->event_parms(
-                    notify, "Notify",
-                    [owner, self](Function* fn, uint8_t* parms) {
-                        for (Property* q : fn->own_props) {
-                            if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm))
-                                continue;
-                            if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
-                            Object* v = names().str(q->name) == "Owner" ? owner : self;
-                            std::memcpy(parms + q->offset, &v, sizeof v);
-                        }
-                    });
-            }
-        }
-        for (int32_t i = 0; i < arr->num; ++i) {
-            const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
-            float et = 0.0f;
-            std::memcpy(&et, e + time_prop->offset, 4);
-            if (et <= to + 1e-6f) {
-                Object* notify = nullptr;
-                std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
-                if (!notify) continue;
-                Object* owner = im->owner;
-                Object* self = node;
-                im->world->event_parms(
-                    notify, "Notify",
-                    [owner, self](Function* fn, uint8_t* parms) {
-                        for (Property* q : fn->own_props) {
-                            if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm))
-                                continue;
-                            if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
-                            Object* v = names().str(q->name) == "Owner" ? owner : self;
-                            std::memcpy(parms + q->offset, &v, sizeof v);
-                        }
-                    });
-            }
-        }
-        return;
+        fire_range(from - 1e-6f, length + 1e-6f);
+        fire_range(-std::numeric_limits<float>::infinity(), to);
+    } else {
+        fire_range(from - 1e-6f, to + 1e-6f);
     }
-    for (int32_t i = 0; i < arr->num; ++i) {
-        const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
-        float et = 0.0f;
-        std::memcpy(&et, e + time_prop->offset, 4);
-        if (!(et > from - 1e-6f && et <= to + 1e-6f)) continue;
-        Object* notify = nullptr;
-        std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
-        if (!notify) continue;
-        Object* owner = im->owner;
-        Object* self = node;
-        im->world->event_parms(
-            notify, "Notify",
-            [owner, self](Function* fn, uint8_t* parms) {
-                for (Property* q : fn->own_props) {
-                    if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm)) continue;
-                    if (q->pk != PropKind::Object && q->pk != PropKind::Component) continue;
-                    Object* v = names().str(q->name) == "Owner" ? owner : self;
-                    std::memcpy(parms + q->offset, &v, sizeof v);
-                }
-            });
-    }
-    (void)fire;
 }
 
 Object* sequence_for_node(AnimTreeRuntime::Impl* im, Object* node) {

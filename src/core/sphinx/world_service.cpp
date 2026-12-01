@@ -1111,6 +1111,11 @@ void WorldService::set_team_shuffle(Object* team, bool enabled) {
         if (roster->owner == team) roster->shuffle_enabled = enabled;
 }
 
+void WorldService::release_scripted_go_to(Object* pawn) {
+    if (auto* entity = impl_->entity_for(pawn); entity && entity->moving)
+        entity->release({}, MovementStatus::Cancelled);
+}
+
 void WorldService::animation_ended(Object* pawn, Object* node) {
     auto* entity = impl_->entity_for(pawn);
     if (entity && entity->animation_token && entity->animation_node == node)
