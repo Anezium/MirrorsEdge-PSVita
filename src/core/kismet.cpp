@@ -1088,68 +1088,6 @@ bool Kismet::activate_input(Object* op, int input_index) {
     return true;
 }
 
-#ifdef AMR_HOST_NAVIGATION
-// Chapter 1 weapon announcement and chalkboard tweens (SPEC-Chapter1-GFx), in
-// movie seconds on the fixed simulation clock.
-constexpr double kGfxEntrance = 0.5;     // fade-in before the key listener
-constexpr double kGfxCloseSlide = 0.5;   // slide whose completion calls close(1)
-constexpr double kGfxPageOut = 0.5, kGfxPageInDelay = 0.2, kGfxPageIn = 0.5;
-
-bool Kismet::gfx_modal_listening() const {
-    return modal_.movie && world_.time() >= modal_.listen_at;
-}
-
-bool Kismet::gfx_key_up(int code) {
-    if (!gfx_modal_listening()) return false;
-    if (code == 13 && modal_.page < modal_.pages) {
-        ++modal_.page;
-        trace("f" + std::to_string(frame_) + " GFx page " + std::to_string(modal_.page) + " on " +
-              modal_.movie->path() + " (out " + std::to_string(kGfxPageOut) + " s, in " +
-              std::to_string(kGfxPageIn) + " s after " + std::to_string(kGfxPageInDelay) + " s)");
-        return true;
-    }
-    if (code != 13 && code != 27) return false;
-    return close_gfx_modal();
-}
-
-// The close routine removes the listener and emits onClose with an empty
-// argument in the same callback; the 1 s alpha fade and the 0.5 s slide
-// follow, and the slide's completion calls ExternalInterface close(1).
-bool Kismet::close_gfx_modal() {
-    for (Object* event : events_) {
-        if (!event || !event->props || !event->cls ||
-            event->cls->path() != "GFxUI.GFxEvent_FsCommand" ||
-            event->package != modal_.action->package ||
-            world_.get_object(event, "Movie") != modal_.movie) continue;
-        Property* cmd = world_.prop_of(event, "FSCommand");
-        if (!cmd || cmd->pk != PropKind::Str ||
-            str_get(*reinterpret_cast<ScriptArray*>(event->props + cmd->offset)) != "onClose")
-            continue;
-        Object* movie = modal_.movie;
-        modal_ = {};
-        gfx_closing_.push_back({movie, world_.time() + kGfxCloseSlide});
-        auto* player = world_.local_player();
-        Object* controller = player ? player->controller() : nullptr;
-        Object* pawn = world_.get_object(controller, "Pawn");
-        trace("f" + std::to_string(frame_) + " GFx onClose " + movie->path());
-        return activate_event(event, controller, pawn);
-    }
-    stop(modal_.action, "the active Vorpal movie has no matching onClose event");
-    return false;
-}
-
-void Kismet::tick_gfx() {
-    for (size_t i = 0; i < gfx_closing_.size();) {
-        if (world_.time() < gfx_closing_[i].second) {
-            ++i;
-            continue;
-        }
-        trace("f" + std::to_string(frame_) + " GFx close(1) " + gfx_closing_[i].first->path());
-        gfx_closing_.erase(gfx_closing_.begin() + i);
-    }
-}
-#endif
-
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
     const std::string cls = op->cls->path();
@@ -1157,17 +1095,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         activate_named_output_link(op, "False");
         return;
     }
-#ifdef AMR_HOST_NAVIGATION
-    // Host builds keep the W1 Vorpal announcement and chalkboard on the
-    // stand-in below (retail key-up rules, recorded fight tapes); the native
-    // UI runs every other movie.
-    const bool vorpal_stand_in = op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
-        ((cls == "GFxUI.GFxAction_OpenMovie" && (op->export_index == 71 || op->export_index == 72)) ||
-         (cls == "GFxUI.GFxAction_Invoke" && op->export_index == 70));
-#else
-    constexpr bool vorpal_stand_in = false;
-#endif
-    if (!vorpal_stand_in && is_a(op, gfx_open_class_)) {
+    if (is_a(op, gfx_open_class_)) {
         Object* movie = world_.get_object(op, "Movie");
         bool started = false;
         const auto asset = ui_movie_asset(world_, movie);
@@ -1179,7 +1107,11 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (!receivers.empty() && receivers.front())
                 world_.set_object(movie, "ExternalInterface", receivers.front());
             const bool paused = world_.get_bool(op, "bStartPaused");
-            world_.event_parms(movie, "Start", [&](Function* fn, uint8_t* data) {
+            if (!ui_movie_player(world_, movie)) {
+                // The op names the SwfMovie itself (GFxAction_OpenMovie.Movie);
+                // the native UI runs it without a script-side player.
+                started = world_.ui().open(movie, paused);
+            } else world_.event_parms(movie, "Start", [&](Function* fn, uint8_t* data) {
                 for (Property* p : fn->own_props)
                     if ((p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) &&
                         p->pk == PropKind::Bool) bool_set(p, data + p->offset, paused);
@@ -1201,6 +1133,10 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     if (cls == "GFxUI.GFxAction_CloseMovie") {
         Object* movie = world_.get_object(op, "Movie");
         const bool unload = world_.get_bool(op, "bUnload");
+        if (!ui_movie_player(world_, movie)) {
+            world_.ui().close(movie);
+            return;
+        }
         world_.event_parms(movie, "Close", [&](Function* fn, uint8_t* data) {
             for (Property* p : fn->own_props)
                 if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Bool)
@@ -1212,7 +1148,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         world_.ui().focus(world_.get_object(op, "Movie"), true, world_.get_bool(op, "bCaptureInput"));
         return;
     }
-    if (!vorpal_stand_in && cls == "GFxUI.GFxAction_Invoke") {
+    if (cls == "GFxUI.GFxAction_Invoke") {
         auto* method = world_.prop_of(op, "MethodName");
         auto* arguments = world_.prop_of(op, "Arguments");
         const uint8_t* data = arguments ? op->props + arguments->offset : nullptr;
@@ -1741,39 +1677,6 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
 #ifdef AMR_HOST_NAVIGATION
     } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
-               cls == "GFxUI.GFxAction_OpenMovie" &&
-               (op->export_index == 71 || op->export_index == 72)) {
-        kset_bool(op, KbAutoActivateOutputLinks, false);
-        Object* movie = world_.get_object(op, "Movie");
-        if (!movie || modal_.movie) {
-            stop(op, "Vorpal popup could not open its cooked movie");
-            fire_output(op, 1);
-            return;
-        }
-        // The chalkboard (export 72) fades in on its first frame; the
-        // announcement (73) starts its fade-in when `found` attaches it.
-        modal_.movie = movie;
-        modal_.action = op;
-        modal_.page = 1;
-        modal_.pages = 1;
-        modal_.listen_at = op->export_index == 71 ? world_.time() + kGfxEntrance
-                                                  : std::numeric_limits<double>::infinity();
-        log_once("vorpal-gfx", "Vorpal GFx movies use a host stand-in with retail key-up rules and tween "
-                               "timings and no rendering");
-        trace("f" + std::to_string(frame_) + " GFx open " + movie->path());
-        fire_output(op, 0);
-    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
-               cls == "GFxUI.GFxAction_Invoke" && op->export_index == 70) {
-        Property* method = world_.prop_of(op, "MethodName");
-        if (world_.get_object(op, "Movie") != modal_.movie || !modal_.movie ||
-            !method || method->pk != PropKind::Str ||
-            str_get(*reinterpret_cast<ScriptArray*>(op->props + method->offset)) != "found") {
-            stop(op, "Vorpal popup could not invoke found on its open movie");
-            return;
-        }
-        modal_.listen_at = world_.time() + kGfxEntrance;
-        trace("f" + std::to_string(frame_) + " GFx invoke found(\"1\") on " + modal_.movie->path());
-    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
                cls == "AliceGame.SeqAct_AliceAbilityControl") {
         kset_bool(op, KbAutoActivateOutputLinks, false);
         auto* player = world_.local_player();
@@ -2064,9 +1967,6 @@ void Kismet::tick(float dt) {
     const uint64_t find0 = perf::rows[perf::kFindProp].calls;
     const uint64_t name0 = perf::rows[perf::kNameMake].calls;
     ++frame_;
-#ifdef AMR_HOST_NAVIGATION
-    tick_gfx();
-#endif
     for (size_t i = 0; i < delayed_inputs_.size();) {
         auto& pending = delayed_inputs_[i];
         pending.remaining -= dt;
@@ -3720,11 +3620,6 @@ void Kismet::print_summary() const {
 
 
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
-#ifdef AMR_HOST_NAVIGATION
-    if (removed.count(modal_.movie) || removed.count(modal_.action)) modal_ = {};
-    gfx_closing_.erase(std::remove_if(gfx_closing_.begin(), gfx_closing_.end(),
-        [&](const auto& closing) { return removed.count(closing.first); }), gfx_closing_.end());
-#endif
     auto prune = [&](auto& list) {
         list.erase(std::remove_if(list.begin(), list.end(),
             [&](Object* o) { return removed.count(o); }), list.end());

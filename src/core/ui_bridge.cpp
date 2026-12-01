@@ -90,9 +90,17 @@ UiValue ui_argument(const Property* property, const uint8_t* data, int index) {
     return value ? read_value(value, data) : UiValue{};
 }
 
+bool ui_movie_player(World& world, Object* movie) {
+    return movie && movie->cls && world.prop_of(movie, "MovieInfo");
+}
+
 UiAsset ui_movie_asset(World& world, Object* movie) {
-    Object* info = world.get_object(movie, "MovieInfo");
-    return info ? ui_asset(names().str(info->name)) : UiAsset::Unknown;
+    if (!movie) return UiAsset::Unknown;
+    // A movie player names its SwfMovie in MovieInfo. Kismet's
+    // GFxAction_OpenMovie names the SwfMovie itself, and its cooked UI package
+    // can be an unresolved import; the base name identifies the movie.
+    Object* info = ui_movie_player(world, movie) ? world.get_object(movie, "MovieInfo") : movie;
+    return info ? ui_asset(names().str(Name{info->name.index, 0})) : UiAsset::Unknown;
 }
 
 UiBridge::UiBridge(World& world) : world_(world),

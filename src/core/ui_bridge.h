@@ -61,6 +61,8 @@ private:
     bool title_new_game_ = false;
 };
 
+// A script-side GFxMoviePlayer (with MovieInfo), as opposed to a SwfMovie.
+bool ui_movie_player(World& world, Object* movie);
 UiAsset ui_movie_asset(World& world, Object* movie);
 UiValue ui_argument(const Property* array_property, const uint8_t* array, int index = 0);
 

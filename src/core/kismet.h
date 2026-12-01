@@ -49,16 +49,6 @@ public:
     // package scan will find them.
     size_t add_level_package(const std::string& package, const std::vector<Object*>& objects);
 
-#ifdef AMR_HOST_NAVIGATION
-    // GFx key-up on the W1 weapon announcement or VorpalBlade chalkboard
-    // stand-in (SPEC-Chapter1-GFx), with GFx Key.getCode values. Returns
-    // whether the key reached a listener.
-    bool gfx_key_up(int code);
-    // The open stand-in's movie, page and whether its listener is installed.
-    Object* gfx_modal_movie() const { return modal_.movie; }
-    int gfx_modal_page() const { return modal_.page; }
-    bool gfx_modal_listening() const;
-#endif
     void set_trace(bool on) { trace_on_ = on; }
     bool trace_enabled() const { return trace_on_; }
     void print_summary() const;
@@ -288,19 +278,6 @@ private:
     std::map<std::string, std::map<std::string, int>> stops_;
 
     bool initialized_ = false;
-#ifdef AMR_HOST_NAVIGATION
-    // The host stand-in for the open modal. The listener is installed at
-    // listen_at (world seconds, infinity until the entrance tween starts).
-    struct GfxModal {
-        Object* movie = nullptr;
-        Object* action = nullptr;
-        double listen_at = 0;
-        int page = 1, pages = 1;
-    } modal_;
-    std::vector<std::pair<Object*, double>> gfx_closing_;  // movie, close(1) time
-    bool close_gfx_modal();
-    void tick_gfx();
-#endif
     bool trace_on_ = false;
     bool level_started_ = false;
     int frame_ = 0;

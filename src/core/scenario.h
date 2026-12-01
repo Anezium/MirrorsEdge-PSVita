@@ -28,7 +28,7 @@ class Package;
 class LocalPlayer;
 struct GameStartup;
 
-enum class InputButton { None, LockOn, Vorpal, Accept, Jump, GfxKey };
+enum class InputButton { None, LockOn, Vorpal, Accept, Back, Jump };
 
 // An axis deflection, UI button or host button hold over an inclusive frame range.
 struct InputRange {
@@ -44,8 +44,9 @@ struct InputRange {
 // forward/back are aBaseY (MoveForward/Backward), strafe aStrafe, turnkey
 // aBaseX (TurnLeft/Right), lookup aLookUp, up aUp, mousex/y aMouseX/Y; turn is
 // the gamepad look axis aTurn. ui_accept, ui_back and ui_start hold GFx-mapped buttons.
-// Host lockon/vorpal ranges hold their buttons and dispatch the cooked binding on each
-// edge. On failure sets *why and returns false.
+// Host lockon/vorpal/jump ranges hold their buttons and dispatch the cooked binding on
+// each edge; host accept and circle hold the UI Accept and Back buttons. On failure
+// sets *why and returns false.
 bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why);
 
 // The short run file the Vita app reads from ux0:data/amr/run.cfg:

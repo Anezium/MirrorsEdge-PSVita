@@ -1268,7 +1268,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 #ifdef AMR_HOST_NAVIGATION
     bool lockon_down = false;
     bool vorpal_down = false;
-    bool accept_down = false;
     bool jump_down = false;
 #endif
     ScenarioFrame frame{&world, &local_player, &game, 0, &lk};
@@ -1325,7 +1324,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 #ifdef AMR_HOST_NAVIGATION
         bool lockon = false;
         bool vorpal = false;
-        bool accept = false;
         bool jump = false;
 #endif
         for (const InputRange& r : opt.inputs) {
@@ -1333,10 +1331,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 #ifdef AMR_HOST_NAVIGATION
             if (r.button == InputButton::LockOn) { lockon = true; continue; }
             if (r.button == InputButton::Vorpal) { vorpal = true; continue; }
-            if (r.button == InputButton::Accept) { accept = true; continue; }
             if (r.button == InputButton::Jump) { jump = true; continue; }
-            if (r.button == InputButton::GfxKey) continue;
 #endif
+            // Host "accept" and "circle" hold the same GFx-mapped buttons as
+            // ui_accept and ui_back (Cross and Circle).
+            if (r.button == InputButton::Accept) { ui_buttons |= ui_button(UiButton::Accept); continue; }
+            if (r.button == InputButton::Back) { ui_buttons |= ui_button(UiButton::Back); continue; }
             if (r.axis == "ui_accept" || r.axis == "ui_back" || r.axis == "ui_start") {
                 const auto button = r.axis == "ui_accept" ? UiButton::Accept :
                     r.axis == "ui_back" ? UiButton::Back : UiButton::Start;
@@ -1350,20 +1350,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         // Host combat bindings act on gameplay ticks only; a menu pause holds
         // their edges until gameplay resumes.
         if (!world.ui().runtime().gameplay_paused()) {
-            // The owner's [GFxUI.KeyMap] maps Cross to GFx key 13; the movies
-            // act on key-up, the release edge.
-            if (!accept && accept_down) {
-                Kismet* k = world.kismet();
-                const bool heard = k && k->gfx_key_up(13);
-                host.log(format("input f%d UI key-up 13 %s", i, heard ? "reached the movie" : "no listener"));
-            }
-            accept_down = accept;
-            for (const InputRange& r : opt.inputs) {
-                if (r.button != InputButton::GfxKey || i != r.last + 1) continue;
-                Kismet* k = world.kismet();
-                const bool heard = k && k->gfx_key_up(int(r.value));
-                host.log(format("input f%d UI key-up %d %s", i, int(r.value), heard ? "reached the movie" : "no listener"));
-            }
             // Cooked XboxTypeS_LeftTrigger and XboxTypeS_X combat binding edges.
             if (lockon != lockon_down) {
                 const bool ok = world.event_parms(game.player_controller, "ChangeCameraMode",
@@ -1775,16 +1761,14 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
                            name == "jump" ? InputButton::Jump : InputButton::Accept;
             range.axis = name;
         }
-        else if (name == "circle" || name == "gfxkey") {
-            // A GFx key-up on release: "circle" is key 27 in the owner's
-            // [GFxUI.KeyMap]; "gfxkey:F-L:code" sends any code.
-            if ((name == "circle") == (c2 != std::string::npos)) {
-                *why = "input '" + name + "' " + (name == "circle" ? "does not take" : "needs") + " a key code";
+        else if (name == "circle") {
+            // Circle holds the Back button ([GFxUI.KeyMap] key 27).
+            if (c2 != std::string::npos) {
+                *why = "input button 'circle' does not take an axis value";
                 return false;
             }
-            range.button = InputButton::GfxKey;
+            range.button = InputButton::Back;
             range.axis = name;
-            if (name == "circle") value = 27.f;
         }
 #endif
         else {
