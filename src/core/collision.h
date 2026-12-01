@@ -343,4 +343,16 @@ bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]);
 // export has no cooked tail or no components). Level packages must be whole.
 size_t collision_collection_matrices(Object* collection_actor, std::vector<float>* matrices);
 
+// Cooked ATerrain alpha maps: the native tail ATerrain::Serialize writes after
+// Heights and InfoData — an array of byte grids, each NumVerticesX *
+// NumVerticesY bytes in row-major order (Data(Y * NumVerticesX + X)). Used by
+// Engine.Terrain.GetLayerAlpha. Returns false when the object is not a cooked
+// Terrain export with a readable tail; `out` is cleared either way.
+struct TerrainAlphaMaps {
+    int32_t num_vertices_x = 0;
+    int32_t num_vertices_y = 0;
+    std::vector<std::vector<uint8_t>> maps;
+};
+bool read_terrain_alpha_maps(const Object* terrain, TerrainAlphaMaps* out);
+
 }  // namespace amr

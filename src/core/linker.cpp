@@ -147,6 +147,12 @@ uint64_t linker_generation() { return g_linker_generation; }
 
 Linker::~Linker() { ++g_linker_generation; }
 
+Class* Linker::own_class_shim(std::unique_ptr<Class> shim) {
+    Class* cls = shim.get();
+    owned_.push_back(std::move(shim));
+    return cls;
+}
+
 // ---------------------------------------------------------------------------
 // PathIndex
 // ---------------------------------------------------------------------------

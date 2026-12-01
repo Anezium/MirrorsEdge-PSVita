@@ -438,38 +438,11 @@ void log_perf_report() {
 }
 void audio_log(const char* line) { log_line("%s", line); }
 
-void log_audio_summary() {
-    amr::AudioRuntime* audio = amr::audio_instance();
-    if (audio) {
-        for (const std::string& line : audio->trace_lines()) log_line("%s", line.c_str());
-        const amr::AudioRuntimeStats& s = audio->stats();
-        log_line("audio cues %d nodes %d assets %d; requests %d ambient %d finishes %d stops %d "
-                 "native %d errors %d",
-                 s.cues, s.cue_nodes, s.assets, s.requests, s.ambient_started, s.finishes, s.stops,
-                 s.native_calls, s.errors);
-        log_line("audio mix: %llu frames in %.2f ms (%.3f ms per tick), encoded resident %llu B, "
-                 "vorbis streams %d",
-                 static_cast<unsigned long long>(s.frames), s.mix_ms,
-                 s.frames ? s.mix_ms / (double(s.frames) / 1600.0) : 0.0,
-                 static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams);
-        log_line("audio vorbis: refills %llu source frames %llu inline %llu, decode %.2f ms "
-                 "cpu, voice render %.2f ms cpu",
-                 static_cast<unsigned long long>(s.vorbis_refills),
-                 static_cast<unsigned long long>(s.vorbis_frames),
-                 static_cast<unsigned long long>(s.vorbis_inline), s.vorbis_decode_ms,
-                 s.vorbis_render_ms);
-        // The mix is rendered inside the tick (run_scenario calls audio_tick
-        // between world.tick and the frame timer), so this split is the tick's
-        // audio share: silent voice-frames are the ones a zero-gain voice skips.
-        log_line("audio mix voices: %llu output frames, %llu of them a silent voice's "
-                 "(%llu voice-frames, %.1f%% mixed); ima blocks %llu",
-                 static_cast<unsigned long long>(s.frames),
-                 static_cast<unsigned long long>(s.silent_frames),
-                 static_cast<unsigned long long>(s.voice_frames),
-                 s.voice_frames ? 100.0 * double(s.voice_frames - s.silent_frames) /
-                                      double(s.voice_frames) : 0.0,
-                 static_cast<unsigned long long>(s.ima_blocks));
-    }
+void log_audio_summary(const amr::AudioRuntime& audio) {
+    audio.log_summary(audio_log);
+}
+
+void log_audio_out_summary() {
     const amr::vita::AudioOutStats& o = amr::vita::audio_out_stats();
     log_line("audio out: opened %d port %d grain %d, pushed %llu frames, played %llu, overruns "
              "%llu, underruns %llu, errors %d",
@@ -830,6 +803,7 @@ int main() {
         game_opt.scenario.stream_probe = run.stream_probe;
         game_opt.scenario.stream_request = run.stream_request;
         game_opt.scenario.max_errors = 40;
+        game_opt.scenario.audio_finished = log_audio_summary;
         game_opt.scenario.stream_packages = true;
         game_opt.scenario.release_packages = true;
         game_opt.scenario.continue_on_package_error = true;
@@ -863,7 +837,7 @@ int main() {
                      game_stats.pawn_rotation.yaw, game_stats.pawn_rotation.roll);
         log_perf_report();
         amr::vita::audio_out_close(nullptr);
-        log_audio_summary();
+        log_audio_out_summary();
         if (game_opt.autoexit)
             log_line("autoexit file present, exiting without START");
         std::fclose(g_log);
@@ -933,6 +907,7 @@ int main() {
     opt.stream_probe = run.stream_probe;
     opt.stream_request = run.stream_request;
     opt.max_errors = 40;
+    opt.audio_finished = log_audio_summary;
     opt.stream_packages = true;
     opt.release_packages = true;
     opt.continue_on_package_error = true;
@@ -1023,7 +998,7 @@ int main() {
     log_kernel_memory("after");
     log_heap("after");
     amr::vita::audio_out_close(nullptr);
-    log_audio_summary();
+    log_audio_out_summary();
     wait_for_start();
     std::fclose(g_log);
     g_log = nullptr;

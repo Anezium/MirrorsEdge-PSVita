@@ -72,7 +72,7 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.Pawn.SetDesiredRotation | SUB_82573A88 | writes `DesiredRotation`, `bDesiredRotationSet`, `bLockDesiredRotation`, `bUnlockWhenReached`; returns whether the rotator changed | partial: no rotation interpolation |
 | Engine.Actor.AllOwnedComponents | SUB_826A9360 | `Vm::iterate` over the actor's `Components` array, filtered by `BaseClass` | partial: subobject components do not exist |
 | Engine.Actor.TouchingActors | SUB_826A9578 | `Vm::iterate` over the actor's `Touching` array (written by the touch pass), filtered by `BaseClass` | partial: only the actors the pawn's pass has recorded |
-| Engine.Actor.AttachComponent | SUB_8258A5D8 | writes the component's `Owner` and `bAttached` | partial: no component scene |
+| Engine.Actor.AttachComponent | SUB_8258A5D8 | adds the component to the actor's `Components` and sets its `Owner` and `bAttached` | partial: no component scene |
 | Engine.Actor.Trace | SUB_826A70C8 | sweeps the segment/extent against the level collision; writes `HitLocation` (the contact point), `HitNormal` and `HitInfo.Actor`/`Component`; returns the owning level actor, or `HitLocation = TraceEnd`/None on a miss. With `bTraceActors` the nearest actor cylinder/box hit is compared with the world hit and the nearer wins | partial: actor primitives are axis-aligned boxes (cylinders are radius,radius,half-height); decals, terrain and complex collision are not traced |
 | Engine.Actor.FastTrace | SUB_826A7C40 | the same world query, returns true when the segment is clear | partial, as Trace (no actor pass) |
 | Engine.Actor.TraceComponent | SUB_826A7620 | the same world query limited to the named component's triangles; returns true on a hit | partial, as Trace |
@@ -124,7 +124,7 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.Camera.SetViewTarget | SUB_825727C0 | writes `ViewTarget`, reads the optional transition params | partial: no viewport or camera blend |
 | Engine.Pawn.SetRemoteViewPitch | SUB_82574B50 | `RemoteViewPitch = NewRemoteViewPitch >> 8` | complete for the property |
 | Engine.Pawn.IsDoingASpecialMove / AliceGame.AliceGamePawn.IsDoingASpecialMove | SUB_82A8EA50 | `SpecialMove != SM_None` (the byte enum's 0) | complete |
-| Engine.Engine.GetAudioDevice | SUB_8258D580 | returns the singleton `Engine.AudioDevice` object (created on first use); the host audio runtime is the device's provider | partial: mixing runs in the host audio runtime, not on the object |
+| Engine.Engine.GetAudioDevice | SUB_8258D580 | returns one VM-owned `Engine.AudioDevice` when the caller belongs to the registered audio world. Created on first use. Returns None without a matching runtime. World teardown releases the runtime and its cached reference | partial: mixing runs in the host audio runtime |
 | AliceGame.AlicePlayerController.GeneratingBinkVideos | SUB_82AB1680 | reads `fDeltaTime`, logs once | partial: no Bink playback |
 | AliceGame.AlicePlayerController.PlayBinkFile | SUB_82AB12B0 | reads the file name and both flags, logs once | partial, as above |
 | AliceGame.AlicePlayerController.PauseBinkFile | SUB_82AB14A0 | reads the flag, logs once | partial, as above |
@@ -147,11 +147,11 @@ One unit case per native lives in `tests/unit/test_w1_natives.cpp`.
 | Engine.Actor.DrawDebugBox / Cone / Cylinder / Line | SUB_82589428 / 82589C68 / 82589A60 / 825890F0 | consume all parameters; nothing is drawn | partial: no debug line batcher / renderer |
 | Engine.Actor.IsPlayerOwned | SUB_823D6CB0 | `GetTopOwner()->GetAController()->bIsPlayer` (owner chain, controller/pawn dispatch) | complete for script |
 | Engine.Actor.SetNetUpdateTime | SUB_8258BFC0 | `NetUpdateTime = NewUpdateTime` | complete |
-| Engine.ActorComponent.DetachFromAny | SUB_82571BE0 | attached: remove from the owner's `Components`, clear `Owner`/`bAttached` (or just `bAttached` without an owner), clear `AttachedToSkelComponent` | partial: no component scene, streaming notification or PhysX release |
-| Engine.Camera.PlayCameraAnim | SUB_825728E0 | allocates a `CameraAnimInst` (outer = camera), writes `CamAnim`, `PlayRate`, `BasePlayScale`, `BlendIn/OutTime`, `bLooping`, `bBlendingIn`, `CurTime` (random start via the deterministic draw), `RemainingTime`, `bGamePlayCamera`, zero `LastCameraLoc`; `bSingleInstance` reuses the live instance of the same anim; returns the instance | partial: no interp-track playback drives the camera |
-| Engine.Camera.StopCameraAnim | SUB_82572D78 | on the instance: immediate (or blend-out <= 0) sets `bFinished` and clears `MoveTrack`/`MoveInst`/`SourceAnimNode`; otherwise `bBlendingOut` + `CurBlendOutTime = 0` | partial, as above |
+| Engine.ActorComponent.DetachFromAny | SUB_82571BE0 | checks `bAttached` and membership in the owner's `Components` for direct actor detach. Looks for skeletal attachments by parent pointer or by searching the owner's component arrays and nested skeletal attachments. Clears the skeletal link and preserves unrelated actor ownership | partial: no component scene, streaming notification or PhysX release |
+| Engine.Camera.PlayCameraAnim | SUB_825728E0 | takes an instance from `FreeAnims` or lazily creates one up to the eight-instance limit. Writes the play parameters and adds it to `ActiveAnims`. Draws the RNG for random start only. `bSingleInstance` updates parameters and preserves playback time and looping | partial: instance timing is tracked without interp-track playback |
+| Engine.Camera.StopCameraAnim | SUB_82572D78 | immediate or zero-blend stops finish the instance and return it to `FreeAnims`. Other stops begin blend-out. Camera ticks recycle instances after blend-out or natural completion | partial, as above |
 | Engine.ClothComponent.DeleteSimulator | SUB_82537518 | logs once | partial: no cloth simulator exists to tear down |
-| Engine.EmitterCameraLensEffectBase.UpdateLocation | SUB_824FF038 | flips the camera rotation's X/Y axes for the new `Rotation` (matrix->rotator), `Location = CamLoc + X * DistFromCamera * tan(BaseFOV/2)/tan(FOV/2)` | partial: particle system and component update not simulated |
+| Engine.EmitterCameraLensEffectBase.UpdateLocation | SUB_824FF038 | flips the camera rotation's X/Y axes for the new `Rotation` (matrix->rotator), `Location = CamLoc + X * DistFromCamera * detmath::tan(BaseFOV/2)/detmath::tan(FOV/2)` | partial: particle system and component update not simulated |
 | Engine.Engine.IsEditor | SUB_825853E0 | returns false (this is the game) | complete |
 | Engine.Pawn.IsPlayerPawn | SUB_82575258 | `Controller && Controller->bIsPlayer` | complete |
 | Engine.Pawn.SetRootMotionInterpCurrentTime | SUB_82575708 | `RootMotionInterpCurrentTime = inTime` | partial: skel-pose root-motion extraction not simulated |
@@ -168,7 +168,7 @@ One unit case per native lives in `tests/unit/test_w1_natives.cpp`.
 | Engine.RB_BodyInstance.EnableBoneSpring | SUB_824F4B18 | writes `bEnableBoneSpringLinear`/`bEnableBoneSpringAngular`, consumes the target matrix | partial: no PhysX spring joint |
 | Engine.SkeletalMeshComponent.FindBodyInstanceNamed | SUB_82717158 | returns None | partial: no body instances exist |
 | Engine.UILabel.SetValue | SUB_8252C4E0 | stores the text in `DataSource.MarkupString` | partial: no UI renders or data store resolves |
-| Engine.Terrain.GetLayerAlpha | SUB_824EFEB0 | fills the out array with one 0 per `Layers` entry (the cooked terrain's `AlphaMaps` is empty, so no layer has an alpha map) | partial: alpha maps are not loaded; 0 is what UE3 returns without one |
+| Engine.Terrain.GetLayerAlpha | SUB_824EFEB0 | inverts the actor transform, rounds and clamps to a heightmap vertex, and reads the cooked alpha byte for each layer divided by 255. Missing maps return 0 | Alice-specific native. The reference confirms the vertex transform and raw alpha lookup. Whether Alice composes layer weights in this native is unverified |
 
 ## Actor touch, volumes and actor traces
 
