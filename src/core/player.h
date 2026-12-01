@@ -14,6 +14,7 @@
 
 #include <array>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "vm.h"
@@ -34,6 +35,8 @@ float pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f
 struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
 void register_ability_camera_natives(Vm& vm);
 void register_live_camera_natives(Vm& vm);
+void clear_camera_preset_references(World& world, const std::unordered_set<Object*>& removed);
+void release_world_camera_presets(World& world);
 
 // A context-button sample, not a generic Use command. Shipped Xe-AliceInput.ini
 // Engine.PlayerInput.Bindings (XboxTypeS_X/C) executes StartContextAction on

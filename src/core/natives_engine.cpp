@@ -24,6 +24,8 @@
 #include "actor_collision.h"
 #ifdef AMR_HOST_NAVIGATION
 #include "animtree.h"
+#include "package.h"
+#include "streaming.h"
 #include "weapon_contact.h"
 #endif
 #include "detmath.h"
@@ -1985,17 +1987,164 @@ void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "nothing renders; Material is stored in the Materials array only");
 }
 
-// AAliceGamePawn::AutoSetMaterialsForAllSkelComponents: walks the skeletal
-// components and assigns the dress materials. No mesh or material is loaded.
-void n_AutoSetMaterials(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    bool ignore_user = vm.get_bool(f);
-    if (!vm.last_parm_given()) ignore_user = false;
+void n_AutoSetMaterials(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool ignore_user = vm.get_bool(f);
     vm.finish(f);
-    (void)r;
-    (void)ignore_user;
-    log_once(vm, "AliceGame.AliceGamePawn.AutoSetMaterialsForAllSkelComponents",
-             "skeletal meshes and materials are not loaded; no material is assigned");
+    World& w = W(vm, f);
+    const Property* components = class_prop(self, "Components");
+    const auto* entries = components && self->props
+        ? reinterpret_cast<const ScriptArray*>(self->props + components->offset) : nullptr;
+    if (!entries || !entries->data) return;
+    Class* skel_component = w.linker().find_class("Engine.SkeletalMeshComponent");
+    for (int32_t i = 0; i < entries->num; ++i) {
+        Object* component = static_cast<Object* const*>(entries->data)[i];
+        if (!component || !component->props || !component->is_a(skel_component)) continue;
+        const Property* live = class_prop(component, "Materials");
+        const Property* original = class_prop(component, "OriginalMaterials");
+        if (!live || !original) continue;
+        uint8_t* snapshot = component->props + original->offset;
+        prop_destroy(original, snapshot);
+        uint8_t* overrides = component->props + live->offset;
+        if (reinterpret_cast<ScriptArray*>(overrides)->num > 0 && !ignore_user) {
+            prop_copy(original, snapshot, overrides);
+        } else if (Object* mesh = w.get_object(component, "SkeletalMesh"); mesh && mesh->props) {
+            const Property* authored = class_prop(mesh, "Materials");
+            if (!authored) continue;
+            const uint8_t* defaults = mesh->props + authored->offset;
+            // MeshComponent.SetMaterial's current host effect is the slot write.
+            prop_copy(live, overrides, defaults);
+            prop_copy(original, snapshot, overrides);
+        }
+    }
 }
+
+void n_GetAliceKeys(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    // The cooked wrapper passes type before group.
+    const int type = vm.get_byte(f);
+    const int group = vm.get_byte(f);
+    vm.finish(f);
+    const Property* keys = class_prop(self, "AliceKeys");
+    const int index = 33 * type + group;
+    if (!keys || !self->props || index >= keys->array_dim)
+        vm.fail(&f, "AliceGameEngine.GetAliceKeys: binding index outside the cooked table");
+    if (r) std::memcpy(r, self->props + keys->offset + index * keys->elem_size, sizeof(Name));
+}
+
+void n_GetAliceKeyIndex(Vm& vm, Frame& f, Object*, uint8_t* r) {
+    const int32_t index = vm.get_int(f);
+    uint8_t type_scratch = 0, group_scratch = 0;
+    uint8_t* type = vm.get_ref(f, &type_scratch);
+    uint8_t* group = vm.get_ref(f, &group_scratch);
+    vm.finish(f);
+    if (index < 66) {
+        *group = static_cast<uint8_t>(index % 33);
+        *type = static_cast<uint8_t>(index / 33);
+    }
+    if (r) put_bool(r, index < 66);
+}
+
+#ifdef AMR_HOST_NAVIGATION
+const Package* dress_package(Linker& linker, const std::string& name) {
+    for (const auto& pkg : linker.packages()) if (pkg->name() == name) return pkg.get();
+    return nullptr;
+}
+
+bool dress_file_available(Linker& linker, const std::string& name) {
+    for (const auto& pkg : linker.packages()) {
+        const std::string& source = pkg->source_path();
+        const size_t slash = source.find_last_of("/\\");
+        if (slash == std::string::npos) continue;
+        if (auto* file = std::fopen((source.substr(0, slash + 1) + name + ".upk").c_str(), "rb")) {
+            std::fclose(file);
+            return true;
+        }
+        // Play assets live in the same directory as the startup packages.
+        break;
+    }
+    return false;
+}
+
+bool apply_wonderland_dress(World& w, Object* self, uint8_t dress, const char* outfit,
+                            const Package* package, Object* controller, Object* movie) {
+    const Property* base = w.prop_of(self, "DefaultDress");
+    const Struct* type = base ? prop_struct_type(base) : nullptr;
+    if (!type || !self->props) return false;
+    std::vector<uint8_t> record(size_t(type->props_size), 0);
+    if (!outfit) {
+        std::memcpy(record.data(), self->props + base->offset, record.size());
+    } else {
+        if (!package) return false;
+        const std::string stem = std::string("SK_Alice_") + outfit;
+        const char* fields[] = {"SkelMesh", "Bow", "Ribbon", "Skirt", "Ear"};
+        const std::string asset_names[] = {stem, stem + "_Bow", stem + "_Ribbon", stem + "_Skirt", stem + "_Ear"};
+        Class* mesh = w.linker().find_class("Engine.SkeletalMesh");
+        for (size_t i = 0; i < package->exports().size(); ++i) {
+            const auto& exp = package->exports()[i];
+            Object* asset = w.linker().resolve(package, int32_t(i + 1));
+            if (!asset || !asset->is_a(mesh)) continue;
+            const std::string name = names().str(exp.name);
+            for (size_t part = 0; part < std::size(fields); ++part)
+                if (name == asset_names[part])
+                    if (Property* p = type->find_prop(names().make(fields[part])))
+                        std::memcpy(record.data() + p->offset, &asset, sizeof asset);
+        }
+        Object* body = nullptr;
+        if (Property* p = type->find_prop(names().make("SkelMesh")))
+            std::memcpy(&body, record.data() + p->offset, sizeof body);
+        if (!body) return false;
+    }
+    if (!w.event_parms(self, "SetWonderlandDress", [&](Function* fn, uint8_t* parms) {
+        if (Property* p = fn->find_prop(names().make("NewDress")))
+            std::memcpy(parms + p->offset, record.data(), record.size());
+    })) return false;
+    w.set_byte(self, "CurWonderlandDress", dress);
+    w.set_byte(self, "PendingWonderlandDress", 12);
+    w.set_byte(self, "AliceDressLoadStep", 0);
+    w.set_object(self, "pAliceDressLoadingGFXMovieCallBack", nullptr);
+    if (movie) w.event(controller, "SetCurAliceDressFinished", fill_first_object_parm, &movie);
+    return true;
+}
+
+void n_LoadWonderlandDressPackage(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    const uint8_t dress = vm.get_byte(f);
+    const bool blocking = vm.get_bool(f);
+    Object* movie = vm.get_object(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (r) put_int(r, -1);
+    if (w.get_byte(self, "AliceDressLoadStep") != 0) return;
+    w.set_byte(self, "PendingWonderlandDress", dress);
+    static constexpr const char* outfits[] = {nullptr, "Hatter", "Water", "Oriental", "Queen",
+        "Doll", "Caterpillar", "Cheshire", "Chess", "QFlesh", "WRabbit", "MadHatter"};
+    const char* outfit = dress < std::size(outfits) ? outfits[dress] : nullptr;
+    const std::string name = outfit ? std::string("CH_Alice_") + outfit + "_SF" : std::string{};
+    const Package* pkg = outfit ? dress_package(w.linker(), name) : nullptr;
+    Object* controller = w.get_object(self, "Controller");
+    if (outfit && !pkg) {
+        if (!dress_file_available(w.linker(), name)) return;
+        Streaming* streaming = streaming_instance();
+        if (!streaming) vm.fail(&f, "AlicePawn.LoadWonderlandDressPackage: no host package streamer");
+        if (!blocking) {
+            if (!streaming->queue_asset_package(name, [&w, self, dress, outfit, name, controller](bool loaded) {
+                const auto& actors = w.actors();
+                if (std::find(actors.begin(), actors.end(), self) == actors.end() || !w.is_live(self)) return;
+                Object* callback = w.get_object(self, "pAliceDressLoadingGFXMovieCallBack");
+                if (loaded && apply_wonderland_dress(w, self, dress, outfit, dress_package(w.linker(), name),
+                                                     controller, callback)) return;
+                w.set_byte(self, "AliceDressLoadStep", 0);
+                w.set_object(self, "pAliceDressLoadingGFXMovieCallBack", nullptr);
+            })) return;
+            w.set_byte(self, "AliceDressLoadStep", 1);
+            w.set_object(self, "pAliceDressLoadingGFXMovieCallBack", movie);
+            if (r) put_int(r, 0);
+            return;
+        }
+        if (!streaming->load_asset_package(name)) return;
+        pkg = dress_package(w.linker(), name);
+    }
+    if (apply_wonderland_dress(w, self, dress, outfit, pkg, controller, movie) && r) put_int(r, 1);
+}
+#endif
 
 // Camera preset getters: zero the out struct and report false; there is no
 // camera preset state without cameras.
@@ -2652,23 +2801,127 @@ void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     World& w = W(vm, f);
-    w.note_once("AlicePawn.GetCurrentAttackTargetActor: projects Controller.TargetingActor; retail target admission is unqualified");
-    if (r) put_object(r, w.get_object(w.get_object(self, "Controller"), "TargetingActor"));
+    auto* controller = w.get_object(self, "Controller");
+    Object* target = nullptr;
+    if (controller && controller->is_a(vm.linker().find_class("AliceGame.AlicePlayerController"))) {
+        const bool locked = w.get_bool(controller, "bTargetingModeActive");
+        target = w.get_object(controller, locked ? "TargetingActor" : "PreTargetingActor");
+        if (target && target->is_a(vm.linker().find_class("AliceGame.AliceGameKynapsePawn"))) {
+            Property* lane = w.prop_of(controller, locked ? "TargetNPCSocket" : "PreTargetNPCSocket");
+            Struct* type = lane ? prop_struct_type(lane) : nullptr;
+            if (Property* pawn = type ? type->find_prop(names().make("Pawn")) : nullptr) {
+                Object* alternate = nullptr;
+                std::memcpy(&alternate, controller->props + lane->offset + pawn->offset, sizeof alternate);
+                if (alternate) target = alternate;
+            }
+        }
+    }
+    if (r) put_object(r, target);
 }
 
 void n_IsShieldBlocking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
-    World& w = W(vm, f);
-    w.note_once("AlicePawn.IsShieldBlocking: projects bInShield; retail shield transitions are unqualified");
-    if (r) put_bool(r, w.get_bool(self, "bInShield"));
+    if (r) put_bool(r, W(vm, f).get_bool(self, "bInShield"));
+}
+
+void n_ActivateShieldBlocking(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool active = vm.get_bool(f);
+    vm.finish(f);
+    W(vm, f).set_bool(self, "bInShield", active);
 }
 
 void n_EnableAirControl(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool enabled = vm.get_bool(f);
     vm.finish(f);
     World& w = W(vm, f);
-    w.note_once("AlicePawn.EnableAirControl: projects AirControl from OldAirControl and the input flag; retail field updates are unqualified");
+    if (!enabled) w.set_float(self, "OldAirControl", w.get_float(self, "AirControl"));
     w.set_float(self, "AirControl", enabled ? w.get_float(self, "OldAirControl") : 0.f);
+}
+
+void n_EnableTranslateIK(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool enabled = vm.get_bool(f);
+    vm.finish(f);
+    W(vm, f).set_bool(self, "bUseTranslateIK", enabled);
+}
+
+void n_EnableAliceCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool enable = vm.get_bool(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* controller = w.get_object(self, "Controller");
+    const bool suppressed = controller && controller->is_a(w.linker().find_class("Engine.PlayerController")) &&
+                            w.get_bool(controller, "bCinematicMode");
+    const bool block = enable && !suppressed;
+    w.set_byte(self, "CollisionType", block ? 2 : 4);
+    w.set_bool(self, "bCollideActors", true);
+    w.set_bool(self, "bBlockActors", block);
+    w.set_bool(self, "bCollideWorld", block);
+}
+
+void n_CanUnShrinking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Object* cylinder = obj_ref(w, self, "CylinderComponent");
+    Class* pawn_class = w.linker().find_class("Engine.Pawn");
+    Object* archetype = self->archetype;
+    if (!archetype || !archetype->is_a(pawn_class)) archetype = self;
+    if (!cylinder || !obj_ref(w, archetype, "CylinderComponent")) {
+        if (r) put_bool(r, true);
+        return;
+    }
+    float offset = 0.f;
+    w.event_parms(self, "GetUnshrinkBaseOffsetZ", {}, [&](Function* fn, const uint8_t* parms) {
+        if (fn->return_prop) std::memcpy(&offset, parms + fn->return_prop->offset, sizeof offset);
+    });
+    const float radius = w.get_float(self, "UnshrinkRadius");
+    const float height = w.get_float(self, "UnshrinkHeight");
+    Vec3 location = w.get_vec(self, "Location");
+    location.z += height - w.get_float(cylinder, "CollisionHeight") + offset;
+    const ActorShape candidate{ActorShape::Kind::Cylinder, location, {radius, radius, height}, cylinder};
+    Object* controller = w.get_object(self, "Controller");
+    Object* base = w.get_object(self, "Base");
+    auto test_hit = [&](Object* actor, Object* component) {
+        bool blocked = false;
+        if (actor && actor == base) {
+            if (Object* mesh_component = obj_ref(w, actor, "Mesh")) component = mesh_component;
+            Object* mesh = w.get_object(component, "SkeletalMesh");
+            if (!mesh) mesh = w.get_object(component, "StaticMesh");
+            const std::string mesh_name = mesh ? names().str(mesh->name) : std::string{};
+            if (mesh_name.find("KeyHole") != std::string::npos) return false;
+            blocked = mesh_name.find("JellyfishPlatA") != std::string::npos;
+        }
+        bool collides = false;
+        w.event_parms(controller, "shouldAliceCollide", [&](Function* fn, uint8_t* parms) {
+            if (Property* p = fn->find_prop(names().make("touchedActor")))
+                std::memcpy(parms + p->offset, &actor, sizeof actor);
+            if (Property* p = fn->find_prop(names().make("HitComponent")))
+                std::memcpy(parms + p->offset, &component, sizeof component);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop) collides = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+        });
+        Object* blocker = collides ? actor : nullptr;
+        w.event(controller, "setUnshrinkBlockActor", fill_first_object_parm, &blocker);
+        return blocked || collides;
+    };
+    bool blocked = false;
+    SweepHit hit;
+    if (auto* collision = movement_collision(); collision &&
+        collision->sweep_cylinder(candidate.location, candidate.location, radius, height, &hit))
+        blocked = test_hit(hit.actor, hit.component);
+    for (Object* other : w.actors()) {
+        if (blocked) break;
+        if (other == self || other == hit.actor || !w.is_live(other) || !w.get_bool(other, "bCollideActors")) continue;
+        const ActorShape shape = actor_shape(w, other);
+        if (shapes_overlap(candidate, shape)) blocked = test_hit(other, shape.component);
+    }
+    w.set_vec(self, "LastSafeVerifyUnShrinkPoint", blocked ? Vec3{} : candidate.location);
+    if (r) put_bool(r, !blocked || w.get_byte(self, "Physics") == 15);
+}
+
+void n_IsDoingRangeBlendSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    const uint8_t move = W(vm, f).get_byte(self, "SpecialMove");
+    if (r) put_bool(r, move >= 20 && move <= 28);
 }
 
 void n_IsDoingComboBlendSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -2838,6 +3091,11 @@ void register_engine_actor_natives(Vm& vm, World& world) {
 #ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("AliceGame.AlicePawn.GetCurrentAttackTargetActor", n_GetCurrentAttackTargetActor),
         NATIVE_CASE("AliceGame.AlicePawn.IsShieldBlocking", n_IsShieldBlocking),
+        NATIVE_CASE("AliceGame.AlicePawn.ActivateShieldBlocking", n_ActivateShieldBlocking),
+        NATIVE_CASE("AliceGame.AlicePawn.EnableTranslateIK", n_EnableTranslateIK),
+        NATIVE_CASE("AliceGame.AliceGamePawn.EnableCollision", n_EnableAliceCollision),
+        NATIVE_CASE("AliceGame.AlicePawn.CanUnShrinking", n_CanUnShrinking),
+        NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingRangeBlendSpecialMove", n_IsDoingRangeBlendSpecialMove),
         NATIVE_CASE("AliceGame.AlicePawn.EnableAirControl", n_EnableAirControl),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingComboBlendSpecialMove", n_IsDoingComboBlendSpecialMove),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingSpecialMove", n_IsDoingSpecialMove),
@@ -2916,6 +3174,11 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePlayerController.StopBinkFile", n_StopBinkFile),
         NATIVE_CASE("AliceGame.AlicePlayerController.IsPlayingBinkFile", n_IsPlayingBinkFile),
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
+#ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("AliceGame.AlicePawn.LoadWonderlandDressPackage", n_LoadWonderlandDressPackage),
+#endif
+        NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
+        NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),

@@ -3,6 +3,8 @@
 #include "props.h"
 #include "movement.h"
 #include "actor_collision.h"
+#include "ue_math.h"
+#include <algorithm>
 #include "world.h"
 #include "linker.h"
 #include <cstring>
@@ -56,14 +58,19 @@ void penetration_check(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     if (out) std::memcpy(out, &actor, sizeof actor);
     vm.world->note_once("live camera: penetration uses the shared world/actor primitives; complex materials and obstruction translucency fades are not simulated");
 }
-struct Preset { std::vector<uint8_t> bytes; const uint8_t* identity = nullptr; };
+struct Preset {
+    std::vector<uint8_t> bytes;
+    const uint8_t* identity = nullptr;
+    Object* owner = nullptr;
+};
 struct Presets { Preset ability, preset; };
-std::map<Object*, Presets> presets;
+std::map<World*, std::map<Object*, Presets>> world_presets;
 void put_bool(uint8_t* out, bool yes) {
     const uint32_t value = yes;
     if (out) std::memcpy(out, &value, sizeof value);
 }
 void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, bool ability, int op) {
+    auto& presets = world_presets[vm.world];
     if (op == 3) {
         vm.finish(f);
         auto it = presets.find(self);
@@ -82,27 +89,35 @@ void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, bool ability
     const size_t size = size_t(record_type->props_size);
     if (op == 0) { // Set: ACP is an input reference, never an output to clear.
         Preset& state = ability ? presets[self].ability : presets[self].preset;
-        state.bytes.assign(value, value + size);
+        state.bytes.clear();
         // A cooked out parameter can alias a persistent pawn record. A native
         // parameter buffer or script local can be reused by an unrelated call.
-        state.identity = ability && !f.parm_buffer && self && self->props &&
-            uintptr_t(value) >= uintptr_t(self->props) &&
-            uintptr_t(value) - uintptr_t(self->props) + size <= size_t(self->cls->props_size)
-            ? value : nullptr;
+        const auto is_live_property = [&](const Object* owner) {
+            return owner && owner->props && uintptr_t(value) >= uintptr_t(owner->props) &&
+                uintptr_t(value) - uintptr_t(owner->props) + size <= size_t(owner->cls->props_size);
+        };
+        state.owner = nullptr;
+        if (!f.parm_buffer && value != temp) {
+            if (is_live_property(self)) state.owner = self;
+            else if (is_live_property(vm.prop_object)) state.owner = vm.prop_object;
+        }
+        state.identity = state.owner ? value : nullptr;
+        if (!ability && !state.identity) state.bytes.assign(value, value + size);
         return;
     }
     auto it = presets.find(self);
     if (it == presets.end()) { put_bool(out, false); return; }
     const Preset& state = ability ? it->second.ability : it->second.preset;
     const uint8_t* current_record = state.identity ? state.identity : state.bytes.data();
+    const bool present = state.identity || state.bytes.size() == size;
     if (op == 1) { // Get: copy only when a current preset exists.
-        bool have = state.bytes.size() == size;
+        const bool have = present;
         if (have && value != current_record) std::memmove(value, current_record, size);
         put_bool(out, have);
     } else { // Is: cooked CameraID distinguishes the named ability presets.
         Property* id = record_type->find_prop(names().make("CameraID"));
         bool same = state.identity == value && value != temp;
-        if (!same && state.bytes.size() == size && id) {
+        if (!same && present && id) {
             int32_t incoming = -1, current = -1;
             std::memcpy(&incoming, value + id->offset, sizeof incoming);
             std::memcpy(&current, current_record + id->offset, sizeof current);
@@ -131,7 +146,169 @@ void get_preset(Vm& vm, Frame& f, Object* self, uint8_t* out) {
 }
 void clear_preset(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     preset_operation(vm, f, self, out, false, 3);
+    Property* active = vm.world ? vm.world->prop_of(self, "ActiveCameraPresets") : nullptr;
+    if (active && self->props)
+        array_free(*reinterpret_cast<ScriptArray*>(self->props + active->offset));
 }
+
+#ifdef AMR_HOST_NAVIGATION
+struct CameraMatrix { float m[4][4]; };
+
+template<class T>
+T read_field(const Struct* type, const uint8_t* storage, const char* field) {
+    T value{};
+    const Property* p = type ? type->find_prop(names().make(field)) : nullptr;
+    if (p && storage && p->elem_size == sizeof value)
+        std::memcpy(&value, storage + p->offset, sizeof value);
+    return value;
+}
+
+void calc_view_matrix(Vm& vm, Frame& f, Object*, uint8_t* out) {
+    Rot3 rotation{};
+    Vec3 origin{};
+    // Cooked parameters are Rotation followed by Location.
+    vm.get_struct(f, &rotation, sizeof rotation);
+    vm.get_struct(f, &origin, sizeof origin);
+    vm.finish(f);
+    CameraMatrix matrix{};
+    float x[3], y[3], z[3];
+    rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
+    const float* axes[] = {y, z, x};
+    for (int col = 0; col < 3; ++col) {
+        const float* axis = axes[col];
+        for (int row = 0; row < 3; ++row) matrix.m[row][col] = axis[row];
+        matrix.m[3][col] = -(axis[0]*origin.x + axis[1]*origin.y + axis[2]*origin.z);
+    }
+    matrix.m[3][3] = 1.f;
+    if (out) std::memcpy(out, &matrix, sizeof matrix);
+}
+
+void get_perspective_matrix(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    vm.finish(f);
+    const auto value = read_field<CameraMatrix>(self->cls, self->props, "PerspectiveMatrix");
+    if (out) std::memcpy(out, &value, sizeof value);
+}
+
+void project_with_matrix(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    CameraMatrix scratch{};
+    const auto* matrix = vm.get_ref(f, reinterpret_cast<uint8_t*>(&scratch));
+    Vec3 location{};
+    vm.get_struct(f, &location, sizeof location);
+    vm.finish(f);
+    CameraMatrix projection;
+    std::memcpy(&projection, matrix, sizeof projection);
+    float clip[4];
+    for (int i = 0; i < 4; ++i)
+        clip[i] = location.x * projection.m[0][i] + location.y * projection.m[1][i] +
+                  location.z * projection.m[2][i] + projection.m[3][i];
+    const float reciprocal = 1.f / clip[3];
+    clip[0] = ((clip[0] * vm.world->get_float(self, "ClipX")) * reciprocal) * .5f;
+    clip[1] = ((clip[1] * vm.world->get_float(self, "ClipY")) * reciprocal) * .5f;
+    clip[2] *= reciprocal;
+    if (out) std::memcpy(out, clip, sizeof clip);
+}
+
+void camera_track_elapsed(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    const float delta = vm.get_float(f);
+    vm.finish(f);
+    const Property* track = vm.world->prop_of(self, "CameraTrackInst");
+    const Struct* type = track ? prop_struct_type(track) : nullptr;
+    Property* elapsed = type ? type->find_prop(names().make("ElapsedTime")) : nullptr;
+    if (!elapsed || !self->props) vm.fail(&f, "camera track clock field is unavailable");
+    uint8_t* value = self->props + track->offset + elapsed->offset;
+    float time = 0.f;
+    std::memcpy(&time, value, sizeof time);
+    time += delta;
+    std::memcpy(value, &time, sizeof time);
+    if (out) put_float(out, time);
+}
+
+void camera_track_position(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    const float elapsed = vm.get_float(f);
+    Vec3 position_scratch{};
+    Rot3 rotation_scratch{};
+    uint8_t* position = vm.get_ref(f, reinterpret_cast<uint8_t*>(&position_scratch));
+    uint8_t* rotation = vm.get_ref(f, reinterpret_cast<uint8_t*>(&rotation_scratch));
+    vm.finish(f);
+    const Property* track = vm.world->prop_of(self, "CameraTrackInst");
+    const Struct* type = track ? prop_struct_type(track) : nullptr;
+    const Property* keys = type ? type->find_prop(names().make("KeyArray")) : nullptr;
+    const Property* inner = keys ? prop_inner(keys) : nullptr;
+    const Struct* key_type = inner ? prop_struct_type(inner) : nullptr;
+    const auto array = track && self->props ? read_field<ScriptArray>(type, self->props + track->offset, "KeyArray") : ScriptArray{};
+    if (!array.data || array.num <= 0 || !key_type) { put_bool(out, false); return; }
+    const auto* row = static_cast<const uint8_t*>(array.data);
+    float fraction = 0.f;
+    for (int i = array.num - 1; i >= 0; --i) {
+        const auto* candidate = row + size_t(i) * prop_element_stride(inner);
+        const float start = read_field<float>(key_type, candidate, "ElapsedTime");
+        if (!(start <= elapsed)) continue;
+        row = candidate;
+        const float duration = read_field<float>(key_type, row, "KeyTime");
+        fraction = duration > 0.f ? std::clamp((elapsed - start) / duration, 0.f, 1.f) : 1.f;
+        break;
+    }
+    const auto p0 = read_field<Vec3>(key_type, row, "PrevPos");
+    const auto p1 = read_field<Vec3>(key_type, row, "CurrentPos");
+    const auto r0 = read_field<Rot3>(key_type, row, "PrevRot");
+    const auto r1 = read_field<Rot3>(key_type, row, "CurrentRot");
+    auto axis = [fraction](int32_t from, int32_t to) {
+        int32_t delta = int32_t((uint32_t(to) - uint32_t(from)) & 0xffff);
+        if (delta > 32767) delta -= 65536;
+        return from + int32_t(float(delta) * fraction);
+    };
+    const Vec3 point{p0.x + (p1.x-p0.x)*fraction, p0.y + (p1.y-p0.y)*fraction, p0.z + (p1.z-p0.z)*fraction};
+    const Rot3 facing{axis(r0.pitch,r1.pitch), axis(r0.yaw,r1.yaw), axis(r0.roll,r1.roll)};
+    std::memcpy(position, &point, sizeof point);
+    std::memcpy(rotation, &facing, sizeof facing);
+    put_bool(out, true);
+}
+
+void crosshair_line_check(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 start{}, end{};
+    vm.get_struct(f, &start, sizeof start);
+    vm.get_struct(f, &end, sizeof end);
+    vm.finish(f);
+    World& world = *vm.world;
+    Object* pawn = world.get_object(self, "Pawn");
+    if (pawn) {
+        const Vec3 p = world.get_vec(pawn, "Location");
+        const Vec3 d{end.x-start.x,end.y-start.y,end.z-start.z};
+        const float t = std::clamp(((p.x-start.x)*d.x + (p.y-start.y)*d.y + (p.z-start.z)*d.z) /
+                                  (d.x*d.x + d.y*d.y + d.z*d.z), 0.f, 1.f);
+        start = {start.x + d.x*t, start.y + d.y*t, start.z + d.z*t};
+    }
+    const Class* obstruction = vm.linker().find_class("Engine.InterpActor");
+    const Class* categories[] = {vm.linker().find_class("AliceGame.AliceGameKynapsePawn"),
+        vm.linker().find_class("AliceGame.GameBreakableActor"), vm.linker().find_class("AliceGame.NoseActorBase"),
+        vm.linker().find_class("AliceGame.AimSwitchActorBase")};
+    auto hits = actor_trace_hits(world, self, start, end, {}, false);
+    if (auto* collision = collision_world()) {
+        SweepHit hit;
+        if (collision->line_trace(start, end, {}, &hit) && hit.actor && hit.actor->is_a(obstruction)) {
+            CollisionHit stop{};
+            stop.actor = hit.actor; stop.time = hit.time; stop.location = hit.location;
+            const auto before = std::lower_bound(hits.begin(), hits.end(), stop,
+                [](const auto& a, const auto& b) { return a.time < b.time; });
+            hits.insert(before, stop);
+        }
+    }
+    Object* accepted = nullptr;
+    Vec3 impact{};
+    for (const auto& hit : hits) {
+        if (!hit.actor) continue;
+        if (hit.actor->is_a(obstruction)) break;
+        if (std::any_of(std::begin(categories), std::end(categories),
+                        [&](const auto* cls) { return hit.actor->is_a(cls); })) {
+            accepted = hit.actor; impact = hit.location; break;
+        }
+    }
+    world.set_object(self, "AimingReticuleTarget", accepted);
+    world.set_vec(self, "AimingReticuleLocation", impact);
+    world.set_vec(self, "CrossHairLocation", end);
+}
+#endif
+
 void adjust_fov(Vm& vm, Frame& f, Object*, uint8_t* out) {
     const float fov = vm.get_float(f); vm.get_object(f); vm.finish(f);
     // SUB_829DF178 -> SUB_829DFB68: adjustment is for split viewports.
@@ -190,8 +367,23 @@ void check_view_target(Vm& vm, Frame& f, Object*, uint8_t*) {
     if (!vm.world->is_live(actor)) vm.fail(&f, "live camera has no valid view target");
 }
 }
+void clear_camera_preset_references(World& world, const std::unordered_set<Object*>& removed) {
+    auto saved = world_presets.find(&world);
+    if (saved == world_presets.end()) return;
+    auto& presets = saved->second;
+    for (auto it = presets.begin(); it != presets.end();) {
+        if (removed.count(it->first)) {
+            it = presets.erase(it);
+            continue;
+        }
+        for (auto* preset : {&it->second.ability, &it->second.preset})
+            if (removed.count(preset->owner)) *preset = {};
+        ++it;
+    }
+}
+void release_world_camera_presets(World& world) { world_presets.erase(&world); }
+
 void register_ability_camera_natives(Vm& vm) {
-    presets.clear();
     vm.register_native("AliceGame.AlicePawn.SetCurAbilityCamera", set_ability);
     vm.register_native("AliceGame.AlicePawn.GetCurAbilityCamera", get_ability);
     vm.register_native("AliceGame.AlicePawn.IsCurAbilityCamera", is_ability);
@@ -199,6 +391,14 @@ void register_ability_camera_natives(Vm& vm) {
     vm.register_native("AliceGame.AlicePawn.SetCurCameraPreset", set_preset);
     vm.register_native("AliceGame.AlicePawn.GetCurCameraPreset", get_preset);
     vm.register_native("AliceGame.AlicePawn.SetCurCameraPresetNull", clear_preset);
+#ifdef AMR_HOST_NAVIGATION
+    vm.register_native("AliceGame.AlicePlayerCamera.CalcViewMatrix", calc_view_matrix);
+    vm.register_native("AliceGame.AlicePlayerCamera.GetPerspectiveMatrix", get_perspective_matrix);
+    vm.register_native("AliceGame.AlicePlayerCamera.ProjectWithMatrix", project_with_matrix);
+    vm.register_native("AliceGame.AlicePlayerCamera.GetCameraTrackElapsedTime", camera_track_elapsed);
+    vm.register_native("AliceGame.AlicePlayerCamera.GetPositionOnCameraTrack", camera_track_position);
+    vm.register_native("AliceGame.AlicePlayerController.DoCrossHairLineCheck", crosshair_line_check);
+#endif
 }
 void register_live_camera_natives(Vm& vm) {
     vm.register_native("Engine.Camera.CheckViewTarget", check_view_target);

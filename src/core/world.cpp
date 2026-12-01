@@ -458,6 +458,7 @@ World::~World() {
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
 #endif
+    release_world_camera_presets(*this);
     animtree_release_world(*this);
     release_world_kismet(*this);
 }
@@ -1298,6 +1299,7 @@ void World::register_natives() {
 
 
 void World::remove_level(const std::unordered_set<Object*>& removed) {
+    clear_camera_preset_references(*this, removed);
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) {
         sphinx_->remove_level(removed);

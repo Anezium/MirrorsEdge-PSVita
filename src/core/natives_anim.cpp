@@ -162,21 +162,70 @@ void n_GetCustomAnimNodeSeq(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_object(r, rt ? rt->custom_sequence(self) : nullptr);
 }
 #ifdef AMR_HOST_NAVIGATION
+struct AnimConfigArg {
+    const Struct* type;
+    std::vector<uint8_t> scratch;
+    uint8_t* bytes;
+    AnimConfigArg(Vm& vm, Frame& frame)
+        : type(static_cast<Struct*>(vm.linker().find("AliceGame.AliceGamePawn.AnimationParaConfig"))),
+          scratch(size_t(type->props_size)), bytes(vm.get_ref(frame, scratch.data())) {}
+    ~AnimConfigArg() { struct_destroy(type, scratch.data()); }
+};
+
 void n_PlayConfigAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    const auto* type = static_cast<Struct*>(vm.linker().find("AliceGame.AliceGamePawn.AnimationParaConfig"));
-    struct ConfigScratch {
-        const Struct* type;
-        std::vector<uint8_t> bytes;
-        ~ConfigScratch() { struct_destroy(type, bytes.data()); }
-    } scratch{type, std::vector<uint8_t>(size_t(type->props_size))};
-    uint8_t* config = vm.get_ref(f, scratch.bytes.data());
+    AnimConfigArg config(vm, f);
     vm.get_int(f); // The wrapper consumes the optional index. The struct selects the node.
     int config_type = vm.get_int(f);
     if (!vm.last_parm_given()) config_type = -1;
     vm.finish(f);
     if (AnimTreeRuntime* rt = runtime(vm, get_object(self, "Mesh")))
-        if (!rt->play_config_anim(self, *type, config, config_type))
+        if (!rt->play_config_anim(self, *config.type, config.bytes, config_type))
             vm.fail(&f, "PlayConfigAnim: unsupported configured animation receiver");
+}
+void n_GetConfiguredSequence(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    AnimTreeRuntime* rt = runtime(vm, self);
+    if (r) put_object(r, rt ? rt->configured_sequence(self) : nullptr);
+}
+void stop_pawn_slots(Vm& vm, Frame& f, Object* self, const ScriptArray* clips) {
+    const float blend = vm.get_float(f);
+    const bool force_stop = vm.get_bool(f);
+    vm.get_bool(f); // The pawn slot consumes the forward-only notify argument.
+    const bool force_end = vm.get_bool(f);
+    vm.finish(f);
+    if (auto* rt = runtime(vm, get_object(self, "Mesh"));
+        rt && !rt->stop_config_anim(self, clips, blend, force_stop, force_end))
+        vm.fail(&f, "unsupported configured animation stop receiver");
+}
+void n_StopConfigAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    AnimConfigArg config(vm, f);
+    Property* p = config.type->find_prop(names().make("AnimationNames"));
+    stop_pawn_slots(vm, f, self, reinterpret_cast<const ScriptArray*>(config.bytes + p->offset));
+}
+void n_StopAllConfigAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    stop_pawn_slots(vm, f, self, nullptr);
+}
+void n_PlayWeaponSlotAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const Name name = vm.get_name(f);
+    const float rate = vm.get_float(f);
+    const bool loop = vm.get_bool(f);
+    const float blend_in = vm.get_float(f);
+    const float blend_out = vm.get_float(f);
+    vm.finish(f);
+    if (Object* slot = get_object(self, "SlotNode")) {
+        auto* rt = runtime(vm, get_object(self, "Mesh"));
+        if (!rt || !rt->play_weapon_slot(slot, name, rate, loop, blend_in, blend_out))
+            vm.fail(&f, "unsupported weapon animation slot receiver");
+    }
+}
+void n_StopWeaponSlotAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const float blend = vm.get_float(f);
+    vm.finish(f);
+    if (Object* slot = get_object(self, "SlotNode")) {
+        auto* rt = runtime(vm, get_object(self, "Mesh"));
+        if (!rt || !rt->stop_configured_slot(slot, blend, false, false))
+            vm.fail(&f, "unsupported weapon animation stop receiver");
+    }
 }
 #endif
 void n_GetPlayedAnimation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -479,7 +528,11 @@ void register_anim_natives(Vm& vm, World& world) {
         {"Engine.AnimNodeSlot.SetCustomAnim", n_SetCustomAnim},
         {"Engine.AnimNodeSlot.GetCustomAnimNodeSeq", n_GetCustomAnimNodeSeq},
 #ifdef AMR_HOST_NAVIGATION
-        {"AliceGame.AliceGameAnimNode_BlendBase.GetCustomAnimNodeSequence", n_GetCustomAnimNodeSeq},
+        {"AliceGame.AliceGameAnimNode_BlendBase.GetCustomAnimNodeSequence", n_GetConfiguredSequence},
+        {"AliceGame.AliceGamePawn.StopConfigAnim", n_StopConfigAnim},
+        {"AliceGame.AliceGamePawn.StopAllConfigAnim", n_StopAllConfigAnim},
+        {"AliceGame.AliceGameWeaponBase.PlayWeaponSlotAnim", n_PlayWeaponSlotAnim},
+        {"AliceGame.AliceGameWeaponBase.StopWeaponSlotAnim", n_StopWeaponSlotAnim},
         {"AliceGame.AliceGamePawn.PlayConfigAnim", n_PlayConfigAnim},
 #endif
         {"Engine.AnimNodeSlot.GetPlayedAnimation", n_GetPlayedAnimation},

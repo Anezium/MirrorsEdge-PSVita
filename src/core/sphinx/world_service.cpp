@@ -157,7 +157,7 @@ struct WorldService::Impl {
         bool configured = false;
         bool added = false;
         int32_t warning_index = -1;
-        std::vector<SubconditionEvent> events;
+        MiscEventLane events;
         MessageLane messages;
         std::string_view last_node = "-";
         double pawn_physics_ms = 0;
@@ -308,7 +308,7 @@ struct WorldService::Impl {
                 return;
             }
             const auto& variant = fight.variants[brain->variant()];
-            const auto sub = check_subconditions(fight.subconditions[brain->variant()], events,
+            const auto sub = check_subconditions(fight.subconditions[brain->variant()], events.events(),
                                                 variant.check_subconditions[group], draw("subcondition", 100));
             events.clear();
             if (sub) {
@@ -364,8 +364,9 @@ struct WorldService::Impl {
         bool damage(const DamageMessage& message) override {
             const int32_t hp = view(pawn, &world()).get<int32_t>("Health", PropKind::Int);
             const Id reaction = health_package(*image, pawn_id, hp);
-            trace("damage amount=%d class=%.*s health=%d reaction=%d", message.amount,
-                  int(message.damage_class.size()), message.damage_class.data(), hp, reaction != invalid_id);
+            trace("damage amount=%d strength=%u class=%.*s health=%d reaction=%d", message.amount,
+                  unsigned(message.strength), int(message.damage_class.size()), message.damage_class.data(), hp,
+                  reaction != invalid_id);
             if (reaction != invalid_id) {
                 if ((phase != Phase::Health || health_reaction != reaction) && !brain->interrupt(reaction, false))
                     return false;
@@ -496,13 +497,19 @@ struct WorldService::Impl {
                 trace_failure();
             }, [&](const PendingMessage& event) {
                 if (!service.failure.empty()) return;
+                if (event.kind == MessageKind::Death) {
+                    trace("death notify");
+                    const Id death = named_package(*image, pawn_def().packages, "Death");
+                    if (death != invalid_id) brain->interrupt(death, false);
+                    return;
+                }
                 if (event.kind != MessageKind::Damage) {
                     trace("movement message=%d", event.kind == MessageKind::Arrival ? 2 : 3);
                     return;
                 }
                 const auto& damage = event.damage;
                 brain->deliver_damage({damage.recipient, damage.instigator, damage.amount, damage.hit_location,
-                                       damage.momentum, damage.damage_class}, ports);
+                                       damage.momentum, damage.damage_class, damage.strength}, ports);
                 trace_failure();
             }, [&] {
                 // Animation controllers apply their authored slot selection
@@ -1089,21 +1096,40 @@ void WorldService::configure(Object* pawn, Object* action) {
 }
 
 void WorldService::queue_subcondition(Object* pawn, SubconditionEvent event) {
-    if (auto* entity = impl_->entity_for(pawn); entity && entity->configured)
-        entity->events.push_back(std::move(event));
+    if (auto* entity = impl_->entity_for(pawn); entity && entity->brain) {
+        const bool accepted = entity->events.enqueue(event);
+        entity->trace("event enqueue type=%u info=%d,%d accepted=%d", unsigned(event.type),
+                      event.lower_squared, event.upper_squared, accepted);
+    }
 }
 
-bool WorldService::queue_damage(Object* pawn, Object* instigator, int32_t amount,
-    const amr::Vec3& hit, const amr::Vec3& momentum, Object* damage_class) {
+bool WorldService::queue_damage(Object* pawn, int32_t amount, Object* damage_class, uint8_t strength) {
     auto* entity = impl_->entity_for(pawn);
-    if (!entity || !entity->configured || amount <= 0) return false;
+    if (!entity || !entity->brain) return false;
     const auto* guard = kynapse_controller_brain(impl_->world, entity->controller);
-    if (!guard || !guard->active || guard->state == 1 || guard->state == 6) return false;
-    const bool accepted = entity->messages.enqueue({MessageKind::Damage, {entity->handle,
-        instigator ? Handle{instigator->id, 1} : Handle{}, amount, convert(hit), convert(momentum),
-        damage_class ? damage_class->path() : std::string()}});
+    if (!guard || guard->state != 3) return false;
+    const bool accepted = entity->messages.enqueue({MessageKind::Damage,
+        {entity->handle, {}, amount, {}, {}, damage_class ? damage_class->path() : std::string(), strength}});
     entity->trace("damage enqueue amount=%d accepted=%d", amount, accepted);
     return accepted;
+}
+
+bool WorldService::queue_death(Object* pawn) {
+    auto* entity = impl_->entity_for(pawn);
+    if (!entity || !entity->brain) return false;
+    const bool accepted = entity->messages.enqueue({MessageKind::Death, {}});
+    entity->trace("death enqueue accepted=%d", accepted);
+    return accepted;
+}
+
+bool WorldService::force_detach_from_alice(Object* pawn) {
+    auto* entity = impl_->entity_for(pawn);
+    if (!entity || !entity->brain) return false;
+    const Id action = entity->brain->active_action();
+    const auto& actions = entity->image->data().actions;
+    if (action >= actions.size() || actions[action].opcode != Opcode::AttachAlice) return false;
+    entity->fail("ForceDetechFromAlice: active AttachAlice phase timer is unavailable");
+    return true;
 }
 
 void WorldService::set_team_shuffle(Object* team, bool enabled) {

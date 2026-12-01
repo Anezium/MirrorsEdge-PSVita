@@ -20,6 +20,7 @@
 #include "world.h"
 #ifdef AMR_HOST_NAVIGATION
 #include "core/sphinx/world_service.h"
+#include "core/sphinx/fight.h"
 #endif
 
 namespace amr {
@@ -112,16 +113,55 @@ void n_NotifyKismetControll(Vm& vm, Frame& f, Object* self, uint8_t*) {
 }
 
 void n_KynapseTakeDamager(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    Object* instigator = vm.get_object(f);
-    Vec3 hit{}, momentum{};
-    vm.get_struct(f, &hit, sizeof hit);
+    vm.get_object(f);
+    Vec3 ignored{};
+    vm.get_struct(f, &ignored, sizeof ignored);
     const int32_t damage = vm.get_int(f);
     Object* damage_class = vm.get_object(f);
-    vm.get_struct(f, &momentum, sizeof momentum);
+    vm.get_struct(f, &ignored, sizeof ignored);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    if (!self->is_a(vm.linker().find_class("AliceGame.AliceGameKynapseAIController"))) return;
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self)) {
+        Object* pawn = world.get_object(self, "Pawn");
+        const auto* compatible = vm.linker().find_class("AliceGame.AliceGameKynapsePawn");
+        const uint8_t strength = pawn && pawn->is_a(compatible) ? world.get_byte(pawn, "CurrentDmgStrength") : 0;
+        service->queue_damage(pawn, damage, damage_class, strength);
+    }
+}
+
+void n_NotifyEventBeLockOn(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     World& world = *world_of(vm, f);
     if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
-        service->queue_damage(world.get_object(self, "Pawn"), instigator, damage, hit, momentum, damage_class);
+        service->queue_subcondition(world.get_object(self, "Pawn"), {0, {}, 0, 0});
+}
+
+void n_RegisterSphinxEvent(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const uint8_t type = vm.get_byte(f);
+    const int32_t first = vm.get_int(f);
+    const int32_t second = vm.get_int(f);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
+        service->queue_subcondition(world.get_object(self, "Pawn"), {type, {}, first, second});
+}
+
+void n_KynapsePawnDied(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.get_object(f);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self))
+        service->queue_death(world.get_object(self, "Pawn"));
+}
+
+void n_ForceDetechFromAlice(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    auto* service = world.sphinx_service();
+    const bool detached = service && kynapse_controller_brain(world, world.get_object(self, "Controller")) &&
+                          service->force_detach_from_alice(self);
+    if (result) put_bool(result, detached);
 }
 
 void n_SphinxAnimEnd(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -366,6 +406,11 @@ void register_kynapse_natives(Vm& vm, World& world) {
         {"AliceGame.AliceGameKynapseAIController.ConfigSphinxAgent", n_ConfigSphinxAgent},
         {"AliceGame.AliceGameKynapseAIController.NotifyKismetControll", n_NotifyKismetControll},
         {"AliceGame.AliceGameKynapseAIController.KynapseTakeDamager", n_KynapseTakeDamager},
+        {"AliceGame.AlicePlayerController.KynapseTakeDamager", n_KynapseTakeDamager},
+        {"AliceGame.AliceGameKynapseAIController.NotifyEventBeLockOn", n_NotifyEventBeLockOn},
+        {"AliceGame.AliceGameKynapseAIController.RegisterSphinxEvent", n_RegisterSphinxEvent},
+        {"AliceGame.AliceGameKynapseAIController.KynapsePawnDied", n_KynapsePawnDied},
+        {"AliceGame.AliceGameKynapsePawn.ForceDetechFromAlice", n_ForceDetechFromAlice},
         {"AliceGame.AliceGameKynapsePawn.SphinxAnimEnd", n_SphinxAnimEnd},
         {"Kynapse.KynapseHandle.InitKynapseEntity", n_InitKynapseEntity},
         {"Kynapse.KynapseHandle.AddKynapseEntity", n_AddKynapseEntity},

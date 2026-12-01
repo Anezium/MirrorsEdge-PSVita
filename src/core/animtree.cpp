@@ -1140,6 +1140,20 @@ Object* sequence_for_node(AnimTreeRuntime::Impl* im, Object* node) {
     return seq;
 }
 
+void fire_actor_anim_end(AnimTreeRuntime::Impl* im, Object* sequence, float played, float excess) {
+    im->world->event_parms(im->owner, "OnAnimEnd", [=](Function* fn, uint8_t* parms) {
+        for (Property* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+            if (p->pk == PropKind::Object || p->pk == PropKind::Component)
+                std::memcpy(parms + p->offset, &sequence, sizeof sequence);
+            else if (p->pk == PropKind::Float) {
+                const float value = names().str(p->name) == "ExcessTime" ? excess : played;
+                std::memcpy(parms + p->offset, &value, sizeof value);
+            }
+        }
+    });
+}
+
 void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
     for (auto& kv : im->seq_states) {
         Object* node = kv.first;
@@ -1207,24 +1221,7 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
             if (config_ended && configured->second.playback != playback) continue;
 #endif
             set_bool(node, "bPlaying", false);
-            if (get_bool(node, "bCauseActorAnimEnd")) {
-                Object* owner = im->owner;
-                Object* self = node;
-                im->world->event_parms(
-                    owner, "OnAnimEnd",
-                    [self, played, excess](Function* fn, uint8_t* parms) {
-                        for (Property* q : fn->own_props) {
-                            if (!(q->prop_flags & CPF_Parm) || (q->prop_flags & CPF_ReturnParm)) continue;
-                            const std::string n = names().str(q->name);
-                            if (q->pk == PropKind::Object || q->pk == PropKind::Component) {
-                                std::memcpy(parms + q->offset, &self, sizeof self);
-                            } else if (q->pk == PropKind::Float) {
-                                float v = n == "ExcessTime" ? excess : played;
-                                std::memcpy(parms + q->offset, &v, 4);
-                            }
-                        }
-                    });
-            }
+            if (get_bool(node, "bCauseActorAnimEnd")) fire_actor_anim_end(im, node, played, excess);
 #ifdef AMR_HOST_NAVIGATION
             if (config_ended) {
                 Object* slot = configured->second.slot;
@@ -1686,6 +1683,29 @@ float AnimTreeRuntime::play_custom_anim(Object* node, Name anim_name, float rate
 }
 
 #ifdef AMR_HOST_NAVIGATION
+namespace {
+int next_dynamic_child(Object* slot, const std::vector<Object*>& children) {
+    const int first = get_int(slot, "DynamicStartIndex");
+    const int last = get_int(slot, "DynamicEndIndex");
+    if (first < 1 || last < first || size_t(last) >= children.size()) return -1;
+    const int previous = get_int(slot, "CurrentDynamicAnimIndex");
+    return previous >= first && previous < last ? previous + 1 : first;
+}
+void configured_end_flags(AnimTreeRuntime::Impl* im, Object* slot, bool notify) {
+    const auto it = im->children.find(slot);
+    if (it == im->children.end()) return;
+    const int selected = get_int(slot, "CurrentDynamicAnimIndex");
+    for (size_t i = 1; i < it->second.size(); ++i)
+        if (seq_state(im, it->second[i]))
+            set_bool(it->second[i], "bCauseActorAnimEnd", notify && int(i) == selected);
+}
+void request_configured_child(AnimTreeRuntime::Impl* im, Object* slot, int child, float blend) {
+    im->configured_slots.insert(slot);
+    im->blends.at(slot).set_target(child, blend);
+    set_int(slot, "ActiveChildIndex", child);
+}
+}
+
 bool AnimTreeRuntime::play_config_anim(Object* pawn, const Struct& type, const uint8_t* config,
                                        int /*config_type*/) {
     auto field = [&](const char* name) { return type.find_prop(names().make(name)); };
@@ -1714,11 +1734,8 @@ bool AnimTreeRuntime::play_config_anim(Object* pawn, const Struct& type, const u
     if (blend == impl_->blends.end()) return false;
     const auto& children = impl_->children.at(slot);
     World& world = *impl_->world;
-    const int first = get_int(slot, "DynamicStartIndex");
-    const int last = get_int(slot, "DynamicEndIndex");
-    if (first < 1 || last < first || size_t(last) >= children.size()) return false;
-    const int previous = get_int(slot, "CurrentDynamicAnimIndex");
-    const int child = previous >= first && previous < last ? previous + 1 : first;
+    const int child = next_dynamic_child(slot, children);
+    if (child < 0) return false;
     Object* sequence = children[size_t(child)];
     AnimSequenceState* st = seq_state(impl_, sequence);
     const uint8_t play_type = read("AnimPlayType", uint8_t{0});
@@ -1748,22 +1765,87 @@ bool AnimTreeRuntime::play_config_anim(Object* pawn, const Struct& type, const u
         const float rate = read("PlayRate", 0.0f);
         play_anim(sequence, flag("bLoop"), rate > kEpsilon ? rate : 1.0f, true, 0.0f, true);
     }
-    const bool notify_end = flag("bCauseActorAnimEnd");
-    for (size_t i = 1; i < children.size(); ++i)
-        if (seq_state(impl_, children[i]))
-            set_bool(children[i], "bCauseActorAnimEnd", notify_end && i == size_t(child));
-
     impl_->slot_sequence[slot] = st ? sequence : nullptr;
-    impl_->configured_slots.insert(slot);
-    blend->second.set_target(child, read("BlendInTime", 0.0f));
     set_int(slot, "CurrentDynamicAnimIndex", child);
-    set_int(slot, "ActiveChildIndex", child);
+    request_configured_child(impl_, slot, child, read("BlendInTime", 0.0f));
+    configured_end_flags(impl_, slot, flag("bCauseActorAnimEnd"));
     world.set_byte(slot, "CurrentDynamicAnimPlayType", play_type);
     set_bool(slot, "bIsPlayingCustomAnim", true);
     set_float(slot, "CurrentPendingBlendOutTime", read("BlendOutTime", 0.0f));
     if (tracing) kismet->trace_line("f" + std::to_string(world.frame()) + " PlayConfigAnim " +
         slot->path() + " child " + std::to_string(child) + " clip " + names().str(animation) +
         " length " + std::to_string(st ? st->length : 0.0f));
+    return true;
+}
+Object* AnimTreeRuntime::configured_sequence(Object* slot) const {
+    const auto it = impl_->children.find(slot);
+    const int index = get_int(slot, "CurrentDynamicAnimIndex");
+    if (it == impl_->children.end() || index <= 0 || size_t(index) >= it->second.size()) return nullptr;
+    Object* sequence = it->second[size_t(index)];
+    return seq_state(impl_, sequence) ? sequence : nullptr;
+}
+
+bool AnimTreeRuntime::stop_configured_slot(Object* slot, float blend_out, bool force_stop, bool force_end) {
+    if (!get_bool(slot, "bIsPlayingCustomAnim")) return true;
+    if (!init_runtime(impl_) || !impl_->blends.count(slot)) return false;
+    Object* sequence = configured_sequence(slot);
+    if (sequence && force_stop) {
+        auto* playback = seq_state(impl_, sequence);
+        playback->playing = false;
+        set_bool(sequence, "bPlaying", false);
+        set_bool(sequence, "bCauseActorAnimEnd", force_end);
+        if (force_end) fire_actor_anim_end(impl_, sequence, playback->time, 0.f);
+    }
+    if (!sequence || !get_bool(sequence, "bCauseActorAnimEnd")) set_bool(slot, "bIsPlayingCustomAnim", false);
+    if (double(blend_out) > -0.0001) request_configured_child(impl_, slot, 0, blend_out);
+    return true;
+}
+
+bool AnimTreeRuntime::stop_config_anim(Object* pawn, const ScriptArray* clips, float blend_out,
+                                       bool force_stop, bool force_end) {
+    const ScriptArray* slots = get_array(pawn, "AnimBlendNodes");
+    if (!slots || !slots->num) return true;
+    if (!init_runtime(impl_)) return false;
+    const int count = clips ? std::min(clips->num, slots->num) : slots->num;
+    for (int i = 0; i < count; ++i) {
+        Object* slot = array_object(slots, i);
+        if (!slot) continue;
+        Object* sequence = configured_sequence(slot);
+        if (clips) {
+            Name name;
+            if (!clips->data) break;
+            std::memcpy(&name, static_cast<const uint8_t*>(clips->data) + size_t(i) * sizeof name, sizeof name);
+            if (name.none() || !sequence || name != get_name(sequence, "AnimSeqName")) continue;
+            configured_end_flags(impl_, slot, false);
+        }
+        if (!stop_configured_slot(slot, blend_out, force_stop, force_end)) return false;
+        if (!clips) {
+            configured_end_flags(impl_, slot, false);
+            sequence = configured_sequence(slot);
+        }
+        if (impl_->tree_root && sequence) set_name(sequence, "SynchGroupName", {});
+    }
+    return true;
+}
+
+bool AnimTreeRuntime::play_weapon_slot(Object* slot, Name name, float rate, bool loop,
+                                       float blend_in, float blend_out) {
+    if (!init_runtime(impl_) || !impl_->blends.count(slot)) return false;
+    const int child = next_dynamic_child(slot, impl_->children.at(slot));
+    if (child < 0) return false;
+    set_int(slot, "CurrentDynamicAnimIndex", child);
+    Object* sequence = configured_sequence(slot);
+    if (sequence) {
+        auto& current = impl_->configured_sequences[sequence];
+        current.slot = slot;
+        ++current.playback;
+        set_anim(sequence, name);
+        play_anim(sequence, loop, rate > kEpsilon ? rate : 1.f, true, 0.f, true);
+    }
+    request_configured_child(impl_, slot, child, blend_in);
+    set_bool(slot, "bIsPlayingCustomAnim", true);
+    set_float(slot, "CurrentPendingBlendOutTime", blend_out);
+    configured_end_flags(impl_, slot, false);
     return true;
 }
 #endif

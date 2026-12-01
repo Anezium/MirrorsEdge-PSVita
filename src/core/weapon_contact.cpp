@@ -53,7 +53,8 @@ void trace(World& world, Object* weapon, const char* message) {
 }
 
 void timed_message(Vm& vm, Frame& frame, Object* weapon, Message type) {
-    const float time = vm.get_float(frame);
+    float time = vm.get_float(frame);
+    if (type == Message::Deactive && !vm.last_parm_given()) time = -1.f;
     vm.finish(frame);
     MeleeQueue queue = queue_of(*vm.world, weapon);
     if (!queue.array) vm.fail(&frame, "melee weapon has no command queue");
@@ -292,6 +293,12 @@ template<class T> void write_field(Struct* type, uint8_t* data, const char* name
             std::memcpy(data + property->offset, &value, sizeof value);
 }
 
+void clear_primary_tracker(World& world, Object* weapon) {
+    if (Object* tracker = world.get_object(weapon, "MeleeAttackActorList"); tracker && tracker->outer == weapon)
+        for (const char* name : {"AttackActorList", "AttackPawnList"})
+            if (auto list = hit_list(tracker, name); list.array) list.array->num = 0;
+}
+
 void advance_tracker(Object* info, float dt) {
     for (const char* name : {"AttackActorList", "AttackPawnList"}) {
         const auto list = hit_list(info, name);
@@ -414,8 +421,11 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
     project_body_knockback(world, weapon, target, hit, victim);
     const int32_t before = field<int32_t>(target->cls, target->props, "Health");
     const bool dispatched = world.event_parms(target, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+        // Script overrides preserve parameter positions but rename these two.
         write_field(fn, parms, "Damage", damage);
+        write_field(fn, parms, "DamageAmount", damage);
         write_field(fn, parms, "InstigatedBy", controller);
+        write_field(fn, parms, "EventInstigator", controller);
         write_field(fn, parms, "HitLocation", hit);
         write_field(fn, parms, "Momentum", momentum);
         write_field(fn, parms, "DamageType", damage_type);
@@ -426,6 +436,18 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
                          " damage=" + std::to_string(damage) + " health=" +
                          std::to_string(before) + " -> " + std::to_string(after)).c_str());
     return dispatched;
+}
+
+void trace_melee_bounds(World& world, Object* weapon, Object* actor, const char* role,
+                        const std::vector<MeleeBounds>& bounds) {
+    auto* kismet = kismet_instance(world);
+    if (!kismet || !kismet->trace_enabled()) return;
+    auto point = [](const Vec3& p) {
+        return std::to_string(p.x) + "," + std::to_string(p.y) + "," + std::to_string(p.z);
+    };
+    std::string result = std::string(role) + " bounds " + actor->path();
+    for (const auto& box : bounds) result += " [" + point(box.min) + " -> " + point(box.max) + "]";
+    trace(world, weapon, result.c_str());
 }
 
 void inspect_pawn_contacts(World& world, Object* weapon) {
@@ -466,6 +488,7 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
                 world.note_once("MeleeAttackPawnCollisionCheck: selected attacking asset has no supported live bone bounds");
                 return;
             }
+            trace_melee_bounds(world, weapon, owner, "attacker", attack);
         }
         const uint8_t mode = std::min(world.get_byte(weapon, "AttackCollisionMode"),
                                        world.get_byte(target, "PawnDamageCollisionModeFilter"));
@@ -484,6 +507,7 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
                 world.note_once("MeleeAttackPawnCollisionCheck: selected victim asset has no supported live bone bounds");
                 continue;
             }
+            trace_melee_bounds(world, weapon, target, "victim", victim);
             for (const auto& a : attack) {
                 if (victim.empty()) overlap = cylinder_contact(world, target, a);
                 for (const auto& v : victim) {
@@ -545,8 +569,11 @@ bool weapon_melee_damage(World& world, Object* weapon, Object* owner, Object* ta
     if (!multipliers || multipliers->pk != PropKind::Float || difficulty < 0 || difficulty >= multipliers->array_dim)
         return false;
     const float multiplier = field<float>(game->cls, game->props, "AliceWeaponDamageMultiplier", difficulty);
-    const float bonus = world.get_float(owner, "IncraseDamagePercent");
-    *damage = ue_trunc(float(base) * (1.f + bonus) * multiplier);
+    // IncraseDamagePercent is the Hysteria percentage applied by cooked
+    // TakeDamage for an owner in Hysteria. It is not a fractional bonus on
+    // the ordinary blade strike (its pawn default is 250).
+    (void)owner;
+    *damage = ue_trunc(float(base) * multiplier);
     return true;
 }
 
@@ -595,9 +622,7 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
             copy_field(*queue.type, row, "RetriggerTime", *weapon, "MeleeAttackRetriggerTime");
             copy_field(*queue.type, row, "KnockBackParamConfigID", *weapon, "CurrentKnockBackParamID");
             copy_field(*queue.type, row, "DmgStrength", *weapon, "CurrentDamageStrength");
-            if (Object* tracker = world.get_object(weapon, "MeleeAttackActorList"); tracker && tracker->outer == weapon)
-                for (const char* name : {"AttackActorList", "AttackPawnList"})
-                    if (auto list = hit_list(tracker, name); list.array) list.array->num = 0;
+            clear_primary_tracker(world, weapon);
             const float authored_damage = field<float>(queue.type, row, "AttackDamage");
             const auto* npc_targets = queue.type->find_prop(names().make("bNPCWeaponCanAttackOtherNPC"));
             world.set_melee_activation(weapon, {authored_damage,
@@ -614,6 +639,7 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
         }
         case Message::Deactive:
             world.set_bool(weapon, "bMeleeAttackCollisionTestActive", false);
+            clear_primary_tracker(world, weapon);
             trace(world, weapon, "tick consumes type 2");
             break;
         case Message::KeyPose:

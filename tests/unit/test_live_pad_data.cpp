@@ -481,6 +481,33 @@ TEST(configured_pawn_animation_native_uses_cooked_slot_and_ends_required_data) {
                 struct_destroy(fn, parms);
                 return ok;
             };
+            auto invoke = [&](Object* object, const char* name,
+                              const std::function<void(Function*, uint8_t*)>& fill = {}) {
+                Function* fn = native_vm->find_function(object, names().make(name));
+                NativeFn native = fn ? native_vm->native_of(fn) : nullptr;
+                CHECK(native);
+                if (!native) return;
+                std::vector<uint8_t> parms(size_t(fn->props_size), 0);
+                if (fill) fill(fn, parms.data());
+                Frame call;
+                call.node = fn;
+                call.object = object;
+                call.locals = parms.data();
+                call.parm_buffer = true;
+                native(*native_vm, call, object, nullptr);
+                struct_destroy(fn, parms.data());
+            };
+            auto stop = [&](Name name) {
+                invoke(pawn, "StopConfigAnim", [&](Function* fn, uint8_t* parms) {
+                    const Property* config = fn->find_prop(names().make("AnimConfig"));
+                    const Property* names_field = prop_struct_type(config)->find_prop(names().make("AnimationNames"));
+                    auto* clips = reinterpret_cast<ScriptArray*>(parms + config->offset + names_field->offset);
+                    array_resize(*clips, 1, sizeof(Name));
+                    std::memcpy(clips->data, &name, sizeof name);
+                    const Property* force = fn->find_prop(names().make("bForceStop"));
+                    bool_set(force, parms + force->offset, true);
+                });
+            };
             const Name idle = names().make("AliceL_Idle");
             const Name walk = names().make("AliceL_Walk");
             if (frame.frame == 2) {
@@ -552,6 +579,48 @@ TEST(configured_pawn_animation_native_uses_cooked_slot_and_ends_required_data) {
             } else if (frame.frame == 30 && slot) {
                 CHECK_EQ(integer(world, slot, "ActiveChildIndex"), 0);
                 CHECK(!world.get_bool(slot, "bIsPlayingCustomAnim"));
+            } else if (frame.frame == 31 && slot) {
+                CHECK(play(0, 0, {walk}, 1.f, true, true));
+                Object* current = tree->configured_sequence(slot);
+                CHECK(current);
+                if (!current) return false;
+                world.set_name(current, "SynchGroupName", names().make("TestSync"));
+                Name numbered = walk;
+                ++numbered.number;
+                stop(numbered);
+                CHECK(world.get_bool(current, "bPlaying"));
+                CHECK(world.get_bool(current, "bCauseActorAnimEnd"));
+                stop(walk);
+                CHECK(!world.get_bool(current, "bPlaying"));
+                CHECK(!world.get_bool(current, "bCauseActorAnimEnd"));
+                CHECK(world.get_name(current, "SynchGroupName").none());
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), 0);
+                CHECK(tree->configured_sequence(slot) == current);
+                CHECK(play(0, 0, {walk}, 1.f, true, true));
+                invoke(pawn, "StopAllConfigAnim");
+                CHECK(!world.get_bool(tree->configured_sequence(slot), "bCauseActorAnimEnd"));
+                Object* weapon = native_vm->new_object(frame.linker->find_class("AliceGame.VorpalBlade"),
+                                                       nullptr, names().make("TestWeaponSlot"));
+                world.set_object(weapon, "SlotNode", nullptr);
+                invoke(weapon, "StopWeaponSlotAnim");
+                world.set_object(weapon, "SlotNode", slot);
+                Property* weapon_mesh = world.prop_of(weapon, "Mesh");
+                Property* pawn_mesh = world.prop_of(pawn, "Mesh");
+                CHECK(weapon_mesh && pawn_mesh);
+                if (!weapon_mesh || !pawn_mesh) return false;
+                std::memcpy(weapon->props + weapon_mesh->offset, pawn->props + pawn_mesh->offset, sizeof(Object*));
+                invoke(weapon, "PlayWeaponSlotAnim", [&](Function* fn, uint8_t* parms) {
+                    const Property* clip = fn->own_props.front();
+                    std::memcpy(parms + clip->offset, &idle, sizeof idle);
+                });
+                current = tree->configured_sequence(slot);
+                CHECK(current && world.get_name(current, "AnimSeqName") == idle);
+                if (!current) return false;
+                CHECK(world.get_bool(current, "bPlaying"));
+                invoke(weapon, "StopWeaponSlotAnim");
+                CHECK(world.get_bool(current, "bPlaying"));
+                CHECK(!world.get_bool(slot, "bIsPlayingCustomAnim"));
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), 0);
             }
             return true;
         };

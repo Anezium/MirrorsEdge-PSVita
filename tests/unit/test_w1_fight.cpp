@@ -4,6 +4,7 @@
 // objects over the game's own classes; the persistent London level only
 // provides a WorldInfo. Without the user's unpacked packages every case
 // prints SKIP and passes.
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <functional>
@@ -222,7 +223,8 @@ struct Args {
 };
 
 bool call(World& w, Object* self, const char* fn_name, const Args& args, uint8_t* ret_out = nullptr,
-          size_t ret_size = 0) {
+          size_t ret_size = 0,
+          const std::function<void(Function*, const uint8_t*)>& read = {}) {
     (void)w;
     Vm& vm = *fixture().vm;
     Function* fn = vm.find_function(self, names().make(fn_name));
@@ -244,9 +246,12 @@ bool call(World& w, Object* self, const char* fn_name, const Args& args, uint8_t
     try {
         nf(vm, f, self, ret);
     } catch (const VmError&) {
+        struct_destroy(fn, parms.data());
         return false;
     }
     if (ret_out && ret) std::memcpy(ret_out, ret, ret_size);
+    if (read) read(fn, parms.data());
+    struct_destroy(fn, parms.data());
     return true;
 }
 
@@ -851,7 +856,35 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     set_id(second, 8);
     CHECK(!with_record("IsCurAbilityCamera", second));
     CHECK(with_record("IsCurAbilityCamera", first));
-    CHECK(call(*f->world, pawn, "SetCurAbilityCameraNull", {}));
+    World& world = *f->world;
+    with_record("SetCurCameraPreset", first);
+    uint32_t status = 0;
+    auto read_preset = [&](int32_t expected) {
+        CHECK(call(world, pawn, "GetCurCameraPreset", {{[&](Property*, uint8_t* at) {
+            const int32_t sentinel = -99;
+            std::memcpy(at + camera_id->offset, &sentinel, sizeof sentinel);
+        }}}, reinterpret_cast<uint8_t*>(&status), sizeof status, [&](Function* fn, const uint8_t* parms) {
+            const Property* param = fn->own_props.front();
+            int32_t id = 0;
+            std::memcpy(&id, parms + param->offset + camera_id->offset, sizeof id);
+            CHECK_EQ(id, expected);
+        }));
+    };
+    set_id(first, 22);
+    read_preset(22);
+    CHECK(status);
+    Property* active = prop(pawn, "ActiveCameraPresets");
+    CHECK(active);
+    if (active) {
+        auto* list = reinterpret_cast<ScriptArray*>(pawn->props + active->offset);
+        array_resize(*list, 1, prop_element_stride(prop_inner(active)));
+    }
+    CHECK(call(world, pawn, "SetCurCameraPresetNull", {}));
+    read_preset(-99);
+    CHECK_EQ(status, 0u);
+    CHECK_EQ(get<ScriptArray>(pawn, "ActiveCameraPresets").max, 0);
+    CHECK(with_record("IsCurAbilityCamera", first));
+    CHECK(call(world, pawn, "SetCurAbilityCameraNull", {}));
     CHECK(!with_record("IsCurAbilityCamera", first));
 }
 #endif
@@ -1142,12 +1175,12 @@ TEST(w1_damage_uses_weapon_config_live_multiplier_and_npc_activation_overrides) 
     world.set_object(world.world_info(), "Game", game);
     put(game, "GameDifficulty", 2.f);
     put(game, "AliceWeaponDamageMultiplier", std::array<float, 4>{1.f, 1.f, 1.5f, 1.f});
-    put(pawn, "IncraseDamagePercent", 0.25f);
+    put(pawn, "IncraseDamagePercent", 250.f);
     put(blade, "WeaponLevel", int32_t(2));
     put(blade, "ComboMaxIndex", int32_t(2));
     int32_t damage = -1;
-    for (const auto& sample : {std::pair{uint8_t(0), 20}, std::pair{uint8_t(2), 24},
-                               std::pair{uint8_t(3), 20}}) {
+    for (const auto& sample : {std::pair{uint8_t(0), 16}, std::pair{uint8_t(2), 19},
+                               std::pair{uint8_t(3), 16}}) {
         put(blade, "CurrentComboState", sample.first);
         CHECK(weapon_melee_damage(world, blade, pawn, npc, false, &damage));
         CHECK_EQ(damage, sample.second);
@@ -1155,10 +1188,10 @@ TEST(w1_damage_uses_weapon_config_live_multiplier_and_npc_activation_overrides) 
     put(blade, "WeaponLevel", int32_t(3));
     put(blade, "MeleeDamage", std::array<int32_t, 6>{6, 8, 1, 1, 1, 1});
     CHECK(weapon_melee_damage(world, blade, pawn, npc, false, &damage));
-    CHECK_EQ(damage, 11);
+    CHECK_EQ(damage, 9);
     world.set_melee_activation(blade, {9.f, false, -1});
     CHECK(weapon_melee_damage(world, blade, pawn, npc, false, &damage));
-    CHECK_EQ(damage, 16);
+    CHECK_EQ(damage, 13);
     CHECK(call(world, weapon, "SendActiveMeleeAttackMessage", {{[](Property* p, uint8_t* record) {
         Struct* type = prop_struct_type(p);
         const float amount = 8.75f;
@@ -1178,21 +1211,242 @@ TEST(w1_damage_uses_weapon_config_live_multiplier_and_npc_activation_overrides) 
     world.set_object(world.world_info(), "Game", original_game);
 }
 
-TEST(w1_unqualified_player_projections_report_once) {
+TEST(w1_alice_pawn_state_natives_use_live_bits_and_repeat_air_control_saves) {
     Fixture* f = ready();
     if (!f) return;
     World& world = *f->world;
-    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "ReviewProjections");
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "CombatStatePawn");
+    Object* pc = f->make("AliceGame.AlicePlayerController", nullptr, "CombatStateController");
+    CHECK(pawn && pc);
+    if (!pawn || !pc) return;
+    uint32_t result = 0;
+    auto predicate = [&](Object* object, const char* name) {
+        CHECK(call(world, object, name, {}, reinterpret_cast<uint8_t*>(&result), sizeof result));
+        return result != 0;
+    };
+    world.set_bool(pawn, "bEndingSpecialMove", true);
+    for (uint8_t move : {19, 20, 28, 29}) {
+        world.set_byte(pawn, "SpecialMove", move);
+        CHECK_EQ(predicate(pawn, "IsDoingRangeBlendSpecialMove"), move >= 20 && move <= 28);
+    }
+    CHECK(call(world, pawn, "ActivateShieldBlocking", {{arg_bool(true)}}));
+    CHECK(predicate(pawn, "IsShieldBlocking"));
+    CHECK(call(world, pawn, "ActivateShieldBlocking", {{arg_bool(false)}}));
+    CHECK(!predicate(pawn, "IsShieldBlocking"));
+    CHECK(call(world, pawn, "EnableTranslateIK", {{arg_bool(true)}}));
+    CHECK(world.get_bool(pawn, "bUseTranslateIK"));
+    CHECK(call(world, pawn, "EnableTranslateIK", {{arg_bool(false)}}));
+    CHECK(!world.get_bool(pawn, "bUseTranslateIK"));
+    world.set_float(pawn, "AirControl", .75f);
+    CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(false)}}));
+    CHECK_EQ(world.get_float(pawn, "OldAirControl"), .75f);
+    CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(true)}}));
+    CHECK_EQ(world.get_float(pawn, "AirControl"), .75f);
+    CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(false)}}));
+    CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(false)}}));
+    CHECK(call(world, pawn, "EnableAirControl", {{arg_bool(true)}}));
+    CHECK_EQ(world.get_float(pawn, "AirControl"), 0.f);
+    world.set_object(pawn, "Controller", pc);
+    CHECK(call(world, pawn, "EnableCollision", {{arg_bool(true)}}));
+    CHECK_EQ(world.get_byte(pawn, "CollisionType"), 2);
+    CHECK(world.get_bool(pawn, "bCollideWorld"));
+    world.set_bool(pc, "bCinematicMode", true);
+    CHECK(call(world, pawn, "EnableCollision", {{arg_bool(true)}}));
+    CHECK_EQ(world.get_byte(pawn, "CollisionType"), 4);
+    CHECK(!world.get_bool(pawn, "bCollideWorld"));
+    CHECK(world.get_bool(pawn, "bCollideActors"));
+    put<Object*>(pawn, "CylinderComponent", nullptr);
+    CHECK(predicate(pawn, "CanUnShrinking"));
+}
+
+TEST(w1_attack_target_uses_the_selected_lane_and_compatible_primary) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "LanePawn");
+    Object* pc = f->make("AliceGame.AlicePlayerController", nullptr, "LaneController");
+    Object* grunt = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "LaneGrunt");
+    Object* alternate = f->make("Engine.Actor", nullptr, "LaneAlternate");
+    Object* other = f->make("Engine.Actor", nullptr, "LaneOther");
+    CHECK(pawn && pc && grunt && alternate && other);
+    if (!pawn || !pc || !grunt || !alternate || !other) return;
+    auto target = [&] {
+        Object* result = nullptr;
+        CHECK(call(world, pawn, "GetCurrentAttackTargetActor", {}, reinterpret_cast<uint8_t*>(&result), sizeof result));
+        return result;
+    };
+    CHECK(target() == nullptr);
+    world.set_object(pawn, "Controller", pc);
+    world.set_object(pc, "TargetingActor", grunt);
+    world.set_object(pc, "PreTargetingActor", other);
+    auto store_lane = [&](const char* name, Object* value) {
+        const Property* record = prop(pc, name);
+        Property* field = member(record ? prop_struct_type(record) : nullptr, "Pawn");
+        CHECK(record && field);
+        if (field) std::memcpy(pc->props + record->offset + field->offset, &value, sizeof value);
+    };
+    store_lane("TargetNPCSocket", alternate);
+    store_lane("PreTargetNPCSocket", grunt);
+    world.set_bool(pc, "bTargetingModeActive", false);
+    CHECK(target() == other);
+    world.set_bool(pc, "bTargetingModeActive", true);
+    CHECK(target() == alternate);
+    world.set_object(pc, "TargetingActor", nullptr);
+    CHECK(target() == nullptr);
+}
+
+TEST(w1_player_camera_native_math_and_track_keep_script_visible_outputs) {
+    Fixture* f = ready();
+    if (!f) return;
+    register_ability_camera_natives(*f->vm);
+    World& world = *f->world;
+    Object* camera = f->make("AliceGame.AlicePlayerCamera", nullptr, "CombatTestCamera");
+    Object* pc = f->make("AliceGame.AlicePlayerController", nullptr, "CameraTestController");
+    CHECK(camera && pc);
+    if (!camera || !pc) return;
+    auto bytes = [](const auto& value) {
+        return [value](Property*, uint8_t* at) { std::memcpy(at, &value, sizeof value); };
+    };
+    using Matrix = std::array<float, 16>;
+    Matrix view{};
+    CHECK(call(world, camera, "CalcViewMatrix", {{bytes(Rot3{}), arg_vec({10,20,30})}},
+               reinterpret_cast<uint8_t*>(view.data()), sizeof view));
+    CHECK((view == Matrix{0,0,1,0, 1,0,0,0, 0,1,0,0, -20,-30,-10,1}));
+    const Matrix perspective{1,0,0,0, 0,1,0,0, 0,0,1,1, 0,0,0,0};
+    put(camera, "PerspectiveMatrix", perspective);
+    Matrix cached{};
+    CHECK(call(world, camera, "GetPerspectiveMatrix", {}, reinterpret_cast<uint8_t*>(cached.data()), sizeof cached));
+    CHECK(cached == perspective);
+    world.set_float(camera, "ClipX", 120.f);
+    world.set_float(camera, "ClipY", 80.f);
+    std::array<float, 4> plane{};
+    CHECK(call(world, camera, "ProjectWithMatrix", {{bytes(perspective), arg_vec({2,-3,-2})}},
+               reinterpret_cast<uint8_t*>(plane.data()), sizeof plane));
+    CHECK((plane == std::array<float,4>{-60,60,1,-2}));
+
+    const Property* track = prop(camera, "CameraTrackInst");
+    Struct* track_type = track ? prop_struct_type(track) : nullptr;
+    Property* keys = member(track_type, "KeyArray");
+    CHECK(keys);
+    if (!keys) return;
+    auto* array = reinterpret_cast<ScriptArray*>(camera->props + track->offset + keys->offset);
+    Property* inner = prop_inner(keys);
+    Struct* row = prop_struct_type(inner);
+    auto sample = [&](float time, bool want, Vec3 point, Rot3 rotation) {
+        uint32_t got = 0;
+        CHECK(call(world, camera, "GetPositionOnCameraTrack", {{arg_float(time), arg_vec({9,9,9}), bytes(Rot3{9,9,9})}},
+            reinterpret_cast<uint8_t*>(&got), sizeof got, [&](Function* fn, const uint8_t* parms) {
+                Vec3 pos{}; Rot3 rot{};
+                std::memcpy(&pos, parms + member(fn, "OutPosition")->offset, sizeof pos);
+                std::memcpy(&rot, parms + member(fn, "OutRotation")->offset, sizeof rot);
+                CHECK_EQ(pos.x, point.x); CHECK_EQ(pos.y, point.y); CHECK_EQ(pos.z, point.z);
+                CHECK_EQ(rot.pitch, rotation.pitch); CHECK_EQ(rot.yaw, rotation.yaw); CHECK_EQ(rot.roll, rotation.roll);
+            }));
+        CHECK_EQ(got != 0, want);
+    };
+    sample(0.f, false, {9,9,9}, {9,9,9});
+    array_resize(*array, 2, prop_element_stride(inner));
+    for (int i = 0; i < 2; ++i) {
+        auto* entry = static_cast<uint8_t*>(array->data) + i * prop_element_stride(inner);
+        auto write = [&](const char* field, auto value) {
+            if (Property* p = member(row, field)) std::memcpy(entry + p->offset, &value, sizeof value);
+        };
+        write("ElapsedTime", 2.f);
+        write("KeyTime", 2.f);
+        write("PrevPos", Vec3{float(i),0,0});
+        write("CurrentPos", Vec3{float(i+8),0,0});
+        write("PrevRot", Rot3{0,65530,0});
+        write("CurrentRot", Rot3{0,10,0});
+    }
+    sample(1.f, true, {0,0,0}, {0,65530,0});
+    sample(3.f, true, {5,0,0}, {0,65538,0});
+    float elapsed = 0.f;
+    CHECK(call(world, camera, "GetCameraTrackElapsedTime", {{arg_float(2.f)}},
+               reinterpret_cast<uint8_t*>(&elapsed), sizeof elapsed));
+    CHECK_EQ(elapsed, 2.f);
+    CHECK(call(world, camera, "GetCameraTrackElapsedTime", {{arg_float(-.5f)}},
+               reinterpret_cast<uint8_t*>(&elapsed), sizeof elapsed));
+    CHECK_EQ(elapsed, 1.5f);
+    CHECK(call(world, pc, "DoCrossHairLineCheck", {{arg_vec({999999,0,0}), arg_vec({999999,1,0})}}));
+    CHECK(world.get_object(pc, "AimingReticuleTarget") == nullptr);
+    CHECK_EQ(world.get_vec(pc, "CrossHairLocation").y, 1.f);
+}
+
+TEST(w1_alice_key_natives_read_full_names_and_keep_signed_index_rules) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* engine = f->make("AliceGame.AliceGameEngine", nullptr, "KeyNativeFixture");
+    CHECK(engine);
+    if (!engine) return;
+    Property* table = prop(engine, "AliceKeys");
+    CHECK(table && table->array_dim == 66);
+    if (!table || table->array_dim != 66) return;
+    const Name key = names().make("TestBoundKey_42");
+    std::memcpy(engine->props + table->offset + 35 * table->elem_size, &key, sizeof key);
+    auto arg_byte = [](uint8_t value) {
+        return [value](Property*, uint8_t* dst) { *dst = value; };
+    };
+    Name bound{};
+    CHECK(call(world, engine, "GetAliceKeys", {{arg_byte(1), arg_byte(2)}},
+               reinterpret_cast<uint8_t*>(&bound), sizeof bound));
+    CHECK(bound == key);
+    for (const int index : {0, 32, 33, 65, -34, 66}) {
+        uint32_t valid = 0;
+        CHECK(call(world, engine, "GetAliceKeyIndex", {{arg_int(index), arg_byte(17), arg_byte(19)}},
+            reinterpret_cast<uint8_t*>(&valid), sizeof valid, [&](Function* fn, const uint8_t* parms) {
+                CHECK_EQ(parms[member(fn, "nKeyType")->offset], index < 66 ? uint8_t(index / 33) : 17);
+                CHECK_EQ(parms[member(fn, "nKeyGroup")->offset], index < 66 ? uint8_t(index % 33) : 19);
+            }));
+        CHECK_EQ(valid != 0, index < 66);
+    }
+}
+
+TEST(w1_alice_skeletal_materials_keep_override_or_restore_authored_slots) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* pawn = f->make("AliceGame.AliceGamePawn", nullptr, "MaterialPawn");
+    Object* component = f->make("Engine.SkeletalMeshComponent", pawn, "MaterialComponent");
+    Object* mesh = f->make("Engine.SkeletalMesh", nullptr, "MaterialMesh");
+    Object* user = f->make("Engine.Material", nullptr, "OverrideMaterial");
+    Object* authored = f->make("Engine.Material", nullptr, "AuthoredMaterial");
+    CHECK(pawn && component && mesh && user && authored);
+    if (!pawn || !component || !mesh || !user || !authored) return;
+    add_object(pawn, "Components", component);
+    world.set_object(component, "SkeletalMesh", mesh);
+    add_object(component, "Materials", user);
+    add_object(mesh, "Materials", authored);
+    const auto first = [&](const char* field) {
+        const auto array = get<ScriptArray>(component, field);
+        return array.num > 0 ? static_cast<Object**>(array.data)[0] : nullptr;
+    };
+    CHECK(call(world, pawn, "AutoSetMaterialsForAllSkelComponents", {{arg_bool(false)}}));
+    CHECK(first("Materials") == user);
+    CHECK(first("OriginalMaterials") == user);
+    CHECK(call(world, pawn, "AutoSetMaterialsForAllSkelComponents", {{arg_bool(true)}}));
+    CHECK(first("Materials") == authored);
+    CHECK(first("OriginalMaterials") == authored);
+    world.set_object(component, "SkeletalMesh", nullptr);
+    CHECK(call(world, pawn, "AutoSetMaterialsForAllSkelComponents", {{arg_bool(true)}}));
+    CHECK(first("Materials") == authored);
+    CHECK(first("OriginalMaterials") == nullptr);
+}
+
+TEST(w1_dress_native_rejects_an_active_request_before_changing_pending_type) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "LoadingDressPawn");
     CHECK(pawn);
     if (!pawn) return;
-    const char* names[] = {"GetCurrentAttackTargetActor", "IsShieldBlocking", "EnableAirControl"};
-    Args set{{arg_bool(true)}};
-    for (int i = 0; i < 3; ++i) {
-        for (int j = 0; j < 2; ++j) CHECK(call(world, pawn, names[i], i == 2 ? set : Args{}));
-        const std::string prefix = std::string("AlicePawn.") + names[i] + ": projects";
-        CHECK_EQ(std::count_if(f->vm->log().begin(), f->vm->log().end(), [&](const std::string& line) {
-            return line.rfind(prefix, 0) == 0;
-        }), 1);
-    }
+    world.set_byte(pawn, "AliceDressLoadStep", 1);
+    world.set_byte(pawn, "PendingWonderlandDress", 4);
+    int32_t status = 0;
+    CHECK(call(world, pawn, "LoadWonderlandDressPackage", {{arg_int(2), arg_bool(true), arg_object(nullptr)}},
+               reinterpret_cast<uint8_t*>(&status), sizeof status));
+    CHECK_EQ(status, -1);
+    CHECK_EQ(world.get_byte(pawn, "PendingWonderlandDress"), 4);
+    CHECK_EQ(world.get_byte(pawn, "AliceDressLoadStep"), 1);
 }
 #endif

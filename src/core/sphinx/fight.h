@@ -50,6 +50,15 @@ struct SubconditionEvent {
     int32_t lower_squared = 0, upper_squared = 0;
 };
 
+class MiscEventLane {
+public:
+    bool enqueue(SubconditionEvent event);
+    const std::vector<SubconditionEvent>& events() const { return events_; }
+    void clear() { events_.clear(); }
+private:
+    std::vector<SubconditionEvent> events_;
+};
+
 struct SubconditionResult {
     int32_t slot;
     bool can_break, resume;
@@ -113,9 +122,10 @@ struct PendingDamage {
     int32_t amount = 0;
     Vec3 hit_location, momentum;
     std::string damage_class;
+    uint8_t strength = 0;
 };
 
-enum class MessageKind { Damage, Arrival, RouteFailure };
+enum class MessageKind { Damage, Arrival, RouteFailure, Death };
 
 struct PendingMessage {
     MessageKind kind = MessageKind::Damage;

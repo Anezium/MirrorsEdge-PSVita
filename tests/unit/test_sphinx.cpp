@@ -1,4 +1,5 @@
 #include "sphinx_test_support.h"
+#include "core/sphinx/fight.h"
 #include "test.h"
 
 using namespace amr::sphinx;
@@ -433,4 +434,39 @@ TEST(sphinx_damage_delivery_checks_generation_and_uses_explicit_policy) {
     CHECK((probe.movement_ends == std::vector<MovementStatus>{MovementStatus::Cancelled}));
     brain->retire();
     CHECK(!brain->deliver_damage(message, ports));
+}
+
+TEST(sphinx_combat_notifications_keep_both_caps_and_distinct_death_rules) {
+    MiscEventLane misc;
+    CHECK(misc.enqueue({0, {}, 0, 0}));
+    CHECK(misc.enqueue({14, {}, -20, 9}));
+    CHECK(misc.enqueue({14, {}, 100, 8}));
+    CHECK_EQ(misc.events().size(), 2u);
+    CHECK_EQ(misc.events()[1].lower_squared, -20);
+    for (int i = 0; i < 28; ++i) CHECK(misc.enqueue({9, {}, i, i+1}));
+    CHECK(!misc.enqueue({14, {}, 0, 0}));
+    CHECK_EQ(misc.events()[29].upper_squared, 28);
+    misc.clear();
+    CHECK(misc.events().empty());
+
+    MessageLane messages;
+    PendingDamage damage;
+    damage.amount = 7;
+    damage.strength = 3;
+    CHECK(messages.enqueue({MessageKind::Damage, damage}));
+    for (int i = 0; i < 19; ++i) CHECK(messages.enqueue({MessageKind::Death, {}}));
+    CHECK(!messages.enqueue({MessageKind::Death, {}}));
+    int deaths = 0;
+    messages.drain([&](const PendingMessage& event) {
+        if (event.kind == MessageKind::Damage) {
+            CHECK_EQ(deaths, 0);
+            CHECK_EQ(event.damage.amount, 7);
+            CHECK_EQ(event.damage.strength, 3);
+        } else {
+            CHECK(event.kind == MessageKind::Death);
+            ++deaths;
+        }
+    });
+    CHECK_EQ(deaths, 19);
+    CHECK_EQ(messages.size(), 0u);
 }

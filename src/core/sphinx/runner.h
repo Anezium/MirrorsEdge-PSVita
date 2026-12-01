@@ -77,6 +77,7 @@ struct DamageMessage {
     Vec3 hit_location;
     Vec3 momentum;
     std::string_view damage_class;  // borrowed for this call
+    uint8_t strength = 0;
 };
 
 struct PlayerHitMessage {
