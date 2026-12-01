@@ -1,5 +1,6 @@
 #include "activation_timing.h"
 #include "world.h"
+#include "script_profile.h"
 #ifdef AMR_HOST_NAVIGATION
 #include "core/sphinx/world_service.h"
 #endif
@@ -322,6 +323,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             if (!world_info_ && wi_class && o->is_a(wi_class)) world_info_ = o;
             actors_.push_back(o);
             actor_class_slots_.clear();
+            ++actor_list_revision_;
             if (actor_classes_.capacity() < actors_.capacity())
                 actor_classes_.reserve(actors_.capacity());
             actor_classes_.push_back(o->cls);
@@ -364,6 +366,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             for (Object* a : route.actors) if (a) actors_.push_back(a);
         actor_classes_.clear();
         actor_class_slots_.clear();
+        ++actor_list_revision_;
     }
     for (Object* a : actors_) set_object(a, "WorldInfo", world_info_);
     return true;
@@ -459,13 +462,20 @@ bool World::lifecycle_probe(Object* a, unsigned bit) const {
 }
 
 World::~World() {
+    // Take the world out of the Vm before the instance goes away: a script
+    // native still running (or a later one on this Vm) must find no world
+    // rather than a dead one, since Kismet natives resolve through it.
+    if (vm_.world == this) vm_.world = nullptr;
+    kismet_.reset();
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
 #endif
     release_world_camera_presets(*this);
     animtree_release_world(*this);
+    // The decoded-asset cache is keyed by this world's linker objects; it
+    // must not outlive it with dangling keys.
+    animtree_teardown();
     release_world_audio(*this);
-    release_world_kismet(*this);
     if (vm_.world == this) vm_.world = nullptr;
 }
 
@@ -608,6 +618,7 @@ void World::prepare_begin_play() {
         [&](Object* a) { return a && a->outer != persistent; }), actors_.end());
     actor_classes_.clear();
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     begun_play_ = true;
 }
 
@@ -624,7 +635,7 @@ void World::begin_play() {
             event(a, "PostBeginPlay");
             if (is_live(a)) event(a, "SetInitialState");
         }
-        kismet_level_start();
+        kismet_level_start(*this);
         begun_play_ = true;
         return;
     }
@@ -636,8 +647,9 @@ void World::begin_play() {
                 actors_.push_back(a);
         actor_classes_.clear();
         actor_class_slots_.clear();
+        ++actor_list_revision_;
         route_level(level);
-        if (Kismet* k = kismet_instance(*this)) k->start_level(level, true);
+        if (kismet_) kismet_->start_level(level, true);
     }
 }
 
@@ -657,6 +669,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         actors_.push_back(a);
         level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
+        ++actor_list_revision_;
         actor_classes_.clear();
         ++added;
         if (begun_play_ && !original_begin_route) {
@@ -755,6 +768,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_rot(a, "Rotation", rot);
     actors_.push_back(a);
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     // Grow with actors_ so a burst of spawns reallocates the class list no
     // more often than the actor list it shadows.
     if (actor_classes_.capacity() < actors_.capacity()) actor_classes_.reserve(actors_.capacity());
@@ -835,7 +849,8 @@ bool World::destroy(Object* a) {
 #endif
     if (local_player_ && local_player_->controller() == a) local_player_ = nullptr;
     event(a, "Destroyed");
-    if (Kismet* k = kismet_instance(*this)) {
+    if (a->is_a(pawn_class_)) forget_pawn_movement(a);
+    if (Kismet* k = kismet_.get()) {
         // APawn::Died fires SeqEvent_Death before destruction; this runtime has
         // no damage system, so a pawn destroyed while its Health is at or
         // below zero is the only death signal (noted once in Kismet).
@@ -863,7 +878,6 @@ bool World::destroy(Object* a) {
         // AActor::Destroyed fires the actor's SeqEvent_Destroyed events.
         k->notify_destroyed(a);
     }
-    if (a->is_a(pawn_class_)) forget_pawn_movement(a);
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     detach_actor_components(a);
 #ifdef AMR_HOST_NAVIGATION
@@ -882,6 +896,7 @@ bool World::destroy(Object* a) {
     if (at < actors_.size() && actor_classes_.size() == actors_.size())
         actor_classes_.erase(actor_classes_.begin() + std::ptrdiff_t(at));
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     actors_.erase(std::remove(actors_.begin(), actors_.end(), a), actors_.end());
     return true;
 }
@@ -902,18 +917,27 @@ void World::tick(float dt) {
     perf::TickAllocScope tick_allocations;
     perf::Zone tick_zone(perf::kTick);
     ++frame_;
+#ifndef __vita__
+    script_profile::Tick script_tick(frame_);
+#endif
     // The engine updates streaming requests before the actor ticks: a level
     // requested last frame is loaded and its actors join the world here.
     {
         perf::Zone z(perf::kStreaming);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::Streaming);
+#endif
         streaming_tick(frame_);
     }
     set_world_time(dt);
     // Sequence actions can spawn actors and change their physics before any
     // actor work, including frames where the Kynapse service appears or unloads.
-    if (auto* kismet = kismet_instance(*this)) {
+    {
         perf::Zone z(perf::kKismet);
-        kismet->tick(dt);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::Kismet);
+#endif
+        kismet_tick(*this, dt);
     }
     // One snapshot per frame, as before; the buffer is reused so a tick does
     // not allocate it again.
@@ -926,27 +950,38 @@ void World::tick(float dt) {
     Class* kynapse_pawn = lk_.find_class("AliceGame.AliceGameKynapsePawn");
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
-        const bool ticking = !(tick_disabled_ && a->props &&
-                               bool_get(tick_disabled_, a->props + tick_disabled_->offset));
+        // UE3's tickable actor list excludes bStatic, and its level filter
+        // excludes visibility-pending levels outside the association pass.
+        if (static_prop_ && a->props && bool_get(static_prop_, a->props + static_prop_->offset)) continue;
+        if (!invisible_streamed_levels_.empty() && invisible_streamed_levels_.count(a->outer)) continue;
+        // SetTickIsDisabled removes the actor from the tickable list, so the
+        // whole AActor::Tick is skipped: script Tick, pawn physics, state code,
+        // timers, and LifeSpan all wait until the flag is cleared.
+        if (tick_disabled_ && a->props &&
+            bool_get(tick_disabled_, a->props + tick_disabled_->offset)) continue;
         // AliceGameKynapsePawn.Tick (0x82ADB610) returns early on bPauseTick
         // (+0x9CC mask 0x400), skipping the parent tick and both scans.
         const bool kynapse = kynapse_pawn && a->is_a(kynapse_pawn);
-        if (kynapse && ticking && get_bool(a, "bPauseTick")) continue;
-        if (ticking) {
+        if (kynapse && get_bool(a, "bPauseTick")) continue;
+        {
 #ifdef AMR_HOST_NAVIGATION
             if (melee_weapon && a->is_a(melee_weapon)) weapon_melee_tick(*this, a, dt);
 #endif
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
-            if (target.fn && !target.empty)
+            if (target.fn && !target.empty) {
+#ifndef __vita__
+                script_profile::Origin profile_origin(script_profile::Phase::Tick, this, a);
+#endif
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
+            }
         }
         if (!is_live(a)) continue;
-        if (ticking && camera_class_ && a->is_a(camera_class_))
+        if (camera_class_ && a->is_a(camera_class_))
             tick_camera_anims(*this, a, dt);
         // APawn's Tick override runs the pawn physics after the script Tick
         // event and before the state code, as AActor::TickAuthoritative does.
-        if (ticking && pawn_class_) {
+        if (pawn_class_) {
             auto it = is_pawn_.find(a->cls);
             bool pawn;
             if (it == is_pawn_.end()) {
@@ -969,6 +1004,9 @@ void World::tick(float dt) {
         if (!is_live(a)) continue;
         try {
             perf::Zone z(perf::kState);
+#ifndef __vita__
+            script_profile::Origin profile_origin(script_profile::Phase::State, this, a);
+#endif
             vm_.process_state(a, dt);
         } catch (const VmError& e) {
             ++event_errors_["state code: " + e.message.substr(0, e.message.find(" in "))];
@@ -991,7 +1029,7 @@ void World::tick(float dt) {
         // the original delta after its parent tick (physics, state code,
         // timers, LifeSpan) has returned. The falling-state latent-animation
         // scan that precedes it is not implemented.
-        if (kynapse && ticking && is_live(a)) npc_tick_unattached_components(*this, a, dt);
+        if (kynapse && is_live(a)) npc_tick_unattached_components(*this, a, dt);
     }
     }
     // The local player's PlayerTick runs after the world's actor ticks: the
@@ -1000,10 +1038,16 @@ void World::tick(float dt) {
     // input and writes Pawn.Acceleration through PlayerMove/ProcessMove.
     if (local_player_) {
         perf::Zone z(perf::kPlayer);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::Player);
+#endif
         local_player_->tick(dt);
     }
     {
         perf::Zone z(perf::kAnimTree);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::AnimTree);
+#endif
         animtree_world_tick(*this, dt);
     }
 #ifdef AMR_HOST_NAVIGATION
@@ -1050,6 +1094,9 @@ void World::update_timers(Object* actor, float dt) {
             while (calls-- > 0) {
                 ParmBuf parms(fn->props_size);
                 try {
+#ifndef __vita__
+                    script_profile::Origin profile_origin(script_profile::Phase::Timer, this, actor, rate);
+#endif
                     vm_.call(obj, fn, parms.data);
                 } catch (const VmError& e) {
                     ++event_errors_["timer " + names().str(func) + ": " +
@@ -1314,8 +1361,15 @@ void World::register_natives() {
 }
 
 
+void World::set_streamed_level_visible(Object* level, bool visible) {
+    if (!level) return;
+    if (visible) invisible_streamed_levels_.erase(level);
+    else invisible_streamed_levels_.insert(level);
+}
+
 void World::remove_level(const std::unordered_set<Object*>& removed) {
     clear_camera_preset_references(*this, removed);
+    for (Object* o : removed) invisible_streamed_levels_.erase(o);
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) {
         sphinx_->remove_level(removed);
@@ -1351,7 +1405,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
         if (!removed.count(a)) continue;
         // Unloading is an engine lifetime operation, including bStatic/bNoDelete.
         event(a, "Destroyed");
-        if (Kismet* k = kismet_instance(*this)) k->notify_destroyed(a);
+        if (kismet_) kismet_->notify_destroyed(a);
         if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
         set_bool(a, "bDeleteMe", true);
         clear_all_timers(a, nullptr);
@@ -1381,6 +1435,7 @@ void World::remove_level(const std::unordered_set<Object*>& removed) {
     level_routes_.erase(std::remove_if(level_routes_.begin(), level_routes_.end(),
         [&](const LevelRoute& route) { return removed.count(route.level); }), level_routes_.end());
     actor_class_slots_.clear();
+    ++actor_list_revision_;
     actors_.erase(std::remove_if(actors_.begin(), actors_.end(),
         [&](Object* a) { return removed.count(a); }), actors_.end());
     actor_classes_.clear();

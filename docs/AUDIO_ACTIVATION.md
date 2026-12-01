@@ -1,5 +1,11 @@
 # L1 checkpoint audio activation
 
+`SeqAct_PlaySound` completion follows the game-side sample clock. An action
+that owns a `Finished` output fires it when the last leaf ends, on the same
+scenario tick with inline or threaded rendering. The `audio f… callback …
+output=Finished` trace records the activation tick.
+
+
 The fixed chapter-one checkpoint projection includes the one pending audio input
 actually present in `Alice2Checkpoint.sav`: Music_01 `SeqAct_PlayMusicTrack_2`,
 input 0, remaining delay **9.456671714782715 s**. The old projection restored the

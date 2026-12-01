@@ -20,6 +20,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "collision.h"
@@ -28,8 +29,15 @@
 namespace amr {
 
 class World;
-class Object;
 class Linker;
+class TouchBroadphase;
+
+enum class TouchBroadphaseMode { Off, On, Check };
+bool parse_touch_broadphase(std::string_view value, TouchBroadphaseMode& mode);
+
+struct DeleteTouchBroadphase {
+    void operator()(TouchBroadphase* index) const;
+};
 
 // The collision primitive of one actor, read from its CollisionComponent.
 //   Cylinder: CollisionRadius / CollisionHeight (the height is the half
@@ -75,6 +83,21 @@ void tick_actor_collision(World& world, Object* pawn);
 bool actor_blocking_sweep(World& world, Object* self, const Vec3& start, const Vec3& end,
                           float radius, float half_height, CollisionHit* hit);
 
+enum class ActorTraceTargets { World, Projectile, Blocking, All };
+
+struct ActorLineTrace {
+    Object* source;
+    ActorTraceTargets targets;
+    bool physics_volumes = false;
+    bool skip_movers = false;
+    bool complex = false;
+
+    bool accepts(Object* actor, Object* component, CollisionSource geometry) const;
+    LineTraceQuery geometry_query(std::vector<CollisionHit>* hits = nullptr) const;
+};
+
+Object* script_trace_source(Object* caller, bool force_controller);
+
 // Actor hits along a segment, nearest first. `extent` is the swept box half
 // size; `only_blocking` limits the test to bBlockActors actors (the pawn move),
 // otherwise every actor with bCollideActors is a candidate (Actor.Trace's
@@ -82,10 +105,11 @@ bool actor_blocking_sweep(World& world, Object* self, const Vec3& start, const V
 // trace already reports them.
 std::vector<CollisionHit> actor_trace_hits(World& world, Object* self, const Vec3& start,
                                            const Vec3& end, const Vec3& extent,
-                                           bool only_blocking);
+                                           bool only_blocking, const ActorLineTrace* script = nullptr);
 // The nearest actor hit, or false.
 bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
-                 const Vec3& extent, bool only_blocking, CollisionHit* hit);
+                 const Vec3& extent, bool only_blocking, CollisionHit* hit,
+                 const ActorLineTrace* script = nullptr);
 
 // Volume.Encompasses (SUB_826AE0F8): true when the actor's cylinder is inside
 // the volume's oriented brush bounds. The cooked FBoxSphereBounds of the brush

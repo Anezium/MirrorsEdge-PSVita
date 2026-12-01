@@ -1,5 +1,5 @@
 #include "activation_bundle.h"
-#include "body_blob.h"
+#include "package_load_context.h"
 #include "cache_hash.h"
 #include "lz_block.h"
 #include <zstd.h>
@@ -11,11 +11,13 @@
 #include <cstdio>
 #include <cstring>
 #include <sstream>
+#include <mutex>
 #include <sys/stat.h>
 
 namespace amr {
 namespace {
-thread_local BundleConfig config;
+std::mutex notes_mutex;
+std::vector<std::string> notes;
 constexpr size_t block_size=65536, window_size=256*1024, budget=32*1024*1024;
 uint64_t clock_us() { return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
     std::chrono::steady_clock::now().time_since_epoch()).count()); }
@@ -29,14 +31,16 @@ struct Input {
     std::unique_ptr<FILE,decltype(&std::fclose)> file;
     std::vector<uint8_t> window=std::vector<uint8_t>(window_size);
     size_t at=0, end=0; BundleImage& image;
-    Input(const std::string& p,BundleImage& i):file(std::fopen(p.c_str(),"rb"),std::fclose),image(i) {
+    IoCounters& io;
+    Input(const std::string& p, BundleImage& i, IoCounters& io)
+        : file(std::fopen(p.c_str(),"rb"),std::fclose), image(i), io(io) {
         if(file)std::setvbuf(file.get(),nullptr,_IONBF,0);
     }
     bool read(void* dst,size_t n) {
         auto* p=static_cast<uint8_t*>(dst);
         while(n) {
             if(at==end) { if(!file)return false;const auto begin=clock_us();end=std::fread(window.data(),1,window.size(),file.get());
-                package_account_read(end,clock_us()-begin);
+                package_account_read(io, end,clock_us()-begin);
                 at=0;image.bytes+=end;++image.reads;if(!end)return false; }
             size_t take=std::min(n,end-at);std::memcpy(p,window.data()+at,take);at+=take;p+=take;n-=take;
         } return true;
@@ -44,12 +48,13 @@ struct Input {
 };
 }
 uint32_t bundle_word(const uint8_t* p) { return uint32_t(p[0])|uint32_t(p[1])<<8|uint32_t(p[2])<<16|uint32_t(p[3])<<24; }
-BundleConfig bundle_config(){return config;}
-void bundle_config(BundleConfig c){config=std::move(c);}
+BundleConfig bundle_config(){return owner_package_context().bundles;}
+void bundle_config(BundleConfig c){owner_package_context().bundles = std::move(c);}
 
-bool bundle_read(const std::string& path,const std::string& key,BundleImage* out,std::string* error) {
+static bool bundle_read(const std::string& path, const std::string& key, BundleImage* out,
+                        std::string* error, IoCounters& io) {
     *out={};auto fail=[&](const char* why){out->data.reset();if(error)*error=why;return false;};
-    Input input(path,*out);uint8_t first[40];
+    Input input(path, *out, io);uint8_t first[40];
     if(!input.read(first,sizeof first) || std::memcmp(first,"ABN1",4) || bundle_word(first+4)!=1)return fail("ABN1 header/version");
     uint32_t codec=bundle_word(first+8), raw=bundle_word(first+12), reserve=bundle_word(first+16),
         count=bundle_word(first+20), nk=bundle_word(first+24), total=bundle_word(first+28), crc=bundle_word(first+32);
@@ -84,14 +89,23 @@ bool bundle_read(const std::string& path,const std::string& key,BundleImage* out
     }
     return true;
 }
-bool bundle_load(char kind,const std::string& name,uint64_t source_size,BundleImage* image,std::string* error) {
+bool bundle_read(const std::string& path, const std::string& key, BundleImage* out, std::string* error) {
+    return bundle_read(path, key, out, error, owner_package_context().io);
+}
+bool bundle_load(char kind, const std::string& name, uint64_t source_size,
+                 BundleImage* image, std::string* error) {
+    auto& owner = owner_package_context();
+    return bundle_load(kind, name, source_size, image, error, owner.bundles, owner.io);
+}
+bool bundle_load(char kind, const std::string& name, uint64_t source_size,
+                 BundleImage* image, std::string* error, const BundleConfig& config, IoCounters& io) {
     *image={};
     auto fail=[&](const char* why){if(error)*error=why;return false;};
     if(!config.enabled || !safe(name))return fail("disabled/unsafe name");
     std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen((config.directory+"/bundles.idx").c_str(),"rb"),std::fclose);
     if(!f)return fail("catalog absent");
     char data[65537];const auto begin=clock_us();size_t n=std::fread(data,1,sizeof data,f.get());
-    package_account_read(n,clock_us()-begin);
+    package_account_read(io, n,clock_us()-begin);
     if(n>=sizeof data)return fail("catalog budget");
     std::istringstream input(std::string(data,n));std::string magic,id,hash,line,rows;
     std::getline(input,magic);std::getline(input,id);std::getline(input,hash);
@@ -110,11 +124,22 @@ bool bundle_load(char kind,const std::string& name,uint64_t source_size,BundleIm
     if(digest(rows)!=hash)return fail("catalog checksum");
     if(found.empty())return fail("catalog level absent");
     const std::string key="activation-bundle-1\n"+std::string(1,kind)+"\n"+name+"\n"+std::to_string(source_size)+"\n"+found_key;
-    bool ok=bundle_read(config.directory+"/"+found,key,image,error);
+    bool ok=bundle_read(config.directory+"/"+found,key,image,error,io);
     image->bytes+=n;image->reads+=1;
-    if(ok)std::fprintf(stdout,"load bundle %c %s raw=%llu card=%llu reads=%llu decode_us=%llu\n",kind,name.c_str(),
-        (unsigned long long)image->size,(unsigned long long)image->bytes,(unsigned long long)image->reads,(unsigned long long)image->decode_us);
+    if(ok)bundle_note("load bundle " + std::string(1,kind) + " " + name +
+        " raw="+std::to_string(image->size)+" card="+std::to_string(image->bytes)+
+        " reads="+std::to_string(image->reads)+" decode_us="+std::to_string(image->decode_us));
     return ok;
+}
+void bundle_note(std::string line) {
+    std::lock_guard<std::mutex> lock(notes_mutex);
+    notes.push_back(std::move(line));
+}
+std::vector<std::string> bundle_diagnostics() {
+    std::lock_guard<std::mutex> lock(notes_mutex);
+    std::vector<std::string> result;
+    result.swap(notes);
+    return result;
 }
 bool bundle_write(const std::string& source,char kind,const std::string& name,const std::vector<uint8_t>& raw,
                   uint32_t reserve,const std::string& directory,std::string* row,std::string* error) {

@@ -12,6 +12,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -256,12 +257,12 @@ public:
                 s.wait_left <= s.wait - 5) {
                 s.acted = true;
                 ++action_attempts_;
-                const int before = kismet_instance(world) ? kismet_instance(world)->event_activations() : 0;
+                const Kismet* const kismet = world.kismet();
+                const int before = kismet ? kismet->event_activations() : 0;
                 const ContextActionResult result = player.set_context_button(true);
                 action_accepted_ += result.accepted;
                 action_started_ += result.context_started;
-                const int events = kismet_instance(world) ?
-                    kismet_instance(world)->event_activations() - before : 0;
+                const int events = kismet ? kismet->event_activations() - before : 0;
                 action_events_ += events;
                 host.log(format("route %s stop %u %s: context press accepted %d, dispatched %d, "
                                 "script ok %d, context started %d, synchronous event delta %d; "
@@ -366,6 +367,9 @@ std::vector<std::string> memory_report_lines(Linker& lk, const char* when,
                          static_cast<unsigned long long>(r.package_tables),
                          static_cast<unsigned long long>(r.package_bodies),
                          static_cast<unsigned long long>(r.package_scratch)));
+    if (r.particle_images)
+        out.push_back(format("  APT1 particle images: %llu B",
+                            static_cast<unsigned long long>(r.particle_images)));
     if (const BodyBlobCounters b = body_blob_counters(); b.packages > 0) {
         uint64_t resident = 0;
         for (const auto& p : lk.packages())
@@ -458,9 +462,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const std::string data_root =
         data_slash == std::string::npos ? std::string(".") : opt.package_dir.substr(0, data_slash);
     package_body_pack_id(read_pack_stamp(data_root + "/pack-id"));
+    bundle_diagnostics(); // Discard diagnostics from an earlier scenario.
     bundle_config({opt.load_bundle,data_root+"/bundles",package_body_pack_id()});
     struct BundleReset { ~BundleReset(){bundle_config({});} } bundle_reset;
-    if(opt.load_bundle && !opt.async_load)return stop(host,st,1,"load_bundle requires async_load 1/2");
+    if (opt.load_bundle && (!opt.level_collision || !opt.level_collision_cook_dir.empty() || opt.collision_cache_disabled))
+        return stop(host,st,1,"load_bundle requires cooked per-level collision");
 
     // Load.
     // Startup read accounting is on for every phase up to the first tick: the
@@ -501,6 +507,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         lk.add_package(std::move(pkg));
     }
     host.phase_done("load", host.now_ms() - t_load, host.heap());
+    if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
     log_io(host, "load", io_load);
     log_bodies(host, "load", bodies_load);
     host.log(body_blob_path_line());
@@ -512,6 +519,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const IoCounters io_link = io_counters();
     const BodyIoCounters bodies_link = body_io_counters();
     const BodyBlobCounters blobs_link = body_blob_counters();
+    if (opt.particle_cook) {
+        std::string error;
+        const std::string directory = opt.particle_cook_dir.empty()
+            ? data_root + "/particles" : opt.particle_cook_dir;
+        if (!lk.configure_particle_cook(directory, &error)) return stop(host, st, 1, error);
+    }
     const bool link_ok = lk.link();
     host.phase_done("link", host.now_ms() - t_link, host.heap());
     log_io(host, "link", io_link);
@@ -686,7 +699,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_kynapse_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);
     if (!opt.route.empty()) {
-        if (Kismet* k = kismet_instance(world)) k->set_trace(true);
+        if (Kismet* k = world.kismet()) k->set_trace(true);
     }
 
     std::string adopt_err;
@@ -694,6 +707,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const IoCounters io_adopt = io_counters();
     const bool adopted = world.adopt_levels(opt.levels, &adopt_err);
     host.phase_done("adopt", host.now_ms() - t_adopt, host.heap());
+    if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
     log_io(host, "adopt", io_adopt);
     if (!adopted) return stop(host, st, 1, "adopt_levels: " + adopt_err);
     host.log(format("level actors %llu, WorldInfo %s",
@@ -719,8 +733,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         return range.button == InputButton::LockOn || range.button == InputButton::Vorpal;
     })) register_ability_camera_natives(vm);
 #endif
+    vm.configure_fast_paths(opt.vm_fastpath);
+    world.configure_touch_broadphase(opt.touch_broadphase);
     Streaming* streaming = stream_owner.get();
-    if (streaming && (opt.async_load == 2 || opt.load_bundle)) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
+    if (streaming && (opt.async_load == 2 || (opt.load_bundle && opt.async_load)))
+        streaming->enable_package_worker(package_dir, read_pack_stamp(data_root + "/pack-id"));
     CheckpointStart checkpoint;
     if (streaming) {
         streaming->set_event_sink([&host](const StreamingEvent& e) {
@@ -1145,7 +1162,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const double t_ticks = host.now_ms();
     if (opt.defaults_observer) opt.defaults_observer(lk, -1);
     if (opt.start == "checkpoint" && checkpoint.prepared) {
-        if (Kismet* k = kismet_instance(world))
+        if (Kismet* k = world.kismet())
             for (const auto& saved : chapter1_checkpoint().delayed_audio)
                 k->restore_delayed_activation(saved.op, saved.input, saved.remaining);
     }
@@ -1194,14 +1211,14 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         // The owner's [GFxUI.KeyMap] maps Cross to GFx key 13; the movies
         // act on key-up, the release edge.
         if (!accept && accept_down) {
-            Kismet* k = kismet_instance(world);
+            Kismet* k = world.kismet();
             const bool heard = k && k->gfx_key_up(13);
             host.log(format("input f%d UI key-up 13 %s", i, heard ? "reached the movie" : "no listener"));
         }
         accept_down = accept;
         for (const InputRange& r : opt.inputs) {
             if (r.button != InputButton::GfxKey || i != r.last + 1) continue;
-            Kismet* k = kismet_instance(world);
+            Kismet* k = world.kismet();
             const bool heard = k && k->gfx_key_up(int(r.value));
             host.log(format("input f%d UI key-up %d %s", i, int(r.value), heard ? "reached the movie" : "no listener"));
         }
@@ -1286,6 +1303,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             }
         }
         world.tick(dt);
+        if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
 #ifdef AMR_HOST_NAVIGATION
         if (auto* service = world.sphinx_service(); service && !service->failure().empty())
             return stop(host, st, 1, "Sphinx: " + service->failure());
@@ -1308,7 +1326,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
         if (opt.every > 0 && (i + 1) % opt.every == 0)
-            if (Kismet* k = kismet_instance(world))
+            if (Kismet* k = world.kismet())
                 for (const std::string& line : k->spawned_report(i + 1)) host.log(line);
     }
     perf::exclusive_on = false;
@@ -1426,12 +1444,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     host.log(format("runtime notes %llu", static_cast<unsigned long long>(world.notes().size())));
     for (const std::string& n : world.notes()) host.log("  | " + n);
     {
-        const std::string matinee_report = kismet_matinee_report();
+        const std::string matinee_report = kismet_matinee_report(world);
         if (!matinee_report.empty()) host.log(matinee_report);
     }
-    if (opt.kismet_trace) kismet_print_summary();
+    if (opt.kismet_trace) kismet_print_summary(world);
     if (!opt.route.empty()) {
-        if (const Kismet* k = kismet_instance(world)) {
+        if (const Kismet* k = world.kismet()) {
             host.log(format("route %s kismet: %d touch firings, %d event activations, %d op "
                             "activations",
                             opt.route.c_str(), k->touch_activations(), k->event_activations(),
@@ -1460,12 +1478,32 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         }
         route.report(host, opt.route);
     }
+    if (opt.touch_broadphase == TouchBroadphaseMode::Check)
+        host.log(format("touch_broadphase checked %llu ordered queries",
+                        static_cast<unsigned long long>(world.touch_broadphase_checks())));
+    if (opt.vm_fastpath == VmFastPath::Check) {
+        const auto& fast = vm.fast_path_stats();
+        host.log(format("vm_fastpath checked %llu mismatches %llu",
+                        static_cast<unsigned long long>(fast.runs),
+                        static_cast<unsigned long long>(fast.mismatches)));
+        static constexpr const char* names[] = {"", "CalcAngleBetweenVectors", "GetCurrentStepInfo",
+                                                 "IsInValidRange", "InSight", "CanSeeEx", "InitAPC"};
+        for (size_t i = 1; i < std::size(names); ++i)
+            host.log(format("vm_fastpath %s %llu", names[i],
+                            static_cast<unsigned long long>(fast.by_body[i])));
+        for (const auto& detail : fast.details) host.log("vm_fastpath mismatch " + detail);
+    }
     st->vm_log_lines = vm.log().size();
     host.log(format("vm log lines %llu", static_cast<unsigned long long>(vm.log().size())));
-    // AMR_VM_LOG_ALL=1 prints every VM log line instead of the first 60.
     const bool vm_log_all = std::getenv("AMR_VM_LOG_ALL") != nullptr;
-    for (size_t i = 0; i < vm.log().size() && (i < 60 || vm_log_all); ++i)
-        host.log("  | " + vm.log()[i]);
+    std::unordered_set<std::string> shown;
+    size_t shown_lines = 0;
+    for (const std::string& line : vm.log()) {
+        if (!vm_log_all && shown_lines >= opt.vm_log_lines) break;
+        if (opt.vm_log_distinct && !shown.insert(line).second) continue;
+        host.log("  | " + line);
+        ++shown_lines;
+    }
 
     st->steps_total = vm.stats().steps;
     st->vm_calls = vm.stats().calls;
@@ -1577,10 +1615,14 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 if (value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos)
                     throw std::invalid_argument("invalid package name");
                 cfg.levels.push_back(value);
-            } else if (key == "memory" || key == "exclusive_profile") {
+            } else if (key == "particle_cook") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                cfg.particle_cook = value == "1";
+            } else if (key == "memory" || key == "exclusive_profile" || key == "audio_thread") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 if (key == "memory") cfg.memory_report = value == "1";
-                else cfg.exclusive_profile = value == "1";
+                else if (key == "exclusive_profile") cfg.exclusive_profile = value == "1";
+                else cfg.audio_thread = value == "1";
             } else if (key == "ticks") {
                 cfg.ticks = std::stoi(value);
                 if (cfg.ticks < 0) throw std::out_of_range("negative");
@@ -1611,6 +1653,10 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "begin_route") {
                 if (value != "original" && value != "legacy") throw std::invalid_argument("expected original or legacy");
                 cfg.begin_route = value;
+            } else if (key == "loader_cycles") {
+                cfg.loader_cycles = std::stoi(value);
+                if (cfg.loader_cycles < 0 || cfg.loader_cycles > 50)
+                    throw std::invalid_argument("loader_cycles must be 0..50");
             } else if (key == "load_bundle") {
                 if(value!="0" && value!="1")throw std::invalid_argument("load_bundle must be 0 or 1");
                 cfg.load_bundle=value=="1";
@@ -1623,6 +1669,12 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                     return false;
                 }
                 cfg.collision_cooked_flags = value == "cooked_flags";
+            } else if (key == "touch_broadphase") {
+                if (!parse_touch_broadphase(value, cfg.touch_broadphase))
+                    throw std::invalid_argument("expected 0, 1 or check");
+            } else if (key == "vm_fastpath") {
+                if (!parse_vm_fastpath(value, cfg.vm_fastpath))
+                    throw std::invalid_argument("expected 0, 1 or check");
             } else if (key == "level_collision") {
                 if(value!="0" && value!="1" && value!="2") throw std::invalid_argument("expected 0, 1 or 2");
                 cfg.level_collision=unsigned(value[0]-'0');

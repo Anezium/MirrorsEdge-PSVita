@@ -4,6 +4,8 @@
 #include "audio_pcm.h"
 
 #include <algorithm>
+#include <array>
+#include <cassert>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -11,9 +13,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "instance.h"
@@ -27,7 +32,9 @@
 #include "../third_party/stb_vorbis_amr.h"
 
 #ifdef __vita__
+#include "native_thread.h"
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/kernel/cpu.h>
 #else
 #include <condition_variable>
 #include <mutex>
@@ -391,47 +398,47 @@ double cpu_now_ms() {
 #endif
 double cpu_ms(double since) { return cpu_now_ms() - since; }
 
-// Lock plus one wakeup channel: std::mutex/condition_variable on the host,
-// SceKernel mutex/semaphore on the Vita (the split src/vita/skin_workers.cpp
-// already uses for its threads). Waits are bounded because a semaphore signal
-// can be coalesced; every caller re-tests its own condition.
-class PrefetchSync {
+// Host and Vita synchronization for audio workers. Two-way users signal
+// work and space separately so a waiter cannot consume its own notification.
+class AudioWorkerSync {
 public:
 #ifdef __vita__
-    PrefetchSync()
-        : mutex_(sceKernelCreateMutex("amr_vorbis_mutex", 0, 0, nullptr)),
-          wake_(sceKernelCreateSema("amr_vorbis_wake", 0, 0, 1, nullptr)) {}
-    ~PrefetchSync() {
+    explicit AudioWorkerSync(bool two_way = false)
+        : two_way_(two_way), mutex_(sceKernelCreateMutex("amr_audio_mutex", 0, 0, nullptr)),
+          work_(sceKernelCreateSema("amr_audio_work", 0, 0, 1, nullptr)),
+          space_(two_way ? sceKernelCreateSema("amr_audio_space", 0, 0, 1, nullptr) : work_) {}
+    ~AudioWorkerSync() {
+        if (space_ >= 0 && space_ != work_) sceKernelDeleteSema(space_);
+        if (work_ >= 0) sceKernelDeleteSema(work_);
         if (mutex_ >= 0) sceKernelDeleteMutex(mutex_);
-        if (wake_ >= 0) sceKernelDeleteSema(wake_);
     }
-    bool ok() const { return mutex_ >= 0 && wake_ >= 0; }
+    bool ok() const { return mutex_ >= 0 && work_ >= 0 && space_ >= 0; }
     void lock() { sceKernelLockMutex(mutex_, 1, nullptr); }
     void unlock() { sceKernelUnlockMutex(mutex_, 1); }
-    void signal() { sceKernelSignalSema(wake_, 1); }
-    // Caller holds the lock; the lock is released for the wait.
-    void wait_releasing() {
-        sceKernelUnlockMutex(mutex_, 1);
+    void signal(bool producer = false) { sceKernelSignalSema(producer ? space_ : work_, 1); }
+    void wait_releasing(bool producer = false) {
+        unlock();
         SceUInt timeout = 20000;
-        sceKernelWaitSema(wake_, 1, &timeout);
-        sceKernelLockMutex(mutex_, 1, nullptr);
+        sceKernelWaitSema(producer ? space_ : work_, 1, two_way_ ? nullptr : &timeout);
+        lock();
     }
 private:
-    SceUID mutex_;
-    SceUID wake_;
+    bool two_way_;
+    SceUID mutex_, work_, space_;
 #else
+    explicit AudioWorkerSync(bool = false) {}
     bool ok() const { return true; }
     void lock() { mutex_.lock(); }
     void unlock() { mutex_.unlock(); }
-    void signal() { cv_.notify_one(); }
-    void wait_releasing() {
+    void signal(bool producer = false) { (producer ? space_ : work_).notify_all(); }
+    void wait_releasing(bool producer = false) {
         std::unique_lock<std::mutex> guard(mutex_, std::adopt_lock);
-        cv_.wait_for(guard, std::chrono::milliseconds(20));
+        (producer ? space_ : work_).wait(guard);
         guard.release();
     }
 private:
     std::mutex mutex_;
-    std::condition_variable cv_;
+    std::condition_variable work_, space_;
 #endif
 };
 
@@ -453,7 +460,7 @@ public:
     };
     static constexpr size_t kSlots = 4;
 
-    VorbisPrefetch(void* stream, int channels, size_t block_frames);
+    VorbisPrefetch(void* stream, int channels, size_t block_frames, bool background);
     ~VorbisPrefetch();
     VorbisPrefetch(const VorbisPrefetch&) = delete;
     VorbisPrefetch& operator=(const VorbisPrefetch&) = delete;
@@ -473,7 +480,7 @@ private:
     void* stream_;
     int channels_;
     size_t block_frames_;
-    PrefetchSync sync_;
+    std::optional<AudioWorkerSync> sync_;
     std::vector<float> slots_[kSlots];
     size_t frames_[kSlots] = {};
     size_t head_ = 0;
@@ -494,12 +501,14 @@ private:
 #endif
 };
 
-VorbisPrefetch::VorbisPrefetch(void* stream, int channels, size_t block_frames)
+VorbisPrefetch::VorbisPrefetch(void* stream, int channels, size_t block_frames, bool background)
     : stream_(stream), channels_(channels > 0 ? channels : 1), block_frames_(block_frames) {
+    if (!background) return;
+    sync_.emplace();
+    if (!sync_->ok()) return;
     for (size_t i = 0; i < kSlots; ++i)
         slots_[i].assign(block_frames_ * size_t(channels_), 0.0f);
     scratch_.assign(block_frames_ * size_t(channels_), 0.0f);
-    if (!sync_.ok()) return;
 #ifdef __vita__
     // Below the audio drain thread (0x40) and above the render/worker pool:
     // the decoder only has to stay ahead of the mixer, which needs about one
@@ -522,10 +531,10 @@ VorbisPrefetch::VorbisPrefetch(void* stream, int channels, size_t block_frames)
 
 VorbisPrefetch::~VorbisPrefetch() {
     if (started_) {
-        sync_.lock();
+        sync_->lock();
         closing_ = true;
-        sync_.signal();
-        sync_.unlock();
+        sync_->signal();
+        sync_->unlock();
 #ifdef __vita__
         sceKernelWaitThreadEnd(thread_, nullptr, nullptr);
         sceKernelDeleteThread(thread_);
@@ -537,9 +546,9 @@ VorbisPrefetch::~VorbisPrefetch() {
 
 void VorbisPrefetch::run() {
     for (;;) {
-        sync_.lock();
+        sync_->lock();
         if (closing_) {
-            sync_.unlock();
+            sync_->unlock();
             return;
         }
         if (seek_pending_ && !in_flight_) {
@@ -549,18 +558,18 @@ void VorbisPrefetch::run() {
             eof_ = false;
             seek_pending_ = false;
         }
-        if (count_ == kSlots || seek_pending_) {
-            sync_.wait_releasing();
-            sync_.unlock();
+        if (count_ == kSlots || seek_pending_ || eof_) {
+            sync_->wait_releasing();
+            sync_->unlock();
             continue;
         }
         const uint64_t gen = generation_;
         in_flight_ = true;
-        sync_.unlock();
+        sync_->unlock();
         const double t0 = cpu_now_ms();
         const int got = amr_vorbis_read(stream_, scratch_.data(), int(block_frames_));
         const double ms = cpu_ms(t0);
-        sync_.lock();
+        sync_->lock();
         in_flight_ = false;
         decode_ms_ += ms;
         // A rewind while this block was being decoded invalidates it.
@@ -573,14 +582,21 @@ void VorbisPrefetch::run() {
                 eof_ = true;
             }
         }
-        sync_.signal();
-        sync_.unlock();
+        sync_->signal();
+        sync_->unlock();
     }
 }
 
 VorbisPrefetch::Block VorbisPrefetch::next(std::vector<float>* out) {
     Block block;
-    sync_.lock();
+    if (!started_) {
+        const double t0 = cpu_now_ms();
+        block.frames = size_t(amr_vorbis_read(stream_, out->data(), int(block_frames_)));
+        block.decode_ms = cpu_ms(t0);
+        block.inline_read = true;
+        return block;
+    }
+    sync_->lock();
     for (;;) {
         if (seek_pending_ && !in_flight_) {
             amr_vorbis_seek_start(stream_);
@@ -594,7 +610,7 @@ VorbisPrefetch::Block VorbisPrefetch::next(std::vector<float>* out) {
         // A block is already being decoded: wait for it rather than read the
         // stream a second time, which would duplicate frames. A pending rewind
         // is applied above once the read that is in flight has finished.
-        sync_.wait_releasing();
+        sync_->wait_releasing();
     }
     if (count_ == 0 && !eof_) {
         const double t0 = cpu_now_ms();
@@ -613,27 +629,32 @@ VorbisPrefetch::Block VorbisPrefetch::next(std::vector<float>* out) {
         block.frames = frames_[head_];
         head_ = (head_ + 1) % kSlots;
         --count_;
-        sync_.signal();  // room for the decoder
+        sync_->signal();  // room for the decoder
     }
     block.decode_ms = decode_ms_ - reported_ms_;
     reported_ms_ = decode_ms_;
-    sync_.unlock();
+    sync_->unlock();
     return block;
 }
 
 void VorbisPrefetch::rewind() {
-    sync_.lock();
+    if (!started_) {
+        amr_vorbis_seek_start(stream_);
+        return;
+    }
+    sync_->lock();
     ++generation_;
     seek_pending_ = true;
     count_ = 0;
     head_ = 0;
     eof_ = false;
-    sync_.signal();
-    sync_.unlock();
+    sync_->signal();
+    sync_->unlock();
 }
 
 #ifdef __vita__
 int VorbisPrefetch::entry(SceSize, void* arg) {
+    NativeThreadScope cleanup;
     VorbisPrefetch* self = *static_cast<VorbisPrefetch**>(arg);
     self->run();
     return 0;
@@ -652,8 +673,261 @@ struct AudioMixer::VorbisState {
     std::unique_ptr<VorbisPrefetch> prefetch;
 };
 
+// One producer (the game thread) and one renderer. A packet describes exactly
+// one game tick. The queue is bounded so a slow output cannot grow without
+// limit. Only sustained overload can make the game wait for a free slot.
+struct AudioMixer::Output {
+    struct Start { uint32_t id; Instance instance; };
+    struct Stop { uint32_t id; };
+    struct Fade { uint32_t id; float duration, target; bool in; };
+    using Command = std::variant<Start, Stop, Fade>;
+
+    struct Frame {
+        uint64_t tick = 0;
+        uint32_t frames = 0;
+        int rate = 48000;
+        float master = 1;
+        Vec3 listener{};
+        float yaw = 0, pitch = 0;
+        bool have_listener = false;
+        std::vector<Command> commands;
+        std::vector<uint32_t> finished;
+    };
+
+    explicit Output(OutputSink sink, bool levels)
+        : sink(std::move(sink)), sync(true) {
+        if (levels) renderer.set_level_sink([this](const std::string& line) {
+            level_lines.push_back(line);
+        });
+    }
+
+    bool start() {
+        if (!sync.ok()) return false;
+#ifdef __vita__
+        // Keep the worker off the core that launched it. The scheduler can use
+        // either remaining user core, below the audio drain in priority.
+        const int core = sceKernelGetCpuId();
+        int affinity = SCE_KERNEL_CPU_MASK_USER_ALL;
+        if (core >= 0 && core <= 2) affinity &= ~(SCE_KERNEL_CPU_MASK_USER_0 << core);
+        Output* context = this;
+        thread = sceKernelCreateThread("amr_audio_mix", entry, 0x58, 0x10000, 0,
+                                       affinity, nullptr);
+        if (thread < 0) return false;
+        if (sceKernelStartThread(thread, sizeof(context), &context) < 0) {
+            sceKernelDeleteThread(thread);
+            thread = -1;
+            return false;
+        }
+#else
+        try {
+            thread = std::thread(&Output::run, this);
+        } catch (const std::system_error&) {
+            return false;
+        }
+#endif
+        threaded = true;
+        used_thread = true;
+        return true;
+    }
+
+    void submit(Frame frame) {
+        if (!threaded) {
+            render(frame);
+            return;
+        }
+        sync.lock();
+        while (count == slots.size()) sync.wait_releasing(true);
+        slots[(head + count) % slots.size()] = std::move(frame);
+        ++count;
+        high_water = std::max(high_water, count);
+        if (count == 1) sync.signal();
+        sync.unlock();
+    }
+
+    void flush() {
+        if (!threaded) return;
+        sync.lock();
+        while (count || busy) sync.wait_releasing(true);
+        sync.unlock();
+    }
+
+    void shutdown() {
+        if (!threaded) return;
+        sync.lock();
+        closing = true;
+        sync.signal();
+        sync.unlock();
+#ifdef __vita__
+        sceKernelWaitThreadEnd(thread, nullptr, nullptr);
+        SceKernelThreadInfo info{};
+        info.size = sizeof(info);
+        if (sceKernelGetThreadInfo(thread, &info) == 0) run_clocks = info.runClocks;
+        sceKernelDeleteThread(thread);
+#else
+        thread.join();
+#endif
+        threaded = false;
+    }
+
+    void render(Frame& frame) {
+        assert(renderer.frame_counter_ == frame.tick);
+        for (auto& command : frame.commands) {
+            if (auto* start = std::get_if<Start>(&command)) {
+                renderer.instances_.emplace(start->id, std::move(start->instance));
+            } else if (auto* stop = std::get_if<Stop>(&command)) {
+                renderer.stop(stop->id);
+            } else {
+                const auto& fade = std::get<Fade>(command);
+                if (fade.in) renderer.fade_in(fade.id, fade.duration, fade.target);
+                else renderer.fade(fade.id, fade.duration, fade.target);
+            }
+        }
+        renderer.set_output_rate(frame.rate);
+        renderer.set_master_volume(frame.master);
+        if (frame.have_listener) renderer.set_listener(frame.listener, frame.yaw, frame.pitch);
+        else renderer.clear_listener();
+        renderer.tick_frames(frame.frames);
+        // Decoder failure can end a render voice early. Only the game clock
+        // decides when its instance ends or gives up its slot.
+        for (uint32_t id : frame.finished) renderer.stop(id);
+        if (sink && frame.frames) sink(renderer.block_.data(), frame.frames);
+    }
+
+    void run() {
+        for (;;) {
+            sync.lock();
+            while (!count && !closing) sync.wait_releasing();
+            if (!count) {
+                sync.unlock();
+                return;
+            }
+            Frame frame = std::move(slots[head]);
+            head = (head + 1) % slots.size();
+            if (count-- == slots.size()) sync.signal(true);
+            busy = true;
+            sync.unlock();
+
+            try {
+                if (!failed) render(frame);
+            } catch (...) {
+                // Keep consuming packets so an output failure cannot hang
+                // the game or change game-side cue completion.
+                failed = true;
+            }
+            frame = {};
+
+            sync.lock();
+            busy = false;
+            if (!count) sync.signal(true);
+            sync.unlock();
+        }
+    }
+
+#ifdef __vita__
+    static int entry(SceSize, void* arg) {
+        NativeThreadScope cleanup;
+        (*static_cast<Output**>(arg))->run();
+        return 0;
+    }
+    SceUID thread = -1;
+#else
+    std::thread thread;
+#endif
+    AudioMixer renderer;
+    OutputSink sink;
+    AudioWorkerSync sync;
+    std::array<Frame, 64> slots{};
+    size_t head = 0;
+    size_t count = 0;
+    size_t high_water = 0;
+    uint64_t run_clocks = 0;
+    bool used_thread = false;
+    bool busy = false;
+    bool closing = false;
+    bool threaded = false;
+    bool failed = false;
+    std::vector<Command> commands;
+    std::vector<std::string> level_lines;
+};
+
+bool AudioMixer::configure_output(bool threaded, OutputSink sink) {
+    assert(!output_ && !frame_counter_ && instances_.empty());
+    output_ = std::make_unique<Output>(std::move(sink), bool(level_sink_));
+    if (!threaded) return true;
+    output_->renderer.inline_vorbis_ = true;
+    if (output_->start()) return true;
+    output_->renderer.inline_vorbis_ = false;
+    return false;
+}
+
+void AudioMixer::set_output_sink(OutputSink sink) {
+    if (!output_) return;
+    output_->flush();
+    output_->sink = std::move(sink);
+}
+
+void AudioMixer::flush_output() {
+    if (!output_) return;
+    output_->flush();
+    const Stats& render = output_->renderer.stats();
+    stats_.mix_ms = render.mix_ms;
+    stats_.mix_cpu_ms = render.mix_cpu_ms;
+    stats_.vorbis_streams = render.vorbis_streams;
+    stats_.vorbis_refills = render.vorbis_refills;
+    stats_.vorbis_frames = render.vorbis_frames;
+    stats_.vorbis_decode_ms = render.vorbis_decode_ms;
+    stats_.vorbis_render_ms = render.vorbis_render_ms;
+    stats_.vorbis_inline = render.vorbis_inline;
+    stats_.voice_frames = render.voice_frames;
+    stats_.silent_frames = render.silent_frames;
+    stats_.ima_blocks = render.ima_blocks;
+    stats_.output_failed = output_->failed;
+    stats_.output_threaded = output_->used_thread;
+    stats_.output_queue_high_water = output_->high_water;
+    stats_.output_run_clocks = output_->run_clocks;
+    if (level_sink_)
+        for (const auto& line : output_->level_lines) level_sink_(line);
+    output_->level_lines.clear();
+}
+
+void AudioMixer::shutdown_output() {
+    if (!output_) return;
+    output_->shutdown();
+#ifdef __vita__
+    // The device exits explicitly after logging the audio summary. Close
+    // voices here so a live decoder joins and releases TLS before that exit.
+    auto& renderer = output_->renderer;
+    for (auto& instance : renderer.instances_)
+        for (auto& voice : instance.second.voices) renderer.close_vorbis(voice);
+#endif
+}
+
+void AudioMixer::set_capture(bool on) {
+    if (output_) {
+        output_->flush();
+        output_->renderer.set_capture(on);
+    } else {
+        capture_ = on;
+    }
+}
+
+const std::vector<int16_t>& AudioMixer::captured() const {
+    // When using an output queue, call flush_output before reading.
+    return output_ ? output_->renderer.captured_ : captured_;
+}
+
+void AudioMixer::clear_capture() {
+    if (output_) {
+        output_->flush();
+        output_->renderer.clear_capture();
+    } else {
+        captured_.clear();
+    }
+}
+
 AudioMixer::AudioMixer() { set_sound_class_volume("Default", 1.0f); }
 AudioMixer::~AudioMixer() {
+    shutdown_output();
     for (auto& kv : instances_)
         for (Voice& v : kv.second.voices) close_vorbis(v);
 }
@@ -669,18 +943,11 @@ float AudioMixer::sound_class_volume(const std::string& name) const {
 }
 
 void AudioMixer::add_asset(const AudioAsset& asset, std::vector<uint8_t> encoded) {
-    Asset a;
-    a.info = asset;
-    a.encoded = std::move(encoded);
-    auto old = assets_.find(asset.key());
-    if (old != assets_.end()) {
-        stats_.encoded_bytes -= old->second.encoded.size();
-        stats_.encoded_bytes += a.encoded.size();
-        old->second = std::move(a);
-    } else {
-        stats_.encoded_bytes += a.encoded.size();
-        assets_[asset.key()] = std::move(a);
-    }
+    auto& entry = assets_[asset.key()];
+    if (entry) stats_.encoded_bytes -= entry->encoded.size();
+    stats_.encoded_bytes += encoded.size();
+    asset_storage_.push_back(std::make_unique<const Asset>(Asset{asset, std::move(encoded)}));
+    entry = asset_storage_.back().get();
     stats_.assets_resident = int(assets_.size());
 }
 
@@ -769,6 +1036,7 @@ bool AudioMixer::ensure_vorbis(Voice& v, double frame) {
     const int channels = std::max(1, v.channels);
     if (frame >= v.vstart && frame < v.vstart + double(v.vbuf_frames)) return true;
     if (std::floor(frame) == v.vprevious_frame) return true;
+    if (v.vorbis_eof) return false;
     // Refill from the decoder. The buffer is contiguous in source frames; the
     // cursor only moves forward, so skipping one buffer is enough for a 4096
     // frame block and a pitch of up to 4x.
@@ -811,7 +1079,7 @@ bool AudioMixer::open_vorbis(Voice& v, const std::string& path) {
     state->path = path;
     v.vorbis = state;
     state->prefetch = std::make_unique<VorbisPrefetch>(state->v, std::max(1, channels),
-                                                       VorbisState::kBlockFrames);
+                                                       VorbisState::kBlockFrames, !inline_vorbis_);
     v.vbuf.assign(VorbisState::kBlockFrames * size_t(std::max(1, channels)), 0.0f);
     v.vstart = 0.0;
     v.vpos = 0.0;
@@ -849,15 +1117,8 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     const float pan = pan_of(v);
     const float gl = gain * std::cos((pan + 1.0f) * float(kPi) * 0.25f);
     const float gr = gain * std::sin((pan + 1.0f) * float(kPi) * 0.25f);
-    size_t start = 0;
-    if (v.delay > 0.0) {
-        if (v.delay >= double(frames) / double(rate_)) {
-            v.delay -= double(frames) / double(rate_);
-            return;
-        }
-        start = size_t(v.delay * double(rate_));
-        v.delay = 0.0;
-    }
+    const size_t start = skip_delay(v, frames);
+    if (start == frames) return;
     const uint32_t frames_total = a.frames;
     const uint32_t loop_end = v.loop_end > v.loop_begin ? v.loop_end : frames_total;
     const uint32_t loop_len = loop_end > v.loop_begin ? loop_end - v.loop_begin : frames_total;
@@ -892,19 +1153,7 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     // whose delay swallows this whole block does not fire it yet.
     stats_.voice_frames += frames - start;
     if (silent) stats_.silent_frames += frames - start;
-    if (!v.started && start < frames) {
-        v.started = true;
-        Event e;
-        e.kind = Event::Kind::Start;
-        e.instance = v.instance;
-        e.leaf = v.leaf;
-        e.cue = instances_[v.instance].cue;
-        e.wave = a.object;
-        e.volume = v.base_gain;
-        e.duration = asset_seconds(a);
-        e.spatial = v.spatial;
-        emit(e);
-    }
+    if (!v.started && start < frames) voice_event(v, Event::Kind::Start);
     for (size_t i = start; i < frames; ++i) {
         float l = 0.0f;
         float r = 0.0f;
@@ -1093,17 +1342,29 @@ void AudioMixer::render_voice(Voice& v, float* out_l, float* out_r, size_t frame
     }
     if (v.finished) {
         close_vorbis(v);
-        Event e;
-        e.kind = Event::Kind::Finish;
-        e.instance = v.instance;
-        e.leaf = v.leaf;
-        e.cue = instances_[v.instance].cue;
-        e.wave = a.object;
-        e.volume = v.base_gain;
-        e.duration = double(v.frames_played) / double(rate_);
-        emit(e);
+        voice_event(v, Event::Kind::Finish);
+    }
+}
+
+void AudioMixer::voice_event(Voice& v, Event::Kind kind) {
+    if (kind == Event::Kind::Start) {
+        v.started = true;
+        ++stats_.voices_started;
+    } else {
         ++stats_.voices_finished;
     }
+    if (!events_) return;
+    Event e;
+    e.kind = kind;
+    e.instance = v.instance;
+    e.leaf = v.leaf;
+    e.cue = instances_.at(v.instance).cue;
+    e.wave = v.asset->info.object;
+    e.volume = v.base_gain;
+    e.duration = kind == Event::Kind::Start ? asset_seconds(v.asset->info)
+                                           : double(v.frames_played) / double(rate_);
+    e.spatial = v.spatial;
+    emit(e);
 }
 
 uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
@@ -1119,12 +1380,12 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
         const AudioLeaf& leaf = plan.leaves[li];
         auto it = assets_.find(leaf.asset_key);
         if (it == assets_.end()) continue;
-        const AudioAsset& a = it->second.info;
+        const AudioAsset& a = it->second->info;
         Voice v;
         v.instance = next_instance_;
         v.leaf = int(li);
         v.asset_key = leaf.asset_key;
-        v.asset = &it->second;
+        v.asset = it->second;
         v.channels = a.channels;
         v.frames = a.frames;
         v.is_ima = a.codec == "ima";
@@ -1149,11 +1410,6 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
         v.loop_end = a.loop_length > 0 ? std::min(a.frames, a.loop_begin + a.loop_length) : a.frames;
         v.loops_left = leaf.loop_count;
         v.step = (double(a.sample_rate) / double(rate_)) * double(std::max(0.01f, leaf.pitch * pitch));
-        if (a.codec == "vorbis") {
-            Asset& asset = assets_[leaf.asset_key];
-            if (asset.info.file.empty()) asset.info.file = a.file;
-        }
-        // The vorbis file path is stored in the Asset; the voice reads it by key.
         inst.voices.push_back(std::move(v));
     }
     if (inst.voices.empty()) {
@@ -1167,6 +1423,7 @@ uint32_t AudioMixer::play(const AudioPlan& plan, const std::string& cue,
     }
     const uint32_t id = next_instance_++;
     for (Voice& v : inst.voices) v.instance = id;
+    if (output_) output_->commands.emplace_back(Output::Start{id, inst});
     instances_[id] = std::move(inst);
     ++stats_.instances_started;
     return id;
@@ -1185,10 +1442,11 @@ float AudioMixer::instance_volume(uint32_t instance) const {
 void AudioMixer::stop(uint32_t instance) {
     auto it = instances_.find(instance);
     if (it == instances_.end()) return;
+    if (output_) output_->commands.emplace_back(Output::Stop{instance});
     for (Voice& v : it->second.voices) {
+        close_vorbis(v);
         if (!v.finished) {
             v.finished = true;
-            close_vorbis(v);
             ++stats_.voices_stopped;
         }
     }
@@ -1203,6 +1461,7 @@ void AudioMixer::stop(uint32_t instance) {
 void AudioMixer::fade(uint32_t instance, float duration, float target_volume) {
     auto it = instances_.find(instance);
     if (it == instances_.end()) return;
+    if (output_) output_->commands.emplace_back(Output::Fade{instance, duration, target_volume, false});
     it->second.volume = target_volume;
     for (Voice& v : it->second.voices) {
         const float current = v.fade_time > 0
@@ -1229,6 +1488,7 @@ void AudioMixer::adjust_volume(uint32_t instance, float duration, float target_v
 void AudioMixer::fade_in(uint32_t instance, float duration, float target_volume) {
     auto it = instances_.find(instance);
     if (it == instances_.end()) return;
+    if (output_) output_->commands.emplace_back(Output::Fade{instance, duration, target_volume, true});
     it->second.volume = target_volume;
     for (Voice& v : it->second.voices) {
         v.fade_from = duration > 0.f ? 0.f : target_volume;
@@ -1247,29 +1507,34 @@ void AudioMixer::set_listener(const Vec3& position, float yaw_radians, float pit
 
 void AudioMixer::clear_listener() { have_listener_ = false; }
 
-void AudioMixer::tick(float dt) {
-    const auto t0 = std::chrono::steady_clock::now();
-    const double c0 = cpu_now_ms();
+uint32_t AudioMixer::frames_for_dt(float dt) {
     if (!(dt > 0.0f)) dt = 1.0f / 30.0f;
     sample_accum_ += double(dt) * double(rate_);
-    uint32_t frames = uint32_t(sample_accum_);
+    const uint32_t frames = uint32_t(sample_accum_);
     sample_accum_ -= double(frames);
-    if (frames > uint32_t(rate_) * 10) frames = uint32_t(rate_) * 10;
-    block_.assign(size_t(frames) * 2, 0);
-    block_frames_ = frames;
+    return std::min(frames, uint32_t(rate_) * 10);
+}
+
+void AudioMixer::tick(float dt) { tick_frames(frames_for_dt(dt)); }
+
+void AudioMixer::tick_frames(uint32_t frames) {
+    const auto t0 = output_ ? std::chrono::steady_clock::time_point{}
+                            : std::chrono::steady_clock::now();
+    const double c0 = output_ ? 0.0 : cpu_now_ms();
     in_tick_ = true;
     pending_.clear();
-    // Reused between ticks: the mixer allocated two fresh 1,600-frame float
-    // buffers every tick, which newlib cannot do cheaply on the device.
-    mix_l_.assign(frames, 0.0f);
-    mix_r_.assign(frames, 0.0f);
-    float* const mix_l = mix_l_.data();
-    float* const mix_r = mix_r_.data();
-    std::vector<uint32_t> done;
+    if (!output_) {
+        block_.assign(size_t(frames) * 2, 0);
+        block_frames_ = frames;
+        mix_l_.assign(frames, 0.0f);
+        mix_r_.assign(frames, 0.0f);
+    }
+    done_.clear();
     for (auto& kv : instances_) {
-        Instance& inst = kv.second;
-        for (Voice& v : inst.voices) {
-            if (!v.finished) render_voice(v, mix_l, mix_r, frames);
+        for (Voice& v : kv.second.voices) {
+            if (v.finished) continue;
+            if (output_) advance_voice(v, frames);
+            else render_voice(v, mix_l_.data(), mix_r_.data(), frames);
         }
     }
     for (auto& kv : instances_) {
@@ -1279,10 +1544,10 @@ void AudioMixer::tick(float dt) {
             if (!v.finished) any = true;
         if (!any) {
             inst.finished = true;
-            done.push_back(kv.first);
+            done_.push_back(kv.first);
         }
     }
-    for (uint32_t id : done) {
+    for (uint32_t id : done_) {
         auto it = instances_.find(id);
         if (it == instances_.end()) continue;
         Event e;
@@ -1292,15 +1557,26 @@ void AudioMixer::tick(float dt) {
         e.cue = it->second.cue;
         emit(e);
         ++stats_.instances_finished;
+        for (Voice& v : it->second.voices) close_vorbis(v);
         instances_.erase(it);
     }
-    for (size_t i = 0; i < frames; ++i) {
-        float l = clampf(mix_l[i] * master_, -1.0f, 1.0f);
-        float r = clampf(mix_r[i] * master_, -1.0f, 1.0f);
-        block_[i * 2] = audio_float_to_s16(l);
-        block_[i * 2 + 1] = audio_float_to_s16(r);
+    if (output_) {
+        Output::Frame frame{frame_counter_, frames, rate_, master_, listener_,
+                            listener_yaw_, listener_pitch_, have_listener_,
+                            std::move(output_->commands), {}};
+        frame.finished.swap(done_);
+        output_->submit(std::move(frame));
+        // Level diagnostics print in the original order, before tick events.
+        if (level_sink_) flush_output();
+    } else {
+        for (size_t i = 0; i < frames; ++i) {
+            float l = clampf(mix_l_[i] * master_, -1.0f, 1.0f);
+            float r = clampf(mix_r_[i] * master_, -1.0f, 1.0f);
+            block_[i * 2] = audio_float_to_s16(l);
+            block_[i * 2 + 1] = audio_float_to_s16(r);
+        }
+        if (capture_) captured_.insert(captured_.end(), block_.begin(), block_.end());
     }
-    if (capture_) captured_.insert(captured_.end(), block_.begin(), block_.end());
     stats_.frames += frames;
     in_tick_ = false;
     if (events_)
@@ -1312,12 +1588,110 @@ void AudioMixer::tick(float dt) {
             if (!v.finished) ++active;
     if (active > stats_.max_active) stats_.max_active = active;
     ++frame_counter_;
-    const auto t1 = std::chrono::steady_clock::now();
-    stats_.mix_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
-    stats_.mix_cpu_ms += cpu_ms(c0);
+    if (!output_) {
+        const auto t1 = std::chrono::steady_clock::now();
+        stats_.mix_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+        stats_.mix_cpu_ms += cpu_ms(c0);
+    }
 }
 
-void AudioMixer::clear_capture() { captured_.clear(); }
+namespace {
+
+// Reproduce repeated IEEE additions up to the sample boundary. Within a
+// binade, successive rounded values have a constant integer spacing in the
+// representation. On an exact half-ULP tie, the first same-binade addition
+// lands on an even mantissa, so the subsequent spacing is also constant.
+// Stop the jump before the next exponent or the limit, then round the next
+// addition normally. Float fades and double source cursors use the same rule.
+template <class Float, class Bits>
+size_t advance_samples(Float& value, Float step, Float limit, size_t count) {
+    static_assert(sizeof(Float) == sizeof(Bits) && std::numeric_limits<Float>::is_iec559);
+    constexpr Bits mantissa = (Bits(1) << (std::numeric_limits<Float>::digits - 1)) - 1;
+    auto bits = [](Float x) {
+        Bits raw;
+        std::memcpy(&raw, &x, sizeof(raw));
+        return raw;
+    };
+    const Bits limit_bits = bits(limit);
+    size_t used = 0;
+    while (used < count) {
+        const Bits previous = bits(value);
+        value += step;
+        ++used;
+        if (value >= limit || used == count) break;
+        const Bits current = bits(value);
+        if (current == previous) return count;
+        if ((previous ^ current) > mantissa) continue;
+        const Bits next = bits(Float(value + step));
+        if ((current ^ next) > mantissa) continue;
+        const Bits stride = next - current;
+        if (!stride) return count;
+        const Bits last = std::min(current | mantissa, limit_bits - 1);
+        const size_t skip = size_t(std::min<Bits>(Bits(count - used), (last - current) / stride));
+        const Bits advanced = current + Bits(skip) * stride;
+        std::memcpy(&value, &advanced, sizeof(value));
+        used += skip;
+    }
+    return used;
+}
+
+}  // namespace
+
+size_t AudioMixer::skip_delay(Voice& v, size_t frames) const {
+    if (!(v.delay > 0.0)) return 0;
+    const double seconds = double(frames) / double(rate_);
+    if (v.delay >= seconds) {
+        v.delay -= seconds;
+        return frames;
+    }
+    const size_t skip = size_t(v.delay * double(rate_));
+    v.delay = 0.0;
+    return skip;
+}
+
+void AudioMixer::advance_voice(Voice& v, size_t frames) {
+    frames -= skip_delay(v, frames);
+    if (!frames) return;
+    if (!v.started) voice_event(v, Event::Kind::Start);
+
+    // Fades advance before a sample is played. A terminal zero-gain sample
+    // therefore consumes one envelope step and no source frame.
+    bool faded_out = false;
+    if (v.fade_time > 0.0f && v.fade_t < v.fade_time) {
+        const size_t elapsed = advance_samples<float, uint32_t>(
+            v.fade_t, float(1.0 / double(rate_)), v.fade_time, frames);
+        faded_out = v.fade_t >= v.fade_time && v.fade_to <= 0.0f;
+        if (faded_out) frames = elapsed - 1;
+    }
+
+    // Infinite leaves have no natural end. Finite leaves use the same cursor
+    // limit, pitch, and loop wrapping as rendering. Codec health is a
+    // playback concern; every game deadline comes from the cooked metadata.
+    if (!v.loops_left) {
+        v.frames_played += frames;
+    } else {
+        const uint32_t end = v.loop_end > v.loop_begin ? v.loop_end : v.frames;
+        const uint32_t length = end > v.loop_begin ? end - v.loop_begin : v.frames;
+        while (frames) {
+            const size_t elapsed = advance_samples<double, uint64_t>(
+                v.cursor, v.step, double(end), frames);
+            v.frames_played += elapsed;
+            frames -= elapsed;
+            if (v.cursor < double(end)) break;
+            if (--v.loops_left == 0) {
+                v.finished = true;
+                break;
+            }
+            v.cursor -= double(length);
+            if (v.is_ima && v.cursor < double(v.loop_begin)) v.cursor = double(v.loop_begin);
+        }
+    }
+    if (v.finished || faded_out) {
+        v.finished = true;
+        voice_event(v, Event::Kind::Finish);
+    }
+}
+
 
 // ---------------------------------------------------------------------------
 // World-facing runtime
@@ -1439,7 +1813,7 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     mixer_.set_output_rate(48000);
     mixer_.set_max_voices(options.max_voices);
     mixer_.set_seed(options.seed);
-    mixer_.set_event_sink([this](const AudioMixer::Event& e) { on_mixer_event(e); });
+    mixer_.set_event_sink([this](const AudioMixer::Event& e) { on_audio_event(e); });
     if (options.asset_dir.empty()) {
         error_ = "no audio asset directory";
         if (error) *error = error_;
@@ -1478,7 +1852,8 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
         parse_f32(f[13], &a.pitch);
         a.sample_rate = rate;
         a.channels = channels;
-        if (a.codec != "ima" && a.codec != "vorbis") continue;
+        if ((a.codec != "ima" && a.codec != "vorbis") ||
+            a.sample_rate <= 0 || a.channels <= 0 || !a.frames) continue;
         mixer_.add_asset(a);
         assets_[a.key()] = a;
         ++parsed;
@@ -1490,6 +1865,8 @@ bool AudioRuntime::initialize(const AudioRuntimeOptions& options, std::string* e
     if (!options.test_cue.empty()) set_test_cue(options.test_cue, options.test_frame);
     test_request_ = options.test_request;
     if (test_request_) test_frame_ = options.test_frame;
+    if (ready_ && !mixer_.configure_output(options.threaded, std::move(sink_)))
+        world_.note_once("audio: mixer thread could not start; using inline output");
     if (options.capture) set_capture(true);
     if (!ready_) {
         error_ = "audio-manifest.txt has no wave rows";
@@ -1574,7 +1951,7 @@ void AudioRuntime::trace_line(const std::string& line) {
     if (trace_) trace_lines_.push_back(line);
 }
 
-void AudioRuntime::on_mixer_event(const AudioMixer::Event& e) {
+void AudioRuntime::on_audio_event(const AudioMixer::Event& e) {
     if (e.kind == AudioMixer::Event::Kind::Start) {
         char buf[512];
         std::snprintf(buf, sizeof buf, "audio f%d start cue=%s wave=%s volume=%d spatial=%d",
@@ -1625,7 +2002,7 @@ void AudioRuntime::finish_binding(uint32_t instance) {
         world_.set_bool(b.owner, "bIsPlaying", false);
     }
     if (b.op) {
-        if (Kismet* k = kismet_instance()) k->activate_named_output_link(b.op, "Finished");
+        if (Kismet* k = world_.kismet()) k->activate_named_output_link(b.op, "Finished");
         char buf[512];
         std::snprintf(buf, sizeof buf, "audio f%d callback cue=%s output=Finished", frame_,
                       b.cue_label.c_str());
@@ -1647,7 +2024,7 @@ void AudioRuntime::stop_binding(uint32_t instance, bool stopped) {
         world_.set_bool(b.owner, "bIsPlaying", false);
     }
     if (stopped && b.op) {
-        if (Kismet* k = kismet_instance()) k->activate_named_output_link(b.op, "Stopped");
+        if (Kismet* k = world_.kismet()) k->activate_named_output_link(b.op, "Stopped");
     }
     ++stats_.stops;
 }
@@ -1920,7 +2297,7 @@ void AudioRuntime::tick(float dt) {
             std::snprintf(buf, sizeof buf, "audio f%d request %s", frame_,
                           object_label(chosen).c_str());
             trace_line(buf);
-            if (Kismet* k = kismet_instance()) k->activate_input(chosen, 0);
+            if (Kismet* k = world_.kismet()) k->activate_input(chosen, 0);
         }
     }
     if (options_.level_trace) {
@@ -1936,8 +2313,11 @@ void AudioRuntime::tick(float dt) {
         }
     }
     mixer_.tick(dt);
-    if (sink_ && mixer_.block_frames() > 0)
-        sink_(mixer_.block().data(), mixer_.block_frames());
+    stats_.frames = mixer_.stats().frames;
+}
+
+void AudioRuntime::flush_output() {
+    mixer_.flush_output();
     stats_.frames = mixer_.stats().frames;
     stats_.mix_ms = mixer_.stats().mix_ms;
     stats_.encoded_bytes = mixer_.stats().encoded_bytes;
@@ -1952,6 +2332,10 @@ void AudioRuntime::tick(float dt) {
     stats_.silent_frames = mixer_.stats().silent_frames;
     stats_.ima_blocks = mixer_.stats().ima_blocks;
     stats_.mix_cpu_ms = mixer_.stats().mix_cpu_ms;
+    stats_.output_failed = mixer_.stats().output_failed;
+    stats_.output_threaded = mixer_.stats().output_threaded;
+    stats_.output_queue_high_water = mixer_.stats().output_queue_high_water;
+    stats_.output_run_clocks = mixer_.stats().output_run_clocks;
 }
 
 void AudioRuntime::set_test_cue(const std::string& name, int frame) {
@@ -2198,13 +2582,23 @@ void AudioRuntime::kismet_sound_mode(Object* op) {
     set_sound_mode(mode ? object_label(mode) : std::string("None"));
 }
 
+void AudioRuntime::shutdown_output() {
+    mixer_.shutdown_output();
+    flush_output();
+}
+
+void AudioRuntime::set_output_sink(AudioMixer::OutputSink sink) {
+    if (ready_) mixer_.set_output_sink(std::move(sink));
+    else sink_ = std::move(sink);
+}
+
 void AudioRuntime::set_capture(bool on) {
-    capture_ = on;
     mixer_.set_capture(on);
     if (on) mixer_.clear_capture();
 }
 
-bool AudioRuntime::write_wav(const std::string& path) const {
+bool AudioRuntime::write_wav(const std::string& path) {
+    flush_output();
     const std::vector<int16_t>& pcm = mixer_.captured();
     if (pcm.empty()) return false;
     return audio_write_wav_samples(path, pcm.data(), pcm.size() / 2, 48000, 2);
@@ -2238,7 +2632,9 @@ void release_world_audio(const World& world) {
 }
 
 void register_audio_runtime(Vm& vm, World& world) {
-    if (g_audio) return;
+    // Registration begins a new scenario. Keep the previous capture/summary
+    // available until here, then retire its references to the old world/linker.
+    g_audio.reset();
     g_audio = std::unique_ptr<AudioRuntime>(new AudioRuntime(vm.linker(), world, vm));
     if (g_output_sink) g_audio->set_output_sink(g_output_sink);
     std::string why;
@@ -2249,6 +2645,21 @@ void register_audio_runtime(Vm& vm, World& world) {
 void audio_tick(float dt) {
     if (g_audio) g_audio->tick(dt);
     audio_poll_kismet();
+}
+
+void audio_shutdown_output() {
+    if (g_audio) g_audio->shutdown_output();
+}
+
+void audio_print_trace() {
+    if (!g_audio) return;
+    g_audio->flush_output();
+    for (const std::string& line : g_audio->trace_lines()) std::printf("%s\n", line.c_str());
+}
+
+bool audio_write_wav(const std::string& path) {
+    if (!g_audio) return false;
+    return g_audio->write_wav(path);
 }
 
 bool audio_wav_stats(const std::string& path, AudioWavStats* out, std::string* error) {

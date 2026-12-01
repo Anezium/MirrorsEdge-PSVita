@@ -1,7 +1,8 @@
 #include "package.h"
 #include "activation_timing.h"
 
-#include "body_blob.h"
+#include "package_load_context.h"
+#include <optional>
 #include "activation_bundle.h"
 #include "perf.h"
 
@@ -13,8 +14,6 @@
 namespace amr {
 
 namespace {
-thread_local bool g_read_stats = false;
-thread_local NameTable* private_names = nullptr;
 
 // First read of a summary; grown only for a folder string longer than this.
 constexpr uint64_t kSummaryBytes = 4096;
@@ -23,13 +22,18 @@ constexpr int kTagScanLimit = 100000;
 }  // namespace
 
 NameTable& names() {
-    if (private_names) return *private_names;
     static NameTable table;
     return table;
 }
 
-PrivateNames::PrivateNames(NameTable& table) : previous_(private_names) { private_names = &table; }
-PrivateNames::~PrivateNames() { private_names = previous_; }
+PackageLoadContext& owner_package_context() {
+    static PackageLoadContext context(names());
+    return context;
+}
+
+Package::Package(PackageLoadContext& context) : context_(&context) {}
+
+NameTable& Package::name_table() const { return context_->names; }
 
 static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
     if (r.u32() != kPackageTag) { *err = "bad package tag"; return false; }
@@ -52,7 +56,7 @@ static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
     s.depends_offset = r.i32();
     r.skip(4 * 3);  // import/export guid table offset and counts (v623+)
     r.skip(4);      // thumbnail table offset
-    r.skip(16);     // package guid
+    r.bytes(s.guid.data(), s.guid.size());
     int32_t gens = r.i32();
     if (gens < 0 || gens > 1024) { *err = "bad generation count"; return false; }
     r.skip(size_t(gens) * 12);
@@ -68,11 +72,12 @@ static bool parse_summary(Reader& r, PackageSummary& s, std::string* err) {
 }
 
 namespace {
-void init_geometry_from_env();
+void init_geometry_from_env(PackageLoadContext& context);
 }
 
-std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::string* error) {
-    init_geometry_from_env();
+std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::string* error,
+                                               PackageLoadContext& context) {
+    init_geometry_from_env(context);
     std::string dummy;
     std::string* err = error ? error : &dummy;
     std::FILE* f = std::fopen(path.c_str(), "rb");
@@ -88,7 +93,7 @@ std::unique_ptr<PackageFile> PackageFile::open(const std::string& path, std::str
         *err = "empty or unseekable " + path;
         return nullptr;
     }
-    auto pf = std::unique_ptr<PackageFile>(new PackageFile());
+    auto pf = std::unique_ptr<PackageFile>(new PackageFile(context));
     pf->file_ = f;
     pf->size_ = uint64_t(n);
     return pf;
@@ -110,24 +115,24 @@ namespace {
 // may sit and still continue it, so a longer prefix turns into a window read.
 // `read_window <KiB>` in run.cfg sets the window (block = window/16); 64
 // reproduces the pre-CB geometry exactly.
-thread_local size_t g_read_window = 16 * 1024;
-thread_local size_t g_read_block = 1024;
-thread_local bool g_geometry_fixed = false;  // set by run.cfg / AMR_READ_WINDOW / tests
 constexpr size_t kReadGap = 4 * 1024;
-thread_local uint64_t g_disk_bytes = 0;
-thread_local uint64_t g_disk_reads = 0;
-thread_local IoCounters g_io;
-thread_local BodyIoCounters g_body_io;
 
 // The host tools have no run.cfg: AMR_READ_WINDOW=<KiB> sets the same window
 // there, so a before/after pair can be measured from one build.
-void init_geometry_from_env() {
-    if (g_geometry_fixed) return;
-    g_geometry_fixed = true;
+void set_read_window(PackageLoadContext& context, size_t window_bytes) {
+    context.geometry_fixed = true;
+    const size_t w = std::clamp<size_t>(window_bytes, 1024, 256 * 1024);
+    context.window = w;
+    context.block = std::max<size_t>(256, w / 16);
+}
+
+void init_geometry_from_env(PackageLoadContext& context) {
+    if (context.geometry_fixed) return;
+    context.geometry_fixed = true;
     const char* v = std::getenv("AMR_READ_WINDOW");
     if (v && *v) {
         const double kib = std::atof(v);
-        if (kib >= 1.0 && kib <= 256.0) package_read_window(size_t(kib * 1024.0));
+        if (kib >= 1.0 && kib <= 256.0) set_read_window(context, size_t(kib * 1024.0));
     }
 }
 
@@ -139,27 +144,24 @@ size_t size_bucket(size_t n) {
 }  // namespace
 
 void package_read_window(size_t window_bytes) {
-    g_geometry_fixed = true;
-    const size_t w = std::max<size_t>(1024, std::min<size_t>(window_bytes, 256 * 1024));
-    g_read_window = w;
-    g_read_block = std::max<size_t>(256, w / 16);
+    set_read_window(owner_package_context(), window_bytes);
 }
-size_t package_read_window_bytes() { return g_read_window; }
-size_t package_read_block_bytes() { return g_read_block; }
+size_t package_read_window_bytes() { return owner_package_context().window; }
+size_t package_read_block_bytes() { return owner_package_context().block; }
 
 const char* const kIoHistLabels[8] = {"<=1K", "<=4K", "<=16K", "<=64K",
                                       "<=256K", "<=1M", "<=4M", ">4M"};
 
-uint64_t package_disk_bytes() { return g_disk_bytes; }
-uint64_t package_disk_reads() { return g_disk_reads; }
+uint64_t package_disk_bytes() { return owner_package_context().io.disk_bytes; }
+uint64_t package_disk_reads() { return owner_package_context().io.reads; }
 
-void package_account_read(size_t bytes,uint64_t read_us) {
-    g_disk_bytes+=bytes;++g_disk_reads;g_io.disk_bytes+=bytes;++g_io.reads;
-    g_io.read_us+=read_us;++g_io.hist[size_bucket(bytes)];
+void package_account_read(IoCounters& io, size_t bytes, uint64_t read_us) {
+    io.disk_bytes += bytes;
+    ++io.reads;
+    io.read_us += read_us;
+    ++io.hist[size_bucket(bytes)];
 }
-IoCounters io_counters() {
-    return g_io;
-}
+IoCounters io_counters() { return owner_package_context().io; }
 
 IoCounters io_delta(const IoCounters& before) {
     IoCounters d = io_counters();
@@ -186,35 +188,34 @@ std::string io_histogram(const IoCounters& c) {
     return out.empty() ? std::string("-") : out;
 }
 
-BodyIoCounters body_io_counters() { return g_body_io; }
+BodyIoCounters body_io_counters() { return owner_package_context().bodies; }
 
 BodyIoCounters body_io_delta(const BodyIoCounters& before) {
+    const auto& current = owner_package_context().bodies;
     BodyIoCounters d;
-    d.prefix_reads = g_body_io.prefix_reads - before.prefix_reads;
-    d.prefix_bytes = g_body_io.prefix_bytes - before.prefix_bytes;
-    d.prefix_serial = g_body_io.prefix_serial - before.prefix_serial;
-    d.whole_reads = g_body_io.whole_reads - before.whole_reads;
-    d.whole_bytes = g_body_io.whole_bytes - before.whole_bytes;
+    d.prefix_reads = current.prefix_reads - before.prefix_reads;
+    d.prefix_bytes = current.prefix_bytes - before.prefix_bytes;
+    d.prefix_serial = current.prefix_serial - before.prefix_serial;
+    d.whole_reads = current.whole_reads - before.whole_reads;
+    d.whole_bytes = current.whole_bytes - before.whole_bytes;
     return d;
 }
 
 // Reads one window starting at `offset` into the buffer. False on a short read.
 bool PackageFile::fill(uint64_t offset, size_t n) {
-    if (window_.size() != g_read_window) window_.resize(g_read_window);
+    if (window_.size() != context_->window) window_.resize(context_->window);
     // The game's packages are far below 2 GiB, so long holds the offset on the
     // Vita as well (32-bit long, no large-file offsets needed).
-    ActivationCounter read_timer(&g_io.read_us);
+    ActivationCounter read_timer(&context_->io.read_us);
     if (std::fseek(file_, long(offset), SEEK_SET) != 0) {
         window_len_ = 0;
         return false;
     }
     const size_t got = std::fread(window_.data(), 1, n, file_);
     disk_ += uint64_t(got);
-    g_disk_bytes += uint64_t(got);
-    ++g_disk_reads;
-    g_io.reads += 1;
-    g_io.disk_bytes += uint64_t(got);
-    ++g_io.hist[size_bucket(n)];
+    context_->io.reads += 1;
+    context_->io.disk_bytes += uint64_t(got);
+    ++context_->io.hist[size_bucket(n)];
     window_off_ = offset;
     window_len_ = got;
     return got == n;
@@ -222,30 +223,29 @@ bool PackageFile::fill(uint64_t offset, size_t n) {
 
 bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
     if (n == 0) return true;
-    perf::Zone zone(perf::kIo);
-    ++g_io.requests;
+    std::optional<perf::Zone> zone;
+    if (context_->profile) zone.emplace(perf::kIo);
+    ++context_->io.requests;
     if (!file_ || offset > size_ || n > size_ - offset) return false;
-    if (n > g_read_window) {
+    if (n > context_->window) {
         // A whole-file or otherwise large read: no benefit in a window.
         window_len_ = 0;
-        ActivationCounter read_timer(&g_io.read_us);
+        ActivationCounter read_timer(&context_->io.read_us);
         if (std::fseek(file_, long(offset), SEEK_SET) != 0) return false;
         const size_t got = std::fread(dst, 1, n, file_);
         read_ += uint64_t(got);
         disk_ += uint64_t(got);
-        g_disk_bytes += uint64_t(got);
-        ++g_disk_reads;
-        g_io.reads += 1;
-        g_io.disk_bytes += uint64_t(got);
-        g_io.served_bytes += uint64_t(got);
-        ++g_io.hist[size_bucket(n)];
+        context_->io.reads += 1;
+        context_->io.disk_bytes += uint64_t(got);
+        context_->io.served_bytes += uint64_t(got);
+        ++context_->io.hist[size_bucket(n)];
         return got == n;
     }
     if (n <= window_len_ && offset >= window_off_ && offset + n <= window_off_ + window_len_) {
         std::memcpy(dst, window_.data() + size_t(offset - window_off_), n);
         read_ += n;
-        g_io.served_bytes += n;
-        ++g_io.window_hits;
+        context_->io.served_bytes += n;
+        ++context_->io.window_hits;
         return true;
     }
     // A forward read continues a body: pull a whole window, the next 256-byte
@@ -253,14 +253,14 @@ bool PackageFile::read(uint64_t offset, void* dst, size_t n) {
     // card block, so a scattered access pattern does not pay a window each time.
     const bool forward =
         offset >= window_off_ && offset <= window_off_ + window_len_ + kReadGap;
-    if (!forward) ++g_io.jump_reads;
+    if (!forward) ++context_->io.jump_reads;
     // At least the caller's n, which can be up to the window after a jump.
-    const size_t pull = std::max(forward ? g_read_window : g_read_block, n);
+    const size_t pull = std::max(forward ? context_->window : context_->block, n);
     const size_t want = size_t(std::min<uint64_t>(pull, size_ - offset));
     if (!fill(offset, want)) return false;
     std::memcpy(dst, window_.data(), n);
     read_ += n;
-    g_io.served_bytes += n;
+    context_->io.served_bytes += n;
     return true;
 }
 
@@ -268,9 +268,9 @@ std::unique_ptr<Package> Package::load(const std::string& name, std::vector<uint
                                        std::string* error) {
     std::string dummy;
     std::string* err = error ? error : &dummy;
-    auto p = std::unique_ptr<Package>(new Package());
+    auto p = std::unique_ptr<Package>(new Package(owner_package_context()));
     p->name_ = name;
-    p->fname_ = names().make(name);
+    p->fname_ = p->name_table().make(name);
     p->mode_ = Mode::kWhole;
     p->bytes_ = std::move(bytes);
     p->file_size_ = p->bytes_.size();
@@ -307,7 +307,7 @@ Package::MapStatus Package::parse_maps(Reader& r, uint64_t base, int32_t limit,
     for (int32_t i = 0; i < s.name_count; ++i) {
         std::string t = r.fstring();
         r.u64();  // name flags
-        names_.push_back(Name{names().intern(t), 0});
+        names_.push_back(Name{name_table().intern(t), 0});
     }
     if (!r.ok()) { *err = "truncated name map"; return MapStatus::kTruncated; }
 
@@ -372,17 +372,28 @@ std::unique_ptr<Package> Package::load_file(const std::string& path, std::string
     return load_file(path, default_mode(), error);
 }
 
-std::unique_ptr<Package> Package::load_file(const std::string& path, Mode mode,
-                                            std::string* error) {
-    std::string dummy;
-    std::string* err = error ? error : &dummy;
+static std::string package_basename(const std::string& path) {
     std::string base = path;
     size_t slash = base.find_last_of("/\\:");
     if (slash != std::string::npos) base = base.substr(slash + 1);
     size_t dot = base.find('.');
     if (dot != std::string::npos) base = base.substr(0, dot);
-    if (mode == Mode::kStream) return open_stream(base, path, err);
-    if(bundle_config().enabled)std::fprintf(stderr,"BUNDLE FALLBACK package %s: explicit whole mode; RAW PACKAGE PATH\n",base.c_str());
+    return base;
+}
+
+std::unique_ptr<Package> Package::load_stream(const std::string& path, std::string* error,
+                                               PackageLoadContext& context) {
+    std::string dummy;
+    return open_stream(package_basename(path), path, error ? error : &dummy, context);
+}
+
+std::unique_ptr<Package> Package::load_file(const std::string& path, Mode mode,
+                                            std::string* error) {
+    if (mode == Mode::kStream) return load_stream(path, error, owner_package_context());
+    std::string dummy;
+    std::string* err = error ? error : &dummy;
+    const std::string base = package_basename(path);
+    if(bundle_config().enabled)bundle_note("BUNDLE FALLBACK package "+base+": explicit whole mode; RAW PACKAGE PATH");
 
     auto f = PackageFile::open(path, err);
     if (!f) return nullptr;
@@ -414,31 +425,36 @@ void Package::table_region(uint64_t file_size, const PackageSummary& s, uint64_t
 
 // Streams the summary and the three tables, leaving the export bodies on disk.
 std::unique_ptr<Package> Package::open_stream(const std::string& name, const std::string& path,
-                                              std::string* err) {
-    if(!bundle_config().enabled)return open_stream_raw(name,path,err);
-    auto file = PackageFile::open(path, err);
+                                              std::string* err, PackageLoadContext& context) {
+    if (!context.bundles.enabled) return open_stream_raw(name, path, err, context);
+    auto file = PackageFile::open(path, err, context);
     if (!file) return nullptr;
-    auto p = std::unique_ptr<Package>(new Package());
+    auto p = std::unique_ptr<Package>(new Package(context));
     p->name_ = name;
     p->source_path_ = path;
-    p->fname_ = names().make(name);
+    p->fname_ = context.names.make(name);
     p->mode_ = Mode::kStream;
     p->file_size_ = file->size();
     p->file_ = std::move(file);
 
-    if (bundle_config().enabled) {
-        std::string why;
-        if (p->load_activation(&why)) return p;
-        std::fprintf(stderr,"BUNDLE FALLBACK package %s: %s; RAW PACKAGE PATH\n", name.c_str(),why.c_str());
-        // Failed bundle parsing must not leave partially initialized maps/arenas.
-        return open_stream_raw(name,path,err);
-    }
-    return open_stream_raw(name,path,err);
+    std::string why;
+    if (p->load_activation(&why)) return p;
+    bundle_note("BUNDLE FALLBACK package " + name + ": " + why + "; RAW PACKAGE PATH");
+    // Failed bundle parsing must not leave partially initialized maps/arenas.
+    return open_stream_raw(name, path, err, context);
 }
-std::unique_ptr<Package> Package::open_stream_raw(const std::string& name,const std::string& path,std::string* err) {
-    auto file=PackageFile::open(path,err);if(!file)return nullptr;
-    auto p=std::unique_ptr<Package>(new Package());p->name_=name;p->source_path_=path;p->fname_=names().make(name);
-    p->mode_=Mode::kStream;p->file_size_=file->size();p->file_=std::move(file);
+
+std::unique_ptr<Package> Package::open_stream_raw(const std::string& name, const std::string& path,
+                                                  std::string* err, PackageLoadContext& context) {
+    auto file = PackageFile::open(path, err, context);
+    if (!file) return nullptr;
+    auto p = std::unique_ptr<Package>(new Package(context));
+    p->name_ = name;
+    p->source_path_ = path;
+    p->fname_ = context.names.make(name);
+    p->mode_ = Mode::kStream;
+    p->file_size_ = file->size();
+    p->file_ = std::move(file);
     uint64_t head = std::min<uint64_t>(p->file_size_, kSummaryBytes);
     std::vector<uint8_t> buf;
     for (;;) {
@@ -464,10 +480,10 @@ std::unique_ptr<Package> Package::open_stream_raw(const std::string& name,const 
     // AMB1: the cooked tables and bodies, when this package has a blob that
     // passes the identity check. The tables come from section 0, so the table
     // read below does not happen; the parsers see the same bytes as before.
-    if (package_body_blob_enabled() && !package_body_pack_id().empty()) {
+    if (package_body_blob_enabled(context) && !context.pack_id.empty()) {
         std::string why;
         std::unique_ptr<BodyBlob> blob =
-            BodyBlob::open(name, body_blob_path(path), p->file_size_, &why);
+            BodyBlob::open(name, body_blob_path(path), p->file_size_, &why, context);
         if (blob) {
             size_t table = 0;
             const uint8_t* tab = blob->tables(&table);
@@ -537,7 +553,7 @@ bool Package::cook_activation(std::vector<uint8_t>* raw,std::string* error) cons
     return true;
 }
 bool Package::load_activation(std::string* error) {
-    BundleImage image;if(!bundle_load('p',name_,file_size_,&image,error))return false;
+    BundleImage image;if(!bundle_load('p', name_, file_size_, &image, error, context_->bundles, context_->io))return false;
     auto fail=[&](const char* why){if(error)*error=why;return false;};
     if(image.size<16)return fail("package index");const auto* b=image.data.get();
     uint32_t ns=bundle_word(b),base=bundle_word(b+4),nt=bundle_word(b+8),ne=bundle_word(b+12);
@@ -633,10 +649,11 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     after += 4;  // NetIndex
     if (!ensure(after)) return false;
 
-    const uint32_t none_index = names().find("None");
-    const Name struct_name = names().make("StructProperty");
-    const Name bool_name = names().make("BoolProperty");
-    const Name byte_name = names().make("ByteProperty");
+    auto& table = name_table();
+    const uint32_t none_index = table.find("None");
+    const Name struct_name = table.make("StructProperty");
+    const Name bool_name = table.make("BoolProperty");
+    const Name byte_name = table.make("ByteProperty");
     auto same = [&](uint32_t idx, uint32_t num, const Name& want) {
         return idx < names_.size() && Name{names_[size_t(idx)].index, int32_t(num)} == want;
     };
@@ -649,7 +666,7 @@ bool Package::read_instance_prefix(size_t e, std::vector<uint8_t>* bytes) const 
     uint32_t tag_types[sizeof(kTagTypes) / sizeof(kTagTypes[0])];
     size_t tag_type_count = 0;
     for (const char* t : kTagTypes) {
-        const uint32_t idx = names().find(t);
+        const uint32_t idx = table.find(t);
         if (idx != UINT32_MAX) tag_types[tag_type_count++] = idx;
     }
     auto known_type = [&](uint32_t idx, uint32_t num) {
@@ -817,12 +834,12 @@ const Package::BodyRef& Package::body(size_t e) const {
             ref.size = bytes;
             ref.data = bytes ? data : &kEmpty;
             if (blob_->section_of(e) == 2) {
-                ++g_body_io.prefix_reads;
-                g_body_io.prefix_bytes += bytes;
-                g_body_io.prefix_serial += uint64_t(ex.serial_size > 0 ? ex.serial_size : 0);
+                ++context_->bodies.prefix_reads;
+                context_->bodies.prefix_bytes += bytes;
+                context_->bodies.prefix_serial += uint64_t(ex.serial_size > 0 ? ex.serial_size : 0);
             } else {
-                ++g_body_io.whole_reads;
-                g_body_io.whole_bytes += bytes;
+                ++context_->bodies.whole_reads;
+                context_->bodies.whole_bytes += bytes;
             }
             return ref;
         }
@@ -845,12 +862,12 @@ const Package::BodyRef& Package::body(size_t e) const {
         }
     }
     if (whole) {
-        ++g_body_io.whole_reads;
-        g_body_io.whole_bytes += scratch_.size();
+        ++context_->bodies.whole_reads;
+        context_->bodies.whole_bytes += scratch_.size();
     } else {
-        ++g_body_io.prefix_reads;
-        g_body_io.prefix_bytes += scratch_.size();
-        g_body_io.prefix_serial += want;
+        ++context_->bodies.prefix_reads;
+        context_->bodies.prefix_bytes += scratch_.size();
+        context_->bodies.prefix_serial += want;
     }
     if (bodies_released_ && e < reread_known_.size()) {
         if (reread_known_[e]) {
@@ -904,7 +921,7 @@ Reader Package::export_reader(size_t i) const {
     if (i >= exports_.size()) return Reader();
     if (reads_.empty()) reads_.assign(exports_.size(), 0);
     if (reads_[i] != 0xFF) ++reads_[i];
-    if (g_read_stats && traces_.empty()) traces_.assign(exports_.size(), ReaderTrace{});
+    if (context_->read_stats && traces_.empty()) traces_.assign(exports_.size(), ReaderTrace{});
     ReaderTrace* trace = traces_.empty() ? nullptr : &traces_[i];
     const ExportEntry& e = exports_[i];
     Reader r;
@@ -920,8 +937,8 @@ Reader Package::export_reader(size_t i) const {
     return r;
 }
 
-void Package::set_read_stats(bool on) { g_read_stats = on; }
-bool Package::read_stats() { return g_read_stats; }
+void Package::set_read_stats(bool on) { owner_package_context().read_stats = on; }
+bool Package::read_stats() { return owner_package_context().read_stats; }
 
 size_t Package::export_read_count(size_t i) const {
     return i < reads_.size() ? size_t(reads_[i]) : 0;
@@ -1044,7 +1061,7 @@ std::string Package::path_of(int32_t i) const {
     std::string out;
     int guard = 0;
     while (i != 0 && guard++ < 64) {
-        std::string n = names().str(index_name(i));
+        std::string n = name_table().str(index_name(i));
         out = out.empty() ? n : n + "." + out;
         i = i > 0 ? exports_[size_t(i - 1)].outer : imports_[size_t(-i - 1)].outer;
     }
@@ -1054,7 +1071,7 @@ std::string Package::path_of(int32_t i) const {
 std::string Package::class_name_of_export(size_t e) const {
     int32_t c = exports_[e].class_index;
     if (c == 0) return "Class";
-    return names().str(index_name(c));
+    return name_table().str(index_name(c));
 }
 
 bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
@@ -1076,19 +1093,24 @@ const Package::PreparedTag* Package::prepared_tag(const uint8_t* address) const 
     auto it = prepared_tags_.find(address);
     return it == prepared_tags_.end() ? nullptr : &it->second;
 }
-void Package::relocate_names(const NameTable& source) {
+void Package::adopt_prepared() {
+    auto& owner = owner_package_context();
+    const NameTable& source = name_table();
     std::vector<uint32_t> relocation(source.size());
-    for (size_t i = 0; i < source.size(); ++i) relocation[i] = names().intern(source.text(uint32_t(i)));
+    for (size_t i = 0; i < source.size(); ++i) relocation[i] = owner.names.intern(source.text(uint32_t(i)));
     auto fix = [&](Name& n) { n.index = relocation.at(n.index); };
     fix(fname_);
     for (auto& n : names_) fix(n);
     for (auto& im : imports_) { fix(im.class_package); fix(im.class_name); fix(im.name); }
     for (auto& ex : exports_) fix(ex.name);
     for (auto& kv : prepared_tags_) { fix(kv.second.name); fix(kv.second.type); }
+    context_ = &owner;
+    if (file_) file_->use_context(owner);
+    if (blob_) blob_->use_context(owner);
 }
 bool Package::prepare_tags(std::string* error, size_t budget) {
-    const Name structure = names().make("StructProperty"), boolean = names().make("BoolProperty"),
-               byte = names().make("ByteProperty");
+    const Name structure = name_table().make("StructProperty"), boolean = name_table().make("BoolProperty"),
+               byte = name_table().make("ByteProperty");
     for (size_t e = 0; e < exports_.size(); ++e) {
         // Field/code packages are kept on the established owner path. Stage 2
         // must never silently execute a new field layout from a worker.
@@ -1120,7 +1142,7 @@ bool Package::prepare_tags(std::string* error, size_t budget) {
                 if (tag.type == structure || tag.type == byte) read_name(r);
                 else if (tag.type == boolean) tag.boolean = r.u8();
                 if (!r.ok() || tag.size < 0 || size_t(tag.size) > r.remaining()) break;
-                const std::string type = names().str(tag.type);
+                const std::string type = name_table().str(tag.type);
                 if (type.size() < 8 || type.substr(type.size()-8) != "Property") break;
                 tag.value_offset = r.pos() - at;
                 trial.emplace_back(start, tag); r.skip(size_t(tag.size));

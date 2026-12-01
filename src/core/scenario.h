@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "actor_collision.h"
 #include "vm.h"
 
 namespace amr {
@@ -64,6 +65,7 @@ struct RunConfig {
     std::vector<std::string> levels; // repeated level keys override the console startup set
     bool memory_report = false;
     bool exclusive_profile = false;
+    bool audio_thread = false;
     int ticks = 900;
     float dt = 1.f / 30.f;
     int every = 0;
@@ -75,8 +77,12 @@ struct RunConfig {
     // Print the pawn/controller float bits every frame (the determinism diff).
     bool bit_dump = false;
     bool collision_verify = false;
+    VmFastPath vm_fastpath = VmFastPath::Off;
+    TouchBroadphaseMode touch_broadphase = TouchBroadphaseMode::Off;
+    bool particle_cook = false;
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
+    int loader_cycles = 0; // opt-in Vita worker lifecycle diagnostic (0..50)
     bool collision_cooked_flags = false;
     int async_load = 0;
     std::string begin_route = "original"; // per-level cooked order, captured before package release
@@ -146,6 +152,11 @@ struct ScenarioOptions {
     int ticks = 900;
     float dt = 1.f / 30.f;
     int every = 0;         // print the pawn pose every N frames, 0 = final only
+    // The run summary prints the first VM log lines as evidence. The default 60
+    // keeps the historical sample; a larger count also drops repeated text so a
+    // note first logged late still prints once.
+    size_t vm_log_lines = 60;
+    bool vm_log_distinct = false;
     size_t max_errors = 40;
     bool kismet_trace = false;
     bool live_pad = false; // enable cooked camera glue before startup; autopilot unchanged
@@ -164,6 +175,10 @@ struct ScenarioOptions {
     bool collision_cache_disabled = false;
     bool collision_cache_verify = false;
     // Opt-in until the legacy traversal-order tie parity gate is resolved.
+    VmFastPath vm_fastpath = VmFastPath::Off;
+    TouchBroadphaseMode touch_broadphase = TouchBroadphaseMode::Off;
+    bool particle_cook = false;
+    std::string particle_cook_dir; // defaults to <data root>/particles
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     bool collision_cooked_flags = false;

@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 #include "core/body_blob.h"
 #include "core/body_blob_cook.h"
 #include "core/instance.h"
@@ -27,7 +29,11 @@ public:
     TempBlobPackage(const std::string& stem, const std::vector<uint8_t>& upk,
                     const std::string& pack_id, bool cook = true) {
         std::error_code ec;
-        dir_ = std::filesystem::temp_directory_path(ec) / ("amr_blob_" + stem);
+        // The directory is unique per process: concurrent runs of the suite
+        // share the system temp directory and must not cook into each other's
+        // blob directories.
+        dir_ = std::filesystem::temp_directory_path(ec) /
+               ("amr_blob_" + stem + "_" + std::to_string(::getpid()));
         std::filesystem::create_directories(dir_, ec);
         upk_ = dir_ / (stem + ".upk");
         amb_ = dir_ / (stem + ".amb");
@@ -353,7 +359,8 @@ TEST(body_blob_rejects_a_revision_or_version_mismatch) {
 TEST(body_blob_cook_rejects_a_bad_pack_id) {
     BodyCookInfo info;
     std::string err;
-    CHECK(!body_cook_package("/nonexistent/Core.upk", "not-a-pack-id", "", "/tmp/x.amb", false,
+    const std::string amb = "/tmp/amr-bad-pack-" + std::to_string(::getpid()) + ".amb";
+    CHECK(!body_cook_package("/nonexistent/Core.upk", "not-a-pack-id", "", amb, false,
                              &info, &err));
     CHECK(err.find("64 lowercase hex") != std::string::npos);
 }

@@ -1,4 +1,5 @@
 #include "activation_timing.h"
+#include "activation_bundle.h"
 // Level streaming (streaming.h).
 #include "streaming.h"
 #include "actor_collision.h"
@@ -482,8 +483,10 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
             return fail("package already linked: " + p->name());
 
     Package* pkg = p.get();
+    PackageLinks prepared;
+    if (!open_particle_image(*pkg, prepared, error_out)) return false;
     packages_.push_back(std::move(p));
-    links_.emplace_back();
+    links_.push_back(std::move(prepared));
     const size_t pi = packages_.size() - 1;
     auto& L = links_[pi];
 
@@ -501,6 +504,11 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
 
     L.exports.resize(pkg->exports().size());
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
+        ++stats_.exports;
+        if (omit_particle_export(L, e)) {
+            if (exports) exports->push_back(nullptr);
+            continue;
+        }
         PropKind pk;
         const ObjKind kind = kind_of_class_name(pkg->class_name_of_export(e), &pk);
         Object* o = make_object(kind, pk);
@@ -511,7 +519,6 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
         o->export_index = int32_t(e);
         L.exports[e] = o;
         if (exports) exports->push_back(o);
-        ++stats_.exports;
     }
     stats_.imports += int(pkg->imports().size());
 
@@ -520,6 +527,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
         const ExportEntry& ex = pkg->exports()[e];
         Object* o = L.exports[e];
+        if (!o) continue;
         if (ex.outer > 0)
             o->outer = L.exports[size_t(ex.outer - 1)];
         else if (o->kind == ObjKind::Package && ex.outer == 0)
@@ -529,7 +537,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     }
 
     for (size_t e = 0; e < L.exports.size(); ++e)
-        if (pkg->exports()[e].outer >= 0)
+        if (L.exports[e] && pkg->exports()[e].outer >= 0)
             by_path_.add(NameTable::lower(L.exports[e]->path()), L.exports[e]);
 
     // Imports resolve against every package already linked, including this
@@ -587,7 +595,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     }
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
         const int32_t outer = pkg->exports()[e].outer;
-        if (outer < 0) {
+        if (outer < 0 && L.exports[e]) {
             L.exports[e]->outer = L.imports[size_t(-outer - 1)];
             by_path_.add(NameTable::lower(L.exports[e]->path()), L.exports[e]);
         }
@@ -598,6 +606,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
         const ExportEntry& ex = pkg->exports()[e];
         Object* o = L.exports[e];
+        if (!o) continue;
         if (ex.class_index == 0) {
             o->cls = class_class;
         } else {
@@ -614,7 +623,7 @@ bool Linker::link_package(std::unique_ptr<Package> p, std::vector<Object*>* expo
     // same as Linker::link() for any field a streamed package could carry.
     for (size_t e = 0; e < pkg->exports().size(); ++e) {
         Object* o = L.exports[e];
-        if (o->kind == ObjKind::Object || o->kind == ObjKind::Package) continue;
+        if (!o || o->kind == ObjKind::Object || o->kind == ObjKind::Package) continue;
         if (parse_field(pkg, e, o))
             ++stats_.fields_parsed;
         else
@@ -1164,7 +1173,7 @@ bool Streaming::preload_level(size_t index) {
     const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
         const std::string failure = "streaming collision " + l.package + ": " + err;
-        if (auto* forest = level_collision_world(); forest && (forest->format == 3 || forest->async_loader))
+        if (auto* forest = level_collision_world(); bundle_config().enabled || (forest && (forest->format == 3 || forest->async_loader)))
             throw std::runtime_error(failure);
         note(failure);
     }
@@ -1221,7 +1230,7 @@ bool Streaming::adopt_preloaded(size_t index) {
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
-    if (Kismet* k = kismet_instance(world_)) k->add_level_package(l.package, pre.objects);
+    if (Kismet* k = world_.kismet()) k->add_level_package(l.package, pre.objects);
     package_diagnostics_.push_back(format(
         "activation commit f%d %s actor_adopt_us=%llu beginplay_us=%llu kismet_register_loaded_us=%llu",
         frame_, l.package.c_str(), (unsigned long long)(actors_end-adoption_begin-phases.value.callbacks),
@@ -1289,7 +1298,7 @@ void Streaming::load_level(size_t index) {
     const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
         const std::string failure = "streaming collision " + l.package + ": " + err;
-        if (auto* forest = level_collision_world(); forest && (forest->format == 3 || forest->async_loader))
+        if (auto* forest = level_collision_world(); bundle_config().enabled || (forest && (forest->format == 3 || forest->async_loader)))
             throw std::runtime_error(failure);
         note(failure);
     }
@@ -1337,7 +1346,7 @@ void Streaming::load_level(size_t index) {
     const size_t added = world_.adopt_streamed_level(level, actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
-    if (Kismet* k = kismet_instance(world_)) k->add_level_package(l.package, objects);
+    if (Kismet* k = world_.kismet()) k->add_level_package(l.package, objects);
     package_diagnostics_.push_back(format(
         "activation commit f%d %s actor_adopt_us=%llu beginplay_us=%llu kismet_register_loaded_us=%llu",
         frame_, l.package.c_str(), (unsigned long long)(actors_end-adoption_begin-phases.value.callbacks),
@@ -1366,6 +1375,10 @@ void Streaming::release_package_bytes() {
 
 void Streaming::emit(int frame, size_t index, bool loaded, bool visible) {
     const StreamingState::Level& l = state_.levels()[index];
+    if (loaded) {
+        auto it = objects_.find(l.name);
+        if (it != objects_.end()) world_.set_streamed_level_visible(it->second.level, visible);
+    }
     StreamingEvent ev;
     ev.frame = frame;
     ev.level = l.name;
@@ -1598,12 +1611,12 @@ void Streaming::unload_level(size_t index) {
 #endif
     // No actor tick or script stack is active here. All notifications run
     // while the object graph is still valid; collection follows callbacks.
-    if (Kismet* k = kismet_instance(world_)) k->remove_level(removed);
+    if (Kismet* k = world_.kismet()) k->remove_level(removed);
     actor_collision_remove(world_, removed);
     world_.remove_level(removed);
     // Destroyed can construct level-owned subobjects; include those too.
     removed = vm_.unload_candidates(removed);
-    if (Kismet* k = kismet_instance(world_)) k->remove_level(removed);
+    if (Kismet* k = world_.kismet()) k->remove_level(removed);
     audio_remove_level(removed);
     animtree_remove_level(world_, removed);
     remove_level_collision(l.package, removed);

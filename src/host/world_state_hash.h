@@ -50,11 +50,14 @@ struct WorldStateHash {
             if (!o || !o->props || !o->cls) continue;
             object(o); object(o->cls); object(o->outer); object(o->archetype);
             for (Property* p : o->cls->all_props) { object(p); value(p, o->props + p->offset); }
-            scalar(uint8_t(o->state != nullptr));
-            if (const StateFrame* s = o->state) {
-                object(s->state); object(s->node); scalar(s->code_offset); scalar(s->epoch);
-                scalar(uint8_t(bool(s->latent))); scalar(uint32_t(s->stack.size()));
-                for (const auto& entry : s->stack) {
+            const StateFrame* state = w.vm().current_state_frame(o);
+            scalar(uint8_t(state != nullptr));
+            if (state) {
+                object(state->state); object(state->node);
+                scalar(state->code_offset); scalar(state->epoch);
+                scalar(uint8_t(bool(state->latent)));
+                scalar(uint32_t(state->stack.size()));
+                for (const auto& entry : state->stack) {
                     object(entry.state); object(entry.node); scalar(entry.code_offset);
                 }
             }

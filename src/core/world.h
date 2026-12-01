@@ -5,15 +5,18 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "actor_collision.h"
 #include "vm.h"
 
 namespace amr {
 
+class Kismet;
 class LocalPlayer;
 class AnimTreeRuntime;
 class Linker;
@@ -71,8 +74,10 @@ public:
     // its actors the persistent WorldInfo. Before BeginPlay they join the
     // pending per-level list; afterwards the complete level uses route_level.
     size_t adopt_streamed_level(Object* level, const std::vector<Object*>& actors);
+    void set_streamed_level_visible(Object* level, bool visible);
     // One frame: WorldInfo time, then for every live actor in list order
-    // TickAuthoritative: Tick event, state code, timers, LifeSpan.
+    // TickAuthoritative: Tick event, state code, timers, LifeSpan. Actors
+    // with bTickIsDisabled are skipped whole, as UE3's tickable list does.
     void tick(float dt);
 
     // UWorld::SpawnActor (no collision checks yet). Returns nullptr and sets
@@ -96,12 +101,22 @@ public:
     // Natives of this file: timers, Spawn, Destroy, Sleep, WorldInfo access.
     void register_natives();
 
+    // This world's Kismet instance, created by register_kismet_natives and
+    // destroyed with the world. Everything that touches sequence state goes
+    // through here rather than through a process-wide pointer, so two live
+    // worlds never share one instance. Null in a world that never registered
+    // the natives (the host tools that only measure script).
+    Kismet* kismet() const { return kismet_.get(); }
+
     // The local player whose PlayerTick runs after the actor ticks. It is owned
     // by the host (player.h); a null pointer keeps the world actor-only.
     void set_local_player(LocalPlayer* player) { local_player_ = player; }
     LocalPlayer* local_player() const { return local_player_; }
 
     const std::vector<Object*>& actors() const { return actors_; }
+    uint64_t actor_list_revision() const { return actor_list_revision_; }
+    void configure_touch_broadphase(TouchBroadphaseMode mode);
+    uint64_t touch_broadphase_checks() const;
     // The class of each actor, parallel to actors(). The actor iterators test
     // this compact array before touching an actor, so a scan of the level does
     // not read every actor's property block. Rebuilt from actors() if the two
@@ -117,6 +132,7 @@ public:
     // component by path); the runtime otherwise only holds the reference.
     Linker& linker() { return lk_; }
     bool begun_play() const { return begun_play_; }
+    const Vm& vm() const { return vm_; }
     double time() const { return time_; }
     int frame() const { return frame_; }
     const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }
@@ -194,6 +210,8 @@ private:
     void set_world_time(float dt);
     uint8_t* field(Object* o, const char* name, PropKind kind);
 
+    friend void register_kismet_natives(Vm&, World&, bool);
+    std::unique_ptr<Kismet> kismet_;
     Linker& lk_;
     Vm& vm_;
     Class* actor_class_ = nullptr;
@@ -204,7 +222,11 @@ private:
     LocalPlayer* local_player_ = nullptr;
     struct LevelRoute { Object* level; std::vector<Object*> actors; };
     std::vector<LevelRoute> level_routes_;
+    std::unordered_set<Object*> invisible_streamed_levels_;
     std::unordered_map<Object*, std::vector<int32_t>> cooked_actor_refs_;
+    friend void tick_actor_collision(World&, Object*);
+    std::unique_ptr<TouchBroadphase, DeleteTouchBroadphase> touch_broadphase_;
+    uint64_t actor_list_revision_ = 0;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step

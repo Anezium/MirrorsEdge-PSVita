@@ -72,7 +72,11 @@ bool lz4_block_encode(const uint8_t* src, size_t n, std::vector<uint8_t>* out) {
     // size defines the caller's buffer, so a huge input is out of scope.
     if (n > (size_t(1) << 31)) return false;
     out->reserve(n + n / 255 + 16);
+#ifdef __vita__
+    std::vector<uint32_t> table;
+#else
     static thread_local std::vector<uint32_t> table;
+#endif
     table.assign(kHashSize, kNoEntry);
     size_t anchor = 0, at = 0;
     while (at + kMinMatch + 8 <= n) {

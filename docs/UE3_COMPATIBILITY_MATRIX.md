@@ -2,7 +2,8 @@
 
 Columns: symbol, subsystem, UE3 source file (reference build 10897, read-only, outside the repo),
 target evidence (what in the game's own data or recompiled binary supports the row), version
-compatibility, implementation status, priority, tests, confidence.
+compatibility, implementation status, runtime status (registry), hit levels, priority, tests,
+confidence.
 
 Version compatibility values:
 - **MATCH**: the behaviour or format was checked against the game's data or the recompiled target.
@@ -45,8 +46,11 @@ A name alone never gives MATCH.
 ## Natives
 
 `tools/compat_matrix.py` writes one row per native to `tests/golden/compat_matrix.csv` (2,781 rows).
-Command: `python3 tools/compat_matrix.py`. It reads `native_inventory.csv`, `native_closures.csv`, the
-reference tree (2,067 exec definitions found by name) and the runtime's registered natives.
+Command: `python3 tools/compat_matrix.py`. It reads `native_inventory.csv`, `native_closures.csv` and
+the reference tree (2,067 exec definitions found by name). The `implementation`, `runtime_status` and
+`hit_levels` columns are refreshed from the runtime registry
+(`../exchange/manifests/native-registry.csv`, exported 2026-11-30) by
+`python3 tools/compat_matrix_refresh.py`.
 
 | Subsystem | GAME_CUSTOM | THIRD_PARTY | PARTIAL_MATCH | NOT_FOUND |
 |---|---:|---:|---:|---:|
@@ -62,21 +66,23 @@ Priority: P0 = Core, or 100+ static call sites; P1 = 10-99; P2 = 1-9; P3 = no st
 
 | Priority | Implemented | Missing |
 |---|---:|---:|
-| P0 | 155 | 105 |
-| P1 | 0 | 148 |
-| P2 | 0 | 895 |
-| P3 | 0 | 1,478 |
+| P0 | 204 | 56 |
+| P1 | 82 | 66 |
+| P2 | 156 | 739 |
+| P3 | 147 | 1,331 |
 
-Implemented: the 155 indexed Core natives (`SaveConfig`, index 536, is still missing). Their tests
-are synthetic unit tests, so their version compatibility stays PARTIAL_MATCH until a trace from
-the recompiled target is compared.
+Implemented: 589 natives registered in the runtime registry
+(`../exchange/manifests/native-registry.csv`, exported 2026-11-30) — the 194 indexed Core natives
+(`SaveConfig`, index 536, is still missing) plus 395 registered later: 227 Engine, 126 GFxUI,
+39 AliceGame and 3 GameFramework. The registry's own status is kept in `runtime_status`: 116
+implemented, 30 validated, 32 stub, 18 partial, 393 not_hit (registered but not hit in the recorded
+profiles). The Core natives' tests are synthetic unit tests, so their version compatibility stays
+PARTIAL_MATCH until a trace from the recompiled target is compared.
 
-Largest missing P0 natives by static call sites: `Actor.SetTimer` 198, `Canvas.SetPos` 178,
-`Canvas.DrawText` 176, `AliceCheckpoint.GetAlicePlayerController` 175 (game), `Actor.SetRotation`
-173, `Actor.PlaySound` 163, `Actor.Spawn` 160, `AliceGamePawn.IsDoingSpecialMove` 158 (game),
-`AliceGameInfo.getAliceGameEngine` 153 (game), `Actor.SetLocation` 151, `Object.GetFuncName` 139,
-`Object.NotEqual_InterfaceInterface` 139, `Actor.SetPhysics` 129, `ParticleSystemComponent.SetTemplate`
-116, `ConsoleCommand` 113 (4 classes), `Actor.ClearTimer` 112.
+Largest missing P0 natives by static call sites: `Canvas.SetPos` 178, `Canvas.DrawText` 176,
+`AliceCheckpoint.GetAlicePlayerController` 175 (game), `AliceGamePawn.IsDoingSpecialMove` 158 (game),
+`ConsoleCommand` 113 (3 classes). The other 49 missing P0 natives are Core natives with no static
+call site in the game's packages.
 
 IpDrv's 84 natives (online subsystem) have no recompiled mapping and are planned as explicit
 offline stubs that log their use.

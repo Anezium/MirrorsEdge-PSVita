@@ -477,7 +477,7 @@ TEST(matinee_completed_dispatches_set_physics_before_pawn_tick) {
 
     register_engine_actor_natives(*f.vm, world);
     register_kismet_natives(*f.vm, world);
-    Kismet* kismet = kismet_instance(world);
+    Kismet* kismet = world.kismet();
     CHECK(kismet && kismet->adopt_sequence(rig.seq, nullptr));
     if (!kismet) return;
     CHECK(kismet->activate_input(rig.interp, 0));
@@ -538,7 +538,7 @@ TEST(kismet_toggle_hidden_uses_the_handler_and_the_input) {
 
     register_engine_actor_natives(*f.vm, world);
     register_kismet_natives(*f.vm, world);
-    Kismet* kismet = kismet_instance(world);
+    Kismet* kismet = world.kismet();
     CHECK(kismet && kismet->adopt_sequence(rig.seq, nullptr));
     if (!kismet) return;
     world.set_bool(pawn, "bHidden", true);

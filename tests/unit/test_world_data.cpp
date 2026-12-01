@@ -374,6 +374,118 @@ TEST(world_transform_natives_real_packages) {
     CHECK(w.get_bool(a, "bTickIsDisabled"));
 }
 
+// --- SetTickIsDisabled freezes the whole per-actor tick ---------------------
+TEST(world_tick_disabled_freezes_state_code_and_timers) {
+    if (skip_if_no_data()) return;
+    RealWorld& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    World& w = *r.world;
+    Vm& vm = *r.vm;
+
+    // A concrete Pawn: Engine.Pawn's Dying state code is Sleep, then the
+    // empty PlayDyingSound, then Stop, so state code progress is observable
+    // through the Sleep native and finishes deterministically.
+    Class* cls = r.lk.find_class("Engine.MatineePawn");
+    CHECK(cls != nullptr);
+    if (!cls) return;
+    std::string why;
+    Object* a = w.spawn(cls, nullptr, Name{}, Vec3{}, Rot3{}, nullptr, &why);
+    if (!a) std::printf("    spawn refused: %s\n", why.c_str());
+    CHECK(a != nullptr);
+    if (!a) return;
+
+    State* dying = nullptr;
+    if (Class* pawn = r.lk.find_class("Engine.Pawn")) {
+        const Name dying_name = names().make("Dying");
+        for (Field* fl = pawn->children; fl; fl = fl->next)
+            if (fl->kind == ObjKind::State && fl->name == dying_name)
+                dying = static_cast<State*>(fl);
+    }
+    CHECK(dying != nullptr);
+    if (!dying) return;
+
+    // Park the pawn in the Dying state code at the Begin label without firing
+    // BeginState: the first statement is the latent Sleep call.
+    StateFrame& sf = vm.state_of(a);
+    sf.state = dying;
+    sf.node = dying;
+    sf.code_offset = 0;
+    ++sf.epoch;
+
+    // Probe bodies for the timer and the state code's Sleep. Sleep keeps its
+    // real behavior for every other actor.
+    static int fires = 0, sleeps = 0;
+    static Object* test_actor = nullptr;
+    fires = sleeps = 0;
+    test_actor = a;
+    Function* probe_fn = engine_function(r.lk, "Engine.Actor.SetLocationNoCheck");
+    Function* sleep_fn = engine_function(r.lk, "Engine.Actor.Sleep");
+    CHECK(probe_fn != nullptr && sleep_fn != nullptr);
+    if (!probe_fn || !sleep_fn) return;
+    NativeFn saved_probe = vm.native_of(probe_fn);
+    NativeFn saved_sleep = vm.native_of(sleep_fn);
+    CHECK(saved_probe != nullptr && saved_sleep != nullptr);
+    if (!saved_probe || !saved_sleep) return;
+    vm.register_native("Engine.Actor.SetLocationNoCheck",
+                       [](Vm&, Frame&, Object*, uint8_t*) { ++fires; });
+    vm.register_native("Engine.Actor.Sleep", [](Vm& vm, Frame& f, Object* self, uint8_t*) {
+        float seconds = vm.get_float(f);
+        vm.finish(f);
+        if (self == test_actor) {
+            ++sleeps;
+            int polls = 0;
+            vm.state_of(self).latent = [polls](float) mutable { return ++polls >= 2; };
+        } else {
+            float left = seconds;
+            vm.state_of(self).latent = [left](float dt) mutable {
+                left -= dt;
+                return left < 0.5f * dt;
+            };
+        }
+    });
+
+    // Enabled: the state code runs to the latent; with rate 0.3 and dt 0.25
+    // the timer has not fired yet (Count 0.25 < Rate 0.3).
+    w.set_timer(a, 0.3f, true, names().make("SetLocationNoCheck"), nullptr);
+    w.tick(0.25f);
+    CHECK_EQ(sleeps, 1);
+    CHECK_EQ(fires, 0);
+    CHECK(bool(sf.latent));
+    CHECK(sf.code_offset > 0);
+    CHECK_NEAR(w.timer_count(a, names().make("SetLocationNoCheck"), nullptr), 0.25, 1e-6);
+
+    // Disabled: the actor is out of the tick, as UE3's tickable list, so the
+    // latent is not polled, the state code does not resume, and the timer's
+    // Count does not advance.
+    w.set_bool(a, "bTickIsDisabled", true);
+    for (int i = 0; i < 4; ++i) w.tick(0.25f);
+    CHECK_EQ(sleeps, 1);
+    CHECK_EQ(fires, 0);
+    CHECK(bool(sf.latent));  // never polled
+    CHECK_NEAR(w.timer_count(a, names().make("SetLocationNoCheck"), nullptr), 0.25, 1e-6);
+
+    // Re-enabled: the latent is polled again (first poll still waits, the
+    // timer fires), and the next tick ends the latent and the state code
+    // resumes to its end (Stop leaves no code position).
+    w.set_bool(a, "bTickIsDisabled", false);
+    w.tick(0.25f);
+    CHECK_EQ(sleeps, 1);
+    CHECK(bool(sf.latent));
+    CHECK_EQ(fires, 1);
+    w.tick(0.25f);
+    CHECK_EQ(sleeps, 1);
+    CHECK(!bool(sf.latent));
+    CHECK_EQ(sf.code_offset, -1);
+    CHECK_EQ(fires, 2);
+    CHECK(w.is_timer_active(a, names().make("SetLocationNoCheck"), nullptr));
+
+    w.clear_timer(a, names().make("SetLocationNoCheck"), nullptr);
+    vm.register_native("Engine.Actor.SetLocationNoCheck", saved_probe);
+    vm.register_native("Engine.Actor.Sleep", saved_sleep);
+    CHECK(w.destroy(a));
+}
+
 // --- iterators --------------------------------------------------------------
 namespace {
 

@@ -28,7 +28,6 @@ namespace amr {
 
 class Linker;
 namespace alc3 { struct Cook; struct View; }
-using CollisionActorFilter = std::function<bool(const Object*)>;
 
 enum class CollisionSource : uint8_t {
     None = 0,
@@ -41,6 +40,19 @@ enum class CollisionSource : uint8_t {
     Synthetic,   // add_triangle()/add_box()
     Terrain,     // cooked TerrainComponent grid
 };
+
+// Any is an ordinary trace. Blocking is a pawn move. Clearance asks only
+// whether the box would end deeper than the contact skin in something, for a
+// move that is allowed to graze what it already touches.
+enum class SweepContact { Any, Blocking, Clearance };
+
+// Tolerances of a blocking sweep, in uu (docs/MOVEMENT.md). They are fixed
+// lengths, so a contact behaves the same anywhere inside the UE3 world box
+// (+-262144 uu, where one float step is 1/64 uu).
+// The deepest a box may sit inside a surface and still be in contact with it.
+constexpr float kContactSkin = 1.0f / 16.0f;
+// How much deeper one sweep may leave the box in a surface before it blocks.
+constexpr float kRideSlack = 1.0f / 256.0f;
 
 const char* collision_source_name(CollisionSource s);
 
@@ -60,6 +72,20 @@ struct CollisionHit {
     Object* component = nullptr;
     CollisionSource source = CollisionSource::None;
     int32_t triangle = -1;  // index in the built triangle list, for debugging
+    // Blocking sweeps only: how far inside the contact plane the box starts,
+    // when recovery is needed. The slide caps the correction per sweep.
+    // Zero for an entry or a contact too shallow to require recovery.
+    float depth = 0.0f;
+};
+
+// Optional eligibility and multi-hit output for script line checks. The
+// collector keeps the nearest contact per primitive, or one for world BSP.
+struct LineTraceQuery {
+    bool (*accept)(const void* context, Object* actor, Object* component, CollisionSource source) = nullptr;
+    const void* context = nullptr;
+    std::vector<CollisionHit>* hits = nullptr;
+    bool complex = false;
+    void collect(const CollisionHit& hit) const;
 };
 
 struct CollisionStats {
@@ -192,13 +218,17 @@ public:
     // `cull_backfaces` skips triangles whose normal points along the segment
     // (a surface the sweep moves away from); the pawn sweeps use it so a
     // t=0 touch of a surface behind the move cannot pin the box.
-    // `actor_filter` limits which actors can supply the nearest hit.
+    // Blocking sweeps apply the pawn contact policy of docs/MOVEMENT.md. Pawn
+    // movement supplies the unrounded requested delta for traversal, contact
+    // classification, time of impact and hit position.
     CollisionHit line_trace(const Vec3& start, const Vec3& end,
                             const Vec3& extent = Vec3{0, 0, 0},
                             const Object* only_component = nullptr,
                             float min_normal_z = -2.0f,
                             bool cull_backfaces = false,
-                            const CollisionActorFilter* actor_filter = nullptr) const;
+                            SweepContact contact = SweepContact::Any,
+                            const Vec3* requested_delta = nullptr,
+                            const LineTraceQuery* query = nullptr) const;
 
     // True when an axis-aligned box centred at `location` with half-size
     // `extent` overlaps a triangle that blocks that query. When `out` is
@@ -277,7 +307,9 @@ private:
     bool prepare_terrain(size_t offset, std::string* error);
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                  const Object* only, float min_z, bool cull, bool point,
-                                 bool any, const CollisionActorFilter* actor_filter = nullptr) const;
+                                 bool any, SweepContact contact = SweepContact::Any,
+                                 const Vec3* requested_delta = nullptr,
+                                 const LineTraceQuery* query = nullptr) const;
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;
@@ -285,6 +317,8 @@ private:
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);
     bool group_enabled(const Group& g) const;
+    bool trace_group_enabled(const Group& g, uint8_t extent_mask, const Object* only,
+                             const LineTraceQuery* query) const;
     Vec3 triangle_normal(const Triangle& t) const;
     Vec3 triangle_min(const Triangle& t) const;
     Vec3 triangle_max(const Triangle& t) const;
@@ -296,7 +330,8 @@ private:
     bool trace_node(uint32_t node, const Vec3& start, const Vec3& dir, const Vec3& extent,
                     float max_time, float* best, CollisionHit* hit,
                     const Object* only_component, float min_normal_z,
-                    bool cull_backfaces, const CollisionActorFilter* actor_filter) const;
+                    bool cull_backfaces, SweepContact contact,
+                    const Vec3* requested_delta, const LineTraceQuery* query) const;
     bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out) const;
 
     const Vec3* vertex_data() const { return level_block_ ? level_vertices_ : vertices_.data(); }

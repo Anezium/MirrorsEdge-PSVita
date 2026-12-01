@@ -9,7 +9,7 @@
 // install_kismet_shim() gives the class an Activated override and swaps the
 // level's instances to a class copy whose chain skips SeqAct_Latent, with
 // bAutoActivateOutputLinks off. Kismet then calls this file's Activated and
-// waits for the mixer's finish event, which fires the Finished output.
+// waits for the game-side audio clock, which fires the Finished output.
 #include <cmath>
 #include <cstring>
 #include <map>
@@ -179,6 +179,8 @@ size_t g_poll_object_count = 0;
 
 void copy_signature(Function* dst, const Function* src) {
     dst->own_props = src->own_props;
+    dst->has_out_parms = src->has_out_parms;
+    dst->has_owning_locals = src->has_owning_locals;
     dst->all_props = src->all_props;
     dst->props_size = src->props_size;
     dst->return_prop = src->return_prop;
@@ -230,13 +232,18 @@ void install_kismet_shim(Vm& vm, World& world) {
         ++swapped;
     }
     if (swapped)
-        world.note_once("audio: SeqAct_PlaySound instances wait for the mixer and fire Finished");
+        world.note_once("audio: SeqAct_PlaySound instances wait for the audio clock and fire Finished");
     (void)latent;
 }
 
 }  // namespace
 
 void register_audio_natives(Vm& vm, World& world) {
+    // A second scenario can reuse addresses and object counts. None of these
+    // pointers or activation counts may survive the previous linker.
+    g_poll_ops.clear();
+    g_poll_object_count = 0;
+    g_activate_counts.clear();
     register_audio_runtime(vm, world);
     struct Entry {
         const char* path;

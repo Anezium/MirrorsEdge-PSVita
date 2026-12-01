@@ -123,12 +123,16 @@ bool decode_graph(Reader r, Graph& out, std::string& error) {
     if (r.loaded() < 0x80 || word(r, 0) != 0x12345678 ||
         !magic(r, 4, "Kynapse FPD graph - in place") || word(r, 0x24) != 1)
         return fail(error, "unsupported FPD graph header");
-    constexpr size_t base = 0x28, vertex_stride = 72, edge_stride = 32;
+    // The vertex table follows the 0x28 graph header, the edge table its own
+    // 0x20-byte array object prefix. Both section offsets are relative to the
+    // marker at 0.
+    constexpr size_t vertex_base = 0x28, edge_base = 0x20;
+    constexpr size_t vertex_stride = 72, edge_stride = 32;
     const size_t v = word(r, 0x50), e = word(r, 0x60);
     const uint32_t nv = word(r, 0x58), ne = word(r, 0x68);
-    if (word(r, 0x5c) != nv || word(r, 0x6c) != ne || v < 0x80 - base ||
-        e < v || !range(e, v, nv, vertex_stride) ||
-        !range(r.loaded() - base, e, ne, edge_stride))
+    if (word(r, 0x5c) != nv || word(r, 0x6c) != ne || v < 0x80 - vertex_base || e < v ||
+        !range(e, v, nv, vertex_stride) || !range(r.loaded(), edge_base, e, 1) ||
+        !range(r.loaded(), edge_base + e, ne, edge_stride))
         return fail(error, "FPD graph section bounds");
 
     Graph graph;
@@ -136,24 +140,29 @@ bool decode_graph(Reader r, Graph& out, std::string& error) {
     graph.offsets.resize(size_t(nv) + 1);
     graph.targets.resize(ne);
     for (uint32_t i = 0; i < nv; ++i) {
-        const size_t at = base + v + size_t(i) * vertex_stride;
+        const size_t at = vertex_base + v + size_t(i) * vertex_stride;
         if (word(r, at + 4) != i) return fail(error, "FPD vertex index");
         r.seek(at + 12);
         graph.nodes[i] = point(r);
         if (!position(graph.nodes[i])) return fail(error, "FPD vertex coordinates");
     }
+    // Each eight-word row is a reserved pair, the edge ordinal, the source and
+    // destination graph and node, then a trailing word. The reserved pair and
+    // the trailing word are zero in every serialized W1 graph; the ordinal is
+    // the row index.
     for (uint32_t i = 0; i < ne; ++i) {
-        const size_t at = base + e + size_t(i) * edge_stride;
-        if (word(r, at) != i) return fail(error, "FPD edge index");
-        const uint32_t from = word(r, at + 8), to = word(r, at + 16);
+        const size_t at = edge_base + e + size_t(i) * edge_stride;
+        if (word(r, at) || word(r, at + 4) || word(r, at + 8) != i || word(r, at + 28))
+            return fail(error, "FPD edge record");
+        const uint32_t from = word(r, at + 16), to = word(r, at + 24);
         if (from >= nv || to >= nv) return fail(error, "FPD edge endpoint");
         ++graph.offsets[from + 1];
     }
     std::partial_sum(graph.offsets.begin(), graph.offsets.end(), graph.offsets.begin());
     auto cursor = graph.offsets;
     for (uint32_t i = 0; i < ne; ++i) {
-        const size_t at = base + e + size_t(i) * edge_stride;
-        const uint32_t from = word(r, at + 8), to = word(r, at + 16);
+        const size_t at = edge_base + e + size_t(i) * edge_stride;
+        const uint32_t from = word(r, at + 16), to = word(r, at + 24);
         graph.targets[cursor[from]++] = to;
     }
     out = std::move(graph);
@@ -161,9 +170,14 @@ bool decode_graph(Reader r, Graph& out, std::string& error) {
 }
 
 bool decode_mesh(Reader r, Mesh& out, std::string& error) {
-    if (!magic(r, 0, "KynogonRuntimeMesh") || word(r, 0x14) != 2 || word(r, 0x44) != 0x50)
+    // Version and flags are adjacent u16 words; the flag bits are retained raw
+    // because retail only clears bit 1 in its own working copy.
+    r.seek(0x14);
+    const uint16_t version = r.u16(), flags = r.u16();
+    if (!magic(r, 0, "KynogonRuntimeMesh") || version != 2 || word(r, 0x44) != 0x50)
         return fail(error, "unsupported runtime AiMesh header");
     Mesh mesh;
+    mesh.flags = flags;
     mesh.columns = word(r, 0x38);
     mesh.rows = word(r, 0x3c);
     const uint64_t count = uint64_t(mesh.columns) * mesh.rows;

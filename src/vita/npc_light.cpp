@@ -250,6 +250,7 @@ bool LightProbeGrid::load(const std::string& path, std::string* error) {
     }
     grid.rgb.assign(cells * 3, 0.0f);
     grid.count.assign(cells, 0);
+    std::vector<uint8_t> seen(cells, 0);
     const uint8_t* p = data.data() + 60;
     for (uint32_t i = 0; i < occupied; ++i, p += 18) {
         const int x = int(p[0] | (p[1] << 8)), y = int(p[2] | (p[3] << 8)),
@@ -260,8 +261,26 @@ bool LightProbeGrid::load(const std::string& path, std::string* error) {
         }
         const size_t at = (size_t(z) * size_t(grid.dims[1]) + size_t(y)) * size_t(grid.dims[0]) +
                           size_t(x);
+        if (seen[at]) {
+            std::fprintf(stderr, "npc_light: duplicate probe cell %d,%d,%d in %s\n", x, y, z,
+                         path.c_str());
+            if (error) *error = "duplicate probe cell " + path;
+            return false;
+        }
+        seen[at] = 1;
         for (int k = 0; k < 3; ++k) grid.rgb[at * 3 + size_t(k)] = get_f32(p + 6 + 4 * k);
         grid.count[at] = 1;
+    }
+    // The decoded cell table must agree with the header and the grid dims:
+    // every occupied cell distinct and in range, one colour triple per cell,
+    // and at least one sample behind each occupied cell. Anything else is a
+    // torn or foreign file; index into it would be out of bounds.
+    if (grid.count.size() != cells || grid.rgb.size() != cells * 3 ||
+        grid.occupied() != size_t(occupied) || grid.samples < occupied) {
+        std::fprintf(stderr, "npc_light: inconsistent probe cell table (%u cells, %u colors) in %s\n",
+                     unsigned(occupied), unsigned(grid.rgb.size()), path.c_str());
+        if (error) *error = "bad probe cell table " + path;
+        return false;
     }
     *this = std::move(grid);
     return true;

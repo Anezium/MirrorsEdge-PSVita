@@ -1,6 +1,8 @@
 #include <cstring>
 #include <filesystem>
 
+#include <unistd.h>
+
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/script.h"
@@ -17,7 +19,11 @@ namespace {
 class TempPackage {
 public:
     TempPackage(const std::string& stem, const std::vector<uint8_t>& bytes) {
-        path_ = std::filesystem::temp_directory_path() / (stem + ".upk");
+        // The stem is unique per process: two concurrent runs of the suite
+        // share the system temp directory and must not rewrite each other's
+        // package files mid-read.
+        path_ = std::filesystem::temp_directory_path() /
+               (stem + "-" + std::to_string(::getpid()) + ".upk");
         std::FILE* f = std::fopen(path_.string().c_str(), "wb");
         if (f) {
             std::fwrite(bytes.data(), 1, bytes.size(), f);

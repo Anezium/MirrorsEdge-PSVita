@@ -615,7 +615,7 @@ TEST(kismet_ops_attach_to_event_unload) {
     CHECK(seq && attach && death && after && pawn_a && pawn_b && att_a && att_a2 && att_b);
     if (!seq || !attach || !death || !after || !pawn_a || !pawn_b || !att_a || !att_a2 || !att_b)
         return;
-    for (Object* o : {attach, death, after, att_a, att_a2, att_b})
+    for (Object* o : {after, attach, death, att_a, att_a2, att_b})
         add_object(seq, "SequenceObjects", o);
     for (Object* o : {attach, death, after, att_a, att_a2, att_b}) put(o, "ParentSequence", seq);
     put(att_a, "ObjValue", pawn_a);
@@ -629,11 +629,15 @@ TEST(kismet_ops_attach_to_event_unload) {
     event_link(attach, 0, "Event", death);
     input(after, 0, "In");
     output(death, 0, "Out", after, 0);
+    output(after, 0, "Out", attach, 0);
 
     Kismet k(f->lk, *f->vm, *f->world);
     CHECK(k.adopt_sequence(seq, nullptr));
     const size_t events_before = k.events().size();
-    CHECK(k.activate_input(attach, 0));
+    // Dispatch the attach from the sequence scan. Registering its duplicates
+    // grows the scanned object list while the original pass is in progress.
+    CHECK(k.activate_output_link(after, 0));
+    k.tick(1.f / 30.f);
     CHECK_EQ(k.events().size(), events_before + 2);  // two duplicates, not three
     // The source event's DuplicateEvts grew to 2 (a realloc of that array).
     int32_t dup_count = 0;
@@ -694,9 +698,9 @@ TEST(kismet_ops_destroyed_event) {
     input(after, 0, "In");
     variable(after, 0, "Target", value, true);
 
-    // The process-wide instance, so World::destroy's Kismet hook is installed.
+    // The world's own instance, so World::destroy's Kismet hook is installed.
     register_kismet_natives(*f->vm, *f->world);
-    Kismet* k = kismet_instance();
+    Kismet* k = f->world->kismet();
     CHECK(k != nullptr);
     if (!k) return;
     CHECK(k->adopt_sequence(seq, nullptr));

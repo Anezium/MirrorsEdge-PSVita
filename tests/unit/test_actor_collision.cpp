@@ -6,9 +6,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "core/actor_collision.h"
@@ -190,22 +193,39 @@ int g_touch = 0, g_untouch = 0, g_post_touch = 0, g_bump = 0;
 int g_entered = 0, g_left = 0, g_physics_change = 0;
 Object* g_last_other = nullptr;
 Object* g_last_volume = nullptr;
+Object* g_move_on_touch = nullptr;
+// Optional event log and Touch hook for the mode comparison tests.
+std::vector<std::string>* g_events = nullptr;
+std::function<void(Object* self, Object* other)> g_touch_hook;
 
-void n_touch(Vm& vm, Frame& f, Object*, uint8_t*) {
+void log_event(const char* what, Object* self, Object* other) {
+    if (!g_events) return;
+    g_events->push_back(std::string(what) + " " + (self ? names().str(self->name) : "-") + " " +
+                        (other ? names().str(other->name) : "-"));
+}
+
+void n_touch(Vm& vm, Frame& f, Object* self, uint8_t*) {
     g_last_other = vm.get_object(f);
     vm.get_object(f);
     Vec3 n{};
     vm.get_struct(f, &n, sizeof n);
     vm.finish(f);
     ++g_touch;
+    log_event("touch", self, g_last_other);
+    if (g_touch_hook) g_touch_hook(self, g_last_other);
+    if (g_move_on_touch && self->name == names().make("Trigger_0")) {
+        vm.world->set_vec(g_move_on_touch, "Location", Vec3{520.f, 0.f, 78.f});
+        g_move_on_touch = nullptr;
+    }
 }
-void n_untouch(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_untouch(Vm& vm, Frame& f, Object* self, uint8_t*) {
     g_last_other = vm.get_object(f);
     vm.get_object(f);
     Vec3 n{};
     vm.get_struct(f, &n, sizeof n);
     vm.finish(f);
     ++g_untouch;
+    log_event("untouch", self, g_last_other);
 }
 void n_post_touch(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.get_object(f);
@@ -220,15 +240,18 @@ void n_bump(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
     ++g_bump;
 }
-void n_entered(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_entered(Vm& vm, Frame& f, Object* self, uint8_t*) {
     g_last_other = vm.get_object(f);
     vm.finish(f);
     ++g_entered;
+    log_event("entered", self, g_last_other);
+    if (g_touch_hook) g_touch_hook(self, g_last_other);
 }
-void n_left(Vm& vm, Frame& f, Object*, uint8_t*) {
+void n_left(Vm& vm, Frame& f, Object* self, uint8_t*) {
     g_last_other = vm.get_object(f);
     vm.finish(f);
     ++g_left;
+    log_event("left", self, g_last_other);
 }
 void n_physics_change(Vm& vm, Frame& f, Object*, uint8_t*) {
     g_last_volume = vm.get_object(f);
@@ -240,10 +263,13 @@ struct Synth {
     Pkg eng, level;
     int32_t vec = 0, rot = 0;
     int32_t actor = 0, pawn = 0, trigger = 0, volume = 0, trigger_volume = 0, physics_volume = 0,
-            cylinder = 0;
+            cylinder = 0, brush = 0, interp_actor = 0, kactor = 0, kasset = 0,
+            pawns_only_trigger = 0, streaming_volume = 0;
     int32_t touch_inner = 0;
     int32_t level_pawn = 0, level_trigger = 0, level_volume = 0, level_physics = 0,
-            level_blocker = 0, level_info = 0;
+            level_blocker = 0, level_info = 0, level_brush_trigger = 0,
+            level_pawns_only_trigger = 0, level_brush_stream = 0, level_interp_actor = 0,
+            level_kactor = 0, level_kasset = 0;
 
     Synth() {
         const int32_t core_obj = eng.imp("Core", "Class", "Object");
@@ -275,6 +301,7 @@ struct Synth {
                 {"CollisionRadius", eng.floatp},
                 {"CollisionHeight", eng.floatp},
                 {"PhysicsVolume", eng.objp},
+                {"Brush", eng.objp},
                 {"Controller", eng.objp},
                 {"Player", eng.objp},
                 {"Floor", eng.structp, 0, vec},
@@ -304,6 +331,12 @@ struct Synth {
         cylinder = eng.add_class("CylinderComponent", core_obj,
                                  {{"CollisionRadius", eng.floatp}, {"CollisionHeight", eng.floatp}},
                                  {});
+        brush = eng.add_class("BrushComponent", core_obj, {{"Brush", eng.objp}}, {});
+        interp_actor = eng.add_class("InterpActor", actor, {}, {});
+        kactor = eng.add_class("KActor", actor, {}, {});
+        kasset = eng.add_class("KAsset", actor, {}, {});
+        pawns_only_trigger = eng.add_class("Trigger_PawnsOnly", trigger, {}, {});
+        streaming_volume = eng.add_class("LevelStreamingVolume", volume, {}, {});
         eng.add_class("Controller", actor, {}, {});
         eng.add_class("WorldInfo", actor, {}, {});
 
@@ -323,6 +356,26 @@ struct Synth {
         level_physics = level.add_actor_export(eng_pv, "PhysicsVolume_0");
         level_blocker = level.add_actor_export(eng_pawn, "Blocker");
         level_info = level.add_actor_export(eng_wi, "WorldInfo_0");
+        level_brush_trigger =
+            level.add_actor_export(eng_trigger, "BrushTrigger_0");
+        level_pawns_only_trigger = level.add_actor_export(
+            level.imp("Engine", "Class", "Trigger_PawnsOnly"), "PawnsOnlyTrigger_0");
+        level_brush_stream = level.add_actor_export(
+            level.imp("Engine", "Class", "LevelStreamingVolume"), "BrushStreaming_0");
+        level_interp_actor =
+            level.add_actor_export(level.imp("Engine", "Class", "InterpActor"), "InterpActor_0");
+        level_kactor =
+            level.add_actor_export(level.imp("Engine", "Class", "KActor"), "KActor_0");
+        level_kasset =
+            level.add_actor_export(level.imp("Engine", "Class", "KAsset"), "KAsset_0");
+        const int32_t model = level.add_class("Model", level.imp("Core", "Class", "Object"), {}, {});
+        const int32_t brush = level.new_export(model, 0, "TestBrush");
+        Bytes& bounds = level.b.body(brush);
+        bounds.i32(0);
+        level.b.put_name(bounds, "None");
+        bounds.f32(128.f).f32(0.f).f32(0.f);      // center relative to the actor
+        bounds.f32(160.f).f32(64.f).f32(100.f);   // box half-extents
+        bounds.f32(220.f);                        // sphere radius
     }
 };
 
@@ -364,8 +417,9 @@ struct Fixture {
         actor_collision_bind(lk);
     }
     Object* by_name(const char* name) {
+        const Name wanted = names().make(name);
         for (Object* a : world->actors())
-            if (a && !a->name.none() && names().str(a->name) == name) return a;
+            if (a && a->name == wanted) return a;
         return nullptr;
     }
     Object* component(Object* owner, float radius, float height) {
@@ -408,6 +462,9 @@ void reset_counters() {
     g_entered = g_left = g_physics_change = 0;
     g_last_other = nullptr;
     g_last_volume = nullptr;
+    g_move_on_touch = nullptr;
+    g_events = nullptr;
+    g_touch_hook = nullptr;
 }
 
 }  // namespace
@@ -650,5 +707,626 @@ TEST(actor_trace_zero_entry_matches_the_full_scan) {
         CHECK(hits.front().actor == h.actor);
         CHECK(hits.front().time == h.time);
         CHECK(hits.front().component == h.component);
+    }
+}
+
+// UE3 gates AInterpActor, AKActor and AKAsset on TRACE_Movers (UnActor.cpp:3774,
+// UnPhysActor.cpp:1165, UnPhysAsset.cpp:2852), and SkipMovers clears only that
+// bit (UnScript.cpp:827). The mover test covers all three classes, in the actor
+// leg and in a cooked geometry group.
+TEST(actor_trace_mover_gate_covers_kactors_and_kassets) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.by_name("ThePawn");
+    Object* kactor = f.by_name("KActor_0");
+    Object* kasset = f.by_name("KAsset_0");
+    Object* interp = f.by_name("InterpActor_0");
+    CHECK(pawn && kactor && kasset && interp);
+    if (!pawn || !kactor || !kasset || !interp) return;
+    const Vec3 start{0.f, 0.f, 78.f};
+    const Vec3 end{400.f, 0.f, 78.f};
+    for (Object* mover : {kactor, kasset, interp}) {
+        f.component(mover, 20.f, 20.f);
+        put_bool(mover, "bCollideActors", true);
+    }
+    put_vec(kactor, "Location", Vec3{100.f, 0.f, 78.f});
+    put_vec(kasset, "Location", Vec3{200.f, 0.f, 78.f});
+    put_vec(interp, "Location", Vec3{300.f, 0.f, 78.f});
+    CollisionHit hit;
+    // The world channel keeps movers: the nearest rigid-body actor is the hit.
+    const ActorLineTrace world{pawn, ActorTraceTargets::World, false, false, false};
+    CHECK(actor_trace(*f.world, pawn, start, end, Vec3{}, false, &hit, &world));
+    CHECK(hit.actor == kactor);
+    CHECK(world.accepts(kactor, nullptr, CollisionSource::Brush));
+    CHECK(world.accepts(kasset, nullptr, CollisionSource::Brush));
+    CHECK(world.accepts(interp, nullptr, CollisionSource::Brush));
+    // SkipMovers drops all three, in both paths.
+    const ActorLineTrace skip{pawn, ActorTraceTargets::World, false, true, false};
+    CHECK(!actor_trace(*f.world, pawn, start, end, Vec3{}, false, &hit, &skip));
+    CHECK(!skip.accepts(kactor, nullptr, CollisionSource::Brush));
+    CHECK(!skip.accepts(kasset, nullptr, CollisionSource::Brush));
+    CHECK(!skip.accepts(interp, nullptr, CollisionSource::Brush));
+}
+
+// UE3's octree skips a primitive whose owner is null before ShouldTrace runs
+// (UnOctree.cpp:944, :1337, :1554). BSP and terrain are outside it and the
+// synthetic bucket is AMR's own test geometry, so both stay traceable.
+TEST(actor_trace_skips_geometry_without_an_owning_actor) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.by_name("ThePawn");
+    Object* owner = f.by_name("InterpActor_0");
+    CHECK(pawn && owner);
+    if (!pawn || !owner) return;
+    put_bool(owner, "bCollideActors", true);
+    const ActorLineTrace script{pawn, ActorTraceTargets::World, false, false, false};
+    CHECK(script.accepts(nullptr, nullptr, CollisionSource::Bsp));
+    CHECK(script.accepts(nullptr, nullptr, CollisionSource::Terrain));
+    CHECK(script.accepts(nullptr, nullptr, CollisionSource::Synthetic));
+    CHECK(!script.accepts(nullptr, nullptr, CollisionSource::Brush));
+    CHECK(!script.accepts(nullptr, nullptr, CollisionSource::StaticMesh));
+    // The ownerless brush is nearer but invisible; the owned one is the hit.
+    GeometryCollisionWorld cw;
+    cw.geometry.add_box({100.f, 0.f, 78.f}, {20.f, 20.f, 20.f}, nullptr, nullptr,
+                        CollisionSource::Brush);
+    cw.geometry.add_box({300.f, 0.f, 78.f}, {20.f, 20.f, 20.f}, owner, nullptr,
+                        CollisionSource::Brush);
+    cw.geometry.finalize();
+    LineTraceQuery query = script.geometry_query();
+    CollisionHit hit;
+    CHECK(cw.line_trace(Vec3{0.f, 0.f, 78.f}, Vec3{400.f, 0.f, 78.f}, Vec3{}, &hit, nullptr,
+                        -2.f, false, SweepContact::Any, &query));
+    CHECK(hit.actor == owner);
+}
+
+// UE3's octree holds every brush primitive, whatever its actor class: a Trigger
+// that is not a Volume is traced like any other colliding actor, while a
+// LevelStreamingVolume brush still is not collision (collision.cpp:2081).
+TEST(actor_trace_reaches_brush_triggers_that_are_not_volumes) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.by_name("ThePawn");
+    Object* trigger = f.by_name("BrushTrigger_0");
+    Object* pawns_only = f.by_name("PawnsOnlyTrigger_0");
+    Object* streaming = f.by_name("BrushStreaming_0");
+    CHECK(pawn && trigger && pawns_only && streaming);
+    if (!pawn || !trigger || !pawns_only || !streaming) return;
+    auto attach_brush = [&](Object* owner) {
+        Class* cls = f.lk.find_class("Engine.BrushComponent");
+        CHECK(cls != nullptr);
+        if (!cls) return;
+        Object* comp = f.vm.new_object(cls, owner, names().make("TestBrush"));
+        Property* p = owner->cls->find_prop(names().make("CollisionComponent"));
+        if (p) std::memcpy(owner->props + p->offset, &comp, sizeof comp);
+        // The synthetic package carries no brush model, so the shape comes from
+        // the actor's own collision radius and height.
+        put_float(owner, "CollisionRadius", 20.f);
+        put_float(owner, "CollisionHeight", 20.f);
+        put_bool(owner, "bCollideActors", true);
+    };
+    attach_brush(trigger);
+    attach_brush(pawns_only);
+    attach_brush(streaming);
+    put_vec(trigger, "Location", Vec3{100.f, 0.f, 78.f});
+    put_vec(pawns_only, "Location", Vec3{200.f, 0.f, 78.f});
+    put_vec(streaming, "Location", Vec3{50.f, 0.f, 78.f});
+    const Vec3 start{0.f, 0.f, 78.f};
+    const Vec3 end{400.f, 0.f, 78.f};
+    const ActorLineTrace all{pawn, ActorTraceTargets::All, false, false, false};
+    const std::vector<CollisionHit> hits =
+        actor_trace_hits(*f.world, pawn, start, end, Vec3{}, false, &all);
+    bool saw_trigger = false, saw_pawns_only = false, saw_streaming = false;
+    for (const CollisionHit& h : hits) {
+        saw_trigger = saw_trigger || h.actor == trigger;
+        saw_pawns_only = saw_pawns_only || h.actor == pawns_only;
+        saw_streaming = saw_streaming || h.actor == streaming;
+    }
+    CHECK(saw_trigger);
+    CHECK(saw_pawns_only);
+    CHECK(!saw_streaming);
+    // The Trigger_PawnsOnly rule now applies on the actor leg, not only to
+    // cooked groups: a non-pawn source is refused, the pawn is not.
+    CHECK(all.accepts(pawns_only, nullptr, CollisionSource::None));
+    Object* spectator = f.by_name("WorldInfo_0");
+    const ActorLineTrace from_info{spectator, ActorTraceTargets::All, false, false, false};
+    CHECK(!from_info.accepts(pawns_only, nullptr, CollisionSource::None));
+}
+
+TEST(touch_broadphase_tracks_spawn_move_collision_and_destroy) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    f.component(pawn, 34.f, 78.f);
+    w.set_vec(pawn, "Location", Vec3{510.f, 0.f, 78.f});
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    tick_actor_collision(w, pawn);
+
+    Object* spawned = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {},
+                              Vec3{2048.f, 0.f, 78.f}, {}, nullptr, nullptr);
+    CHECK(spawned != nullptr);
+    if (!spawned) return;
+    w.set_bool(spawned, "bCollideActors", true);
+    Object* cylinder = f.component(spawned, 25.f, 25.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 0);
+
+    // UnrealScript writes Location directly through EX_Let.
+    Property* location = spawned->cls->find_prop(names().make("Location"));
+    uint32_t id = 0;
+    for (; id < f.lk.objects().size() && f.lk.object(id) != location; ++id) {}
+    uint8_t move[2 + Linker::kScriptPtrSize + 1 + 12] = {EX_Let, EX_InstanceVariable};
+    std::memcpy(move + 2, &id, sizeof id);
+    move[2 + Linker::kScriptPtrSize] = EX_VectorConst;
+    const Vec3 nearby{520.f, 0.f, 78.f};
+    std::memcpy(move + 3 + Linker::kScriptPtrSize, &nearby, sizeof nearby);
+    Frame frame;
+    frame.object = spawned;
+    frame.code = move;
+    frame.code_size = sizeof move;
+    f.vm.step(frame, spawned, nullptr);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 2);
+    CHECK_EQ(g_post_touch, 1);
+
+    w.set_bool(spawned, "bCollideActors", false);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 2);
+    w.set_float(cylinder, "CollisionRadius", 0.f);
+    w.set_bool(spawned, "bCollideActors", true);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 2);  // zero radius and no fallback shape
+    w.set_float(cylinder, "CollisionRadius", 25.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 4);
+
+    w.set_vec(spawned, "Location", Vec3{2048.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 4);
+    w.set_vec(spawned, "Location", nearby);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 6);
+
+    f.component(spawned, 0.f, 0.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 6);
+    f.component(spawned, 25.f, 25.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 8);
+    CHECK(w.destroy(spawned));
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 8);
+    CHECK_EQ(array_count(pawn, "Touching"), 0);
+    CHECK(w.touch_broadphase_checks() >= 16);
+}
+
+TEST(touch_broadphase_refreshes_later_actors_after_touch_callback) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* first = f.by_name("Trigger_0");
+    Object* later = f.by_name("Blocker");
+    CHECK(pawn && first && later);
+    if (!pawn || !first || !later) return;
+    f.component(pawn, 34.f, 78.f);
+    f.component(first, 22.f, 25.f);
+    f.component(later, 22.f, 25.f);
+    w.set_bool(first, "bCollideActors", true);
+    w.set_bool(later, "bCollideActors", true);
+    w.set_vec(pawn, "Location", Vec3{510.f, 0.f, 78.f});
+    w.set_vec(first, "Location", Vec3{520.f, 0.f, 78.f});
+    w.set_vec(later, "Location", Vec3{2048.f, 0.f, 78.f});
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    g_move_on_touch = later;
+    tick_actor_collision(w, pawn);
+
+    CHECK_EQ(g_post_touch, 2);
+    Property* touching = pawn->cls->find_prop(names().make("Touching"));
+    const auto& pairs = *reinterpret_cast<ScriptArray*>(pawn->props + touching->offset);
+    CHECK_EQ(pairs.num, 2);
+    if (pairs.num == 2) {
+        const auto* actors = static_cast<Object* const*>(pairs.data);
+        CHECK(actors[0] == first);
+        CHECK(actors[1] == later);
+    }
+    reset_counters();
+}
+
+TEST(touch_broadphase_uses_transformed_brush_volume_bounds) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* volume = f.by_name("PhysicsVolume_0");
+    Object* brush = f.lk.find("Chapter1_L1_P.TestBrush");
+    CHECK(pawn && volume && brush);
+    if (!pawn || !volume || !brush) return;
+
+    f.component(pawn, 34.f, 78.f);
+    w.set_object(volume, "Brush", brush);
+    w.set_vec(volume, "Location", Vec3{440.f, 0.f, 78.f});
+    CHECK(actor_shape(w, volume).kind == ActorShape::Kind::Bounds);
+    w.set_vec(pawn, "Location", Vec3{2048.f, 0.f, 78.f});
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 0);
+    w.set_vec(pawn, "Location", Vec3{728.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_entered, 1);
+    CHECK(w.get_object(pawn, "PhysicsVolume") == volume);
+    w.set_vec(pawn, "Location", Vec3{2048.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_left, 1);
+    CHECK(w.get_object(pawn, "PhysicsVolume") == nullptr);
+}
+
+namespace {
+
+uint8_t* field_address(Object* o, const char* name) {
+    Property* p = o->cls->find_prop(names().make(name));
+    return p ? o->props + p->offset : nullptr;
+}
+
+std::vector<std::string> touching_names(Object* o) {
+    std::vector<std::string> out;
+    Property* p = o->cls->find_prop(names().make("Touching"));
+    const auto& pairs = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    for (int32_t i = 0; i < pairs.num; ++i) {
+        Object* v = nullptr;
+        std::memcpy(&v, static_cast<uint8_t*>(pairs.data) + size_t(i) * sizeof v, sizeof v);
+        out.push_back(v ? names().str(v->name) : "-");
+    }
+    return out;
+}
+
+// Runs one scenario on a fresh world with the full scan and with the checked
+// index, and returns both event logs (the Touching array of the pawn is
+// appended after each tick).
+template<class Scenario>
+void compare_modes(Scenario scenario,
+                   TouchBroadphaseMode indexed = TouchBroadphaseMode::Check) {
+    std::vector<std::string> logs[2];
+    for (int mode = 0; mode < 2; ++mode) {
+        Fixture f;
+        CHECK(f.ok);
+        if (!f.ok) return;
+        reset_counters();
+        actor_collision_reset();
+        actor_collision_bind(f.lk);
+        f.world->configure_touch_broadphase(mode ? indexed : TouchBroadphaseMode::Off);
+        g_events = &logs[mode];
+        scenario(f, logs[mode]);
+        if (mode && indexed == TouchBroadphaseMode::Check)
+            CHECK(f.world->touch_broadphase_checks() > 0);
+        reset_counters();
+        actor_collision_reset();
+    }
+    CHECK(!logs[0].empty());
+    CHECK_EQ(logs[0].size(), logs[1].size());
+    for (size_t i = 0; i < logs[0].size() && i < logs[1].size(); ++i) {
+        if (logs[0][i] != logs[1][i])
+            std::printf("    event %zu: full scan '%s', index '%s'\n", i, logs[0][i].c_str(),
+                        logs[1][i].c_str());
+        CHECK(logs[0][i] == logs[1][i]);
+    }
+}
+
+void tick_and_log(Fixture& f, Object* pawn, std::vector<std::string>& log) {
+    tick_actor_collision(*f.world, pawn);
+    std::string row = "pawn touching";
+    for (const std::string& n : touching_names(pawn)) row += " " + n;
+    log.push_back(row);
+}
+
+}  // namespace
+
+// Natives and C++ code move actors and change collision through raw memory,
+// including through an address kept across spawn and destroy. The index sees
+// every change at the next query without any write notification.
+TEST(touch_broadphase_sees_raw_writes_without_notification) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* trigger = f.by_name("Trigger_0");
+    Object* blocker = f.by_name("Blocker");
+    CHECK(pawn && trigger && blocker);
+    if (!pawn || !trigger || !blocker) return;
+    f.component(pawn, 34.f, 78.f);
+    Object* comp = f.component(trigger, 22.f, 25.f);
+    put_vec(pawn, "Location", Vec3{510.f, 0.f, 78.f});
+    put_vec(trigger, "Location", Vec3{4096.f, 0.f, 78.f});
+    put_bool(trigger, "bCollideActors", true);
+    w.configure_touch_broadphase(TouchBroadphaseMode::Check);
+    reset_counters();
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 0);
+
+    // A native keeps the out address of Location while the list changes.
+    uint8_t* location = field_address(trigger, "Location");
+    Object* spawned = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {},
+                              Vec3{9000.f, 0.f, 78.f}, {}, nullptr, nullptr);
+    CHECK(spawned != nullptr);
+    CHECK(w.destroy(blocker));
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 0);
+    const Vec3 near{520.f, 0.f, 78.f};
+    std::memcpy(location, &near, sizeof near);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 2);
+
+    // Collision toggles written as raw bits.
+    put_bool(trigger, "bCollideActors", false);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 2);
+    put_bool(trigger, "bCollideActors", true);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 4);
+    put_bool(trigger, "bWorldGeometry", true);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 4);
+    put_bool(trigger, "bWorldGeometry", false);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 6);
+
+    // Size and component changes.
+    put_float(comp, "CollisionHeight", 0.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 6);
+    put_float(comp, "CollisionHeight", 25.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 8);
+    put_vec(trigger, "Location", Vec3{1500.f, 0.f, 78.f});
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 8);
+    Object* wide = f.component(trigger, 1000.f, 25.f);  // raw pointer swap
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 10);
+    put_float(wide, "CollisionRadius", 100.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_untouch, 10);
+    // Without a component the actor's own cylinder applies.
+    Object* none = nullptr;
+    std::memcpy(field_address(trigger, "CollisionComponent"), &none, sizeof none);
+    put_float(trigger, "CollisionRadius", 1200.f);
+    put_float(trigger, "CollisionHeight", 25.f);
+    tick_actor_collision(w, pawn);
+    CHECK_EQ(g_touch, 12);
+    CHECK(w.touch_broadphase_checks() >= 14);
+}
+
+// Touch callbacks that spawn and destroy actors, and move an existing pair
+// apart, give the same events and order with and without the index.
+TEST(touch_broadphase_matches_full_scan_when_callbacks_spawn_and_destroy) {
+    compare_modes([](Fixture& f, std::vector<std::string>& log) {
+        World& w = *f.world;
+        Object* pawn = f.by_name("ThePawn");
+        Object* trigger = f.by_name("Trigger_0");
+        Object* blocker = f.by_name("Blocker");
+        f.component(pawn, 34.f, 78.f);
+        f.component(trigger, 22.f, 25.f);
+        f.component(blocker, 22.f, 25.f);
+        put_bool(trigger, "bCollideActors", true);
+        put_bool(blocker, "bCollideActors", true);
+        put_vec(pawn, "Location", Vec3{510.f, 0.f, 78.f});
+        put_vec(trigger, "Location", Vec3{520.f, 0.f, 78.f});
+        put_vec(blocker, "Location", Vec3{530.f, 0.f, 78.f});
+        // A later actor that a callback moves onto the pawn in the same pass.
+        Object* mover = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr, {},
+                                Vec3{7000.f, 0.f, 78.f}, {}, nullptr, nullptr);
+        if (!mover) return;
+        mover->name = names().make("Mover");
+        f.component(mover, 22.f, 25.f);
+        put_bool(mover, "bCollideActors", true);
+        Object* spawned = nullptr;
+        int touches = 0;
+        g_touch_hook = [&](Object* self, Object*) {
+            ++touches;
+            if (self == trigger && !spawned) {
+                // Destroy a later overlapping actor, move another one in and
+                // spawn a new one on top of the pawn, past the end of this
+                // pass.
+                w.destroy(blocker);
+                put_vec(mover, "Location", Vec3{500.f, 0.f, 78.f});
+                spawned = w.spawn(f.lk.find_class("Engine.Trigger"), nullptr,
+                                  names().make("Spawned"), Vec3{505.f, 0.f, 78.f}, {}, nullptr,
+                                  nullptr);
+                if (spawned) {
+                    spawned->name = names().make("Spawned");
+                    f.component(spawned, 22.f, 25.f);
+                    put_bool(spawned, "bCollideActors", true);
+                }
+            } else if (self == spawned && touches < 12) {
+                // Push the first pair apart from inside the pass.
+                put_vec(trigger, "Location", Vec3{6000.f, 0.f, 78.f});
+            }
+        };
+        tick_and_log(f, pawn, log);
+        tick_and_log(f, pawn, log);
+        put_vec(trigger, "Location", Vec3{520.f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        if (spawned) w.destroy(spawned);
+        tick_and_log(f, pawn, log);
+        put_vec(pawn, "Location", Vec3{-3000.f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        g_touch_hook = nullptr;
+    });
+}
+
+// Volume entry and exit, a volume destroyed while the pawn is inside, and a
+// volume moved after its shape was cached (the cache keeps the first shape in
+// both modes).
+TEST(touch_broadphase_matches_full_scan_for_volumes) {
+    compare_modes([](Fixture& f, std::vector<std::string>& log) {
+        World& w = *f.world;
+        Object* pawn = f.by_name("ThePawn");
+        Object* trigger_volume = f.by_name("TriggerVolume_0");
+        Object* physics = f.by_name("PhysicsVolume_0");
+        f.component(pawn, 34.f, 78.f);
+        for (Object* v : {trigger_volume, physics}) {
+            put_float(v, "CollisionRadius", 300.f);
+            put_float(v, "CollisionHeight", 200.f);
+        }
+        put_vec(trigger_volume, "Location", Vec3{0.f, 0.f, 0.f});
+        put_vec(physics, "Location", Vec3{900.f, 0.f, 0.f});
+        int entered = 0;
+        g_touch_hook = [&](Object* self, Object*) {
+            // The first volume entry moves the physics volume onto the pawn
+            // before its shape has been cached.
+            if (self == trigger_volume && ++entered == 1)
+                put_vec(physics, "Location", Vec3{100.f, 0.f, 0.f});
+        };
+        put_vec(pawn, "Location", Vec3{5000.f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        put_vec(pawn, "Location", Vec3{50.f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        put_vec(physics, "Location", Vec3{4000.f, 0.f, 0.f});  // cached: no effect
+        tick_and_log(f, pawn, log);
+        put_vec(pawn, "Location", Vec3{850.f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        put_vec(pawn, "Location", Vec3{50.f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        std::unordered_set<Object*> removed{trigger_volume};
+        actor_collision_remove(w, removed);
+        w.destroy(trigger_volume);
+        tick_and_log(f, pawn, log);
+        put_vec(pawn, "Location", Vec3{-5000.f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        g_touch_hook = nullptr;
+    });
+}
+
+// Bounds the grid cannot hold (over 64 cells, non-finite) stay candidates on
+// every query, zero sizes never touch, and a huge pawn scans the whole list.
+TEST(touch_broadphase_matches_full_scan_for_huge_and_zero_bounds) {
+    compare_modes([](Fixture& f, std::vector<std::string>& log) {
+        Object* pawn = f.by_name("ThePawn");
+        Object* trigger = f.by_name("Trigger_0");
+        Object* blocker = f.by_name("Blocker");
+        f.component(pawn, 34.f, 78.f);
+        Object* huge = f.component(trigger, 1.0e6f, 25.f);
+        Object* zero = f.component(blocker, 0.f, 25.f);
+        put_bool(trigger, "bCollideActors", true);
+        put_bool(blocker, "bCollideActors", true);
+        put_vec(pawn, "Location", Vec3{510.f, 0.f, 78.f});
+        put_vec(trigger, "Location", Vec3{900000.f, 0.f, 78.f});
+        put_vec(blocker, "Location", Vec3{510.f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        put_vec(trigger, "Location", Vec3{2.0e6f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        put_float(huge, "CollisionRadius", 3.0e6f);
+        tick_and_log(f, pawn, log);
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        put_vec(trigger, "Location", Vec3{nan, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        put_vec(trigger, "Location", Vec3{3.0e8f, 0.f, 78.f});
+        tick_and_log(f, pawn, log);
+        put_float(huge, "CollisionRadius", std::numeric_limits<float>::infinity());
+        tick_and_log(f, pawn, log);
+        put_float(zero, "CollisionRadius", 22.f);
+        tick_and_log(f, pawn, log);
+        put_float(zero, "CollisionRadius", 0.f);
+        tick_and_log(f, pawn, log);
+        // A pawn too large for the grid is a full scan.
+        put_float(huge, "CollisionRadius", 22.f);
+        put_vec(trigger, "Location", Vec3{-60000.f, 0.f, 78.f});
+        Object* pawn_comp = f.component(pawn, 70000.f, 78.f);
+        tick_and_log(f, pawn, log);
+        put_float(pawn_comp, "CollisionRadius", 34.f);
+        tick_and_log(f, pawn, log);
+    });
+}
+
+namespace {
+
+// Emulates the allocator handing a freed object's address to a new object:
+// `reused` takes over the class, properties and name of `fresh`, which keeps
+// the old ones so the test never touches freed memory.
+void reuse_address(Object* reused, Object* fresh) {
+    std::swap(reused->cls, fresh->cls);
+    std::swap(reused->props, fresh->props);
+    std::swap(reused->name, fresh->name);
+    std::swap(reused->archetype, fresh->archetype);
+    std::swap(reused->state, fresh->state);
+}
+
+// A streaming unload frees a level's actors and components. A later load or
+// spawn can get the same addresses before the pawn queries again.
+//   Actor reuse: the next query comes after the new actor took the address
+//   of the removed one at the same list position (needs the epoch bump in
+//   actor_collision_remove).
+//   Component reuse: a query runs between the unload notifications and the
+//   free, then a new component takes the freed address (needs the linker
+//   generation check).
+void unload_and_reuse(Fixture& f, std::vector<std::string>& log, bool component) {
+    World& w = *f.world;
+    Object* pawn = f.by_name("ThePawn");
+    Object* trigger = f.by_name("Trigger_0");
+    f.component(pawn, 34.f, 78.f);
+    put_vec(pawn, "Location", Vec3{510.f, 0.f, 78.f});
+
+    // The last actor of the list is a volume of a streamed level, and a far
+    // trigger uses a component from that level.
+    Object* volume = w.spawn(f.lk.find_class("Engine.PhysicsVolume"), nullptr, {},
+                             Vec3{5000.f, 0.f, 0.f}, {}, nullptr, nullptr);
+    if (!volume) return;
+    put_float(volume, "CollisionRadius", 100.f);
+    put_float(volume, "CollisionHeight", 100.f);
+    Object* comp = f.component(trigger, 22.f, 25.f);
+    put_bool(trigger, "bCollideActors", true);
+    put_vec(trigger, "Location", Vec3{1500.f, 0.f, 78.f});
+    tick_and_log(f, pawn, log);
+
+    // The notifications of Streaming::unload_level.
+    std::unordered_set<Object*> removed{volume};
+    actor_collision_remove(w, removed);
+    w.remove_level(removed);
+
+    if (component) {
+        tick_and_log(f, pawn, log);
+        // The package unload frees the component and ends the linker
+        // generation; the next level's component, four times wider, gets
+        // the same address.
+        Object* wide = f.vm.new_object(f.lk.find_class("Engine.CylinderComponent"), nullptr,
+                                       names().make("WideCylinder"));
+        put_float(wide, "CollisionRadius", 1200.f);
+        put_float(wide, "CollisionHeight", 25.f);
+        reuse_address(comp, wide);
+        Linker ended;
+    } else {
+        // A trigger of the next level gets the volume's address and the same
+        // list position, on top of the pawn.
+        Object* fresh = f.vm.new_object(f.lk.find_class("Engine.Trigger"), nullptr,
+                                        names().make("Reloaded"));
+        reuse_address(volume, fresh);
+        w.adopt_streamed_level(nullptr, {volume});
+        f.component(volume, 22.f, 25.f);
+        put_bool(volume, "bCollideActors", true);
+        put_vec(volume, "Location", Vec3{520.f, 0.f, 78.f});
+    }
+    tick_and_log(f, pawn, log);
+    tick_and_log(f, pawn, log);
+}
+
+}  // namespace
+
+TEST(touch_broadphase_drops_entries_when_unloaded_addresses_are_reused) {
+    for (bool component : {false, true}) {
+        const auto scenario = [component](Fixture& f, std::vector<std::string>& log) {
+            unload_and_reuse(f, log, component);
+        };
+        compare_modes(scenario, TouchBroadphaseMode::On);
+        compare_modes(scenario);
     }
 }

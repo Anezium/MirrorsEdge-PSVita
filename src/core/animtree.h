@@ -161,6 +161,9 @@ void animtree_preload(Linker& lk);
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);
+// Drops every cached runtime, decoded asset and class binding. Called from
+// ~World so the registry cannot outlive the World its runtimes point back to.
+void animtree_teardown();
 void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed);
 void animtree_release_world(World& world);
 

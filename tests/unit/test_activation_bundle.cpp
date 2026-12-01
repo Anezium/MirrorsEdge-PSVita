@@ -32,6 +32,7 @@ struct Fixture {
 };
 }
 TEST(activation_bundle_package_worker_raw_and_amb1_parity) {
+    bundle_diagnostics();
     Fixture f;auto source=f.package(true);std::string error,row;bundle_config({});package_body_blob_enabled(false);
     auto p=Package::load_file(source,&error);CHECK(p!=nullptr);if(!p)return;
     std::vector<uint8_t> raw;CHECK(p->cook_activation(&raw,&error));
@@ -41,6 +42,10 @@ TEST(activation_bundle_package_worker_raw_and_amb1_parity) {
     AsyncPackageLoader worker(f.dir,std::string(64,'a'));auto result=worker.take("Level");
     CHECK(result.package!=nullptr);CHECK(result.error.empty());if(!result.package)return;
     CHECK(result.package->has_activation_bundle());CHECK(result.bytes>0);
+    const auto notes=bundle_diagnostics();
+    CHECK_EQ(notes.size(),size_t(1));
+    if(!notes.empty()) CHECK(notes[0].find("load bundle p Level raw=")==0);
+    CHECK(bundle_diagnostics().empty());
     for(size_t i=0;i<p->exports().size();++i){auto a=p->export_reader(i),b=result.package->export_reader(i);
         CHECK_EQ(a.loaded(),b.loaded());CHECK(std::memcmp(a.data(),b.data(),a.loaded())==0);}
     // Cooked native tails remain in the source; arbitrary lazy media reads work.

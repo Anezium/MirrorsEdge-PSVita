@@ -11,6 +11,7 @@
 #include "detmath.h"
 #include "ue_math.h"
 #include "vm.h"
+#include "core_operators.h"
 
 namespace amr {
 
@@ -88,29 +89,12 @@ int32_t finstr(const std::string& s, const std::string& sub, bool from_right = f
 }
 
 // ---- bool --------------------------------------------------------------
-NATIVE(Not_PreBool) { bool a = vm.get_bool(f); vm.finish(f); R_BOOL(!a); }
+NATIVE(Not_PreBool) { core_op::Not_PreBool(vm, f, r); }
 NATIVE(EqualEqual_BoolBool) { bool a = vm.get_bool(f), b = vm.get_bool(f); vm.finish(f); R_BOOL(a == b); }
 NATIVE(NotEqual_BoolBool) { bool a = vm.get_bool(f), b = vm.get_bool(f); vm.finish(f); R_BOOL(a != b); }
 NATIVE(XorXor_BoolBool) { bool a = vm.get_bool(f), b = vm.get_bool(f); vm.finish(f); R_BOOL(a != b); }
-// && and ||: [A][EX_Skip W][B][EX_EndFunctionParms]; W covers B and the end token.
-NATIVE(AndAnd_BoolBool) {
-    bool a = vm.get_bool(f);
-    if (f.parm_buffer) { bool b = vm.get_bool(f); R_BOOL(a && b); return; }
-    if (f.code[f.ip] != EX_Skip) vm.fail(&f, "&& without EX_Skip");
-    ++f.ip;
-    uint16_t w = vm.read_u16(f);
-    if (a) { bool b = vm.get_bool(f); R_BOOL(b); ++f.ip; }
-    else { R_BOOL(false); f.ip += w; }
-}
-NATIVE(OrOr_BoolBool) {
-    bool a = vm.get_bool(f);
-    if (f.parm_buffer) { bool b = vm.get_bool(f); R_BOOL(a || b); return; }
-    if (f.code[f.ip] != EX_Skip) vm.fail(&f, "|| without EX_Skip");
-    ++f.ip;
-    uint16_t w = vm.read_u16(f);
-    if (!a) { bool b = vm.get_bool(f); R_BOOL(b); ++f.ip; }
-    else { R_BOOL(true); f.ip += w; }
-}
+NATIVE(AndAnd_BoolBool) { core_op::AndAnd_BoolBool(vm, f, r); }
+NATIVE(OrOr_BoolBool) { core_op::OrOr_BoolBool(vm, f, r); }
 
 // ---- byte ----------------------------------------------------------------
 #define BYTE_REF_OP(name, expr)                                          \
@@ -194,10 +178,10 @@ FL_BIN(Add_FloatFloat, a + b)
 FL_BIN(Subtract_FloatFloat, a - b)
 FL_BIN(FMin, std::min(a, b))
 FL_BIN(FMax, std::max(a, b))
-FL_CMP(Less_FloatFloat, a < b)
-FL_CMP(Greater_FloatFloat, a > b)
-FL_CMP(LessEqual_FloatFloat, a <= b)
-FL_CMP(GreaterEqual_FloatFloat, a >= b)
+NATIVE(Less_FloatFloat) { core_op::Less_FloatFloat(vm, f, r); }
+NATIVE(Greater_FloatFloat) { core_op::Greater_FloatFloat(vm, f, r); }
+NATIVE(LessEqual_FloatFloat) { core_op::LessEqual_FloatFloat(vm, f, r); }
+NATIVE(GreaterEqual_FloatFloat) { core_op::GreaterEqual_FloatFloat(vm, f, r); }
 FL_CMP(EqualEqual_FloatFloat, a == b)
 FL_CMP(NotEqual_FloatFloat, a != b)
 FL_CMP(ComplementEqual_FloatFloat, std::fabs(a - b) < 1.e-4f)
@@ -294,7 +278,7 @@ VEC_REF_OP(DivideEqual_VectorFloat, vm.get_float(f), { if (b == 0.f) vm.warn(f, 
 VEC_REF_OP(AddEqual_VectorVector, get_vec(vm, f), *a = *a + b)
 VEC_REF_OP(SubtractEqual_VectorVector, get_vec(vm, f), *a = *a - b)
 VEC_REF_OP(MultiplyEqual_VectorVector, get_vec(vm, f), (*a = Vec3{a->x * b.x, a->y * b.y, a->z * b.z}))
-NATIVE(VSize) { Vec3 a = get_vec(vm, f); vm.finish(f); R_FLOAT(detmath::sqrt(dot(a, a))); }
+NATIVE(VSize) { core_op::VSize(vm, f, r); }
 NATIVE(VSizeSq) { Vec3 a = get_vec(vm, f); vm.finish(f); R_FLOAT(dot(a, a)); }
 NATIVE(Normal) { Vec3 a = get_vec(vm, f); vm.finish(f); R_VEC(safe_normal(a)); }
 NATIVE(VRand) {
@@ -489,8 +473,8 @@ NATIVE(Repl) {
 }
 
 // ---- objects, names, classes, states ----------------------------------------
-NATIVE(EqualEqual_ObjectObject) { Object* a = vm.get_object(f); Object* b = vm.get_object(f); vm.finish(f); R_BOOL(a == b); }
-NATIVE(NotEqual_ObjectObject) { Object* a = vm.get_object(f); Object* b = vm.get_object(f); vm.finish(f); R_BOOL(a != b); }
+NATIVE(EqualEqual_ObjectObject) { core_op::EqualEqual_ObjectObject(vm, f, r); }
+NATIVE(NotEqual_ObjectObject) { core_op::NotEqual_ObjectObject(vm, f, r); }
 NATIVE(EqualEqual_NameName) { Name a = vm.get_name(f), b = vm.get_name(f); vm.finish(f); R_BOOL(a == b); }
 NATIVE(NotEqual_NameName) { Name a = vm.get_name(f), b = vm.get_name(f); vm.finish(f); R_BOOL(a != b); }
 NATIVE(IsA) {
@@ -997,11 +981,12 @@ uint32_t core_natives_random_draw() {
 void core_natives_seed(uint32_t seed) { g_rng = seed; }
 
 void Vm::register_core_natives(const std::string& owner) {
-    struct Entry { const char* name; NativeFn fn; };
+    struct Entry { const char* name; NativeFn fn; CoreOp op; };
     static const Entry table[] = {
-#define E(n) {#n, n}
-        E(Not_PreBool), E(EqualEqual_BoolBool), E(NotEqual_BoolBool), E(XorXor_BoolBool),
-        E(AndAnd_BoolBool), E(OrOr_BoolBool),
+#define E(n) {#n, n, CoreOp::None}
+#define H(n) {#n, n, CoreOp::n}
+        H(Not_PreBool), E(EqualEqual_BoolBool), E(NotEqual_BoolBool), E(XorXor_BoolBool),
+        H(AndAnd_BoolBool), H(OrOr_BoolBool),
         E(MultiplyEqual_ByteByte), E(DivideEqual_ByteByte), E(AddEqual_ByteByte),
         E(SubtractEqual_ByteByte), E(MultiplyEqual_ByteFloat), E(AddAdd_PreByte),
         E(SubtractSubtract_PreByte), E(AddAdd_Byte), E(SubtractSubtract_Byte),
@@ -1014,8 +999,8 @@ void Vm::register_core_natives(const std::string& owner) {
         E(SubtractEqual_IntInt), E(AddAdd_PreInt), E(SubtractSubtract_PreInt), E(AddAdd_Int),
         E(SubtractSubtract_Int),
         E(MultiplyMultiply_FloatFloat), E(Multiply_FloatFloat), E(Add_FloatFloat),
-        E(Subtract_FloatFloat), E(FMin), E(FMax), E(Less_FloatFloat), E(Greater_FloatFloat),
-        E(LessEqual_FloatFloat), E(GreaterEqual_FloatFloat), E(EqualEqual_FloatFloat),
+        E(Subtract_FloatFloat), E(FMin), E(FMax), H(Less_FloatFloat), H(Greater_FloatFloat),
+        H(LessEqual_FloatFloat), H(GreaterEqual_FloatFloat), E(EqualEqual_FloatFloat),
         E(NotEqual_FloatFloat), E(ComplementEqual_FloatFloat), E(Subtract_PreFloat), E(Abs),
         E(Sin), E(Cos), E(Tan), E(Atan), E(Exp), E(Loge), E(Sqrt), E(Square),
         E(Divide_FloatFloat), E(Percent_FloatFloat), E(FRand), E(Round), E(FClamp), E(Lerp),
@@ -1026,7 +1011,7 @@ void Vm::register_core_natives(const std::string& owner) {
         E(Multiply_VectorVector), E(EqualEqual_VectorVector), E(NotEqual_VectorVector),
         E(Dot_VectorVector), E(Cross_VectorVector), E(MultiplyEqual_VectorFloat),
         E(DivideEqual_VectorFloat), E(AddEqual_VectorVector), E(SubtractEqual_VectorVector),
-        E(MultiplyEqual_VectorVector), E(VSize), E(VSizeSq), E(Normal), E(VRand),
+        E(MultiplyEqual_VectorVector), H(VSize), E(VSizeSq), E(Normal), E(VRand),
         E(MirrorVectorByNormal), E(ProjectOnTo), E(IsZero), E(LessLess_VectorRotator),
         E(GreaterGreater_VectorRotator), E(GetAxes), E(GetUnAxes),
         E(EqualEqual_RotatorRotator), E(NotEqual_RotatorRotator), E(Multiply_RotatorFloat),
@@ -1038,7 +1023,7 @@ void Vm::register_core_natives(const std::string& owner) {
         E(EqualEqual_StrStr), E(NotEqual_StrStr), E(ComplementEqual_StrStr), E(Concat_StrStr),
         E(At_StrStr), E(ConcatEqual_StrStr), E(AtEqual_StrStr), E(SubtractEqual_StrStr), E(Len),
         E(InStr), E(Mid), E(Left), E(Right), E(Caps), E(Locs), E(Chr), E(Asc), E(Repl),
-        E(EqualEqual_ObjectObject), E(NotEqual_ObjectObject), E(EqualEqual_NameName),
+        H(EqualEqual_ObjectObject), H(NotEqual_ObjectObject), E(EqualEqual_NameName),
         E(NotEqual_NameName), E(IsA), E(ClassIsChildOf), E(GotoState), E(IsInState),
         E(GetStateName), E(Enable), E(Disable), E(LogInternal), E(WarnInternal),
         E(VSize2D), E(VSizeSq2D), E(Acos), E(Atan2), E(Normalize), E(NormalizeRotAxis),
@@ -1050,11 +1035,19 @@ void Vm::register_core_natives(const std::string& owner) {
         E(Localize), E(SaveConfig), E(StaticSaveConfig), E(ScriptTrace), E(IsPendingKill),
         E(IsUTracing), E(SetUTracing), E(EqualEqual_InterfaceInterface),
         E(NotEqual_InterfaceInterface), E(PushState), E(PopState), E(DumpStateStack),
+#undef H
 #undef E
     };
     for (const auto& e : table) {
-        if (!register_native(owner + "." + e.name, e.fn))
+        const std::string path = owner + "." + e.name;
+        if (!bind_native(path, e.fn, e.op)) {
             log_.push_back(std::string("core native not found in packages: ") + e.name);
+        } else if (owner == "Core.Object") {
+            auto* fn = static_cast<Function*>(lk_.find(path, "Function"));
+            if (fn->inative && fn->inative < core_native_indices_.size())
+                core_native_indices_.set(fn->inative);
+            if (std::strcmp(e.name, "Acos") == 0) core_acos_ = fn;
+        }
     }
 }
 

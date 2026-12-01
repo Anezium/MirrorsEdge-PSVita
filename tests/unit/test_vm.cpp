@@ -817,3 +817,72 @@ TEST(vm_tick_empty_body_requires_exact_signature) {
     tick.func_flags = FUNC_Native;
     CHECK(!native.tick_target(&self).empty);
 }
+
+TEST(vm_direct_state_is_scoped_to_its_owner) {
+    Linker lk;
+    Vm first(lk);
+    Object actor;
+    first.state_of(&actor).epoch = 3;
+    {
+        Vm second(lk);
+        CHECK(second.current_state_frame(&actor) == nullptr);
+        second.state_of(&actor).epoch = 9;
+        CHECK_EQ(first.current_state_frame(&actor)->epoch, 3u);
+        CHECK_EQ(second.current_state_frame(&actor)->epoch, 9u);
+
+        Object temporary;
+        second.state_of(&temporary).epoch = 1;
+    }
+    CHECK_EQ(first.current_state_frame(&actor)->epoch, 3u);
+}
+
+TEST(vm_native_iterator_skips_body_on_none_receiver) {
+    TestWorld w(build_world());
+    int iterations = 0;
+    CHECK(w.vm.register_native("TCore.Object.Add_IntInt", [](Vm& vm, Frame& f, Object*, uint8_t*) {
+        vm.finish(f);
+        int remaining = 1;
+        vm.iterate(f, [&]() { return remaining-- > 0; });
+    }));
+    CHECK(w.vm.register_native("TCore.Object.Less_IntInt", [](Vm& vm, Frame& f, Object*, uint8_t*) {
+        vm.finish(f);
+        ++*reinterpret_cast<int*>(f.locals);
+    }));
+
+    // Like KillAllPawns, the loop end word starts with 0x34 in memory on a
+    // little-endian host. That byte is an operand, even when the call is skipped.
+    std::vector<uint8_t> code(0x36, EX_Nothing);
+    code[0] = EX_Iterator;
+    code[1] = EX_Context;
+    const uint16_t context_skip = 2;
+    std::memcpy(code.data() + 3, &context_skip, sizeof context_skip);
+    std::memset(code.data() + 5, 0, Linker::kScriptPtrSize + 1);
+    code[14] = 146;
+    code[15] = EX_EndFunctionParms;
+    const uint16_t loop_end = 0x34;
+    std::memcpy(code.data() + 16, &loop_end, sizeof loop_end);
+    code[18] = 150;
+    code[19] = EX_EndFunctionParms;
+    code[0x33] = EX_IteratorNext;
+    code[0x34] = EX_IteratorPop;
+    code[0x35] = EX_IntOne;
+
+    Frame frame;
+    frame.object = w.self;
+    frame.code = code.data();
+    frame.code_size = int32_t(code.size());
+    frame.locals = reinterpret_cast<uint8_t*>(&iterations);
+    code[2] = EX_NoObject;
+    w.vm.step(frame, w.self, nullptr);
+    CHECK_EQ(frame.ip, 0x35);
+    CHECK_EQ(iterations, 0);
+    int32_t result = 0;
+    w.vm.step(frame, w.self, reinterpret_cast<uint8_t*>(&result));
+    CHECK_EQ(result, 1);
+
+    code[2] = EX_Self;
+    frame.ip = 0;
+    w.vm.step(frame, w.self, nullptr);
+    CHECK_EQ(frame.ip, 0x35);
+    CHECK_EQ(iterations, 1);
+}
