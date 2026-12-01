@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include "runner.h"
+#include "core/vm.h"
 
 namespace amr::sphinx {
 
@@ -30,7 +31,7 @@ struct FightVariant {
     bool far_default_melee = false;
     int32_t far_default_slot = 0;
     float speed = 0;
-    int32_t turn_rate = 0;
+    Rot3 turn_rate{};
     bool scripted_facing_only = false;
 };
 

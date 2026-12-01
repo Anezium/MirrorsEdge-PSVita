@@ -149,12 +149,16 @@ selection, shuffle ordering, and the per-package trigger counter lifetime.
 The world has separate NPC and shuffle streams. The host team slot refresh
 records roster indices when shuffle is enabled. Full team socket geometry
 and additional DoomGeneral event producers remain outside the first-fight
-path. The attacking count uses the live package's attack-process bit.
+path. The attacking count uses the live marker written by AnnounceInFightProcess
+for each eligible team member, including the caller when marked.
 
 REQ-0014 supplies the movement field writes, candidate offsets, timeout and
 refresh. The host uses its baked A* and AiMesh graph and its existing
-collision world. The grounded adapter integrates motion through walking
-physics. It uses its cylinder height and a 25 UU path arrival radius.
+collision world. The grounded adapter requests walking from PHYS_None and
+preserves modes already in effect. The exact intro timing is pending REQ-0016.
+Pawn physics owns movement and uses GroundSpeed as the divisor for DesiredSpeed.
+The bridge keeps all three authored RotationRate axes and wraps its ordinary
+rotation steps. Ground probes use the cylinder height and 25 UU arrival radius.
 Headless visibility uses the live POV with the pawn's authored FOV as a
 fallback and a forward cone inside the capture. Receiver differences include
 procedural look-at pose, attachment placement, particles and weapon contact.

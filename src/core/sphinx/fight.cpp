@@ -93,7 +93,8 @@ FightConfig read_fight_config(Config config, Range packages) {
         variant.far_default_melee = row.integer("FarGroup_UseDefaultMeleeAttack");
         variant.far_default_slot = row.integer("FarGroup_DefaultMeleeAttackIndex");
         variant.speed = row.real("m_Speed");
-        variant.turn_rate = row.child("m_RotationRate").integer("Yaw");
+        const auto rotation = row.child("m_RotationRate");
+        variant.turn_rate = {rotation.integer("Pitch"), rotation.integer("Yaw"), rotation.integer("Roll")};
         variant.scripted_facing_only = row.integer("m_bFaceAliceOnlyInScriptedSphinxSequenceEvent");
         fight.variants.push_back(std::move(variant));
 
@@ -169,8 +170,8 @@ bool MessageLane::enqueue(PendingMessage event) {
 int32_t weighted_slot(const std::vector<float>& weights, uint32_t draw) {
     int32_t total = 0;
     for (size_t i = 0; i < weights.size(); ++i) {
+        if (float(draw) < float(total) + weights[i]) return int32_t(i);
         total += int32_t(weights[i]);
-        if (int32_t(draw) < total) return int32_t(i);
     }
     return -1;
 }

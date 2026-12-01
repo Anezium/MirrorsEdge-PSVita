@@ -626,3 +626,26 @@ TEST(w1_controller_and_component_natives) {
     CHECK_NEAR(s.y, 2.f, 1e-6f);
     CHECK_NEAR(s.z, 0.5f, 1e-6f);
 }
+
+TEST(w1_kynapse_service_is_created_again_after_stream_out) {
+    auto* f = ready();
+    if (!f) return;
+    Vm vm(f->lk);
+    World world(f->lk, vm);
+    Class* type = f->lk.find_class("Kynapse.KynapseWorld");
+    CHECK(type != nullptr);
+    if (!type) return;
+    world.prepare_begin_play();
+
+    Object* first = vm.new_object(type, nullptr, names().make("TestKynapseWorld"));
+    CHECK_EQ(world.adopt_streamed_level(nullptr, {first}), size_t(1));
+    CHECK(world.sphinx_service() != nullptr);
+    world.remove_level({first});
+    CHECK(world.sphinx_service() == nullptr);
+
+    Object* second = vm.new_object(type, nullptr, names().make("ReloadedKynapseWorld"));
+    CHECK_EQ(world.adopt_streamed_level(nullptr, {second}), size_t(1));
+    CHECK(world.sphinx_service() != nullptr);
+    world.remove_level({second});
+    CHECK(world.sphinx_service() == nullptr);
+}

@@ -95,6 +95,14 @@ def motion(inputs, expected):
         return ["acceleration", *inputs["ue_direction"], inputs["accel_rate"]], values([
             *expected["acceleration"], expected["velocity_written"], expected["location_written"],
         ])
+    if "rotation_rate" in inputs:
+        return ["yaw-step", *inputs["rotation_rate"], inputs["delta_seconds"], inputs["current_yaw"],
+                inputs["desired_yaw"], inputs["controller_allows_rotation"], inputs["forced_rotation"]], \
+            values([*expected["max_steps"], expected["next_yaw"]])
+    if "initial_physics_mode" in inputs:
+        return ["physics-init", inputs["valid_pawn"], inputs["initial_physics_mode"]], \
+            values([expected["mode_request"], expected["secondary"], *expected["normal"]]
+                   if expected.get("mode_request") is not None else [-1])
     if "explicit_heading_deg" in inputs:
         return ["heading", inputs["explicit_heading_deg"], inputs["current_pitch"], inputs["current_roll"]],             values(expected["desired_rotation"])
     if "target" in inputs:

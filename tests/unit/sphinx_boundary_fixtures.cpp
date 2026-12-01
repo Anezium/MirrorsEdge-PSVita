@@ -5,6 +5,7 @@
 
 #include "core/sphinx/fight.h"
 #include "core/sphinx/motion.h"
+#include "core/movement.h"
 #include "sphinx_test_support.h"
 
 using namespace amr::sphinx;
@@ -216,6 +217,22 @@ bool motion_fixture(const std::string& command) {
             vector = acceleration(vector, rate);
             output(vector.x, vector.y, vector.z, 0, 0);
         }
+    } else if (command == "yaw-step") {
+        amr::Rot3 rate{};
+        float dt;
+        int32_t current, desired;
+        bool allowed, forced;
+        std::cin >> rate.pitch >> rate.yaw >> rate.roll >> dt >> current >> desired >> allowed >> forced;
+        const auto steps = amr::kynapse_rotation_steps(rate, dt, allowed, forced);
+        output(steps.pitch, steps.yaw, steps.roll, amr::kynapse_rotation_axis(current, desired, steps.yaw));
+    } else if (command == "physics-init") {
+        bool valid;
+        unsigned physics;
+        std::cin >> valid >> physics;
+        const auto request = initial_walking(valid, uint8_t(physics));
+        if (request) output(unsigned(request->mode), unsigned(request->secondary),
+                            request->normal.x, request->normal.y, request->normal.z);
+        else output(-1);
     } else if (command == "heading") {
         float explicit_degrees = 0;
         amr::Rot3 current{};
