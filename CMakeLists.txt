@@ -293,6 +293,12 @@ else()
   add_test(NAME player_replay_required_data COMMAND amr_player_replay_tests)
   set_tests_properties(player_replay_required_data PROPERTIES LABELS "private-data")
 
+  # Property-based fuzz of pawn movement (docs/MOVEMENT.md). Synthetic scenes only.
+  add_executable(amr_movement_fuzz tests/unit/test_main.cpp tests/unit/test_movement_fuzz.cpp)
+  target_include_directories(amr_movement_fuzz PRIVATE tests/unit)
+  target_link_libraries(amr_movement_fuzz amr_core)
+  add_test(NAME movement_fuzz COMMAND amr_movement_fuzz)
+
   add_executable(amr_scene_binding_tests tests/unit/test_main.cpp
     tests/unit/test_scene_binding.cpp src/vita/scene_file.cpp)
   target_include_directories(amr_scene_binding_tests PRIVATE tests/unit)

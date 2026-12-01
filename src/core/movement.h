@@ -133,7 +133,8 @@ float tick_pawn(World& world, Object* pawn, float dt);
 
 // Original finite, substepped zero-acceleration braking (sub_82676888).
 Vec3 brake_walking_velocity(Vec3 velocity, float dt, float friction);
-// Live pawns use native braking; paced route fixtures retain their legacy integrator.
+// Live pawns use native braking and measure the speed a blocked move keeps on
+// the slide itself. Paced route fixtures retain their legacy integrator.
 void set_pawn_native_braking(Object* pawn, bool enabled);
 
 // Rotation interpolation alone, also used by the SetDesiredRotation tests.

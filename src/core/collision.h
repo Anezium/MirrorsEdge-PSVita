@@ -39,7 +39,18 @@ enum class CollisionSource : uint8_t {
     Synthetic,   // add_triangle()/add_box()
 };
 
-enum class SweepContact { Any, Blocking };
+// Any is an ordinary trace. Blocking is a pawn move. Clearance asks only
+// whether the box would end deeper than the contact skin in something, for a
+// move that is allowed to graze what it already touches.
+enum class SweepContact { Any, Blocking, Clearance };
+
+// Tolerances of a blocking sweep, in uu (docs/MOVEMENT.md). They are fixed
+// lengths, so a contact behaves the same anywhere inside the UE3 world box
+// (+-262144 uu, where one float step is 1/64 uu).
+// The deepest a box may sit inside a surface and still be in contact with it.
+constexpr float kContactSkin = 1.0f / 16.0f;
+// How much deeper one sweep may leave the box in a surface before it blocks.
+constexpr float kRideSlack = 1.0f / 256.0f;
 
 const char* collision_source_name(CollisionSource s);
 
@@ -59,6 +70,10 @@ struct CollisionHit {
     Object* component = nullptr;
     CollisionSource source = CollisionSource::None;
     int32_t triangle = -1;  // index in the built triangle list, for debugging
+    // Blocking sweeps only: how far inside the contact plane the box starts,
+    // when that is between half the contact skin and twice the skin. The
+    // slide moves the box back out by it. Zero otherwise.
+    float depth = 0.0f;
 };
 
 struct CollisionStats {
@@ -188,9 +203,9 @@ public:
     // `cull_backfaces` skips triangles whose normal points along the segment
     // (a surface the sweep moves away from); the pawn sweeps use it so a
     // t=0 touch of a surface behind the move cannot pin the box.
-    // Blocking sweeps discard candidates that ride or leave a plane at the
-    // start. Pawn movement supplies the unrounded requested delta for the
-    // direction tests. The segment endpoints still determine hit positions.
+    // Blocking sweeps apply the pawn contact policy of docs/MOVEMENT.md. Pawn
+    // movement supplies the unrounded requested delta for traversal, contact
+    // classification, time of impact and hit position.
     CollisionHit line_trace(const Vec3& start, const Vec3& end,
                             const Vec3& extent = Vec3{0, 0, 0},
                             const Object* only_component = nullptr,

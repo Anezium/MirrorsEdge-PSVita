@@ -1202,39 +1202,50 @@ bool ray_triangle(const Vec3& start, const Vec3& dir, const Vec3& a, const Vec3&
     return true;
 }
 
-// Exact ray vs triangle+box (Minkowski sum): 2 triangle-plane and 3 side
-// half-spaces, plus the six box-axis bounds. The ray parameter interval is
-// clipped against each plane; the last limiting plane gives the normal.
+// The box swept against a triangle is a ray against the triangle grown by the
+// box (Minkowski sum), bounded here by 11 planes: the two faces, the three
+// edges and the six sides of the triangle's bounding box. Each is passed as
+// its outward normal, a point of the triangle on it and the box support along
+// the normal. Returns false for a degenerate triangle or when `plane` does.
+template <class Plane>
+bool expanded_triangle_planes(const Vec3& extent, const Vec3& a, const Vec3& b, const Vec3& c,
+                              const Vec3& normal, Plane plane) {
+    auto support = [&](const Vec3& n) {
+        return std::fabs(extent.x * n.x) + std::fabs(extent.y * n.y) + std::fabs(extent.z * n.z);
+    };
+    const float sp = support(normal);
+    if (!plane(normal, a, sp)) return false;
+    if (!plane(mul(normal, -1.0f), a, sp)) return false;
+    const Vec3 verts[3] = {a, b, c};
+    for (int i = 0; i < 3; ++i) {
+        const Vec3& p0 = verts[i];
+        const Vec3& p1 = verts[(i + 1) % 3];
+        const Vec3& other = verts[(i + 2) % 3];
+        Vec3 edge = sub(p1, p0);
+        Vec3 m = normalize(cross(edge, normal));
+        if (dot(m, sub(other, p0)) > 0.0f) m = mul(m, -1.0f);
+        if (length(m) < 0.5f) return false;
+        if (!plane(m, p0, support(m))) return false;
+    }
+    const Vec3 bmin = v3(min3(a.x, b.x, c.x), min3(a.y, b.y, c.y), min3(a.z, b.z, c.z));
+    const Vec3 bmax = v3(max3(a.x, b.x, c.x), max3(a.y, b.y, c.y), max3(a.z, b.z, c.z));
+    return plane(v3(1, 0, 0), bmax, extent.x) && plane(v3(-1, 0, 0), bmin, extent.x) &&
+           plane(v3(0, 1, 0), bmax, extent.y) && plane(v3(0, -1, 0), bmin, extent.y) &&
+           plane(v3(0, 0, 1), bmax, extent.z) && plane(v3(0, 0, -1), bmin, extent.z);
+}
+
+// Ordinary box trace: the ray parameter interval is clipped against each
+// plane and the last limiting plane gives the normal.
 bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, const Vec3& a,
-                    const Vec3& b, const Vec3& c, const Vec3& normal, float max_time,
-                    SweepContact contact, const Vec3& motion, float* t, Vec3* hit_normal) {
+                    const Vec3& b, const Vec3& c, const Vec3& normal, float max_time, float* t,
+                    Vec3* hit_normal) {
     float t0 = 0.0f, t1 = max_time;
     Vec3 cut = normal;
     float nearest_distance = 1e30f;
     Vec3 nearest_normal = normal;
-    constexpr float roundoff = std::numeric_limits<float>::epsilon();
-    auto non_entering = [&](const Vec3& n, bool initial_contact) {
-        const Vec3 terms{n.x * motion.x, n.y * motion.y, n.z * motion.z};
-        const float speed = terms.x + terms.y + terms.z;
-        if (speed >= 0.f) return true;
-        if (!initial_contact) return false;
-        // Bound cancellation in the direction test. A small inward component
-        // without cancellation still blocks, including at a flush wall.
-        const float speed_error = roundoff *
-            (std::fabs(terms.x) + std::fabs(terms.y) + std::fabs(terms.z));
-        return speed >= -speed_error;
-    };
-    auto support = [&](const Vec3& n) {
-        return std::fabs(extent.x * n.x) + std::fabs(extent.y * n.y) + std::fabs(extent.z * n.z);
-    };
-    auto clip = [&](const Vec3& n, float d) {
+    auto clip = [&](const Vec3& n, const Vec3& anchor, float support) {
         const float denom = dot(n, dir);
-        const float dist = d - dot(n, start);
-        if (contact == SweepContact::Blocking) {
-            const float skin = kEpsilon + roundoff *
-                (std::fabs(n.x * start.x) + std::fabs(n.y * start.y) + std::fabs(n.z * start.z));
-            if (dist <= skin && non_entering(n, dist >= -skin)) return false;
-        }
+        const float dist = dot(n, anchor) + support - dot(n, start);
         if (dist < nearest_distance) {
             nearest_distance = dist;
             nearest_normal = n;
@@ -1251,39 +1262,14 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
         }
         return t0 <= t1;
     };
-    const float sp = support(normal);
-    const float nd = dot(normal, a);
-    if (!clip(normal, nd + sp)) return false;
-    if (!clip(mul(normal, -1.0f), -nd + sp)) return false;
-    const Vec3 verts[3] = {a, b, c};
-    for (int i = 0; i < 3; ++i) {
-        const Vec3& p0 = verts[i];
-        const Vec3& p1 = verts[(i + 1) % 3];
-        const Vec3& other = verts[(i + 2) % 3];
-        Vec3 edge = sub(p1, p0);
-        Vec3 m = normalize(cross(edge, normal));
-        if (dot(m, sub(other, p0)) > 0.0f) m = mul(m, -1.0f);
-        if (length(m) < 0.5f) return false;
-        const float sm = support(m);
-        if (!clip(m, dot(m, p0) + sm)) return false;
-    }
-    const Vec3 bmin = v3(min3(a.x, b.x, c.x), min3(a.y, b.y, c.y), min3(a.z, b.z, c.z));
-    const Vec3 bmax = v3(max3(a.x, b.x, c.x), max3(a.y, b.y, c.y), max3(a.z, b.z, c.z));
-    if (!clip(v3(1, 0, 0), bmax.x + extent.x)) return false;
-    if (!clip(v3(-1, 0, 0), -bmin.x + extent.x)) return false;
-    if (!clip(v3(0, 1, 0), bmax.y + extent.y)) return false;
-    if (!clip(v3(0, -1, 0), -bmin.y + extent.y)) return false;
-    if (!clip(v3(0, 0, 1), bmax.z + extent.z)) return false;
-    if (!clip(v3(0, 0, -1), -bmin.z + extent.z)) return false;
+    if (!expanded_triangle_planes(extent, a, b, c, normal, clip)) return false;
     if (t0 > t1 || t1 < 0.0f || t0 > max_time) return false;
     if (t0 == 0.f) {
         // An initial overlap has no entering plane. Its triangle normal can
         // oppose an escape through an edge of the expanded triangle. Use the
         // nearest Minkowski boundary, and allow motion out of that boundary.
-        const float exit_speed = dot(nearest_normal, motion);
-        // Preserve the legacy overlap recovery of ordinary box traces.
-        if (contact == SweepContact::Any && std::fabs(normal.z) < kWalkableFaceZ &&
-            nearest_distance <= kBoundarySlack &&
+        const float exit_speed = dot(nearest_normal, dir);
+        if (std::fabs(normal.z) < kWalkableFaceZ && nearest_distance <= kBoundarySlack &&
             exit_speed >= -kGrazeFraction * std::max(length(dir), 1e-3f))
             return false;
         if (exit_speed > 0.f) return false;
@@ -1292,11 +1278,128 @@ bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, cons
         if (exit_speed < 0.f) cut = nearest_normal;
     }
     *t = std::max(t0, 0.0f);
-    const Vec3 contact_normal = length(cut) > 0.5f ? cut : normal;
-    if (contact == SweepContact::Blocking && non_entering(contact_normal, t0 == 0.f))
-        return false;
-    *hit_normal = contact_normal;
+    *hit_normal = length(cut) > 0.5f ? cut : normal;
     return true;
+}
+
+// Blocking sweep of a pawn move (docs/MOVEMENT.md). The decision uses
+// positions relative to the start, so it does not lose precision far from the
+// origin, and the unrounded `motion` the pawn asked for. A plane stops the
+// move only if the box would end more than `slack` deeper in it than it
+// starts, or deeper than kContactSkin at all. A start already deeper than the
+// skin may only leave through its nearest plane.
+bool blocking_sweep(const Vec3& start, const Vec3& motion, const Vec3& extent,
+                    const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& normal, float slack,
+                    float* t, Vec3* hit_normal, float* depth) {
+    float enter = 0.0f, leave = 1.0f;       // of the blocked region, in move fractions
+    float nearest = -1e30f, nearest_speed = 0.0f, face = 0.0f;
+    Vec3 nearest_normal = normal;
+    // The plane whose limit the move reaches last is where it becomes blocked.
+    int limiting = -1;
+    struct Plane {
+        Vec3 normal;
+        float clearance, speed;
+    } planes[12];
+    int count = 0;
+    auto decide = [&](const Vec3& n, const Vec3& anchor, float support) {
+        // Positive clearance: the box starts that far outside this plane.
+        const float clearance = dot(n, sub(start, anchor)) - support;
+        const float speed = dot(n, motion);
+        if (count == 0) face = clearance;
+        if (clearance > nearest) {
+            nearest = clearance;
+            nearest_speed = speed;
+            nearest_normal = n;
+        }
+        const float limit = clearance >= 0.0f ? slack : std::min(kContactSkin, slack - clearance);
+        const float room = clearance + limit;
+        if (speed < 0.0f) {
+            const float tt = room / -speed;
+            if (tt > enter) {
+                enter = tt;
+                limiting = count;
+            }
+        } else if (speed > 0.0f) {
+            const float tt = -room / speed;
+            if (tt < leave) leave = tt;
+        } else if (room >= 0.0f) {
+            return false;
+        }
+        planes[count++] = Plane{n, clearance, speed};
+        return enter < leave;
+    };
+    if (!expanded_triangle_planes(extent, a, b, c, normal, decide)) return false;
+    // The face plane is measured at the corner of the box that leans into it.
+    // A wall that stops short of that corner is nearer on paper than in fact,
+    // by its tilt times the overhang. The same normal laid flat is also a
+    // bound of the grown triangle, and it measures such a wall at the box's
+    // side. It takes part in the decision only.
+    const float flat = normal.x * normal.x + normal.y * normal.y;
+    int flat_plane = -1;
+    if (flat > 1e-6f) {
+        const Vec3 side = normalize(v3(normal.x, normal.y, 0.0f));
+        const float da = 0.f, db = dot(side, sub(b, a)), dc = dot(side, sub(c, a));
+        const Vec3& anchor = da >= db && da >= dc ? a : db >= dc ? b : c;
+        flat_plane = count;
+        if (!decide(side, anchor,
+                    std::fabs(extent.x * side.x) + std::fabs(extent.y * side.y)))
+            return false;
+    }
+    // Past the skin the box may only move out through its nearest plane. Up
+    // to twice the skin the slide lifts it out, so no slack is needed. A
+    // deeper overlap is not one a move made, and may slide along that plane.
+    if (nearest < -kContactSkin &&
+        nearest_speed > (nearest < -2.0f * kContactSkin ? -slack : 0.0f))
+        return false;
+    // Where the box stops and on which plane. The move becomes blocked at the
+    // limiting plane, so the box stops where it touches that one. If it heads
+    // into the triangle's own face and is on it by then, or reaches it before
+    // the move is blocked, the face is the surface: an edge of the grown
+    // triangle, such as the seam between two triangles of one wall, only
+    // counts beside the face. How far the box is into the face is the lesser
+    // of the two measures of it. A start deeper than the skin has no limiting
+    // plane: its nearest plane is the one pushed into, and a move along that
+    // plane still enters through the face.
+    const bool edge = nearest_speed < 0.0f;
+    Vec3 stop = edge ? nearest_normal : normal;
+    float when = 0.0f, inside = edge ? -nearest : -face;
+    if (limiting >= 0) {
+        const Plane& last = planes[limiting];
+        stop = last.normal;
+        when = last.clearance > 0.0f ? last.clearance / -last.speed : 0.0f;
+        inside = -(last.clearance + last.speed * when);
+    }
+    const Plane& front = planes[0];
+    if (front.speed < 0.0f) {
+        const float reach = std::max(when, front.clearance / -front.speed);
+        float on_face = front.clearance + front.speed * reach;
+        if (flat_plane >= 0)
+            on_face = std::max(on_face,
+                               planes[flat_plane].clearance + planes[flat_plane].speed * reach);
+        if (on_face >= -2.0f * kContactSkin) {
+            stop = front.normal;
+            when = reach;
+            inside = -on_face;
+        }
+    }
+    *t = when;
+    *hit_normal = stop;
+    *depth = when == 0.0f && inside > 0.5f * kContactSkin && inside <= 2.0f * kContactSkin
+                 ? inside
+                 : 0.0f;
+    return true;
+}
+
+bool sweep_triangle(const Vec3& start, const Vec3& dir, const Vec3& extent, const Vec3& a,
+                    const Vec3& b, const Vec3& c, const Vec3& normal, float max_time,
+                    SweepContact contact, const Vec3& motion, float* t, Vec3* hit_normal,
+                    float* depth) {
+    *depth = 0.0f;
+    if (contact != SweepContact::Any)
+        return blocking_sweep(start, motion, extent, a, b, c, normal,
+                              contact == SweepContact::Blocking ? kRideSlack : kContactSkin, t,
+                              hit_normal, depth);
+    return sweep_triangle(start, dir, extent, a, b, c, normal, max_time, t, hit_normal);
 }
 
 bool triangle_box_overlap(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& center,
@@ -1400,7 +1503,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 const Vec3 b = in.world(positions[tri.vertex[1]]);
                 const Vec3 c = in.world(positions[tri.vertex[2]]);
                 Vec3 normal{};
-                float time = 0.0f;
+                float time = 0.0f, depth = 0.0f;
                 if (point) {
                     if (!triangle_box_overlap(a, b, c, start, extent)) continue;
                     if (any) { hit.hit = true; return true; }
@@ -1412,7 +1515,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                     } else {
                         const Vec3 face = normal;
                         if (!sweep_triangle(start, dir, extent, a, b, c, face, 1.0f, contact, motion,
-                                            &time, &normal))
+                                            &time, &normal, &depth))
                             continue;
                     }
                     if (!(time >= 0.0f && time < 1.0f) || time > best) continue;
@@ -1426,6 +1529,7 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
                 hit = {true, time, point ? start : add(start, mul(dir, time)), normal,
                        group.actor, group.component, CollisionSource(tri.source),
                        int32_t(in.first_id + tri.ordinal)};
+                hit.depth = depth;
             }
             return false;
         };
@@ -1492,14 +1596,14 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             if (normal.z < min_normal_z) continue;
             if (cull_backfaces && dot(normal, motion) >= 0.0f) continue;
             const Vec3 a = vertex_data()[t.v[0]], b = vertex_data()[t.v[1]], c = vertex_data()[t.v[2]];
-            float tt = 0.0f;
+            float tt = 0.0f, depth = 0.0f;
             Vec3 nrm = normal;
             if (ray) {
                 if (!ray_triangle(start, dir, a, b, c, &tt)) continue;
                 if (!filter_normal) nrm = triangle_normal(t);
             } else {
                 if (!sweep_triangle(start, dir, extent, a, b, c, normal, max_time, contact, motion,
-                                    &tt, &nrm))
+                                    &tt, &nrm, &depth))
                     continue;
             }
             if (tt < 0.0f || tt > max_time || tt >= *best) continue;
@@ -1512,6 +1616,7 @@ bool CollisionGeometry::trace_node(uint32_t node_index, const Vec3& start, const
             hit->component = g.component;
             hit->source = CollisionSource(g.source);
             hit->triangle = int32_t(order_data()[node.start + i]);
+            hit->depth = depth;
             found = true;
         }
         return found;
@@ -1567,7 +1672,7 @@ CollisionHit CollisionGeometry::line_trace(const Vec3& start, const Vec3& end,
     perf::Zone zone(perf::kCollision);
     CollisionHit hit;
     if (stats_.bvh_nodes == 0 || triangle_count() == 0) return hit;
-    const Vec3 delta = sub(end, start);
+    const Vec3 delta = requested_delta ? *requested_delta : sub(end, start);
     if (instanced_)
         return query_instanced(start, delta, extent, only_component, min_normal_z,
                                cull_backfaces, false, false, contact, requested_delta);
