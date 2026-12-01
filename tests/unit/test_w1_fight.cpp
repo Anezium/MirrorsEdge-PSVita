@@ -524,6 +524,11 @@ TEST(w1_actor_factory_spawns_the_archetype_and_possesses) {
     CHECK_EQ(int(k.latent_count()), 0);
     CHECK(k.activate_input(fa, 3));  // Toggle back on
     CHECK(get_bool(fa, "bEnabled"));
+    k.remove_level({ctrl});
+    CHECK_EQ(k.spawned().size(), 1u);
+    if (!k.spawned().empty()) CHECK(k.spawned()[0].controller == nullptr);
+    k.remove_level({pawn});
+    CHECK(k.spawned_report(10).empty());
     f->world->destroy(pawn);
     f->world->destroy(ctrl);
 }
