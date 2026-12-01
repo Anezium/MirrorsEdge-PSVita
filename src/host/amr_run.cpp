@@ -95,6 +95,7 @@ struct CallOutcome {
 struct RunResult {
     LinkStats link;
     size_t link_errors = 0;
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> linked_scripts;
     int instances = 0;
     int cdos = 0;
     size_t functions = 0;        // all Function objects
@@ -453,6 +454,13 @@ struct Runner {
             s.lk.add_package(std::move(p));
         }
         s.lk.link();
+        for (const Object* o : s.lk.objects()) {
+            if (!o || (o->kind != ObjKind::Function && o->kind != ObjKind::Class &&
+                       o->kind != ObjKind::State && o->kind != ObjKind::ScriptStruct))
+                continue;
+            const auto& code = static_cast<const Struct*>(o)->script;
+            if (!code.empty()) r.linked_scripts.emplace_back(o->id, code);
+        }
         instantiate_all(s.lk, &s.inst);
         s.vm = std::make_unique<Vm>(s.lk);
         s.vm->register_core_natives();
@@ -634,6 +642,7 @@ std::vector<std::string> diff_results(const RunResult& a, const RunResult& b) {
     auto num = [&](const char* what, size_t x, size_t y) {
         if (x != y) d.push_back(std::string(what) + ": " + std::to_string(x) + " vs " + std::to_string(y));
     };
+    if (a.linked_scripts != b.linked_scripts) d.push_back("linked bytecode differs");
     num("candidates", a.candidates, b.candidates);
     num("pure", a.pure, b.pure);
     num("skipped flags", a.skipped_flags, b.skipped_flags);
@@ -905,7 +914,8 @@ int main(int argc, char** argv) {
 
     const std::vector<std::string> diffs = diff_results(first, second);
     if (diffs.empty()) {
-        std::printf("\ndeterminism: two runs identical (%zu golden rows, %llu steps)\n",
+        std::printf("\nlinked bytecode: %zu scripts identical\n", first.linked_scripts.size());
+        std::printf("determinism: two runs identical (%zu golden rows, %llu steps)\n",
                     first.csv_rows.size(), (unsigned long long)first.steps);
     } else {
         std::printf("\ndeterminism: DIFFERENCES\n");

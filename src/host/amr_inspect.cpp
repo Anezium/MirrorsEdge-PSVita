@@ -2,6 +2,7 @@
 // runtime understood. Usage:
 //   amr_inspect <dir> <Pkg>...                  link and print stats + errors
 //   amr_inspect <dir> <Pkg>... --disasm <path>  also list one struct's bytecode
+//   amr_inspect <dir> <Pkg>... --check-script-boundaries  audit bytecode offsets
 //   amr_inspect <dir> <Pkg>... --read-stats      instantiate, then list the
 //     export body bytes read and never read, per package and per export class
 #include <algorithm>
@@ -19,9 +20,89 @@
 
 using namespace amr;
 
+namespace {
+
+bool check_script_boundaries(const Linker& lk) {
+    struct Branch {
+        int32_t at;
+        int64_t target;
+        int32_t expected;
+    };
+    size_t scripts = 0, functions = 0, tokens = 0, branches = 0, errors = 0;
+    size_t context_skips = 0, mismatched_context_skips = 0, context_skips_into_operands = 0;
+    for (const Object* o : lk.objects()) {
+        if (!o || (o->kind != ObjKind::Function && o->kind != ObjKind::State &&
+                   o->kind != ObjKind::Class && o->kind != ObjKind::ScriptStruct))
+            continue;
+        const auto& code = static_cast<const Struct*>(o)->script;
+        if (code.empty()) continue;
+        ++scripts;
+        if (o->kind == ObjKind::Function) ++functions;
+        std::vector<bool> token_start(code.size() + 1);
+        token_start.back() = true;  // reaching the end also terminates execution
+        std::vector<Branch> edges;
+        std::vector<int32_t> ignored_context_targets;
+        ScriptVisitor visitor;
+        visitor.on_token = [&](int32_t at, uint8_t) { token_start[at] = true; ++tokens; };
+        visitor.on_branch = [&](int32_t at, int64_t target, int32_t expected) {
+            edges.push_back({at, target, expected});
+        };
+        visitor.on_context = [&](int32_t, uint16_t skip, int32_t start, int32_t end, uint8_t) {
+            ++context_skips;
+            // None contexts parse the sub-expression instead of taking the stored offset.
+            if (start + skip != end) ignored_context_targets.push_back(start + skip);
+        };
+        visitor.on_object_ref = [&](int32_t at, uint32_t) {
+            if (!mem_u32(code.data() + at + 4)) return;
+            std::printf("  ! %s @%d: nonzero object operand padding\n", o->path().c_str(), at);
+            ++errors;
+        };
+        std::string err;
+        if (!walk_script(code, visitor, &err)) {
+            std::printf("  ! %s: %s\n", o->path().c_str(), err.c_str());
+            ++errors;
+            continue;
+        }
+        mismatched_context_skips += ignored_context_targets.size();
+        for (int32_t target : ignored_context_targets)
+            if (size_t(target) < code.size() && !token_start[target]) ++context_skips_into_operands;
+        for (const Branch& edge : edges) {
+            ++branches;
+            const uint8_t token = code[edge.at];
+            const bool in_range = edge.target >= 0 && uint64_t(edge.target) <= code.size();
+            const char* reason = nullptr;
+            if (!in_range) reason = "outside bytecode";
+            else if (edge.expected >= 0) {
+                if (edge.target != edge.expected)
+                    reason = token_start[edge.target] ? "wrong skip destination" : "inside an operand";
+            } else if (!token_start[edge.target]) reason = "inside an operand";
+            else if ((token == EX_Iterator || token == EX_DynArrayIterator) &&
+                     (uint64_t(edge.target) == code.size() || code[edge.target] != EX_IteratorPop ||
+                      !token_start[edge.target + 1]))
+                reason = "iterator end does not close at IteratorPop";
+            if (!reason) continue;
+            std::printf("  ! %s @%d %s -> %lld: %s", o->path().c_str(), edge.at,
+                        tok_name(token), (long long)edge.target, reason);
+            if (edge.expected >= 0) std::printf(" (expected %d)", edge.expected);
+            std::printf("\n");
+            ++errors;
+        }
+    }
+    const int link_failures = lk.stats().scripts_failed;
+    std::printf("script boundaries: %zu functions, %zu scripts, %zu tokens, %zu branches, "
+                "%zu findings, %d script link failures\n",
+                functions, scripts, tokens, branches, errors, link_failures);
+    std::printf("stored context skips: %zu/%zu disagree with the parsed expression length, "
+                "%zu would enter operands\n",
+                mismatched_context_skips, context_skips, context_skips_into_operands);
+    return errors == 0 && link_failures == 0;
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
     if (argc < 3) {
-        std::fprintf(stderr, "usage: %s <dir> <Pkg>... [--disasm Path] [--errors N]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s <dir> <Pkg>... [--disasm Path] [--errors N] [--check-script-boundaries]\n", argv[0]);
         return 2;
     }
     std::string dir = argv[1];
@@ -29,12 +110,14 @@ int main(int argc, char** argv) {
     size_t max_errors = 40;
     bool list_natives = false;
     bool tokens = false;
+    bool check_boundaries = false;
     bool read_stats = false;
     for (int i = 2; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--disasm") && i + 1 < argc) disasm.push_back(argv[++i]);
         else if (!std::strcmp(argv[i], "--errors") && i + 1 < argc) max_errors = std::stoul(argv[++i]);
         else if (!std::strcmp(argv[i], "--list-natives")) list_natives = true;
         else if (!std::strcmp(argv[i], "--tokens")) tokens = true;
+        else if (!std::strcmp(argv[i], "--check-script-boundaries")) check_boundaries = true;
         else if (!std::strcmp(argv[i], "--read-stats")) read_stats = true;
         else pkgs.push_back(argv[i]);
     }
@@ -78,6 +161,7 @@ int main(int argc, char** argv) {
     }
     if (lk.errors().size() > max_errors)
         std::printf("  ... %zu more\n", lk.errors().size() - max_errors);
+    const bool boundaries_ok = !check_boundaries || check_script_boundaries(lk);
     if (tokens) {
         // Static histogram of tokens and primitive cast kinds over all bytecode.
         uint64_t hist[256] = {}, casts[256] = {};
@@ -269,5 +353,5 @@ int main(int argc, char** argv) {
                         (unsigned long long)kv.second.used,
                         (unsigned long long)(kv.second.body - kv.second.read));
     }
-    return (st.fields_failed || st.scripts_failed) ? 3 : 0;
+    return st.fields_failed || st.scripts_failed || !boundaries_ok ? 3 : 0;
 }

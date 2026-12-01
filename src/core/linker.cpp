@@ -620,7 +620,6 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
                 r = p->export_reader(e);
                 return false;
             }
-            bind_script_refs(*s);
             if (int32_t(s->script.size()) != s->script_size_mem) {
                 ++stats_.scripts_failed;
                 char buf[128];
@@ -860,25 +859,6 @@ bool Linker::link_struct(Struct* s, int depth) {
         }
     }
     return true;
-}
-
-// Only metadata can be cached in bytecode. Streamed packages may recycle
-// instance IDs, but the linker rejects unloading packages that own metadata.
-void Linker::bind_script_refs(Struct& s) {
-    if (s.script.empty()) return;
-    ScriptVisitor visitor;
-    visitor.on_object_ref = [&](int32_t at, uint32_t id) {
-        const Object* target = object(id);
-        if (!target || target->kind == ObjKind::Object || target->kind == ObjKind::Package) return;
-        const uintptr_t addr = reinterpret_cast<uintptr_t>(target);
-        // Keep a linker-wide base so copied bytecode can use the same operands.
-        if (!script_ref_base_) script_ref_base_ = addr;
-        const uintptr_t delta = addr - script_ref_base_;
-        const int32_t compact = int32_t(delta);
-        if (uintptr_t(intptr_t(compact)) == delta)
-            std::memcpy(s.script.data() + at + 4, &compact, sizeof compact);
-    };
-    walk_script(s.script, visitor, nullptr);
 }
 
 void Linker::link_structs() {

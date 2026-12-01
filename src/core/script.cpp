@@ -73,7 +73,8 @@ int expr(S& s, int depth = 0) {
     case EX_Let:
     case EX_LetBool:
     case EX_LetDelegate: expr(s, depth + 1); expr(s, depth + 1); break;
-    case EX_Jump: s.u16(); break;
+    case EX_Jump:
+    case EX_JumpIfFilterEditorOnly: s.branch(at, s.u16()); break;
     case EX_LocalVariable:
     case EX_InstanceVariable:
     case EX_DefaultVariable:
@@ -133,7 +134,7 @@ int expr(S& s, int depth = 0) {
         expr(s, depth + 1);
         s.u8();
         expr(s, depth + 1);
-        s.u16();
+        s.branch(at, s.u16());
         break;
     case EX_ArrayElement:
     case EX_DynArrayElement: expr(s, depth + 1); expr(s, depth + 1); break;
@@ -147,15 +148,29 @@ int expr(S& s, int depth = 0) {
     case EX_DynArrayRemoveItem:
     case EX_DynArrayFind:
     case EX_DynArraySort:
-        expr(s, depth + 1); s.u16(); expr(s, depth + 1); expr(s, depth + 1);
-        break;
     case EX_DynArrayInsertItem:
-    case EX_DynArrayFindStruct:
-        expr(s, depth + 1); s.u16(); expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1);
+    case EX_DynArrayFindStruct: {
+        expr(s, depth + 1);
+        const uint16_t skip = s.u16();
+        const int32_t start = s.pos();
+        expr(s, depth + 1);
+        if (t == EX_DynArrayInsertItem || t == EX_DynArrayFindStruct) expr(s, depth + 1);
+        expr(s, depth + 1);  // EX_EndFunctionParms
+        s.branch(at, start + skip, s.pos());
         break;
-    case EX_Conditional:
-        expr(s, depth + 1); s.u16(); expr(s, depth + 1); s.u16(); expr(s, depth + 1);
+    }
+    case EX_Conditional: {
+        expr(s, depth + 1);
+        const uint16_t skip_true = s.u16();
+        const int32_t true_start = s.pos();
+        expr(s, depth + 1);
+        const uint16_t skip_false = s.u16();
+        const int32_t false_start = s.pos();
+        expr(s, depth + 1);
+        s.branch(at, true_start + skip_true + 2, false_start);
+        s.branch(at, false_start + skip_false, s.pos());
         break;
+    }
     case EX_New:
         expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1); expr(s, depth + 1);
         break;
@@ -181,28 +196,40 @@ int expr(S& s, int depth = 0) {
     case EX_IntConstByte: s.u8(); break;
     case EX_MetaCast:
     case EX_DynamicCast: s.ptr(); expr(s, depth + 1); break;
-    case EX_JumpIfNot: s.u16(); expr(s, depth + 1); break;
-    case EX_Iterator: expr(s, depth + 1); s.u16(); break;
+    case EX_JumpIfNot: s.branch(at, s.u16()); expr(s, depth + 1); break;
+    case EX_Iterator: expr(s, depth + 1); s.branch(at, s.u16()); break;
     case EX_Switch: s.ptr(); s.u8(); expr(s, depth + 1); break;
     case EX_Assert: s.u16(); s.u8(); expr(s, depth + 1); break;
     case EX_Case: {
         uint16_t w = s.u16();
-        if (w != kNoSkip) expr(s, depth + 1);
+        if (w != kNoSkip) {
+            s.branch(at, w);
+            expr(s, depth + 1);
+        }
         break;
     }
     case EX_LabelTable: {
         int guard = 0;
         for (;;) {
             Name n = s.name();
-            s.u32();
+            const uint32_t target = s.u32();
             if (!s.ok() || n.none()) break;
+            s.branch(at, target);
             if (++guard > 4096) { s.fail("unterminated label table"); break; }
         }
         break;
     }
     case EX_GotoLabel: expr(s, depth + 1); break;
-    case EX_Skip: s.u16(); expr(s, depth + 1); break;
-    case EX_DefaultParmValue: s.u16(); expr(s, depth + 1); s.u8(); break;
+    case EX_Skip:
+    case EX_DefaultParmValue: {
+        const uint16_t skip = s.u16();
+        const int32_t start = s.pos();
+        expr(s, depth + 1);
+        // A short-circuit skip includes the enclosing native's terminator.
+        if (t == EX_DefaultParmValue) s.u8();  // EX_EndParmValue
+        s.branch(at, start + skip, s.pos() + (t == EX_Skip));
+        break;
+    }
     case EX_StructCmpEq:
     case EX_StructCmpNe: s.ptr(); expr(s, depth + 1); expr(s, depth + 1); break;
     case EX_StructMember: s.ptr(); s.ptr(); s.u8(); s.u8(); expr(s, depth + 1); break;
@@ -212,7 +239,6 @@ int expr(S& s, int depth = 0) {
     case EX_NotEqual_DelDel:
     case EX_EqualEqual_DelFunc:
     case EX_NotEqual_DelFunc: parms(); break;
-    case EX_JumpIfFilterEditorOnly: s.u16(); break;
     default: {
         char buf[64];
         std::snprintf(buf, sizeof buf, "unknown token 0x%02X at %d", t, at);
@@ -266,6 +292,7 @@ struct Transcoder {
     void func_ref(int32_t, uint32_t) {}
     void virtual_call(int32_t, Name) {}
     void context(int32_t, uint16_t, int32_t, int32_t, uint8_t) {}
+    void branch(int32_t, int64_t, int32_t = -1) {}
 };
 
 struct MemWalker {
@@ -303,6 +330,9 @@ struct MemWalker {
     void native(int32_t at, int i) { if (v.on_native) v.on_native(at, i); }
     void func_ref(int32_t at, uint32_t id) { if (v.on_function_ref) v.on_function_ref(at, id); }
     void virtual_call(int32_t at, Name n) { if (v.on_virtual_call) v.on_virtual_call(at, n); }
+    void branch(int32_t at, int64_t target, int32_t expected = -1) {
+        if (v.on_branch) v.on_branch(at, target, expected);
+    }
     void context(int32_t at, uint16_t k, int32_t a, int32_t b, uint8_t t) {
         if (v.on_context) v.on_context(at, k, a, b, t);
     }

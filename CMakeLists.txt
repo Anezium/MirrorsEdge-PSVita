@@ -276,6 +276,10 @@ else()
 
   find_package(Threads REQUIRED)
   enable_testing()
+  add_test(NAME script_determinism_required_data
+    COMMAND "${CMAKE_COMMAND}" "-DAMR_RUN=$<TARGET_FILE:amr_run>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/script_determinism.cmake")
+  set_tests_properties(script_determinism_required_data PROPERTIES LABELS "private-data")
   if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(amr_tick_cost_probe tools/tick_cost_probe.cpp)
     target_link_libraries(amr_tick_cost_probe amr_core ${CMAKE_DL_LIBS})

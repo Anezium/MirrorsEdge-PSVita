@@ -186,12 +186,12 @@ public:
     // called directly instead of through a heap-allocated std::function.
     template <typename Advance>
     void iterate(Frame& f, Advance&& advance) {
-        const uint16_t end = read_u16(f);
+        const int32_t exit = iterator_exit(f);
         const int32_t start = f.ip;
         uint8_t scratch[256];
         for (;;) {
             if (!advance()) {
-                f.ip = int32_t(end) + 1;  // past the closing EX_IteratorPop
+                f.ip = exit;
                 return;
             }
             uint8_t b;
@@ -227,6 +227,7 @@ private:
     const State* dispatch_state(const Object* o) const;
     Function* resolve_function(const Class* cls, const State* state, Name name) const;
     Function* virtual_function(Frame& f, Object* self, Name name, bool global_only);
+    int32_t iterator_exit(Frame& f);
     [[gnu::noinline]] void step_cold(Frame& f, Object* ctx, uint8_t token, uint8_t* result);
     [[gnu::noinline]] uint8_t* unlinked_instance_operand(Frame& f, Object* ctx, const Property* p);
     [[gnu::noinline]] void none_context(Frame& f, uint8_t* result);
