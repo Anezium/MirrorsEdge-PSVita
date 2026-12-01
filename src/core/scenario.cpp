@@ -111,6 +111,25 @@ void log_io(ScenarioHost& host, const char* phase, const IoCounters& before) {
                     static_cast<unsigned long long>(d.jump_reads), io_histogram(d).c_str()));
 }
 
+void log_native_asset_memory(ScenarioHost& host, const Linker& lk, const char* phase) {
+    const auto anim = animtree_asset_memory();
+    const auto collision = collision_native_asset_memory(lk);
+    auto log_class = [&](const char* name, const AnimAssetClassMemory& row) {
+        host.log(format("native assets %s %s retained %llu exports, %llu cooked bytes, "
+                        "%llu resident cooked bytes, %llu decoded exports, %llu decoded bytes",
+                        phase, name, static_cast<unsigned long long>(row.retained),
+                        static_cast<unsigned long long>(row.cooked_bytes),
+                        static_cast<unsigned long long>(row.retained_bytes),
+                        static_cast<unsigned long long>(row.decoded),
+                        static_cast<unsigned long long>(row.decoded_bytes)));
+    };
+    log_class("AnimSequence", anim.sequence);
+    log_class("SkeletalMesh", anim.mesh);
+    host.log(format("native assets %s decoded terrain %llu bytes, breakable mesh %llu bytes",
+                    phase, static_cast<unsigned long long>(collision.terrain_bytes),
+                    static_cast<unsigned long long>(collision.breakable_mesh_bytes)));
+}
+
 // One startup phase's AMB1 work: the sections it decoded (one sequential read
 // each) and the export bodies it served from them. A phase that used no blob
 // prints nothing.
@@ -637,9 +656,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                         opt.coalesced.c_str(), config_error.c_str()));
     else
         host.log("config: no Coalesced_INT.bin found; level objects use cooked defaults");
-    // Decode Alice's mesh and the sequences her tree names while the package
-    // bodies are still resident (the Vita run releases them below).
-    animtree_preload(lk);
+    animtree_preload(lk, opt.release_packages);
+    animtree_measure_deferred_decodes(opt.memory_report);
 
     // Package read accounting, sampled before any release. The streamed bodies
     // are only read for linking and instantiation; free them before the world
@@ -891,25 +909,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());
     log_io(host, "collision", io_collision);
     if (opt.release_packages) {
-        const auto before = animtree_asset_memory();
         const double preload_start = host.now_ms();
         const auto io_preload = io_counters();
-        animtree_preload_level_assets(lk, lk.objects(), collision_levels);
-        host.phase_done("native_asset_predecode", host.now_ms() - preload_start, host.heap());
-        log_io(host, "native_asset_predecode", io_preload);
-        const auto after = animtree_asset_memory();
-        host.log(format("native asset preload %llu sequences, %llu meshes, %llu cooked bytes, "
-                        "%llu decoded sequence bytes, %llu decoded mesh bytes, %llu decoded collision bytes",
-                        static_cast<unsigned long long>(after.sequences - before.sequences),
-                        static_cast<unsigned long long>(after.meshes - before.meshes),
-                        static_cast<unsigned long long>(after.cooked_bytes - before.cooked_bytes),
-                        static_cast<unsigned long long>(after.sequence_bytes - before.sequence_bytes),
-                        static_cast<unsigned long long>(after.mesh_bytes - before.mesh_bytes),
-                        static_cast<unsigned long long>(collision_native_asset_bytes(lk))));
+        animtree_retain_level_assets(lk, lk.objects(), collision_levels);
+        host.phase_done("native_asset_retain", host.now_ms() - preload_start, host.heap());
+        log_io(host, "native_asset_retain", io_preload);
         const double release_start = host.now_ms();
         if (streaming) streaming->release_package_bytes();
         else for (const auto& p : lk.packages()) if (p) p->release_bytes();
         host.phase_done("release", host.now_ms() - release_start, host.heap());
+        if (opt.memory_report) log_native_asset_memory(host, lk, "after release");
     }
 
     // Game startup: the local player exists between Login and PostLogin.
@@ -1352,7 +1361,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         perf::report_exclusive([&](const char* fmt, auto... args) { host.log(format(fmt, args...)); }, st->ticks_done > 30 ? st->ticks_done - 30 : 0);
     host.phase_done("ticks", st->tick_total_ms, host.heap());
     st->steps_ticks = vm.stats().steps - st->steps_begin_play;
-    if (opt.memory_report) st->memory_end = memory_report_lines(lk, "at end", host.heap());
+    if (opt.memory_report) {
+        st->memory_end = memory_report_lines(lk, "at end", host.heap());
+        log_native_asset_memory(host, lk, "at end");
+        auto log_decode = [&](const char* name, const AnimAssetDecodeSample& sample) {
+            if (sample.cooked_bytes)
+                host.log(format("native first use %s %llu bytes %.3f ms %s", name,
+                                static_cast<unsigned long long>(sample.cooked_bytes),
+                                sample.milliseconds, sample.path.c_str()));
+        };
+        log_decode("AnimSequence", animtree_largest_deferred_sequence());
+        log_decode("SkeletalMesh", animtree_largest_deferred_mesh());
+    }
 
     // The collision worlds the run used: traces see every level the streaming
     // hook loaded. The pawn uses the same world for manual and replay input.

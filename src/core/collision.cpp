@@ -2268,23 +2268,24 @@ void prepare_breakable_collision_assets(Linker& linker, Object* actor) {
     }
 }
 
-size_t collision_native_asset_bytes(const Linker& linker) {
-    size_t bytes = 0;
+CollisionNativeAssetMemory collision_native_asset_memory(const Linker& linker) {
+    CollisionNativeAssetMemory memory;
     for (const auto& package : linker.packages()) {
         const auto* cache = CollisionAssetCache::get(*package);
         if (!cache) continue;
         for (const auto& entry : cache->terrain) {
             const auto& terrain = entry.second;
-            bytes += sizeof(terrain) + terrain.maps.capacity() * sizeof(std::vector<uint8_t>);
-            for (const auto& map : terrain.maps) bytes += map.capacity();
+            memory.terrain_bytes += sizeof(terrain) + terrain.maps.capacity() * sizeof(std::vector<uint8_t>);
+            for (const auto& map : terrain.maps) memory.terrain_bytes += map.capacity();
         }
         for (const auto& entry : cache->meshes) {
             const auto& mesh = entry.second;
-            bytes += sizeof(mesh) + (mesh.verts.capacity() + mesh.prim_verts.capacity()) * sizeof(Vec3) +
-                     (mesh.tris.capacity() + mesh.prims.capacity()) * sizeof(MeshData::PrimTri);
+            memory.breakable_mesh_bytes +=
+                sizeof(mesh) + (mesh.verts.capacity() + mesh.prim_verts.capacity()) * sizeof(Vec3) +
+                (mesh.tris.capacity() + mesh.prims.capacity()) * sizeof(MeshData::PrimTri);
         }
     }
-    return bytes;
+    return memory;
 }
 
 bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_packages,

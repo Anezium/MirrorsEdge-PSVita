@@ -233,12 +233,9 @@ public:
     // arena. Only one reader may be alive at a time after this call.
     void release_bodies();
 
-    // Releases the file image / cached bodies and closes the file. Only the
-    // name, import and export maps and the linker's own copies (field graph,
-    // transcoded bytecode, property values) remain, so this is safe once
-    // linking and instantiation are done. Used on the Vita, where the nine
-    // packages would otherwise keep their images or bodies in the heap. The
-    // read accounting (file_bytes_read) keeps its value after the release.
+    // Releases the file image and cached body prefixes and closes the file.
+    // Retained native exports, the maps and the linker's own copies survive.
+    // The read accounting (file_bytes_read) keeps its value after release.
     void release_bytes();
 
     // Read accounting for the loader. `export_bytes_read` is the serialised
@@ -277,7 +274,10 @@ public:
         uint64_t scratch = 0;
         uint64_t prepared = 0; // header-map nodes/buckets, conservative accounting
         uint64_t blob = 0;  // decoded AMB1 sections, header, index
-        uint64_t total() const { return image + tables + bodies + body_slots + scratch + blob + prepared; }
+        uint64_t retained_native = 0;
+        uint64_t total() const {
+            return image + tables + bodies + body_slots + scratch + blob + prepared + retained_native;
+        }
     };
     Memory memory() const;
 
@@ -286,8 +286,11 @@ public:
     // Used by texture.cpp to fetch the cooked native tail and inline mip data.
     bool read_range(uint64_t offset, void* dst, size_t n) const;
 
-    // On-demand native asset decode may outlive the package's startup storage.
-    // Read one export into caller-owned memory and close any temporary handle.
+    // Keep an export's cooked bytes for first use after release_bytes().
+    // A native read consumes the retained bytes.
+    bool retain_native_export(size_t index, std::string* error = nullptr);
+    size_t retained_native_export_bytes(size_t index) const;
+    // Reads one export into caller-owned memory and closes any temporary handle.
     bool read_native_export(size_t index, std::vector<uint8_t>& bytes,
                             std::string* error = nullptr) const;
     bool released() const { return released_; }
@@ -360,6 +363,7 @@ private:
     std::vector<Name> names_;
     std::vector<ImportEntry> imports_;
     std::vector<ExportEntry> exports_;
+    mutable std::unordered_map<size_t, std::vector<uint8_t>> retained_native_exports_;
     Mode mode_ = Mode::kWhole;
     std::string source_path_;
     uint64_t file_size_ = 0;

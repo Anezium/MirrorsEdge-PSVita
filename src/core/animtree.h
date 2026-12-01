@@ -155,19 +155,31 @@ void animtree_set_trace_in_place(bool in_place);
 void animtree_set_speed_rate(bool enabled);
 bool animtree_speed_rate();
 
-// Decodes the mesh and the sequences the tree references before a Vita run
-// releases the package bodies (scenario calls this before release_packages).
-void animtree_preload(Linker& lk);
-void animtree_preload_level_assets(Linker& lk, const std::vector<Object*>& objects,
-                                  const std::vector<std::string>& level_packages = {});
-struct AnimAssetMemory {
-    size_t sequences = 0;
-    size_t meshes = 0;
+// Prepares the starting Alice trees, including their original mesh bindings.
+// In release mode, keep the clips cooked until the first playback.
+void animtree_preload(Linker& lk, bool retain_sequences = false);
+void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
+                                 const std::vector<std::string>& level_packages = {});
+struct AnimAssetClassMemory {
+    size_t retained = 0;
     size_t cooked_bytes = 0;
-    size_t sequence_bytes = 0;
-    size_t mesh_bytes = 0;
+    size_t retained_bytes = 0;
+    size_t decoded = 0;
+    size_t decoded_bytes = 0;
+};
+struct AnimAssetDecodeSample {
+    std::string path;
+    size_t cooked_bytes = 0;
+    double milliseconds = 0;
+};
+struct AnimAssetMemory {
+    AnimAssetClassMemory sequence;
+    AnimAssetClassMemory mesh;
 };
 AnimAssetMemory animtree_asset_memory();
+void animtree_measure_deferred_decodes(bool enable);
+const AnimAssetDecodeSample& animtree_largest_deferred_sequence();
+const AnimAssetDecodeSample& animtree_largest_deferred_mesh();
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);

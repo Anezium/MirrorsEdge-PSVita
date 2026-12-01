@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <zstd.h>
 #include <cstdio>
 #include <cstring>
 
@@ -1000,6 +1001,7 @@ void Package::release_bytes() {
     std::vector<uint32_t>().swap(body_block_bytes_);
     body_block_used_ = 0;
     std::vector<uint8_t>().swap(scratch_);
+    std::vector<uint8_t>().swap(reread_known_);
     blob_.reset();
     file_.reset();
     released_ = true;
@@ -1037,6 +1039,7 @@ Package::Memory Package::memory() const {
     m.body_slots = bodies_.capacity() * sizeof(BodyRef) + body_blocks_.capacity() * sizeof(void*);
     m.scratch = scratch_.capacity();
     if (blob_) m.blob = blob_->resident();
+    for (const auto& entry : retained_native_exports_) m.retained_native += entry.second.capacity();
     return m;
 }
 
@@ -1086,6 +1089,31 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
     return file_->read(offset, dst, n);
 }
 
+bool Package::retain_native_export(size_t index, std::string* error) {
+    if (error) error->clear();
+    if (retained_native_exports_.count(index)) return true;
+    if (released_) {
+        if (error) *error = "native export was not retained before package release";
+        return false;
+    }
+    std::vector<uint8_t> cooked;
+    if (!read_native_export(index, cooked, error)) return false;
+
+    // The animation/mesh decoder still receives the original cooked export.
+    // Keep a smaller lossless copy when the native payload compresses.
+    std::vector<uint8_t> packed(ZSTD_compressBound(cooked.size()));
+    const size_t size = ZSTD_compress(packed.data(), packed.size(), cooked.data(), cooked.size(), 3);
+    if (!ZSTD_isError(size) && size < cooked.size())
+        cooked = std::vector<uint8_t>(packed.begin(), packed.begin() + size);
+    retained_native_exports_.emplace(index, std::move(cooked));
+    return true;
+}
+
+size_t Package::retained_native_export_bytes(size_t index) const {
+    const auto it = retained_native_exports_.find(index);
+    return it == retained_native_exports_.end() ? 0 : it->second.capacity();
+}
+
 bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
                                  std::string* error) const {
     bytes.clear();
@@ -1102,6 +1130,21 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
     const auto size = size_t(export_entry.serial_size);
     if (offset > file_size_ || size > file_size_ - offset)
         return fail("native export range exceeds package size");
+
+    const auto retained = retained_native_exports_.find(index);
+    if (retained != retained_native_exports_.end()) {
+        auto stored = std::move(retained->second);
+        retained_native_exports_.erase(retained);
+        if (stored.size() == size) {
+            bytes = std::move(stored);
+            return true;
+        }
+        bytes.resize(size);
+        const auto decoded = ZSTD_decompress(bytes.data(), bytes.size(), stored.data(), stored.size());
+        if (!ZSTD_isError(decoded) && decoded == size) return true;
+        bytes.clear();
+        return fail("invalid retained native export");
+    }
 
     std::unique_ptr<PackageFile> reopened;
     if (released_) {
