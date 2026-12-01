@@ -304,6 +304,7 @@ else()
     tests/unit/test_audio_ring.cpp
     tests/unit/test_gfx.cpp
     tests/unit/test_w1_natives.cpp tests/unit/test_w1_fight.cpp tests/unit/test_alice_outfit.cpp
+    tests/unit/test_kismet_ops.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp
