@@ -236,6 +236,29 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
     if (r) put_bool(r, true);
 }
 
+// AActor Move (native 266, retail 0x82588738): GWorld->MoveActor(this, Delta,
+// Rotation, 0, Hit), the same mover call moveSmooth makes. Without collision
+// sweeps the live actor moves by the whole delta and the move succeeds.
+void n_Move(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    Vec3 delta{};
+    vm.get_struct(f, &delta, sizeof delta);
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (!self || !w.is_live(self)) {
+        if (r) put_bool(r, false);
+        return;
+    }
+    Vec3 loc = w.get_vec(self, "Location");
+    loc.x += delta.x;
+    loc.y += delta.y;
+    loc.z += delta.z;
+    w.set_vec(self, "Location", loc);
+    log_once(vm, "Engine.Actor.Move",
+             "collision sweeps, base movement and component transforms are not simulated; "
+             "Location moves by the whole delta");
+    if (r) put_bool(r, true);
+}
+
 void n_SetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     set_location(vm, f, self, r, "Engine.Actor.SetLocation");
 }
@@ -4097,6 +4120,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.SetLocation", n_SetLocation),
         NATIVE_CASE("Engine.Actor.SetLocationNoCheck", n_SetLocationNoCheck),
         NATIVE_CASE("Engine.Actor.SetRotation", n_SetRotation),
+        NATIVE_CASE("Engine.Actor.Move", n_Move),
         NATIVE_CASE("Engine.Actor.SetPhysics", n_SetPhysics),
         NATIVE_CASE("Engine.Actor.SetHidden", n_SetHidden),
         NATIVE_CASE("Engine.Actor.SetOwner", n_SetOwner),

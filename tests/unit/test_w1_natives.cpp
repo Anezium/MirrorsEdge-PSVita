@@ -684,6 +684,31 @@ TEST(w1_pawn_view_rotation_prefers_the_controller) {
     CHECK_EQ(own.roll, 30);
 }
 
+// Actor.Move (native 266): the mover call with the whole delta; the host has
+// no sweep, so a live actor moves and the call succeeds.
+TEST(w1_actor_move_applies_the_delta) {
+    if (skip_if_no_data()) return;
+    W1World& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    Vm& vm = *r.vm;
+    Function* move = linker_function(r.lk, "Engine.Actor.Move");
+    Object* actor = r.world->spawn(r.lk.find_class("Engine.Emitter"), nullptr, {}, {10.f, 20.f, 30.f}, {},
+                                   nullptr, nullptr);
+    CHECK(move && actor);
+    if (!move || !actor) return;
+    Caller caller(r.lk);
+    caller.vec({1.5f, -2.f, 4.f}).end_parms();
+    uint32_t result = 0;
+    CHECK(call_native(vm, move, actor, caller, reinterpret_cast<uint8_t*>(&result)));
+    CHECK(result != 0);
+    const Vec3 loc = r.world->get_vec(actor, "Location");
+    CHECK_EQ(loc.x, 11.5f);
+    CHECK_EQ(loc.y, 18.f);
+    CHECK_EQ(loc.z, 34.f);
+    r.world->destroy(actor);
+}
+
 // --- Emitter.SetTemplate and ParticleSystemComponent.SetTemplate ------------
 TEST(w1_emitter_set_template_forwards_to_the_component) {
     if (skip_if_no_data()) return;
