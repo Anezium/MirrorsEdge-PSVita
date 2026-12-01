@@ -3493,10 +3493,8 @@ Object* unlink_owner_skeletal_attachment(Object* owner, Object* component) {
 // UE3 uses bAttached for scene attachment and verifies direct membership in
 // Owner.Components before detaching from the actor. AMR's skeletal natives
 // also have an attachment path that sets a parent pointer without bAttached.
-void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
-    vm.finish(f);
+void detach_from_any(Vm& vm, World& w, Object* self) {
     if (!self || !self->props) return;
-    World& w = W(vm, f);
     Object* owner = obj_ref(w, self, "Owner");
     Object* mesh = obj_ref(w, self, "AttachedToSkelComponent");
     const bool attached = bool_on(self, "bAttached");
@@ -3525,6 +3523,50 @@ void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
     set_bool_on(self, "bAttached", false);
     log_once(vm, "Engine.ActorComponent.DetachFromAny",
              "attachment state is cleared; scene and physics notifications are omitted");
+}
+
+void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    detach_from_any(vm, W(vm, f), self);
+}
+
+// UObject::IsTemplate: this object or one of its outers is a class default
+// object or an archetype.
+bool is_template_object(const Object* o) {
+    for (; o; o = o->outer)
+        if (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)) return true;
+    return false;
+}
+
+// UDecalComponent::ResetToDefaults: unless this is a template, clear
+// bHasBeenAttached, detach the component and copy back from the archetype
+// every property that is not native, DuplicateTransient or a component and
+// is declared by ActorComponent or one of its subclasses. Decals have no
+// render or receiver state here, so ReleaseResources and FreeStaticReceivers
+// have nothing to release.
+void n_DecalResetToDefaults(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    if (!self || !self->props || !self->cls || is_template_object(self)) return;
+    World& w = W(vm, f);
+    set_bool_on(self, "bHasBeenAttached", false);
+    detach_from_any(vm, w, self);
+    const Object* archetype = self->archetype ? self->archetype : self->cls->cdo;
+    Class* component_class = vm.linker().find_class("Engine.ActorComponent");
+    if (!archetype || !archetype->props || !component_class) return;
+    constexpr uint64_t kDuplicateTransient = 0x0000000000200000ull;
+    for (Property* p : self->cls->all_props) {
+        if (p->prop_flags & (CPF_Native | kDuplicateTransient | CPF_Component)) continue;
+        const auto* owner = p->outer && p->outer->kind == ObjKind::Class ? static_cast<const Class*>(p->outer)
+                                                                         : nullptr;
+        bool under_component = false;
+        for (const Class* c = owner; c && !under_component; c = c->super_class())
+            under_component = c == component_class;
+        if (!under_component) continue;
+        prop_copy(p, self->props + p->offset, archetype->props + p->offset);
+    }
+    log_once(vm, "Engine.DecalComponent.ResetToDefaults",
+             "the decal is detached and its template properties are restored; there are no "
+             "decal render resources or receivers to release");
 }
 
 // Stock cameras preallocate eight instances in PostBeginPlay. Cameras that
@@ -5292,6 +5334,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.MaterialInstance.SetScalarParameterValue",
                     n_MISetScalarParameterValue),
         NATIVE_CASE("Engine.DecalComponent.SetDecalMaterial", n_SetDecalMaterial),
+        NATIVE_CASE("Engine.DecalComponent.ResetToDefaults", n_DecalResetToDefaults),
         NATIVE_CASE("Engine.KActor.GetKActorPhysMaterial", n_GetKActorPhysMaterial),
         NATIVE_CASE("Engine.MaterialInterface.GetScalarParameterValue", n_GetScalarParameterValue),
         NATIVE_CASE("Engine.MaterialInterface.GetTextureParameterValue",

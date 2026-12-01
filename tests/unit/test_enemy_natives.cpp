@@ -694,6 +694,47 @@ TEST(enemy_skel_socket_attach_detach) {
     }
 }
 
+// --- DecalComponent.ResetToDefaults ---------------------------------------------
+TEST(enemy_decal_reset_to_defaults) {
+    if (skip_if_no_data()) return;
+    EnemyWorld& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    Vm& vm = *r.vm;
+    Function* reset = linker_function(r.lk, "Engine.DecalComponent.ResetToDefaults");
+    CHECK(reset != nullptr);
+    if (!reset) return;
+    Object* decal = instance(vm, r.lk, "Engine.DecalComponent");
+    Object* owner = spawn_actor(r, "Engine.CameraActor");
+    CHECK(decal && owner && decal->cls->cdo);
+    if (!decal || !owner || !decal->cls->cdo) return;
+    const float width = float_prop(decal->cls->cdo, "Width", -1.f);
+    set_float_prop(decal, "Width", width + 7.f);
+    set_bool_prop(decal, "bHasBeenAttached", true);
+    push_component(owner, decal);
+    set_bool_prop(decal, "bAttached", true);
+    set_object_prop(decal, "Owner", owner);
+    const int32_t attached = array_length(owner, "Components");
+
+    // Detached from its owner, and the template value is back.
+    Caller c(r.lk);
+    c.end_parms();
+    CHECK(call_native(vm, reset, decal, c, nullptr));
+    CHECK(float_prop(decal, "Width", -1.f) == width);
+    CHECK(!bool_prop(decal, "bHasBeenAttached"));
+    CHECK(!bool_prop(decal, "bAttached"));
+    CHECK(object_prop(decal, "Owner") == nullptr);
+    CHECK_EQ(array_length(owner, "Components"), attached - 1);
+
+    // A template is left alone.
+    set_float_prop(decal->cls->cdo, "Width", width + 3.f);
+    Caller t(r.lk);
+    t.end_parms();
+    CHECK(call_native(vm, reset, decal->cls->cdo, t, nullptr));
+    CHECK(float_prop(decal->cls->cdo, "Width", -1.f) == width + 3.f);
+    set_float_prop(decal->cls->cdo, "Width", width);
+}
+
 // --- PrimitiveComponent flags and no-body rigid-body natives ------------------
 TEST(enemy_primitive_flag_natives) {
     if (skip_if_no_data()) return;
