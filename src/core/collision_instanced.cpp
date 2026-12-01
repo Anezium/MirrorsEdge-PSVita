@@ -1,0 +1,480 @@
+#include "collision_instanced.h"
+#include "cache_hash.h"
+#include "level_collision.h"
+
+#include <cstring>
+#include <map>
+#include <numeric>
+#include <type_traits>
+
+namespace amr {
+namespace {
+using namespace alc3;
+
+uint32_t word(const uint8_t* p) {
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+void put(std::vector<uint8_t>& b, size_t offset, uint32_t value) {
+    for (int i = 0; i < 4; ++i) b[offset + i] = uint8_t(value >> (8 * i));
+}
+template <class T>
+void append(std::vector<uint8_t>& image, const std::vector<T>& records) {
+    if (records.empty()) return;
+    const auto* start = reinterpret_cast<const uint8_t*>(records.data());
+    image.insert(image.end(), start, start + records.size() * sizeof(T));
+}
+Box triangle_box(const Vec3 p[3]) {
+    return unite(unite({p[0], p[0]}, {p[1], p[1]}), {p[2], p[2]});
+}
+bool valid_box(const Box& box) {
+    return finite(box.lo) && finite(box.hi) && encloses(box, {box.lo, box.lo});
+}
+float component(const Vec3& p, int axis) {
+    return axis == 0 ? p.x : axis == 1 ? p.y : p.z;
+}
+float center(const Box& b, int axis) {
+    return 0.5f * component(b.lo, axis) + 0.5f * component(b.hi, axis);
+}
+
+// Same median tree as the prototype, with leaf bounds refitted from positions.
+// Each tree uses indices relative to its own node and primitive arrays.
+uint32_t build_packed_node(std::vector<Node>& nodes, const std::vector<Box>& boxes,
+                    std::vector<uint32_t>& order, uint32_t first, uint32_t count,
+                    uint32_t leaf_size) {
+    const uint32_t index = uint32_t(nodes.size());
+    nodes.push_back({});
+    Box bounds = boxes[order[first]];
+    for (uint32_t i = first + 1; i < first + count; ++i) bounds = unite(bounds, boxes[order[i]]);
+    if (count <= leaf_size) {
+        nodes[index] = {bounds, (count << kCountShift) | first};
+        return index;
+    }
+    const float x = bounds.hi.x - bounds.lo.x, y = bounds.hi.y - bounds.lo.y;
+    const float z = bounds.hi.z - bounds.lo.z;
+    const int axis = z > std::max(x, y) ? 2 : y > x ? 1 : 0;
+    const uint32_t left = count / 2;
+    std::nth_element(order.begin() + first, order.begin() + first + left, order.begin() + first + count,
+        [&](uint32_t a, uint32_t b) {
+            const float ac = center(boxes[a], axis), bc = center(boxes[b], axis);
+            return ac < bc || (ac == bc && a < b);
+        });
+    build_packed_node(nodes, boxes, order, first, left, leaf_size);
+    const uint32_t right = build_packed_node(nodes, boxes, order, first + left, count - left, leaf_size);
+    nodes[index] = {unite(nodes[index + 1].box, nodes[right].box), right};
+    return index;
+}
+
+struct MeshData {
+    std::vector<Vec3> vertices;
+    std::vector<alc3::Triangle> triangles;
+    std::vector<Node> nodes;
+};
+Sha256Digest mesh_hash(const Mesh& mesh, const Vec3* vertices, const alc3::Triangle* triangles,
+                       const Node* nodes) {
+    Sha256 sha;
+    sha.update(&mesh.vertices, sizeof mesh.vertices);
+    sha.update(vertices, size_t(mesh.vertices) * sizeof(*vertices));
+    sha.update(&mesh.triangles, sizeof mesh.triangles);
+    sha.update(triangles, size_t(mesh.triangles) * sizeof(*triangles));
+    sha.update(&mesh.nodes, sizeof mesh.nodes);
+    sha.update(nodes, size_t(mesh.nodes) * sizeof(*nodes));
+    return sha.digest();
+}
+bool make_mesh(const std::vector<LocalTriangle>& local, MeshData& out) {
+    std::map<std::array<uint32_t, 3>, uint32_t> pool;
+    std::vector<alc3::Triangle> triangles(local.size());
+    std::vector<Box> boxes;
+    boxes.reserve(local.size());
+    for (size_t i = 0; i < local.size(); ++i) {
+        const auto& t = local[i];
+        auto& dst = triangles[i];
+        for (int c = 0; c < 3; ++c) {
+            if (!finite(t.p[c])) return false;
+            std::array<uint32_t, 3> key;
+            std::memcpy(key.data(), &t.p[c], sizeof(Vec3));
+            auto inserted = pool.emplace(key, uint32_t(out.vertices.size()));
+            if (inserted.second) {
+                if (out.vertices.size() == kMeshLimit) return false;
+                out.vertices.push_back(t.p[c]);
+            }
+            dst.vertex[c] = uint16_t(inserted.first->second);
+        }
+        dst.ordinal = uint16_t(i);
+        dst.source = uint8_t(t.source);
+        boxes.push_back(triangle_box(t.p));
+    }
+    std::vector<uint32_t> order(local.size());
+    std::iota(order.begin(), order.end(), 0u);
+    build_packed_node(out.nodes, boxes, order, 0, uint32_t(order.size()), 6);
+    out.triangles.reserve(order.size());
+    for (uint32_t i : order) out.triangles.push_back(triangles[i]);
+    return true;
+}
+
+bool regular(const Instance& in) {
+    for (float v : in.matrix) if (!std::isfinite(v)) return false;
+    if (!finite(in.scale) || in.scale.x == 0 || in.scale.y == 0 || in.scale.z == 0) return false;
+    const auto* m = in.matrix;
+    const double a = m[0], b = m[3], c = m[6], d = m[1], e = m[4], f = m[7],
+                 g = m[2], h = m[5], i = m[8];
+    const double det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    return det != 0.0;
+}
+
+template <class Leaf>
+bool validate_tree(const Node* nodes, uint32_t count, uint32_t primitives, uint32_t leaf_size,
+                   size_t& leaves, Leaf leaf) {
+    struct Frame { uint32_t node, end, first, count; const Box* parent; };
+    Frame stack[64];
+    size_t pending = 0;
+    stack[pending++] = {0, count, 0, primitives, nullptr};
+    while (pending) {
+        const auto f = stack[--pending];
+        if (f.node >= f.end) return false;
+        const Node& n = nodes[f.node];
+        if (!valid_box(n.box) || (f.parent && !encloses(*f.parent, n.box))) return false;
+        if (n.count()) {
+            if (n.count() > leaf_size || f.node + 1 != f.end || n.index() != f.first ||
+                n.count() != f.count || !leaf(n)) return false;
+            ++leaves;
+        } else {
+            const uint32_t left = f.count / 2, right = n.index();
+            if (right <= f.node + 1 || right >= f.end || f.count <= leaf_size || pending + 2 > 64)
+                return false;
+            stack[pending++] = {right, f.end, f.first + left, f.count - left, &n.box};
+            stack[pending++] = {f.node + 1, right, f.first, left, &n.box};
+        }
+    }
+    return true;
+}
+
+// The cook independently refits world-space bounds from every transformed
+// leaf and checks every projected ancestor against that world-space subtree.
+bool verify_projection(const Node* nodes, uint32_t index, const std::vector<Box>& world,
+                       const Instance& instance, Box& exact) {
+    const Node& node = nodes[index];
+    if (node.count()) {
+        exact = world[node.index()];
+        for (uint32_t i = 1; i < node.count(); ++i) exact = unite(exact, world[node.index() + i]);
+    } else {
+        Box left, right;
+        if (!verify_projection(nodes, index + 1, world, instance, left) ||
+            !verify_projection(nodes, node.index(), world, instance, right)) return false;
+        exact = unite(left, right);
+    }
+    const Box projected = instance.project(node.box);
+    return valid_box(projected) && encloses(projected, exact);
+}
+
+class Permutation {
+public:
+    explicit Permutation(uint32_t count) : bits_((count + 7) / 8), count_(count) {}
+    bool insert(uint32_t i) {
+        if (i >= count_) return false;
+        uint8_t& value = bits_[i >> 3];
+        const uint8_t bit = uint8_t(1u << (i & 7));
+        if (value & bit) return false;
+        value |= bit;
+        return true;
+    }
+private:
+    std::vector<uint8_t> bits_;
+    uint32_t count_;
+};
+} // namespace
+
+bool CollisionGeometry::cook_level_instanced(const std::string& path, Linker& lk, const std::string& level,
+        const std::vector<uint8_t>& key, const std::vector<std::string>& sources, std::string* error) {
+    alc3::Cook cook;
+    return build_geometry(lk, {level}, error, true, true, &cook) &&
+           save_level_instanced(path, lk, key, sources, error, &cook);
+}
+
+bool CollisionGeometry::save_level_instanced(const std::string& path, Linker& lk,
+        const std::vector<uint8_t>& key, const std::vector<std::string>& sources, std::string* error,
+        const alc3::Cook* cook) const {
+    using namespace alc3;
+    auto fail = [&](const char* why) { if (error) *error = std::string("ALC3 cook: ") + why; return false; };
+    if (key.empty() || key.size() % 8 || level_block_ || order_.size() != triangles_.size() ||
+        triangles_.size() > kTriangleLimit) return fail("invalid input or 24-bit rank capacity exceeded");
+
+    std::vector<Mesh> meshes;
+    std::vector<Vec3> positions;
+    std::vector<alc3::Triangle> triangles;
+    std::vector<Node> nodes, tlas;
+    std::vector<Instance> instances;
+    std::vector<uint8_t> rank;
+    rank.reserve(triangles_.size() * 3);
+    std::map<Sha256Digest, uint32_t> mesh_ids;
+    std::vector<uint32_t> ranks(order_.size());
+    for (size_t i = 0; i < order_.size(); ++i) ranks[order_[i]] = uint32_t(i);
+    std::vector<uint32_t> local_ids(cook ? cook->meshes.size() : 0, UINT32_MAX);
+    CacheHash corners_hash;
+    for (const auto& t : triangles_) {
+        const Vec3 corners[3] = {vertices_[t.v[0]], vertices_[t.v[1]], vertices_[t.v[2]]};
+        corners_hash.update(corners, sizeof corners);
+    }
+
+    auto store = [&](const std::vector<LocalTriangle>& local) -> uint32_t {
+        MeshData data;
+        if (local.empty() || local.size() > kMeshLimit || !make_mesh(local, data)) return UINT32_MAX;
+        Mesh mesh{{}, uint32_t(positions.size()), uint32_t(data.vertices.size()),
+                  uint32_t(triangles.size()), uint32_t(data.triangles.size()),
+                  uint32_t(nodes.size()), uint32_t(data.nodes.size())};
+        const auto hash = mesh_hash(mesh, data.vertices.data(), data.triangles.data(), data.nodes.data());
+        const auto result = mesh_ids.emplace(hash, uint32_t(meshes.size()));
+        if (result.second) {
+            std::copy_n(hash.begin(), sizeof mesh.hash, mesh.hash);
+            meshes.push_back(mesh);
+            positions.insert(positions.end(), data.vertices.begin(), data.vertices.end());
+            triangles.insert(triangles.end(), data.triangles.begin(), data.triangles.end());
+            nodes.insert(nodes.end(), data.nodes.begin(), data.nodes.end());
+        }
+        return result.first->second;
+    };
+    auto place = [&](Instance in, uint32_t mesh_id, uint32_t first) {
+        const Mesh& mesh = meshes[mesh_id];
+        in.mesh_flags |= mesh_id;
+        in.first_id = first;
+        in.rank = uint32_t(rank.size() / 3);
+        std::fill(std::begin(in.groups), std::end(in.groups), kNoGroup);
+        std::vector<Box> world(mesh.triangles);
+        for (uint32_t i = 0; i < mesh.triangles; ++i) {
+            const auto& t = triangles[mesh.triangle + i];
+            const uint32_t id = first + t.ordinal;
+            const auto& flat = triangles_[id];
+            if (t.source == 0 || t.source >= kSources || t.source != groups_[flat.group].source)
+                return false;
+            auto& group = in.groups[t.source];
+            if (group != kNoGroup && group != flat.group) return false;
+            group = flat.group;
+            Vec3 corners[3];
+            for (int c = 0; c < 3; ++c) {
+                corners[c] = in.world(positions[mesh.vertex + t.vertex[c]]);
+                if (std::memcmp(&corners[c], &vertices_[flat.v[c]], sizeof(Vec3))) return false;
+            }
+            world[i] = triangle_box(corners);
+            const uint32_t r = ranks[id];
+            for (int byte = 0; byte < 3; ++byte) rank.push_back(uint8_t(r >> (8 * byte)));
+        }
+        if (!verify_projection(nodes.data() + mesh.node, 0, world, in, in.box)) return false;
+        instances.push_back(in);
+        return true;
+    };
+    auto bake = [&](uint32_t first, uint32_t end) {
+        // A large private world run is split to fit the 16-bit vertex/ordinal
+        // representation. Preserve original IDs across the resulting instances.
+        while (first < end) {
+            const uint32_t group = triangles_[first].group;
+            std::vector<LocalTriangle> world;
+            const uint32_t limit = std::min(end, first + kMeshLimit / 3);
+            for (uint32_t i = first; i < limit && triangles_[i].group == group; ++i) {
+                const auto& t = triangles_[i];
+                world.push_back({{vertices_[t.v[0]], vertices_[t.v[1]], vertices_[t.v[2]]},
+                                 CollisionSource(groups_[group].source)});
+            }
+            Instance in{};
+            in.mesh_flags = kIdentity;
+            const uint32_t mesh = store(world);
+            if (mesh == UINT32_MAX || !place(in, mesh, first)) return false;
+            first += uint32_t(world.size());
+        }
+        return true;
+    };
+
+    uint32_t first = 0, baked = 0;
+    if (cook) for (const Placement& p : cook->placements) {
+        if (p.first_id < first || p.first_id > triangles_.size() || !p.count ||
+            p.count > triangles_.size() - p.first_id ||
+            (p.local_mesh != UINT32_MAX && p.local_mesh >= local_ids.size()))
+            return fail("invalid placement range");
+        if (!bake(first, p.first_id)) return fail("world residual");
+        first = p.first_id + p.count;
+        Instance in{};
+        std::copy_n(p.matrix, 12, in.matrix);
+        in.scale = p.scale;
+        uint32_t mesh = UINT32_MAX;
+        if (p.local_mesh != UINT32_MAX && regular(in)) {
+            auto& id = local_ids[p.local_mesh];
+            if (id == UINT32_MAX) id = store(cook->meshes[p.local_mesh]);
+            mesh = id;
+        }
+        if (mesh == UINT32_MAX) {
+            ++baked;
+            if (!bake(p.first_id, first)) return fail("baked-degenerate placement");
+        } else if (meshes[mesh].triangles != p.count || !place(in, mesh, p.first_id)) {
+            return fail("placement corners, source, flags or node containment");
+        }
+    }
+    if (!bake(first, uint32_t(triangles_.size()))) return fail("world residual");
+
+    std::vector<uint32_t> order(instances.size());
+    std::iota(order.begin(), order.end(), 0u);
+    std::vector<Box> boxes;
+    for (const Instance& in : instances) boxes.push_back(in.box);
+    if (!order.empty()) build_packed_node(tlas, boxes, order, 0, uint32_t(order.size()), 1);
+
+    auto image = level_image_header("ALC3", 3, key);
+    put(image, 16, uint32_t(positions.size()));
+    put(image, 28, uint32_t(nodes.size() + tlas.size()));
+    const uint64_t hash = corners_hash.digest();
+    std::memcpy(image.data() + kCornerHashOffset, &hash, sizeof hash);
+    put(image, 136, uint32_t(meshes.size()));
+    put(image, 140, uint32_t(triangles.size()));
+    put(image, 144, uint32_t(nodes.size()));
+    put(image, 148, uint32_t(instances.size()));
+    put(image, 152, uint32_t(tlas.size()));
+    put(image, 156, baked);
+    append(image, meshes); append(image, positions); append(image, nodes);
+    append(image, instances); append(image, tlas); append(image, order);
+    append(image, triangles); append(image, rank);
+    return write_level_image(image, path, lk, sources, error);
+}
+
+bool CollisionGeometry::prepare_instanced_arrays(std::string* error) {
+    using namespace alc3;
+    auto fail = [&](const char* why) { if (error) *error = std::string("ALC3: ") + why; return false; };
+    const uint8_t* b = level_block_.get();
+    const uint32_t nv = word(b + 16), nt = word(b + 20), ng = word(b + 24), nn = word(b + 28);
+    const uint32_t nm = word(b + 136), ns = word(b + 140), nb = word(b + 144);
+    const uint32_t ni = word(b + 148), nl = word(b + 152);
+    if (uint64_t(nb) + nl != nn || nt > kTriangleLimit || ni > nt ||
+        (nt && (!nm || !ns || !nb || !ni || !nl)) || (!nt && (nm || ns || nb || ni || nl)))
+        return fail("array counts");
+
+    View view;
+    size_t at = kHeader + word(b + 12);
+    auto view_array = [&](auto& array, uint32_t count) {
+        using Record = std::remove_pointer_t<std::decay_t<decltype(array)>>;
+        array = reinterpret_cast<const Record*>(b + at);
+        at += size_t(count) * sizeof(Record);
+    };
+    view_array(view.meshes, nm);
+    view_array(view.vertices, nv);
+    view_array(view.nodes, nb);
+    view_array(view.instances, ni);
+    view_array(view.tlas, nl);
+    view_array(view.order, ni);
+    view_array(view.triangles, ns);
+    view.rank = b + at;
+    view.instance_count = ni;
+
+    uint32_t v = 0, t = 0, n = 0;
+    size_t leaves = 0;
+    std::vector<uint32_t> sources(nm);
+    for (uint32_t j = 0; j < nm; ++j) {
+        const auto& mesh = view.meshes[j];
+        if (mesh.vertex != v || mesh.triangle != t || mesh.node != n ||
+            !mesh.vertices || !mesh.triangles || !mesh.nodes ||
+            mesh.vertices > kMeshLimit || mesh.triangles > kMeshLimit ||
+            mesh.vertices > nv - v || mesh.triangles > ns - t || mesh.nodes > nb - n)
+            return fail("mesh ranges");
+        const auto* vertices = view.vertices + v;
+        const auto* triangles = view.triangles + t;
+        const auto* nodes = view.nodes + n;
+        for (uint32_t i = 0; i < mesh.vertices; ++i)
+            if (!finite(vertices[i])) return fail("mesh position");
+        Permutation ordinals(mesh.triangles);
+        for (uint32_t i = 0; i < mesh.triangles; ++i) {
+            const auto& tri = triangles[i];
+            if (tri.source == 0 || tri.source >= kSources || tri.reserved ||
+                !ordinals.insert(tri.ordinal)) return fail("triangle source/ordinal");
+            for (uint16_t index : tri.vertex) if (index >= mesh.vertices) return fail("vertex index");
+            sources[j] |= 1u << tri.source;
+        }
+        if (!validate_tree(nodes, mesh.nodes, mesh.triangles, 6, leaves, [&](const Node& leaf) {
+            for (uint32_t i = 0; i < leaf.count(); ++i)
+                for (uint16_t index : triangles[leaf.index() + i].vertex)
+                    if (!encloses(leaf.box, {vertices[index], vertices[index]})) return false;
+            return true;
+        })) return fail("mesh BVH");
+        v += mesh.vertices;
+        t += mesh.triangles;
+        n += mesh.nodes;
+    }
+    if (v != nv || t != ns || n != nb) return fail("unowned mesh ranges");
+
+    Box global{};
+    std::memcpy(&global, b + 32, sizeof global);
+    uint32_t first = 0;
+    for (uint32_t j = 0; j < ni; ++j) {
+        const auto& in = view.instances[j];
+        for (float value : in.matrix) if (!std::isfinite(value)) return fail("nonfinite instance matrix");
+        if (!finite(in.scale) || !valid_box(in.box) || !encloses(global, in.box) || in.mesh() >= nm || in.first_id != first ||
+            in.rank != first || (!in.identity() && !regular(in))) return fail("instance ranges/transform");
+        const auto& mesh = view.meshes[in.mesh()];
+        const Box projected = in.project(view.nodes[mesh.node].box);
+        if (!valid_box(projected) || !encloses(projected, in.box) || mesh.triangles > nt - first)
+            return fail("instance bounds/triangle range");
+        for (uint32_t s = 0; s < kSources; ++s) {
+            const uint32_t group = in.groups[s];
+            if (!(sources[in.mesh()] & (1u << s))) {
+                if (group != kNoGroup) return fail("unused instance group");
+            } else if (group >= ng || b[level_relocations_ + size_t(group) * 20 + 16] != s) {
+                return fail("instance group/source");
+            }
+        }
+        first += mesh.triangles;
+    }
+    if (first != nt) return fail("instance triangle coverage");
+    {
+        Permutation ranks(nt);
+        for (uint32_t i = 0; i < nt; ++i)
+            if (!ranks.insert(rank_at(view.rank, i))) return fail("rank permutation");
+    }
+    if (ni) {
+        Permutation order(ni);
+        if (!validate_tree(view.tlas, nl, ni, 1, leaves, [&](const Node& leaf) {
+            const uint32_t instance = view.order[leaf.index()];
+            return order.insert(instance) && encloses(leaf.box, view.instances[instance].box);
+        }) || !encloses(global, view.tlas[0].box) || !encloses(view.tlas[0].box, global))
+            return fail("instance BVH");
+    }
+    stats_.bvh_leaves = leaves;
+    instanced_ = std::make_unique<View>(view);
+    return true;
+}
+bool CollisionGeometry::instanced_corner_hash(uint64_t& stored, uint64_t& computed,
+                                               bool& contains_corners, std::string* error) const {
+    using namespace alc3;
+    if (!instanced_) {
+        if (error) *error = "ALC3: no prepared image";
+        return false;
+    }
+    std::memcpy(&stored, level_block_.get() + kCornerHashOffset, sizeof stored);
+    CacheHash hash;
+    contains_corners = true;
+    const auto& view = *instanced_;
+    // Instances are in first-ID order. Invert the mesh's BVH permutation
+    // using one mesh's worth of scratch, reused for all instances.
+    try {
+        std::vector<uint16_t> by_ordinal;
+        uint32_t previous_mesh = UINT32_MAX;
+        for (uint32_t j = 0; j < view.instance_count; ++j) {
+            const auto& in = view.instances[j];
+            const auto& mesh = view.meshes[in.mesh()];
+            const auto* triangles = view.triangles + mesh.triangle;
+            const auto* vertices = view.vertices + mesh.vertex;
+            if (in.mesh() != previous_mesh) {
+                by_ordinal.resize(mesh.triangles);
+                for (uint32_t i = 0; i < mesh.triangles; ++i)
+                    by_ordinal[triangles[i].ordinal] = uint16_t(i);
+                previous_mesh = in.mesh();
+            }
+            for (uint16_t index : by_ordinal) {
+                Vec3 corners[3];
+                for (int c = 0; c < 3; ++c) {
+                    corners[c] = in.world(vertices[triangles[index].vertex[c]]);
+                    contains_corners &= encloses(in.box, {corners[c], corners[c]});
+                }
+                hash.update(corners, sizeof corners);
+            }
+        }
+    } catch (const std::bad_alloc&) {
+        if (error) *error = "ALC3: corner verification allocation failed";
+        return false;
+    }
+    computed = hash.digest();
+    return true;
+}
+} // namespace amr

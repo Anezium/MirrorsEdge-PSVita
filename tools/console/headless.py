@@ -49,7 +49,7 @@ def evaluate(arm, text, row):
         require('async package stage2 private' in text, 'package worker not enabled')
         require('async activation work ticks ' in text, 'activation histogram missing')
         row['activation'] = [line for line in text.splitlines() if line.startswith('async activation ')]
-    if keys.get('level_collision') == '1':
+    if keys.get('level_collision') in ('1', '2'):
         require('per-level fallbacks 0' in text, 'initial level cache fallback/missing summary')
         require('COLLISION FALLBACK' not in text, 'streamed level cache fallback')
         require(re.search(r'collision level .*: cooked ', text), 'no per-level cache loaded')
@@ -119,6 +119,16 @@ def make_session(args):
     if _git(worktree, 'rev-parse', 'HEAD') != revision or _git(worktree, 'status', '--porcelain', '--untracked-files=no'):
         raise SystemExit('headless candidate must be a clean private worktree at the pinned revision')
     template = json.loads(Path(args.template).read_text())
+    mode = template.get('level_collision', 0)
+    if not isinstance(mode, int) or mode not in (0, 1, 2):
+        raise SystemExit('headless level_collision must be 0, 1 or 2')
+    mode = int(mode)  # Older templates use true for ALC1.
+    for spec in template['arms']:
+        keys = dict(spec.get('keys', []))
+        if keys.get('level_collision', str(mode)) != str(mode):
+            raise SystemExit('headless arm level_collision differs from the template: ' + spec['name'])
+        if mode and 'level_collision' not in keys:
+            spec.setdefault('keys', []).append(['level_collision', str(mode)])
     host = Path(args.host_build).resolve()
     vita = Path(args.vita_build).resolve() if args.no_build else build_candidate(worktree, out, base, args.jobs)
     _copy_vita_archive(vita, out)
@@ -142,14 +152,13 @@ def make_session(args):
         dst=pack/rel; dst.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(src,dst)
         entries.append(dict(path=rel,role=role,size=dst.stat().st_size,sha256=sha(dst)))
     packages=Path(args.assets_root)/'packages'
-    per_level = bool(template.get('level_collision'))
     level_caches = out/'cook/levels'
-    if per_level:
+    if mode:
         level_caches.mkdir(parents=True, exist_ok=True)
         for spec in template['arms']:
             cmd = [host/'amr_world', packages, '--ticks', str(spec['ticks']), '--start', template.get('start','playerstart'),
                    '--coalesced', base/'amr-data/Coalesced_INT.bin', '--cook-level-collision', level_caches,
-                   '--no-collision-cache']
+                   '--level-collision', str(mode), '--no-collision-cache']
             if template.get('route'): cmd += ['--route', template['route']]
             for name in spec['levels']: cmd += ['--level', name]
             request = dict(spec.get('keys', [])).get('stream_request')
@@ -159,12 +168,13 @@ def make_session(args):
             _step(cmd, logs/(spec['name']+'-cook.log'), env)
         import sys
         sys.path.insert(0, str(worktree/'tools'))
-        from level_collision_format import parse_level_cache
-        cache_info = [parse_level_cache(f, packages, base/'amr-data/Coalesced_INT.bin')
-                      for f in sorted(level_caches.glob('*.alc'))]
-        if not cache_info: raise SystemExit('per-level cook wrote no files')
+        from level_collision_format import parse_level_caches
+        caches = parse_level_caches(level_caches, packages, base/'amr-data/Coalesced_INT.bin',
+                                   'ALC3' if mode == 2 else 'ALC1')
+        if not caches: raise SystemExit('per-level cook wrote no files')
+        cache_info = [info for _, info in caches]
         (out/'cook/levels.json').write_text(json.dumps(cache_info, indent=2)+'\n')
-        for f in sorted(level_caches.glob('*.alc')):
+        for f, _ in caches:
             copy(f, 'data/amr/collision/levels/'+f.name, 'collision.level')
     fixture_packages = packages
     if template.get('async_load'):
@@ -185,7 +195,9 @@ def make_session(args):
         if template.get('route'): cmd += ['--route', template['route']]
         for level in spec['levels']: cmd += ['--level', level]
         if spec.get('exclusive_profile'): cmd += ['--exclusive-profile']
-        if per_level: cmd += ['--level-collision-cache', level_caches]
+        if mode: cmd += ['--level-collision', str(mode), '--level-collision-cache', level_caches]
+        if dict(spec.get('keys', [])).get('collision_verify') == '1':
+            cmd += ['--collision-cache-verify']
         if dict(spec.get('keys', [])).get('async_load') in ('1', '2'):
             cmd += ['--async-load2' if dict(spec['keys'])['async_load'] == '2' else '--async-load']
         if dict(spec.get('keys', [])).get('load_bundle') == '1': cmd += ['--load-bundle']
@@ -198,7 +210,7 @@ def make_session(args):
         text = log.read_text()
         if not re.search(r'script error groups 0\n', text) or not re.search(r'\b0 failed;', text):
             raise SystemExit('headless host fixture failed: ' + str(log))
-        if per_level and ('COLLISION FALLBACK' in text or 'per-level fallbacks 0' not in text):
+        if mode and ('COLLISION FALLBACK' in text or 'per-level fallbacks 0' not in text):
             raise SystemExit('headless per-level fixture used a fallback: '+str(log))
         if dict(spec.get('keys', [])).get('async_load') in ('1', '2') and ('async loader core 2' not in text or 'cooked async worker' not in text):
             raise SystemExit('headless async worker fixture missing: '+str(log))
@@ -235,7 +247,7 @@ def make_session(args):
     data=dict(template,base=str(base),out=str(out.relative_to(base)),session=args.session_name,
               candidate=dict(revision=revision,archive='build'), pack=dict(root='pack',manifest='manifest.json',revision=revision,pack_id=identity,verified=len(entries),pack_id_file=marker),trees=[],
               expected_files=len(entries),required_directories=[template['device']['data_root']+'/packages']+
-                  ([template['device']['data_root']+'/collision', template['device']['data_root']+'/collision/levels'] if per_level else [])+
+                  ([template['device']['data_root']+'/collision', template['device']['data_root']+'/collision/levels'] if mode else [])+
                   ([template['device']['data_root']+'/bundles'] if template.get('load_bundle') else []))
     path=write_session(out/(args.session_name+'.json'),data)
     session=Session(data,path); session.verify()
@@ -244,7 +256,7 @@ def make_session(args):
     ready=dict(ready=True,expected_files=len(entries),headless=True,session=str(path),candidate=info,checks=checks,upload_bytes=total,
                upload_seconds_at_3_8_MBps=total/3800000,arms=list(bindings),
                note='Staged offline only. Coordinator must grant slot, bind/prepare, install/run each arm, restore and inspect exit. Clean and exclusive arms are separate; first 30 ticks are reported separately. Fight variant loads the area; no enemy/input oracle or fight performance acceptance.')
-    if per_level:
+    if mode:
         ready['acceptance'] = 'measurement-only; exact global-BVH tie-order parity unresolved; async package preparation and <=2 ms activation NOT qualified'
         ready['level_cache_files'] = len(cache_info)
         ready['level_cache_bytes'] = sum(c['bytes'] for c in cache_info)

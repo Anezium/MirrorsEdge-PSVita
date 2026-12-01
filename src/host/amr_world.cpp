@@ -12,7 +12,7 @@
 //             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
-//             [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
+//             [--level-collision [0|1|2]] [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -208,6 +208,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     ScenarioOptions opt;
+    int level_collision_mode = -1;
     opt.package_dir = argv[1];
     opt.ticks = 90;
     opt.dt = 1.f / 30.f;
@@ -288,9 +289,19 @@ int main(int argc, char** argv) {
             if(source!="legacy" && source!="cooked_flags") {std::fprintf(stderr,"invalid collision source\n"); return 2;}
             opt.collision_cooked_flags=source=="cooked_flags";
         }
-        else if (!std::strcmp(argv[i], "--level-collision")) opt.level_collision=true;
-        else if (!std::strcmp(argv[i], "--level-collision-cache") && i+1<argc) {opt.level_collision=true;opt.level_collision_cache_dir=argv[++i];}
-        else if (!std::strcmp(argv[i], "--cook-level-collision") && i+1<argc) {opt.level_collision=true;opt.level_collision_cook_dir=argv[++i];}
+        else if (!std::strcmp(argv[i], "--level-collision")) {
+            level_collision_mode = 1;
+            if (i + 1 < argc && std::strncmp(argv[i+1], "--", 2) != 0) {
+                const char* mode = argv[++i];
+                if (std::strlen(mode) != 1 || mode[0] < '0' || mode[0] > '2') {
+                    std::fprintf(stderr, "--level-collision expects 0, 1 or 2 (got %s)\n", mode);
+                    return 2;
+                }
+                level_collision_mode = mode[0] - '0';
+            }
+        }
+        else if (!std::strcmp(argv[i], "--level-collision-cache") && i+1<argc) {opt.level_collision=1;opt.level_collision_cache_dir=argv[++i];}
+        else if (!std::strcmp(argv[i], "--cook-level-collision") && i+1<argc) {opt.level_collision=1;opt.level_collision_cook_dir=argv[++i];}
         else if (!std::strcmp(argv[i], "--stream-request") && i+1<argc) opt.stream_request=argv[++i];
         else if (!std::strcmp(argv[i], "--collision-cache-verify")) opt.collision_cache_verify = true;
         else if (!std::strcmp(argv[i], "--no-collision-cache")) opt.collision_cache_disabled = true;
@@ -333,6 +344,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--alice-tree-proof")) alice_tree_proof = true;
         else if (!std::strcmp(argv[i], "--no-audio")) no_audio = true;
     }
+    if (level_collision_mode >= 0) opt.level_collision = unsigned(level_collision_mode);
     opt.every = every;
     opt.kismet_trace = kismet_trace;
     opt.memory_report = memory;

@@ -44,7 +44,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
 // The short run file the Vita app reads from ux0:data/amr/run.cfg:
 //
 //     # comments and blank lines are ignored
-//     collision_verify 0 (optional: full source SHA256 check, off by default)
+//     collision_verify 0 (optional: ACC1 source SHA-256 or ALC3 world corners, off by default)
 //     ticks 900
 //     input forward:30-150
 //     every 30        (optional: print the pawn every N frames)
@@ -70,7 +70,7 @@ struct RunConfig {
     // Print the pawn/controller float bits every frame (the determinism diff).
     bool bit_dump = false;
     bool collision_verify = false;
-    bool level_collision = false;
+    unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     bool collision_cooked_flags = false;
     int async_load = 0;
@@ -157,7 +157,7 @@ struct ScenarioOptions {
     bool collision_cache_disabled = false;
     bool collision_cache_verify = false;
     // Opt-in until the legacy traversal-order tie parity gate is resolved.
-    bool level_collision = false;
+    unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
     bool collision_cooked_flags = false;
     int async_load = 0;

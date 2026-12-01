@@ -10,6 +10,7 @@
 //     --previews DIR   PNG output              (../amr-data/texture-previews)
 //     --cap N          largest kept dimension, 0 keeps every stored mip (512)
 //     --level PKG      level package to convert (repeatable; default L1 pair)
+//     --texture PATH   exact cooked texture object path (repeatable)
 //     --sample N       previews to write, 0 disables (20)
 //     --list           inventory only, write nothing
 //     --quiet          one summary line per texture is already the default;
@@ -37,6 +38,7 @@ struct Options {
     std::string out = "../amr-data/vita-textures";
     std::string previews = "../amr-data/texture-previews";
     std::vector<std::string> levels;  // empty -> the Chapter1_L1 pair
+    std::set<std::string> texture_paths;
     int cap = 512;
     int sample = 20;
     bool list_only = false;
@@ -162,6 +164,14 @@ int main(int argc, char** argv) {
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
         if (a == "--packages") opt.packages = next();
         else if (a == "--level") opt.levels.push_back(next());
+        else if (a == "--texture") {
+            const std::string path = next();
+            if (path.empty()) {
+                std::fprintf(stderr, "--texture requires an exact object path\n");
+                return 2;
+            }
+            opt.texture_paths.insert(path);
+        }
         else if (a == "--tfc") opt.tfc = next();
         else if (a == "--out") opt.out = next();
         else if (a == "--previews") opt.previews = next();
@@ -185,7 +195,8 @@ int main(int argc, char** argv) {
         }
         lk.add_package(std::move(p));
     }
-    if (opt.levels.empty()) opt.levels = {"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
+    if (opt.levels.empty() && opt.texture_paths.empty())
+        opt.levels = {"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
     std::set<std::string> level_set(opt.levels.begin(), opt.levels.end());
     for (const std::string& name : opt.levels) {
         std::string err;
@@ -201,10 +212,26 @@ int main(int argc, char** argv) {
     instantiate_all(lk, &inst);
 
     std::vector<Object*> textures;
+    std::set<std::string> matched_paths;
     for (Object* o : lk.objects()) {
         if (!o || !o->package || !is_texture_object(o)) continue;
-        if (!level_set.count(o->package->name())) continue;
+        if (opt.texture_paths.empty()) {
+            if (!level_set.count(o->package->name())) continue;
+        } else {
+            const std::string path = o->path();
+            if (!opt.texture_paths.count(path)) continue;
+            if (!matched_paths.insert(path).second) {
+                std::fprintf(stderr, "ambiguous cooked texture path %s\n", path.c_str());
+                return 2;
+            }
+        }
         textures.push_back(o);
+    }
+    for (const auto& path : opt.texture_paths) {
+        if (!matched_paths.count(path)) {
+            std::fprintf(stderr, "cooked texture not found: %s\n", path.c_str());
+            return 2;
+        }
     }
     std::sort(textures.begin(), textures.end(), [](Object* a, Object* b) {
         return a->path() < b->path();

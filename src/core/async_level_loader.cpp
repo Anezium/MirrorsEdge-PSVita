@@ -60,6 +60,7 @@ struct AsyncLevelLoader::Impl {
     bool pending=false, cancelled=false;
     std::string directory,packages,coalesced,level,file;
     size_t expected=0;
+    unsigned format;
     Result result;
     BundleConfig bundles=bundle_config();
     uint64_t previous_finish=0, busy_declines=0;
@@ -72,7 +73,7 @@ struct AsyncLevelLoader::Impl {
 #else
     std::thread thread;
 #endif
-    Impl(std::string d,std::string p,std::string c):directory(std::move(d)),packages(std::move(p)),coalesced(std::move(c)) {
+    Impl(std::string d,std::string p,std::string c,unsigned f):directory(std::move(d)),packages(std::move(p)),coalesced(std::move(c)),format(f) {
 #ifdef __vita__
         // Lower priority than game/render. Core 2 is the third supported user
         // core; no dependency on the reserved fourth core. Skin lanes may contend.
@@ -104,23 +105,25 @@ struct AsyncLevelLoader::Impl {
         if(bundles.enabled && !bundle_load('c',level,expected,&image,&bundle_error))
             throw std::runtime_error("collision bundle REQUIRED: "+bundle_error);
         uint8_t h[160];
-        if(image.data){if(image.size<160)throw std::runtime_error("bundle ALC1 size");std::memcpy(h,image.data.get(),160);}
-        if((!image.data && (!f || std::fread(h,1,160,f.get())!=160)) || std::memcmp(h,"ALC1",4) || word(h+4)!=1 || word(h+8)!=expected)
-            throw std::runtime_error("async ALC1 header/size");
+        if(image.data){if(image.size<160)throw std::runtime_error("bundle collision size");std::memcpy(h,image.data.get(),160);}
+        if((!image.data && (!f || std::fread(h,1,160,f.get())!=160)) || std::memcmp(h,format==3 ? "ALC3" : "ALC1",4) || word(h+4)!=format || word(h+8)!=expected)
+            throw std::runtime_error("async collision header/size");
         uint32_t nk=word(h+12),ng=word(h+24);
         const uint64_t resident=(uint64_t(expected)+alignof(void*)-1)/alignof(void*)*alignof(void*)+uint64_t(ng)*64;
         // 64 >= native CollisionGeometry::Group on either supported ABI.
-        if(nk<8 || nk>2*1024*1024 || uint64_t(nk)+160>expected || resident+uint64_t(nk)*2+65536>kBudget)
-            throw std::runtime_error("async ALC1 memory budget/counts");
+        const uint64_t validation_scratch = format==3 ?
+            uint64_t(word(h+136))*4 + (uint64_t(word(h+20))+7)/8 + 8192 : 0;
+        if(nk<8 || nk>2*1024*1024 || uint64_t(nk)+160>expected || resident+uint64_t(nk)*2+65536+validation_scratch>kBudget)
+            throw std::runtime_error("async collision memory budget/counts");
         std::vector<uint8_t> key(nk);
-        if(image.data){if(image.size<160+uint64_t(nk))throw std::runtime_error("bundle ALC1 key size");std::memcpy(key.data(),image.data.get()+160,nk);}
+        if(image.data){if(image.size<160+uint64_t(nk))throw std::runtime_error("bundle collision key size");std::memcpy(key.data(),image.data.get()+160,nk);}
         if((!image.data && std::fread(key.data(),1,nk,f.get())!=nk) || file!=level+"-"+digest(key)+".alc")
-            throw std::runtime_error("async ALC1 key identity");
+            throw std::runtime_error("async collision key identity");
         size_t at=0;
         auto u32=[&](){if(at+4>key.size())throw std::runtime_error("async key truncated");auto n=word(key.data()+at);at+=4;return n;};
         auto text=[&](){uint32_t n=u32();if(n>key.size()-at)throw std::runtime_error("async key text");std::string s(reinterpret_cast<const char*>(key.data()+at),n);at+=n;return s;};
         auto source_size=[&](){uint64_t n=u32();n|=uint64_t(u32())<<32;if(at+32>key.size())throw std::runtime_error("async source digest");at+=32;return n;};
-        if(text()!="level-collision-1" || text()!=level)throw std::runtime_error("async key algorithm/level");
+        if(text()!=(format==3 ? "level-collision-3" : "level-collision-1") || text()!=level)throw std::runtime_error("async key algorithm/level");
         uint64_t config_bytes=source_size();
         if(!file_size(coalesced,config_bytes))throw std::runtime_error("async config size");
         uint32_t count=u32();if(count>1024)throw std::runtime_error("async source count");
@@ -130,7 +133,7 @@ struct AsyncLevelLoader::Impl {
             result.sources.push_back(name);
         }
         auto g=std::make_unique<CollisionGeometry>();std::string error;
-        if(!g->prepare_level_cooked(path,key,&error,&result.cost,std::move(image.data),image.size,image.capacity))throw std::runtime_error(error);
+        if(!g->prepare_level_cooked(path,key,&error,&result.cost,std::move(image.data),image.size,image.capacity,format))throw std::runtime_error(error);
         if(stop.load(std::memory_order_acquire))return;
         result.geometry=std::move(g);result.prepare_us=clock_us()-begin;
     }
@@ -151,7 +154,7 @@ struct AsyncLevelLoader::Impl {
     }
 };
 AsyncLevelLoader::AsyncLevelLoader(const std::string& directory,const std::string& packages,
-                                 const std::string& coalesced,const std::string& pack_id) {
+                                 const std::string& coalesced,const std::string& pack_id,unsigned format) {
     // Text catalog is deployment-bound, fully SHA-verified offline and protected
     // by an envelope checksum here. Runtime never silently falls back to hashing.
     std::unique_ptr<FILE,decltype(&std::fclose)> f(std::fopen((directory+"/async.idx").c_str(),"rb"),std::fclose);
@@ -174,7 +177,7 @@ AsyncLevelLoader::AsyncLevelLoader(const std::string& directory,const std::strin
     }
     if(entries_.empty()){fail("async catalog empty");return;}
     if(digest(catalog_bytes)!=catalog_digest){fail("async catalog checksum");return;}
-    impl_=std::make_unique<Impl>(directory,packages,coalesced);
+    impl_=std::make_unique<Impl>(directory,packages,coalesced,format);
 }
 AsyncLevelLoader::~AsyncLevelLoader()=default;
 bool AsyncLevelLoader::prefetch(const std::string& level, bool demand) {

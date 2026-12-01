@@ -84,3 +84,55 @@ VoT_06b_S and VoT_06_NPC. `do-levelbvh-headless.json` makes six offline staged
 measurement arms through ordinary `driver.py make-session`, with content-hashed
 level caches and expected_files. It carries the parity limitation explicitly;
 it does not authorize hardware access. Never prepare against a live receipt here.
+
+## ALC3 instanced levels
+
+Select `level_collision 2` in run.cfg or `--level-collision 2` in
+`amr_world`. The unnumbered host flag and `level_collision 1` select ALC1.
+Zero selects the global ACC1 path. Cook a separate cache directory with
+`tools/cook_level_collision.py --collision-format 3` (with the other
+arguments above) or pass `--cook-level-collision DIR --level-collision 2`
+to `amr_world`. The cooker uses the ALC1 build as its reference for
+triangle IDs, tie ranks, ownership and world corner bits. ALC3 requires a
+matching cooked level image. A missing or invalid ALC3 image stops startup
+or streaming before the level activates. Set `collision_verify 1` in run.cfg
+or `--collision-cache-verify` in `amr_world` to log the stored and recomputed
+corner hashes for each level and require a match before adoption. This also
+checks that instance boxes contain their transformed corners. The standard
+load uses the envelope checksum, and mesh SHA-256 remains part of cooking.
+For async loads, build `async.idx` from the
+ALC3 directory with `tools/async_level_catalog.py` against the same
+source packages, config and pack stamp.
+
+Each ALC3 image holds its own mesh descriptors, float32 position pools,
+packed mesh BVHs, instances, packed instance BVH, leaf order, triangles,
+24-bit ranks and group relocations, in that order. The format is little
+endian. It uses the ALC1 header size and a separate `level-collision-3`
+identity. Header bytes 120–127 hold the two-lane XXH32 digest of the world
+corners in ALC1 triangle ID order. Bytes 136–159 hold the mesh, stored
+triangle, mesh node, instance, instance node and baked-placement counts
+as six uint32 values. Header byte 20 starts the placed triangle count.
+The envelope checksum retains the ALC1 checksum slot at bytes 128–135.
+
+| Record | Bytes | Contents |
+|---|---:|---|
+| Mesh | 40 | SHA-256 prefix of 16 bytes, then start/count for positions, triangles and nodes |
+| Position | 12 | Three float32 values, deduplicated by bit pattern |
+| BVH node | 28 | Float32 bounds and one uint32 link. The upper three bits give the leaf size. The lower 29 bits give the start of the leaf range or the right child. |
+| Instance | 128 | Exact world bounds, original matrix coefficients and separate scale, mesh/identity flag, original ID and rank offsets, and source-indexed group references |
+| Instance order | 4 | Index into the instance table |
+| Triangle | 10 | Three uint16 position indices, a uint16 original mesh ordinal and an 8-bit source with one reserved byte |
+| Rank | 3 | Little-endian ALC1 traversal position for each placed triangle in packed leaf order |
+| Group relocation | 20 | ALC1 package/export references and per-extent flags |
+
+Each local mesh has one tree that covers its kDOP triangles and simple
+collision surfaces. BSP, brushes and placements with rejected or singular
+transforms use world vertices in private meshes. The cook refits leaf bounds
+from the actual float32 positions and checks every instance's projected
+nodes against the exact world-space subtrees. The cook round trip checks
+each instance box against all its transformed triangle corners. Query traversal projects node
+boxes to world axes using the endpoint form of the absolute linear transform,
+then calls the existing world-space triangle kernels on transformed corners.
+Equal-time winners use the ALC1 rank within a level and the existing activation
+order across levels. Different traversal bounds can change ray results at
+triangle edges or coincident faces, so ALC3 remains opt-in.

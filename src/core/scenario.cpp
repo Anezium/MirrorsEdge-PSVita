@@ -754,6 +754,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         host.log("collision per-level EXPERIMENTAL: exact global traversal tie parity unresolved");
         actor_collision_reset(); actor_collision_bind(lk);
         auto forest=std::make_unique<LevelCollisionWorld>();
+        forest->format=opt.level_collision==2 ? 3 : 1;
+        forest->verify_corners=opt.collision_cache_verify;
         forest->cache_dir=opt.level_collision_cache_dir.empty() ? data_root+"/collision/levels" : opt.level_collision_cache_dir;
         forest->log=[&host](const std::string& line){host.log(line);};
         forest->coalesced=have_config ? opt.coalesced : "";
@@ -761,7 +763,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         forest->cache_disabled=opt.collision_cache_disabled;
         if(opt.async_load) {
             forest->async_loader=std::make_unique<AsyncLevelLoader>(forest->cache_dir,opt.package_dir,
-                opt.coalesced,read_pack_stamp(data_root+"/pack-id"));
+                opt.coalesced,read_pack_stamp(data_root+"/pack-id"),forest->format);
             if(!forest->async_loader->error().empty())return stop(host,st,1,forest->async_loader->error());
             host.log("async loader core 2 priority low budget 33554432 depth 1; package link/instantiate remain owner-synchronous; readiness barriers may stall");
             if(!collision_levels.empty())forest->async_loader->prefetch(collision_levels.front());
@@ -1434,8 +1436,8 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 }
                 cfg.collision_cooked_flags = value == "cooked_flags";
             } else if (key == "level_collision") {
-                if(value!="0" && value!="1") throw std::invalid_argument("expected 0 or 1");
-                cfg.level_collision=value=="1";
+                if(value!="0" && value!="1" && value!="2") throw std::invalid_argument("expected 0, 1 or 2");
+                cfg.level_collision=unsigned(value[0]-'0');
             } else if (key == "stream_probe") {
                 if(value!="warm" && value!="overlap") throw std::invalid_argument("expected warm or overlap");
                 cfg.stream_probe=value;

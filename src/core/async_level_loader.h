@@ -19,7 +19,7 @@ public:
         CollisionGeometry::LevelPrepareCost cost;
     };
     AsyncLevelLoader(const std::string& directory, const std::string& package_dir,
-                     const std::string& coalesced, const std::string& pack_id);
+                     const std::string& coalesced, const std::string& pack_id, unsigned format = 1);
     ~AsyncLevelLoader();
     bool prefetch(const std::string& level, bool demand = false);
     Result take(const std::string& level);

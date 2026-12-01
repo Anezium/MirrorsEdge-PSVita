@@ -66,3 +66,27 @@ The generic game-session path and its cache gates remain separate and unchanged.
 Coordinator only: use the generated session with `bind`, `plan`, `prepare`,
 `install ARM`, `run ARM`, `restore`, `summary`. Review the slot deadline for all
 six arms. No device performance acceptance follows from READY.json.
+
+## Game mode at W1 PlayerStart
+
+For a game-mode run starting at `Chapter1_W1_P` PlayerStart, cook
+`Chapter1_W1_spawn.vsc` with the initial VoT geometry and the VoT_06b
+fight-area geometry. The static `Chapter1_W1_worst.vsc` benchmark focuses on
+MHGATE and VoT_06b. Its aggregate bounds enclose PlayerStart even though it
+omits the opening corridor meshes.
+
+Build the host targets `amr_meshes` and `amr_scene_lod_build`. With
+decompressed UPKs in `PACKAGES` and the matching converted diffuse and
+lightmap textures in `SOURCE_TEXTURES`, run:
+
+```sh
+python3 tools/cook_w1_spawn_scene.py --build build/host --packages PACKAGES \
+  --textures SOURCE_TEXTURES --out PRIVATE/w1-spawn
+```
+
+Review the cook's missing-texture diagnostics before staging. The output has
+the scene, its matching `.vsc.vsl` sidecar, and the `vita-textures/` directory.
+For an authorized game-mode test, stage those under `ux0:data/amr/` and set
+`scene_path ux0:data/amr/Chapter1_W1_spawn.vsc` with `lod 1`. The source map
+in the output records which sublevels contributed triangles. As with other
+static VSCs, runtime streaming does not toggle the baked sublevels.

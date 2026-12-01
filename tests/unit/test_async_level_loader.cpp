@@ -20,16 +20,18 @@ struct Fixture {
         for(uint8_t c:h.digest()){hex+="0123456789abcdef"[c>>4];hex+="0123456789abcdef"[c&15];}
         std::ofstream f(dir+"/async.idx");f<<"AMR-ASYNC-COLLISION-1\n"<<pack<<"\n"<<hex<<"\n"<<row;
     }
-    void cook() {
+    void cook(unsigned format = 1) {
         std::vector<uint8_t> key;
         auto u32=[&](uint32_t n){for(int i=0;i<4;++i)key.push_back(uint8_t(n>>(i*8)));};
         auto text=[&](const std::string& s){u32(uint32_t(s.size()));key.insert(key.end(),s.begin(),s.end());};
         auto source=[&](){u32(1);u32(0);key.insert(key.end(),32,0);};
-        text("level-collision-1");text("Level");source();u32(1);text("Level");source();while(key.size()%8)key.push_back(0);
+        text(format == 3 ? "level-collision-3" : "level-collision-1");text("Level");source();u32(1);text("Level");source();while(key.size()%8)key.push_back(0);
         Sha256 h;h.update(key.data(),key.size());std::string hex;for(uint8_t c:h.digest()){hex+="0123456789abcdef"[c>>4];hex+="0123456789abcdef"[c&15];}
         file="Level-"+hex+".alc";
         Linker lk;CollisionGeometry g;for(int i=0;i<50;++i)g.add_box({float(i*8),0,0},{2,2,2});g.finalize();std::string error;
-        CHECK(g.save_level_cooked(dir+"/"+file,lk,key,{"Level"},&error));
+        const std::string path = dir + "/" + file;
+        if (format == 3) CHECK(g.save_level_instanced(path, lk, key, {"Level"}, &error));
+        else CHECK(g.save_level_cooked(path, lk, key, {"Level"}, &error));
         std::ofstream(dir+"/config")<<'x';std::ofstream(dir+"/Level.upk")<<'x';
         std::ifstream f(dir+"/"+file,std::ios::binary|std::ios::ate);catalog("Level "+file+" "+std::to_string(f.tellg())+"\n");
     }
@@ -74,4 +76,39 @@ TEST(async_level_rejects_catalog_payload_edit) {
     {std::fstream file(f.dir+"/async.idx",std::ios::in|std::ios::out|std::ios::binary);
      file.seekp(-2,std::ios::end);file.put('1');}
     AsyncLevelLoader a(f.dir,f.dir,f.dir+"/config",f.pack);CHECK(!a.error().empty());
+}
+
+TEST(async_level_alc3_prefetch_cancel_corruption_and_format_mismatch) {
+    Fixture f;
+    f.cook(3);
+    {
+        AsyncLevelLoader loader(f.dir, f.dir, f.dir + "/config", f.pack, 3);
+        CHECK(loader.error().empty());
+        CHECK(loader.prefetch("Level"));
+        loader.cancel("Level");
+        auto result = loader.take("Level");
+        CHECK(result.error.empty());
+        CHECK(result.geometry && result.geometry->is_instanced());
+        if (result.geometry) {
+            Linker linker;
+            std::string error;
+            CHECK(result.geometry->bind_level_cooked(linker, result.sources, &error));
+            CHECK(result.geometry->line_trace({0,0,10}, {0,0,-10}).hit);
+        }
+    }
+    {
+        AsyncLevelLoader loader(f.dir, f.dir, f.dir + "/config", f.pack, 1);
+        auto result = loader.take("Level");
+        CHECK(!result.geometry);
+        CHECK(result.error == "async collision header/size");
+    }
+    {
+        std::fstream file(f.dir + "/" + f.file, std::ios::in | std::ios::out | std::ios::binary);
+        file.seekp(-1, std::ios::end);
+        file.put(char(99));
+    }
+    AsyncLevelLoader loader(f.dir, f.dir, f.dir + "/config", f.pack, 3);
+    auto result = loader.take("Level");
+    CHECK(!result.geometry);
+    CHECK(result.error == "ALC3: payload hash");
 }

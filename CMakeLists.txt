@@ -40,6 +40,7 @@ set(AMR_CORE_SOURCES
   src/core/detmath.cpp
   src/core/movement.cpp
   src/core/collision.cpp
+  src/core/collision_instanced.cpp
   src/core/collision_cook.cpp
   src/core/lz_block.cpp
   src/core/cache_hash.cpp
@@ -97,7 +98,7 @@ if(NOT MSVC)
   endif()
   # The collision parsers must drop the same degenerate triangles on the host
   # and the Vita: no fused multiply-add contraction in the geometry math.
-  set_source_files_properties(src/core/collision.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+  set_source_files_properties(src/core/collision.cpp src/core/collision_instanced.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # Render-only workers are also linked by the real-data host proof/benchmark.
@@ -130,6 +131,11 @@ if(AMR_VITA)
   target_sources(amr_vita PRIVATE src/vita/npc_cull.cpp)
   target_sources(amr_vita PRIVATE src/vita/skin_ring.cpp)
   target_sources(amr_vita PRIVATE src/vita/gpu_timing.cpp)
+  set(AMR_VITA_HEAP_MIB 272 CACHE STRING "Newlib heap reservation in MiB")
+  if(NOT AMR_VITA_HEAP_MIB MATCHES "^[1-9][0-9]*$" OR AMR_VITA_HEAP_MIB GREATER 356)
+    message(FATAL_ERROR "AMR_VITA_HEAP_MIB must be an integer from 1 to 356")
+  endif()
+  target_compile_definitions(amr_vita PRIVATE AMR_VITA_HEAP_MIB=${AMR_VITA_HEAP_MIB})
   target_compile_options(amr_vita PRIVATE -mcpu=cortex-a9)
   target_sources(amr_vita PRIVATE src/vita/scene_batch.cpp)
   target_link_libraries(amr_vita amr_core

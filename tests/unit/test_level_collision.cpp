@@ -1,3 +1,5 @@
+#include "core/collision_instanced.h"
+
 #include "core/collision_cook.h"
 #include "test.h"
 #include "pkg_builder.h"
@@ -44,7 +46,8 @@ TEST(level_collision_empty_cache) {
 TEST(level_collision_config_and_scripted_stream) {
  RunConfig cfg;std::string err;
  CHECK(parse_run_config("level_collision 1\nstream_request 60:Chapter1_W1_VoT_06b\n",&cfg,&err));CHECK(cfg.level_collision);CHECK(cfg.stream_request=="60:Chapter1_W1_VoT_06b");
- for(const char* bad:{"level_collision 2\n","stream_request -1:X\n","stream_request 1x:X\n","stream_request 1:\n","stream_request X\n"})CHECK(!parse_run_config(bad,&cfg,&err));
+ CHECK(parse_run_config("level_collision 2\n",&cfg,&err));CHECK_EQ(cfg.level_collision,2u);
+ for(const char* bad:{"level_collision 3\n","stream_request -1:X\n","stream_request 1x:X\n","stream_request 1:\n","stream_request X\n"})CHECK(!parse_run_config(bad,&cfg,&err));
 }
 TEST(level_collision_adopt_drop_keeps_resident_bytes) {
  Linker lk;File f;std::string err;CollisionGeometry original;geometry(original);
@@ -117,4 +120,170 @@ TEST(level_collision_source_policy_separates_cache_identity) {
  set_cooked_collision_flags(true); collision_cache_inputs(lk,{},&cooked,true);
  set_cooked_collision_flags(false); collision_cache_inputs(lk,{},&again,true);
  CHECK(legacy==again); CHECK(legacy!=cooked);
+}
+
+TEST(alc3_shared_mesh_roundtrip_rank_flags_and_original_ids) {
+    Linker linker;
+    amrtest::PkgBuilder pkg;
+    const int core = pkg.import("Core", "Package", 0, "Core");
+    const int object = pkg.import("Core", "Class", core, "Object");
+    pkg.add_export(object, 0, 0, "Actor");
+    pkg.add_export(object, 0, 0, "Component");
+    File source, cache;
+    source.write(pkg.build());
+    std::string error;
+    linker.add_package(Package::load_file(source.path, &error));
+    CHECK(linker.link());
+    const auto* package = linker.packages()[0].get();
+    auto* actor = linker.resolve(package, 1);
+    auto* component = linker.resolve(package, 2);
+    Class actor_class, component_class;
+    Property actor_enable, component_enable;
+    actor_enable.name = names().make("bCollideActors");
+    component_enable.name = names().make("CollideActors");
+    for (auto* property : {&actor_enable, &component_enable}) {
+        property->pk = PropKind::Bool;
+        property->bool_mask = 4;
+        property->elem_size = 4;
+    }
+    actor_class.own_props = {&actor_enable};
+    component_class.own_props = {&component_enable};
+    uint32_t actor_flags = 4, component_flags = 4;
+    actor->cls = &actor_class;
+    component->cls = &component_class;
+    actor->props = reinterpret_cast<uint8_t*>(&actor_flags);
+    component->props = reinterpret_cast<uint8_t*>(&component_flags);
+
+    alc3::Cook cook;
+    cook.meshes.push_back({
+        {{{-6, -6, 0}, {6, -6, 0}, {0, 6, 0}}, CollisionSource::StaticMesh},
+        {{{0, 6, 0}, {6, -6, 0}, {-6, -6, 0}}, CollisionSource::Convex}});
+    CollisionGeometry flat, packed;
+    flat.add_triangle({-20,-20,-4}, {20,-20,-4}, {0,20,-4});
+    for (unsigned index = 0; index < 2; ++index) {
+        const alc3::Placement placement{uint32_t(flat.triangle_count()), 2, 0,
+            {.75f, .5f, 0.f, -.5f, .75f, 0.f, 0.f, 0.f, 1.f, float(index)*20.f, 0.f, 0.f},
+            {-2.f, .25f, 4.f}};
+        cook.placements.push_back(placement);
+        for (const auto& tri : cook.meshes[0]) {
+            Vec3 points[3];
+            for (int c = 0; c < 3; ++c)
+                points[c] = transform_collision_point<3>(placement.matrix, placement.scale, tri.p[c]);
+            flat.add_triangle(points[0], points[1], points[2], actor, component, tri.source,
+                              true, tri.source == CollisionSource::Convex);
+        }
+    }
+    flat.finalize();
+
+    const std::vector<std::string> sources{package->name()};
+    CHECK(flat.save_level_instanced(cache.path, linker, key, sources, &error, &cook));
+    CHECK(!packed.load_level_cooked(cache.path, linker, key, sources, &error));
+    CHECK(packed.load_level_cooked(cache.path, linker, key, sources, &error, 3));
+    CHECK(packed.is_instanced());
+    CHECK_EQ(packed.stats().vertices, 6u);  // world residual + one shared mesh
+    CHECK(flat.same_triangles(packed, &error));
+    uint64_t stored, computed;
+    bool contained;
+    CHECK(packed.instanced_corner_hash(stored, computed, contained, &error));
+    CHECK_EQ(stored, computed);
+    CHECK(contained);
+    auto compare = [](const CollisionHit& a, const CollisionHit& b) {
+        CHECK_EQ(a.hit, b.hit);
+        CHECK_EQ(a.triangle, b.triangle);
+        CHECK(a.source == b.source);
+        CHECK(a.actor == b.actor && a.component == b.component);
+        CHECK(!std::memcmp(&a.time, &b.time, sizeof(float)));
+        CHECK(!std::memcmp(&a.location, &b.location, sizeof(Vec3)));
+        CHECK(!std::memcmp(&a.normal, &b.normal, sizeof(Vec3)));
+    };
+    for (float x : {0.f, 20.f}) {
+        for (const Vec3 extent : {Vec3{}, Vec3{.1f, .1f, .1f}}) {
+            compare(flat.line_trace({x,0,5}, {x,0,-6}, extent),
+                    packed.line_trace({x,0,5}, {x,0,-6}, extent));
+            CollisionHit a, b;
+            CHECK(flat.point_check({x,0,0}, extent, &a));
+            CHECK(packed.point_check({x,0,0}, extent, &b));
+            CHECK(packed.point_check({x,0,0}, extent));
+            compare(a,b);
+        }
+    }
+    component_flags = 0;
+    CHECK(packed.line_trace({0,0,5}, {0,0,-6}).component == nullptr);
+    CHECK(!packed.point_check({0,0,0}, {}));
+    CHECK(packed.line_trace({0,0,5}, {0,0,-6}, {}, component).component == component);
+    component_flags = 4;
+    actor_flags = 0;
+    CHECK(packed.line_trace({0,0,5}, {0,0,-6}).component == nullptr);
+    CHECK(packed.line_trace({0,0,5}, {0,0,-6}, {}, component).actor == actor);
+    actor->props = nullptr;
+    component->props = nullptr;
+    actor->cls = nullptr;
+    component->cls = nullptr;
+}
+
+TEST(alc3_bakes_degenerate_placements_and_rejects_bad_rank_or_node) {
+    CollisionGeometry flat, loaded;
+    Linker linker;
+    File file;
+    std::string error;
+    flat.add_box({10, 0, 0}, {2, 2, 2});
+    flat.finalize();
+    // A surviving run from a singular placement must use the exact ALC1 corners.
+    alc3::Cook cook;
+    cook.placements.push_back({0, uint32_t(flat.triangle_count()), UINT32_MAX, {}, {0, 1, 1}});
+    CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error, &cook));
+    CHECK(loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(flat.same_triangles(loaded, &error));
+    const auto original = file.read();
+    CHECK_EQ(unsigned(original[156]), 1u);
+    auto damaged = original;
+    const size_t rank = damaged.size() - 20 - flat.triangle_count() * 3;
+    std::copy_n(damaged.begin() + rank, 3, damaged.begin() + rank + 3);
+    rehash(damaged);
+    file.write(damaged);
+    CHECK(!loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(error == "ALC3: rank permutation");
+    CHECK(!loaded.resident_block());
+
+    damaged = original;
+    const size_t node = 160 + key.size() + sizeof(alc3::Mesh) + flat.stats().vertices * sizeof(Vec3);
+    const uint32_t invalid = 1;  // right child may not alias the left
+    std::memcpy(damaged.data() + node + 24, &invalid, sizeof invalid);
+    rehash(damaged);
+    file.write(damaged);
+    CHECK(!loaded.load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(error == "ALC3: mesh BVH");
+}
+
+TEST(alc3_roundtrip_rejects_shrunk_instance_box) {
+    CollisionGeometry flat, packed;
+    Linker linker;
+    File file;
+    std::string error;
+    flat.add_box({0,0,0}, {2,2,2});
+    flat.finalize();
+    CHECK(flat.save_level_instanced(file.path, linker, key, {}, &error));
+
+    auto image = file.read();
+    const auto word = [&](size_t offset) {
+        uint32_t value;
+        std::memcpy(&value, image.data() + offset, sizeof value);
+        return value;
+    };
+    const size_t instance = alc3::kHeader + key.size() + word(136) * sizeof(alc3::Mesh) +
+        word(16) * sizeof(Vec3) + word(144) * sizeof(alc3::Node);
+    const float shrunk_hi_y = 0.f;
+    const size_t hi_y = offsetof(alc3::Instance, box) + offsetof(alc3::Box, hi) + offsetof(Vec3, y);
+    std::memcpy(image.data() + instance + hi_y, &shrunk_hi_y, sizeof shrunk_hi_y);
+    rehash(image);
+    file.write(image);
+
+    CHECK(packed.load_level_cooked(file.path, linker, key, {}, &error, 3));
+    CHECK(!flat.same_triangles(packed, &error));
+    CHECK(error == "ALC3: instance box does not contain triangle corner");
+    uint64_t stored, computed;
+    bool contained;
+    CHECK(packed.instanced_corner_hash(stored, computed, contained, &error));
+    CHECK_EQ(stored, computed);
+    CHECK(!contained);
 }
