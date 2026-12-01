@@ -69,6 +69,9 @@ inline bool force_translucency_culled(float alpha) { return alpha <= 0.0001f; }
 // is missing or fails.
 bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set);
 
+// Cooked pawn receiver for Sphinx opcode 45. The script owns the loop slots.
+bool npc_toggle_loop_particle(World& world, Object* pawn, int32_t particle_id, bool enable);
+
 // Pawn ToggleSkeletalControl(ControlName, bSetActived) (export 18734), the
 // reflected receiver of Sphinx action 28.
 bool npc_toggle_skeletal_control(World& world, Object* pawn, const char* control, bool active);

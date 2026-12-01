@@ -857,6 +857,9 @@ struct WorldService::Impl {
                     if (index >= 0 && index < 16) globe[index] = fields.integer("Value");
                     return true;
                 }
+                case uint8_t(Opcode::ToggleLoopParticle):
+                    return npc_toggle_loop_particle(world(), pawn, fields.integer("ParticleID"),
+                                                    fields.integer("bEnable") != 0);
                 case uint8_t(Opcode::ToggleDesiredBlockingCheck):
                     npc_set_skip_desired_blocking(world(), pawn, fields.integer("bSkipBlockCheck") != 0);
                     return true;

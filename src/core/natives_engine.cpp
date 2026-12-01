@@ -930,6 +930,16 @@ void n_SetTranslation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "component transforms are not simulated; Translation is written");
 }
 
+// UPrimitiveComponent::SetScale writes the scalar before deferring the
+// transform update. The host reads the scalar directly as component state.
+void n_SetScale(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const float scale = vm.get_float(f);
+    vm.finish(f);
+    auto& world = W(vm, f);
+    if (self && world.get_float(self, "Scale") != scale)
+        world.set_float(self, "Scale", scale);
+}
+
 // UPrimitiveComponent::SetScale3D: writes Scale3D when it changes and marks the
 // transform dirty; there is no render or physics body to update.
 void n_SetScale3D(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -4353,6 +4363,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.WorldInfo.IsInSeamlessTravel", n_IsInSeamlessTravel),
         NATIVE_CASE("GFxUI.GFxMovie.Start", n_GFxMovieStart),
         NATIVE_CASE("Engine.PrimitiveComponent.SetTranslation", n_SetTranslation),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetScale", n_SetScale),
         NATIVE_CASE("Engine.PrimitiveComponent.SetScale3D", n_SetScale3D),
         NATIVE_CASE("Engine.Pawn.IsHumanControlled", n_IsHumanControlled),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),

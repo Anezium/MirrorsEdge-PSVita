@@ -3068,6 +3068,65 @@ TEST(w1_jump_gravity_uses_cached_world_gravity_and_volume_override) {
     world.set_float(info, "RBPhysicsGravityScaling", prior_scaling);
 }
 
+TEST(w1_sphinx_loop_particle_uses_cooked_slots_through_pawn_destruction) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameBolterflyPawn", nullptr, "LoopParticlePawn");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "LoopParticleMesh");
+    auto* particle = f->make("Engine.ParticleSystem", nullptr, "LoopParticleTemplate");
+    CHECK(pawn && mesh && particle);
+    if (!pawn || !mesh || !particle) return;
+
+    Struct* attachment_type = nullptr;
+    auto* attachment = link(pawn, "NPCAttachmentComponentsArray", 0, &attachment_type);
+    auto* mesh_field = member(attachment_type, "CurrentAttachmentMeshComponent");
+    Struct* slot_type = nullptr;
+    auto* slot = link(pawn, "LoopParticles", 0, &slot_type);
+    auto* template_field = member(slot_type, "LoopPS");
+    auto* scale_field = member(slot_type, "DrawScale");
+    auto* cache_field = member(slot_type, "LoopPSComponent");
+    CHECK(attachment && mesh_field && slot && template_field && scale_field && cache_field);
+    if (!attachment || !mesh_field || !slot || !template_field || !scale_field || !cache_field) return;
+    std::memcpy(attachment + mesh_field->offset, &mesh, sizeof mesh);
+    std::memcpy(slot + template_field->offset, &particle, sizeof particle);
+    const float authored_scale = -2.f;
+    std::memcpy(slot + scale_field->offset, &authored_scale, sizeof authored_scale);
+    const auto cached_component = [&] {
+        Object* component = nullptr;
+        std::memcpy(&component, slot + cache_field->offset, sizeof component);
+        return component;
+    };
+
+    CHECK(npc_toggle_loop_particle(world, pawn, -1, true));
+    CHECK(npc_toggle_loop_particle(world, pawn, 1, true));
+    CHECK(npc_toggle_loop_particle(world, pawn, 0, false));
+    CHECK(!cached_component());
+    CHECK(npc_toggle_loop_particle(world, pawn, 0, true));
+    Object* const component = cached_component();
+    CHECK(component);
+    if (!component) return;
+    CHECK(component->outer == pawn);
+    CHECK(world.get_object(component, "Template") == particle);
+    CHECK_EQ(world.get_float(component, "Scale"), 1.f);
+    CHECK(world.get_bool(component, "bIsActive"));
+    CHECK(world.get_bool(component, "bJustAttached"));
+
+    CHECK(npc_toggle_loop_particle(world, pawn, 0, false));
+    CHECK(cached_component() == component);
+    CHECK(world.get_bool(component, "bWasDeactivated"));
+    CHECK(world.get_bool(component, "bSuppressSpawning"));
+    CHECK(npc_toggle_loop_particle(world, pawn, 0, true));
+    CHECK(cached_component() == component);
+    CHECK(!world.get_bool(component, "bWasDeactivated"));
+
+    world.set_skeletal_attachment(component, mesh, names().make("FixtureSocket"));
+    CHECK(world.event(pawn, "Destroyed"));
+    CHECK(!cached_component());
+    CHECK(world.get_bool(component, "bWasDeactivated"));
+    CHECK(!world.skeletal_attachment(component).parent);
+}
+
 TEST(w1_tv0031_exit_receiver_disables_streaming_volume_and_unloads_npcs) {
     if (skip_if_no_data()) return;
     const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");

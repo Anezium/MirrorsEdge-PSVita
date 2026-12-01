@@ -290,6 +290,16 @@ bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set) {
     });
 }
 
+bool npc_toggle_loop_particle(World& world, Object* pawn, int32_t particle_id, bool enable) {
+    if (!pawn || !world.is_live(pawn)) return false;
+    return world.event_parms(pawn, "ToggleLoopParticle", [&](Function* fn, uint8_t* parms) {
+        if (const Property* id = fn->find_prop(names().make("ParticleID")); id && id->pk == PropKind::Int)
+            std::memcpy(parms + id->offset, &particle_id, sizeof particle_id);
+        if (const Property* active = fn->find_prop(names().make("bEnable")); active && active->pk == PropKind::Bool)
+            bool_set(active, parms + active->offset, enable);
+    });
+}
+
 bool npc_toggle_skeletal_control(World& world, Object* pawn, const char* control, bool active) {
     if (!pawn || !world.is_live(pawn)) return false;
     const Name name = names().make_split(control);
