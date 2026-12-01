@@ -114,6 +114,7 @@ struct SkelMesh {
     std::vector<SkelSection> sections;
     std::vector<Object*> materials;
     Vec3 bounds_origin{0, 0, 0};
+    int32_t rot_origin[3]{};  // RotOrigin (pitch, yaw, roll), the mesh-to-component rotation
     Vec3 bounds_extent{0, 0, 0};
     float bounds_radius = 0.0f;
     int32_t skeletal_depth = 0;

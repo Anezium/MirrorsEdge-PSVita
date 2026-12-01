@@ -58,8 +58,18 @@ struct AnimBlendState {
 
 // AnimNodeSequence playback position. Loop wraps the time; a non-looping
 // sequence clamps at the length and reports the end exactly once.
+class World;
+struct Object;
+// True when the pawn's mesh is in RMM_Accel and its AnimTree is ticked: its
+// physics then runs right after root-motion extraction, not in the regular
+// actor tick (reference APawn::performPhysics / ProcessRootMotion).
+bool animtree_drives_pawn_physics(World& world, Object* pawn);
+
 struct AnimSequenceState {
     float time = 0.0f;
+    // Time before the last advance (UAnimNodeSequence::PreviousTime); a jump
+    // or a new play sets it to `time`, so root motion sees no delta.
+    float prev_time = 0.0f;
     float rate = 1.0f;
     float length = 0.0f;
     bool playing = false;

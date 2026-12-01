@@ -303,7 +303,8 @@ bool read_skeletal_mesh(const uint8_t* d, size_t n, size_t pos, Package* pkg, Li
 
     if (!in_range(pos, 12 + 12, n)) return fail("truncated mesh origin");
     pos += 12;  // MeshOrigin: the GPU position bias, not a bind-pose transform
-    pos += 12;  // RotOrigin (three rotator ints)
+    for (int i = 0; i < 3; ++i) out->rot_origin[i] = bei32(d + pos + 4 * i);  // RotOrigin
+    pos += 12;
 
     if (!in_range(pos, 4, n)) return fail("truncated bone count");
     const int32_t bone_count = bei32(d + pos);

@@ -2771,6 +2771,55 @@ TEST(w1_tv0027_detached_clock_runs_after_the_parent_tick) {
     }
 }
 
+// APawn::CalcVelocity root motion (reference UnPhysic.cpp): in RMM_Accel, once
+// the mesh's PreviousRMM is not RMM_Ignore, the accumulated world root delta
+// over dt is the velocity, input acceleration is ignored and the delta is
+// consumed. With PreviousRMM still RMM_Ignore the regular velocity runs.
+TEST(w1_root_motion_accel_drives_walking_velocity) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    Object* mesh = rig.pawn ? get<Object*>(rig.pawn, "Mesh") : nullptr;
+    CHECK(rig.pawn && mesh);
+    if (!rig.pawn || !mesh) return;
+    const Property* atom = prop(mesh, "RootMotionDelta");
+    const Struct* type = atom ? prop_struct_type(const_cast<Property*>(atom)) : nullptr;
+    const Property* translation = type ? type->find_prop(names().make("Translation")) : nullptr;
+    CHECK(translation);
+    if (!translation) return;
+    auto set_delta = [&](Vec3 v) { std::memcpy(mesh->props + atom->offset + translation->offset, &v, sizeof v); };
+    auto delta = [&] {
+        Vec3 v{};
+        std::memcpy(&v, mesh->props + atom->offset + translation->offset, sizeof v);
+        return v;
+    };
+    for (bool previous_ignore : {false, true}) {
+        world.set_byte(rig.pawn, "Physics", 1);
+        world.set_vec(rig.pawn, "Location", {0, 0, 100});
+        world.set_vec(rig.pawn, "Velocity", {0, 0, 0});
+        world.set_vec(rig.pawn, "Acceleration", {0, 2048, 0});
+        world.set_float(rig.pawn, "GroundSpeed", 400.f);
+        world.set_float(rig.pawn, "AccelRate", 2048.f);
+        world.set_byte(mesh, "RootMotionMode", 3);
+        world.set_byte(mesh, "PreviousRMM", previous_ignore ? 2 : 3);
+        set_delta({5, 0, 0});
+        tick_pawn(world, rig.pawn, 0.1f);
+        const Vec3 v = world.get_vec(rig.pawn, "Velocity");
+        if (previous_ignore) {
+            CHECK(v.y > 1.f);  // input acceleration, regular velocity
+            CHECK_EQ(delta().x, 5.f);
+        } else {
+            CHECK_NEAR(v.x, 50.f, 1e-3);
+            CHECK_NEAR(v.y, 0.f, 1e-3);
+            CHECK_EQ(delta().x, 0.f);
+            CHECK_NEAR(world.get_vec(rig.pawn, "Acceleration").x, 500.f, 1e-2);
+        }
+    }
+    world.set_byte(mesh, "RootMotionMode", 0);
+    destroy_rig(world, rig);
+}
+
 TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {
     Fixture* f = ready();
     if (!f) return;

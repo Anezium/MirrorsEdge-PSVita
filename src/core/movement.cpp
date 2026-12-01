@@ -422,6 +422,39 @@ void lockon_walking_tail(World& w, Object* pawn) {
     w.set_rot(pawn, "Rotation", rotation);
 }
 
+namespace {
+// The root-motion inputs of APawn::CalcVelocity: RMM_Velocity (1) or RMM_Accel
+// (3) once the mesh's previous mode is not RMM_Ignore (2), unless the pawn
+// forces regular velocity. Taking it clears the accumulated RootMotionDelta.
+struct RootMotionDrive {
+    bool accel_mode = false, velocity_mode = false;
+    Vec3 translation{0, 0, 0};
+    float magnitude = 0.f;
+};
+
+RootMotionDrive take_root_motion(World& w, Object* pawn, float dt) {
+    RootMotionDrive drive;
+    Object* mesh = nullptr;
+    if (const Property* p = w.prop_of(pawn, "Mesh"); p && pawn->props &&
+        (p->pk == PropKind::Component || p->pk == PropKind::Object))
+        std::memcpy(&mesh, pawn->props + p->offset, sizeof mesh);
+    if (!mesh || !mesh->props || dt <= 0.f || w.get_bool(pawn, "bForceRegularVelocity")) return drive;
+    const uint8_t mode = w.get_byte(mesh, "RootMotionMode");
+    if ((mode != 1 && mode != 3) || w.get_byte(mesh, "PreviousRMM") == 2) return drive;
+    const Property* atom = w.prop_of(mesh, "RootMotionDelta");
+    const Struct* type = atom ? prop_struct_type(const_cast<Property*>(atom)) : nullptr;
+    const Property* translation = type ? type->find_prop(names().make("Translation")) : nullptr;
+    if (!translation) return drive;
+    std::memcpy(&drive.translation, mesh->props + atom->offset + translation->offset, sizeof drive.translation);
+    const Vec3 zero{0, 0, 0};
+    std::memcpy(mesh->props + atom->offset + translation->offset, &zero, sizeof zero);
+    drive.accel_mode = mode == 3;
+    drive.velocity_mode = mode == 1;
+    drive.magnitude = vlen(drive.translation) / dt;
+    return drive;
+}
+}  // namespace
+
 float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMovementInfo* info) {
     Vec3 loc = w.get_vec(pawn, "Location");
     Vec3 vel = w.get_vec(pawn, "Velocity");
@@ -429,12 +462,19 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     float ground_speed = std::fabs(w.get_float(pawn, "GroundSpeed"));
     if (info->use_desired_speed)
         ground_speed *= std::max(0.f, w.get_float(pawn, "DesiredSpeed"));
+    const RootMotionDrive root = take_root_motion(w, pawn, dt);
+    if (root.velocity_mode) ground_speed = root.magnitude;
     // A walking pawn has no vertical velocity; the floor holds it up.
     vel.z = 0.f;
     acc.z = 0.f;
 
     const float acc_size = vlen(acc);
-    if (acc_size > 0.0001f) {
+    if (root.accel_mode) {
+        // CalcVelocity in RMM_Accel: the animation's world delta over dt is
+        // the velocity; the acceleration follows it.
+        vel = Vec3{root.translation.x / dt, root.translation.y / dt, 0.f};
+        w.set_vec(pawn, "Acceleration", Vec3{vel.x / dt, vel.y / dt, 0.f});
+    } else if (acc_size > 0.0001f) {
         // Acceleration is a force in uu/s^2, as APawn::physWalking integrates
         // it. The script already capped its size at Pawn.AccelRate.
         const float rate = std::max(0.f, std::fabs(w.get_float(pawn, "AccelRate")));
