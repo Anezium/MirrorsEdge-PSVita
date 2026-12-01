@@ -710,7 +710,7 @@ Object* World::game_engine() {
 }
 
 Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
-                     Object* tmpl, std::string* why) {
+                     Object* tmpl, std::string* why, Object* instigator) {
     auto refuse = [&](const char* m) -> Object* {
         if (why) *why = m;
         return nullptr;
@@ -736,6 +736,11 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
 #ifdef AMR_HOST_NAVIGATION
     if (Class* component = lk_.find_class("Engine.ActorComponent"))
         instance_template_children(a, a->archetype, component);
+    if (a->is_a(lk_.find_class("AliceGame.AliceGameProjectile"))) {
+        for (const char* type : {"AliceGame.AttackActorInfo", "AliceGame.AliceGameProjectileTrace"})
+            if (auto* subobject = lk_.find_class(type))
+                instance_template_children(a, a->archetype, subobject);
+    }
 #endif
     // Core.Object.Outer is a separate script property; Vm::new_object sets the
     // C++ outer used for paths only. The cooked script reads `Outer` (e.g.
@@ -751,6 +756,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     if (!tag.none()) set_name(a, "Tag", tag);
     set_float(a, "CreationTime", float(time_));
     set_object(a, "WorldInfo", world_info_);
+    set_object(a, "Instigator", instigator);
     set_vec(a, "Location", loc);
     set_rot(a, "Rotation", rot);
     actors_.push_back(a);
@@ -1257,7 +1263,8 @@ void n_Spawn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     std::string why;
     Object* a = (cls && cls->kind == ObjKind::Class)
-                    ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why)
+                    ? w.spawn(static_cast<Class*>(cls), owner, tag, loc, rot, tmpl, &why,
+                              w.get_object(self, "Instigator"))
                     : nullptr;
     if (!a) vm.log().push_back("Spawn " + (cls ? cls->path() : std::string("None")) + " failed: " + why);
     if (r) put_object(r, a);

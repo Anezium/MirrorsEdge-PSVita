@@ -268,6 +268,7 @@ struct Synth {
                 {"bNoDelete", eng.boolp},
                 {"bCollideActors", eng.boolp},
                 {"bBlockActors", eng.boolp},
+                {"bProjTarget", eng.boolp},
                 {"bWorldGeometry", eng.boolp},
                 {"bHidden", eng.boolp},
                 {"Touching", eng.arrp, 0, touch_inner},
@@ -364,8 +365,9 @@ struct Fixture {
         actor_collision_bind(lk);
     }
     Object* by_name(const char* name) {
+        const Name lookup = names().make(name);
         for (Object* a : world->actors())
-            if (a && !a->name.none() && names().str(a->name) == name) return a;
+            if (a && a->name == lookup) return a;
         return nullptr;
     }
     Object* component(Object* owner, float radius, float height) {
@@ -548,6 +550,39 @@ TEST(actor_trace_hits_nearest_first) {
         actor_trace_hits(*f.world, pawn, start, end, Vec3{0.f, 0.f, 0.f}, false);
     CHECK(hits.size() >= 1);
     if (!hits.empty()) CHECK(hits.front().actor == blocker);
+}
+
+TEST(actor_projectile_trace_skips_a_passed_through_trigger) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    auto* pawn = f.by_name("ThePawn");
+    auto* trigger = f.by_name("Trigger_0");
+    auto* target = f.by_name("blocker");
+    CHECK(pawn && trigger && target);
+    if (!pawn || !trigger || !target) return;
+    f.component(trigger, 40.f, 40.f);
+    f.component(target, 40.f, 40.f);
+    put_vec(trigger, "Location", {0.f, 0.f, 200.f});
+    put_vec(target, "Location", {200.f, 0.f, 200.f});
+    put_bool(trigger, "bCollideActors", true);
+    put_bool(trigger, "bBlockActors", false);
+    put_bool(trigger, "bProjTarget", true);
+    put_bool(target, "bCollideActors", true);
+    put_bool(target, "bBlockActors", false);
+    put_bool(target, "bProjTarget", true);
+    const Vec3 start{0.f, 0.f, 200.f};
+    const Vec3 end{400.f, 0.f, 200.f};
+    CollisionHit hit;
+    CHECK(actor_trace(*f.world, pawn, start, end, {}, false, &hit, true));
+    CHECK(hit.actor == trigger);
+    CHECK_EQ(hit.time, 0.f);
+
+    // CalcWeaponFire clears this bit before recursing from the impact.
+    put_bool(trigger, "bProjTarget", false);
+    CHECK(actor_trace(*f.world, pawn, start, end, {}, false, &hit, true));
+    CHECK(hit.actor == target);
+    CHECK(hit.time > 0.f);
 }
 
 TEST(actor_blocking_sweep_stops_the_pawn_move) {

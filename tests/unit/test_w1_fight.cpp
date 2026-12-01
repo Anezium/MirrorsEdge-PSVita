@@ -2933,6 +2933,190 @@ TEST(w1_tv0030_kynapse_physics_asset_collision_edits_only_two_flags) {
     CHECK(get_bool(mesh, "BlockNonZeroExtent"));
 }
 
+TEST(w1_tv0033_get_weapon_mesh_preserves_component_identity_and_nulls) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* weapon = f->make("AliceGame.EyeStaff", nullptr, "PepperMeshWeapon");
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "PepperMeshPawn");
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "PepperMeshController");
+    CHECK(weapon && pawn && controller);
+    if (!weapon || !pawn || !controller) return;
+    Object* model = nullptr;
+    for (const auto& package : f->lk.packages())
+        if (package->name() == "AliceGame") model = f->lk.resolve(package.get(), 41729);
+    CHECK(model && model->cls && model->props);
+    if (!model || !model->cls || !model->props) return;
+    auto* mesh = world.new_subobject(model->cls, weapon, model);
+    auto* pawn_mesh = f->make("Engine.SkeletalMeshComponent", pawn, "PepperFixturePawnMesh");
+    CHECK(mesh && pawn_mesh && mesh != pawn_mesh);
+    if (!mesh || !pawn_mesh) return;
+    put(weapon, "Mesh", mesh);
+    put(pawn, "Mesh", pawn_mesh);
+    CHECK(mesh->archetype == model);
+    auto* skeletal_asset = world.get_object(mesh, "SkeletalMesh");
+    CHECK(skeletal_asset && names().str(skeletal_asset->name) == "SK_PepperGrinderA");
+
+    const auto resolve = [&] {
+        Object* result = nullptr;
+        CHECK(call(world, weapon, "GetWeaponMesh", {}, reinterpret_cast<uint8_t*>(&result),
+                   sizeof result));
+        return result;
+    };
+    world.set_object(weapon, "Instigator", pawn);
+    world.set_object(pawn, "Controller", controller);
+    world.set_byte(weapon, "WeaponPositionType", 0);
+    CHECK(resolve() == mesh);
+    auto* state = f->lk.find("AliceGame.AlicePlayerController.FirstPersonView");
+    CHECK(state && state->kind == ObjKind::State);
+    if (state && state->kind == ObjKind::State)
+        f->vm->state_of(controller).state = static_cast<State*>(state);
+    CHECK(resolve() == mesh);
+    CHECK_EQ(world.get_byte(weapon, "WeaponPositionType"), 0u);
+
+    world.set_byte(weapon, "WeaponPositionType", 2);
+    CHECK(resolve() == pawn_mesh);
+    put(pawn, "Mesh", static_cast<Object*>(nullptr));
+    CHECK(!resolve());
+    world.set_object(weapon, "Instigator", nullptr);
+    CHECK(!resolve());
+    world.set_byte(weapon, "WeaponPositionType", 1);
+    CHECK(resolve() == mesh);
+    world.set_byte(weapon, "WeaponPositionType", 99);
+    CHECK(resolve() == mesh);
+
+    world.set_byte(weapon, "WeaponPositionType", 0);
+    put(weapon, "Mesh", static_cast<Object*>(nullptr));
+    put(pawn, "Mesh", pawn_mesh);
+    world.set_object(weapon, "Instigator", pawn);
+    CHECK(!resolve());
+}
+
+TEST(w1_tv0033_explosion_light_copies_template_and_resets_clock) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* light = f->make("AliceGame.AliceExplosionLight", nullptr, "PepperFlashLight");
+    CHECK(light);
+    if (!light) return;
+    CHECK(call(world, light, "SetTemplate", Args{{[](Property* property, uint8_t* value) {
+        auto* layout = prop_struct_type(property);
+        const auto* clock = member(layout, "HighDetailFrameTime");
+        const auto* check = member(layout, "bCheckFrameRate");
+        const auto* shadows = member(layout, "CastShadows");
+        const auto* rows = member(layout, "TimeShift");
+        CHECK(clock && check && shadows && rows);
+        if (!clock || !check || !shadows || !rows) return;
+        const float frame_time = .035f;
+        std::memcpy(value + clock->offset, &frame_time, sizeof frame_time);
+        bool_set(check, value + check->offset, true);
+        bool_set(shadows, value + shadows->offset, true);
+        auto& shifts = *reinterpret_cast<ScriptArray*>(value + rows->offset);
+        array_resize(shifts, 1, prop_element_stride(prop_inner(rows)));
+    }}}));
+    CHECK_EQ(world.get_float(light, "HighDetailFrameTime"), .035f);
+    CHECK_EQ(get<ScriptArray>(light, "TimeShift").num, 1);
+    for (const char* flag : {"bCheckFrameRate", "CastShadows", "CastStaticShadows",
+                             "CastDynamicShadows", "bCastCompositeShadow"})
+        CHECK(world.get_bool(light, flag));
+
+    world.set_bool(light, "bEnabled", false);
+    world.set_bool(light, "bNeedsReattach", false);
+    world.set_float(light, "Lifetime", .808f);
+    put(light, "TimeShiftIndex", int32_t(2));
+    CHECK(call(world, light, "ResetLight", {}));
+    CHECK(world.get_bool(light, "bEnabled"));
+    CHECK(world.get_bool(light, "bNeedsReattach"));
+    world.set_bool(light, "bNeedsReattach", false);
+    CHECK(call(world, light, "ResetLight", {}));
+    CHECK(!world.get_bool(light, "bNeedsReattach"));
+    CHECK_EQ(world.get_float(light, "Lifetime"), 0.f);
+    CHECK_EQ(get<int32_t>(light, "TimeShiftIndex"), 0);
+    CHECK_EQ(get<ScriptArray>(light, "TimeShift").num, 1);
+}
+
+TEST(w1_tv0033_projectile_spawn_owns_tracker_trace_and_flight_component) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* player = f->make("AliceGame.AlicePawn", nullptr, "PepperShotOwner");
+    auto* projectile_class = f->lk.find_class("AliceGame.PepperGrinderPrimaryProjectile");
+    CHECK(player && projectile_class);
+    if (!player || !projectile_class) return;
+    std::string error;
+    auto* shot = world.spawn(projectile_class, nullptr, {}, {}, {}, nullptr, &error, player);
+    auto* other = world.spawn(projectile_class, nullptr, {}, {}, {}, nullptr, &error, player);
+    CHECK(shot && other);
+    if (!shot || !other) return;
+    CHECK(world.get_object(shot, "Instigator") == player);
+    for (const char* property : {"ProjTrace", "RangeAttackActorList", "ProjFlightEffects"}) {
+        auto* child = get<Object*>(shot, property);
+        auto* other_child = get<Object*>(other, property);
+        CHECK(child && child->outer == shot);
+        CHECK(other_child && other_child->outer == other);
+        CHECK(child != other_child);
+    }
+
+    auto* psc = get<Object*>(shot, "ProjFlightEffects");
+    auto* model = f->make("Engine.ParticleSystem", nullptr, "PepperFlightTemplate");
+    CHECK(psc && model);
+    if (!psc || !model) return;
+    auto* distances = prop(model, "LODDistances");
+    CHECK(distances && distances->pk == PropKind::Array);
+    if (!distances || distances->pk != PropKind::Array) return;
+    auto& lods = *reinterpret_cast<ScriptArray*>(model->props + distances->offset);
+    array_resize(lods, 2, prop_element_stride(prop_inner(distances)));
+    world.set_object(shot, "ProjFlightEffectTemplate", model);
+    for (const char* property : {"AbsoluteTranslation", "AbsoluteRotation", "AbsoluteScale"})
+        world.set_bool(psc, property, true);
+
+    auto* info = world.world_info();
+    const bool saved = world.get_bool(info, "bDropDetail");
+    world.set_bool(info, "bDropDetail", true);
+    CHECK(world.event(shot, "SpawnFlightEffects"));
+    world.set_bool(info, "bDropDetail", saved);
+    for (const char* property : {"AbsoluteTranslation", "AbsoluteRotation", "AbsoluteScale"})
+        CHECK(!world.get_bool(psc, property));
+    CHECK(world.get_bool(psc, "bUpdateComponentInTick"));
+    CHECK_EQ(get<int32_t>(psc, "LODLevel"), 1);
+    CHECK(world.get_object(psc, "Owner") == shot);
+    world.destroy(shot);
+    world.destroy(other);
+}
+
+TEST(w1_tv0031_primary_reset_prepares_the_untargeted_trace) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* weapon = f->make("AliceGame.EyeStaff", nullptr, "PepperResetWeapon");
+    auto* shot = f->make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "PepperResetShot");
+    auto* trace = f->make("AliceGame.PepperGrinderPrimaryProjectileTrace", shot, "PepperResetTrace");
+    auto* tracker = f->make("AliceGame.AttackActorInfo", shot, "PepperResetTracker");
+    CHECK(weapon && shot && trace && tracker);
+    if (!weapon || !shot || !trace || !tracker) return;
+    world.set_object(shot, "RangeAttackActorList", tracker);
+    world.set_object(shot, "ProjTrace", trace);
+    world.set_vec(shot, "Location", {1.f, 2.f, 3.f});
+    world.set_vec(shot, "Velocity", {3.f, 4.f, 0.f});
+    world.set_float(shot, "Speed", 42.f);
+    world.set_float(shot, "MaxShotDist", 10.f);
+    world.set_float(shot, "CheckRadius", 30.f);
+    world.set_float(shot, "DamageRadius", 20.f);
+    world.set_float(shot, "RadiusDamageTime", .125f);
+    put(shot, "KnockBackID", int32_t(-1));
+    struct Args input{{[&](Property*, uint8_t* value) { put_object(value, shot); }}};
+    call(world, weapon, "ResetProjectileInitPara", input);
+    CHECK_EQ(world.get_float(shot, "DamageRadius"), 50.f);
+    CHECK_EQ(world.get_float(shot, "RadiusDamageLeftTime"), .125f);
+    CHECK_EQ(world.get_float(trace, "RefSpeed"), 42.f);
+    CHECK(!world.get_object(trace, "TargetEnemyActor"));
+    auto dest = world.get_vec(trace, "DestLocation");
+    CHECK_NEAR(dest.x, 7.f, 1e-4);
+    CHECK_NEAR(dest.y, 10.f, 1e-4);
+    CHECK_NEAR(dest.z, 3.f, 1e-4);
+    CHECK(!world.get_name(trace, "ReplacedFireSocket").none());
+}
+
 TEST(w1_projectile_start_pulls_cooked_muzzle_back_to_the_instigator) {
     Fixture* f = ready();
     if (!f) return;

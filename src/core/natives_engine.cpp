@@ -940,6 +940,93 @@ void n_SetScale(Vm& vm, Frame& f, Object* self, uint8_t*) {
         world.set_float(self, "Scale", scale);
 }
 
+void n_SetAbsolute(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    World& world = W(vm, f);
+    constexpr const char* properties[] = {"AbsoluteTranslation", "AbsoluteRotation", "AbsoluteScale"};
+    bool values[3];
+    for (size_t i = 0; i < 3; ++i) {
+        values[i] = vm.get_bool(f);
+        if (!vm.last_parm_given()) values[i] = world.get_bool(self, properties[i]);
+    }
+    vm.finish(f);
+    for (size_t i = 0; i < 3; ++i) world.set_bool(self, properties[i], values[i]);
+    world.set_bool(self, "bNeedsUpdateTransform", true);
+}
+
+void n_SetDepthPriorityGroup(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const auto group = vm.get_byte(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (world.get_byte(self, "DepthPriorityGroup") != group) {
+        world.set_byte(self, "DepthPriorityGroup", group);
+        world.set_bool(self, "bNeedsReattach", true);
+    }
+}
+
+void n_SetParticleFov(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const float fov = vm.get_float(f);
+    vm.finish(f);
+    W(vm, f).set_float(self, "FOV", fov);
+}
+
+void n_PointLightSetTranslation(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Vec3 translation{};
+    vm.get_struct(f, &translation, sizeof translation);
+    vm.finish(f);
+    World& world = W(vm, f);
+    world.set_vec(self, "Translation", translation);
+    world.set_bool(self, "bNeedsUpdateTransform", true);
+}
+
+void n_GetWeaponMesh(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* owner = world.get_byte(self, "WeaponPositionType") == 2
+        ? world.get_object(self, "Instigator") : self;
+    if (result) put_object(result, obj_ref(world, owner, "Mesh"));
+}
+
+void n_ExplosionLightSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    World& world = W(vm, f);
+    const auto* function = vm.find_function(self, names().make("SetTemplate"), true);
+    const auto* argument = function ? function->find_prop(names().make("Template")) : nullptr;
+    auto* layout = prop_struct_type(argument);
+    if (!layout) vm.fail(&f, "AliceExplosionLight.SetTemplate has no template layout");
+    std::vector<uint8_t> value(size_t(layout->props_size), 0);
+    vm.get_struct(f, value.data(), value.size());
+    vm.finish(f);
+    const auto copy = [&](const char* name) {
+        const auto* source = layout->find_prop(names().make(name));
+        const auto* dest = world.prop_of(self, name);
+        if (!source || !dest || source->pk != dest->pk) return;
+        const auto* input = value.data() + source->offset;
+        auto* output = self->props + dest->offset;
+        if (dest->pk == PropKind::Bool) bool_set(dest, output, bool_get(source, input));
+        else prop_copy(dest, output, input);
+    };
+    copy("TimeShift");
+    copy("HighDetailFrameTime");
+    copy("bCheckFrameRate");
+    if (const auto* shadows = layout->find_prop(names().make("CastShadows"))) {
+        const bool cast = bool_get(shadows, value.data() + shadows->offset);
+        for (const char* flag : {"CastShadows", "CastStaticShadows", "CastDynamicShadows",
+                                 "bCastCompositeShadow"})
+            world.set_bool(self, flag, cast);
+    }
+    if (!f.parm_buffer) struct_destroy(layout, value.data());
+}
+
+void n_ExplosionLightReset(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (!world.get_bool(self, "bEnabled")) {
+        world.set_bool(self, "bEnabled", true);
+        world.set_bool(self, "bNeedsReattach", true);
+    }
+    set_int_on(self, "TimeShiftIndex", 0);
+    world.set_float(self, "Lifetime", 0.f);
+}
+
 // UPrimitiveComponent::SetScale3D: writes Scale3D when it changes and marks the
 // transform dirty; there is no render or physics body to update.
 void n_SetScale3D(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -1128,7 +1215,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     if (trace_actors) {
         CollisionHit actor_hit;
-        if (actor_trace(W(vm, f), self, start, end, extent, false, &actor_hit) &&
+        if (actor_trace(W(vm, f), self, start, end, extent, false, &actor_hit, complex) &&
             (!found || actor_hit.time <= hit.time)) {
             hit = actor_hit;
             found = true;
@@ -1626,6 +1713,71 @@ void n_EmitterSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     log_once(vm, "Engine.Emitter.SetTemplate",
              "particles are not simulated; the template reaches the ParticleSystemComponent and "
              "bDestroyOnSystemFinish is written, no emitter instance is created");
+}
+
+void set_particle_parameter(World& world, Object* component, Name name, uint8_t type,
+                            const char* field, const void* value, size_t size) {
+    if (name.none()) return;
+    auto* property = world.prop_of(component, "InstanceParameters");
+    auto* inner = prop_inner(property);
+    auto* layout = prop_struct_type(inner);
+    if (!layout || !component->props) return;
+    const auto* key = layout->find_prop(names().make("Name"));
+    const auto* kind = layout->find_prop(names().make("ParamType"));
+    const auto* payload = layout->find_prop(names().make(field));
+    if (!key || !kind || !payload || size != size_t(payload->elem_size)) return;
+    auto& rows = *reinterpret_cast<ScriptArray*>(component->props + property->offset);
+    const auto stride = prop_element_stride(inner);
+    int32_t index = 0;
+    for (; index < rows.num; ++index) {
+        const auto* row = static_cast<const uint8_t*>(rows.data) + size_t(index) * stride;
+        Name existing;
+        std::memcpy(&existing, row + key->offset, sizeof existing);
+        if (existing == name && row[kind->offset] == type) break;
+    }
+    if (index == rows.num) array_resize(rows, index + 1, stride);
+    auto* row = static_cast<uint8_t*>(rows.data) + size_t(index) * stride;
+    std::memcpy(row + key->offset, &name, sizeof name);
+    row[kind->offset] = type;
+    std::memcpy(row + payload->offset, value, size);
+}
+
+void n_ParticleSetVector(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const auto name = vm.get_name(f);
+    Vec3 value{};
+    vm.get_struct(f, &value, sizeof value);
+    vm.finish(f);
+    constexpr uint8_t vector_parameter = 2;
+    set_particle_parameter(W(vm, f), self, name, vector_parameter, "Vector", &value, sizeof value);
+}
+
+void n_ParticleSetColor(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const auto name = vm.get_name(f);
+    uint8_t value[4]{};
+    vm.get_struct(f, value, sizeof value);
+    vm.finish(f);
+    constexpr uint8_t color_parameter = 3;
+    set_particle_parameter(W(vm, f), self, name, color_parameter, "Color", value, sizeof value);
+}
+
+void n_ParticleSetLod(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const int32_t requested = vm.get_int(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* particle = world.get_object(self, "Template");
+    const auto* distances = world.prop_of(particle, "LODDistances");
+    const auto* level = world.prop_of(self, "LODLevel");
+    if (!distances || !level || level->pk != PropKind::Int) return;
+    const auto& lods = *reinterpret_cast<const ScriptArray*>(particle->props + distances->offset);
+    if (lods.num <= 0) return;
+    const int32_t selected = std::clamp(requested, 0, lods.num - 1);
+    auto* storage = self->props + level->offset;
+    int32_t current = 0;
+    std::memcpy(&current, storage, sizeof current);
+    if (selected != current) {
+        put_int(storage, selected);
+        world.set_bool(self, "bRecacheViewRelevance", true);
+    }
 }
 
 // UParticleSystemComponent::SetTemplate (native): the component entry point.
@@ -2416,9 +2568,7 @@ void n_SetLightEnvironment(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // AAliceGame::AttackActorInfo::Reset (SUB_824C9360): clears the current attack
 // actor, its trigger counters and both registered actor lists.
-void n_AttackActorInfoReset(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    vm.finish(f);
-    (void)r;
+void reset_attack_actor_info(Object* self) {
     if (!self || !self->props) return;
     if (Property* p = class_prop(self, "AttackActor"))
         if (p->pk == PropKind::Object) {
@@ -2447,6 +2597,11 @@ void n_AttackActorInfoReset(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             prop_destroy_elem(inner, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(inner->elem_size));
         array_resize(*arr, 0, inner->elem_size);
     }
+}
+
+void n_AttackActorInfoReset(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    reset_attack_actor_info(self);
 }
 
 // AAliceCheckPointManager::RegisterWhenPostBeginPlay (SUB_82A8AB68): forwards
@@ -2896,15 +3051,13 @@ void n_DetectAABBHitGround(Vm& vm, Frame& f, Object* asset, uint8_t* result) {
     if (result) put_bool(result, hit);
 }
 
-void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    vm.finish(f);
-    World& w = W(vm, f);
+Object* current_attack_target_actor(World& w, Object* self) {
     auto* controller = w.get_object(self, "Controller");
     Object* target = nullptr;
-    if (controller && controller->is_a(vm.linker().find_class("AliceGame.AlicePlayerController"))) {
+    if (controller && controller->is_a(w.linker().find_class("AliceGame.AlicePlayerController"))) {
         const bool locked = w.get_bool(controller, "bTargetingModeActive");
         target = w.get_object(controller, locked ? "TargetingActor" : "PreTargetingActor");
-        if (target && target->is_a(vm.linker().find_class("AliceGame.AliceGameKynapsePawn"))) {
+        if (target && target->is_a(w.linker().find_class("AliceGame.AliceGameKynapsePawn"))) {
             Property* lane = w.prop_of(controller, locked ? "TargetNPCSocket" : "PreTargetNPCSocket");
             Struct* type = lane ? prop_struct_type(lane) : nullptr;
             if (Property* pawn = type ? type->find_prop(names().make("Pawn")) : nullptr) {
@@ -2914,7 +3067,12 @@ void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             }
         }
     }
-    if (r) put_object(r, target);
+    return target;
+}
+
+void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_object(r, current_attack_target_actor(W(vm, f), self));
 }
 
 void n_IsShieldBlocking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -3746,6 +3904,130 @@ void n_GetGravityZ(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) put_float(result, gravity);
 }
 
+void n_GetActorTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.get_object(f);
+    vm.get_bool(f);
+    vm.finish(f);
+    if (result) put_vec(result, W(vm, f).get_vec(self, "Location"));
+}
+
+void reset_projectile_knockback(World& world, Object* weapon, Object* projectile) {
+    auto* config = world.get_object(weapon, "DefaultCombatGlobalConfig");
+    auto* rows = world.prop_of(config, "KnockBackParas");
+    auto* selected = world.prop_of(projectile, "KnockBackParameter");
+    auto* layout = prop_struct_type(selected);
+    auto* id = world.prop_of(projectile, "KnockBackID");
+    if (!layout || !id) return;
+    int32_t index = -1;
+    std::memcpy(&index, projectile->props + id->offset, sizeof index);
+    float scale = 0.f;
+    float duration = -1.f;
+    const auto* scale_prop = layout->find_prop(names().make("KnockBackScale"));
+    const auto* time_prop = layout->find_prop(names().make("KnockBackTotalTime"));
+    if (!scale_prop || !time_prop) return;
+    auto* inner = prop_inner(rows);
+    if (rows && prop_struct_type(inner) == layout) {
+        const auto& array = *reinterpret_cast<const ScriptArray*>(config->props + rows->offset);
+        if (array.data && index >= 0 && index < array.num) {
+            const auto* row = static_cast<const uint8_t*>(array.data) + size_t(index) * inner->elem_size;
+            std::memcpy(&scale, row + scale_prop->offset, sizeof scale);
+            std::memcpy(&duration, row + time_prop->offset, sizeof duration);
+        }
+    }
+    auto* dest = projectile->props + selected->offset;
+    put_float(dest + scale_prop->offset, scale);
+    put_float(dest + time_prop->offset, duration);
+}
+
+void reset_projectile(Vm& vm, Frame& f, Object* weapon, Object* projectile) {
+    if (!projectile) return;
+    World& world = W(vm, f);
+    reset_attack_actor_info(world.get_object(projectile, "RangeAttackActorList"));
+    const auto check_radius = world.get_float(projectile, "CheckRadius");
+    if (check_radius > world.get_float(projectile, "DamageRadius"))
+        world.set_float(projectile, "DamageRadius", check_radius + 20.f);
+    world.set_bool(projectile, "bInExplodeDamage", false);
+    world.set_float(projectile, "RadiusDamageLeftTime", world.get_float(projectile, "RadiusDamageTime"));
+    reset_projectile_knockback(world, weapon, projectile);
+    world.set_float(projectile, "ProjectFileAngleCurveStartValue",
+                    world.get_float(weapon, "ProjectFileAngleCurveStartValue"));
+    world.set_byte(projectile, "ManuallyCurveType", world.get_byte(weapon, "ManuallyCurveType"));
+    world.set_float(projectile, "CustomGravityScaling", 0.f);
+
+    Object* trace = world.get_object(projectile, "ProjTrace");
+    if (!trace) return;
+    world.set_float(trace, "RefSpeed", world.get_float(projectile, "Speed"));
+    for (const char* tolerance : {"AngleToleranceXY", "AngleToleranceZ"})
+        world.set_float(trace, tolerance, world.get_float(projectile, tolerance));
+
+    auto* instigator = world.get_object(weapon, "Instigator");
+    auto* controller = world.get_object(instigator, "Controller");
+    if (controller && controller->is_a(vm.linker().find_class("AliceGame.AlicePlayerController")))
+        if (auto* state = vm.state_of(controller).state; state && state->name == names().make("FirstPersonView"))
+            vm.fail(&f, "projectile first-person aim query (+0x45C) has no host binding");
+
+    Object* target = nullptr;
+    if (instigator && instigator->is_a(vm.linker().find_class("AliceGame.AlicePawn"))) {
+        target = current_attack_target_actor(world, instigator);
+    } else if (instigator && vm.find_function(instigator, names().make("GetCurrentAttackTargetActor"))) {
+        if (!world.event_parms(instigator, "GetCurrentAttackTargetActor", {},
+            [&](Function* fn, const uint8_t* parms) {
+                if (fn->return_prop)
+                    std::memcpy(&target, parms + fn->return_prop->offset, sizeof target);
+            })) vm.fail(&f, "projectile target query failed");
+    }
+    const float max_distance = world.get_float(projectile, "MaxShotDist");
+    Vec3 destination = world.get_vec(projectile, "Location");
+    if (target) {
+        if (!world.event_parms(target, "GetTargetLocation",
+            [&](Function* fn, uint8_t* parms) { fill_first_object_parm(fn, parms, &weapon); },
+            [&](Function* fn, const uint8_t* parms) {
+                std::memcpy(&destination, parms + fn->return_prop->offset, sizeof destination);
+            })) vm.fail(&f, "projectile target aiming point query failed");
+    } else {
+        const auto velocity = world.get_vec(projectile, "Velocity");
+        const float squared = velocity.x * velocity.x + velocity.y * velocity.y + velocity.z * velocity.z;
+        if (squared >= 1e-8f) {
+            const float distance = squared == 1.f ? max_distance : max_distance / detmath::sqrt(squared);
+            destination = {destination.x + velocity.x * distance, destination.y + velocity.y * distance,
+                           destination.z + velocity.z * distance};
+        }
+    }
+    world.set_object(trace, "TargetEnemyActor", target);
+    world.set_vec(trace, "DestLocation", destination);
+
+    // Every concrete initializer runs its base body first. REQ-0031 establishes
+    // the arguments and relocation order, but doesn't identify the base writes.
+    vm.fail(&f, "native not implemented: AliceGame.AliceGameProjectileTrace.InitProjectileParameter");
+}
+
+void n_ResetProjectileInitPara(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* projectile = vm.get_object(f);
+    vm.finish(f);
+    reset_projectile(vm, f, self, projectile);
+}
+
+void n_EyeStaffResetProjectileInitPara(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* projectile = vm.get_object(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    if (Object* trace = world.get_object(projectile, "ProjTrace")) {
+        if (trace->is_a(vm.linker().find_class("AliceGame.AliceGameProjectileTrace_MagicRandomCurve")))
+            set_int_on(trace, "TraceIndex", int32_t(core_natives_crt_random_draw() % 3));
+        if (trace->is_a(vm.linker().find_class("AliceGame.PepperGrinderPrimaryProjectileTrace"))) {
+            const auto* property = world.prop_of(self, "FireSocketArray");
+            if (const auto* inner = prop_inner(property); inner && inner->pk == PropKind::Name) {
+                const auto& sockets = *reinterpret_cast<const ScriptArray*>(self->props + property->offset);
+                if (sockets.data && sockets.num > 0) {
+                    const auto index = core_natives_crt_random_draw() % uint32_t(sockets.num);
+                    world.set_name(trace, "ReplacedFireSocket", static_cast<const Name*>(sockets.data)[index]);
+                }
+            }
+        }
+    }
+    reset_projectile(vm, f, self, projectile);
+}
+
 // UE3 Weapon.ProjectileFire uses the physical start, then re-aims from it
 // if it differs from the view ray. Preserve the virtual GetMuzzleLoc.
 void n_GetPhysicalFireStartLoc(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -3761,8 +4043,8 @@ void n_GetPhysicalFireStartLoc(Vm& vm, Frame& f, Object* self, uint8_t* result) 
     Object* instigator = world.get_object(self, "Instigator");
     Object* cylinder = obj_ref(world, instigator, "CylinderComponent");
     constexpr float kNearlyZero = 0.0001f;
-    if (cylinder && (std::fabs(aim.x) > kNearlyZero || std::fabs(aim.y) > kNearlyZero ||
-                     std::fabs(aim.z) > kNearlyZero)) {
+    if (cylinder && (std::fabs(aim.x) >= kNearlyZero || std::fabs(aim.y) >= kNearlyZero ||
+                     std::fabs(aim.z) >= kNearlyZero)) {
         const Vec3 loc = world.get_vec(instigator, "Location");
         const Vec3 offset = world.get_vec(cylinder, "Translation");
         const float center_x = loc.x - offset.x;
@@ -4364,6 +4646,16 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("GFxUI.GFxMovie.Start", n_GFxMovieStart),
         NATIVE_CASE("Engine.PrimitiveComponent.SetTranslation", n_SetTranslation),
         NATIVE_CASE("Engine.PrimitiveComponent.SetScale", n_SetScale),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetAbsolute", n_SetAbsolute),
+        NATIVE_CASE("Engine.PrimitiveComponent.SetDepthPriorityGroup", n_SetDepthPriorityGroup),
+        NATIVE_CASE("Engine.PointLightComponent.SetTranslation", n_PointLightSetTranslation),
+        NATIVE_CASE("AliceGame.AliceExplosionLight.SetTemplate", n_ExplosionLightSetTemplate),
+        NATIVE_CASE("AliceGame.AliceExplosionLight.ResetLight", n_ExplosionLightReset),
+        NATIVE_CASE("AliceGame.AliceParticleSystemComponent.SetFOV", n_SetParticleFov),
+        NATIVE_CASE("AliceGame.AliceGameWeaponBase.GetWeaponMesh", n_GetWeaponMesh),
+        NATIVE_CASE("Engine.Actor.GetTargetLocation", n_GetActorTargetLocation),
+        NATIVE_CASE("AliceGame.AliceGameWeapon.ResetProjectileInitPara", n_ResetProjectileInitPara),
+        NATIVE_CASE("AliceGame.EyeStaff.ResetProjectileInitPara", n_EyeStaffResetProjectileInitPara),
         NATIVE_CASE("Engine.PrimitiveComponent.SetScale3D", n_SetScale3D),
         NATIVE_CASE("Engine.Pawn.IsHumanControlled", n_IsHumanControlled),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
@@ -4462,6 +4754,9 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ParticleSystemComponent.SetActive", n_ParticleSetActive),
         NATIVE_CASE("Engine.ParticleSystemComponent.KillParticlesForced", n_ParticleKillParticlesForced),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetTemplate", n_ParticleSetTemplate),
+        NATIVE_CASE("Engine.ParticleSystemComponent.SetLODLevel", n_ParticleSetLod),
+        NATIVE_CASE("Engine.ParticleSystemComponent.SetVectorParameter", n_ParticleSetVector),
+        NATIVE_CASE("Engine.ParticleSystemComponent.SetColorParameter", n_ParticleSetColor),
         NATIVE_CASE("Engine.Emitter.SetTemplate", n_EmitterSetTemplate),
         NATIVE_CASE("Engine.DecalManager.AreDynamicDecalsEnabled", n_AreDynamicDecalsEnabled),
         NATIVE_CASE("Engine.MaterialInstance.SetParent", n_MaterialInstanceSetParent),

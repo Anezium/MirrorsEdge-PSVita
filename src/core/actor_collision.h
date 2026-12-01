@@ -89,7 +89,8 @@ void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip);
 CollisionActorFilter desired_volume_trace_filter(World& world, const Object* source);
 
 bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
-                 const Vec3& extent, bool only_blocking, CollisionHit* hit);
+                 const Vec3& extent, bool only_blocking, CollisionHit* hit,
+                 bool projectile_targets = false);
 
 // Volume.Encompasses (SUB_826AE0F8): true when the actor's cylinder is inside
 // the volume's oriented brush bounds. The cooked FBoxSphereBounds of the brush

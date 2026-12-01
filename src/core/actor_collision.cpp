@@ -740,7 +740,8 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
 }
 
 bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
-                 const Vec3& extent, bool only_blocking, CollisionHit* hit) {
+                 const Vec3& extent, bool only_blocking, CollisionHit* hit,
+                 bool projectile_targets) {
     perf::Zone zone(perf::kActorTrace);
     // One pass for the earliest hit: the sorted vector this replaced allocated
     // per call and did not change which hit a trace reports.
@@ -756,6 +757,10 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
         if (in_world_geometry(other)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid()) continue;
+        // AActor::ShouldTrace on the projectile-target query admits a target
+        // or an actor whose actual primitive blocks.
+        if (projectile_targets && !w.get_bool(other, "bProjTarget") &&
+            !(os.blocks && w.get_bool(os.component, "BlockActors"))) continue;
         CollisionHit h;
         if (!shape_sweep(os, start, end, extent, &h)) continue;
         if (found && !(h.time < best.time)) continue;

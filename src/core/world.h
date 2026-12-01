@@ -78,7 +78,7 @@ public:
     // UWorld::SpawnActor (no collision checks yet). Returns nullptr and sets
     // *why on refusal.
     Object* spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const Rot3& rot,
-                  Object* actor_template, std::string* why);
+                  Object* actor_template, std::string* why, Object* instigator = nullptr);
     // UWorld::DestroyActor. Returns false for bStatic/bNoDelete actors.
     bool destroy(Object* actor);
     void remove_level(const std::unordered_set<Object*>& removed);
