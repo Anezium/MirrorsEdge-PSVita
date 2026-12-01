@@ -4,6 +4,7 @@
 import argparse
 import copy
 import hashlib
+import math
 import struct
 from pathlib import Path
 
@@ -49,6 +50,11 @@ class DisplayLists(Rasterizer):
         self.add(("baked", key), (0, 0, 0, r-x, b-y), (1, 0, 0, 1, x, y), (255,)*4)
 
     def swatch(self, placement, child, owner, path, color, matrix, ancestry):
+        # The root timeline parks the entire weapon tray below the stage.
+        # Keep its authored horizontal layout and place the selected frame
+        # below the health strip, beside the teeth counter.
+        if self.raster.state.get("render_hud") and path == "main/weapen_mc":
+            placement = dict(placement, matrix=(*placement["matrix"][:5], 4600))
         prior = self.group
         if not self.raster.state.get("render_hud"):
             if path in ("page_art", "txt", "chalk_ui", "changtxt"):
@@ -178,6 +184,29 @@ def hud_state(manifest):
     return hud
 
 
+def repack_sampled_pages(lists, raster, builder, adapter):
+    """Retile the shared and HUD sprites, keeping fractional UVs and gutters."""
+    result = {}
+    lists = list(lists)
+    for owner in ("HUD", "uiShare"):
+        images = {}
+        for commands in lists:
+            for (source, page), _, _, uv, _ in commands:
+                if source != owner:
+                    continue
+                bounds = (math.floor(uv[0]), math.floor(uv[1]),
+                          math.ceil(uv[2]), math.ceil(uv[3]))
+                key = (page, bounds)
+                if key not in images:
+                    images[key] = raster.page(owner, page).crop(bounds)
+        packed, rects = atlas.bitmap_pages(images)
+        descriptors = builder.add_pages(packed, adapter)
+        for key, (index, x, y, _, _) in rects.items():
+            left, top, _, _ = key[1]
+            result[(owner, *key)] = index, descriptors[index], x - left, y - top
+    return result
+
+
 def build(source, output, adapter):
     manifest, pixels = read(source)
     if manifest.get("native_display_lists"):
@@ -194,6 +223,7 @@ def build(source, output, adapter):
         return page_index[key]
 
     manifest["movies"]["HUD"]["states"]["native"] = hud_state(manifest)
+    movie_lists = {}
     for name, movie in manifest["movies"].items():
         if name == "HUD":
             selectors = [("HUD", "native", "INT")]
@@ -214,6 +244,15 @@ def build(source, output, adapter):
                  for raster_draw in [draw_list(raster, name, state, lang)]]
         fallback_pages, fallback_rects = atlas.bitmap_pages(raster.baked)
         fallback_pages = builder.add_pages(fallback_pages, adapter)
+        if name == "HUD":
+            groups = {q[1] for _, commands in lists for q in commands}
+            if not set(range(21, 25)) <= groups:
+                raise ValueError(f"missing visible weapon states in HUD groups {groups}")
+        movie_lists[name] = lists, fallback_pages, fallback_rects
+
+    packed = repack_sampled_pages((commands for lists, _, _ in movie_lists.values()
+                                  for _, commands in lists), raster, builder, adapter)
+    for name, (lists, fallback_pages, fallback_rects) in movie_lists.items():
         for key, commands in lists:
             start = len(quads) // QUAD.size
             for (owner, page), group, xy, uv, color in commands:
@@ -222,6 +261,12 @@ def build(source, output, adapter):
                     descriptor = fallback_pages[index]
                     pg = get_page((name, "fallback", index), descriptor)
                     uv = (x, y, x + w, y + h)
+                elif owner in ("HUD", "uiShare"):
+                    bounds = (math.floor(uv[0]), math.floor(uv[1]),
+                              math.ceil(uv[2]), math.ceil(uv[3]))
+                    index, descriptor, dx, dy = packed[owner, page, bounds]
+                    pg = get_page((owner, "repacked", index), descriptor)
+                    uv = (uv[0] + dx, uv[1] + dy, uv[2] + dx, uv[3] + dy)
                 else:
                     table = manifest["fonts"] if owner is None else manifest["movies"][owner]
                     descriptor = table["atlases"][page]

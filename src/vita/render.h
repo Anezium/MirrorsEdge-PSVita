@@ -235,8 +235,16 @@ private:
     UiLayout ui_layout_;
     MemBlock ui_atlas_mem_;
     std::vector<UiDraw> ui_draws_;
-    std::vector<uint16_t> ui_pages_;
-    std::vector<SceGxmTexture> ui_textures_;
+    struct UiPage {
+        std::vector<uint8_t> pixels;
+        SceGxmTexture texture{};
+        size_t offset = 0;
+        bool ready = false;
+    };
+    bool bind_ui_page(uint16_t id);
+    std::vector<UiPage> ui_pages_;
+    std::vector<uint16_t> ui_needed_, ui_resident_;
+    bool ui_atlas_error_logged_ = false;
     bool ui_overflow_logged_ = false;
     void set_vertex_matrix(const float m[16], bool lit = false);
     // Character draws: one vertex uniform block (WVP plus the instance's probe

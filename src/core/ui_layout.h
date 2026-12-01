@@ -41,6 +41,7 @@ public:
     void draws(const std::vector<UiView>& views, const std::string& language,
                std::vector<UiDraw>& out) const;
     bool read_page(uint16_t page, void* dest) const;
+    size_t page_count() const { return pages_.size(); }
     const UiAtlasPage& page(uint16_t index) const { return pages_[index]; }
 private:
     struct Range { uint32_t first, count; };

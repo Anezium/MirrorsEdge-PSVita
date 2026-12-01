@@ -77,6 +77,18 @@ tick 76
 frame""",
         "HUD": """open 1 HUD HUD 0 0
 tick 1
+frame
+tick 2
+invoke-int 1 changeWeapon 1
+frame
+tick 3
+invoke-int 1 changeWeapon 2
+frame
+tick 4
+invoke-int 1 changeWeapon 3
+frame
+tick 5
+invoke-int 1 changeWeapon 4
 frame""",
     }.items():
         result = subprocess.run([binary, image], input=script, text=True, capture_output=True, check=True)
@@ -87,9 +99,8 @@ frame""",
                 continue
             frame, used = draw(record, pixels, adapter, pages)
             frame.save(output / f"{asset}-{record['frame']:02}.png")
-            rounded = (used + 262143) // 262144 * 262144
             print(f"{asset} tick {record['frame']}: {len(record['draws'])} quads, "
-                  f"{used} texture bytes, {rounded} CDRAM bytes")
+                  f"{used} active atlas bytes")
 
 
 def main():

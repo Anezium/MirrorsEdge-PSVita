@@ -2082,7 +2082,34 @@ void Renderer::draw_text(float x, float y, float scale, const char* text, float 
 
 bool Renderer::load_ui(const std::string& path) {
     std::string error;
-    if (ui_layout_.load(path, &error)) return true;
+    if (ui_layout_.load(path, &error)) {
+        // Stage only pages referenced by native display lists, at startup on
+        // the render owner. Frame delivery never performs UI file reads.
+        ui_pages_.resize(ui_layout_.page_count());
+        size_t bytes = 0;
+        for (size_t id = 0; id < ui_pages_.size(); ++id) {
+            auto& pixels = ui_pages_[id].pixels;
+            pixels.resize(ui_layout_.page(uint16_t(id)).bytes);
+            if (!ui_layout_.read_page(uint16_t(id), pixels.data())) {
+                error = "atlas staging read failed";
+                break;
+            }
+            bytes += pixels.size();
+        }
+        if (error.empty()) {
+            ui_needed_.reserve(ui_pages_.size());
+            ui_resident_.reserve(ui_pages_.size());
+            stats_.user_bytes += bytes;
+            if (log_) {
+                char line[96];
+                std::snprintf(line, sizeof line, "native UI: %u B staged in system RAM", unsigned(bytes));
+                log_(line);
+            }
+            return true;
+        }
+    }
+    ui_layout_.close();
+    ui_pages_.clear();
     if (log_) {
         const std::string message = "native UI: " + error + " (" + path + ")";
         log_(message.c_str());
@@ -2090,53 +2117,110 @@ bool Renderer::load_ui(const std::string& path) {
     return false;
 }
 
+bool Renderer::bind_ui_page(uint16_t id) {
+    const auto& page = ui_layout_.page(id);
+    auto& resident = ui_pages_[id];
+    auto* dest = static_cast<uint8_t*>(ui_atlas_mem_.base) + resident.offset;
+    const auto format = page.format == 1 ? SCE_GXM_TEXTURE_FORMAT_UBC1 :
+        page.format == 3 ? SCE_GXM_TEXTURE_FORMAT_UBC3 : SCE_GXM_TEXTURE_FORMAT_U8_R111;
+    auto& texture = resident.texture;
+    if (sceGxmTextureInitSwizzled(&texture, dest, format, page.width, page.height, 1) < 0)
+        return false;
+    sceGxmTextureSetMinFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetMagFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
+    sceGxmTextureSetUAddrMode(&texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    sceGxmTextureSetVAddrMode(&texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
+    return true;
+}
+
 void Renderer::prepare_ui(const std::vector<UiView>* ui, const std::string* language) {
     ui_draws_.clear();
     if (ui && language) ui_layout_.draws(*ui, *language, ui_draws_);
-    std::vector<uint16_t> needed;
+    auto& needed = ui_needed_;
+    needed.clear();
     for (const UiDraw& draw : ui_draws_)
         if (std::find(needed.begin(), needed.end(), draw.quad->page) == needed.end())
             needed.push_back(draw.quad->page);
-    std::sort(needed.begin(), needed.end());
-    if (needed == ui_pages_) return;
 
-    // GPU retirement at draw_frame's entry protects the old atlas and streams.
-    free_block(&ui_atlas_mem_);
-    ui_pages_.clear();
-    ui_textures_.clear();
-    if (needed.empty()) return;
+    constexpr size_t budget = 3 * 1024 * 1024;
+    auto extent = [&](uint16_t id) {
+        return size_t(align_up(ui_layout_.page(id).bytes, SCE_GXM_TEXTURE_ALIGNMENT));
+    };
     size_t bytes = 0;
-    for (uint16_t id : needed) bytes += ui_layout_.page(id).bytes;
-    if (!alloc_block(&ui_atlas_mem_, bytes, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-                     SCE_GXM_MEMORY_ATTRIB_READ, "amr_aui", log_)) {
+    for (uint16_t id : needed) bytes += extent(id);
+    auto fail = [&](const char* reason) {
         ui_draws_.clear();
+        if (!ui_atlas_error_logged_ && log_) log_(reason);
+        ui_atlas_error_logged_ = true;
+    };
+    if (bytes > budget) {
+        fail("native UI: active pages exceed 3 MiB CDRAM");
         return;
     }
-    auto* dest = static_cast<uint8_t*>(ui_atlas_mem_.base);
-    ui_textures_.resize(needed.size());
-    for (size_t i = 0; i < needed.size(); ++i) {
-        const auto& page = ui_layout_.page(needed[i]);
-        SceGxmTexture& texture = ui_textures_[i];
-        const SceGxmTextureFormat format = page.format == 1 ? SCE_GXM_TEXTURE_FORMAT_UBC1 :
-            page.format == 3 ? SCE_GXM_TEXTURE_FORMAT_UBC3 : SCE_GXM_TEXTURE_FORMAT_U8_R111;
-        if (!ui_layout_.read_page(needed[i], dest) ||
-            sceGxmTextureInitSwizzled(&texture, dest, format, page.width, page.height, 1) < 0) {
-            if (log_) log_("native UI: atlas upload failed");
-            free_block(&ui_atlas_mem_);
-            ui_draws_.clear();
+    if (bytes && !ui_atlas_mem_.base) {
+        if (!alloc_block(&ui_atlas_mem_, budget, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
+                         SCE_GXM_MEMORY_ATTRIB_READ, "amr_aui", log_)) {
+            fail("native UI: CDRAM arena allocation failed");
             return;
         }
-        sceGxmTextureSetMinFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetMagFilter(&texture, SCE_GXM_TEXTURE_FILTER_LINEAR);
-        sceGxmTextureSetUAddrMode(&texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
-        sceGxmTextureSetVAddrMode(&texture, SCE_GXM_TEXTURE_ADDR_CLAMP);
-        dest += page.bytes;
+        stats_.cdram_bytes += ui_atlas_mem_.size;
     }
-    ui_pages_.swap(needed);
-    if (log_) {
-        char line[128];
-        std::snprintf(line, sizeof line, "native UI atlas: %u pages, %u B payload, %u B CDRAM",
-                      unsigned(ui_pages_.size()), unsigned(bytes), unsigned(ui_atlas_mem_.size));
+
+    // draw_frame has retired the previous GPU use. Keep the pages shared
+    // with this frame in place and reclaim only the unused ranges.
+    auto& resident = ui_resident_;
+    resident.erase(std::remove_if(resident.begin(), resident.end(), [&](uint16_t id) {
+        if (std::find(needed.begin(), needed.end(), id) != needed.end()) return false;
+        ui_pages_[id].ready = false;
+        return true;
+    }), resident.end());
+    auto* arena = static_cast<uint8_t*>(ui_atlas_mem_.base);
+    size_t uploaded = 0;
+    for (uint16_t id : needed) {
+        auto& page = ui_pages_[id];
+        if (page.ready) continue;
+        size_t offset = 0;
+        auto slot = resident.begin();
+        for (; slot != resident.end(); ++slot) {
+            const size_t next = ui_pages_[*slot].offset;
+            if (offset + extent(id) <= next) break;
+            offset = next + extent(*slot);
+        }
+        if (offset + extent(id) > budget) {
+            // Fragmentation can prevent a fit even within the byte budget.
+            // Compact the retained GPU bytes without a second upload.
+            offset = 0;
+            for (uint16_t kept : resident) {
+                auto& entry = ui_pages_[kept];
+                if (offset != entry.offset) {
+                    std::memmove(arena + offset, arena + entry.offset, entry.pixels.size());
+                    entry.offset = offset;
+                    if (!bind_ui_page(kept)) {
+                        for (uint16_t invalid : resident) ui_pages_[invalid].ready = false;
+                        resident.clear();
+                        fail("native UI: atlas compaction failed");
+                        return;
+                    }
+                }
+                offset += extent(kept);
+            }
+            slot = resident.end();
+        }
+        page.offset = offset;
+        std::memcpy(arena + offset, page.pixels.data(), page.pixels.size());
+        if (!bind_ui_page(id)) {
+            fail("native UI: atlas upload failed");
+            return;
+        }
+        page.ready = true;
+        resident.insert(slot, id);
+        uploaded += page.pixels.size();
+    }
+    if (uploaded && log_) {
+        char line[144];
+        std::snprintf(line, sizeof line, "native UI atlas: %u active pages, %u B active, %u B uploaded, %u B CDRAM",
+                      unsigned(resident.size()), unsigned(bytes), unsigned(uploaded),
+                      unsigned(ui_atlas_mem_.size));
         log_(line);
     }
 }
@@ -2177,8 +2261,7 @@ void Renderer::draw_native_ui() {
         const float tint[] = {first.tint[0] / 255.f, first.tint[1] / 255.f,
                               first.tint[2] / 255.f, first.tint[3] * batch.alpha / 255.f};
         set_fragment_tint(tint, false);
-        const size_t slot = std::lower_bound(ui_pages_.begin(), ui_pages_.end(), first.page) - ui_pages_.begin();
-        sceGxmSetFragmentTexture(context_, texture_unit_, &ui_textures_[slot]);
+        sceGxmSetFragmentTexture(context_, texture_unit_, &ui_pages_[first.page].texture);
         sceGxmSetVertexStream(context_, 0, vertices + start * 4);
         sceGxmDraw(context_, SCE_GXM_PRIMITIVE_TRIANGLES, SCE_GXM_INDEX_FORMAT_U16,
                    ui_indices_, unsigned(end - start) * 6);
@@ -2724,6 +2807,7 @@ void Renderer::shutdown() {
     }
     free_block(&ui_atlas_mem_);
     ui_layout_.close();
+    ui_pages_.clear();
     free_block(&ui_mem_);
     free_block(&character_tex_mem_);
     free_block(&character_mem_);

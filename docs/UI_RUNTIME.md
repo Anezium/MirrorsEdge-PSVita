@@ -24,7 +24,8 @@ eligibility checks and link order. The bridge writes the argument only for an
 eligible event. Alice's own FSCommand native independently acknowledges calls
 without activating sequence events. Movie events enter a cumulative state-hash
 stream in tick and dispatch order. It includes a stable registration ID and
-movie object path on OpenMovie. Addresses and GPU state stay outside the hash. The shared bit dump emits
+movie object path on OpenMovie. Addresses, read-only queries, and GPU state stay outside the hash. HUD updates
+record their resolved values. The shared bit dump emits
 `ui-bits` rows with the cumulative count and digest alongside the pawn rows.
 
 Button names are read from the owner's `[GFxUI.KeyMap]` in the input coalesced
@@ -66,9 +67,11 @@ all references before exposing any draw lists.
 
 The game renderer reads `ux0:data/amr/ui/chapter1.aui` on startup, composites the
 quads on the existing display target after the scene/upscale, and keeps only
-the sampled pages resident in CDRAM. The render owner waits for GPU completion
-before changing the atlas page set. Atlas upload totals and the rounded CDRAM
-allocation appear in the renderer log. Fades, slides, the selected page and
+the sampled pages resident in a single 3 MiB CDRAM allocation. The render owner
+stages native pages in system RAM at startup. After GPU retirement it uploads
+newly sampled pages, keeps shared pages at their existing addresses, and
+reclaims pages no longer sampled. GXM offsets are 16-byte aligned. The renderer
+logs staging, active residency, and delta upload sizes. Fades, slides, the selected page and
 HUD values come from the snapshot. Vector/clip fallback rasterization and
 font layout happen offline. Combat filters and secondary UI FBOs are omitted.
 

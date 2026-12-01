@@ -85,7 +85,8 @@ bool UiLayout::load(const std::string& path, std::string* error) {
         if (std::fread(row, 1, 16, file_) != 16) return fail("truncated atlas table");
         UiAtlasPage page{le32(row), le32(row + 4), le16(row + 8), le16(row + 10), row[12]};
         if (!power_of_two(page.width) || !power_of_two(page.height) || page.width > 1024 ||
-            page.height > 1024 || (page.format != 1 && page.format != 3 && page.format != 4) ||
+            page.height > 1024 ||
+            (page.format != 4 && (page.width < 4 || page.height < 4)) || (page.format != 1 && page.format != 3 && page.format != 4) ||
             unsigned(page.width) * page.height / (page.format == 1 ? 2 : 1) != page.bytes ||
             uint64_t(page.offset) + page.bytes > directory) return fail("invalid atlas extent");
         pages_.push_back(page);
@@ -145,7 +146,7 @@ void UiLayout::draws(const std::vector<UiView>& views, const std::string& langua
                 float alpha = 1;
                 if (q.group >= 30 && q.group <= 39) continue;
                 if (q.group >= 21 && q.group <= 24) {
-                    if (q.group != 21 + v.hud.weapon) continue;
+                    if (q.group - 20 != v.hud.weapon) continue;
                 } else if (q.group >= 1 && q.group <= 8) {
                     if (q.group > roses) continue;
                     const float fill = float(int64_t(v.hud.health) - 16 * (q.group - 1)) / 16;
