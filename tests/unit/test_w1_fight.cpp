@@ -3393,10 +3393,14 @@ TEST(w1_tv0031_primary_reset_prepares_the_untargeted_trace) {
     CHECK(player && weapon && shot && trace && tracker);
     if (!player || !weapon || !shot || !trace || !tracker) return;
     world.set_object(weapon, "Instigator", player);
+    put<Object*>(weapon, "Mesh", nullptr);
     world.set_object(shot, "RangeAttackActorList", tracker);
     world.set_object(shot, "ProjTrace", trace);
-    world.set_vec(shot, "Location", {1.f, 2.f, 3.f});
-    world.set_vec(shot, "Velocity", {3.f, 4.f, 0.f});
+    const auto set_launch = [&] {
+        world.set_vec(shot, "Location", {1.f, 2.f, 3.f});
+        world.set_vec(shot, "Velocity", {3.f, 4.f, 0.f});
+    };
+    set_launch();
     world.set_float(shot, "Speed", 42.f);
     world.set_float(shot, "MaxShotDist", 10.f);
     world.set_float(shot, "CheckRadius", 30.f);
@@ -3423,9 +3427,11 @@ TEST(w1_tv0031_primary_reset_prepares_the_untargeted_trace) {
     put(shot, "ProjectileLight", light);
     const float prior_life = world.get_float(shot, "LifeSpan");
     CHECK(prior_life > 0.f);
+    set_launch();
     CHECK(call(world, weapon, "ResetProjectileInitPara", input));
     CHECK_EQ(world.get_float(shot, "LifeSpan"), prior_life);
     world.set_object(shot, "RigidBall", ball);
+    set_launch();
     CHECK(call(world, weapon, "ResetProjectileInitPara", input));
     CHECK_EQ(world.get_float(shot, "LifeSpan"), 0.f);
     CHECK_EQ(world.get_vec(shot, "LastLocation").x, world.get_vec(shot, "Location").x);
