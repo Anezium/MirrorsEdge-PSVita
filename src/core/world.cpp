@@ -175,9 +175,7 @@ bool World::get_bool(Object* o, const char* n) {
 void World::set_bool(Object* o, const char* n, bool v) {
     Property* p = prop_of(o, n);
     if (!o || !o->props || !p || p->pk != PropKind::Bool) return;
-    uint8_t* address = o->props + p->offset;
-    if (touch_broadphase_ && bool_get(p, address) != v) touch_property_written(address);
-    bool_set(p, address, v);
+    bool_set(p, o->props + p->offset, v);
 }
 uint8_t World::get_byte(Object* o, const char* n) {
     uint8_t* a = field(o, n, PropKind::Byte);
@@ -192,10 +190,7 @@ float World::get_float(Object* o, const char* n) {
     return v;
 }
 void World::set_float(Object* o, const char* n, float v) {
-    if (uint8_t* a = field(o, n, PropKind::Float)) {
-        if (touch_broadphase_ && std::memcmp(a, &v, 4) != 0) touch_property_written(a);
-        std::memcpy(a, &v, 4);
-    }
+    if (uint8_t* a = field(o, n, PropKind::Float)) std::memcpy(a, &v, 4);
 }
 Object* World::get_object(Object* o, const char* n) {
     Object* v = nullptr;
@@ -203,10 +198,7 @@ Object* World::get_object(Object* o, const char* n) {
     return v;
 }
 void World::set_object(Object* o, const char* n, Object* v) {
-    if (uint8_t* a = field(o, n, PropKind::Object)) {
-        if (touch_broadphase_ && std::memcmp(a, &v, sizeof v) != 0) touch_property_written(a);
-        std::memcpy(a, &v, sizeof v);
-    }
+    if (uint8_t* a = field(o, n, PropKind::Object)) std::memcpy(a, &v, sizeof v);
 }
 Name World::get_name(Object* o, const char* n) {
     Name v;
@@ -222,10 +214,7 @@ Vec3 World::get_vec(Object* o, const char* n) {
     return v;
 }
 void World::set_vec(Object* o, const char* n, const Vec3& v) {
-    if (uint8_t* a = field(o, n, PropKind::Struct)) {
-        if (touch_broadphase_ && std::memcmp(a, &v, sizeof v) != 0) touch_property_written(a);
-        std::memcpy(a, &v, sizeof v);
-    }
+    if (uint8_t* a = field(o, n, PropKind::Struct)) std::memcpy(a, &v, sizeof v);
 }
 Rot3 World::get_rot(Object* o, const char* n) {
     Rot3 v{};
@@ -470,7 +459,6 @@ World::~World() {
     sphinx_.reset();
 #endif
     kismet_.reset();
-    if (vm_.world == this) vm_.world = nullptr;
 }
 
 #ifdef AMR_HOST_NAVIGATION

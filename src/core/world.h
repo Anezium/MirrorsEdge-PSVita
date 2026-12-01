@@ -93,9 +93,6 @@ public:
     uint64_t actor_list_revision() const { return actor_list_revision_; }
     void configure_touch_broadphase(TouchBroadphaseMode mode);
     uint64_t touch_broadphase_checks() const;
-    void touch_property_written(const void* address, bool native_ref = false) {
-        if (touch_broadphase_) invalidate_touch_property(address, native_ref);
-    }
     // The class of each actor, parallel to actors(). The actor iterators test
     // this compact array before touching an actor, so a scan of the level does
     // not read every actor's property block. Rebuilt from actors() if the two
@@ -191,7 +188,6 @@ private:
     std::unordered_set<Object*> invisible_streamed_levels_;
     std::unordered_map<Object*, std::vector<int32_t>> cooked_actor_refs_;
     friend void tick_actor_collision(World&, Object*);
-    void invalidate_touch_property(const void* address, bool native_ref);
     std::unique_ptr<TouchBroadphase, DeleteTouchBroadphase> touch_broadphase_;
     uint64_t actor_list_revision_ = 0;
     std::vector<Object*> actors_;
