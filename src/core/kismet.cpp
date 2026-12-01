@@ -1441,6 +1441,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         bool any = false;
         for (Object* t : target_objs()) {
             if (!t || !t->props || !t->cls) continue;
+            const bool collided_before = kbool(t, KbCollideActors);
             if (uint8_t* a = kaddr(t, KCollisionType)) *a = collision;
             if (use_type) {
                 // SetCollisionFromCollisionType: NoCollision clears both flags,
@@ -1454,6 +1455,10 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 kset_bool(t, KbBlockActors, kbool(op, KbBlockActors));
                 kset_bool(t, KbIgnoreEncroachers, kbool(op, KbIgnoreEncroachers));
             }
+            if (trace_on_)
+                trace("f" + std::to_string(frame_) + " collision " + t->path() +
+                      " type=" + std::to_string(collision) + " bCollideActors=" +
+                      std::to_string(collided_before) + " -> " + std::to_string(kbool(t, KbCollideActors)));
             any = true;
         }
         if (!any) stop(op, "ChangeCollision has no Target");

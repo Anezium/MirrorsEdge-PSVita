@@ -540,16 +540,21 @@ TEST(w1_notify_kismet_control_changes_only_brain_states_two_and_three) {
     if (!f) return;
     Object* ctrl = f->make("AliceGame.AliceGameKynapseAIController", nullptr, "TestKismetCtrl");
     Object* pawn = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "TestKismetPawn");
-    CHECK(ctrl && pawn);
-    if (!ctrl || !pawn) return;
+    Object* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TestKismetMesh");
+    CHECK(ctrl && pawn && mesh);
+    if (!ctrl || !pawn || !mesh) return;
+    put(pawn, "Mesh", mesh);
     put(ctrl, "Pawn", pawn);
     CHECK(call(*f->world, ctrl, "NotifyKismetControll", {{arg_bool(true)}}));
     for (int initial : {1, 2, 3, 6}) {
         for (bool set : {false, true}) {
             kynapse_cache_entity(ctrl, KynapseEntity{true, KynapseBrain{true, initial, false}});
+            put(mesh, "RootMotionMode", uint8_t(2));
             CHECK(call(*f->world, ctrl, "NotifyKismetControll", {{arg_bool(set)}}));
             CHECK_EQ(kynapse_entity(ctrl)->brain.state,
                      initial == 2 || initial == 3 ? (set ? 3 : 2) : initial);
+            CHECK_EQ(int(get<uint8_t>(mesh, "RootMotionMode")),
+                     (initial == 2 || initial == 3) && !set ? 0 : 2);
         }
     }
     kynapse_clear_entity(ctrl);
@@ -575,6 +580,24 @@ TEST(w1_melee_queue_preserves_one_frame_contact_after_same_tick_close) {
     CHECK_EQ(get<ScriptArray>(weapon, "MeleeAttackMessageArray").num, 0);
     weapon_melee_tick(world, weapon);
     CHECK(!get_bool(weapon, "bNeedMeleeAttackCollisionCheckThisFrame"));
+}
+
+TEST(w1_combo_blend_special_move_uses_exclusive_enum_delimiters) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "TestComboBlend");
+    CHECK(pawn);
+    if (!pawn) return;
+    for (uint8_t move : {0, 12, 13, 14, 15, 16, 17, 31, 255}) {
+        put(pawn, "SpecialMove", move);
+        for (bool ending : {false, true}) {
+            put_bool(pawn, "bEndingSpecialMove", ending);
+            uint32_t result = 0;
+            CHECK(call(*f->world, pawn, "IsDoingComboBlendSpecialMove", {},
+                       reinterpret_cast<uint8_t*>(&result), sizeof result));
+            CHECK_EQ(result != 0, move >= 13 && move <= 16);
+        }
+    }
 }
 
 TEST(w1_doing_special_move_compares_the_byte_and_checks_ending) {

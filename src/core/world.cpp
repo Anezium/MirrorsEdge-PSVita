@@ -817,7 +817,7 @@ void World::tick(float dt) {
                                bool_get(tick_disabled_, a->props + tick_disabled_->offset));
         if (ticking) {
 #ifdef AMR_HOST_NAVIGATION
-            if (melee_weapon && a->is_a(melee_weapon)) weapon_melee_tick(*this, a);
+            if (melee_weapon && a->is_a(melee_weapon)) weapon_melee_tick(*this, a, dt);
 #endif
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);

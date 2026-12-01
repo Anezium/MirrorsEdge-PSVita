@@ -952,6 +952,20 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "written and the attachment transform is dropped");
 }
 
+#ifdef AMR_HOST_NAVIGATION
+void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* component = vm.get_object(f);
+    const Name socket = vm.get_name(f);
+    vm.finish(f);
+    if (!component || !component->props) return;
+    auto* tree = animtree_runtime(W(vm, f), self);
+    if (!tree || !tree->socket_transform(socket, 1, nullptr, nullptr)) return;
+    if (Property* p = class_prop(component, "AttachedToSkelComponent"))
+        if (p->pk == PropKind::Component)
+            std::memcpy(component->props + p->offset, &self, sizeof self);
+}
+#endif
+
 // AActor::Trace (SUB_826A70C8, native 277): the line/volume trace against the
 // level collision geometry. Actor hits are limited to world geometry for now:
 // the collision world holds the BSP, BlockingVolume brushes and placed static
@@ -2628,6 +2642,30 @@ void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 #ifdef AMR_HOST_NAVIGATION
+void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    if (r) put_object(r, w.get_object(w.get_object(self, "Controller"), "TargetingActor"));
+}
+
+void n_IsShieldBlocking(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    if (r) put_bool(r, W(vm, f).get_bool(self, "bInShield"));
+}
+
+void n_EnableAirControl(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const bool enabled = vm.get_bool(f);
+    vm.finish(f);
+    World& w = W(vm, f);
+    w.set_float(self, "AirControl", enabled ? w.get_float(self, "OldAirControl") : 0.f);
+}
+
+void n_IsDoingComboBlendSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    const uint8_t move = W(vm, f).get_byte(self, "SpecialMove");
+    if (r) put_bool(r, move > 12 && move < 17);
+}
+
 void n_IsDoingSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const uint8_t move = vm.get_byte(f);
     vm.finish(f);
@@ -2787,6 +2825,10 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.SetDesiredRotation", n_SetDesiredRotation),
         NATIVE_CASE("Engine.Pawn.SetRemoteViewPitch", n_SetRemoteViewPitch),
 #ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("AliceGame.AlicePawn.GetCurrentAttackTargetActor", n_GetCurrentAttackTargetActor),
+        NATIVE_CASE("AliceGame.AlicePawn.IsShieldBlocking", n_IsShieldBlocking),
+        NATIVE_CASE("AliceGame.AlicePawn.EnableAirControl", n_EnableAirControl),
+        NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingComboBlendSpecialMove", n_IsDoingComboBlendSpecialMove),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingSpecialMove", n_IsDoingSpecialMove),
 #endif
         NATIVE_CASE("Engine.Pawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
@@ -2821,6 +2863,9 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PrimitiveComponent.SetScale3D", n_SetScale3D),
         NATIVE_CASE("Engine.Pawn.IsHumanControlled", n_IsHumanControlled),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponent", n_AttachComponent),
+#ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
+#endif
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
         NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),
         NATIVE_CASE("Engine.Actor.TraceComponent", n_TraceComponent),

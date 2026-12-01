@@ -106,7 +106,7 @@ void n_NotifyKismetControll(Vm& vm, Frame& f, Object* self, uint8_t*) {
     if (!set) {
         if (auto* service = world.sphinx_service())
             service->release_scripted_go_to(world.get_object(self, "Pawn"));
-        world.note_once("NotifyKismetControll(false): retail mesh animation latch is not projected");
+        world.set_byte(ref_of(world, world.get_object(self, "Pawn"), "Mesh"), "RootMotionMode", 0);
     }
     brain->state = set ? 3 : 2;
 }

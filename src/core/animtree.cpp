@@ -1690,7 +1690,7 @@ bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
 }
 
 bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* location,
-                                       Rot3* rotation) const {
+                                       Rot3* rotation, Quat* orientation, float* uniform_scale) const {
     if (!init_runtime(impl_)) return false;
     Object* mesh_object = impl_->mesh_object;
     ScriptArray* arr = get_array(mesh_object, "Sockets");
@@ -1703,6 +1703,7 @@ bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* locati
     Property* bone_p = ss->find_prop(names().make("BoneName"));
     Property* loc_p = ss->find_prop(names().make("RelativeLocation"));
     Property* rot_p = ss->find_prop(names().make("RelativeRotation"));
+    Property* scale_p = ss->find_prop(names().make("RelativeScale"));
     if (!name_p || !bone_p || stride <= 0) return false;
     for (int32_t i = 0; i < arr->num; ++i) {
         const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
@@ -1731,6 +1732,13 @@ bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* locati
             actor.rot = quat_from_rot(r);
             x = xform_mul(actor, x);
         }
+        if (uniform_scale) {
+            Vec3 scale{1,1,1};
+            if (scale_p) std::memcpy(&scale, e + scale_p->offset, sizeof scale);
+            if (scale.x != scale.y || scale.x != scale.z) return false;
+            *uniform_scale = scale.x;
+        }
+        if (orientation) *orientation = x.rot;
         if (location) *location = x.pos;
         if (rotation) *rotation = rot_from_quat(x.rot);
         return true;
