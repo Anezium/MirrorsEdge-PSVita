@@ -716,7 +716,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     if (opt.live_pad) register_live_camera_natives(vm);
 #ifdef AMR_HOST_NAVIGATION
     else if (std::any_of(opt.inputs.begin(), opt.inputs.end(), [](const InputRange& range) {
-        return range.button == InputButton::LockOn || range.button == InputButton::Vorpal;
+        return range.button == InputButton::LockOn || range.button == InputButton::Vorpal ||
+               range.button == InputButton::RangeFire;
     })) register_ability_camera_natives(vm);
 #endif
     Streaming* streaming = stream_owner.get();
@@ -1166,7 +1167,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 #ifdef AMR_HOST_NAVIGATION
     bool lockon_down = false;
     bool vorpal_down = false;
+    bool range_fire_down = false;
     bool accept_down = false;
+    bool circle_down = false;
+    bool context_down = false;
     bool jump_down = false;
 #endif
     for (int i = 0; i < opt.ticks; ++i) {
@@ -1176,7 +1180,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 #ifdef AMR_HOST_NAVIGATION
         bool lockon = false;
         bool vorpal = false;
+        bool range_fire = false;
         bool accept = false;
+        bool circle = false;
+        bool context = false;
         bool jump = false;
 #endif
         for (const InputRange& r : opt.inputs) {
@@ -1184,18 +1191,31 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 #ifdef AMR_HOST_NAVIGATION
             if (r.button == InputButton::LockOn) { lockon = true; continue; }
             if (r.button == InputButton::Vorpal) { vorpal = true; continue; }
+            if (r.button == InputButton::RangeFire) { range_fire = true; continue; }
             if (r.button == InputButton::Accept) { accept = true; continue; }
+            if (r.button == InputButton::Circle) { circle = true; continue; }
+            if (r.button == InputButton::Context) { context = true; continue; }
             if (r.button == InputButton::Jump) { jump = true; continue; }
 #endif
             local_player.set_axis(r.axis.c_str(), r.value);
         }
 #ifdef AMR_HOST_NAVIGATION
-        if (accept && !accept_down) {
+        if (accept != accept_down) {
             Kismet* k = kismet_instance(world);
-            const bool closed = k && k->accept_weapon_popup();
-            host.log(format("input f%d UI Accept %s", i, closed ? "closed movie" : "no pending movie"));
+            const bool handled = k && k->weapon_popup_key(13, !accept);
+            if (accept)
+                host.log(format("input f%d UI Accept %s", i, handled ? "closed movie" : "no pending movie"));
         }
+        if (!circle && circle_down)
+            if (Kismet* k = kismet_instance(world)) k->weapon_popup_key(27, true);
         accept_down = accept;
+        circle_down = circle;
+        if (context || context_down) {
+            const auto used = local_player.set_context_button(context);
+            if (used.dispatched)
+                host.log(format("input f%d StartContextAction %s", i, used.script_ok ? "dispatched" : "failed"));
+            context_down = context;
+        }
         // Cooked XboxTypeS_LeftTrigger and XboxTypeS_X combat binding edges.
         if (lockon != lockon_down) {
             const bool ok = world.event_parms(game.player_controller, "ChangeCameraMode",
@@ -1241,6 +1261,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 break;
             }
             vorpal_down = vorpal;
+        }
+        if (range_fire != range_fire_down) {
+            const char* exec = range_fire ? "RangeWeaponFirePress" : "RangeWeaponFireRelease";
+            const bool ok = world.event(game.player_controller, exec);
+            host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+            if (!ok) {
+                failed_button = exec;
+                break;
+            }
+            range_fire_down = range_fire;
         }
 #endif
         if (!opt.route.empty() && route.active() && game.pawn && game.player_controller)
@@ -1512,14 +1542,18 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "mousex") range.axis = "aMouseX";
         else if (name == "mousey") range.axis = "aMouseY";
 #ifdef AMR_HOST_NAVIGATION
-        else if (name == "lockon" || name == "vorpal" || name == "accept" || name == "jump") {
+        else if (name == "lockon" || name == "vorpal" || name == "rangefire" ||
+                 name == "accept" || name == "circle" || name == "use" || name == "jump") {
             if (c2 != std::string::npos) {
                 *why = "input button '" + name + "' does not take an axis value";
                 return false;
             }
             range.button = name == "lockon" ? InputButton::LockOn :
                            name == "vorpal" ? InputButton::Vorpal :
-                           name == "jump" ? InputButton::Jump : InputButton::Accept;
+                           name == "rangefire" ? InputButton::RangeFire :
+                           name == "jump" ? InputButton::Jump :
+                           name == "circle" ? InputButton::Circle :
+                           name == "use" ? InputButton::Context : InputButton::Accept;
             range.axis = name;
         }
 #endif

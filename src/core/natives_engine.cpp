@@ -2932,6 +2932,35 @@ void n_EnableTranslateIK(Vm& vm, Frame& f, Object* self, uint8_t*) {
     W(vm, f).set_bool(self, "bUseTranslateIK", enabled);
 }
 
+// GameBreakableActor's authored DamageTypes array is an exact class
+// allowlist. Visibility and break-step selection stay in TakeDamage.
+void n_IsValidBreakableDamageType(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Object* damage_type = vm.get_object(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Property* property = world.prop_of(self, "DamageTypes");
+    Property* inner = prop_inner(property);
+    if (!self || !self->props || !inner || inner->pk != PropKind::Class)
+        vm.fail(&f, "missing GameBreakableActor.DamageTypes class array");
+    const auto& types = *reinterpret_cast<const ScriptArray*>(self->props + property->offset);
+    const auto* entries = static_cast<const uint8_t*>(types.data);
+    const size_t stride = prop_element_stride(inner);
+    bool accepted = types.num == 0;
+    for (int32_t i = 0; i < types.num && !accepted; ++i) {
+        Object* entry = nullptr;
+        std::memcpy(&entry, entries + size_t(i) * stride, sizeof entry);
+        accepted = entry == damage_type;
+    }
+    if (result) put_bool(result, accepted);
+}
+
+void n_EnableKynapsePawnPhysicalAssetCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    world.set_bool(obj_ref(world, self, "CylinderComponent"), "BlockActors", false);
+    world.set_bool(obj_ref(world, self, "Mesh"), "BlockNonZeroExtent", true);
+}
+
 void n_EnableAliceCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const bool enable = vm.get_bool(f);
     vm.finish(f);
@@ -3651,6 +3680,48 @@ void n_IsEditor(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, false);
 }
 
+// UE3 Weapon.ProjectileFire uses the physical start, then re-aims from it
+// if it differs from the view ray. Preserve the virtual GetMuzzleLoc.
+void n_GetPhysicalFireStartLoc(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 aim{};
+    vm.get_struct(f, &aim, sizeof aim);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Vec3 muzzle{};
+    if (!world.event_parms(self, "GetMuzzleLoc", {}, [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop) std::memcpy(&muzzle, parms + fn->return_prop->offset, sizeof muzzle);
+        })) vm.fail(&f, "Weapon.GetMuzzleLoc failed");
+
+    Object* instigator = world.get_object(self, "Instigator");
+    Object* cylinder = obj_ref(world, instigator, "CylinderComponent");
+    constexpr float kNearlyZero = 0.0001f;
+    if (cylinder && (std::fabs(aim.x) > kNearlyZero || std::fabs(aim.y) > kNearlyZero ||
+                     std::fabs(aim.z) > kNearlyZero)) {
+        const Vec3 loc = world.get_vec(instigator, "Location");
+        const Vec3 offset = world.get_vec(cylinder, "Translation");
+        const float center_x = loc.x - offset.x;
+        const float center_y = loc.y - offset.y;
+        const float radius = world.get_float(cylinder, "CollisionRadius");
+        const auto distance = [&](Vec3 point) {
+            float x = point.x - center_x;
+            float y = point.y - center_y;
+            return detmath::sqrt(x * x + y * y);
+        };
+        const float outward = distance(muzzle);
+        if (outward > radius) {
+            muzzle = {muzzle.x - aim.x * outward, muzzle.y - aim.y * outward,
+                      muzzle.z - aim.z * outward};
+            const float pulled = distance(muzzle);
+            if (pulled >= radius && pulled > kNearlyZero) {
+                const float correction = (pulled - radius + 2.0f) / pulled;
+                muzzle.x += (center_x - muzzle.x) * correction;
+                muzzle.y += (center_y - muzzle.y) * correction;
+            }
+        }
+    }
+    if (result) std::memcpy(result, &muzzle, sizeof muzzle);
+}
+
 // APawn::GetPawnViewLocation (retail 0x82575308, a native event): Location
 // raised by BaseEyeHeight along world Z. The cooked AliceGame script declares
 // no override, so AlicePawn and the grunts use this body.
@@ -4187,6 +4258,9 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.ActivateShieldBlocking", n_ActivateShieldBlocking),
         NATIVE_CASE("AliceGame.AlicePawn.EnableTranslateIK", n_EnableTranslateIK),
         NATIVE_CASE("AliceGame.AliceGamePawn.EnableCollision", n_EnableAliceCollision),
+        NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_IsValidBreakableDamageType),
+        NATIVE_CASE("AliceGame.AliceGameKynapsePawn.EnableKynapsePawnPhysicalAssetCollision",
+                    n_EnableKynapsePawnPhysicalAssetCollision),
         NATIVE_CASE("AliceGame.AlicePawn.CanUnShrinking", n_CanUnShrinking),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingRangeBlendSpecialMove", n_IsDoingRangeBlendSpecialMove),
         NATIVE_CASE("AliceGame.AlicePawn.EnableAirControl", n_EnableAirControl),
@@ -4372,6 +4446,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.EmitterCameraLensEffectBase.UpdateLocation", n_LensUpdateLocation),
         NATIVE_CASE("Engine.Engine.IsEditor", n_IsEditor),
         NATIVE_CASE("Engine.Pawn.GetPawnViewLocation", n_GetPawnViewLocation),
+        NATIVE_CASE("Engine.Weapon.GetPhysicalFireStartLoc", n_GetPhysicalFireStartLoc),
         NATIVE_CASE("Engine.Pawn.GetViewRotation", n_GetViewRotation),
         NATIVE_CASE("Engine.Pawn.IsPlayerPawn", n_IsPlayerPawn),
         NATIVE_CASE("Engine.Pawn.SetRootMotionInterpCurrentTime", n_SetRootMotionInterpCurrentTime),

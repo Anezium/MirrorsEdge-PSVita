@@ -50,7 +50,7 @@ public:
     size_t add_level_package(const std::string& package, const std::vector<Object*>& objects);
 
 #ifdef AMR_HOST_NAVIGATION
-    bool accept_weapon_popup();
+    bool weapon_popup_key(int code, bool released);
 #endif
     void set_trace(bool on) { trace_on_ = on; }
     bool trace_enabled() const { return trace_on_; }
@@ -280,6 +280,11 @@ private:
     Object* weapon_popup_movie_ = nullptr;
     Object* weapon_popup_action_ = nullptr;
     bool weapon_popup_ready_ = false;
+    bool weapon_popup_key_up_ = false;
+    int weapon_popup_page_ = 1;
+    int weapon_popup_pages_ = 1;
+    double weapon_popup_listen_at_ = 0.0;
+    std::vector<std::pair<Object*, double>> closing_weapon_popups_;
 #endif
     bool trace_on_ = false;
     bool level_started_ = false;

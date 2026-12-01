@@ -169,7 +169,7 @@ struct Fixture {
     std::unique_ptr<World> world;
     bool ok = false;
 
-    bool load() {
+    bool load(std::unique_ptr<Package> level = {}) {
         if (!data_available()) return false;
         for (const char* n : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
                               "AliceGame", "Chapter1_L1_P"}) {
@@ -178,6 +178,7 @@ struct Fixture {
             if (!p) return false;
             lk.add_package(std::move(p));
         }
+        if (level) lk.add_package(std::move(level));
         lk.link();
         instantiate_all(lk, &inst);
         vm = std::make_unique<Vm>(lk);
@@ -2851,3 +2852,162 @@ TEST(w1_tv0025_target_enable_has_signed_array_bounds) {
     array_resize(items, 0, stride);
     destroy_rig(world, rig);
 }
+
+// TV-0030-vot08. Exercise the reflected native so the test also checks the
+// cooked class-array layout and the native parameter and return types.
+TEST(w1_tv0030_breakable_damage_types_are_exact_classes) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* hive = f->make("AliceGame.GameBreakableActor", nullptr, "HiveDamageTest");
+    Object* listed = f->lk.find_class("Engine.DamageType");
+    Object* derived = f->lk.find_class("Engine.DmgType_Fell");
+    CHECK(hive && listed && derived && static_cast<Class*>(derived)->super_class() == listed);
+    if (!hive || !listed || !derived) return;
+
+    auto accepts = [&](Object* damage, bool expected) {
+        bool accepted = !expected;
+        bool called = call(*f->world, hive, "IsValidDamageType",
+            Args{{[&](Property* param, uint8_t* out) {
+                CHECK(param->pk == PropKind::Class);
+                std::memcpy(out, &damage, sizeof damage);
+            }}}, nullptr, 0,
+            [&](Function* fn, const uint8_t* parms) {
+                accepted = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+            });
+        CHECK(called);
+        CHECK_EQ(accepted, expected);
+    };
+    accepts(derived, true);
+    accepts(nullptr, true);
+    add_object(hive, "DamageTypes", listed);
+    accepts(listed, true);
+    accepts(derived, false);
+    accepts(nullptr, false);
+    add_object(hive, "DamageTypes", nullptr);
+    accepts(nullptr, true);
+}
+
+TEST(w1_tv0030_kynapse_physics_asset_collision_edits_only_two_flags) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* pawn = f->make("AliceGame.AliceGameKynapsePawn", nullptr, "PawnCollisionTest");
+    Object* cylinder = f->make("Engine.CylinderComponent", pawn, "Cylinder");
+    Object* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "Mesh");
+    CHECK(pawn && cylinder && mesh);
+    if (!pawn || !cylinder || !mesh) return;
+    put(pawn, "CylinderComponent", cylinder);
+    put(pawn, "Mesh", mesh);
+    put(pawn, "Physics", uint8_t{4});
+    put_bool(cylinder, "BlockActors", true);
+    put_bool(cylinder, "CollideActors", true);
+    put_bool(mesh, "BlockNonZeroExtent", false);
+    put_bool(mesh, "BlockZeroExtent", false);
+    CHECK(call(*f->world, pawn, "EnableKynapsePawnPhysicalAssetCollision", {}));
+    CHECK(!get_bool(cylinder, "BlockActors"));
+    CHECK(get_bool(cylinder, "CollideActors"));
+    CHECK(get_bool(mesh, "BlockNonZeroExtent"));
+    CHECK(!get_bool(mesh, "BlockZeroExtent"));
+    CHECK_EQ(get<uint8_t>(pawn, "Physics"), 4);
+
+    put(pawn, "Mesh", static_cast<Object*>(nullptr));
+    put_bool(cylinder, "BlockActors", true);
+    CHECK(call(*f->world, pawn, "EnableKynapsePawnPhysicalAssetCollision", {}));
+    CHECK(!get_bool(cylinder, "BlockActors"));
+
+    put(pawn, "CylinderComponent", static_cast<Object*>(nullptr));
+    put(pawn, "Mesh", mesh);
+    put_bool(mesh, "BlockNonZeroExtent", false);
+    CHECK(call(*f->world, pawn, "EnableKynapsePawnPhysicalAssetCollision", {}));
+    CHECK(get_bool(mesh, "BlockNonZeroExtent"));
+}
+
+TEST(w1_projectile_start_pulls_cooked_muzzle_back_to_the_instigator) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* weapon = f->make("Engine.Weapon", nullptr, "ProjectileStartWeapon");
+    Object* pawn = f->make("Engine.Pawn", nullptr, "ProjectileStartPawn");
+    Object* cylinder = f->make("Engine.CylinderComponent", pawn, "Cylinder");
+    CHECK(weapon && pawn && cylinder);
+    if (!weapon || !pawn || !cylinder) return;
+
+    auto start = [&](Vec3 aim) {
+        Vec3 point{};
+        CHECK(call(*f->world, weapon, "GetPhysicalFireStartLoc",
+            Args{{[&](Property* param, uint8_t* out) {
+                CHECK(param->pk == PropKind::Struct);
+                std::memcpy(out, &aim, sizeof aim);
+            }}}, reinterpret_cast<uint8_t*>(&point), sizeof point));
+        return point;
+    };
+    put(weapon, "Location", Vec3{100, 200, 300});
+    CHECK_EQ(start({1, 0, 0}).x, 100.f);
+
+    put(weapon, "Instigator", pawn);
+    put(weapon, "FireOffset", Vec3{100, 0, 20});
+    put(pawn, "Location", Vec3{10, 0, 0});
+    put(pawn, "Rotation", Rot3{0, 0, 0});
+    put(pawn, "BaseEyeHeight", 40.f);
+    put(pawn, "CylinderComponent", cylinder);
+    put(cylinder, "CollisionRadius", 25.f);
+    put(cylinder, "Translation", Vec3{0, 0, 0});
+    CHECK_EQ(start({0, 0, 0}).x, 110.f);
+    const Vec3 pulled = start({1, 0, 0});
+    CHECK_EQ(pulled.x, 10.f);
+    CHECK_EQ(pulled.y, 0.f);
+    CHECK_EQ(pulled.z, 60.f);
+    const Vec3 corrected = start({0, 1, 0});
+    CHECK(std::fabs(std::hypot(corrected.x - 10.f, corrected.y) - 23.f) < 0.001f);
+    CHECK_EQ(corrected.z, 60.f);
+}
+
+#ifdef AMR_HOST_NAVIGATION
+// TV-0030 pickup-default-level-and-close, from Open Success onwards. The
+// loaded sequence supplies the movie objects, found argument and FSCommand.
+TEST(w1_tv0030_vot06_weapon_announcement_closes_into_the_pepper_chalkboard) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) {
+        std::puts("    SKIP: VoT_06 level package directory is not configured");
+        return;
+    }
+    std::string error;
+    auto level = Package::load_file(std::string(dir) + "/Chapter1_W1_VoT_06_S.upk", &error);
+    CHECK(level);
+    if (!level) return;
+    Package* cooked = level.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(level)));
+    if (!fixture.ok) return;
+    Object* announcement = fixture.lk.resolve(cooked, 91);
+    Object* pepper = fixture.lk.resolve(cooked, 90);
+    Object* float_cycle = fixture.lk.resolve(cooked, 89);
+    Object* close_event = fixture.lk.resolve(cooked, 93);
+    CHECK(announcement && pepper && float_cycle && close_event);
+    if (!announcement || !pepper || !float_cycle || !close_event) return;
+
+    Kismet k(fixture.lk, *fixture.vm, *fixture.world);
+    CHECK(k.adopt_sequence(announcement->outer, nullptr));
+    CHECK(k.activate_input(announcement, 0));
+    const auto tick = [&](int steps) {
+        for (int i = 0; i < steps; ++i) {
+            fixture.world->tick(1.f / 30.f);
+            k.tick(1.f / 30.f);
+        }
+    };
+    tick(2);
+    CHECK(!k.weapon_popup_key(13, true));
+    tick(16);
+    CHECK(!k.weapon_popup_key(13, false));
+    CHECK(!k.weapon_popup_key(9, true));
+    CHECK(k.weapon_popup_key(13, true));
+    tick(2);
+    CHECK_EQ(get<int32_t>(close_event, "TriggerCount"), 1);
+    CHECK_EQ(k.op_class_counts().at("GFxUI.GFxAction_OpenMovie"), 2);
+    CHECK(!k.weapon_popup_key(27, true)); // Pepper chalkboard is still fading in.
+    tick(16);
+    CHECK(k.weapon_popup_key(27, true)); // No authored subscriber is required.
+    CHECK(!k.weapon_popup_key(13, true));
+    CHECK_EQ(k.op_class_counts().at("GFxUI.GFxAction_OpenMovie"), 2);
+}
+#endif

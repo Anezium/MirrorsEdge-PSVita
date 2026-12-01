@@ -1090,8 +1090,17 @@ bool Kismet::activate_input(Object* op, int input_index) {
 }
 
 #ifdef AMR_HOST_NAVIGATION
-bool Kismet::accept_weapon_popup() {
-    if (!weapon_popup_ready_ || !weapon_popup_movie_) return false;
+bool Kismet::weapon_popup_key(int code, bool released) {
+    if (!weapon_popup_ready_ || !weapon_popup_movie_ || released != weapon_popup_key_up_ ||
+        world_.time() < weapon_popup_listen_at_ || (code != 13 && code != 27)) return false;
+    if (code == 13 && weapon_popup_page_ < weapon_popup_pages_) {
+        ++weapon_popup_page_;
+        trace("f" + std::to_string(frame_) + " GFx page " + std::to_string(weapon_popup_page_) +
+              " on " + weapon_popup_movie_->path());
+        return true;
+    }
+
+    Object* close_event = nullptr;
     for (Object* event : events_) {
         if (!event || !event->props || !event->cls ||
             event->cls->path() != "GFxUI.GFxEvent_FsCommand" ||
@@ -1101,24 +1110,37 @@ bool Kismet::accept_weapon_popup() {
         if (!cmd || cmd->pk != PropKind::Str ||
             str_get(*reinterpret_cast<ScriptArray*>(event->props + cmd->offset)) != "onClose")
             continue;
+        close_event = event;
+        break;
+    }
+    const bool pepper_chalkboard = weapon_popup_key_up_ && weapon_popup_action_->export_index == 89;
+    if (!close_event && !pepper_chalkboard) {
+        stop(weapon_popup_action_, "the active movie has no matching onClose event");
+        return false;
+    }
+    if (close_event) {
         auto* player = world_.local_player();
         Object* controller = player ? player->controller() : nullptr;
         Object* pawn = world_.get_object(controller, "Pawn");
-        if (!activate_event(event, controller, pawn)) return false;
-        trace("f" + std::to_string(frame_) + " GFx onClose " + weapon_popup_movie_->path());
-        weapon_popup_ready_ = false;
-        weapon_popup_movie_ = nullptr;
-        weapon_popup_action_ = nullptr;
-        return true;
+        if (!activate_event(close_event, controller, pawn) && !weapon_popup_key_up_) return false;
     }
-    stop(weapon_popup_action_, "the active Vorpal movie has no matching onClose event");
-    return false;
+    trace("f" + std::to_string(frame_) + " GFx onClose " + weapon_popup_movie_->path());
+    if (weapon_popup_key_up_)
+        closing_weapon_popups_.emplace_back(weapon_popup_movie_, world_.time() + 0.5);
+    weapon_popup_ready_ = false;
+    weapon_popup_movie_ = nullptr;
+    weapon_popup_action_ = nullptr;
+    return true;
 }
 #endif
 
 void Kismet::run_native_activated(Object* op, int input_index) {
     if (!op || !op->cls) return;
     const std::string cls = op->cls->path();
+#ifdef AMR_HOST_NAVIGATION
+    const bool vot05 = op->package && op->package->name() == "Chapter1_W1_VoT_05_S";
+    const bool vot06 = op->package && op->package->name() == "Chapter1_W1_VoT_06_S";
+#endif
     auto targets = [&]() { return var_objects(op, "Targets"); };
     // The op's Targets after PopulateLinkedVariableValues (the "Target"/"Targets"
     // variable links all carry PropertyName=Targets), then the var links.
@@ -1626,34 +1648,63 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // running, so an action that finishes after the output still fires.
         if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
 #ifdef AMR_HOST_NAVIGATION
-    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
-               cls == "GFxUI.GFxAction_OpenMovie" &&
-               (op->export_index == 71 || op->export_index == 72)) {
+    } else if (cls == "GFxUI.GFxAction_OpenMovie" &&
+               ((vot05 && (op->export_index == 71 || op->export_index == 72)) ||
+                (vot06 && (op->export_index == 88 || op->export_index == 89 || op->export_index == 90)))) {
         kset_bool(op, KbAutoActivateOutputLinks, false);
         Object* movie = world_.get_object(op, "Movie");
         if (!movie || weapon_popup_movie_) {
-            stop(op, "Vorpal popup could not open its cooked movie");
+            stop(op, "Weapon tutorial popup could not open its cooked movie");
             fire_output(op, 1);
             return;
         }
+        // VoT_06 uses the key-up listener and its entrance tween. The
+        // earlier replay's VoT_05 stand-in handles the existing press edge.
         weapon_popup_movie_ = movie;
         weapon_popup_action_ = op;
-        weapon_popup_ready_ = op->export_index == 71;
-        log_once("vorpal-gfx", "Vorpal GFx movies use a host stand-in with explicit accept and no rendering");
+        weapon_popup_ready_ = op->export_index != (vot06 ? 90 : 72);
+        weapon_popup_key_up_ = vot06;
+        weapon_popup_listen_at_ = vot06 ? world_.time() + 0.5 : 0.0;
+        weapon_popup_page_ = 1;
+        weapon_popup_pages_ = vot06 && op->export_index == 88 ? 2 : 1;
+        if (vot05)
+            log_once("vorpal-gfx", "Vorpal GFx movies use a host stand-in with explicit accept and no rendering");
         trace("f" + std::to_string(frame_) + " GFx open " + movie->path());
         fire_output(op, 0);
-    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
-               cls == "GFxUI.GFxAction_Invoke" && op->export_index == 70) {
+    } else if (cls == "GFxUI.GFxAction_Invoke" &&
+               ((vot05 && op->export_index == 70) || (vot06 && op->export_index == 87))) {
         Property* method = world_.prop_of(op, "MethodName");
         if (world_.get_object(op, "Movie") != weapon_popup_movie_ || !weapon_popup_movie_ ||
             !method || method->pk != PropKind::Str ||
-            str_get(*reinterpret_cast<ScriptArray*>(op->props + method->offset)) != "found") {
-            stop(op, "Vorpal popup could not invoke found on its open movie");
+            str_get(*reinterpret_cast<const ScriptArray*>(op->props + method->offset)) != "found") {
+            stop(op, "Weapon tutorial popup could not invoke found on its open movie");
             return;
         }
+        std::string invocation = "found";
+        if (vot06) {
+            Property* args = world_.prop_of(op, "Arguments");
+            Struct* arg_type = args ? prop_struct_type(prop_inner(args)) : nullptr;
+            Property* type = arg_type ? arg_type->find_prop(names().make("Type")) : nullptr;
+            Property* value = arg_type ? arg_type->find_prop(names().make("S")) : nullptr;
+            if (!type || type->pk != PropKind::Byte || !value || value->pk != PropKind::Str) {
+                stop(op, "Pepper Grinder found could not resolve the cooked argument type");
+                return;
+            }
+            const auto& arguments = *reinterpret_cast<const ScriptArray*>(op->props + args->offset);
+            const auto* arg = static_cast<const uint8_t*>(arguments.data);
+            constexpr uint8_t kActionScriptString = 3;
+            if (!arg || arguments.num != 1 || arg[type->offset] != kActionScriptString) {
+                stop(op, "Pepper Grinder found requires one ActionScript string");
+                return;
+            }
+            const auto weapon = str_get(*reinterpret_cast<const ScriptArray*>(arg + value->offset));
+            invocation += "(\"" + weapon + "\")";
+            weapon_popup_listen_at_ = world_.time() + 0.5;
+        }
         weapon_popup_ready_ = true;
-        trace("f" + std::to_string(frame_) + " GFx invoke found on " + weapon_popup_movie_->path());
-    } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
+        trace("f" + std::to_string(frame_) + " GFx invoke " + invocation +
+              " on " + weapon_popup_movie_->path());
+    } else if ((vot05 || (vot06 && op->export_index == 1339)) &&
                cls == "AliceGame.SeqAct_AliceAbilityControl") {
         kset_bool(op, KbAutoActivateOutputLinks, false);
         auto* player = world_.local_player();
@@ -1667,7 +1718,7 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         const bool add = input_impulse(0);
         const uint8_t ability = world_.get_byte(op, "AbilityToControl");
-        if (!add || (ability != 0 && ability != 8 && ability != 11 && ability != 14)) {
+        if (!add || (ability != 0 && ability != 8 && ability != 11 && ability != 14 && ability != 15)) {
             stop(op, "AliceAbilityControl has an unsupported input or ability");
             return;
         }
@@ -1684,21 +1735,24 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         case 0: world_.set_bool(pawn, "bCanCombat", true); break;
         case 8: world_.set_bool(pawn, "bCanDodge", true); break;
         case 11: world_.set_bool(pawn, "bCanLockon", true); break;
-        case 14: {
-            if (!world_.event(op, "AddVorpalBlade")) {
-                stop(op, "SeqAct_AliceAbilityControl.AddVorpalBlade failed");
+        case 14:
+        case 15: {
+            const char* grant = ability == 14 ? "AddVorpalBlade" : "AddPiperGrinder";
+            const char* weapon = ability == 14 ? "AliceGame.VorpalBlade" : "AliceGame.EyeStaff";
+            if (!world_.event(op, grant)) {
+                stop(op, std::string("SeqAct_AliceAbilityControl.") + grant + " failed");
                 return;
             }
             auto* inventory = world_.get_object(pawn, "InvManager");
-            Class* blade_class = lk_.find_class("AliceGame.VorpalBlade");
-            Object* blade = world_.get_object(inventory, "InventoryChain");
-            while (blade && !blade->is_a(blade_class))
-                blade = world_.get_object(blade, "Inventory");
-            if (!blade) {
-                stop(op, "AddVorpalBlade returned without a VorpalBlade inventory object");
+            Class* weapon_class = lk_.find_class(weapon);
+            Object* item = world_.get_object(inventory, "InventoryChain");
+            while (item && !item->is_a(weapon_class))
+                item = world_.get_object(item, "Inventory");
+            if (!item) {
+                stop(op, std::string(grant) + " returned without " + weapon + " in inventory");
                 return;
             }
-            trace("f" + std::to_string(frame_) + " inventory added " + blade->path());
+            trace("f" + std::to_string(frame_) + " inventory added " + item->path());
             break;
         }
         }
@@ -1944,6 +1998,14 @@ void Kismet::tick(float dt) {
     const uint64_t find0 = perf::rows[perf::kFindProp].calls;
     const uint64_t name0 = perf::rows[perf::kNameMake].calls;
     ++frame_;
+#ifdef AMR_HOST_NAVIGATION
+    closing_weapon_popups_.erase(std::remove_if(closing_weapon_popups_.begin(), closing_weapon_popups_.end(),
+        [&](const auto& pending) {
+            if (world_.time() < pending.second) return false;
+            trace("f" + std::to_string(frame_) + " GFx close(1) " + pending.first->path());
+            return true;
+        }), closing_weapon_popups_.end());
+#endif
     for (size_t i = 0; i < delayed_inputs_.size();) {
         auto& pending = delayed_inputs_[i];
         pending.remaining -= dt;
@@ -3574,6 +3636,8 @@ void Kismet::print_summary() const {
 
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
 #ifdef AMR_HOST_NAVIGATION
+    closing_weapon_popups_.erase(std::remove_if(closing_weapon_popups_.begin(), closing_weapon_popups_.end(),
+        [&](const auto& pending) { return removed.count(pending.first); }), closing_weapon_popups_.end());
     if (removed.count(weapon_popup_movie_) || removed.count(weapon_popup_action_)) {
         weapon_popup_ready_ = false;
         weapon_popup_movie_ = nullptr;
