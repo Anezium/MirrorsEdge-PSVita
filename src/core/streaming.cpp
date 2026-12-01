@@ -1,4 +1,5 @@
 #include "activation_timing.h"
+#include "activation_bundle.h"
 // Level streaming (streaming.h).
 #include "streaming.h"
 #include "actor_collision.h"
@@ -1103,7 +1104,7 @@ bool Streaming::preload_level(size_t index) {
     const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
         const std::string failure = "streaming collision " + l.package + ": " + err;
-        if (auto* forest = level_collision_world(); forest && (forest->format == 3 || forest->async_loader))
+        if (auto* forest = level_collision_world(); bundle_config().enabled || (forest && (forest->format == 3 || forest->async_loader)))
             throw std::runtime_error(failure);
         note(failure);
     }
@@ -1222,7 +1223,7 @@ void Streaming::load_level(size_t index) {
     const uint64_t instance_end=wall_us();
     if (!add_level_collision(lk_, l.package, &err)) {
         const std::string failure = "streaming collision " + l.package + ": " + err;
-        if (auto* forest = level_collision_world(); forest && (forest->format == 3 || forest->async_loader))
+        if (auto* forest = level_collision_world(); bundle_config().enabled || (forest && (forest->format == 3 || forest->async_loader)))
             throw std::runtime_error(failure);
         note(failure);
     }

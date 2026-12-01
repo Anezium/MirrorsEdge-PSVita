@@ -1,5 +1,6 @@
 #include "activation_timing.h"
 #include "world.h"
+#include "script_profile.h"
 #include "animtree.h"
 #include "kismet.h"
 #include "perf.h"
@@ -697,10 +698,16 @@ void World::tick(float dt) {
     perf::TickAllocScope tick_allocations;
     perf::Zone tick_zone(perf::kTick);
     ++frame_;
+#ifndef __vita__
+    script_profile::Tick script_tick(frame_);
+#endif
     // The engine updates streaming requests before the actor ticks: a level
     // requested last frame is loaded and its actors join the world here.
     {
         perf::Zone z(perf::kStreaming);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::Streaming);
+#endif
         streaming_tick(frame_);
     }
     set_world_time(dt);
@@ -716,8 +723,12 @@ void World::tick(float dt) {
         if (ticking) {
             perf::Zone z(perf::kActorEvents);
             const auto target = vm_.tick_target(a);
-            if (target.fn && !target.empty)
+            if (target.fn && !target.empty) {
+#ifndef __vita__
+                script_profile::Origin profile_origin(script_profile::Phase::Tick, this, a);
+#endif
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
+            }
         }
         if (!is_live(a)) continue;
         // APawn's Tick override runs the pawn physics after the script Tick
@@ -739,6 +750,9 @@ void World::tick(float dt) {
         if (!is_live(a)) continue;
         try {
             perf::Zone z(perf::kState);
+#ifndef __vita__
+            script_profile::Origin profile_origin(script_profile::Phase::State, this, a);
+#endif
             vm_.process_state(a, dt);
         } catch (const VmError& e) {
             ++event_errors_["state code: " + e.message.substr(0, e.message.find(" in "))];
@@ -765,14 +779,23 @@ void World::tick(float dt) {
     // input and writes Pawn.Acceleration through PlayerMove/ProcessMove.
     if (local_player_) {
         perf::Zone z(perf::kPlayer);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::Player);
+#endif
         local_player_->tick(dt);
     }
     {
         perf::Zone z(perf::kAnimTree);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::AnimTree);
+#endif
         animtree_world_tick(*this, dt);
     }
     {
         perf::Zone z(perf::kKismet);
+#ifndef __vita__
+        script_profile::Origin profile_origin(script_profile::Phase::Kismet);
+#endif
         kismet_tick(dt);
     }
 }
@@ -816,6 +839,9 @@ void World::update_timers(Object* actor, float dt) {
             while (calls-- > 0) {
                 ParmBuf parms(fn->props_size);
                 try {
+#ifndef __vita__
+                    script_profile::Origin profile_origin(script_profile::Phase::Timer, this, actor, rate);
+#endif
                     vm_.call(obj, fn, parms.data);
                 } catch (const VmError& e) {
                     ++event_errors_["timer " + names().str(func) + ": " +

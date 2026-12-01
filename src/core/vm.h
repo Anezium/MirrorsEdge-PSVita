@@ -31,17 +31,16 @@ namespace amr {
 class Vm;
 class World;
 struct Frame;
-
-using NativeFn = void (*)(Vm& vm, Frame& caller, Object* self, uint8_t* result);
+enum class CoreOp : uint8_t;
 
 struct VmError {
     std::string message;
 };
 
 struct OutParm {
-    Property* prop = nullptr;
-    uint8_t* addr = nullptr;
-    OutParm* next = nullptr;
+    Property* prop;
+    uint8_t* addr;
+    OutParm* next;
 };
 
 struct Frame {
@@ -69,6 +68,8 @@ struct PushedState {
 
 // Script-visible state of an object: current state and its code position.
 struct StateFrame {
+    Vm* owner = nullptr;
+    StateFrame* next_owner = nullptr;
     State* state = nullptr;       // current state (nullptr: the class itself)
     State* node = nullptr;        // state whose script holds the code position (a super state for inherited labels)
     int32_t code_offset = -1;     // position in node->script, -1 when no state code runs
@@ -91,6 +92,9 @@ struct VmStats {
 class Vm {
 public:
     explicit Vm(Linker& lk);
+    ~Vm();
+    Vm(const Vm&) = delete;
+    Vm& operator=(const Vm&) = delete;
 
     Linker& linker() { return lk_; }
 
@@ -188,7 +192,8 @@ public:
         }
     }
     uint16_t read_u16(Frame& f);
-    [[noreturn]] void fail(const Frame* f, const std::string& msg);
+    [[noreturn, gnu::cold, gnu::noinline]] void fail(const Frame* f, const std::string& msg);
+    [[noreturn, gnu::cold, gnu::noinline]] void fail(const Frame* f, const char* msg);
     void warn(const Frame& f, const std::string& msg);
 
     // Address/property of the last variable expression (GPropAddr/GProperty).
@@ -200,7 +205,21 @@ public:
     World* world = nullptr;  // set by World's constructor; engine natives need it
 
 private:
+    friend Object::~Object();
     StateFrame* state_frame_of(const Object* o) const;
+    void forget_state(Object* o);
+    const State* dispatch_state(const Object* o) const;
+    Function* resolve_function(const Class* cls, const State* state, Name name) const;
+    Function* virtual_function(Frame& f, Object* self, Name name, bool global_only);
+    [[gnu::noinline]] void step_cold(Frame& f, Object* ctx, uint8_t token, uint8_t* result);
+    [[gnu::noinline]] uint8_t* unlinked_instance_operand(Frame& f, Object* ctx, const Property* p);
+    [[gnu::noinline]] void none_context(Frame& f, uint8_t* result);
+    [[gnu::noinline]] void missing_assignment(Frame& f, Object* ctx);
+    [[gnu::noinline]] void copy_struct_member(Frame& f, Object* ctx, uint8_t* result,
+                                             const Struct* type, Property* member);
+    [[noreturn, gnu::cold, gnu::noinline]] void missing_indexed_native(Frame& f, int index);
+    [[noreturn, gnu::cold, gnu::noinline]] void missing_virtual(Frame& f, Object* self, Name name);
+    [[noreturn, gnu::cold, gnu::noinline]] void synthesized_operand(Frame& f, const Object* o);
     void call_function(Frame& caller, Object* self, Function* fn, uint8_t* result);
     void call_native(Frame& caller, Object* self, Function* fn, uint8_t* result);
     void process_internal(Frame& f, uint8_t* result);
@@ -214,22 +233,19 @@ private:
     void zero_result(Property* p, uint8_t kind, uint8_t* result);
 
     Linker& lk_;
-    std::unordered_map<const Function*, NativeFn> by_func_;
+    std::unordered_map<Function*, NativeFn> by_func_;
     std::vector<NativeFn> by_index_;
+    std::vector<CoreOp> inline_core_by_index_;
     // Same index space, the Function each native belongs to: the profile names
     // a native by its own path, not by the script frame that called it.
     std::vector<const Function*> native_fn_by_index_;
-    mutable std::unordered_map<const Object*, StateFrame> states_;
+    std::unordered_map<Object*, StateFrame> states_;
     std::vector<std::unique_ptr<Object>> created_;
     std::vector<uint8_t> stack_;
     size_t stack_top_ = 0;
     int depth_ = 0;
     bool skipped_optional_ = false;
     Frame* state_frame_ = nullptr;
-    // One-entry cache for the state frame lookup; an actor's event, virtual
-    // calls and ProcessState arrive together, so they share the hash lookup.
-    mutable const Object* state_cache_obj_ = nullptr;
-    mutable StateFrame* state_cache_frame_ = nullptr;
     // Result buffers for expressions whose value is discarded (statement
     // level, EX_Return with no caller result, EX_EatReturnValue). The evaluator
     // always writes the destination before anything reads it, so one buffer is
@@ -245,8 +261,13 @@ private:
         uint64_t name = 0;
         Function* fn = nullptr;
     };
-    static constexpr size_t kFunctionCacheSize = 1024;  // power of two
+    static constexpr size_t kFunctionCacheSize = 1u << 10;  // high 10 hash bits
     mutable FunctionCache function_cache_[kFunctionCacheSize];
+    struct VirtualCache {
+        const uint8_t* site = nullptr;
+        FunctionCache target;
+    };
+    VirtualCache virtual_cache_[512];
     struct TickCache {
         const Class* cls = nullptr;
         const State* state = nullptr;
@@ -257,6 +278,7 @@ private:
     // allocated on the first call of that Function.
     // Per-native call counts and time live in perf.h: they outlive the linker
     // and are only filled when profiling is on.
+    bool bind_native(const std::string& path, NativeFn fn, CoreOp op);
     void run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uint8_t* result);
     // Assignment to a dynamic array's Length (EX_DynArrayLength as l-value).
     ScriptArray* length_target_ = nullptr;

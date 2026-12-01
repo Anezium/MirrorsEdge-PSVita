@@ -210,8 +210,9 @@ const KClassFields& kismet_class(Class* cls) {
     auto it = g_kismet_classes.find(cls);
     if (it == g_kismet_classes.end()) {
         KClassFields fields;
+        auto& name_table = names();
         for (int i = 0; i < KFieldCount; ++i)
-            fields.fields[i] = cls->find_prop(names().make(kFieldNames[i]));
+            fields.fields[i] = cls->find_prop(name_table.make(kFieldNames[i]));
         const std::string path = cls->path();
         if (path == "Engine.SeqAct_Delay") fields.update_kind = KindDelay;
         else if (path == "Engine.SeqAct_MultiLevelStreaming") fields.update_kind = KindMultiLevelStreaming;

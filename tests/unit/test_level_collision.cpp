@@ -1,6 +1,7 @@
 #include "core/collision_instanced.h"
 
 #include "core/collision_cook.h"
+#include "core/activation_bundle.h"
 #include "test.h"
 #include "pkg_builder.h"
 #include "core/level_collision.h"
@@ -576,4 +577,13 @@ TEST(alc3_terrain_fully_hidden_component_adds_no_floor) {
         CHECK(!packed.point_check({p.x, p.y, p.x + p.y}, {.25f, .25f, .25f}));
     }
     CHECK(!packed.line_trace({6.f, 2.f, 20.f}, {6.f, 2.f, -20.f}, {}, lk.resolve(pkg, 3)).hit);
+}
+
+TEST(level_collision_sync_bundle_missing_identity_fails_closed) {
+ Linker lk; LevelCollisionWorld world; std::string error;
+ bundle_config({true,"/absent-ec-bundles",std::string(64,'a')});
+ CHECK(!world.add(lk,"MissingLevel",&error));
+ bundle_config({});
+ CHECK(error.find("collision bundle REQUIRED:")==0);
+ CHECK_EQ(world.fallbacks(),0);
 }

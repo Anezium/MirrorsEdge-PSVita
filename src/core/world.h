@@ -91,6 +91,7 @@ public:
     // The cooked object graph (the checkpoint restore picks the archetype
     // component by path); the runtime otherwise only holds the reference.
     Linker& linker() { return lk_; }
+    const Vm& vm() const { return vm_; }
     double time() const { return time_; }
     int frame() const { return frame_; }
     const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }

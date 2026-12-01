@@ -2187,7 +2187,9 @@ void audio_set_output_sink(std::function<void(const int16_t*, size_t)> sink) {
 AudioRuntime* audio_instance() { return g_audio.get(); }
 
 void register_audio_runtime(Vm& vm, World& world) {
-    if (g_audio) return;
+    // Registration begins a new scenario. Keep the previous capture/summary
+    // available until here, then retire its references to the old world/linker.
+    g_audio.reset();
     g_audio = std::unique_ptr<AudioRuntime>(new AudioRuntime(vm.linker(), world, vm));
     if (g_output_sink) g_audio->set_output_sink(g_output_sink);
     std::string why;

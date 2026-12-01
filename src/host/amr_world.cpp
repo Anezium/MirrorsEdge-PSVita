@@ -12,7 +12,7 @@
 //             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
-//             [--level-collision [0|1|2]] [--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
+//             [--level-collision [0|1|2]] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -54,6 +54,7 @@
 #include "world_state_hash.h"
 #include "core/props.h"
 #include "core/scenario.h"
+#include "core/script_profile.h"
 #include "core/skelmesh.h"
 #include "core/streaming.h"
 #include "vita/npc_file.h"
@@ -203,7 +204,7 @@ int main(int argc, char** argv) {
                      "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
-                     "[--exclusive-profile] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]\n",
+                     "[--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]\n",
                      argv[0]);
         return 2;
     }
@@ -217,7 +218,7 @@ int main(int argc, char** argv) {
     bool kismet_trace = false;
     bool memory = false;
     bool profile = false;
-    std::string state_hash_file, tick_csv_file;
+    std::string state_hash_file, tick_csv_file, script_profile_file;
     std::string input_text;
     std::string pad_script;
     std::string audio_activation_audit;
@@ -319,6 +320,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--stream-probe") && i + 1 < argc) opt.stream_probe = argv[++i];
         else if (!std::strcmp(argv[i], "--state-hash") && i + 1 < argc) state_hash_file = argv[++i];
         else if (!std::strcmp(argv[i], "--tick-csv") && i + 1 < argc) tick_csv_file = argv[++i];
+        else if (!std::strcmp(argv[i], "--script-profile") && i + 1 < argc) script_profile_file = argv[++i];
         else if (!std::strcmp(argv[i], "--exclusive-profile")) perf::exclusive_on = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];
         else if (!std::strcmp(argv[i], "--anim-every") && i + 1 < argc) anim_every = std::atoi(argv[++i]);
@@ -630,8 +632,22 @@ int main(int argc, char** argv) {
     audio_options.test_request = audio_request;
     audio_options.capture = !audio_wav.empty();
     audio_set_options(audio_options);
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> script_file(nullptr, &std::fclose);
+    if (!script_profile_file.empty()) {
+        script_file.reset(std::fopen(script_profile_file.c_str(), "w"));
+        if (!script_file) {
+            std::perror(script_profile_file.c_str());
+            return 2;
+        }
+        perf::exclusive_on = true;
+    }
+    script_profile::Session script_session(script_file.get());
     ScenarioStats stats;
     int rc = run_scenario(platform, opt, &stats);
+    if (!script_session.finish()) {
+        std::perror(script_profile_file.c_str());
+        return 2;
+    }
     if (audio_trace) {
         audio_print_trace();
         if (AudioRuntime* audio = audio_instance()) {

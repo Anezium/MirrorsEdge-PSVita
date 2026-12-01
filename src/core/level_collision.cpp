@@ -1,4 +1,5 @@
 #include "activation_timing.h"
+#include "activation_bundle.h"
 #include "level_collision.h"
 #include "collision_instanced.h"
 #include "cache_hash.h"
@@ -426,7 +427,24 @@ bool LevelCollisionWorld::add(Linker& lk,const std::string& name,std::string* er
     auto geometry=std::make_unique<CollisionGeometry>();bool loaded=false;
     if(identity && cook_dir.empty() && !cache_disabled && !cache_dir.empty()) {
         path=cache_dir+"/"+name+"-"+id.digest+".alc";
-        loaded=geometry->load_level_cooked(path,lk,id.key,id.sources,&why,format);
+        if (bundle_config().enabled) {
+            struct stat st{};
+            BundleImage image;
+            if (stat(path.c_str(), &st) || !bundle_load('c', name, uint64_t(st.st_size), &image, &why)) {
+                if (error) *error = "collision bundle REQUIRED: " + why;
+                return false;
+            }
+            loaded = geometry->prepare_level_cooked(path, id.key, &why, nullptr,
+                std::move(image.data), image.size, image.capacity, format) &&
+                geometry->bind_level_cooked(lk, id.sources, &why);
+            if (!loaded) { if (error) *error = why; return false; }
+        } else {
+            loaded=geometry->load_level_cooked(path,lk,id.key,id.sources,&why,format);
+        }
+    }
+    if (!loaded && cook_dir.empty() && bundle_config().enabled) {
+        if (error) *error = "collision bundle REQUIRED: " + why;
+        return false;
     }
     if (!loaded && format == 3) {
         if (cook_dir.empty() || !identity) {

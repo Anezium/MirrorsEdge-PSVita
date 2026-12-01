@@ -1,3 +1,4 @@
+#include "core/native_thread.h"
 // PS Vita audio output (audio_out.h). sceAudioOut is only linked in the Vita
 // build; the host never compiles this file.
 #include "vita/audio_out.h"
@@ -44,6 +45,7 @@ void logf(const char* text) {
 }
 
 int drain_thread(SceSize, void*) {
+    amr::NativeThreadScope cleanup;
     // sceAudioOutOutput returns while the device may still read the buffer it
     // was just given; it only guarantees the PREVIOUS buffer is done. A single
     // buffer refilled right after the call overwrote samples still playing,

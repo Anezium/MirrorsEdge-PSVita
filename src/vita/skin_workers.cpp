@@ -1,3 +1,4 @@
+#include "core/native_thread.h"
 #include "vita/skin_workers.h"
 #include <algorithm>
 #include <atomic>
@@ -81,6 +82,7 @@ struct SkinWorkers::Impl {
 #ifdef __vita__
         SceUID thread = -1;
         static int entry(SceSize, void* args) {
+            NativeThreadScope cleanup;
             Worker* self = *static_cast<Worker**>(args); self->loop(); return 0;
         }
 #else

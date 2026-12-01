@@ -679,3 +679,21 @@ TEST(vm_tick_empty_body_requires_exact_signature) {
     tick.func_flags = FUNC_Native;
     CHECK(!native.tick_target(&self).empty);
 }
+
+TEST(vm_direct_state_is_scoped_to_its_owner) {
+    Linker lk;
+    Vm first(lk);
+    Object actor;
+    first.state_of(&actor).epoch = 3;
+    {
+        Vm second(lk);
+        CHECK(second.current_state_frame(&actor) == nullptr);
+        second.state_of(&actor).epoch = 9;
+        CHECK_EQ(first.current_state_frame(&actor)->epoch, 3u);
+        CHECK_EQ(second.current_state_frame(&actor)->epoch, 9u);
+
+        Object temporary;
+        second.state_of(&temporary).epoch = 1;
+    }
+    CHECK_EQ(first.current_state_frame(&actor)->epoch, 3u);
+}

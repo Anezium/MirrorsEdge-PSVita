@@ -620,6 +620,7 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
                 r = p->export_reader(e);
                 return false;
             }
+            bind_script_refs(*s);
             if (int32_t(s->script.size()) != s->script_size_mem) {
                 ++stats_.scripts_failed;
                 char buf[128];
@@ -802,6 +803,13 @@ bool Linker::link_struct(Struct* s, int depth) {
             size = pr->offset + es * pr->array_dim;
             align = std::max(align, ea);
         }
+        pr->header = HeaderProperty::None;
+        if ((pr->pk == PropKind::Class || pr->pk == PropKind::Name) &&
+            pr->outer && pr->outer->path() == "Core.Object") {
+            const std::string& field = names().str(pr->name);
+            if (pr->pk == PropKind::Class && field == "Class") pr->header = HeaderProperty::Class;
+            if (pr->pk == PropKind::Name && field == "Name") pr->header = HeaderProperty::Name;
+        }
         prev_bool = packable ? pr : nullptr;
         s->own_props.push_back(pr);
         s->all_props.push_back(pr);
@@ -811,9 +819,40 @@ bool Linker::link_struct(Struct* s, int depth) {
     s->linked = true;
     build_prop_index(s);
 
+    if (s->kind == ObjKind::ScriptStruct) {
+        auto* ss = static_cast<ScriptStruct*>(s);
+        ss->trivial_destroy = true;
+        bool contiguous = true;
+        int32_t covered = 0;
+        for (const Property* p : ss->all_props) {
+            ss->trivial_destroy &= !prop_requires_destroy(p);
+            bool exact_copy = false;
+            switch (p->pk) {
+            case PropKind::Byte: exact_copy = p->elem_size == 1; break;
+            case PropKind::Int:
+            case PropKind::Float: exact_copy = p->elem_size == 4; break;
+            case PropKind::Struct: {
+                const auto* child = static_cast<const ScriptStruct*>(p->ref);
+                exact_copy = child->trivial_copy && p->elem_size == child->props_size;
+                break;
+            }
+            default: break;
+            }
+            contiguous &= exact_copy && p->offset == covered && p->array_dim > 0;
+            covered = p->offset + p->size();
+        }
+        ss->trivial_copy = contiguous && covered == ss->props_size && covered > 0;
+    }
+
     if (s->kind == ObjKind::Function) {
         auto* fn = static_cast<Function*>(s);
+        fn->has_out_parms = false;
+        fn->has_owning_locals = false;
         for (Property* pr : s->own_props) {
+            const bool out = pr->prop_flags & CPF_OutParm;
+            fn->has_out_parms |= out;
+            if (!(pr->prop_flags & CPF_ReturnParm) && (!out || (pr->prop_flags & CPF_OptionalParm)))
+                fn->has_owning_locals |= prop_requires_destroy(pr);
             if (!(pr->prop_flags & CPF_Parm)) continue;
             ++fn->num_parms;
             fn->parms_size = pr->offset + pr->size();
@@ -821,6 +860,25 @@ bool Linker::link_struct(Struct* s, int depth) {
         }
     }
     return true;
+}
+
+// Only metadata can be cached in bytecode. Streamed packages may recycle
+// instance IDs, but the linker rejects unloading packages that own metadata.
+void Linker::bind_script_refs(Struct& s) {
+    if (s.script.empty()) return;
+    ScriptVisitor visitor;
+    visitor.on_object_ref = [&](int32_t at, uint32_t id) {
+        const Object* target = object(id);
+        if (!target || target->kind == ObjKind::Object || target->kind == ObjKind::Package) return;
+        const uintptr_t addr = reinterpret_cast<uintptr_t>(target);
+        // Keep a linker-wide base so copied bytecode can use the same operands.
+        if (!script_ref_base_) script_ref_base_ = addr;
+        const uintptr_t delta = addr - script_ref_base_;
+        const int32_t compact = int32_t(delta);
+        if (uintptr_t(intptr_t(compact)) == delta)
+            std::memcpy(s.script.data() + at + 4, &compact, sizeof compact);
+    };
+    walk_script(s.script, visitor, nullptr);
 }
 
 void Linker::link_structs() {

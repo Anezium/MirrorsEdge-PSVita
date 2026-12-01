@@ -43,7 +43,7 @@ Commits retain the existing pre-actor streaming order and exact deferred frame
 schedule. If the worker is late, a **readiness barrier stalls that same update**;
 simulation, RNG, latent completions and visibility do not advance. Actor/Kismet
 adoption follows collision binding; hidden flags keep existing semantics. A
-host delay injection (`AMR_ASYNC_DELAY_US`, 0..5000) must not change state hashes.
+host delay injection (`AMR_ASYNC_DELAY_US`, 0..500000) must not change state hashes.
 The barrier is included in tick time and logged explicitly, never subtracted.
 
 Remaining work: portable pre-parsed instance/property bundles and relocation

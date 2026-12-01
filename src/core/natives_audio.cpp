@@ -180,6 +180,8 @@ size_t g_poll_object_count = 0;
 
 void copy_signature(Function* dst, const Function* src) {
     dst->own_props = src->own_props;
+    dst->has_out_parms = src->has_out_parms;
+    dst->has_owning_locals = src->has_owning_locals;
     dst->all_props = src->all_props;
     dst->props_size = src->props_size;
     dst->return_prop = src->return_prop;
@@ -238,6 +240,12 @@ void install_kismet_shim(Vm& vm, World& world) {
 }  // namespace
 
 void register_audio_natives(Vm& vm, World& world) {
+    // A second scenario can reuse addresses and object counts. None of these
+    // pointers or activation counts may survive the previous linker.
+    g_poll_ops.clear();
+    g_poll_object_count = 0;
+    g_activate_counts.clear();
+    g_play_sound_class.reset();
     register_audio_runtime(vm, world);
     struct Entry {
         const char* path;

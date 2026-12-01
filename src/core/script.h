@@ -10,7 +10,7 @@
 //
 // Memory layout used by the VM (host endianness):
 //   token        u8
-//   object ref   u32 object id (0 = None) + 4 zero bytes
+//   object ref   u32 object id (0 = None) + i32 linked displacement (0 = uncached)
 //   name         u32 global name index + i32 number
 //   WORD/INT/FLOAT as stored, byte-swapped to host order
 #pragma once
@@ -139,6 +139,7 @@ struct ScriptVisitor {
     // EX_Context/EX_ClassContext: stored skip and the memory range of the
     // context's sub-expression [start, end).
     std::function<void(int32_t at, uint16_t skip, int32_t start, int32_t end, uint8_t sub)> on_context;
+    std::function<void(int32_t, uint32_t)> on_object_ref;  // any object operand
 };
 bool walk_script(const std::vector<uint8_t>& code, const ScriptVisitor& v, std::string* err);
 // Offset just past the one expression that starts at `at`, or -1 if it does

@@ -15,7 +15,12 @@ namespace amr {
 class Package;
 struct Class;
 struct Property;
+enum class HeaderProperty : uint8_t { Unlinked, None, Class, Name };
 struct StateFrame;
+struct Object;
+struct Frame;
+class Vm;
+using NativeFn = void (*)(Vm&, Frame&, Object*, uint8_t*);
 
 enum class ObjKind : uint8_t {
     Object,
@@ -66,7 +71,10 @@ struct Object {
 
     std::string path() const;  // "Package.Outer.Name"
     bool is_a(const Class* c) const;
-    virtual ~Object() = default;
+    Object() = default;
+    Object(const Object& other);
+    Object& operator=(const Object&) = delete;
+    virtual ~Object();
 };
 
 struct Field : Object {
@@ -101,6 +109,8 @@ struct Struct : Field {
 };
 
 struct ScriptStruct : Struct {
+    bool trivial_copy = false;     // members cover every byte without bitfields
+    bool trivial_destroy = false;  // no nested allocation to release
     uint32_t struct_flags = 0;
     int32_t defaults_offset = -1;      // tagged defaults inside the export body
     std::vector<uint8_t> defaults;     // instantiated default value (props_size bytes)
@@ -116,6 +126,10 @@ struct Function : Struct {
     int32_t parms_size = 0;
     Property* return_prop = nullptr;
     Name friendly;  // = name; operators keep their symbol in the name
+    bool has_out_parms = true;        // conservative for unlinked fixtures
+    bool has_owning_locals = true;
+    const Vm* native_owner = nullptr;
+    NativeFn native_fn = nullptr;
 };
 
 struct State : Struct {
@@ -158,6 +172,7 @@ struct Property : Field {
     int32_t offset = 0;
     int32_t elem_size = 0;
     uint32_t bool_mask = 0;
+    HeaderProperty header = HeaderProperty::Unlinked;
     int32_t size() const { return elem_size * array_dim; }
 };
 

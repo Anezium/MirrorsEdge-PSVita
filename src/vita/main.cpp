@@ -1,3 +1,9 @@
+#include "core/native_thread.h"
+#include "core/native_probe.h"
+#include "core/async_package_loader.h"
+#include "core/async_level_loader.h"
+#include "core/activation_bundle.h"
+#include "core/body_blob.h"
 // PS Vita: run the shared engine scenario (src/core/scenario.h) and write the
 // measurements to ux0:data/amr/amr.log. The scenario loads the packages from
 // ux0:data/amr/packages (streamed loader), links them, instantiates their
@@ -154,6 +160,45 @@ void log_line(const char* fmt, ...) {
     std::fputc('\n', stdout);
     std::fflush(stdout);
     if (pipeline_log_lock_ready) sceKernelUnlockLwMutex(&pipeline_log_mutex, 1);
+}
+
+// GCC's emulated TLS silently becomes process-global without libpthread.
+// Check the actual native-thread path before creating any production workers.
+thread_local uint32_t loader_tls_token = 0;
+struct LoaderTlsProbe { bool isolated = false, destroyed = false; };
+struct LoaderTlsWitness {
+    bool* destroyed = nullptr;
+    ~LoaderTlsWitness() { if (destroyed) *destroyed = true; }
+};
+thread_local LoaderTlsWitness loader_tls_witness;
+int loader_tls_entry(SceSize, void* arg) {
+    amr::NativeThreadScope cleanup;
+    auto* probe = *static_cast<LoaderTlsProbe**>(arg);
+    loader_tls_witness.destroyed = &probe->destroyed;
+    probe->isolated = loader_tls_token == 0;
+    loader_tls_token = 0x504b474c;
+    return 0;
+}
+bool check_loader_tls() {
+    loader_tls_token = 0x4f574e52;
+    struct Ops {
+        int create() { return sceKernelCreateThread("amr_tls_check", loader_tls_entry,
+            0x10000110, 64*1024, 0, SCE_KERNEL_CPU_MASK_USER_2, nullptr); }
+        int start(int thread, LoaderTlsProbe** pointer) {
+            return sceKernelStartThread(thread, sizeof *pointer, pointer);
+        }
+        int wait(int thread) { return sceKernelWaitThreadEnd(thread, nullptr, nullptr); }
+        int remove(int thread) { return sceKernelDeleteThread(thread); }
+        void result(const char* op, int rc) {
+            log_line("loader TLS probe %s rc %d %s", op, rc, rc < 0 ? "FAIL" : "PASS");
+        }
+        bool isolated(const LoaderTlsProbe& p) {
+            return p.isolated && p.destroyed && loader_tls_token == 0x4f574e52;
+        }
+    } ops;
+    const bool ok = amr::run_native_probe(std::make_unique<LoaderTlsProbe>(), ops);
+    log_line("loader TLS isolation %s", ok ? "PASS" : "FAIL");
+    return ok;
 }
 
 // sceKernelGetFreeMemorySize reports the kernel memblock counters, which is
@@ -641,6 +686,7 @@ int main() {
     if (!g_log) return 1;
 
     log_line("amr vita world");
+    if (!check_loader_tls()) { std::fclose(g_log); g_log = nullptr; return 1; }
     log_line("build %s %s", __DATE__, __TIME__);
     log_line("heap newlib_request_bytes %u main_stack_bytes %u", _newlib_heap_size_user,
              sceUserMainThreadStackSize);
@@ -717,6 +763,39 @@ int main() {
     } else {
         log_line("run config %s missing; using ticks %d, dt %.6f, input %s", kRunConfigPath,
                  run.ticks, double(run.dt), run.input.c_str());
+    }
+    if (run.loader_cycles) {
+        const std::string root = "ux0:data/amr";
+        std::string pack_id;
+        read_text_file((root + "/pack-id").c_str(), &pack_id);
+        while (!pack_id.empty() && (pack_id.back() == '\n' || pack_id.back() == '\r')) pack_id.pop_back();
+        amr::package_body_pack_id(pack_id);
+        amr::bundle_config({run.load_bundle, root + "/bundles", pack_id});
+        bool ok = true;
+        // Prime reusable library/allocator metadata once, then retain all 50
+        // before/after rows: both newlib free bytes and kernel free blocks.
+        for (int i = 0; i <= run.loader_cycles; ++i) {
+            char label[64]; std::snprintf(label, sizeof label, "loader-cycle-%d-before", i);
+            log_heap(label); log_kernel_memory(label);
+            try {
+                amr::AsyncPackageLoader package(root + "/packages", pack_id);
+                auto p = package.take("Chapter1_W1_VoT_02");
+                amr::AsyncLevelLoader level(root + "/collision/levels", root + "/packages",
+                                           kCoalescedPath, pack_id);
+                auto c = level.take("Chapter1_W1_VoT_02");
+                ok = p.package && p.error.empty() && c.geometry && c.error.empty();
+                log_line("loader cycle %d payload %s package_error %s collision_error %s", i,
+                         ok ? "PASS" : "FAIL", p.error.c_str(), c.error.c_str());
+            } catch (const std::exception& e) {
+                ok = false; log_line("loader cycle %d FAIL %s", i, e.what());
+            }
+            for (const auto& note : amr::bundle_diagnostics()) log_line("%s", note.c_str());
+            std::snprintf(label, sizeof label, "loader-cycle-%d-after", i);
+            log_heap(label); log_kernel_memory(label);
+            if (!ok) break;
+        }
+        log_line("loader lifecycle %s cycles %d plus priming 1", ok ? "PASS" : "FAIL", run.loader_cycles);
+        std::fclose(g_log); g_log = nullptr; return ok ? 0 : 1;
     }
     if (!run.levels.empty()) {
         levels = run.levels;
