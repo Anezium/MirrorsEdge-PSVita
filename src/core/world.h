@@ -5,6 +5,7 @@
 #pragma once
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -14,6 +15,7 @@
 
 namespace amr {
 
+class Kismet;
 class LocalPlayer;
 class Linker;
 #ifdef AMR_HOST_NAVIGATION
@@ -167,6 +169,8 @@ private:
     void set_world_time(float dt);
     uint8_t* field(Object* o, const char* name, PropKind kind);
 
+    friend void register_kismet_natives(Vm&, World&, bool);
+    std::unique_ptr<Kismet> kismet_;
     Linker& lk_;
     Vm& vm_;
     Class* actor_class_ = nullptr;

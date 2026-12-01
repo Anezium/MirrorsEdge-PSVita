@@ -3250,9 +3250,8 @@ void Kismet::register_natives() {
 // Host hooks
 // ---------------------------------------------------------------------------
 void register_kismet_natives(Vm& vm, World& world, bool trace) {
-    static std::unique_ptr<Kismet> owned;
-    owned = std::make_unique<Kismet>(vm.linker(), vm, world);
-    g_kismet = owned.get();
+    world.kismet_ = std::make_unique<Kismet>(vm.linker(), vm, world);
+    g_kismet = world.kismet_.get();
     g_kismet->set_trace(trace);
     g_kismet->register_natives();
 }

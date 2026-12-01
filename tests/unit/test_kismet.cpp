@@ -517,6 +517,17 @@ TEST(kismet_setbool_from_named_variable) {
     CHECK(Builder::get_int(target, "bValue") == 0);
 }
 
+TEST(kismet_registration_ends_with_the_world) {
+    Linker linker;
+    Vm vm(linker);
+    {
+        World world(linker, vm);
+        register_kismet_natives(vm, world);
+        CHECK(kismet_instance() != nullptr);
+    }
+    CHECK(kismet_instance() == nullptr);
+}
+
 TEST(kismet_level_loaded_events_reach_the_first_ops) {
     if (skip_if_no_data()) return;
     Linker lk;
