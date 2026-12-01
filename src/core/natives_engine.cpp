@@ -2030,10 +2030,19 @@ void n_AliceCameraProject(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_InitDuplicatedMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
-    if (self) set_bool_on(self, "bMorphing", true);
-    log_once(vm, "AliceGame.MorphSkeletalMeshActor.InitDuplicatedMaterial",
-             "materials are not instantiated; the morph actor keeps one material set for all "
-             "ticks and bMorphing is set");
+    // This shim has only one script-visible write. Reuse an already-set
+    // value, while allowing script or a restored property block to clear it.
+    if (auto* p = class_prop(self, "bMorphing"); p && p->pk == PropKind::Bool && self->props) {
+        auto* storage = self->props + p->offset;
+        if (!bool_get(p, storage)) bool_set(p, storage, true);
+    }
+    static bool logged = false;
+    if (!logged) {
+        log_once(vm, "AliceGame.MorphSkeletalMeshActor.InitDuplicatedMaterial",
+                 "materials are not instantiated; the morph actor keeps one material set for all "
+                 "ticks and bMorphing is set");
+        logged = true;
+    }
 }
 
 // AAlicePawn::AttachToEvent (SUB_82AABFD0): forwards DesiredClass to the C++
