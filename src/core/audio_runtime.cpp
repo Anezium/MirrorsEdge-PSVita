@@ -1530,6 +1530,46 @@ std::string AudioRuntime::wave_name(const std::string& asset_key) const {
     return asset_key.substr(bar + 1);
 }
 
+void AudioRuntime::log_summary(const std::function<void(const char*)>& log) const {
+    for (const std::string& entry : trace_lines_) log(entry.c_str());
+    char line[256];
+    const AudioRuntimeStats& s = stats_;
+    std::snprintf(line, sizeof line,
+                  "audio cues %d nodes %d assets %d; requests %d ambient %d finishes %d stops %d "
+                  "native %d errors %d",
+                  s.cues, s.cue_nodes, s.assets, s.requests, s.ambient_started, s.finishes, s.stops,
+                  s.native_calls, s.errors);
+    log(line);
+    std::snprintf(line, sizeof line,
+                  "audio mix: %llu frames in %.2f ms (%.3f ms per tick), encoded resident %llu B, "
+                  "vorbis streams %d",
+                  static_cast<unsigned long long>(s.frames), s.mix_ms,
+                  s.frames ? s.mix_ms / (double(s.frames) / 1600.0) : 0.0,
+                  static_cast<unsigned long long>(s.encoded_bytes), s.vorbis_streams);
+    log(line);
+    std::snprintf(line, sizeof line,
+                  "audio vorbis: refills %llu source frames %llu inline %llu, decode %.2f ms "
+                  "cpu, voice render %.2f ms cpu",
+                  static_cast<unsigned long long>(s.vorbis_refills),
+                  static_cast<unsigned long long>(s.vorbis_frames),
+                  static_cast<unsigned long long>(s.vorbis_inline), s.vorbis_decode_ms,
+                  s.vorbis_render_ms);
+    log(line);
+    // The mix is rendered inside the tick (run_scenario calls audio_tick
+    // between world.tick and the frame timer), so this split is the tick's
+    // audio share: silent voice-frames are the ones a zero-gain voice skips.
+    std::snprintf(line, sizeof line,
+                  "audio mix voices: %llu output frames, %llu of them a silent voice's "
+                  "(%llu voice-frames, %.1f%% mixed); ima blocks %llu",
+                  static_cast<unsigned long long>(s.frames),
+                  static_cast<unsigned long long>(s.silent_frames),
+                  static_cast<unsigned long long>(s.voice_frames),
+                  s.voice_frames ? 100.0 * double(s.voice_frames - s.silent_frames) /
+                                       double(s.voice_frames) : 0.0,
+                  static_cast<unsigned long long>(s.ima_blocks));
+    log(line);
+}
+
 void AudioRuntime::trace_line(const std::string& line) {
     if (trace_) trace_lines_.push_back(line);
 }

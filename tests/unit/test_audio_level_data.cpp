@@ -1,4 +1,5 @@
 // Real cooked cue/range regression. Separate process: native owners persist.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -82,13 +83,25 @@ TEST(audio_route_refreshes_listener_and_respects_cooked_ranges_required_data) {
         CHECK_EQ(waitpid(diagnostic,&result,0),diagnostic);
         CHECK(WIFEXITED(result) && WEXITSTATUS(result) == 0);
     }
-    std::vector<std::string> trace;
-    opt.audio_finished = [&](const AudioRuntime& audio) { trace = audio.trace_lines(); };
+    std::vector<std::string> trace, summary;
+    opt.audio_finished = [&](const AudioRuntime& audio) {
+        trace = audio.trace_lines();
+        audio.log_summary([&](const char* line) { summary.emplace_back(line); });
+    };
     ScenarioStats stats;
     CHECK_EQ(run_scenario(host,opt,&stats),0);
     CHECK_EQ(stats.ticks_done,900);
     CHECK_EQ(stats.script_error_groups,size_t(0));
     CHECK(audio_instance() == nullptr);
+    CHECK(!trace.empty());
+    CHECK_EQ(summary.size(), trace.size() + 4);
+    if (summary.size() == trace.size() + 4) {
+        CHECK(std::equal(trace.begin(), trace.end(), summary.begin()));
+        CHECK(summary[trace.size()].rfind("audio cues ", 0) == 0);
+        CHECK(summary[trace.size() + 1].rfind("audio mix: ", 0) == 0);
+        CHECK(summary[trace.size() + 2].rfind("audio vorbis: ", 0) == 0);
+        CHECK(summary[trace.size() + 3].rfind("audio mix voices: ", 0) == 0);
+    }
     int violin_ticks = 0, voices = 0, music_ticks = 0;
     double music_energy = 0;
     double minimum = 1e9, maximum = 0;

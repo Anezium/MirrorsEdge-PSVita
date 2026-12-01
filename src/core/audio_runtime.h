@@ -365,6 +365,8 @@ public:
     const std::vector<std::string>& trace_lines() const { return trace_lines_; }
     void clear_trace() { trace_lines_.clear(); }
     const AudioRuntimeStats& stats() const { return stats_; }
+    // Trace followed by the console parser's mixer counters.
+    void log_summary(const std::function<void(const char*)>& log) const;
     const AudioMixer& mixer() const { return mixer_; }
     Linker& linker() const { return lk_; }
     const World& world() const { return world_; }
