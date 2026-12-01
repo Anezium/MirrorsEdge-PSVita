@@ -823,10 +823,24 @@ VisualPose visual_socket_attachment(const VisualPose& mesh, const VisualPose& so
                                     bool absolute_scale) {
     if (!absolute_translation)
         ordinary.origin = point(mesh,add(socket.origin,rotated(socket,relative.origin)));
-    if (!absolute_rotation)
-        for (size_t i = 0; i < 3; ++i)
-            ordinary.axes[i] = rotated(mesh,rotated(socket,relative.axes[i]));
-    if (!absolute_scale) ordinary.scale = mul(ordinary.scale,mesh.scale);
+    float stretch[3]{1,1,1};
+    for (size_t i = 0; i < 3; ++i) {
+        Vec3 local_axis;
+        if (!absolute_rotation) {
+            local_axis = rotated(socket,relative.axes[i]);
+            ordinary.axes[i] = rotated(mesh,local_axis);
+        } else {
+            const Vec3 axis = ordinary.axes[i];
+            local_axis = {dot(axis,mesh.axes[0]),dot(axis,mesh.axes[1]),dot(axis,mesh.axes[2])};
+        }
+        if (!absolute_scale) {
+            // Express the inherited stretch along the attached component's
+            // axes. An axis-swapping socket must swap the scale factors too.
+            const Vec3 scaled = mul(local_axis,mesh.scale);
+            stretch[i] = std::copysign(length(scaled),dot(local_axis,scaled));
+        }
+    }
+    ordinary.scale = mul(ordinary.scale,{stretch[0],stretch[1],stretch[2]});
     return ordinary;
 }
 

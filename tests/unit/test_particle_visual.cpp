@@ -598,8 +598,8 @@ TEST(particle_visual_scaled_socket_attachment) {
     sim.advance({start(p),at});
     TrailEdges edges{};
     CHECK(sim.trail_sample(1,0,0,&edges));
-    CHECK_NEAR(edges[0].y,194,1e-5);
-    CHECK_NEAR(edges[1].y,210,1e-5);
+    CHECK_NEAR(edges[0].y,198,1e-5);
+    CHECK_NEAR(edges[1].y,206,1e-5);
     const auto absolute = visual_socket_attachment(mesh,socket,relative,ordinary,true,true,true);
     CHECK_NEAR(absolute.origin.x,ordinary.origin.x,1e-5);
     CHECK_NEAR(absolute.axes[0].x,1,1e-5);
