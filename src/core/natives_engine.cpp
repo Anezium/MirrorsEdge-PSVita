@@ -899,6 +899,7 @@ void n_SetScale3D(Vm& vm, Frame& f, Object* self, uint8_t*) {
 // controller, or the pawn's Controller, is a PlayerController.
 void n_IsHumanControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* given = vm.get_object(f);
+    if (!vm.last_parm_given()) given = nullptr;
     vm.finish(f);
     Object* controller = given;
     if (!controller && self && self->props) {
@@ -2191,7 +2192,7 @@ void n_RegisterWhenPostBeginPlay(Vm& vm, Frame& f, Object*, uint8_t* r) {
 void n_SetFocalPoint(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Vec3 fp{0, 0, 0};
     vm.get_struct(f, &fp, sizeof fp);
-    const bool offset_from_base = vm.get_bool(f);
+    const bool offset_from_base = vm.get_bool(f) && vm.last_parm_given();
     vm.finish(f);
     World& w = W(vm, f);
     Property* focal = class_prop(self, "FocalPosition");
@@ -2721,8 +2722,7 @@ bool array_contains(Object* o, const char* field, Object* item) {
     return false;
 }
 
-// AController's BasedPosition struct (Base + Position): SetFocalPoint /
-// SetDestinationPosition write it, GetDestinationPosition resolves it.
+// AController's destination position is stored relative to its base.
 void set_based_position(Object* o, const char* name, Object* base, const Vec3& pos) {
     Property* p = class_prop(o, name);
     if (!p || p->pk != PropKind::Struct || !p->ref || !o || !o->props) return;
@@ -2848,13 +2848,6 @@ bool is_player_controller(Vm& vm, Object* c) {
     if (!c) return false;
     Class* pc = vm.linker().find_class("Engine.PlayerController");
     return pc && c->is_a(pc);
-}
-void n_IsHumanControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Object* opt = vm.get_object(f);
-    if (!vm.last_parm_given()) opt = nullptr;
-    vm.finish(f);
-    World& w = W(vm, f);
-    if (r) put_bool(r, is_player_controller(vm, pawn_controller(w, self, opt)));
 }
 void n_IsLocallyControlled(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* opt = vm.get_object(f);
@@ -3249,22 +3242,6 @@ void n_InLatentExecution(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         log_once(vm, "Engine.Controller.InLatentExecution",
                  "only unnumbered latent actions (Sleep) run in this runtime; numbered AI latents "
                  "never start, so they never match");
-}
-
-// AController::SetFocalPoint: FocalPosition.Set(Pawn->Base when offsetting
-// from base, FP).
-void n_SetFocalPoint(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    Vec3 fp{};
-    vm.get_struct(f, &fp, sizeof fp);
-    bool offset = vm.get_bool(f);
-    if (!vm.last_parm_given()) offset = false;
-    vm.finish(f);
-    (void)r;
-    World& w = W(vm, f);
-    Object* base = nullptr;
-    if (offset)
-        if (Object* pawn = obj_ref(w, self, "Pawn")) base = obj_ref(w, pawn, "Base");
-    set_based_position(self, "FocalPosition", base, fp);
 }
 
 // APawn::ReachedDestination: touching the goal, or inside the threshold the
@@ -3927,7 +3904,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
                     n_MICSetVectorParameterValue),
         NATIVE_CASE("Engine.MaterialInstance.SetVectorParameterValue",
                     n_MISetVectorParameterValue),
-        NATIVE_CASE("Engine.Pawn.IsHumanControlled", n_IsHumanControlled),
         NATIVE_CASE("Engine.Pawn.IsLocallyControlled", n_IsLocallyControlled),
         NATIVE_CASE("Engine.Pawn.GetBoundingCylinder", n_GetBoundingCylinder),
         NATIVE_CASE("Engine.Actor.GetBoundingCylinder", n_GetBoundingCylinder),
@@ -3946,7 +3922,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Controller.FindPathToward", n_FindPathToward),
         NATIVE_CASE("Engine.Controller.GetDestinationPosition", n_GetDestinationPosition),
         NATIVE_CASE("Engine.Controller.InLatentExecution", n_InLatentExecution),
-        NATIVE_CASE("Engine.Controller.SetFocalPoint", n_SetFocalPoint),
         NATIVE_CASE("Engine.Pawn.ReachedDestination", n_ReachedDestination),
         NATIVE_CASE("Engine.Pawn.SetPushesRigidBodies", n_SetPushesRigidBodies),
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
