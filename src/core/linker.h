@@ -172,6 +172,8 @@ public:
     static constexpr int kScriptPtrSize = 8;
 
     void error(const std::string& msg);
+    // Own a native class shim for the lifetime of the linked objects that use it.
+    Class* own_class_shim(std::unique_ptr<Class> shim);
 
 private:
     struct PackageLinks {

@@ -2186,6 +2186,17 @@ void audio_set_output_sink(std::function<void(const int16_t*, size_t)> sink) {
 }
 AudioRuntime* audio_instance() { return g_audio.get(); }
 
+AudioRuntime* audio_instance(const Vm& vm) {
+    return g_audio && &g_audio->vm() == &vm && &g_audio->world() == vm.world
+               ? g_audio.get() : nullptr;
+}
+
+void release_world_audio(const World& world) {
+    if (!g_audio || &g_audio->world() != &world) return;
+    g_audio.reset();
+    audio_clear_kismet_poll();
+}
+
 void register_audio_runtime(Vm& vm, World& world) {
     if (g_audio) return;
     g_audio = std::unique_ptr<AudioRuntime>(new AudioRuntime(vm.linker(), world, vm));
@@ -2198,16 +2209,6 @@ void register_audio_runtime(Vm& vm, World& world) {
 void audio_tick(float dt) {
     if (g_audio) g_audio->tick(dt);
     audio_poll_kismet();
-}
-
-void audio_print_trace() {
-    if (!g_audio) return;
-    for (const std::string& line : g_audio->trace_lines()) std::printf("%s\n", line.c_str());
-}
-
-bool audio_write_wav(const std::string& path) {
-    if (!g_audio) return false;
-    return g_audio->write_wav(path);
 }
 
 bool audio_wav_stats(const std::string& path, AudioWavStats* out, std::string* error) {

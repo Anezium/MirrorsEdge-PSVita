@@ -13,6 +13,7 @@
 
 #include "perf.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -145,41 +146,47 @@ float float_on(Object* o, const char* name, float def) {
     return v;
 }
 
-// AActor::Children (actors owned by this one) and AActor::Attached (actors
-// based on this one): the two engine-maintained actor arrays.
-void array_remove(Object* owner, const char* field, Object* item) {
-    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make(field)) : nullptr;
-    if (!ap || ap->pk != PropKind::Array || !owner->props) return;
-    auto* arr = reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
+ScriptArray* object_array(Object* owner, const char* field) {
+    Property* ap = class_prop(owner, field);
+    if (!ap || ap->pk != PropKind::Array || !owner->props) return nullptr;
     Property* inner = prop_inner(ap);
-    const int32_t es = inner ? inner->elem_size : int32_t(sizeof(Object*));
-    if (!inner || es <= 0) return;
+    if (!inner || (inner->pk != PropKind::Object && inner->pk != PropKind::Component) ||
+        inner->elem_size != sizeof(Object*)) return nullptr;
+    return reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
+}
+
+Object* object_array_at(const ScriptArray& arr, int32_t i) {
+    Object* item = nullptr;
+    std::memcpy(&item, static_cast<uint8_t*>(arr.data) + size_t(i) * sizeof item, sizeof item);
+    return item;
+}
+
+void object_array_remove_at(ScriptArray& arr, int32_t i) {
+    constexpr size_t size = sizeof(Object*);
+    auto* slot = static_cast<uint8_t*>(arr.data) + size_t(i) * size;
+    std::memmove(slot, slot + size, size_t(arr.num - i - 1) * size);
+    array_resize(arr, arr.num - 1, size);
+}
+
+bool array_remove(Object* owner, const char* field, Object* item) {
+    ScriptArray* arr = object_array(owner, field);
+    if (!arr) return false;
     for (int32_t i = 0; i < arr->num; ++i) {
-        Object* cur = nullptr;
-        std::memcpy(&cur, static_cast<uint8_t*>(arr->data) + i * es, sizeof cur);
-        if (cur != item) continue;
-        std::memmove(static_cast<uint8_t*>(arr->data) + i * es,
-                     static_cast<uint8_t*>(arr->data) + (i + 1) * es,
-                     size_t(arr->num - i - 1) * size_t(es));
-        array_resize(*arr, arr->num - 1, es);
-        return;
+        if (object_array_at(*arr, i) != item) continue;
+        object_array_remove_at(*arr, i);
+        return true;
     }
+    return false;
 }
 
 void array_add(Object* owner, const char* field, Object* item) {
-    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make(field)) : nullptr;
-    if (!ap || ap->pk != PropKind::Array || !owner->props) return;
-    auto* arr = reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
-    Property* inner = prop_inner(ap);
-    const int32_t es = inner ? inner->elem_size : int32_t(sizeof(Object*));
-    if (!inner || es <= 0) return;
-    for (int32_t i = 0; i < arr->num; ++i) {
-        Object* cur = nullptr;
-        std::memcpy(&cur, static_cast<uint8_t*>(arr->data) + i * es, sizeof cur);
-        if (cur == item) return;
-    }
-    array_resize(*arr, arr->num + 1, es);
-    std::memcpy(static_cast<uint8_t*>(arr->data) + (arr->num - 1) * es, &item, sizeof item);
+    ScriptArray* arr = object_array(owner, field);
+    if (!arr) return;
+    for (int32_t i = 0; i < arr->num; ++i)
+        if (object_array_at(*arr, i) == item) return;
+    array_resize(*arr, arr->num + 1, sizeof item);
+    std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(arr->num - 1) * sizeof item,
+                &item, sizeof item);
 }
 
 // First Object/Component/Class parameter, filled from `arg` (an Object**).
@@ -1864,6 +1871,7 @@ void n_ActorAttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Object) std::memcpy(component->props + p->offset, &self, sizeof self);
         if (Property* p = class_prop(component, "bAttached"))
             if (p->pk == PropKind::Bool) bool_set(p, component->props + p->offset, true);
+        array_add(self, "Components", component);
     }
     log_once(vm, "Engine.Actor.AttachComponent",
              "the component scene is not simulated; Owner and bAttached are written");
@@ -2628,12 +2636,11 @@ void n_IsPlayingBinkFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
 // null when there is no audio device. The host audio runtime
 // (src/core/audio_runtime) is the device's provider, so while it exists the
 // engine has a live device: one Engine.AudioDevice object, created on first
-// use and owned by the runtime (never the class default object, never one per
-// call). Without a runtime the native returns None, as UE3 returns NULL.
+// use and owned by the VM that registered the audio runtime.
 void n_GetAudioDevice(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     Object* dev = nullptr;
-    if (AudioRuntime* a = audio_instance()) {
+    if (AudioRuntime* a = audio_instance(vm)) {
         dev = a->device_object();
         if (!dev) {
             Class* cls = vm.linker().find_class("Engine.AudioDevice");
@@ -2947,88 +2954,175 @@ void n_SetNetUpdateTime(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // Removes `item` from a struct array (the SkeletalMeshComponent Attachments
 // list) by its Component field.
-void array_remove_component(Object* owner, const char* field, Object* item) {
-    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make(field)) : nullptr;
-    if (!ap || ap->pk != PropKind::Array || !owner->props) return;
-    auto* arr = reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
+// Find an attachment by its Component reference. With a search queue, also
+// collect nested skeletal meshes for the owner's attachment walk.
+bool remove_skeletal_attachment(Object* mesh, Object* component, std::vector<Object*>* pending = nullptr) {
+    Property* ap = class_prop(mesh, "Attachments");
+    if (!ap || ap->pk != PropKind::Array || !mesh->props) return false;
     Property* inner = prop_inner(ap);
-    if (!inner || inner->pk != PropKind::Struct || !inner->ref || inner->elem_size <= 0) return;
+    if (!inner || inner->pk != PropKind::Struct || !inner->ref || inner->elem_size <= 0) return false;
     Property* cp = static_cast<Struct*>(inner->ref)->find_prop(names().make("Component"));
-    if (!cp || (cp->pk != PropKind::Component && cp->pk != PropKind::Object)) return;
-    const int32_t es = inner->elem_size;
+    if (!cp || (cp->pk != PropKind::Component && cp->pk != PropKind::Object)) return false;
+    auto* arr = reinterpret_cast<ScriptArray*>(mesh->props + ap->offset);
+    const int32_t size = inner->elem_size;
     for (int32_t i = 0; i < arr->num; ++i) {
-        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
-        Object* cur = nullptr;
-        std::memcpy(&cur, e + cp->offset, sizeof cur);
-        if (cur != item) continue;
-        std::memmove(e, e + es, size_t(arr->num - i - 1) * size_t(es));
-        array_resize(*arr, arr->num - 1, es);
-        return;
+        auto* slot = static_cast<uint8_t*>(arr->data) + size_t(i) * size;
+        Object* child = nullptr;
+        std::memcpy(&child, slot + cp->offset, sizeof child);
+        if (child == component) {
+            // The cooked Attachment struct contains only fixed-size fields.
+            std::memmove(slot, slot + size, size_t(arr->num - i - 1) * size);
+            array_resize(*arr, arr->num - 1, size);
+            return true;
+        }
+        if (pending && child && class_prop(child, "Attachments")) pending->push_back(child);
     }
+    return false;
 }
 
-// UActorComponent::DetachFromAny (SUB_82571BE0): detach from the owner
-// (AActor::DetachComponent) or, without an owner, just clear bAttached; then
-// drop the skeletal attachment (the mesh's Attachments entry and
-// AttachedToSkelComponent), covering components attached through
-// AttachComponent/AttachComponentToSocket, which set only that pointer.
-void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+Object* unlink_owner_skeletal_attachment(Object* owner, Object* component) {
+    std::vector<Object*> pending;
+    for (const char* field : {"AllComponents", "Components"}) {
+        const ScriptArray* components = object_array(owner, field);
+        if (!components) continue;
+        for (int32_t i = 0; i < components->num; ++i) {
+            Object* mesh = object_array_at(*components, i);
+            if (class_prop(mesh, "Attachments")) pending.push_back(mesh);
+        }
+    }
+    std::set<Object*> visited;
+    for (size_t i = 0; i < pending.size(); ++i) {
+        Object* mesh = pending[i];
+        if (visited.insert(mesh).second && remove_skeletal_attachment(mesh, component, &pending))
+            return mesh;
+    }
+    return nullptr;
+}
+
+// UE3 uses bAttached for scene attachment and verifies direct membership in
+// Owner.Components before detaching from the actor. AMR's skeletal natives
+// also have an attachment path that sets a parent pointer without bAttached.
+void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
-    (void)r;
     if (!self || !self->props) return;
     World& w = W(vm, f);
     Object* owner = obj_ref(w, self, "Owner");
-    if (!owner) {
-        set_bool_on(self, "bAttached", false);
-    } else {
-        array_remove(owner, "Components", self);
-        if (Property* p = class_prop(self, "Owner"))
-            if (p->pk == PropKind::Object) {
-                Object* none = nullptr;
-                std::memcpy(self->props + p->offset, &none, sizeof none);
-            }
-        set_bool_on(self, "bAttached", false);
+    Object* mesh = obj_ref(w, self, "AttachedToSkelComponent");
+    const bool attached = bool_on(self, "bAttached");
+    if (!mesh && !attached) return;
+    const bool cross_actor = mesh && owner != obj_ref(w, mesh, "Owner");
+    const bool direct = attached && !cross_actor &&
+                        (!owner || array_remove(owner, "Components", self));
+    if (mesh) {
+        remove_skeletal_attachment(mesh, self);
+        Property* parent = class_prop(self, "AttachedToSkelComponent");
+        Object* none = nullptr;
+        std::memcpy(self->props + parent->offset, &none, sizeof none);
+    } else if (!direct) {
+        mesh = unlink_owner_skeletal_attachment(owner, self);
     }
-    if (Property* p = class_prop(self, "AttachedToSkelComponent"))
-        if (p->pk == PropKind::Component) {
-            Object* skel = nullptr;
-            std::memcpy(&skel, self->props + p->offset, sizeof skel);
-            if (skel) array_remove_component(skel, "Attachments", self);
-            Object* none = nullptr;
-            std::memcpy(self->props + p->offset, &none, sizeof none);
-        }
+    if (!direct && !mesh) return;
+    if (direct || (owner && owner == obj_ref(w, mesh, "Owner"))) {
+        array_remove(owner, "AllComponents", self);
+        w.set_object(self, "Owner", nullptr);
+    }
+    set_bool_on(self, "bAttached", false);
     log_once(vm, "Engine.ActorComponent.DetachFromAny",
-             "the component is detached from its owner and skeletal attachment; there is no "
-             "component scene, streaming notification or PhysX attachment release");
+             "attachment state is cleared; scene and physics notifications are omitted");
 }
 
-// ACamera::PlayCameraAnim (SUB_825728E0) / StopCameraAnim (SUB_82572D78): the
-// engine allocates a CameraAnimInst, pushes it onto the camera's ActiveAnims
-// array, plays the anim on it and returns the instance; Stop forwards to the
-// instance. Playback itself (interp tracks driving the camera) is not
-// simulated; the instance's parameters and flags are the script-visible state
-// and it is returned. ActiveAnims lives on the camera object, so it is cleaned
-// with the camera instead of a process-local pointer cache.
+// Stock cameras preallocate eight instances in PostBeginPlay. Cameras that
+// skip that script path grow their pool on demand up to the same limit.
+constexpr int32_t kMaxActiveCameraAnims = 8;
 
-// ACamera::FindExistingCameraAnimInst over ActiveAnims: the first live
-// instance of this anim.
+void finish_camera_anim(World& w, Object* inst) {
+    set_bool_on(inst, "bFinished", true);
+    for (const char* field : {"MoveTrack", "MoveInst", "SourceAnimNode"})
+        w.set_object(inst, field, nullptr);
+}
+
+void release_camera_anim(Object* camera, Object* inst) {
+    if (array_remove(camera, "ActiveAnims", inst))
+        array_add(camera, "FreeAnims", inst);
+}
+
+void recycle_finished_camera_anims(World& w, Object* camera, float dt) {
+    ScriptArray* active = object_array(camera, "ActiveAnims");
+    if (!active) return;
+    for (int32_t i = active->num; i-- > 0;) {
+        Object* inst = object_array_at(*active, i);
+        if (!inst) {
+            object_array_remove_at(*active, i);
+            continue;
+        }
+        if (dt > 0.f && !bool_on(inst, "bFinished")) {
+            Object* anim = w.get_object(inst, "CamAnim");
+            const float length = w.get_float(anim, "AnimLength");
+            const float rate = float_on(inst, "PlayRate", 1.f);
+            float time = float_on(inst, "CurTime", 0.f) + dt * rate;
+            const bool loop = bool_on(inst, "bLooping");
+            if (loop && length > 0.f && time > length) time -= length;
+            set_float_on(inst, "CurTime", time);
+            const float blend_out = float_on(inst, "BlendOutTime", 0.f);
+            if (bool_on(inst, "bBlendingOut")) {
+                const float elapsed = float_on(inst, "CurBlendOutTime", 0.f) + dt;
+                set_float_on(inst, "CurBlendOutTime", std::min(elapsed, blend_out));
+                if (elapsed >= blend_out) finish_camera_anim(w, inst);
+            }
+            if (!anim || (!loop && time > length)) finish_camera_anim(w, inst);
+            const float remaining = float_on(inst, "RemainingTime", 0.f);
+            if (remaining > 0.f && !bool_on(inst, "bFinished")) {
+                set_float_on(inst, "RemainingTime", remaining - dt);
+                if (remaining <= dt) {
+                    if (blend_out <= 0.f) finish_camera_anim(w, inst);
+                    else {
+                        set_bool_on(inst, "bBlendingOut", true);
+                        set_float_on(inst, "CurBlendOutTime", 0.f);
+                    }
+                }
+            }
+        }
+        if (bool_on(inst, "bFinished")) {
+            finish_camera_anim(w, inst);
+            release_camera_anim(camera, inst);
+        }
+    }
+}
+
 Object* find_active_anim_inst(World& w, Object* camera, Object* anim) {
-    if (!camera || !anim || !camera->props) return nullptr;
-    Property* ap = camera->cls ? camera->cls->find_prop(names().make("ActiveAnims")) : nullptr;
-    if (!ap || ap->pk != PropKind::Array) return nullptr;
-    auto* arr = reinterpret_cast<ScriptArray*>(camera->props + ap->offset);
-    Property* inner = prop_inner(ap);
-    if (!inner || inner->elem_size < int32_t(sizeof(Object*))) return nullptr;
-    for (int32_t i = 0; i < arr->num; ++i) {
-        Object* o = nullptr;
-        std::memcpy(&o, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(inner->elem_size),
-                    sizeof o);
-        if (!o || !o->props) continue;
-        if (w.get_object(o, "CamAnim") != anim) continue;
-        if (w.get_bool(o, "bFinished")) continue;
-        return o;
+    const ScriptArray* active = object_array(camera, "ActiveAnims");
+    if (!active || !anim) return nullptr;
+    for (int32_t i = 0; i < active->num; ++i) {
+        Object* inst = object_array_at(*active, i);
+        if (w.get_object(inst, "CamAnim") == anim) return inst;
     }
     return nullptr;
+}
+
+Object* take_camera_anim(Vm& vm, Object* camera) {
+    ScriptArray* active = object_array(camera, "ActiveAnims");
+    ScriptArray* free = object_array(camera, "FreeAnims");
+    if (!active || !free || active->num >= kMaxActiveCameraAnims) return nullptr;
+    Object* inst = nullptr;
+    while (free->num > 0 && !inst) {
+        inst = object_array_at(*free, free->num - 1);
+        object_array_remove_at(*free, free->num - 1);
+    }
+    if (!inst) {
+        Class* cls = vm.linker().find_class("Engine.CameraAnimInst");
+        if (!cls || cls->intrinsic) return nullptr;
+        inst = vm.new_object(cls, camera, names().make("CameraAnimInst"));
+    }
+    if (Object* defaults = inst->cls->cdo) {
+        for (const char* field : {"TransientScaleModifier", "PlaySpace"}) {
+            Property* prop = class_prop(inst, field);
+            if (prop && defaults->props)
+                prop_copy(prop, inst->props + prop->offset, defaults->props + prop->offset);
+        }
+    }
+    finish_camera_anim(*vm.world, inst);
+    array_add(camera, "ActiveAnims", inst);
+    return inst;
 }
 
 // UCameraAnimInst::Play: fills the instance's play state. The random start
@@ -3068,12 +3162,10 @@ void camera_anim_inst_play(Vm& vm, Object* inst, Object* anim, bool gameplay_cam
 void camera_anim_inst_update(Object* inst, float rate, float scale, float blend_in,
                              float blend_out, float duration) {
     if (bool_on(inst, "bBlendingOut")) {
-        const float blend_out_time = float_on(inst, "BlendOutTime", 0.f);
         set_bool_on(inst, "bBlendingOut", false);
         set_float_on(inst, "CurBlendOutTime", 0.f);
         set_bool_on(inst, "bBlendingIn", true);
-        set_float_on(inst, "CurBlendInTime",
-                     blend_in * (1.f - float_on(inst, "CurBlendOutTime", 0.f) / blend_out_time));
+        set_float_on(inst, "CurBlendInTime", blend_in);
     }
     set_float_on(inst, "PlayRate", rate);
     set_float_on(inst, "BasePlayScale", scale);
@@ -3105,19 +3197,18 @@ void n_PlayCameraAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) single = false;
     vm.finish(f);
     World& w = W(vm, f);
+    recycle_finished_camera_anims(w, self, 0.f);
     Object* inst = nullptr;
     if (single) inst = find_active_anim_inst(w, self, anim);
     if (inst) {
         // bSingleInstance with a live instance: Update, not Play.
         camera_anim_inst_update(inst, rate, scale, blend_in, blend_out, duration);
     } else {
-        Class* inst_cls = vm.linker().find_class("Engine.CameraAnimInst");
-        if (inst_cls && !inst_cls->intrinsic && self)
-            inst = vm.new_object(inst_cls, self, names().make("CameraAnimInst"));
+        inst = take_camera_anim(vm, self);
         if (inst) {
-            array_add(self, "ActiveAnims", inst);
             camera_anim_inst_play(vm, inst, anim, gameplay_cam, rate, scale, blend_in, blend_out,
                                   loop, random_start, duration);
+            if (bool_on(inst, "bFinished")) release_camera_anim(self, inst);
         }
     }
     log_once(vm, "Engine.Camera.PlayCameraAnim",
@@ -3127,39 +3218,24 @@ void n_PlayCameraAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_object(r, inst);
 }
 
-void n_StopCameraAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+void n_StopCameraAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* inst = vm.get_object(f);
     bool immediate = vm.get_bool(f);
     if (!vm.last_parm_given()) immediate = false;
     vm.finish(f);
-    (void)r;
-    (void)self;
-    if (!inst || !inst->props) return;
-    // UCameraAnimInst::Stop: immediate (or no blend-out time) finishes the
-    // instance at once; otherwise the blend-out starts.
-    if (immediate || float_on(inst, "BlendOutTime", 0.f) <= 0.f) {
-        set_bool_on(inst, "bFinished", true);
-        if (Property* p = class_prop(inst, "MoveTrack"))
-            if (p->pk == PropKind::Object) {
-                Object* none = nullptr;
-                std::memcpy(inst->props + p->offset, &none, sizeof none);
-            }
-        if (Property* p = class_prop(inst, "MoveInst"))
-            if (p->pk == PropKind::Object) {
-                Object* none = nullptr;
-                std::memcpy(inst->props + p->offset, &none, sizeof none);
-            }
-        if (Property* p = class_prop(inst, "SourceAnimNode"))
-            if (p->pk == PropKind::Object) {
-                Object* none = nullptr;
-                std::memcpy(inst->props + p->offset, &none, sizeof none);
-            }
-    } else {
-        set_bool_on(inst, "bBlendingOut", true);
-        set_float_on(inst, "CurBlendOutTime", 0.f);
+    const ScriptArray* active = object_array(self, "ActiveAnims");
+    if (!inst || !active) return;
+    for (int32_t i = 0; i < active->num; ++i) {
+        if (object_array_at(*active, i) != inst) continue;
+        if (immediate || bool_on(inst, "bFinished") || float_on(inst, "BlendOutTime", 0.f) <= 0.f) {
+            finish_camera_anim(W(vm, f), inst);
+            release_camera_anim(self, inst);
+        } else {
+            set_bool_on(inst, "bBlendingOut", true);
+            set_float_on(inst, "CurBlendOutTime", 0.f);
+        }
+        break;
     }
-    log_once(vm, "Engine.Camera.StopCameraAnim",
-             "camera-anim playback is not simulated; the instance's stop flags are written");
 }
 
 // UClothComponent::DeleteSimulator (SUB_82537518): tears down the cloth
@@ -3525,9 +3601,12 @@ void n_UILabelSetValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // clamped heightmap vertex divided by 255, 0 when the layer's AlphaMapIndex
 // is INDEX_NONE). The alpha maps are the cooked export's native tail
 // (ATerrain::Serialize writes them after Heights/InfoData), read on demand.
-int32_t trunc_vertex(float v) {
-    if (!(v > -2147483000.f && v < 2147483000.f)) return v > 0.f ? 2147483000 : -2147483000;
-    return int32_t(v);
+int32_t nearest_terrain_vertex(float coordinate, int32_t vertex_count) {
+    // Clamp before converting so even invalid or extremely distant inputs
+    // stay in the integer domain. UE3 appRound rounds half up.
+    if (!(coordinate > 0.f)) return 0;
+    const int32_t last = vertex_count - 1;
+    return coordinate >= float(last) ? last : ue_round(coordinate);
 }
 
 void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -3557,21 +3636,24 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         log_once(vm, "Engine.Terrain.GetLayerAlpha",
                  "this terrain export has no readable cooked alpha-map tail, so every layer "
                  "reports alpha 0, as ATerrain::Alpha returns without an alpha map");
-    // World location -> heightmap vertex: divide by DrawScale then DrawScale3D
-    // (the vertex spacing), truncate; ATerrain::Alpha clamps into range.
-    const Vec3 tloc = self ? w.get_vec(self, "Location") : Vec3{0.f, 0.f, 0.f};
-    const float ds = self ? w.get_float(self, "DrawScale") : 1.f;
-    const Vec3 ds3 = self ? w.get_vec(self, "DrawScale3D") : Vec3{1.f, 1.f, 1.f};
     int32_t gx = 0, gy = 0;
     if (have_maps) {
-        const float fx = ds3.x != 0.f ? (loc.x - tloc.x) / ds / ds3.x : 0.f;
-        const float fy = ds3.y != 0.f ? (loc.y - tloc.y) / ds / ds3.y : 0.f;
-        gx = trunc_vertex(fx);
-        gy = trunc_vertex(fy);
-        if (gx < 0) gx = 0;
-        if (gy < 0) gy = 0;
-        if (gx > alpha.num_vertices_x - 1) gx = alpha.num_vertices_x - 1;
-        if (gy > alpha.num_vertices_y - 1) gy = alpha.num_vertices_y - 1;
+        const Vec3 origin = w.get_vec(self, "Location");
+        const Vec3 pivot = w.get_vec(self, "PrePivot");
+        const Rot3 rotation = w.get_rot(self, "Rotation");
+        const Vec3 scale3d = w.get_vec(self, "DrawScale3D");
+        const float scale = w.get_float(self, "DrawScale");
+        const float sx = scale * scale3d.x;
+        const float sy = scale * scale3d.y;
+        const Vec3 delta{loc.x - origin.x, loc.y - origin.y, loc.z - origin.z};
+        float x[3], y[3], z[3];
+        rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
+        const float rotated_x = delta.x * x[0] + delta.y * x[1] + delta.z * x[2];
+        const float rotated_y = delta.x * y[0] + delta.y * y[1] + delta.z * y[2];
+        const float local_x = sx != 0.f ? rotated_x / sx + pivot.x : 0.f;
+        const float local_y = sy != 0.f ? rotated_y / sy + pivot.y : 0.f;
+        gx = nearest_terrain_vertex(local_x, alpha.num_vertices_x);
+        gy = nearest_terrain_vertex(local_y, alpha.num_vertices_y);
     }
     if (out && out_prop && out_prop->pk == PropKind::Array) {
         Property* einner = prop_inner(out_prop);
@@ -3599,6 +3681,10 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 #define NATIVE_CASE(path, fn) {path, fn}
 
 }  // namespace
+
+void tick_camera_anims(World& world, Object* camera, float dt) {
+    recycle_finished_camera_anims(world, camera, dt);
+}
 
 void activate_particle_component(Object* component, Object* particle) {
     particle_set_template(component, particle);

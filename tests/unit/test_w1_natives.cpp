@@ -36,13 +36,13 @@ const char* kDataDir = "/Users/anezium/vita-j0/madness-spike/amr-data/packages";
 
 // A directory holding the unpacked Chapter1_W1_* packages (the VoT terrain
 // cases read one); null when none is present, and those cases SKIP.
-const char* w1_package_dir() {
+const char* w1_package_dir(const char* package) {
     static const char* const kCandidates[] = {
         "/Users/anezium/vita-j0/madness-spike/amr-data/cz-proof-20261115T220800/packages",
         "/Users/anezium/vita-j0/madness-spike/amr-data/terrain-20261130T222129Z/fight-pack/packages",
     };
     for (const char* d : kCandidates) {
-        std::FILE* f = std::fopen((std::string(d) + "/Chapter1_W1_VoT_05.upk").c_str(), "rb");
+        std::FILE* f = std::fopen((std::string(d) + "/" + package + ".upk").c_str(), "rb");
         if (f) {
             std::fclose(f);
             return d;
@@ -70,7 +70,8 @@ struct W1World {
     std::unique_ptr<Vm> vm;
     std::unique_ptr<World> world;
     std::vector<std::string> levels{"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"};
-    Object* vot_terrain = nullptr;  // Chapter1_W1_VoT_05's Terrain_0, when present
+    Object* vot_terrain = nullptr;
+    Object* rotated_terrain = nullptr;
     bool ok = false;
     std::string error;
 
@@ -83,17 +84,21 @@ struct W1World {
             if (!p) return false;
             lk.add_package(std::move(p));
         }
-        if (const char* w1 = w1_package_dir()) {
-            auto p = Package::load_file(std::string(w1) + "/Chapter1_W1_VoT_05.upk", &error);
-            if (p) lk.add_package(std::move(p));
+        for (const char* level : {"Chapter1_W1_VoT_05", "Chapter1_W1_VoT_03"}) {
+            if (const char* w1 = w1_package_dir(level)) {
+                auto p = Package::load_file(std::string(w1) + "/" + level + ".upk", &error);
+                if (p) lk.add_package(std::move(p));
+            }
         }
         lk.link();
         instantiate_all(lk, &inst);
-        for (Object* o : lk.objects())
-            if (o && o->kind == ObjKind::Object && o->cls && o->props && o->export_index >= 0 &&
-                !(o->flags & RF_ClassDefaultObject) && o->cls->path() == "Engine.Terrain" &&
-                o->package && o->package->name() == "Chapter1_W1_VoT_05")
-                vot_terrain = o;
+        for (Object* o : lk.objects()) {
+            if (!o || o->kind != ObjKind::Object || !o->cls || !o->props ||
+                o->export_index < 0 || !o->package || o->cls->path() != "Engine.Terrain" ||
+                names().str(o->name) != "Terrain_0") continue;
+            if (o->package->name() == "Chapter1_W1_VoT_05") vot_terrain = o;
+            if (o->package->name() == "Chapter1_W1_VoT_03") rotated_terrain = o;
+        }
         vm = std::make_unique<Vm>(lk);
         vm->register_core_natives();
         world = std::make_unique<World>(lk, *vm);
@@ -224,8 +229,8 @@ void set_float_prop(Object* o, const char* name, float v) {
 
 // Appends a component to an actor's Components array (test setup for the
 // state the level cook produces).
-void push_component(Object* actor, Object* component) {
-    Property* ap = actor && actor->cls ? actor->cls->find_prop(names().make("Components")) : nullptr;
+void push_component(Object* actor, Object* component, const char* field = "Components") {
+    Property* ap = prop_of(actor, field);
     if (!ap || ap->pk != PropKind::Array || !actor->props) return;
     auto* arr = reinterpret_cast<ScriptArray*>(actor->props + ap->offset);
     Property* inner = prop_inner(ap);
@@ -1125,8 +1130,9 @@ TEST(w1_detach_from_any_detaches_from_owner_and_skel) {
     Vm& vm = *r.vm;
     Function* fn = linker_function(r.lk, "Engine.ActorComponent.DetachFromAny");
     Function* attach = linker_function(r.lk, "Engine.SkeletalMeshComponent.AttachComponent");
-    CHECK(fn && attach);
-    if (!fn || !attach) return;
+    Function* actor_attach = linker_function(r.lk, "Engine.Actor.AttachComponent");
+    CHECK(fn && attach && actor_attach);
+    if (!fn || !attach || !actor_attach) return;
     Object* actor = spawn_actor(r, "Engine.CameraActor");
     // The attached component is itself a skeletal mesh (Weapon.Mesh on the
     // combat path): AttachedToSkelComponent is declared on SkeletalMeshComponent.
@@ -1135,6 +1141,7 @@ TEST(w1_detach_from_any_detaches_from_owner_and_skel) {
     Object* ctx = spawn_actor(r, "Engine.CameraActor");
     CHECK(actor && component && skel && ctx);
     if (!actor || !component || !skel || !ctx) return;
+    set_object_prop(skel, "Owner", ctx);
     const int32_t before = array_length(actor, "Components");
     push_component(actor, component);
     set_object_prop(component, "Owner", actor);
@@ -1155,11 +1162,51 @@ TEST(w1_detach_from_any_detaches_from_owner_and_skel) {
     Caller c(r.lk);
     c.end_parms();
     CHECK(call_native(vm, fn, component, c, nullptr));
-    CHECK_EQ(array_length(actor, "Components"), before);
-    CHECK(object_prop(component, "Owner") == nullptr);
+    CHECK_EQ(array_length(actor, "Components"), before + 1);
+    CHECK(object_prop(component, "Owner") == actor);
     CHECK(!bool_prop(component, "bAttached"));
     CHECK(object_prop(component, "AttachedToSkelComponent") == nullptr);
     CHECK_EQ(array_length(skel, "Attachments"), 0);
+
+    // An owner and a Components entry alone do not make a scene attachment.
+    CHECK(call_native(vm, fn, component, c, nullptr));
+    CHECK_EQ(array_length(actor, "Components"), before + 1);
+    CHECK(object_prop(component, "Owner") == actor);
+
+    // The actor native marks a direct attachment and preserves one entry.
+    Caller aa(r.lk);
+    aa.inst(carrier).end_parms();
+    CHECK(call_native(vm, actor_attach, actor, aa, nullptr, nullptr, ctx));
+    CHECK(bool_prop(component, "bAttached"));
+    CHECK(call_native(vm, fn, component, c, nullptr));
+    CHECK_EQ(array_length(actor, "Components"), before);
+    CHECK(object_prop(component, "Owner") == nullptr);
+    CHECK(!bool_prop(component, "bAttached"));
+
+    // Non-skeletal children have no parent pointer. Walk from the owner's
+    // AllComponents through nested skeletal attachments to find the entry.
+    Object* child = instance(vm, r.lk, "Engine.ParticleSystemComponent");
+    Object* nested = instance(vm, r.lk, "Engine.SkeletalMeshComponent");
+    CHECK(child && nested);
+    if (!child || !nested) return;
+    CHECK(prop_of(child, "AttachedToSkelComponent") == nullptr);
+    set_object_prop(nested, "Owner", ctx);
+    push_component(ctx, skel, "AllComponents");
+    push_component(ctx, child, "AllComponents");
+    const int32_t owner_components = array_length(ctx, "Components");
+    const int32_t all_components = array_length(ctx, "AllComponents");
+    CHECK(all_components >= 2);
+    push_attachment(skel, nested);
+    push_attachment(nested, child);
+    set_object_prop(child, "Owner", ctx);
+    set_bool_prop(child, "bAttached", true);
+    CHECK(call_native(vm, fn, child, c, nullptr));
+    CHECK_EQ(array_length(skel, "Attachments"), 1);
+    CHECK_EQ(array_length(nested, "Attachments"), 0);
+    CHECK_EQ(array_length(ctx, "Components"), owner_components);
+    CHECK_EQ(array_length(ctx, "AllComponents"), all_components - 1);
+    CHECK(!bool_prop(child, "bAttached"));
+    CHECK(object_prop(child, "Owner") == nullptr);
 
     // Without an owner, only bAttached is cleared.
     Object* orphan = instance(vm, r.lk, "Engine.SkeletalMeshComponent");
@@ -1230,15 +1277,21 @@ TEST(w1_play_camera_anim_returns_instance_with_parameters) {
     // bSingleInstance reuses the live instance and Updates it (no new entry in
     // ActiveAnims, CurTime/bLooping preserved, parameters overwritten).
     set_object_prop(ctx, "Base", anim);
+    set_float_prop(inst, "CurTime", 0.75f);
+    set_bool_prop(inst, "bBlendingOut", true);
+    set_float_prop(inst, "BlendOutTime", 0.f);
     Caller c2(r.lk);
-    c2.inst(carrier).boolean(false).float_const(5.f).float_const(1.f).float_const(0.f).float_const(0.f)
+    c2.inst(carrier).boolean(false).float_const(5.f).float_const(1.f).float_const(0.25f).float_const(0.f)
         .boolean(false).boolean(false).float_const(0.f).boolean(true).end_parms();
     uint8_t result2[16] = {0};
     CHECK(call_native(vm, fn, camera, c2, result2, nullptr, ctx));
     CHECK(*reinterpret_cast<Object**>(result2) == inst);
     CHECK_EQ(array_length(camera, "ActiveAnims"), 1);
     CHECK_NEAR(float_prop(inst, "PlayRate"), 5.f, 1e-6);
-    CHECK_NEAR(float_prop(inst, "CurTime"), 0.0, 1e-6);
+    CHECK_NEAR(float_prop(inst, "CurTime"), 0.75, 1e-6);
+    CHECK(!bool_prop(inst, "bBlendingOut"));
+    CHECK(std::isfinite(float_prop(inst, "CurBlendInTime")));
+    CHECK_NEAR(float_prop(inst, "CurBlendInTime"), 0.25, 1e-6);
     CHECK(bool_prop(inst, "bLooping"));
     CHECK_NEAR(float_prop(inst, "RemainingTime"), 0.0, 1e-6);
 
@@ -1304,6 +1357,70 @@ TEST(w1_stop_camera_anim_sets_stop_flags) {
     sc2.inst(carrier).boolean(true).end_parms();
     CHECK(call_native(vm, stop, camera, sc2, nullptr, nullptr, ctx));
     CHECK(bool_prop(inst, "bFinished"));
+    CHECK_EQ(array_length(camera, "ActiveAnims"), 0);
+    CHECK_EQ(array_length(camera, "FreeAnims"), 1);
+}
+
+TEST(w1_camera_anim_recycles_the_bounded_pool) {
+    if (skip_if_no_data()) return;
+    W1World& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    Vm& vm = *r.vm;
+    Function* play = linker_function(r.lk, "Engine.Camera.PlayCameraAnim");
+    Function* stop = linker_function(r.lk, "Engine.Camera.StopCameraAnim");
+    Object* camera = instance(vm, r.lk, "Engine.Camera");
+    Object* anim = instance(vm, r.lk, "Engine.CameraAnim");
+    Object* ctx = payload(r);
+    Property* carrier = prop_of(ctx, "Base");
+    Class* inst_class = linker_class(r.lk, "Engine.CameraAnimInst");
+    CHECK(play && stop && camera && anim && carrier && inst_class);
+    if (!play || !stop || !camera || !anim || !carrier || !inst_class) return;
+    Object* pooled = vm.new_object(inst_class, camera, {});
+    push_component(camera, pooled, "FreeAnims");
+    set_object_prop(anim, "CameraInterpGroup", ctx);
+    set_float_prop(anim, "AnimLength", 1.f);
+
+    Caller play_call(r.lk);
+    play_call.inst(carrier).boolean(false).float_const(1.f).float_const(1.f)
+        .float_const(0.f).float_const(0.5f).boolean(false).boolean(false)
+        .float_const(0.f).boolean(false).end_parms();
+    Caller stop_now(r.lk);
+    stop_now.inst(carrier).boolean(true).end_parms();
+    Caller stop_blend(r.lk);
+    stop_blend.inst(carrier).boolean(false).end_parms();
+    auto play_once = [&] {
+        set_object_prop(ctx, "Base", anim);
+        Object* inst = nullptr;
+        CHECK(call_native(vm, play, camera, play_call, reinterpret_cast<uint8_t*>(&inst), nullptr, ctx));
+        return inst;
+    };
+
+    for (int i = 0; i < 64; ++i) {
+        Object* inst = play_once();
+        CHECK(inst == pooled);
+        CHECK_EQ(array_length(camera, "ActiveAnims"), 1);
+        CHECK_EQ(array_length(camera, "FreeAnims"), 0);
+        set_object_prop(ctx, "Base", inst);
+        if (i % 3 == 0) {
+            CHECK(call_native(vm, stop, camera, stop_now, nullptr, nullptr, ctx));
+        } else if (i % 3 == 1) {
+            CHECK(call_native(vm, stop, camera, stop_blend, nullptr, nullptr, ctx));
+            tick_camera_anims(*r.world, camera, 0.5f);
+        } else {
+            tick_camera_anims(*r.world, camera, 1.25f);
+        }
+        CHECK_EQ(array_length(camera, "ActiveAnims"), 0);
+        CHECK_EQ(array_length(camera, "FreeAnims"), 1);
+        CHECK(array_element(camera, "FreeAnims", 0) == pooled);
+    }
+
+    for (int i = 0; i < 8; ++i) CHECK(play_once() != nullptr);
+    CHECK(play_once() == nullptr);
+    CHECK_EQ(array_length(camera, "ActiveAnims"), 8);
+    tick_camera_anims(*r.world, camera, 1.25f);
+    CHECK_EQ(array_length(camera, "ActiveAnims"), 0);
+    CHECK_EQ(array_length(camera, "FreeAnims"), 8);
 }
 
 // Engine.ClothComponent.DeleteSimulator: no cloth simulator exists.
@@ -1874,6 +1991,58 @@ TEST(w1_get_layer_alpha_samples_the_cooked_vot_terrain) {
         std::memcpy(&v, static_cast<uint8_t*>(arr2->data) + 4, 4);
         CHECK_NEAR(v, 190.0 / 255.0, 1e-6);
     }
+    array_free(*arr);
+    array_free(*arr2);
+}
+
+TEST(w1_get_layer_alpha_rounds_in_rotated_cooked_terrain_space) {
+    if (skip_if_no_data()) return;
+    W1World& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    Object* terrain = r.rotated_terrain;
+    if (!terrain) {
+        std::printf("    SKIP: no Chapter1_W1_VoT_03 package in the W1 package dirs\n");
+        return;
+    }
+    Function* fn = linker_function(r.lk, "Engine.Terrain.GetLayerAlpha");
+    CHECK(fn != nullptr);
+    if (!fn) return;
+    Property* out = out_parm(fn);
+    CHECK(out && out->pk == PropKind::Array);
+    if (!out || out->pk != PropKind::Array) return;
+
+    const Vec3 origin = vec_prop(terrain, "Location");
+    const Rot3 rot = r.world->get_rot(terrain, "Rotation");
+    CHECK_EQ(rot.yaw, 16384);
+    CHECK_NEAR(float_prop(terrain, "DrawScale"), 1.0, 1e-6);
+    CHECK_NEAR(vec_prop(terrain, "DrawScale3D").x, 256.0, 1e-6);
+
+    // Decoded VoT_03 Terrain_0 (13 x 17): layer 1 uses map 0. At (8,2),
+    // byte 34 is 81, while the truncated vertex (7,1) has byte 0.
+    // The 90 degree yaw maps local +X to world +Y and local +Y to world -X.
+    const Vec3 loc{origin.x - 1.75f * 256.f, origin.y + 7.75f * 256.f, origin.z};
+    Caller c(r.lk);
+    c.vec(loc).local(out).end_parms();
+    std::vector<uint8_t> locals(size_t(out->offset) + sizeof(ScriptArray), 0);
+    auto* alphas = reinterpret_cast<ScriptArray*>(locals.data() + out->offset);
+    CHECK(call_native(*r.vm, fn, terrain, c, nullptr, &locals));
+    CHECK_EQ(alphas->num, 2);
+    if (alphas->num == 2) {
+        const auto* values = static_cast<const float*>(alphas->data);
+        CHECK_NEAR(values[0], 0.0, 1e-6);
+        CHECK_NEAR(values[1], 81.0 / 255.0, 1e-6);
+    }
+
+    // A collapsed transform uses vertex zero. The first map byte is zero.
+    const float scale = float_prop(terrain, "DrawScale");
+    set_float_prop(terrain, "DrawScale", 0.f);
+    CHECK(call_native(*r.vm, fn, terrain, c, nullptr, &locals));
+    set_float_prop(terrain, "DrawScale", scale);
+    CHECK_EQ(alphas->num, 2);
+    if (alphas->num == 2)
+        CHECK_NEAR(static_cast<const float*>(alphas->data)[1], 0.0, 1e-6);
+    array_free(*alphas);
 }
 
 // Engine.Terrain.GetLayerAlpha on a terrain without a cooked alpha-map tail
@@ -1927,26 +2096,33 @@ TEST(w1_get_audio_device_none_then_singleton_with_runtime) {
     Function* fn = linker_function(r.lk, "Engine.Engine.GetAudioDevice");
     CHECK(fn != nullptr);
     if (!fn) return;
-    uint8_t result[16] = {0};
     Caller c(r.lk);
     c.end_parms();
-    CHECK(call_native(*r.vm, fn, nullptr, c, result));
-    CHECK(*reinterpret_cast<Object**>(result) == nullptr);
-
-    register_audio_runtime(*r.vm, *r.world);
-    CHECK(audio_instance() != nullptr);
-    uint8_t result2[16] = {0};
-    Caller c2(r.lk);
-    c2.end_parms();
-    CHECK(call_native(*r.vm, fn, nullptr, c2, result2));
-    Object* dev = *reinterpret_cast<Object**>(result2);
-    CHECK(dev != nullptr);
-    if (!dev) return;
-    CHECK(dev->cls->path() == "Engine.AudioDevice");
-    CHECK(!(dev->flags & RF_ClassDefaultObject));
-    uint8_t result3[16] = {0};
-    Caller c3(r.lk);
-    c3.end_parms();
-    CHECK(call_native(*r.vm, fn, nullptr, c3, result3));
-    CHECK(*reinterpret_cast<Object**>(result3) == dev);
+    auto device = [&](Vm& vm) {
+        Object* result = nullptr;
+        CHECK(call_native(vm, fn, nullptr, c, reinterpret_cast<uint8_t*>(&result)));
+        return result;
+    };
+    AudioRuntime* original = audio_instance();
+    CHECK(device(*r.vm) == nullptr);
+    CHECK(original == nullptr);
+    if (original) return;
+    {
+        Vm vm(r.lk);
+        vm.register_core_natives();
+        World world(r.lk, vm);
+        register_engine_actor_natives(vm, world);
+        register_audio_runtime(vm, world);
+        CHECK(audio_instance(vm) != nullptr);
+        Object* dev = device(vm);
+        CHECK(dev != nullptr);
+        if (dev) {
+            CHECK(dev->cls->path() == "Engine.AudioDevice");
+            CHECK(!(dev->flags & RF_ClassDefaultObject));
+            CHECK(device(vm) == dev);
+        }
+        CHECK(device(*r.vm) == nullptr);
+    }
+    CHECK(audio_instance() == original);
+    CHECK(device(*r.vm) == nullptr);
 }

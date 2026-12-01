@@ -1454,6 +1454,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     st->vm_calls = vm.stats().calls;
     st->native_calls = vm.stats().native_calls;
     st->max_depth = vm.stats().max_depth;
+    if (opt.audio_finished) {
+        if (const AudioRuntime* audio = audio_instance(vm)) opt.audio_finished(*audio);
+    }
     if (failed_button)
         return stop(host, st, 1, std::string("input: ") + failed_button + " failed");
     if (opt.start == "w1_blade_approach" && !errs.empty())

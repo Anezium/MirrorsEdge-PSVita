@@ -367,6 +367,8 @@ public:
     const AudioRuntimeStats& stats() const { return stats_; }
     const AudioMixer& mixer() const { return mixer_; }
     Linker& linker() const { return lk_; }
+    const World& world() const { return world_; }
+    const Vm& vm() const { return vm_; }
 
     // Diagnostics for the host run: play a named first-level cue once, a few
     // frames after startup, and show the finish callback in the trace/WAV.
@@ -379,8 +381,8 @@ public:
     Object* find_cue(const std::string& name) const;
 
     // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
-    // while this runtime exists: created once on first use, never the class
-    // default object, null until then.
+    // while this runtime exists. The VM owns the object and the runtime is
+    // released when its world is destroyed.
     Object* device_object() const { return device_object_; }
     void set_device_object(Object* o) { device_object_ = o; }
 
@@ -473,6 +475,9 @@ void register_audio_natives(Vm& vm, World& world);  // natives_audio.cpp
 void audio_remove_level(const std::unordered_set<Object*>& removed);
 void audio_poll_kismet();                           // natives_audio.cpp
 AudioRuntime* audio_instance();
+AudioRuntime* audio_instance(const Vm& vm);
+void release_world_audio(const World& world);
+void audio_clear_kismet_poll();
 void audio_tick(float dt);
 void audio_set_options(const AudioRuntimeOptions& options);
 const AudioRuntimeOptions& audio_options();
@@ -480,9 +485,7 @@ const AudioRuntimeOptions& audio_options();
 // exists: the sink is applied when register_audio_runtime creates it.
 void audio_set_output_sink(std::function<void(const int16_t*, size_t)> sink);
 
-// Host helpers used by amr_world: trace and WAV output, WAV statistics.
-void audio_print_trace();
-bool audio_write_wav(const std::string& path);
+// Host helpers for WAV output and statistics.
 bool audio_write_wav_samples(const std::string& path, const int16_t* samples, size_t frames,
                              int rate, int channels);
 bool audio_read_wav(const std::string& path, std::vector<int16_t>* samples, int* rate,

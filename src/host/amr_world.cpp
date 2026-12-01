@@ -630,12 +630,11 @@ int main(int argc, char** argv) {
     audio_options.test_request = audio_request;
     audio_options.capture = !audio_wav.empty();
     audio_set_options(audio_options);
-    ScenarioStats stats;
-    int rc = run_scenario(platform, opt, &stats);
-    if (audio_trace) {
-        audio_print_trace();
-        if (AudioRuntime* audio = audio_instance()) {
-            const AudioRuntimeStats& s = audio->stats();
+    bool wav_written = false;
+    if (audio_trace || !audio_wav.empty()) opt.audio_finished = [&](const AudioRuntime& audio) {
+        if (audio_trace) {
+            for (const std::string& line : audio.trace_lines()) std::printf("%s\n", line.c_str());
+            const AudioRuntimeStats& s = audio.stats();
             std::printf("audio cues %d nodes %d assets %d; requests %d ambient %d finishes %d "
                         "stops %d native %d errors %d; encoded resident %llu B, vorbis streams "
                         "%d, mix %.2f ms\n",
@@ -659,13 +658,17 @@ int main(int argc, char** argv) {
                         static_cast<unsigned long long>(s.vorbis_inline), s.vorbis_decode_ms,
                         s.vorbis_render_ms);
         }
-    }
-    if (!audio_wav.empty()) {
-        std::error_code ec;
-        const std::string dir = audio_wav.substr(0, audio_wav.find_last_of('/'));
-        if (!dir.empty()) std::filesystem::create_directories(dir, ec);
-        if (!audio_write_wav(audio_wav)) std::fprintf(stderr, "audio: no WAV written to %s\n", audio_wav.c_str());
-    }
+        if (!audio_wav.empty()) {
+            std::error_code ec;
+            const auto directory = std::filesystem::path(audio_wav).parent_path();
+            if (!directory.empty()) std::filesystem::create_directories(directory, ec);
+            wav_written = audio.write_wav(audio_wav);
+        }
+    };
+    ScenarioStats stats;
+    int rc = run_scenario(platform, opt, &stats);
+    if (!audio_wav.empty() && !wav_written)
+        std::fprintf(stderr, "audio: no WAV written to %s\n", audio_wav.c_str());
     if (memory) {
         std::printf("memory peak host allocator used %llu B\n", platform.peak_used);
         for (const std::string& line : stats.memory_after_startup) std::printf("%s\n", line.c_str());

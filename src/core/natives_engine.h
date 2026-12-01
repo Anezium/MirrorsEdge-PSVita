@@ -10,6 +10,8 @@ void activate_particle_component(Object* component, Object* particle);
 class Vm;
 class World;
 
+void tick_camera_anims(World& world, Object* camera, float dt);
+
 // Registers the Engine.Actor, Engine.WorldInfo, Engine.DecalComponent and
 // Engine.InterpActor natives implemented in natives_engine.cpp. `world` is
 // used for actor enumeration, property access and events; Vm::world is set by

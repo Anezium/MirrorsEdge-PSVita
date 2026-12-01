@@ -4,6 +4,8 @@
 #include "core/sphinx/world_service.h"
 #endif
 #include "animtree.h"
+#include "audio_runtime.h"
+#include "natives_engine.h"
 #include "kismet.h"
 #ifdef AMR_HOST_NAVIGATION
 #include "weapon_contact.h"
@@ -104,6 +106,7 @@ bool class_is_a(const Class* cls, const Class* base) {
 World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
     actor_class_ = lk.find_class("Engine.Actor");
     pawn_class_ = lk.find_class("Engine.Pawn");
+    camera_class_ = lk.find_class("Engine.Camera");
     vm.world = this;
     // The properties the every-actor paths read, resolved once: the class
     // layout never changes after linking. The kind check keeps the fast paths
@@ -458,7 +461,9 @@ World::~World() {
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
 #endif
+    release_world_audio(*this);
     release_world_kismet(*this);
+    if (vm_.world == this) vm_.world = nullptr;
 }
 
 #ifdef AMR_HOST_NAVIGATION
@@ -825,6 +830,8 @@ void World::tick(float dt) {
                 dispatch_event(a, target.fn, "Tick", fill_first_float, &dt);
         }
         if (!is_live(a)) continue;
+        if (ticking && camera_class_ && a->is_a(camera_class_))
+            tick_camera_anims(*this, a, dt);
         // APawn's Tick override runs the pawn physics after the script Tick
         // event and before the state code, as AActor::TickAuthoritative does.
         if (ticking && pawn_class_) {

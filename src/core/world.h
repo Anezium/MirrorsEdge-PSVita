@@ -170,6 +170,7 @@ private:
     Vm& vm_;
     Class* actor_class_ = nullptr;
     Class* pawn_class_ = nullptr;
+    Class* camera_class_ = nullptr;
     Object* world_info_ = nullptr;
     Object* game_engine_ = nullptr;
     LocalPlayer* local_player_ = nullptr;

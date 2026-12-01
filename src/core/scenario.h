@@ -20,6 +20,7 @@
 #include "vm.h"
 
 namespace amr {
+class AudioRuntime;
 class Linker;
 
 class Package;
@@ -139,6 +140,8 @@ struct ScenarioOptions {
     // keeps the host loop: the same scripted input written before every tick,
     // ticks at options.dt, no drawing.
     ScenarioFrameHooks frames;
+    // Consume audio diagnostics after the last tick, while the world is alive.
+    std::function<void(const AudioRuntime&)> audio_finished;
     std::string game_options = "?Name=Player";
     int ticks = 900;
     float dt = 1.f / 30.f;
