@@ -236,12 +236,14 @@ void LocalPlayer::tick(float dt) {
     if (!live_pad_) sync_camera();
     ++ticks_;
     world_.event(controller_, "PlayerTick", fill_dt, &dt);
-    if (live_pad_) {
+    {
         // UpdateAccel deliberately cancels translation for a stationary fast
         // turn. The native turn/root-rotation pass is not otherwise simulated;
         // UpdateDeltaRotation cannot turn either, since it receives zero accel.
         // Supply the instantaneous yaw, leaving script movement and collision
-        // in charge of translation. Keep the fixed-step route path untouched.
+        // in charge of translation. This is the same game rule for a live pad
+        // and for headless input ranges: without it an input tape could only
+        // move Alice along her current facing.
         Object* pawn = get_object_on(controller_, "Pawn");
         const Vec3 input = world_.get_vec(input_, "InputVector");
         const Vec3 velocity = world_.get_vec(pawn, "Velocity");
@@ -266,8 +268,8 @@ void LocalPlayer::tick(float dt) {
             rot.yaw = int(detmath::atan2(input.y, input.x) * (65536.f / 6.283185307179586f));
             world_.set_rot(pawn, "Rotation", rot);
         }
-        world_.event(camera_, "UpdateCamera", fill_dt, &dt);
     }
+    if (live_pad_) world_.event(camera_, "UpdateCamera", fill_dt, &dt);
 }
 
 float pad_binding_axis(int value, bool invert, float deadzone, float speed) {

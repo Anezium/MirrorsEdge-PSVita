@@ -223,6 +223,31 @@ int wall_turn_proof() {
     return amrtest::g_failures ? 1 : 0;
 }
 
+// The same stationary right turn from a headless input range instead of the
+// pad: the cooked UpdateAccel holds translation for the fast turn and the
+// host commits the input yaw in one update for both input sources.
+int headless_instant_turn_proof() {
+    PadHost host; ScenarioOptions opt;
+    const char* data = std::getenv("AMR_PACKAGE_DIR");
+    opt.package_dir = data ? data : "../amr-data/packages";
+    opt.ticks = 64;
+    std::string why;
+    CHECK(parse_input_schedule("strafe:60-63", &opt.inputs, &why));
+    Vec3 start{};
+    opt.frames.end = [&](const ScenarioFrame& f, double) {
+        if (f.frame == 59) start = f.world->get_vec(f.game->pawn, "Location");
+        if (f.frame < 60) return true;
+        const int actual = f.world->get_rot(f.game->pawn, "Rotation").yaw;
+        int delta = (actual + 16384) & 65535; if (delta > 32767) delta -= 65536;
+        if (f.frame == 60) CHECK(std::abs(delta) <= 2);
+        const Vec3 pos = f.world->get_vec(f.game->pawn, "Location");
+        if (f.frame == 63) CHECK(std::hypot(pos.x - start.x, pos.y - start.y) > .1f);
+        return true;
+    };
+    ScenarioStats stats; CHECK_EQ(run_scenario(host,opt,&stats),0);
+    return amrtest::g_failures ? 1 : 0;
+}
+
 int instant_turn_proof(int lx, int ly, int yaw) {
     PadHost host; ScenarioOptions opt;
     const char* data = std::getenv("AMR_PACKAGE_DIR");
@@ -377,6 +402,13 @@ TEST(live_pad_original_instant_turn_90_135_180_required_data) {
         int result = 0; CHECK_EQ(waitpid(child,&result,0),child); CHECK(WIFEXITED(result));
         if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result),0);
     }
+}
+
+TEST(headless_input_stationary_fast_turn_commits_the_input_yaw_required_data) {
+    std::fflush(stdout); pid_t child = fork(); CHECK(child >= 0); if (child < 0) return;
+    if (!child) { int rc = headless_instant_turn_proof(); std::fflush(stdout); _exit(rc); }
+    int result = 0; CHECK_EQ(waitpid(child,&result,0),child); CHECK(WIFEXITED(result));
+    if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result),0);
 }
 
 TEST(live_pad_original_walk_clip_and_cadence_required_data) {
