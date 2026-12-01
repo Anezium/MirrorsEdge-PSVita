@@ -2901,6 +2901,45 @@ TEST(w1_tv0030_breakable_damage_types_are_exact_classes) {
     accepts(nullptr, true);
 }
 
+TEST(w1_tv0022_breakable_copies_initialized_lighting_to_emitter) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* breakable = f->make("AliceGame.GameBreakableActor", nullptr, "BreakLightingSource");
+    auto* emitter = f->make("Engine.EmitterSpawnable", nullptr, "BreakLightingEmitter");
+    auto* component = f->make("Engine.ParticleSystemComponent", emitter, "BreakLightingComponent");
+    const auto* src = prop(breakable, "ParticleLightingChannels");
+    const auto* dst = prop(component, "LightingChannels");
+    const auto* channels = prop_struct_type(src);
+    CHECK(breakable && emitter && component && channels && prop_struct_type(dst) == channels);
+    if (!breakable || !emitter || !component || !channels || prop_struct_type(dst) != channels) return;
+    const auto* initialized = channels->find_prop(names().make("bInitialized"));
+    const auto* static_channel = channels->find_prop(names().make("Static"));
+    const auto* dynamic_channel = channels->find_prop(names().make("Dynamic"));
+    CHECK(initialized && static_channel && dynamic_channel);
+    if (!initialized || !static_channel || !dynamic_channel) return;
+    auto* source_mask = breakable->props + src->offset;
+    auto* emitter_mask = component->props + dst->offset;
+    put(emitter, "ParticleSystemComponent", component);
+    bool_set(initialized, source_mask + initialized->offset, false);
+    bool_set(static_channel, source_mask + static_channel->offset, true);
+    bool_set(dynamic_channel, source_mask + dynamic_channel->offset, false);
+    bool_set(static_channel, emitter_mask + static_channel->offset, false);
+    bool_set(dynamic_channel, emitter_mask + dynamic_channel->offset, true);
+    world.set_bool(breakable, "bParticlesAcceptLights", true);
+    world.set_bool(breakable, "bParticlesAcceptDynamicLights", false);
+    world.set_bool(component, "bAcceptsLights", false);
+    world.set_bool(component, "bAcceptsDynamicLights", true);
+
+    CHECK(call(world, breakable, "SetParticlesLighting", Args{{arg_object(emitter)}}));
+    CHECK(world.get_bool(component, "bAcceptsLights"));
+    CHECK(!world.get_bool(component, "bAcceptsDynamicLights"));
+    CHECK(bool_get(initialized, source_mask + initialized->offset));
+    CHECK(bool_get(initialized, emitter_mask + initialized->offset));
+    CHECK(bool_get(static_channel, emitter_mask + static_channel->offset));
+    CHECK(!bool_get(dynamic_channel, emitter_mask + dynamic_channel->offset));
+}
+
 TEST(w1_tv0030_kynapse_physics_asset_collision_edits_only_two_flags) {
     Fixture* f = ready();
     if (!f) return;

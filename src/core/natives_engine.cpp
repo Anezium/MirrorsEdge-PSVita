@@ -3383,6 +3383,26 @@ void n_IsValidBreakableDamageType(Vm& vm, Frame& f, Object* self, uint8_t* resul
     if (result) put_bool(result, accepted);
 }
 
+void n_SetBreakableParticlesLighting(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* emitter = vm.get_object(f);
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* component = obj_ref(world, emitter, "ParticleSystemComponent");
+    const auto* source = world.prop_of(self, "ParticleLightingChannels");
+    const auto* destination = world.prop_of(component, "LightingChannels");
+    const auto* channels = prop_struct_type(source);
+    const auto* initialized = channels ? channels->find_prop(names().make("bInitialized")) : nullptr;
+    if (!component || !component->props || !self || !self->props ||
+        !initialized || prop_struct_type(destination) != channels)
+        vm.fail(&f, "SetParticlesLighting requires an emitter component and matching light channels");
+
+    world.set_bool(component, "bAcceptsLights", world.get_bool(self, "bParticlesAcceptLights"));
+    world.set_bool(component, "bAcceptsDynamicLights", world.get_bool(self, "bParticlesAcceptDynamicLights"));
+    uint8_t* mask = self->props + source->offset;
+    bool_set(initialized, mask + initialized->offset, true);
+    struct_copy(channels, component->props + destination->offset, mask);
+}
+
 void n_EnableKynapsePawnPhysicalAssetCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     World& world = W(vm, f);
@@ -5242,6 +5262,14 @@ void n_WakeRigidBody(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "there is no rigid body; the wake (and the named bone) is dropped");
 }
 
+// A component without a PhysX actor has no body to put to sleep.
+void n_PutRigidBodyToSleep(Vm& vm, Frame& f, Object*, uint8_t*) {
+    (void)vm.get_name(f);
+    vm.finish(f);
+    log_once(vm, "Engine.PrimitiveComponent.PutRigidBodyToSleep",
+             "no rigid body exists (the engine's GetNxActor is null)");
+}
+
 // URB_BodyInstance::EnableBoneSpring (SUB_824F4B18): stores the linear/angular
 // spring flags; the PhysX spring joint to the supplied target is not created.
 void n_EnableBoneSpring(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -5615,6 +5643,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.EnableTranslateIK", n_EnableTranslateIK),
         NATIVE_CASE("AliceGame.AliceGamePawn.EnableCollision", n_EnableAliceCollision),
         NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_IsValidBreakableDamageType),
+        NATIVE_CASE("AliceGame.GameBreakableActor.SetParticlesLighting", n_SetBreakableParticlesLighting),
         NATIVE_CASE("AliceGame.AliceGameKynapsePawn.EnableKynapsePawnPhysicalAssetCollision",
                     n_EnableKynapsePawnPhysicalAssetCollision),
         NATIVE_CASE("AliceGame.AlicePawn.CanUnShrinking", n_CanUnShrinking),
@@ -5835,6 +5864,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.PrimitiveComponent.SetRBCollidesWithChannel",
                     n_SetRBCollidesWithChannel),
         NATIVE_CASE("Engine.PrimitiveComponent.WakeRigidBody", n_WakeRigidBody),
+        NATIVE_CASE("Engine.PrimitiveComponent.PutRigidBodyToSleep", n_PutRigidBodyToSleep),
         NATIVE_CASE("Engine.RB_BodyInstance.EnableBoneSpring", n_EnableBoneSpring),
         NATIVE_CASE("Engine.SkeletalMeshComponent.FindBodyInstanceNamed", n_FindBodyInstanceNamed),
         NATIVE_CASE("Engine.UILabel.SetValue", n_UILabelSetValue),
