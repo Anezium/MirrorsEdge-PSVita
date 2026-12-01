@@ -651,8 +651,8 @@ struct WorldService::Impl {
             if (!binding.component) binding.component = world().new_subobject(component_class, pawn);
             binding.mesh = part.get<Object*>("CurrentAttachmentMeshComponent", PropKind::Component);
             if (!binding.mesh) binding.mesh = view(pawn, &world()).get<Object*>("Mesh", PropKind::Component);
-            binding.socket = names().make(std::string(fields.text("Socket")));
-            binding.bone = names().make(std::string(fields.text("Bone")));
+            binding.socket = names().make_split(std::string(fields.text("Socket")));
+            binding.bone = names().make_split(std::string(fields.text("Bone")));
             world().set_bool(binding.component, "bAttached", fields.integer("bAttach"));
             world().set_bool(binding.component, "bIgnoreOwnerHidden", fields.integer("bIgnoreOwnerHiddenIfAttached"));
             world().set_float(binding.component, "Scale", fields.real("DrawScale"));
@@ -692,7 +692,7 @@ struct WorldService::Impl {
                 case 28: {
                     auto* tree = animtree();
                     if (!tree) return false;
-                    auto* control = tree->find_skel_control(names().make(std::string(fields.text("ControlName"))));
+                    auto* control = tree->find_skel_control(names().make_split(std::string(fields.text("ControlName"))));
                     return control && tree->set_control_active(control, fields.integer("Active"));
                 }
                 case 29:
@@ -779,7 +779,7 @@ struct WorldService::Impl {
             if (!choices.count) return reject("no names");
             if (clip.integer("bLoop")) return reject("loop");
             if (!clip.integer("bCauseActorAnimEnd")) return reject("no actor anim end");
-            Name name = names().make(std::string(image->text(table[choices.first +
+            Name name = names().make_split(std::string(image->text(table[choices.first +
                 (choices.count > 1 ? draw("anim_variant", choices.count) : 0)].data)));
             auto* tree = animtree();
             auto* sequence = tree ? tree->find_sequence(name) : nullptr;

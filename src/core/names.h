@@ -51,6 +51,29 @@ public:
         if (!perf::private_loader && perf::on) perf::bump(perf::kNameMake);
         return Name{intern(s), number};
     }
+    // A name built from text the way UE3 FName::Init splits it
+    // (SplitNameWithCheck): empty text is None, and a trailing "_<digits>"
+    // becomes the instance number unless the digits are several and start
+    // with 0 or exceed MAXINT. "Grunt_Min_die_2" is "Grunt_Min_die", number 3.
+    Name make_split(const std::string& s) {
+        if (s.empty()) return Name{};
+        const size_t last = s.size() - 1;
+        auto digit = [&](size_t i) { return s[i] >= '0' && s[i] <= '9'; };
+        if (digit(last)) {
+            size_t ch = last;
+            while (digit(ch) && ch > 0) --ch;
+            if (s[ch] == '_' && (s[ch + 1] != '0' || last - ch == 1)) {
+                uint64_t value = 0;
+                bool fits = true;
+                for (size_t i = ch + 1; i <= last && fits; ++i) {
+                    value = value * 10 + uint64_t(s[i] - '0');
+                    fits = value <= 0x7FFFFFFFu;
+                }
+                if (fits) return ch ? make(s.substr(0, ch), int32_t(value) + 1) : Name{};
+            }
+        }
+        return make(s);
+    }
     // Returns index or UINT32_MAX when the name was never interned.
     uint32_t find(const std::string& s) const {
         auto it = map_.find(lower(s));

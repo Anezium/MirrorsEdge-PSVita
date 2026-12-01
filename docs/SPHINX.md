@@ -183,6 +183,11 @@ cooked data, pending REQ-0025. It resolves the attached actor and its
 blocking. A rejected animation start traces its reason, and an `OnAnimEnd`
 for a node other than the active one is traced as ignored.
 
+Clip, socket, bone and skeletal-control names come back from image text
+through `NameTable::make_split`, which applies UE3 FName number splitting.
+`Grunt_Min_die_2` is the name `Grunt_Min_die` with number 3, as the cooked
+`SequenceName` stores it.
+
 Set `AMR_SPHINX_TRACE=1` for per-NPC package, slot, condition, RNG, movement,
 animation and position rows on stderr. A reached unsupported node or
 condition exits the host scenario with its name. For timing, run separately

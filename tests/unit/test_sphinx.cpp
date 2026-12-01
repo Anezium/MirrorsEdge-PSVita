@@ -3,6 +3,7 @@
 #include <optional>
 
 #include "sphinx_test_support.h"
+#include "core/names.h"
 #include "core/sphinx/fight.h"
 #include "test.h"
 
@@ -698,4 +699,19 @@ TEST(sphinx_tv0024_transfer_cleanup_retains_movement_override) {
     CHECK_EQ(flag, 1);
     CHECK(same(pawn, {0, 65536, 0}));
     CHECK_EQ(go_to.speed, 0.f);
+}
+
+// Sphinx rebuilds clip, socket, bone and control names from image text. UE3
+// FName construction splits a trailing "_<digits>" into the instance number.
+TEST(sphinx_image_names_split_the_ue3_number_suffix) {
+    auto& table = amr::names();
+    const amr::Name die = table.make_split("Grunt_Min_die_2");
+    CHECK(die == table.make("Grunt_Min_die", 3));
+    CHECK(table.str(die) == "Grunt_Min_die_2");
+    CHECK(table.make_split("Grunt_Min_attack_01_C") == table.make("Grunt_Min_attack_01_C"));
+    CHECK(table.make_split("Rocket_04") == table.make("Rocket_04"));
+    CHECK(table.make_split("Rocket_0") == table.make("Rocket", 1));
+    CHECK(table.make_split("Bone12") == table.make("Bone12"));
+    CHECK(table.make_split("Big_2147483648") == table.make("Big_2147483648"));
+    CHECK(table.make_split("").none());
 }
