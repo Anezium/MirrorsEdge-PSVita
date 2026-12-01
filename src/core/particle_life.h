@@ -78,6 +78,10 @@ public:
     void set_trace(std::FILE* file) { trace_ = file; }
     uint64_t events() const { return events_; }
 
+    // The tape view of a template: APT1 when the cook is loaded, else the
+    // object graph. Cached per template object.
+    std::shared_ptr<const particles::Program> program(Object* system);
+
     // Test hooks.
     void set_program(const Object* system, particles::Program program);
     size_t live_particles(const Object* component) const;
@@ -105,7 +109,6 @@ private:
     struct Record;
     Record* record(Object* component, bool create = true);
     const Record* find(const Object* component) const;
-    std::shared_ptr<const particles::Program> program(Object* system);
 
     void reset_particles(Record& r, bool empty_instances);
     void initialize_system(Record& r);

@@ -257,20 +257,18 @@ std::shared_ptr<const Program> ParticleLife::program(Object* system) {
     auto it = programs_->by_system.find(system);
     if (it != programs_->by_system.end()) return it->second;
     std::shared_ptr<const Program> result;
-    // Cooked image of the template's package first.
-    const Object* top = system;
-    while (top->outer) top = top->outer;
-    const std::string package = names().str(top->name);
+    // Cooked image of the package that exports the template (a cooked
+    // package nests asset groups, so the outer chain does not name it).
     for (const auto& p : world_.linker().packages()) {
-        if (p->name() != package) continue;
-        if (const apt::Image* image = world_.linker().particle_image(p.get())) {
-            auto& index = programs_->templates[image];
-            if (index.empty())
-                for (uint32_t id = 1; id <= image->count(apt::Templates); ++id)
-                    index[image->record(apt::Templates, id).u32()] = id;
-            auto t = index.find(uint32_t(system->export_index + 1));
-            if (t != index.end()) result = std::make_shared<const Program>(decode(*image, t->second));
-        }
+        const apt::Image* image = world_.linker().particle_image(p.get());
+        if (!image || system->export_index < 0) continue;
+        if (world_.linker().resolve(p.get(), system->export_index + 1) != system) continue;
+        auto& index = programs_->templates[image];
+        if (index.empty())
+            for (uint32_t id = 1; id <= image->count(apt::Templates); ++id)
+                index[image->record(apt::Templates, id).u32()] = id;
+        auto t = index.find(uint32_t(system->export_index + 1));
+        if (t != index.end()) result = std::make_shared<const Program>(decode(*image, t->second));
         break;
     }
     if (!result) result = std::make_shared<const Program>(decode(system));

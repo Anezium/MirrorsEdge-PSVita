@@ -352,6 +352,10 @@ else()
       PROPERTIES LABELS "private-data")
   endif()
   add_test(NAME unit COMMAND amr_unit_tests)
+  # Real APT1 images and packages: set AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR
+  # and AMR_PARTICLE_MANIFEST; the case prints SKIP without them.
+  add_test(NAME particle_life_required_data COMMAND amr_unit_tests particle_life_retail_templates)
+  set_tests_properties(particle_life_required_data PROPERTIES LABELS "private-data")
   # Keep full-world fixtures in separate processes: subsystem native owners
   # currently retain state beyond an individual scenario's lifetime.
   add_executable(amr_player_context_tests tests/unit/test_main.cpp

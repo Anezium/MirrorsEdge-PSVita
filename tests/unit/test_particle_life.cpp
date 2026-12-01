@@ -709,3 +709,117 @@ TEST(particle_life_lod_transition) {
     for (int i = 0; i < 3; ++i) f->life().tick(kDt);
     CHECK_EQ(f->life().live_particles(r.psc), size_t(0));
 }
+
+// --- retail templates (private data) --------------------------------------------
+//
+// AMR_PARTICLE_DATA_DIR: the unpacked retail packages (packages-all).
+// AMR_PARTICLE_IMAGE_DIR: the APT1 images cooked from them (images-v2/w1).
+// AMR_PARTICLE_MANIFEST: the fight manifest CSV (template path first column).
+// Without them the case prints SKIP. With them it checks the cook's classes
+// for the fight templates, runs every TIME_BOUND template uninterrupted at
+// 30 Hz under the strict T_done cross-check, requires each UNCLASSIFIED
+// template to fail loudly, and runs every template twice for identical
+// lifecycle hashes.
+#include <fstream>
+#include <map>
+#include <set>
+
+#include "core/cache_hash.h"
+
+TEST(particle_life_retail_templates) {
+    const char* data = std::getenv("AMR_PARTICLE_DATA_DIR");
+    const char* images = std::getenv("AMR_PARTICLE_IMAGE_DIR");
+    const char* manifest = std::getenv("AMR_PARTICLE_MANIFEST");
+    if (!data || !images || !manifest) {
+        std::printf("    SKIP: AMR_PARTICLE_DATA_DIR, AMR_PARTICLE_IMAGE_DIR or AMR_PARTICLE_MANIFEST unset\n");
+        return;
+    }
+    Linker lk;
+    std::string error;
+    for (const char* name : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "Startup",
+                             "AliceGame", "Chapter1_W1_Cin_121b", "Chapter1_W1_VoT_04", "Chapter1_W1_VoT_04_S",
+                             "Chapter1_W1_VoT_05_NPC", "Chapter1_W1_VoT_05_S"}) {
+        auto p = Package::load_file(std::string(data) + "/" + name + ".upk", &error);
+        CHECK(p != nullptr);
+        if (!p) { std::printf("    %s: %s\n", name, error.c_str()); return; }
+        lk.add_package(std::move(p));
+    }
+    CHECK(lk.configure_particle_cook(images, &error));
+    CHECK(lk.link());
+    InstanceStats inst;
+    instantiate_all(lk, &inst);
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    world.register_natives();
+    register_engine_actor_natives(vm, world);
+    Class* emitter = lk.find_class("Engine.Emitter");
+    Class* psc_class = lk.find_class("Engine.ParticleSystemComponent");
+
+    std::set<std::string> paths;
+    std::ifstream in(manifest);
+    std::string line;
+    std::getline(in, line);
+    while (std::getline(in, line)) paths.insert(line.substr(0, line.find(',')));
+    std::map<apt::Completion, int> counts;
+    int found = 0, time_bound_done = 0, unclassified_loud = 0, deterministic = 0;
+    for (const std::string& path : paths) {
+        Object* system = lk.find(path);
+        if (!system) { std::printf("    missing %s\n", path.c_str()); continue; }
+        ++found;
+        uint64_t digests[2]{};
+        for (int run = 0; run < 2; ++run) {
+            ParticleLife life(world, vm, ParticleLifeConfig{0, true});
+            const auto program = life.program(system);
+            if (run == 0) ++counts[program->completion];
+            std::string why;
+            Object* owner = world.spawn(emitter, nullptr, Name{}, {0, 0, 0}, {0, 0, 0}, nullptr, &why);
+            Object* psc = vm.new_object(psc_class, nullptr, names().make("RetailPSC"));
+            set_flag(psc, "bAutoActivate", true);
+            life.attached(psc, owner);
+            bool threw = false;
+            int finished_at = -1;
+            try {
+                life.set_template(psc, system);
+                for (int i = 1; i <= 900 && finished_at < 0; ++i) {
+                    life.tick(kDt);
+                    if (life.finish_dispatches(psc)) finished_at = i;
+                }
+            } catch (const std::runtime_error& e) {
+                threw = true;
+                if (run == 0 && program->completion != apt::Completion::Unclassified)
+                    std::printf("    %s: %s\n", path.c_str(), e.what());
+            }
+            if (run == 0 && program->completion == apt::Completion::TimeBound) {
+                CHECK(!threw && finished_at > 0);
+                if (!threw && finished_at > 0) ++time_bound_done;
+                std::printf("    TIME_BOUND %s T_done %.4f finished at tick %d\n", path.c_str(),
+                            program->deadline, finished_at);
+            }
+            if (run == 0 && program->completion == apt::Completion::Unclassified) {
+                CHECK(threw);
+                if (threw) ++unclassified_loud;
+            }
+            if (program->completion != apt::Completion::Unclassified) CHECK(!threw);
+            CacheHash h;
+            life.hash(h);
+            digests[run] = h.digest();
+            world.destroy(owner);
+        }
+        if (digests[0] == digests[1]) ++deterministic;
+        CHECK(digests[0] == digests[1]);
+    }
+    std::printf("    %d templates: TIME_BOUND %d LIFETIME_SCALAR %d FULL_SCALAR %d NEVER_UNLESS_DEACTIVATED %d "
+                "UNCLASSIFIED %d; T_done runs %d, loud UNCLASSIFIED %d, deterministic %d\n", found,
+                counts[apt::Completion::TimeBound], counts[apt::Completion::LifetimeScalar],
+                counts[apt::Completion::FullScalar], counts[apt::Completion::NeverUnlessDeactivated],
+                counts[apt::Completion::Unclassified], time_bound_done, unclassified_loud, deterministic);
+    CHECK_EQ(found, 70);
+    CHECK_EQ(counts[apt::Completion::TimeBound], 4);
+    CHECK_EQ(counts[apt::Completion::LifetimeScalar], 32);
+    CHECK_EQ(counts[apt::Completion::FullScalar], 17);
+    CHECK_EQ(counts[apt::Completion::NeverUnlessDeactivated], 12);
+    CHECK_EQ(counts[apt::Completion::Unclassified], 5);
+    CHECK_EQ(time_bound_done, 4);
+    CHECK_EQ(unclassified_loud, 5);
+}
