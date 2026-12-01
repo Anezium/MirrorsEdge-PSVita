@@ -17,8 +17,7 @@ def literal_push(data, pool):
         elif kind in (2, 3):
             value = None
         elif kind == 4:
-            r.u8()
-            value = None
+            value = ("register", r.u8())
         elif kind == 5:
             value = bool(r.u8())
         elif kind == 6:
@@ -68,8 +67,34 @@ def instructions(data, pool=()):
             yield op, ("", payload[p.pos:] or r.take(length), pool)
         elif op == 0x83:
             yield op, Reader(payload).string()
+        elif op == 0x87:
+            yield op, Reader(payload).u8()
         else:
             yield op, None
+
+
+def key_comparisons(ops):
+    """Recognize direct comparisons and switch cases using a stored key code."""
+    registers, keys = set(), set()
+    for i, (op, value) in enumerate(ops):
+        if i >= 2 and op == 0x87:
+            if ops[i - 2:i] == [(0x96, "getCode"), (0x52, None)]:
+                registers.add(value)
+            else:
+                registers.discard(value)
+        if i < 1 or i + 1 >= len(ops) or op != 0x96 or type(value) not in (int, float):
+            continue
+        if not 1 <= value <= 255 or value != int(value) or ops[i + 1][0] not in (
+                0x0e, 0x49, 0x66):
+            continue
+        previous_op, previous = ops[i - 1]
+        stored = previous_op == 0x87 and previous in registers
+        pushed = (previous_op == 0x96 and isinstance(previous, tuple) and
+                  previous[0] == "register" and previous[1] in registers)
+        direct = i >= 2 and ops[i - 2:i] == [(0x96, "getCode"), (0x52, None)]
+        if direct or stored or pushed:
+            keys.add(int(value))
+    return sorted(keys)
 
 
 def scanner(data, loc_keys, site, out, pool=(), handler=""):
@@ -114,16 +139,7 @@ def scanner(data, loc_keys, site, out, pool=(), handler=""):
     event = {"onKeyUp": "key_up", "onKeyDown": "key_down", "onPress": "press",
              "onRelease": "release", "onReleaseOutside": "release_outside",
              "onRollOver": "roll_over", "onRollOut": "roll_out"}.get(handler)
-    compares_key = "getCode" in literals
-    if event or compares_key:
-        keys = set()
-        for i, (op, value) in enumerate(ops) if compares_key else ():
-            # Key.getCode() comparisons compile to a pushed number followed
-            # by Equals/StrictEquals. Case tables use the same comparison.
-            if op != 0x96 or type(value) not in (int, float) or not 1 <= value <= 255:
-                continue
-            if i + 1 < len(ops) and ops[i + 1][0] in (0x0e, 0x49, 0x66):
-                keys.add(int(value))
-        if event or keys:
-            out["listeners"].append({**site, "event": event or "key_comparison",
-                                     "handler": handler, "keys": sorted(keys)})
+    keys = key_comparisons(ops) if "getCode" in literals else []
+    if event or keys:
+        out["listeners"].append({**site, "event": event or "key_comparison",
+                                 "handler": handler, "keys": keys})

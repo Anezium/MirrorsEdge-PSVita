@@ -146,7 +146,7 @@ def cook(args, path):
         bind_text(m, keys)
         m["states"] = release.states(name, m, keys)
         for listener in m["listeners"]:
-            if listener["event"] == "key_up" and listener.get("timeline") == 0:
+            if listener["event"] in ("key_up", "key_down") and listener.get("timeline") == 0:
                 if name in release.CHALKBOARDS or name.startswith("weaponFound_"):
                     listener["states"] = sorted(m["states"])
         for id, item in m["symbols"].items():
