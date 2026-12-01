@@ -295,6 +295,7 @@ else()
     tests/unit/test_player.cpp tests/unit/test_kismet.cpp tests/unit/test_scenario.cpp
     tests/unit/test_detmath.cpp
     tests/unit/test_streaming.cpp tests/unit/test_navigation.cpp
+    tests/unit/test_w1_streaming_policy.cpp
     tests/unit/test_matinee.cpp
     tests/unit/test_texture.cpp tests/unit/test_collision.cpp tests/unit/test_mesh.cpp
     tests/unit/test_anim.cpp tests/unit/test_animtree.cpp tests/unit/test_actor_collision.cpp
@@ -306,6 +307,7 @@ else()
     tests/unit/test_w1_natives.cpp tests/unit/test_w1_fight.cpp tests/unit/test_alice_outfit.cpp
     tests/unit/test_kismet_ops.cpp
     tests/unit/test_enemy_natives.cpp
+    tests/unit/test_tv0002_particle_setactive.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp
