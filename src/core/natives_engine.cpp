@@ -214,8 +214,9 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
     }
     w.set_vec(self, "Location", loc);
     log_once(vm, native,
-             "collision sweeps, base movement and component transforms are not simulated; "
-             "Location is written directly");
+             "the pawn physics tick sweeps its own moves (movement.cpp), but this script move is "
+             "not swept and moves no based actors or component transforms; Location is written "
+             "directly");
     if (r) put_bool(r, true);
 }
 
@@ -260,8 +261,8 @@ void n_SetPhysics(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (Object* volume = get_obj_ref(w, self, "PhysicsVolume"))
         w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &self);
     log_once(vm, "Engine.Actor.SetPhysics",
-             "physics simulation is not implemented; Physics is written and PhysicsChangedFor is "
-             "notified");
+             "rigid-body physics is not implemented (the pawn tick simulates walking and falling, "
+             "movement.cpp); Physics is written and PhysicsChangedFor is notified");
 }
 
 // AActor::SetHidden (SUB_8258A2F8): bHidden, then mark the components' render
@@ -337,7 +338,8 @@ void n_SetCollisionSize(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         set_float_on(comp, "CollisionRadius", radius);
     }
     log_once(vm, "Engine.Actor.SetCollisionSize",
-             "collision primitives are not simulated; the height and radius are written to "
+             "the cylinder primitives serve movement and touch as boxes (actor_collision.cpp), "
+             "but this write rebuilds nothing; the height and radius are written to "
              "CollisionComponent when it exists");
 }
 
@@ -351,7 +353,8 @@ void n_SetCollisionType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!self || !w.is_live(self)) return;
     set_byte(w, self, "CollisionType", type);
     log_once(vm, "Engine.Actor.SetCollisionType",
-             "collision primitives are not simulated; CollisionType is written");
+             "the cylinder primitives serve movement and touch as boxes (actor_collision.cpp), "
+             "but this write rebuilds nothing; CollisionType is written");
 }
 
 // AActor::SetTickIsDisabled (SUB_8258A800 -> SUB_82460C68): moves the actor
@@ -433,7 +436,8 @@ void n_IsInPersistentLevel(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool in = self && self->outer && self->outer == persistent;
     if (!in && include_streaming)
         log_once(vm, "Engine.Actor.IsInPersistentLevel",
-                 "level streaming is not implemented; only the persistent level is recognised");
+                 "level streaming is implemented (streaming.cpp) but bIncludeStreamingLevels is "
+                 "ignored; only the persistent level is recognised");
     if (r) put_bool(r, in);
 }
 
@@ -520,7 +524,8 @@ void n_SetBlockRigidBody(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 void n_GetNumElements(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     log_once(vm, "Engine.MeshComponent.GetNumElements",
-             "mesh assets are not loaded; returning 0 elements");
+             "the component's mesh asset is not loaded here (placed meshes are decoded only for "
+             "the collision world and the renderer); returning 0 elements");
     if (r) put_int(r, 0);
 }
 
@@ -772,7 +777,8 @@ void n_BasedActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
 }
 
 // UPlayerController::SetViewTarget (SUB_82576F30): stores the actor and lets
-// the camera blend. There is no camera or viewport, so only ViewTarget is kept.
+// the camera blend. The PlayerCamera is scripted, but there is no viewport
+// client and no native blend, so only ViewTarget is kept.
 void n_SetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* target = vm.get_object(f);
     uint8_t params[64] = {0};
@@ -785,7 +791,8 @@ void n_SetViewTarget(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &target, sizeof target);
     }
     log_once(vm, "Engine.PlayerController.SetViewTarget",
-             "no camera or viewport exists; ViewTarget is written and the blend is skipped");
+             "the PlayerCamera object exists and its POV is scripted, but there is no viewport "
+             "client and no native blend; ViewTarget is written and the blend is skipped");
 }
 
 // UPlayerController::HasClientLoadedCurrentWorld (SUB_82576E10): a local
@@ -796,11 +803,13 @@ void n_HasClientLoadedCurrentWorld(Vm& vm, Frame& f, Object*, uint8_t* r) {
 }
 
 // UUIInteraction::GetDataStoreClient (SUB_82510208): the game's UI data store.
-// Scaleform and the UI interaction are not implemented, so there is none.
+// The UI data store is not implemented (the GFx natives keep a script-side
+// movie state only), so there is none.
 void n_GetDataStoreClient(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     log_once(vm, "Engine.UIInteraction.GetDataStoreClient",
-             "Scaleform and the UI data store are not implemented; returning None");
+             "the UI data store is not implemented (the GFx natives keep a script-side movie "
+             "state only, natives_gfx.cpp); returning None");
     if (r) put_object(r, nullptr);
 }
 
@@ -854,15 +863,18 @@ void n_IsInSeamlessTravel(Vm& vm, Frame& f, Object*, uint8_t* r) {
 }
 
 // UGFxMovie::Start (SUB_82A0A4E8): loads the movie and starts playback through
-// the Scaleform virtual (slot 300). Scaleform is not implemented, so no movie
-// starts and the return is false.
+// the Scaleform virtual (slot 300). No Scaleform renderer exists; the scenario's
+// GFx movie player (natives_gfx.cpp) overrides this native, so this fallback
+// starts no movie and returns false.
 void n_GFxMovieStart(Vm& vm, Frame& f, Object*, uint8_t* r) {
     bool paused = vm.get_bool(f);
     if (!vm.last_parm_given()) paused = false;
     vm.finish(f);
     (void)paused;
     log_once(vm, "GFxUI.GFxMovie.Start",
-             "Scaleform is not implemented; no movie is loaded and Start returns false");
+             "no Scaleform renderer exists; every scenario run overrides this native with the GFx "
+             "movie player (natives_gfx.cpp), which opens a script-side movie state — this "
+             "fallback runs only without that registration and Start returns false");
     if (r) put_bool(r, false);
 }
 
@@ -933,8 +945,9 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
     }
     log_once(vm, "Engine.SkeletalMeshComponent.AttachComponent",
-             "skeletal meshes and bone attachment are not simulated; AttachedToSkelComponent is "
-             "written and the attachment transform is dropped");
+             "skeletal meshes are decoded and animated (animtree.cpp), but bone attachment is "
+             "not simulated; AttachedToSkelComponent is written and the attachment transform is "
+             "dropped");
 }
 
 // AActor::Trace (SUB_826A70C8, native 277): the line/volume trace against the
@@ -1246,7 +1259,8 @@ void n_SetParentAnimComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Component) std::memcpy(self->props + p->offset, &parent, sizeof parent);
     }
     log_once(vm, "Engine.SkeletalMeshComponent.SetParentAnimComponent",
-             "skeletal animation is not simulated; ParentAnimComponent is written");
+             "the anim tree is evaluated (animtree.cpp) but the parent-anim link is not used; "
+             "ParentAnimComponent is written");
 }
 
 // UPlayerController::GetPlayerNetworkAddress: the local player's address. There
@@ -1256,14 +1270,18 @@ void n_GetPlayerNetworkAddress(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_str(r, "127.0.0.1:0");
 }
 
-// UGFxMovie::Advance: advances the Scaleform movie clock. Scaleform is absent.
+// UGFxMovie::Advance: advances the Scaleform movie clock. No Scaleform renderer
+// exists; the scenario's GFx movie player (natives_gfx.cpp) overrides this
+// native, so this fallback does not advance a clock.
 void n_GFxMovieAdvance(Vm& vm, Frame& f, Object*, uint8_t* r) {
     float time = vm.get_float(f);
     vm.finish(f);
     (void)r;
     (void)time;
     log_once(vm, "GFxUI.GFxMovie.Advance",
-             "Scaleform is not implemented; the movie clock does not advance");
+             "no Scaleform renderer exists; every scenario run overrides this native with the GFx "
+             "movie player (natives_gfx.cpp), which advances the script-side movie clock — this "
+             "fallback runs only without that registration");
 }
 
 // AAliceGamePawn::SetMeshTranslationOffset: nudges the mesh's translation. No
@@ -1288,7 +1306,9 @@ void n_GetGameSequence(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_object(r, kismet && vm.world ? kismet->game_sequence(vm.world->world_info()) : nullptr);
 }
 
-// UGFxMovie::SetFocus: gives keyboard focus to the movie. Scaleform is absent.
+// UGFxMovie::SetFocus: gives keyboard focus to the movie. No Scaleform renderer
+// exists; the scenario's GFx movie player (natives_gfx.cpp) overrides this
+// native, so this fallback cannot take focus.
 void n_GFxMovieSetFocus(Vm& vm, Frame& f, Object*, uint8_t* r) {
     bool capture = vm.get_bool(f);
     bool focus = vm.get_bool(f);
@@ -1298,7 +1318,9 @@ void n_GFxMovieSetFocus(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)capture;
     (void)focus;
     log_once(vm, "GFxUI.GFxMovie.SetFocus",
-             "Scaleform is not implemented; the movie cannot take focus");
+             "no Scaleform renderer exists; every scenario run overrides this native with the GFx "
+             "movie player (natives_gfx.cpp) — this fallback runs only without that registration "
+             "and the movie cannot take focus");
 }
 
 // UInventoryManager::InventoryActors (SUB_826AB1A8): a foreach over the
@@ -1348,7 +1370,8 @@ void n_ClientUpdateLevelStreamingStatus(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)visible;
     (void)block;
     log_once(vm, "Engine.PlayerController.ClientUpdateLevelStreamingStatus",
-             "level streaming is not implemented; the client streaming status is ignored");
+             "level streaming is implemented (streaming.cpp), driven by volumes and Kismet "
+             "requests; this per-client streaming status is ignored");
 }
 
 // AHUD::GetConfigSettings (SUB_822F4508): refreshes the HUD's config values.
@@ -1399,7 +1422,8 @@ void n_ClientFlushLevelStreaming(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     (void)r;
     log_once(vm, "Engine.PlayerController.ClientFlushLevelStreaming",
-             "level streaming is not implemented; there is nothing to flush");
+             "level streaming is implemented (streaming.cpp) with synchronous loads; this "
+             "per-client flush call has nothing to flush");
 }
 
 // AActor::DetachComponent (SUB_8258A660): removes ExComponent from the actor's
@@ -1611,8 +1635,8 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         }
     }
     log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
-             "mesh assets are not loaded; StaticMesh is written and the collision/physics bodies "
-             "are not rebuilt");
+             "the placed meshes were cooked into the collision world at load and this runtime "
+             "swap rebuilds no collision or physics body; StaticMesh is written");
     if (r) put_bool(r, changed);
 }
 
@@ -1627,8 +1651,8 @@ void n_SetScalarParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r, const char
     (void)parameter;
     (void)value;
     log_once(vm, native,
-             "materials are not rendered and the parameter set is native-only here; the scalar "
-             "parameter is dropped");
+             "the scene's materials are resolved once at load (material.cpp); runtime parameter "
+             "overrides are not kept, so the scalar parameter is dropped");
 }
 void n_MICSetScalarParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     n_SetScalarParameterValue(vm, f, self, r,
@@ -1653,8 +1677,8 @@ void parameter_lookup_miss(Vm& vm, Frame& f, uint8_t* r, const char* native, siz
     vm.finish(f);
     if (out) std::memcpy(out, temp, out_size);
     log_once(vm, native,
-             "the material graph is not evaluated; a material has no parameter set, so the "
-             "lookup reports false");
+             "the material resolution (material.cpp) reads cook-time parameter values only; "
+             "runtime overrides are not kept, so the lookup reports false");
     if (r) put_bool(r, false);
 }
 
@@ -1684,8 +1708,8 @@ void n_SetVectorParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r, const char
     (void)parameter;
     (void)colour;
     log_once(vm, native,
-             "materials are not rendered and the parameter set is native-only here; the vector "
-             "parameter is dropped");
+             "the scene's materials are resolved once at load (material.cpp); runtime parameter "
+             "overrides are not kept, so the vector parameter is dropped");
 }
 void n_MICSetVectorParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     n_SetVectorParameterValue(vm, f, self, r,
@@ -1703,8 +1727,8 @@ void n_SetTextureParameterValue(Vm& vm, Frame& f, Object*, uint8_t* r, const cha
     (void)parameter;
     (void)texture;
     log_once(vm, native,
-             "materials are not rendered and the parameter set is native-only here; the texture "
-             "parameter is dropped");
+             "the scene's materials are resolved once at load (material.cpp); runtime parameter "
+             "overrides are not kept, so the texture parameter is dropped");
 }
 void n_MICSetTextureParameterValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     n_SetTextureParameterValue(vm, f, self, r,
@@ -1750,8 +1774,8 @@ void n_MaterialSetParent(Vm& vm, Frame& f, Object* self, uint8_t* r, const char*
             if (p->pk == PropKind::Object) std::memcpy(self->props + p->offset, &parent, sizeof parent);
     }
     log_once(vm, native,
-             "materials are not rendered; Parent is written and the instance's parameter cache is "
-             "not rebuilt");
+             "the scene's materials are resolved once at load (material.cpp); Parent is written "
+             "and the instance's parameter cache is not rebuilt");
 }
 
 void n_MICSetParent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -1793,7 +1817,9 @@ void n_SetAnimTreeTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Bool) bool_set(p, self->props + p->offset, tmpl != nullptr);
     }
     log_once(vm, "Engine.SkeletalMeshComponent.SetAnimTreeTemplate",
-             "animation is not simulated; AnimTreeTemplate is written and the tree is not evaluated");
+             "the anim tree is instantiated and evaluated from AnimTreeTemplate at spawn "
+             "(animtree.cpp), but a runtime swap does not re-instantiate it; AnimTreeTemplate is "
+             "written");
 }
 
 // AActor::EnableForceTranslucency: stores the translucency override on the
@@ -1818,7 +1844,8 @@ void n_EnableForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Float) std::memcpy(self->props + p->offset, &alpha, sizeof alpha);
     }
     log_once(vm, "Engine.Actor.EnableForceTranslucency",
-             "nothing renders; the translucency flags are written but no material fades");
+             "the renderer does not apply a forced-translucency fade; the translucency flags are "
+             "written and no material fades");
 }
 
 // UFaceFXAsset::MountFaceFXAnimSet: attaches a facial animation set to the
@@ -1889,7 +1916,8 @@ void n_SetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         }
     }
     log_once(vm, "Engine.MeshComponent.SetMaterial",
-             "nothing renders; Material is stored in the Materials array only");
+             "the renderer builds its scene from the materials resolved at load (material.cpp); a "
+             "runtime swap stays in the Materials array and does not reach the rendered scene");
 }
 
 // AAliceGamePawn::AutoSetMaterialsForAllSkelComponents: walks the skeletal
@@ -1901,11 +1929,12 @@ void n_AutoSetMaterials(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)r;
     (void)ignore_user;
     log_once(vm, "AliceGame.AliceGamePawn.AutoSetMaterialsForAllSkelComponents",
-             "skeletal meshes and materials are not loaded; no material is assigned");
+             "skeletal meshes are decoded and materials resolved at load, but this script-side "
+             "auto-assign does not run; no material is assigned");
 }
 
-// Camera preset getters: zero the out struct and report false; there is no
-// camera preset state without cameras.
+// Camera preset getters: zero the out struct and report false; preset state
+// exists only in the live-pad build (live_camera.cpp).
 void zero_out_struct(Vm& vm, Frame& f) {
     uint8_t temp[256] = {0};
     Property* out_prop = nullptr;
@@ -1916,49 +1945,56 @@ void zero_out_struct(Vm& vm, Frame& f) {
 void n_GetCurAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
     zero_out_struct(vm, f);
     log_once(vm, "AliceGame.AlicePawn.GetCurAbilityCamera",
-             "cameras are not simulated; returning false and an empty preset");
+             "the scripted camera runs, but native camera presets exist only in the live-pad build "
+             "(live_camera.cpp registers its own); returning false and an empty preset");
     if (r) put_bool(r, false);
 }
 void n_GetPreviousAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
     zero_out_struct(vm, f);
     log_once(vm, "AliceGame.AlicePawn.GetPreviousAbilityCamera",
-             "cameras are not simulated; returning false and an empty preset");
+             "the scripted camera runs, but native camera presets exist only in the live-pad build "
+             "(live_camera.cpp registers its own); returning false and an empty preset");
     if (r) put_bool(r, false);
 }
 void n_GetCurCameraPreset(Vm& vm, Frame& f, Object*, uint8_t* r) {
     zero_out_struct(vm, f);
     log_once(vm, "AliceGame.AlicePawn.GetCurCameraPreset",
-             "cameras are not simulated; returning false and an empty preset");
+             "the scripted camera runs, but native camera presets exist only in the live-pad build "
+             "(live_camera.cpp registers its own); returning false and an empty preset");
     if (r) put_bool(r, false);
 }
 void n_GetActiveCameraPreset(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)vm.get_int(f);  // index
     zero_out_struct(vm, f);
     log_once(vm, "AliceGame.AlicePawn.GetActiveCameraPreset",
-             "cameras are not simulated; returning false and an empty preset");
+             "the scripted camera runs, but native camera presets exist only in the live-pad build "
+             "(live_camera.cpp registers its own); returning false and an empty preset");
     if (r) put_bool(r, false);
 }
 void n_GetActiveCameraPresetNum(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     log_once(vm, "AliceGame.AlicePawn.GetActiveCameraPresetNum",
-             "cameras are not simulated; there are no active presets");
+             "the scripted camera runs, but native camera presets exist only in the live-pad build "
+             "(live_camera.cpp registers its own); there are no active presets");
     if (r) put_int(r, 0);
 }
 void n_SetCurCameraPreset(Vm& vm, Frame& f, Object*, uint8_t* r) {
     zero_out_struct(vm, f);
     (void)r;
     log_once(vm, "AliceGame.AlicePawn.SetCurCameraPreset",
-             "cameras are not simulated; the preset is dropped");
+             "the scripted camera runs, but native camera presets exist only in the live-pad build "
+             "(live_camera.cpp registers its own); the preset is dropped");
 }
 void n_SetCurCameraPresetNull(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     (void)r;
     log_once(vm, "AliceGame.AlicePawn.SetCurCameraPresetNull",
-             "cameras are not simulated; there is no preset to clear");
+             "the scripted camera runs, but native camera presets exist only in the live-pad build "
+             "(live_camera.cpp registers its own); there is no preset to clear");
 }
 
 // AAlicePawn::SetCurAbilityCamera / SetCurAbilityCameraNull: copy the current
-// ability camera preset out, or clear it. Cameras and presets are not simulated.
+// ability camera preset out, or clear it. Preset state is live-pad only.
 void n_SetCurAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
     uint8_t temp[256] = {0};
     Property* out_prop = nullptr;
@@ -1967,13 +2003,15 @@ void n_SetCurAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)r;
     if (out) std::memset(out, 0, size_t(out_prop ? out_prop->size() : 0));
     log_once(vm, "AliceGame.AlicePawn.SetCurAbilityCamera",
-             "cameras are not simulated; the ability camera preset is empty");
+             "the scripted camera runs, but native camera presets exist only in the live-pad build "
+             "(live_camera.cpp registers its own); the ability camera preset is empty");
 }
 void n_SetCurAbilityCameraNull(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     (void)r;
     log_once(vm, "AliceGame.AlicePawn.SetCurAbilityCameraNull",
-             "cameras are not simulated; there is no ability camera to clear");
+             "the scripted camera runs, but native camera presets exist only in the live-pad build "
+             "(live_camera.cpp registers its own); there is no ability camera to clear");
 }
 
 // AAlicePlayerCamera::Project (SUB_82ABCAF0): multiplies Position by the
@@ -2068,8 +2106,8 @@ void n_InitDuplicatedMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     static bool logged = false;
     if (!logged) {
         log_once(vm, "AliceGame.MorphSkeletalMeshActor.InitDuplicatedMaterial",
-                 "materials are not instantiated; the morph actor keeps one material set for all "
-                 "ticks and bMorphing is set");
+                 "the scene resolves one material set at load (material.cpp). The morph actor "
+                 "reuses it and sets bMorphing. Morph weights do not drive materials");
         logged = true;
     }
 }
@@ -2083,7 +2121,8 @@ void n_AttachToEvent(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)r;
     (void)cls;
     log_once(vm, "AliceGame.AlicePawn.AttachToEvent",
-             "Kismet events are not simulated; the pawn is not attached to any event");
+             "Kismet runs the level's events (kismet.cpp), but this pawn registration is not "
+             "simulated; the pawn is not attached to any event");
 }
 
 // USkeletalMeshComponent::AllAnimNodes (native): a foreach over the nodes of
@@ -2095,7 +2134,8 @@ void n_AllAnimNodes(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.get_ref(f, temp, &out_prop);
     vm.finish(f);
     log_once(vm, "Engine.SkeletalMeshComponent.AllAnimNodes",
-             "animation is not simulated; the animation tree has no nodes to visit");
+             "the anim tree is evaluated natively (animtree.cpp) but its nodes are not exposed to "
+             "this iterator; the foreach visits nothing");
     vm.iterate(f, []() { return false; });
 }
 
@@ -2181,7 +2221,8 @@ void n_RegisterWhenPostBeginPlay(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)r;
     (void)actor;
     log_once(vm, "AliceGame.AliceCheckPointManager.RegisterWhenPostBeginPlay",
-             "checkpoint saving is not implemented; the actor is not recorded");
+             "only the fixed chapter 1 startup restore exists (checkpoint.cpp); script "
+             "checkpoint registration is not kept, so the actor is not recorded");
 }
 
 // AController::SetFocalPoint(FP, bOffsetFromBase): FocalPosition.Set(base, FP)
@@ -2263,7 +2304,8 @@ void n_CheckpointUpdateRegister(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)out_name;
     (void)actor_fname;
     log_once(vm, "AliceGame.AliceCheckPointManager.UpdateRegisterWhenChange",
-             "checkpoint registration is not persisted; the changed actor is not recorded");
+             "only the fixed chapter 1 startup restore exists (checkpoint.cpp); registration "
+             "is not persisted, so the changed actor is not recorded");
 }
 void n_CheckpointUnregister(Vm& vm, Frame& f, Object*, uint8_t* r) {
     Object* actor = vm.get_object(f);
@@ -2275,7 +2317,8 @@ void n_CheckpointUnregister(Vm& vm, Frame& f, Object*, uint8_t* r) {
     (void)out_name;
     (void)actor_fname;
     log_once(vm, "AliceGame.AliceCheckPointManager.UnRegisterWhenApplyRecord",
-             "checkpoint registration is not persisted; the actor is not unregistered");
+             "only the fixed chapter 1 startup restore exists (checkpoint.cpp); registration "
+             "is not persisted, so the actor is not unregistered");
 }
 
 // AActor::TouchingActors (SUB_826A9578): a foreach over the actors in this
@@ -2550,7 +2593,8 @@ void n_IsPlayingBinkFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
 void n_GetAudioDevice(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     log_once(vm, "Engine.Engine.GetAudioDevice",
-             "no audio device exists; returning None");
+             "there is no UAudioDevice object (sound plays through the runtime's own mixer, "
+             "natives_audio.cpp); returning None");
     if (r) put_object(r, nullptr);
 }
 
@@ -2622,13 +2666,16 @@ void n_IsLocalPlayerController(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 // UGFxMovie::ActionScriptVoid (SUB_82A22678): calls an ActionScript function
-// by path. Scaleform is not implemented, so the call is dropped.
+// by path. No Scaleform renderer exists; the scenario's GFx movie player
+// (natives_gfx.cpp) overrides this native, so this fallback drops the call.
 void n_GFxActionScriptVoid(Vm& vm, Frame& f, Object*, uint8_t* r) {
     std::string path = vm.get_str(f);
     vm.finish(f);
     (void)r;
     log_once(vm, "GFxUI.GFxMovie.ActionScriptVoid",
-             "Scaleform is not implemented; ActionScript calls are dropped");
+             "no Scaleform renderer exists; every scenario run overrides this native with the GFx "
+             "movie player (natives_gfx.cpp), which records the call — this fallback runs only "
+             "without that registration and drops the call");
     (void)path;
 }
 

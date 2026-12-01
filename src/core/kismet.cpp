@@ -1183,7 +1183,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     } else if (cls == "Engine.SeqAct_CameraFade") {
         stop(op, "camera fade needs a camera; Out and Finished fire at once");
         log_once("Engine.SeqAct_CameraFade",
-                 "Kismet camera fade: no camera or post-process system; Out and Finished fire "
+                 "Kismet camera fade: the scripted camera POV and the baked colour grade "
+                 "(post_grade.h) exist, but no fade system runs; Out and Finished fire "
                  "immediately");
         for (int i = 0; i < 2; ++i) fire_output(op, i);
     } else if (cls == "AliceGame.SeqAct_SwitchLand") {
@@ -1265,8 +1266,8 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     } else if (cls == "AliceGame.SeqAct_Checkpoint") {
         stop(op, "checkpoint save/load data is not implemented");
         log_once("AliceGame.SeqAct_Checkpoint",
-                 "Kismet checkpoint: save/load data is not implemented; the script runs and the "
-                 "checkpoint manager has no data");
+                 "Kismet checkpoint: chapter 1 has a startup restore. This action runs its "
+                 "script without reading or writing save data");
     } else if (cls == "Engine.SeqAct_Gate") {
         // USeqAct_Gate::Activated: Open arms bOpen and the AutoCloseCount
         // threshold, Close clears it, Toggle flips it (arming on open); an In
