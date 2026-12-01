@@ -31,6 +31,7 @@
 #include "natives_engine.h"
 #include "package.h"
 #include "particle_life.h"
+#include "particle_source.h"
 #include "player.h"
 #include "props.h"
 #include "streaming.h"
@@ -633,7 +634,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         host.log("config: no Coalesced_INT.bin found; level objects use cooked defaults");
     // Decode Alice's mesh and the sequences her tree names while the package
     // bodies are still resident (the Vita run releases them below).
-    animtree_preload(lk);
+    animtree_preload(lk,opt.particle_blade_probe);
+    if (opt.particle_life && opt.particle_vis && opt.release_packages)
+        animtree_preload_particle_sockets(lk,lk.objects());
 
     // Package read accounting, sampled before any release. The streamed bodies
     // are only read for linking and instantiation; free them before the world
@@ -689,7 +692,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_engine_actor_natives(vm, world);
     std::unique_ptr<std::FILE, decltype(&std::fclose)> particle_trace(nullptr, &std::fclose);
     if (opt.particle_life) {
-        world.enable_particle_life(ParticleLifeConfig{});
+        ParticleLifeConfig particle_config;
+        particle_config.visual = opt.particle_vis != 0;
+        world.enable_particle_life(particle_config);
         register_particle_natives(vm, world);
         if (!opt.particle_trace.empty()) {
             particle_trace.reset(std::fopen(opt.particle_trace.c_str(), "w"));
@@ -1165,6 +1170,49 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         } catch(const std::exception&) {return stop(host,st,1,"stream_request invalid frame");}
         request_level=opt.stream_request.substr(colon+1);
     }
+    if (opt.particle_blade_probe && game.pawn)
+        animtree_bind_blade_probe(lk,apt::property(game.pawn,"Mesh").object());
+#ifdef AMR_HOST_NAVIGATION
+    bool probe_reported_sphinx_failure = false;
+#endif
+    auto probe_blade_combo = [&](int tick) {
+        if (!opt.particle_blade_probe || !game.pawn || tick < 300) return;
+        const int phase = (tick-300)%240;
+        if (phase > 80 || phase%40 != 0) return;
+        const char* clip_name = blade_probe_clips[phase/40];
+        Object* mesh = apt::property(game.pawn,"Mesh").object();
+        animtree_bind_blade_probe(lk,mesh);
+        auto* tree = animtree_runtime(world,mesh);
+        const Name clip = names().make(clip_name);
+        if (!tree || !tree->valid() || !tree->find_sequence(clip)) {
+            host.log(format("particle blade probe f%d missing clip %s",tick,clip_name));
+            return;
+        }
+        for (auto* slot : tree->nodes()) {
+            if (!apt::is_a(slot,"AliceGameAnimNode_BlendBySlot_Pawn") &&
+                !apt::is_a(slot,"AnimNodeSlot")) continue;
+            if (tree->play_custom_anim(slot,clip,1.f,.04f,.1f,false,true,0.f) > 0) {
+                host.log(format("particle blade probe f%d clip %s slot %s",
+                                tick,clip_name,slot->path().c_str()));
+                return;
+            }
+        }
+        // Some combat-checkpoint archetypes only expose locomotion nodes
+        // until the weapon grant. Reuse the active idle node in this probe.
+        for (auto* node : tree->nodes()) {
+            if (!apt::is_a(node,"AnimNodeSequence")) continue;
+            const auto sequence = apt::property(node,"AnimSeqName").as<Name>(PropKind::Name);
+            const auto name = names().str(sequence);
+            if (name != "AliceW_Idle_Random_1" && name != blade_probe_clips[0] &&
+                name != blade_probe_clips[1] && name != blade_probe_clips[2]) continue;
+            if (tree->set_anim(node,clip) && tree->play_anim(node,false,1.f,true,0.f,true)) {
+                host.log(format("particle blade probe f%d clip %s sequence %s",
+                                tick,clip_name,node->path().c_str()));
+                return;
+            }
+        }
+        host.log(format("particle blade probe f%d missing slot for %s",tick,clip_name));
+    };
     const bool exclusive_requested = perf_was_on_at_entry || exclusive_at_entry;
     CacheHash pawn_bits;
     unsigned pawn_rows = 0;
@@ -1185,6 +1233,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         const ScenarioFrame frame{&world, &local_player, &game, i, &lk};
         if (opt.frames.begin && !opt.frames.begin(frame, &dt)) break;
         if (!(dt > 0.f)) dt = opt.dt;
+        probe_blade_combo(i);
         const double ti = host.now_ms();
         perf::exclusive_on = exclusive_requested;
         if (opt.root_profile) roots.emplace_back();
@@ -1216,8 +1265,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             world.tick(dt);
             if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
 #ifdef AMR_HOST_NAVIGATION
-            if (auto* service = world.sphinx_service(); service && !service->failure().empty())
-                return stop(host, st, 1, "Sphinx: " + service->failure());
+            if (auto* service = world.sphinx_service(); service && !service->failure().empty()) {
+                if (!opt.particle_blade_probe) return stop(host, st, 1, "Sphinx: " + service->failure());
+                if (!probe_reported_sphinx_failure) {
+                    host.log("particle blade probe continued after host Sphinx stopped: " + service->failure());
+                    probe_reported_sphinx_failure = true;
+                }
+            }
 #endif
             if (opt.defaults_observer) opt.defaults_observer(lk, i);
             {
@@ -1559,6 +1613,19 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                 if (key == "root_profile") cfg.root_profile = value == "1";
                 else if (key == "audio_diagnostics") cfg.audio_diagnostics = value == "1";
                 else cfg.startup_profile = value == "1";
+            } else if (key == "particle_vis") {
+                if (value != "0" && value != "1" && value != "2")
+                    throw std::invalid_argument("expected 0, 1 or 2");
+                cfg.particle_vis = std::stoi(value);
+            } else if (key == "particle_blade_probe") {
+                if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
+                cfg.particle_blade_probe = value == "1";
+            } else if (key == "particle_probe") {
+                const int layers = std::stoi(value);
+                if (layers < 0 || layers > int(particles::VisualSimulator::budget))
+                    throw std::invalid_argument("particle_probe is outside the sprite ring capacity");
+                cfg.particle_probe = unsigned(layers);
+                cfg.particle_vis_probe = true;
             } else if (key == "particle_life") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 cfg.particle_life = value == "1";

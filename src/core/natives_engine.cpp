@@ -3378,7 +3378,7 @@ void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
     attachments_add(self, component, socket);  // component is non-null here
     if (ParticleLife* life = W(vm, f).particle_life())
-        life->attached(component, W(vm, f).get_object(self, "Owner"));
+        life->attached(component, W(vm, f).get_object(self, "Owner"), self, socket);
     log_once(vm, "Engine.SkeletalMeshComponent.AttachComponentToSocket",
              "skeletal mesh assets and their sockets are not loaded; the component is attached to the "
              "socket name as the bone (AttachedToSkelComponent and the Attachments entry are written)");

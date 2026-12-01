@@ -16,6 +16,9 @@ target_link_libraries(amr_shadertool SceGxm_stub vitashark SceShaccCgExt taihen_
   SceLibKernel_stub SceIofilemgr_stub m)
 vita_create_self(eboot.bin amr_shadertool UNSAFE)
 vita_create_vpk(amr_shadertool.vpk AMRV00002 eboot.bin VERSION 01.00 NAME "AMR shader tool"
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_v.cg shaders/particle_v.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_f.cg shaders/particle_f.cg
+  FILE ${CMAKE_CURRENT_SOURCE_DIR}/../particle_subuv_f.cg shaders/particle_subuv_f.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_v.cg shaders/tex_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_vc_v.cg shaders/tex_vc_v.cg
   FILE ${CMAKE_CURRENT_SOURCE_DIR}/../tex_f.cg shaders/tex_f.cg

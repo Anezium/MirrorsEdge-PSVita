@@ -1,3 +1,4 @@
+#include <exception>
 #include "core/native_thread.h"
 #include "vita/skin_workers.h"
 #include <algorithm>
@@ -235,7 +236,13 @@ struct SkinWorkers::Impl {
         alice_skin_vertices_range(mesh, palette, normal_rot, job.dst, 0,
                                   mesh.vertices.size(), normals);
     }
+    const std::function<void()>* auxiliary = nullptr;
+    std::exception_ptr auxiliary_error;
     void run_lane(unsigned lane) {
+        if (auxiliary) {
+            try { (*auxiliary)(); } catch (...) { auxiliary_error = std::current_exception(); }
+            return;
+        }
 #ifndef __vita__
         if (stress_seed) {
             uint32_t x = stress_seed ^ (dispatch * 747796405u) ^ (lane * 2891336453u);
@@ -295,6 +302,23 @@ SkinWorkers::~SkinWorkers() = default;
 unsigned SkinWorkers::participants() const { return impl_->lanes; }
 size_t SkinWorkers::lane_load(unsigned lane) const {
     return lane < 3 ? impl_->lane_load[lane] : 0;
+}
+
+void SkinWorkers::run_auxiliary(const std::function<void()>& main, const std::function<void()>& worker) {
+    if (impl_->lanes == 1) { main(); worker(); return; }
+    auto& w = impl_->workers[0];
+    impl_->auxiliary = &worker;
+    w.finished.store(false,std::memory_order_relaxed);
+    w.ready.store(true,std::memory_order_release);
+    w.wake.post();
+    std::exception_ptr error;
+    try { main(); } catch (...) { error = std::current_exception(); }
+    w.done.wait();
+    while (!w.finished.load(std::memory_order_acquire)) {}
+    impl_->auxiliary = nullptr;
+    auto lane_failure = std::move(impl_->auxiliary_error);
+    if (error) std::rethrow_exception(error);
+    if (lane_failure) std::rethrow_exception(lane_failure);
 }
 
 void outfit_attach(const AliceMesh& body, OutfitState* outfit) {

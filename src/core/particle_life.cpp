@@ -1,3 +1,4 @@
+#include "animtree.h"
 #include "particle_life.h"
 
 #include <algorithm>
@@ -193,8 +194,27 @@ struct ParticleLife::Record {
     bool has_been_activated = false, attached = false, unclassified_noted = false;
     Random rng;
     Pose pose;
+    Object* visual_mesh = nullptr;
+    Name visual_socket;
+    bool visual_published = false;
+    float visual_fov = 0;
     std::vector<float> warmup_steps;
     std::vector<size_t> kill_calls;
+};
+
+struct ParticleLife::TrailNotifies {
+    struct Clip {
+        std::shared_ptr<const TrailSamples> samples;
+        std::unordered_map<Object*,uint32_t> streams;
+    };
+    struct Binding {
+        std::shared_ptr<const Program> program;
+        std::shared_ptr<const apt::Image> image;
+        uint32_t template_id = 0;
+    };
+    std::unordered_map<Object*,Clip> clips;
+    std::unordered_map<Object*,Binding> templates;
+    uint32_t next_stream = 0;
 };
 
 struct ParticleLife::Programs {
@@ -278,18 +298,152 @@ std::shared_ptr<const Program> ParticleLife::program(Object* system) {
         const uint32_t export_number = uint32_t(system->export_index + 1);
         for (uint32_t id = 1; id <= image->count(apt::Templates); ++id)
             if (image->record(apt::Templates, id).u32() == export_number) {
-                result = std::make_shared<const Program>(decode(*image, id));
+                Program decoded = decode(*image, id);
+                if (config_.visual) {
+                    decoded.visual_image = world_.linker().share_particle_image(system->package);
+                    decoded.visual_id = id;
+                }
+                result = std::make_shared<const Program>(std::move(decoded));
                 break;
             }
     }
-    if (!result) result = std::make_shared<const Program>(decode(system));
+    if (!result) {
+        Program decoded = decode(system);
+        if (config_.visual) decoded.visual = std::make_shared<const Program>(decode(system, true));
+        result = std::make_shared<const Program>(std::move(decoded));
+    }
     programs_->by_system[system] = result;
     return result;
+}
+
+VisualCommand& ParticleLife::visual_command(const Record& r, VisualAction action) {
+    auto& cmd = visual_commands_.emplace_back();
+    cmd.action = action;
+    cmd.component = r.serial;
+    cmd.generation = r.generation;
+    return cmd;
+}
+
+void ParticleLife::visual_parameters(const Record& r) {
+    if (!r.visual_published) return;
+    const auto list = apt::property(r.component, "InstanceParameters");
+    auto& parameters = visual_command(r, VisualAction::Parameters).parameters;
+    for (int i = 0; i < list.array().num; ++i) {
+        const auto entry = list.element(i);
+        const Name name = entry.field("Name").as<Name>(PropKind::Name);
+        if (name.none()) continue;
+        auto& param = parameters.emplace_back();
+        param.key = NameTable::lower(names().str(name));
+        param.type = entry.field("ParamType").as<uint8_t>(PropKind::Byte);
+        if (param.type == 1) param.scalar = entry.field("Scalar").as<float>(PropKind::Float);
+        if (param.type == 2) param.vector = entry.field("Vector").as<Vec3>(PropKind::Struct);
+        if (param.type == 3) param.color = entry.field("Color").as<uint32_t>(PropKind::Struct);
+        if (param.type == 4) {
+            if (Object* actor = entry.field("Actor").object()) param.vector = world_.get_vec(actor, "Location");
+        }
+    }
+}
+
+void ParticleLife::visual_activate(Record& r) {
+    if (!config_.visual || !r.program || (!r.program->visual_image && !r.program->visual)) return;
+    auto& cmd = visual_command(r, VisualAction::Activate);
+    cmd.program = r.program->visual;
+    cmd.image = r.program->visual_image;
+    cmd.template_id = r.program->visual_id;
+    r.visual_published = true;
+    r.visual_fov = get_real(r.component, "FOV");
+    visual_parameters(r);
+}
+
+void ParticleLife::visual_remove(Record& r) {
+    if (!r.visual_published) return;
+    visual_command(r, VisualAction::Remove);
+    r.visual_published = false;
+}
+
+TrailSamples load_anim_trail_samples(const Object* notify, float duration) {
+    TrailSamples samples;
+    const auto data = apt::property(notify,"TrailSampledData");
+    for (int i = 0; i < data.array().num; ++i) {
+        const auto sample = data.element(i);
+        const float time = sample.field("RelativeTime").as<float>(PropKind::Float);
+        // The final baked grid point can lie just past the authored end.
+        // Deliver it with the closing window.
+        samples.push_back({std::min(time,duration),
+            {sample.field("FirstEdgeSample").as<Vec3>(PropKind::Struct),
+             sample.field("SecondEdgeSample").as<Vec3>(PropKind::Struct)}});
+    }
+    return samples;
+}
+
+void ParticleLife::anim_trail(Object* notify, Object* node, Object* owner, Object* mesh,
+                             float start, float from, float to) {
+    if (!config_.visual || !owner || !mesh || !(to > from) || to < start) return;
+    if (apt::property(notify,"bSkipIfOwnerIsHidden").flag() &&
+        apt::property(owner,"bHidden").flag()) return;
+    const float end = get_real(notify,"EndTime");
+    if (from >= end || end <= start) return;
+    if (!trail_notifies_) trail_notifies_ = std::make_unique<TrailNotifies>();
+    auto& clip = trail_notifies_->clips[notify];
+    if (!clip.samples) clip.samples = std::make_shared<const TrailSamples>(
+        load_anim_trail_samples(notify,end-start));
+    if (clip.samples->empty()) return;
+    auto stream = clip.streams.find(node);
+    const bool starts = from < start || (from == start && (start == 0 || stream == clip.streams.end()));
+    if (!starts && stream == clip.streams.end()) return;
+    VisualCommand command{};
+    command.action = VisualAction::TrailWindow;
+    if (starts) {
+        Object* system = get_ref(notify,"PSTemplate");
+        if (get_flag(notify,"UseAliceLevelDataParticle")) {
+            Object* weapon = get_ref(owner,"Weapon");
+            if (auto* override_template = get_ref(weapon,"TracePSCTemplate"))
+                system = override_template;
+        }
+        if (!system) return;
+        auto& binder = trail_notifies_->templates[system];
+        if (!binder.program && !binder.image) {
+            binder.image = world_.linker().share_particle_image(system->package);
+            if (binder.image && system->export_index >= 0) {
+                for (uint32_t id = 1; id <= binder.image->count(apt::Templates); ++id) {
+                    if (binder.image->record(apt::Templates,id).u32() != uint32_t(system->export_index+1))
+                        continue;
+                    binder.template_id = id;
+                    break;
+                }
+            }
+            if (!binder.template_id) {
+                binder.image.reset();
+                binder.program = std::make_shared<const Program>(decode(system,true));
+            }
+        }
+        command.program = binder.program;
+        command.image = binder.image;
+        command.template_id = binder.template_id;
+        if (stream == clip.streams.end())
+            stream = clip.streams.emplace(node,++trail_notifies_->next_stream).first;
+    }
+    command.component = stream->second;
+    // The sample endpoints are already in the animating mesh's component
+    // space. Applying a weapon socket here would transform them twice.
+    Pose actor, component;
+    rotation_axes(actor,world_.get_rot(owner,"Rotation"));
+    rotation_axes(component,world_.get_rot(mesh,"Rotation"));
+    for (Vec3& axis : component.axes) axis = actor.normal(axis);
+    component.origin = add(world_.get_vec(owner,"Location"),actor.normal(world_.get_vec(mesh,"Translation")));
+    const float scale = get_real(mesh,"Scale",1.f)*get_real(owner,"DrawScale",1.f);
+    const Vec3 mesh_scale = apt::property(mesh,"Scale3D").as<Vec3>(PropKind::Struct,{1,1,1});
+    const Vec3 owner_scale = apt::property(owner,"DrawScale3D").as<Vec3>(PropKind::Struct,{1,1,1});
+    component.scale = mul(mul(mesh_scale,owner_scale),scale);
+    command.pose = {component.origin,{component.axes[0],component.axes[1],component.axes[2]},component.scale};
+    command.window = {clip.samples,from-start,std::min(to,end)-start,starts};
+    visual_commands_.push_back(std::move(command));
 }
 
 // --- component operations -------------------------------------------------
 
 void ParticleLife::reset_particles(Record& r, bool empty_instances) {
+    visual_remove(r);
     set_flag(r.component, "bIsActive", false);
     if (empty_instances) r.instances.clear();
 }
@@ -453,6 +607,7 @@ void ParticleLife::activate(Object* component, bool just_attached) {
         initialize_system(r);
     r.has_been_activated = true;
     if (!direct && r.lod != 0) set_lod(c, 0);
+    visual_activate(r);
     const float warmup = get_real(c, "WarmupTime");
     r.warmup_steps.clear();
     if (warmup != 0.f) {
@@ -482,6 +637,7 @@ void ParticleLife::deactivate(Object* component) {
     set_flag(component, "bWasDeactivated", true);
     for (auto& e : rp->instances)
         if (e && e->kill_on_deactivate) e.reset();
+    if (rp->visual_published) visual_command(*rp, VisualAction::Deactivate);
     event(rp, "deactivate");
 }
 
@@ -523,6 +679,7 @@ void ParticleLife::kill_forced(Object* component) {
         rp->kill_calls.push_back(i);
         rp->instances[i]->live.clear();
     }
+    if (rp->visual_published) visual_command(*rp, VisualAction::Kill);
     event(rp, "kill_forced");
 }
 
@@ -590,12 +747,15 @@ void ParticleLife::set_parameter(Object* component, Name name, uint8_t type, con
     if (type == 2 && vp) std::memcpy(entry + vp->offset, value, 12);
     if (type == 3 && cp) std::memcpy(entry + cp->offset, value, 4);
     if (type == 4 && op) std::memcpy(entry + op->offset, value, sizeof(Object*));
+    if (config_.visual)
+        if (const Record* r = find(component)) visual_parameters(*r);
 }
 
 void ParticleLife::set_fov(Object* component, float fov) {
     Record* rp = record(component);
     if (!rp) return;
     set_real(component, "FOV", fov);
+    rp->visual_fov = fov;
     if (fov == 0.f) return;  // both signed zeros skip the walk
     for (size_t i = 0; i < rp->instances.size(); ++i) {
         Instance* e = rp->instances[i].get();
@@ -755,19 +915,25 @@ void ParticleLife::give_back(Object* pool, Object* component) {
 
 void ParticleLife::detach_record(Record& r) {
     if (!r.attached) return;
+    visual_remove(r);
     if (get_flag(r.component, "bResetOnDetach")) reset_particles(r, false);
     r.attached = false;
     r.owner = nullptr;
+    r.visual_mesh = nullptr;
     owner_index_dirty_ = true;
 }
 
-void ParticleLife::attached(Object* component, Object* owner) {
+void ParticleLife::attached(Object* component, Object* owner, Object* mesh, Name socket) {
     Record* rp = record(component);
     if (!rp) return;
     Record& r = *rp;
     if (r.owner != owner) owner_index_dirty_ = true;
     r.owner = owner;
     r.attached = owner != nullptr;
+    if (config_.visual && mesh) {
+        r.visual_mesh = mesh;
+        r.visual_socket = socket;
+    }
     if (!r.system) {
         if (Object* t = get_ref(component, "Template")) {
             r.system = t;
@@ -780,6 +946,7 @@ void ParticleLife::attached(Object* component, Object* owner) {
     if (r.system && !get_flag(component, "bIsActive") && auto_activate && !r.instances.empty() &&
         !get_flag(component, "bWasDeactivated"))
         set_active(component, true);
+    if (!r.visual_published && get_flag(component, "bIsActive")) visual_activate(r);
     set_flag(component, "bJustAttached", true);
 }
 
@@ -813,16 +980,32 @@ void ParticleLife::actor_destroyed(Object* actor) {
 }
 
 void ParticleLife::remove(const std::unordered_set<Object*>& removed) {
+    if (trail_notifies_) {
+        for (auto it = trail_notifies_->templates.begin(); it != trail_notifies_->templates.end();)
+            it = removed.count(it->first) ? trail_notifies_->templates.erase(it) : std::next(it);
+        for (auto it = trail_notifies_->clips.begin(); it != trail_notifies_->clips.end();) {
+            if (removed.count(it->first)) it = trail_notifies_->clips.erase(it);
+            else {
+                auto& streams = it->second.streams;
+                for (auto node = streams.begin(); node != streams.end();)
+                    node = removed.count(node->first) ? streams.erase(node) : std::next(node);
+                ++it;
+            }
+        }
+    }
     for (auto& r : records_) {
         if (!r) continue;
         if (removed.count(r->component)) {
+            visual_remove(*r);
             programs_->records.erase(r->component);
             r.reset();
             owner_index_dirty_ = true;
             continue;
         }
+        if (removed.count(r->visual_mesh)) r->visual_mesh = nullptr;
         if (r->owner && removed.count(r->owner)) detach_record(*r);
         if (r->system && removed.count(r->system)) {
+            visual_remove(*r);
             r->instances.clear();
             r->system = nullptr;
             r->program.reset();
@@ -845,6 +1028,15 @@ void ParticleLife::ensure_owner_index() {
 }
 
 void ParticleLife::tick(float dt) {
+    if (config_.visual) {
+        visual_world_dilation_ = get_real(world_.world_info(), "TimeDilation", 1.f);
+        if (trail_notifies_) {
+            VisualCommand clock{};
+            clock.action = VisualAction::TrailTick;
+            clock.dt = dt;
+            visual_commands_.push_back(std::move(clock));
+        }
+    }
     ensure_owner_index();
     if (owner_index_->by_owner.empty()) return;
     std::vector<uint32_t> order;
@@ -895,6 +1087,58 @@ void ParticleLife::tick_component(Record& r, float dt) {
         r.pose = p;
     }
     const bool suppress = get_flag(c, "bSuppressSpawning");
+    if (r.visual_published) {
+        auto& cmd = visual_command(r, VisualAction::Step);
+        cmd.pose = {r.pose.origin,{r.pose.axes[0],r.pose.axes[1],r.pose.axes[2]},r.pose.scale};
+        if (!get_flag(c,"AbsoluteScale") && prop(r.owner,"DrawScale3D"))
+            cmd.owner_scale = mul(world_.get_vec(r.owner,"DrawScale3D"),get_real(r.owner,"DrawScale",1.f));
+        if (r.visual_mesh) {
+            Vec3 origin{};
+            Rot3 rotation{};
+            if (animtree_visual_socket(r.visual_mesh,r.visual_socket,&origin,&rotation)) {
+                Pose mesh, parent, socket, relative;
+                if (!get_flag(r.visual_mesh,"AbsoluteRotation"))
+                    rotation_axes(parent,world_.get_rot(r.owner,"Rotation"));
+                rotation_axes(mesh,world_.get_rot(r.visual_mesh,"Rotation"));
+                for (Vec3& axis : mesh.axes) axis = parent.normal(axis);
+                mesh.origin = world_.get_vec(r.visual_mesh,"Translation");
+                if (!get_flag(r.visual_mesh,"AbsoluteTranslation"))
+                    mesh.origin = add(world_.get_vec(r.owner,"Location"),parent.normal(mesh.origin));
+                mesh.scale = mul(apt::property(r.visual_mesh,"Scale3D").as<Vec3>(PropKind::Struct,{1,1,1}),
+                                 get_real(r.visual_mesh,"Scale",1.f));
+                rotation_axes(socket,rotation);
+                socket.origin = origin;
+                rotation_axes(relative,world_.get_rot(c,"Rotation"));
+                relative.origin = world_.get_vec(c,"Translation");
+                const auto visual_pose = [](const Pose& p) {
+                    return VisualPose{p.origin,{p.axes[0],p.axes[1],p.axes[2]},p.scale};
+                };
+                cmd.pose = visual_socket_attachment(visual_pose(mesh),visual_pose(socket),
+                    visual_pose(relative),cmd.pose,get_flag(c,"AbsoluteTranslation"),
+                    get_flag(c,"AbsoluteRotation"),get_flag(c,"AbsoluteScale"));
+            }
+        }
+        cmd.dt = dt;
+        cmd.fov = r.visual_fov;
+        cmd.mesh_marked = std::any_of(r.instances.begin(),r.instances.end(),
+                                      [](const auto& e) { return e && e->fov_marker; });
+        cmd.world_dilation = visual_world_dilation_;
+        cmd.lod = r.lod;
+        cmd.suppress = suppress;
+        cmd.just_attached = get_flag(c, "bJustAttached");
+        if (cmd.fov != 0.f) {
+            const Object* owner = r.owner;
+            // Guard against malformed owner cycles in data streamed into the world.
+            for (unsigned depth = 0; owner && depth < 32; ++depth) {
+                const Object* parent = get_ref(owner, "Owner");
+                if (!parent) {
+                    cmd.player_owned = apt::is_a(owner, "PlayerController");
+                    break;
+                }
+                owner = parent;
+            }
+        }
+    }
     for (size_t i = 0; i < r.instances.size() && i < r.program->slots.size(); ++i) {
         Instance* e = r.instances[i].get();
         if (!e) continue;

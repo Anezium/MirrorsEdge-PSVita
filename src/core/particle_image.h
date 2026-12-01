@@ -39,6 +39,13 @@ struct Trail2 {
     uint32_t max_trails = 0, max_particles_per_trail = 0;
 };
 
+constexpr size_t mesh_triangle_limit = 64;
+struct MeshVertex {
+    std::array<float, 3> position;
+    float u, v;
+};
+using MeshTriangles = std::vector<MeshVertex>; // sequential triples, bounded at cook time
+
 const char* completion_name(Completion completion);
 
 using Bytes = std::vector<uint8_t>;
@@ -68,6 +75,7 @@ public:
     size_t resident() const { return bytes_.capacity(); }
     bool omits(uint32_t export_id) const;
     bool trail2(uint32_t lod, Trail2* out) const;
+    MeshTriangles mesh_triangles(uint32_t lod) const;
 
 private:
     struct Span { uint32_t index = 0, count = 0; };

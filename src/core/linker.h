@@ -144,6 +144,7 @@ public:
     // startup or streaming package can publish a reduced object graph.
     bool configure_particle_cook(std::string directory, std::string* error);
     const apt::Image* particle_image(const Package* package) const;
+    std::shared_ptr<const apt::Image> share_particle_image(const Package* package) const;
     // Links one package into an already linked linker (level streaming): adds
     // its shells and paths, resolves its imports against the loaded packages,
     // parses its field bodies and returns its exports in export order. Defined
@@ -185,7 +186,7 @@ private:
     struct PackageLinks {
         std::vector<Object*> exports;
         std::vector<Object*> imports;
-        std::unique_ptr<apt::Image> particles;
+        std::shared_ptr<const apt::Image> particles;
         std::vector<uint32_t> omitted_ids;
     };
 

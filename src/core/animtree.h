@@ -139,7 +139,12 @@ bool animtree_speed_rate();
 
 // Decodes the mesh and the sequences the tree references before a Vita run
 // releases the package bodies (scenario calls this before release_packages).
-void animtree_preload(Linker& lk);
+inline constexpr const char* blade_probe_clips[] = {
+    "AliceW_WP1_Mele_Attack_1_A","AliceW_WP1_Mele_Attack_2_A","AliceW_WP1_Mele_Attack_3_A"
+};
+void animtree_preload(Linker& lk, bool blade_probe = false);
+void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
+void animtree_bind_blade_probe(Linker& lk, Object* component);
 // Drops the runtimes of `world`, and the decoded cache when it belongs to
 // `lk`. World's destructor calls it.
 void animtree_release(World& world, Linker& lk);
@@ -216,6 +221,9 @@ AnimTreeRuntime* animtree_runtime(World& world, Object* component);
 // The runtime owning `object`: its component, a node (through SkelComponent or
 // the registry), or a Pawn's Mesh.
 AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object);
+// Read the existing pose, or the bind pose for an unanimated weapon mesh.
+// Does not create, initialize or tick a runtime.
+bool animtree_visual_socket(const Object* component, Name socket, Vec3* location, Rot3* rotation);
 // Drops a component's tree instance (SetAnimTreeTemplate/SetSkeletalMesh).
 void animtree_reset_component(World& world, Object* component);
 const std::vector<Object*>& animtree_nodes(AnimTreeRuntime& tree);

@@ -54,6 +54,7 @@
 #include "core/package.h"
 #include "core/perf.h"
 #include "world_state_hash.h"
+#include "vita/skin_workers.h"
 #include "core/props.h"
 #include "core/scenario.h"
 #include "core/script_profile.h"
@@ -223,6 +224,7 @@ int main(int argc, char** argv) {
     bool kismet_trace = false;
     bool memory = false;
     bool profile = false;
+    unsigned particle_workers = 1;
     std::string state_hash_file, tick_csv_file, script_profile_file, natives_csv_file;
     std::string input_text;
     std::string pad_script;
@@ -293,6 +295,17 @@ int main(int argc, char** argv) {
             const std::string v = argv[++i];
             if (v != "0" && v != "1") { std::fprintf(stderr, "--particle-life expects 0 or 1\n"); return 2; }
             opt.particle_life = v == "1";
+        }
+        else if (!std::strcmp(argv[i], "--particle-vis") && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v != "0" && v != "1" && v != "2") return 2;
+            opt.particle_vis = std::stoi(v);
+        }
+        else if (!std::strcmp(argv[i], "--particle-blade-probe")) opt.particle_blade_probe = true;
+        else if (!std::strcmp(argv[i], "--particle-vis-workers") && i + 1 < argc) {
+            const std::string v = argv[++i];
+            if (v != "0" && v != "1" && v != "2") return 2;
+            particle_workers = unsigned(std::stoi(v));
         }
         else if (!std::strcmp(argv[i], "--particle-trace") && i + 1 < argc) opt.particle_trace = argv[++i];
         else if (!std::strcmp(argv[i], "--particle-cook") && i + 1 < argc) {
@@ -705,7 +718,44 @@ int main(int argc, char** argv) {
     }
     script_profile::Session script_session(script_file.get());
     ScenarioStats stats;
+    particles::VisualSimulator particle_sim;
+    std::unique_ptr<amr::vita::SkinWorkers> particle_lanes;
+    particles::VisualSimulator::Dispatch dispatch;
+    std::vector<particles::VisualCommand> particle_commands;
+    particles::VisualFrame particle_frame;
+    uint64_t commands_seen = 0, quads_built = 0;
+    size_t peak_live = 0, peak_swings = 0;
+    if (opt.particle_vis) {
+        if (particle_workers == 2) {
+            particle_lanes = std::make_unique<amr::vita::SkinWorkers>(2);
+            dispatch = [&](const auto& a, const auto& b) { particle_lanes->run_auxiliary(a,b); };
+        }
+        opt.frames.end = [&, end = opt.frames.end](const ScenarioFrame& frame, double ms) {
+            if (auto* life = frame.world->particle_life()) {
+                life->take_visual_commands(particle_commands);
+                commands_seen += particle_commands.size();
+                particle_sim.advance(particle_commands,dispatch);
+                const auto stats = particle_sim.stats();
+                peak_live = std::max(peak_live,stats.live);
+                peak_swings = std::max(peak_swings,stats.swing_samples);
+                if (opt.particle_vis == 1) {
+                    particles::VisualView view;
+                    if (frame.game && frame.game->pawn) {
+                        view.camera.origin = frame.world->get_vec(frame.game->pawn,"Location");
+                        view.camera.origin.x -= 200;
+                    }
+                    particle_sim.build(view,particle_frame);
+                    quads_built += particle_frame.vertices.size()/4;
+                }
+            }
+            return !end || end(frame,ms);
+        };
+    }
     int rc = run_scenario(platform, opt, &stats);
+    if (opt.particle_vis) std::printf("particle visual: workers %u commands %llu peak_live %u quads %llu\n",
+        particle_workers, static_cast<unsigned long long>(commands_seen), unsigned(peak_live),
+        static_cast<unsigned long long>(quads_built));
+    if (opt.particle_vis) std::printf("particle blade peak_samples=%zu\n",peak_swings);
     audio_shutdown_output();
     if (!script_session.finish()) {
         std::perror(script_profile_file.c_str());

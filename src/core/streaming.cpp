@@ -5,6 +5,7 @@
 #include "actor_collision.h"
 #include "audio_runtime.h"
 #include "animtree.h"
+#include "particle_life.h"
 #include "movement.h"
 #include "level_collision.h"
 
@@ -1174,7 +1175,11 @@ bool Streaming::preload_level(size_t index) {
     // Deferred startup can close the package before the actor adoption frame.
     pre.navigation = compile_navigation(*pkg_ptr);
 #endif
-    if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
+    if (release_packages_ && pkg_ptr) {
+        if (auto* life = world_.particle_life(); life && life->visuals_enabled())
+            animtree_preload_particle_sockets(lk_,objects);
+        pkg_ptr->release_bodies();
+    }
     pre.objects = objects;
     for (Object* o : objects) {
         if (!o) continue;
@@ -1306,7 +1311,11 @@ void Streaming::load_level(size_t index) {
 #ifdef AMR_HOST_NAVIGATION
     auto navigation = compile_navigation(*pkg_ptr);
 #endif
-    if (release_packages_ && pkg_ptr) pkg_ptr->release_bodies();
+    if (release_packages_ && pkg_ptr) {
+        if (auto* life = world_.particle_life(); life && life->visuals_enabled())
+            animtree_preload_particle_sockets(lk_,objects);
+        pkg_ptr->release_bodies();
+    }
 
     std::vector<Object*> actors;
     Object* level = nullptr;

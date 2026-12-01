@@ -75,7 +75,7 @@ counted list stores a u32 count and that many u32 IDs.
 | Operations | Module class string and parameter block ID |
 | Materials | Material asset, base material asset, packed flags, resolution string, texture list |
 | Textures | Texture asset and maximum mip dimension |
-| LODs | Packed LOD number/enable/detail, required op, spawn op, type-data op, material ID, mesh asset, ordered module list, completion draw mask, optional Trail2 block |
+| LODs | Packed LOD number/enable/detail, required op, spawn op, type-data op, material ID, mesh asset, ordered module list, completion draw mask, optional Trail2 block, optional visual mesh tail |
 | Slots | Emitter asset, cooked-out flag, name, class, ordered LOD list |
 | Templates | Export number, path string, warm-up, completion code, deadline seconds, parameter block, count and float32 LOD distances, ordered slot list, template completion draw mask and diagnostic string ID |
 
@@ -134,3 +134,12 @@ adds to the emitter delay before calculating the clock. A first-loop-only
 delay shortens the completion gate after the first rollover. Burst drains
 and per-loop clock recalculation with that shortened gate use scalar timing.
 The mask identifies possible consumers. It does not prescribe a draw on every tick.
+
+Mesh LODs can append a visual-only triangle count followed by three
+records per triangle. Each vertex contains five float32 values for XYZ
+and UV. The cooker uses the existing StaticMesh LOD0 decoder, simplifies
+dense meshes to at most 64 triangles, and retains the required material
+override or the first populated mesh section binding. An absent tail
+preserves the older image's lifecycle and sprite/ribbon support. Recook
+the images to enable mesh draws. The cook log reports source and retained
+triangle counts per named mesh.

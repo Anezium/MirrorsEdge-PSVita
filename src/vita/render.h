@@ -13,6 +13,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <unordered_map>
+#include "core/particle_visual.h"
 #include <vector>
 
 #include <psp2/gxm.h>
@@ -136,7 +138,10 @@ public:
     // Retires the previous GPU use of the single dynamic streams; queue mode
     // also drains display callbacks. draw_frame skips its own wait this frame.
     void wait_previous_frame();
-    void draw_frame(const Camera& camera, const char* overlay_text);
+    bool init_particles(const std::string& texture_dir, LogFn log);
+    particles::VisualView particle_view(const Camera& camera) const;
+    void draw_frame(const Camera& camera, const char* overlay_text,
+                    const particles::VisualFrame* particles = nullptr, bool particle_probe = false);
     void shutdown();
 
     const RenderStats& stats() const { return stats_; }
@@ -207,6 +212,9 @@ private:
     bool load_program(const char* name, const std::string& shader_dir, bool vertex,
                       Program* out, LogFn log);
     bool create_pipelines(LogFn log);
+    void prepare_particle_textures(const particles::VisualFrame& frame);
+    void admit_particle_texture(const std::string& relative_path);
+    void draw_particles(const particles::VisualFrame& frame, const float wvp[16], bool probe);
     bool build_textures(const SceneData& scene, const std::string& texture_dir, LogFn log);
     bool build_ui(LogFn log);
     // Picks the GXM layout for one base mip: compressed DXT mips are Morton
@@ -357,6 +365,31 @@ private:
     MemBlock index_mem_;
     void* vertex_base_ = nullptr;
     uint16_t* index_base_ = nullptr;
+
+    Program particle_programs_[3];
+    SceGxmVertexProgram* particle_vertex_program_ = nullptr;
+    SceGxmFragmentProgram* particle_fragment_programs_[2][3]{};
+    const SceGxmProgramParameter* particle_wvp_ = nullptr;
+    const SceGxmProgramParameter* particle_tile_ = nullptr;
+    const SceGxmProgramParameter* particle_material_[2]{};
+    unsigned particle_sampler_[2]{};
+    MemBlock particle_ring_, particle_indices_, particle_texture_mem_;
+    unsigned particle_slot_serial_[2]{};
+    struct ParticleTexture {
+        Texture texture;
+        VitaTextureChain header;
+        size_t offset = 0;
+        unsigned last_use = 0;
+        bool failed = false;
+    };
+    std::string particle_texture_dir_;
+    std::unordered_map<std::string, ParticleTexture> particle_textures_;
+    std::vector<const particles::VisualBatch*> particle_upload_order_;
+    std::vector<ParticleTexture*> particle_resident_;
+    size_t particle_probe_bytes_ = 0;
+    uint64_t particle_copy_us_ = 0;
+    double particle_probe_pixels_ = 0;
+    bool particle_probe_pending_ = false;
 
     MemBlock texture_mem_;
     std::vector<Texture> textures_;

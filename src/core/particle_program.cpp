@@ -82,6 +82,11 @@ struct Cooked {
         if (!r.remaining() || PropKind(r.u8()) != PropKind::Name) return {};
         return names().make(image->string(r.u32()));
     }
+    std::string name_key() const {
+        Reader r = value;
+        if (!r.remaining() || PropKind(r.u8()) != PropKind::Name) return {};
+        return NameTable::lower(image->string(r.u32()));
+    }
     std::string object_path() const {
         Reader r = value;
         if (!r.remaining()) return {};
@@ -112,6 +117,7 @@ struct Reflected : apt::Value {
     Reflected(apt::Value value = {}) : apt::Value(value) {}
     Reflected field(const char* key) const { return apt::Value::field(key); }
     Name name() const { return as<Name>(PropKind::Name); }
+    std::string name_key() const { return NameTable::lower(names().str(name())); }
     Reflected structure() const { return *this; }
     template<class F> void each(F visit) const {
         for (int i = 0; i < array().num; ++i) visit(Reflected{element(i)});
@@ -165,11 +171,12 @@ template<class V> void curve(std::vector<CurvePoint>* out, const V& interp, bool
 
 // The distribution object that survived the cook. Unknown classes leave the
 // source Missing, which the completion classifier reports.
-template<class V> void source(Distribution& d, const std::string& type, const V& fields) {
+template<class V> void source(Distribution& d, const std::string& type, const V& fields, bool visual) {
     if (type.empty()) return;
     if (type == "DistributionFloatParticleParameter") {
         d.source = Distribution::Source::Parameter;
-        d.parameter = fields.field("ParameterName").name();
+        if (visual) d.parameter_key = fields.field("ParameterName").name_key();
+        else d.parameter = fields.field("ParameterName").name();
         d.parameter_mode = byte(fields, "ParamMode");
         d.input_min = number(fields, "MinInput");
         d.input_max = number(fields, "MaxInput", 1);
@@ -201,7 +208,7 @@ void finish_table(Distribution& d) {
     d.source = Distribution::Source::Table;
 }
 
-Distribution distribution(const Cooked& field) {
+Distribution distribution(const Cooked& field, bool visual) {
     Distribution d;
     Reader r = field.value;
     if (!r.remaining() || PropKind(r.u8()) != PropKind::Struct) return d;
@@ -219,12 +226,17 @@ Distribution distribution(const Cooked& field) {
     d.time_scale = r.f32();
     d.start_time = r.f32();
     const auto type = field.image->string(r.u32());
-    source(d, type, Cooked{field.image, {}, 0, r, true});
+    if (visual) {
+        d.visual_table = true;
+        finish_table(d);
+    }
+    if (d.source == Distribution::Source::Missing)
+        source(d, type, Cooked{field.image, {}, 0, r, true}, visual);
     finish_table(d);
     return d;
 }
 
-Distribution distribution(const Reflected& field) {
+Distribution distribution(const Reflected& field, bool visual) {
     Distribution d;
     const auto* structure = field.property ? prop_struct_type(field.property) : nullptr;
     if (!structure) return d;
@@ -238,7 +250,12 @@ Distribution distribution(const Reflected& field) {
     d.time_scale = number(field, "LookupTableTimeScale");
     d.start_time = number(field, "LookupTableStartTime");
     const auto* object = field.field("Distribution").object();
-    source(d, apt::type_name(object), ObjectFields{object});
+    if (visual) {
+        d.visual_table = true;
+        finish_table(d);
+    }
+    if (d.source == Distribution::Source::Missing)
+        source(d, apt::type_name(object), ObjectFields{object}, visual);
     finish_table(d);
     return d;
 }
@@ -247,10 +264,84 @@ bool is(const std::string& type, const char* base) {
     return type == base || type == std::string(base) + "_Seeded";
 }
 
-template<class V> void module(Lod& lod, const std::string& type, const V& fields) {
+template<class V> bool appearance(Module& m, const std::string& type, const V& f) {
+    auto raw = [&](const char* key) { return distribution(f.field(key), true); };
+    if (is(type, "ParticleModuleColor")) {
+        m.kind = Kind::Color;
+        m.value = raw("StartColor");
+        m.extra = raw("StartAlpha");
+    } else if (type == "ParticleModuleColorOverLife") {
+        m.kind = Kind::ColorLife;
+        m.value = raw("ColorOverLife");
+        m.extra = raw("AlphaOverLife");
+    } else if (type == "ParticleModuleColorScaleOverLife") {
+        m.kind = Kind::ColorScale;
+        m.value = raw("ColorScaleOverLife");
+        m.extra = raw("AlphaScaleOverLife");
+        m.flag2 = flag(f, "bEmitterTime");
+    } else if (is(type, "ParticleModuleSize")) {
+        m.kind = Kind::Size;
+        m.value = raw("StartSize");
+    } else if (type == "ParticleModuleSizeMultiplyLife" || type == "ParticleModuleSizeScaleByTime") {
+        const bool time = type == "ParticleModuleSizeScaleByTime";
+        m.kind = time ? Kind::SizeTime : Kind::SizeLife;
+        m.value = raw(time ? "SizeScaleByTime" : "LifeMultiplier");
+        m.flag1 = flag(f, time ? "bEnableX" : "MultiplyX", true);
+        m.flag2 = flag(f, time ? "bEnableY" : "MultiplyY", true);
+        m.flag3 = flag(f, time ? "bEnableZ" : "MultiplyZ", true);
+    } else if (type == "ParticleModuleSizeScale") {
+        m.kind = Kind::SizeScale;
+        m.value = raw("SizeScale");
+    } else if (is(type, "ParticleModuleRotation")) {
+        m.kind = Kind::Rotation;
+        m.value = raw("StartRotation");
+    } else if (is(type, "ParticleModuleRotationRate")) {
+        m.kind = Kind::RotationRate;
+        m.value = raw("StartRotationRate");
+    } else if (is(type, "ParticleModuleMeshRotation")) {
+        m.kind = Kind::MeshRotation;
+        m.value = raw("StartRotation");
+        m.flag1 = flag(f, "bInheritParent");
+    } else if (is(type, "ParticleModuleMeshRotationRate")) {
+        m.kind = Kind::MeshRotationRate;
+        m.value = raw("StartRotationRate");
+    } else if (type == "ParticleModuleSubUV") {
+        m.kind = Kind::SubUV;
+        m.value = raw("SubImageIndex");
+        m.flag1 = flag(f, "bUseRealTime");
+    } else if (type == "ParticleModuleOrbit") {
+        m.kind = Kind::Orbit;
+        m.value = raw("OffsetAmount");
+        m.extra = raw("RotationAmount");
+        m.third = raw("RotationRateAmount");
+        m.mode = byte(f, "ChainMode");
+        m.visual = std::make_shared<VisualModule>();
+        const char* keys[] = {"OffsetOptions", "RotationOptions", "RotationRateOptions"};
+        for (size_t i = 0; i < 3; ++i) {
+            const auto o = f.field(keys[i]).structure();
+            m.visual->orbit_options[i] = uint8_t(flag(o, "bProcessDuringSpawn", true)) |
+                uint8_t(flag(o, "bProcessDuringUpdate") << 1) | uint8_t(flag(o, "bUseEmitterTime") << 2);
+        }
+    } else if (is(type, "ParticleModuleParameterDynamic")) {
+        m.kind = Kind::Dynamic;
+        m.visual = std::make_shared<VisualModule>();
+        f.field("DynamicParams").each([&](const auto& entry) {
+            if (m.visual->dynamic.size() == 4) return;
+            const auto v = entry.structure();
+            m.visual->dynamic.push_back({distribution(v.field("ParamValue"), true),
+                byte(v, "ValueMethod"), flag(v, "bUseEmitterTime"),
+                flag(v, "bSpawnTimeOnly"), flag(v, "bScaleVelocityByParamValue")});
+        });
+    } else {
+        return false;
+    }
+    return true;
+}
+
+template<class V> void module(Lod& lod, const std::string& type, const V& fields, bool visual) {
     if (!flag(fields, "bEnabled", true)) return;
     Module m;
-    auto raw = [&](const char* name) { return distribution(fields.field(name)); };
+    auto raw = [&](const char* name) { return distribution(fields.field(name), visual); };
     if (is(type, "ParticleModuleLifetime")) {
         m.kind = Kind::Lifetime;
         m.value = raw("Lifetime");
@@ -262,7 +353,12 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         m.flag3 = flag(fields, "bApplyPSysScale");
     } else if (type == "ParticleModuleLocationEmitter") {
         m.kind = Kind::Sibling;
-        m.source = fields.field("EmitterName").name();
+        if (visual) {
+            m.visual = std::make_shared<VisualModule>();
+            m.visual->source_key = fields.field("EmitterName").name_key();
+        } else {
+            m.source = fields.field("EmitterName").name();
+        }
         m.mode = byte(fields, "SelectionMethod");
         m.flag1 = flag(fields, "InheritSourceVelocity");
         m.scale = number(fields, "InheritSourceVelocityScale", 1);
@@ -289,6 +385,10 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         m.extra = raw("Range");
         m.third = raw("Strength");
         m.flag3 = flag(fields, "StrengthByDistance");
+        if (visual) {
+            m.flag1 = flag(fields, "bUseWorldSpacePosition");
+            m.flag2 = flag(fields, "bAffectBaseVelocity");
+        }
     } else if (is(type, "ParticleModuleLocationPrimitiveSphere") ||
                is(type, "ParticleModuleLocationPrimitiveCylinder")) {
         const bool sphere = type.find("Sphere") != std::string::npos;
@@ -303,19 +403,30 @@ template<class V> void module(Lod& lod, const std::string& type, const V& fields
         static constexpr const char* axis[] = {"Positive_X", "Negative_X", "Positive_Y",
                                                "Negative_Y", "Positive_Z", "Negative_Z"};
         for (unsigned i = 0; i < 6; ++i) if (flag(fields, axis[i], true)) m.axes |= uint8_t(1u << i);
-    } else {
+        if (!sphere && visual) {
+            m.visual = std::make_shared<VisualModule>();
+            m.visual->cylinder_velocity = raw("VelocityScale");
+        }
+    } else if (!visual || !appearance(m, type, fields)) {
         return;
     }
     if (m.kind == Kind::Velocity || m.kind == Kind::Acceleration ||
         m.kind == Kind::AccelerationOverLife || m.kind == Kind::VelocityOverLife) {
         m.flag1 = flag(fields, "bAlwaysInWorldSpace");
+        if (visual && (m.kind == Kind::Velocity || m.kind == Kind::VelocityOverLife))
+            m.flag1 = flag(fields, "bInWorldSpace", m.flag1);
         m.flag2 = flag(fields, "bApplyOwnerScale");
     }
     if (type.size() > 7 && type.compare(type.size() - 7, 7, "_Seeded") == 0) {
         const auto seed = fields.field("RandomSeedInfo").structure();
         m.seeded = true;
         m.reset_seed = flag(seed, "bResetSeedOnEmitterLooping");
-        m.seed_parameter = seed.field("ParameterName").name();
+        if (visual) {
+            if (!m.visual) m.visual = std::make_shared<VisualModule>();
+            m.visual->seed_key = seed.field("ParameterName").name_key();
+        } else {
+            m.seed_parameter = seed.field("ParameterName").name();
+        }
         m.seed_from_instance = flag(seed, "bGetSeedFromInstance");
         m.seed_is_index = flag(seed, "bInstanceSeedIsIndex");
         m.random_seed = flag(seed, "bRandomlySelectSeedArray");
@@ -340,12 +451,20 @@ template<class V> void required(Lod& lod, const V& r) {
     lod.loops = integer(r, "EmitterLoops");
     lod.kill_on_completed = flag(r, "bKillOnCompleted");
     lod.kill_on_deactivate = flag(r, "bKillOnDeactivate");
+    if (lod.visual) {
+        auto& v = *lod.visual;
+        v.subuv = byte(r, "InterpolationMethod");
+        v.alignment = byte(r, "ScreenAlignment");
+        v.columns = uint16_t(std::clamp(integer(r, "SubImages_Horizontal", 1), 1, 256));
+        v.rows = uint16_t(std::clamp(integer(r, "SubImages_Vertical", 1), 1, 256 / v.columns));
+        v.random_changes = integer(r, "RandomImageChanges");
+    }
 }
 
 template<class V> void spawn(Lod& lod, const V& fields) {
     lod.has_spawn = true;
-    lod.rate = distribution(fields.field("Rate"));
-    lod.rate_scale = distribution(fields.field("RateScale"));
+    lod.rate = distribution(fields.field("Rate"), lod.visual != nullptr);
+    lod.rate_scale = distribution(fields.field("RateScale"), lod.visual != nullptr);
     fields.field("BurstList").each([&](const auto& entry) {
         const auto b = entry.structure();
         lod.bursts.push_back({number(b, "Time"), integer(b, "Count"), integer(b, "CountLow", -1)});
@@ -355,6 +474,7 @@ template<class V> void spawn(Lod& lod, const V& fields) {
 void type_data(Lod& lod, const std::string& type) {
     lod.anim_trail = type == "ParticleModuleTypeDataAnimTrail";
     lod.mesh = type == "ParticleModuleTypeDataMesh";
+    if (lod.visual) lod.visual->sprite = type.empty();
 }
 
 template<class V> void template_fields(Program& p, const V& fields) {
@@ -410,6 +530,16 @@ bool Parameters::scalar(Name name, float* out) const {
     return false;
 }
 
+bool Parameters::scalar(const std::string& key, float* out) const {
+    if (!visual || key.empty() || key == "none") return false;
+    for (const auto& p : *visual) {
+        if (p.type != 1 || p.key != key) continue;
+        *out = p.scalar;
+        return true;
+    }
+    return false;
+}
+
 bool Distribution::draws() const {
     switch (source) {
     case Source::Uniform: return true;
@@ -435,7 +565,9 @@ Vec3 Distribution::value(float time, Random& rng, const Parameters& params) cons
                 vector ? curve_eval(curve[2], time) : 0.f};
     case Source::Parameter: {
         float input = 0;
-        if (!params.scalar(parameter, &input)) input = a.x;
+        const bool found = parameter_key.empty() ? params.scalar(parameter, &input)
+                                                  : params.scalar(parameter_key, &input);
+        if (!found) input = a.x;
         if (parameter_mode == 2) return {input, 0, 0};
         if (parameter_mode == 1) input = std::fabs(input);
         const float gradient = input_max <= input_min ? 0.f :
@@ -461,6 +593,25 @@ Vec3 Distribution::value(float time, Random& rng, const Parameters& params) cons
     const float* e1 = lookup.data() + first;
     const float* e2 = lookup.data() + second;
     float out[3]{};
+    if (visual_table && vector && op == 2) {
+        auto lock = [](float v[3], unsigned mode) {
+            if (mode == 1 || mode == 4) v[1] = v[0];
+            if (mode == 2 || mode == 4) v[2] = v[0];
+            if (mode == 3) v[2] = v[1];
+        };
+        float a[3], b[3];
+        for (unsigned i = 0; i < 3; ++i) {
+            a[i] = lerp(e1[i],e2[i],alpha);
+            b[i] = lerp(e1[i+3],e2[i+3],alpha);
+        }
+        if (type & 0x80) {
+            lock(a,type&7);
+            lock(b,(type>>3)&7);
+        }
+        for (unsigned i = 0; i < 3; ++i) out[i] = lerp(a[i],b[i],r[i]);
+        if (!(type & 0x80)) lock(out,type&7);
+        return {out[0],out[1],out[2]};
+    }
     if (op == 2) {
         for (unsigned i = 0; i < dimension; ++i) {
             const float v1 = lerp(e1[i], e2[i], alpha);
@@ -491,7 +642,60 @@ size_t Program::lod_count() const {
     return count;
 }
 
-Program decode(const apt::Image& image, uint32_t template_id) {
+VisualMaterial visual_material(const apt::Image& image, uint32_t id, bool anim_trail) {
+    VisualMaterial result;
+    Reader m = image.record(apt::Materials, id);
+    Reader asset = image.record(apt::Assets, m.u32());
+    const auto owner = image.string(asset.u32());
+    const auto export_id = asset.u32();
+    if (owner.empty() || !export_id) return result;
+    result.key = owner + "/" + std::to_string(export_id);
+    m.u32();  // base material
+    const uint32_t flags = m.u32();
+    m.u32();  // cook diagnostic
+    const uint32_t count = m.u32();
+    result.distortion = (flags & (1u << 17)) != 0;
+    switch (flags & 255u) {
+    case 3: result.blend = VisualBlend::Additive; break;
+    case 4: case 5: result.blend = VisualBlend::Modulate; break;
+    default: break;
+    }
+    // The cook ranks tagged SubUV/MIC bindings ahead of resource fallbacks.
+    for (uint32_t i = 0; i < count && m.remaining() >= 4; ++i) {
+        Reader tex = image.record(apt::Textures, m.u32());
+        Reader source = image.record(apt::Assets, tex.u32());
+        const auto package = image.string(source.u32());
+        const auto texture = source.u32();
+        if (package.empty() || !texture) continue;
+        const std::string texture_path = package + "/" + std::to_string(texture) + ".vtex";
+        if (result.texture.empty()) result.texture = texture_path;
+        if (!anim_trail || !result.distortion) break;
+        // The blade BG layer has authored distortion plus a dedicated light
+        // mask. Use the light mask as a faint additive pass on Vita.
+        if (image.string(source.u32()).find("Trail_BGLight") != std::string::npos) {
+            result.texture = texture_path;
+            break;
+        }
+    }
+    if (anim_trail && result.distortion) {
+        result.distortion = false;
+        result.blend = VisualBlend::Additive;
+    }
+    return result;
+}
+
+GeometryUv geometry_uv(float u, float v) {
+    // Each vertex picks its own cell. Corner bits preserve the inclusive
+    // top and right texture boundaries in the existing atlas shader.
+    auto edge = [](float uv) {
+        return unsigned(std::round(std::clamp(uv,0.f,1.f)*geometry_uv_grid));
+    };
+    const unsigned x = edge(u), y = edge(v);
+    return {uint8_t(std::min(x,geometry_uv_grid-1)+geometry_uv_grid*std::min(y,geometry_uv_grid-1)),
+            uint8_t(unsigned(x == geometry_uv_grid)+2*unsigned(y == geometry_uv_grid))};
+}
+
+Program decode(const apt::Image& image, uint32_t template_id, bool visual) {
     Program p;
     Reader r = image.record(apt::Templates, template_id);
     r.u32();
@@ -509,7 +713,9 @@ Program decode(const apt::Image& image, uint32_t template_id) {
         Reader s = image.record(apt::Slots, r.u32());
         s.u32();
         if (!s.ok() || s.u32()) continue;  // cooked-out keeps the ordinal, null instance
-        slot.name = names().make(image.string(s.u32()));
+        const std::string name = image.string(s.u32());
+        if (visual) slot.visual_name = NameTable::lower(name);
+        else slot.name = names().make(name);
         s.u32();
         const uint32_t lods = s.u32();
         if (!s.ok() || lods > s.remaining() / 4) continue;
@@ -524,18 +730,31 @@ Program decode(const apt::Image& image, uint32_t template_id) {
                 if (!operation || !o.ok()) return std::pair{std::string(), Cooked{&image, {}}};
                 return std::pair{image.string(o.u32()), Cooked{&image, {}, o.u32()}};
             };
+            if (visual) lod.visual = std::make_shared<VisualLod>();
             const auto req = op(l.u32());
             required(lod, req.second);
             const auto spn = op(l.u32());
             if (!spn.first.empty()) spawn(lod, spn.second);
             type_data(lod, op(l.u32()).first);
-            l.skip(8);
+            const uint32_t material = l.u32();
+            l.u32(); // mesh asset reference
+            if (visual) {
+                lod.visual->material = visual_material(image,material,lod.anim_trail);
+                if (lod.mesh) {
+                    const auto triangles = image.mesh_triangles(id);
+                    lod.visual->mesh_triangles.reserve(triangles.size());
+                    for (const auto& v : triangles)
+                        lod.visual->mesh_triangles.push_back({{v.position[0],v.position[1],v.position[2]},
+                                                              geometry_uv(v.u,v.v)});
+                }
+            }
+            image.trail2(id, &lod.trail);
             const uint32_t count = l.u32();
             for (uint32_t i = 0; i < count && l.ok(); ++i) {
                 const auto [type, fields] = op(l.u32());
-                module(lod, type, fields);
+                if (!visual || lod.visual->sprite || lod.mesh || lod.anim_trail ||
+                    lod.trail.render_as_blade) module(lod, type, fields, visual);
             }
-            image.trail2(id, &lod.trail);
         }
     }
     r.u32();
@@ -543,7 +762,7 @@ Program decode(const apt::Image& image, uint32_t template_id) {
     return p;
 }
 
-Program decode(const Object* system) {
+Program decode(const Object* system, bool visual) {
     Program p;
     p.path = system ? system->path() : std::string();
     template_fields(p, ObjectFields{system});
@@ -558,12 +777,15 @@ Program decode(const Object* system) {
         auto& slot = p.slots.emplace_back();
         if (!emitter || !emitter->props || flag(ObjectFields{emitter}, "bCookedOut")) return;
         slot.present = true;
-        slot.name = apt::property(emitter, "EmitterName").as<Name>(PropKind::Name);
+        const Name name = apt::property(emitter, "EmitterName").as<Name>(PropKind::Name);
+        if (visual) slot.visual_name = NameTable::lower(names().str(name));
+        else slot.name = name;
         Reflected{apt::property(emitter, "LODLevels")}.each([&](const Reflected& item) {
             const auto* level = item.object();
             auto& lod = slot.lods.emplace_back();
             if (!level || !level->props) return;
             lod.enabled = flag(ObjectFields{level}, "bEnabled", true);
+            if (visual) lod.visual = std::make_shared<VisualLod>();
             required(lod, ObjectFields{apt::property(level, "RequiredModule").object()});
             if (const Object* s = apt::property(level, "SpawnModule").object()) spawn(lod, ObjectFields{s});
             const Object* type = apt::property(level, "TypeDataModule").object();
@@ -572,7 +794,18 @@ Program decode(const Object* system) {
                 ObjectFields t{type};
                 lod.trail.render_as_blade = flag(t, "RenderAsTrailOfBlade");
                 lod.trail.use_min_particle_distance = flag(t, "bUseMinParticleDistanceForTessellation");
-                lod.trail.loop_spawn = flag(t, "bLoopSpawn");
+                lod.trail.loop_spawn = flag(t, visual ? "bUseLoopSpawn" : "bLoopSpawn");
+                if (visual) {
+                    auto point = apt::property(type, "LocalBasePoints");
+                    if (point.data && point.property->array_dim == 2) {
+                        for (auto& edge : lod.trail.local_base_points) {
+                            edge = {point.field("X").as<float>(PropKind::Float),
+                                    point.field("Y").as<float>(PropKind::Float),
+                                    point.field("Z").as<float>(PropKind::Float)};
+                            point.data += prop_element_stride(point.property);
+                        }
+                    }
+                }
                 lod.trail.min_particle_distance = number(t, "MinParticleDistance");
                 lod.trail.min_tessellation_distance = number(t, "MinTessellationDistance");
                 lod.trail.max_trails = uint32_t(integer(t, "MaxTrailCount", 1));
@@ -581,7 +814,8 @@ Program decode(const Object* system) {
             }
             Reflected{apt::property(level, "Modules")}.each([&](const Reflected& m) {
                 const auto* object = m.object();
-                module(lod, apt::type_name(object), ObjectFields{object});
+                if (!visual || lod.visual->sprite || lod.mesh || lod.anim_trail || lod.trail.render_as_blade)
+                    module(lod, apt::type_name(object), ObjectFields{object}, visual);
             });
             if (lod.spatial()) full = true;
             if (lod.enabled && lod.has_spawn && !lod.anim_trail && !lod.rate.valid()) {
