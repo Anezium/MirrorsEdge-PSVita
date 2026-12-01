@@ -65,6 +65,13 @@ struct Object;
 // actor tick (reference APawn::performPhysics / ProcessRootMotion).
 bool animtree_drives_pawn_physics(World& world, Object* pawn);
 
+// Whether an advance from `from` to `to` fires a notify keyed at `key`: keys
+// in [from, to) fire, so a key at the advance start fires and one at its end
+// waits for the next advance (TV-0032 instant-notify cases). A non-looping
+// advance that reaches the clip end also takes a key exactly at the end; a
+// looping advance that wraps takes [from, length] and [0, to).
+bool anim_notify_fires(float key, float from, float to, float length, bool looping);
+
 struct AnimSequenceState {
     float time = 0.0f;
     // Time before the last advance (UAnimNodeSequence::PreviousTime); a jump

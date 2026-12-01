@@ -605,6 +605,12 @@ struct PoseAcc {
 }  // namespace
 
 // --- pure blend/sequence state ---------------------------------------------
+bool anim_notify_fires(float key, float from, float to, float length, bool looping) {
+    if (looping && to < from) return key >= from || key < to;  // wrapped advance
+    if (!(to > from)) return false;
+    return key >= from && (key < to || (!looping && to >= length && key <= to));
+}
+
 float animtree_loop_travel(const std::vector<Vec3>& keys) {
     if (keys.size() < 2) return 0.0f;
     const float dx = keys.back().x - keys.front().x;
@@ -1154,12 +1160,12 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
     Property* time_prop = ev->find_prop(names().make("Time"));
     Property* notify_prop = ev->find_prop(names().make("Notify"));
     if (!time_prop || !notify_prop || stride <= 0) return;
-    auto fire_range = [&](float start, float end) {
+    auto fire_range = [&]() {
         for (int32_t i = 0; i < arr->num; ++i) {
             const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
             float et = 0.0f;
             std::memcpy(&et, e + time_prop->offset, 4);
-            if (!(et > start && et <= end)) continue;
+            if (!anim_notify_fires(et, from, to, length, looping)) continue;
             Object* notify = nullptr;
             std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
             if (!notify) continue;
@@ -1185,12 +1191,7 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
                 });
         }
     };
-    if (looping && to < from) {
-        fire_range(from - 1e-6f, length + 1e-6f);
-        fire_range(-std::numeric_limits<float>::infinity(), to);
-    } else {
-        fire_range(from - 1e-6f, to + 1e-6f);
-    }
+    fire_range();
 }
 
 Object* sequence_for_node(AnimTreeRuntime::Impl* im, Object* node) {
