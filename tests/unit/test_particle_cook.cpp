@@ -1,4 +1,6 @@
+#include <cstddef>
 #include <cstdlib>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -129,6 +131,102 @@ TEST(particle_image_roundtrip_and_bad_identity) {
     op.u32(0);
     records[Operations].push_back(op.bytes);
     CHECK(!image.decode(encode(42, records), 42, &error));
+}
+
+TEST(particle_completion_template_delay) {
+    struct SystemValues {
+        ScriptArray emitters;
+        float delay = 0, delay_low = 0;
+        uint32_t use_range = 0;
+    } system_values;
+    struct RequiredValues {
+        int32_t loops = 3;
+        float duration = 1.0f, delay = 0.25f;
+        uint32_t first_only = 0, recalc = 0;
+    } required_values;
+    struct LodValues { Object* required; Object* spawn; };
+    struct SpawnValues { ScriptArray rate_table; };
+    Class system_class, emitter_class, lod_class, required_class, spawn_class;
+    ScriptStruct raw;
+    raw.kind = ObjKind::ScriptStruct;
+    std::deque<Property> props;
+    auto add = [&](Struct& owner, const char* name, PropKind kind, size_t offset,
+                   size_t size, Object* ref = nullptr) {
+        auto& p = props.emplace_back();
+        p.name = names().make(name);
+        p.kind = ObjKind::Property;
+        p.pk = kind;
+        p.offset = int32_t(offset);
+        p.elem_size = int32_t(size);
+        p.bool_mask = 1;
+        p.ref = ref;
+        owner.own_props.push_back(&p);
+    };
+    Property object_inner, float_inner;
+    object_inner.kind = float_inner.kind = ObjKind::Property;
+    object_inner.pk = PropKind::Object;
+    object_inner.elem_size = sizeof(Object*);
+    float_inner.pk = PropKind::Float;
+    float_inner.elem_size = sizeof(float);
+    add(system_class, "Emitters", PropKind::Array, offsetof(SystemValues, emitters),
+        sizeof(ScriptArray), &object_inner);
+    add(system_class, "Delay", PropKind::Float, offsetof(SystemValues, delay), sizeof(float));
+    add(system_class, "DelayLow", PropKind::Float, offsetof(SystemValues, delay_low), sizeof(float));
+    add(system_class, "bUseDelayRange", PropKind::Bool, offsetof(SystemValues, use_range), 4);
+    add(emitter_class, "LODLevels", PropKind::Array, 0, sizeof(ScriptArray), &object_inner);
+    add(lod_class, "RequiredModule", PropKind::Object, offsetof(LodValues, required), sizeof(Object*));
+    add(lod_class, "SpawnModule", PropKind::Object, offsetof(LodValues, spawn), sizeof(Object*));
+    add(required_class, "EmitterLoops", PropKind::Int, offsetof(RequiredValues, loops), 4);
+    add(required_class, "EmitterDuration", PropKind::Float, offsetof(RequiredValues, duration), 4);
+    add(required_class, "EmitterDelay", PropKind::Float, offsetof(RequiredValues, delay), 4);
+    add(required_class, "bDelayFirstLoopOnly", PropKind::Bool, offsetof(RequiredValues, first_only), 4);
+    add(required_class, "bDurationRecalcEachLoop", PropKind::Bool, offsetof(RequiredValues, recalc), 4);
+    add(spawn_class, "Rate", PropKind::Struct, 0, sizeof(SpawnValues), &raw);
+    add(raw, "LookupTable", PropKind::Array, 0, sizeof(ScriptArray), &float_inner);
+
+    Object system, emitter, lod, required, spawn;
+    float zeros[4]{};
+    SpawnValues spawn_values{{zeros, 4, 4}};
+    LodValues lod_values{&required, &spawn};
+    Object* lod_slot = &lod;
+    ScriptArray lods{&lod_slot, 1, 1};
+    Object* emitter_slot = &emitter;
+    system_values.emitters = {&emitter_slot, 1, 1};
+    auto bind = [](Object& object, Class& cls, void* values) {
+        object.cls = &cls;
+        object.props = static_cast<uint8_t*>(values);
+    };
+    bind(system, system_class, &system_values);
+    bind(emitter, emitter_class, &lods);
+    bind(lod, lod_class, &lod_values);
+    bind(required, required_class, &required_values);
+    bind(spawn, spawn_class, &spawn_values);
+
+    auto expect_time = [&](float seconds) {
+        const auto d = classify_template(&system);
+        CHECK(d.completion == Completion::TimeBound);
+        CHECK_EQ(d.seconds, seconds);
+        CHECK_EQ(d.draws, 0u);
+    };
+    system_values.delay = 0.5f;
+    system_values.delay_low = 0.125f;
+    expect_time(5.25f); // Three loops of 1 + 0.25 + 0.5.
+    system_values.use_range = 1;
+    const auto ranged = classify_template(&system);
+    CHECK(ranged.completion == Completion::LifetimeScalar);
+    CHECK_EQ(ranged.seconds, 0.0f);
+    CHECK_EQ(ranged.draws, uint32_t(DrawDelay));
+
+    system_values.use_range = 0;
+    required_values.delay = 0;
+    required_values.first_only = 1;
+    expect_time(3.0f); // Shortened retail completion gate after rollover.
+    system_values.delay = 3.0f;
+    expect_time(4.0f); // The gate cannot shorten before the first rollover.
+    required_values.recalc = 1;
+    CHECK(classify_template(&system).completion == Completion::LifetimeScalar);
+    required_values.loops = 1;
+    expect_time(4.0f); // A single loop keeps both delay sources.
 }
 
 TEST(particle_material_resource_uses_counted_texture_refs) {

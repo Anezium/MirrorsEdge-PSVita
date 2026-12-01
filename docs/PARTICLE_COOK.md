@@ -113,5 +113,9 @@ scale, burst count (CountLow present), and lifetime (per birth and enabled
 module), respectively. A template's mask is the union across its LODs.
 Step 2 must keep authoritative draws on a deterministic tape-side RNG stream
 independent of visual RNG. Preserve the actual sampling cadence and branch
-conditions, module order and any seeded module stream. The mask identifies
-possible consumers. It does not prescribe a draw on every tick.
+conditions, module order and any seeded module stream. The template delay range consumes one component-level draw at initialization.
+The per-LOD mask covers required-module delay draws. A fixed component delay
+adds to the emitter delay before calculating the clock. A first-loop-only
+delay shortens the completion gate after the first rollover. Burst drains
+and per-loop clock recalculation with that shortened gate use scalar timing.
+The mask identifies possible consumers. It does not prescribe a draw on every tick.

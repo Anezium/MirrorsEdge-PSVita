@@ -75,7 +75,13 @@ void add_reason(std::string& list, const std::string& reason) {
     list += reason;
 }
 
-Deadline lod_deadline(const Object* lod) {
+struct TemplateDelay {
+    float high = 0;
+    float low = 0;
+    bool use_range = false;
+};
+
+Deadline lod_deadline(const Object* lod, TemplateDelay template_delay = {}) {
     const Object* required = property(lod, "RequiredModule").object();
     const Object* spawn = property(lod, "SpawnModule").object();
     const Object* type = property(lod, "TypeDataModule").object();
@@ -165,10 +171,9 @@ Deadline lod_deadline(const Object* lod) {
         anim_trail ? "AnimTrail notify supplies birth times" :
         (is_spawn_parameter(rate) || is_spawn_parameter(scale)) ? "ParticleModuleSpawn parameter input" : ""};
     const float duration = number(required, "EmitterDuration");
-    const float delay = number(required, "EmitterDelay");
+    const float delay = number(required, "EmitterDelay") + template_delay.high;
     if (anim_trail || !bounded_lifetime || !std::isfinite(duration) || !std::isfinite(delay) ||
-        !(duration > 0) || !(delay >= 0) ||
-        (loops > 1 && property(required, "bDelayFirstLoopOnly").flag() && delay != 0) ||
+        !(duration > 0) || !(delay >= 0) || template_delay.use_range ||
         (draws & (DrawDuration | DrawDelay))) return scalar;
     if (spawn && !(max_scalar(rate) == 0 || max_scalar(scale) == 0)) return scalar;
     for (int32_t i = 0; i < bursts.array().num; ++i) {
@@ -177,7 +182,17 @@ Deadline lod_deadline(const Object* lod) {
         if (!(time >= 0 && time + lifetime + scheduler_margin < duration) || lifetime == 0)
             return scalar;
     }
-    const float done = (duration + delay) * float(loops);
+    const float first_duration = duration + delay;
+    float done = first_duration * float(loops);
+    if (loops > 1 && delay != 0 && property(required, "bDelayFirstLoopOnly").flag()) {
+        // After the first rollover, retail subtracts the combined delay from
+        // EmitterDuration and compares age against that duration times loops.
+        // Bursts can keep the emitter alive across the shortened gate, and
+        // subsequent recalculations can restore the original gate.
+        if (bursts.array().num || property(required, "bDurationRecalcEachLoop").flag())
+            return scalar;
+        done = std::max(first_duration, (first_duration - delay) * float(loops));
+    }
     return std::isfinite(done) ? Deadline{Completion::TimeBound, done, draws, {}} : scalar;
 }
 
@@ -543,9 +558,13 @@ CookedPackage Cook::run() {
 
 Deadline classify_template(const Object* system) {
     const Value emitters = property(system, "Emitters");
-    Deadline result{Completion::TimeBound, 0, 0, {}};
-    bool scalar = false, never = false;
+    const TemplateDelay delay{number(system, "Delay"), number(system, "DelayLow"),
+                              property(system, "bUseDelayRange").flag()};
+    Deadline result{Completion::TimeBound, 0, delay.use_range ? uint32_t(DrawDelay) : 0u, {}};
+    bool scalar = delay.use_range, never = false;
     std::string full, unknown, timed_reason;
+    if (delay.use_range && (!std::isfinite(delay.low) || !std::isfinite(delay.high)))
+        unknown = "ParticleSystem.Delay/DelayLow is not finite";
     for (int32_t i = 0; i < emitters.array().num; ++i) {
         const Object* emitter = emitters.element(i).object();
         if (!emitter || property(emitter, "bCookedOut").flag()) continue;
@@ -558,7 +577,7 @@ Deadline classify_template(const Object* system) {
                 emitter_never = false;
                 continue;
             }
-            const auto d = lod_deadline(lod);
+            const auto d = lod_deadline(lod, delay);
             result.draws |= d.draws;
             emitter_never &= integer(property(lod, "RequiredModule").object(), "EmitterLoops") == 0;
             scalar |= d.completion == Completion::LifetimeScalar ||
