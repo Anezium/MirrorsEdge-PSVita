@@ -552,9 +552,10 @@ std::string audio_manifest_line(const AudioWaveInfo& wave, const std::string& co
 std::string audio_cue_tree(const AudioCueInfo& cue, const AudioInventory& inv) {
     std::string out;
     char head[256];
-    std::snprintf(head, sizeof head, "%s.%s class=%s category=%s nodes=%zu waves=%zu",
+    std::snprintf(head, sizeof head, "%s.%s class=%s category=%s nodes=%llu waves=%llu",
                   cue.package.c_str(), cue.path.c_str(), cue.sound_class.c_str(),
-                  cue.category.c_str(), cue.nodes.size(), cue.waves.size());
+                  cue.category.c_str(), static_cast<unsigned long long>(cue.nodes.size()),
+                  static_cast<unsigned long long>(cue.waves.size()));
     out += head;
     out += "\n";
     for (const AudioNodeInfo& n : cue.nodes) {
@@ -564,11 +565,13 @@ std::string audio_cue_tree(const AudioCueInfo& cue, const AudioInventory& inv) {
             line += " wave=" + inv.waves[size_t(n.wave_index)].name;
         if (n.cls == "SoundNodeRandom") {
             char b[96];
-            std::snprintf(b, sizeof b, " weights=%zu", n.weights.size());
+            std::snprintf(b, sizeof b, " weights=%llu",
+                          static_cast<unsigned long long>(n.weights.size()));
             line += b;
         } else if (n.cls == "SoundNodeMixer" || n.cls == "SoundNodeConcatenator") {
             char b[96];
-            std::snprintf(b, sizeof b, " inputs=%zu", n.input_volume.size());
+            std::snprintf(b, sizeof b, " inputs=%llu",
+                          static_cast<unsigned long long>(n.input_volume.size()));
             line += b;
         } else if (n.cls == "SoundNodeAttenuation" || n.cls == "SoundNodeAmbient") {
             char b[160];

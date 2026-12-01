@@ -3297,13 +3297,19 @@ std::string kismet_matinee_report(const World& world) {
 
 void Kismet::print_summary() const {
     if (trace_on_) {
-        std::printf("kismet trace (%zu lines, frame 0 = level start):\n", trace_lines_.size());
+        std::printf("kismet trace (%llu lines, frame 0 = level start):\n",
+                    static_cast<unsigned long long>(trace_lines_.size()));
         for (const auto& t : trace_lines_) std::printf("  %s\n", t.second.c_str());
     }
     size_t objects = 0;
     for (const auto& kv : objects_of_) objects += kv.second.size();
-    std::printf("kismet: %zu sequences (%zu root), %zu objects, %zu events registered, %zu latent now\n",
-                sequences_.size(), roots_.size(), objects, events_.size(), latent_count());
+    std::printf("kismet: %llu sequences (%llu root), %llu objects, %llu events registered, "
+                "%llu latent now\n",
+                static_cast<unsigned long long>(sequences_.size()),
+                static_cast<unsigned long long>(roots_.size()),
+                static_cast<unsigned long long>(objects),
+                static_cast<unsigned long long>(events_.size()),
+                static_cast<unsigned long long>(latent_count()));
     std::printf("kismet: %d op activations, %d event activations, %d frames\n", activations_,
                 event_activations_, frame_);
     std::vector<std::tuple<int, std::string, std::string>> rows;

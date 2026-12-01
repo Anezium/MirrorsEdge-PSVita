@@ -58,7 +58,8 @@ public:
     int playing() const;
     size_t latent_count() const;
     void print_summary() const;
-    // One line for the host and Vita logs (no %zu; newlib prints it literally).
+    // One line for the host and Vita logs (no size_t z-modifier formats; newlib
+    // prints those literally on the Vita).
     std::string summary_line() const;
     const std::map<std::string, int>& track_classes() const { return track_classes_; }
     const std::vector<std::string>& log() const { return log_; }

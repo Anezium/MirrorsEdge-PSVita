@@ -1100,12 +1100,15 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         const std::string extent_text = hex_vec(extent);
         const std::string time_text = hex_bits(hit.time);
         std::fprintf(out, "%d %s | %s | in start=%s end=%s extent=%s actors=%d extra=%d"
-                          " given=%d%d loc=%zu norm=%zu info=%zu | out found=%d from_actors=%d"
+                          " given=%d%d loc=%llu norm=%llu info=%llu | out found=%d from_actors=%d"
                           " actor=%s time=%s loc=",
                      W(vm, f).frame(), caller.c_str(), function.c_str(), start_text.c_str(),
                      end_text.c_str(), extent_text.c_str(), trace_actors ? 1 : 0, extra,
-                     start_given ? 1 : 0, actors_given ? 1 : 0, loc ? loc_n : 0, norm ? norm_n : 0,
-                     info ? info_n : 0, found ? 1 : 0, from_actor ? 1 : 0, actor_path.c_str(),
+                     start_given ? 1 : 0, actors_given ? 1 : 0,
+                     static_cast<unsigned long long>(loc ? loc_n : 0),
+                     static_cast<unsigned long long>(norm ? norm_n : 0),
+                     static_cast<unsigned long long>(info ? info_n : 0),
+                     found ? 1 : 0, from_actor ? 1 : 0, actor_path.c_str(),
                      time_text.c_str());
         if (loc) put_hex(out, loc, loc_n);
         std::fprintf(out, " norm=");
