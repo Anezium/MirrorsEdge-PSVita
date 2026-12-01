@@ -3129,6 +3129,35 @@ TEST(w1_combo_notifies_dispatch_to_weapon_or_controller) {
     world.destroy(rig.alice);
 }
 
+// TV-0032 a-weapon-blend-consumes-buffer-while-walking and
+// a-weapon-blend-has-no-fire-while-falling: with a buffered press, the
+// weapon's NotifyComboBlendingStart fires and resets its flags only while the
+// instigator walks; falling leaves blending-start and the buffer set.
+TEST(w1_tv0032_weapon_blend_consumes_buffer_only_walking) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    for (bool walking : {true, false}) {
+        LockRig rig = lock_rig(*f);
+        Object* blade = world.spawn(f->lk.find_class("AliceGame.VorpalBlade"), nullptr, {}, {}, {}, nullptr, nullptr);
+        Object* blend = f->make("AliceGame.AliceAnimNotify_ComboBlendingStart", nullptr, "TestBlendBuffer");
+        CHECK(rig.alice && blade && blend);
+        if (!rig.alice || !blade || !blend) return;
+        world.set_object(rig.alice, "Weapon", blade);
+        world.set_object(blade, "Instigator", rig.alice);
+        world.set_object(blade, "Owner", rig.alice);
+        world.set_byte(rig.alice, "Physics", walking ? 1 : 2);
+        put_bool(blade, "FlagHasComboInputBeforeBlendingStart", true);
+        CHECK(alice_combo_notify(world, rig.alice, blend));
+        CHECK_EQ(get_bool(blade, "FlagComboBlendingStart"), !walking);
+        CHECK_EQ(get_bool(blade, "FlagHasComboInputBeforeBlendingStart"), !walking);
+        world.set_object(rig.alice, "Weapon", nullptr);
+        world.destroy(blade);
+        world.destroy(rig.controller);
+        world.destroy(rig.alice);
+    }
+}
+
 // SPEC-W1-vorpal-combo-notifies, AllowFacingTarget: the notify copies its
 // flag to the Alice pawn's bAllowFacingTargetInSpeicalMove and leaves the
 // pawn's other bools and rotation alone.
