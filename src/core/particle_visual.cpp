@@ -1,0 +1,1011 @@
+#include "particle_visual.h"
+#include "ue_math.h"
+
+#include <algorithm>
+#include <cmath>
+#include <map>
+#include <tuple>
+#ifdef __ARM_NEON
+#include <arm_neon.h>
+#endif
+
+namespace amr::particles {
+namespace {
+constexpr float tau = 6.283185307179586f;
+constexpr Vec3 one{1,1,1};
+Vec3 add(Vec3 a, Vec3 b) { return {a.x+b.x, a.y+b.y, a.z+b.z}; }
+Vec3 sub(Vec3 a, Vec3 b) { return {a.x-b.x, a.y-b.y, a.z-b.z}; }
+Vec3 mul(Vec3 a, float b) { return {a.x*b, a.y*b, a.z*b}; }
+Vec3 mul(Vec3 a, Vec3 b) { return {a.x*b.x, a.y*b.y, a.z*b.z}; }
+float dot(Vec3 a, Vec3 b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+Vec3 cross(Vec3 a, Vec3 b) {
+    return {a.y*b.z-a.z*b.y, a.z*b.x-a.x*b.z, a.x*b.y-a.y*b.x};
+}
+float length(Vec3 v) { return std::sqrt(dot(v,v)); }
+Vec3 unit(Vec3 a) { const float n = length(a); return n > 1e-6f ? mul(a, 1/n) : Vec3{}; }
+Vec3 rotated(const VisualPose& p, Vec3 v) {
+    return add(add(mul(p.axes[0],v.x),mul(p.axes[1],v.y)),mul(p.axes[2],v.z));
+}
+Vec3 normal(const VisualPose& p, Vec3 v) { return rotated(p, mul(v, p.scale)); }
+Vec3 point(const VisualPose& p, Vec3 v) { return add(p.origin, normal(p,v)); }
+Vec3 inverse_normal(const VisualPose& p, Vec3 v) {
+    return {p.scale.x ? dot(v,p.axes[0])/p.scale.x : 0,
+            p.scale.y ? dot(v,p.axes[1])/p.scale.y : 0,
+            p.scale.z ? dot(v,p.axes[2])/p.scale.z : 0};
+}
+float bounded(float v, float hi) { return std::isfinite(v) ? std::clamp(v, 0.f, hi) : 0; }
+uint8_t byte(float v) { return uint8_t(bounded(v, 1) * 255.f + .5f); }
+
+struct XYZ {
+    std::vector<float> x, y, z;
+    void resize(size_t n) { x.resize(n); y.resize(n); z.resize(n); }
+    Vec3 get(size_t i) const { return {x[i], y[i], z[i]}; }
+    void set(size_t i, Vec3 v) { x[i]=v.x; y[i]=v.y; z[i]=v.z; }
+    void copy(size_t dst, size_t src) { set(dst, get(src)); }
+};
+
+struct OrbitPayload {
+    XYZ base_offset, offset, rotation, base_rate, rate;
+    void resize(size_t n) {
+        base_offset.resize(n); offset.resize(n); rotation.resize(n); base_rate.resize(n); rate.resize(n);
+    }
+    void copy(size_t dst, size_t src) {
+        base_offset.copy(dst,src); offset.copy(dst,src); rotation.copy(dst,src);
+        base_rate.copy(dst,src); rate.copy(dst,src);
+    }
+};
+
+struct Live {
+    XYZ position, velocity, base_velocity, size, base_size, color, base_color, orbit;
+    std::vector<float> rotation, rotation_rate, age, lifetime, relative, alpha, base_alpha;
+    std::vector<float> subuv_time, blend;
+    std::vector<uint8_t> first, second;
+    std::vector<std::array<float,4>> dynamic;
+    size_t count() const { return age.size(); }
+    auto vectors() { return std::tie(position,velocity,base_velocity,size,base_size,color,base_color,orbit); }
+    auto scalars() {
+        return std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
+                        subuv_time,blend,first,second,dynamic);
+    }
+    void resize(size_t n, bool has_dynamic) {
+        std::apply([&](auto&... c) { (c.resize(n), ...); }, vectors());
+        const size_t nd = has_dynamic ? n : 0;
+        std::apply([&](auto&... c) { (c.resize(n), ...); },
+                   std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
+                            subuv_time,blend,first,second));
+        dynamic.resize(nd);
+    }
+    void copy(size_t dst, size_t src) {
+        std::apply([&](auto&... c) { (c.copy(dst,src), ...); }, vectors());
+        std::apply([&](auto&... c) { ((c.empty() ? void() : void(c[dst]=c[src])), ...); }, scalars());
+    }
+};
+
+struct SpawnPlan {
+    size_t births = 0, rate_births = 0;
+    float start = 0, increment = 0;
+};
+
+struct Emitter {
+    const Slot* slot = nullptr;
+    const Lod* level = nullptr;
+    VisualPriority priority = VisualPriority::Effect;
+    Random rng;
+    std::vector<Random> seeded;
+    std::vector<size_t> sibling_slot, sibling_cursor;
+    std::vector<XYZ> acceleration;
+    std::vector<OrbitPayload> orbits;
+    std::vector<uint8_t> fired;
+    Live live;
+    SpawnPlan spawn;
+    Vec3 old_origin{};
+    float delay = 0, duration = 0, seconds = 0, loop_time = 0, time = 0, fraction = 0;
+    int lod = -1, loops = 0;
+    bool paused = false, has_dynamic = false;
+    Vec3 attractor{};
+    float attractor_range = 0, attractor_scale = 1;
+
+    void resize(size_t n) {
+        live.resize(n, has_dynamic);
+        for (size_t j = 0; level && j < level->modules.size(); ++j) {
+            if (level->modules[j].kind == Kind::Acceleration) acceleration[j].resize(n);
+            if (level->modules[j].kind == Kind::Orbit) orbits[j].resize(n);
+        }
+    }
+    void erase(size_t i) {
+        const size_t last = live.count()-1;
+        if (i != last) {
+            live.copy(i,last);
+            for (size_t j = 0; j < level->modules.size(); ++j) {
+                if (level->modules[j].kind == Kind::Acceleration) acceleration[j].copy(i,last);
+                if (level->modules[j].kind == Kind::Orbit) orbits[j].copy(i,last);
+            }
+        }
+        resize(last);
+    }
+};
+
+struct Component {
+    uint32_t generation = 0;
+    std::shared_ptr<const Program> program;
+    std::vector<VisualParameter> parameters;
+    std::vector<Emitter> emitters;
+    std::vector<size_t> births;
+    VisualPose pose;
+    float dt = 0, fov = 0, world_dilation = 1;
+    size_t work_index = 0;
+
+    bool active = true, pending = false, pose_known = false, player_owned = false;
+    bool suppress = false, reserved_cue = false;
+};
+
+void timing(Emitter& e, const Program& p) {
+    const auto& l = *e.level;
+    e.delay = l.delay_range ? l.delay_low + (l.delay-l.delay_low)*e.rng.draw() : l.delay;
+    e.delay += p.delay_range ? p.delay_low+(p.delay-p.delay_low)*e.rng.draw() : p.delay;
+    if (l.delay_first && e.loops) e.delay = 0;
+    e.duration = e.delay + (l.duration_range ?
+        l.duration_low+(l.duration-l.duration_low)*e.rng.draw() : l.duration);
+}
+
+void reset_seed(Emitter& e, size_t j, const Parameters& params) {
+    const Module& m = e.level->modules[j];
+    float parameter = 0;
+    const bool instance = m.seed_from_instance && m.visual && params.scalar(m.visual->seed_key, &parameter)
+        && std::isfinite(parameter) && std::fabs(parameter) < 2147483520.f;
+    if (instance && !m.seed_is_index) {
+        e.seeded[j].seed = uint32_t(int32_t(parameter));
+        return;
+    }
+    const size_t count = m.seeds.size();
+    if (!count) {
+        e.seeded[j].seed = e.rng.seed ^ uint32_t(j * 16777619u);
+        return;
+    }
+    const size_t n = instance ? size_t(std::clamp(parameter, 0.f, float(count-1))) :
+        m.random_seed ? size_t(e.rng.draw()*float(count)) : 0;
+    e.seeded[j].seed = uint32_t(m.seeds[n]);
+}
+
+void setup_lod(Emitter& e, int lod, const Component& c) {
+    if (!e.slot->present || e.slot->lods.empty()) return;
+    const int selected = lod >= 0 && size_t(lod) < e.slot->lods.size() ? lod : 0;
+    if (selected == e.lod) return;
+    const Lod* next = &e.slot->lods[size_t(selected)];
+    if (!next->enabled || !next->visual || !next->visual->sprite ||
+        (e.level && next->local != e.level->local)) e.resize(0);
+    e.level = next;
+    e.lod = selected;
+    e.paused = !c.active && next->kill_on_deactivate;
+    if (!next->enabled || !next->visual || !next->visual->sprite) return;
+    timing(e, *c.program);
+    e.fired.assign(next->bursts.size(), 0);
+    for (size_t i = 0; i < e.fired.size(); ++i)
+        e.fired[i] = next->bursts[i].time < e.time;
+    const size_t n = next->modules.size();
+    e.acceleration.resize(n);
+    e.orbits.resize(n);
+    e.seeded.resize(n);
+    e.sibling_slot.assign(n, c.emitters.size());
+    e.sibling_cursor.assign(n, 0);
+    e.has_dynamic = false;
+    const Parameters params{nullptr, &c.parameters};
+    for (size_t j = 0; j < n; ++j) {
+        const Module& m = next->modules[j];
+        if (m.seeded) reset_seed(e,j,params);
+        if (m.kind == Kind::Dynamic) e.has_dynamic = true;
+        if (m.kind != Kind::Sibling || !m.visual || m.visual->source_key.empty()) continue;
+        for (size_t k = 0; k < c.emitters.size(); ++k)
+            if (c.program->slots[k].visual_name == m.visual->source_key) {
+                e.sibling_slot[j] = k;
+                break;
+            }
+    }
+    e.resize(e.live.count());
+}
+
+void plan(Emitter& e, const Component& c) {
+    e.spawn = {};
+    if (!e.level || !e.level->visual || !e.level->enabled || !e.level->visual->sprite || e.paused) return;
+    const Lod& l = *e.level;
+    const float dt = c.dt;
+    const bool first = e.seconds == 0;
+    e.seconds += dt;
+    e.loop_time += dt;
+    const bool looped = e.duration > .0001f &&
+        (l.legacy ? e.seconds >= e.duration * float(e.loops+1) : e.loop_time >= e.duration);
+    if (looped) {
+        ++e.loops;
+        if (!l.legacy) e.loop_time -= e.duration;
+        std::fill(e.fired.begin(),e.fired.end(),0);
+        if (l.recalc || (l.delay_first && e.loops==1)) timing(e,*c.program);
+        for (size_t j = 0; j < l.modules.size(); ++j)
+            if (l.modules[j].seeded && l.modules[j].reset_seed)
+                reset_seed(e,j,Parameters{nullptr,&c.parameters});
+    }
+    const float clock = l.legacy ? (e.duration > .0001f ? std::fmod(e.seconds,e.duration) : e.seconds)
+                                 : e.loop_time;
+    e.time = clock - e.delay;
+    for (size_t i = e.live.count(); i-- > 0;)
+        if (e.live.relative[i] > 1) e.erase(i);
+    if (!l.has_spawn || c.suppress || !c.active || e.time < 0 ||
+        (!first && l.loops && e.loops >= l.loops && e.seconds >= e.duration*float(l.loops))) return;
+
+    const Parameters p{nullptr, &c.parameters};
+    const float scale = l.rate_scale.valid() ? l.rate_scale.scalar(e.time,e.rng,p) : 1;
+    const float rate = bounded(l.rate.scalar(e.time,e.rng,p) * scale, 1e6f);
+    size_t bursts = 0;
+    for (size_t i = 0; i < l.bursts.size(); ++i) {
+        const auto& b = l.bursts[i];
+        if (e.fired[i] || b.time > e.time) continue;
+        const float u = b.low >= 0 ? e.rng.draw() : 1;
+        const int low = b.low >= 0 ? b.low : 0;
+        bursts += size_t(bounded(float(low)+std::round(u*(float(b.count)-float(low))), 1e6f));
+        e.fired[i] = 1;
+    }
+    const float rate_dt = bursts ? std::max(dt,.00001f) : dt;
+    const float expected = e.fraction + rate * rate_dt;
+    const float whole = std::floor(expected);
+    e.spawn.rate_births = size_t(whole);
+    e.spawn.increment = rate > 0 ? 1/rate : 0;
+    e.spawn.start = rate_dt + (e.fraction-1)*e.spawn.increment;
+    e.spawn.births = e.spawn.rate_births + bursts;
+    e.fraction = expected-whole;
+}
+
+Vec3 force_space(const Module& m, const Component& c, const Lod& l, Vec3 v) {
+    if (l.local && m.flag1) v = inverse_normal(c.pose,v);
+    else if (!l.local && !m.flag1) v = normal(c.pose,v);
+    return m.flag2 ? mul(v,c.pose.scale) : v;
+}
+
+Vec3 primitive_direction(const Module& m, Random& rng, unsigned axis) {
+    Vec3 dir{};
+    for (unsigned attempt = 0; attempt < 64; ++attempt) {
+        float v[3]{};
+        for (unsigned i = 0; i < 3; ++i) {
+            const unsigned flags = (m.axes >> (i*2)) & 3u;
+            if (flags) {
+                const float u = rng.draw();
+                v[i] = flags == 3 ? 2*u-1 : flags == 1 ? u : -u;
+            }
+        }
+        dir = {v[0],v[1],v[2]};
+        if (axis == 3) return dir; // the sphere clamps by normalized direction
+        v[axis] = 0;
+        if (dot({v[0],v[1],v[2]}, {v[0],v[1],v[2]}) <= 1) return dir;
+    }
+    return unit(dir);
+}
+
+void add_velocity(Live& p, size_t i, Vec3 v, bool base) {
+    p.velocity.set(i,add(p.velocity.get(i),v));
+    if (base) p.base_velocity.set(i,add(p.base_velocity.get(i),v));
+}
+
+void select_subuv(const Lod& l, const Module& m, Live& p, size_t i, float t,
+                  Random& rng, const Parameters& params) {
+    const auto& v = *l.visual;
+    if (!v.subuv) return;
+    const unsigned cells = unsigned(v.columns)*v.rows;
+    float blend = 0;
+    unsigned index;
+    if (v.subuv >= 3) {
+        const float period = v.random_changes > 0 ? .99f/(float(v.random_changes)+1) : 1;
+        if (p.subuv_time[i] != 0 && p.relative[i]-p.subuv_time[i] <= period) return;
+        blend = rng.draw();
+        index = unsigned(blend * float(cells));
+        p.subuv_time[i] = p.relative[i];
+    } else {
+        const float frame = m.value.scalar(t,rng,params);
+        index = unsigned(bounded(frame, float(cells-1)));
+        blend = bounded(std::fabs(frame-float(index)), 1);
+    }
+    const bool interpolated = v.subuv == 2 || v.subuv == 4;
+    p.first[i] = uint8_t(index);
+    p.second[i] = uint8_t(interpolated ? (index+1)%cells : index);
+    p.blend[i] = interpolated ? blend : 0;
+}
+
+void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth) {
+    const auto& l = *e.level;
+    const auto& m = l.modules[j];
+    const Parameters params{nullptr,&c.parameters};
+    Random& rng = birth && m.seeded ? e.seeded[j] : e.rng;
+    auto& p = e.live;
+    const float t = e.time, life = p.relative[i], age = p.age[i];
+    auto value = [&](const Distribution& d, float clock, Vec3 fallback = {}) {
+        return d.valid() ? d.value(clock,rng,params) : fallback;
+    };
+    auto scalar = [&](const Distribution& d, float clock, float fallback = 0) {
+        return d.valid() ? d.scalar(clock,rng,params) : fallback;
+    };
+    switch (m.kind) {
+    case Kind::Lifetime:
+        if (birth) {
+            p.lifetime[i] += scalar(m.value,t);
+            if (p.lifetime[i] > 0) p.relative[i] = age/p.lifetime[i];
+        }
+        break;
+    case Kind::Location:
+        if (birth) {
+            const Vec3 v = value(m.value,t);
+            p.position.set(i,add(p.position.get(i),l.local?v:normal(c.pose,v)));
+        }
+        break;
+    case Kind::Sphere: case Kind::Cylinder:
+        if (birth) {
+            const bool sphere = m.kind == Kind::Sphere;
+            const unsigned axis = sphere ? 3 : std::min<unsigned>(m.mode,2);
+            const Vec3 center = value(m.value,t);
+            const float radius = scalar(m.extra,t);
+            const float halfheight = sphere ? 0 : .5f*scalar(m.third,t);
+            Vec3 dir = primitive_direction(m,rng,axis);
+            Vec3 delta{};
+            if (sphere) {
+                delta = mul(m.flag1 || dot(dir,dir)>1 ? unit(dir) : dir,radius);
+            } else {
+                float v[] = {dir.x,dir.y,dir.z};
+                const float axial = v[axis];
+                v[axis] = 0;
+                Vec3 planar{v[0],v[1],v[2]};
+                const bool on_cap = std::fabs(std::fabs(axial*halfheight)-halfheight) < .0001f;
+                if (m.flag1 && !on_cap) planar = unit(planar);
+                delta = mul(planar,radius);
+                float xyz[] = {delta.x,delta.y,delta.z};
+                xyz[axis] = axial*halfheight;
+                delta = {xyz[0],xyz[1],xyz[2]};
+            }
+            const Vec3 offset = add(center,delta);
+            p.position.set(i,add(p.position.get(i),l.local?offset:normal(c.pose,offset)));
+            if (m.flag2) {
+                if (!sphere && m.flag3 && l.local) {
+                    if (axis == 0) delta.x = 0;
+                    if (axis == 1) delta.y = 0;
+                    if (axis == 2) delta.z = 0;
+                }
+                const Distribution& scale = sphere ? m.third : m.visual->cylinder_velocity;
+                const Vec3 v = l.local ? delta : sub(normal(c.pose,offset),center);
+                add_velocity(p,i,mul(v,scalar(scale,t,1)),true);
+            }
+        }
+        break;
+    case Kind::Sibling:
+        if (birth && e.sibling_slot[j] < c.emitters.size()) {
+            const Emitter& src = c.emitters[e.sibling_slot[j]];
+            const size_t count = src.live.count() - size_t(&src == &e);
+            if (!count) break;
+            const size_t k = m.mode ? e.sibling_cursor[j]++ % count : size_t(rng.draw()*float(count));
+            Vec3 pos = src.live.position.get(k);
+            Vec3 vel = src.live.velocity.get(k);
+            if (src.level->local && !l.local) { pos = point(c.pose,pos); vel = normal(c.pose,vel); }
+            if (!src.level->local && l.local) {
+                pos = inverse_normal(c.pose,sub(pos,c.pose.origin)); vel = inverse_normal(c.pose,vel);
+            }
+            p.position.set(i,pos);
+            if (m.flag1) add_velocity(p,i,mul(vel,m.scale),true);
+        }
+        break;
+    case Kind::Velocity:
+        if (birth) {
+            const Vec3 direction = unit(sub(p.position.get(i),l.local?Vec3{}:c.pose.origin));
+            const Vec3 v = force_space(m,c,l,value(m.value,t));
+            Vec3 radial = mul(direction,scalar(m.extra,t));
+            if (m.flag2) radial = mul(radial,c.pose.scale);
+            add_velocity(p,i,add(v,radial),true);
+        }
+        break;
+    case Kind::Acceleration: {
+        if (birth) {
+            const Vec3 a = value(m.value,t);
+            e.acceleration[j].set(i,m.flag2?mul(a,c.pose.scale):a);
+        }
+        const Vec3 a = e.acceleration[j].get(i);
+        add_velocity(p,i,mul(l.local&&m.flag1?inverse_normal(c.pose,a):a,birth?age:c.dt),true);
+        break;
+    }
+    case Kind::AccelerationOverLife:
+        if (!birth) {
+            const Vec3 a = value(m.value,life);
+            add_velocity(p,i,mul(l.local&&m.flag1?inverse_normal(c.pose,a):a,c.dt),true);
+        }
+        break;
+    case Kind::VelocityOverLife:
+        if (m.flag3) {
+            const Vec3 v = value(m.value,life);
+            const Vec3 output = birth ? (m.flag2?mul(v,c.pose.scale):v) : force_space(m,c,l,v);
+            p.velocity.set(i,output);
+            if (birth) p.base_velocity.set(i,output);
+        } else if (!birth) {
+            const Vec3 v = force_space(m,c,l,value(m.value,life,one));
+            p.velocity.set(i,mul(p.velocity.get(i),v));
+        }
+        break;
+    case Kind::AttractorPoint:
+        if (!birth) {
+            const Vec3 delta = sub(e.attractor,p.position.get(i));
+            const float distance = length(delta);
+            const float range = e.attractor_range;
+            if (distance > 1e-6f && distance <= range) {
+                const float strength = scalar(m.third,m.flag3?(range-distance)/range:t);
+                add_velocity(p,i,mul(delta,strength*e.attractor_scale*c.dt/distance),m.flag2);
+            }
+        }
+        break;
+    case Kind::Size:
+        if (birth) {
+            const Vec3 v = add(p.base_size.get(i),value(m.value,t));
+            p.size.set(i,v);
+            p.base_size.set(i,v);
+        }
+        break;
+    case Kind::SizeLife: case Kind::SizeTime:
+        if (m.kind == Kind::SizeLife || !birth) {
+            const Vec3 v = value(m.value,m.kind==Kind::SizeLife?life:age,one);
+            p.size.set(i,mul(p.size.get(i),{m.flag1?v.x:1,m.flag2?v.y:1,m.flag3?v.z:1}));
+        }
+        break;
+    case Kind::SizeScale:
+        if (!birth) p.size.set(i,mul(p.base_size.get(i),value(m.value,life,one)));
+        break;
+    case Kind::Color: case Kind::ColorLife:
+        if (birth || m.kind == Kind::ColorLife) {
+            const float clock = m.kind == Kind::Color ? t : life;
+            const Vec3 rgb = value(m.value,clock,one);
+            float alpha = scalar(m.extra,clock,1);
+            if (m.flag1 && birth && m.kind == Kind::Color) alpha = bounded(alpha,1);
+            p.color.set(i,rgb);
+            p.alpha[i] = alpha;
+            if (birth) { p.base_color.set(i,rgb); p.base_alpha[i] = alpha; }
+        }
+        break;
+    case Kind::ColorScale: {
+        const float clock = m.flag2 ? t : life;
+        p.color.set(i,mul(p.color.get(i),value(m.value,clock,one)));
+        p.alpha[i] *= scalar(m.extra,clock,1);
+        break;
+    }
+    case Kind::Rotation:
+        if (birth) p.rotation[i] += scalar(m.value,t)*tau;
+        break;
+    case Kind::RotationRate:
+        if (birth) p.rotation_rate[i] += scalar(m.value,t)*tau;
+        break;
+    case Kind::SubUV:
+        select_subuv(l,m,p,i,m.flag1?life/c.world_dilation:life,rng,params);
+        break;
+    case Kind::Orbit: {
+        auto& o = e.orbits[j];
+        const auto& opts = m.visual->orbit_options;
+        const unsigned phase = birth ? 1u : 2u;
+        auto get = [&](size_t k, const Distribution& d) {
+            return opts[k]&phase ? value(d,opts[k]&4?t:life) : Vec3{};
+        };
+        Vec3 off = get(0,m.value), rot = get(1,m.extra), rate = get(2,m.third);
+        if (birth) {
+            o.base_offset.set(i,off);
+            o.base_rate.set(i,rate);
+        } else {
+            off = add(o.base_offset.get(i),off);
+            rate = add(o.base_rate.get(i),rate);
+            rot = add(o.rotation.get(i),rot);
+        }
+        o.offset.set(i,off); o.rotation.set(i,rot); o.rate.set(i,rate);
+        break;
+    }
+    case Kind::Dynamic: {
+        for (size_t k = 0; k < m.visual->dynamic.size(); ++k) {
+            const auto& param = m.visual->dynamic[k];
+            if (!birth && param.spawn_only) continue;
+            const Vec3 vel = p.velocity.get(i);
+            const float quantities[] = {1,vel.x,vel.y,vel.z,length(vel)};
+            const bool use_value = !param.method || param.scale_velocity;
+            p.dynamic[i][k] = quantities[std::min<unsigned>(param.method,4)] *
+                (use_value?scalar(param.value,param.emitter_time?t:life,1):1);
+        }
+        break;
+    }
+    case Kind::KillHeight:
+        break; // emitter-wide threshold sampled once in the update pass
+    }
+}
+
+VisualPose orbit_basis(Vec3 rot) {
+    // Euler turns are roll, pitch and yaw in UE component axes.
+    auto units = [](float angle) {
+        return std::isfinite(angle) ? int32_t(std::fmod(angle,1.f)*65536.f) : 0;
+    };
+    float x[3], y[3], z[3];
+    rot_axes(units(rot.y),units(rot.z),units(rot.x),x,y,z);
+    return {{},{{x[0],x[1],x[2]},{y[0],y[1],y[2]},{z[0],z[1],z[2]}},one};
+}
+
+void orbit_update(Emitter& e, size_t i, float dt) {
+    Vec3 total{}, offset{}, rotation{}, rate{};
+    VisualPose basis;
+    OrbitPayload* previous = nullptr;
+    auto end_link = [&] {
+        rotation = add(rotation,mul(rate,dt));
+        previous->rotation.set(i,rotation);
+        if (dot(rotation,rotation) > 1e-10f) {
+            const VisualPose turn = orbit_basis(rotated(basis,rotation));
+            for (Vec3& axis : basis.axes) axis = rotated(turn,axis);
+            total = add(total,rotated(basis,offset));
+        } else {
+            total = add(total,offset);
+        }
+        offset = rotation = rate = {};
+    };
+    for (size_t j = 0; j < e.level->modules.size(); ++j) {
+        const auto& m = e.level->modules[j];
+        if (m.kind != Kind::Orbit) continue;
+        auto& current = e.orbits[j];
+        if (m.mode == 2 && previous) end_link();
+        const Vec3 a = current.offset.get(i), r = current.rotation.get(i), v = current.rate.get(i);
+        if (m.mode == 1) {
+            offset = mul(offset,a); rotation = mul(rotation,r); rate = mul(rate,v);
+        } else {
+            offset = add(offset,a); rotation = add(rotation,r); rate = add(rate,v);
+        }
+        previous = &current;
+    }
+    if (previous) end_link();
+    e.live.orbit.set(i,total);
+}
+
+// Each coordinate is contiguous and this integration dominates the simplest
+// emitters. Non-integral sampling/branching stays scalar.
+void integrate(std::vector<float>& at, const std::vector<float>& rate, float dt) {
+    size_t i = 0;
+#ifdef __ARM_NEON
+    const auto step = vdupq_n_f32(dt);
+    for (; i+4 <= at.size(); i+=4) {
+        const auto a = vld1q_f32(at.data()+i);
+        const auto r = vld1q_f32(rate.data()+i);
+        vst1q_f32(at.data()+i,vaddq_f32(a,vmulq_f32(r,step)));
+    }
+#endif
+    for (; i < at.size(); ++i) at[i] += rate[i]*dt;
+}
+
+bool updates(Kind kind) {
+    switch (kind) {
+    case Kind::Lifetime: case Kind::Location: case Kind::Sphere: case Kind::Cylinder:
+    case Kind::Sibling: case Kind::Velocity: case Kind::Size: case Kind::Color:
+    case Kind::Rotation: case Kind::RotationRate: return false;
+    default: return true;
+    }
+}
+
+void simulate(Component& c, Emitter& e, size_t births) {
+    if (!e.level || !e.level->enabled || !e.level->visual || !e.level->visual->sprite || e.paused) return;
+    const auto& l = *e.level;
+    auto& p = e.live;
+    const size_t burst_births = std::min(births,e.spawn.births-e.spawn.rate_births);
+    const size_t continuous_births = births-burst_births;
+    for (size_t n = 0; n < births; ++n) {
+        const size_t i = p.count();
+        e.resize(i+1);
+        const bool at_rate = n < continuous_births;
+        const float age = at_rate ? bounded(e.spawn.start-float(n)*e.spawn.increment,c.dt) : 0;
+        p.position.set(i,l.local?Vec3{}:c.pose.origin);
+        p.color.set(i,one); p.base_color.set(i,one);
+        p.alpha[i]=p.base_alpha[i]=1;
+        p.age[i]=age;
+        if (e.has_dynamic) p.dynamic[i].fill(1);
+        for (size_t j = 0; j < l.modules.size(); ++j) apply_module(e,c,j,i,true);
+        const Vec3 travel = sub(e.old_origin,c.pose.origin);
+        if (!l.local && at_rate && dot(travel,travel) > 1) {
+            const float interpolation = 1.f-float(n+1)/float(e.spawn.rate_births);
+            p.position.set(i,add(p.position.get(i),mul(travel,interpolation)));
+        }
+        p.position.set(i,add(p.position.get(i),mul(p.velocity.get(i),age)));
+    }
+    e.old_origin = c.pose.origin;
+    for (size_t i = 0; i < p.count(); ++i) {
+        p.age[i] += c.dt;
+        if (p.lifetime[i] > 0) p.relative[i] += c.dt/p.lifetime[i];
+        p.velocity.set(i,p.base_velocity.get(i));
+        p.size.set(i,p.base_size.get(i));
+        p.color.set(i,p.base_color.get(i));
+        p.alpha[i]=p.base_alpha[i];
+    }
+    bool orbit = false;
+    for (size_t j = 0; j < l.modules.size(); ++j) {
+        const auto& m = l.modules[j];
+        if (!updates(m.kind) || !p.count()) continue;
+        if (m.kind == Kind::KillHeight) {
+            float height = m.value.scalar(e.time,e.rng,Parameters{nullptr,&c.parameters});
+            if (m.flag3) height *= c.pose.scale.z;
+            if (!m.flag2) height += c.pose.origin.z;
+            for (size_t i = p.count(); i-- > 0;) {
+                const Vec3 pos = p.position.get(i);
+                const float z = l.local ? normal(c.pose,pos).z : pos.z;
+                if (m.flag1 ? z < height : z > height) e.erase(i);
+            }
+        } else {
+            if (m.kind == Kind::AttractorPoint) {
+                const Parameters params{nullptr,&c.parameters};
+                const bool transform = !l.local && !m.flag1;
+                e.attractor = m.value.value(e.time,e.rng,params);
+                if (transform) e.attractor = point(c.pose,e.attractor);
+                e.attractor_scale = transform ? length(c.pose.scale) : 1;
+                e.attractor_range = m.extra.scalar(e.time,e.rng,params) *
+                    (transform ? e.attractor_scale : std::sqrt(3.f));
+            }
+            for (size_t i = 0; i < p.count(); ++i) apply_module(e,c,j,i,false);
+            orbit |= m.kind == Kind::Orbit;
+        }
+    }
+    if (orbit) for (size_t i = 0; i < p.count(); ++i) orbit_update(e,i,c.dt);
+    integrate(p.position.x,p.velocity.x,c.dt);
+    integrate(p.position.y,p.velocity.y,c.dt);
+    integrate(p.position.z,p.velocity.z,c.dt);
+    integrate(p.rotation,p.rotation_rate,c.dt);
+}
+} // namespace
+
+VisualPriority visual_priority(const std::string& path, const std::string& emitter) {
+    const auto name = NameTable::lower(path);
+    const auto slot = NameTable::lower(emitter);
+    auto contains = [&](const char* text) { return name.find(text) != std::string::npos; };
+    if (contains("bladetrail") || contains("vorpalblade.vb_m_trail")) return VisualPriority::Blade;
+    if (slot.find("smoke") != std::string::npos || contains("smokemain")) return VisualPriority::Smoke;
+    if (contains("bubble_death") || contains("bodyspraydeath")) return VisualPriority::Death;
+    if (contains("impact") || contains("imapct") || contains("dmg_") ||
+        contains("bloodspsh") || contains("blockdeflect")) return VisualPriority::Contact;
+    if (contains("idlefx") || contains("falling") || contains("waterfall") || contains("_idle"))
+        return VisualPriority::Ambient;
+    return VisualPriority::Effect;
+}
+
+struct VisualSimulator::Impl {
+    struct Work { Component* component; size_t load = 0; };
+    struct Candidate { Component* component; Emitter* emitter; Work* work; size_t slot, kept = 0; };
+
+    using ImageKey = std::weak_ptr<const apt::Image>;
+    std::map<ImageKey, std::map<uint32_t,std::shared_ptr<const Program>>,
+             std::owner_less<ImageKey>> cooked;
+    std::map<uint32_t,Component> components;
+    struct DrawOrder { const Component* component; const Emitter* emitter; float depth; };
+    mutable std::vector<DrawOrder> draw_order;
+    std::vector<Work> work;
+    std::vector<Candidate> candidates;
+    std::vector<size_t> lanes[2];
+    VisualStats counters;
+
+    void flush(const Dispatch& dispatch) {
+        if (work.empty()) return;
+        candidates.clear();
+        // Keep still-live draining/un-ticked emitters in the same budget.
+        // List in component/slot order for deterministic tie breaks.
+        for (auto& entry : components) {
+            auto& c = entry.second;
+            c.reserved_cue = false;
+            Work* job = nullptr;
+            if (c.pending) {
+                job = &work[c.work_index];
+                c.births.assign(c.emitters.size(),0);
+            }
+            for (size_t i = 0; i < c.emitters.size(); ++i) {
+                auto& e = c.emitters[i];
+                if (job) plan(e,c);
+                const size_t requested = job ? e.spawn.births : 0;
+                if (e.live.count() || requested) candidates.push_back({&c,&e,job,i,0});
+                counters.requested += requested;
+            }
+        }
+        std::stable_sort(candidates.begin(),candidates.end(),[](const auto& a, const auto& b) {
+            return a.emitter->priority > b.emitter->priority;
+        });
+        size_t free = budget;
+        // Reserve each critical activation's cue before supporting layers.
+        // Prefer a drawable sprite as the reservation when APT1 is bound.
+        for (bool drawable : {true,false}) {
+            for (auto& item : candidates) {
+                if (!free || item.emitter->priority < VisualPriority::Death) break;
+                if (item.component->reserved_cue) continue;
+                const auto& m = item.emitter->level->visual->material;
+                if ((!m.texture.empty() && !m.distortion) != drawable) continue;
+                item.component->reserved_cue = true;
+                item.kept = 1;
+                --free;
+            }
+        }
+        for (auto& item : candidates) {
+            Emitter& e = *item.emitter;
+            const size_t old = e.live.count();
+            const size_t births = item.work ? e.spawn.births : 0;
+            const size_t grant = std::min(free,old+births-item.kept);
+            free -= grant;
+            const size_t keep = grant+item.kept;
+            const size_t surviving = std::min(old,keep);
+            if (surviving != old) e.resize(surviving);
+            counters.shed += old+births-keep;
+            if (item.work) {
+                item.work->component->births[item.slot] = keep-surviving;
+                item.work->load += keep;
+            }
+        }
+        lanes[0].clear(); lanes[1].clear();
+        size_t loads[2]{};
+        for (size_t i = 0; i < work.size(); ++i) {
+            size_t lane = (dispatch && loads[1] < loads[0]) ? 1 : 0;
+            lanes[lane].push_back(i);
+            loads[lane] += work[i].load;
+        }
+        auto run = [&](size_t lane) {
+            for (size_t i : lanes[lane]) {
+                auto& job = work[i];
+                auto& c = *job.component;
+                for (size_t s = 0; s < c.emitters.size(); ++s)
+                    simulate(c,c.emitters[s],c.births[s]);
+                c.pending = false;
+            }
+        };
+        if (dispatch && loads[1] && loads[0]+loads[1] >= 128)
+            dispatch([&] { run(0); }, [&] { run(1); });
+        else { run(0); run(1); }
+        work.clear();
+    }
+};
+
+VisualSimulator::VisualSimulator() : impl_(std::make_unique<Impl>()) {}
+VisualSimulator::~VisualSimulator() = default;
+
+void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const Dispatch& dispatch) {
+    auto& s = *impl_;
+    s.counters = {};
+    for (auto it = s.cooked.begin(); it != s.cooked.end();) {
+        if (it->first.expired()) it = s.cooked.erase(it);
+        else ++it;
+    }
+    for (const auto& cmd : commands) {
+        auto it = s.components.find(cmd.component);
+        if (cmd.action != VisualAction::Step ||
+            (it != s.components.end() && it->second.pending)) {
+            // Commands can be interleaved with warm-up steps and callbacks.
+            if (it != s.components.end() && it->second.pending) s.flush(dispatch);
+        }
+        if (cmd.action == VisualAction::Activate) {
+            if (it != s.components.end() && it->second.generation > cmd.generation) continue;
+            auto program = cmd.program;
+            if (cmd.image) {
+                auto& compiled = s.cooked[cmd.image][cmd.template_id];
+                if (!compiled) compiled = std::make_shared<const Program>(decode(*cmd.image,cmd.template_id,true));
+                program = compiled;
+            }
+            if (!program) continue;
+            auto& c = s.components[cmd.component];
+            c = Component{};
+            c.generation = cmd.generation;
+            c.program = std::move(program);
+            c.emitters.resize(c.program->slots.size());
+            for (size_t i = 0; i < c.emitters.size(); ++i) {
+                auto& e = c.emitters[i];
+                e.slot = &c.program->slots[i];
+                e.priority = visual_priority(c.program->path,e.slot->visual_name);
+                e.rng.seed = 0x7d8f36abu ^ (cmd.component*0x85ebca6bu)
+                    ^ (cmd.generation*0xc2b2ae35u) ^ uint32_t(i*0x9e3779b9u);
+            }
+            continue;
+        }
+        if (it == s.components.end() || it->second.generation != cmd.generation) continue;
+        auto& c = it->second;
+        switch (cmd.action) {
+        case VisualAction::Activate: break;
+        case VisualAction::Remove: s.components.erase(it); break;
+        case VisualAction::Kill:
+            for (auto& e : c.emitters) e.resize(0);
+            break;
+        case VisualAction::Deactivate:
+            c.active = false;
+            for (auto& e : c.emitters) if (e.level && e.level->kill_on_deactivate) {
+                e.resize(0);
+                e.paused = true;
+            }
+            break;
+        case VisualAction::Parameters:
+            c.parameters = cmd.parameters;
+            break;
+        case VisualAction::Step:
+            c.pose = cmd.pose;
+            c.dt = bounded(cmd.dt,1);
+            c.fov = cmd.fov;
+            c.world_dilation = cmd.world_dilation > 0 ? cmd.world_dilation : 1;
+            c.player_owned = cmd.player_owned;
+            c.suppress = cmd.suppress;
+            for (auto& e : c.emitters) {
+                setup_lod(e,cmd.lod,c);
+                if (!c.pose_known || cmd.just_attached) e.old_origin = c.pose.origin;
+            }
+            c.pose_known = true;
+            c.pending = true;
+            c.work_index = s.work.size();
+            s.work.push_back({&c});
+            break;
+        }
+    }
+    s.flush(dispatch);
+    for (const auto& kv : s.components)
+        for (const auto& e : kv.second.emitters) s.counters.live += e.live.count();
+}
+
+VisualStats VisualSimulator::stats() const { return impl_->counters; }
+
+bool VisualSimulator::sample(uint32_t id, size_t slot, size_t i, Sample* out) const {
+    const auto it = impl_->components.find(id);
+    if (it == impl_->components.end() || slot >= it->second.emitters.size()) return false;
+    const auto& p = it->second.emitters[slot].live;
+    if (i >= p.count()) return false;
+    *out = {p.position.get(i),p.velocity.get(i),p.size.get(i),p.color.get(i),p.orbit.get(i),
+            p.alpha[i],p.age[i],p.lifetime[i],p.rotation[i],p.rotation_rate[i],p.blend[i],
+            p.first[i],p.second[i],p.dynamic.empty()?std::array<float,4>{}:p.dynamic[i]};
+    return true;
+}
+
+namespace {
+struct Quad {
+    Vec3 center, right, up;
+    std::array<uint8_t,4> rgba;
+    uint8_t first, second, blend;
+};
+
+double covered_pixels(const Quad& q, const VisualView& v) {
+    // Clip the projected quad as a polygon to avoid counting the corners
+    // of its axis-aligned bounding box as covered samples.
+    struct Point { double x, y; };
+    Point a[12]{}, b[12]{};
+    const int signs[4][2] = {{-1,-1},{1,-1},{1,1},{-1,1}};
+    size_t n = 4;
+    for (size_t i = 0; i < n; ++i) {
+        const Vec3 at = sub(add(q.center,add(mul(q.right,float(signs[i][0])),
+                                             mul(q.up,float(signs[i][1])))),v.camera.origin);
+        const float z = dot(at,v.camera.axes[0]);
+        if (!(z > 0) || !std::isfinite(z)) return 0;
+        a[i] = {dot(at,v.camera.axes[1])/(z*v.tan_half_vertical*v.aspect),
+                dot(at,v.camera.axes[2])/(z*v.tan_half_vertical)};
+        if (!std::isfinite(a[i].x) || !std::isfinite(a[i].y)) return 0;
+    }
+    const bool contained = std::all_of(a,a+n,[](Point p) {
+        return std::fabs(p.x) <= 1 && std::fabs(p.y) <= 1;
+    });
+    for (unsigned edge = 0; !contained && edge < 4; ++edge) {
+        if (!n) return 0;
+        size_t next = 0;
+        const double sign = edge & 1 ? -1 : 1;
+        auto distance = [&](Point p) { return 1-sign*(edge < 2 ? p.x : p.y); };
+        Point previous = a[n-1];
+        double d0 = distance(previous);
+        for (size_t i = 0; i < n; ++i) {
+            const Point current = a[i];
+            const double d1 = distance(current);
+            if ((d0 < 0) != (d1 < 0)) {
+                const double t = d0/(d0-d1);
+                b[next++] = {previous.x + t*(current.x-previous.x),previous.y + t*(current.y-previous.y)};
+            }
+            if (d1 >= 0) b[next++] = current;
+            previous = current;
+            d0 = d1;
+        }
+        n = next;
+        std::copy_n(b,n,a);
+    }
+    double twice_area = 0;
+    for (size_t i = 0; i < n; ++i)
+        twice_area += a[i].x*a[(i+1)%n].y-a[(i+1)%n].x*a[i].y;
+    return std::fabs(twice_area)*v.width*v.height/8.;
+}
+
+void append_quad(const Quad& q, VisualFrame& frame) {
+    for (unsigned k = 0; k < 4; ++k) {
+        const Vec3 p = add(q.center,add(mul(q.right,k&1?1.f:-1.f),mul(q.up,k&2?-1.f:1.f)));
+        frame.vertices.push_back({p,{q.rgba[0],q.rgba[1],q.rgba[2],q.rgba[3]},
+                                  q.first,q.second,uint8_t(k),q.blend});
+    }
+}
+} // namespace
+
+void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
+    frame.vertices.clear();
+    frame.batches.clear();
+    frame.pixels = 0;
+    if (!(v.aspect > 0 && v.tan_half_vertical > 0)) return;
+    auto& order = impl_->draw_order;
+    order.clear();
+    const Vec3 forward = v.camera.axes[0], right = v.camera.axes[1], up = v.camera.axes[2];
+    for (const auto& kv : impl_->components) {
+        const Component& c = kv.second;
+        for (const auto& e : c.emitters) {
+            if (!e.live.count()) continue;
+            const auto& m = e.level->visual->material;
+            if (m.distortion || m.texture.empty()) continue;
+            Vec3 center{};
+            for (size_t i = 0; i < e.live.count(); ++i) center = add(center,add(e.live.position.get(i),e.live.orbit.get(i)));
+            center = mul(center,1.f/float(e.live.count()));
+            if (e.level->local) center = point(c.pose,center);
+            const float depth = dot(sub(center,v.camera.origin),forward);
+            if (std::isfinite(depth)) order.push_back({&c,&e,depth});
+        }
+    }
+    std::stable_sort(order.begin(),order.end(),[](const auto& a, const auto& b) { return a.depth > b.depth; });
+    frame.vertices.reserve(4*impl_->counters.live);
+    for (const auto& entry : order) {
+        const Component& c = *entry.component;
+        const Emitter& e = *entry.emitter;
+        const auto& l = *e.level;
+        const auto& info = *l.visual;
+        const auto& p = e.live;
+        const float tangent = c.player_owned && c.fov > 0 && c.fov < 179 ?
+            std::tan(c.fov*(tau/720.f)) : 0;
+        const float warp = tangent > 0 ? (v.tan_half_vertical*v.aspect)/tangent : 1;
+        auto fov_vector = [&](Vec3 at) { return add(at,mul(sub(at,mul(forward,dot(at,forward))),warp-1)); };
+        const uint32_t first = uint32_t(frame.vertices.size()/4);
+        for (size_t i = 0; i < p.count(); ++i) {
+            if (!(p.alpha[i] > 0)) continue;
+            const Vec3 at = add(p.position.get(i),p.orbit.get(i));
+            Vec3 center = l.local ? point(c.pose,at) : at;
+            if (warp != 1) center = add(v.camera.origin,fov_vector(sub(center,v.camera.origin)));
+            const float depth = dot(sub(center,v.camera.origin),forward);
+            if (!(depth >= v.near && depth <= v.far)) continue;
+            const Vec3 size = mul(p.size.get(i),c.pose.scale);
+            const float x = .5f*size.x, y = .5f*(info.alignment==0?size.x:size.y);
+            if (!(std::fabs(x) > 0 && std::fabs(y) > 0)) continue;
+            Vec3 r = right, u = up;
+            if (info.alignment == 2) {
+                Vec3 velocity = p.velocity.get(i);
+                if (l.local) velocity = normal(c.pose,velocity);
+                const Vec3 planar = sub(velocity,mul(forward,dot(velocity,forward)));
+                if (dot(planar,planar) > .0001f) { u = unit(planar); r = cross(u,forward); }
+            } else {
+                const float sn = std::sin(p.rotation[i]), cs = std::cos(p.rotation[i]);
+                r = add(mul(right,cs),mul(up,sn));
+                u = sub(mul(up,cs),mul(right,sn));
+            }
+            const Vec3 color = p.color.get(i);
+            Quad q{center,mul(r,x),mul(u,y),{byte(color.x),byte(color.y),byte(color.z),byte(p.alpha[i])},
+                   p.first[i],p.second[i],byte(p.blend[i])};
+            if (warp != 1) { q.right = fov_vector(q.right); q.up = fov_vector(q.up); }
+            const double pixels = covered_pixels(q,v);
+            if (!(pixels > 0)) continue;
+            frame.pixels += pixels;
+            append_quad(q,frame);
+        }
+        const uint32_t count = uint32_t(frame.vertices.size()/4)-first;
+        if (!count) continue;
+        const bool two_tap = info.subuv == 2 || info.subuv == 4;
+        const uint16_t columns = info.subuv ? info.columns : 1;
+        const uint16_t rows = info.subuv ? info.rows : 1;
+        if (!frame.batches.empty()) {
+            auto& prev = frame.batches.back();
+            if (prev.material->key == info.material.key && prev.material->texture == info.material.texture &&
+                prev.material->blend == info.material.blend &&
+                prev.two_tap == two_tap && prev.columns == columns && prev.rows == rows) {
+                prev.count += count;
+                prev.priority = std::max(prev.priority,e.priority);
+                continue;
+            }
+        }
+        frame.batches.push_back({&info.material,first,count,columns,rows,two_tap,e.priority});
+    }
+}
+
+void build_particle_probe(const VisualView& v, unsigned quads, VisualFrame& frame) {
+    if (!quads) return;
+    static const VisualMaterial material{"probe","",VisualBlend::Translucent,false};
+    // Quarter-screen coverage per layer, inside the camera frustum. The probe
+    // pass disables depth test so the area is known independently of the view.
+    const float z = v.near*2;
+    const Vec3 center = add(v.camera.origin,mul(v.camera.axes[0],z));
+    const float hh = v.tan_half_vertical*z*.5f;
+    const Quad q{center,mul(v.camera.axes[1],hh*v.aspect),mul(v.camera.axes[2],hh),
+                 {127,148,179,6},0,0,0};
+    frame.vertices.clear();
+    frame.batches.clear();
+    quads = std::min<unsigned>(quads,VisualSimulator::budget);
+    for (unsigned i = 0; i < quads; ++i) append_quad(q,frame);
+    frame.batches.push_back({&material,0,quads,1,1,false});
+    frame.pixels = double(v.width)*v.height*.25*quads;
+}
+
+} // namespace amr::particles

@@ -914,6 +914,9 @@ int main() {
         game_opt.scenario.level_collision = run.level_collision;
         game_opt.scenario.particle_cook = run.particle_cook;
         game_opt.scenario.particle_life = run.particle_life;
+        game_opt.scenario.particle_vis = run.particle_vis;
+        game_opt.scenario.particle_probe = run.particle_probe;
+        game_opt.scenario.particle_vis_probe = run.particle_vis_probe;
         game_opt.scenario.collision_cooked_flags = run.collision_cooked_flags;
         game_opt.scenario.async_load = run.async_load;
         game_opt.scenario.begin_route = run.begin_route;

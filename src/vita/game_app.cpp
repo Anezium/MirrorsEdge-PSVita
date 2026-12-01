@@ -1,3 +1,4 @@
+#include "core/particle_life.h"
 #include "vita/game_app.h"
 
 #include <algorithm>
@@ -175,6 +176,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     GameAppStats* st = stats ? stats : &local_stats;
     *st = GameAppStats{};
 
+    const bool pipeline = options.pipeline || options.scenario.particle_vis != 0;
+
     // Level.
     if (options.pace_autopilot &&
         (!std::isfinite(options.scenario.dt) || options.scenario.dt <= 0.f ||
@@ -195,7 +198,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
              unsigned(scene.textures.size()), double(now_us() - load_start) / 1000.0);
 
     Renderer renderer;
-    FramePipeline render_owner(options.pipeline);
+    FramePipeline render_owner(pipeline);
     // Also shut down on early returns/exceptions, on the context owner.
     struct OwnerCleanup {
         FramePipeline& owner;
@@ -237,6 +240,14 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         return 1;
     }
 
+    const bool particle_draw = options.scenario.particle_vis == 1 || options.scenario.particle_vis_probe;
+    const std::string texture_dir = options.scenario.particle_cook_dir.empty()
+        ? "ux0:data/amr/particles/textures" : options.scenario.particle_cook_dir + "/textures";
+    if (particle_draw && !render_owner.call([&] { return renderer.init_particles(texture_dir,log); })) {
+        log_line(log,"game: particle renderer init failed: %s",renderer.error());
+        return 1;
+    }
+
     // Upload owns its copies of draw data and vertices. Release the input
     // image before the world competes with it for the same newlib heap.
     scene = SceneData{};
@@ -253,7 +264,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     // The costume is chosen from the live archetype at the first tick, so the
     // load waits for the world (see the `begin` hook).
     const unsigned skin_lanes = options.skin_lanes > 0 ? unsigned(options.skin_lanes)
-        : options.pipeline ? 2u : unsigned(AMR_SKIN_WORKERS);
+        : pipeline ? 2u : unsigned(AMR_SKIN_WORKERS);
     set_skin_impl(options.skin_neon ? SkinImpl::Neon : SkinImpl::Scalar);
     log_line(log, "game skin_impl %s", options.skin_neon ? "neon" : "scalar");
     AliceState alice(skin_lanes);
@@ -554,7 +565,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             if (alice_mesh_from_skel(*frame.linker, *tree->mesh(), &tree_mesh, &err) &&
                 render_owner.call([&] { return renderer.upload_character(tree_mesh, alice.texture_dir, log); })) {
                 alice.render_body = std::move(tree_mesh);
-                if (options.pipeline) {
+                if (pipeline) {
                     // Only the immutable skin inputs; no VM material pointers.
                     alice.render_skel.bones = tree->mesh()->bones;
                     alice.render_skel.vertices = tree->mesh()->vertices;
@@ -682,7 +693,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         }
         simulation_dt = *dt;
         last_frame_us = now;
-        if (options.pipeline) {
+        if (pipeline) {
             pipeline_begin_us = now_us();
             if (frame.frame < 4 || frame.frame % 300 == 0)
                 log_line(log, "pipeline tick begin f%d render busy %d (lead at most 1)",
@@ -691,8 +702,36 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         return true;
     };
 
+    particles::VisualSimulator particle_sim;
+    particles::VisualFrame particle_frame;
+    auto update_particles = [&](const std::vector<particles::VisualCommand>& commands,
+                                const Camera& camera, bool camera_ready, int frame) {
+        if (!options.scenario.particle_vis && !options.scenario.particle_vis_probe) return;
+        const uint64_t start = now_us();
+        if (options.scenario.particle_vis) {
+            particle_sim.advance(commands,[&](const auto& a, const auto& b) {
+                alice.skin_workers.run_auxiliary(a,b);
+            });
+        }
+        particle_frame.vertices.clear();
+        particle_frame.batches.clear();
+        particle_frame.pixels = 0;
+        if (camera_ready && particle_draw) {
+            const auto view = renderer.particle_view(camera);
+            if (options.scenario.particle_vis_probe)
+                particles::build_particle_probe(view,options.scenario.particle_probe,particle_frame);
+            else particle_sim.build(view,particle_frame);
+        }
+        if (frame % 300 == 0) {
+            const auto stats = particle_sim.stats();
+            log_line(log,"particles f%d live %u shed %u draws %u prep_us %u",
+                     frame,unsigned(stats.live),unsigned(stats.shed),unsigned(particle_frame.batches.size()),
+                     unsigned(now_us()-start));
+        }
+    };
     struct RenderSnapshot {
         Camera camera;
+        std::vector<particles::VisualCommand> particle_commands;
         std::vector<SceneBindingState> bindings;
         std::vector<BoneXform> body_pose, fallback_pose;
         std::vector<NpcSkinJob> jobs;
@@ -707,7 +746,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
     } snapshots[2];
     auto pipeline_windows = [&] {
         const size_t n = skin_ms.size();
-        if (!options.pipeline || !n || n % 300) return;
+        if (!pipeline || !n || n % 300) return;
         const auto t = percentiles(tick_ms, n-300, n);
         const auto s = percentiles(skin_ms, n-300, n);
         const auto sub = percentiles(submit_ms, n-300, n);
@@ -727,9 +766,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             join.min,join.median,join.p99,cycle.min,cycle.median,cycle.p99);
     };
     auto end = [&](const ScenarioFrame& frame, double tick_ms_value) -> bool {
-        const auto join_start = options.pipeline ? now_us() : 0;
+        const auto join_start = pipeline ? now_us() : 0;
         render_owner.wait(); // tick N already overlapped render N-1; bound lead to one
-        if (options.pipeline) pipeline_join_ms.push_back(double(now_us()-join_start)/1000.);
+        if (pipeline) pipeline_join_ms.push_back(double(now_us()-join_start)/1000.);
         pipeline_windows();
         World& world = *frame.world;
         Object* pawn = frame.game ? frame.game->pawn : nullptr;
@@ -853,12 +892,14 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
 
         }
 
-        if (options.pipeline) {
+        if (pipeline) {
             RenderSnapshot& snap = snapshots[unsigned(frame.frame) & 1];
             snap.body_pose.clear(); snap.fallback_pose.clear(); snap.jobs.clear(); snap.rows.clear();
             snap.body = snap.tree = snap.fallback = false; snap.culled = 0;
             snap.frame = frame.frame; snap.tick = tick_ms_value;
             snap.camera = camera; snap.ready = camera_ready;
+            if (options.scenario.particle_vis && world.particle_life())
+                world.particle_life()->take_visual_commands(snap.particle_commands);
             const Streaming* stream = streaming_instance();
             const StreamingState* streaming = stream ? &stream->state() : nullptr;
             snap.bindings = renderer.capture_scene(world, streaming);
@@ -995,6 +1036,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 skin_imbalance += double(hi-lo); skin_imbalance_max = std::max(skin_imbalance_max,double(hi-lo));
                 ++skin_frames;
                 const double skin = double(now_us()-skin_start)/1000.;
+                update_particles(s.particle_commands,s.camera,s.ready,s.frame);
                 const auto wait_start = now_us();
                 renderer.wait_previous_frame(); // retire N-1 before rewriting single UI/scene streams
                 collect_timing();
@@ -1008,7 +1050,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                         s.tick,skin,submit_ms.empty()?0.:submit_ms.back(),wait,
                         s.camera.x,s.camera.y,s.camera.z,double(s.speed),s.pose,renderer.stats().draws);
                     renderer.apply_scene_snapshot(s.bindings);
-                    renderer.draw_frame(s.camera,overlay);
+                    renderer.draw_frame(s.camera,overlay,particle_draw?&particle_frame:nullptr,
+                                        options.scenario.particle_vis_probe);
                 }
                 const double submit = double(now_us()-submit_start)/1000.;
                 skin_ms.push_back(skin); wait_ms.push_back(wait); submit_ms.push_back(submit);
@@ -1233,6 +1276,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         }
         skin_ms.push_back(double(now_us() - skin_start) / 1000.0);
 
+        // The probe can use the existing serial renderer for matched controls.
+        update_particles({},camera,camera_ready,frame.frame);
+
         // Render: wait for the previous frame, then submit the scene, Alice and
         // the debug text.
         double wait_value = 0.0, submit_value = 0.0;
@@ -1260,7 +1306,8 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             const unsigned long long submit_start = now_us();
             const Streaming* stream = streaming_instance();
             renderer.synchronize_scene(world, stream ? &stream->state() : nullptr);
-            renderer.draw_frame(camera, overlay);
+            renderer.draw_frame(camera,overlay,particle_draw?&particle_frame:nullptr,
+                                options.scenario.particle_vis_probe);
             submit_value = double(now_us() - submit_start) / 1000.0;
         }
         wait_ms.push_back(wait_value);
@@ -1293,7 +1340,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
              double(opt.dt), options.pace_autopilot ? "paced" : options.autopilot ? "yes" : "no", options.scene_path.c_str(),
              alice.have_mesh ? "yes" : "no");
 
-    if (options.pipeline) log_line(log, "pipeline 1: render owner thread, snapshots 2, skin slots 2, latency 1 frame; "
+    if (pipeline) log_line(log, "pipeline 1: render owner thread, snapshots 2, skin slots 2, latency 1 frame; "
         "normals every frame; CPU-work-max excludes snapshot/pacing; compare wall throughput too");
     const unsigned long long run_start = now_us();
     ScenarioStats scenario_stats;
@@ -1319,7 +1366,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         log_line(log, "game wall cycle frames %u..%u: %.2f/%.2f/%.2f/%.2f ms "
                       "(min/median/p99/max; begin-to-begin minus pacing sleep; pipeline %d)",
                  unsigned(from + 1), unsigned(n), wc.min, wc.median, wc.p99, wc.max,
-                 int(options.pipeline));
+                 int(pipeline));
         log_line(log, "game wall cycle p95 %.2f ms; worst tick %.2f ms", wc.p95, t.max);
     }
     log_line(log, "game frames %d in %.2f s (%.1f fps from the median frame); tick ms "
@@ -1330,9 +1377,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
              f.median > 0.0 ? 1000.0 / f.median : 0.0, t.min,
              t.median, t.p99, s.min, s.median, s.p99, sub.min, sub.median, sub.p99, w.min,
              w.median, w.p99, f.min, f.median, f.p99);
-    if (options.pipeline) log_line(log, "pipeline throughput %d frames %.3f s (startup/pacing included); "
+    if (pipeline) log_line(log, "pipeline throughput %d frames %.3f s (startup/pacing included); "
         "frame summary is CPU-work-max, not serial elapsed time", scenario_stats.ticks_done, seconds);
-    if (options.pipeline) {
+    if (pipeline) {
         size_t snapshot_bytes = sizeof snapshots;
         for (const auto& snap : snapshots) {
             snapshot_bytes += snap.bindings.capacity()*sizeof(SceneBindingState) +
@@ -1346,7 +1393,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             "(capacity estimate, allocator overhead excluded); render stack 262144 B; CDRAM 0",
             static_cast<unsigned long long>(snapshot_bytes),static_cast<unsigned long long>(mesh_bytes));
     }
-    log_line(log, options.pipeline ? "game alice: pose frames animtree %d, van %d, clip switches %d; "
+    log_line(log, pipeline ? "game alice: pose frames animtree %d, van %d, clip switches %d; "
                   "camera pulls %d, pad errors %d; normals every frame (two slots)%s" :
                   "game alice: pose frames animtree %d, van %d, clip switches %d; "
                   "camera pulls %d, pad errors %d; normal word on every other frame "
@@ -1372,7 +1419,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                  npcs.stat_skinned_max, double(npcs.stat_culled) / n, median_culled,
                  npcs.stat_culled_max, unsigned(npcs.instances.size()),
                  alice.skin_workers.participants(), npcs.normal_frames, npcs.stat_skinned,
-                 options.pipeline ? "every frame for two slots" :
+                 pipeline ? "every frame for two slots" :
                  "alternate frames per row, always on a row's first frame or after a clip switch");
     }
     if (skin_frames) {

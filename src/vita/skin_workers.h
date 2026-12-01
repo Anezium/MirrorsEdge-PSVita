@@ -2,6 +2,7 @@
 // caller until draw() joins; no worker can access the world or AnimTree.
 #pragma once
 #include <memory>
+#include <functional>
 #include "vita/alice_file.h"
 
 #ifndef AMR_SKIN_WORKERS
@@ -72,6 +73,9 @@ public:
     // Vertices the last dispatch assigned to one lane (0 for a lane it skipped):
     // the game loop logs the spread so the next console run can see the balance.
     size_t lane_load(unsigned lane) const;
+    // Called after the skin barrier. Borrows one idle worker and returns only
+    // after both jobs complete. No skin scratch or lane statistics are reused.
+    void run_auxiliary(const std::function<void()>& main, const std::function<void()>& worker);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

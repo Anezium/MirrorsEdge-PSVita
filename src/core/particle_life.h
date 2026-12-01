@@ -8,7 +8,7 @@
 // bursts, loops, delays and per-particle birth/lifetime, plus the particle
 // positions KillHeight and LocationEmitter read. All random draws use a
 // tape-side stream seeded by the world seed, the activation serial and the
-// emitter slot. Nothing here renders or feeds a visual simulation.
+// emitter slot. The optional visual stream is excluded from all authoritative state.
 //
 // OnSystemFinished is dispatched synchronously from the component tick, once
 // per activation generation, with the retail continuation (reset or detach,
@@ -21,7 +21,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "vm.h"
+#include "particle_visual.h"
 
 namespace amr {
 class CacheHash;
@@ -32,6 +32,7 @@ struct ParticleLifeConfig {
     int lod_bias = 0;           // GSystemSettings.ParticleLODBias
     bool strict = false;        // throw when an UNCLASSIFIED template activates
     uint32_t seed = 0x41505431u;
+    bool visual = false;
 };
 
 class ParticleLife {
@@ -76,6 +77,10 @@ public:
 
     void hash(CacheHash& hash) const;
     void set_trace(std::FILE* file) { trace_ = file; }
+    void take_visual_commands(std::vector<particles::VisualCommand>& out) {
+        out.clear();
+        out.swap(visual_commands_);
+    }
     uint64_t events() const { return events_; }
 
     // The tape view of a template: APT1 when the cook is loaded, else the
@@ -110,6 +115,10 @@ private:
     Record* record(Object* component, bool create = true);
     const Record* find(const Object* component) const;
 
+    particles::VisualCommand& visual_command(const Record& r, particles::VisualAction action);
+    void visual_parameters(const Record& r);
+    void visual_activate(Record& r);
+    void visual_remove(Record& r);
     void reset_particles(Record& r, bool empty_instances);
     void initialize_system(Record& r);
     void init_particles(Record& r);
@@ -137,6 +146,8 @@ private:
     struct Programs;
     std::unique_ptr<Programs> programs_;
     std::vector<Object*> pools_;
+    std::vector<particles::VisualCommand> visual_commands_;
+    float visual_world_dilation_ = 1;
     uint64_t activations_ = 0;
     uint32_t pool_created_ = 0;
     uint64_t events_ = 0;

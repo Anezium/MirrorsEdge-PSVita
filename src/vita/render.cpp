@@ -1905,6 +1905,16 @@ void Renderer::wait_previous_frame() {
         double(display_done - start) / 1000.0 : 0;
     finish_wait_ms_ = double(finish_done - display_done) / 1000.0;
     gpu_timing_.collect();
+    if (particle_probe_pending_ && log_ && (frame_index_ <= 2 || frame_index_ % 30 == 0)) {
+        char line[256];
+        std::snprintf(line, sizeof line, "particle probe f%u pixels %.0f ring_bytes %u copy_us %u "
+            "vertex_ms %.4f fragment_ms %.4f finish_wait_ms %.4f valid %d",
+            frame_index_, particle_probe_pixels_, unsigned(particle_probe_bytes_),
+            unsigned(particle_copy_us_), gpu_timing_.valid()?gpu_timing_.vertex_ms():0,
+            gpu_timing_.valid()?gpu_timing_.fragment_ms():0, finish_wait_ms_, int(gpu_timing_.valid()));
+        log_(line);
+    }
+    particle_probe_pending_ = false;
     const uint64_t observed = sceKernelGetProcessTimeWide();
     collect_presents();
     const uint64_t collected = sceKernelGetProcessTimeWide();
@@ -2109,7 +2119,8 @@ void Renderer::draw_upscale_quad() {
     ++draw_calls_;
 }
 
-void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
+void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
+                          const particles::VisualFrame* particle_frame, bool particle_probe) {
     if (!context_ || !render_target_) return;
     if (fragment_post_ && post_impl_ == "lut") {
         if (post_lut_.rebuild(display_gamma_)) {
@@ -2139,6 +2150,11 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
 
+    if (particle_frame && !particle_probe) prepare_particle_textures(*particle_frame);
+    particle_probe_pending_ = particle_probe;
+    particle_probe_pixels_ = 0;
+    particle_probe_bytes_ = 0;
+    particle_copy_us_ = 0;
     gpu_timing_.begin();
     const int current = back_;
     // render_scale below 1.0 sends the 3D scene to the smaller target; the
@@ -2482,6 +2498,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text) {
 
     } // material class passes
 
+    if (particle_frame && !particle_frame->vertices.empty())
+        draw_particles(*particle_frame,wvp,particle_probe);
+
     // Render scale: one linear-filtered quad takes the scene target to the
     // display in a second scene (the overlay stays at the display resolution and
     // is drawn after it). Both scenes are in the same context and frame, so the
@@ -2569,6 +2588,13 @@ void Renderer::shutdown() {
         if (prog_tex_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_f_.id);
         if (prog_tex_char_v_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_char_v_.id);
         if (prog_tex_char_f_.id) sceGxmShaderPatcherUnregisterProgram(patcher_, prog_tex_char_f_.id);
+        for (const auto& variants : particle_fragment_programs_)
+            for (auto* fragment : variants)
+                if (fragment) sceGxmShaderPatcherReleaseFragmentProgram(patcher_,fragment);
+        if (particle_vertex_program_)
+            sceGxmShaderPatcherReleaseVertexProgram(patcher_,particle_vertex_program_);
+        for (auto& program : particle_programs_)
+            if (program.id) sceGxmShaderPatcherUnregisterProgram(patcher_,program.id);
         sceGxmShaderPatcherDestroy(patcher_);
         patcher_ = nullptr;
     }
@@ -2616,6 +2642,10 @@ void Renderer::shutdown() {
     free_block(&character_parts_tex_mem_);
     free_block(&character_parts_mem_);
     free_block(&skin_ring_mem_);
+    for (auto& program : particle_programs_) std::free(program.data);
+    free_block(&particle_ring_);
+    free_block(&particle_indices_);
+    free_block(&particle_texture_mem_);
     free_block(&npc_tex_mem_);
     free_block(&npc_mem_);
     free_block(&texture_mem_);

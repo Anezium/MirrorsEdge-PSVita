@@ -309,7 +309,7 @@ bool Linker::open_particle_image(const Package& package, PackageLinks& links, st
     for (size_t i = 0; i < exports.size(); ++i) {
         if (exports[i].object_flags & RF_ClassDefaultObject ||
             package.class_name_of_export(i) != "ParticleSystem") continue;
-        auto image = std::make_unique<apt::Image>();
+        auto image = std::make_shared<apt::Image>();
         if (!image->open(particle_directory_ + "/" + package.name() + ".apt", package, error))
             return false;
         links.omitted_ids.reserve(image->count(apt::Omitted));
@@ -330,6 +330,12 @@ const apt::Image* Linker::particle_image(const Package* package) const {
     for (size_t i = 0; i < packages_.size(); ++i)
         if (packages_[i].get() == package) return links_[i].particles.get();
     return nullptr;
+}
+
+std::shared_ptr<const apt::Image> Linker::share_particle_image(const Package* package) const {
+    for (size_t i = 0; i < packages_.size(); ++i)
+        if (packages_[i].get() == package) return links_[i].particles;
+    return {};
 }
 
 bool Linker::omit_particle_export(PackageLinks& links, size_t index) {

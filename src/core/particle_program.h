@@ -22,9 +22,19 @@ struct Random {
 
 // The parameters a distribution can read: the component's ordered
 // InstanceParameters, scalar entries only (first match by name).
+struct VisualParameter {
+    std::string key;
+    uint8_t type = 0;
+    Vec3 vector{};
+    float scalar = 0;
+    uint32_t color = 0;
+};
+
 struct Parameters {
     const Object* component = nullptr;
+    const std::vector<VisualParameter>* visual = nullptr;
     bool scalar(Name name, float* out) const;
+    bool scalar(const std::string& key, float* out) const;
 };
 
 struct CurvePoint {
@@ -47,19 +57,36 @@ struct Distribution {
     std::vector<CurvePoint> curve[3];
     // DistributionFloatParticleParameter.
     Name parameter;
+    std::string parameter_key;  // visual programs use the spelling without interning
     uint8_t parameter_mode = 0;
     float input_min = 0, input_max = 1, output_min = 0, output_max = 1;
 
     bool valid() const { return source != Source::Missing; }
     // True when an evaluation consumes the random stream.
     bool draws() const;
+    bool visual_table = false;
     float scalar(float time, Random& rng, const Parameters& params) const;
     Vec3 value(float time, Random& rng, const Parameters& params) const;
 };
 
 enum class Kind : uint8_t {
     Lifetime, Location, Sphere, Cylinder, Velocity, Acceleration,
-    AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, Sibling
+    AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, Sibling,
+    Color, ColorLife, ColorScale, Size, SizeLife, SizeScale, SizeTime,
+    Rotation, RotationRate, SubUV, Orbit, Dynamic
+};
+
+struct DynamicParameter {
+    Distribution value;
+    uint8_t method = 0;
+    bool emitter_time = false, spawn_only = false, scale_velocity = false;
+};
+
+struct VisualModule {
+    std::string source_key, seed_key;
+    Distribution cylinder_velocity;
+    std::array<uint8_t, 3> orbit_options{};
+    std::vector<DynamicParameter> dynamic;
 };
 
 struct Module {
@@ -74,11 +101,28 @@ struct Module {
          seed_is_index = false, random_seed = false;
     Name seed_parameter;
     std::vector<int32_t> seeds;
+    std::shared_ptr<VisualModule> visual;
 };
 
 struct Burst {
     float time = 0;
     int32_t count = 0, low = -1;
+};
+
+enum class VisualBlend : uint8_t { Translucent, Additive, Modulate };
+
+struct VisualMaterial {
+    std::string key, texture;
+    VisualBlend blend = VisualBlend::Translucent;
+    bool distortion = false;
+};
+
+struct VisualLod {
+    bool sprite = true;
+    uint8_t subuv = 0, alignment = 0;
+    uint16_t columns = 1, rows = 1;
+    int32_t random_changes = 0;
+    VisualMaterial material;
 };
 
 struct Lod {
@@ -92,11 +136,13 @@ struct Lod {
     std::vector<Burst> bursts;
     std::vector<Module> modules;  // enabled modules the tape needs, in order
     apt::Trail2 trail;
+    std::shared_ptr<VisualLod> visual;
     bool spatial() const;         // a module or Trail2 blade needs positions
 };
 
 struct Slot {
     Name name;
+    std::string visual_name;
     bool present = false;         // null and cooked-out slots keep their ordinal
     std::vector<Lod> lods;
 };
@@ -113,9 +159,12 @@ struct Program {
     std::vector<float> distances;
     std::vector<Slot> slots;
     size_t lod_count() const;
+    std::shared_ptr<const Program> visual; // uncooked diagnostic fallback
+    std::shared_ptr<const apt::Image> visual_image;
+    uint32_t visual_id = 0;
 };
 
-Program decode(const apt::Image& image, uint32_t template_id);
-Program decode(const Object* system);
+Program decode(const apt::Image& image, uint32_t template_id, bool visual = false);
+Program decode(const Object* system, bool visual = false);
 
 } // namespace amr::particles

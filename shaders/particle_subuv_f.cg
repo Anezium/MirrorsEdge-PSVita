@@ -1,0 +1,10 @@
+half4 main(float2 uv0 : TEXCOORD0, float3 uv1Blend : TEXCOORD1, half4 color : COLOR0,
+           uniform sampler2D tex, uniform float2 uMaterial) : COLOR
+{
+    half4 sampleColor = lerp(tex2D(tex, uv0), tex2D(tex, uv1Blend.xy), (half)uv1Blend.z);
+    half mask = max(sampleColor.r, max(sampleColor.g, sampleColor.b));
+    sampleColor.a *= lerp((half)1, mask, (half)uMaterial.y);
+    half4 c = sampleColor * color;
+    c.rgb = lerp(c.rgb, lerp(half3(1, 1, 1), c.rgb, c.a), (half)uMaterial.x);
+    return c;
+}

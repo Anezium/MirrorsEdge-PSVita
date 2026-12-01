@@ -116,6 +116,9 @@ int main(void) {
     }
     log_line("version %s", sceShaccCgGetVersionString ? sceShaccCgGetVersionString() : "(none)");
     if (rc >= 0) {
+        compile_file("particle_v", SHARK_VERTEX_SHADER);
+        compile_file("particle_f", SHARK_FRAGMENT_SHADER);
+        compile_file("particle_subuv_f", SHARK_FRAGMENT_SHADER);
         compile_file("tex_v", SHARK_VERTEX_SHADER);
         compile_file("tex_vc_v", SHARK_VERTEX_SHADER);
         compile_file("tex_f", SHARK_FRAGMENT_SHADER);

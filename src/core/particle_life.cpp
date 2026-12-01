@@ -193,6 +193,8 @@ struct ParticleLife::Record {
     bool has_been_activated = false, attached = false, unclassified_noted = false;
     Random rng;
     Pose pose;
+    bool visual_published = false;
+    float visual_fov = 0;
     std::vector<float> warmup_steps;
     std::vector<size_t> kill_calls;
 };
@@ -269,17 +271,74 @@ std::shared_ptr<const Program> ParticleLife::program(Object* system) {
             for (uint32_t id = 1; id <= image->count(apt::Templates); ++id)
                 index[image->record(apt::Templates, id).u32()] = id;
         auto t = index.find(uint32_t(system->export_index + 1));
-        if (t != index.end()) result = std::make_shared<const Program>(decode(*image, t->second));
+        if (t != index.end()) {
+            Program decoded = decode(*image, t->second);
+            if (config_.visual) {
+                decoded.visual_image = world_.linker().share_particle_image(p.get());
+                decoded.visual_id = t->second;
+            }
+            result = std::make_shared<const Program>(std::move(decoded));
+        }
         break;
     }
-    if (!result) result = std::make_shared<const Program>(decode(system));
+    if (!result) {
+        Program decoded = decode(system);
+        if (config_.visual) decoded.visual = std::make_shared<const Program>(decode(system, true));
+        result = std::make_shared<const Program>(std::move(decoded));
+    }
     programs_->by_system[system] = result;
     return result;
+}
+
+VisualCommand& ParticleLife::visual_command(const Record& r, VisualAction action) {
+    auto& cmd = visual_commands_.emplace_back();
+    cmd.action = action;
+    cmd.component = r.serial;
+    cmd.generation = r.generation;
+    return cmd;
+}
+
+void ParticleLife::visual_parameters(const Record& r) {
+    if (!r.visual_published) return;
+    const auto list = apt::property(r.component, "InstanceParameters");
+    auto& parameters = visual_command(r, VisualAction::Parameters).parameters;
+    for (int i = 0; i < list.array().num; ++i) {
+        const auto entry = list.element(i);
+        const Name name = entry.field("Name").as<Name>(PropKind::Name);
+        if (name.none()) continue;
+        auto& param = parameters.emplace_back();
+        param.key = NameTable::lower(names().str(name));
+        param.type = entry.field("ParamType").as<uint8_t>(PropKind::Byte);
+        if (param.type == 1) param.scalar = entry.field("Scalar").as<float>(PropKind::Float);
+        if (param.type == 2) param.vector = entry.field("Vector").as<Vec3>(PropKind::Struct);
+        if (param.type == 3) param.color = entry.field("Color").as<uint32_t>(PropKind::Struct);
+        if (param.type == 4) {
+            if (Object* actor = entry.field("Actor").object()) param.vector = world_.get_vec(actor, "Location");
+        }
+    }
+}
+
+void ParticleLife::visual_activate(Record& r) {
+    if (!config_.visual || !r.program || (!r.program->visual_image && !r.program->visual)) return;
+    auto& cmd = visual_command(r, VisualAction::Activate);
+    cmd.program = r.program->visual;
+    cmd.image = r.program->visual_image;
+    cmd.template_id = r.program->visual_id;
+    r.visual_published = true;
+    r.visual_fov = get_real(r.component, "FOV");
+    visual_parameters(r);
+}
+
+void ParticleLife::visual_remove(Record& r) {
+    if (!r.visual_published) return;
+    visual_command(r, VisualAction::Remove);
+    r.visual_published = false;
 }
 
 // --- component operations -------------------------------------------------
 
 void ParticleLife::reset_particles(Record& r, bool empty_instances) {
+    visual_remove(r);
     set_flag(r.component, "bIsActive", false);
     if (empty_instances) r.instances.clear();
 }
@@ -444,6 +503,7 @@ void ParticleLife::activate(Object* component, bool just_attached) {
         initialize_system(r);
     r.has_been_activated = true;
     if (!direct && r.lod != 0) set_lod(c, 0);
+    visual_activate(r);
     const float warmup = get_real(c, "WarmupTime");
     r.warmup_steps.clear();
     if (warmup != 0.f) {
@@ -473,6 +533,7 @@ void ParticleLife::deactivate(Object* component) {
     set_flag(component, "bWasDeactivated", true);
     for (auto& e : rp->instances)
         if (e && e->kill_on_deactivate) e.reset();
+    if (rp->visual_published) visual_command(*rp, VisualAction::Deactivate);
     event(rp, "deactivate");
 }
 
@@ -514,6 +575,7 @@ void ParticleLife::kill_forced(Object* component) {
         rp->kill_calls.push_back(i);
         rp->instances[i]->live.clear();
     }
+    if (rp->visual_published) visual_command(*rp, VisualAction::Kill);
     event(rp, "kill_forced");
 }
 
@@ -581,12 +643,15 @@ void ParticleLife::set_parameter(Object* component, Name name, uint8_t type, con
     if (type == 2 && vp) std::memcpy(entry + vp->offset, value, 12);
     if (type == 3 && cp) std::memcpy(entry + cp->offset, value, 4);
     if (type == 4 && op) std::memcpy(entry + op->offset, value, sizeof(Object*));
+    if (config_.visual)
+        if (const Record* r = find(component)) visual_parameters(*r);
 }
 
 void ParticleLife::set_fov(Object* component, float fov) {
     Record* rp = record(component);
     if (!rp) return;
     set_real(component, "FOV", fov);
+    rp->visual_fov = fov;
     if (fov == 0.f) return;  // both signed zeros skip the walk
     for (size_t i = 0; i < rp->instances.size(); ++i) {
         Instance* e = rp->instances[i].get();
@@ -746,6 +811,7 @@ void ParticleLife::give_back(Object* pool, Object* component) {
 
 void ParticleLife::detach_record(Record& r) {
     if (!r.attached) return;
+    visual_remove(r);
     if (get_flag(r.component, "bResetOnDetach")) reset_particles(r, false);
     r.attached = false;
     r.owner = nullptr;
@@ -771,6 +837,7 @@ void ParticleLife::attached(Object* component, Object* owner) {
     if (r.system && !get_flag(component, "bIsActive") && auto_activate && !r.instances.empty() &&
         !get_flag(component, "bWasDeactivated"))
         set_active(component, true);
+    if (!r.visual_published && get_flag(component, "bIsActive")) visual_activate(r);
     set_flag(component, "bJustAttached", true);
 }
 
@@ -807,6 +874,7 @@ void ParticleLife::remove(const std::unordered_set<Object*>& removed) {
     for (auto& r : records_) {
         if (!r) continue;
         if (removed.count(r->component)) {
+            visual_remove(*r);
             programs_->records.erase(r->component);
             r.reset();
             owner_index_dirty_ = true;
@@ -814,6 +882,7 @@ void ParticleLife::remove(const std::unordered_set<Object*>& removed) {
         }
         if (r->owner && removed.count(r->owner)) detach_record(*r);
         if (r->system && removed.count(r->system)) {
+            visual_remove(*r);
             r->instances.clear();
             r->system = nullptr;
             r->program.reset();
@@ -836,6 +905,7 @@ void ParticleLife::ensure_owner_index() {
 }
 
 void ParticleLife::tick(float dt) {
+    if (config_.visual) visual_world_dilation_ = get_real(world_.world_info(), "TimeDilation", 1.f);
     ensure_owner_index();
     if (owner_index_->by_owner.empty()) return;
     std::vector<uint32_t> order;
@@ -886,6 +956,28 @@ void ParticleLife::tick_component(Record& r, float dt) {
         r.pose = p;
     }
     const bool suppress = get_flag(c, "bSuppressSpawning");
+    if (r.visual_published) {
+        auto& cmd = visual_command(r, VisualAction::Step);
+        cmd.pose = {r.pose.origin,{r.pose.axes[0],r.pose.axes[1],r.pose.axes[2]},r.pose.scale};
+        cmd.dt = dt;
+        cmd.fov = r.visual_fov;
+        cmd.world_dilation = visual_world_dilation_;
+        cmd.lod = r.lod;
+        cmd.suppress = suppress;
+        cmd.just_attached = get_flag(c, "bJustAttached");
+        if (cmd.fov != 0.f) {
+            const Object* owner = r.owner;
+            // Guard against malformed owner cycles in data streamed into the world.
+            for (unsigned depth = 0; owner && depth < 32; ++depth) {
+                const Object* parent = get_ref(owner, "Owner");
+                if (!parent) {
+                    cmd.player_owned = apt::is_a(owner, "PlayerController");
+                    break;
+                }
+                owner = parent;
+            }
+        }
+    }
     for (size_t i = 0; i < r.instances.size() && i < r.program->slots.size(); ++i) {
         Instance* e = r.instances[i].get();
         if (!e) continue;

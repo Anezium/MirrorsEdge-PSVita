@@ -687,7 +687,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_engine_actor_natives(vm, world);
     std::unique_ptr<std::FILE, decltype(&std::fclose)> particle_trace(nullptr, &std::fclose);
     if (opt.particle_life) {
-        world.enable_particle_life(ParticleLifeConfig{});
+        ParticleLifeConfig particle_config;
+        particle_config.visual = opt.particle_vis != 0;
+        world.enable_particle_life(particle_config);
         register_particle_natives(vm, world);
         if (!opt.particle_trace.empty()) {
             particle_trace.reset(std::fopen(opt.particle_trace.c_str(), "w"));
@@ -1486,6 +1488,16 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "particle_cook") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 cfg.particle_cook = value == "1";
+            } else if (key == "particle_vis") {
+                if (value != "0" && value != "1" && value != "2")
+                    throw std::invalid_argument("expected 0, 1 or 2");
+                cfg.particle_vis = std::stoi(value);
+            } else if (key == "particle_probe") {
+                const int layers = std::stoi(value);
+                if (layers < 0 || layers > int(particles::VisualSimulator::budget))
+                    throw std::invalid_argument("particle_probe is outside the sprite ring capacity");
+                cfg.particle_probe = unsigned(layers);
+                cfg.particle_vis_probe = true;
             } else if (key == "particle_life") {
                 if (value != "0" && value != "1") throw std::invalid_argument("expected 0 or 1");
                 cfg.particle_life = value == "1";

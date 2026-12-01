@@ -73,6 +73,9 @@ struct RunConfig {
     bool collision_verify = false;
     VmFastPath vm_fastpath = VmFastPath::Off;
     bool particle_cook = false;
+    int particle_vis = 0; // 0 off, 1 simulate and draw, 2 simulate only
+    unsigned particle_probe = 0; // calibrated quarter-screen sprite layers
+    bool particle_vis_probe = false; // emit timing rows even in the control arm
     bool particle_life = true;  // authoritative particle lifecycle (ARCH7 step 2)
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3
     bool load_bundle = false;
@@ -172,6 +175,9 @@ struct ScenarioOptions {
     std::string particle_cook_dir; // defaults to <data root>/particles
     // The authoritative particle lifecycle: component flags, the emitter pool
     // and completion inside the tape. Off keeps the legacy flag writes.
+    int particle_vis = 0; // 0 off, 1 simulate and draw, 2 simulate only
+    unsigned particle_probe = 0; // calibrated quarter-screen sprite layers
+    bool particle_vis_probe = false; // emit timing rows even in the control arm
     bool particle_life = true;
     std::string particle_trace;    // optional per-event lifecycle log
     unsigned level_collision = 0;  // 0 global, 1 per-level ALC1, 2 per-level ALC3

@@ -89,7 +89,7 @@ endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_image.cpp
-  src/core/particle_program.cpp src/core/particle_life.cpp)
+  src/core/particle_program.cpp src/core/particle_life.cpp src/core/particle_visual.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
@@ -145,7 +145,7 @@ if(AMR_VITA)
   # its scheduler, the VFPv3/NEON unit as the toolchain already selects it,
   # and 32-bit Thumb-2. Host builds never enter this branch.
   target_compile_options(amr_core PRIVATE -mcpu=cortex-a9)
-  add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp
+  add_executable(amr_vita src/vita/main.cpp src/vita/scene_app.cpp src/vita/render.cpp src/vita/particle_render.cpp
     src/vita/scene_file.cpp src/vita/camera.cpp src/vita/alice_file.cpp
     src/vita/game_app.cpp src/vita/audio_out.cpp src/vita/npc_file.cpp
     src/vita/npc_light.cpp)
@@ -207,6 +207,9 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_lean_opaque.gxp shaders/tex_char_f_lean_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_post_opaque.gxp shaders/tex_char_f_post_opaque.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f_nograde_opaque.gxp shaders/tex_char_f_nograde_opaque.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle_v.gxp shaders/particle_v.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle_f.gxp shaders/particle_f.gxp
+    FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/particle_subuv_f.gxp shaders/particle_subuv_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_v.gxp shaders/tex_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_vc_v.gxp shaders/tex_vc_v.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_f.gxp shaders/tex_f.gxp
@@ -236,7 +239,7 @@ else()
   add_executable(amr_nav src/host/amr_nav.cpp)
   target_link_libraries(amr_nav amr_core)
   add_executable(amr_world src/host/amr_world.cpp src/vita/npc_file.cpp)
-  target_link_libraries(amr_world amr_core)
+  target_link_libraries(amr_world amr_skin)
   add_executable(amr_instances src/host/amr_instances.cpp)
   target_link_libraries(amr_instances amr_core)
   add_executable(amr_run src/host/amr_run.cpp)
@@ -314,6 +317,7 @@ else()
     tests/unit/test_enemy_natives.cpp
     tests/unit/test_tv0002_particle_setactive.cpp
     tests/unit/test_particle_life.cpp
+    tests/unit/test_particle_visual.cpp
     tests/unit/test_npc_manifest.cpp tests/unit/test_npc_skin.cpp
     tests/unit/test_vita_printf.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp
@@ -402,6 +406,8 @@ else()
   target_sources(amr_scene_pixel_probe PRIVATE src/vita/scene_batch.cpp)
   target_link_libraries(amr_scene_pixel_probe amr_core)
   add_executable(amr_pose_replay tools/pose_replay.cpp src/vita/camera.cpp)
+  add_executable(amr_particle_visual_probe tools/particle_visual_probe.cpp)
+  target_link_libraries(amr_particle_visual_probe amr_skin)
   add_executable(amr_skin_bench tools/skin_bench.cpp)
   target_link_libraries(amr_skin_bench amr_skin)
   add_executable(amr_skin_capture_compare tools/skin_capture_compare.cpp)
