@@ -2,10 +2,13 @@
 // and the wrap-Lambert vertex light (docs/NPC.md).
 #include "test.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
+
+#include <unistd.h>
 
 #include "vita/npc_light.h"
 
@@ -36,7 +39,10 @@ void fill_gradient(LightProbeGrid* grid) {
 }
 
 std::string temp_path(const char* name) {
-    return std::string("/tmp/amr-bs-test-") + name + ".probes";
+    // Unique per process: concurrent runs of the suite must not clobber each
+    // other's probe files (a torn file fails the round trip below).
+    return std::string("/tmp/amr-bs-test-") + std::to_string(::getpid()) + "-" + name +
+           ".probes";
 }
 
 }  // namespace
@@ -89,7 +95,10 @@ TEST(npc_light_grid_round_trip) {
     CHECK_EQ(loaded.occupied(), grid.occupied());
     CHECK_NEAR(loaded.cell, grid.cell, 1e-5);
     CHECK(loaded.rgb.size() == grid.rgb.size());
-    for (size_t i = 0; i < grid.rgb.size(); ++i)
+    // Bound the index: a short (torn or foreign) rgb table must not be read
+    // past its end even after the size check above has already failed.
+    const size_t rgb_n = std::min(loaded.rgb.size(), grid.rgb.size());
+    for (size_t i = 0; i < rgb_n; ++i)
         if (std::fabs(grid.rgb[i]) > 1e-6f) {
             CHECK_NEAR(loaded.rgb[i], grid.rgb[i], 1e-6);
             break;

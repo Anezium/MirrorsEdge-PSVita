@@ -144,6 +144,9 @@ void animtree_preload(Linker& lk);
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);
 void animtree_remove_level(const std::unordered_set<Object*>& removed);
+// Drops every cached runtime, decoded asset and class binding. Called from
+// ~World so the registry cannot outlive the World its runtimes point back to.
+void animtree_teardown();
 
 // Registers the AnimNode/AnimTree/SkeletalMeshComponent natives. Called after
 // the engine natives so these definitions win.

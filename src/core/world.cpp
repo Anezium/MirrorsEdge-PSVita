@@ -453,6 +453,9 @@ bool World::lifecycle_probe(Object* a, unsigned bit) const {
 }
 
 World::~World() {
+    // The animtree registry and decoded-asset cache are keyed by this world's
+    // linker objects; they must not outlive it with dangling keys.
+    animtree_teardown();
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
 #endif
