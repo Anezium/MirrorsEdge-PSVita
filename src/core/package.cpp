@@ -1085,6 +1085,28 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
     return file_->read(offset, dst, n);
 }
 
+bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes) const {
+    bytes.clear();
+    if (index >= exports_.size()) return false;
+    const auto& export_entry = exports_[index];
+    if (export_entry.serial_offset < 0 || export_entry.serial_size <= 0) return false;
+    const auto offset = uint64_t(export_entry.serial_offset);
+    const auto size = size_t(export_entry.serial_size);
+    if (offset > file_size_ || size > file_size_ - offset) return false;
+
+    std::unique_ptr<PackageFile> reopened;
+    if (released_) {
+        if (source_path_.empty()) return false;
+        reopened = PackageFile::open(source_path_, nullptr, *context_);
+        if (!reopened || reopened->size() != file_size_) return false;
+    }
+    bytes.resize(size);
+    const bool ok = reopened ? reopened->read(offset, bytes.data(), size)
+                             : read_range(offset, bytes.data(), size);
+    if (!ok) bytes.clear();
+    return ok;
+}
+
 }  // namespace amr
 
 namespace amr {

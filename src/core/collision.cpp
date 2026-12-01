@@ -199,7 +199,13 @@ bool parse_tags_at(const Package& pkg, const uint8_t* data, size_t size, size_t 
 bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owner,
                      BodyTags* out, bool need_native_tail = true) {
     const auto& ex = pkg.exports()[export_index];
-    Reader r = pkg.export_reader(export_index);
+    Reader r;
+    if (pkg.released()) {
+        if (!pkg.read_native_export(export_index, out->owned)) return false;
+        r = Reader(out->owned.data(), out->owned.size(), true);
+    } else {
+        r = pkg.export_reader(export_index);
+    }
     if (!r.ok() || r.size() == 0) return false;
     // A streamed package keeps only the tagged prefix of an instance body; the
     // cooked native tail (BSP nodes, UPolys, kDOP, collection matrices) is read

@@ -283,6 +283,11 @@ public:
     // Used by texture.cpp to fetch the cooked native tail and inline mip data.
     bool read_range(uint64_t offset, void* dst, size_t n) const;
 
+    // On-demand native asset decode may outlive the package's startup storage.
+    // Read one export into caller-owned memory and close any temporary handle.
+    bool read_native_export(size_t index, std::vector<uint8_t>& bytes) const;
+    bool released() const { return released_; }
+
     // Reads an on-disk FName (int32 index into this package's name map, int32 number).
     Name read_name(Reader& r) const;
     // Name of the object a package index points at (export or import), "None" for 0.

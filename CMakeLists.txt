@@ -359,6 +359,9 @@ else()
       add_test(NAME w1_tv0028_gfx COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0028.py" $<TARGET_FILE:amr_world>)
       set_tests_properties(w1_tv0028_gfx PROPERTIES LABELS "private-data")
+      add_test(NAME w1_fight_package_release COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w1_package_release.py" $<TARGET_FILE:amr_world>)
+      set_tests_properties(w1_fight_package_release PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
     endif()
   endif()
   add_test(NAME unit COMMAND amr_unit_tests)

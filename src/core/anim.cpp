@@ -163,8 +163,7 @@ bool read_cooked_body(const Package& pkg, size_t export_index, CookedBody* out) 
         out->error = "empty export body";
         return false;
     }
-    out->owned.resize(size_t(ex.serial_size));
-    if (!pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), out->owned.size())) {
+    if (!pkg.read_native_export(export_index, out->owned)) {
         out->error = "short package read";
         return false;
     }
