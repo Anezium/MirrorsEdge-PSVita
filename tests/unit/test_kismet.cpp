@@ -522,10 +522,146 @@ TEST(kismet_registration_ends_with_the_world) {
     Vm vm(linker);
     {
         World world(linker, vm);
+        CHECK(world.kismet() == nullptr);
         register_kismet_natives(vm, world);
-        CHECK(kismet_instance() != nullptr);
+        CHECK(world.kismet() != nullptr);
     }
-    CHECK(kismet_instance() == nullptr);
+    // The instance goes with its world, and the Vm no longer points at it, so
+    // a later Kismet native finds no world instead of a destroyed one.
+    CHECK(vm.world == nullptr);
+}
+
+TEST(kismet_hooks_without_an_instance_are_no_ops) {
+    Linker linker;
+    Vm vm(linker);
+    World world(linker, vm);
+    CHECK(world.kismet() == nullptr);
+    // A world that never registered the natives (the host tools that only
+    // measure script) must answer every hook with nothing, not with a stale one.
+    kismet_tick(world, 1.f / 30.f);
+    kismet_level_start(world);
+    kismet_print_summary(world);
+    CHECK(kismet_matinee_report(world).empty());
+    CHECK(vm.world == &world);
+}
+
+// Two live worlds, each with its own instance: the shape an async reload and the
+// level-unload cases below need. The worlds share one linker (as a reload does)
+// but each has its own Vm and its own hand-built sequence.
+struct TwoKismetWorlds {
+    Linker lk;
+    InstanceStats inst;
+    // The Vms are declared before the worlds so they outlive them: World's
+    // destructor reaches back into its Vm.
+    std::unique_ptr<Vm> vm_a, vm_b;
+    std::unique_ptr<World> a, b;
+
+    bool load() {
+        if (!data_available()) return false;
+        if (!load_and_link({"Core", "Engine"}, &lk, &inst)) return false;
+        vm_a = std::make_unique<Vm>(lk);
+        vm_a->register_core_natives();
+        vm_b = std::make_unique<Vm>(lk);
+        vm_b->register_core_natives();
+        a = std::make_unique<World>(lk, *vm_a);
+        a->register_natives();
+        b = std::make_unique<World>(lk, *vm_b);
+        b->register_natives();
+        register_kismet_natives(*vm_a, *a);
+        register_kismet_natives(*vm_b, *b);
+        return a->kismet() && b->kismet();
+    }
+};
+
+// One root sequence whose single RemoteEvent drives a SetBool, so a tick shows
+// whether a particular instance is still live.
+struct OneEventSequence {
+    Object* root = nullptr;
+    Object* event = nullptr;
+    Object* action = nullptr;
+};
+
+OneEventSequence build_one_event(Linker& lk, Vm& vm, World& world, const char* seq_name,
+                                 const char* event_name) {
+    Builder b{lk, vm, world};
+    OneEventSequence s;
+    s.root = b.make("Engine.Sequence", nullptr, seq_name);
+    s.event = b.make("Engine.SeqEvent_RemoteEvent", s.root, "Event");
+    s.action = b.make("Engine.SeqAct_SetBool", s.root, "SetBool");
+    if (!s.root || !s.event || !s.action) return OneEventSequence{};
+    Builder::add_object(s.root, "SequenceObjects", s.event);
+    Builder::add_object(s.root, "SequenceObjects", s.action);
+    Builder::set_name(s.event, "EventName", event_name);
+    Builder::set_bool(s.action, "DefaultValue", true);
+    Builder::input(s.action, 0, "In");
+    Builder::output(s.event, 0, "Out", {{s.action, 0}});
+    return s;
+}
+
+TEST(kismet_unloading_one_world_leaves_the_other_intact) {
+    if (skip_if_no_data()) return;
+    TwoKismetWorlds w;
+    const bool loaded = w.load();
+    CHECK(loaded);
+    if (!loaded) return;
+    const OneEventSequence a = build_one_event(w.lk, *w.vm_a, *w.a, "RootA", "EventA");
+    const OneEventSequence b = build_one_event(w.lk, *w.vm_b, *w.b, "RootB", "EventB");
+    CHECK(a.root && b.root);
+    if (!a.root || !b.root) return;
+    std::string err;
+    CHECK(w.a->kismet()->adopt_sequence(a.root, &err));
+    CHECK(w.b->kismet()->adopt_sequence(b.root, &err));
+    CHECK_EQ(int(w.a->kismet()->sequences().size()), 1);
+    CHECK_EQ(int(w.b->kismet()->sequences().size()), 1);
+    CHECK_EQ(int(w.a->kismet()->events().size()), 1);
+    CHECK_EQ(int(w.b->kismet()->events().size()), 1);
+
+    // Unloading a level prunes the instance that owns those objects and no
+    // other: the second world keeps its sequence and its event.
+    w.a->kismet()->remove_level({a.root, a.event, a.action});
+    CHECK_EQ(int(w.a->kismet()->sequences().size()), 0);
+    CHECK_EQ(int(w.a->kismet()->events().size()), 0);
+    CHECK_EQ(int(w.b->kismet()->sequences().size()), 1);
+    CHECK_EQ(int(w.b->kismet()->events().size()), 1);
+
+    // The surviving world still runs its own event, and ticking the pruned one
+    // changes nothing there.
+    CHECK(w.b->kismet()->activate_event(b.event, nullptr, nullptr));
+    kismet_tick(*w.b, 1.f / 30.f);
+    CHECK_EQ(int(w.b->kismet()->event_activations()), 1);
+    CHECK_EQ(int(w.b->kismet()->activations()), 1);
+    kismet_tick(*w.a, 1.f / 30.f);
+    CHECK_EQ(int(w.b->kismet()->event_activations()), 1);
+    CHECK_EQ(int(w.b->kismet()->activations()), 1);
+    CHECK_EQ(int(w.a->kismet()->event_activations()), 0);
+    CHECK_EQ(int(w.a->kismet()->activations()), 0);
+}
+
+TEST(kismet_destroying_one_world_leaves_the_other_ticking) {
+    if (skip_if_no_data()) return;
+    TwoKismetWorlds w;
+    const bool loaded = w.load();
+    CHECK(loaded);
+    if (!loaded) return;
+    const OneEventSequence a = build_one_event(w.lk, *w.vm_a, *w.a, "RootA", "EventA");
+    const OneEventSequence b = build_one_event(w.lk, *w.vm_b, *w.b, "RootB", "EventB");
+    CHECK(a.root && b.root);
+    if (!a.root || !b.root) return;
+    std::string err;
+    CHECK(w.a->kismet()->adopt_sequence(a.root, &err));
+    CHECK(w.b->kismet()->adopt_sequence(b.root, &err));
+    Kismet* const kb = w.b->kismet();
+
+    w.a.reset();  // the whole world, its Kismet and its Vm registration
+    // Destroying a world unhooks its Vm, so a Kismet native still reaching for
+    // it finds no world (it fails) instead of a freed instance.
+    CHECK(w.vm_a->world == nullptr);
+    CHECK(w.b->kismet() == kb);
+
+    CHECK(kb->activate_event(b.event, nullptr, nullptr));
+    for (int i = 0; i < 3; ++i) kismet_tick(*w.b, 1.f / 30.f);
+    CHECK_EQ(int(kb->event_activations()), 1);
+    CHECK_EQ(int(kb->activations()), 1);
 }
 
 TEST(kismet_level_loaded_events_reach_the_first_ops) {
@@ -564,10 +700,10 @@ TEST(kismet_level_loaded_events_reach_the_first_ops) {
         return sequence;
     };
     CHECK(game_sequence() == nullptr);
-    CHECK(kismet_instance()->initialize({"Chapter1_L1_Doctor_Ins"}, &err));
+    CHECK(world.kismet()->initialize({"Chapter1_L1_Doctor_Ins"}, &err));
     CHECK(game_sequence() == nullptr);
     register_kismet_natives(vm, world, true);
-    Kismet& levels = *kismet_instance();
+    Kismet& levels = *world.kismet();
     CHECK(levels.initialize({"Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"}, &err));
     Object* expected = lk.find("Chapter1_L1_P.TheWorld.PersistentLevel.Main_Sequence", "Sequence");
     CHECK(expected && game_sequence() == expected);
@@ -901,7 +1037,7 @@ TEST(kismet_check_activate_consumes_indices_and_optional_priority) {
     Builder::output(ev, 0, "First", {{a, 0}});
     Builder::output(ev, 1, "Second", {{c, 0}});
     register_kismet_natives(*f.vm, *f.world);
-    Kismet& k = *kismet_instance();
+    Kismet& k = *f.world->kismet();
     std::string err;
     CHECK(k.adopt_sequence(seq, &err));
     for (int selected : {0, 1, -1}) {
@@ -958,7 +1094,7 @@ TEST(kismet_cooked_global_event_reaches_persistent_and_streamed_sequences) {
     std::string err;
     CHECK(world.adopt_levels({"Chapter1_L1_P"}, &err));
     if (!world.world_info()) return;
-    Kismet& k = *kismet_instance();
+    Kismet& k = *world.kismet();
     Builder b{lk, vm, world};
 
     Object* level = world.world_info()->outer;

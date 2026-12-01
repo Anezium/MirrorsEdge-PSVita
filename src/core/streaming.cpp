@@ -1190,7 +1190,7 @@ bool Streaming::adopt_preloaded(size_t index) {
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
-    if (Kismet* k = kismet_instance()) k->add_level_package(l.package, pre.objects);
+    if (Kismet* k = world_.kismet()) k->add_level_package(l.package, pre.objects);
     package_diagnostics_.push_back(format(
         "activation commit f%d %s actor_adopt_us=%llu beginplay_us=%llu kismet_register_loaded_us=%llu",
         frame_, l.package.c_str(), (unsigned long long)(actors_end-adoption_begin-phases.value.callbacks),
@@ -1306,7 +1306,7 @@ void Streaming::load_level(size_t index) {
     const size_t added = world_.adopt_streamed_level(level, actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
-    if (Kismet* k = kismet_instance()) k->add_level_package(l.package, objects);
+    if (Kismet* k = world_.kismet()) k->add_level_package(l.package, objects);
     package_diagnostics_.push_back(format(
         "activation commit f%d %s actor_adopt_us=%llu beginplay_us=%llu kismet_register_loaded_us=%llu",
         frame_, l.package.c_str(), (unsigned long long)(actors_end-adoption_begin-phases.value.callbacks),
@@ -1567,12 +1567,12 @@ void Streaming::unload_level(size_t index) {
     auto removed = vm_.unload_candidates(exports);
     // No actor tick or script stack is active here. All notifications run
     // while the object graph is still valid; collection follows callbacks.
-    if (Kismet* k = kismet_instance()) k->remove_level(removed);
+    if (Kismet* k = world_.kismet()) k->remove_level(removed);
     actor_collision_remove(world_, removed);
     world_.remove_level(removed);
     // Destroyed can construct level-owned subobjects; include those too.
     removed = vm_.unload_candidates(removed);
-    if (Kismet* k = kismet_instance()) k->remove_level(removed);
+    if (Kismet* k = world_.kismet()) k->remove_level(removed);
     audio_remove_level(removed);
     animtree_remove_level(removed);
     remove_level_collision(l.package, removed);

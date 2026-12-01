@@ -72,7 +72,7 @@ int main(int argc, char** argv) {
         }
         // Every Kismet native owner and actor must still belong to this linker.
         for(Object* a:f.world->actors()) if(a && a->package && f.linker->object(a->id)!=a) bad=true;
-        const auto* k=kismet_instance();
+        const auto* k=f.world->kismet();
         const auto* c=collision_world();
         std::printf("unload-step %d view %.3f,%.3f,%.3f wanted %zu resident %zu heap %llu accounted %llu objects %zu triangles %llu sequences %zu errors %zu\n",
             f.frame/hold,points[f.frame/hold].x,points[f.frame/hold].y,points[f.frame/hold].z,wanted,resident,

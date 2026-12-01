@@ -1302,8 +1302,10 @@ void n_SetMeshTranslationOffset(Vm& vm, Frame& f, Object*, uint8_t* r) {
 // UWorldInfo::GetGameSequence (SUB_825851F0): the persistent level's Kismet root.
 void n_GetGameSequence(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
-    const Kismet* kismet = kismet_instance();
-    if (r) put_object(r, kismet && vm.world ? kismet->game_sequence(vm.world->world_info()) : nullptr);
+    // The persistent level's sequence belongs to the world this Vm serves, not
+    // to a process-wide instance.
+    const Kismet* kismet = vm.world ? vm.world->kismet() : nullptr;
+    if (r) put_object(r, kismet ? kismet->game_sequence(vm.world->world_info()) : nullptr);
 }
 
 // UGFxMovie::SetFocus: gives keyboard focus to the movie. No Scaleform renderer

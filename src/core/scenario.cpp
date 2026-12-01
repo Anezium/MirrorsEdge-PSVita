@@ -257,12 +257,12 @@ public:
                 s.wait_left <= s.wait - 5) {
                 s.acted = true;
                 ++action_attempts_;
-                const int before = kismet_instance() ? kismet_instance()->event_activations() : 0;
+                const Kismet* const kismet = world.kismet();
+                const int before = kismet ? kismet->event_activations() : 0;
                 const ContextActionResult result = player.set_context_button(true);
                 action_accepted_ += result.accepted;
                 action_started_ += result.context_started;
-                const int events = kismet_instance() ?
-                    kismet_instance()->event_activations() - before : 0;
+                const int events = kismet ? kismet->event_activations() - before : 0;
                 action_events_ += events;
                 host.log(format("route %s stop %u %s: context press accepted %d, dispatched %d, "
                                 "script ok %d, context started %d, synchronous event delta %d; "
@@ -678,7 +678,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_kynapse_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);
     if (!opt.route.empty()) {
-        if (Kismet* k = kismet_instance()) k->set_trace(true);
+        if (Kismet* k = world.kismet()) k->set_trace(true);
     }
 
     std::string adopt_err;
@@ -1128,7 +1128,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const double t_ticks = host.now_ms();
     if (opt.defaults_observer) opt.defaults_observer(lk, -1);
     if (opt.start == "checkpoint" && checkpoint.prepared) {
-        if (Kismet* k = kismet_instance())
+        if (Kismet* k = world.kismet())
             for (const auto& saved : chapter1_checkpoint().delayed_audio)
                 k->restore_delayed_activation(saved.op, saved.input, saved.remaining);
     }
@@ -1208,7 +1208,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
         if (opt.every > 0 && (i + 1) % opt.every == 0)
-            if (Kismet* k = kismet_instance())
+            if (Kismet* k = world.kismet())
                 for (const std::string& line : k->spawned_report(i + 1)) host.log(line);
     }
     perf::exclusive_on = false;
@@ -1326,12 +1326,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     host.log(format("runtime notes %llu", static_cast<unsigned long long>(world.notes().size())));
     for (const std::string& n : world.notes()) host.log("  | " + n);
     {
-        const std::string matinee_report = kismet_matinee_report();
+        const std::string matinee_report = kismet_matinee_report(world);
         if (!matinee_report.empty()) host.log(matinee_report);
     }
-    if (opt.kismet_trace) kismet_print_summary();
+    if (opt.kismet_trace) kismet_print_summary(world);
     if (!opt.route.empty()) {
-        if (const Kismet* k = kismet_instance()) {
+        if (const Kismet* k = world.kismet()) {
             host.log(format("route %s kismet: %d touch firings, %d event activations, %d op "
                             "activations",
                             opt.route.c_str(), k->touch_activations(), k->event_activations(),

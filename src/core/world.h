@@ -83,6 +83,13 @@ public:
     // Natives of this file: timers, Spawn, Destroy, Sleep, WorldInfo access.
     void register_natives();
 
+    // This world's Kismet instance, created by register_kismet_natives and
+    // destroyed with the world. Everything that touches sequence state goes
+    // through here rather than through a process-wide pointer, so two live
+    // worlds never share one instance. Null in a world that never registered
+    // the natives (the host tools that only measure script).
+    Kismet* kismet() const { return kismet_.get(); }
+
     // The local player whose PlayerTick runs after the actor ticks. It is owned
     // by the host (player.h); a null pointer keeps the world actor-only.
     void set_local_player(LocalPlayer* player) { local_player_ = player; }

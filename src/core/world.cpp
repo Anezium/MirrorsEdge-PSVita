@@ -456,6 +456,10 @@ World::~World() {
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
 #endif
+    // Take the world out of the Vm before the instance goes away: a script
+    // native still running (or a later one on this Vm) must find no world
+    // rather than a dead one, since Kismet natives resolve through it.
+    if (vm_.world == this) vm_.world = nullptr;
     kismet_.reset();
 }
 
@@ -557,7 +561,7 @@ void World::begin_play() {
             event(a, "PostBeginPlay");
             if (is_live(a)) event(a, "SetInitialState");
         }
-        kismet_level_start();
+        kismet_level_start(*this);
         begun_play_ = true;
         return;
     }
@@ -570,7 +574,7 @@ void World::begin_play() {
         actor_classes_.clear();
         actor_class_slots_.clear();
         route_level(level);
-        if (Kismet* k = kismet_instance()) k->start_level(level, true);
+        if (kismet_) kismet_->start_level(level, true);
     }
 }
 
@@ -805,7 +809,7 @@ void World::tick(float dt) {
     if (sphinx_) {
         perf::Zone z(perf::kKismet);
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);
-        kismet_tick(dt);
+        kismet_tick(*this, dt);
     }
 #endif
     // One snapshot per frame, as before; the buffer is reused so a tick does
@@ -907,7 +911,7 @@ void World::tick(float dt) {
 #ifndef __vita__
         script_profile::Origin profile_origin(script_profile::Phase::Kismet);
 #endif
-        kismet_tick(dt);
+        kismet_tick(*this, dt);
     }
 }
 

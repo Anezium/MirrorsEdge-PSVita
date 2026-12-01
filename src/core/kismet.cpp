@@ -419,17 +419,13 @@ std::string op_label(Object* op) {
     return label;
 }
 
-Kismet* g_kismet = nullptr;
-
 }  // namespace
 
 Kismet::Kismet(Linker& lk, Vm& vm, World& world) : lk_(lk), vm_(vm), world_(world) {
     bind();
     matinee_ = std::make_unique<Matinee>(lk_, vm_, world_, *this);
 }
-Kismet::~Kismet() {
-    if (g_kismet == this) g_kismet = nullptr;
-}
+Kismet::~Kismet() = default;
 
 void Kismet::bind() {
     kismet_fields_reset();
@@ -2902,8 +2898,12 @@ void Kismet::update_players_list(Object* var) {
 namespace {
 
 Kismet& K(Vm& vm, Frame& f) {
-    if (!g_kismet) vm.fail(&f, "Kismet native called without a Kismet instance");
-    return *g_kismet;
+    // A Kismet native runs inside one world's script, and the Vm carries the
+    // world it serves (set by World's constructor, cleared by its destructor),
+    // so a native resolves its own instance instead of a process-wide one.
+    if (!vm.world) vm.fail(&f, "Kismet native called without a World");
+    if (!vm.world->kismet()) vm.fail(&f, "Kismet native called without a Kismet instance");
+    return *vm.world->kismet();
 }
 
 bool out_array(Vm& vm, Frame& f, uint8_t* temp, Property** out_prop, ScriptArray** arr) {
@@ -3256,22 +3256,20 @@ void Kismet::register_natives() {
 // ---------------------------------------------------------------------------
 void register_kismet_natives(Vm& vm, World& world, bool trace) {
     world.kismet_ = std::make_unique<Kismet>(vm.linker(), vm, world);
-    g_kismet = world.kismet_.get();
-    g_kismet->set_trace(trace);
-    g_kismet->register_natives();
+    world.kismet_->set_trace(trace);
+    world.kismet_->register_natives();
 }
 
-Kismet* kismet_instance() { return g_kismet; }
-
-void kismet_level_start() {
-    if (!g_kismet) return;
+void kismet_level_start(World& world) {
+    Kismet* k = world.kismet();
+    if (!k) return;
     std::string err;
-    g_kismet->initialize({}, &err);
-    g_kismet->level_start();
+    k->initialize({}, &err);
+    k->level_start();
 }
 
-void kismet_tick(float dt) {
-    if (g_kismet) g_kismet->tick(dt);
+void kismet_tick(World& world, float dt) {
+    if (Kismet* k = world.kismet()) k->tick(dt);
 }
 
 std::vector<std::string> Kismet::touch_trace() const {
@@ -3287,14 +3285,14 @@ std::vector<std::string> Kismet::touch_trace() const {
     return out;
 }
 
-void kismet_print_summary() {
-    if (!g_kismet) return;
-    g_kismet->print_summary();
+void kismet_print_summary(const World& world) {
+    if (const Kismet* k = world.kismet()) k->print_summary();
 }
 
-std::string kismet_matinee_report() {
-    if (!g_kismet || !g_kismet->matinee()) return std::string();
-    return g_kismet->matinee()->summary_line();
+std::string kismet_matinee_report(const World& world) {
+    const Kismet* k = world.kismet();
+    if (!k || !k->matinee()) return std::string();
+    return k->matinee()->summary_line();
 }
 
 void Kismet::print_summary() const {
