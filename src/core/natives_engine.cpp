@@ -35,6 +35,7 @@
 #endif
 #include "audio_runtime.h"
 #include "collision.h"
+#include "collision_instanced.h"
 #include "detmath.h"
 #include "kismet.h"
 #include "movement.h"
@@ -1828,44 +1829,38 @@ void n_BreakableGetTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         std::memcpy(r, &point, sizeof point);
         return;
     }
-    if (!component->is_a(w.linker().find_class("Engine.DrawSphereComponent"))) {
-        Vec3 point{};
-        const Property* bounds = class_prop(component, "Bounds");
-        const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
-        const auto* origin = type ? type->find_prop(names().make("Origin")) : nullptr;
-        if (origin && origin->size() == sizeof point && component->props)
-            std::memcpy(&point, component->props + bounds->offset + origin->offset, sizeof point);
-        std::memcpy(r, &point, sizeof point);
-        return;
-    }
-
-    // DrawSphere's local bounds are centered at zero. The host does not run
-    // UpdateBounds, so transform that origin using the live parent and component.
-    Object* owner = obj_ref(w, component, "Owner");
-    if (!owner) owner = self;
-    float parent[16], scale[3];
-    collision_actor_transform(owner, parent, scale);
-    const auto pivot = w.get_vec(owner, "PrePivot");
-    const float pivot_scaled[] = {pivot.x * scale[0], pivot.y * scale[1], pivot.z * scale[2]};
-    const auto translation = w.get_vec(component, "Translation");
-    const float offset[] = {translation.x, translation.y, translation.z};
-    float result[3]{};
-    for (int axis = 0; axis < 3; ++axis) {
-        if (!w.get_bool(component, "AbsoluteTranslation")) {
-            result[axis] = parent[12 + axis] - parent[axis] * pivot_scaled[0] -
-                parent[4 + axis] * pivot_scaled[1] - parent[8 + axis] * pivot_scaled[2];
+    Vec3 point{};
+    const Property* bounds = class_prop(component, "Bounds");
+    const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
+    if (type && component->props) {
+        const auto* data = component->props + bounds->offset;
+        if (const auto* origin = type->find_prop(names().make("Origin"));
+            origin && origin->size() == sizeof point)
+            std::memcpy(&point, data + origin->offset, sizeof point);
+        Vec3 extent{};
+        float radius = 0.f;
+        if (const auto* extent_prop = type->find_prop(names().make("BoxExtent"));
+            extent_prop && extent_prop->size() == sizeof extent)
+            std::memcpy(&extent, data + extent_prop->offset, sizeof extent);
+        if (const auto* radius_prop = type->find_prop(names().make("SphereRadius"));
+            radius_prop && radius_prop->size() == sizeof radius)
+            std::memcpy(&radius, data + radius_prop->offset, sizeof radius);
+        if (point.x != 0.f || point.y != 0.f || point.z != 0.f ||
+            extent.x != 0.f || extent.y != 0.f || extent.z != 0.f || radius != 0.f) {
+            std::memcpy(r, &point, sizeof point);
+            return;
         }
     }
-    const bool absolute_scale = w.get_bool(component, "AbsoluteScale");
-    const bool absolute_rotation = w.get_bool(component, "AbsoluteRotation");
-    for (int row = 0; row < 3; ++row) {
-        const float factor = absolute_scale && scale[row] != 0.f
-            ? std::copysign(1.f, scale[row]) : scale[row];
-        if (absolute_rotation) result[row] += std::fabs(factor) * offset[row];
-        else for (int axis = 0; axis < 3; ++axis)
-            result[axis] += parent[4 * row + axis] * factor * offset[row];
+
+    // DrawSphere's local bounds are centered at zero. If no bounds have been
+    // published, compute the live origin that UpdateBounds would supply.
+    if (component->is_a(w.linker().find_class("Engine.DrawSphereComponent"))) {
+        Object* owner = obj_ref(w, component, "Owner");
+        float parent[16], scale[3];
+        collision_component_parent_transform(owner ? owner : self, component, parent, scale);
+        point = transform_collision_point<4>(parent, {scale[0], scale[1], scale[2]},
+                                             w.get_vec(component, "Translation"));
     }
-    const Vec3 point{result[0], result[1], result[2]};
     std::memcpy(r, &point, sizeof point);
 }
 
@@ -1975,15 +1970,19 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         if (!owner && self) owner = self->outer;
         const bool owner_static =
             owner && (w.get_bool(owner, "bStatic") || w.get_bool(owner, "bNoDelete"));
-        if (!owner_static) {
-            if (p && p->pk == PropKind::Object)
-                std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
+        if (!owner_static && p && p->pk == PropKind::Object && self->props) {
+            std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
             auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
             if (owner && breakable && owner->is_a(breakable) &&
-                self == get_obj_ref(w, owner, "CollisionComponent") && self->package) {
-                if (!replace_level_static_mesh(w.linker(), self))
+                self == get_obj_ref(w, owner, "CollisionComponent")) {
+                if (self->package && !replace_level_static_mesh(w.linker(), self)) {
+                    std::memcpy(self->props + p->offset, &current, sizeof current);
                     log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
-                             "breakable replacement collision could not be loaded from resident geometry");
+                             "breakable collision replacement failed; kept the previous mesh and collision");
+                    if (r) put_bool(r, false);
+                    return;
+                }
+                prepare_breakable_mesh_bounds(owner);
             } else {
                 log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                          "the mesh is written without rebuilding world geometry");
@@ -4982,14 +4981,13 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const int32_t layers_n = layers ? layers->num : 0;
     const int32_t les = layers_inner ? layers_inner->elem_size : 0;
     // The cooked alpha maps from this export's native tail.
-    TerrainAlphaMaps alpha;
-    const bool have_maps = self && read_terrain_alpha_maps(self, &alpha);
-    if (self && !have_maps)
+    const auto* alpha = terrain_alpha_maps(self);
+    if (self && !alpha)
         log_once(vm, "Engine.Terrain.GetLayerAlpha",
                  "this terrain export has no readable cooked alpha-map tail, so every layer "
                  "reports alpha 0, as ATerrain::Alpha returns without an alpha map");
     int32_t gx = 0, gy = 0;
-    if (have_maps) {
+    if (alpha) {
         const Vec3 origin = w.get_vec(self, "Location");
         const Vec3 pivot = w.get_vec(self, "PrePivot");
         const Rot3 rotation = w.get_rot(self, "Rotation");
@@ -5004,8 +5002,8 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         const float rotated_y = delta.x * y[0] + delta.y * y[1] + delta.z * y[2];
         const float local_x = sx != 0.f ? rotated_x / sx + pivot.x : 0.f;
         const float local_y = sy != 0.f ? rotated_y / sy + pivot.y : 0.f;
-        gx = nearest_terrain_vertex(local_x, alpha.num_vertices_x);
-        gy = nearest_terrain_vertex(local_y, alpha.num_vertices_y);
+        gx = nearest_terrain_vertex(local_x, alpha->num_vertices_x);
+        gy = nearest_terrain_vertex(local_y, alpha->num_vertices_y);
     }
     if (out && out_prop && out_prop->pk == PropKind::Array) {
         Property* einner = prop_inner(out_prop);
@@ -5014,12 +5012,12 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
             array_resize(*arr, layers_n, 4);
             for (int32_t i = 0; i < layers_n; ++i) {
                 float value = 0.f;
-                if (have_ami && have_maps && layers && layers->data && ami) {
+                if (have_ami && alpha && layers && layers->data && ami) {
                     int32_t idx = -1;
                     std::memcpy(&idx, static_cast<uint8_t*>(layers->data) + size_t(i) * size_t(les) +
                                          size_t(ami->offset), 4);
-                    if (idx >= 0 && idx < int32_t(alpha.maps.size()))
-                        value = float(alpha.maps[size_t(idx)][size_t(gy) * size_t(alpha.num_vertices_x) +
+                    if (idx >= 0 && idx < int32_t(alpha->maps.size()))
+                        value = float(alpha->maps[size_t(idx)][size_t(gy) * size_t(alpha->num_vertices_x) +
                                                               size_t(gx)]) / 255.f;
                 }
                 std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * 4, &value, 4);

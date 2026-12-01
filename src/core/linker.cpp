@@ -1101,11 +1101,11 @@ MemoryReport Linker::memory_report() const {
         const Package::Memory m = p->memory();
         r.package_images += m.image;
         r.package_tables += m.tables;
-        r.package_bodies += m.bodies + m.blob + m.prepared;
+        r.package_bodies += m.bodies + m.blob + m.prepared + m.retained_native;
         r.package_scratch += m.scratch;
         MemoryReport::Row& pr = row(p->name());
         pr.tables += m.tables;
-        pr.bodies += m.bodies + m.body_slots + m.blob;
+        pr.bodies += m.bodies + m.body_slots + m.blob + m.retained_native;
         pr.scratch += m.scratch;
     }
     const std::string runtime_name = "<runtime>";

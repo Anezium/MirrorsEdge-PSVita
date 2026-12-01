@@ -155,12 +155,35 @@ void animtree_set_trace_in_place(bool in_place);
 void animtree_set_speed_rate(bool enabled);
 bool animtree_speed_rate();
 
-// Decodes the mesh and the sequences the tree references before a Vita run
-// releases the package bodies (scenario calls this before release_packages).
+// Prepares the starting Alice trees, including their original mesh bindings.
+// In release mode, keep the clips cooked until the first playback.
+// The blade probe also binds the combat AnimSet and prepares its three clips.
+void animtree_preload(Linker& lk, bool retain_sequences = false, bool blade_probe = false);
+void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
+                                 const std::vector<std::string>& level_packages = {});
+struct AnimAssetClassMemory {
+    size_t retained = 0;
+    size_t cooked_bytes = 0;
+    size_t retained_bytes = 0;
+    size_t decoded = 0;
+    size_t decoded_bytes = 0;
+};
+struct AnimAssetDecodeSample {
+    std::string path;
+    size_t cooked_bytes = 0;
+    double milliseconds = 0;
+};
+struct AnimAssetMemory {
+    AnimAssetClassMemory sequence;
+    AnimAssetClassMemory mesh;
+};
+AnimAssetMemory animtree_asset_memory();
+void animtree_measure_deferred_decodes(bool enable);
+const AnimAssetDecodeSample& animtree_largest_deferred_sequence();
+const AnimAssetDecodeSample& animtree_largest_deferred_mesh();
 inline constexpr const char* blade_probe_clips[] = {
     "AliceW_WP1_Mele_Attack_1_A","AliceW_WP1_Mele_Attack_2_A","AliceW_WP1_Mele_Attack_3_A"
 };
-void animtree_preload(Linker& lk, bool blade_probe = false);
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
 void animtree_bind_blade_probe(Linker& lk, Object* component);
 // Drops the runtimes of `world`, and the decoded cache when it belongs to

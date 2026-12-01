@@ -10,6 +10,7 @@
 #endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "anim.h"
@@ -196,8 +198,10 @@ Rot3 rot_from_quat(const Quat& q) {
 struct SeqEntry {
     AnimSequence seq;
     std::vector<std::vector<int>> tracks_of_bone;  // mesh bone -> track indices
+    Object* preload_mesh = nullptr;
     float root_travel = 0.0f;  // net horizontal root motion over one loop (uu)
     bool attempted = false;
+    bool bound = false;
     bool ok = false;
     std::string error;
 };
@@ -224,6 +228,9 @@ struct AnimCache {
     std::map<Object*, SeqEntry> sequences;
     std::map<Object*, std::vector<std::string>> set_bones;
     std::map<Object*, Object*> seq_set;
+    bool measure_deferred_decodes = false;
+    AnimAssetDecodeSample largest_deferred_sequence;
+    AnimAssetDecodeSample largest_deferred_mesh;
     bool preloaded = false;
 };
 
@@ -370,23 +377,41 @@ bool class_name_has(Object* o, const char* part) {
 }
 
 // --- mesh/sequence lookup ---------------------------------------------------
+template<class Decode>
+bool decode_native_asset(Object& object, std::string& error, AnimAssetDecodeSample& largest,
+                         Decode decode) {
+    size_t cooked_bytes = 0;
+    if (object.package && object.package->released()) {
+        if (object.export_index < 0 ||
+            !object.package->retained_native_export_bytes(size_t(object.export_index))) {
+            if (error.empty()) error = "native export was not retained before package release";
+            return false;
+        }
+        cooked_bytes = size_t(object.package->exports()[size_t(object.export_index)].serial_size);
+    }
+    if (!cache().measure_deferred_decodes || cooked_bytes < largest.cooked_bytes ||
+        cooked_bytes == 0) return decode();
+    const auto start = std::chrono::steady_clock::now();
+    if (!decode()) return false;
+    const auto duration = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start);
+    largest = {object.path(), cooked_bytes, duration.count()};
+    return true;
+}
+
 bool ensure_mesh(Object* mesh_object, MeshEntry** out) {
     AnimCache& c = cache();
-    auto it = c.meshes.find(mesh_object);
-    if (it == c.meshes.end()) {
-        MeshEntry e;
+    auto& e = c.meshes[mesh_object];
+    if (!e.attempted && c.lk && mesh_object) {
         e.attempted = true;
-        if (c.lk && mesh_object) {
-            std::string err;
-            e.ok = load_skeletal_mesh(*c.lk, mesh_object, &e.mesh, &err);
-            e.error = err;
-            for (size_t i = 0; i < e.mesh.bones.size(); ++i)
-                e.bone_by_name.emplace(e.mesh.bones[i].name, int(i));
-        }
-        it = c.meshes.emplace(mesh_object, std::move(e)).first;
+        e.ok = decode_native_asset(*mesh_object, e.error, c.largest_deferred_mesh, [&] {
+            return load_skeletal_mesh(*c.lk, mesh_object, &e.mesh, &e.error);
+        });
+        for (size_t i = 0; i < e.mesh.bones.size(); ++i)
+            e.bone_by_name.emplace(e.mesh.bones[i].name, int(i));
     }
-    *out = &it->second;
-    return it->second.ok;
+    *out = &e;
+    return e.ok;
 }
 
 bool ensure_set_bones(Object* set, std::vector<std::string>** out) {
@@ -424,59 +449,68 @@ void build_seq_associations(Object* component) {
     }
 }
 
-bool ensure_sequence(Object* seq_object, Object* set_hint, MeshEntry* mesh, SeqEntry** out) {
+SeqEntry& decode_sequence(Object* object) {
     AnimCache& c = cache();
-    auto it = c.sequences.find(seq_object);
-    if (it != c.sequences.end() && it->second.attempted) {
-        *out = &it->second;
-        return it->second.ok;
+    auto it = c.sequences.try_emplace(object).first;
+    SeqEntry& entry = it->second;
+    if (!entry.attempted && c.lk && object) {
+        entry.attempted = true;
+        entry.ok = decode_native_asset(*object, entry.error, c.largest_deferred_sequence, [&] {
+            return read_anim_sequence(*c.lk, object, &entry.seq, &entry.error);
+        });
     }
-    SeqEntry e;
-    e.attempted = true;
+    return entry;
+}
+
+bool ensure_sequence(Object* seq_object, Object* set_hint, MeshEntry* mesh, SeqEntry** out,
+                     World* world = nullptr) {
+    SeqEntry& e = decode_sequence(seq_object);
+    *out = &e;
+    if (!e.ok) {
+        if (world) world->note_once("animtree: sequence decode failed for " + seq_object->path() +
+                                    ": " + e.error);
+        return false;
+    }
+    if (e.bound) return true;
+    e.bound = true;
+    if (e.preload_mesh) ensure_mesh(e.preload_mesh, &mesh);
     Object* set = set_hint;
     if (!set) {
-        auto sit = c.seq_set.find(seq_object);
-        if (sit != c.seq_set.end()) set = sit->second;
+        const auto it = cache().seq_set.find(seq_object);
+        if (it != cache().seq_set.end()) set = it->second;
     }
-    if (c.lk && seq_object) {
-        std::string err;
-        e.ok = read_anim_sequence(*c.lk, seq_object, &e.seq, &err);
-        e.error = err;
-        if (e.ok && set && mesh) {
-            std::vector<std::string>* bones = nullptr;
-            ensure_set_bones(set, &bones);
-            e.tracks_of_bone.resize(mesh->mesh.bones.size());
-            for (size_t t = 0; t < bones->size() && t < e.seq.tracks.size(); ++t) {
-                auto bit = mesh->bone_by_name.find((*bones)[t]);
-                if (bit == mesh->bone_by_name.end()) continue;
-                e.tracks_of_bone[size_t(bit->second)].push_back(int(t));
+    if (set && mesh) {
+        std::vector<std::string>* bones = nullptr;
+        ensure_set_bones(set, &bones);
+        e.tracks_of_bone.resize(mesh->mesh.bones.size());
+        for (size_t t = 0; t < bones->size() && t < e.seq.tracks.size(); ++t) {
+            auto bit = mesh->bone_by_name.find((*bones)[t]);
+            if (bit == mesh->bone_by_name.end()) continue;
+            e.tracks_of_bone[size_t(bit->second)].push_back(int(t));
+        }
+        // The locomotion root's translation track is the clip's baked
+        // travel. Alice's is Bip01 (a child of the skeleton's Root bone);
+        // fall back to the largest travel on any other bone for another
+        // rig.
+        auto travel_of = [&](size_t b) {
+            float travel = 0.0f;
+            for (int t : e.tracks_of_bone[b]) {
+                if (t < 0 || size_t(t) >= e.seq.tracks.size()) continue;
+                travel = std::max(travel, animtree_loop_travel(e.seq.tracks[size_t(t)].pos));
             }
-            // The locomotion root's translation track is the clip's baked
-            // travel. Alice's is Bip01 (a child of the skeleton's Root bone);
-            // fall back to the largest travel on any other bone for another
-            // rig.
-            auto travel_of = [&](size_t b) {
-                float travel = 0.0f;
-                for (int t : e.tracks_of_bone[b]) {
-                    if (t < 0 || size_t(t) >= e.seq.tracks.size()) continue;
-                    travel = std::max(travel, animtree_loop_travel(e.seq.tracks[size_t(t)].pos));
-                }
-                return travel;
-            };
-            int pelvis = -1;
-            for (size_t b = 0; b < mesh->mesh.bones.size(); ++b)
-                if (mesh->mesh.bones[b].name == "Bip01") pelvis = int(b);
-            if (pelvis >= 0 && size_t(pelvis) < e.tracks_of_bone.size())
-                e.root_travel = travel_of(size_t(pelvis));
-            if (e.root_travel <= 0.0f) {
-                for (size_t b = 0; b < e.tracks_of_bone.size(); ++b)
-                    e.root_travel = std::max(e.root_travel, travel_of(b));
-            }
+            return travel;
+        };
+        int pelvis = -1;
+        for (size_t b = 0; b < mesh->mesh.bones.size(); ++b)
+            if (mesh->mesh.bones[b].name == "Bip01") pelvis = int(b);
+        if (pelvis >= 0 && size_t(pelvis) < e.tracks_of_bone.size())
+            e.root_travel = travel_of(size_t(pelvis));
+        if (e.root_travel <= 0.0f) {
+            for (size_t b = 0; b < e.tracks_of_bone.size(); ++b)
+                e.root_travel = std::max(e.root_travel, travel_of(b));
         }
     }
-    it = c.sequences.emplace(seq_object, std::move(e)).first;
-    *out = &it->second;
-    return it->second.ok;
+    return true;
 }
 
 Object* find_sequence_object(Object* component, Name sequence_name) {
@@ -830,7 +864,8 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
     im->mesh_object = get_object(im->component, "SkeletalMesh");
     if (!im->mesh_object) return false;
     if (!ensure_mesh(im->mesh_object, &im->mesh_entry)) {
-        im->world->note_once("animtree: skeletal mesh decode failed: " + im->mesh_entry->error);
+        im->world->note_once("animtree: skeletal mesh decode failed for " + im->mesh_object->path() +
+                             ": " + im->mesh_entry->error);
         return false;
     }
     im->tree_root = get_object(im->component, "AnimTreeTemplate");
@@ -1139,7 +1174,7 @@ void visit_weights(AnimTreeRuntime::Impl* im, Object* node, float weight, int de
 void slide_to_target_notify(AnimTreeRuntime::Impl* im, Object* seq_object, Object* notify) {
     SeqEntry* entry = nullptr;
     if (!im->world || !im->owner || !im->mesh_entry ||
-        !ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry) || !entry->ok) return;
+        !ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry, im->world) || !entry->ok) return;
     const SkelMesh& mesh = im->mesh_entry->mesh;
     const auto refbox = im->mesh_entry->bone_by_name.find("RefBox");
     const float start = get_float(notify, "StartTime"), end = get_float(notify, "EndTime");
@@ -1288,11 +1323,7 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         Object* seq_object = sequence_for_node(im, node);
         if (!seq_object) continue;
         SeqEntry* entry = nullptr;
-        if (!ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry)) {
-            if (!im->notes_done)
-                im->world->note_once("animtree: sequence decode failed: " + entry->error);
-            continue;
-        }
+        if (!ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry, im->world)) continue;
         st.length = entry->seq.length;
         if (st.length <= 0.0f) continue;
         st.clip_speed = entry->root_travel / st.length;
@@ -1362,7 +1393,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
         auto sit = im->seq_states.find(node);
         if (sit == im->seq_states.end()) return;
         SeqEntry* entry = nullptr;
-        if (!ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry) || !entry->ok) return;
+        if (!ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry, im->world) || !entry->ok) return;
         if (entry->tracks_of_bone.empty()) return;  // sequence from an unloaded AnimSet
         const AnimSequenceState& st = sit->second;
         const SkelMesh& mesh = im->mesh_entry->mesh;
@@ -1764,7 +1795,7 @@ void sync_sequence_length(AnimTreeRuntime::Impl* im, Object* node, AnimSequenceS
         return;
     }
     SeqEntry* entry = nullptr;
-    if (ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry) && entry->ok)
+    if (ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry, im->world) && entry->ok)
         st->length = entry->seq.length;
 }
 
@@ -2242,6 +2273,12 @@ const SocketSkeleton* particle_socket_skeleton(Object* mesh) {
     const auto full = anim.meshes.find(mesh);
     const SkelMesh* source = nullptr;
     if (full != anim.meshes.end() && full->second.ok) source = &full->second.mesh;
+    else if (anim.lk && mesh->package && mesh->package->released()) {
+        // Only the retained cooked bytes remain, and a read consumes them:
+        // decode the mesh once into the shared cache instead.
+        MeshEntry* entry = nullptr;
+        if (ensure_mesh(mesh,&entry)) source = &entry->mesh;
+    }
     else if (anim.lk && load_skeletal_bind_pose(*anim.lk,mesh,&skeleton,nullptr)) source = &skeleton;
     if (!source) return &result;
 
@@ -2366,7 +2403,7 @@ void animtree_bind_blade_probe(Linker& lk, Object* component) {
     build_seq_associations(component);
 }
 
-void animtree_preload(Linker& lk, bool blade_probe) {
+void animtree_preload(Linker& lk, bool retain_sequences, bool blade_probe) {
     AnimCache& c = cache();
     if (c.preloaded && c.lk == &lk) return;
     if (c.lk != &lk) {
@@ -2381,9 +2418,7 @@ void animtree_preload(Linker& lk, bool blade_probe) {
     c.preloaded = true;
     // The checkpoint can point the pawn at the London archetype component,
     // whose mesh (SK_AliceL) and AnimSet (AS_AliceL_Movement_MB) are not the
-    // CDO's. Decode both before the scenario releases the package bodies: the
-    // Vita game mode runs with release_packages=true and would otherwise fail
-    // to build the London tree.
+    // CDO's. Prepare both sets while their package bodies are still available.
     auto preload_component = [&](Object* component, bool wonderland) {
         if (!component) return;
         if (blade_probe && wonderland) animtree_bind_blade_probe(lk,component);
@@ -2415,8 +2450,14 @@ void animtree_preload(Linker& lk, bool blade_probe) {
             ensure_set_bones(kv.second, &bones);
         }
         for (Object* seq : seq_objects) {
-            SeqEntry* entry = nullptr;
-            ensure_sequence(seq, nullptr, mesh, &entry);
+            if (retain_sequences && seq->package && seq->export_index >= 0) {
+                auto& entry = c.sequences[seq];
+                if (!entry.preload_mesh) entry.preload_mesh = mesh_object;
+                seq->package->retain_native_export(size_t(seq->export_index), &entry.error);
+            } else {
+                SeqEntry* entry = nullptr;
+                ensure_sequence(seq, nullptr, mesh, &entry);
+            }
         }
     };
     // London first: the AliceL sequences are then mapped by bone name against
@@ -2426,6 +2467,222 @@ void animtree_preload(Linker& lk, bool blade_probe) {
     preload_component(lk.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent"),true);
     c.lk = &lk;
 }
+
+namespace {
+
+class AnimDependencies {
+public:
+    explicit AnimDependencies(Linker& lk)
+        : mesh_(lk.find_class("Engine.SkeletalMesh")),
+          sequence_(lk.find_class("Engine.AnimSequence")),
+          component_(lk.find_class("Engine.SkeletalMeshComponent")),
+          attachment_mesh_(names().make("ComponentSkeletalMesh")),
+          weapon_level_mesh_(names().make("WLDP_SkeletalMesh")) {
+        for (const char* path : {"Engine.Pawn", "Engine.Weapon", "AliceGame.Umbrella",
+                                 "AliceGame.AliceGameNPCAttachedActor", "Engine.ActorFactory",
+                                 "Engine.SequenceObject", "Engine.Prefab"}) {
+            if (const auto* cls = lk.find_class(path)) level_owners_.push_back(cls);
+        }
+        for (const char* path : {"Engine.AnimNode", "Engine.AnimTree"})
+            if (const auto* cls = lk.find_class(path)) animation_owners_.push_back(cls);
+    }
+
+    void collect_level_object(Object* object) {
+        if (object && is_a_one_of(*object, level_owners_)) collect(object);
+    }
+
+    void collect(Object* object) {
+        if (!object) return;
+        if (sequence_ && object->is_a(sequence_)) {
+            add_name(get_name(object, "SequenceName"));
+            return;
+        }
+        if (object->kind == ObjKind::Class) {
+            if (visited_.insert(object).second) collect(static_cast<Class*>(object)->cdo);
+            return;
+        }
+        if (!object->props || !object->cls || !is_dependency_owner(object) ||
+            !visited_.insert(object).second) return;
+        if (component_ && object->is_a(component_) && get_object(object, "AnimTreeTemplate")) {
+            components_.push_back(object);
+            add_mesh(get_object(object, "SkeletalMesh"));
+        }
+        collect(object->archetype);
+        collect_fields(object->cls, object->props);
+    }
+
+    void retain() {
+        for (Object* component : components_) {
+            const auto* sets = get_array(component, "AnimSets");
+            if (!sets || !sets->data) continue;
+            for (int32_t i = 0; i < sets->num; ++i) {
+                const auto* seqs = get_array(array_object(sets, i), "Sequences");
+                if (!seqs || !seqs->data) continue;
+                for (int32_t j = 0; j < seqs->num; ++j) {
+                    auto* seq = array_object(seqs, j);
+                    if (seq && names_.count(name_key(get_name(seq, "SequenceName"))))
+                        sequences_.insert(seq);
+                }
+            }
+        }
+        for (Object* mesh : export_order(meshes_)) retain_export(mesh, cache().meshes[mesh]);
+        for (Object* seq : export_order(sequences_)) retain_export(seq, cache().sequences[seq]);
+    }
+
+private:
+    static bool is_a_one_of(const Object& object, const std::vector<const Class*>& classes) {
+        return std::any_of(classes.begin(), classes.end(),
+                           [&](const Class* cls) { return object.is_a(cls); });
+    }
+
+    void add_name(Name name) {
+        if (!name.none()) names_.insert(name_key(name));
+    }
+
+    template<class Entry>
+    static void retain_export(Object* object, Entry& entry) {
+        if (!entry.attempted && object->package && object->export_index >= 0)
+            object->package->retain_native_export(size_t(object->export_index), &entry.error);
+    }
+
+    static std::vector<Object*> export_order(const std::unordered_set<Object*>& assets) {
+        std::vector<Object*> ordered(assets.begin(), assets.end());
+        std::sort(ordered.begin(), ordered.end(), [](Object* a, Object* b) { return a->id < b->id; });
+        return ordered;
+    }
+
+    void add_mesh(Object* object) {
+        if (object && mesh_ && object->is_a(mesh_)) meshes_.insert(object);
+    }
+
+    bool is_dependency_owner(const Object* object) const {
+        return (component_ && object->is_a(component_)) ||
+               is_a_one_of(*object, level_owners_) || is_a_one_of(*object, animation_owners_);
+    }
+
+    void collect_fields(const Struct* type, const uint8_t* bytes) {
+        for (const Property* property : type->all_props)
+            for (int32_t i = 0; i < property->array_dim; ++i)
+                collect_value(property, bytes + property->offset + size_t(i) * property->elem_size);
+    }
+
+    void collect_value(const Property* property, const uint8_t* bytes) {
+        switch (property->pk) {
+            case PropKind::Name: {
+                Name name;
+                std::memcpy(&name, bytes, sizeof name);
+                add_name(name);
+                break;
+            }
+            case PropKind::Object:
+            case PropKind::Class:
+            case PropKind::Component: {
+                Object* object = nullptr;
+                std::memcpy(&object, bytes, sizeof object);
+                // CustomNPC and the weapon level setup can replace a live
+                // component's mesh with a variant from their authored rows.
+                if (property->name == attachment_mesh_ || property->name == weapon_level_mesh_)
+                    add_mesh(object);
+                else collect(object);
+                break;
+            }
+            case PropKind::Struct:
+                if (const auto* type = prop_struct_type(property)) collect_fields(type, bytes);
+                break;
+            case PropKind::Array: {
+                const auto& array = *reinterpret_cast<const ScriptArray*>(bytes);
+                const auto* inner = prop_inner(property);
+                if (!inner || !array.data) break;
+                const auto* data = static_cast<const uint8_t*>(array.data);
+                const size_t stride = prop_element_stride(inner);
+                for (int32_t i = 0; i < array.num; ++i)
+                    collect_value(inner, data + size_t(i) * stride);
+                break;
+            }
+            default:
+                break;
+        }
+    }
+
+    const Class* mesh_;
+    const Class* sequence_;
+    const Class* component_;
+    const Name attachment_mesh_;
+    const Name weapon_level_mesh_;
+    std::vector<const Class*> level_owners_;
+    std::vector<const Class*> animation_owners_;
+    std::unordered_set<Object*> visited_;
+    std::unordered_set<Object*> meshes_;
+    std::unordered_set<Object*> sequences_;
+    std::unordered_set<uint64_t> names_;
+    std::vector<Object*> components_;
+};
+
+}  // namespace
+
+void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
+                                 const std::vector<std::string>& level_packages) {
+    AnimDependencies dependencies(lk);
+    for (auto* object : objects) {
+        if (!object) continue;
+        if (level_packages.empty() ||
+            (object->package && std::find(level_packages.begin(), level_packages.end(),
+                                          object->package->name()) != level_packages.end()))
+            dependencies.collect_level_object(object);
+    }
+    // Alice can switch weapons and outfits from the checkpoint and inventory
+    // without a reference from the current level's actor array.
+    for (const char* path : {"AliceGame.Default__AlicePawn", "AliceGame.Default__VorpalBlade",
+                             "AliceGame.Default__Umbrella",
+                             "CHAR_ArcheTypes.Archetype_AliceLondon",
+                             "CHAR_ArcheTypes.Archetype_AliceWonderland"})
+        dependencies.collect(lk.find(path));
+    dependencies.retain();
+}
+
+AnimAssetMemory animtree_asset_memory() {
+    AnimAssetMemory memory;
+    auto count_retained = [](Object* object, AnimAssetClassMemory& totals) {
+        if (!object || !object->package || object->export_index < 0) return;
+        const auto index = size_t(object->export_index);
+        const size_t bytes = object->package->retained_native_export_bytes(index);
+        if (!bytes) return;
+        ++totals.retained;
+        totals.cooked_bytes += object->package->exports()[index].serial_size;
+        totals.retained_bytes += bytes;
+    };
+    for (const auto& pair : cache().sequences) {
+        auto& totals = memory.sequence;
+        count_retained(pair.first, totals);
+        const auto& entry = pair.second;
+        if (!entry.ok) continue;
+        ++totals.decoded;
+        totals.decoded_bytes += sizeof(entry) + entry.seq.tracks.capacity() * sizeof(AnimTrack);
+        for (const auto& track : entry.seq.tracks)
+            totals.decoded_bytes += track.pos.capacity() * sizeof(Vec3) +
+                                    track.rot.capacity() * sizeof(Quat);
+    }
+    for (const auto& pair : cache().meshes) {
+        auto& totals = memory.mesh;
+        count_retained(pair.first, totals);
+        const auto& entry = pair.second;
+        if (!entry.ok) continue;
+        ++totals.decoded;
+        const auto& mesh = entry.mesh;
+        totals.decoded_bytes += sizeof(entry) + mesh.bones.capacity() * sizeof(SkelBone) +
+                                mesh.vertices.capacity() * sizeof(SkelVertex) +
+                                mesh.indices.capacity() * sizeof(uint16_t) +
+                                mesh.sections.capacity() * sizeof(SkelSection) +
+                                mesh.materials.capacity() * sizeof(Object*);
+    }
+    return memory;
+}
+
+void animtree_measure_deferred_decodes(bool enable) { cache().measure_deferred_decodes = enable; }
+const AnimAssetDecodeSample& animtree_largest_deferred_sequence() {
+    return cache().largest_deferred_sequence;
+}
+const AnimAssetDecodeSample& animtree_largest_deferred_mesh() { return cache().largest_deferred_mesh; }
 
 void animtree_world_tick(World& world, float dt) {
     if (!cache().lk) return;

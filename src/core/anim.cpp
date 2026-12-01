@@ -163,9 +163,19 @@ bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t lim
         out->error = "empty export body";
         return false;
     }
-    out->owned.resize(std::min(size_t(ex.serial_size),limit));
-    if (!pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), out->owned.size())) {
-        out->error = "short package read";
+    if (limit < size_t(ex.serial_size)) {
+        // A prefix read never consumes the retained cooked bytes; after the
+        // package releases its storage, callers fall back to the full read.
+        if (pkg.released()) {
+            out->error = "package storage released";
+            return false;
+        }
+        out->owned.resize(limit);
+        if (!pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), out->owned.size())) {
+            out->error = "short package read";
+            return false;
+        }
+    } else if (!pkg.read_native_export(export_index, out->owned, &out->error)) {
         return false;
     }
     const uint8_t* d = out->owned.data();

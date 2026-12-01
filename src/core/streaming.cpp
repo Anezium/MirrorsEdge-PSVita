@@ -1202,14 +1202,18 @@ bool Streaming::preload_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
+    // Socket tables read the bind pose from the package, before the cooked
+    // animation bytes are retained (a read would consume them).
+    if (release_packages_ && pkg_ptr)
+        if (auto* life = world_.particle_life(); life && life->visuals_enabled())
+            animtree_preload_particle_sockets(lk_,objects);
+    if (release_after_load_) animtree_retain_level_assets(lk_, objects);
     Preload pre;
 #ifdef AMR_HOST_NAVIGATION
     // Deferred startup can close the package before the actor adoption frame.
     pre.navigation = compile_navigation(*pkg_ptr);
 #endif
     if (release_packages_ && pkg_ptr) {
-        if (auto* life = world_.particle_life(); life && life->visuals_enabled())
-            animtree_preload_particle_sockets(lk_,objects);
         pkg_ptr->release_bodies();
     }
     pre.objects = objects;
@@ -1340,12 +1344,16 @@ void Streaming::load_level(size_t index) {
         (unsigned long long)phases.value.collision_adopt, (unsigned long long)phases.value.collision_wait,
         (unsigned long long)io_delta(owner_io).read_us));
     world_.capture_level_actor_arrays(objects);
+    // Socket tables read the bind pose from the package, before the cooked
+    // animation bytes are retained (a read would consume them).
+    if (release_packages_ && pkg_ptr)
+        if (auto* life = world_.particle_life(); life && life->visuals_enabled())
+            animtree_preload_particle_sockets(lk_,objects);
+    if (release_after_load_) animtree_retain_level_assets(lk_, objects);
 #ifdef AMR_HOST_NAVIGATION
     auto navigation = compile_navigation(*pkg_ptr);
 #endif
     if (release_packages_ && pkg_ptr) {
-        if (auto* life = world_.particle_life(); life && life->visuals_enabled())
-            animtree_preload_particle_sockets(lk_,objects);
         pkg_ptr->release_bodies();
     }
 

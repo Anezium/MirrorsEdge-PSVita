@@ -900,7 +900,7 @@ bool install_level_collision(Linker& lk, const std::vector<std::string>& levels,
         return false;
     }
     if (cost) cost->build_us = uint64_t((perf::now_us() / 1000.0 - t_build) * 1000.0);
-    if (!loaded) world->geometry.finalize();
+    if (loaded) world->geometry.bind_moving_brushes(lk, levels);
     if (!cook_file.empty()) {
         CollisionGeometry check;
         if (!world->geometry.save_cooked(cook_file, lk, cache_key, &err) ||
@@ -1128,7 +1128,7 @@ void forget_movement_objects(const std::unordered_set<Object*>& removed) {
 
 bool replace_level_static_mesh(Linker& lk, Object* component) {
     if (g_level_forest) return g_level_forest->replace_static_mesh(lk, component);
-    return g_level_world && g_level_world->geometry.replace_static_mesh(lk, component);
+    return !g_level_world || g_level_world->geometry.replace_static_mesh(lk, component);
 }
 
 bool anim_notify_slide_to_target(World& w, Object* pawn, Object* notify, Vec3 sampled, float duration) {

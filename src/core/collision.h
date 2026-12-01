@@ -183,7 +183,9 @@ public:
                               const alc3::Cook* cook = nullptr) const;
     bool is_instanced() const { return bool(instanced_); }
     bool has_terrain_section() const;
+    static size_t native_group_size();
     void bind_moving_brushes(Linker& lk, const std::string& level);
+    void bind_moving_brushes(Linker& lk, const std::vector<std::string>& levels);
     bool instanced_corner_hash(uint64_t& stored, uint64_t& computed,
                                bool& contains_corners, std::string* error) const;
 
@@ -284,6 +286,13 @@ private:
         uint32_t v[3];   // indices into vertices_
         uint32_t group;  // index into groups_
     };
+    // Cache the reflected offset and bit together so native groups still
+    // fit the reservation in existing collision bundles.
+    struct BoundFlag {
+        uint32_t binding = UINT32_MAX;
+        void bind(const Property* property);
+        bool read(const Object* object, bool fallback) const;
+    };
     // One run of triangles that share owner objects and flags (a BSP model, a
     // brush volume, one placed StaticMesh instance, ...). Groups replace the
     // two pointers and two bytes the old Triangle carried.
@@ -293,6 +302,11 @@ private:
         // Metadata is immutable after linking; flag values remain live.
         Property* actor_collision = nullptr;
         Property* component_collision = nullptr;
+        Property* actor_deleted = nullptr;
+        BoundFlag actor_block;
+        BoundFlag component_block;
+        BoundFlag block_ray;
+        BoundFlag block_box;
         uint8_t source = 0;  // CollisionSource
         // Low two bits are ray/box eligibility. Marked mesh groups also
         // store the forced-complex eligibility in bits 2 and 3.
@@ -306,6 +320,7 @@ private:
                    ((bits & MeshPolicy) || !(bits & (KdopRay | KdopBox)));
         }
         uint8_t blocks = 0;
+        bool replaced_brush = false;  // Live overlay supersedes an older cached pose.
 
         bool admits(bool ray, bool complex) const {
             if (complex && (blocks & MeshPolicy))
@@ -343,6 +358,8 @@ private:
     uint32_t vertex_index(const Vec3& p);
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);
+    static void bind_group_properties(Group& group);
+    void refit_bounds();
     bool group_enabled(const Group& g, bool ray) const;
     bool trace_group_enabled(const Group& g, uint8_t extent_mask, const Object* only,
                              const LineTraceQuery* query) const;
@@ -399,9 +416,15 @@ void collision_rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], fl
 // product; both are identity when the actor is null. Returns false only for a
 // null actor, in which case the outputs are identity.
 bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]);
+// Parent portion of UE3's primitive transform, including PrePivot and the
+// component's inheritance flags. Compose the component's local transform next.
+void collision_component_parent_transform(Object* owner, Object* component, float matrix[16], float scale[3]);
 
 // Local-space origin and extent from the cooked UStaticMesh FBoxSphereBounds.
 bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent);
+// Gameplay queries use only the bounds prepared during actor admission or a mesh swap.
+bool cached_static_mesh_bounds(const Object* mesh, Vec3& center, Vec3& extent);
+void prepare_breakable_mesh_bounds(Object* actor);
 
 // Cooked FMatrix array of a StaticMeshCollectionActor: one row-major 4x4 per
 // component, translation in M[12..14], after the tagged body. Appends 16
@@ -419,6 +442,12 @@ struct TerrainAlphaMaps {
     int32_t num_vertices_y = 0;
     std::vector<std::vector<uint8_t>> maps;
 };
-bool read_terrain_alpha_maps(const Object* terrain, TerrainAlphaMaps* out);
+const TerrainAlphaMaps* terrain_alpha_maps(const Object* terrain);
+void prepare_breakable_collision_assets(Linker& linker, Object* actor);
+struct CollisionNativeAssetMemory {
+    size_t terrain_bytes = 0;
+    size_t breakable_mesh_bytes = 0;
+};
+CollisionNativeAssetMemory collision_native_asset_memory(const Linker& linker);
 
 }  // namespace amr

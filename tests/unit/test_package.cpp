@@ -246,6 +246,32 @@ TEST(package_release_drops_streamed_bodies) {
     CHECK_EQ(after.loaded(), size_t(0));  // but there is nothing to read
 }
 
+TEST(package_retained_native_export_survives_release_and_is_consumed) {
+    TempPackage file("amr_retained_native", build_instance_package(4096));
+    std::string error;
+    auto package = Package::load_file(file.path(), Package::Mode::kStream, &error);
+    CHECK(package != nullptr);
+    if (!package) return;
+    constexpr size_t instance = 2;
+    std::vector<uint8_t> expected;
+    CHECK(package->read_native_export(instance, expected, &error));
+    CHECK(package->retain_native_export(instance, &error));
+    const size_t resident = package->retained_native_export_bytes(instance);
+    CHECK(resident > 0);
+    CHECK(resident < expected.size());
+    package->release_bodies();
+    package->release_bytes();
+    CHECK(std::filesystem::remove(file.path()));
+    CHECK_EQ(package->retained_native_export_bytes(instance), resident);
+
+    const auto before = io_counters();
+    std::vector<uint8_t> actual;
+    CHECK(package->read_native_export(instance, actual, &error));
+    CHECK(actual == expected);
+    CHECK_EQ(package->retained_native_export_bytes(instance), size_t(0));
+    CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
+}
+
 TEST(package_release_bodies_rereads_without_double_counting) {
     const size_t tail = 64;
     auto bytes = build_instance_package(tail);

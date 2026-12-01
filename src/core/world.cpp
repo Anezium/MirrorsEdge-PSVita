@@ -334,6 +334,7 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
             if (o->package->name() != pkg || (o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
             if (!o->is_a(actor_class_)) continue;
             if (!world_info_ && wi_class && o->is_a(wi_class)) world_info_ = o;
+            prepare_breakable_mesh_bounds(o);
             actors_.push_back(o);
             actor_class_slots_.clear();
             ++actor_list_revision_;
@@ -386,12 +387,15 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
 }
 
 void World::capture_level_actor_arrays(const std::vector<Object*>& objects) {
-    if (!original_begin_route) return;
-    Class* level_class = lk_.find_class("Engine.Level");
-    for (Object* o : objects)
-        if (o && o->kind == ObjKind::Object && level_class && o->is_a(level_class) &&
+    Class* level_class = original_begin_route ? lk_.find_class("Engine.Level") : nullptr;
+    for (Object* o : objects) {
+        if (!o || o->kind != ObjKind::Object) continue;
+        prepare_breakable_collision_assets(lk_, o);
+        (void)terrain_alpha_maps(o);
+        if (level_class && o->is_a(level_class) &&
             !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)))
             cooked_actors(o, {});
+    }
 }
 
 // ULevel's native tail begins with TTransArray<AActor*>: owner, count, refs. Read only
@@ -729,6 +733,7 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
         if (!a->props || !a->cls) continue;
         set_object(a, "WorldInfo", world_info_);
         if (std::find(actors_.begin(), actors_.end(), a) != actors_.end()) continue;
+        prepare_breakable_mesh_bounds(a);
         actors_.push_back(a);
         level_routes_[route].actors.push_back(a);
         actor_class_slots_.clear();
@@ -830,6 +835,7 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     set_object(a, "WorldInfo", world_info_);
     set_vec(a, "Location", loc);
     set_rot(a, "Rotation", rot);
+    prepare_breakable_mesh_bounds(a);
     actors_.push_back(a);
     actor_class_slots_.clear();
     ++actor_list_revision_;

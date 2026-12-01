@@ -438,8 +438,7 @@ bool CollisionGeometry::load_cooked(const std::string& path, Linker& lk,
             if (!valid || flags>>16 || (flags&255)>uint8_t(CollisionSource::Synthetic) ||
                 !Group::valid_policy(uint8_t(flags >> 8))) return fail("invalid group reference/flags");
             g.source=uint8_t(flags); g.blocks=uint8_t(flags>>8);
-            g.actor_collision=g.actor && g.actor->cls ? g.actor->cls->find_prop(names().make("bCollideActors")):nullptr;
-            g.component_collision=g.component && g.component->cls ? g.component->cls->find_prop(names().make("CollideActors")):nullptr;
+            bind_group_properties(g);
             groups_.push_back(g);
         }
         c->groups_us += us() - t_groups;
