@@ -259,17 +259,26 @@ bool weapon_melee_bounds(World& world, Object* mesh_owner, Object* mesh, Object*
 
 namespace {
 
-bool cylinder_contact(World& world, Object* pawn, const MeleeBounds& box) {
+struct MeleeCylinder {
+    Vec3 center{};
+    float radius = 0.f;
+    float half_height = 0.f;
+};
+
+MeleeCylinder melee_cylinder(World& world, Object* pawn) {
     auto* cylinder = field<Object*>(pawn->cls, pawn->props, "CylinderComponent");
-    if (!cylinder) return false;
-    const float r = world.get_float(cylinder, "CollisionRadius");
-    const float h = world.get_float(cylinder, "CollisionHeight");
-    const Vec3 center = world.get_vec(pawn, "Location");
-    if (r <= 0.f || h <= 0.f || box.max.z < center.z - h || box.min.z > center.z + h)
-        return false;
-    const float dx = center.x - std::clamp(center.x, box.min.x, box.max.x);
-    const float dy = center.y - std::clamp(center.y, box.min.y, box.max.y);
-    return dx * dx + dy * dy <= r * r;
+    if (!cylinder) return {};
+    return {world.get_vec(pawn, "Location"), world.get_float(cylinder, "CollisionRadius"),
+            world.get_float(cylinder, "CollisionHeight")};
+}
+
+bool cylinder_contact(const MeleeCylinder& cylinder, const MeleeBounds& box) {
+    if (cylinder.radius <= 0.f || cylinder.half_height <= 0.f ||
+        box.max.z < cylinder.center.z - cylinder.half_height ||
+        box.min.z > cylinder.center.z + cylinder.half_height) return false;
+    const float dx = cylinder.center.x - std::clamp(cylinder.center.x, box.min.x, box.max.x);
+    const float dy = cylinder.center.y - std::clamp(cylinder.center.y, box.min.y, box.max.y);
+    return dx * dx + dy * dy <= cylinder.radius * cylinder.radius;
 }
 
 MeleeQueue hit_list(Object* tracker, const char* name) {
@@ -438,15 +447,24 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
     return dispatched;
 }
 
+std::string trace_point(const Vec3& p) {
+    return std::to_string(p.x) + "," + std::to_string(p.y) + "," + std::to_string(p.z);
+}
+
+void trace_melee_cylinder(World& world, Object* weapon, Object* victim, const MeleeCylinder& cylinder) {
+    auto* kismet = kismet_instance(world);
+    if (!kismet || !kismet->trace_enabled()) return;
+    trace(world, weapon, ("victim cylinder " + victim->path() + " center=" + trace_point(cylinder.center) +
+                          " radius=" + std::to_string(cylinder.radius) +
+                          " halfHeight=" + std::to_string(cylinder.half_height)).c_str());
+}
+
 void trace_melee_bounds(World& world, Object* weapon, Object* actor, const char* role,
                         const std::vector<MeleeBounds>& bounds) {
     auto* kismet = kismet_instance(world);
     if (!kismet || !kismet->trace_enabled()) return;
-    auto point = [](const Vec3& p) {
-        return std::to_string(p.x) + "," + std::to_string(p.y) + "," + std::to_string(p.z);
-    };
     std::string result = std::string(role) + " bounds " + actor->path();
-    for (const auto& box : bounds) result += " [" + point(box.min) + " -> " + point(box.max) + "]";
+    for (const auto& box : bounds) result += " [" + trace_point(box.min) + " -> " + trace_point(box.max) + "]";
     trace(world, weapon, result.c_str());
 }
 
@@ -494,8 +512,10 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
                                        world.get_byte(target, "PawnDamageCollisionModeFilter"));
         bool overlap = false;
         if (mode == 0) {
+            const MeleeCylinder cylinder = melee_cylinder(world, target);
+            trace_melee_cylinder(world, weapon, target, cylinder);
             for (const auto& shape : attack)
-                if (cylinder_contact(world, target, shape)) { overlap = true; break; }
+                if (cylinder_contact(cylinder, shape)) { overlap = true; break; }
         } else if (mode == 1) {
             std::vector<MeleeBounds> victim;
             Object* mesh = field<Object*>(target->cls, target->props, "Mesh");
@@ -507,9 +527,11 @@ void inspect_pawn_contacts(World& world, Object* weapon) {
                 world.note_once("MeleeAttackPawnCollisionCheck: selected victim asset has no supported live bone bounds");
                 continue;
             }
-            trace_melee_bounds(world, weapon, target, "victim", victim);
+            const MeleeCylinder fallback = victim.empty() ? melee_cylinder(world, target) : MeleeCylinder{};
+            if (victim.empty()) trace_melee_cylinder(world, weapon, target, fallback);
+            else trace_melee_bounds(world, weapon, target, "victim", victim);
             for (const auto& a : attack) {
-                if (victim.empty()) overlap = cylinder_contact(world, target, a);
+                if (victim.empty()) overlap = cylinder_contact(fallback, a);
                 for (const auto& v : victim) {
                     overlap = a.min.x <= v.max.x && a.max.x >= v.min.x &&
                               a.min.y <= v.max.y && a.max.y >= v.min.y &&
