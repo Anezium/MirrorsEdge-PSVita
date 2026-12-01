@@ -32,10 +32,13 @@ public:
     }
     // UTF-16LE string with a negative (UTF-16) length.
     void text(const std::string& s) {
+        text(std::u16string(s.begin(), s.end()));
+    }
+    void text(const std::u16string& s) {
         i32(-int32_t(s.size() + 1));
-        for (char c : s) {
+        for (char16_t c : s) {
             b_.push_back(uint8_t(c));
-            b_.push_back(0);
+            b_.push_back(uint8_t(c >> 8));
         }
         b_.push_back(0);
         b_.push_back(0);
@@ -434,6 +437,26 @@ TEST(config_parses_ansi_strings_and_operators) {
         CHECK(s.keys[1].op == '+');
         CHECK(s.keys[1].key == "Appended");
     }
+}
+
+TEST(config_decodes_localization_as_utf8) {
+    IniBlob ini;
+    ini.i32(1);
+    ini.file("AliceGame.FRA", 1);
+    ini.section("FlashUI_HUD", 2);
+    ini.text("Title");
+    ini.text(u"L’épée vorpale — déjà équipée");
+    ini.text("Supplementary");
+    ini.text(std::u16string{0xd83d, 0xde00, 0xd800, u'!', 0xdc00});
+    ConfigDb db;
+    std::string error;
+    CHECK(parse_coalesced(ini.bytes().data(), ini.bytes().size(), &db, &error));
+    const ConfigSection* section = db.section("AliceGame.FRA", "FlashUI_HUD");
+    CHECK(section != nullptr);
+    if (!section) return;
+    CHECK(section->find("Title") && section->find("Title")->value == u8"L’épée vorpale — déjà équipée");
+    CHECK(section->find("Supplementary") &&
+          section->find("Supplementary")->value == u8"😀�!�");
 }
 
 TEST(config_rejects_malformed_containers) {
