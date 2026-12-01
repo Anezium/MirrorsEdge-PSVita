@@ -166,6 +166,17 @@ The NPC dynamic animation branch uses the cooked clip index and the pawn's
 OnAnimEnd callback. A missing blend receiver falls back to the authored
 sequence length.
 
+Action 27, ModifyRotateAndSpeed, follows REQ-0024. It sets the entity's
+movement-override flag, copies `SetRotation` verbatim to the pawn's
+RotationRate and the GoTo cached rate, and writes `SetSpeed` times
+`World_OneMeter` as the GoTo speed. An omitted speed is a real zero. The
+action does not block. When a package finishes normally with the flag set,
+the entity clears it and, while it holds a roster place, restores the current
+variant's rotator and converted speed (zero without a variant). A transfer
+leaves the override in place. Whether a damage, death or subcondition
+interrupt runs the same restore is open. TV-0024 is covered by the
+`sphinx_tv0024_*` unit cases.
+
 Set `AMR_SPHINX_TRACE=1` for per-NPC package, slot, condition, RNG, movement,
 animation and position rows on stderr. A reached unsupported node or
 condition exits the host scenario with its name. For timing, run separately

@@ -1,3 +1,7 @@
+#include <cstring>
+#include <memory>
+#include <optional>
+
 #include "sphinx_test_support.h"
 #include "core/sphinx/fight.h"
 #include "test.h"
@@ -536,4 +540,162 @@ TEST(sphinx_force_detach_zeroes_the_active_timer_and_defers_detach) {
     CHECK(probe.clip == "detach");
     CHECK_EQ(probe.attach_timeouts, 2u);
     brain->retire();
+}
+
+// --- TV-0024 · Sphinx action 27 ModifyRotateAndSpeed -------------------------
+namespace {
+
+constexpr uint8_t kModifyRotateAndSpeed = 27;
+
+uint32_t float_bits(float value) {
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    return bits;
+}
+
+// One package whose `slot` holds action 27 and whose next slot is a WaitTime.
+// Earlier slots are RandomJumps with no targets, which only advance the cursor.
+// A missing rotation or speed leaves that field out of the record.
+std::shared_ptr<const Image> rotate_speed_tape(std::optional<amr::Rot3> rotation,
+                                               std::optional<float> speed, uint32_t slot) {
+    Image::Tables t;
+    constexpr char text[] = "\0SetRotation\0Pitch\0Yaw\0Roll\0SetSpeed";
+    t.text.assign(text, text + sizeof text);
+    const Id set_rotation = 1, pitch = 13, yaw = 19, roll = 23, set_speed = 28;
+    std::vector<Field> record;
+    if (rotation) {
+        t.fields = {{pitch, {uint32_t(rotation->pitch), 0, ValueKind::Int}},
+                    {yaw, {uint32_t(rotation->yaw), 0, ValueKind::Int}},
+                    {roll, {uint32_t(rotation->roll), 0, ValueKind::Int}}};
+        record.push_back({set_rotation, {0, 3, ValueKind::Struct}});
+    }
+    if (speed) record.push_back({set_speed, {float_bits(*speed), 0, ValueKind::Float}});
+    const Id first = Id(t.fields.size());
+    t.fields.insert(t.fields.end(), record.begin(), record.end());
+    t.records = {{invalid_id, 0, invalid_id, {first, uint32_t(record.size())}}};
+    t.waits = {1.f};
+    std::vector<Action> actions(slot, op(Opcode::RandomJump));
+    Action modify = op(Opcode(kModifyRotateAndSpeed));
+    modify.record = 0;
+    actions.push_back(modify);
+    actions.push_back(op(Opcode::WaitTime, 0));
+    return tape(std::move(actions), std::move(t));
+}
+
+struct RotateSpeedProbe : Probe {
+    float world_one_meter = 100;
+    bool goto_present = true;
+    uint8_t override_flag = 0;
+    amr::Rot3 pawn_rate{};
+    GoToAgent go_to;
+
+    bool action(Handle, const Image& image, const Action& action) override {
+        if (uint8_t(action.opcode) != kModifyRotateAndSpeed) return false;
+        modify_rotate_and_speed({image, image.data().records[action.record].fields}, world_one_meter,
+                                override_flag, pawn_rate, goto_present ? &go_to : nullptr);
+        return true;
+    }
+};
+
+bool same(amr::Rot3 a, amr::Rot3 b) { return a.pitch == b.pitch && a.yaw == b.yaw && a.roll == b.roll; }
+
+// Runs the tape until the WaitTime after action 27 blocks. Returns the slot
+// that follows action 27 when it neither failed nor blocked.
+int64_t run_rotate_speed(RotateSpeedProbe& probe, std::shared_ptr<const Image> image, uint32_t slot) {
+    auto brain = Brain::create(image, 0, owner);
+    Ports ports{probe, &probe, &probe};
+    if (!brain->start(0)) return -1;
+    if (brain->step(0, {}, ports) != Status::Blocked) return -1;
+    if (probe.visits.size() != slot + 2 || probe.visits[slot] != slot) return -1;
+    return probe.visits[slot + 1];
+}
+
+}  // namespace
+
+TEST(sphinx_tv0024_wave2_warning_authored_zero_is_applied) {
+    RotateSpeedProbe probe;
+    probe.go_to.speed = 400;
+    CHECK_EQ(run_rotate_speed(probe, rotate_speed_tape(amr::Rot3{0, 65536, 0}, std::nullopt, 4), 4), 5);
+    CHECK_EQ(probe.override_flag, 1);
+    CHECK(same(probe.pawn_rate, {0, 65536, 0}));
+    CHECK(same(probe.go_to.rotation_rate, {0, 65536, 0}));
+    CHECK_EQ(probe.go_to.speed, 0.f);
+}
+
+TEST(sphinx_tv0024_default_rotator_is_an_ordinary_rate) {
+    RotateSpeedProbe probe;
+    probe.world_one_meter = 1;  // no Kynapse world
+    CHECK_EQ(run_rotate_speed(probe, rotate_speed_tape(std::nullopt, 2.5f, 9), 9), 10);
+    CHECK_EQ(probe.override_flag, 1);
+    CHECK(same(probe.pawn_rate, {20000, 20000, 20000}));
+    CHECK(same(probe.go_to.rotation_rate, {20000, 20000, 20000}));
+    CHECK_EQ(probe.go_to.speed, 2.5f);
+}
+
+TEST(sphinx_tv0024_zero_axes_and_signed_speed_copy) {
+    RotateSpeedProbe probe;
+    probe.pawn_rate = {1, 2, 3};
+    CHECK_EQ(run_rotate_speed(probe, rotate_speed_tape(amr::Rot3{0, 0, 0}, -2.5f, 4), 4), 5);
+    CHECK_EQ(probe.override_flag, 1);
+    CHECK(same(probe.pawn_rate, {0, 0, 0}));
+    CHECK(same(probe.go_to.rotation_rate, {0, 0, 0}));
+    CHECK_EQ(probe.go_to.speed, -250.f);
+}
+
+TEST(sphinx_tv0024_no_goto_still_writes_pawn_and_advances) {
+    RotateSpeedProbe probe;
+    probe.goto_present = false;
+    probe.go_to = {123.f, {7, 8, 9}};
+    CHECK_EQ(run_rotate_speed(probe, rotate_speed_tape(amr::Rot3{3, 4, 5}, 9.f, 0), 0), 1);
+    CHECK_EQ(probe.override_flag, 1);
+    CHECK(same(probe.pawn_rate, {3, 4, 5}));
+    CHECK_EQ(probe.go_to.speed, 123.f);
+    CHECK(same(probe.go_to.rotation_rate, {7, 8, 9}));
+}
+
+TEST(sphinx_tv0024_normal_cleanup_restores_current_variant) {
+    uint8_t flag = 1;
+    amr::Rot3 pawn{0, 65536, 0};
+    GoToAgent go_to{0.f, {0, 65536, 0}};
+    const VariantMovement variant{{0, 21845, 0}, 400.f};
+    finish_package_movement(true, true, &variant, flag, pawn, &go_to);
+    CHECK_EQ(flag, 0);
+    CHECK(same(pawn, {0, 21845, 0}));
+    CHECK_EQ(go_to.speed, 400.f);
+    CHECK(same(go_to.rotation_rate, {0, 65536, 0}));
+
+    // A second finish has no override left to restore.
+    pawn = {1, 1, 1};
+    finish_package_movement(true, true, &variant, flag, pawn, &go_to);
+    CHECK(same(pawn, {1, 1, 1}));
+}
+
+TEST(sphinx_tv0024_cleanup_without_variant_or_fight_agent) {
+    uint8_t flag = 1;
+    amr::Rot3 pawn{0, 65536, 0};
+    GoToAgent go_to{50.f, {0, 65536, 0}};
+    finish_package_movement(true, true, nullptr, flag, pawn, &go_to);
+    CHECK_EQ(flag, 0);
+    CHECK(same(pawn, {0, 0, 0}));
+    CHECK_EQ(go_to.speed, 0.f);
+
+    flag = 1;
+    pawn = {0, 65536, 0};
+    go_to.speed = 50.f;
+    const VariantMovement variant{{0, 21845, 0}, 400.f};
+    finish_package_movement(true, false, &variant, flag, pawn, &go_to);
+    CHECK_EQ(flag, 0);
+    CHECK(same(pawn, {0, 65536, 0}));
+    CHECK_EQ(go_to.speed, 50.f);
+}
+
+TEST(sphinx_tv0024_transfer_cleanup_retains_movement_override) {
+    uint8_t flag = 1;
+    amr::Rot3 pawn{0, 65536, 0};
+    GoToAgent go_to{0.f, {0, 65536, 0}};
+    const VariantMovement variant{{0, 21845, 0}, 400.f};
+    finish_package_movement(false, true, &variant, flag, pawn, &go_to);
+    CHECK_EQ(flag, 1);
+    CHECK(same(pawn, {0, 65536, 0}));
+    CHECK_EQ(go_to.speed, 0.f);
 }

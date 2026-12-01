@@ -153,7 +153,8 @@ struct WorldService::Impl {
         Id health_reaction = invalid_id;
         float fight_time = 0, last_attack = 0, last_taunt = 0, last_bik = 0;
         bool attack_process = false;
-        float goto_speed = 0;
+        GoToAgent go_to;
+        uint8_t movement_override = 0;  // executor +0xEC
         bool configured = false;
         bool added = false;
         int32_t warning_index = -1;
@@ -384,8 +385,22 @@ struct WorldService::Impl {
             fail(error + " runner failure " + std::to_string(int(brain->failure())));
         }
 
+        // SequencePackageFinshed on a normal finish, restore true.
+        void finish_package() {
+            if (movement_override != 1) return;
+            const int32_t index = brain->variant();
+            std::optional<VariantMovement> variant;
+            if (index >= 0 && size_t(index) < fight.variants.size())
+                variant = VariantMovement{fight.variants[index].turn_rate, fight.variants[index].speed * service.scale};
+            Rot3 rate = world().get_rot(pawn, "RotationRate");
+            finish_package_movement(true, roster != nullptr, variant ? &*variant : nullptr, movement_override, rate, &go_to);
+            world().set_rot(pawn, "RotationRate", rate);
+            trace("package finish restore rate=%d,%d,%d goto_speed=%.3f", rate.pitch, rate.yaw, rate.roll, go_to.speed);
+        }
+
         void settle_complete() {
             if (brain->status() != Status::Complete) return;
+            finish_package();
             if (brain->resume_saved()) {
                 if (phase == Phase::Subcondition) phase = return_phase;
             } else {
@@ -667,6 +682,13 @@ struct WorldService::Impl {
                 case 25:
                     fail("AttachAlice: host pawn attachment is not implemented");
                     return false;
+                case 27: {
+                    Rot3 rate = world().get_rot(pawn, "RotationRate");
+                    modify_rotate_and_speed(fields, service.scale, movement_override, rate, &go_to);
+                    world().set_rot(pawn, "RotationRate", rate);
+                    trace("modify rotate rate=%d,%d,%d goto_speed=%.3f", rate.pitch, rate.yaw, rate.roll, go_to.speed);
+                    return true;
+                }
                 case 28: {
                     auto* tree = animtree();
                     if (!tree) return false;
@@ -721,7 +743,10 @@ struct WorldService::Impl {
             if (clean) last_attack = last_taunt = last_bik = fight_time;
             if (variant.restore_limits)
                 for (auto& row : fight.subconditions[current]) row.remaining = row.backup;
-            goto_speed = variant.speed * service.scale;
+            // The variant change uses the GoTo cached-rate setter, which also
+            // writes the pawn.
+            go_to.speed = variant.speed * service.scale;
+            go_to.rotation_rate = variant.turn_rate;
             world().set_rot(pawn, "RotationRate", variant.turn_rate);
         }
 
@@ -809,7 +834,7 @@ struct WorldService::Impl {
             if (!streaming || !target) return false;
             nav_level = streaming->navigation(archetype->package->name());
             approach = request;
-            if (!(approach.speed_uu_per_s > 0)) approach.speed_uu_per_s = goto_speed;
+            if (!(approach.speed_uu_per_s > 0)) approach.speed_uu_per_s = go_to.speed;
             if (!(approach.speed_uu_per_s > 0)) return false;
             approach_timing = {};
             moving = false;

@@ -244,4 +244,30 @@ Id health_package(const Image& image, Id pawn, int32_t health) {
     }
     return invalid_id;
 }
+
+void modify_rotate_and_speed(Config action, float world_one_meter, uint8_t& override_flag,
+                             Rot3& pawn_rotation_rate, GoToAgent* go_to) {
+    constexpr int32_t class_default = 20000;
+    const Config rotation = action.child("SetRotation");
+    const Rot3 rate{rotation.integer("Pitch", class_default), rotation.integer("Yaw", class_default),
+                    rotation.integer("Roll", class_default)};
+    override_flag = 1;
+    pawn_rotation_rate = rate;
+    if (!go_to) return;
+    go_to->speed = float(action.real("SetSpeed") * world_one_meter);
+    // The retail cached-rate setter writes GoTo, then the pawn again.
+    go_to->rotation_rate = rate;
+    pawn_rotation_rate = rate;
+}
+
+void finish_package_movement(bool restore, bool fight_agent, const VariantMovement* variant,
+                             uint8_t& override_flag, Rot3& pawn_rotation_rate, GoToAgent* go_to) {
+    if (!restore || override_flag != 1) return;
+    override_flag = 0;
+    if (!fight_agent) return;
+    const VariantMovement current = variant ? *variant : VariantMovement{};
+    pawn_rotation_rate = current.rotation_rate;
+    if (go_to) go_to->speed = current.speed;
+}
+
 }  // namespace amr::sphinx

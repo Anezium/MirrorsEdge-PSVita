@@ -176,6 +176,37 @@ std::optional<int32_t> ordinary_attempt(float& elapsed, float dt, float& last_at
     return slot;
 }
 
+// The GoTo agent fields Sphinx movement actions write: movement speed in
+// world units (retail +0x94) and the cached rotation rate (+0x9C..+0xA4).
+struct GoToAgent {
+    float speed = 0;
+    Rot3 rotation_rate{};
+};
+
+// The current fight variant's movement values: its rotator and its speed
+// already converted to world units.
+struct VariantMovement {
+    Rot3 rotation_rate{};
+    float speed = 0;
+};
+
+// Sphinx action 27, SphinxSequenceModifyRotateAndSpeed. Sets the executor's
+// movement-override flag, copies SetRotation verbatim to the pawn's rotation
+// rate and, with a GoTo agent, writes float32(SetSpeed * world_one_meter) and
+// the same rotator to it. An absent SetRotation takes the class default
+// (20000,20000,20000); an absent SetSpeed is a real zero. Pass 1 for
+// world_one_meter without a Kynapse world. The runner advances the cursor.
+void modify_rotate_and_speed(Config action, float world_one_meter, uint8_t& override_flag,
+                             Rot3& pawn_rotation_rate, GoToAgent* go_to);
+
+// The movement part of SphinxSequenceEventExecutor::SequencePackageFinshed.
+// With restore and the flag exactly 1, clears the flag and, with the fight
+// agent present, writes the current variant's rotator to the pawn and its
+// speed to GoTo (zero for both without a current variant). This path leaves
+// the GoTo cached rotation rate alone. Transfer cleanup passes restore false.
+void finish_package_movement(bool restore, bool fight_agent, const VariantMovement* variant,
+                             uint8_t& override_flag, Rot3& pawn_rotation_rate, GoToAgent* go_to);
+
 int32_t admit_attack(int32_t slot, bool blocked, bool in_range);
 std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>& rows,
     const std::vector<SubconditionEvent>& events, bool group_enabled, uint32_t draw);
