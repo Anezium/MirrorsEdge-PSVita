@@ -449,6 +449,54 @@ bool flow(const std::shared_ptr<const Image>& image) {
     return true;
 }
 
+// TV-0026-sphinx strikeback admission: the VoT_05 grunt's condition rows,
+// one tracked pawn, injected hit times and a fixed roll. Input:
+// variant weapon shield shield_index previous_count previous_time latch roll
+// run_exit hit_count times...
+bool strikeback(const std::shared_ptr<const Image>& image) {
+    uint32_t variant = 0, roll = 0;
+    int32_t weapon = 0, shield_index = 0, previous = 0, hits = 0;
+    bool shield = false, latch = false, run_exit = false;
+    float previous_time = 0;
+    if (!(std::cin >> variant >> weapon >> shield >> shield_index >> previous >> previous_time >> latch >> roll >>
+          run_exit >> hits) || hits < 0 || hits > 16) return false;
+    const Id pawn = image->find_pawn(host::first_fight, 80);
+    if (pawn == invalid_id) return false;
+    const auto& packages = image->data().pawns[pawn].packages;
+    const auto fight = read_fight_config(find_fight_config(*image, pawn), packages);
+    if (variant >= fight.variants.size()) return false;
+    const auto& rows = fight.variants[variant].strikebacks;
+    ComboState state;
+    if (previous > 0) state = {1, previous, previous_time, shield, 0, latch};
+    std::vector<int32_t> counts;
+    uint64_t draws = 0;
+    bool queued = false;
+    for (int32_t i = 0; i < hits; ++i) {
+        float now = 0;
+        if (!(std::cin >> now)) return false;
+        queued |= strikeback_hit(rows, state, weapon, shield, shield_index, 1, now, [&] { ++draws; return roll; });
+        counts.push_back(state.count);
+    }
+    int32_t matching = 0;
+    for (const auto& row : rows) matching += row.weapon == weapon && row.shield == shield;
+    std::cout << "\tmatching=" << matching << "\tcounts=" << joined(counts) << "\trng_draws=" << draws
+              << "\tmessage=" << (queued ? std::to_string(weapon) + "," + std::to_string(shield) : "-")
+              << "\tlatch=" << state.latch;
+    const StrikebackRow* row = queued ? find_strikeback(rows, weapon, shield) : nullptr;
+    if (row && row->package != invalid_id) {
+        const auto& t = image->data();
+        uint32_t slot = 0;
+        while (slot < packages.count && t.package_lists[packages.first + slot] != row->package) ++slot;
+        std::cout << "\tpackage_export=" << t.assets[t.records[t.packages[row->package].record].asset].export_number
+                  << "\tpackage_slot=" << slot;
+    }
+    if (run_exit) {
+        strikeback_exit(state);
+        std::cout << "\tcount_after_exit=" << state.count << "\tlatch_after_exit=" << state.latch;
+    }
+    return true;
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
     amr::detmath::configure_fp();
@@ -484,7 +532,8 @@ int main(int argc, char** argv) {
             command == "attack" || command == "health" || command == "misc" ?
                 runtime_fixture(images, argv[1], command) :
             command == "scale" ? distance_scale() :
-            command == "flow" ? flow(image) : sphinx_boundary_fixture(command, *image);
+            command == "flow" ? flow(image) :
+            command == "strikeback" ? strikeback(image) : sphinx_boundary_fixture(command, *image);
         std::cout << '\n';
         if (!ok || !std::cin) {
             std::fprintf(stderr, "fixture failed to reach its expected boundary: %s\n", id.c_str());

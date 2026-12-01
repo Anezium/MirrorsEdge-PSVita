@@ -110,7 +110,7 @@ const char* condition_name(Selector selector) {
     return "UnknownCondition";
 }
 
-enum class Phase { Admission, Warning, Idle, Attack, Subcondition, Health };
+enum class Phase { Admission, Warning, Idle, Attack, Subcondition, Health, Strikeback };
 }  // namespace
 
 struct WorldService::Impl {
@@ -163,6 +163,7 @@ struct WorldService::Impl {
         int32_t warning_index = -1;
         MiscEventLane events;
         MessageLane messages;
+        ComboState combo;  // strikeback combat info
         std::string_view last_node = "-";
         double pawn_physics_ms = 0;
         const char* missing_condition = nullptr;
@@ -225,9 +226,17 @@ struct WorldService::Impl {
                 created.has_brain = bool(brain);
                 created.pawn = pawn;
                 created.brain.active = configured;
+                created.brain.enemy = target;
                 kynapse_cache_entity(controller, created);
                 trace("entity callback controller=%s", controller->path().c_str());
             }
+        }
+
+        // A new fight target, mirrored into the cached brain's enemy slot.
+        void set_target(Object* next) {
+            target = next;
+            ++target_generation;
+            if (auto* entity = controller ? kynapse_entity(controller) : nullptr) entity->brain.enemy = target;
         }
 
         void retire() {
@@ -371,6 +380,39 @@ struct WorldService::Impl {
             if (enter(table[slot])) phase = Phase::Attack;
         }
 
+        // One positive pre-hit repetition against this pawn (retail
+        // 0x822A45F8): the fight agent's current condition row decides.
+        void pre_attack_hit(int32_t weapon, bool shield, int32_t shield_index, Object* attacker_target, float now) {
+            if (brain->variant() < 0 || size_t(brain->variant()) >= fight.variants.size()) return;
+            const auto& rows = fight.variants[brain->variant()].strikebacks;
+            const bool queued = strikeback_hit(rows, combo, weapon, shield, shield_index,
+                uint64_t(reinterpret_cast<uintptr_t>(attacker_target)), now, [&] { return draw("strikeback", 100); });
+            trace("pre-hit weapon=%d shield=%d count=%d latch=%d", weapon, shield, combo.count, combo.latch);
+            if (queued) trace("strikeback enqueue accepted=%d", messages.post_strikeback(weapon, shield));
+        }
+
+        // Brain message 16 (retail 0x8229BFB8): the same weapon and shield
+        // pair in the current condition gives the package; FightStrikBack
+        // Enter runs the action-27 restore and Execute starts the package.
+        void strikeback(int32_t weapon, bool shield) {
+            const StrikebackRow* row = brain->variant() >= 0 && size_t(brain->variant()) < fight.variants.size()
+                ? find_strikeback(fight.variants[brain->variant()].strikebacks, weapon, shield) : nullptr;
+            if (!row || row->package == invalid_id) {
+                trace("strikeback message without a package weapon=%d shield=%d", weapon, shield);
+                return;
+            }
+            close_package();
+            if (!brain->interrupt(row->package, false)) {
+                fail("unresolved strikeback package");
+                return;
+            }
+            sync_saved_movement();
+            cleanup(CleanupPath::EnteredStrikeback);
+            phase = Phase::Strikeback;
+            const auto name = package_name(row->package);
+            trace("strikeback package=%.*s", int(name.size()), name.data());
+        }
+
         bool damage(const DamageMessage& message) override {
             const int32_t hp = view(pawn, &world()).get<int32_t>("Health", PropKind::Int);
             const Id reaction = health_package(*image, pawn_id, hp);
@@ -384,6 +426,7 @@ struct WorldService::Impl {
                     sync_saved_movement();
                     cleanup(CleanupPath::EnteredHealth);
                 }
+                leave_strikeback();
                 phase = Phase::Health;
                 health_reaction = reaction;
             }
@@ -413,6 +456,14 @@ struct WorldService::Impl {
                   rate.roll, go_to.speed);
         }
 
+        // FightStrikBack Exit: leaving the state drops the combo count and the
+        // strikeback latch.
+        void leave_strikeback() {
+            if (phase != Phase::Strikeback) return;
+            strikeback_exit(combo);
+            trace("strikeback exit");
+        }
+
         // Keeps one SavedMovement per saved brain context: a new context saves
         // the current pawn rate and GoTo speed, a cleared stack drops them.
         void sync_saved_movement() {
@@ -440,6 +491,7 @@ struct WorldService::Impl {
                 sync_saved_movement();
                 if (phase == Phase::Subcondition) phase = return_phase;
             } else {
+                leave_strikeback();
                 phase = Phase::Idle;
             }
         }
@@ -461,6 +513,7 @@ struct WorldService::Impl {
             saved_movement.clear();
             leave_roster();
             announced.clear();
+            leave_strikeback();
             phase = Phase::Admission;
             return_phase = Phase::Idle;
             health_reaction = invalid_id;
@@ -483,8 +536,7 @@ struct WorldService::Impl {
             if (lost_target) {
                 if (player && world().get_object(player->controller(), "Pawn") == target)
                     world().set_object(player->controller(), "Pawn", nullptr);
-                target = nullptr;
-                ++target_generation;
+                set_target(nullptr);
             }
             if (lost_team || lost_target || lost_controller || lost_animation) cancel_fight();
             if (lost_target) cleanup(CleanupPath::TargetDeadCancel);
@@ -522,8 +574,7 @@ struct WorldService::Impl {
                     cancel_fight();
                     cleanup(CleanupPath::TargetDeadCancel);
                 }
-                target = next_target;
-                ++target_generation;
+                set_target(next_target);
             }
             if (!world().is_live(target)) return;
             if (phase == Phase::Admission && !admit()) return;
@@ -584,9 +635,14 @@ struct WorldService::Impl {
                     if (death != invalid_id) close_package();
                     if (death != invalid_id && brain->interrupt(death, false)) {
                         // FightDead Enter restores before the Death package.
+                        leave_strikeback();
                         sync_saved_movement();
                         cleanup(CleanupPath::EnteredDeath);
                     }
+                    return;
+                }
+                if (event.kind == MessageKind::Strikeback) {
+                    strikeback(event.weapon, event.shield);
                     return;
                 }
                 if (event.kind != MessageKind::Damage) {
@@ -1215,6 +1271,13 @@ bool WorldService::queue_damage(Object* pawn, int32_t amount, Object* damage_cla
     const bool accepted = entity->messages.post_damage(amount, damage_class ? damage_class->path() : std::string(), strength);
     entity->trace("damage enqueue amount=%d accepted=%d state=%d", amount, accepted, guard->state);
     return accepted;
+}
+
+bool WorldService::pre_attack_hit(Object* pawn, int32_t weapon, bool shield, int32_t shield_index) {
+    auto* entity = impl_->entity_for(pawn);
+    if (!entity || !entity->brain) return false;
+    entity->pre_attack_hit(weapon, shield, shield_index, pawn, impl_->world.get_float(impl_->world.world_info(), "TimeSeconds"));
+    return true;
 }
 
 bool WorldService::queue_death(Object* pawn) {

@@ -155,6 +155,40 @@ void n_KynapsePawnDied(Vm& vm, Frame& f, Object* self, uint8_t*) {
         service->queue_death(world.get_object(self, "Pawn"));
 }
 
+// SPEC-W1-grunt-head-look-strikeback: the getter needs the possessed pawn,
+// the entity and a Sphinx brain, and returns the brain's current enemy, None
+// included. It reads no distance, visibility or team and writes nothing.
+void n_GetLookatPawn(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    const KynapseBrain* brain = kynapse_controller_brain(*world_of(vm, f), self);
+    Object* enemy = brain ? brain->enemy : nullptr;
+    if (result) put_object(result, enemy);
+}
+
+// AliceGameWeaponBase.ScriptPreAttackHit (0x82A8E468) calls the weapon's
+// PreAttackHit virtual. The WeaponForAlice family (0x82AFD408) needs the hit
+// pawn and its Alice Kynapse controller, and runs one Sphinx combat-row update
+// per positive repetition with the weapon type, world time and shield data.
+// It is separate from the type-4 damage notification.
+void n_ScriptPreAttackHit(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    Object* pawn = vm.get_object(f);
+    const int32_t count = vm.get_int(f);
+    const bool shield = vm.get_bool(f);
+    const int32_t shield_index = vm.get_int(f);
+    vm.finish(f);
+    World& world = *world_of(vm, f);
+    auto* family = vm.linker().find_class("AliceGame.WeaponForAlice");
+    auto* controller_class = vm.linker().find_class("AliceGame.AliceGameKynapseAIController");
+    if (!self || !family || !self->is_a(family) || !pawn || !world.is_live(pawn)) return;
+    Object* controller = world.get_object(pawn, "Controller");
+    if (!controller || !controller_class || !controller->is_a(controller_class)) return;
+    auto* service = world.sphinx_service();
+    const int32_t weapon = world.get_byte(self, "WeaponTypeEnum");
+    for (int32_t i = 0; i < count; ++i)
+        if (service && kynapse_controller_brain(world, controller))
+            service->pre_attack_hit(pawn, weapon, shield, shield_index);
+}
+
 void n_ForceDetechFromAlice(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     World& world = *world_of(vm, f);
@@ -433,6 +467,8 @@ void register_kynapse_natives(Vm& vm, World& world) {
         {"AliceGame.AliceGameKynapseAIController.NotifyEventBeLockOn", n_NotifyEventBeLockOn},
         {"AliceGame.AliceGameKynapseAIController.RegisterSphinxEvent", n_RegisterSphinxEvent},
         {"AliceGame.AliceGameKynapseAIController.KynapsePawnDied", n_KynapsePawnDied},
+        {"AliceGame.AliceGameKynapseAIController.GetLookatPawn", n_GetLookatPawn},
+        {"AliceGame.AliceGameWeaponBase.ScriptPreAttackHit", n_ScriptPreAttackHit},
         {"AliceGame.AliceGameKynapsePawn.ForceDetechFromAlice", n_ForceDetechFromAlice},
         {"AliceGame.AliceGameKynapsePawn.SphinxAnimEnd", n_SphinxAnimEnd},
         {"Kynapse.KynapseHandle.InitKynapseEntity", n_InitKynapseEntity},

@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -2312,6 +2313,326 @@ TEST(w1_tv0025_strikeback_effect_flags_pack_and_clear) {
     const uint32_t node = 0x80000000u | 1u << 29 | 1u << 27 | 1u << 25;
     CHECK_EQ(no_damage_effect_word(0x80000005u, node), 0xDC000005u);
     CHECK_EQ(no_damage_effect_word(0xDC000005u, 0u), 0x80000005u);
+}
+
+// Action 19 through the pawn adapter on the retail word layouts: the node's
+// Block flags sit at bits 30..26 (MSB-first, after the master at 31), so the
+// repack's reads of 29, 28, 27, 27 and 25 route HobbyHorse to the VorpalBlade
+// skip, EyeStaff to HobbyHorse, TeapotCannon to EyeStaff and to itself, and
+// nothing to NPCProject. A clear master clears all five; the pawn's other
+// bools keep their values in both cases.
+TEST(w1_tv0025_no_damage_effect_adapter_maps_block_flags) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    CHECK(rig.pawn);
+    if (!rig.pawn) return;
+    const char* skip[] = {"bSkipEffectWhenVBDamaged", "bSkipEffectWhenHHDamaged", "bSkipEffectWhenESDamaged",
+                          "bSkipEffectWhenTCDamaged", "bSkipEffectWhenNPCProjectDamaged"};
+    put_bool(rig.pawn, "EnableInjuredState", true);
+    put_bool(rig.pawn, "bDamageAllowPlayInNotify", true);
+    npc_set_no_damage_effect(world, rig.pawn, true, true, false, true, false, true);
+    const bool first[] = {false, true, false, false, false};
+    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), first[i]);
+    npc_set_no_damage_effect(world, rig.pawn, true, false, true, false, true, false);
+    const bool second[] = {true, false, true, true, false};
+    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), second[i]);
+    npc_set_no_damage_effect(world, rig.pawn, true, true, true, true, true, true);
+    const bool all[] = {true, true, true, true, false};
+    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), all[i]);
+    npc_set_no_damage_effect(world, rig.pawn, false, true, true, true, true, true);
+    for (const char* flag : skip) CHECK(!get_bool(rig.pawn, flag));
+    CHECK(get_bool(rig.pawn, "EnableInjuredState"));
+    CHECK(get_bool(rig.pawn, "bDamageAllowPlayInNotify"));
+    destroy_rig(world, rig);
+}
+
+// TV-0026-sphinx head-look cases. GetLookatPawn returns the brain's current
+// enemy whatever its distance or visibility, writes nothing to the brain, and
+// returns None when the pawn, entity, Sphinx brain or enemy is missing.
+TEST(w1_tv0026_head_look_reuses_current_enemy_or_returns_none) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& w = *f->world;
+    Object* ctrl = f->make("AliceGame.AliceGameKynapseAIController", nullptr, "TestLookCtrl");
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    GruntRig alice = grunt_rig(*f, false, {}, {}, {});
+    GruntRig other = grunt_rig(*f, false, {}, {}, {});
+    CHECK(ctrl && rig.pawn && alice.pawn && other.pawn);
+    if (!ctrl || !rig.pawn || !alice.pawn || !other.pawn) return;
+    auto look = [&] {
+        Object* result = other.pawn;
+        CHECK(call(w, ctrl, "GetLookatPawn", {}, reinterpret_cast<uint8_t*>(&result), sizeof result));
+        return result;
+    };
+    put(ctrl, "Pawn", rig.pawn);
+    put(rig.pawn, "Controller", ctrl);
+    put(other.pawn, "Location", Vec3{10, 0, 0});
+    put(alice.pawn, "Location", Vec3{9000, 0, 0});
+    put_bool(alice.pawn, "bHidden", true);
+    KynapseBrain brain{true, 2, true};
+    brain.enemy = alice.pawn;
+    kynapse_cache_entity(ctrl, KynapseEntity{true, brain, rig.pawn});
+    CHECK(look() == alice.pawn);
+    CHECK(kynapse_entity(ctrl)->brain.enemy == alice.pawn);
+    CHECK_EQ(kynapse_entity(ctrl)->brain.state, 2);
+    CHECK(kynapse_entity(ctrl)->brain.active);
+
+    // StartLookatAlice passes the getter's result to SetHeadTrackActor; the
+    // call no longer stops on a missing native. (The rig has no head control,
+    // so SetHeadTrackActor returns early.)
+    const auto errors = [&] {
+        int total = 0;
+        for (const auto& entry : w.event_errors()) total += entry.second;
+        return total;
+    };
+    const int before = errors();
+    CHECK(w.event(rig.pawn, "StartLookatAlice"));
+    CHECK_EQ(errors(), before);
+
+    put<Object*>(ctrl, "Pawn", nullptr);
+    CHECK(look() == nullptr);  // not possessed
+    put(ctrl, "Pawn", rig.pawn);
+    kynapse_clear_entity(ctrl);
+    CHECK(look() == nullptr);  // no entity
+    kynapse_cache_entity(ctrl, KynapseEntity{false, KynapseBrain{}, rig.pawn});
+    CHECK(look() == nullptr);  // entity without a brain
+    brain.compatible = false;
+    kynapse_cache_entity(ctrl, KynapseEntity{true, brain, rig.pawn});
+    CHECK(look() == nullptr);  // not a Sphinx brain
+    brain.compatible = true;
+    brain.enemy = nullptr;
+    kynapse_cache_entity(ctrl, KynapseEntity{true, brain, rig.pawn});
+    CHECK(look() == nullptr);  // empty enemy slot
+    kynapse_clear_entity(ctrl);
+    put<Object*>(rig.pawn, "Controller", nullptr);
+    destroy_rig(w, rig);
+    destroy_rig(w, alice);
+    destroy_rig(w, other);
+}
+
+// Row `index` of a struct array (or of a nested struct-array field when
+// `parent` is given), resized to at least index + 1 rows.
+uint8_t* grow_row(uint8_t* base, const Property* array, int32_t index, const Struct** type) {
+    Property* inner = prop_inner(const_cast<Property*>(array));
+    auto& items = *reinterpret_cast<ScriptArray*>(base + array->offset);
+    const int32_t stride = prop_element_stride(inner);
+    if (items.num <= index) {
+        const int32_t old = items.num;
+        array_resize(items, index + 1, stride);
+        std::memset(static_cast<uint8_t*>(items.data) + size_t(old) * stride, 0, size_t(index + 1 - old) * stride);
+    }
+    *type = prop_struct_type(inner);
+    return static_cast<uint8_t*>(items.data) + size_t(index) * stride;
+}
+
+template <typename T>
+void put_field(const Struct* type, uint8_t* data, const char* name, const T& value) {
+    if (const Property* f = type->find_prop(names().make(name))) {
+        if (f->pk == PropKind::Bool) bool_set(const_cast<Property*>(f), data + f->offset, bool(value));
+        else std::memcpy(data + f->offset, &value, sizeof value);
+    }
+}
+
+template <typename T>
+T get_field(const Struct* type, const uint8_t* data, const char* name) {
+    T value{};
+    if (const Property* f = type->find_prop(names().make(name))) std::memcpy(&value, data + f->offset, sizeof value);
+    return value;
+}
+
+// A grunt whose NPCAttachmentComponentsArray[1] holds `mesh` with three
+// skeletal-mesh options, option `variant` selected, and the given clocks.
+struct DropRig {
+    GruntRig rig;
+    Object* mesh = nullptr;
+    Object* assets[3]{};
+    const Struct* type = nullptr;
+    uint8_t* slot = nullptr;
+};
+
+DropRig drop_rig(Fixture& f, int32_t variant, float ragdoll, float fade, bool alpha) {
+    DropRig d;
+    d.rig = grunt_rig(f, false, {}, {}, {});
+    if (!d.rig.pawn) return d;
+    d.mesh = f.vm->new_object(f.lk.find_class("Engine.SkeletalMeshComponent"), d.rig.pawn, Name{});
+    const Property* slots = prop(d.rig.pawn, "NPCAttachmentComponentsArray");
+    d.slot = grow_row(d.rig.pawn->props, slots, 1, &d.type);
+    for (int i = 0; i < 3; ++i) {
+        const Struct* option_type = nullptr;
+        uint8_t* option = grow_row(d.slot, d.type->find_prop(names().make("ComponentSkeletalMeshArray")), i, &option_type);
+        d.assets[i] = f.make("Engine.PhysicsAsset", nullptr, ("TestDropAsset" + std::to_string(i)).c_str());
+        put_field(option_type, option, "RagdollPhysicsAsset", d.assets[i]);
+    }
+    put_field(d.type, d.slot, "CurrentAttachmentMeshComponent", d.mesh);
+    put_field(d.type, d.slot, "CurrentAttachmentMeshComponentIndex", variant);
+    put_field(d.type, d.slot, "RagdollTime", ragdoll);
+    put_field(d.type, d.slot, "FadeOutTime", fade);
+    put_field(d.type, d.slot, "FadeOutAlpha", alpha);
+    add_object(d.rig.pawn, "Components", d.mesh);
+    f.world->set_object(d.mesh, "Owner", d.rig.pawn);
+    return d;
+}
+
+// TV-0026-drop usual-clip-drops-head-then-selected-pipes: the authored VoT_05
+// head and pipe rows. Reads pawn export 80 of the cooked NPC package.
+TEST(w1_tv0026_drop_rows_match_the_vot05_pawn) {
+    const char* dir = std::getenv("AMR_PACKAGE_DIR");
+    const std::string npc = dir ? std::string(dir) + "/Chapter1_W1_VoT_05_NPC.upk" : std::string();
+    std::FILE* probe = npc.empty() ? nullptr : std::fopen(npc.c_str(), "rb");
+    if (!probe || skip_if_no_data()) {
+        if (probe) std::fclose(probe);
+        std::printf("    SKIP: no Chapter1_W1_VoT_05_NPC under AMR_PACKAGE_DIR\n");
+        return;
+    }
+    std::fclose(probe);
+    Linker lk;
+    for (const char* n : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame"}) {
+        std::string err;
+        lk.add_package(Package::load_file(std::string(kDataDir) + "/" + n + ".upk", &err));
+    }
+    std::string err;
+    auto package = Package::load_file(npc, &err);
+    CHECK(package != nullptr);
+    if (!package) return;
+    lk.add_package(std::move(package));
+    lk.link();
+    InstanceStats stats;
+    instantiate_all(lk, &stats);
+    Object* pawn = nullptr;
+    for (Object* o : lk.objects())
+        if (o && o->package && o->package->name() == "Chapter1_W1_VoT_05_NPC" && o->export_index == 79) pawn = o;
+    CHECK(pawn && pawn->props);
+    if (!pawn || !pawn->props) return;
+    auto export_number = [](Object* o) { return o ? o->export_index + 1 : 0; };
+    const Property* slots = prop(pawn, "NPCAttachmentComponentsArray");
+    CHECK(slots != nullptr);
+    if (!slots) return;
+    // The live clocks start idle, so the pawn tick does nothing before a detach.
+    const int32_t rows = reinterpret_cast<ScriptArray*>(pawn->props + slots->offset)->num;
+    CHECK(rows >= 3);
+    for (int s = 0; s < rows; ++s) {
+        const Struct* type = nullptr;
+        uint8_t* slot = grow_row(pawn->props, slots, s, &type);
+        CHECK_EQ(get_field<float>(type, slot, "LeftRagdollTime"), 0.f);
+        CHECK_EQ(get_field<float>(type, slot, "LeftFadeOutTime"), 0.f);
+    }
+    const int32_t meshes[2][3] = {{1825, 0, 0}, {1826, 1827, 1828}};
+    const int32_t assets[2] = {1520, 1523};
+    for (int s = 1; s <= 2; ++s) {
+        const Struct* type = nullptr;
+        uint8_t* slot = grow_row(pawn->props, slots, s, &type);
+        CHECK_EQ(get_field<float>(type, slot, "RagdollTime"), 4.f);
+        CHECK_EQ(get_field<float>(type, slot, "FadeOutTime"), 1.f);
+        CHECK_EQ(get_field<float>(type, slot, "ScaleValue"), 1.f);
+        CHECK_EQ(int(get_field<uint8_t>(type, slot, "NPCAttachmentComponentAttachType")), 0);  // ParentAttach
+        const Property* alpha = type->find_prop(names().make("FadeOutAlpha"));
+        const Property* duplicate = type->find_prop(names().make("FadeOutMaterialUseDuplicate"));
+        CHECK(alpha && bool_get(const_cast<Property*>(alpha), slot + alpha->offset));
+        CHECK(duplicate && !bool_get(const_cast<Property*>(duplicate), slot + duplicate->offset));
+        const Property* options = type->find_prop(names().make("ComponentSkeletalMeshArray"));
+        const int32_t count = reinterpret_cast<ScriptArray*>(slot + options->offset)->num;
+        CHECK_EQ(count, s == 1 ? 1 : 3);
+        for (int i = 0; i < count && i < 3; ++i) {
+            const Struct* option_type = nullptr;
+            uint8_t* option = grow_row(slot, options, i, &option_type);
+            CHECK_EQ(export_number(get_field<Object*>(option_type, option, "ComponentSkeletalMesh")), meshes[s - 1][i]);
+            CHECK_EQ(export_number(get_field<Object*>(option_type, option, "RagdollPhysicsAsset")), assets[s - 1]);
+        }
+    }
+}
+
+// TV-0026-drop transfer: the selected variant's asset, PHYS_RigidBody after
+// PHYS_Falling, weight 1, DeadPawn channel, the authored ragdoll clock and no
+// change to the pawn's own physics. A zero ragdoll time uses 2 s.
+TEST(w1_tv0026_drop_transfer_plays_ragdoll_with_selected_asset) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    for (float ragdoll : {4.f, 0.f}) {
+        DropRig d = drop_rig(*f, 1, ragdoll, 1.f, true);
+        Object* drop = world.spawn(f->lk.find_class("AliceGame.AliceGameDropActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+        CHECK(d.rig.pawn && d.mesh && drop);
+        if (!d.rig.pawn || !d.mesh || !drop) return;
+        world.set_byte(d.rig.pawn, "Physics", 1);
+        CHECK(npc_attachment_ragdoll_asset(world, d.rig.pawn, 1) == d.assets[1]);
+        CHECK(npc_unattach_component(world, d.rig.pawn, 1, drop));
+        CHECK_EQ(world.get_byte(drop, "Physics"), 10);
+        CHECK(get<Object*>(drop, "SkelComp") == d.mesh);
+        CHECK(world.get_object(d.mesh, "PhysicsAsset") == d.assets[1]);
+        CHECK_EQ(world.get_float(d.mesh, "PhysicsWeight"), 1.f);
+        CHECK_EQ(world.get_byte(d.mesh, "RBChannel"), 16);
+        CHECK(world.get_bool(drop, "bCollideActors"));
+        CHECK(!world.get_bool(drop, "bBlockActors"));
+        CHECK_EQ(get_field<float>(d.type, d.slot, "LeftRagdollTime"), ragdoll > 0 ? 4.f : 2.f);
+        CHECK_EQ(world.get_byte(d.rig.pawn, "Physics"), 1);
+        world.destroy(drop);
+        destroy_rig(world, d.rig);
+    }
+}
+
+// TV-0026-drop zero-authored-clock-fallbacks and
+// fade-is-decremented-in-its-starting-tick.
+TEST(w1_tv0026_drop_fade_starts_and_counts_down_in_one_tick) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    for (float authored : {1.f, 0.f}) {
+        DropRig d = drop_rig(*f, 0, 4.f, authored, true);
+        Object* drop = world.spawn(f->lk.find_class("AliceGame.AliceGameDropActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+        CHECK(d.rig.pawn && drop);
+        if (!d.rig.pawn || !drop) return;
+        CHECK(npc_unattach_component(world, d.rig.pawn, 1, drop));
+        put_field(d.type, d.slot, "LeftRagdollTime", 0.125f);
+        npc_tick_unattached_components(world, d.rig.pawn, 0.125f);
+        const float fade = authored > 0 ? 1.f : 3.f;
+        CHECK_EQ(get_field<float>(d.type, d.slot, "LeftRagdollTime"), -1.f);
+        CHECK_EQ(get_field<float>(d.type, d.slot, "LeftFadeOutTime"), fade - 0.125f);
+        CHECK(world.get_bool(d.mesh, "bForceTranslucency"));
+        CHECK_EQ(world.get_float(d.mesh, "ForceTranslucencyTargetAlpha"), 0.f);
+        CHECK_EQ(world.get_float(d.mesh, "ForceTranslucencyBlendTime"), fade);
+        CHECK_EQ(world.get_float(drop, "LifeSpan"), 0.f);
+        world.destroy(drop);
+        destroy_rig(world, d.rig);
+    }
+}
+
+// TV-0026-drop cosmetic-drop-expiry-spares-grunt-lifespan: every expiring
+// slot gives its drop 0.1 s; only slot 0 also gives the pawn 1 s.
+TEST(w1_tv0026_drop_expiry_sets_lifespans_by_slot) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    for (int s = 0; s < 3; ++s) {
+        GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+        Object* drop = world.spawn(f->lk.find_class("AliceGame.AliceGameDropActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+        CHECK(rig.pawn && drop);
+        if (!rig.pawn || !drop) return;
+        const Struct* type = nullptr;
+        uint8_t* slot = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), s, &type);
+        put_field(type, slot, "LeftRagdollTime", -1.f);
+        put_field(type, slot, "LeftFadeOutTime", 0.125f);
+        put_field(type, slot, "CurrentDropActor", drop);
+        world.set_float(rig.pawn, "LifeSpan", 0.f);
+        npc_tick_unattached_components(world, rig.pawn, 0.125f);
+        CHECK_EQ(world.get_float(drop, "LifeSpan"), 0.1f);
+        CHECK_EQ(world.get_float(rig.pawn, "LifeSpan"), s == 0 ? 1.f : 0.f);
+        world.destroy(drop);
+        destroy_rig(world, rig);
+    }
+}
+
+// TV-0026-drop forced-alpha-uses-positive-render-delta-and-clamps.
+TEST(w1_tv0026_forced_alpha_uses_positive_delta_and_clamps) {
+    const float deltas[] = {0.f, -0.125f, 0.125f, 1.f};
+    const float alphas[] = {0.75f, 0.75f, 0.625f, 0.f};
+    const bool culled[] = {false, false, false, true};
+    for (int i = 0; i < 4; ++i) {
+        const float alpha = force_translucency_alpha(0.75f, -1.f, 0.f, deltas[i]);
+        CHECK_EQ(alpha, alphas[i]);
+        CHECK_EQ(force_translucency_culled(alpha), culled[i]);
+    }
 }
 
 TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {

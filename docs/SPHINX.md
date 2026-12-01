@@ -201,7 +201,10 @@ no authored SetPhysics, so their first approach makes them walk.
 The wave-2 receivers follow SPEC-W1-wave2-sphinx-closure. Action 10 calls
 the pawn's `LockTargetsSet(LockIndex, bEnabled)` script. Action 19 repacks
 the node's flags into the pawn's five `bSkipEffectWhen*Damaged` bits on
-retail-numbered words, keeping retail's second use of source bit 27. Action
+retail-numbered words. Retail packs the node's bools MSB-first (master 31,
+BlockVorpalBlade 30 .. BlockNPCProject 26), so the repack's reads of bits 29,
+28, 27, 27 and 25 give each skip flag the next weapon's Block flag, keep
+TeapotCannon's own, and leave the NPCProject skip false. Action
 28 calls the pawn's `ToggleSkeletalControl` script. Action 29 sets or clears
 the attack-process bit of the current event package, and the general
 cleanup clears the leaving package's bit. The teammate count reads those

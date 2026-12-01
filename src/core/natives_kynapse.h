@@ -15,6 +15,9 @@ struct KynapseBrain {
     bool compatible = true;
     int32_t state = 0;
     bool active = false;
+    // The current enemy pawn (retail brain +0x178). The Sphinx world service
+    // keeps it equal to its fight target; GetLookatPawn returns it.
+    Object* enemy = nullptr;
 };
 
 // The middleware entity a KynapseAIController caches (+0x3F0 on Xbox 360).

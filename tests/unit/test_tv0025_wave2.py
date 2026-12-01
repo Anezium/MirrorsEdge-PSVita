@@ -10,7 +10,8 @@ from test_tv0009 import find_input
 
 # The receiver vectors run as amr_unit_tests cases (w1_tv0025_*,
 # sphinx_tv0025_*). The factory/config case is checked against the Kismet
-# trace, and head-control dispatch waits on the GetLookatPawn native.
+# trace. Head-control dispatch needs a pawn mesh with head controls; the
+# GetLookatPawn getter it calls is covered by w1_tv0026_head_look_*.
 NOT_FLOW = {
     "two-regular-factories-select-primary-shared-archetype",
     "toggle-actor-deactivate-retains-instance-and-hp",
