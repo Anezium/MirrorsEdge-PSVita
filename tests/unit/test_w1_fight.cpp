@@ -2839,6 +2839,33 @@ TEST(w1_root_motion_uses_the_refbox_bone_on_alice) {
     }
 }
 
+// TV-0032 area-records-candidate-only, area-rejects-yaw-at-boundary and
+// area-accepts-inclusive-distance (export 17317: 200 UU, 8192/8192): yaw
+// and pitch thresholds are exclusive, the distance is inclusive.
+TEST(w1_tv0032_prediction_cone) {
+    const Rot3 cone{8192, 8192, 0};
+    const double r = 8191.0 * 3.14159265358979323846 / 32768.0;
+    CHECK(melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {float(180 * std::cos(r)), float(180 * std::sin(r)), 0}, 200.f, cone));
+    const double edge = 8192.0 * 3.14159265358979323846 / 32768.0;
+    CHECK(!melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {float(180 * std::cos(edge)), float(180 * std::sin(edge)), 0}, 200.f, cone));
+    CHECK(melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {200, 0, 0}, 200.f, cone));
+    CHECK(!melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {200.5f, 0, 0}, 200.f, cone));
+    CHECK(melee_prediction_cone({0, 0, 0}, {0, 0, 0}, {0, 0, 0}, 200.f, cone));  // below 0.0001
+    // The wielder's rotation is subtracted.
+    CHECK(melee_prediction_cone({0, 0, 0}, {0, 16384, 0}, {0, 180, 0}, 200.f, cone));
+}
+
+// TV-0032 slomo-* admission cases.
+TEST(w1_tv0032_slomo_admission) {
+    CHECK(melee_slomo_admitted(2, true, false, true, true, false));    // death, authored
+    CHECK(!melee_slomo_admitted(2, true, false, true, true, true));    // secondary bit vetoes
+    CHECK(!melee_slomo_admitted(2, false, false, true, true, false));  // global gate vetoes
+    CHECK(!melee_slomo_admitted(1, true, false, true, true, false));   // area success required
+    CHECK(melee_slomo_admitted(1, false, true, false, false, false));  // area freeze
+    CHECK(melee_slomo_admitted(0, false, false, false, false, false));
+    CHECK(!melee_slomo_admitted(3, true, true, true, true, false));
+}
+
 TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {
     Fixture* f = ready();
     if (!f) return;

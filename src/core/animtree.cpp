@@ -1173,6 +1173,7 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
 #ifdef AMR_HOST_NAVIGATION
             if (weapon_melee_notify(*im->world, owner, notify)) continue;
             if (alice_combo_notify(*im->world, owner, notify)) continue;
+            if (alice_melee_prediction_notify(*im->world, owner, notify)) continue;
             if (notify->cls && notify->cls->path() == "Engine.AnimNotify_SlideToTarget") {
                 slide_to_target_notify(im, seq_object, notify);
                 continue;

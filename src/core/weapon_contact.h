@@ -28,6 +28,23 @@ bool weapon_melee_notify(World& world, Object* pawn, Object* notify);
 // owner pawn's Weapon, or with bAffectDodge on its AlicePlayerController.
 // Returns whether the notify was one of these.
 bool alice_combo_notify(World& world, Object* owner, Object* notify);
+
+// The prediction cone of TriggerMeleeAttackPrePawnAreaCollision / DeathCheck
+// (SPEC-W1-vorpal-combo-notifies): 3D distance from the wielder, accepted
+// below 0.0001 and rejected strictly above `max_distance`; the target
+// vector's rotator minus the wielder's, normalised, needs |yaw| < angle.yaw
+// and |pitch| < angle.pitch (exclusive; roll unused).
+bool melee_prediction_cone(Vec3 wielder, Rot3 wielder_rotation, Vec3 target, float max_distance, Rot3 angle);
+// TriggerMeleeAttackSlomo admission by SlomoTriggerCondition: 0 always, 1 on
+// the area prediction, 2 on the WorldInfo death gate with a death
+// prediction, a target and the secondary death bit clear; 3+ never.
+bool melee_slomo_admitted(uint8_t condition, bool death_gate, bool area_success, bool death_success,
+                          bool has_death_target, bool secondary_death);
+// The three TriggerMeleeAttack* notifies on the live Alice weapon: area and
+// death predictions write the weapon's PreCalc fields; an admitted slomo is
+// recorded but not applied (no host game-speed controller). Returns whether
+// the notify was one of these.
+bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify);
 // AliceAnimNotify_AllowFacingTarget: copies the notify's flag to the Alice
 // pawn's bAllowFacingTargetInSpeicalMove; no rotation happens here.
 bool alice_allow_facing_notify(World& world, Object* owner, Object* notify);
