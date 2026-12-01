@@ -1951,7 +1951,7 @@ void AudioRuntime::finish_binding(uint32_t instance) {
         world_.set_bool(b.owner, "bIsPlaying", false);
     }
     if (b.op) {
-        if (Kismet* k = kismet_instance()) k->activate_named_output_link(b.op, "Finished");
+        if (Kismet* k = world_.kismet()) k->activate_named_output_link(b.op, "Finished");
         char buf[512];
         std::snprintf(buf, sizeof buf, "audio f%d callback cue=%s output=Finished", frame_,
                       b.cue_label.c_str());
@@ -1973,7 +1973,7 @@ void AudioRuntime::stop_binding(uint32_t instance, bool stopped) {
         world_.set_bool(b.owner, "bIsPlaying", false);
     }
     if (stopped && b.op) {
-        if (Kismet* k = kismet_instance()) k->activate_named_output_link(b.op, "Stopped");
+        if (Kismet* k = world_.kismet()) k->activate_named_output_link(b.op, "Stopped");
     }
     ++stats_.stops;
 }
@@ -2246,7 +2246,7 @@ void AudioRuntime::tick(float dt) {
             std::snprintf(buf, sizeof buf, "audio f%d request %s", frame_,
                           object_label(chosen).c_str());
             trace_line(buf);
-            if (Kismet* k = kismet_instance()) k->activate_input(chosen, 0);
+            if (Kismet* k = world_.kismet()) k->activate_input(chosen, 0);
         }
     }
     if (options_.level_trace) {

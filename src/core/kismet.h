@@ -282,17 +282,21 @@ private:
 };
 
 // The host registration line in amr_world.cpp: creates the Kismet instance of
-// this process, registers its natives and installs the world hooks.
+// this world, registers its natives and installs the world hooks.
 void register_kismet_natives(Vm& vm, World& world, bool trace = false);
-// The process-wide instance (null before register_kismet_natives).
-Kismet* kismet_instance();
+// The hooks below all take the World that owns the instance instead of a
+// process-wide pointer: more than one World can be alive at once (an async
+// level reload builds the replacement before the old one goes away, and the
+// tests below do the same), so "the Kismet of this process" is not a question
+// with a single answer. World::kismet() is the only way in; a world without an
+// instance makes every hook a no-op.
 // Called by World::begin_play (one call line): initializes and fires the
 // level's events on the first call.
-void kismet_level_start();
+void kismet_level_start(World& world);
 // Called at the end of World::tick (one call line).
-void kismet_tick(float dt);
-void kismet_print_summary();
+void kismet_tick(World& world, float dt);
+void kismet_print_summary(const World& world);
 // One-line Matinee counts for the shared scenario log (host and Vita).
-std::string kismet_matinee_report();
+std::string kismet_matinee_report(const World& world);
 
 }  // namespace amr

@@ -83,14 +83,14 @@ static void real_context_route(bool release_packages) {
             CHECK_EQ(int_value(context, "TriggerTimes"), 0);
             CHECK(!w.get_bool(context, "bBlendPosition"));
             CHECK(!w.get_bool(context, "bBlendRotation"));
-            for (Object* ev : kismet_instance()->events())
+            for (Object* ev : w.kismet()->events())
                 if (ev->cls->path() == "AliceGame.SeqEvent_ContextActionActivated" &&
                     w.get_object(ev, "Originator") == context) event = ev;
             CHECK(event != nullptr);
             if (event) {
                 CHECK(event->path() == "Chapter1_L1_Doctor_S.TheWorld.PersistentLevel.Main_Sequence.Prefabs.PRE_LDN_Interact_Seq_0.SeqEvent_ContextActionActivated_0");
                 CHECK_EQ(int_value(event, "TriggerCount"), 0);
-                for (Object* op : kismet_instance()->sequence_objects(event->outer)) {
+                for (Object* op : w.kismet()->sequence_objects(event->outer)) {
                     if (names().str(op->name) == "SeqAct_ToggleUI_1") ui = op;
                     if (names().str(op->name) == "SeqAct_SetCameraTargetAdvanced_0") camera = op;
                 }

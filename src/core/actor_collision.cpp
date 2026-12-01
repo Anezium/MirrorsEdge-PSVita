@@ -339,8 +339,8 @@ Vec3 contact_normal(const ActorShape& a, const ActorShape& b) {
     return Vec3{0.f, 0.f, d.z < 0 ? -1.f : 1.f};
 }
 
-void notify_kismet(Object* originator, Object* instigator, bool begin) {
-    if (Kismet* k = kismet_instance()) k->notify_touch(originator, instigator, begin);
+void notify_kismet(World& w, Object* originator, Object* instigator, bool begin) {
+    if (Kismet* k = w.kismet()) k->notify_touch(originator, instigator, begin);
 }
 
 void touch_begin(World& w, Object* pawn, Object* other, const ActorShape& ps,
@@ -353,8 +353,8 @@ void touch_begin(World& w, Object* pawn, Object* other, const ActorShape& ps,
     send_touch(w, other, pawn, vmul(n, -1.f), "Touch");
     send_touch(w, pawn, other, n, "Touch");
     send_touch(w, other, pawn, vmul(n, -1.f), "PostTouch");
-    notify_kismet(other, pawn, true);
-    notify_kismet(pawn, other, true);
+    notify_kismet(w, other, pawn, true);
+    notify_kismet(w, pawn, other, true);
 }
 
 void touch_end(World& w, Object* pawn, Object* other, const ActorShape& ps,
@@ -365,8 +365,8 @@ void touch_end(World& w, Object* pawn, Object* other, const ActorShape& ps,
     const Vec3 n = contact_normal(ps, os);
     send_touch(w, other, pawn, vmul(n, -1.f), "UnTouch");
     send_touch(w, pawn, other, n, "UnTouch");
-    notify_kismet(other, pawn, false);
-    notify_kismet(pawn, other, false);
+    notify_kismet(w, other, pawn, false);
+    notify_kismet(w, pawn, other, false);
 }
 
 bool is_level_streaming_volume(Object* o) {
@@ -617,7 +617,7 @@ void tick_actor_collision(World& w, Object* pawn) {
                 touching_add(pawn, vol);
                 touching_add(vol, pawn);
                 send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "Touch");
-                notify_kismet(vol, pawn, true);
+                notify_kismet(w, vol, pawn, true);
             }
         }
     }
@@ -636,7 +636,7 @@ void tick_actor_collision(World& w, Object* pawn) {
             touching_remove(pawn, vol);
             touching_remove(vol, pawn);
             send_touch(w, vol, pawn, Vec3{0.f, 0.f, 1.f}, "UnTouch");
-            notify_kismet(vol, pawn, false);
+            notify_kismet(w, vol, pawn, false);
         }
     }
     g_volumes[pawn] = std::set<Object*>(now.begin(), now.end());

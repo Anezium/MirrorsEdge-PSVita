@@ -70,7 +70,7 @@ std::string snapshot(const ScenarioFrame& f) {
         << ' ' << path(w.get_object(pawn, "CurrentContextActor"))
         << ' ' << w.get_bool(pawn, "bIsDoingContextAction");
     // Identity and natural output at every frame, not just final class counts.
-    for (Object* e : kismet_instance()->events()) {
+    for (Object* e : w.kismet()->events()) {
         const int n = integer(e, "TriggerCount");
         if (n) out << " [" << path(e) << ' ' << n << ' '
                    << path(w.get_object(e, "Originator")) << ' '
@@ -147,7 +147,7 @@ int scenario_child(const char* transcript, int mode) {
             if (++mismatches == 1)
                 std::printf("    %s first trajectory difference: f%d\n", negative ? "negative" : "replay", f.frame);
         }
-        for (Object* e : kismet_instance()->events()) {
+        for (Object* e : f.world->kismet()->events()) {
             if (path(e) != kContextEvent) continue;
             context_count = integer(e, "TriggerCount");
             if (context_count) {
@@ -171,7 +171,7 @@ int scenario_child(const char* transcript, int mode) {
                 std::printf("    collision blocker %s, %d wall hits\n",
                             path(movement.last_wall_actor).c_str(), movement.wall_hit_total);
         }
-        touches = kismet_instance()->touch_activations();
+        touches = f.world->kismet()->touch_activations();
         return true;
     };
     ScenarioStats st;

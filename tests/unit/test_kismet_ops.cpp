@@ -698,9 +698,9 @@ TEST(kismet_ops_destroyed_event) {
     input(after, 0, "In");
     variable(after, 0, "Target", value, true);
 
-    // The process-wide instance, so World::destroy's Kismet hook is installed.
+    // The world's own instance, so World::destroy's Kismet hook is installed.
     register_kismet_natives(*f->vm, *f->world);
-    Kismet* k = kismet_instance();
+    Kismet* k = f->world->kismet();
     CHECK(k != nullptr);
     if (!k) return;
     CHECK(k->adopt_sequence(seq, nullptr));
