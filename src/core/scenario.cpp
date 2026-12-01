@@ -703,6 +703,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_gfx_natives(vm);
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
+    vm.configure_fast_paths(opt.vm_fastpath);
     Streaming* streaming = streaming_instance();
     if (streaming && (opt.async_load == 2 || (opt.load_bundle && opt.async_load))) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
     CheckpointStart checkpoint;
@@ -1344,6 +1345,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         }
         route.report(host, opt.route);
     }
+    if (opt.vm_fastpath == VmFastPath::Check) {
+        const auto& fast = vm.fast_path_stats();
+        host.log(format("vm_fastpath checked %llu mismatches %llu",
+                        static_cast<unsigned long long>(fast.runs),
+                        static_cast<unsigned long long>(fast.mismatches)));
+        static constexpr const char* names[] = {"", "CalcAngleBetweenVectors", "GetCurrentStepInfo",
+                                                 "IsInValidRange", "InSight", "CanSeeEx", "InitAPC"};
+        for (size_t i = 1; i < std::size(names); ++i)
+            host.log(format("vm_fastpath %s %llu", names[i],
+                            static_cast<unsigned long long>(fast.by_body[i])));
+        for (const auto& detail : fast.details) host.log("vm_fastpath mismatch " + detail);
+    }
     st->vm_log_lines = vm.log().size();
     host.log(format("vm log lines %llu", static_cast<unsigned long long>(vm.log().size())));
     // AMR_VM_LOG_ALL=1 prints every VM log line instead of the first 60.
@@ -1481,6 +1494,9 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
                     return false;
                 }
                 cfg.collision_cooked_flags = value == "cooked_flags";
+            } else if (key == "vm_fastpath") {
+                if (!parse_vm_fastpath(value, cfg.vm_fastpath))
+                    throw std::invalid_argument("expected 0, 1 or check");
             } else if (key == "level_collision") {
                 if(value!="0" && value!="1" && value!="2") throw std::invalid_argument("expected 0, 1 or 2");
                 cfg.level_collision=unsigned(value[0]-'0');

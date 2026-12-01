@@ -1035,8 +1035,15 @@ void Vm::register_core_natives(const std::string& owner) {
 #undef E
     };
     for (const auto& e : table) {
-        if (!bind_native(owner + "." + e.name, e.fn, e.op))
+        const std::string path = owner + "." + e.name;
+        if (!bind_native(path, e.fn, e.op)) {
             log_.push_back(std::string("core native not found in packages: ") + e.name);
+        } else if (owner == "Core.Object") {
+            auto* fn = static_cast<Function*>(lk_.find(path, "Function"));
+            if (fn->inative && fn->inative < core_native_indices_.size())
+                core_native_indices_.set(fn->inative);
+            if (std::strcmp(e.name, "Acos") == 0) core_acos_ = fn;
+        }
     }
 }
 

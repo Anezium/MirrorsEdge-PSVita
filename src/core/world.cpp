@@ -718,6 +718,10 @@ void World::tick(float dt) {
     tick_list_ = actors_;
     for (Object* a : tick_list_) {
         if (!is_live(a)) continue;
+        // UE3's tickable actor list excludes bStatic, and its level filter
+        // excludes visibility-pending levels outside the association pass.
+        if (static_prop_ && a->props && bool_get(static_prop_, a->props + static_prop_->offset)) continue;
+        if (!invisible_streamed_levels_.empty() && invisible_streamed_levels_.count(a->outer)) continue;
         const bool ticking = !(tick_disabled_ && a->props &&
                                bool_get(tick_disabled_, a->props + tick_disabled_->offset));
         if (ticking) {
@@ -1106,7 +1110,14 @@ void World::register_natives() {
 }
 
 
+void World::set_streamed_level_visible(Object* level, bool visible) {
+    if (!level) return;
+    if (visible) invisible_streamed_levels_.erase(level);
+    else invisible_streamed_levels_.insert(level);
+}
+
 void World::remove_level(const std::unordered_set<Object*>& removed) {
+    for (Object* o : removed) invisible_streamed_levels_.erase(o);
     // The owner can be freed/reused: a reload must validate fresh package refs.
     for (Object* o : removed) cooked_actor_refs_.erase(o);
     const auto list = actors_;

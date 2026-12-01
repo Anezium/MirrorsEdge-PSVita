@@ -12,7 +12,7 @@
 //             [--audio-activation-audit FILE] [--actor-paths SUBSTR]
 //             [--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...]
 //             [--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate]
-//             [--level-collision [0|1|2]] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
+//             [--level-collision [0|1|2]] [--vm-fastpath 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]
 //
 // The local player is created between Login and PostLogin (player.h); every
 // frame the raw input axes are written on its PlayerInput, the world's actor
@@ -204,7 +204,7 @@ int main(int argc, char** argv) {
                      "[--stream-view X,Y,Z] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
-                     "[--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]\n",
+                     "[--vm-fastpath 0|1|check] [--exclusive-profile] [--script-profile FILE] [--tick-csv FILE] [--state-hash FILE] [--async-load|--async-load2] [--begin-route original|legacy]\n",
                      argv[0]);
         return 2;
     }
@@ -320,6 +320,17 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--stream-probe") && i + 1 < argc) opt.stream_probe = argv[++i];
         else if (!std::strcmp(argv[i], "--state-hash") && i + 1 < argc) state_hash_file = argv[++i];
         else if (!std::strcmp(argv[i], "--tick-csv") && i + 1 < argc) tick_csv_file = argv[++i];
+        else if (std::string_view(argv[i]) == "--vm-fastpath" ||
+                 std::string_view(argv[i]).substr(0, 14) == "--vm-fastpath=") {
+            const std::string_view arg = argv[i];
+            constexpr std::string_view prefix = "--vm-fastpath=";
+            const auto value = arg.size() >= prefix.size() ? arg.substr(prefix.size()) :
+                               (i + 1 < argc ? argv[++i] : "");
+            if (!parse_vm_fastpath(value, opt.vm_fastpath)) {
+                std::fprintf(stderr, "--vm-fastpath expects 0, 1 or check\n");
+                return 2;
+            }
+        }
         else if (!std::strcmp(argv[i], "--script-profile") && i + 1 < argc) script_profile_file = argv[++i];
         else if (!std::strcmp(argv[i], "--exclusive-profile")) perf::exclusive_on = true;
         else if (!std::strcmp(argv[i], "--anim-trace") && i + 1 < argc) anim_trace_dir = argv[++i];

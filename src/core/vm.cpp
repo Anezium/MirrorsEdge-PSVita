@@ -146,6 +146,10 @@ bool Vm::bind_native(const std::string& path, NativeFn fn, CoreOp op) {
     auto* f = static_cast<Function*>(o);
     if (native_fn_by_index_.size() < by_index_.size())
         native_fn_by_index_.resize(by_index_.size(), nullptr);
+    // A replacement may change the effects of any audited call.
+    fast_path_mode_ = VmFastPath::Off;
+    if (f == core_acos_) core_acos_ = nullptr;
+    if (f->inative < core_native_indices_.size()) core_native_indices_.reset(f->inative);
     by_func_[f] = fn;
     f->native_owner = this;
     f->native_fn = fn;
@@ -903,6 +907,21 @@ void Vm::process_internal(Frame& f, uint8_t* result) {
 #else
     perf::ExclusiveZone dispatch(perf::kVmDispatch);
 #endif
+    if (fast_path_mode_ != VmFastPath::Off) {
+        auto* fn = static_cast<Function*>(f.node);
+        const auto& body = fast_bodies_[fn->fast_body];
+        if (body.fn == fn && eligible_fast_body(body, f)) {
+            if (fast_path_mode_ == VmFastPath::Check && !fast_path_replay_)
+                check_fast_body(body, f, result);
+            else
+                execute_fast_body(body, f, result);
+            return;
+        }
+    }
+    interpret_body(f, result);
+}
+
+void Vm::interpret_body(Frame& f, uint8_t* result) {
     while (f.ip < f.code_size) {
         uint8_t t = f.code[f.ip];
         if (t == EX_Return) {

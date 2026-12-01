@@ -3,10 +3,13 @@
 // the native indices and parameter lists come from the game's own packages.
 #pragma once
 
+#include "objects.h"
+
 namespace amr {
 
 class Vm;
 class World;
+NativeFn alice_camera_project_native();
 
 // Registers the Engine.Actor, Engine.WorldInfo, Engine.DecalComponent and
 // Engine.InterpActor natives implemented in natives_engine.cpp. `world` is
