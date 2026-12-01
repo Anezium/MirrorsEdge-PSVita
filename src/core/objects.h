@@ -126,6 +126,7 @@ struct Function : Struct {
     int32_t parms_size = 0;
     Property* return_prop = nullptr;
     Name friendly;  // = name; operators keep their symbol in the name
+    uint8_t fast_body = 0;         // Verified cooked script body, if recognized.
     bool has_out_parms = true;        // conservative for unlinked fixtures
     bool has_owning_locals = true;
     const Vm* native_owner = nullptr;

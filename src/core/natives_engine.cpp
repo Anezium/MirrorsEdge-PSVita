@@ -2561,6 +2561,8 @@ void n_DoesAliceGameSupportSecondController(Vm& vm, Frame& f, Object*, uint8_t* 
 
 }  // namespace
 
+NativeFn alice_camera_project_native() { return n_AliceCameraProject; }
+
 void register_engine_actor_natives(Vm& vm, World& world) {
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
     struct Entry {

@@ -13,7 +13,10 @@
 // Unimplemented tokens and natives raise VmError: nothing is silently stubbed.
 #pragma once
 
+#include <array>
+#include <bitset>
 #include <cstdint>
+#include <string_view>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -82,6 +85,16 @@ struct StateFrame {
     std::vector<PushedState> stack;
 };
 
+enum class VmFastPath { Off, On, Check };
+bool parse_vm_fastpath(std::string_view value, VmFastPath& mode);
+
+struct VmFastPathStats {
+    uint64_t runs = 0;
+    uint64_t mismatches = 0;
+    std::array<uint64_t, 7> by_body{};
+    std::vector<std::string> details;
+};
+
 struct VmStats {
     uint64_t steps = 0;
     uint64_t calls = 0;
@@ -144,6 +157,9 @@ public:
     // with the PausedState/PushedState and PoppedState/ContinuedState events.
     void push_state(Object* self, Name state, Name label);
     void pop_state(Object* self, bool pop_all);
+
+    void configure_fast_paths(VmFastPath mode);
+    const VmFastPathStats& fast_path_stats() const { return fast_path_stats_; }
 
     const VmStats& stats() const { return stats_; }
     const std::set<std::string>& missing_natives() const { return missing_; }
@@ -223,6 +239,20 @@ private:
     void call_function(Frame& caller, Object* self, Function* fn, uint8_t* result);
     void call_native(Frame& caller, Object* self, Function* fn, uint8_t* result);
     void process_internal(Frame& f, uint8_t* result);
+    void interpret_body(Frame& f, uint8_t* result);
+    struct FastBody {
+        Function* fn = nullptr;
+        std::array<Property*, 12> operands{};
+    };
+    bool eligible_fast_body(const FastBody& body, Frame& f);
+    void execute_fast_body(const FastBody& body, Frame& f, uint8_t* result);
+    void check_fast_body(const FastBody& body, Frame& f, uint8_t* result);
+    VmFastPath fast_path_mode_ = VmFastPath::Off;
+    VmFastPathStats fast_path_stats_;
+    std::array<FastBody, 7> fast_bodies_;
+    bool fast_path_replay_ = false;
+    std::bitset<4096> core_native_indices_;
+    Function* core_acos_ = nullptr;
     uint8_t* alloc_locals(int32_t size);
     void free_locals(uint8_t* p, int32_t size);
     Object* obj_at(Frame& f);

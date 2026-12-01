@@ -33,6 +33,7 @@ set(AMR_CORE_SOURCES
   src/core/config.cpp
   src/core/game.cpp
   src/core/vm.cpp
+  src/core/vm_fastpath.cpp
   src/core/natives_core.cpp
   src/core/natives_engine.cpp
   src/core/player.cpp
