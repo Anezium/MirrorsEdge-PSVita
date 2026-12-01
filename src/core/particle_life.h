@@ -109,6 +109,7 @@ private:
     struct Record;
     Record* record(Object* component, bool create = true);
     const Record* find(const Object* component) const;
+    uint32_t stream_seed(const Record& r, uint32_t slot) const;
 
     void reset_particles(Record& r, bool empty_instances);
     void initialize_system(Record& r);
@@ -137,7 +138,6 @@ private:
     struct Programs;
     std::unique_ptr<Programs> programs_;
     std::vector<Object*> pools_;
-    uint64_t activations_ = 0;
     uint32_t pool_created_ = 0;
     uint64_t events_ = 0;
     std::FILE* trace_ = nullptr;

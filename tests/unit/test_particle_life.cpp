@@ -989,3 +989,39 @@ TEST(particle_life_review_clock_template_and_defaults) {
     CHECK(f->life().checkout(pool, t1) == c);           // different template
     CHECK(flag(c, "bOverrideLODMethod"));                // restored from the archetype
 }
+
+// Determinism: a component's tape draws depend on its own path and
+// generation, not on how many components activated before it, so streamed
+// levels may attach in any order. A random lifetime makes the draw visible.
+TEST(particle_life_seed_ignores_attach_order) {
+    Fixture* f = fixture();
+    if (!f) return;
+    Distribution random_life;
+    random_life.source = Distribution::Source::Uniform;
+    random_life.a = {0.2f, 0, 0};
+    random_life.b = {3.0f, 0, 0};
+    Lod l = lod(1, 0.1f, 6, 1.f);
+    l.modules[0].value = random_life;
+    auto finish_tick = [&](bool a_first) {
+        ParticleLife life(*f->world, *f->vm, ParticleLifeConfig{});
+        Object* system = f->system("OrderSystem");
+        life.set_program(system, program({{l}}));
+        Object* a = f->psc("OrderA");
+        Object* b = f->psc("OrderB");
+        for (Object* c : a_first ? std::vector<Object*>{a, b} : std::vector<Object*>{b, a}) {
+            set_flag(c, "bAutoActivate", true);
+            life.attached(c, f->actor());
+            life.set_template(c, system);
+        }
+        for (int i = 1; i <= 200; ++i) {
+            life.tick(kDt);
+            if (life.finish_dispatches(a)) return i;
+        }
+        return -1;
+    };
+    // Same names in both runs: the paths match, the attach order does not.
+    const int forward = finish_tick(true);
+    const int reverse = finish_tick(false);
+    CHECK(forward > 0);
+    CHECK_EQ(forward, reverse);
+}

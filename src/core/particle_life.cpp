@@ -187,7 +187,7 @@ struct ParticleLife::Record {
     std::shared_ptr<const Program> program;
     std::vector<std::unique_ptr<Instance>> instances;  // empty: EmitterInstances.Num()==0
     uint32_t generation = 0, finished = 0, dispatches = 0;
-    uint64_t activation = 0;
+    uint32_t identity = 0;  // FNV-1a of the component path: stable across runs and load order
     float emitter_delay = 0, lod_check = 0, clock = 0;
     int lod = 0;
     bool has_been_activated = false, attached = false, unclassified_noted = false;
@@ -199,7 +199,6 @@ struct ParticleLife::Record {
 
 struct ParticleLife::Programs {
     std::unordered_map<const Object*, std::shared_ptr<const Program>> by_system;
-    std::unordered_map<const apt::Image*, std::unordered_map<uint32_t, uint32_t>> templates;
     std::unordered_map<const Object*, uint32_t> records;  // component -> serial
 };
 
@@ -219,6 +218,12 @@ bool ParticleLife::owns(const Object* component) const {
     return component_class_ && component->is_a(component_class_);
 }
 
+// The tape RNG stream of one emitter slot (0xffff: the component draw) for
+// one activation generation.
+uint32_t ParticleLife::stream_seed(const Record& r, uint32_t slot) const {
+    return mix(mix(mix(config_.seed, r.identity), r.generation), slot);
+}
+
 ParticleLife::Record* ParticleLife::record(Object* component, bool create) {
     if (!owns(component)) return nullptr;
     auto it = programs_->records.find(component);
@@ -227,6 +232,11 @@ ParticleLife::Record* ParticleLife::record(Object* component, bool create) {
     auto r = std::make_unique<Record>();
     r->serial = uint32_t(records_.size());
     r->component = component;
+    // Seeds come from the component's path, never its address or the order
+    // in which levels attached their components.
+    uint32_t h = 2166136261u;
+    for (char ch : component->path()) h = (h ^ uint8_t(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch)) * 16777619u;
+    r->identity = h;
     r->lod = std::max(0, get_int(component, "LODLevel"));
     programs_->records[component] = r->serial;
     records_.push_back(std::move(r));
@@ -258,19 +268,19 @@ std::shared_ptr<const Program> ParticleLife::program(Object* system) {
     auto it = programs_->by_system.find(system);
     if (it != programs_->by_system.end()) return it->second;
     std::shared_ptr<const Program> result;
-    // Cooked image of the package that exports the template (a cooked
-    // package nests asset groups, so the outer chain does not name it).
-    for (const auto& p : world_.linker().packages()) {
-        const apt::Image* image = world_.linker().particle_image(p.get());
-        if (!image || system->export_index < 0) continue;
-        if (world_.linker().resolve(p.get(), system->export_index + 1) != system) continue;
-        auto& index = programs_->templates[image];
-        if (index.empty())
-            for (uint32_t id = 1; id <= image->count(apt::Templates); ++id)
-                index[image->record(apt::Templates, id).u32()] = id;
-        auto t = index.find(uint32_t(system->export_index + 1));
-        if (t != index.end()) result = std::make_shared<const Program>(decode(*image, t->second));
-        break;
+    // Cooked image of the package that exports the template. No index is
+    // cached across calls: a streamed package's image is freed on unload and
+    // a later image can reuse its address, so a pointer-keyed cache would go
+    // stale and miss (W1 warm unloads and reloads levels). The program itself
+    // is cached per template object and dropped in remove().
+    if (const apt::Image* image = system->package && system->export_index >= 0
+            ? world_.linker().particle_image(system->package) : nullptr) {
+        const uint32_t export_number = uint32_t(system->export_index + 1);
+        for (uint32_t id = 1; id <= image->count(apt::Templates); ++id)
+            if (image->record(apt::Templates, id).u32() == export_number) {
+                result = std::make_shared<const Program>(decode(*image, id));
+                break;
+            }
     }
     if (!result) result = std::make_shared<const Program>(decode(system));
     programs_->by_system[system] = result;
@@ -341,7 +351,7 @@ void ParticleLife::init_instance(Record& r, Instance& e, size_t slot) {
 
 void ParticleLife::create_instance(Record& r, size_t slot) {
     auto e = std::make_unique<Instance>();
-    e->rng.seed = mix(mix(config_.seed, uint32_t(r.activation)), uint32_t(slot));
+    e->rng.seed = stream_seed(r, uint32_t(slot));
     e->lod = 0;
     setup_duration(r, *e, slot);
     init_instance(r, *e, slot);
@@ -373,7 +383,7 @@ void ParticleLife::init_particles(Record& r) {
         if (r.instances[i]) {
             if (!present) { r.instances[i].reset(); continue; }
             Instance& e = *r.instances[i];
-            e.rng.seed = mix(mix(config_.seed, uint32_t(r.activation)), uint32_t(i));
+            e.rng.seed = stream_seed(r, uint32_t(i));
             e.lod = std::min<int>(e.lod, int(r.program->slots[i].lods.size()) - 1);
             setup_duration(r, e, i);
             init_instance(r, e, i);
@@ -428,8 +438,7 @@ void ParticleLife::activate(Object* component, bool just_attached) {
     set_flag(c, "bWasDeactivated", false);
     set_flag(c, "bIsActive", true);
     ++r.generation;
-    r.activation = ++activations_;
-    r.rng.seed = mix(mix(config_.seed, uint32_t(r.activation)), 0xffffu);
+    r.rng.seed = stream_seed(r, 0xffffu);
     event(&r, "activate", just_attached ? "just_attached" : "");
     if (r.program && r.program->completion == apt::Completion::Unclassified && !r.unclassified_noted) {
         r.unclassified_noted = true;
@@ -1295,7 +1304,7 @@ void ParticleLife::hash(CacheHash& h) const {
         put(uint32_t(r.component->id));
         put(uint32_t(r.system ? r.system->id : 0));
         put(uint8_t(r.attached));
-        put(r.generation); put(r.finished); put(r.dispatches); put(r.activation);
+        put(r.generation); put(r.finished); put(r.dispatches); put(r.identity);
         put(r.emitter_delay); put(r.clock); put(r.lod); put(r.rng.seed);
         const Object* c = r.component;
         put(uint8_t(get_flag(c, "bIsActive") | get_flag(c, "bWasDeactivated") << 1 |
