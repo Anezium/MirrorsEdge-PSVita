@@ -1978,4 +1978,14 @@ void animtree_remove_level(const std::unordered_set<Object*>& removed) {
         if (removed.count(it->second)) it = c.seq_set.erase(it); else ++it;
 }
 
+void animtree_teardown() {
+    // The registry keys and the cached Object*s belong to the World's linker;
+    // after ~World they dangle. Clear everything; a later world preloads and
+    // rebuilds from scratch, exactly as it does across two fresh linkers.
+    registry().clear();
+    g_class_linker = nullptr;
+    g_anim_node_class = nullptr;
+    cache() = AnimCache{};
+}
+
 }  // namespace amr
