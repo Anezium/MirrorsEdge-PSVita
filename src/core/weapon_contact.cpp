@@ -765,6 +765,14 @@ bool alice_combo_notify(World& world, Object* owner, Object* notify) {
     return true;
 }
 
+bool alice_allow_facing_notify(World& world, Object* owner, Object* notify) {
+    if (!notify || !notify->cls || notify->cls->path() != "AliceGame.AliceAnimNotify_AllowFacingTarget") return false;
+    Class* alice = world.linker().find_class("AliceGame.AlicePawn");
+    if (owner && alice && owner->is_a(alice) && world.is_live(owner))
+        world.set_bool(owner, "bAllowFacingTargetInSpeicalMove", world.get_bool(notify, "bAllowFacingTargetInSpecialMove"));
+    return true;
+}
+
 void weapon_melee_tick(World& world, Object* weapon, float dt) {
     const auto queue = queue_of(world, weapon);
     if (!queue.array) return;

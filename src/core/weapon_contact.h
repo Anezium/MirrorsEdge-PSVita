@@ -28,6 +28,9 @@ bool weapon_melee_notify(World& world, Object* pawn, Object* notify);
 // owner pawn's Weapon, or with bAffectDodge on its AlicePlayerController.
 // Returns whether the notify was one of these.
 bool alice_combo_notify(World& world, Object* owner, Object* notify);
+// AliceAnimNotify_AllowFacingTarget: copies the notify's flag to the Alice
+// pawn's bAllowFacingTargetInSpeicalMove; no rotation happens here.
+bool alice_allow_facing_notify(World& world, Object* owner, Object* notify);
 void weapon_melee_tick(World& world, Object* weapon, float dt = 0.f);
 void register_weapon_melee_natives(Vm& vm);
 bool weapon_melee_damage(World& world, Object* weapon, Object* owner, Object* target,

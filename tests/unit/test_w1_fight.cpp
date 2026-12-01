@@ -3102,6 +3102,31 @@ TEST(w1_combo_notifies_dispatch_to_weapon_or_controller) {
     world.destroy(rig.alice);
 }
 
+// SPEC-W1-vorpal-combo-notifies, AllowFacingTarget: the notify copies its
+// flag to the Alice pawn's bAllowFacingTargetInSpeicalMove and leaves the
+// pawn's other bools and rotation alone.
+TEST(w1_allow_facing_notify_copies_the_pawn_flag) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* notify = f->make("AliceGame.AliceAnimNotify_AllowFacingTarget", nullptr, "TestAllowFacing");
+    CHECK(rig.alice && notify);
+    if (!rig.alice || !notify) return;
+    world.set_rot(rig.alice, "Rotation", {0, 1234, 0});
+    put_bool(rig.alice, "bSlideOffPawnWhenFalling", true);
+    for (bool allow : {false, true, false}) {
+        put_bool(notify, "bAllowFacingTargetInSpecialMove", allow);
+        CHECK(alice_allow_facing_notify(world, rig.alice, notify));
+        CHECK_EQ(get_bool(rig.alice, "bAllowFacingTargetInSpeicalMove"), allow);
+    }
+    CHECK(get_bool(rig.alice, "bSlideOffPawnWhenFalling"));
+    CHECK_EQ(world.get_rot(rig.alice, "Rotation").yaw, 1234);
+    CHECK(!alice_allow_facing_notify(world, rig.alice, rig.controller));
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
 // target-slot-or-stale-delta: no target clears the delta, an actor that fills
 // no target slot leaves the previous delta, a matched mesh actor faces its
 // stored lock-on point.

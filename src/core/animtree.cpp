@@ -1139,6 +1139,7 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
 #ifdef AMR_HOST_NAVIGATION
             if (weapon_melee_notify(*im->world, owner, notify)) continue;
             if (alice_combo_notify(*im->world, owner, notify)) continue;
+            if (alice_allow_facing_notify(*im->world, owner, notify)) continue;
 #endif
             if (npc_native_notify(*im->world, owner, notify)) continue;
             im->world->event_parms(notify, "Notify",
