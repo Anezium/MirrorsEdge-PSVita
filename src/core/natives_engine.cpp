@@ -3680,6 +3680,31 @@ void n_IsEditor(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, false);
 }
 
+// The stock world caches the first gravity lookup. A GravityVolume
+// overrides the value, including zero, before rigid-body scaling.
+void n_GetGravityZ(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* info = world.world_info();
+    Object* volume = world.get_object(self, "PhysicsVolume");
+    float gravity = 0.f;
+    if (volume && volume->is_a(world.linker().find_class("Engine.GravityVolume"))) {
+        gravity = world.get_float(volume, "GravityZ");
+    } else {
+        gravity = world.get_float(info, "WorldGravityZ");
+        if (gravity == 0.f) {
+            gravity = world.get_float(info, "GlobalGravityZ");
+            if (gravity == 0.f)
+                gravity = world.get_float(info, "DefaultGravityZ");
+            world.set_float(info, "WorldGravityZ", gravity);
+        }
+    }
+    constexpr uint8_t rigid_body = 10;
+    if (world.get_byte(self, "Physics") == rigid_body)
+        gravity *= world.get_float(info, "RBPhysicsGravityScaling");
+    if (result) put_float(result, gravity);
+}
+
 // UE3 Weapon.ProjectileFire uses the physical start, then re-aims from it
 // if it differs from the view ray. Preserve the virtual GetMuzzleLoc.
 void n_GetPhysicalFireStartLoc(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -4223,6 +4248,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.SetRotation", n_SetRotation),
         NATIVE_CASE("Engine.Actor.Move", n_Move),
         NATIVE_CASE("Engine.Actor.SetPhysics", n_SetPhysics),
+        NATIVE_CASE("Engine.Actor.GetGravityZ", n_GetGravityZ),
         NATIVE_CASE("Engine.Actor.SetHidden", n_SetHidden),
         NATIVE_CASE("Engine.Actor.SetOwner", n_SetOwner),
         NATIVE_CASE("Engine.Actor.SetCollision", n_SetCollision),

@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "core/collision.h"
 #include "core/instance.h"
 #include "core/kismet.h"
 #include "core/natives_engine.h"
@@ -3011,3 +3012,91 @@ TEST(w1_tv0030_vot06_weapon_announcement_closes_into_the_pepper_chalkboard) {
     CHECK_EQ(k.op_class_counts().at("GFxUI.GFxAction_OpenMovie"), 2);
 }
 #endif
+
+TEST(w1_jump_gravity_uses_cached_world_gravity_and_volume_override) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* info = world.world_info();
+    Object* pawn = f->make("Engine.Pawn", nullptr, "JumpGravityPawn");
+    Object* volume = f->make("Engine.GravityVolume", nullptr, "JumpGravityVolume");
+    CHECK(info && pawn && volume);
+    if (!info || !pawn || !volume) return;
+
+    const float prior_world = world.get_float(info, "WorldGravityZ");
+    const float prior_global = world.get_float(info, "GlobalGravityZ");
+    const float prior_default = world.get_float(info, "DefaultGravityZ");
+    const float prior_scaling = world.get_float(info, "RBPhysicsGravityScaling");
+    const auto gravity = [&] {
+        float value = 0.f;
+        CHECK(call(world, pawn, "GetGravityZ", {}, reinterpret_cast<uint8_t*>(&value), sizeof value));
+        return value;
+    };
+
+    world.set_float(info, "WorldGravityZ", 0.f);
+    world.set_float(info, "GlobalGravityZ", 0.f);
+    world.set_float(info, "DefaultGravityZ", -750.f);
+    CHECK_EQ(gravity(), -750.f);
+    world.set_float(info, "GlobalGravityZ", -920.f);
+    CHECK_EQ(gravity(), -750.f);
+    world.set_float(info, "WorldGravityZ", 0.f);
+    CHECK_EQ(gravity(), -920.f);
+
+    world.set_object(pawn, "PhysicsVolume", volume);
+    world.set_float(volume, "GravityZ", 0.f);
+    CHECK_EQ(gravity(), 0.f);
+    world.set_float(volume, "GravityZ", -250.f);
+    CHECK_EQ(gravity(), -250.f);
+    world.set_byte(pawn, "Physics", 10);
+    world.set_float(info, "RBPhysicsGravityScaling", 0.5f);
+    CHECK_EQ(gravity(), -125.f);
+
+    world.set_float(info, "WorldGravityZ", prior_world);
+    world.set_float(info, "GlobalGravityZ", prior_global);
+    world.set_float(info, "DefaultGravityZ", prior_default);
+    world.set_float(info, "RBPhysicsGravityScaling", prior_scaling);
+}
+
+TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) {
+        std::puts("    SKIP: VoT_05 level package directory is not configured");
+        return;
+    }
+    const std::string level_name = "Chapter1_W1_VoT_05";
+    std::string error;
+    auto level = Package::load_file(std::string(dir) + "/" + level_name + ".upk", &error);
+    CHECK(level);
+    if (!level) return;
+    Package* cooked = level.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(level)));
+    if (!fixture.ok) return;
+    Object* tree = fixture.lk.resolve(cooked, 1619);
+    CHECK(tree);
+    if (!tree) return;
+
+    // Replay contact at f3711. This is a geometry query at the recorded
+    // transform. The scene and its collision flags come from the cooked asset.
+    const Vec3 start{-147916.500f, -89842.742f, -131055.609f};
+    const Vec3 end{start.x, start.y - 19.5f, start.z};
+    const float xy_extent = 34.f * 0.70710678f;
+    const Vec3 extent{xy_extent, xy_extent, 79.f};
+    const bool saved_mode = cooked_collision_flags();
+    for (bool use_cooked_flags : {false, true}) {
+        set_cooked_collision_flags(use_cooked_flags);
+        CollisionGeometry geometry;
+        const bool built = geometry.build(fixture.lk, {level_name}, &error);
+        CHECK(built);
+        if (!built) continue;
+        const auto hit = geometry.line_trace(start, end, extent, tree, -2.f, true);
+        CHECK_EQ(hit.hit, !use_cooked_flags);
+        if (!use_cooked_flags && hit.hit) {
+            CHECK(hit.source == CollisionSource::StaticMesh);
+            CHECK_EQ(hit.time, 0.f);
+        }
+    }
+    set_cooked_collision_flags(saved_mode);
+}
