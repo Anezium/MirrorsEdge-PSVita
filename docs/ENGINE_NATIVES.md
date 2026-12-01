@@ -155,6 +155,7 @@ One unit case per native lives in `tests/unit/test_w1_natives.cpp`.
 | Engine.Engine.IsEditor | SUB_825853E0 | returns false (this is the game) | complete |
 | Engine.Pawn.IsPlayerPawn | SUB_82575258 | `Controller && Controller->bIsPlayer` | complete |
 | Engine.Pawn.SetRootMotionInterpCurrentTime | SUB_82575708 | `RootMotionInterpCurrentTime = inTime` | partial: skel-pose root-motion extraction not simulated |
+| Engine.PhysicsAsset.DetectAABBHitGround | SUB_824F2AE8 | builds the receiver asset's bounds from the current host bone pose, tests the ground box and writes contact and material on overlap | host pose only, with optional debug bounds recorded in the VM log |
 | Engine.PhysicsAssetInstance.GetTotalMassBelowBone | SUB_824F2EE0 | returns 0 (no bodies participate in the sum) | partial: no articulated bodies |
 | Engine.PhysicsAssetInstance.SetAllMotorsAngularDriveParams / SetAllMotorsAngularPositionDrive | SUB_824F3698 / 824F3400 | consume parameters, log once | partial: no motors on any body |
 | Engine.PhysicsAssetInstance.SetNamedBodiesFixed / SetNamedRBBoneSprings | SUB_824F3050 / 824F3C90 | consume the bone-name array and parameters, log once | partial: no bodies to fix or spring |

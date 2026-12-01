@@ -144,6 +144,173 @@ void MeleeBounds::include(Vec3 p) {
     max = {std::max(max.x, p.x), std::max(max.y, p.y), std::max(max.z, p.z)};
 }
 
+namespace {
+
+template<class Transform>
+MeleeBounds transform_box(Vec3 low, Vec3 high, const Transform& world_point) {
+    MeleeBounds bounds;
+    for (float x : {low.x, high.x})
+        for (float y : {low.y, high.y})
+            for (float z : {low.z, high.z}) bounds.include(world_point({x, y, z}));
+    return bounds;
+}
+
+template<class Rotate, class Emit>
+bool collect_body_bounds(Object* body, Vec3 bone, Vec3 component_scale, float mesh_scale,
+                         bool asset_bounds, const Rotate& rotate, const Emit& emit) {
+    const Property* aggregate = body->cls->find_prop(names().make("AggGeom"));
+    const Struct* type = aggregate ? prop_struct_type(aggregate) : nullptr;
+    if (!type) return false;
+    const uint8_t* base = body->props + aggregate->offset;
+    const auto body_point = [&](Vec3 local, Vec3 axes) {
+        const Vec3 scaled{local.x * axes.x, local.y * axes.y, local.z * axes.z};
+        return add(bone, rotate(multiply(scaled, mesh_scale)));
+    };
+    const Vec3 simple_scale = asset_bounds
+        ? Vec3{component_scale.x, component_scale.x, component_scale.x} : component_scale;
+    for (const char* family : {"BoxElems", "SphylElems", "SphereElems", "ConvexElems"}) {
+        const auto array = field<ScriptArray>(type, base, family);
+        if (!array.data || array.num <= 0) continue;
+        const bool convex = std::strcmp(family, "ConvexElems") == 0;
+        if (convex && !asset_bounds) return false;
+        const Property* array_prop = type->find_prop(names().make(family));
+        const Property* inner = array_prop ? prop_inner(array_prop) : nullptr;
+        const Struct* shape = inner ? prop_struct_type(inner) : nullptr;
+        if (!shape) return false;
+        for (int32_t i = 0; i < array.num; ++i) {
+            const uint8_t* data = static_cast<const uint8_t*>(array.data) +
+                                  size_t(i) * prop_element_stride(inner);
+            if (convex) {
+                const Property* box = shape->find_prop(names().make("ElemBox"));
+                const Struct* box_type = box ? prop_struct_type(box) : nullptr;
+                if (!box_type) continue;
+                const uint8_t* box_data = data + box->offset;
+                if (!field<uint8_t>(box_type, box_data, "IsValid")) continue;
+                emit(transform_box(field<Vec3>(box_type, box_data, "Min"),
+                                   field<Vec3>(box_type, box_data, "Max"),
+                                   [&](Vec3 p) { return body_point(p, component_scale); }));
+                continue;
+            }
+            const Property* transform = shape->find_prop(names().make("TM"));
+            const Struct* matrix = transform ? prop_struct_type(transform) : nullptr;
+            if (!matrix) return false;
+            const uint8_t* tm = data + transform->offset;
+            const Vec3 axis_x = matrix_plane(matrix, tm, "XPlane");
+            const Vec3 axis_y = matrix_plane(matrix, tm, "YPlane");
+            const Vec3 axis_z = matrix_plane(matrix, tm, "ZPlane");
+            const Vec3 origin = matrix_plane(matrix, tm, "WPlane");
+            const auto world_point = [&](Vec3 p) {
+                const Vec3 local = add(origin, add(multiply(axis_x, p.x),
+                                                   add(multiply(axis_y, p.y), multiply(axis_z, p.z))));
+                return body_point(local, simple_scale);
+            };
+            if (std::strcmp(family, "BoxElems") == 0) {
+                const Vec3 half{.5f * field<float>(shape, data, "X"),
+                                .5f * field<float>(shape, data, "Y"),
+                                .5f * field<float>(shape, data, "Z")};
+                emit(transform_box(multiply(half, -1.f), half, world_point));
+            } else {
+                const float half = std::strcmp(family, "SphylElems") == 0
+                    ? .5f * field<float>(shape, data, "Length") : 0.f;
+                const float radius = std::abs(mesh_scale) * field<float>(shape, data, "Radius");
+                const float uniform_radius = std::abs(component_scale.x) * radius;
+                Vec3 extent{uniform_radius, uniform_radius, uniform_radius};
+                if (!asset_bounds) {
+                    const Vec3 x = rotate({component_scale.x, 0, 0});
+                    const Vec3 y = rotate({0, component_scale.y, 0});
+                    const Vec3 z = rotate({0, 0, component_scale.z});
+                    extent = {radius * detmath::sqrt(x.x*x.x + y.x*y.x + z.x*z.x),
+                              radius * detmath::sqrt(x.y*x.y + y.y*y.y + z.y*z.y),
+                              radius * detmath::sqrt(x.z*x.z + y.z*y.z + z.z*z.z)};
+                }
+                MeleeBounds bounds;
+                for (float offset : {-half, half}) {
+                    const Vec3 p = world_point({0, 0, offset});
+                    bounds.include(add(p, multiply(extent, -1.f)));
+                    bounds.include(add(p, extent));
+                }
+                emit(bounds);
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+MeleeBounds physics_asset_pose_bounds(World& world, Object* mesh, Object* asset) {
+    Object* owner = world.get_object(mesh, "Owner");
+    const auto product = [](Vec3 a, Vec3 b) { return Vec3{a.x*b.x, a.y*b.y, a.z*b.z}; };
+    const auto scale_of = [](Object* object, const char* scalar, const char* axes) {
+        return object && object->props
+            ? multiply(field<Vec3>(object->cls, object->props, axes, 0, {1,1,1}),
+                       field<float>(object->cls, object->props, scalar, 0, 1.f))
+            : Vec3{1,1,1};
+    };
+    struct Axes {
+        float x[3], y[3], z[3];
+        explicit Axes(Rot3 rotation) { collision_rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z); }
+        Vec3 rotate(Vec3 v) const {
+            return {v.x*x[0] + v.y*y[0] + v.z*z[0],
+                    v.x*x[1] + v.y*y[1] + v.z*z[1],
+                    v.x*x[2] + v.y*y[2] + v.z*z[2]};
+        }
+    };
+    const Vec3 component_scale = scale_of(mesh, "Scale", "Scale3D");
+    const Vec3 owner_scale = scale_of(owner, "DrawScale", "DrawScale3D");
+    const Vec3 scale = product(component_scale, owner_scale);
+    const Axes component_rotation(world.get_rot(mesh, "Rotation"));
+    const Axes owner_rotation(world.get_rot(owner, "Rotation"));
+    const Vec3 offset = world.get_vec(mesh, "Translation");
+    const Vec3 pivot = world.get_vec(owner, "PrePivot");
+    const Vec3 location = world.get_vec(owner, "Location");
+    const Vec3 origin = add(location, owner_rotation.rotate(product(add(offset, multiply(pivot, -1.f)), owner_scale)));
+
+    MeleeBounds bounds;
+    const bool uniform = std::abs(scale.x - scale.y) < 1e-4f && std::abs(scale.y - scale.z) < 1e-4f;
+    if (uniform && std::abs(scale.x * scale.y * scale.z) > 1e-4f && asset && asset->props) {
+        const auto bodies = field<ScriptArray>(asset->cls, asset->props, "BodySetup");
+        const auto selected = field<ScriptArray>(asset->cls, asset->props, "BoundsBodies");
+        const bool all = world.get_bool(mesh, "bConsiderAllBodiesForBounds");
+        auto* tree = animtree_runtime(world, mesh);
+        const int count = all ? bodies.num : selected.num;
+        for (int i = 0; tree && bodies.data && i < count; ++i) {
+            if (!all && !selected.data) break;
+            const int32_t index = all ? i : static_cast<const int32_t*>(selected.data)[i];
+            if (index < 0 || index >= bodies.num) continue;
+            auto* body = static_cast<Object* const*>(bodies.data)[index];
+            if (!body || !body->props) continue;
+            Vec3 bone;
+            Quat orientation;
+            const Name name = field<Name>(body->cls, body->props, "BoneName");
+            if (!tree->bone_transform(name, 1, &bone, &orientation)) continue;
+            const auto part = component_rotation.rotate(product(bone, component_scale));
+            const Vec3 center = add(origin, owner_rotation.rotate(product(part, owner_scale)));
+            // The bone world transform supplies the location and an unscaled basis.
+            const auto rotate = [&](Vec3 point) {
+                return owner_rotation.rotate(component_rotation.rotate(quat_rotate(orientation, point)));
+            };
+            collect_body_bounds(body, center, scale, 1.f, true, rotate, [&](const MeleeBounds& shape) {
+                bounds.include(shape.min);
+                bounds.include(shape.max);
+            });
+        }
+    }
+    if (!bounds.valid) bounds.include(origin);
+    return bounds;
+}
+
+Object* physics_asset_first_body_material(Object* asset) {
+    if (!asset || !asset->props) return nullptr;
+    const auto bodies = field<ScriptArray>(asset->cls, asset->props, "BodySetup");
+    for (int32_t i = 0; bodies.data && i < bodies.num; ++i) {
+        auto* body = static_cast<Object* const*>(bodies.data)[i];
+        if (body && body->props)
+            if (auto* material = field<Object*>(body->cls, body->props, "PhysMaterial")) return material;
+    }
+    return nullptr;
+}
+
 bool weapon_melee_bounds(World& world, Object* mesh_owner, Object* mesh, Object* asset,
                          std::vector<MeleeBounds>& out, Object* attached_pawn) {
     auto* tree = mesh ? animtree_runtime(world, mesh) : nullptr;
@@ -185,10 +352,6 @@ bool weapon_melee_bounds(World& world, Object* mesh_owner, Object* mesh, Object*
         Quat rotation;
         const Name bone_name = field<Name>(body->cls, body->props, "BoneName");
         if (!tree->bone_transform(bone_name, attached_pawn ? 1 : 0, &bone, &rotation)) return false;
-        Property* aggregate = body->cls->find_prop(names().make("AggGeom"));
-        const Struct* type = aggregate ? prop_struct_type(aggregate) : nullptr;
-        if (!type) return false;
-        const uint8_t* base = body->props + aggregate->offset;
         const Vec3 local_bone{bone.x - actor_location.x, bone.y - actor_location.y, bone.z - actor_location.z};
         if (attached_pawn) {
             bone = add(attachment_location, quat_rotate(attachment_rotation,
@@ -198,61 +361,9 @@ bool weapon_melee_bounds(World& world, Object* mesh_owner, Object* mesh, Object*
             bone = add(actor_location, add(multiply(local_bone, mesh_scale), component_offset));
         }
 
-        for (const char* family : {"BoxElems", "SphylElems", "SphereElems"}) {
-            Property* array_prop = type->find_prop(names().make(family));
-            Property* inner = array_prop ? prop_inner(array_prop) : nullptr;
-            const Struct* shape = inner ? prop_struct_type(inner) : nullptr;
-            if (!shape) return false;
-            const auto array = field<ScriptArray>(type, base, family);
-            for (int32_t i = 0; i < array.num; ++i) {
-                const uint8_t* data = static_cast<const uint8_t*>(array.data) +
-                                      size_t(i) * prop_element_stride(inner);
-                const Property* transform = shape->find_prop(names().make("TM"));
-                const Struct* matrix = transform ? prop_struct_type(transform) : nullptr;
-                if (!matrix) return false;
-                const uint8_t* tm = data + transform->offset;
-                const Vec3 axis_x = matrix_plane(matrix, tm, "XPlane");
-                const Vec3 axis_y = matrix_plane(matrix, tm, "YPlane");
-                const Vec3 axis_z = matrix_plane(matrix, tm, "ZPlane");
-                const Vec3 origin = matrix_plane(matrix, tm, "WPlane");
-                MeleeBounds bounds;
-                const auto world_point = [&](Vec3 p) {
-                    const Vec3 local = add(origin, add(multiply(axis_x, p.x),
-                                                       add(multiply(axis_y, p.y), multiply(axis_z, p.z))));
-                    const Vec3 scaled{local.x * component_scale.x, local.y * component_scale.y,
-                                      local.z * component_scale.z};
-                    // The socket scales the sampled bone origin. Its basis is
-                    // unit length, so only the component/owner scale sizes shapes.
-                    return add(bone, quat_rotate(rotation, multiply(scaled, mesh_scale)));
-                };
-                if (std::strcmp(family, "BoxElems") == 0) {
-                    const float x = .5f * field<float>(shape, data, "X");
-                    const float y = .5f * field<float>(shape, data, "Y");
-                    const float z = .5f * field<float>(shape, data, "Z");
-                    for (float sx : {-x, x})
-                        for (float sy : {-y, y})
-                            for (float sz : {-z, z}) bounds.include(world_point({sx, sy, sz}));
-                } else {
-                    const float half = std::strcmp(family, "SphylElems") == 0
-                        ? .5f * field<float>(shape, data, "Length") : 0.f;
-                    const float radius = std::abs(mesh_scale) * field<float>(shape, data, "Radius");
-                    const Vec3 x = quat_rotate(rotation, {component_scale.x, 0, 0});
-                    const Vec3 y = quat_rotate(rotation, {0, component_scale.y, 0});
-                    const Vec3 z = quat_rotate(rotation, {0, 0, component_scale.z});
-                    const Vec3 extent{radius * detmath::sqrt(x.x*x.x + y.x*y.x + z.x*z.x),
-                                      radius * detmath::sqrt(x.y*x.y + y.y*y.y + z.y*z.y),
-                                      radius * detmath::sqrt(x.z*x.z + y.z*y.z + z.z*z.z)};
-                    for (float offset : {-half, half}) {
-                        const Vec3 p = world_point({0, 0, offset});
-                        bounds.include({p.x - extent.x, p.y - extent.y, p.z - extent.z});
-                        bounds.include(add(p, extent));
-                    }
-                }
-                out.push_back(bounds);
-            }
-        }
-        // Convex collision can affect a body's aggregate bounds as well.
-        if (field<ScriptArray>(type, base, "ConvexElems").num != 0) return false;
+        if (!collect_body_bounds(body, bone, component_scale, mesh_scale, false,
+                                 [&](Vec3 point) { return quat_rotate(rotation, point); },
+                                 [&](const MeleeBounds& bounds) { out.push_back(bounds); })) return false;
     }
     return !out.empty();
 }

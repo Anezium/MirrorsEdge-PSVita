@@ -997,6 +997,268 @@ Object* alice_export(Fixture& fixture, int index) {
 }
 }
 
+TEST(w1_tv0023_detect_ground_uses_pose_bounds_and_preserves_outs) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* blade_model = alice_export(*f, 44472);
+    Object* blade_mesh = get<Object*>(blade_model, "Mesh");
+    Object* skeleton = get<Object*>(blade_mesh, "SkeletalMesh");
+    Object* mesh = f->make("Engine.SkeletalMeshComponent", nullptr, "GroundProbeMesh");
+    Object* asset = f->make("Engine.PhysicsAsset", nullptr, "GroundProbeAsset");
+    Object* sentinel = f->make("Engine.PhysicalMaterial", nullptr, "GroundProbeSentinel");
+    Object* oil = f->make("Engine.PhysicalMaterial", nullptr, "GroundProbeOil");
+    Object* other = f->make("Engine.PhysicalMaterial", nullptr, "GroundProbeOther");
+    CHECK(skeleton && mesh && asset && sentinel && oil && other);
+    if (!skeleton || !mesh || !asset || !sentinel || !oil || !other) return;
+    put(mesh, "SkeletalMesh", skeleton);
+    put(mesh, "Scale", 1.f);
+    put(mesh, "Scale3D", Vec3{1,1,1});
+    const Name root = names().make("Bone_WP1");
+    Vec3 pose{};
+    Quat orientation{};
+    animtree_preload(f->lk);
+    const bool posed = animtree_runtime(world, mesh)->bone_transform(root, 1, &pose, &orientation);
+    CHECK(posed);
+    if (!posed) return;
+    const Quat inverse{-orientation.x, -orientation.y, -orientation.z, orientation.w};
+    auto place_at = [&](Vec3 world_center) {
+        put(mesh, "Translation", Vec3{world_center.x - pose.x, world_center.y - pose.y, world_center.z - pose.z});
+    };
+
+    auto make_body = [&](Vec3 half, Vec3 relative, Object* material) -> Object* {
+        Object* body = f->make("Engine.RB_BodySetup", asset, "GroundProbeBody");
+        const Property* aggregate = prop(body, "AggGeom");
+        Struct* type = aggregate ? prop_struct_type(aggregate) : nullptr;
+        const Property* boxes = member(type, "BoxElems");
+        CHECK(body && boxes);
+        if (!body || !boxes) return nullptr;
+        put(body, "BoneName", root);
+        put(body, "PhysMaterial", material);
+        auto* array = reinterpret_cast<ScriptArray*>(body->props + aggregate->offset + boxes->offset);
+        const Property* inner = prop_inner(boxes);
+        Struct* shape = prop_struct_type(inner);
+        array_resize(*array, 1, prop_element_stride(inner));
+        auto* bytes = static_cast<uint8_t*>(array->data);
+        for (const auto& pair : {std::pair{"X", half.x}, std::pair{"Y", half.y}, std::pair{"Z", half.z}}) {
+            const float size = pair.second * 2.f;
+            std::memcpy(bytes + member(shape, pair.first)->offset, &size, sizeof size);
+        }
+        const Property* tm = member(shape, "TM");
+        Struct* matrix = prop_struct_type(tm);
+        for (const auto& pair : {std::pair{"XPlane", Vec3{1,0,0}}, std::pair{"YPlane", Vec3{0,1,0}},
+                                 std::pair{"ZPlane", Vec3{0,0,1}}, std::pair{"WPlane", relative}}) {
+            const Property* row = member(matrix, pair.first);
+            Struct* type = prop_struct_type(row);
+            const Vec3 v = quat_rotate(inverse, pair.second);
+            for (const auto& coord : {std::pair{"X", v.x}, std::pair{"Y", v.y}, std::pair{"Z", v.z}})
+                std::memcpy(bytes + tm->offset + row->offset + member(type, coord.first)->offset,
+                            &coord.second, sizeof coord.second);
+        }
+        add_object(asset, "BodySetup", body);
+        return body;
+    };
+    auto* indices = reinterpret_cast<ScriptArray*>(asset->props + prop(asset, "BoundsBodies")->offset);
+    auto choose = [&](int32_t index) {
+        array_resize(*indices, 1, sizeof index);
+        std::memcpy(indices->data, &index, sizeof index);
+    };
+    auto query = [&](Vec3 ground, Vec3 extent, bool expected, Object* material, Vec3 position,
+                     Object* first_material) {
+        uint32_t result = 0;
+        CHECK(call(world, asset, "DetectAABBHitGround",
+                   {{arg_object(first_material), arg_vec({-1,-1,-1}), arg_object(mesh),
+                     arg_vec(ground), arg_vec(extent), arg_bool(false)}},
+                   reinterpret_cast<uint8_t*>(&result), sizeof result,
+                   [&](Function* fn, const uint8_t* parms) {
+                       Object* out = nullptr;
+                       Vec3 loc{};
+                       std::memcpy(&out, parms + member(fn, "PhysMat")->offset, sizeof out);
+                       std::memcpy(&loc, parms + member(fn, "HitLocation")->offset, sizeof loc);
+                       CHECK(out == material);
+                       CHECK_NEAR(loc.x, position.x, 1e-4);
+                       CHECK_NEAR(loc.y, position.y, 1e-4);
+                       CHECK_NEAR(loc.z, position.z, 1e-4);
+                   }));
+        CHECK_EQ(result != 0, expected);
+    };
+
+    Object* first = make_body({4,3,10}, {}, oil);
+    CHECK(first);
+    if (!first) return;
+    choose(0);
+    place_at({110,205,15});
+    auto bounds = physics_asset_pose_bounds(world, mesh, asset);
+    CHECK_NEAR(bounds.min.x, 106.f, 1e-4);
+    CHECK_NEAR(bounds.min.y, 202.f, 1e-4);
+    CHECK_NEAR(bounds.min.z, 5.f, 1e-4);
+    CHECK_NEAR(bounds.max.x, 114.f, 1e-4);
+    CHECK_NEAR(bounds.max.y, 208.f, 1e-4);
+    CHECK_NEAR(bounds.max.z, 25.f, 1e-4);
+    query({100,200,0}, {500,500,5}, true, oil, {110,205,5}, sentinel);
+    place_at({110,205,16});
+    query({100,200,0}, {500,500,5}, false, sentinel, {-1,-1,-1}, sentinel);
+
+    Object* owner = f->make("Engine.CameraActor", nullptr, "GroundProbeOwner");
+    CHECK(owner);
+    if (!owner) return;
+    put(mesh, "Owner", owner);
+    put(owner, "DrawScale", 2.f);
+    put(owner, "DrawScale3D", Vec3{1,1,1});
+    put(mesh, "Scale", .5f);
+    put(mesh, "Translation", Vec3{(110.f-pose.x)*.5f, (205.f-pose.y)*.5f, (15.f-pose.z)*.5f});
+    query({100,200,0}, {500,500,5}, true, oil, {110,205,5}, sentinel);
+    put<Object*>(mesh, "Owner", nullptr);
+    put(mesh, "Scale", 1.f);
+    put(mesh, "Scale3D", Vec3{1,2,1});
+    put(mesh, "Translation", Vec3{3,2,4});
+    query({0,0,0}, {5,5,5}, true, oil, {3,2,5}, sentinel);
+    put(mesh, "Scale3D", Vec3{1,1,1});
+
+    auto* bodies = reinterpret_cast<ScriptArray*>(asset->props + prop(asset, "BodySetup")->offset);
+    array_resize(*bodies, 0, sizeof(Object*));
+    CHECK(make_body({4,2,2}, {}, nullptr));
+    place_at({8,1,13});
+    query({0,0,10}, {5,5,5}, true, sentinel, {8,1,15}, sentinel);
+
+    array_resize(*bodies, 0, sizeof(Object*));
+    CHECK(make_body({1,1,1}, {-4,-2,95}, oil));
+    CHECK(make_body({1,1,1}, {}, other));
+    choose(1);
+    place_at({4,2,5});
+    query({0,0,0}, {500,500,5}, true, oil, {4,2,5}, sentinel);
+    put_bool(mesh, "bConsiderAllBodiesForBounds", true);
+    bounds = physics_asset_pose_bounds(world, mesh, asset);
+    CHECK_NEAR(bounds.max.z, 101.f, 1e-4);
+
+    array_resize(*bodies, 0, sizeof(Object*));
+    array_resize(*indices, 0, sizeof(int32_t));
+    put(mesh, "Translation", Vec3{3,2,4});
+    query({0,0,0}, {5,5,5}, true, nullptr, {3,2,5}, nullptr);
+}
+
+namespace {
+struct GroundCallerCapture {
+    Object* ground_actor = nullptr;
+    int traces = 0, checks = 0, mask = 0;
+    bool trace_actors = false, debug = true;
+    Vec3 start{}, end{}, trace_extent{}, ground{}, extent{};
+    Object* asset = nullptr;
+    Object* mesh = nullptr;
+};
+GroundCallerCapture* ground_caller = nullptr;
+
+void trace_test_ground(Vm& vm, Frame& frame, Object*, uint8_t* result) {
+    auto& capture = *ground_caller;
+    ++capture.traces;
+    Vec3 scratch{};
+    uint8_t info[256]{};
+    auto* out = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&scratch));
+    vm.get_ref(frame, reinterpret_cast<uint8_t*>(&scratch));
+    vm.get_struct(frame, &capture.end, sizeof capture.end);
+    vm.get_struct(frame, &capture.start, sizeof capture.start);
+    capture.trace_actors = vm.get_bool(frame);
+    vm.get_struct(frame, &capture.trace_extent, sizeof capture.trace_extent);
+    vm.get_ref(frame, info);
+    capture.mask = vm.get_int(frame);
+    vm.finish(frame);
+    const Vec3 point{3, 7, 0};
+    std::memcpy(out, &point, sizeof point);
+    if (result) std::memcpy(result, &capture.ground_actor, sizeof capture.ground_actor);
+}
+
+void capture_ground_bounds_call(Vm& vm, Frame& frame, Object* asset, uint8_t* result) {
+    auto& capture = *ground_caller;
+    ++capture.checks;
+    Object* material = nullptr;
+    Vec3 position{};
+    vm.get_ref(frame, reinterpret_cast<uint8_t*>(&material));
+    vm.get_ref(frame, reinterpret_cast<uint8_t*>(&position));
+    capture.asset = asset;
+    capture.mesh = vm.get_object(frame);
+    vm.get_struct(frame, &capture.ground, sizeof capture.ground);
+    vm.get_struct(frame, &capture.extent, sizeof capture.extent);
+    capture.debug = vm.get_bool(frame);
+    vm.finish(frame);
+    const uint32_t miss = 0;
+    if (result) std::memcpy(result, &miss, sizeof miss);
+}
+} // namespace
+
+TEST(w1_tv0023_ragdoll_caller_traces_before_the_pose_query) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Vm& vm = *f->vm;
+    Object* pawn = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "GroundTracePawn");
+    Object* cylinder = f->make("Engine.CylinderComponent", pawn, "GroundTraceCylinder");
+    Object* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "GroundTraceMesh");
+    Object* skeleton = f->make("Engine.SkeletalMesh", nullptr, "GroundTraceSkeleton");
+    Object* asset = f->make("Engine.PhysicsAsset", nullptr, "GroundTraceAsset");
+    Object* terrain = f->make("Engine.Terrain", nullptr, "GroundTraceTerrain");
+    CHECK(pawn && cylinder && mesh && skeleton && asset && terrain);
+    if (!pawn || !cylinder || !mesh || !skeleton || !asset || !terrain) return;
+    put(pawn, "Location", Vec3{3,7,60});
+    put(pawn, "CollisionComponent", cylinder);
+    put(pawn, "CylinderComponent", cylinder);
+    put(cylinder, "CollisionHeight", 35.f);
+
+    Struct* slot_type = nullptr;
+    auto* slot = link(pawn, "NPCAttachmentComponentsArray", 0, &slot_type);
+    const auto* mesh_field = member(slot_type, "CurrentAttachmentMeshComponent");
+    const auto* index_field = member(slot_type, "CurrentAttachmentMeshComponentIndex");
+    const auto* options_field = member(slot_type, "ComponentSkeletalMeshArray");
+    CHECK(slot && mesh_field && index_field && options_field);
+    if (!slot || !mesh_field || !index_field || !options_field) return;
+    std::memcpy(slot + mesh_field->offset, &mesh, sizeof mesh);
+    const int32_t first = 0;
+    std::memcpy(slot + index_field->offset, &first, sizeof first);
+    auto& options = *reinterpret_cast<ScriptArray*>(slot + options_field->offset);
+    const auto* inner = prop_inner(options_field);
+    Struct* option = prop_struct_type(inner);
+    array_resize(options, 1, prop_element_stride(inner));
+    auto* data = static_cast<uint8_t*>(options.data);
+    std::memcpy(data + member(option, "ComponentSkeletalMesh")->offset, &skeleton, sizeof skeleton);
+    std::memcpy(data + member(option, "RagdollPhysicsAsset")->offset, &asset, sizeof asset);
+
+    const char* trace = "Engine.Actor.Trace";
+    const char* overlap = "Engine.PhysicsAsset.DetectAABBHitGround";
+    const auto native = [&](const char* path) {
+        return vm.native_of(static_cast<Function*>(f->lk.find(path, "Function")));
+    };
+    const auto old_trace = native(trace);
+    const auto old_overlap = native(overlap);
+    CHECK(old_trace && old_overlap);
+    if (!old_trace || !old_overlap) return;
+    GroundCallerCapture capture;
+    ground_caller = &capture;
+    vm.register_native(trace, trace_test_ground);
+    vm.register_native(overlap, capture_ground_bounds_call);
+    CHECK(world.event(pawn, "DetectRagDollHitGround"));
+    CHECK_EQ(capture.traces, 1);
+    CHECK_EQ(capture.checks, 0);
+    capture.ground_actor = terrain;
+    CHECK(world.event(pawn, "DetectRagDollHitGround"));
+    vm.register_native(trace, old_trace);
+    vm.register_native(overlap, old_overlap);
+    ground_caller = nullptr;
+    CHECK_EQ(capture.traces, 2);
+    CHECK_EQ(capture.checks, 1);
+    CHECK_EQ(capture.mask, 8411);
+    CHECK(capture.trace_actors);
+    CHECK(!capture.debug);
+    const auto matches = [](Vec3 actual, Vec3 expected) {
+        return actual.x == expected.x && actual.y == expected.y && actual.z == expected.z;
+    };
+    CHECK(matches(capture.start, {3,7,60}));
+    CHECK(matches(capture.end, {3,7,-25}));
+    CHECK(matches(capture.trace_extent, {}));
+    CHECK(matches(capture.ground, {3,7,0}));
+    CHECK(matches(capture.extent, {500,500,5}));
+    CHECK(capture.asset == asset);
+    CHECK(capture.mesh == mesh);
+}
+
 TEST(w1_spawn_instances_body_components_and_their_animation_nodes) {
     Fixture* f = ready();
     if (!f) return;

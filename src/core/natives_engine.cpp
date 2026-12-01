@@ -2807,6 +2807,48 @@ void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 #ifdef AMR_HOST_NAVIGATION
+void n_DetectAABBHitGround(Vm& vm, Frame& f, Object* asset, uint8_t* result) {
+    Object* material_scratch = nullptr;
+    Vec3 position_scratch{};
+    auto* material_out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&material_scratch));
+    auto* location_out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&position_scratch));
+    Object* mesh = vm.get_object(f);
+    Vec3 ground{}, extent{};
+    vm.get_struct(f, &ground, sizeof ground);
+    vm.get_struct(f, &extent, sizeof extent);
+    const bool debug = vm.get_bool(f) && vm.last_parm_given();
+    vm.finish(f);
+    if (!mesh || !mesh->props) {
+        if (result) put_bool(result, false);
+        return;
+    }
+
+    World& world = W(vm, f);
+    const auto body = physics_asset_pose_bounds(world, mesh, asset);
+    const Vec3 low{ground.x - extent.x, ground.y - extent.y, ground.z - extent.z};
+    const Vec3 high{ground.x + extent.x, ground.y + extent.y, ground.z + extent.z};
+    if (debug) {
+        auto box = [](Vec3 min, Vec3 max) {
+            const auto point = [](Vec3 v) {
+                return std::to_string(v.x) + "," + std::to_string(v.y) + "," + std::to_string(v.z);
+            };
+            return "[" + point(min) + " -> " + point(max) + "]";
+        };
+        vm.log().push_back("DetectAABBHitGround ragdoll " + box(body.min, body.max) + " ground " + box(low, high));
+    }
+    const bool hit = body.min.x <= high.x && low.x <= body.max.x &&
+                     body.min.y <= high.y && low.y <= body.max.y &&
+                     body.min.z <= high.z && low.z <= body.max.z;
+    if (hit) {
+        const Vec3 location{(body.min.x + body.max.x) * .5f,
+                            (body.min.y + body.max.y) * .5f, high.z};
+        std::memcpy(location_out, &location, sizeof location);
+        if (Object* material = physics_asset_first_body_material(asset))
+            std::memcpy(material_out, &material, sizeof material);
+    }
+    if (result) put_bool(result, hit);
+}
+
 void n_GetCurrentAttackTargetActor(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     World& w = W(vm, f);
@@ -3828,6 +3870,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.SetDesiredRotation", n_SetDesiredRotation),
         NATIVE_CASE("Engine.Pawn.SetRemoteViewPitch", n_SetRemoteViewPitch),
 #ifdef AMR_HOST_NAVIGATION
+        NATIVE_CASE("Engine.PhysicsAsset.DetectAABBHitGround", n_DetectAABBHitGround),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurrentAttackTargetActor", n_GetCurrentAttackTargetActor),
         NATIVE_CASE("AliceGame.AlicePawn.IsShieldBlocking", n_IsShieldBlocking),
         NATIVE_CASE("AliceGame.AlicePawn.ActivateShieldBlocking", n_ActivateShieldBlocking),

@@ -15,6 +15,8 @@ struct MeleeBounds {
     bool valid = false;
     void include(Vec3 point);
 };
+MeleeBounds physics_asset_pose_bounds(World& world, Object* mesh, Object* asset);
+Object* physics_asset_first_body_material(Object* asset);
 bool weapon_melee_bounds(World& world, Object* mesh_owner, Object* mesh, Object* asset,
                          std::vector<MeleeBounds>& out, Object* attached_pawn = nullptr);
 
