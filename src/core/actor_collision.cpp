@@ -1432,8 +1432,9 @@ private:
     }
 
     [[noreturn]] void mismatch(size_t slot) const {
-        std::fprintf(stderr, "touch_broadphase mismatch at frame %d in %s, slot %zu (%s), pawn %s\n",
-                     world_.frame(), volumes_ ? "volumes" : "touch", slot,
+        std::fprintf(stderr, "touch_broadphase mismatch at frame %d in %s, slot %llu (%s), pawn %s\n",
+                     world_.frame(), volumes_ ? "volumes" : "touch",
+                     static_cast<unsigned long long>(slot),
                      world_.actors()[slot]->path().c_str(), pawn_->path().c_str());
         std::abort();
     }
