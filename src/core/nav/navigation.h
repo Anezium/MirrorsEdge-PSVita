@@ -35,6 +35,9 @@ struct Floor {
 struct Mesh {
     uint32_t export_id = 0;
     uint32_t columns = 0, rows = 0;
+    // Raw serialized flag word. Retail clears bit 1 in its working copy after
+    // the endian conversion, so the decoder keeps the value it read.
+    uint16_t flags = 0;
     std::vector<uint32_t> cells;               // CSR offsets into floors
     std::vector<Floor> floors;
     std::vector<Portal> portals;

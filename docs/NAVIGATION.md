@@ -27,6 +27,29 @@ the fields listed above. The regular UE property store retains its serialized
 walking layer explicitly. Flying modifiers, special links, cross-level
 stitching and retail database selection remain open.
 
+## Serialized record layout
+
+The edge table starts at the pointer in the graph header plus its own 0x20-byte
+array object prefix, and each row is eight little-endian words: a reserved
+zeroed pair, the edge ordinal, the source graph and source node, the
+destination graph and destination node, then a trailing zeroed word. The
+decoder requires the ordinal to equal the zero-based row index and rejects a
+nonzero reserved or trailing word, so the array prefix cannot pass as a row.
+The graph identifiers are read but not retained: every W1 row names the graph
+in the payload header, so a single graph identity covers them.
+
+The runtime mesh version and flag word are separate `u16` fields at 0x14 and
+0x16. The decoder keeps the flag bits raw, because retail only clears bit 1 in
+its own working copy.
+
+Layer geometry comes from two `(count, offset)` pairs in the layer header. The
+pair at 0x28 holds the portal list: `count` 32-byte records of a two-point
+segment in Kaim XYZ followed by the file offset of the destination layer. The
+pair at 0x40 holds the boundary contours, `count + 1` layer-relative offsets
+bounding `count` intervals of exactly two points. The tables at 0x38 and 0x48
+and the query-flag gating retail applies to all of them are not decoded: see
+the open items below.
+
 ## Queries and movement
 
 Public positions are in Unreal units. Baked arrays are in middleware axes
@@ -63,6 +86,18 @@ REQ-0014. Exact CanGo altitude, portal seam and agent-clearance rules,
 special link flags, and FPD database selection need lab confirmation.
 The integer search and ordered geometry arithmetic are designed for
 platform parity. This track has host evidence only.
+
+`REQ-0015` confirms the in-mesh layer walk: a segment that changes layer
+continues from the crossed point, a missing continuation, a boundary contact or
+a failed height-band test rejects, and the destination height band is
+inclusive. It leaves four gaps this module does not close: the query flag word
+that gates the 0x38 and 0x40 boundary tables (and its bit 3 filter bypass), the
+third 0x48 table with its direction handling, the outside-start fallback with
+its squared horizontal endpoint test, and the tolerance, footprint, endpoint
+layer hint and filter list the retail query carries. CanGo here takes no query
+flags, so it consults the 0x40 contours unconditionally and has no fallback for
+an outside start. The camera-view and left-right actor conditions in the same
+spec belong to the Sphinx condition track, not to this module.
 
 ## Host verification
 
