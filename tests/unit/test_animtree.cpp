@@ -231,3 +231,17 @@ TEST(animtree_tv0032_notify_window_is_start_inclusive_end_exclusive) {
     CHECK(!anim_notify_fires(0.05f, 0.9f, 0.05f, 1.0f, true));
     CHECK(!anim_notify_fires(0.1f, 0.1f, 0.1f, 1.0f, false));  // no advance
 }
+
+TEST(animtree_tv0041_loop_wrap_keeps_playing_and_does_not_report_end) {
+    AnimSequenceState sequence;
+    sequence.length = 1.f;
+    sequence.play(true, 1.f, 0.9375f);
+    CHECK(!sequence.tick(0.125f, 1.f));
+    CHECK_EQ(sequence.time, 0.0625f);
+    CHECK(sequence.playing);
+
+    sequence.play(false, 1.f, 0.9375f);
+    CHECK(sequence.tick(0.125f, 1.f));
+    CHECK_EQ(sequence.time, 1.f);
+    CHECK(!sequence.playing);
+}

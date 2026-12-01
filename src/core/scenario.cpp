@@ -732,7 +732,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 #ifdef AMR_HOST_NAVIGATION
     else if (std::any_of(opt.inputs.begin(), opt.inputs.end(), [](const InputRange& range) {
         return range.button == InputButton::LockOn || range.button == InputButton::Vorpal ||
-               range.button == InputButton::RangeFire;
+               range.button == InputButton::RangeFire || range.button == InputButton::Jump;
     })) register_ability_camera_natives(vm);
 #endif
     vm.configure_fast_paths(opt.vm_fastpath);
@@ -1269,9 +1269,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         }
         if (jump != jump_down) {
             const char* exec = jump ? "Jump" : "JumpButtonReleased";
-            Object* receiver = jump ? world.get_object(game.player_controller, "PlayerInput") : game.pawn;
-            const bool ok = world.event(receiver, exec);
-            host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));
+            Object* receiver = jump ? local_player.player_input() : game.pawn;
+            const bool dispatch = update_input_key_level(local_player.player_input(), names().make("XboxTypeS_A"),
+                jump ? InputKeyEvent::Pressed : InputKeyEvent::Released);
+            const bool ok = !dispatch || world.event(receiver, exec);
+            host.log(format("input f%d %s %s", i, exec, !dispatch ? "duplicate" : ok ? "dispatched" : "failed"));
             if (!ok) {
                 failed_button = exec;
                 break;

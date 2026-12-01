@@ -106,7 +106,8 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | AliceGame.AlicePawn.GetHobbyHorse | SUB_82AAD300 | same for `AliceGame.HobbyHorse` | complete for script inventory |
 | AliceGame.AlicePawn.GetUserWonderlandDress | SUB_82AAE5C8 | returns `CurWonderlandDress` | partial: no profile |
 | AliceGame.AlicePawn.SetCurAbilityCamera / SetCurCameraPreset | SUB_82AADB28 / SUB_82AADF18 | zeros the out struct | partial: no cameras |
-| AliceGame.AlicePawn.GetCurAbilityCamera / GetPreviousAbilityCamera / GetCurCameraPreset / GetActiveCameraPreset | SUB_82AADCB0 / SUB_82AADE40 / SUB_82AAE0A0 / SUB_82AAD968 | zero the out struct and return false | partial: no cameras |
+| AliceGame.AlicePawn.GetCurAbilityCamera / GetCurCameraPreset / GetActiveCameraPreset | SUB_82AADCB0 / SUB_82AAE0A0 / SUB_82AAD968 | zero the out struct and return false when live camera bindings are unavailable | partial: live camera bindings replace the fallback where enabled |
+| AliceGame.AlicePawn.SavePreviousAbilityCamera / GetPreviousAbilityCamera / IsPreviousAbilityCamera / RestorePreviousAbilityCamera | SUB_82AADE20 / SUB_82AADE40 / SUB_82AADD68 / SUB_82AADEF8 | save the live camera reference, read or compare its record, and restore and clear the saved slot | complete for script camera state |
 | AliceGame.AlicePawn.GetActiveCameraPresetNum | SUB_82AAD920 | returns 0 | partial: no cameras |
 | AliceGame.AlicePawn.SetCurAbilityCameraNull / SetCurCameraPresetNull | SUB_82AADBD8 / SUB_82AADFC8 | log once | partial: no cameras |
 | AliceGame.AliceGamePawn.AutoSetMaterialsForAllSkelComponents | SUB_82AAAF50 | reads the flag, logs once | partial: no mesh or materials |

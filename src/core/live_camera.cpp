@@ -9,6 +9,7 @@
 #include "linker.h"
 #include <cstring>
 #include <map>
+#include <utility>
 #include <vector>
 namespace amr {
 namespace {
@@ -63,18 +64,18 @@ struct Preset {
     const uint8_t* identity = nullptr;
     Object* owner = nullptr;
 };
-struct Presets { Preset ability, preset; };
+struct Presets { Preset ability, previous_ability, preset; };
 std::map<World*, std::map<Object*, Presets>> world_presets;
 void put_bool(uint8_t* out, bool yes) {
     const uint32_t value = yes;
     if (out) std::memcpy(out, &value, sizeof value);
 }
-void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, bool ability, int op) {
+void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, Preset Presets::*slot, int op) {
     auto& presets = world_presets[vm.world];
     if (op == 3) {
         vm.finish(f);
         auto it = presets.find(self);
-        if (it != presets.end()) (ability ? it->second.ability : it->second.preset) = {};
+        if (it != presets.end()) (it->second.*slot) = {};
         return;
     }
     uint8_t temp[2048]{}; Property* prop = nullptr;
@@ -88,7 +89,7 @@ void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, bool ability
     }
     const size_t size = size_t(record_type->props_size);
     if (op == 0) { // Set: ACP is an input reference, never an output to clear.
-        Preset& state = ability ? presets[self].ability : presets[self].preset;
+        Preset& state = presets[self].*slot;
         state.bytes.clear();
         // A cooked out parameter can alias a persistent pawn record. A native
         // parameter buffer or script local can be reused by an unrelated call.
@@ -102,12 +103,12 @@ void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, bool ability
             else if (is_live_property(vm.prop_object)) state.owner = vm.prop_object;
         }
         state.identity = state.owner ? value : nullptr;
-        if (!ability && !state.identity) state.bytes.assign(value, value + size);
+        if (slot == &Presets::preset && !state.identity) state.bytes.assign(value, value + size);
         return;
     }
     auto it = presets.find(self);
     if (it == presets.end()) { put_bool(out, false); return; }
-    const Preset& state = ability ? it->second.ability : it->second.preset;
+    const Preset& state = it->second.*slot;
     const uint8_t* current_record = state.identity ? state.identity : state.bytes.data();
     const bool present = state.identity || state.bytes.size() == size;
     if (op == 1) { // Get: copy only when a current preset exists.
@@ -127,25 +128,43 @@ void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, bool ability
     }
 }
 void set_ability(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    preset_operation(vm, f, self, out, true, 0);
+    preset_operation(vm, f, self, out, &Presets::ability, 0);
 }
 void get_ability(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    preset_operation(vm, f, self, out, true, 1);
+    preset_operation(vm, f, self, out, &Presets::ability, 1);
 }
 void is_ability(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    preset_operation(vm, f, self, out, true, 2);
+    preset_operation(vm, f, self, out, &Presets::ability, 2);
 }
 void clear_ability(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    preset_operation(vm, f, self, out, true, 3);
+    preset_operation(vm, f, self, out, &Presets::ability, 3);
+}
+void save_previous_ability(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& state = world_presets[vm.world][self];
+    state.previous_ability = state.ability;
+}
+void get_previous_ability(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    preset_operation(vm, f, self, out, &Presets::previous_ability, 1);
+}
+void is_previous_ability(Vm& vm, Frame& f, Object* self, uint8_t* out) {
+    preset_operation(vm, f, self, out, &Presets::previous_ability, 2);
+}
+void restore_previous_ability(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    auto& presets = world_presets[vm.world];
+    const auto state = presets.find(self);
+    if (state != presets.end())
+        state->second.ability = std::exchange(state->second.previous_ability, {});
 }
 void set_preset(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    preset_operation(vm, f, self, out, false, 0);
+    preset_operation(vm, f, self, out, &Presets::preset, 0);
 }
 void get_preset(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    preset_operation(vm, f, self, out, false, 1);
+    preset_operation(vm, f, self, out, &Presets::preset, 1);
 }
 void clear_preset(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    preset_operation(vm, f, self, out, false, 3);
+    preset_operation(vm, f, self, out, &Presets::preset, 3);
     Property* active = vm.world ? vm.world->prop_of(self, "ActiveCameraPresets") : nullptr;
     if (active && self->props)
         array_free(*reinterpret_cast<ScriptArray*>(self->props + active->offset));
@@ -375,12 +394,19 @@ void clear_camera_preset_references(World& world, const std::unordered_set<Objec
             it = presets.erase(it);
             continue;
         }
-        for (auto* preset : {&it->second.ability, &it->second.preset})
+        for (auto* preset : {&it->second.ability, &it->second.previous_ability, &it->second.preset})
             if (removed.count(preset->owner)) *preset = {};
         ++it;
     }
 }
 void release_world_camera_presets(World& world) { world_presets.erase(&world); }
+
+void register_previous_ability_camera_natives(Vm& vm) {
+    vm.register_native("AliceGame.AlicePawn.SavePreviousAbilityCamera", save_previous_ability);
+    vm.register_native("AliceGame.AlicePawn.GetPreviousAbilityCamera", get_previous_ability);
+    vm.register_native("AliceGame.AlicePawn.IsPreviousAbilityCamera", is_previous_ability);
+    vm.register_native("AliceGame.AlicePawn.RestorePreviousAbilityCamera", restore_previous_ability);
+}
 
 void register_ability_camera_natives(Vm& vm) {
     vm.register_native("AliceGame.AlicePawn.SetCurAbilityCamera", set_ability);

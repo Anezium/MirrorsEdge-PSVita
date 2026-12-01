@@ -145,6 +145,7 @@ constexpr float kDefaultCollisionHalfHeight = 78.0f;
 // when a wall blocks the move, Bump when a blocking pawn is hit. Returns the
 // distance moved.
 float tick_pawn(World& world, Object* pawn, float dt);
+void tick_alice_special_move(World& world, Object* pawn);
 
 // AnimNotify_SlideToTarget, player path (SPEC-W1-vorpal-slide-and-pose).
 // `sampled` is the clip's RefBox travel between StartTime and EndTime in the

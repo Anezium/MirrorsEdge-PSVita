@@ -16,6 +16,7 @@
 #include "linker.h"
 #include "names.h"
 #include "props.h"
+#include "player.h"
 #include "world.h"
 #include "actor_collision.h"
 #include "detmath.h"
@@ -764,7 +765,8 @@ bool waiting_for_jump_rise(World& w, Object* pawn, const Vec3& velocity) {
            w.get_vec(pawn, "PendingVelocity").z > 0.f;
 }
 
-float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMovementInfo* info) {
+float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMovementInfo* info,
+                   bool hold_float_apex = false) {
     Vec3 loc = w.get_vec(pawn, "Location");
     Vec3 vel = w.get_vec(pawn, "Velocity");
     if (waiting_for_jump_rise(w, pawn, vel)) return 0.f;
@@ -786,6 +788,12 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     }
     vel.z += gz * dt;
     if (vel.z < -terminal) vel.z = -terminal;
+    if (hold_float_apex && vel.z < 0.f) {
+        // The pad's Float apex lane publishes velocity to TickSpecial while
+        // leaving the pawn at its last rising position.
+        w.set_vec(pawn, "Velocity", vel);
+        return 0.f;
+    }
 
     const Vec3 start = loc;
     Vec3 delta{vel.x * dt, vel.y * dt, vel.z * dt};
@@ -1023,10 +1031,47 @@ void tick_desired_rotation(World& w, Object* pawn, float dt) {
     }
 }
 
+void tick_alice_special_move(World& world, Object* pawn) {
+#ifdef AMR_HOST_NAVIGATION
+    constexpr uint8_t jump_pad_move = 50;
+    constexpr uint8_t rising = 2;
+    if (!world.is_live(pawn) || world.get_byte(pawn, "SpecialMove") != jump_pad_move ||
+        world.get_byte(pawn, "CurrentJumpStatus") != rising) return;
+    const auto* moves = world.prop_of(pawn, "SpecialMoves");
+    const auto* inner = moves && moves->pk == PropKind::Array ? prop_inner(moves) : nullptr;
+    if (!inner || inner->pk != PropKind::Object) return;
+    const auto& array = *reinterpret_cast<const ScriptArray*>(pawn->props + moves->offset);
+    if (array.num <= jump_pad_move) return;
+    auto* active = static_cast<Object* const*>(array.data)[jump_pad_move];
+    if (!active || !active->is_a(world.linker().find_class("AliceGame.ASM_JumpPadPhysics"))) return;
+
+    const auto velocity = world.get_vec(pawn, "Velocity");
+    if (!(velocity.z < 0.f)) return;
+    if (std::getenv("AMR_JUMP_PAD_TRACE")) {
+        auto* controller = world.get_object(pawn, "Controller");
+        auto* input = world.get_object(controller, "PlayerInput");
+        std::printf("jump pad special f%d move=%u status=%u physics=%u velocity=(%.9g,%.9g,%.9g) XboxTypeS_A=%d\n",
+                    world.frame(), unsigned(jump_pad_move), unsigned(rising), unsigned(world.get_byte(pawn, "Physics")),
+                    double(velocity.x), double(velocity.y), double(velocity.z),
+                    input_key_is_down(input, names().make("XboxTypeS_A")));
+    }
+    world.event(active, "PlayFall");
+#else
+    (void)world;
+    (void)pawn;
+#endif
+}
+
 float tick_pawn(World& w, Object* pawn, float dt) {
     if (!pawn || !pawn->props || dt <= 0.f) return 0.f;
     const uint8_t physics = w.get_byte(pawn, "Physics");
-    if (physics != PHYS_Walking && physics != PHYS_Falling) return 0.f;
+#ifdef AMR_HOST_NAVIGATION
+    constexpr uint8_t float_physics = 17;
+    const bool hold_float_apex = physics == float_physics && w.get_bool(pawn, "bJumpPadHeightestPositionKeep");
+#else
+    const bool hold_float_apex = false;
+#endif
+    if (physics != PHYS_Walking && physics != PHYS_Falling && !hold_float_apex) return 0.f;
     const PawnShape shape = pawn_shape(w, pawn);
     ++g_move_tick;
 
@@ -1034,9 +1079,9 @@ float tick_pawn(World& w, Object* pawn, float dt) {
     info.wall_hits = 0;
 
     float moved = 0.f;
-    if (physics == PHYS_Falling) {
+    if (physics == PHYS_Falling || hold_float_apex) {
         perf::Zone z(perf::kPhysWalk);
-        moved = phys_falling(w, pawn, dt, shape, &info);
+        moved = phys_falling(w, pawn, dt, shape, &info, hold_float_apex);
     } else {
         perf::Zone z(perf::kPhysWalk);
         moved = phys_walking(w, pawn, dt, shape, &info);

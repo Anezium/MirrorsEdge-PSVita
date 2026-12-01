@@ -2829,13 +2829,6 @@ void n_GetCurAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
              "(live_camera.cpp registers its own); returning false and an empty preset");
     if (r) put_bool(r, false);
 }
-void n_GetPreviousAbilityCamera(Vm& vm, Frame& f, Object*, uint8_t* r) {
-    zero_out_struct(vm, f);
-    log_once(vm, "AliceGame.AlicePawn.GetPreviousAbilityCamera",
-             "the scripted camera runs, but native camera presets exist only in the live-pad build "
-             "(live_camera.cpp registers its own); returning false and an empty preset");
-    if (r) put_bool(r, false);
-}
 void n_GetCurCameraPreset(Vm& vm, Frame& f, Object*, uint8_t* r) {
     zero_out_struct(vm, f);
     log_once(vm, "AliceGame.AlicePawn.GetCurCameraPreset",
@@ -5930,6 +5923,7 @@ void activate_particle_component(Object* component, Object* particle) {
 }
 
 void register_engine_actor_natives(Vm& vm, World& world) {
+    register_previous_ability_camera_natives(vm);
 #ifdef AMR_HOST_NAVIGATION
     register_weapon_melee_natives(vm);
 #endif
@@ -6086,7 +6080,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
         NATIVE_CASE("Engine.Actor.EnableForceTranslucency", n_EnableForceTranslucency),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurAbilityCamera", n_GetCurAbilityCamera),
-        NATIVE_CASE("AliceGame.AlicePawn.GetPreviousAbilityCamera", n_GetPreviousAbilityCamera),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurCameraPreset", n_GetCurCameraPreset),
         NATIVE_CASE("AliceGame.AlicePawn.GetActiveCameraPreset", n_GetActiveCameraPreset),
         NATIVE_CASE("AliceGame.AlicePawn.GetActiveCameraPresetNum", n_GetActiveCameraPresetNum),

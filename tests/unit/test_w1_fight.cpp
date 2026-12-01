@@ -1027,11 +1027,11 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     World& world = *f->world;
     with_record("SetCurCameraPreset", first);
     uint32_t status = 0;
-    auto read_preset = [&](int32_t expected) {
+    auto read_preset = [&](const char* getter, int32_t expected) {
         std::vector<uint8_t> untouched(size_t(first->size()), 0);
         const int32_t sentinel = 16;
         std::memcpy(untouched.data() + camera_id->offset, &sentinel, sizeof sentinel);
-        CHECK(call(world, pawn, "GetCurCameraPreset", {{[&](Property*, uint8_t* at) {
+        CHECK(call(world, pawn, getter, {{[&](Property*, uint8_t* at) {
             std::memcpy(at, untouched.data(), untouched.size());
         }}}, reinterpret_cast<uint8_t*>(&status), sizeof status, [&](Function* fn, const uint8_t* parms) {
             const Property* param = fn->own_props.front();
@@ -1043,7 +1043,7 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
         }));
     };
     set_id(first, 22);
-    read_preset(22);
+    read_preset("GetCurCameraPreset", 22);
     CHECK(status);
     Property* active = prop(pawn, "ActiveCameraPresets");
     CHECK(active);
@@ -1052,12 +1052,35 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
         array_resize(*list, 1, prop_element_stride(prop_inner(active)));
     }
     CHECK(call(world, pawn, "SetCurCameraPresetNull", {}));
-    read_preset(16);
+    read_preset("GetCurCameraPreset", 16);
     CHECK_EQ(status, 0u);
     CHECK_EQ(get<ScriptArray>(pawn, "ActiveCameraPresets").max, 0);
     CHECK(with_record("IsCurAbilityCamera", first));
     CHECK(call(world, pawn, "SetCurAbilityCameraNull", {}));
     CHECK(!with_record("IsCurAbilityCamera", first));
+
+    set_id(first, 11);
+    with_record("SetCurAbilityCamera", first);
+    CHECK(call(world, pawn, "SavePreviousAbilityCamera", {}));
+    set_id(first, 12);
+    set_id(second, 12);
+    CHECK(with_record("IsPreviousAbilityCamera", first));
+    CHECK(with_record("IsPreviousAbilityCamera", second));
+    read_preset("GetPreviousAbilityCamera", 12);
+    CHECK(status);
+    set_id(second, 13);
+    with_record("SetCurAbilityCamera", second);
+    CHECK(call(world, pawn, "RestorePreviousAbilityCamera", {}));
+    CHECK(with_record("IsCurAbilityCamera", first));
+    read_preset("GetPreviousAbilityCamera", 16);
+    CHECK_EQ(status, 0u);
+
+    CHECK(call(world, pawn, "SavePreviousAbilityCamera", {}));
+    CHECK(call(world, pawn, "SetCurAbilityCameraNull", {}));
+    CHECK(call(world, pawn, "SavePreviousAbilityCamera", {}));
+    CHECK(!with_record("IsPreviousAbilityCamera", first));
+    read_preset("GetPreviousAbilityCamera", 16);
+    CHECK_EQ(status, 0u);
 }
 #endif
 
@@ -6295,6 +6318,7 @@ TEST(w1_tv0039_cooked_player_move_compares_x_and_runs_float_input_tail) {
     auto* f = ready();
     if (!f) return;
     auto& world = *f->world;
+    register_audio_natives(*f->vm, world);
     auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "PadStatePawn");
     auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "PadStateController");
     auto* input = f->make("AliceGame.AlicePlayerInput", controller, "PadStateInput");
@@ -6316,14 +6340,12 @@ TEST(w1_tv0039_cooked_player_move_compares_x_and_runs_float_input_tail) {
     CHECK(dt);
     if (!dt) return;
     const float step = 1.f / 30.f;
-    const auto run = [&](bool entering_float = false) {
+    const auto run = [&] {
         std::fill(parms.begin(), parms.end(), 0);
         std::memcpy(parms.data() + dt->offset, &step, sizeof step);
         try {
             f->vm->call(controller, move, parms.data());
         } catch (const VmError& error) {
-            if (entering_float && error.message.find("AlicePawn.SavePreviousAbilityCamera") != std::string::npos)
-                return;
             std::printf("    Pad PlayerMove: %s\n", error.message.c_str());
             CHECK(false);
         }
@@ -6349,7 +6371,159 @@ TEST(w1_tv0039_cooked_player_move_compares_x_and_runs_float_input_tail) {
     CHECK_EQ(world.get_byte(pawn, "Physics"), 2);
     world.set_bool(pawn, "bFloatDown", true);
     world.set_vec(pawn, "Velocity", {0, 0, -1});
-    run(true);
+    run();
     const auto* state = f->vm->current_state_frame(controller);
     CHECK(state && state->state && state->state->name == names().make("PlayerFloat"));
 }
+
+#ifdef AMR_HOST_NAVIGATION
+TEST(w1_tv0041_pressed_keys_preserve_levels_and_exact_names) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* input = f->make("AliceGame.AlicePlayerInput", nullptr, "JumpPadKeyInput");
+    CHECK(input);
+    if (!input) return;
+    const Name jump = names().make("XboxTypeS_A");
+    const auto query = [&] {
+        bool pressed = false;
+        CHECK(world.event_parms(input, "IsKeyPressed", [&](Function* fn, uint8_t* parms) {
+            if (const auto* key = fn->find_prop(names().make("KeyName"))) put_name(parms + key->offset, jump);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (const auto* field = fn->return_prop) pressed = bool_get(field, parms + field->offset);
+        }));
+        return pressed;
+    };
+    CHECK(!query());
+    CHECK(update_input_key_level(input, jump, InputKeyEvent::Pressed));
+    CHECK(query());
+    CHECK(!update_input_key_level(input, jump, InputKeyEvent::Pressed));
+    CHECK(update_input_key_level(input, jump, InputKeyEvent::Repeat));
+    CHECK(query());
+    CHECK_EQ(get<ScriptArray>(input, "PressedKeys").num, 1);
+    CHECK(update_input_key_level(input, jump, InputKeyEvent::Released));
+    CHECK(!query());
+    CHECK_EQ(get<ScriptArray>(input, "PressedKeys").num, 0);
+    Name suffixed = jump;
+    suffixed.number = 1;
+    CHECK(update_input_key_level(input, suffixed, InputKeyEvent::Pressed));
+    CHECK(!query());
+    CHECK(input_key_is_down(input, suffixed));
+}
+
+TEST(w1_tv0041_first_negative_special_tick_calls_cooked_play_fall) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    register_audio_natives(*f->vm, world);
+    register_anim_natives(*f->vm, world);
+    if (!world.kismet()) register_kismet_natives(*f->vm, world, false);
+    const Name jump = names().make("XboxTypeS_A");
+    for (const bool held : {false, true}) {
+        auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "JumpPadApexPawn");
+        auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "JumpPadApexController");
+        auto* input = f->make("AliceGame.AlicePlayerInput", controller, "JumpPadApexInput");
+        auto* pad_move = f->make("AliceGame.ASM_JumpPadPhysics", pawn, "JumpPadApexSpecialMove");
+        auto* jump_start = f->make("AliceGame.ASM_JumpStart", pawn, "JumpPadApexJumpStart");
+        CHECK(pawn && controller && input && pad_move && jump_start);
+        if (!pawn || !controller || !input || !pad_move || !jump_start) return;
+        put(pawn, "Mesh", static_cast<Object*>(nullptr));
+        world.set_object(controller, "Pawn", pawn);
+        world.set_object(controller, "MyAlicePawn", pawn);
+        world.set_object(controller, "PlayerInput", input);
+        world.set_object(pawn, "Controller", controller);
+        world.set_object(pad_move, "PawnOwner", pawn);
+        world.set_object(pad_move, "PCOwner", controller);
+        world.set_object(jump_start, "PawnOwner", pawn);
+        world.set_object(jump_start, "PCOwner", controller);
+
+        const auto* moves = prop(pawn, "SpecialMoves");
+        CHECK(moves && moves->pk == PropKind::Array);
+        if (!moves || moves->pk != PropKind::Array) return;
+        auto& move_list = *reinterpret_cast<ScriptArray*>(pawn->props + moves->offset);
+        array_resize(move_list, 51, sizeof(Object*));
+        static_cast<Object**>(move_list.data)[3] = jump_start;
+        static_cast<Object**>(move_list.data)[50] = pad_move;
+        world.set_byte(pawn, "SpecialMove", 50);
+        world.set_byte(pawn, "Physics", 2);
+        // Keep this test's input branch independent of the camera fixture.
+        world.set_bool(controller, "bShrinkingModeActive", true);
+        world.set_bool(controller, "bPressedJump", true);
+        auto* pad_state = static_cast<State*>(f->lk.find("AliceGame.AlicePlayerController.PlayerJumpPad", "State"));
+        CHECK(pad_state);
+        if (!pad_state) return;
+        auto& state = f->vm->state_of(controller);
+        state.state = pad_state;
+        state.node = pad_state;
+        if (held) CHECK(update_input_key_level(input, jump, InputKeyEvent::Pressed));
+
+        const auto in_state = [&](const char* name) {
+            const auto* frame = f->vm->current_state_frame(controller);
+            return frame && frame->state && frame->state->name == names().make(name);
+        };
+        CHECK(in_state("PlayerJumpPad"));
+        world.set_byte(pawn, "CurrentJumpStatus", 1);
+        world.set_vec(pawn, "Velocity", {80, -24, -16});
+        tick_alice_special_move(world, pawn);
+        CHECK(in_state("PlayerJumpPad"));
+        world.set_byte(pawn, "CurrentJumpStatus", 2);
+        world.set_bool(pawn, "bJumpPadHeightestPositionKeep", held);
+        for (const float z : {24.f, 0.f}) {
+            world.set_vec(pawn, "Velocity", {80, -24, z});
+            tick_alice_special_move(world, pawn);
+            CHECK(in_state("PlayerJumpPad"));
+            CHECK_EQ(world.get_byte(pawn, "SpecialMove"), 50);
+        }
+        world.set_vec(pawn, "Velocity", {80, -24, -16});
+        CHECK(in_state("PlayerJumpPad"));
+        tick_alice_special_move(world, pawn);
+        if (!in_state(held ? "PlayerFloat" : "PlayerWalking"))
+            for (const auto& issue : world.event_errors()) std::printf("    Apex fixture: %s\n", issue.first.c_str());
+        CHECK(in_state(held ? "PlayerFloat" : "PlayerWalking"));
+        CHECK_EQ(world.get_byte(pawn, "Physics"), held ? 17 : 2);
+        CHECK_EQ(world.get_bool(pawn, "bFloatDown"), held);
+        CHECK(!world.get_bool(pawn, "bJumpPadHeightestPositionKeep"));
+        if (held) {
+            const auto velocity = world.get_vec(pawn, "Velocity");
+            CHECK_EQ(velocity.x, 40.f);
+            CHECK_EQ(velocity.y, -12.f);
+            CHECK_EQ(velocity.z, -16.f);
+        }
+    }
+}
+
+TEST(w1_tv0041_float_apex_holds_displacement_and_keeps_candidate_velocity) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "FloatApexMovementPawn");
+    CHECK(pawn);
+    if (!pawn) return;
+    auto* collision = movement_collision();
+    set_collision_world(nullptr);
+    auto* info = world.world_info();
+    const float gravity = world.get_float(info, "GlobalGravityZ");
+    world.set_float(info, "GlobalGravityZ", -16.f);
+    world.set_object(pawn, "PhysicsVolume", nullptr);
+    world.set_byte(pawn, "Physics", 17);
+    world.set_byte(pawn, "SpecialMove", 50);
+    world.set_byte(pawn, "CurrentJumpStatus", 2);
+    world.set_bool(pawn, "bJumpPadHeightestPositionKeep", true);
+    world.set_vec(pawn, "Acceleration", {});
+    world.set_vec(pawn, "Location", {10, 20, 42});
+    world.set_vec(pawn, "Velocity", {4, 0, 0});
+    CHECK_EQ(tick_pawn(world, pawn, 1.f), 0.f);
+    check_far_move_location(world, pawn, {10, 20, 42});
+    CHECK_EQ(world.get_vec(pawn, "Velocity").z, -16.f);
+    CHECK_EQ(world.get_byte(pawn, "SpecialMove"), 50);
+    CHECK(world.get_bool(pawn, "bJumpPadHeightestPositionKeep"));
+
+    world.set_vec(pawn, "Velocity", {4, 0, 16});
+    CHECK_EQ(tick_pawn(world, pawn, 1.f), 4.f);
+    check_far_move_location(world, pawn, {14, 20, 42});
+    CHECK_EQ(world.get_vec(pawn, "Velocity").z, 0.f);
+    world.set_float(info, "GlobalGravityZ", gravity);
+    set_collision_world(collision);
+    forget_pawn_movement(pawn);
+}
+#endif

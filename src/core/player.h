@@ -35,6 +35,7 @@ float pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f
 struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
 void register_ability_camera_natives(Vm& vm);
 void register_live_camera_natives(Vm& vm);
+void register_previous_ability_camera_natives(Vm& vm);
 void clear_camera_preset_references(World& world, const std::unordered_set<Object*>& removed);
 void release_world_camera_presets(World& world);
 
@@ -58,6 +59,10 @@ struct LocalInputSample {
     std::array<float, 7> axes{};
     bool context_down = false;
 };
+
+enum class InputKeyEvent { Pressed, Released, Repeat };
+bool update_input_key_level(Object* input, Name key, InputKeyEvent event);
+bool input_key_is_down(Object* input, Name key);
 
 class LocalPlayer {
 public:

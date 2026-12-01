@@ -135,6 +135,45 @@ bool LocalPlayer::create(Object* controller, std::string* why) {
     return true;
 }
 
+namespace {
+
+ScriptArray* pressed_keys(Object* input) {
+    auto* p = prop_on(input, "PressedKeys");
+    const auto* inner = p && p->pk == PropKind::Array ? prop_inner(p) : nullptr;
+    return inner && inner->pk == PropKind::Name && input->props
+        ? reinterpret_cast<ScriptArray*>(input->props + p->offset) : nullptr;
+}
+
+int32_t pressed_key_index(const ScriptArray& keys, Name key) {
+    const auto* values = static_cast<const Name*>(keys.data);
+    for (int32_t i = 0; i < keys.num; ++i)
+        if (values[i] == key) return i;
+    return -1;
+}
+
+}  // namespace
+
+bool input_key_is_down(Object* input, Name key) {
+    const auto* keys = pressed_keys(input);
+    return keys && pressed_key_index(*keys, key) >= 0;
+}
+
+bool update_input_key_level(Object* input, Name key, InputKeyEvent event) {
+    auto* keys = pressed_keys(input);
+    if (!keys || event == InputKeyEvent::Repeat) return true;
+    const auto index = pressed_key_index(*keys, key);
+    if (event == InputKeyEvent::Pressed) {
+        if (index >= 0) return false;
+        array_resize(*keys, keys->num + 1, sizeof(Name));
+        static_cast<Name*>(keys->data)[keys->num - 1] = key;
+    } else if (index >= 0) {
+        auto* values = static_cast<Name*>(keys->data);
+        std::memmove(values + index, values + index + 1, size_t(keys->num - index - 1) * sizeof(Name));
+        array_resize(*keys, keys->num - 1, sizeof(Name));
+    }
+    return true;
+}
+
 void LocalPlayer::set_axis(const char* axis, float value) {
     if (!input_ || !axis) return;
     for (const char* name : kAxes)
