@@ -121,14 +121,26 @@ struct ExclusiveZone {
     ExclusiveZone* parent = nullptr;
     uint64_t start = 0, child = 0;
     bool active;
+#ifndef __vita__
+    ExclusiveRow* detail;
+    ExclusiveRow* root_detail;
+    explicit ExclusiveZone(Category cat, ExclusiveRow* d = nullptr, ExclusiveRow* root = nullptr)
+        : c(cat), active(!private_loader && exclusive_on), detail(d), root_detail(root) {
+#else
     explicit ExclusiveZone(Category cat) : c(cat), active(!private_loader && exclusive_on) {
+#endif
         if (active) { parent = exclusive_top; exclusive_top = this; start = exclusive_now(); }
     }
     ~ExclusiveZone() {
         if (!active) return;
         const uint64_t elapsed = exclusive_now() - start;
         auto& row = exclusive_rows[c];
-        ++row.calls; row.ns += elapsed - child;
+        const uint64_t self = elapsed - child;
+        ++row.calls; row.ns += self;
+#ifndef __vita__
+        if (detail) { ++detail->calls; detail->ns += self; }
+        if (root_detail) { ++root_detail->calls; root_detail->ns += self; }
+#endif
         exclusive_top = parent;
         if (parent) parent->child += elapsed;
     }

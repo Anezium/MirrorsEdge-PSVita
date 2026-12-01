@@ -1,4 +1,5 @@
 #include "vm.h"
+#include "script_profile.h"
 
 #include "perf.h"
 #include "ue_math.h"
@@ -149,7 +150,13 @@ void Vm::run_native(const Function* fn, NativeFn nf, Frame& f, Object* self, uin
         }
         family = it->second;
     }
+#ifndef __vita__
+    auto* native_detail = script_profile::active ? script_profile::native_row(fn, f) : nullptr;
+    script_profile::Invocation profile_native(fn, self, nullptr, script_profile::Invocation::Kind::Native);
+    perf::ExclusiveZone native_zone(family, native_detail);
+#else
     perf::ExclusiveZone native_zone(family);
+#endif
     if (!perf::on) {
         nf(*this, f, self, result);
         return;
@@ -582,6 +589,9 @@ void Vm::process_state(Object* self, float dt) {
         if (!sf.latent(dt)) return;
         sf.latent = nullptr;
     }
+#ifndef __vita__
+    script_profile::Invocation profile_state(sf.node, self, nullptr, script_profile::Invocation::Kind::State);
+#endif
     int resyncs = 0;
     for (int guard = 0; guard < 1000000; ++guard) {
         if (sf.latent || !sf.node || sf.code_offset < 0) return;
@@ -649,6 +659,9 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
         run_native(fn, nf, f, self, ret);
         return;
     }
+#ifndef __vita__
+    script_profile::Invocation profile_call(fn, self);
+#endif
     auto call_scope = perf::make_call_scope(fn, [fn] { return fn->path(); });
     Frame f;
     if (perf::on) perf::bump(perf::kVmFrames);
@@ -702,6 +715,9 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
         call_native(caller, self, fn, result);
         return;
     }
+#ifndef __vita__
+    script_profile::Invocation profile_call(fn, self, caller.node);
+#endif
     if (!(fn->func_flags & FUNC_Defined) || fn->script.empty()) {
         // Declared but no body: evaluate and discard each argument in a fresh
         // buffer typed by the callee's parameter, zero the result.
@@ -808,7 +824,11 @@ void Vm::call_function(Frame& caller, Object* self, Function* fn, uint8_t* resul
 }
 
 void Vm::process_internal(Frame& f, uint8_t* result) {
+#ifndef __vita__
+    script_profile::Dispatch dispatch(f.node);
+#else
     perf::ExclusiveZone dispatch(perf::kVmDispatch);
+#endif
     while (f.ip < f.code_size) {
         uint8_t t = f.code[f.ip];
         if (t == EX_Return) {
@@ -883,7 +903,11 @@ inline void copy_var(const Property* p, uint8_t* dst, const uint8_t* src) {
 }  // namespace
 
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
+#ifndef __vita__
+    script_profile::Dispatch dispatch(f.node);
+#else
     perf::ExclusiveZone dispatch(perf::kVmDispatch);
+#endif
     if (f.ip >= f.code_size) fail(&f, "ran past the end of the code");
     ++stats_.steps;
     const uint8_t t = f.code[f.ip++];
