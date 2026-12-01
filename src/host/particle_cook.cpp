@@ -55,8 +55,9 @@ bool is_spawn_parameter(Value raw) {
 bool raw_draws(Value raw) {
     const auto op = raw.field("Op").as<uint8_t>(PropKind::Byte);
     const auto type = type_name(raw.field("Distribution").object());
-    return op == 1 || op == 2 || type == "DistributionFloatUniform" ||
-           type == "DistributionFloatUniformCurve";
+    if (!type.empty())
+        return type == "DistributionFloatUniform" || type == "DistributionFloatUniformCurve";
+    return op == 2 || op == 3;
 }
 
 bool known_scalar(Value raw) {

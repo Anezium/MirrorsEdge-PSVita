@@ -12,13 +12,14 @@ namespace amr::apt {
 // A name lookup that never interns: a property or class name that is not in
 // the table cannot exist, and interning it would shift the indices of names
 // created later (the state hash reads raw name indices). Memoized per
-// literal; every class and property name is interned at link time.
+// literal. A missed name can appear when another package is linked.
 inline bool existing_name(const char* text, Name* out) {
-    struct Memo { std::string text; uint32_t index; };
+    struct Memo { std::string text; uint32_t index; size_t table_size; };
     static std::unordered_map<const char*, Memo> memo;
     auto it = memo.find(text);
-    if (it == memo.end() || it->second.text != text)
-        it = memo.insert_or_assign(text, Memo{text, names().find(text)}).first;
+    if (it == memo.end() || it->second.text != text ||
+        (it->second.index == UINT32_MAX && it->second.table_size != names().size()))
+        it = memo.insert_or_assign(text, Memo{text, names().find(text), names().size()}).first;
     if (it->second.index == UINT32_MAX) return false;
     *out = Name{it->second.index, 0};
     return true;
