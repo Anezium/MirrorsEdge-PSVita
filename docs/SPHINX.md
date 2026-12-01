@@ -177,6 +177,12 @@ leaves the override in place. Whether a damage, death or subcondition
 interrupt runs the same restore is open. TV-0024 is covered by the
 `sphinx_tv0024_*` unit cases.
 
+Action 41, PlayAnimOnAttachedActor, is partial: receiver inferred from
+cooked data, pending REQ-0025. It resolves the attached actor and its
+`AnimationParaConfigs[AnimIndex]` row, plays nothing, and advances without
+blocking. A rejected animation start traces its reason, and an `OnAnimEnd`
+for a node other than the active one is traced as ignored.
+
 Set `AMR_SPHINX_TRACE=1` for per-NPC package, slot, condition, RNG, movement,
 animation and position rows on stderr. A reached unsupported node or
 condition exits the host scenario with its name. For timing, run separately

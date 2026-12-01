@@ -724,6 +724,20 @@ struct WorldService::Impl {
                     world().set_bool(actor, "bHidden", fields.integer("bHidden"));
                     return true;
                 }
+                case 41: {
+                    // PlayAnimOnAttachedActor does not block (SPEC-W1-sphinx-action-graphs
+                    // row 41). The attached actor's own script plays an indexed clip as
+                    // PlayConfigAnim(AnimationParaConfigs[AnimIndex]) after a range check.
+                    // That native's body is unspecified, so nothing plays (REQ-0025).
+                    const int32_t id = fields.integer("ActorID");
+                    const int32_t index = fields.integer("AnimIndex");
+                    Object* actor = attached_actor(id, false);
+                    const bool row = actor && bool(view(actor, &world()).row("AnimationParaConfigs", index));
+                    world().note_once("Sphinx: action 41 skipped: receiver unspecified (REQ-0025)");
+                    trace("attached anim actor=%d index=%d resolved=%d config=%d played=0", id, index,
+                          actor != nullptr, row);
+                    return true;
+                }
                 case 42:
                     world().set_bool(pawn, "bHidden", fields.integer("bHide"));
                     return true;
@@ -752,23 +766,33 @@ struct WorldService::Impl {
 
         bool start(ActionToken token, const Animation& animation, std::string_view metadata) override {
             const auto range = config().array("NPCAnimationParaConfigs");
-            if (animation.index < 0 || uint32_t(animation.index) >= range.count || animation.switch_lock_target) return false;
+            auto reject = [&](const char* reason) {
+                trace("animation rejected index=%d reason=%s", animation.index, reason);
+                return false;
+            };
+            if (animation.index < 0 || uint32_t(animation.index) >= range.count) return reject("index");
+            if (animation.switch_lock_target) return reject("switch lock target");
             const auto& table = image->data().values;
             const auto row = table[range.first + animation.index];
             const Config clip{*image, {row.data, row.count}};
             const Range choices = clip.array("AnimationNames");
-            if (!choices.count || clip.integer("bLoop") || !clip.integer("bCauseActorAnimEnd")) return false;
+            if (!choices.count) return reject("no names");
+            if (clip.integer("bLoop")) return reject("loop");
+            if (!clip.integer("bCauseActorAnimEnd")) return reject("no actor anim end");
             Name name = names().make(std::string(image->text(table[choices.first +
                 (choices.count > 1 ? draw("anim_variant", choices.count) : 0)].data)));
             auto* tree = animtree();
             auto* sequence = tree ? tree->find_sequence(name) : nullptr;
-            if (!sequence) return false;
+            if (!sequence) {
+                trace("animation missing name=%s", names().str(name).c_str());
+                return reject("sequence not found");
+            }
             const float rate = clip.real("PlayRate");
             const float sequence_length = world().get_float(sequence, "SequenceLength");
             const float sequence_rate = world().get_float(sequence, "RateScale");
-            if (!(rate > 0 && sequence_length > 0 && sequence_rate > 0)) return false;
+            if (!(rate > 0 && sequence_length > 0 && sequence_rate > 0)) return reject("rate or length");
             int32_t slot_index = clip.integer("BlendNodeIndex");
-            if (slot_index < 0) return false;
+            if (slot_index < 0) return reject("blend node");
             animation_node = nullptr;
             animation_slot = nullptr;
             animation_blend_out = clip.real("BlendOutTime");
@@ -1168,8 +1192,14 @@ void WorldService::release_scripted_go_to(Object* pawn) {
 
 void WorldService::animation_ended(Object* pawn, Object* node) {
     auto* entity = impl_->entity_for(pawn);
-    if (entity && entity->animation_token && entity->animation_node == node)
+    if (entity && entity->animation_token && entity->animation_node == node) {
         entity->brain->deliver_anim_end(*entity->animation_token, AnimationEnd::Completed);
+        return;
+    }
+    if (entity)
+        entity->trace("anim end ignored node=%s active=%s token=%d", node ? node->path().c_str() : "None",
+                      entity->animation_node ? entity->animation_node->path().c_str() : "None",
+                      bool(entity->animation_token));
 }
 
 bool WorldService::active() const { return impl_->actor != nullptr; }
