@@ -124,7 +124,7 @@ simulate. The log lines are also listed in `docs/KNOWN_DIVERGENCES.md`.
 | Engine.Camera.SetViewTarget | SUB_825727C0 | writes `ViewTarget`, reads the optional transition params | partial: no viewport or camera blend |
 | Engine.Pawn.SetRemoteViewPitch | SUB_82574B50 | `RemoteViewPitch = NewRemoteViewPitch >> 8` | complete for the property |
 | Engine.Pawn.IsDoingASpecialMove / AliceGame.AliceGamePawn.IsDoingASpecialMove | SUB_82A8EA50 | `SpecialMove != SM_None` (the byte enum's 0) | complete |
-| Engine.Engine.GetAudioDevice | SUB_8258D580 | returns the singleton `Engine.AudioDevice` object (created on first use); the host audio runtime is the device's provider | partial: mixing runs in the host audio runtime, not on the object |
+| Engine.Engine.GetAudioDevice | SUB_8258D580 | returns None while no audio runtime exists (UE3 returns NULL); with the host audio runtime active, one `Engine.AudioDevice` object created on first use and owned by the runtime (never the CDO, never one per call) | partial: mixing runs in the host audio runtime, not on the object |
 | AliceGame.AlicePlayerController.GeneratingBinkVideos | SUB_82AB1680 | reads `fDeltaTime`, logs once | partial: no Bink playback |
 | AliceGame.AlicePlayerController.PlayBinkFile | SUB_82AB12B0 | reads the file name and both flags, logs once | partial, as above |
 | AliceGame.AlicePlayerController.PauseBinkFile | SUB_82AB14A0 | reads the flag, logs once | partial, as above |
@@ -147,11 +147,11 @@ One unit case per native lives in `tests/unit/test_w1_natives.cpp`.
 | Engine.Actor.DrawDebugBox / Cone / Cylinder / Line | SUB_82589428 / 82589C68 / 82589A60 / 825890F0 | consume all parameters; nothing is drawn | partial: no debug line batcher / renderer |
 | Engine.Actor.IsPlayerOwned | SUB_823D6CB0 | `GetTopOwner()->GetAController()->bIsPlayer` (owner chain, controller/pawn dispatch) | complete for script |
 | Engine.Actor.SetNetUpdateTime | SUB_8258BFC0 | `NetUpdateTime = NewUpdateTime` | complete |
-| Engine.ActorComponent.DetachFromAny | SUB_82571BE0 | attached: remove from the owner's `Components`, clear `Owner`/`bAttached` (or just `bAttached` without an owner), clear `AttachedToSkelComponent` | partial: no component scene, streaming notification or PhysX release |
-| Engine.Camera.PlayCameraAnim | SUB_825728E0 | allocates a `CameraAnimInst` (outer = camera), writes `CamAnim`, `PlayRate`, `BasePlayScale`, `BlendIn/OutTime`, `bLooping`, `bBlendingIn`, `CurTime` (random start via the deterministic draw), `RemainingTime`, `bGamePlayCamera`, zero `LastCameraLoc`; `bSingleInstance` reuses the live instance of the same anim; returns the instance | partial: no interp-track playback drives the camera |
+| Engine.ActorComponent.DetachFromAny | SUB_82571BE0 | remove from the owner's `Components`, clear `Owner`/`bAttached` (or just `bAttached` without an owner), remove the entry from the skeletal mesh's `Attachments` and clear `AttachedToSkelComponent` (also covers components attached through `AttachComponent`/`AttachComponentToSocket`, which only set that pointer) | partial: no component scene, streaming notification or PhysX release |
+| Engine.Camera.PlayCameraAnim | SUB_825728E0 | allocates a `CameraAnimInst` (outer = camera), pushes it onto the camera's `ActiveAnims`, writes `CamAnim`, `PlayRate`, `BasePlayScale`, `BlendIn/OutTime`, `bLooping`, `bBlendingIn`, `CurTime` (drawn only when `bRandomStartTime`), `RemainingTime`, `bGamePlayCamera`; `bSingleInstance` finds the live instance of the same anim in `ActiveAnims` and calls `Update` on it (parameters overwritten, `CurTime`/`bLooping` preserved, blend-out reversed); returns the instance | partial: no interp-track playback drives the camera |
 | Engine.Camera.StopCameraAnim | SUB_82572D78 | on the instance: immediate (or blend-out <= 0) sets `bFinished` and clears `MoveTrack`/`MoveInst`/`SourceAnimNode`; otherwise `bBlendingOut` + `CurBlendOutTime = 0` | partial, as above |
 | Engine.ClothComponent.DeleteSimulator | SUB_82537518 | logs once | partial: no cloth simulator exists to tear down |
-| Engine.EmitterCameraLensEffectBase.UpdateLocation | SUB_824FF038 | flips the camera rotation's X/Y axes for the new `Rotation` (matrix->rotator), `Location = CamLoc + X * DistFromCamera * tan(BaseFOV/2)/tan(FOV/2)` | partial: particle system and component update not simulated |
+| Engine.EmitterCameraLensEffectBase.UpdateLocation | SUB_824FF038 | flips the camera rotation's X/Y axes for the new `Rotation` (matrix->rotator), `Location = CamLoc + X * DistFromCamera * detmath::tan(BaseFOV/2)/detmath::tan(FOV/2)` | partial: particle system and component update not simulated |
 | Engine.Engine.IsEditor | SUB_825853E0 | returns false (this is the game) | complete |
 | Engine.Pawn.IsPlayerPawn | SUB_82575258 | `Controller && Controller->bIsPlayer` | complete |
 | Engine.Pawn.SetRootMotionInterpCurrentTime | SUB_82575708 | `RootMotionInterpCurrentTime = inTime` | partial: skel-pose root-motion extraction not simulated |
@@ -167,7 +167,7 @@ One unit case per native lives in `tests/unit/test_w1_natives.cpp`.
 | Engine.RB_BodyInstance.EnableBoneSpring | SUB_824F4B18 | writes `bEnableBoneSpringLinear`/`bEnableBoneSpringAngular`, consumes the target matrix | partial: no PhysX spring joint |
 | Engine.SkeletalMeshComponent.FindBodyInstanceNamed | SUB_82717158 | returns None | partial: no body instances exist |
 | Engine.UILabel.SetValue | SUB_8252C4E0 | stores the text in `DataSource.MarkupString` | partial: no UI renders or data store resolves |
-| Engine.Terrain.GetLayerAlpha | SUB_824EFEB0 | fills the out array with one 0 per `Layers` entry (the cooked terrain's `AlphaMaps` is empty, so no layer has an alpha map) | partial: alpha maps are not loaded; 0 is what UE3 returns without one |
+| Engine.Terrain.GetLayerAlpha | SUB_824EFEB0 | one alpha per `Layers` entry: the layer's alpha map (read from the cooked export's native tail after Heights/InfoData) sampled at the clamped heightmap vertex for Loc, byte/255; 0 when the layer's `AlphaMapIndex` is -1 or the tail is unreadable | partial: only the alpha-map sampling is kept; no weight-map rebuild |
 
 ## Actor touch, volumes and actor traces
 

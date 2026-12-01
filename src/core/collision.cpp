@@ -1840,6 +1840,42 @@ bool CollisionGeometry::cook_terrain(Linker& lk, const std::string& level, alc3:
     return true;
 }
 
+bool read_terrain_alpha_maps(const Object* terrain, TerrainAlphaMaps* out) {
+    if (!out) return false;
+    *out = TerrainAlphaMaps{};
+    if (!terrain || !terrain->package || terrain->export_index < 0) return false;
+    const Package* package = terrain->package;
+    const size_t ei = size_t(terrain->export_index);
+    if (ei >= package->exports().size()) return false;
+    if (!terrain_export(*package, package->exports()[ei], names().make("Terrain"))) return false;
+    BodyTags body;
+    if (!parse_body_tags(*package, ei, terrain, &body)) return false;
+    const int32_t width = terrain_int(body, "NumVerticesX");
+    const int32_t height = terrain_int(body, "NumVerticesY");
+    if (width < 2 || height < 2 || width > 65535 || height > 65535) return false;
+    out->num_vertices_x = width;
+    out->num_vertices_y = height;
+    // Native tail: Heights (WORD grid), InfoData (BYTE grid), then AlphaMaps.
+    Reader native(body.data + body.end, body.size - body.end);
+    const uint64_t samples = uint64_t(width) * uint64_t(height);
+    if (native.u32() != samples || samples > native.remaining() / 2 || !native.ok()) return false;
+    native.skip(size_t(samples) * 2);
+    if (native.u32() != samples || samples > native.remaining() || !native.ok()) return false;
+    native.skip(size_t(samples));
+    const uint32_t maps = native.u32();
+    if (!native.ok() || maps > native.remaining() / 4) return false;
+    out->maps.reserve(maps);
+    for (uint32_t i = 0; i < maps; ++i) {
+        const uint32_t len = native.u32();
+        if (!native.ok() || len != samples || len > native.remaining()) return false;
+        const uint8_t* data = native.here();
+        native.skip(len);
+        if (!native.ok()) return false;
+        out->maps.emplace_back(data, data + len);
+    }
+    return true;
+}
+
 bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_packages,
                               std::string* error) {
     return build_geometry(lk, level_packages, error, true);

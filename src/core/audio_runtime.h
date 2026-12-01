@@ -378,6 +378,12 @@ public:
     // Cue lookup by asset path (package-prefixed or bare), for diagnostics.
     Object* find_cue(const std::string& name) const;
 
+    // The Engine.AudioDevice object Engine.Engine.GetAudioDevice hands out
+    // while this runtime exists: created once on first use, never the class
+    // default object, null until then.
+    Object* device_object() const { return device_object_; }
+    void set_device_object(Object* o) { device_object_ = o; }
+
 private:
     struct CueEntry {
         AudioCueInfo info;
@@ -427,6 +433,7 @@ private:
     Linker& lk_;
     World& world_;
     Vm& vm_;
+    Object* device_object_ = nullptr;
     AudioRuntimeOptions options_;
     AudioMixer mixer_;
     bool ready_ = false;

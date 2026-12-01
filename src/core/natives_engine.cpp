@@ -27,6 +27,8 @@
 #include "animtree.h"
 #include "weapon_contact.h"
 #endif
+#include "audio_runtime.h"
+#include "collision.h"
 #include "detmath.h"
 #include "kismet.h"
 #include "movement.h"
@@ -2622,26 +2624,25 @@ void n_IsPlayingBinkFile(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, false);
 }
 
-// UEngine::GetAudioDevice (SUB_825A8F00): the audio device singleton. The host
-// audio runtime (src/core/audio_runtime) is the device's provider, so the
-// engine has a live device: a singleton Engine.AudioDevice object stands in for
-// it (AudioDevice.SetSoundMode and friends reach the runtime through it).
+// UEngine::GetAudioDevice (SUB_825A8F00): GEngine->GetAudioDevice(), which is
+// null when there is no audio device. The host audio runtime
+// (src/core/audio_runtime) is the device's provider, so while it exists the
+// engine has a live device: one Engine.AudioDevice object, created on first
+// use and owned by the runtime (never the class default object, never one per
+// call). Without a runtime the native returns None, as UE3 returns NULL.
 void n_GetAudioDevice(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     Object* dev = nullptr;
-    Class* cls = vm.linker().find_class("Engine.AudioDevice");
-    if (cls) {
-        for (Object* o : vm.linker().objects())
-            if (o && o->kind == ObjKind::Object && o->cls == cls) {
-                dev = o;
-                break;
+    if (AudioRuntime* a = audio_instance()) {
+        dev = a->device_object();
+        if (!dev) {
+            Class* cls = vm.linker().find_class("Engine.AudioDevice");
+            if (cls && !cls->intrinsic) {
+                dev = vm.new_object(cls, nullptr, names().make("AudioDevice"));
+                if (dev) a->set_device_object(dev);
             }
-        if (!dev && !cls->intrinsic)
-            dev = vm.new_object(cls, nullptr, names().make("AudioDevice"));
+        }
     }
-    log_once(vm, "Engine.Engine.GetAudioDevice",
-             "the returned object is the host audio runtime's device handle; mixing runs in the "
-             "host audio runtime, not on this object");
     if (r) put_object(r, dev);
 }
 
@@ -2944,14 +2945,37 @@ void n_SetNetUpdateTime(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     w.set_float(self, "NetUpdateTime", t);
 }
 
-// UActorComponent::DetachFromAny (SUB_82571BE0): when attached, detach from the
-// owner (AActor::DetachComponent) or, without an owner, clear bAttached; then
-// drop any skeletal attachment.
+// Removes `item` from a struct array (the SkeletalMeshComponent Attachments
+// list) by its Component field.
+void array_remove_component(Object* owner, const char* field, Object* item) {
+    Property* ap = owner && owner->cls ? owner->cls->find_prop(names().make(field)) : nullptr;
+    if (!ap || ap->pk != PropKind::Array || !owner->props) return;
+    auto* arr = reinterpret_cast<ScriptArray*>(owner->props + ap->offset);
+    Property* inner = prop_inner(ap);
+    if (!inner || inner->pk != PropKind::Struct || !inner->ref || inner->elem_size <= 0) return;
+    Property* cp = static_cast<Struct*>(inner->ref)->find_prop(names().make("Component"));
+    if (!cp || (cp->pk != PropKind::Component && cp->pk != PropKind::Object)) return;
+    const int32_t es = inner->elem_size;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+        Object* cur = nullptr;
+        std::memcpy(&cur, e + cp->offset, sizeof cur);
+        if (cur != item) continue;
+        std::memmove(e, e + es, size_t(arr->num - i - 1) * size_t(es));
+        array_resize(*arr, arr->num - 1, es);
+        return;
+    }
+}
+
+// UActorComponent::DetachFromAny (SUB_82571BE0): detach from the owner
+// (AActor::DetachComponent) or, without an owner, just clear bAttached; then
+// drop the skeletal attachment (the mesh's Attachments entry and
+// AttachedToSkelComponent), covering components attached through
+// AttachComponent/AttachComponentToSocket, which set only that pointer.
 void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     (void)r;
     if (!self || !self->props) return;
-    if (!bool_on(self, "bAttached")) return;
     World& w = W(vm, f);
     Object* owner = obj_ref(w, self, "Owner");
     if (!owner) {
@@ -2967,6 +2991,9 @@ void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     if (Property* p = class_prop(self, "AttachedToSkelComponent"))
         if (p->pk == PropKind::Component) {
+            Object* skel = nullptr;
+            std::memcpy(&skel, self->props + p->offset, sizeof skel);
+            if (skel) array_remove_component(skel, "Attachments", self);
             Object* none = nullptr;
             std::memcpy(self->props + p->offset, &none, sizeof none);
         }
@@ -2976,23 +3003,26 @@ void n_DetachFromAny(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 // ACamera::PlayCameraAnim (SUB_825728E0) / StopCameraAnim (SUB_82572D78): the
-// engine allocates a CameraAnimInst, plays the anim on it and returns the
-// instance; Stop forwards to the instance. Playback itself (interp tracks
-// driving the camera) is not simulated; the instance's parameters and flags are
-// the script-visible state and it is returned.
-// Playback instances are runtime-created objects; the bSingleInstance lookup
-// keeps them per camera in a process-local map (same pattern as the audio
-// Kismet poll tables).
-std::vector<Object*>& camera_anim_insts(Object* camera) {
-    static std::map<Object*, std::vector<Object*>> per_camera;
-    return per_camera[camera];
-}
+// engine allocates a CameraAnimInst, pushes it onto the camera's ActiveAnims
+// array, plays the anim on it and returns the instance; Stop forwards to the
+// instance. Playback itself (interp tracks driving the camera) is not
+// simulated; the instance's parameters and flags are the script-visible state
+// and it is returned. ActiveAnims lives on the camera object, so it is cleaned
+// with the camera instead of a process-local pointer cache.
 
-Object* find_camera_anim_inst(Vm& vm, Object* camera, Object* anim) {
-    if (!camera || !anim) return nullptr;
-    World& w = *vm.world;
-    auto& insts = camera_anim_insts(camera);
-    for (Object* o : insts) {
+// ACamera::FindExistingCameraAnimInst over ActiveAnims: the first live
+// instance of this anim.
+Object* find_active_anim_inst(World& w, Object* camera, Object* anim) {
+    if (!camera || !anim || !camera->props) return nullptr;
+    Property* ap = camera->cls ? camera->cls->find_prop(names().make("ActiveAnims")) : nullptr;
+    if (!ap || ap->pk != PropKind::Array) return nullptr;
+    auto* arr = reinterpret_cast<ScriptArray*>(camera->props + ap->offset);
+    Property* inner = prop_inner(ap);
+    if (!inner || inner->elem_size < int32_t(sizeof(Object*))) return nullptr;
+    for (int32_t i = 0; i < arr->num; ++i) {
+        Object* o = nullptr;
+        std::memcpy(&o, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(inner->elem_size),
+                    sizeof o);
         if (!o || !o->props) continue;
         if (w.get_object(o, "CamAnim") != anim) continue;
         if (w.get_bool(o, "bFinished")) continue;
@@ -3001,6 +3031,9 @@ Object* find_camera_anim_inst(Vm& vm, Object* camera, Object* anim) {
     return nullptr;
 }
 
+// UCameraAnimInst::Play: fills the instance's play state. The random start
+// offset is drawn only when bRandomStartTime is set (appFrand is evaluated in
+// that branch alone), so ordinary plays leave the global RNG untouched.
 void camera_anim_inst_play(Vm& vm, Object* inst, Object* anim, bool gameplay_cam, float rate,
                            float scale, float blend_in, float blend_out, bool loop,
                            bool random_start, float duration) {
@@ -3013,10 +3046,14 @@ void camera_anim_inst_play(Vm& vm, Object* inst, Object* anim, bool gameplay_cam
     set_bool_on(inst, "bBlendingOut", false);
     set_float_on(inst, "CurBlendInTime", 0.f);
     set_float_on(inst, "CurBlendOutTime", 0.f);
-    float anim_length = w.get_float(anim, "AnimLength");
-    // The same deterministic draw FRand uses (the original uses the CRT rand).
-    const float draw = float(core_natives_random_draw() >> 8) / 16777216.f;
-    set_float_on(inst, "CurTime", random_start ? draw * anim_length : 0.f);
+    const float anim_length = w.get_float(anim, "AnimLength");
+    float cur_time = 0.f;
+    if (random_start) {
+        // The same deterministic draw FRand uses (the original uses the CRT rand).
+        const float draw = float(core_natives_random_draw() >> 8) / 16777216.f;
+        cur_time = draw * anim_length;
+    }
+    set_float_on(inst, "CurTime", cur_time);
     w.set_object(inst, "CamAnim", anim);
     set_float_on(inst, "PlayRate", rate);
     set_float_on(inst, "BasePlayScale", scale);
@@ -3024,11 +3061,26 @@ void camera_anim_inst_play(Vm& vm, Object* inst, Object* anim, bool gameplay_cam
     set_float_on(inst, "BlendOutTime", blend_out);
     set_bool_on(inst, "bLooping", loop);
     set_float_on(inst, "RemainingTime", duration > 0.f ? duration - blend_out : 0.f);
-    if (Property* p = class_prop(inst, "LastCameraLoc"))
-        if (p->pk == PropKind::Struct) {
-            Vec3 zero{0.f, 0.f, 0.f};
-            std::memcpy(inst->props + p->offset, &zero, sizeof zero);
-        }
+}
+
+// UCameraAnimInst::Update: re-parameterizes a live instance (bSingleInstance),
+// preserving CurTime/bLooping/CamAnim and reversing an active blend-out.
+void camera_anim_inst_update(Object* inst, float rate, float scale, float blend_in,
+                             float blend_out, float duration) {
+    if (bool_on(inst, "bBlendingOut")) {
+        const float blend_out_time = float_on(inst, "BlendOutTime", 0.f);
+        set_bool_on(inst, "bBlendingOut", false);
+        set_float_on(inst, "CurBlendOutTime", 0.f);
+        set_bool_on(inst, "bBlendingIn", true);
+        set_float_on(inst, "CurBlendInTime",
+                     blend_in * (1.f - float_on(inst, "CurBlendOutTime", 0.f) / blend_out_time));
+    }
+    set_float_on(inst, "PlayRate", rate);
+    set_float_on(inst, "BasePlayScale", scale);
+    set_float_on(inst, "BlendInTime", blend_in);
+    set_float_on(inst, "BlendOutTime", blend_out);
+    set_float_on(inst, "RemainingTime", duration > 0.f ? duration - blend_out : 0.f);
+    set_bool_on(inst, "bFinished", false);
 }
 
 void n_PlayCameraAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -3052,20 +3104,26 @@ void n_PlayCameraAnim(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool single = vm.get_bool(f);
     if (!vm.last_parm_given()) single = false;
     vm.finish(f);
+    World& w = W(vm, f);
     Object* inst = nullptr;
-    if (single) inst = find_camera_anim_inst(vm, self, anim);
-    if (!inst) {
+    if (single) inst = find_active_anim_inst(w, self, anim);
+    if (inst) {
+        // bSingleInstance with a live instance: Update, not Play.
+        camera_anim_inst_update(inst, rate, scale, blend_in, blend_out, duration);
+    } else {
         Class* inst_cls = vm.linker().find_class("Engine.CameraAnimInst");
-        if (inst_cls && !inst_cls->intrinsic) {
+        if (inst_cls && !inst_cls->intrinsic && self)
             inst = vm.new_object(inst_cls, self, names().make("CameraAnimInst"));
-            if (inst) camera_anim_insts(self).push_back(inst);
+        if (inst) {
+            array_add(self, "ActiveAnims", inst);
+            camera_anim_inst_play(vm, inst, anim, gameplay_cam, rate, scale, blend_in, blend_out,
+                                  loop, random_start, duration);
         }
     }
-    if (inst) camera_anim_inst_play(vm, inst, anim, gameplay_cam, rate, scale, blend_in, blend_out,
-                                     loop, random_start, duration);
     log_once(vm, "Engine.Camera.PlayCameraAnim",
              "camera-anim playback is not simulated (no interp track drives the camera); the "
-             "CameraAnimInst's parameters and flags are written and the instance is returned");
+             "CameraAnimInst is kept in the camera's ActiveAnims and its parameters and flags "
+             "are written");
     if (r) put_object(r, inst);
 }
 
@@ -3152,8 +3210,8 @@ void n_LensUpdateLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const float dot_y = fy[0] * sy[0] + fy[1] * sy[1] + fy[2] * sy[2];
     const int32_t roll = ue_round(detmath::atan2(dot_z, dot_y) * k);
     const float dist = w.get_float(self, "DistFromCamera") *
-                       (std::tan(float(w.get_float(self, "BaseFOV") * 0.5f * kPiOver180)) /
-                        std::tan(float(fov * 0.5f * kPiOver180)));
+                       (detmath::tan(float(w.get_float(self, "BaseFOV") * 0.5f * kPiOver180)) /
+                        detmath::tan(float(fov * 0.5f * kPiOver180)));
     Vec3 loc{cam_loc.x + ax[0] * dist, cam_loc.y + ax[1] * dist, cam_loc.z + ax[2] * dist};
     w.set_vec(self, "Location", loc);
     w.set_rot(self, "Rotation", Rot3{pitch, yaw, roll});
@@ -3207,6 +3265,8 @@ void n_SetRootMotionInterpCurrentTime(Vm& vm, Frame& f, Object* self, uint8_t* r
 void consume_bone_names(Vm& vm, Frame& f) {
     ScriptArray tmp{};
     (void)vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp));
+    // get_ref deep-copies a non-empty array into tmp; free that copy.
+    array_free(tmp);
 }
 
 void n_GetTotalMassBelowBone(Vm& vm, Frame& f, Object*, uint8_t* r) {
@@ -3356,7 +3416,6 @@ void n_SetCullDistance(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     float d = vm.get_float(f);
     vm.finish(f);
     (void)r;
-    World& w = W(vm, f);
     if (!self || !self->props) return;
     if (Property* p = class_prop(self, "CachedMaxDrawDistance")) {
         if (p->pk == PropKind::Float) {
@@ -3461,10 +3520,16 @@ void n_UILabelSetValue(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "resolves it");
 }
 
-// ATerrain::GetLayerAlpha (SUB_824EFEB0): one alpha per terrain layer, sampled
-// from the layer's alpha map at Loc. The cooked terrain carries no alpha maps
-// (AlphaMaps is empty), so every layer reports 0 — what UE3 returns when no
-// alpha map exists for the layer.
+// ATerrain::execGetLayerAlpha (SUB_824EFEB0): one alpha per terrain layer —
+// the layer's alpha map sampled at Loc (ATerrain::Alpha: the byte at the
+// clamped heightmap vertex divided by 255, 0 when the layer's AlphaMapIndex
+// is INDEX_NONE). The alpha maps are the cooked export's native tail
+// (ATerrain::Serialize writes them after Heights/InfoData), read on demand.
+int32_t trunc_vertex(float v) {
+    if (!(v > -2147483000.f && v < 2147483000.f)) return v > 0.f ? 2147483000 : -2147483000;
+    return int32_t(v);
+}
+
 void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Vec3 loc{};
     vm.get_struct(f, &loc, sizeof loc);
@@ -3473,29 +3538,62 @@ void n_GetLayerAlpha(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     uint8_t* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&tmp), &out_prop);
     vm.finish(f);
     (void)r;
-    (void)loc;
-    int32_t layers = 0;
-    if (self && self->cls && self->props) {
-        if (Property* ap = self->cls->find_prop(names().make("Layers"))) {
-            if (ap->pk == PropKind::Array)
-                layers = reinterpret_cast<ScriptArray*>(self->props + ap->offset)->num;
-        }
+    World& w = W(vm, f);
+    // The Layers array and each layer's AlphaMapIndex.
+    Property* layers_prop = self && self->cls ? self->cls->find_prop(names().make("Layers")) : nullptr;
+    ScriptArray* layers = layers_prop && layers_prop->pk == PropKind::Array && self && self->props
+                              ? reinterpret_cast<ScriptArray*>(self->props + layers_prop->offset)
+                              : nullptr;
+    Property* layers_inner = layers_prop ? prop_inner(layers_prop) : nullptr;
+    Struct* layer_struct = layers_inner && layers_inner->ref ? static_cast<Struct*>(layers_inner->ref) : nullptr;
+    Property* ami = layer_struct ? layer_struct->find_prop(names().make("AlphaMapIndex")) : nullptr;
+    const bool have_ami = ami && ami->pk == PropKind::Int && ami->elem_size == 4 && layers_inner;
+    const int32_t layers_n = layers ? layers->num : 0;
+    const int32_t les = layers_inner ? layers_inner->elem_size : 0;
+    // The cooked alpha maps from this export's native tail.
+    TerrainAlphaMaps alpha;
+    const bool have_maps = self && read_terrain_alpha_maps(self, &alpha);
+    if (self && !have_maps)
+        log_once(vm, "Engine.Terrain.GetLayerAlpha",
+                 "this terrain export has no readable cooked alpha-map tail, so every layer "
+                 "reports alpha 0, as ATerrain::Alpha returns without an alpha map");
+    // World location -> heightmap vertex: divide by DrawScale then DrawScale3D
+    // (the vertex spacing), truncate; ATerrain::Alpha clamps into range.
+    const Vec3 tloc = self ? w.get_vec(self, "Location") : Vec3{0.f, 0.f, 0.f};
+    const float ds = self ? w.get_float(self, "DrawScale") : 1.f;
+    const Vec3 ds3 = self ? w.get_vec(self, "DrawScale3D") : Vec3{1.f, 1.f, 1.f};
+    int32_t gx = 0, gy = 0;
+    if (have_maps) {
+        const float fx = ds3.x != 0.f ? (loc.x - tloc.x) / ds / ds3.x : 0.f;
+        const float fy = ds3.y != 0.f ? (loc.y - tloc.y) / ds / ds3.y : 0.f;
+        gx = trunc_vertex(fx);
+        gy = trunc_vertex(fy);
+        if (gx < 0) gx = 0;
+        if (gy < 0) gy = 0;
+        if (gx > alpha.num_vertices_x - 1) gx = alpha.num_vertices_x - 1;
+        if (gy > alpha.num_vertices_y - 1) gy = alpha.num_vertices_y - 1;
     }
     if (out && out_prop && out_prop->pk == PropKind::Array) {
-        Property* inner = prop_inner(out_prop);
-        const int32_t es = inner ? inner->elem_size : 0;
-        if (inner && inner->pk == PropKind::Float && es == 4) {
+        Property* einner = prop_inner(out_prop);
+        if (einner && einner->pk == PropKind::Float && einner->elem_size == 4) {
             auto* arr = reinterpret_cast<ScriptArray*>(out);
-            array_resize(*arr, layers, es);
-            for (int32_t i = 0; i < layers; ++i) {
-                const float zero = 0.f;
-                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), &zero, 4);
+            array_resize(*arr, layers_n, 4);
+            for (int32_t i = 0; i < layers_n; ++i) {
+                float value = 0.f;
+                if (have_ami && have_maps && layers && layers->data && ami) {
+                    int32_t idx = -1;
+                    std::memcpy(&idx, static_cast<uint8_t*>(layers->data) + size_t(i) * size_t(les) +
+                                         size_t(ami->offset), 4);
+                    if (idx >= 0 && idx < int32_t(alpha.maps.size()))
+                        value = float(alpha.maps[size_t(idx)][size_t(gy) * size_t(alpha.num_vertices_x) +
+                                                              size_t(gx)]) / 255.f;
+                }
+                std::memcpy(static_cast<uint8_t*>(arr->data) + size_t(i) * 4, &value, 4);
             }
         }
     }
-    log_once(vm, "Engine.Terrain.GetLayerAlpha",
-             "the cooked terrain has no alpha maps (AlphaMaps is empty), so each layer reports alpha "
-             "0, as UE3 returns when no alpha map exists for the layer");
+    // get_ref deep-copies a non-empty out array into tmp; free that copy.
+    array_free(tmp);
 }
 
 #define NATIVE_CASE(path, fn) {path, fn}
