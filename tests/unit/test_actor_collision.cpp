@@ -619,6 +619,8 @@ TEST(actor_blocking_sweep_stops_the_pawn_move) {
     f.component(blocker, 34.f, 78.f);
     put_vec(pawn, "Location", Vec3{0.f, 0.f, 78.f});
     put_vec(blocker, "Location", Vec3{200.f, 0.f, 78.f});
+    put_bool(pawn, "bCollideActors", true);
+    put_bool(pawn, "bBlockActors", true);
     put_bool(blocker, "bCollideActors", true);
     put_bool(blocker, "bBlockActors", true);
     CollisionHit hit;
@@ -627,7 +629,15 @@ TEST(actor_blocking_sweep_stops_the_pawn_move) {
     CHECK(hit.actor == blocker);
     CHECK(hit.time > 0.f && hit.time < 0.5f);
     CHECK_NEAR(hit.normal.x, -1.f, 1e-3);
-    // A non-blocking trigger does not stop the sweep.
+    // An overlap can move outward, but deeper movement stops immediately.
+    const Vec3 overlapping{150.f, 0.f, 78.f};
+    CHECK(!actor_blocking_sweep(*f.world, pawn, overlapping, {0.f, 0.f, 78.f}, 34.f, 78.f, &hit));
+    CHECK(actor_blocking_sweep(*f.world, pawn, overlapping, {400.f, 0.f, 78.f}, 34.f, 78.f, &hit));
+    CHECK_EQ(hit.time, 0.f);
+    // Either pawn can opt out of blocking.
+    put_bool(pawn, "bBlockActors", false);
+    CHECK(!actor_blocking_sweep(*f.world, pawn, overlapping, {400.f, 0.f, 78.f}, 34.f, 78.f, &hit));
+    put_bool(pawn, "bBlockActors", true);
     put_bool(blocker, "bBlockActors", false);
     CHECK(!actor_blocking_sweep(*f.world, pawn, Vec3{0.f, 0.f, 78.f}, Vec3{400.f, 0.f, 78.f},
                                 34.f, 78.f, &hit));

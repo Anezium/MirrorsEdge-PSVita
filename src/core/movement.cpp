@@ -241,6 +241,20 @@ bool trace(CollisionWorld& cw, const Vec3& start, const Vec3& delta, const PawnS
     return cw.sweep_cylinder(start, vadd(start, delta), s.radius, s.half_height, hit, &delta);
 }
 
+// MoveActor selects the first blocking contact across level and actor shapes.
+bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
+                const Vec3& delta, const PawnShape& s, SweepHit* hit) {
+    const bool world_blocked = cw && trace(*cw, start, delta, s, hit);
+    SweepHit actor_hit;
+    perf::Zone zone(perf::kMoveActors);
+    if (actor_blocking_sweep(w, pawn, start, vadd(start, delta), s.radius, s.half_height, &actor_hit) &&
+        (!world_blocked || actor_hit.time <= hit->time)) {
+        *hit = actor_hit;
+        return true;
+    }
+    return world_blocked;
+}
+
 // Drops the box from `from` by `distance` onto the first walkable surface.
 // A steeper surface met on the way down is in the way: the box cannot come to
 // rest through it, so there is no floor.
@@ -320,7 +334,7 @@ bool enters(const Vec3& r, const Vec3& n) { return vdot(r, n) < -kPlaneTolerance
 // and repeat. A walking move stays in its support plane, which is the last
 // walkable surface it hit or else the horizontal plane. A falling move slides
 // in 3D. `wall` records the last blocking surface that is not walkable.
-SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
+SlideResult slide_move(World& w, CollisionWorld* cw, Object* pawn, const PawnShape& s,
                        Vec3* loc, Vec3* vel, Vec3 delta, bool walking,
                        const SweepHit* first = nullptr) {
     perf::Zone zone(perf::kMoveSlide);
@@ -341,21 +355,7 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
             hit = *first;
             blocked = first->hit;
         } else {
-            blocked = trace(cw, *loc, move, s, &hit);
-        }
-        // A blocking actor (pawn, movable prop) is part of the move as well;
-        // the level collision world holds the placed geometry.
-        SweepHit actor_hit;
-        bool actor_blocked;
-        {
-            perf::Zone az(perf::kMoveActors);
-            actor_blocked = actor_blocking_sweep(w, pawn, *loc, vadd(*loc, move), s.radius,
-                                                 s.half_height, &actor_hit);
-        }
-        if (actor_blocked &&
-            (!blocked || actor_hit.time <= hit.time)) {
-            hit = actor_hit;
-            blocked = true;
+            blocked = trace_move(w, cw, pawn, *loc, move, s, &hit);
         }
         if (!blocked) {
             *loc = vadd(*loc, move);
@@ -468,14 +468,16 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     };
     SweepHit raised;
     if (cw.line_trace(loc, up, pawn_extent(s), &raised, nullptr, -2.f, true,
-                      SweepContact::Clearance)) return refuse("step-ceiling", raised);
+                      SweepContact::Clearance) ||
+        actor_blocking_sweep(w, pawn, loc, up, s.radius, s.half_height, &raised))
+        return refuse("step-ceiling", raised);
     Vec3 top = vadd(up, delta);
     Vec3 speed = vel ? *vel : Vec3{0.f, 0.f, 0.f};
     SlideResult moved;
     if (slide) {
         top = up;
-        moved = slide_move(w, cw, pawn, s, &top, &speed, delta, true);
-    } else if (trace(cw, up, delta, s, &raised)) {
+        moved = slide_move(w, &cw, pawn, s, &top, &speed, delta, true);
+    } else if (trace_move(w, &cw, pawn, up, delta, s, &raised)) {
         return refuse("step-blocked", raised);
     }
     SweepHit floor;
@@ -486,6 +488,8 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     if (floor.normal.z < std::max(walkable, 0.9f)) return refuse("step-sloped", floor);
     const float drop = top.z - floor.location.z;
     if (drop <= 0.01f || drop > max_step + 0.5f) return refuse("step-drop", floor);
+    if (actor_blocking_sweep(w, pawn, top, floor.location, s.radius, s.half_height, &raised))
+        return refuse("step-actor", raised);
     if (slide && floor.location.z <= loc.z + kContactSkin) return refuse("step-level", floor);
     *out = Vec3{top.x, top.y, floor.location.z};
     if (slide) {
@@ -644,24 +648,25 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     Vec3 delta{vel.x * dt, vel.y * dt, 0.f};
     CollisionWorld* cw = movement_collision_for(start);
     SlideResult slide;
-    if (cw && vlen(delta) > 1e-4f) {
+    if (vlen(delta) > 1e-4f) {
         // Try the step first when the flat move is blocked by a steep surface:
         // APawn::MoveSmooth's raised retry.
         SweepHit first;
-        first.hit = trace(*cw, start, delta, s, &first);
+        first.hit = trace_move(w, cw, pawn, start, delta, s, &first);
         Vec3 stepped;
-        if (first.hit && first.normal.z < walkable_floor_z(w, pawn) &&
+        if (cw && first.hit && !(first.actor && first.source == CollisionSource::Synthetic) &&
+            first.normal.z < walkable_floor_z(w, pawn) &&
             try_step_up(w, *cw, pawn, s, start, delta, &stepped)) {
             loc = stepped;
             slide.full = true;
             slide.moved = delta;
         } else {
             const Vec3 speed = vel;
-            slide = slide_move(w, *cw, pawn, s, &loc, &vel, delta, true, &first);
+            slide = slide_move(w, cw, pawn, s, &loc, &vel, delta, true, &first);
             // Cornered on the flat: the way on may be up a step beside a wall.
             Vec3 raised_speed = speed;
             SlideResult raised;
-            if (slide.cornered &&
+            if (cw && slide.cornered && !(slide.wall.actor && slide.wall.source == CollisionSource::Synthetic) &&
                 try_step_up(w, *cw, pawn, s, start, delta, &stepped, &raised_speed, &raised)) {
                 loc = stepped;
                 vel = raised_speed;
@@ -749,10 +754,17 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     const float terminal = terminal_velocity(w, pawn);
     const float air_control = kDefaultAirControl;
 
-    // APawn::physFalling: the controller's acceleration only steers a little in
-    // the air, then gravity integrates and the fall speed is clamped.
-    vel.x += acc.x * air_control * dt;
-    vel.y += acc.y * air_control * dt;
+    // APawn::physFalling: RMM_Accel owns horizontal velocity while gravity
+    // still controls Z. SlideToTarget is consumed by walking's CalcVelocity.
+    const RootMotionDrive root = take_root_motion(w, pawn, dt);
+    if (root.accel_mode) {
+        vel.x = root.translation.x / dt;
+        vel.y = root.translation.y / dt;
+        w.set_vec(pawn, "Acceleration", Vec3{0.f, 0.f, 0.f});
+    } else {
+        vel.x += acc.x * air_control * dt;
+        vel.y += acc.y * air_control * dt;
+    }
     vel.z += gz * dt;
     if (vel.z < -terminal) vel.z = -terminal;
 
@@ -760,8 +772,8 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     Vec3 delta{vel.x * dt, vel.y * dt, vel.z * dt};
     CollisionWorld* cw = movement_collision_for(start);
     SlideResult slide;
-    if (cw && vlen(delta) > 1e-4f) {
-        slide = slide_move(w, *cw, pawn, s, &loc, &vel, delta, false);
+    if (vlen(delta) > 1e-4f) {
+        slide = slide_move(w, cw, pawn, s, &loc, &vel, delta, false);
     } else {
         loc = vadd(loc, delta);
         slide.moved = delta;

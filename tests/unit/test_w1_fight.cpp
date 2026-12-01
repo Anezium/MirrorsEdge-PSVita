@@ -3248,6 +3248,93 @@ TEST(w1_slide_to_target_arms_and_drives_the_pawn) {
     world.destroy(rig.alice);
 }
 
+TEST(w1_attack5_slide_sweeps_wall_and_pawn) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* grunt = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr,
+                                {}, {175.f, 0.f, 0.f}, {}, nullptr, nullptr);
+    Object* mesh = rig.alice ? get<Object*>(rig.alice, "Mesh") : nullptr;
+    Object* cylinder = rig.alice ? get<Object*>(rig.alice, "CylinderComponent") : nullptr;
+    Object* grunt_cylinder = grunt ? get<Object*>(grunt, "CylinderComponent") : nullptr;
+    CHECK(mesh && cylinder && grunt_cylinder);
+    if (!mesh || !cylinder || !grunt_cylinder) return;
+    const float radius = world.get_float(cylinder, "CollisionRadius");
+    const float height = world.get_float(cylinder, "CollisionHeight");
+    const float grunt_radius = world.get_float(grunt_cylinder, "CollisionRadius");
+    const float grunt_height = world.get_float(grunt_cylinder, "CollisionHeight");
+    for (Object* pawn : {rig.alice, grunt}) {
+        world.set_bool(pawn, "bCollideActors", true);
+        world.set_bool(pawn, "bBlockActors", true);
+    }
+    world.set_vec(grunt, "Location", {175.f, 0.f, grunt_height});
+    world.set_byte(mesh, "RootMotionMode", 3);
+    world.set_byte(mesh, "PreviousRMM", 3);
+
+    enum class Obstacle { Wall, Pawn, StepAndPawn };
+    for (auto obstacle : {Obstacle::Wall, Obstacle::Pawn, Obstacle::StepAndPawn}) {
+        const bool wall = obstacle == Obstacle::Wall;
+        GeometryCollisionWorld collision;
+        collision.geometry.add_box({0, 0, -10}, {1000, 1000, 10});
+        if (wall) collision.geometry.add_box({100, 0, 200}, {1, 200, 200});
+        if (obstacle == Obstacle::StepAndPawn)
+            collision.geometry.add_box({236, 0, 10}, {180, 200, 10});
+        collision.geometry.finalize();
+        set_collision_world(&collision);
+        world.set_vec(rig.alice, "Location", {0.f, 0.f, height});
+        world.set_byte(rig.alice, "Physics", PHYS_Walking);
+        world.set_bool(rig.alice, "bSlidingToTarget", true);
+        world.set_float(rig.alice, "SlideToTargetDuration", 0.04f);
+        world.set_float(rig.alice, "SlideToTargetTimeAccumulated", 0.f);
+        world.set_vec(rig.alice, "SlideToTargetDeltaVel", {225.f / 0.04f, 0.f, 0.f});
+
+        // At 30 Hz the first step already exceeds either contact distance.
+        // The crossing tick also sweeps the full requested velocity.
+        for (int step = 0; step < 2; ++step) tick_pawn(world, rig.alice, 1.f / 30.f);
+        const float stop = wall ? 99.f - radius * 0.70710678f
+                                : 175.f - grunt_radius - radius * 1.001f;
+        CHECK_NEAR(world.get_vec(rig.alice, "Location").x, stop, 0.5f);
+        CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 0.f, 0.1f);
+        CHECK(pawn_movement_info(rig.alice).last_wall_actor == (wall ? nullptr : grunt));
+        CHECK(!world.get_bool(rig.alice, "bSlidingToTarget"));
+        set_collision_world(nullptr);
+    }
+    world.destroy(grunt);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+TEST(w1_falling_root_motion_sweeps_wall) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* mesh = rig.alice ? get<Object*>(rig.alice, "Mesh") : nullptr;
+    Object* cylinder = rig.alice ? get<Object*>(rig.alice, "CylinderComponent") : nullptr;
+    CHECK(mesh && cylinder);
+    if (!mesh || !cylinder) return;
+    GeometryCollisionWorld collision;
+    collision.geometry.add_box({100, 0, 200}, {1, 200, 200});
+    collision.geometry.finalize();
+    set_collision_world(&collision);
+    world.set_vec(rig.alice, "Location", {0.f, 0.f, 250.f});
+    world.set_byte(rig.alice, "Physics", PHYS_Falling);
+    world.set_byte(mesh, "RootMotionMode", 3);
+    world.set_byte(mesh, "PreviousRMM", 3);
+    const Vec3 delta{225.f, 0.f, 100.f};
+    put_struct_member(mesh, "RootMotionDelta", "Translation", &delta, sizeof delta);
+    tick_pawn(world, rig.alice, 0.04f);
+    const Vec3 location = world.get_vec(rig.alice, "Location");
+    const float radius = world.get_float(cylinder, "CollisionRadius");
+    CHECK_NEAR(location.x, 99.f - radius * 0.70710678f, 0.5f);
+    CHECK(location.z < 250.f);
+    CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 0.f, 0.1f);
+    set_collision_world(nullptr);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
 // target-slot-or-stale-delta: no target clears the delta, an actor that fills
 // no target slot leaves the previous delta, a matched mesh actor faces its
 // stored lock-on point.
