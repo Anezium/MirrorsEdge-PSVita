@@ -2519,10 +2519,10 @@ std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_
     for (int32_t i = 0; vars->data && ves > 0 && i < vars->num; ++i) {
         Object* v = nullptr;
         std::memcpy(&v, static_cast<uint8_t*>(vars->data) + size_t(i) * size_t(ves), sizeof v);
-<<<<<<< HEAD
-        if (v || retain_null) out.push_back(v);
-=======
-        if (!v) continue;
+        if (!v) {
+            if (retain_null) out.push_back(nullptr);
+            continue;
+        }
         // A linked SeqVar_External redirects to the variables the parent
         // sequence connects to its LinkVar entry.
         std::vector<Object*> ext = resolve_external(v);
@@ -2532,7 +2532,6 @@ std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_
         } else {
             out.push_back(v);
         }
->>>>>>> kismet-ops-20261130T222229Z
     }
     return out;
 }
