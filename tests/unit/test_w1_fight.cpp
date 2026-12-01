@@ -1600,6 +1600,11 @@ TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     add_object(alice, "Components", mesh);
     CHECK(call(world, alice, "DetachComponent", {{arg_object(mesh)}}));
     CHECK(get<Object*>(mesh, "Owner") == nullptr);
+    // AActor::DetachComponent leaves the skeletal attachment (UE3
+    // UnScript.cpp:4264); only the mesh's own DetachComponent clears it.
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == parent);
+    CHECK(world.skeletal_attachment(mesh).socket == knife);
+    CHECK(call(world, parent, "DetachComponent", {{arg_object(mesh)}}));
     CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == nullptr);
     CHECK(world.skeletal_attachment(mesh).socket.none());
     CHECK(call(world, parent, "AttachComponentToSocket", {{arg_object(mesh), socket}}));
@@ -1609,6 +1614,70 @@ TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     CHECK(world.skeletal_attachment(mesh).socket.none());
     CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == nullptr);
     for (Object* actor : {valid, shapes_only, bad_asset, blade, alice}) CHECK(world.destroy(actor));
+}
+
+// One code path on host and Vita: the World keeps the skeletal attachment
+// record on both builds. Actor.DetachComponent leaves AttachedToSkelComponent,
+// so a later DetachFromAny takes the mesh branch and clears the attachment,
+// the mesh's Attachments entry and the owner's AllComponents row.
+TEST(w1_actor_detach_keeps_skeletal_attachment_for_detach_from_any) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* alice_model = alice_export(*f, 17780);
+    Object* blade_model = alice_export(*f, 44472);
+    CHECK(alice_model && blade_model);
+    if (!alice_model || !blade_model) return;
+    const Vec3 origin{42000, 40000, 40000};
+    Object* alice = world.spawn(alice_model->cls, nullptr, {}, origin, {}, alice_model, nullptr);
+    Object* blade = world.spawn(blade_model->cls, alice, {}, origin, {}, blade_model, nullptr);
+    CHECK(alice && blade);
+    if (!alice || !blade) return;
+    Object* parent = get<Object*>(alice, "Mesh");
+    Object* mesh = get<Object*>(blade, "Mesh");
+    CHECK(parent && mesh);
+    if (!parent || !mesh) return;
+    const Name knife = names().make("knife");
+    auto socket = [knife](Property*, uint8_t* at) { std::memcpy(at, &knife, sizeof knife); };
+    auto listed = [&] {
+        const auto attachments = get<ScriptArray>(parent, "Attachments");
+        Property* p = prop(parent, "Attachments");
+        Struct* entry = static_cast<Struct*>(prop_inner(p)->ref);
+        Property* component = entry->find_prop(names().make("Component"));
+        const int32_t stride = prop_inner(p)->elem_size;
+        int count = 0;
+        for (int32_t i = 0; i < attachments.num; ++i) {
+            Object* child = nullptr;
+            std::memcpy(&child, static_cast<uint8_t*>(attachments.data) + size_t(i) * size_t(stride) +
+                                    component->offset, sizeof child);
+            count += child == mesh;
+        }
+        return count;
+    };
+    CHECK(call(world, parent, "AttachComponentToSocket", {{arg_object(mesh), socket}}));
+    put(mesh, "Owner", alice);
+    put_bool(mesh, "bAttached", true);
+    add_object(alice, "Components", mesh);
+    add_object(alice, "AllComponents", mesh);
+    CHECK_EQ(listed(), 1);
+
+    CHECK(call(world, alice, "DetachComponent", {{arg_object(mesh)}}));
+    CHECK(get<Object*>(mesh, "Owner") == nullptr);
+    CHECK(!get_bool(mesh, "bAttached"));
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == parent);
+    CHECK(world.skeletal_attachment(mesh).parent == parent);
+    CHECK(world.skeletal_attachment(mesh).socket == knife);
+    CHECK_EQ(listed(), 1);
+
+    put(mesh, "Owner", alice);
+    put_bool(mesh, "bAttached", true);
+    CHECK(call(world, mesh, "DetachFromAny", {}));
+    CHECK(get<Object*>(mesh, "AttachedToSkelComponent") == nullptr);
+    CHECK(world.skeletal_attachment(mesh).parent == nullptr);
+    CHECK_EQ(listed(), 0);
+    CHECK(get<Object*>(mesh, "Owner") == nullptr);
+    CHECK(!get_bool(mesh, "bAttached"));
+    for (Object* actor : {blade, alice}) CHECK(world.destroy(actor));
 }
 
 TEST(w1_damage_uses_weapon_config_live_multiplier_and_npc_activation_overrides) {

@@ -176,9 +176,7 @@ bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* d
     object_array_remove(world, pawn, "Components", mesh);
     object_array_remove(world, pawn, "AllComponents", mesh);
     set_component(world, mesh, "ParentAnimComponent", nullptr);
-#ifdef AMR_HOST_NAVIGATION
     world.set_skeletal_attachment(mesh, nullptr);
-#endif
     world.set_object(mesh, "Owner", drop);
     object_array_add(world, drop, "Components", mesh);
     set_component(world, drop, "SkelComp", mesh);

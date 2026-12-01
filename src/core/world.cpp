@@ -584,27 +584,6 @@ void World::associate_spawned_controller(Object* pawn, Object* controller) {
     spawned_controllers_[pawn] = controller;
 }
 
-World::SkeletalAttachment World::skeletal_attachment(Object* component) const {
-    auto it = skeletal_attachments_.find(component);
-    return it != skeletal_attachments_.end() ? it->second : SkeletalAttachment{};
-}
-
-void World::set_skeletal_attachment(Object* component, Object* parent, Name socket) {
-    if (!component || !component->props) return;
-    Property* p = prop_of(component, "AttachedToSkelComponent");
-    if (!p || p->pk != PropKind::Component) return;
-    std::memcpy(component->props + p->offset, &parent, sizeof parent);
-    if (parent) skeletal_attachments_[component] = {parent, socket};
-    else skeletal_attachments_.erase(component);
-}
-
-void World::detach_skeletal_attachment(Object* parent, Object* component) {
-    Object* current = nullptr;
-    if (Property* p = prop_of(component, "AttachedToSkelComponent"); p && component->props)
-        std::memcpy(&current, component->props + p->offset, sizeof current);
-    if (current == parent) set_skeletal_attachment(component, nullptr);
-}
-
 World::MeleeActivation World::melee_activation(Object* weapon) const {
     auto it = melee_activations_.find(weapon);
     return it != melee_activations_.end() ? it->second : MeleeActivation{};
@@ -881,14 +860,27 @@ void World::detach_component(Object* actor, Object* component) {
     }
     set_object(component, "Owner", nullptr);
     set_bool(component, "bAttached", false);
-#ifdef AMR_HOST_NAVIGATION
-    for (auto it = skeletal_attachments_.begin(); it != skeletal_attachments_.end();) {
-        const auto current = it++;
-        if (current->second.parent == component)
-            set_skeletal_attachment(current->first, nullptr);
-    }
-    set_skeletal_attachment(component, nullptr);
-#endif
+}
+
+World::SkeletalAttachment World::skeletal_attachment(Object* component) const {
+    auto it = skeletal_attachments_.find(component);
+    return it != skeletal_attachments_.end() ? it->second : SkeletalAttachment{};
+}
+
+void World::set_skeletal_attachment(Object* component, Object* parent, Name socket) {
+    if (!component || !component->props) return;
+    Property* p = prop_of(component, "AttachedToSkelComponent");
+    if (!p || p->pk != PropKind::Component) return;
+    std::memcpy(component->props + p->offset, &parent, sizeof parent);
+    if (parent) skeletal_attachments_[component] = {parent, socket};
+    else skeletal_attachments_.erase(component);
+}
+
+void World::detach_skeletal_attachment(Object* parent, Object* component) {
+    Object* current = nullptr;
+    if (Property* p = prop_of(component, "AttachedToSkelComponent"); p && component->props)
+        std::memcpy(&current, component->props + p->offset, sizeof current);
+    if (current == parent) set_skeletal_attachment(component, nullptr);
 }
 
 void World::detach_actor_components(Object* actor) {
@@ -897,9 +889,7 @@ void World::detach_actor_components(Object* actor) {
     auto& list = *reinterpret_cast<ScriptArray*>(actor->props + p->offset);
     while (list.num > 0) {
         Object* component = static_cast<Object**>(list.data)[--list.num];
-#ifdef AMR_HOST_NAVIGATION
         animtree_reset_component(*this, component);
-#endif
         detach_component(nullptr, component);
     }
     array_free(list);
@@ -1554,12 +1544,12 @@ void World::prune_level_objects(const std::unordered_set<Object*>& removed) {
         if (removed.count(it->first) || removed.count(it->second)) it = spawned_controllers_.erase(it);
         else ++it;
     }
+#endif
     for (auto it = skeletal_attachments_.begin(); it != skeletal_attachments_.end(); ) {
         const auto current = it++;
         if (removed.count(current->first) || removed.count(current->second.parent))
             set_skeletal_attachment(current->first, nullptr);
     }
-#endif
     for (auto& route : level_routes_)
         for (Object*& a : route.actors) if (removed.count(a)) a = nullptr;
     level_routes_.erase(std::remove_if(level_routes_.begin(), level_routes_.end(),

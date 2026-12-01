@@ -997,19 +997,10 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)loc;
     (void)rot;
     (void)scale;
-#ifdef AMR_HOST_NAVIGATION
     W(vm, f).set_skeletal_attachment(component, self);
     if (component && component->props)
         if (ParticleLife* life = W(vm, f).particle_life())
             life->attached(component, W(vm, f).get_object(self, "Owner"));
-#else
-    if (component && component->props) {
-        if (Property* p = class_prop(component, "AttachedToSkelComponent"))
-            if (p->pk == PropKind::Component) std::memcpy(component->props + p->offset, &self, sizeof self);
-        if (ParticleLife* life = W(vm, f).particle_life())
-            life->attached(component, W(vm, f).get_object(self, "Owner"));
-    }
-#endif
     log_once(vm, "Engine.SkeletalMeshComponent.AttachComponent",
              "skeletal meshes are decoded and animated (animtree.cpp), but bone attachment is "
              "not simulated; AttachedToSkelComponent is written and the attachment transform is "
@@ -1079,14 +1070,7 @@ void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
                  "a missing socket attaches with the socket name as the bone; AMR writes the "
                  "attachment state but resolves attached transforms from sockets only");
     add_skeletal_attachment(self, component, bone);
-#ifdef AMR_HOST_NAVIGATION
     w.set_skeletal_attachment(component, self, found ? socket : Name{});
-#else
-    // The World's skeletal attachment records are host-only; the Vita build
-    // keeps the component's AttachedToSkelComponent, as AttachComponent does.
-    if (Property* p = class_prop(component, "AttachedToSkelComponent"); p && p->pk == PropKind::Component)
-        std::memcpy(component->props + p->offset, &self, sizeof self);
-#endif
     if (ParticleLife* life = w.particle_life()) life->attached(component, w.get_object(self, "Owner"), self, socket);
 }
 
@@ -1101,13 +1085,7 @@ void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* parent = obj_ref(w, component, "AttachedToSkelComponent");
     if (!listed && parent != self) return;
     if (ParticleLife* life = w.particle_life()) life->detached(component);
-#ifdef AMR_HOST_NAVIGATION
     w.detach_skeletal_attachment(self, component);
-#else
-    if (parent == self)
-        if (Property* p = class_prop(component, "AttachedToSkelComponent"); p && p->pk == PropKind::Component)
-            std::memset(component->props + p->offset, 0, sizeof(Object*));
-#endif
     set_bool_on(component, "bAttached", false);
 }
 
@@ -3670,14 +3648,8 @@ void detach_from_any(Vm& vm, World& w, Object* self) {
                         (!owner || array_remove(owner, "Components", self));
     if (mesh) {
         remove_skeletal_attachment(mesh, self);
-#ifdef AMR_HOST_NAVIGATION
-        // Also drops the host socket record that drives the attached transform.
+        // Also drops the socket record that drives the attached transform.
         w.set_skeletal_attachment(self, nullptr);
-#else
-        Property* parent = class_prop(self, "AttachedToSkelComponent");
-        Object* none = nullptr;
-        std::memcpy(self->props + parent->offset, &none, sizeof none);
-#endif
     } else if (!direct) {
         mesh = unlink_owner_skeletal_attachment(owner, self);
     }
