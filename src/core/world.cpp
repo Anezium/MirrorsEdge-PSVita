@@ -11,6 +11,7 @@
 #include "kismet.h"
 #ifdef AMR_HOST_NAVIGATION
 #include "weapon_contact.h"
+#include "projectile.h"
 #endif
 #include "perf.h"
 #include "streaming.h"
@@ -945,6 +946,7 @@ void World::tick(float dt) {
     tick_list_ = actors_;
 #ifdef AMR_HOST_NAVIGATION
     Class* melee_weapon = lk_.find_class("AliceGame.AliceGameWeaponBase");
+    Class* pepper_projectile = lk_.find_class("AliceGame.PepperGrinderPrimaryProjectile");
 #endif
     Class* kynapse_pawn = lk_.find_class("AliceGame.AliceGameKynapsePawn");
     for (Object* a : tick_list_) {
@@ -1019,6 +1021,10 @@ void World::tick(float dt) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
+#ifdef AMR_HOST_NAVIGATION
+        if (pepper_projectile && a->is_a(pepper_projectile) && is_live(a))
+            tick_pepper_projectile(*this, a, dt);
+#endif
         // The Kynapse pawn's native Tick runs TickUnattachedComponent with
         // the original delta after its parent tick (physics, state code,
         // timers, LifeSpan) has returned. The falling-state latent-animation

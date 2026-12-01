@@ -22,6 +22,7 @@
 #include "core/natives_engine.h"
 #include "core/natives_kynapse.h"
 #include "core/npc_notifies.h"
+#include "core/projectile.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/streaming.h"
@@ -3384,12 +3385,14 @@ TEST(w1_tv0031_primary_reset_prepares_the_untargeted_trace) {
     Fixture* f = ready();
     if (!f) return;
     auto& world = *f->world;
+    auto* player = f->make("AliceGame.AlicePawn", nullptr, "PepperResetInstigator");
     auto* weapon = f->make("AliceGame.EyeStaff", nullptr, "PepperResetWeapon");
     auto* shot = f->make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "PepperResetShot");
     auto* trace = f->make("AliceGame.PepperGrinderPrimaryProjectileTrace", shot, "PepperResetTrace");
     auto* tracker = f->make("AliceGame.AttackActorInfo", shot, "PepperResetTracker");
-    CHECK(weapon && shot && trace && tracker);
-    if (!weapon || !shot || !trace || !tracker) return;
+    CHECK(player && weapon && shot && trace && tracker);
+    if (!player || !weapon || !shot || !trace || !tracker) return;
+    world.set_object(weapon, "Instigator", player);
     world.set_object(shot, "RangeAttackActorList", tracker);
     world.set_object(shot, "ProjTrace", trace);
     world.set_vec(shot, "Location", {1.f, 2.f, 3.f});
@@ -3401,7 +3404,7 @@ TEST(w1_tv0031_primary_reset_prepares_the_untargeted_trace) {
     world.set_float(shot, "RadiusDamageTime", .125f);
     put(shot, "KnockBackID", int32_t(-1));
     struct Args input{{[&](Property*, uint8_t* value) { put_object(value, shot); }}};
-    call(world, weapon, "ResetProjectileInitPara", input);
+    CHECK(call(world, weapon, "ResetProjectileInitPara", input));
     CHECK_EQ(world.get_float(shot, "DamageRadius"), 50.f);
     CHECK_EQ(world.get_float(shot, "RadiusDamageLeftTime"), .125f);
     CHECK_EQ(world.get_float(trace, "RefSpeed"), 42.f);
@@ -3411,6 +3414,412 @@ TEST(w1_tv0031_primary_reset_prepares_the_untargeted_trace) {
     CHECK_NEAR(dest.y, 10.f, 1e-4);
     CHECK_NEAR(dest.z, 3.f, 1e-4);
     CHECK(!world.get_name(trace, "ReplacedFireSocket").none());
+
+    // TV-0034 light and rigid-ball reset lanes share the same base lifetime.
+    Object* light = f->make("Engine.PointLightComponent", shot, "PepperResetLight");
+    Object* ball = f->make("Engine.Actor", nullptr, "PepperResetBall");
+    CHECK(light && ball);
+    if (!light || !ball) return;
+    put(shot, "ProjectileLight", light);
+    const float prior_life = world.get_float(shot, "LifeSpan");
+    CHECK(prior_life > 0.f);
+    CHECK(call(world, weapon, "ResetProjectileInitPara", input));
+    CHECK_EQ(world.get_float(shot, "LifeSpan"), prior_life);
+    world.set_object(shot, "RigidBall", ball);
+    CHECK(call(world, weapon, "ResetProjectileInitPara", input));
+    CHECK_EQ(world.get_float(shot, "LifeSpan"), 0.f);
+    CHECK_EQ(world.get_vec(shot, "LastLocation").x, world.get_vec(shot, "Location").x);
+}
+
+TEST(w1_tv0034_base_trace_finalizes_with_or_without_a_socket) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* player = f->make("Engine.Pawn", nullptr, "TraceInstigator");
+    auto* weapon = f->make("AliceGame.EyeStaff", nullptr, "TraceWeapon");
+    auto* trace = f->make("AliceGame.AliceGameProjectileTrace", nullptr, "TraceInit");
+    auto* projectile = f->make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "TraceProjectile");
+    CHECK(player && weapon && trace && projectile);
+    if (!player || !weapon || !trace || !projectile) return;
+    world.set_object(weapon, "Instigator", player);
+    put<Object*>(weapon, "Mesh", nullptr);
+
+    world.set_bool(trace, "bInRebounding", true);
+    world.set_bool(trace, "bAlwaysMaxShotDistance", true);
+    world.set_bool(trace, "bNoXYAcceleration", true);
+    world.set_bool(trace, "bNeedUpdateAccelarationWhenInit", true);
+    world.set_float(trace, "FlightTime", 7.f);
+    init_projectile_trace(*f->vm, trace, weapon, nullptr, 5000.f);
+    CHECK(!world.get_bool(trace, "bInRebounding"));
+    CHECK(world.get_bool(trace, "bAlwaysMaxShotDistance"));
+    CHECK(world.get_bool(trace, "bNoXYAcceleration"));
+    CHECK(world.get_bool(trace, "bNeedUpdateAccelarationWhenInit"));
+    CHECK_EQ(world.get_float(trace, "FlightTime"), 7.f);
+
+    const auto set_trace = [&](Vec3 velocity, Vec3 dest, float speed) {
+        world.set_vec(projectile, "Location", {});
+        world.set_vec(projectile, "Velocity", velocity);
+        world.set_vec(projectile, "Acceleration", {10.f, 0.f, 0.f});
+        world.set_vec(trace, "DestLocation", dest);
+        world.set_float(trace, "RefSpeed", speed);
+        world.set_bool(trace, "bNoXYAcceleration", false);
+        world.set_bool(trace, "bNeedUpdateAccelarationWhenInit", false);
+        world.set_bool(projectile, "bPersistentProjectile", false);
+    };
+    set_trace({5000, 0, 0}, {5000, 0, 0}, 5000.f);
+    world.set_bool(trace, "bAlwaysMaxShotDistance", false);
+    init_projectile_trace(*f->vm, trace, weapon, projectile, 5000.f);
+    CHECK_EQ(world.get_vec(projectile, "Velocity").x, 5000.f);
+    CHECK_EQ(world.get_vec(projectile, "Acceleration").x, 0.f);
+    CHECK_EQ(world.get_float(trace, "FlightTime"), 1.f);
+    CHECK_EQ(world.get_float(projectile, "LifeSpan"), 1.2f);
+
+    world.set_bool(trace, "bAlwaysMaxShotDistance", true);
+    world.set_object(trace, "TargetEnemyActor", player);
+    init_projectile_trace(*f->vm, trace, weapon, projectile, 10000.f);
+    CHECK(world.get_object(trace, "TargetEnemyActor") == player);
+    CHECK_EQ(world.get_vec(trace, "DestLocation").x, 5000.f);
+    CHECK_EQ(world.get_float(projectile, "LifeSpan"), 3.f);
+
+    set_trace({3, 0, 0}, {10, 4, 0}, 3.f);
+    world.set_bool(trace, "bNoXYAcceleration", true);
+    init_projectile_trace(*f->vm, trace, weapon, projectile, 6.f);
+    CHECK_EQ(world.get_vec(trace, "DestLocation").x, 6.f);
+    CHECK_EQ(world.get_vec(trace, "DestLocation").y, 0.f);
+    CHECK_EQ(world.get_float(trace, "FlightTime"), 2.f);
+    CHECK_EQ(world.get_float(projectile, "LifeSpan"), 2.2f);
+
+    set_trace({3, 4, 0}, {10, 0, 0}, 5.f);
+    world.set_bool(trace, "bNeedUpdateAccelarationWhenInit", true);
+    init_projectile_trace(*f->vm, trace, weapon, projectile, 100.f);
+    CHECK_NEAR(world.get_vec(projectile, "Velocity").x, 5.f, .00001f);
+    CHECK_NEAR(world.get_vec(projectile, "Velocity").y, 6.666667f, .00001f);
+    CHECK_NEAR(world.get_vec(projectile, "Acceleration").x, 0.f, .00001f);
+    CHECK_NEAR(world.get_vec(projectile, "Acceleration").y, -6.666667f, .00001f);
+    CHECK_EQ(world.get_float(trace, "FlightTime"), 2.f);
+    CHECK_EQ(world.get_float(projectile, "LifeSpan"), 4.f);
+
+    set_trace({-3, 4, 0}, {10, 0, 0}, 5.f);
+    world.set_bool(projectile, "bPersistentProjectile", true);
+    world.set_float(projectile, "LifeSpan", 7.f);
+    init_projectile_trace(*f->vm, trace, weapon, projectile, 10.f);
+    CHECK_EQ(world.get_vec(projectile, "Velocity").x, -3.f);
+    CHECK_EQ(world.get_vec(projectile, "Velocity").y, 4.f);
+    CHECK_EQ(world.get_float(trace, "FlightTime"), 2.f);
+    CHECK_EQ(world.get_float(projectile, "LifeSpan"), 7.f);
+    CHECK_EQ(world.get_vec(projectile, "Acceleration").x, 0.f);
+}
+
+TEST(w1_tv0034_pepper_socket_launch_and_derived_relocation) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    World& world = *f.world;
+    auto* weapon = f.make("AliceGame.EyeStaff", nullptr, "SocketTraceWeapon");
+    auto* player = f.make("Engine.Pawn", nullptr, "SocketInstigator");
+    auto* mesh = f.make("Engine.SkeletalMeshComponent", weapon, "SocketTraceMesh");
+    auto* projectile = f.make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "SocketTraceProjectile");
+    auto* trace = f.make("AliceGame.PepperGrinderPrimaryProjectileTrace", projectile, "SocketTrace");
+    CHECK(weapon && player && mesh && projectile && trace);
+    if (!weapon || !player || !mesh || !projectile || !trace) return;
+    world.set_object(weapon, "Instigator", player);
+    put(weapon, "Mesh", mesh);
+    world.set_byte(weapon, "WeaponPositionType", 0);
+    world.set_name(weapon, "RangeAttackSocket", names().make("RangeRefSocket"));
+    world.set_name(trace, "ReplacedFireSocket", names().make("Weapon_Muzzle3"));
+    world.set_float(trace, "RefSpeed", 5000.f);
+    world.set_bool(projectile, "bCollideWorld", false);
+    world.set_object(projectile, "ProjTrace", trace);
+    world.set_vec(projectile, "Location", {20, 0, 0});
+    world.set_vec(projectile, "Velocity", {5000, 0, 0});
+    world.set_vec(trace, "DestLocation", {10020, 0, 0});
+
+    static std::vector<Name> socket_queries;
+    static Rot3 base_socket_rotation{};
+    socket_queries.clear();
+    base_socket_rotation = {};
+    CHECK(f.vm->register_native("Engine.SkeletalMeshComponent.GetSocketWorldLocationAndRotation",
+        [](Vm& vm, Frame& frame, Object*, uint8_t* result) {
+            const Name socket = vm.get_name(frame);
+            uint8_t scratch_location[sizeof(Vec3)]{};
+            uint8_t scratch_rotation[sizeof(Rot3)]{};
+            auto* location = vm.get_ref(frame, scratch_location);
+            auto* rotation = vm.get_ref(frame, scratch_rotation);
+            vm.get_int(frame);
+            vm.finish(frame);
+            socket_queries.push_back(socket);
+            const bool base = socket == names().make("RangeRefSocket");
+            const bool muzzle = socket == names().make("Weapon_Muzzle3");
+            if (base || muzzle) {
+                put_vec(location, base ? Vec3{50, 0, 0} : Vec3{-16.46748f, 1.5f, -2.5f});
+                put_rot(rotation, base_socket_rotation);
+            }
+            amr::put_bool(result, base || muzzle);
+        }));
+    init_projectile_trace(*f.vm, trace, weapon, projectile, 10000.f);
+    CHECK_EQ(world.get_vec(projectile, "Location").x, 50.f);
+    CHECK_EQ(world.get_vec(projectile, "Velocity").x, 5000.f);
+    CHECK_NEAR(world.get_float(trace, "FlightTime"), 1.994f, .00001f);
+    CHECK_NEAR(world.get_float(projectile, "LifeSpan"), 3.994f, .00001f);
+    relocate_pepper_projectile(*f.vm, trace, weapon, projectile);
+    CHECK_NEAR(world.get_vec(projectile, "Location").x, -16.46748f, .00001f);
+    CHECK_EQ(world.get_vec(projectile, "Location").y, 1.5f);
+    CHECK_EQ(world.get_vec(projectile, "Location").z, -2.5f);
+    const std::vector<Name> expected{names().make("RangeRefSocket"), names().make("Weapon_Muzzle3")};
+    CHECK(socket_queries == expected);
+    CHECK_NEAR(world.get_float(trace, "FlightTime"), 1.994f, .00001f);
+
+    world.set_vec(projectile, "LastLocation", world.get_vec(projectile, "Location"));
+    world.set_byte(projectile, "Physics", 6);
+    tick_pepper_projectile(world, projectile, .02f);
+    CHECK_NEAR(world.get_vec(projectile, "Location").x, 83.53252f, .00001f);
+    CHECK_NEAR(world.get_vec(projectile, "LastLocation").x, 83.53252f, .00001f);
+    CHECK_NEAR(world.get_float(trace, "FlightTime"), 1.974f, .00001f);
+
+    world.set_bool(trace, "bAlwaysMaxShotDistance", true);
+    world.set_object(trace, "TargetEnemyActor", player);
+    world.set_vec(trace, "DestLocation", {50, 100, 0});
+    init_projectile_trace(*f.vm, trace, weapon, projectile, 5000.f);
+    CHECK(!world.get_object(trace, "TargetEnemyActor"));
+    CHECK_EQ(world.get_vec(trace, "DestLocation").y, 5000.f);
+    CHECK_EQ(world.get_vec(projectile, "Velocity").y, 5000.f);
+    CHECK_EQ(world.get_float(trace, "FlightTime"), 1.f);
+    CHECK_EQ(world.get_float(projectile, "LifeSpan"), 1.2f);
+
+    world.set_byte(trace, "ProjInitType", 1);
+    world.set_bool(trace, "bAlwaysMaxShotDistance", false);
+    world.set_float(trace, "AngleToleranceXY", 0.f);
+    world.set_float(trace, "AngleToleranceZ", 0.f);
+    base_socket_rotation = {0, 16384, 0};
+    init_projectile_trace(*f.vm, trace, weapon, projectile, 5000.f);
+    CHECK_EQ(world.get_rot(projectile, "Rotation").yaw, 16384);
+    CHECK_NEAR(world.get_vec(projectile, "Velocity").y, 5000.f, .001f);
+    CHECK_EQ(world.get_float(trace, "FlightTime"), 1.f);
+
+    world.set_name(trace, "ReplacedFireSocket", names().make("MissingSocket"));
+    relocate_pepper_projectile(*f.vm, trace, weapon, projectile);
+    CHECK_EQ(world.get_vec(projectile, "Location").x, 50.f);
+    CHECK_EQ(world.get_float(trace, "FlightTime"), 1.f);
+
+    world.set_float(trace, "FlightTime", .01f);
+    world.set_byte(projectile, "Physics", PHYS_None);
+    tick_pepper_projectile(world, projectile, .02f);
+    CHECK_EQ(world.get_float(trace, "FlightTime"), -.01f);
+    CHECK_EQ(world.get_vec(projectile, "Location").x, 50.f);
+}
+
+TEST(w1_tv0034_projectile_tracker_preserves_depleted_rows_and_float_threshold) {
+    auto* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* projectile = f->make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "TrackerClockShot");
+    auto* tracker = f->make("AliceGame.AttackActorInfo", projectile, "TrackerClock");
+    CHECK(projectile && tracker);
+    if (!projectile || !tracker) return;
+    world.set_object(projectile, "RangeAttackActorList", tracker);
+    world.set_byte(projectile, "Physics", PHYS_None);
+    Struct* type = nullptr;
+    CHECK(link(tracker, "AttackPawnList", 4, &type));
+    auto* remaining = member(type, "LeftTriggerCount");
+    auto* cooldown = member(type, "LeftRetriggerTime");
+    CHECK(remaining && cooldown);
+    if (!remaining || !cooldown) return;
+
+    constexpr float input_clock[] = {.125f, .03125f, .125f, .0001f, 0.00010000000474974513f};
+    constexpr int32_t count[] = {2, 1, 0, 1, 1};
+    for (int32_t i = 0; i < 5; ++i) {
+        auto* entry = link(tracker, "AttackPawnList", i, &type);
+        std::memcpy(entry + remaining->offset, &count[i], sizeof count[i]);
+        std::memcpy(entry + cooldown->offset, &input_clock[i], sizeof input_clock[i]);
+    }
+    const auto clock = [&](int32_t index) {
+        float value;
+        const auto* entry = link(tracker, "AttackPawnList", index, &type);
+        std::memcpy(&value, entry + cooldown->offset, sizeof value);
+        return value;
+    };
+    tick_pepper_projectile(world, projectile, 0.f);
+    CHECK_EQ(clock(3), -1.f);
+    CHECK_EQ(clock(4), input_clock[4]);
+    tick_pepper_projectile(world, projectile, .03125f);
+    CHECK_EQ(clock(0), .09375f);
+    CHECK_EQ(clock(1), -1.f);
+    CHECK_EQ(clock(2), .125f);
+    CHECK_EQ(get<ScriptArray>(tracker, "AttackPawnList").num, 5);
+}
+
+TEST(w1_tv0034_projectile_contacts_use_the_travelled_segment) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    World& world = *f.world;
+    register_engine_actor_natives(*f.vm, world);
+    Object* attacker = f.make("AliceGame.AlicePawn", nullptr, "PepperContactInstigator");
+    Object* controller = f.make("AliceGame.AlicePlayerController", nullptr, "PepperContactController");
+    auto* projectile = f.make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "PepperContactShot");
+    auto* tracker = f.make("AliceGame.AttackActorInfo", projectile, "PepperContactTracker");
+    auto* type = f.lk.find_class("AliceGame.AliceGameBolterflyPawn");
+    std::string error;
+    auto* fly = world.spawn(type, nullptr, {}, {50, 0, 0}, {}, nullptr, &error);
+    auto* hive = world.spawn(f.lk.find_class("AliceGame.GameBreakableActor"), nullptr, {},
+                             {65, 0, 0}, {}, nullptr, &error);
+    auto* cylinder = f.make("Engine.CylinderComponent", fly, "ContactFlyCylinder");
+    auto* box = f.make("Engine.CylinderComponent", hive, "ContactHiveComponent");
+    auto* damage_type = f.lk.find_class("AliceGame.DmgType_EyeStaff_RangeProjectile");
+    CHECK(attacker && controller && projectile && tracker && fly && hive && cylinder && box);
+    CHECK(damage_type);
+    if (!attacker || !controller || !projectile || !tracker || !fly || !hive || !cylinder || !box) return;
+    world.set_object(projectile, "Instigator", attacker);
+    world.set_object(attacker, "Controller", controller);
+    world.set_object(projectile, "RangeAttackActorList", tracker);
+    world.set_float(projectile, "CheckRadius", 10.f);
+    world.set_float(projectile, "Damage", 3.75f);
+    put(projectile, "MyDamageType", damage_type);
+    world.set_float(projectile, "RadiusAttackRetrigerTime", 0.1f);
+    put(projectile, "RadiusAttackMaxTriggerCount", int32_t(1));
+    world.set_byte(projectile, "Physics", PHYS_None);
+    world.set_vec(projectile, "Velocity", {5000, 0, 0});
+
+    put(fly, "CollisionComponent", cylinder);
+    put(fly, "CylinderComponent", cylinder);
+    put(hive, "CollisionComponent", box);
+    world.set_float(cylinder, "CollisionRadius", 5.f);
+    world.set_float(cylinder, "CollisionHeight", 5.f);
+    world.set_float(box, "CollisionRadius", 5.f);
+    world.set_float(box, "CollisionHeight", 5.f);
+    world.set_byte(fly, "PawnDamageCollisionModeFilter", 0);
+    world.set_bool(fly, "bCollideActors", true);
+    world.set_bool(hive, "bCollideActors", true);
+    world.set_bool(hive, "bCanBreakByAlice", true);
+
+    // Keep callbacks at the real script entry points while observing their order.
+    static std::vector<std::pair<std::string, Object*>> events;
+    static Vec3 hive_hit;
+    static int32_t last_damage = 0;
+    static Object* last_damage_type = nullptr;
+    static Object* last_controller = nullptr;
+    static Object* last_causer = nullptr;
+    events.clear();
+    const auto install = [&](const char* path, NativeFn handler) {
+        auto* fn = static_cast<Function*>(f.lk.find(path, "Function"));
+        CHECK(fn && f.vm->register_native(path, handler));
+        if (fn) {
+            fn->func_flags |= FUNC_Native;
+            fn->script.clear();
+        }
+    };
+    install("AliceGame.AliceGameProjectile.Touch", [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+        Object* other = vm.get_object(frame);
+        CHECK(vm.world->get_bool(receiver, "bAITouch"));
+        events.emplace_back("touch", other);
+    });
+    const auto damage = [](Vm& vm, Frame& frame, Object* receiver, uint8_t*) {
+        last_damage = vm.get_int(frame);
+        last_controller = vm.get_object(frame);
+        vm.get_struct(frame, &hive_hit, sizeof hive_hit);
+        Vec3 momentum;
+        vm.get_struct(frame, &momentum, sizeof momentum);
+        last_damage_type = vm.get_object(frame);
+        if (const auto* causer = frame.node->find_prop(names().make("DamageCauser")))
+            std::memcpy(&last_causer, frame.locals + causer->offset, sizeof last_causer);
+        CHECK(vm.world);
+        events.emplace_back("damage", receiver);
+    };
+    install("AliceGame.AliceGameKynapsePawn.TakeDamage", damage);
+    install("AliceGame.GameBreakableActor.TakeDamage", damage);
+
+    GeometryCollisionWorld geometry;
+    geometry.geometry.add_box({65, 0, 0}, {5, 5, 5}, hive, box);
+    geometry.geometry.finalize();
+    CollisionWorld* previous = collision_world();
+    set_collision_world(&geometry);
+    world.set_vec(projectile, "LastLocation", {0, 0, 0});
+    world.set_vec(projectile, "Location", {100, 0, 0});
+    tick_pepper_projectile(world, projectile, 0.f);
+    const std::vector<std::pair<std::string, Object*>> expected{
+        {"touch", fly}, {"damage", fly}, {"damage", hive}, {"touch", hive}
+    };
+    CHECK(events == expected);
+    CHECK_EQ(last_damage, 3);
+    CHECK(last_damage_type == damage_type);
+    CHECK(last_controller == controller);
+    CHECK(last_causer == projectile);
+    CHECK_NEAR(hive_hit.x, 60.f, .0001f);
+    CHECK_EQ(world.get_vec(projectile, "LastLocation").x, 100.f);
+    CHECK_EQ(get<ScriptArray>(tracker, "AttackPawnList").num, 1);
+    CHECK_EQ(get<ScriptArray>(tracker, "AttackActorList").num, 0);
+    Struct* row_type = nullptr;
+    const auto* hit_row = link(tracker, "AttackPawnList", 0, &row_type);
+    const auto* count = member(row_type, "LeftTriggerCount");
+    int32_t charges = -1;
+    if (hit_row && count) std::memcpy(&charges, hit_row + count->offset, sizeof charges);
+    CHECK_EQ(charges, 0);
+
+    // The fly is depleted and the hive's line test is exactly at the endpoint.
+    events.clear();
+    world.set_vec(projectile, "LastLocation", {0, 0, 0});
+    world.set_vec(projectile, "Location", {60, 0, 0});
+    tick_pepper_projectile(world, projectile, .1f);
+    CHECK(events.empty());
+    set_collision_world(previous);
+}
+
+TEST(w1_tv0034_world_hit_wall_preserves_one_final_range_pass) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    auto& world = *f.world;
+    Object* attacker = f.make("AliceGame.AlicePawn", nullptr, "WallInstigator");
+    auto* projectile = f.make("AliceGame.PepperGrinderPrimaryProjectile", nullptr, "WallShot");
+    CHECK(attacker && projectile);
+    if (!attacker || !projectile) return;
+    world.set_object(projectile, "Instigator", attacker);
+    world.set_bool(projectile, "bCollideWorld", true);
+    world.set_bool(projectile, "bInExplodeDamage", false);
+    world.set_bool(projectile, "bNeedRangeAttackWhenExplode", false);
+    world.set_byte(projectile, "Physics", 6);
+    world.set_vec(projectile, "Velocity", {5000, 0, 0});
+    world.set_vec(projectile, "Location", {});
+    world.set_vec(projectile, "LastLocation", {});
+    world.set_float(projectile, "MaxSpeed", 100.f);
+
+    static int hit_wall = 0;
+    hit_wall = 0;
+    auto* super_hit_wall = static_cast<Function*>(f.lk.find("Engine.Projectile.HitWall", "Function"));
+    CHECK(super_hit_wall && f.vm->register_native("Engine.Projectile.HitWall",
+        [](Vm& vm, Frame& frame, Object* projectile, uint8_t*) {
+            Vec3 normal;
+            vm.get_struct(frame, &normal, sizeof normal);
+            vm.get_object(frame);
+            vm.get_object(frame);
+            vm.finish(frame);
+            CHECK(vm.world->get_bool(projectile, "bNeedRangeAttackWhenExplode"));
+            CHECK(normal.x < -.9f);
+            ++hit_wall;
+            // The vector supplies the post-Explode radius mode.
+            vm.world->set_bool(projectile, "bInExplodeDamage", true);
+            vm.world->set_byte(projectile, "Physics", PHYS_None);
+        }));
+    if (!super_hit_wall) return;
+    super_hit_wall->func_flags |= FUNC_Native;
+    super_hit_wall->script.clear();
+
+    GeometryCollisionWorld geometry;
+    geometry.geometry.add_box({65, 0, 0}, {5, 50, 50});
+    geometry.geometry.finalize();
+    CollisionWorld* previous = collision_world();
+    set_collision_world(&geometry);
+    tick_pepper_projectile(world, projectile, .02f);
+    CHECK_EQ(hit_wall, 1);
+    CHECK(!world.get_bool(projectile, "bNeedRangeAttackWhenExplode"));
+    CHECK_EQ(world.get_vec(projectile, "Velocity").x, 5000.f);
+    CHECK_EQ(world.get_vec(projectile, "LastLocation").x, world.get_vec(projectile, "Location").x);
+    tick_pepper_projectile(world, projectile, .02f);
+    CHECK_EQ(hit_wall, 1);
+    set_collision_world(previous);
 }
 
 TEST(w1_tv0033_projectile_physical_start_uses_the_cooked_backoff) {

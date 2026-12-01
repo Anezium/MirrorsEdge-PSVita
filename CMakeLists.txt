@@ -35,6 +35,7 @@ set(AMR_CORE_SOURCES
   src/core/vm.cpp
   src/core/vm_fastpath.cpp
   src/core/natives_core.cpp
+  src/core/projectile.cpp
   src/core/natives_engine.cpp
   src/core/natives_kynapse.cpp
   src/core/npc_notifies.cpp

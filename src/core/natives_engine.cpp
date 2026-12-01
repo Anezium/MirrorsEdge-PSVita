@@ -10,6 +10,7 @@
 // physics simulation, render/attached components, level streaming, local
 // players) would have done more. Nothing is silently stubbed.
 #include "natives_engine.h"
+#include "projectile.h"
 
 #include "perf.h"
 
@@ -1062,6 +1063,17 @@ void n_PointLightSetTranslation(Vm& vm, Frame& f, Object* self, uint8_t*) {
     World& world = W(vm, f);
     world.set_vec(self, "Translation", translation);
     world.set_bool(self, "bNeedsUpdateTransform", true);
+}
+
+void n_CanBecomeDynamic(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    Object* mesh = world.get_object(self, "StaticMesh");
+    if (result)
+        put_bool(result, mesh && world.get_bool(mesh, "bCanBecomeDynamic") &&
+                         !world.get_bool(self, "bNeverBecomeDynamic") &&
+                          world.get_bool(self, "BlockRigidBody") &&
+                         !world.get_bool(self, "bDisableAllRigidBody"));
 }
 
 void n_GetWeaponMesh(Vm& vm, Frame& f, Object* self, uint8_t* result) {
@@ -4261,9 +4273,11 @@ void reset_projectile(Vm& vm, Frame& f, Object* weapon, Object* projectile) {
     world.set_object(trace, "TargetEnemyActor", target);
     world.set_vec(trace, "DestLocation", destination);
 
-    // Every concrete initializer runs its base body first. REQ-0031 establishes
-    // the arguments and relocation order, but doesn't identify the base writes.
-    vm.fail(&f, "native not implemented: AliceGame.AliceGameProjectileTrace.InitProjectileParameter");
+    init_projectile_trace(vm, trace, weapon, projectile, max_distance);
+    if (trace->is_a(vm.linker().find_class("AliceGame.PepperGrinderPrimaryProjectileTrace")))
+        relocate_pepper_projectile(vm, trace, weapon, projectile);
+    world.set_vec(projectile, "LastLocation", world.get_vec(projectile, "Location"));
+    if (world.get_object(projectile, "RigidBall")) world.set_float(projectile, "LifeSpan", 0.f);
 }
 
 void n_ResetProjectileInitPara(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -5558,6 +5572,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.FractureManager.CreateFSMParts", n_CreateFSMParts),
         NATIVE_CASE("Engine.Actor.SetLocation", n_SetLocation),
         NATIVE_CASE("Engine.Actor.SetLocationNoCheck", n_SetLocationNoCheck),
+        NATIVE_CASE("Engine.StaticMeshComponent.CanBecomeDynamic", n_CanBecomeDynamic),
         NATIVE_CASE("Engine.Actor.SetRotation", n_SetRotation),
         NATIVE_CASE("Engine.PortalTeleporter.TransformVectorDir", n_TransformPortalDirection),
         NATIVE_CASE("Engine.PortalTeleporter.TransformHitLocation", n_TransformPortalHit),
