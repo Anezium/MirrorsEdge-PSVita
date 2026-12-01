@@ -1948,6 +1948,15 @@ bool AnimTreeRuntime::bone_transform(Name bone_name, int space, Vec3* location,
 
 bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* location,
                                        Rot3* rotation, Quat* orientation, float* uniform_scale) const {
+#ifdef AMR_HOST_NAVIGATION
+    return socket_transform(socket_name, space, location, rotation, orientation, uniform_scale, 0);
+}
+
+bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* location,
+                                       Rot3* rotation, Quat* orientation, float* uniform_scale,
+                                       unsigned attachment_depth) const {
+    if (attachment_depth >= 16) return false;
+#endif
     if (!init_runtime(impl_)) return false;
     Object* mesh_object = impl_->mesh_object;
     ScriptArray* arr = get_array(mesh_object, "Sockets");
@@ -1964,6 +1973,38 @@ bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* locati
         rel.pos = get_vec(socket, "RelativeLocation");
         rel.rot = quat_from_rot(impl_->world->get_rot(socket, "RelativeRotation"));
         BoneXform x = xform_mul(comp[size_t(index)], rel);
+        float inherited_scale = 1.f;
+#ifdef AMR_HOST_NAVIGATION
+        auto& world = *impl_->world;
+        const auto attachment = world.skeletal_attachment(impl_->component);
+        if (space == 0 && attachment.parent && !attachment.socket.none()) {
+            auto* parent_runtime = animtree_runtime(world, attachment.parent);
+            BoneXform parent;
+            float anchor_scale = 1.f;
+            if (!parent_runtime ||
+                !parent_runtime->socket_transform(attachment.socket, 0, &parent.pos, nullptr,
+                                                  &parent.rot, &anchor_scale, attachment_depth + 1))
+                return false;
+            if (world.get_bool(impl_->component, "AbsoluteTranslation")) parent.pos = {};
+            if (world.get_bool(impl_->component, "AbsoluteRotation")) parent.rot = {};
+            if (world.get_bool(impl_->component, "AbsoluteScale")) anchor_scale = 1.f;
+            const auto scale = world.get_vec(impl_->component, "Scale3D");
+            const float scalar = world.get_float(impl_->component, "Scale");
+            const Vec3 component_scale{scale.x * scalar, scale.y * scalar, scale.z * scalar};
+            x.pos = {x.pos.x * component_scale.x, x.pos.y * component_scale.y,
+                     x.pos.z * component_scale.z};
+            BoneXform component;
+            component.pos = world.get_vec(impl_->component, "Translation");
+            component.rot = quat_from_rot(world.get_rot(impl_->component, "Rotation"));
+            x = xform_mul(component, x);
+            x.pos = {x.pos.x * anchor_scale, x.pos.y * anchor_scale, x.pos.z * anchor_scale};
+            x = xform_mul(parent, x);
+            if (uniform_scale && (component_scale.x != component_scale.y ||
+                                  component_scale.x != component_scale.z))
+                return false;
+            inherited_scale = anchor_scale * component_scale.x;
+        } else
+#endif
         if (space == 0 && impl_->owner) {
             BoneXform actor;
             actor.pos = get_vec(impl_->owner, "Location");
@@ -1977,7 +2018,7 @@ bool AnimTreeRuntime::socket_transform(Name socket_name, int space, Vec3* locati
         if (uniform_scale) {
             const Vec3 scale = get_vec(socket, "RelativeScale");
             if (scale.x != scale.y || scale.x != scale.z) return false;
-            *uniform_scale = scale.x;
+            *uniform_scale = inherited_scale * scale.x;
         }
         if (orientation) *orientation = x.rot;
         if (location) *location = x.pos;

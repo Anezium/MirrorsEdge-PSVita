@@ -2992,6 +2992,49 @@ TEST(w1_tv0033_get_weapon_mesh_preserves_component_identity_and_nulls) {
     CHECK(!resolve());
 }
 
+TEST(w1_tv0033_muzzle_socket_uses_the_cooked_wp3_attachment) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* alice_model = alice_export(*f, 17780);
+    auto* weapon_model = alice_export(*f, 20060);
+    CHECK(alice_model && weapon_model);
+    if (!alice_model || !weapon_model) return;
+    auto* alice = world.spawn(alice_model->cls, nullptr, {}, {40000, 40000, 40000}, {},
+                             alice_model, nullptr);
+    auto* weapon = world.spawn(weapon_model->cls, nullptr, {}, {0, 0, 0}, {},
+                              weapon_model, nullptr, alice);
+    CHECK(alice && weapon);
+    if (!alice || !weapon) return;
+    auto* parent = get<Object*>(alice, "Mesh");
+    auto* mesh = get<Object*>(weapon, "Mesh");
+    CHECK(parent && mesh);
+    if (!parent || !mesh) return;
+    animtree_preload(f->lk);
+    world.set_float(mesh, "Scale", 1.f);
+    world.set_vec(mesh, "Scale3D", {1.f, 1.f, 1.f});
+    world.set_vec(mesh, "Translation", {});
+    world.set_rot(mesh, "Rotation", {});
+    const Name wp3 = names().make("Wp3");
+    CHECK(call(world, parent, "AttachComponentToSocket",
+               {{arg_object(mesh), [wp3](Property*, uint8_t* out) { put_name(out, wp3); }}}));
+    BoneXform anchor;
+    float scale = 1.f;
+    CHECK(animtree_runtime(world, parent)->socket_transform(wp3, 0, &anchor.pos, nullptr,
+                                                            &anchor.rot, &scale));
+    const auto muzzle = names().make("Muzzle_Light");
+    Vec3 local{}, actual{};
+    auto* runtime = animtree_runtime(world, mesh);
+    CHECK(runtime && runtime->socket_transform(muzzle, 1, &local, nullptr));
+    CHECK(runtime && runtime->socket_transform(muzzle, 0, &actual, nullptr));
+    const Vec3 expected = xform_point(anchor, {local.x * scale, local.y * scale, local.z * scale});
+    CHECK_NEAR(actual.x, expected.x, .01);
+    CHECK_NEAR(actual.y, expected.y, .01);
+    CHECK_NEAR(actual.z, expected.z, .01);
+    world.destroy(weapon);
+    world.destroy(alice);
+}
+
 TEST(w1_tv0033_explosion_light_copies_template_and_resets_clock) {
     Fixture* f = ready();
     if (!f) return;

@@ -211,6 +211,10 @@ public:
 
 private:
     friend AnimTreeRuntime* animtree_runtime(World& world, Object* component);
+#ifdef AMR_HOST_NAVIGATION
+    bool socket_transform(Name socket_name, int space, Vec3* location, Rot3* rotation,
+                          Quat* orientation, float* uniform_scale, unsigned attachment_depth) const;
+#endif
     AnimTreeRuntime(World& world, Object* component);
     Impl* impl_ = nullptr;
 };
