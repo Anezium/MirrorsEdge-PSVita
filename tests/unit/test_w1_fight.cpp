@@ -545,6 +545,37 @@ TEST(w1_kynapse_brain_state_follows_tv0001) {
 }
 
 #ifdef AMR_HOST_NAVIGATION
+TEST(w1_damage_notifications_use_brain_state_typed_events_and_world_blindness) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    Object* pawn = f->make("AliceGame.AliceGameDoomGeneralPawn", nullptr, "TestDamageNoticePawn");
+    Object* boundary = f->make("Engine.SeqEvent_Death", nullptr, "TestDamageNoticeUnrelated");
+    Object* damage = f->make("Engine.SeqEvent_AITakeDamage", nullptr, "TestDamageNoticeEvent");
+    CHECK(pawn && boundary && damage);
+    if (!pawn || !boundary || !damage) return;
+    Object* info = world.world_info();
+    const bool saved_blindness = world.get_bool(info, "bNPCBlindOn");
+    const bool saved_god_mode = world.get_bool(info, "bNPCGodModeOn");
+    world.set_bool(info, "bNPCBlindOn", false);
+    CHECK(!kynapse_damage_notification_allowed(world, pawn, 3));
+    add_object(pawn, "GeneratedEvents", nullptr);
+    add_object(pawn, "GeneratedEvents", boundary);
+    CHECK(!kynapse_damage_notification_allowed(world, pawn, 3));
+    CHECK(kynapse_damage_notification_allowed(world, pawn, 2));
+
+    add_object(pawn, "GeneratedEvents", damage);
+    world.set_bool(info, "bNPCGodModeOn", true);
+    CHECK(kynapse_damage_notification_allowed(world, pawn, 3));
+    CHECK(kynapse_damage_notification_allowed(world, pawn, 2));
+    world.set_bool(info, "bNPCGodModeOn", false);
+    world.set_bool(info, "bNPCBlindOn", true);
+    CHECK(!kynapse_damage_notification_allowed(world, pawn, 3));
+    CHECK(!kynapse_damage_notification_allowed(world, pawn, 2));
+    world.set_bool(info, "bNPCBlindOn", saved_blindness);
+    world.set_bool(info, "bNPCGodModeOn", saved_god_mode);
+}
+
 TEST(w1_notify_kismet_control_changes_only_brain_states_two_and_three) {
     Fixture* f = ready();
     if (!f) return;

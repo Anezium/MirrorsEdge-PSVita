@@ -120,8 +120,8 @@ void n_KynapseTakeDamager(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* damage_class = vm.get_object(f);
     vm.get_struct(f, &ignored, sizeof ignored);
     vm.finish(f);
-    World& world = *world_of(vm, f);
     if (!self->is_a(vm.linker().find_class("AliceGame.AliceGameKynapseAIController"))) return;
+    World& world = *world_of(vm, f);
     if (auto* service = world.sphinx_service(); service && kynapse_controller_brain(world, self)) {
         Object* pawn = world.get_object(self, "Pawn");
         const auto* compatible = vm.linker().find_class("AliceGame.AliceGameKynapsePawn");
@@ -394,6 +394,29 @@ KynapseBrain* kynapse_controller_brain(World& world, Object* controller) {
     if (!entity || !entity->has_brain || !entity->brain.compatible || (entity->pawn && entity->pawn != pawn)) return nullptr;
     return &entity->brain;
 }
+
+#ifdef AMR_HOST_NAVIGATION
+bool kynapse_damage_notification_allowed(World& world, Object* pawn, int32_t brain_state) {
+    if (brain_state == 3) {
+        // SeqEvent_AITakeDamage derives from SequenceEvent. The host keeps
+        // those event instances in the originator's GeneratedEvents array.
+        const Property* events = world.prop_of(pawn, "GeneratedEvents");
+        if (!events || !pawn->props) return false;
+        const auto* entries = reinterpret_cast<const ScriptArray*>(pawn->props + events->offset);
+        const Class* damage_event = world.linker().find_class("Engine.SeqEvent_AITakeDamage");
+        const auto* items = static_cast<Object* const*>(entries->data);
+        bool interruptible = false;
+        for (int32_t i = 0; items && i < entries->num; ++i) {
+            if (items[i] && items[i]->is_a(damage_event)) {
+                interruptible = true;
+                break;
+            }
+        }
+        if (!interruptible) return false;
+    }
+    return !world.get_bool(world.world_info(), "bNPCBlindOn");
+}
+#endif
 
 void register_kynapse_natives(Vm& vm, World& world) {
     if (vm.world != &world) vm.log().push_back("Kynapse natives bound to a different World than the Vm");

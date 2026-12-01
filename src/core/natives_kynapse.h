@@ -38,6 +38,10 @@ KynapseEntity* kynapse_entity(Object* controller);
 // otherwise (the retail missing-association path).
 KynapseBrain* kynapse_controller_brain(World& world, Object* controller);
 
+#ifdef AMR_HOST_NAVIGATION
+bool kynapse_damage_notification_allowed(World& world, Object* pawn, int32_t brain_state);
+#endif
+
 // Registers Kynapse.KynapseAIController.GetBrainState, SetBrainState,
 // ActivateKynapseBrain and the latent commands (GoTo, Wander, Flee, Hide,
 // Shoot, Follow). The latent commands consume their arguments, log once that

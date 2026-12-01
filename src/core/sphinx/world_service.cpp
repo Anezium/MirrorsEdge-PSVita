@@ -1103,10 +1103,14 @@ bool WorldService::queue_damage(Object* pawn, int32_t amount, Object* damage_cla
     auto* entity = impl_->entity_for(pawn);
     if (!entity || !entity->brain) return false;
     const auto* guard = kynapse_controller_brain(impl_->world, entity->controller);
-    if (!guard || guard->state != 3) return false;
+    if (!guard) return false;
+    if (!kynapse_damage_notification_allowed(impl_->world, pawn, guard->state)) {
+        entity->trace("damage gated amount=%d state=%d", amount, guard->state);
+        return false;
+    }
     const bool accepted = entity->messages.enqueue({MessageKind::Damage,
         {entity->handle, {}, amount, {}, {}, damage_class ? damage_class->path() : std::string(), strength}});
-    entity->trace("damage enqueue amount=%d accepted=%d", amount, accepted);
+    entity->trace("damage enqueue amount=%d accepted=%d state=%d", amount, accepted, guard->state);
     return accepted;
 }
 
