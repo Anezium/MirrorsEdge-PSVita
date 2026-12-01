@@ -261,6 +261,7 @@ bool is_anim_object(Object* o) {
 void collect_nodes(Object* root, std::vector<Object*>* out) {
     out->clear();
     if (!root) return;
+    static const uint32_t object_scope = names().intern("Object");
     std::vector<Object*> stack{root};
     std::set<Object*> seen;
     while (!stack.empty()) {
@@ -275,6 +276,10 @@ void collect_nodes(Object* root, std::vector<Object*>* out) {
         };
         for (Property* p : o->cls->all_props) {
             if (!p) continue;
+            // Core.Object's ObjectArchetype and Outer lead out of this tree:
+            // an instanced root's archetype is the cooked template, whose
+            // nodes another spawn's runtime may already reference.
+            if (p->outer && p->outer->kind == ObjKind::Class && p->outer->name.index == object_scope) continue;
             const uint8_t* v = o->props + p->offset;
             if (p->pk == PropKind::Object || p->pk == PropKind::Component) {
                 Object* x = nullptr;

@@ -1305,6 +1305,15 @@ TEST(w1_spawn_instances_body_components_and_their_animation_nodes) {
     CHECK(first_tree->nodes().size() > 1 && second_tree->nodes().size() > 1);
     if (first_tree->nodes().size() > 1 && second_tree->nodes().size() > 1)
         CHECK(first_tree->nodes()[1] != second_tree->nodes()[1]);
+    // Each runtime collects only its own instanced nodes, never the cooked
+    // template's (through ObjectArchetype) or another spawn's.
+    auto owned_by = [](Object* node, Object* component) {
+        for (Object* o = node; o; o = o->outer)
+            if (o == component) return true;
+        return false;
+    };
+    for (Object* node : first_tree->nodes()) CHECK(owned_by(node, first_body));
+    for (Object* node : second_tree->nodes()) CHECK(owned_by(node, second_body));
 
     CHECK(world.destroy(first));
     CHECK_EQ(get<ScriptArray>(first, "Components").num, 0);
