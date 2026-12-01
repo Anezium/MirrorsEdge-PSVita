@@ -365,9 +365,15 @@ void Vm::check_fast_body(const FastBody& body, Frame& f, uint8_t* result) {
         fast_path_replay_ = true;
         try {
             execute_fast_body(body, copy, alternate_result);
-            if (result && rp && !same_property(rp, result, alternate_result)) record("return");
+            if (result && rp) {
+                // A Bool expression returns a whole word. Packed storage
+                // inside locals is compared one declared bit at a time.
+                const bool equal = rp->pk == PropKind::Bool
+                    ? std::memcmp(result, alternate_result, rp->size()) == 0
+                    : same_property(rp, result, alternate_result);
+                if (!equal) record("return");
+            }
             for (auto* field : body.fn->own_props) {
-                if (field == rp) continue;
                 if (!same_property(field, f.locals + field->offset, copy.locals + field->offset))
                     record("local " + names().str(field->name));
             }
