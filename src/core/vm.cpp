@@ -235,8 +235,6 @@ inline Object* Vm::obj_at(Frame& f) {
     if (f.ip + Linker::kScriptPtrSize > f.code_size) fail(&f, "code overrun");
     const uint8_t* operand = f.code + f.ip;
     f.ip += Linker::kScriptPtrSize;
-    const int32_t delta = mem_i32(operand + 4);
-    if (delta) return reinterpret_cast<Object*>(lk_.script_ref_base() + uintptr_t(intptr_t(delta)));
     return lk_.object(mem_u32(operand));
 }
 
@@ -1173,7 +1171,6 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         return;
     }
     case EX_Iterator:
-        return;  // the iterator native that follows runs the loop
     case EX_DynArrayIterator:
         step_cold(f, ctx, t, result); return;
     case EX_Return: fail(&f, "EX_Return inside an expression");
@@ -1563,16 +1560,36 @@ void Vm::synthesized_operand(Frame& f, const Object* o) {
     fail(&f, "native-only property " + o->path() + " is not implemented");
 }
 
+int32_t Vm::iterator_exit(Frame& f) {
+    const uint16_t end = read_u16(f);
+    if (end < f.ip || end >= f.code_size || f.code[end] != EX_IteratorPop)
+        fail(&f, "invalid iterator end");
+    return int32_t(end) + 1;
+}
+
 void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     switch (t) {
+    case EX_Iterator: {
+        const int32_t end_operand = script_expr_end(f.code, f.code_size, f.ip);
+        if (end_operand < 0) fail(&f, "invalid iterator expression");
+        step(f, ctx, result);
+        // The native consumes the loop end and runs the body. A None context
+        // skips the native call and leaves us at the serialized end operand.
+        if (f.ip == end_operand) f.ip = iterator_exit(f);
+        return;
+    }
     case EX_DynArrayIterator: {
+        const int32_t at = f.ip - 1;
         prop = nullptr;
         prop_addr = nullptr;
         step(f, ctx, nullptr);
         Property* ap = prop;
         auto* arr = reinterpret_cast<ScriptArray*>(prop_addr);
         if (!ap || ap->pk != PropKind::Array || !arr) {
-            // Context was None: execContext already skipped the loop.
+            const int32_t header_end = script_expr_end(f.code, f.code_size, at);
+            if (header_end < 0) fail(&f, "invalid array iterator expression");
+            f.ip = header_end - 2;  // the iterator header ends with its loop offset
+            f.ip = iterator_exit(f);
             return;
         }
         auto* inner = static_cast<Property*>(ap->ref);

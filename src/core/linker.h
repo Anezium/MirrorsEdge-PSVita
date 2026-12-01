@@ -152,7 +152,8 @@ public:
     const std::vector<std::string>& errors() const { return errors_; }
     const std::vector<std::unique_ptr<Package>>& packages() const { return packages_; }
     const std::vector<Object*>& objects() const { return objects_; }
-    uintptr_t script_ref_base() const { return script_ref_base_; }
+    // The dense ID table doubles as the VM operand cache. Streaming updates it
+    // when an object is removed or its slot is reused.
     Object* object(uint32_t id) const { return id < objects_.size() ? objects_[id] : nullptr; }
 
     // Resident bytes of the object graph and the packages it came from.
@@ -188,8 +189,6 @@ private:
     void resolve_classes();
     void parse_fields();
     bool parse_field(Package* p, size_t export_index, Object* o);
-    uintptr_t script_ref_base_ = 0;
-    void bind_script_refs(Struct& s);
     void link_structs();
     bool link_struct(Struct* s, int depth = 0);
     bool elem_layout(Property* pr, int depth, int32_t* es, int32_t* ea);
