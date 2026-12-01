@@ -339,6 +339,22 @@ else()
   add_executable(amr_sphinx_fixture tests/unit/sphinx_fixture_driver.cpp tests/unit/sphinx_boundary_fixtures.cpp)
   target_link_libraries(amr_sphinx_fixture amr_core)
   find_package(Python3 COMPONENTS Interpreter QUIET)
+  # The oracle is a Python host tool and has no engine or packaging inputs.
+  set(AMR_UI_ORACLE_PAYLOADS "" CACHE PATH "Directory of owner's extracted GFx RawData files")
+  set(AMR_UI_ORACLE_EXCHANGE "" CACHE PATH "Lab exchange directory for TV-0028")
+  if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.9)
+    set(ui_oracle_dir "${CMAKE_CURRENT_SOURCE_DIR}/tools/ui_oracle")
+    add_custom_target(amr_ui_oracle
+      COMMAND "${Python3_EXECUTABLE}" -B "${ui_oracle_dir}/oracle.py" --help
+      VERBATIM)
+    add_test(NAME ui_oracle_unit
+      COMMAND "${Python3_EXECUTABLE}" -B "${ui_oracle_dir}/test_oracle.py")
+    if(AMR_UI_ORACLE_PAYLOADS AND AMR_UI_ORACLE_EXCHANGE)
+      add_test(NAME ui_oracle_tv0028 COMMAND "${Python3_EXECUTABLE}" -B
+        "${ui_oracle_dir}/test_tv0028.py" "${AMR_UI_ORACLE_PAYLOADS}" "${AMR_UI_ORACLE_EXCHANGE}")
+      set_tests_properties(ui_oracle_tv0028 PROPERTIES LABELS "private-data")
+    endif()
+  endif()
   if(Python3_Interpreter_FOUND)
     add_test(NAME sphinx_tv0009 COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0009.py" $<TARGET_FILE:amr_sphinx_fixture>)
