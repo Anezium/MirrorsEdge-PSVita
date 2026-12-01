@@ -270,12 +270,10 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
         m.kind = Kind::Color;
         m.value = raw("StartColor");
         m.extra = raw("StartAlpha");
-        m.flag1 = flag(f, "bClampAlpha", true);
     } else if (type == "ParticleModuleColorOverLife") {
         m.kind = Kind::ColorLife;
         m.value = raw("ColorOverLife");
         m.extra = raw("AlphaOverLife");
-        m.flag1 = flag(f, "bClampAlpha", true);
     } else if (type == "ParticleModuleColorScaleOverLife") {
         m.kind = Kind::ColorScale;
         m.value = raw("ColorScaleOverLife");

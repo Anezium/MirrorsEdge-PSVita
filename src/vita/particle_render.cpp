@@ -44,11 +44,13 @@ bool Renderer::init_particles(const std::string& texture_dir, LogFn log) {
 
     SceGxmBlendInfo normal{};
     normal.colorFunc = normal.alphaFunc = SCE_GXM_BLEND_FUNC_ADD;
-    normal.colorSrc = normal.alphaSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
+    normal.colorSrc = SCE_GXM_BLEND_FACTOR_ONE;
+    normal.alphaSrc = SCE_GXM_BLEND_FACTOR_SRC_ALPHA;
     normal.colorDst = normal.alphaDst = SCE_GXM_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     normal.colorMask = SCE_GXM_COLOR_MASK_ALL;
     auto additive = normal;
-    additive.colorDst = SCE_GXM_BLEND_FACTOR_ONE;
+    additive.colorSrc = additive.alphaSrc = SCE_GXM_BLEND_FACTOR_ONE;
+    additive.colorDst = additive.alphaDst = SCE_GXM_BLEND_FACTOR_ONE;
     auto modulate = normal;
     modulate.colorSrc = SCE_GXM_BLEND_FACTOR_DST_COLOR;
     modulate.colorDst = SCE_GXM_BLEND_FACTOR_ZERO;
@@ -190,6 +192,7 @@ void Renderer::draw_particles(const particles::VisualFrame& frame, const float w
         particle_probe_pixels_ = frame.pixels;
     }
     particle_slot_serial_[slot] = frame_index_+1;
+    if (probe && frame.pixels == 0) return;
     sceGxmSetVertexProgram(context_,particle_vertex_program_);
     sceGxmSetCullMode(context_,SCE_GXM_CULL_NONE);
     sceGxmSetTwoSidedEnable(context_,SCE_GXM_TWO_SIDED_DISABLED);
@@ -199,15 +202,12 @@ void Renderer::draw_particles(const particles::VisualFrame& frame, const float w
     for (const auto& batch : frame.batches) {
         const unsigned shader = unsigned(batch.two_tap);
         const unsigned blend = unsigned(batch.material->blend);
-        const SceGxmTexture* texture = &white_texture_;
-        bool rgb_mask = false;
-        if (!probe) {
-            const auto it = particle_textures_.find(batch.material->texture);
-            if (it == particle_textures_.end() || !it->second.texture.width) continue;
-            texture = &it->second.texture.gxm;
-            const auto format = TextureFormat(it->second.header.format);
-            rgb_mask = blend != 1 && (format == TextureFormat::DXT1 || format == TextureFormat::G8);
-        }
+        if (!batch.count) continue;
+        const auto it = particle_textures_.find(batch.material->texture);
+        if (it == particle_textures_.end() || !it->second.texture.width) continue;
+        const auto* texture = &it->second.texture.gxm;
+        const auto format = TextureFormat(it->second.header.format);
+        const bool rgb_mask = blend != 1 && (format == TextureFormat::DXT1 || format == TextureFormat::G8);
         sceGxmSetFragmentProgram(context_,particle_fragment_programs_[shader][blend]);
         void* uniforms = nullptr;
         if (sceGxmReserveVertexDefaultUniformBuffer(context_,&uniforms) < 0) break;
@@ -215,8 +215,8 @@ void Renderer::draw_particles(const particles::VisualFrame& frame, const float w
         const float tile[] = {1.f/float(batch.columns),1.f/float(batch.rows)};
         sceGxmSetUniformDataF(uniforms,particle_tile_,0,2,tile);
         if (sceGxmReserveFragmentDefaultUniformBuffer(context_,&uniforms) < 0) break;
-        const float material[] = {blend==2 ? 1.f : 0.f, rgb_mask ? 1.f : 0.f};
-        sceGxmSetUniformDataF(uniforms,particle_material_[shader],0,2,material);
+        const float material[] = {blend==2 ? 1.f : 0.f, rgb_mask ? 1.f : 0.f, blend==1 ? 1.f : 0.f};
+        sceGxmSetUniformDataF(uniforms,particle_material_[shader],0,3,material);
         sceGxmSetFragmentTexture(context_,particle_sampler_[shader],texture);
         sceGxmDraw(context_,SCE_GXM_PRIMITIVE_TRIANGLES,SCE_GXM_INDEX_FORMAT_U16,
                    static_cast<const uint16_t*>(particle_indices_.base)+6*batch.first,6*batch.count);

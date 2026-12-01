@@ -331,6 +331,49 @@ TEST(particle_visual_order_quad_fov_and_worker_identity) {
     CHECK_NEAR(f.vertices[400].position.x,40,1e-5);
     CHECK(f.pixels > 0);
     build_particle_probe(view,40,f);
-    CHECK_EQ(f.vertices.size(),160u);
+    CHECK_EQ(f.vertices.size()*sizeof(ParticleVertex),81920u);
+    CHECK_EQ(f.batches[0].count+f.batches[1].count,40u);
+    CHECK(f.batches[0].two_tap && f.batches[1].two_tap);
+    CHECK_EQ(f.batches[0].columns*f.batches[0].rows,16);
+    CHECK_EQ(f.batches[1].columns*f.batches[1].rows,4);
+    CHECK(f.vertices[4*f.batches[1].first].first < 4);
+    CHECK(f.batches[0].material->texture != f.batches[1].material->texture);
+    build_particle_probe(view,0,g);
+    CHECK_EQ(g.vertices.size(),f.vertices.size());
+    CHECK_EQ(g.batches[0].count+g.batches[1].count,0u);
+    CHECK_EQ(g.pixels,0);
     CHECK_NEAR(f.pixels,960.*544.*10.,.01f);
+}
+
+TEST(particle_visual_hdr_alpha_and_world_orbit) {
+    auto p = effect();
+    auto& l = p->slots[0].lods[0];
+    l.local = false;
+    auto color = op(Kind::Color,vector(9.73f,.235f,.077f),scalar(3));
+    color.flag1 = true; // Editor clamp must have no runtime effect.
+    l.modules.push_back(color);
+    l.modules.push_back(op(Kind::ColorScale,vector(1,1,1),scalar(.25f)));
+    auto orbit = op(Kind::Orbit,vector(2,0,0));
+    orbit.visual = std::make_shared<VisualModule>();
+    orbit.visual->orbit_options = {1,0,0};
+    l.modules.push_back(orbit);
+    auto move = step();
+    move.pose.axes[0] = {0,1,0};
+    move.pose.axes[1] = {-1,0,0};
+    move.pose.scale = {3,1,1};
+    VisualSimulator sim;
+    sim.advance({start(p),move});
+    CHECK_NEAR(sample(sim).alpha,.75f,1e-6);
+    VisualFrame frame;
+    sim.build(VisualView{},frame);
+    CHECK_EQ(frame.vertices.size(),4u);
+    if (frame.vertices.size() != 4) return;
+    const auto& first = frame.vertices.front();
+    CHECK_EQ(first.corner_index(),0u);
+    CHECK_EQ(frame.vertices.back().corner_index(),3u);
+    CHECK_EQ(first.rgb_scale(),16.f);
+    CHECK_NEAR(first.rgba[0]*first.rgb_scale()/255.f,9.73f,.032f);
+    CHECK_NEAR(first.rgba[1]*first.rgb_scale()/255.f,.235f,.032f);
+    CHECK_NEAR(first.rgba[3]/255.f,.75f,.003f);
+    CHECK_NEAR((first.position.y+frame.vertices.back().position.y)*.5f,6.f,1e-5);
 }

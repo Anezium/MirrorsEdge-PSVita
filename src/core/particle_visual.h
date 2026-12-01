@@ -29,7 +29,9 @@ struct VisualCommand {
 struct ParticleVertex {
     Vec3 position;
     uint8_t rgba[4];
-    uint8_t first, second, corner, blend;
+    uint8_t first, second, corner, blend; // corner in low 2 bits, RGB exponent above
+    unsigned corner_index() const { return corner & 3u; }
+    float rgb_scale() const { return float(1u << ((corner >> 2) & 15u)); }
 };
 static_assert(sizeof(ParticleVertex) == 20);
 

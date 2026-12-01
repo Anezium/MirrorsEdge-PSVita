@@ -39,7 +39,7 @@ RGBA tap(const Image& image, unsigned tile, float u, float v, const VisualBatch&
 }
 
 void preview(const VisualFrame& frame, const VisualView& view,
-             const std::string& textures, const std::string& output) {
+             const std::string& textures, const std::string& output, bool legacy_additive = false) {
     std::map<std::string,Image> images;
     std::vector<RGBA> pixels(size_t(view.width)*view.height,{.31f,.32f,.34f,1});
     for (const auto& batch : frame.batches) {
@@ -59,7 +59,7 @@ void preview(const VisualFrame& frame, const VisualView& view,
             const ParticleVertex* q = &frame.vertices[4*i];
             Point p[4];
             for (size_t k = 0; k < 4; ++k) {
-                if (q[k].corner != k || q[k].first >= batch.columns*batch.rows ||
+                if (q[k].corner_index() != k || q[k].first >= batch.columns*batch.rows ||
                     q[k].second >= batch.columns*batch.rows)
                     throw std::runtime_error("invalid sprite vertex");
                 p[k] = project(q[k].position,view);
@@ -89,13 +89,16 @@ void preview(const VisualFrame& frame, const VisualView& view,
                     }
                     if (image.rgb_mask && batch.material->blend != VisualBlend::Additive)
                         src[3] *= std::max({src[0],src[1],src[2]});
-                    for (size_t k = 0; k < 4; ++k) src[k] *= q[0].rgba[k]/255.f;
+                    const float opacity = batch.material->blend == VisualBlend::Additive && !legacy_additive
+                        ? q[0].rgba[3]/255.f : src[3]*q[0].rgba[3]/255.f;
+                    const float scale = q[0].rgb_scale()/255.f;
+                    for (size_t k = 0; k < 3; ++k) src[k] *= q[0].rgba[k]*scale;
                     auto& dst = pixels[size_t(y)*view.width+size_t(x)];
                     for (size_t k = 0; k < 3; ++k) {
                         switch (batch.material->blend) {
-                        case VisualBlend::Translucent: dst[k] += (src[k]-dst[k])*src[3]; break;
-                        case VisualBlend::Additive: dst[k] += src[k]*src[3]; break;
-                        case VisualBlend::Modulate: dst[k] *= 1+(src[k]-1)*src[3]; break;
+                        case VisualBlend::Translucent: dst[k] = dst[k]*(1-opacity) + std::min(src[k]*opacity,1.f); break;
+                        case VisualBlend::Additive: dst[k] += src[k]*opacity; break;
+                        case VisualBlend::Modulate: dst[k] *= 1+(src[k]-1)*opacity; break;
                         }
                         dst[k] = std::clamp(dst[k],0.f,1.f);
                     }
@@ -108,6 +111,27 @@ void preview(const VisualFrame& frame, const VisualView& view,
     for (const auto& p : pixels)
         for (size_t k = 0; k < 3; ++k) out.put(char(uint8_t(p[k]*255.f+.5f)));
     if (!out) throw std::runtime_error("cannot write "+output);
+}
+
+void slash_swatches(const std::string& textures, const std::string& output) {
+    // The W1 blade trail is a step 3b stub. Isolate its authored Lv01
+    // additive binding on the same quad in both blend models.
+    const VisualMaterial slash{"VorpalBlade.SlashCore.Lv01","AliceGame/44219.vtex",
+                               VisualBlend::Additive,false};
+    VisualView view;
+    view.width = 352;
+    view.height = 144;
+    view.aspect = float(view.width)/view.height;
+    VisualFrame frame;
+    frame.vertices = {
+        {{120,-250,45},{255,255,255,255},0,0,0,0},
+        {{120, 250,45},{255,255,255,255},0,0,1,0},
+        {{120,-250,-45},{255,255,255,255},0,0,2,0},
+        {{120, 250,-45},{255,255,255,255},0,0,3,0},
+    };
+    frame.batches.push_back({&slash,0,1,1,1,false});
+    preview(frame,view,textures,output+"-slash-before.ppm",true);
+    preview(frame,view,textures,output+"-slash-after.ppm");
 }
 
 uint32_t find_template(const apt::Image& image, const std::string& name) {
@@ -134,6 +158,7 @@ int main(int argc, char** argv) try {
         return 2;
     }
     const std::string images = argv[2], output = argv[3];
+    slash_swatches(images+"/textures",output);
     const char* owners[] = {"Chapter1_W1_VoT_05_NPC", "Chapter1_W1_VoT_05_NPC", "AliceGame"};
     const char* effects[] = {"FX_NPC_DoomGrunt.P_NPC_Grunt_SmokeMain_Inter",
                              "FX_NPC_DoomGrunt.P_miniG_BodySprayDeath",

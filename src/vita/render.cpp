@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
 
 #include <malloc.h>
 #include <psp2/display.h>
@@ -2150,7 +2151,14 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
 
-    if (particle_frame && !particle_probe) prepare_particle_textures(*particle_frame);
+    if (particle_frame) prepare_particle_textures(*particle_frame);
+    if (particle_probe && particle_frame) {
+        for (const auto& batch : particle_frame->batches) {
+            const auto it = particle_textures_.find(batch.material->texture);
+            if (it == particle_textures_.end() || !it->second.texture.width)
+                throw std::runtime_error("particle probe texture unavailable: " + batch.material->texture);
+        }
+    }
     particle_probe_pending_ = particle_probe;
     particle_probe_pixels_ = 0;
     particle_probe_bytes_ = 0;
@@ -2507,7 +2515,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // scene target is flushed and the texture cache invalidated first.
     if (scaled) {
         sceGxmMidSceneFlush(context_, SCE_GXM_MEMORY_ATTRIB_READ, nullptr, nullptr);
-        sceGxmEndScene(context_, nullptr, nullptr);
+        sceGxmEndScene(context_, particle_probe ? gpu_timing_.vertex() : nullptr,
+                       particle_probe ? gpu_timing_.fragment() : nullptr);
         sceGxmBeginScene(context_, 0, render_target_, nullptr, nullptr, display_sync_[current],
                          &color_surface_[current], nullptr);
         sceGxmSetDefaultRegionClipAndViewport(context_, unsigned(width_), unsigned(height_));
@@ -2527,7 +2536,9 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         ui_frame_ ^= 1;
     }
 
-    sceGxmEndScene(context_, gpu_timing_.vertex(), gpu_timing_.fragment());
+    const bool notify_final = !particle_probe || !scaled;
+    sceGxmEndScene(context_, notify_final ? gpu_timing_.vertex() : nullptr,
+                   notify_final ? gpu_timing_.fragment() : nullptr);
     gpu_timing_.submitted();
     DisplayData data{display_buffer_[back_], vsync_, frame_index_ + 1, unsigned(back_), &present_timing_};
     sceGxmDisplayQueueAddEntry(display_sync_[front_], display_sync_[back_], &data);

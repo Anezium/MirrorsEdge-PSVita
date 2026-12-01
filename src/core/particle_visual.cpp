@@ -39,6 +39,7 @@ uint8_t byte(float v) { return uint8_t(bounded(v, 1) * 255.f + .5f); }
 struct XYZ {
     std::vector<float> x, y, z;
     void resize(size_t n) { x.resize(n); y.resize(n); z.resize(n); }
+    void reserve(size_t n) { x.reserve(n); y.reserve(n); z.reserve(n); }
     Vec3 get(size_t i) const { return {x[i], y[i], z[i]}; }
     void set(size_t i, Vec3 v) { x[i]=v.x; y[i]=v.y; z[i]=v.z; }
     void copy(size_t dst, size_t src) { set(dst, get(src)); }
@@ -48,6 +49,9 @@ struct OrbitPayload {
     XYZ base_offset, offset, rotation, base_rate, rate;
     void resize(size_t n) {
         base_offset.resize(n); offset.resize(n); rotation.resize(n); base_rate.resize(n); rate.resize(n);
+    }
+    void reserve(size_t n) {
+        base_offset.reserve(n); offset.reserve(n); rotation.reserve(n); base_rate.reserve(n); rate.reserve(n);
     }
     void copy(size_t dst, size_t src) {
         base_offset.copy(dst,src); offset.copy(dst,src); rotation.copy(dst,src);
@@ -66,6 +70,13 @@ struct Live {
     auto scalars() {
         return std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
                         subuv_time,blend,first,second,dynamic);
+    }
+    void reserve(size_t n, bool has_dynamic) {
+        std::apply([&](auto&... c) { (c.reserve(n), ...); }, vectors());
+        std::apply([&](auto&... c) { (c.reserve(n), ...); },
+                   std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
+                            subuv_time,blend,first,second));
+        if (has_dynamic) dynamic.reserve(n);
     }
     void resize(size_t n, bool has_dynamic) {
         std::apply([&](auto&... c) { (c.resize(n), ...); }, vectors());
@@ -105,6 +116,20 @@ struct Emitter {
     Vec3 attractor{};
     float attractor_range = 0, attractor_scale = 1;
 
+    void reserve(size_t n) {
+        // Preallocate a capped chunk for this emitter's admitted records.
+        // Grow geometrically in 32-record blocks when its previous chunk fills.
+        size_t capacity = live.age.capacity();
+        if (n > capacity) {
+            const size_t grown = std::max(n,capacity*2);
+            capacity = std::min(VisualSimulator::budget,(grown+31)&~size_t(31));
+        }
+        live.reserve(capacity,has_dynamic);
+        for (size_t j = 0; level && j < level->modules.size(); ++j) {
+            if (level->modules[j].kind == Kind::Acceleration) acceleration[j].reserve(capacity);
+            if (level->modules[j].kind == Kind::Orbit) orbits[j].reserve(capacity);
+        }
+    }
     void resize(size_t n) {
         live.resize(n, has_dynamic);
         for (size_t j = 0; level && j < level->modules.size(); ++j) {
@@ -112,16 +137,19 @@ struct Emitter {
             if (level->modules[j].kind == Kind::Orbit) orbits[j].resize(n);
         }
     }
-    void erase(size_t i) {
-        const size_t last = live.count()-1;
-        if (i != last) {
+    template<class Predicate> void cull(Predicate dead) {
+        size_t count = live.count();
+        for (size_t i = count; i-- > 0;) {
+            if (!dead(i)) continue;
+            const size_t last = --count;
+            if (i == last) continue;
             live.copy(i,last);
             for (size_t j = 0; j < level->modules.size(); ++j) {
                 if (level->modules[j].kind == Kind::Acceleration) acceleration[j].copy(i,last);
                 if (level->modules[j].kind == Kind::Orbit) orbits[j].copy(i,last);
             }
         }
-        resize(last);
+        if (count != live.count()) resize(count);
     }
 };
 
@@ -226,8 +254,7 @@ void plan(Emitter& e, const Component& c) {
     const float clock = l.legacy ? (e.duration > .0001f ? std::fmod(e.seconds,e.duration) : e.seconds)
                                  : e.loop_time;
     e.time = clock - e.delay;
-    for (size_t i = e.live.count(); i-- > 0;)
-        if (e.live.relative[i] > 1) e.erase(i);
+    e.cull([&](size_t i) { return e.live.relative[i] > 1; });
     if (!l.has_spawn || c.suppress || !c.active || e.time < 0 ||
         (!first && l.loops && e.loops >= l.loops && e.seconds >= e.duration*float(l.loops))) return;
 
@@ -284,13 +311,15 @@ void add_velocity(Live& p, size_t i, Vec3 v, bool base) {
 }
 
 void select_subuv(const Lod& l, const Module& m, Live& p, size_t i, float t,
-                  Random& rng, const Parameters& params) {
+                  Random& rng, const Parameters& params, bool birth) {
     const auto& v = *l.visual;
     if (!v.subuv) return;
+    if (!birth && p.relative[i] > 1) return;
     const unsigned cells = unsigned(v.columns)*v.rows;
     float blend = 0;
     unsigned index;
     if (v.subuv >= 3) {
+        if (!birth && v.random_changes == 0) return;
         const float period = v.random_changes > 0 ? .99f/(float(v.random_changes)+1) : 1;
         if (p.subuv_time[i] != 0 && p.relative[i]-p.subuv_time[i] <= period) return;
         blend = rng.draw();
@@ -373,7 +402,7 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
     case Kind::Sibling:
         if (birth && e.sibling_slot[j] < c.emitters.size()) {
             const Emitter& src = c.emitters[e.sibling_slot[j]];
-            const size_t count = src.live.count() - size_t(&src == &e);
+            const size_t count = &src == &e ? i : src.live.count();
             if (!count) break;
             const size_t k = m.mode ? e.sibling_cursor[j]++ % count : size_t(rng.draw()*float(count));
             Vec3 pos = src.live.position.get(k);
@@ -452,8 +481,7 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
         if (birth || m.kind == Kind::ColorLife) {
             const float clock = m.kind == Kind::Color ? t : life;
             const Vec3 rgb = value(m.value,clock,one);
-            float alpha = scalar(m.extra,clock,1);
-            if (m.flag1 && birth && m.kind == Kind::Color) alpha = bounded(alpha,1);
+            const float alpha = scalar(m.extra,clock,1);
             p.color.set(i,rgb);
             p.alpha[i] = alpha;
             if (birth) { p.base_color.set(i,rgb); p.base_alpha[i] = alpha; }
@@ -472,7 +500,7 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
         if (birth) p.rotation_rate[i] += scalar(m.value,t)*tau;
         break;
     case Kind::SubUV:
-        select_subuv(l,m,p,i,m.flag1?life/c.world_dilation:life,rng,params);
+        select_subuv(l,m,p,i,m.flag1?life/c.world_dilation:life,rng,params,birth);
         break;
     case Kind::Orbit: {
         auto& o = e.orbits[j];
@@ -583,9 +611,10 @@ void simulate(Component& c, Emitter& e, size_t births) {
     auto& p = e.live;
     const size_t burst_births = std::min(births,e.spawn.births-e.spawn.rate_births);
     const size_t continuous_births = births-burst_births;
+    const size_t old_count = p.count();
+    if (births) e.resize(old_count+births);
     for (size_t n = 0; n < births; ++n) {
-        const size_t i = p.count();
-        e.resize(i+1);
+        const size_t i = old_count+n;
         const bool at_rate = n < continuous_births;
         const float age = at_rate ? bounded(e.spawn.start-float(n)*e.spawn.increment,c.dt) : 0;
         p.position.set(i,l.local?Vec3{}:c.pose.origin);
@@ -618,11 +647,11 @@ void simulate(Component& c, Emitter& e, size_t births) {
             float height = m.value.scalar(e.time,e.rng,Parameters{nullptr,&c.parameters});
             if (m.flag3) height *= c.pose.scale.z;
             if (!m.flag2) height += c.pose.origin.z;
-            for (size_t i = p.count(); i-- > 0;) {
+            e.cull([&](size_t i) {
                 const Vec3 pos = p.position.get(i);
                 const float z = l.local ? normal(c.pose,pos).z : pos.z;
-                if (m.flag1 ? z < height : z > height) e.erase(i);
-            }
+                return m.flag1 ? z < height : z > height;
+            });
         } else {
             if (m.kind == Kind::AttractorPoint) {
                 const Parameters params{nullptr,&c.parameters};
@@ -723,7 +752,9 @@ struct VisualSimulator::Impl {
             if (surviving != old) e.resize(surviving);
             counters.shed += old+births-keep;
             if (item.work) {
-                item.work->component->births[item.slot] = keep-surviving;
+                const size_t admitted_births = keep-surviving;
+                if (admitted_births) e.reserve(keep);
+                item.work->component->births[item.slot] = admitted_births;
                 item.work->load += keep;
             }
         }
@@ -848,60 +879,40 @@ namespace {
 struct Quad {
     Vec3 center, right, up;
     std::array<uint8_t,4> rgba;
-    uint8_t first, second, blend;
+    uint8_t first, second, blend, exponent = 0;
 };
 
-double covered_pixels(const Quad& q, const VisualView& v) {
-    // Clip the projected quad as a polygon to avoid counting the corners
-    // of its axis-aligned bounding box as covered samples.
-    struct Point { double x, y; };
-    Point a[12]{}, b[12]{};
-    const int signs[4][2] = {{-1,-1},{1,-1},{1,1},{-1,1}};
-    size_t n = 4;
-    for (size_t i = 0; i < n; ++i) {
-        const Vec3 at = sub(add(q.center,add(mul(q.right,float(signs[i][0])),
-                                             mul(q.up,float(signs[i][1])))),v.camera.origin);
-        const float z = dot(at,v.camera.axes[0]);
-        if (!(z > 0) || !std::isfinite(z)) return 0;
-        a[i] = {dot(at,v.camera.axes[1])/(z*v.tan_half_vertical*v.aspect),
-                dot(at,v.camera.axes[2])/(z*v.tan_half_vertical)};
-        if (!std::isfinite(a[i].x) || !std::isfinite(a[i].y)) return 0;
-    }
-    const bool contained = std::all_of(a,a+n,[](Point p) {
-        return std::fabs(p.x) <= 1 && std::fabs(p.y) <= 1;
-    });
-    for (unsigned edge = 0; !contained && edge < 4; ++edge) {
-        if (!n) return 0;
-        size_t next = 0;
-        const double sign = edge & 1 ? -1 : 1;
-        auto distance = [&](Point p) { return 1-sign*(edge < 2 ? p.x : p.y); };
-        Point previous = a[n-1];
-        double d0 = distance(previous);
-        for (size_t i = 0; i < n; ++i) {
-            const Point current = a[i];
-            const double d1 = distance(current);
-            if ((d0 < 0) != (d1 < 0)) {
-                const double t = d0/(d0-d1);
-                b[next++] = {previous.x + t*(current.x-previous.x),previous.y + t*(current.y-previous.y)};
-            }
-            if (d1 >= 0) b[next++] = current;
-            previous = current;
-            d0 = d1;
-        }
-        n = next;
-        std::copy_n(b,n,a);
-    }
-    double twice_area = 0;
-    for (size_t i = 0; i < n; ++i)
-        twice_area += a[i].x*a[(i+1)%n].y-a[(i+1)%n].x*a[i].y;
-    return std::fabs(twice_area)*v.width*v.height/8.;
+float covered_pixels(const Quad& q, const VisualView& v, float depth) {
+    // Billboard axes lie in the view plane. Project the center and half
+    // extents once, then clip their conservative bounds to the viewport.
+    const Vec3 center = sub(q.center,v.camera.origin);
+    const Vec3 right = v.camera.axes[1], up = v.camera.axes[2];
+    const float inv_y = 1.f/(depth*v.tan_half_vertical);
+    const float inv_x = inv_y/v.aspect;
+    const float x = dot(center,right)*inv_x, y = dot(center,up)*inv_y;
+    const float dx = (std::fabs(dot(q.right,right))+std::fabs(dot(q.up,right)))*inv_x;
+    const float dy = (std::fabs(dot(q.right,up))+std::fabs(dot(q.up,up)))*inv_y;
+    if (!std::isfinite(x+dx) || !std::isfinite(y+dy)) return 0;
+    const float width = std::min(x+dx,1.f)-std::max(x-dx,-1.f);
+    const float height = std::min(y+dy,1.f)-std::max(y-dy,-1.f);
+    return width > 0 && height > 0 ? width*height*(.25f*v.width*v.height) : 0;
+}
+
+// Use the unused high bits of the corner byte for a shared power-of-two
+// RGB scale. Every vertex of the sprite uses the same scale.
+uint8_t color_exponent(Vec3 rgb) {
+    const float peak = bounded(std::max({rgb.x,rgb.y,rgb.z}),32768.f);
+    float limit = 1;
+    uint8_t exponent = 0;
+    while (limit < peak) { limit *= 2; ++exponent; }
+    return exponent;
 }
 
 void append_quad(const Quad& q, VisualFrame& frame) {
     for (unsigned k = 0; k < 4; ++k) {
         const Vec3 p = add(q.center,add(mul(q.right,k&1?1.f:-1.f),mul(q.up,k&2?-1.f:1.f)));
         frame.vertices.push_back({p,{q.rgba[0],q.rgba[1],q.rgba[2],q.rgba[3]},
-                                  q.first,q.second,uint8_t(k),q.blend});
+                                  q.first,q.second,uint8_t(k | (q.exponent << 2)),q.blend});
     }
 }
 } // namespace
@@ -921,9 +932,16 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             const auto& m = e.level->visual->material;
             if (m.distortion || m.texture.empty()) continue;
             Vec3 center{};
-            for (size_t i = 0; i < e.live.count(); ++i) center = add(center,add(e.live.position.get(i),e.live.orbit.get(i)));
-            center = mul(center,1.f/float(e.live.count()));
+            Vec3 orbit{};
+            for (size_t i = 0; i < e.live.count(); ++i) {
+                center = add(center,e.live.position.get(i));
+                orbit = add(orbit,e.live.orbit.get(i));
+            }
+            const float inverse_count = 1.f/float(e.live.count());
+            center = mul(center,inverse_count);
+            orbit = normal(c.pose,mul(orbit,inverse_count));
             if (e.level->local) center = point(c.pose,center);
+            center = add(center,orbit);
             const float depth = dot(sub(center,v.camera.origin),forward);
             if (std::isfinite(depth)) order.push_back({&c,&e,depth});
         }
@@ -943,8 +961,8 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const uint32_t first = uint32_t(frame.vertices.size()/4);
         for (size_t i = 0; i < p.count(); ++i) {
             if (!(p.alpha[i] > 0)) continue;
-            const Vec3 at = add(p.position.get(i),p.orbit.get(i));
-            Vec3 center = l.local ? point(c.pose,at) : at;
+            const Vec3 at = p.position.get(i);
+            Vec3 center = add(l.local ? point(c.pose,at) : at,normal(c.pose,p.orbit.get(i)));
             if (warp != 1) center = add(v.camera.origin,fov_vector(sub(center,v.camera.origin)));
             const float depth = dot(sub(center,v.camera.origin),forward);
             if (!(depth >= v.near && depth <= v.far)) continue;
@@ -962,13 +980,15 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
                 r = add(mul(right,cs),mul(up,sn));
                 u = sub(mul(up,cs),mul(right,sn));
             }
-            const Vec3 color = p.color.get(i);
-            Quad q{center,mul(r,x),mul(u,y),{byte(color.x),byte(color.y),byte(color.z),byte(p.alpha[i])},
-                   p.first[i],p.second[i],byte(p.blend[i])};
+            Quad q{center,mul(r,x),mul(u,y),{},p.first[i],p.second[i],byte(p.blend[i])};
             if (warp != 1) { q.right = fov_vector(q.right); q.up = fov_vector(q.up); }
-            const double pixels = covered_pixels(q,v);
+            const float pixels = covered_pixels(q,v,depth);
             if (!(pixels > 0)) continue;
             frame.pixels += pixels;
+            const Vec3 color = p.color.get(i);
+            q.exponent = color_exponent(color);
+            const float inv_scale = 1.f/float(1u << q.exponent);
+            q.rgba = {byte(color.x*inv_scale),byte(color.y*inv_scale),byte(color.z*inv_scale),byte(p.alpha[i])};
             append_quad(q,frame);
         }
         const uint32_t count = uint32_t(frame.vertices.size()/4)-first;
@@ -991,20 +1011,26 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
 }
 
 void build_particle_probe(const VisualView& v, unsigned quads, VisualFrame& frame) {
-    if (!quads) return;
-    static const VisualMaterial material{"probe","",VisualBlend::Translucent,false};
-    // Quarter-screen coverage per layer, inside the camera frustum. The probe
-    // pass disables depth test so the area is known independently of the view.
+    static const VisualMaterial ink{"probe-ink","AliceGame/44096.vtex",VisualBlend::Translucent,false};
+    static const VisualMaterial smoke{"probe-smoke","AliceGame/44107.vtex",VisualBlend::Translucent,false};
     const float z = v.near*2;
     const Vec3 center = add(v.camera.origin,mul(v.camera.axes[0],z));
     const float hh = v.tan_half_vertical*z*.5f;
-    const Quad q{center,mul(v.camera.axes[1],hh*v.aspect),mul(v.camera.axes[2],hh),
-                 {127,148,179,6},0,0,0};
+    Quad q{center,mul(v.camera.axes[1],hh*v.aspect),mul(v.camera.axes[2],hh),
+           {127,148,179,6},0,1,112};
     frame.vertices.clear();
     frame.batches.clear();
+    frame.vertices.reserve(4*VisualSimulator::budget);
     quads = std::min<unsigned>(quads,VisualSimulator::budget);
-    for (unsigned i = 0; i < quads; ++i) append_quad(q,frame);
-    frame.batches.push_back({&material,0,quads,1,1,false});
+    const unsigned ink_layers = quads/2;
+    for (unsigned i = 0; i < VisualSimulator::budget; ++i) {
+        const unsigned cells = i < ink_layers ? 16 : 4;
+        q.first = uint8_t(i%cells);
+        q.second = uint8_t((i+1)%cells);
+        append_quad(q,frame);
+    }
+    frame.batches.push_back({&ink,0,ink_layers,4,4,true});
+    frame.batches.push_back({&smoke,ink_layers,quads-ink_layers,2,2,true});
     frame.pixels = double(v.width)*v.height*.25*quads;
 }
 
