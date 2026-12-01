@@ -1186,21 +1186,50 @@ void n_AttachComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "dropped");
 }
 
+bool remove_skeletal_attachment(Object* mesh, Object* component,
+                                std::vector<Object*>* pending = nullptr);
+
 #ifdef AMR_HOST_NAVIGATION
+void attachments_add(Object* skel, Object* component, Name bone);
+
 void n_AttachComponentToSocket(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* component = vm.get_object(f);
     const Name socket = vm.get_name(f);
     vm.finish(f);
-    if (!component || !component->props) return;
-    auto* tree = animtree_runtime(W(vm, f), self);
-    if (!tree || !tree->socket_transform(socket, 1, nullptr, nullptr)) return;
-    W(vm, f).set_skeletal_attachment(component, self, socket);
+    if (!component || !component->props || !self || !self->props) return;
+    World& world = W(vm, f);
+    Object* mesh = obj_ref(world, self, "SkeletalMesh");
+    if (!mesh) return;
+
+    // UE3 falls back to the supplied bone name when the mesh has no such socket.
+    Name bone = socket;
+    Name attachment_socket{};
+    if (const ScriptArray* sockets = object_array(mesh, "Sockets")) {
+        for (int32_t i = 0; i < sockets->num; ++i) {
+            Object* entry = object_array_at(*sockets, i);
+            if (!entry || world.get_name(entry, "SocketName") != socket) continue;
+            bone = world.get_name(entry, "BoneName");
+            attachment_socket = socket;
+            break;
+        }
+    }
+    const auto previous = world.skeletal_attachment(component);
+    if (previous.parent && previous.parent != self)
+        remove_skeletal_attachment(previous.parent, component);
+    attachments_add(self, component, bone);
+    world.set_skeletal_attachment(component, self, attachment_socket);
 }
 
 void n_DetachSkeletalComponent(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* component = vm.get_object(f);
     vm.finish(f);
-    W(vm, f).detach_skeletal_attachment(self, component);
+    if (!component || !component->props || !self || !self->props) return;
+    World& world = W(vm, f);
+    const bool removed = remove_skeletal_attachment(self, component);
+    if (removed || world.skeletal_attachment(component).parent == self) {
+        world.detach_skeletal_attachment(self, component);
+        set_bool_on(component, "bAttached", false);
+    }
 }
 
 #endif
@@ -3773,7 +3802,7 @@ void n_SetNetUpdateTime(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 // list) by its Component field.
 // Find an attachment by its Component reference. With a search queue, also
 // collect nested skeletal meshes for the owner's attachment walk.
-bool remove_skeletal_attachment(Object* mesh, Object* component, std::vector<Object*>* pending = nullptr) {
+bool remove_skeletal_attachment(Object* mesh, Object* component, std::vector<Object*>* pending) {
     Property* ap = class_prop(mesh, "Attachments");
     if (!ap || ap->pk != PropKind::Array || !mesh->props) return false;
     Property* inner = prop_inner(ap);
@@ -4697,26 +4726,6 @@ void attachments_add(Object* skel, Object* component, Name bone) {
     std::memcpy(e + cp->offset, &component, sizeof component);
     if (bp && bp->pk == PropKind::Name) std::memcpy(e + bp->offset, &bone, sizeof bone);
 }
-void attachments_remove(Object* skel, Object* component) {
-    Property* ap = class_prop(skel, "Attachments");
-    if (!ap || ap->pk != PropKind::Array || !skel || !skel->props) return;
-    auto* arr = reinterpret_cast<ScriptArray*>(skel->props + ap->offset);
-    Property* inner = prop_inner(ap);
-    if (!inner || !inner->ref || inner->elem_size <= 0) return;
-    Struct* s = static_cast<Struct*>(inner->ref);
-    Property* cp = s->find_prop(names().make("Component"));
-    if (!cp) return;
-    const int32_t es = inner->elem_size;
-    for (int32_t i = 0; i < arr->num; ++i) {
-        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
-        Object* cur = nullptr;
-        std::memcpy(&cur, e + cp->offset, sizeof cur);
-        if (cur != component) continue;
-        std::memmove(e, e + es, size_t(arr->num - i - 1) * size_t(es));
-        array_resize(*arr, arr->num - 1, es);
-        return;
-    }
-}
 
 // UParticleSystemComponent::SetVectorParameter/SetColorParameter store into the
 // InstanceParameters array (FParticleSysParam: Name, ParamType, Scalar, Vector,
@@ -5219,12 +5228,6 @@ void n_SetPushesRigidBodies(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     log_once(vm, "Engine.Pawn.SetPushesRigidBodies",
              "no rigid bodies exist; bPushesRigidBodies is written and nothing is pushed");
 }
-
-// USkeletalMeshComponent::AttachComponentToSocket (SUB_827130A0): with a mesh
-// the socket's bone and transform are used, without one the socket name is the
-// bone name. Mesh assets (and their sockets) are not loaded here.
-// USkeletalMeshComponent::DetachComponent (SUB_82713010): remove the
-// Attachments entry, clear AttachedToSkelComponent and bAttached.
 
 // USkeletalMeshComponent::GetSocketByName: the mesh's socket object. Mesh
 // assets are not loaded, so None is returned (the engine's no-mesh case).
