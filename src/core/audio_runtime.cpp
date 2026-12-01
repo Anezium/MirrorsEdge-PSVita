@@ -32,6 +32,7 @@
 #include "../third_party/stb_vorbis_amr.h"
 
 #ifdef __vita__
+#include "native_thread.h"
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/cpu.h>
 #else
@@ -653,6 +654,7 @@ void VorbisPrefetch::rewind() {
 
 #ifdef __vita__
 int VorbisPrefetch::entry(SceSize, void* arg) {
+    NativeThreadScope cleanup;
     VorbisPrefetch* self = *static_cast<VorbisPrefetch**>(arg);
     self->run();
     return 0;
@@ -823,6 +825,7 @@ struct AudioMixer::Output {
 
 #ifdef __vita__
     static int entry(SceSize, void* arg) {
+        NativeThreadScope cleanup;
         (*static_cast<Output**>(arg))->run();
         return 0;
     }
