@@ -901,10 +901,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     host.phase_done("collision", host.now_ms() - t_collision, host.heap());
     log_io(host, "collision", io_collision);
-    // The collision world is the last reader of the cooked native tails. From
-    // here the script, Kismet and the world use their own copies, so the
-    // package bodies (the level packages kept them for this build) and files
-    // go away; levels that load later release themselves on adoption.
+    // Startup collision and route data are bound. Drop package bodies and
+    // persistent handles. On-demand native assets read their exports in scope.
     if (opt.release_packages && streaming) streaming->release_package_bytes();
 
     // Game startup: the local player exists between Login and PostLogin.

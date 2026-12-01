@@ -34,6 +34,7 @@
 #endif
 #include "audio_runtime.h"
 #include "collision.h"
+#include "collision_instanced.h"
 #include "detmath.h"
 #include "kismet.h"
 #include "mesh.h"
@@ -2063,6 +2064,53 @@ void n_BreakableRemoveDecals(Vm& vm, Frame& f, Object*, uint8_t*) {
     vm.finish(f);
 }
 
+void n_BreakableGetTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    (void)vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    if (!r) return;
+    auto& w = W(vm, f);
+    Object* component = obj_ref(w, self, "RenderComponent");
+    if (!component) {
+        const auto point = w.get_vec(self, "Location");
+        std::memcpy(r, &point, sizeof point);
+        return;
+    }
+    Vec3 point{};
+    const Property* bounds = class_prop(component, "Bounds");
+    const auto* type = bounds ? prop_struct_type(bounds) : nullptr;
+    if (type && component->props) {
+        const auto* data = component->props + bounds->offset;
+        if (const auto* origin = type->find_prop(names().make("Origin"));
+            origin && origin->size() == sizeof point)
+            std::memcpy(&point, data + origin->offset, sizeof point);
+        Vec3 extent{};
+        float radius = 0.f;
+        if (const auto* extent_prop = type->find_prop(names().make("BoxExtent"));
+            extent_prop && extent_prop->size() == sizeof extent)
+            std::memcpy(&extent, data + extent_prop->offset, sizeof extent);
+        if (const auto* radius_prop = type->find_prop(names().make("SphereRadius"));
+            radius_prop && radius_prop->size() == sizeof radius)
+            std::memcpy(&radius, data + radius_prop->offset, sizeof radius);
+        if (point.x != 0.f || point.y != 0.f || point.z != 0.f ||
+            extent.x != 0.f || extent.y != 0.f || extent.z != 0.f || radius != 0.f) {
+            std::memcpy(r, &point, sizeof point);
+            return;
+        }
+    }
+
+    // DrawSphere's local bounds are centered at zero. If no bounds have been
+    // published, compute the live origin that UpdateBounds would supply.
+    if (component->is_a(w.linker().find_class("Engine.DrawSphereComponent"))) {
+        Object* owner = obj_ref(w, component, "Owner");
+        float parent[16], scale[3];
+        collision_component_parent_transform(owner ? owner : self, component, parent, scale);
+        point = transform_collision_point<4>(parent, {scale[0], scale[1], scale[2]},
+                                             w.get_vec(component, "Translation"));
+    }
+    std::memcpy(r, &point, sizeof point);
+}
+
 // ADecalManager::AreDynamicDecalsEnabled (SUB_8250A3F0): a static native that
 // returns GSystemSettings.bAllowDynamicDecals, the SystemSettings default
 // (TRUE) of this never-configured build.
@@ -2174,8 +2222,9 @@ void n_SetStaticMesh(Vm& vm, Frame& f, Object* self, uint8_t* r) {
                 std::memcpy(self->props + p->offset, &mesh, sizeof mesh);
             auto* breakable = w.linker().find_class("AliceGame.GameBreakableActor");
             if (owner && breakable && owner->is_a(breakable) &&
-                self == get_obj_ref(w, owner, "CollisionComponent") && self->package) {
-                if (!replace_level_static_mesh(w.linker(), self))
+                self == get_obj_ref(w, owner, "CollisionComponent")) {
+                prepare_breakable_mesh_bounds(owner);
+                if (self->package && !replace_level_static_mesh(w.linker(), self))
                     log_once(vm, "Engine.StaticMeshComponent.SetStaticMesh",
                              "breakable replacement collision could not be loaded from resident geometry");
             } else {
@@ -4322,54 +4371,6 @@ void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
     put_object(result, render_physical_material(world, static_mesh_first_material(world.linker(), mesh)));
 }
 
-void n_GetBreakableTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
-    (void)vm.get_object(f);
-    (void)vm.get_bool(f);
-    vm.finish(f);
-    if (!result) return;
-    World& world = W(vm, f);
-    Object* render = obj_ref(world, self, "RenderComponent");
-    if (!render) {
-        put_vec(result, world.get_vec(self, "Location"));
-        return;
-    }
-
-    if (!render->is_a(world.linker().find_class("Engine.DrawSphereComponent"))) {
-        const auto* bounds = world.prop_of(render, "Bounds");
-        if (const auto* layout = prop_struct_type(bounds)) {
-            if (const auto* origin = layout->find_prop(names().make("Origin"));
-                origin && origin->elem_size == sizeof(Vec3) && render->props) {
-                std::memcpy(result, render->props + bounds->offset + origin->offset, sizeof(Vec3));
-                return;
-            }
-        }
-        vm.fail(&f, "breakable render component has no host bounds provider");
-    }
-
-    // The reflected DrawSphere bounds are not updated by the host. Its local
-    // bounds origin is zero, so compute the live world origin from the same
-    // transform that the engine uses to update those bounds.
-    Object* parent = obj_ref(world, render, "Owner");
-    if (!parent) parent = self;
-    const auto rotation = world.get_rot(parent, "Rotation");
-    auto scale = actor_draw_scale(world, parent);
-    auto location = world.get_vec(parent, "Location");
-    const auto pivot = world.get_vec(parent, "PrePivot");
-    const auto offset = RotationAxes(rotation).expand({pivot.x * scale.x, pivot.y * scale.y, pivot.z * scale.z});
-    location = world.get_bool(render, "AbsoluteTranslation")
-        ? Vec3{} : Vec3{location.x - offset.x, location.y - offset.y, location.z - offset.z};
-    if (world.get_bool(render, "AbsoluteScale")) {
-        const auto normalized_scale = [](float value) { return value == 0.f ? value : std::copysign(1.f, value); };
-        scale = {normalized_scale(scale.x), normalized_scale(scale.y), normalized_scale(scale.z)};
-    }
-    const bool absolute_rotation = world.get_bool(render, "AbsoluteRotation");
-    if (absolute_rotation) scale = {std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)};
-    const auto origin = world.get_vec(render, "Translation");
-    const auto delta = RotationAxes(absolute_rotation ? Rot3{} : rotation).expand(
-        {origin.x * scale.x, origin.y * scale.y, origin.z * scale.z});
-    put_vec(result, {location.x + delta.x, location.y + delta.y, location.z + delta.z});
-}
-
 void reset_projectile_knockback(World& world, Object* weapon, Object* projectile) {
     auto* config = world.get_object(weapon, "DefaultCombatGlobalConfig");
     auto* rows = world.prop_of(config, "KnockBackParas");
@@ -6118,7 +6119,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
     // native-argument tokens without the end token that script callers supply.
     static const Entry direct_calls[] = {
         NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_IsValidBreakableDamageType),
-        NATIVE_CASE("AliceGame.GameBreakableActor.GetTargetLocation", n_GetBreakableTargetLocation),
+        NATIVE_CASE("AliceGame.GameBreakableActor.GetTargetLocation", n_BreakableGetTargetLocation),
         NATIVE_CASE("AliceGame.GameBreakableActor.RemoveDecals", n_BreakableRemoveDecals),
         NATIVE_CASE("AliceGame.AliceGameKynapsePawn.GetTargetLocation", n_GetKynapsePawnTargetLocation),
         NATIVE_CASE("AliceGame.AlicePhysicalMaterialProperty.GetPhysMatFromStaticMesh", n_GetPhysMatFromStaticMesh),

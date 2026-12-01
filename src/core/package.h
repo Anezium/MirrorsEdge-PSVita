@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -28,6 +29,8 @@
 namespace amr {
 
 class BodyBlob;
+struct Object;
+struct Vec3;
 struct PackageLoadContext;
 PackageLoadContext& owner_package_context();
 
@@ -167,6 +170,10 @@ private:
 };
 
 class Package {
+    // The small native bounds survive release_bytes and die with the package.
+    std::unordered_map<size_t, std::optional<std::array<float, 6>>> static_mesh_bounds_;
+    friend bool cached_static_mesh_bounds(const Object*, Vec3&, Vec3&);
+    friend bool collision_static_mesh_bounds(Object*, Vec3&, Vec3&);
 public:
     enum class Mode { kWhole, kStream };
 
@@ -275,6 +282,11 @@ public:
     // from the resident image in kWhole mode, from the file in kStream mode.
     // Used by texture.cpp to fetch the cooked native tail and inline mip data.
     bool read_range(uint64_t offset, void* dst, size_t n) const;
+
+    // On-demand native asset decode may outlive the package's startup storage.
+    // Read one export into caller-owned memory and close any temporary handle.
+    bool read_native_export(size_t index, std::vector<uint8_t>& bytes) const;
+    bool released() const { return released_; }
 
     // Reads an on-disk FName (int32 index into this package's name map, int32 number).
     Name read_name(Reader& r) const;

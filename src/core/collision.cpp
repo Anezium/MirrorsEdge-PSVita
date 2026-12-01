@@ -197,15 +197,21 @@ bool parse_tags_at(const Package& pkg, const uint8_t* data, size_t size, size_t 
 // Finds the tagged list of an instance export: after the optional state frame
 // and the NetIndex, allowing the 4/8/12/16-byte template record of subobjects.
 bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owner,
-                     BodyTags* out) {
+                     BodyTags* out, bool need_native_tail = true) {
     const auto& ex = pkg.exports()[export_index];
-    Reader r = pkg.export_reader(export_index);
+    Reader r;
+    if (pkg.released()) {
+        if (!pkg.read_native_export(export_index, out->owned)) return false;
+        r = Reader(out->owned.data(), out->owned.size(), true);
+    } else {
+        r = pkg.export_reader(export_index);
+    }
     if (!r.ok() || r.size() == 0) return false;
     // A streamed package keeps only the tagged prefix of an instance body; the
     // cooked native tail (BSP nodes, UPolys, kDOP, collection matrices) is read
     // whole here, while the file is still open. Level packages are not released
     // for this reason (scenario.h).
-    if (r.loaded() < r.size()) {
+    if (need_native_tail && r.loaded() < r.size()) {
         out->owned.resize(r.size());
         if (!pkg.read_range(uint64_t(ex.serial_offset), out->owned.data(), out->owned.size()))
             return false;
@@ -243,10 +249,10 @@ bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owne
     const size_t count = subobject ? 5 : 1;
     for (size_t k = 0; k < count; ++k) {
         const size_t start = base + offsets[k];
-        if (start > r.size()) continue;
+        if (start > r.loaded()) continue;
         std::vector<RawTag> tags;
         size_t end = 0;
-        if (!parse_tags_at(pkg, r.data(), r.size(), start, &tags, &end)) continue;
+        if (!parse_tags_at(pkg, r.data(), r.loaded(), start, &tags, &end)) continue;
         (void)owner;
         // A template record can leave a short bogus list before the real one;
         // prefer the list that reaches furthest while ending on None.
@@ -260,7 +266,7 @@ bool parse_body_tags(const Package& pkg, size_t export_index, const Object* owne
     }
     if (best_score == 0) return false;
     out->data = r.data();
-    out->size = r.size();
+    out->size = r.loaded();
     out->start = best_start;
     out->end = best_end;
     out->tags = std::move(best_tags);
@@ -276,10 +282,12 @@ Property* find_prop(Object* o, const char* name) {
     return o->cls->find_prop(names().make(name));
 }
 
+bool prop_bool(const Object* o, const Property* p, bool def) {
+    return p && p->pk == PropKind::Bool && o && o->props ? bool_get(p, o->props + p->offset) : def;
+}
+
 bool prop_bool(Object* o, const char* name, bool def) {
-    Property* p = find_prop(o, name);
-    if (!p || p->pk != PropKind::Bool || !o->props) return def;
-    return bool_get(p, o->props + p->offset);
+    return prop_bool(o, find_prop(o, name), def);
 }
 
 float prop_float(Object* o, const char* name, float def) {
@@ -329,6 +337,13 @@ bool class_named(const Object* o, const char* name) {
     for (const Class* c = o->cls; c; c = c->super_class())
         if (c->name == want) return true;
     return false;
+}
+
+bool package_export_less(const Object* a, const Object* b) {
+    if (!a || !b) return !a && b;
+    if (a->package != b->package)
+        return (a->package ? a->package->name() : "") < (b->package ? b->package->name() : "");
+    return a->export_index < b->export_index;
 }
 
 bool is_in_levels(const Object* o, const std::unordered_set<std::string>& levels) {
@@ -846,33 +861,31 @@ void collision_rot_axes(int32_t pitch, int32_t yaw, int32_t roll, float x[3], fl
 struct CollisionGeometry::MovingBrush {
     Object* actor = nullptr;
     Object* component = nullptr;
-    CollisionGeometry local;
+    Group flags;
+    std::vector<Vec3> local_vertices;
     mutable CollisionGeometry placed;
     mutable InstanceTransform last;
     mutable bool have_transform = false;
 
     bool admits(const Object* only, const Vec3& extent) const {
-        if (prop_bool(actor, "bDeleteMe", false)) return false;
+        if (prop_bool(actor, flags.actor_deleted, false)) return false;
         if (only) return only == component;
-        if (!prop_bool(actor, "bCollideActors", true) || !prop_bool(actor, "bBlockActors", true) ||
-            !prop_bool(component, "CollideActors", true) || !prop_bool(component, "BlockActors", true))
-            return false;
+        if (!prop_bool(actor, flags.actor_collision, true) ||
+            !flags.actor_block.read(actor, true) ||
+            !prop_bool(component, flags.component_collision, true) ||
+            !flags.component_block.read(component, true)) return false;
         const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
-        return prop_bool(component, ray ? "BlockZeroExtent" : "BlockNonZeroExtent", true);
+        return (ray ? flags.block_ray : flags.block_box).read(component, true);
     }
 
     const CollisionGeometry& geometry() const {
         const InstanceTransform now = actor_transform(actor);
         if (!have_transform || std::memcmp(last.m, now.m, sizeof now.m) ||
             std::memcmp(&last.scale, &now.scale, sizeof now.scale)) {
-            placed.clear();
-            for (size_t i = 0; i < local.triangle_count(); ++i) {
-                Vec3 corners[3];
-                local.triangle_vertices(i, corners);
-                placed.add_transformed(corners[0], corners[1], corners[2], now.m, now.scale,
-                                       actor, component, CollisionSource::Brush, true, true);
-            }
-            placed.finalize();
+            for (size_t i = 0; i < local_vertices.size(); ++i)
+                transform_point(now.m, now.scale, local_vertices[i], &placed.vertices_[i]);
+            if (have_transform) placed.refit_bounds();
+            else placed.finalize();
             last = now;
             have_transform = true;
         }
@@ -977,26 +990,54 @@ uint32_t CollisionGeometry::group_index(Object* actor, Object* component,
     Group g;
     g.actor = actor;
     g.component = component;
-    g.actor_collision = find_prop(actor, "bCollideActors");
-    g.component_collision = find_prop(component, "CollideActors");
     g.source = uint8_t(source);
     g.blocks = blocks;
+    bind_group_properties(g);
     groups_.push_back(g);
     return uint32_t(groups_.size() - 1);
 }
 
+void CollisionGeometry::BoundFlag::bind(const Property* property) {
+    binding = UINT32_MAX;
+    if (!property || property->pk != PropKind::Bool || !property->bool_mask ||
+        property->offset < 0 || uint32_t(property->offset) >= (UINT32_MAX >> 5)) return;
+    uint32_t bit = 0;
+    for (uint32_t mask = property->bool_mask; (mask & 1u) == 0; mask >>= 1) ++bit;
+    binding = (uint32_t(property->offset) << 5) | bit;
+}
+
+bool CollisionGeometry::BoundFlag::read(const Object* object, bool fallback) const {
+    if (binding == UINT32_MAX || !object || !object->props) return fallback;
+    uint32_t value = 0;
+    std::memcpy(&value, object->props + (binding >> 5), sizeof value);
+    return (value & (1u << (binding & 31u))) != 0;
+}
+
+void CollisionGeometry::bind_group_properties(Group& g) {
+    g.actor_collision = find_prop(g.actor, "bCollideActors");
+    g.actor_deleted = find_prop(g.actor, "bDeleteMe");
+    g.component_collision = find_prop(g.component, "CollideActors");
+    g.block_ray.bind(find_prop(g.component, "BlockZeroExtent"));
+    g.block_box.bind(find_prop(g.component, "BlockNonZeroExtent"));
+    if (g.source == uint8_t(CollisionSource::Brush)) {
+        g.actor_block.bind(find_prop(g.actor, "bBlockActors"));
+        g.component_block.bind(find_prop(g.component, "BlockActors"));
+    }
+}
+
+size_t CollisionGeometry::native_group_size() {
+    static_assert(sizeof(Group) <= 64, "native groups must fit existing collision bundles");
+    return sizeof(Group);
+}
+
 bool CollisionGeometry::group_enabled(const Group& g, bool ray) const {
-    auto enabled = [](Object* object, Property* property) {
-        return !object || !object->props || !property || property->pk != PropKind::Bool ||
-               bool_get(property, object->props + property->offset);
-    };
-    if (has_mesh_replacement(g.component) ||
-        !enabled(g.actor, g.actor_collision) || !enabled(g.component, g.component_collision))
-        return false;
+    if (g.replaced_brush || prop_bool(g.actor, g.actor_deleted, false) || has_mesh_replacement(g.component) ||
+        !prop_bool(g.actor, g.actor_collision, true) ||
+        !prop_bool(g.component, g.component_collision, true)) return false;
     if (g.source == uint8_t(CollisionSource::Brush) && g.component) {
-        return prop_bool(g.actor, "bBlockActors", true) &&
-               prop_bool(g.component, "BlockActors", true) &&
-               prop_bool(g.component, ray ? "BlockZeroExtent" : "BlockNonZeroExtent", true);
+        return g.actor_block.read(g.actor, true) &&
+               g.component_block.read(g.component, true) &&
+               (ray ? g.block_ray : g.block_box).read(g.component, true);
     }
     return true;
 }
@@ -1007,16 +1048,15 @@ bool CollisionGeometry::trace_group_enabled(const Group& g, uint8_t extent_mask,
     if (g.blocks & Group::MeshPolicy) {
         if (!g.admits(extent_mask == 1, query && query->complex)) return false;
     } else if (query && query->complex && source == CollisionSource::StaticMesh) {
-        Property* block = find_prop(g.component, extent_mask == 1 ? "BlockZeroExtent" : "BlockNonZeroExtent");
-        if (block && g.component->props && block->pk == PropKind::Bool &&
-            !bool_get(block, g.component->props + block->offset)) return false;
+        if (!(extent_mask == 1 ? g.block_ray : g.block_box).read(g.component, true)) return false;
     } else {
         if (query && query->complex &&
             (source == CollisionSource::Convex || source == CollisionSource::Box ||
              source == CollisionSource::Sphere)) return false;
         if (!(g.blocks & extent_mask)) return false;
     }
-    if (only) return g.component == only && !has_mesh_replacement(g.component);
+    if (only) return g.component == only && !g.replaced_brush && !prop_bool(g.actor, g.actor_deleted, false) &&
+                     !has_mesh_replacement(g.component);
     return group_enabled(g, extent_mask == 1) &&
            (!query || query->accepts(g.actor, g.component, source));
 }
@@ -1161,6 +1201,37 @@ void CollisionGeometry::finalize() {
     stats_.group_bytes = groups_.capacity() * sizeof(Group);
     stats_.bytes = stats_.vertex_bytes + stats_.triangle_bytes + stats_.order_bytes +
                    stats_.bvh_bytes + stats_.group_bytes;
+}
+
+void CollisionGeometry::refit_bounds() {
+    const auto include = [](BvhNode& node, const Vec3& lo, const Vec3& hi) {
+        node.bmin = v3(std::min(node.bmin.x, lo.x), std::min(node.bmin.y, lo.y),
+                      std::min(node.bmin.z, lo.z));
+        node.bmax = v3(std::max(node.bmax.x, hi.x), std::max(node.bmax.y, hi.y),
+                      std::max(node.bmax.z, hi.z));
+    };
+    for (size_t i = nodes_.size(); i-- > 0;) {
+        auto& node = nodes_[i];
+        if (node.count) {
+            const auto& first = triangles_[order_[node.start]];
+            node.bmin = triangle_min(first);
+            node.bmax = triangle_max(first);
+            for (uint32_t j = 1; j < node.count; ++j) {
+                const auto& triangle = triangles_[order_[node.start + j]];
+                include(node, triangle_min(triangle), triangle_max(triangle));
+            }
+        } else {
+            const auto& left = nodes_[i + 1];
+            const auto& right = nodes_[node.start];
+            node.bmin = left.bmin;
+            node.bmax = left.bmax;
+            include(node, right.bmin, right.bmax);
+        }
+    }
+    if (!nodes_.empty()) {
+        bmin_ = nodes_.front().bmin;
+        bmax_ = nodes_.front().bmax;
+    }
 }
 
 bool CollisionGeometry::contains(const Vec3& p, float margin) const {
@@ -2131,11 +2202,15 @@ bool read_terrain_alpha_maps(const Object* terrain, TerrainAlphaMaps* out) {
 
 bool CollisionGeometry::build(Linker& lk, const std::vector<std::string>& level_packages,
                               std::string* error) {
-    return build_geometry(lk, level_packages, error, true);
+    if (!build_geometry(lk, level_packages, error, true)) return false;
+    bind_moving_brushes(lk, level_packages);
+    return true;
 }
 
-bool CollisionGeometry::build_level(Linker& lk,const std::string& level,std::string* error) {
-    return build_geometry(lk,{level},error,true,true);
+bool CollisionGeometry::build_level(Linker& lk, const std::string& level, std::string* error) {
+    if (!build_geometry(lk, {level}, error, true, true)) return false;
+    bind_moving_brushes(lk, level);
+    return true;
 }
 
 bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string>& level_packages,
@@ -2146,11 +2221,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     std::vector<Object*> sorted;
     if (stable) {
         sorted=lk.objects();
-        std::sort(sorted.begin(),sorted.end(),[](const Object* a,const Object* b){
-            if(!a || !b)return !a && b;
-            if(a->package!=b->package) return (a->package?a->package->name():"") < (b->package?b->package->name():"");
-            return a->export_index < b->export_index;
-        });
+        std::sort(sorted.begin(), sorted.end(), package_export_less);
     }
     const std::vector<Object*> selected = only_mesh_component
         ? std::vector<Object*>{only_mesh_component} : std::vector<Object*>{};
@@ -2179,11 +2250,11 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     for (const std::string& name : level_packages)
         if (!levels_with_bsp.count(name)) notes_.push_back("level " + name + ": no BSP model");
 
-    // 2. Fixed blocking volumes and their brush UPolys. The cooked
-    // policy binds movable volumes separately on the game thread.
+    // 2. Fixed blocking volumes. Movable volumes are bound on activation
+    // and queried using their live collision flags and transform.
     for (Object* o : objects) {
         if (!o || !is_in_levels(o, levels) || !class_named(o, "BlockingVolume")) continue;
-        if (cook && cooked_flags_mode && !prop_bool(o, "bStatic", true)) continue;
+        if (!prop_bool(o, "bStatic", true)) continue;
         Object* brush_component = prop_object(o, "BrushComponent");
         Object* model = prop_object(brush_component, "Brush");
         if (!model) model = prop_object(o, "Brush");
@@ -2192,7 +2263,7 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
         if (it == polys_of_model.end()) continue;
         ++stats_.brush_models;
         parse_polys(lk, it->second, o, this, &stats_, &stats_.bad_exports, actor_transform(o),
-                    cook && cooked_flags_mode ? brush_component : nullptr);
+                    brush_component);
     }
 
     size_t streaming_volumes = 0;
@@ -2388,16 +2459,23 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
 // Canonical snapshot of placed inputs consumed by build(). It catches live
 // transform/reference/extent changes even with identical package/config bytes.
 void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string& level) {
+    bind_moving_brushes(lk, std::vector<std::string>{level});
+}
+
+void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::vector<std::string>& level_names) {
     moving_brushes_.clear();
     std::unordered_map<Object*, Object*> polys_of_model;
     for (Object* object : lk.objects()) {
         if (object && object->outer && class_named(object, "Polys"))
             polys_of_model.emplace(object->outer, object);
     }
-    const std::unordered_set<std::string> levels{level};
-    for (Object* actor : lk.objects()) {
-        if (!is_in_levels(actor, levels) || !class_named(actor, "BlockingVolume") ||
-            prop_bool(actor, "bStatic", true)) continue;
+    const std::unordered_set<std::string> levels(level_names.begin(), level_names.end());
+    std::vector<Object*> actors;
+    for (Object* actor : lk.objects())
+        if (is_in_levels(actor, levels) && class_named(actor, "BlockingVolume") &&
+            !prop_bool(actor, "bStatic", true)) actors.push_back(actor);
+    std::sort(actors.begin(), actors.end(), package_export_less);
+    for (Object* actor : actors) {
         Object* component = prop_object(actor, "BrushComponent");
         if (!component) continue;
         Object* model = prop_object(component, "Brush");
@@ -2408,8 +2486,27 @@ void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string& level
         brush->actor = actor;
         brush->component = component;
         CollisionStats count;
-        parse_polys(lk, found->second, actor, &brush->local, &count, &count.bad_exports, InstanceTransform{});
-        if (brush->local.triangle_count()) moving_brushes_.push_back(std::move(brush));
+        parse_polys(lk, found->second, actor, &brush->placed, &count, &count.bad_exports,
+                    InstanceTransform{}, component);
+        if (!brush->placed.triangle_count()) continue;
+        brush->flags = brush->placed.groups_.front();
+        brush->local_vertices = brush->placed.vertices_;
+        brush->geometry();
+        moving_brushes_.push_back(std::move(brush));
+    }
+    // Older caches baked movable brushes and omitted brush components.
+    // Rebind live flags and suppress their stale poses without rewriting images.
+    Group* groups = level_block_ ? level_groups_ : groups_.data();
+    const size_t count = level_block_ ? stats_.groups : groups_.size();
+    for (size_t i = 0; i < count; ++i) {
+        auto& group = groups[i];
+        if (group.source != uint8_t(CollisionSource::Brush)) continue;
+        if (!group.component) {
+            group.component = prop_object(group.actor, "BrushComponent");
+            bind_group_properties(group);
+        }
+        group.replaced_brush = std::any_of(moving_brushes_.begin(), moving_brushes_.end(),
+            [&](const auto& brush) { return brush->actor == group.actor; });
     }
 }
 
@@ -2453,16 +2550,66 @@ void collision_cache_inputs(Linker& lk, const std::vector<std::string>& level_na
     }
 }
 
+bool cached_static_mesh_bounds(const Object* mesh, Vec3& center, Vec3& extent) {
+    if (!mesh || !mesh->package || mesh->export_index < 0) return false;
+    const auto& bounds = mesh->package->static_mesh_bounds_;
+    const auto found = bounds.find(size_t(mesh->export_index));
+    if (found == bounds.end() || !found->second) return false;
+    const auto& values = *found->second;
+    center = {values[0], values[1], values[2]};
+    extent = {values[3], values[4], values[5]};
+    return true;
+}
+
 bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent) {
     if (!class_named(mesh, "StaticMesh") || !mesh->package || mesh->export_index < 0) return false;
+    auto& pkg = *mesh->package;
+    const size_t index = size_t(mesh->export_index);
+    if (index >= pkg.exports().size()) return false;
+    auto [entry, first_read] = pkg.static_mesh_bounds_.try_emplace(index);
+    if (!first_read) return cached_static_mesh_bounds(mesh, center, extent);
+
     BodyTags tags;
-    if (!parse_body_tags(*mesh->package, size_t(mesh->export_index), mesh, &tags) ||
-        !in_range(tags.end, 28, tags.size)) return false;
-    center = bevec(tags.data + tags.end);
-    extent = bevec(tags.data + tags.end + 12);
-    return std::isfinite(center.x) && std::isfinite(center.y) && std::isfinite(center.z) &&
-           std::isfinite(extent.x) && std::isfinite(extent.y) && std::isfinite(extent.z) &&
-           extent.x >= 0.f && extent.y >= 0.f && extent.z >= 0.f;
+    if (!parse_body_tags(pkg, index, mesh, &tags, false)) return false;
+    uint8_t native[24];
+    const uint8_t* bounds = tags.data + tags.end;
+    if (!in_range(tags.end, sizeof native, tags.size)) {
+        const auto& ex = pkg.exports()[index];
+        if (!in_range(tags.end, sizeof native, size_t(ex.serial_size)) ||
+            !pkg.read_range(uint64_t(ex.serial_offset) + tags.end, native, sizeof native)) return false;
+        bounds = native;
+    }
+    const auto origin = bevec(bounds);
+    const auto size = bevec(bounds + 12);
+    if (!std::isfinite(origin.x) || !std::isfinite(origin.y) || !std::isfinite(origin.z) ||
+        !std::isfinite(size.x) || !std::isfinite(size.y) || !std::isfinite(size.z) ||
+        size.x < 0.f || size.y < 0.f || size.z < 0.f) return false;
+    entry->second = std::array<float, 6>{origin.x, origin.y, origin.z, size.x, size.y, size.z};
+    center = origin;
+    extent = size;
+    return true;
+}
+
+void prepare_breakable_mesh_bounds(Object* actor) {
+    if (!actor || !actor->props || !class_named(actor, "GameBreakableActor")) return;
+    Vec3 center{}, extent{};
+    auto* mesh = prop_object(prop_object(actor, "CollisionComponent"), "StaticMesh");
+    collision_static_mesh_bounds(mesh, center, extent);
+
+    // Stage meshes can live in an archetype package that closes before play.
+    const auto* steps_prop = find_prop(actor, "BreakableSteps");
+    const auto* inner = prop_inner(steps_prop);
+    const auto* step_type = prop_struct_type(inner);
+    const auto* break_mesh = step_type ? step_type->find_prop(names().make("BreakMesh")) : nullptr;
+    const auto* steps = prop_array(actor, "BreakableSteps");
+    if (!steps || !steps->data || !break_mesh || break_mesh->pk != PropKind::Object) return;
+    const auto* rows = static_cast<const uint8_t*>(steps->data);
+    const size_t stride = prop_element_stride(inner);
+    for (int32_t i = 0; i < steps->num; ++i) {
+        Object* replacement = nullptr;
+        std::memcpy(&replacement, rows + size_t(i) * stride + break_mesh->offset, sizeof replacement);
+        collision_static_mesh_bounds(replacement, center, extent);
+    }
 }
 
 bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]) {
@@ -2472,6 +2619,45 @@ bool collision_actor_transform(Object* actor, float matrix[16], float scale[3]) 
     scale[1] = t.scale.y;
     scale[2] = t.scale.z;
     return actor != nullptr;
+}
+
+void collision_component_parent_transform(Object* owner, Object* component, float matrix[16], float scale[3]) {
+    collision_actor_transform(owner, matrix, scale);
+    // UE3 clears the inherited translation before composing the component
+    // transform. The component translation still uses the retained parent basis.
+    if (prop_bool(component, "AbsoluteTranslation", false)) {
+        matrix[12] = matrix[13] = matrix[14] = 0.f;
+    } else {
+        const auto pivot = prop_vec(owner, "PrePivot", {});
+        if (pivot.x != 0.f || pivot.y != 0.f || pivot.z != 0.f) {
+            const auto origin = transform_collision_point<4>(matrix, {scale[0], scale[1], scale[2]},
+                                                              {-pivot.x, -pivot.y, -pivot.z});
+            matrix[12] = origin.x;
+            matrix[13] = origin.y;
+            matrix[14] = origin.z;
+        }
+    }
+
+    const bool absolute_scale = prop_bool(component, "AbsoluteScale", false);
+    const bool absolute_rotation = prop_bool(component, "AbsoluteRotation", false);
+    if (!absolute_scale && !absolute_rotation) return;
+    for (int row = 0; row < 3; ++row) {
+        auto* basis = matrix + 4 * row;
+        Vec3 axis{basis[0] * scale[row], basis[1] * scale[row], basis[2] * scale[row]};
+        const float length_squared = dot(axis, axis);
+        if (absolute_scale && length_squared >= 1e-8f)
+            axis = mul(axis, 1.f / detmath::sqrt(length_squared));
+        if (absolute_rotation) {
+            const float length = detmath::sqrt(dot(axis, axis));
+            basis[0] = basis[1] = basis[2] = 0.f;
+            basis[row] = length;
+        } else {
+            basis[0] = axis.x;
+            basis[1] = axis.y;
+            basis[2] = axis.z;
+        }
+        scale[row] = 1.f;
+    }
 }
 
 size_t collision_collection_matrices(Object* collection_actor, std::vector<float>* matrices) {
@@ -2499,6 +2685,9 @@ size_t collision_collection_matrices(Object* collection_actor, std::vector<float
 
 void CollisionGeometry::remove_objects(const std::unordered_set<Object*>& removed) {
     if(level_block_) throw std::logic_error("ALC1 geometry is immutable; drop its level instead");
+    moving_brushes_.erase(std::remove_if(moving_brushes_.begin(), moving_brushes_.end(),
+        [&](const auto& brush) { return removed.count(brush->actor) || removed.count(brush->component); }),
+        moving_brushes_.end());
     replacement_meshes_.erase(std::remove_if(replacement_meshes_.begin(), replacement_meshes_.end(),
         [&](const auto& mesh) { return removed.count(mesh.first) || removed.count(mesh.first->outer); }),
         replacement_meshes_.end());
@@ -2561,6 +2750,13 @@ bool CollisionGeometry::append_level(Linker& lk, const std::string& level, std::
         // The temporary level is merged immediately; its own BVH would be
         // discarded before a single query. Build only the resident combined tree.
         if (!next.build_geometry(lk, {level}, error, false)) return false;
+        next.bind_moving_brushes(lk, level);
+        const size_t previous_brushes = moving_brushes_.size();
+        for (auto& brush : next.moving_brushes_) moving_brushes_.push_back(std::move(brush));
+        std::inplace_merge(moving_brushes_.begin(), moving_brushes_.begin() + previous_brushes,
+                           moving_brushes_.end(), [](const auto& a, const auto& b) {
+                               return package_export_less(a->actor, b->actor);
+                           });
         // Script/audio-only levels add nothing. Rebuilding the resident BVH here
         // was O(resident triangles log triangles) for each empty streamed level.
         if (next.triangles_.empty() && next.vertices_.empty() && next.groups_.empty()) return true;

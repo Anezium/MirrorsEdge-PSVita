@@ -50,7 +50,7 @@ enum FieldId {
     CollisionRadius, CollisionHeight, BoxExtent, Brush, Touching,
     Owner, CollideWorld, ProjTarget, IgnoreEncroachers, BlockedByInstigator, CollideAsEncroacher,
     IgnoreRigidBodyPawns, PawnsOnly, Physics, Instigator, ComponentBlocksActors, ComponentCollides,
-    BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, FieldCount
+    BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, Base, FieldCount
 };
 enum ClassId {
     StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
@@ -103,7 +103,7 @@ const CollisionClass& collision_class(Class* cls) {
             "CollisionRadius", "CollisionHeight", "BoxExtent", "Brush", "Touching",
             "Owner", "bCollideWorld", "bProjTarget", "bIgnoreEncroachers", "bBlockedByInstigator",
             "bCollideAsEncroacher", "bIgnoreRigidBodyPawns", "bPawnsOnly", "Physics", "Instigator",
-            "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn"
+            "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn", "Base"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
@@ -501,6 +501,14 @@ bool is_owned_by(Object* actor, const Object* owner) {
     for (unsigned depth = 0; actor && depth < 1024; ++depth) {
         if (actor == owner) return true;
         actor = object_prop(actor, Owner);
+    }
+    return false;
+}
+
+bool is_based_on(Object* actor, const Object* base) {
+    for (unsigned depth = 0; actor && depth < 1024; ++depth) {
+        if (actor == base) return true;
+        actor = object_prop(actor, Base);
     }
     return false;
 }
@@ -1678,8 +1686,11 @@ bool sweep_pawn_cylinder(const ActorShape& shape, const Vec3& start, const Vec3&
     const float a = delta.x * delta.x + delta.y * delta.y;
     if (c < 1.f && std::fabs(offset.z) < h) {
         if (toward >= -0.1f) return false;
-        const float distance = detmath::sqrt(distance_squared);
-        normal = {offset.x / distance, offset.y / distance, 0.f};
+        normal = {};
+        if (distance_squared >= 1e-8f) {
+            const float distance = detmath::sqrt(distance_squared);
+            normal = {offset.x / distance, offset.y / distance, 0.f};
+        }
     } else {
         if (a < 1e-8f) {
             if (c > 0.f) return false;
@@ -1735,7 +1746,9 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
     for (Object* other : w.actors()) {
         if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
         if (!bool_prop(other, BlockActors) || !bool_prop(other, CollideActors)) continue;
-        if (in_world_geometry(other) || is_volume(other)) continue;
+        // Walking has no MOVE_IgnoreBases flag. The mover's own base can
+        // block, but actors based on it move with it.
+        if (in_world_geometry(other) || is_volume(other) || is_based_on(other, self)) continue;
         const ActorShape os = actor_shape(w, other);
         if (!os.valid() || os.kind == ActorShape::Kind::Bounds) continue;
         CollisionHit h;
