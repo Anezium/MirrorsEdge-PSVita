@@ -455,6 +455,26 @@ RootMotionDrive take_root_motion(World& w, Object* pawn, float dt) {
 }
 }  // namespace
 
+// APawn::CalcVelocity's slide lane in RMM_Accel: with bSlidingToTarget set
+// and elapsed below the duration, advance the elapsed clock by dt; at the
+// crossing or the exact end clear the flag and both time fields. The lane
+// stays active for this calculation and returns SlideToTargetDeltaVel.
+Vec3 take_slide_velocity(World& w, Object* pawn, float dt) {
+    if (!w.get_bool(pawn, "bSlidingToTarget")) return Vec3{0, 0, 0};
+    const float duration = w.get_float(pawn, "SlideToTargetDuration");
+    float elapsed = w.get_float(pawn, "SlideToTargetTimeAccumulated");
+    if (!(elapsed < duration)) return Vec3{0, 0, 0};
+    elapsed += dt;
+    if (elapsed >= duration) {
+        w.set_bool(pawn, "bSlidingToTarget", false);
+        w.set_float(pawn, "SlideToTargetDuration", 0.f);
+        w.set_float(pawn, "SlideToTargetTimeAccumulated", 0.f);
+    } else {
+        w.set_float(pawn, "SlideToTargetTimeAccumulated", elapsed);
+    }
+    return w.get_vec(pawn, "SlideToTargetDeltaVel");
+}
+
 float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMovementInfo* info) {
     Vec3 loc = w.get_vec(pawn, "Location");
     Vec3 vel = w.get_vec(pawn, "Velocity");
@@ -471,8 +491,10 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     const float acc_size = vlen(acc);
     if (root.accel_mode) {
         // CalcVelocity in RMM_Accel: the animation's world delta over dt is
-        // the velocity; the acceleration follows it.
-        vel = Vec3{root.translation.x / dt, root.translation.y / dt, 0.f};
+        // the velocity, plus an active slide's velocity; the acceleration
+        // follows it.
+        const Vec3 slide = take_slide_velocity(w, pawn, dt);
+        vel = Vec3{root.translation.x / dt + slide.x, root.translation.y / dt + slide.y, 0.f};
         w.set_vec(pawn, "Acceleration", Vec3{vel.x / dt, vel.y / dt, 0.f});
     } else if (acc_size > 0.0001f) {
         // Acceleration is a force in uu/s^2, as APawn::physWalking integrates
@@ -936,6 +958,74 @@ void remove_level_collision(const std::string& level, const std::unordered_set<O
             ++it;
         }
     }
+}
+
+bool anim_notify_slide_to_target(World& w, Object* pawn, Object* notify, Vec3 sampled, float duration) {
+    if (!pawn || !w.is_live(pawn) || !notify) return false;
+    Object* controller = w.get_object(pawn, "Controller");
+    Class* player_class = w.linker().find_class("Engine.PlayerController");
+    if (!controller || !player_class || !controller->is_a(player_class)) return false;
+    Class* pawn_class = w.pawn_class();
+    auto query = [&](const char* name, const Vec3* direction) {
+        Object* result = nullptr;
+        w.event_parms(controller, name, [&](Function* fn, uint8_t* parms) {
+            for (Property* p : fn->own_props)
+                if (direction && (p->prop_flags & CPF_Parm) && !(p->prop_flags & CPF_ReturnParm) &&
+                    p->pk == PropKind::Struct)
+                    std::memcpy(parms + p->offset, direction, sizeof *direction);
+        }, [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop && fn->return_prop->pk == PropKind::Object)
+                std::memcpy(&result, parms + fn->return_prop->offset, sizeof result);
+        });
+        return result && w.is_live(result) ? result : nullptr;
+    };
+    Object* target = w.get_object(controller, "TargetingActor");
+    if (target && !w.is_live(target)) target = nullptr;
+    if (!target) target = query("getFacingSlideTarget", nullptr);
+    if (!target) {
+        Vec3 input{0, 0, 0};
+        w.event_parms(controller, "getInputVectorSlideToTarget", {}, [&](Function* fn, const uint8_t* parms) {
+            if (fn->return_prop) std::memcpy(&input, parms + fn->return_prop->offset, sizeof input);
+        });
+        if (vlen(input) <= 0.f) {
+            float x[3], y[3], z[3];
+            const Rot3 r = w.get_rot(pawn, "Rotation");
+            collision_rot_axes(r.pitch, r.yaw, r.roll, x, y, z);
+            input = Vec3{x[0], x[1], x[2]};
+        }
+        const float size = vlen(input);
+        if (size > 0.f) input = vmul(input, 1.f / size);
+        target = query("getNPCInInputCone", &input);
+        if (!target) target = query("getBKActorInInputCone", &input);
+        if (target)
+            w.event_parms(controller, "setFacingSlideTarget", [&](Function* fn, uint8_t* parms) {
+                for (Property* p : fn->own_props)
+                    if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object)
+                        std::memcpy(parms + p->offset, &target, sizeof target);
+            });
+    }
+    if (!target) return false;
+    const Vec3 d = vsub(w.get_vec(target, "Location"), w.get_vec(pawn, "Location"));
+    const float size = vlen(d);
+    const Vec3 dir = size > 1e-8f ? vmul(d, 1.f / size) : Vec3{0, 0, 0};
+    // The pawn path clears both cylinders; for another actor only Alice's.
+    float clearance = pawn_shape(w, pawn).radius;
+    if (pawn_class && target->is_a(pawn_class)) clearance += pawn_shape(w, target).radius;
+    const Vec3 gap = vsub(d, vmul(dir, clearance));
+    const float gap_size = vlen(gap);
+    const float max_distance = w.get_float(notify, "MaxDistance");
+    if (w.get_bool(notify, "bDistanceLimit") &&
+        (gap_size > max_distance || gap_size < w.get_float(notify, "MinDistance"))) return false;
+    const Vec3 displacement = w.get_bool(notify, "bSlideToMaxDistance") || gap_size > max_distance
+        ? vmul(dir, max_distance) : vsub(gap, vmul(dir, vlen(sampled)));
+    w.set_bool(pawn, "bSlidingToTarget", true);
+    if (duration > 0.f && (displacement.x != 0.f || displacement.y != 0.f || displacement.z != 0.f)) {
+        w.set_float(pawn, "SlideToTargetDuration", duration);
+        w.set_float(pawn, "SlideToTargetTimeAccumulated", 0.f);
+        w.set_vec(pawn, "SlideToTargetDeltaPos", displacement);
+        w.set_vec(pawn, "SlideToTargetDeltaVel", vmul(displacement, 1.f / duration));
+    }
+    return true;
 }
 
 }  // namespace amr

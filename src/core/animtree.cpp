@@ -1114,6 +1114,34 @@ void visit_weights(AnimTreeRuntime::Impl* im, Object* node, float weight, int de
     }
 }
 
+// AnimNotify_SlideToTarget (SPEC-W1-vorpal-slide-and-pose): sample the
+// clip's RefBox translation at StartTime and EndTime without looping, take
+// the difference through the mesh origin basis and arm the owner's slide
+// for the raw EndTime - StartTime.
+void slide_to_target_notify(AnimTreeRuntime::Impl* im, Object* seq_object, Object* notify) {
+    SeqEntry* entry = nullptr;
+    if (!im->world || !im->owner || !im->mesh_entry ||
+        !ensure_sequence(seq_object, nullptr, im->mesh_entry, &entry) || !entry->ok) return;
+    const SkelMesh& mesh = im->mesh_entry->mesh;
+    const auto refbox = im->mesh_entry->bone_by_name.find("RefBox");
+    const float start = get_float(notify, "StartTime"), end = get_float(notify, "EndTime");
+    const float length = get_float(seq_object, "SequenceLength");
+    Vec3 sampled{0, 0, 0};
+    if (refbox != im->mesh_entry->bone_by_name.end() && size_t(refbox->second) < entry->tracks_of_bone.size()) {
+        auto at = [&](float t) {
+            BoneXform r = mesh.bones[size_t(refbox->second)].ref;
+            for (int track : entry->tracks_of_bone[size_t(refbox->second)])
+                if (size_t(track) < entry->seq.tracks.size())
+                    sample_track(entry->seq.tracks[size_t(track)], t, length, false, &r.pos, &r.rot);
+            return r.pos;
+        };
+        const Vec3 a = at(start), b = at(end);
+        const Quat basis = quat_from_rot(Rot3{mesh.rot_origin[0], mesh.rot_origin[1], mesh.rot_origin[2]});
+        sampled = quat_rotate(basis, Vec3{b.x - a.x, b.y - a.y, b.z - a.z});
+    }
+    anim_notify_slide_to_target(*im->world, im->owner, notify, sampled, end - start);
+}
+
 void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_object, float from,
                        float to, float length, bool looping) {
     ScriptArray* arr = get_array(seq_object, "Notifies");
@@ -1139,6 +1167,10 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
 #ifdef AMR_HOST_NAVIGATION
             if (weapon_melee_notify(*im->world, owner, notify)) continue;
             if (alice_combo_notify(*im->world, owner, notify)) continue;
+            if (notify->cls && notify->cls->path() == "Engine.AnimNotify_SlideToTarget") {
+                slide_to_target_notify(im, seq_object, notify);
+                continue;
+            }
             if (alice_allow_facing_notify(*im->world, owner, notify)) continue;
 #endif
             if (npc_native_notify(*im->world, owner, notify)) continue;

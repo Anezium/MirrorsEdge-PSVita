@@ -3127,6 +3127,71 @@ TEST(w1_allow_facing_notify_copies_the_pawn_flag) {
     world.destroy(rig.alice);
 }
 
+// SPEC-W1-vorpal-slide-and-pose, AnimNotify_SlideToTarget player path: the
+// TargetingActor gives the direction; the gap clears both cylinders; force-
+// max submits dir * MaxDistance, otherwise gap - dir * |RefBox travel|; a
+// distance limit rejects. CalcVelocity in RMM_Accel adds DeltaVel while the
+// clock runs and clears the slide on the crossing frame.
+TEST(w1_slide_to_target_arms_and_drives_the_pawn) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* npc = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr, {}, {300, 0, 0}, {},
+                              nullptr, nullptr);
+    Object* notify = f->make("Engine.AnimNotify_SlideToTarget", nullptr, "TestSlideToTarget");
+    Object* mesh = rig.alice ? get<Object*>(rig.alice, "Mesh") : nullptr;
+    CHECK(rig.alice && rig.controller && npc && notify && mesh);
+    if (!rig.alice || !rig.controller || !npc || !notify || !mesh) return;
+    world.set_object(rig.controller, "TargetingActor", npc);
+    const float alice_radius = world.get_float(get<Object*>(rig.alice, "CylinderComponent"), "CollisionRadius");
+    const float npc_radius = world.get_float(get<Object*>(npc, "CylinderComponent"), "CollisionRadius");
+    const float duration = 0.250067f;
+    const Vec3 sampled{0, 24.2f, 0};
+    // Force-max lane: 150 along the direction to the NPC.
+    put(notify, "MaxDistance", 150.f);
+    put_bool(notify, "bSlideToMaxDistance", true);
+    put_bool(notify, "bDistanceLimit", false);  // the Attack_1_A instance's value
+    CHECK(anim_notify_slide_to_target(world, rig.alice, notify, sampled, duration));
+    CHECK(get_bool(rig.alice, "bSlidingToTarget"));
+    CHECK_NEAR(world.get_vec(rig.alice, "SlideToTargetDeltaPos").x, 150.f, 1e-3);
+    CHECK_NEAR(world.get_vec(rig.alice, "SlideToTargetDeltaVel").x, 150.f / duration, 1e-2);
+    CHECK_NEAR(world.get_float(rig.alice, "SlideToTargetDuration"), duration, 1e-6);
+    // Gap lane: the clearance gap minus the RefBox travel.
+    put(notify, "MaxDistance", 1000.f);
+    put_bool(notify, "bSlideToMaxDistance", false);
+    CHECK(anim_notify_slide_to_target(world, rig.alice, notify, sampled, duration));
+    CHECK_NEAR(world.get_vec(rig.alice, "SlideToTargetDeltaPos").x, 300.f - alice_radius - npc_radius - 24.2f, 1e-2);
+    // A distance limit rejects a gap beyond MaxDistance and arms nothing.
+    put(notify, "MaxDistance", 100.f);
+    put_bool(notify, "bDistanceLimit", true);
+    world.set_bool(rig.alice, "bSlidingToTarget", false);
+    CHECK(!anim_notify_slide_to_target(world, rig.alice, notify, sampled, duration));
+    CHECK(!get_bool(rig.alice, "bSlidingToTarget"));
+    // Consumer: two frames of DeltaVel for a 0.04 s slide at 1/30 s.
+    world.set_bool(rig.alice, "bSlidingToTarget", true);
+    world.set_float(rig.alice, "SlideToTargetDuration", 0.04f);
+    world.set_float(rig.alice, "SlideToTargetTimeAccumulated", 0.f);
+    world.set_vec(rig.alice, "SlideToTargetDeltaVel", {1000, 0, 0});
+    world.set_byte(mesh, "RootMotionMode", 3);
+    world.set_byte(mesh, "PreviousRMM", 3);
+    world.set_byte(rig.alice, "Physics", 1);
+    world.set_vec(rig.alice, "Location", {0, 0, 100});
+    tick_pawn(world, rig.alice, 1.f / 30.f);
+    CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 1000.f, 1e-2);
+    CHECK(get_bool(rig.alice, "bSlidingToTarget"));
+    tick_pawn(world, rig.alice, 1.f / 30.f);
+    CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 1000.f, 1e-2);
+    CHECK(!get_bool(rig.alice, "bSlidingToTarget"));
+    CHECK_EQ(world.get_float(rig.alice, "SlideToTargetDuration"), 0.f);
+    tick_pawn(world, rig.alice, 1.f / 30.f);
+    CHECK_NEAR(world.get_vec(rig.alice, "Velocity").x, 0.f, 1e-2);
+    world.set_byte(mesh, "RootMotionMode", 0);
+    world.destroy(npc);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
 // target-slot-or-stale-delta: no target clears the delta, an actor that fills
 // no target slot leaves the previous delta, a matched mesh actor faces its
 // stored lock-on point.

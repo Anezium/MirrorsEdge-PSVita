@@ -131,6 +131,17 @@ constexpr float kDefaultCollisionHalfHeight = 78.0f;
 // distance moved.
 float tick_pawn(World& world, Object* pawn, float dt);
 
+// AnimNotify_SlideToTarget, player path (SPEC-W1-vorpal-slide-and-pose).
+// `sampled` is the clip's RefBox travel between StartTime and EndTime in the
+// mesh origin basis and `duration` is EndTime - StartTime in raw seconds.
+// Picks TargetingActor, else the facing slide target, else the nearest NPC
+// or breakable in the input cone (caching it), forms the clearance gap and
+// submits dir * MaxDistance (bSlideToMaxDistance or beyond MaxDistance) or
+// gap - dir * |sampled|. Sets bSlidingToTarget and, for a positive duration
+// and nonzero displacement, the pawn's SlideToTarget parameters. Returns
+// whether a slide was armed. The non-player path is not implemented.
+bool anim_notify_slide_to_target(World& world, Object* pawn, Object* notify, Vec3 sampled, float duration);
+
 // Original finite, substepped zero-acceleration braking (sub_82676888).
 Vec3 brake_walking_velocity(Vec3 velocity, float dt, float friction);
 
