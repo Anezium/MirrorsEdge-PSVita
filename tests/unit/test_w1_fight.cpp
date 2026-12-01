@@ -2750,7 +2750,12 @@ LockRig lock_rig(Fixture& f) {
 
 int32_t run_delta(Fixture& f, const LockRig& rig) {
     std::vector<uint8_t> parms(size_t(std::max(rig.delta->props_size, 1)));
-    f.vm->call(rig.controller, rig.delta, parms.data());
+    try {
+        f.vm->call(rig.controller, rig.delta, parms.data());
+    } catch (const VmError& e) {
+        std::printf("    UpdateLockonDeltaRot: %s\n", e.message.c_str());
+        CHECK(false);
+    }
     return get<int32_t>(rig.controller, "LockonModeDeltaYaw");
 }
 
@@ -2778,6 +2783,80 @@ TEST(w1_tv0026_neutral_left_stick_still_faces_npc) {
         CHECK_EQ(world.get_rot(rig.alice, "Rotation").yaw, 16384);
     }
     world.destroy(npc);
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+// special-move-facing-strict-distance-gate: in a special move with
+// bAllowFacingTargetInSpeicalMove, the delta needs the horizontal distance to
+// exceed radius + radius + AdditionalOffsetForAutoRotateDistanceCheck
+// strictly (30 + 30 + 20); otherwise it is cleared.
+TEST(w1_tv0026_special_move_facing_strict_distance_gate) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    CHECK(rig.alice && rig.controller && rig.delta);
+    if (!rig.alice || !rig.controller || !rig.delta) return;
+    put(rig.alice, "SpecialMove", uint8_t(1));
+    put_bool(rig.alice, "bEndingSpecialMove", false);
+    put_bool(rig.alice, "bAllowFacingTargetInSpeicalMove", true);
+    put(rig.alice, "AdditionalOffsetForAutoRotateDistanceCheck", 20.f);
+    Object* alice_cylinder = get<Object*>(rig.alice, "CylinderComponent");
+    CHECK(alice_cylinder);
+    if (alice_cylinder) world.set_float(alice_cylinder, "CollisionRadius", 30.f);
+    // The distance helper is local to PlayerLockOnTarget.
+    try {
+        f->vm->goto_state(rig.controller, names().make("PlayerLockOnTarget"), Name{}, false, false);
+    } catch (const VmError& e) {
+        std::printf("    GotoState: %s\n", e.message.c_str());
+    }
+    const int32_t expected[] = {0, 16384};
+    const float y[] = {80.f, 81.f};
+    for (int i = 0; i < 2; ++i) {
+        Object* npc = world.spawn(f->lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr, {}, {0, y[i], 0},
+                                  {}, nullptr, nullptr);
+        CHECK(npc);
+        if (!npc) continue;
+        Object* cylinder = get<Object*>(npc, "CylinderComponent");
+        CHECK(cylinder);
+        if (cylinder) world.set_float(cylinder, "CollisionRadius", 30.f);
+        world.set_object(rig.controller, "TargetingActor", npc);
+        put_struct_member(rig.controller, "TargetNPCSocket", "Pawn", &npc, sizeof npc);
+        put(rig.controller, "LockonModeDeltaYaw", int32_t(123));
+        CHECK_EQ(run_delta(*f, rig), expected[i]);
+        world.destroy(npc);
+    }
+    world.destroy(rig.controller);
+    world.destroy(rig.alice);
+}
+
+// backward-diagonal-vorpal-speed: GetMaxStrafeSpeed normalizes the raw
+// (-1, 1) axes and scales each by the Vorpal Blade's directional speed
+// (backward 200, right 400): |(-200, 400)| / sqrt(2) = 316.227766.
+TEST(w1_tv0026_backward_diagonal_vorpal_strafe_speed) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    LockRig rig = lock_rig(*f);
+    Object* input = f->make("AliceGame.AlicePlayerInput", rig.controller, "TestStrafeInput");
+    Object* blade = world.spawn(f->lk.find_class("AliceGame.VorpalBlade"), nullptr, {}, {}, {}, nullptr, nullptr);
+    Function* speed = static_cast<Function*>(f->lk.find("AliceGame.AlicePawn.GetMaxStrafeSpeed"));
+    CHECK(rig.alice && rig.controller && input && blade && speed);
+    if (!rig.alice || !rig.controller || !input || !blade || !speed) return;
+    world.set_object(rig.controller, "PlayerInput", input);
+    world.set_object(rig.alice, "Weapon", blade);
+    world.set_object(blade, "Instigator", rig.alice);
+    world.set_object(blade, "Owner", rig.alice);
+    put(input, "aForward", -1.f);
+    put(input, "aStrafe", 1.f);
+    std::vector<uint8_t> parms(size_t(std::max(speed->props_size, 1)));
+    f->vm->call(rig.alice, speed, parms.data());
+    float result = 0;
+    if (speed->return_prop) std::memcpy(&result, parms.data() + speed->return_prop->offset, sizeof result);
+    CHECK(std::fabs(result - 316.227766f) < 0.001f);
+    world.set_object(rig.alice, "Weapon", nullptr);
+    world.destroy(blade);
     world.destroy(rig.controller);
     world.destroy(rig.alice);
 }
