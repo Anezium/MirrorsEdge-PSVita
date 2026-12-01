@@ -14,6 +14,7 @@
 //            curves) is never touched by the runtime, so it stays on disk.
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -52,6 +53,7 @@ struct PackageSummary {
     int32_t engine_version = 0;
     int32_t cooker_version = 0;
     uint32_t compression_flags = 0;
+    std::array<uint8_t, 16> guid{};
 };
 
 struct ImportEntry {

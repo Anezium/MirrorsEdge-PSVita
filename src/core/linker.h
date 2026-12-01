@@ -12,6 +12,7 @@
 
 #include "objects.h"
 #include "package.h"
+#include "particle_image.h"
 
 namespace amr {
 
@@ -100,6 +101,7 @@ struct MemoryReport {
     uint64_t package_tables = 0;
     uint64_t package_bodies = 0;
     uint64_t package_scratch = 0;
+    uint64_t particle_images = 0;
     uint64_t object_structs = 0;
     uint64_t object_slots = 0;
     uint64_t property_values = 0;
@@ -116,7 +118,7 @@ struct MemoryReport {
     size_t names = 0;
     std::vector<Row> rows;
     uint64_t accounted() const {
-        return package_images + package_tables + package_bodies + package_scratch +
+        return package_images + package_tables + package_bodies + package_scratch + particle_images +
                object_structs + object_slots + property_values + value_storage +
                script_bytes + struct_defaults + field_arrays + path_text + path_slots +
                name_table;
@@ -138,6 +140,10 @@ public:
     // Runs every pass. Returns false only on a structural failure; per-object
     // failures are counted in stats() and listed in errors().
     bool link();
+    // Call before link(). When enabled, images are validated before any
+    // startup or streaming package can publish a reduced object graph.
+    bool configure_particle_cook(std::string directory, std::string* error);
+    const apt::Image* particle_image(const Package* package) const;
     // Links one package into an already linked linker (level streaming): adds
     // its shells and paths, resolves its imports against the loaded packages,
     // parses its field bodies and returns its exports in export order. Defined
@@ -179,8 +185,13 @@ private:
     struct PackageLinks {
         std::vector<Object*> exports;
         std::vector<Object*> imports;
+        std::unique_ptr<apt::Image> particles;
+        std::vector<uint32_t> omitted_ids;
     };
 
+    bool open_particle_image(const Package& package, PackageLinks& links, std::string* error);
+    uint32_t allocate_object_id(Object* object);
+    bool omit_particle_export(PackageLinks& links, size_t index);
     Object* make_object(ObjKind kind, PropKind pk);
     void create_shells();
     void create_intrinsics();
@@ -195,6 +206,7 @@ private:
     void link_inner_props();
     void build_function_tables();
 
+    std::string particle_directory_;
     std::vector<std::unique_ptr<Package>> packages_;
     std::vector<PackageLinks> links_;
     std::vector<std::unique_ptr<Object>> owned_;

@@ -286,13 +286,58 @@ Object* Linker::make_object(ObjKind kind, PropKind pk) {
     default: o.reset(new Object()); break;
     }
     o->kind = kind;
-    if (free_object_ids_.empty()) {
-        o->id = uint32_t(objects_.size()); objects_.push_back(o.get());
-    } else {
-        o->id = free_object_ids_.back(); free_object_ids_.pop_back(); objects_[o->id] = o.get();
-    }
+    o->id = allocate_object_id(o.get());
     owned_.push_back(std::move(o));
     return owned_.back().get();
+}
+
+uint32_t Linker::allocate_object_id(Object* object) {
+    if (free_object_ids_.empty()) {
+        const auto id = uint32_t(objects_.size());
+        objects_.push_back(object);
+        return id;
+    }
+    const auto id = free_object_ids_.back();
+    free_object_ids_.pop_back();
+    objects_[id] = object;
+    return id;
+}
+
+bool Linker::open_particle_image(const Package& package, PackageLinks& links, std::string* error) {
+    if (particle_directory_.empty()) return true;
+    const auto& exports = package.exports();
+    for (size_t i = 0; i < exports.size(); ++i) {
+        if (exports[i].object_flags & RF_ClassDefaultObject ||
+            package.class_name_of_export(i) != "ParticleSystem") continue;
+        auto image = std::make_unique<apt::Image>();
+        if (!image->open(particle_directory_ + "/" + package.name() + ".apt", package, error))
+            return false;
+        links.omitted_ids.reserve(image->count(apt::Omitted));
+        links.particles = std::move(image);
+        break;
+    }
+    return true;
+}
+
+bool Linker::configure_particle_cook(std::string directory, std::string* error) {
+    particle_directory_ = std::move(directory);
+    for (size_t i = 0; i < packages_.size(); ++i)
+        if (!open_particle_image(*packages_[i], links_[i], error)) return false;
+    return true;
+}
+
+const apt::Image* Linker::particle_image(const Package* package) const {
+    for (size_t i = 0; i < packages_.size(); ++i)
+        if (packages_[i].get() == package) return links_[i].particles.get();
+    return nullptr;
+}
+
+bool Linker::omit_particle_export(PackageLinks& links, size_t index) {
+    if (!links.particles || !links.particles->omits(uint32_t(index + 1))) return false;
+    // Keep dense VM operand IDs for all surviving exports. Streamed holes
+    // return to the same free list as the other slots upon package unload.
+    links.omitted_ids.push_back(allocate_object_id(nullptr));
+    return true;
 }
 
 static ObjKind kind_from_class_name(const std::string& c, PropKind* pk) {
@@ -321,6 +366,7 @@ void Linker::create_shells() {
         auto& L = links_[pi];
         L.exports.resize(p->exports().size());
         for (size_t e = 0; e < p->exports().size(); ++e) {
+            if (omit_particle_export(L, e)) continue;
             PropKind pk;
             ObjKind k = kind_from_class_name(p->class_name_of_export(e), &pk);
             Object* o = make_object(k, pk);
@@ -343,6 +389,7 @@ void Linker::create_shells() {
         for (size_t e = 0; e < p->exports().size(); ++e) {
             const ExportEntry& ex = p->exports()[e];
             Object* o = L.exports[e];
+            if (!o) continue;
             if (ex.outer > 0)
                 o->outer = L.exports[size_t(ex.outer - 1)];
             else if (o->kind == ObjKind::Package && ex.outer == 0)
@@ -388,6 +435,7 @@ void Linker::register_paths() {
     std::string key;
     for (auto& L : links_)
         for (Object* o : L.exports) {
+            if (!o) continue;
             lowered_path(o, &key);
             by_path_.add(key, o);
         }
@@ -492,7 +540,7 @@ void Linker::resolve_imports() {
         // Exports whose outer is an import.
         for (size_t e = 0; e < p->exports().size(); ++e) {
             int32_t outer = p->exports()[e].outer;
-            if (outer < 0) L.exports[e]->outer = L.imports[size_t(-outer - 1)];
+            if (outer < 0 && L.exports[e]) L.exports[e]->outer = L.imports[size_t(-outer - 1)];
         }
     }
 }
@@ -517,6 +565,7 @@ void Linker::resolve_classes() {
         for (size_t e = 0; e < p->exports().size(); ++e) {
             const ExportEntry& ex = p->exports()[e];
             Object* o = L.exports[e];
+            if (!o) continue;
             if (ex.class_index == 0) {
                 o->cls = class_class;
             } else {
@@ -711,7 +760,7 @@ void Linker::parse_fields() {
         auto& L = links_[pi];
         for (size_t e = 0; e < p->exports().size(); ++e) {
             Object* o = L.exports[e];
-            if (o->kind == ObjKind::Object || o->kind == ObjKind::Package) continue;
+            if (!o || o->kind == ObjKind::Object || o->kind == ObjKind::Package) continue;
             if (parse_field(p, e, o)) ++stats_.fields_parsed;
             else ++stats_.fields_failed;
         }
@@ -1110,6 +1159,9 @@ MemoryReport Linker::memory_report() const {
         r.path_slots = m.entries + m.slots + m.duplicates;
         r.path_entries = by_path_.size();
     }
+    for (const auto& links : links_) if (links.particles)
+        r.particle_images += links.particles->resident() + sizeof(apt::Image) +
+                             links.omitted_ids.capacity() * sizeof(uint32_t);
     r.names = names().size();
     r.name_table = names().memory().total();
 
@@ -1172,8 +1224,16 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
             if (!ss->defaults.empty()) struct_clear_references(ss, ss->defaults.data(), removed);
         }
     }
+    const size_t free_start = free_object_ids_.size();
     for (Object*& o : objects_) if (removed.count(o)) {
         free_object_ids_.push_back(o->id); o = nullptr;
+    }
+    for (size_t i = 0; i < packages_.size(); ++i) {
+        if (packages_[i]->name() != name || links_[i].omitted_ids.empty()) continue;
+        const auto& omitted = links_[i].omitted_ids;
+        free_object_ids_.insert(free_object_ids_.end(), omitted.begin(), omitted.end());
+        std::sort(free_object_ids_.begin() + free_start, free_object_ids_.end());
+        break;
     }
     for (auto& l : links_) {
         for (Object*& o : l.imports) if (removed.count(o)) o = nullptr;
