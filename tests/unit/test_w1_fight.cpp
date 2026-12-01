@@ -2339,6 +2339,70 @@ TEST(w1_tv0025_no_damage_effect_adapter_maps_block_flags) {
     destroy_rig(world, rig);
 }
 
+// TV-0026-sphinx head-look cases. GetLookatPawn returns the brain's current
+// enemy whatever its distance or visibility, writes nothing to the brain, and
+// returns None when the pawn, entity, Sphinx brain or enemy is missing.
+TEST(w1_tv0026_head_look_reuses_current_enemy_or_returns_none) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& w = *f->world;
+    Object* ctrl = f->make("AliceGame.AliceGameKynapseAIController", nullptr, "TestLookCtrl");
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    GruntRig alice = grunt_rig(*f, false, {}, {}, {});
+    GruntRig other = grunt_rig(*f, false, {}, {}, {});
+    CHECK(ctrl && rig.pawn && alice.pawn && other.pawn);
+    if (!ctrl || !rig.pawn || !alice.pawn || !other.pawn) return;
+    auto look = [&] {
+        Object* result = other.pawn;
+        CHECK(call(w, ctrl, "GetLookatPawn", {}, reinterpret_cast<uint8_t*>(&result), sizeof result));
+        return result;
+    };
+    put(ctrl, "Pawn", rig.pawn);
+    put(rig.pawn, "Controller", ctrl);
+    put(other.pawn, "Location", Vec3{10, 0, 0});
+    put(alice.pawn, "Location", Vec3{9000, 0, 0});
+    put_bool(alice.pawn, "bHidden", true);
+    KynapseBrain brain{true, 2, true};
+    brain.enemy = alice.pawn;
+    kynapse_cache_entity(ctrl, KynapseEntity{true, brain, rig.pawn});
+    CHECK(look() == alice.pawn);
+    CHECK(kynapse_entity(ctrl)->brain.enemy == alice.pawn);
+    CHECK_EQ(kynapse_entity(ctrl)->brain.state, 2);
+    CHECK(kynapse_entity(ctrl)->brain.active);
+
+    // StartLookatAlice passes the getter's result to SetHeadTrackActor; the
+    // call no longer stops on a missing native. (The rig has no head control,
+    // so SetHeadTrackActor returns early.)
+    const auto errors = [&] {
+        int total = 0;
+        for (const auto& entry : w.event_errors()) total += entry.second;
+        return total;
+    };
+    const int before = errors();
+    CHECK(w.event(rig.pawn, "StartLookatAlice"));
+    CHECK_EQ(errors(), before);
+
+    put<Object*>(ctrl, "Pawn", nullptr);
+    CHECK(look() == nullptr);  // not possessed
+    put(ctrl, "Pawn", rig.pawn);
+    kynapse_clear_entity(ctrl);
+    CHECK(look() == nullptr);  // no entity
+    kynapse_cache_entity(ctrl, KynapseEntity{false, KynapseBrain{}, rig.pawn});
+    CHECK(look() == nullptr);  // entity without a brain
+    brain.compatible = false;
+    kynapse_cache_entity(ctrl, KynapseEntity{true, brain, rig.pawn});
+    CHECK(look() == nullptr);  // not a Sphinx brain
+    brain.compatible = true;
+    brain.enemy = nullptr;
+    kynapse_cache_entity(ctrl, KynapseEntity{true, brain, rig.pawn});
+    CHECK(look() == nullptr);  // empty enemy slot
+    kynapse_clear_entity(ctrl);
+    put<Object*>(rig.pawn, "Controller", nullptr);
+    destroy_rig(w, rig);
+    destroy_rig(w, alice);
+    destroy_rig(w, other);
+}
+
 TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {
     Fixture* f = ready();
     if (!f) return;

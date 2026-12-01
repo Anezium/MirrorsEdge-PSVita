@@ -155,6 +155,16 @@ void n_KynapsePawnDied(Vm& vm, Frame& f, Object* self, uint8_t*) {
         service->queue_death(world.get_object(self, "Pawn"));
 }
 
+// SPEC-W1-grunt-head-look-strikeback: the getter needs the possessed pawn,
+// the entity and a Sphinx brain, and returns the brain's current enemy, None
+// included. It reads no distance, visibility or team and writes nothing.
+void n_GetLookatPawn(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    vm.finish(f);
+    const KynapseBrain* brain = kynapse_controller_brain(*world_of(vm, f), self);
+    Object* enemy = brain ? brain->enemy : nullptr;
+    if (result) put_object(result, enemy);
+}
+
 void n_ForceDetechFromAlice(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     World& world = *world_of(vm, f);
@@ -433,6 +443,7 @@ void register_kynapse_natives(Vm& vm, World& world) {
         {"AliceGame.AliceGameKynapseAIController.NotifyEventBeLockOn", n_NotifyEventBeLockOn},
         {"AliceGame.AliceGameKynapseAIController.RegisterSphinxEvent", n_RegisterSphinxEvent},
         {"AliceGame.AliceGameKynapseAIController.KynapsePawnDied", n_KynapsePawnDied},
+        {"AliceGame.AliceGameKynapseAIController.GetLookatPawn", n_GetLookatPawn},
         {"AliceGame.AliceGameKynapsePawn.ForceDetechFromAlice", n_ForceDetechFromAlice},
         {"AliceGame.AliceGameKynapsePawn.SphinxAnimEnd", n_SphinxAnimEnd},
         {"Kynapse.KynapseHandle.InitKynapseEntity", n_InitKynapseEntity},

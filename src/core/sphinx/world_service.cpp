@@ -225,9 +225,17 @@ struct WorldService::Impl {
                 created.has_brain = bool(brain);
                 created.pawn = pawn;
                 created.brain.active = configured;
+                created.brain.enemy = target;
                 kynapse_cache_entity(controller, created);
                 trace("entity callback controller=%s", controller->path().c_str());
             }
+        }
+
+        // A new fight target, mirrored into the cached brain's enemy slot.
+        void set_target(Object* next) {
+            target = next;
+            ++target_generation;
+            if (auto* entity = controller ? kynapse_entity(controller) : nullptr) entity->brain.enemy = target;
         }
 
         void retire() {
@@ -483,8 +491,7 @@ struct WorldService::Impl {
             if (lost_target) {
                 if (player && world().get_object(player->controller(), "Pawn") == target)
                     world().set_object(player->controller(), "Pawn", nullptr);
-                target = nullptr;
-                ++target_generation;
+                set_target(nullptr);
             }
             if (lost_team || lost_target || lost_controller || lost_animation) cancel_fight();
             if (lost_target) cleanup(CleanupPath::TargetDeadCancel);
@@ -522,8 +529,7 @@ struct WorldService::Impl {
                     cancel_fight();
                     cleanup(CleanupPath::TargetDeadCancel);
                 }
-                target = next_target;
-                ++target_generation;
+                set_target(next_target);
             }
             if (!world().is_live(target)) return;
             if (phase == Phase::Admission && !admit()) return;
