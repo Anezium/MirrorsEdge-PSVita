@@ -743,6 +743,7 @@ void Matinee::bind_track_meta(TrackInst* ti) const {
         }
         m.fire_fwd = prop("bFireEventsWhenForwards");
         m.fire_back = prop("bFireEventsWhenBackwards");
+        m.fire_jump_fwd = prop("bFireEventsWhenJumpingForwards");
         break;
     }
     case TrackVisibility: {
@@ -1255,7 +1256,12 @@ void Matinee::fire_events(Play* play, GroupInst* gi, TrackInst* ti, float time, 
     };
     if (ti->kind == TrackEvent) {
         if (!m.keys || !m.key_time || !m.key_name || m.key_stride <= 0) return;
-        const bool fire_fwd = bool_at(ti->track, m.fire_fwd) || jump;
+        // InterpTrackEvent admits a seek only during forward playback and
+        // only if both authored forward flags are enabled.
+        if (jump && (!forward || (play->playing && play->reverse) ||
+                     !bool_at(ti->track, m.fire_jump_fwd)))
+            return;
+        const bool fire_fwd = bool_at(ti->track, m.fire_fwd);
         const bool fire_back = bool_at(ti->track, m.fire_back);
         auto* arr = reinterpret_cast<ScriptArray*>(ti->track->props + m.keys->offset);
         for (int32_t i = 0; arr->data && i < arr->num; ++i) {

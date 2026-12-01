@@ -771,6 +771,33 @@ TEST(matinee_zero_event_once_per_start_not_hold_pause_or_seek) {
     CHECK_EQ(m->matinee_events(), 2);
 }
 
+TEST(matinee_forward_seek_respects_the_authored_event_track_flags) {
+    Fixture f;
+    CHECK(f.load(kEnginePackages));
+    if (!f.ok) return;
+    Rig r = make_rig(f, "Actor");
+    Object* track = boundary_event_track(f, r, {.25f}, true);
+    if (!track) return;
+    Matinee* m = f.matinee();
+    Builder::set_bool(track, "bFireEventsWhenJumpingForwards", false);
+    m->set_position(r.interp, .5f, true);
+    CHECK_EQ(m->matinee_events(), 0);
+
+    Builder::set_bool(track, "bFireEventsWhenJumpingForwards", true);
+    m->set_position(r.interp, 0.f, true);
+    CHECK_EQ(m->matinee_events(), 0);
+
+    Builder::set_bool(track, "bFireEventsWhenForwards", false);
+    m->set_position(r.interp, .5f, true);
+    CHECK_EQ(m->matinee_events(), 0);
+    Builder::set_bool(track, "bFireEventsWhenForwards", true);
+    m->set_position(r.interp, 0.f, true);
+    m->set_position(r.interp, .5f, true);
+    CHECK_EQ(m->matinee_events(), 1);
+    f.kismet->tick(0.f);
+    CHECK_EQ(get_int(r.after_completed, "ActivateCount"), 1);
+}
+
 TEST(matinee_zero_event_repeats_only_on_forward_wrap) {
     Fixture f;
     CHECK(f.load(kEnginePackages));

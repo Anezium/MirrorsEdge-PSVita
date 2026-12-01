@@ -708,6 +708,31 @@ TEST(movement_collision_wall_slide) {
     set_collision_world(nullptr);
 }
 
+TEST(movement_collision_rising_pawn_can_slide_up_a_wall_corner) {
+    Fixture f;
+    CHECK(f.ok);
+    if (!f.ok) return;
+    Object* pawn = f.level_pawn_obj();
+    CHECK(pawn);
+    if (!pawn) return;
+    GeometryCollisionWorld cw;
+    cw.geometry.add_box({0.f, 0.f, -10.f}, {1000.f, 1000.f, 10.f});
+    cw.geometry.add_box({200.f, 0.f, 250.f}, {10.f, 1000.f, 250.f});
+    cw.geometry.add_box({0.f, 200.f, 250.f}, {1000.f, 10.f, 250.f});
+    cw.geometry.finalize();
+    set_collision_world(&cw);
+    reset_pawn(pawn, {165.9f, 165.9f, 78.f}, PHYS_Falling);
+    put_vec_prop(pawn, "Velocity", {200.f, 200.f, 840.f});
+    tick_pawn(*f.world, pawn, 1.f / 30.f);
+    const Vec3 loc = vec_prop(pawn, "Location");
+    CHECK_NEAR(loc.x, 166.f, .2f);
+    CHECK_NEAR(loc.y, 166.f, .2f);
+    CHECK(loc.z > 100.f);
+    CHECK(vec_prop(pawn, "Velocity").z > 0.f);
+    CHECK_EQ(byte_prop(pawn, "Physics"), unsigned(PHYS_Falling));
+    set_collision_world(nullptr);
+}
+
 TEST(movement_collision_fall_and_land) {
     Fixture f;
     CHECK(f.ok);

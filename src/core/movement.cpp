@@ -279,6 +279,9 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
     perf::Zone zone(perf::kMoveSlide);
     SlideResult out;
     const float walkable_z = walkable_floor_z(w, pawn);
+    const Vec3 desired = delta;
+    const bool rising = delta.z > 0.f;
+    Vec3 previous_wall{};
     for (int iteration = 0; iteration < 3; ++iteration) {
         if (vlen(delta) < 1e-4f) return out;
         SweepHit hit;
@@ -322,7 +325,7 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
             }
         } else {
             const float vn = vdot(*vel, hit.normal);
-            if (vn > 1.0f) {
+            if (!rising && vn > 1.0f) {
                 // The swept box caught a corner with a clipped normal it is
                 // already moving away from: stop instead of letting a nudge
                 // push the pawn backwards along the corner.
@@ -336,7 +339,7 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
             if (vn < 0.f) *vel = vsub(*vel, vmul(hit.normal, vn));
             // A second touching hit in the same move is a corner: the box
             // cannot slide past it without being pushed through geometry.
-            if (touching && iteration > 0) {
+            if (!rising && touching && iteration > 0) {
                 trace_contact("corner-touch", iteration, hit, delta, *vel);
                 return out;
             }
@@ -344,6 +347,26 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
         if (hit.normal.z >= walkable_z) {
             const float dn = vdot(rem, hit.normal);
             if (dn < 0.f) rem = vsub(rem, vmul(hit.normal, dn));
+        } else if (rising) {
+            // A rising pawn slides along the wall in three dimensions. At a
+            // tight corner, TwoWallAdjust leaves motion along the shared edge.
+            if (out.walls == 2 && vdot(previous_wall, hit.normal) <= 0.f) {
+                const Vec3& n = hit.normal;
+                const Vec3 edge{n.y * previous_wall.z - n.z * previous_wall.y,
+                                n.z * previous_wall.x - n.x * previous_wall.z,
+                                n.x * previous_wall.y - n.y * previous_wall.x};
+                const float length_squared = vdot(edge, edge);
+                rem = length_squared > 1e-8f
+                    ? vmul(edge, vdot(rem, edge) / length_squared)
+                    : Vec3{};
+                if (vdot(desired, rem) < 0.f) rem = vmul(rem, -1.f);
+            } else {
+                const float max_rise = rem.z;
+                rem = vsub(rem, vmul(hit.normal, vdot(rem, hit.normal)));
+                if (rem.z > 0.f) rem.z = std::min(rem.z, max_rise);
+                if (vdot(desired, rem) < 0.f) return out;
+            }
+            previous_wall = hit.normal;
         } else {
             // A wall: the walking pass slides in the floor plane, so the
             // remainder is projected onto the wall's *vertical* direction.

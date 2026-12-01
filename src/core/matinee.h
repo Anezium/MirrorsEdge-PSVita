@@ -112,6 +112,7 @@ private:
         int32_t key_stride = 0;
         Property* fire_fwd = nullptr;
         Property* fire_back = nullptr;
+        Property* fire_jump_fwd = nullptr;
         // Properties of the actor the track was bound to.
         Property* actor_hidden = nullptr;
         Property* actor_physics = nullptr;
