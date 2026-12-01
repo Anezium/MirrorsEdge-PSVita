@@ -2737,6 +2737,40 @@ TEST(w1_tv0027_force_alpha_repeated_enable_is_refused) {
     world.destroy(owner);
 }
 
+// TV-0027 pawn-physics-before-detached-clock, ...-parent-false-... and
+// pawn-early-return-skips-detached-clock, through one world tick: the
+// detached clock runs after the parent's LifeSpan update with the original
+// delta (its slot-0 expiry write of 1 s survives the tick), and bPauseTick
+// skips the parent and the clock.
+TEST(w1_tv0027_detached_clock_runs_after_the_parent_tick) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    for (bool paused : {false, true}) {
+        GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+        CHECK(rig.pawn);
+        if (!rig.pawn) return;
+        const Struct* type = nullptr;
+        uint8_t* slot = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 0, &type);
+        put_field(type, slot, "LeftRagdollTime", -1.f);
+        put_field(type, slot, "LeftFadeOutTime", 0.1f);
+        uint8_t* other = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 1, &type);
+        slot = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 0, &type);
+        put_field(type, other, "LeftRagdollTime", 1.f);
+        world.set_float(rig.pawn, "LifeSpan", 5.f);
+        put_bool(rig.pawn, "bPauseTick", paused);
+        world.tick(0.125f);
+        CHECK(world.is_live(rig.pawn));
+        if (!world.is_live(rig.pawn)) continue;
+        slot = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 0, &type);
+        other = grow_row(rig.pawn->props, prop(rig.pawn, "NPCAttachmentComponentsArray"), 1, &type);
+        CHECK_EQ(world.get_float(rig.pawn, "LifeSpan"), paused ? 5.f : 1.f);
+        CHECK_EQ(get_field<float>(type, other, "LeftRagdollTime"), paused ? 1.f : 0.875f);
+        CHECK_EQ(get_field<float>(type, slot, "LeftFadeOutTime"), paused ? 0.1f : 0.1f - 0.125f);
+        destroy_rig(world, rig);
+    }
+}
+
 TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {
     Fixture* f = ready();
     if (!f) return;

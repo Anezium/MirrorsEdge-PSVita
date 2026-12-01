@@ -928,6 +928,10 @@ void World::tick(float dt) {
         if (!is_live(a)) continue;
         const bool ticking = !(tick_disabled_ && a->props &&
                                bool_get(tick_disabled_, a->props + tick_disabled_->offset));
+        // AliceGameKynapsePawn.Tick (0x82ADB610) returns early on bPauseTick
+        // (+0x9CC mask 0x400), skipping the parent tick and both scans.
+        const bool kynapse = kynapse_pawn && a->is_a(kynapse_pawn);
+        if (kynapse && ticking && get_bool(a, "bPauseTick")) continue;
         if (ticking) {
 #ifdef AMR_HOST_NAVIGATION
             if (melee_weapon && a->is_a(melee_weapon)) weapon_melee_tick(*this, a, dt);
@@ -957,9 +961,6 @@ void World::tick(float dt) {
                 if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
 #endif
                     tick_pawn(*this, a, dt);
-                // The Kynapse pawn's native Tick also runs the detached
-                // accessory timers (TickUnattachedComponent).
-                if (kynapse_pawn && is_live(a) && a->is_a(kynapse_pawn)) npc_tick_unattached_components(*this, a, dt);
             }
         }
         if (!is_live(a)) continue;
@@ -983,6 +984,11 @@ void World::tick(float dt) {
             std::memcpy(a->props + life_span_->offset, &life, 4);
             if (life <= 0.0001f) destroy(a);
         }
+        // The Kynapse pawn's native Tick runs TickUnattachedComponent with
+        // the original delta after its parent tick (physics, state code,
+        // timers, LifeSpan) has returned. The falling-state latent-animation
+        // scan that precedes it is not implemented.
+        if (kynapse && ticking && is_live(a)) npc_tick_unattached_components(*this, a, dt);
     }
     }
     // The local player's PlayerTick runs after the world's actor ticks: the
