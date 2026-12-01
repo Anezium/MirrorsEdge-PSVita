@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "core/actor_collision.h"
 #include "core/collision.h"
 #include "core/instance.h"
 #include "core/kismet.h"
@@ -3099,4 +3100,100 @@ TEST(w1_vot05_exit_simple_box_avoids_the_tree_kdop_contact) {
         }
     }
     set_cooked_collision_flags(saved_mode);
+}
+
+TEST(w1_tv0031_desired_volume_filter_is_pawn_local_and_reversible) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    auto* fly = f->make("AliceGame.AliceGameBolterflyPawn", nullptr, "DesiredVolumeFly");
+    auto* other = f->make("AliceGame.AlicePawn", nullptr, "DesiredVolumeAlice");
+    auto* desired = f->make("Engine.BlockingVolume", nullptr, "DesiredVolume");
+    auto* regular = f->make("Engine.BlockingVolume", nullptr, "RegularVolume");
+    CHECK(fly && other && desired && regular);
+    if (!fly || !other || !desired || !regular) return;
+
+    put_bool(desired, "bBlockingDesiredNPC", true);
+    put_bool(regular, "bBlockingDesiredNPC", false);
+    for (auto* volume : {desired, regular}) {
+        put_bool(volume, "bCollideActors", true);
+        put_bool(volume, "bBlockActors", true);
+    }
+    world.set_byte(fly, "Physics", 4);
+    GeometryCollisionWorld collision;
+    collision.geometry.add_box({50, 0, 0}, {2, 20, 20}, desired);
+    collision.geometry.add_box({90, 0, 0}, {2, 20, 20}, regular);
+    collision.geometry.finalize();
+    const auto hit = [&](const Object* source, Vec3 extent) {
+        const auto filter = desired_volume_trace_filter(world, source);
+        SweepHit result;
+        CHECK(collision.line_trace({0, 0, 0}, {120, 0, 0}, extent, &result,
+                                   nullptr, -2.f, true, filter ? &filter : nullptr));
+        return result.actor;
+    };
+    CHECK(hit(fly, {}) == desired);
+    for (int repeat = 0; repeat < 2; ++repeat) {
+        npc_set_skip_desired_blocking(world, fly, true);
+        CHECK(hit(fly, {}) == regular);
+        CHECK(hit(fly, {4, 4, 8}) == regular);
+        CHECK(hit(other, {}) == desired);
+        CHECK_EQ(world.get_byte(fly, "Physics"), 4);
+    }
+    npc_set_skip_desired_blocking(world, other, true);
+    npc_set_skip_desired_blocking(world, nullptr, true);
+    CHECK(hit(other, {}) == desired);
+    npc_set_skip_desired_blocking(world, fly, false);
+    CHECK(hit(fly, {4, 4, 8}) == desired);
+    CHECK(get_bool(desired, "bBlockingDesiredNPC"));
+    CHECK(get_bool(desired, "bBlockActors"));
+}
+
+namespace {
+struct PepperGrantCall {
+    Object* weapon;
+    int32_t level;
+};
+std::vector<PepperGrantCall> pepper_grant_calls;
+void capture_pepper_grant(Vm& vm, Frame& frame, Object*, uint8_t*) {
+    Object* weapon = vm.get_object(frame);
+    const int32_t level = vm.get_int(frame);
+    vm.finish(frame);
+    pepper_grant_calls.push_back({weapon, level});
+}
+}  // namespace
+
+TEST(w1_tv0031_cooked_grant_uses_controller_row_three_and_level_one) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto* controller = f->make("AliceGame.AlicePlayerController", nullptr, "PepperGrantController");
+    auto* action = f->make("AliceGame.SeqAct_AliceAbilityControl", nullptr, "PepperGrantAction");
+    CHECK(controller && action);
+    if (!controller || !action) return;
+    auto* level = prop(controller, "WeaponLevel");
+    Function* grant = f->vm->find_function(controller, names().make("AddNewAliceWeapon"));
+    CHECK(level && level->pk == PropKind::Int && level->array_dim > 3 && grant);
+    if (!level || level->pk != PropKind::Int || level->array_dim <= 3 || !grant) return;
+    const auto flags = grant->func_flags;
+    const auto path = grant->path();
+    CHECK(f->vm->register_native(path, capture_pepper_grant));
+    grant->func_flags |= FUNC_Native;
+    f->world->set_object(action, "APC", controller);
+    const auto invoke = [&](int32_t row_three) {
+        int32_t other_row = row_three == 0 ? 2 : 0;
+        std::memcpy(controller->props + level->offset + 2 * level->elem_size, &other_row, sizeof other_row);
+        std::memcpy(controller->props + level->offset + 3 * level->elem_size, &row_three, sizeof row_three);
+        pepper_grant_calls.clear();
+        CHECK(f->world->event(action, "AddPiperGrinder"));
+    };
+    invoke(0);
+    CHECK_EQ(pepper_grant_calls.size(), 1u);
+    if (!pepper_grant_calls.empty()) {
+        CHECK(pepper_grant_calls.front().weapon == f->lk.find_class("AliceGame.EyeStaff"));
+        CHECK_EQ(pepper_grant_calls.front().level, 1);
+    }
+    for (const int32_t rank : {2, -1}) {
+        invoke(rank);
+        CHECK(pepper_grant_calls.empty());
+    }
+    grant->func_flags = flags;
 }

@@ -828,3 +828,36 @@ TEST(sphinx_tv0027_health_event_switch) {
     CHECK(!empty.change);
     CHECK(!empty.save);
 }
+
+TEST(sphinx_tv0031_opcode46_advances_without_a_latent_action) {
+    struct DesiredVolumeProbe : Probe {
+        unsigned calls = 0;
+        bool action(Handle, const Image&, const Action& action) override {
+            CHECK(action.opcode == Opcode::ToggleDesiredBlockingCheck);
+            ++calls;
+            // The receiver also completes when there is no compatible pawn.
+            return true;
+        }
+    };
+    for (uint32_t slot : {2u, 7u}) {
+        Image::Tables tables;
+        tables.waits = {1.f};
+        std::vector<Action> actions(slot, op(Opcode::RandomJump));
+        actions.push_back(op(Opcode::ToggleDesiredBlockingCheck));
+        actions.push_back(op(Opcode::WaitTime, 0));
+        auto image = tape(std::move(actions), std::move(tables));
+        CHECK(image);
+        if (!image) continue;
+        auto brain = Brain::create(image, 0, owner);
+        CHECK(brain);
+        if (!brain) continue;
+        DesiredVolumeProbe probe;
+        Ports ports{probe, &probe, &probe};
+        CHECK(brain->start(0));
+        CHECK(brain->step(0.f, {}, ports) == Status::Blocked);
+        CHECK_EQ(probe.calls, 1u);
+        CHECK_EQ(probe.visits.size(), slot + 2);
+        if (probe.visits.size() == slot + 2)
+            CHECK_EQ(probe.visits.back(), slot + 1);
+    }
+}

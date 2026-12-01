@@ -707,7 +707,9 @@ struct WorldService::Impl {
                     if (actor_trace(world(), pawn, start, to, extent, true, &actors) && actors.actor != target) return 0;
                     SweepHit geometry;
                     auto* collision = collision_world();
-                    return !collision || !collision->line_trace(start, to, extent, &geometry, nullptr, -2.f, true) ||
+                    const auto filter = desired_volume_trace_filter(world(), pawn);
+                    return !collision || !collision->line_trace(start, to, extent, &geometry, nullptr, -2.f, true,
+                                                                filter ? &filter : nullptr) ||
                            geometry.actor == target || (actors.hit && actors.actor == target && actors.time <= geometry.time);
                 }
                 case Selector::SelfInPlayerCamaraView: {
@@ -855,6 +857,9 @@ struct WorldService::Impl {
                     if (index >= 0 && index < 16) globe[index] = fields.integer("Value");
                     return true;
                 }
+                case uint8_t(Opcode::ToggleDesiredBlockingCheck):
+                    npc_set_skip_desired_blocking(world(), pawn, fields.integer("bSkipBlockCheck") != 0);
+                    return true;
                 default: return false;
             }
         }

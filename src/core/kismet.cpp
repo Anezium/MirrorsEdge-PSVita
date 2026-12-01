@@ -1735,10 +1735,17 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         case 0: world_.set_bool(pawn, "bCanCombat", true); break;
         case 8: world_.set_bool(pawn, "bCanDodge", true); break;
         case 11: world_.set_bool(pawn, "bCanLockon", true); break;
-        case 14:
-        case 15: {
-            const char* grant = ability == 14 ? "AddVorpalBlade" : "AddPiperGrinder";
-            const char* weapon = ability == 14 ? "AliceGame.VorpalBlade" : "AliceGame.EyeStaff";
+        case 15:
+            // The cooked helper grants only when APC.WeaponLevel[3] is zero.
+            // Out also runs when the existing level requires no grant.
+            if (!world_.event(op, "AddPiperGrinder")) {
+                stop(op, "SeqAct_AliceAbilityControl.AddPiperGrinder failed");
+                return;
+            }
+            break;
+        case 14: {
+            const char* grant = "AddVorpalBlade";
+            const char* weapon = "AliceGame.VorpalBlade";
             if (!world_.event(op, grant)) {
                 stop(op, std::string("SeqAct_AliceAbilityControl.") + grant + " failed");
                 return;

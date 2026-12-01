@@ -84,6 +84,10 @@ std::vector<CollisionHit> actor_trace_hits(World& world, Object* self, const Vec
                                            const Vec3& end, const Vec3& extent,
                                            bool only_blocking);
 // The nearest actor hit, or false.
+// The two retail desired-volume predicates share this pawn-specific exclusion.
+void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip);
+CollisionActorFilter desired_volume_trace_filter(World& world, const Object* source);
+
 bool actor_trace(World& world, Object* self, const Vec3& start, const Vec3& end,
                  const Vec3& extent, bool only_blocking, CollisionHit* hit);
 

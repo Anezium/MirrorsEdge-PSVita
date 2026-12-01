@@ -676,6 +676,23 @@ std::vector<Object*> overlapping_actors(World& w, Object* self, Class* base, flo
     return out;
 }
 
+void npc_set_skip_desired_blocking(World& world, Object* pawn, bool skip) {
+    if (pawn && pawn->is_a(world.linker().find_class("AliceGame.AliceGameKynapsePawn")))
+        pawn->skip_desired_npc_blocking = skip;
+}
+
+CollisionActorFilter desired_volume_trace_filter(World& world, const Object* source) {
+    if (!source || !source->skip_desired_npc_blocking) return {};
+    auto* volume_class = world.linker().find_class("Engine.BlockingVolume");
+    const Name desired = names().make("bBlockingDesiredNPC");
+    return [volume_class, desired](const Object* candidate) {
+        if (!candidate || !candidate->props || !candidate->is_a(volume_class)) return true;
+        const Property* flag = candidate->cls->find_prop(desired);
+        return !flag || flag->pk != PropKind::Bool ||
+               !bool_get(flag, candidate->props + flag->offset);
+    };
+}
+
 bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3& end,
                           float radius, float half_height, CollisionHit* hit) {
     const float r = radius * 0.70710678f;
@@ -703,8 +720,10 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
                                            const Vec3& end, const Vec3& extent,
                                            bool only_blocking) {
     std::vector<CollisionHit> out;
+    const auto filter = desired_volume_trace_filter(w, self);
     for (Object* other : w.actors()) {
         if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
+        if (filter && !filter(other)) continue;
         if (!bool_prop(other, CollideActors)) continue;
         if (only_blocking && !bool_prop(other, BlockActors)) continue;
         if (in_world_geometry(other)) continue;
@@ -727,9 +746,11 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     // per call and did not change which hit a trace reports.
     bool found = false;
     CollisionHit best;
+    const auto filter = desired_volume_trace_filter(w, self);
     for (Object* other : w.actors()) {
         if (perf::on) perf::bump(perf::kTraceCandidate);
         if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
+        if (filter && !filter(other)) continue;
         if (!bool_prop(other, CollideActors)) continue;
         if (only_blocking && !bool_prop(other, BlockActors)) continue;
         if (in_world_geometry(other)) continue;

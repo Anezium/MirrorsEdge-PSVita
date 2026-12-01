@@ -1026,11 +1026,12 @@ void fill_trace_hit(uint8_t* info, Property* info_prop, const CollisionHit& hit)
     }
 }
 
-bool trace_geometry(CollisionHit* hit, const Vec3& start, const Vec3& end, const Vec3& extent,
+bool trace_geometry(World& world, Object* source, CollisionHit* hit, const Vec3& start, const Vec3& end, const Vec3& extent,
                     const Object* only_component = nullptr) {
     CollisionWorld* cw = collision_world();
     if (!cw) return false;
-    return cw->line_trace(start, end, extent, hit, only_component);
+    const auto filter = only_component ? CollisionActorFilter{} : desired_volume_trace_filter(world, source);
+    return cw->line_trace(start, end, extent, hit, only_component, -2.f, false, filter ? &filter : nullptr);
 }
 
 void log_trace_gap(Vm& vm, const char* native) {
@@ -1112,7 +1113,7 @@ void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     bool from_actor = false;
     {
         perf::Zone z(perf::kTraceBody);
-        found = trace_geometry(&hit, start, end, extent);
+        found = trace_geometry(W(vm, f), self, &hit, start, end, extent);
     }
     if (trace_actors) {
         CollisionHit actor_hit;
@@ -1188,7 +1189,7 @@ void n_FastTrace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (!vm.last_parm_given()) (void)bullet;
     vm.finish(f);
     CollisionHit hit;
-    const bool blocked = trace_geometry(&hit, start, end, extent);
+    const bool blocked = trace_geometry(W(vm, f), self, &hit, start, end, extent);
     log_trace_gap(vm, "Engine.Actor.FastTrace");
     if (r) put_bool(r, !blocked);
 }
@@ -1219,7 +1220,7 @@ void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     CollisionHit hit;
     // The target checks the supplied component, then calls its LineCheck
     // directly (SUB_826A7620, loc_826A7A08); None must not become a world trace.
-    const bool found = component && trace_geometry(&hit, start, end, extent, component);
+    const bool found = component && trace_geometry(W(vm, f), self, &hit, start, end, extent, component);
     if (found) {
         const Vec3 contact{hit.location.x - extent.x * hit.normal.x,
                            hit.location.y - extent.y * hit.normal.y,

@@ -29,7 +29,8 @@ enum class Opcode : uint8_t {
     Exit = 17,
     RandomJump = 23,
     AttachAlice = 25,
-    RunAnotherPackage = 26
+    RunAnotherPackage = 26,
+    ToggleDesiredBlockingCheck = 46
 };
 
 enum class Selector : uint8_t {

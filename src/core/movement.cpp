@@ -229,8 +229,11 @@ void report_landed(World& w, Object* pawn, const SweepHit& floor) {
 }
 
 // --- queries ---------------------------------------------------------------
-bool trace(CollisionWorld& cw, const Vec3& start, const Vec3& end, const PawnShape& s,
+bool trace(World& world, Object* pawn, CollisionWorld& cw, const Vec3& start, const Vec3& end, const PawnShape& s,
            SweepHit* hit) {
+    const auto filter = desired_volume_trace_filter(world, pawn);
+    if (filter)
+        return cw.line_trace(start, end, pawn_extent(s), hit, nullptr, -2.f, true, &filter);
     return cw.sweep_cylinder(start, end, s.radius, s.half_height, hit);
 }
 
@@ -246,7 +249,8 @@ bool find_floor(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     SweepHit hit;
     // Only walkable-normal triangles can be the floor: a t=0 touch of a wall
     // must not steal the hit from the surface the pawn stands on.
-    if (!cw.line_trace(loc, end, pawn_extent(s), &hit, nullptr, walkable, true)) return false;
+    const auto filter = desired_volume_trace_filter(w, pawn);
+    if (!cw.line_trace(loc, end, pawn_extent(s), &hit, nullptr, walkable, true, filter ? &filter : nullptr)) return false;
     if (hit.normal.z < walkable) return false;
     // A walkable surface up to MaxStepHeight below the centre is the floor
     // (a ramp or a step the horizontal move reached).
@@ -275,7 +279,7 @@ SlideResult slide_move(World& w, CollisionWorld& cw, Object* pawn, const PawnSha
     for (int iteration = 0; iteration < 3; ++iteration) {
         if (vlen(delta) < 1e-4f) return out;
         SweepHit hit;
-        bool blocked = trace(cw, *loc, vadd(*loc, delta), s, &hit);
+        bool blocked = trace(w, pawn, cw, *loc, vadd(*loc, delta), s, &hit);
         // A blocking actor (pawn, movable prop) is part of the move as well;
         // the level collision world holds the placed geometry.
         SweepHit actor_hit;
@@ -372,12 +376,13 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
     const float walkable = walkable_floor_z(w, pawn);
     const Vec3 up{loc.x, loc.y, loc.z + max_step};
     SweepHit raised;
-    if (cw.line_trace(up, vadd(up, delta), pawn_extent(s), &raised, nullptr, -2.f, true))
+    const auto filter = desired_volume_trace_filter(w, pawn);
+    if (cw.line_trace(up, vadd(up, delta), pawn_extent(s), &raised, nullptr, -2.f, true, filter ? &filter : nullptr))
         return false;
     const Vec3 top = vadd(up, delta);
     SweepHit floor;
     if (!cw.line_trace(top, Vec3{top.x, top.y, top.z - (max_step + 1.f)}, pawn_extent(s), &floor,
-                       nullptr, walkable, true))
+                       nullptr, walkable, true, filter ? &filter : nullptr))
         return false;
     // A step's top is flat; a sloped hull is a wall, not a stair. The landing
     // x/y are the target x/y, so a sloped contact cannot drag the pawn back.
@@ -452,7 +457,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         // Try the step first when the flat move is blocked by a steep surface:
         // APawn::MoveSmooth's raised retry.
         SweepHit first;
-        if (trace(*cw, start, vadd(start, delta), s, &first) && first.normal.z < walkable_floor_z(w, pawn)) {
+        if (trace(w, pawn, *cw, start, vadd(start, delta), s, &first) && first.normal.z < walkable_floor_z(w, pawn)) {
             Vec3 stepped;
             if (try_step_up(w, *cw, pawn, s, start, delta, &stepped)) {
                 loc = stepped;
@@ -810,7 +815,8 @@ bool place_pawn_on_floor(World& w, Object* pawn) {
     const Vec3 end{loc.x, loc.y, loc.z - (shape.half_height + 200.f)};
     const float walkable = walkable_floor_z(w, pawn);
     SweepHit hit;
-    if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true)) return false;
+    const auto filter = desired_volume_trace_filter(w, pawn);
+    if (!cw->line_trace(start, end, pawn_extent(shape), &hit, nullptr, walkable, true, filter ? &filter : nullptr)) return false;
     if (hit.normal.z < walkable) return false;
     const float max_step = max_step_height(w, pawn);
     if (hit.location.z > loc.z + max_step + 0.05f) return false;
