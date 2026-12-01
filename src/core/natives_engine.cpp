@@ -1167,14 +1167,14 @@ void n_TraceComponent(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.get_struct(f, &end, sizeof end);
     Vec3 start{};
     vm.get_struct(f, &start, sizeof start);
-    if (!vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
+    if (!f.parm_buffer && !vm.last_parm_given()) start = W(vm, f).get_vec(self, "Location");
     Vec3 extent{};
     vm.get_struct(f, &extent, sizeof extent);
     uint8_t info_tmp[64] = {0};
     Property* info_prop = nullptr;
     uint8_t* info = vm.get_ref(f, info_tmp, &info_prop);
     const bool complex_collision = vm.get_bool(f);
-    if (!vm.last_parm_given()) (void)complex_collision;
+    if (!f.parm_buffer && !vm.last_parm_given()) (void)complex_collision;
     vm.finish(f);
 
     CollisionHit hit;

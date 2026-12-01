@@ -1145,3 +1145,60 @@ TEST(script_trace_controller_uses_pawn_unless_force_controller_is_set) {
     f.world->set_object(controller, "Pawn", nullptr);
     CHECK(f.trace(controller, EX_True) == pawn);
 }
+
+// An event call supplies every declared parameter through the buffer, so
+// TraceComponent takes its start from the buffer and never falls back to the
+// caller's Location. The "optional parameter skipped" flag of an earlier
+// script call must not decide that.
+TEST(script_trace_component_reads_a_parameter_buffer_start) {
+    TraceFixture f;
+    Object* caller = f.caller;
+    f.world->set_vec(caller, "Location", {100.f, 0.f, 0.f});
+    Object* component = f.make("Engine.TestObject");
+    CHECK(component != nullptr);
+    if (!component) return;
+    f.collision.geometry.add_box({50.f, 0.f, 0.f}, {2.f, 2.f, 2.f}, nullptr, component);
+    f.collision.geometry.finalize();
+    // A script call that omits its trailing optional parameters leaves the
+    // shared flag set for the frame that follows.
+    {
+        auto* fn = f.vm.find_function(caller, names().make("FastTrace"));
+        auto native = f.vm.native_of(fn);
+        CHECK(native);
+        if (!native) return;
+        const Vec3 end{100.f, 0.f, 0.f};
+        std::vector<uint8_t> code{EX_VectorConst};
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&end);
+        code.insert(code.end(), bytes, bytes + sizeof end);
+        code.push_back(EX_EndFunctionParms);
+        Frame frame{fn, caller, code.data(), 0, int32_t(code.size())};
+        uint32_t clear = 0;
+        native(f.vm, frame, caller, reinterpret_cast<uint8_t*>(&clear));
+        CHECK_EQ(frame.ip, frame.code_size);
+    }
+    auto* fn = f.vm.find_function(caller, names().make("TraceComponent"));
+    auto native = fn ? f.vm.native_of(fn) : nullptr;
+    CHECK(native);
+    if (!native) return;
+    std::vector<uint8_t> parms(size_t(fn->props_size) + 16, 0);
+    auto put = [&](const char* name, const void* value, size_t size) {
+        Property* p = fn->find_prop(names().make(name));
+        CHECK(p != nullptr);
+        if (p) std::memcpy(parms.data() + p->offset, value, size);
+    };
+    const Vec3 start{0.f, 0.f, 0.f};
+    const Vec3 end{100.f, 0.f, 0.f};
+    const Vec3 extent{0.f, 0.f, 0.f};
+    put("InComponent", &component, sizeof component);
+    put("TraceEnd", &end, sizeof end);
+    put("TraceStart", &start, sizeof start);
+    put("Extent", &extent, sizeof extent);
+    Frame frame;
+    frame.node = fn;
+    frame.object = caller;
+    frame.locals = parms.data();
+    frame.parm_buffer = true;
+    uint32_t hit = 0;
+    native(f.vm, frame, caller, reinterpret_cast<uint8_t*>(&hit));
+    CHECK(hit != 0);  // the 0 -> 100 segment crosses the component's box
+}
