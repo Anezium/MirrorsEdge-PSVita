@@ -20,6 +20,8 @@
 #include "core/vm.h"
 #include "core/world.h"
 #ifdef AMR_HOST_NAVIGATION
+#include "core/player.h"
+#include "core/script.h"
 #include "core/weapon_contact.h"
 #endif
 #include "test.h"
@@ -787,3 +789,66 @@ TEST(w1_kynapse_service_is_created_again_after_stream_out) {
     world.remove_level({second});
     CHECK(world.sphinx_service() == nullptr);
 }
+
+#ifdef AMR_HOST_NAVIGATION
+TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
+    Fixture* f = ready();
+    if (!f) return;
+    register_ability_camera_natives(*f->vm);
+    Object* pawn = f->make("AliceGame.AlicePawn", nullptr, "AbilityCameraPawn");
+    CHECK(pawn);
+    if (!pawn) return;
+    Property* first = prop(pawn, "IntNormalCamera");
+    Property* second = nullptr;
+    if (first) {
+        for (Property* p : pawn->cls->all_props) {
+            if (p == first || p->pk != PropKind::Struct || p->ref != first->ref) continue;
+            second = p;
+            break;
+        }
+    }
+    Property* camera_id = member(prop_struct_type(first), "CameraID");
+    CHECK(first && second && camera_id);
+    if (!first || !second || !camera_id) return;
+
+    auto set_id = [&](Property* record, int32_t id) {
+        std::memcpy(pawn->props + record->offset + camera_id->offset, &id, sizeof id);
+    };
+    auto with_record = [&](const char* name, Property* record) {
+        Function* fn = f->vm->find_function(pawn, names().make(name));
+        NativeFn native = fn ? f->vm->native_of(fn) : nullptr;
+        CHECK(native);
+        if (!native) return false;
+        const auto& objects = f->lk.objects();
+        uint32_t index = 0;
+        while (index < objects.size() && f->lk.object(index) != record) ++index;
+        CHECK(index < objects.size());
+        if (index >= objects.size()) return false;
+        uint8_t code[Linker::kScriptPtrSize + 2] = {EX_InstanceVariable};
+        code[sizeof code - 1] = EX_EndFunctionParms;
+        std::memcpy(code + 1, &index, sizeof index);
+        Frame frame;
+        frame.node = fn;
+        frame.object = pawn;
+        frame.code = code;
+        frame.code_size = sizeof code;
+        uint32_t matched = 0;
+        native(*f->vm, frame, pawn, reinterpret_cast<uint8_t*>(&matched));
+        return matched != 0;
+    };
+    set_id(first, -1);
+    set_id(second, -1);
+    CHECK(!with_record("IsCurAbilityCamera", first));
+    with_record("SetCurAbilityCamera", first);
+    CHECK(with_record("IsCurAbilityCamera", first));
+    CHECK(!with_record("IsCurAbilityCamera", second));
+    set_id(first, 9);
+    set_id(second, 9);
+    CHECK(with_record("IsCurAbilityCamera", second));
+    set_id(second, 8);
+    CHECK(!with_record("IsCurAbilityCamera", second));
+    CHECK(with_record("IsCurAbilityCamera", first));
+    CHECK(call(*f->world, pawn, "SetCurAbilityCameraNull", {}));
+    CHECK(!with_record("IsCurAbilityCamera", first));
+}
+#endif

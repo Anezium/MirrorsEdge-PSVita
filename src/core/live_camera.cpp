@@ -1,4 +1,4 @@
-// Native glue for the cooked Alice camera, enabled only by physical pad/replay.
+// Native glue for the cooked Alice camera.
 #include "player.h"
 #include "props.h"
 #include "movement.h"
@@ -56,7 +56,7 @@ void penetration_check(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     if (out) std::memcpy(out, &actor, sizeof actor);
     vm.world->note_once("live camera: penetration uses the shared world/actor primitives; complex materials and obstruction translucency fades are not simulated");
 }
-struct Preset { std::vector<uint8_t> bytes; };
+struct Preset { std::vector<uint8_t> bytes; const uint8_t* identity = nullptr; };
 struct Presets { Preset ability, preset; };
 std::map<Object*, Presets> presets;
 void put_bool(uint8_t* out, bool yes) {
@@ -64,23 +64,50 @@ void put_bool(uint8_t* out, bool yes) {
     if (out) std::memcpy(out, &value, sizeof value);
 }
 void preset_operation(Vm& vm, Frame& f, Object* self, uint8_t* out, bool ability, int op) {
-    Preset& state = ability ? presets[self].ability : presets[self].preset;
-    if (op == 3) { vm.finish(f); state.bytes.clear(); return; }
+    if (op == 3) {
+        vm.finish(f);
+        auto it = presets.find(self);
+        if (it != presets.end()) (ability ? it->second.ability : it->second.preset) = {};
+        return;
+    }
     uint8_t temp[2048]{}; Property* prop = nullptr;
     uint8_t* value = vm.get_ref(f, temp, &prop);
     vm.finish(f);
-    if (!value || !prop) { put_bool(out, false); return; }
-    const size_t size = size_t(prop->size());
+    const auto* record_type = static_cast<Struct*>(
+        vm.linker().find("AliceGame.AlicePawn.AliceCameraProperties", "ScriptStruct"));
+    if (!record_type || !value || (prop && prop_struct_type(prop) != record_type)) {
+        put_bool(out, false);
+        return;
+    }
+    const size_t size = size_t(record_type->props_size);
     if (op == 0) { // Set: ACP is an input reference, never an output to clear.
+        Preset& state = ability ? presets[self].ability : presets[self].preset;
         state.bytes.assign(value, value + size);
-    } else if (op == 1) { // Get: copy only when a current preset exists.
+        // A cooked out parameter can alias a persistent pawn record. A native
+        // parameter buffer or script local can be reused by an unrelated call.
+        state.identity = ability && !f.parm_buffer && self && self->props &&
+            uintptr_t(value) >= uintptr_t(self->props) &&
+            uintptr_t(value) - uintptr_t(self->props) + size <= size_t(self->cls->props_size)
+            ? value : nullptr;
+        return;
+    }
+    auto it = presets.find(self);
+    if (it == presets.end()) { put_bool(out, false); return; }
+    const Preset& state = ability ? it->second.ability : it->second.preset;
+    const uint8_t* current_record = state.identity ? state.identity : state.bytes.data();
+    if (op == 1) { // Get: copy only when a current preset exists.
         bool have = state.bytes.size() == size;
-        if (have) std::memcpy(value, state.bytes.data(), size);
+        if (have && value != current_record) std::memmove(value, current_record, size);
         put_bool(out, have);
     } else { // Is: cooked CameraID distinguishes the named ability presets.
-        Property* id = prop->ref ? static_cast<Struct*>(prop->ref)->find_prop(names().make("CameraID")) : nullptr;
-        bool same = state.bytes.size() == size && id &&
-            !std::memcmp(value + id->offset, state.bytes.data() + id->offset, 4);
+        Property* id = record_type->find_prop(names().make("CameraID"));
+        bool same = state.identity == value && value != temp;
+        if (!same && state.bytes.size() == size && id) {
+            int32_t incoming = -1, current = -1;
+            std::memcpy(&incoming, value + id->offset, sizeof incoming);
+            std::memcpy(&current, current_record + id->offset, sizeof current);
+            same = incoming >= 0 && incoming == current;
+        }
         put_bool(out, same);
     }
 }
@@ -163,14 +190,8 @@ void check_view_target(Vm& vm, Frame& f, Object*, uint8_t*) {
     if (!vm.world->is_live(actor)) vm.fail(&f, "live camera has no valid view target");
 }
 }
-void register_live_camera_natives(Vm& vm) {
-    vm.register_native("Engine.Camera.CheckViewTarget", check_view_target);
-    vm.register_native("AliceGame.AlicePlayerCamera.CameraPenetrationCheck", penetration_check);
+void register_ability_camera_natives(Vm& vm) {
     presets.clear();
-    vm.register_native("Engine.Camera.ApplyCameraModifiers", apply_modifiers);
-    vm.register_native("GameFramework.GamePlayerCamera.AdjustFOVForViewport", adjust_fov);
-    vm.register_native("GameFramework.GamePlayerCamera.CacheLastTargetBaseInfo", cache_target_base);
-    vm.register_native("GameFramework.GameThirdPersonCamera.PlayerUpdateCamera", player_update_camera);
     vm.register_native("AliceGame.AlicePawn.SetCurAbilityCamera", set_ability);
     vm.register_native("AliceGame.AlicePawn.GetCurAbilityCamera", get_ability);
     vm.register_native("AliceGame.AlicePawn.IsCurAbilityCamera", is_ability);
@@ -178,6 +199,15 @@ void register_live_camera_natives(Vm& vm) {
     vm.register_native("AliceGame.AlicePawn.SetCurCameraPreset", set_preset);
     vm.register_native("AliceGame.AlicePawn.GetCurCameraPreset", get_preset);
     vm.register_native("AliceGame.AlicePawn.SetCurCameraPresetNull", clear_preset);
+}
+void register_live_camera_natives(Vm& vm) {
+    vm.register_native("Engine.Camera.CheckViewTarget", check_view_target);
+    vm.register_native("AliceGame.AlicePlayerCamera.CameraPenetrationCheck", penetration_check);
+    vm.register_native("Engine.Camera.ApplyCameraModifiers", apply_modifiers);
+    vm.register_native("GameFramework.GamePlayerCamera.AdjustFOVForViewport", adjust_fov);
+    vm.register_native("GameFramework.GamePlayerCamera.CacheLastTargetBaseInfo", cache_target_base);
+    vm.register_native("GameFramework.GameThirdPersonCamera.PlayerUpdateCamera", player_update_camera);
+    register_ability_camera_natives(vm);
     vm.register_native("Engine.Pawn.GetPawnViewLocation", pawn_view_location);
     vm.register_native("Engine.Pawn.GetViewRotation", pawn_view_rotation);
 }

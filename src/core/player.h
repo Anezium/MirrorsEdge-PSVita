@@ -32,6 +32,7 @@ struct PadSample {
 bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std::string* why);
 float pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f);
 struct PlayerCameraPOV { Vec3 location{}; Rot3 rotation{}; float fov = 0.f; };
+void register_ability_camera_natives(Vm& vm);
 void register_live_camera_natives(Vm& vm);
 
 // A context-button sample, not a generic Use command. Shipped Xe-AliceInput.ini

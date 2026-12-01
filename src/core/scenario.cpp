@@ -711,6 +711,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_gfx_natives(vm);
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
+#ifdef AMR_HOST_NAVIGATION
+    else if (std::any_of(opt.inputs.begin(), opt.inputs.end(), [](const InputRange& range) {
+        return range.button == InputButton::LockOn || range.button == InputButton::Vorpal;
+    })) register_ability_camera_natives(vm);
+#endif
     Streaming* streaming = stream_owner.get();
     if (streaming && (opt.async_load == 2 || opt.load_bundle)) streaming->enable_package_worker(package_dir, read_pack_stamp(data_root+"/pack-id"));
     CheckpointStart checkpoint;
