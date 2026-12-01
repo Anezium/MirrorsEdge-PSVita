@@ -27,7 +27,7 @@ class Package;
 class LocalPlayer;
 struct GameStartup;
 
-// One axis deflection over an inclusive frame range ("forward:30-150").
+// One axis or UI button hold over an inclusive frame range ("forward:30-150").
 struct InputRange {
     std::string axis;  // aBaseY, aStrafe, aTurn, aLookUp, aUp, aMouseX, aMouseY
     int first = 0;
@@ -39,7 +39,8 @@ struct InputRange {
 // grammar). The axis names follow the cooked Engine.PlayerInput bindings:
 // forward/back are aBaseY (MoveForward/Backward), strafe aStrafe, turnkey
 // aBaseX (TurnLeft/Right), lookup aLookUp, up aUp, mousex/y aMouseX/Y; turn is
-// the gamepad look axis aTurn. On failure sets *why and returns false.
+// the gamepad look axis aTurn. ui_accept and ui_back hold GFx-mapped buttons.
+// On failure sets *why and returns false.
 bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out, std::string* why);
 
 // The short run file the Vita app reads from ux0:data/amr/run.cfg:

@@ -43,7 +43,7 @@ struct WorldStateHash {
         default: hash.update(bytes, size_t(prop_element_stride(p))); break;
         }
     }
-    uint64_t world(World& w) {
+    uint64_t world(World& w, uint64_t* before_ui = nullptr) {
         scalar(w.frame()); scalar(w.time());
         for (Object* a : w.actors()) object(a); // actor order is observable
         for (Object* o : w.linker().objects()) {
@@ -61,6 +61,12 @@ struct WorldStateHash {
                     object(entry.state); object(entry.node); scalar(entry.code_offset);
                 }
             }
+        }
+        if (before_ui) *before_ui = hash.digest();
+        const auto& ui = w.ui().runtime();
+        if (ui.event_count()) {
+            scalar(ui.event_count());
+            scalar(ui.event_digest());
         }
         return hash.digest();
     }

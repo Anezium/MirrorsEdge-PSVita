@@ -12,6 +12,8 @@
 #include "core/instance.h"
 #include "core/kismet.h"
 #include "core/natives_engine.h"
+#include "core/natives_gfx.h"
+#include "core/player.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/vm.h"
@@ -1172,4 +1174,118 @@ TEST(kismet_cooked_global_event_reaches_persistent_and_streamed_sequences) {
     CHECK_EQ(Builder::get_int(local_event, "TriggerCount"), 2);
     CHECK_EQ(Builder::get_int(streamed_event, "TriggerCount"), 1);
     CHECK(world.event_errors().empty());
+}
+
+TEST(kismet_gfx_actions_and_commands_use_the_exact_movie_instance) {
+    if (skip_if_no_data()) return;
+    Linker lk;
+    InstanceStats instances;
+    CHECK(load_and_link({"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame"},
+                        &lk, &instances));
+    Vm vm(lk);
+    vm.register_core_natives();
+    World world(lk, vm);
+    LocalPlayer player(world, vm);
+    world.set_local_player(&player);
+    register_kismet_natives(vm, world);
+    register_gfx_natives(vm);
+    Builder b{lk, vm, world};
+    auto* root = b.make("Engine.Sequence", nullptr, "GFxTest");
+    auto* info = b.make("GFxUI.GFxMovieInfo", nullptr, "weaponFound");
+    auto* first = b.make("GFxUI.GFxMovie", nullptr, "FirstMovie");
+    auto* second = b.make("GFxUI.GFxMovie", nullptr, "SecondMovie");
+    auto* opened = b.make("GFxUI.GFxAction_OpenMovie", root, "Open");
+    auto* failed = b.make("GFxUI.GFxAction_OpenMovie", root, "FailedOpen");
+    auto* invoke = b.make("GFxUI.GFxAction_Invoke", root, "Invoke");
+    auto* event = b.make("GFxUI.GFxEvent_FsCommand", root, "OnClose");
+    auto* wrong = b.make("GFxUI.GFxEvent_FsCommand", root, "WrongMovie");
+    auto* text = b.make("Engine.SeqVar_String", root, "CallbackArgument");
+    CHECK(root && info && first && second && opened && failed && invoke && event && wrong && text);
+    if (!root || !info || !first || !second || !opened || !failed || !invoke || !event || !wrong || !text)
+        return;
+
+    auto set_string = [](Object* o, const char* field, const char* value) {
+        auto* p = Builder::prop(o, field);
+        str_set(*reinterpret_cast<ScriptArray*>(o->props + p->offset), value);
+    };
+    for (auto* object : {opened, failed, invoke, event, wrong, text}) {
+        Builder::add_object(root, "SequenceObjects", object);
+        Builder::set_object(object, "ParentSequence", root);
+    }
+    for (auto* movie : {first, second}) Builder::set_object(movie, "MovieInfo", info);
+    Builder::set_object(opened, "Movie", first);
+    Builder::set_object(invoke, "Movie", first);
+    Builder::set_object(event, "Movie", first);
+    Builder::set_object(wrong, "Movie", second);
+    Builder::set_bool(opened, "bTakeFocus", true);
+    Builder::set_bool(opened, "bCaptureInput", true);
+    for (auto* candidate : {event, wrong}) {
+        Builder::set_bool(candidate, "bEnabled", true);
+        set_string(candidate, "FSCommand", "onClose");
+    }
+    set_string(text, "StrValue", "stale");
+    Builder::variable(event, 0, "Argument", text->cls, {text}, true);
+    set_string(invoke, "MethodName", "found");
+    auto* arg_prop = Builder::prop(invoke, "Arguments");
+    auto* arg = Builder::grow(invoke, "Arguments", 1);
+    auto* type = prop_struct_type(prop_inner(arg_prop));
+    arg[type->find_prop(names().make("Type"))->offset] = 3;
+    str_set(*reinterpret_cast<ScriptArray*>(arg + type->find_prop(names().make("S"))->offset), "1");
+
+    Builder::output(opened, 0, "Success", {{invoke, 0}});
+    Builder::output(opened, 1, "Failed", {});
+    Builder::output(failed, 0, "Success", {{invoke, 0}});
+    Builder::output(failed, 1, "Failed", {});
+    auto impulse = [&](Object* op, int idx) {
+        auto* p = Builder::prop(op, "OutputLinks");
+        auto* inner = prop_inner(p);
+        auto* slot = static_cast<uint8_t*>(Builder::array(op, "OutputLinks")->data) +
+                     idx * prop_element_stride(inner);
+        auto* f = prop_struct_type(inner)->find_prop(names().make("bHasImpulse"));
+        return bool_get(f, slot + f->offset);
+    };
+
+    auto& k = *world.kismet();
+    std::string err;
+    CHECK(k.adopt_sequence(root, &err));
+    CHECK(k.activate_input(failed, 0));
+    CHECK(!impulse(failed, 0));
+    CHECK(impulse(failed, 1));
+    CHECK(k.activate_input(opened, 0));
+    CHECK(impulse(opened, 0));
+    CHECK(!impulse(opened, 1));
+    CHECK(world.ui().focused() == first);
+    k.tick(1.f / 30.f);
+    CHECK(world.ui().runtime().page(1) == 1);
+
+    // Direct calls to Alice's handler are acknowledged without notifying
+    // Kismet. The subsequent native modal FSCommand reaches only FirstMovie.
+    auto* alice = b.make("AliceGame.AliceGFxFSCmdHandler", nullptr, "AliceHandler");
+    CHECK(alice);
+    bool acknowledged = false;
+    CHECK(world.event_parms(alice, "FSCommand", [&](Function* fn, uint8_t* buf) {
+        for (auto* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+            if (p->pk == PropKind::Object) std::memcpy(buf + p->offset, &first, sizeof first);
+            if (p->pk == PropKind::Str)
+                str_set(*reinterpret_cast<ScriptArray*>(buf + p->offset),
+                        names().str(p->name) == "Cmd" ? "onClose" : "arg");
+        }
+    }, [&](Function* fn, const uint8_t* buf) {
+        acknowledged = bool_get(fn->return_prop, buf + fn->return_prop->offset);
+    }, true));
+    CHECK(acknowledged);
+    CHECK(Builder::get_int(event, "TriggerCount") == 0);
+
+    for (int i = 0; i < 15; ++i) world.ui().tick();
+    world.ui().set_buttons(ui_button(UiButton::Accept));
+    world.ui().tick();
+    CHECK(Builder::get_int(event, "TriggerCount") == 0);
+    world.ui().set_buttons(0);
+    world.ui().tick();
+    CHECK(Builder::get_int(event, "TriggerCount") == 1);
+    CHECK(Builder::get_int(wrong, "TriggerCount") == 0);
+    CHECK(str_get(*reinterpret_cast<ScriptArray*>(text->props + Builder::prop(text, "StrValue")->offset)).empty());
+    for (int i = 0; i < 15; ++i) world.ui().tick();
+    CHECK(world.ui().focused() == nullptr);
 }

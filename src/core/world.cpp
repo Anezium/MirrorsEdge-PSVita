@@ -99,7 +99,7 @@ bool class_is_a(const Class* cls, const Class* base) {
     return result;
 }
 
-World::World(Linker& lk, Vm& vm) : lk_(lk), vm_(vm) {
+World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
     actor_class_ = lk.find_class("Engine.Actor");
     pawn_class_ = lk.find_class("Engine.Pawn");
     vm.world = this;
@@ -255,7 +255,7 @@ bool World::dispatch_event(Object* o, Function* fn, const char* name,
 
 bool World::event_parms(Object* o, const char* name,
                         const std::function<void(Function*, uint8_t*)>& fill,
-                        const std::function<void(Function*, const uint8_t*)>& read) {
+                        const std::function<void(Function*, const uint8_t*)>& read, bool native_buffer) {
     if (!o) return false;
     Function* fn = vm_.find_function(o, names().make(name));
     if (!fn) return false;
@@ -263,7 +263,7 @@ bool World::event_parms(Object* o, const char* name,
     if (fill) fill(fn, parms.data);
     bool ok = true;
     try {
-        vm_.call(o, fn, parms.data);
+        vm_.call(o, fn, parms.data, native_buffer);
     } catch (const VmError& e) {
         ok = false;
         std::string key = std::string(name) + ": " + e.message.substr(0, e.message.find(" in "));
@@ -815,6 +815,8 @@ void World::tick(float dt) {
         streaming_tick(frame_);
     }
     set_world_time(dt);
+    ui_.tick();
+    if (local_player_ && ui_.runtime().captures()) local_player_->begin_frame();
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) {
         perf::Zone z(perf::kKismet);
@@ -1238,6 +1240,7 @@ void World::set_streamed_level_visible(Object* level, bool visible) {
 }
 
 void World::remove_level(const std::unordered_set<Object*>& removed) {
+    ui_.remove(removed);
     for (Object* o : removed) invisible_streamed_levels_.erase(o);
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) {

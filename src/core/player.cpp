@@ -175,7 +175,7 @@ ContextActionResult LocalPlayer::set_context_button(bool down) {
     result.accepted = true;
     result.changed = down != context_down_;
     context_down_ = down;
-    if (!result.changed || !down) return result;
+    if (!result.changed || !down || world_.ui().runtime().captures()) return result;
     // World::event resolves the active PlayerController state. A successful
     // call can return early at a cooked property gate; never rescue it with Use
     // or direct Kismet activation.

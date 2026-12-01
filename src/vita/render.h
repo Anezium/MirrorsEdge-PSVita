@@ -19,6 +19,7 @@
 #include <psp2/kernel/sysmem.h>
 
 #include "core/texture.h"
+#include "core/ui_layout.h"
 #include "vita/alice_file.h"
 #include "vita/camera.h"
 #include "vita/gpu_timing.h"
@@ -136,7 +137,9 @@ public:
     // Retires the previous GPU use of the single dynamic streams; queue mode
     // also drains display callbacks. draw_frame skips its own wait this frame.
     void wait_previous_frame();
-    void draw_frame(const Camera& camera, const char* overlay_text);
+    bool load_ui(const std::string& path);
+    void draw_frame(const Camera& camera, const char* overlay_text,
+                    const std::vector<UiView>* ui = nullptr, const std::string* language = nullptr);
     void shutdown();
 
     const RenderStats& stats() const { return stats_; }
@@ -227,6 +230,14 @@ private:
     void draw_upscale_quad();
     void set_identity_wvp();
     void set_ui_wvp();
+    void prepare_ui(const std::vector<UiView>* ui, const std::string* language);
+    void draw_native_ui();
+    UiLayout ui_layout_;
+    MemBlock ui_atlas_mem_;
+    std::vector<UiDraw> ui_draws_;
+    std::vector<uint16_t> ui_pages_;
+    std::vector<SceGxmTexture> ui_textures_;
+    bool ui_overflow_logged_ = false;
     void set_vertex_matrix(const float m[16], bool lit = false);
     // Character draws: one vertex uniform block (WVP plus the instance's probe
     // light) and one fragment block (tint, transfer flag, alpha cutoff).

@@ -66,6 +66,9 @@ set(AMR_CORE_SOURCES
   src/core/audio_data.cpp
   src/core/audio_runtime.cpp
   src/core/natives_audio.cpp
+  src/core/ui_runtime.cpp
+  src/core/ui_layout.cpp
+  src/core/ui_bridge.cpp
   src/core/natives_gfx.cpp
 )
 
@@ -340,6 +343,9 @@ else()
   target_link_libraries(amr_sphinx_fixture amr_core)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   # The oracle is a Python host tool and has no engine or packaging inputs.
+  add_executable(amr_ui_replay src/host/amr_ui_replay.cpp)
+  target_link_libraries(amr_ui_replay amr_core)
+
   set(AMR_UI_ORACLE_PAYLOADS "" CACHE PATH "Directory of owner's extracted GFx RawData files")
   set(AMR_UI_ORACLE_EXCHANGE "" CACHE PATH "Lab exchange directory for TV-0028")
   if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.9)
@@ -350,6 +356,9 @@ else()
     add_test(NAME ui_oracle_unit
       COMMAND "${Python3_EXECUTABLE}" -B "${ui_oracle_dir}/test_oracle.py")
     if(AMR_UI_ORACLE_PAYLOADS AND AMR_UI_ORACLE_EXCHANGE)
+      add_test(NAME ui_native_tv0028 COMMAND "${Python3_EXECUTABLE}" -B
+        "${ui_oracle_dir}/test_native.py" $<TARGET_FILE:amr_ui_replay>
+        "${AMR_UI_ORACLE_PAYLOADS}" "${AMR_UI_ORACLE_EXCHANGE}")
       add_test(NAME ui_oracle_tv0028 COMMAND "${Python3_EXECUTABLE}" -B
         "${ui_oracle_dir}/test_tv0028.py" "${AMR_UI_ORACLE_PAYLOADS}" "${AMR_UI_ORACLE_EXCHANGE}")
       set_tests_properties(ui_oracle_tv0028 PROPERTIES LABELS "private-data")

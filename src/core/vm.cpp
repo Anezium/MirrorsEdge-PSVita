@@ -696,7 +696,7 @@ void Vm::process_state(Object* self, float dt) {
 }
 
 // --- calls ------------------------------------------------------------------
-void Vm::call(Object* self, Function* fn, uint8_t* parms) {
+void Vm::call(Object* self, Function* fn, uint8_t* parms, bool native_buffer) {
     if (!fn) fail(nullptr, "call: null function");
     ++stats_.calls;
     if (perf::on) perf::bump(perf::kVmCalls);
@@ -718,7 +718,7 @@ void Vm::call(Object* self, Function* fn, uint8_t* parms) {
                     nouts.push(p, parms + p->offset);
             f.out_parms = nouts.head();
         }
-        if (!fn->script.empty()) {
+        if (!native_buffer && !fn->script.empty()) {
             // UE3 runs natives from ProcessEvent over their EX_NativeParm body.
             f.code = fn->script.data();
             f.code_size = int32_t(fn->script.size());

@@ -123,7 +123,7 @@ public:
     // ProcessEvent equivalent: calls `fn` on `self` with a parameter buffer of
     // fn->props_size bytes laid out by the linker. The return value (if any)
     // is left at parms + return_prop->offset. Throws VmError.
-    void call(Object* self, Function* fn, uint8_t* parms);
+    void call(Object* self, Function* fn, uint8_t* parms, bool native_buffer = false);
     // Finds the function by name on self (state first, then class chain).
     Function* find_function(Object* self, Name name, bool global_only = false) const;
 

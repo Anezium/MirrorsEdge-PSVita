@@ -661,6 +661,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     Vm vm(lk);
     vm.register_core_natives();
     World world(lk, vm);
+    if (have_config) world.ui().configure(config);
     world.original_begin_route = opt.begin_route == "original";
     world.capture_level_actor_arrays(lk.objects());
     if (opt.release_packages) {
@@ -1159,8 +1160,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         // The input device state at the start of the frame: every axis zeroed,
         // then the schedule's current values written on PlayerInput.
         local_player.begin_frame();
-        for (const InputRange& r : opt.inputs)
-            if (i >= r.first && i <= r.last) local_player.set_axis(r.axis.c_str(), r.value);
+        uint32_t ui_buttons = 0;
+        for (const InputRange& r : opt.inputs) {
+            if (i < r.first || i > r.last) continue;
+            if (r.axis == "ui_accept" || r.axis == "ui_back") {
+                if (r.value > 0) ui_buttons |= ui_button(r.axis == "ui_accept" ? UiButton::Accept : UiButton::Back);
+            } else {
+                local_player.set_axis(r.axis.c_str(), r.value);
+            }
+        }
+        world.ui().set_buttons(ui_buttons);
         if (!opt.route.empty() && route.active() && game.pawn && game.player_controller)
             route.tick(world, vm, game.pawn, game.player_controller, local_player, i, host, opt.route);
         // The interactive frame hook replaces the fixed delta (the Vita game
@@ -1443,6 +1452,7 @@ bool parse_input_schedule(const std::string& text, std::vector<InputRange>* out,
         else if (name == "up") range.axis = "aUp";
         else if (name == "mousex") range.axis = "aMouseX";
         else if (name == "mousey") range.axis = "aMouseY";
+        else if (name == "ui_accept" || name == "ui_back") range.axis = name;
         else {
             *why = "unknown input axis '" + name + "'";
             return false;

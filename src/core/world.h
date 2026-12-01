@@ -13,6 +13,7 @@
 
 #include "actor_collision.h"
 #include "vm.h"
+#include "ui_bridge.h"
 
 namespace amr {
 
@@ -89,6 +90,8 @@ public:
     // through here rather than through a process-wide pointer, so two live
     // worlds never share one instance. Null in a world that never registered
     // the natives (the host tools that only measure script).
+    UiBridge& ui() { return ui_; }
+    const UiBridge& ui() const { return ui_; }
     Kismet* kismet() const { return kismet_.get(); }
 
     // The local player whose PlayerTick runs after the actor ticks. It is owned
@@ -165,7 +168,8 @@ public:
     // released. Missing events are not an error.
     bool event_parms(Object* o, const char* name,
                      const std::function<void(Function*, uint8_t*)>& fill,
-                     const std::function<void(Function*, const uint8_t*)>& read = {});
+                     const std::function<void(Function*, const uint8_t*)>& read = {},
+                     bool native_buffer = false);
 
 private:
     std::vector<Object*> cooked_actors(Object* level, const std::vector<Object*>& fallback);
@@ -183,6 +187,7 @@ private:
 
     friend void register_kismet_natives(Vm&, World&, bool);
     std::unique_ptr<Kismet> kismet_;
+    UiBridge ui_;
     Linker& lk_;
     Vm& vm_;
     Class* actor_class_ = nullptr;
