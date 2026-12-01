@@ -218,6 +218,14 @@ void LocalPlayer::sync_camera() {
     if (Property* p = pov->find_prop(names().make("FOV"))) {
         if (p->pk == PropKind::Float) {
             float fov = get_float_on(camera_, "DefaultFOV");
+#ifdef AMR_HOST_NAVIGATION
+            // Headless W1 keeps the camera's authored pawn lens when the
+            // native Camera initialization supplied no default FOV.
+            if (world_.sphinx_service() && !(fov > 1.f && fov < 179.f)) {
+                fov = get_float_on(pawn, "AliceCameraFOV");
+                if (!(fov > 1.f && fov < 179.f)) fov = get_float_on(controller_, "FOVAngle");
+            }
+#endif
             std::memcpy(base + p->offset, &fov, 4);
         }
     }

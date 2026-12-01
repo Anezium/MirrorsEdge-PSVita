@@ -100,6 +100,8 @@ public:
     // Route the typed message to the fight/reaction policy. The runner does
     // not pick a damage package or reorder AnimEnd and damage on its own.
     virtual bool damage(const DamageMessage&) { return false; }
+    virtual void condition_result(Handle, const Condition&, std::optional<int32_t>) {}
+    virtual void random_jump(Handle, uint32_t, uint32_t) {}
     virtual void visit(Handle, Id /*package*/, uint32_t /*slot*/) {}
 };
 
@@ -136,6 +138,14 @@ struct BrainInit {
 std::optional<int32_t> distance_player(const Inputs& inputs);
 std::optional<int32_t> angle_player(const Inputs& inputs);
 
+class TriggerCounter {
+public:
+    int32_t evaluate(int32_t input);
+    void reset() { value_.reset(); }
+private:
+    std::optional<int32_t> value_;
+};
+
 class Brain {
 public:
     static constexpr uint32_t immediate_limit = 128;
@@ -150,6 +160,9 @@ public:
     // and releases any active action. Call retire before tearing down the ports.
     bool start(Id package);
     bool enter_transfer();
+    bool interrupt(Id package, bool resume);
+    std::optional<int64_t> saved_cursor() const;
+    uint32_t random();
     bool resume_saved();
     void retire();
     Status step(float dt, const Inputs& inputs, Ports& ports);
@@ -170,7 +183,7 @@ public:
     Transfer transfer() const { return transfer_; }
 
 private:
-    struct Context { Id package; uint32_t cursor; };
+    struct Context { Id package; int64_t cursor; };
 
     Brain(const std::shared_ptr<const Image>& image, Id pawn, Handle owner, BrainInit init);
     bool owns(const Image& image, Id package) const;
@@ -182,7 +195,6 @@ private:
     void request(const Image& image, const Action& action, uint32_t count);
     bool new_token();
     bool alive(Handle owner) const;
-    uint32_t draw();
 
     std::weak_ptr<const Image> image_;
     Id pawn_;
@@ -203,6 +215,7 @@ private:
     std::optional<AnimationEnd> anim_end_;
     float wait_remaining_ = 0;
     uint64_t sequence_ = 0;
+    TriggerCounter trigger_count_;
     uint32_t rng_;
     uint64_t rng_draws_ = 0;
 };

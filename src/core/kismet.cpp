@@ -4,6 +4,9 @@
 //   each frame: USequence::Update moves output-link impulses to the linked
 //   ops' inputs, then updates the active latent ops.
 #include "kismet.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "core/sphinx/world_service.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -1236,13 +1239,30 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
         if (seq) kset_bool(seq, KbActive, false);
     } else if (cls == "Kynapse.SeqAct_ConfigSphinxAgent") {
-        // Native-only action (retail wrapper 0x82A8D7A8 forwards to
-        // 0x82B1BCA0; no behaviour spec yet). The Sphinx agent is not
-        // configured; the generic rule fires its outputs.
-        stop(op, "Sphinx agent configuration is not implemented; the agent is not configured");
-        log_once("Kynapse.SeqAct_ConfigSphinxAgent",
-                 "Kismet ConfigSphinxAgent: the Sphinx agent configuration is not implemented; "
-                 "the controller is not configured and Out fires");
+        // The native action rebuilds ConfigObjects even when the pawn's
+        // controller has no brain. Out is independent of that guard.
+        const auto configs = var_objects(op, "ConfigObject Target", true);
+        Property* field = world_.prop_of(op, "ConfigObjects");
+        if (field && field->pk == PropKind::Array && stride_of(field) == sizeof(Object*)) {
+            auto& array = *reinterpret_cast<ScriptArray*>(op->props + field->offset);
+            array_resize(array, int32_t(configs.size()), sizeof(Object*));
+            auto** items = static_cast<Object**>(array.data);
+            for (size_t i = 0; i < configs.size(); ++i)
+                items[i] = configs[i] && configs[i]->is_a(world_.actor_class()) ? configs[i] : nullptr;
+        }
+#ifdef AMR_HOST_NAVIGATION
+        for (Object* target : var_objects(op, "Target")) {
+            Object* receiver = target->is_a(world_.pawn_class()) ? world_.get_object(target, "Controller") : target;
+            world_.event_parms(receiver, "OnConfigSphinxAgent", [&](Function* fn, uint8_t* parms) {
+                for (Property* p : fn->own_props) {
+                    if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Object) {
+                        std::memcpy(parms + p->offset, &op, sizeof op);
+                        break;
+                    }
+                }
+            });
+        }
+#endif
     } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0 ||
                cls.rfind("Kynapse.SeqAct_", 0) == 0) {
         stop(op, "action " + cls + " is not simulated");
@@ -1765,6 +1785,9 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
             first = false;
         }
     });
+#ifdef AMR_HOST_NAVIGATION
+    if (auto* service = world_.sphinx_service()) service->possession(pawn);
+#endif
     for (const std::string& line : spawned_report(frame_)) trace(line);
     return pawn;
 }
@@ -2087,7 +2110,7 @@ bool Kismet::set_var_bool(Object* var, bool value) {
     return false;
 }
 
-std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_index) {
+std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_index, bool retain_null) {
     std::vector<Object*> out;
     if (!op || !op->props) return out;
     Property* p = kprop(op, KVariableLinks);
@@ -2103,25 +2126,36 @@ std::vector<Object*> Kismet::link_objects(Object* op, int link_index, int* desc_
     for (int32_t i = 0; vars->data && ves > 0 && i < vars->num; ++i) {
         Object* v = nullptr;
         std::memcpy(&v, static_cast<uint8_t*>(vars->data) + size_t(i) * size_t(ves), sizeof v);
-        if (v) out.push_back(v);
+        if (v || retain_null) out.push_back(v);
     }
     return out;
 }
 
-std::vector<Object*> Kismet::var_objects(Object* op, const char* desc) {
+std::vector<Object*> Kismet::var_objects(Object* op, const char* desc, bool retain_null) {
     std::vector<Object*> out;
-    if (!op || !op->props) return out;
-    Property* p = kprop(op, KVariableLinks);
-    if (!p || p->pk != PropKind::Array) return out;
-    auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
-    const int32_t es = stride_of(p);
-    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
-        uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
-        if (desc && str_at(n_.vl_desc, e) != desc) continue;
-        for (Object* v : link_objects(op, i)) {
-            if (Object* o = var_object(v)) out.push_back(o);
+    auto collect = [&](auto&& recurse, Object* source, const char* label, unsigned depth) -> void {
+        if (!source || !source->props || depth == 32) return;
+        Property* p = kprop(source, KVariableLinks);
+        if (!p || p->pk != PropKind::Array) return;
+        auto* arr = reinterpret_cast<ScriptArray*>(source->props + p->offset);
+        const int32_t es = stride_of(p);
+        for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+            uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
+            if (label && str_at(n_.vl_desc, e) != label) continue;
+            for (Object* v : link_objects(source, i, nullptr, retain_null)) {
+                if (v && v->cls && v->cls->path() == "Engine.SeqVar_External") {
+                    const auto external = str_at(world_.prop_of(v, "VariableLabel"), v->props);
+                    const size_t before = out.size();
+                    recurse(recurse, sequence_of(v), external.c_str(), depth + 1);
+                    if (retain_null && before == out.size()) out.push_back(nullptr);
+                } else {
+                    Object* object = var_object(v);
+                    if (object || retain_null) out.push_back(object);
+                }
+            }
         }
-    }
+    };
+    collect(collect, op, desc, 0);
     return out;
 }
 

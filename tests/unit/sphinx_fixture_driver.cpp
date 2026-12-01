@@ -5,9 +5,12 @@
 #include <vector>
 
 #include "core/sphinx/compiler.h"
+#include "core/sphinx/fight.h"
+#include <map>
 #include "core/detmath.h"
 #include "host/sphinx_packages.h"
 #include "sphinx_test_support.h"
+#include "sphinx_boundary_fixtures.h"
 
 using namespace amr::sphinx;
 using namespace amr::sphinx::test;
@@ -199,6 +202,129 @@ bool distance_scale() {
     return true;
 }
 
+using Images = std::map<std::string, std::shared_ptr<const Image>>;
+
+const Image* fixture_image(Images& images, const char* directory, const std::string& package) {
+    auto existing = images.find(package);
+    if (existing != images.end()) return existing->second.get();
+    amr::Linker linker;
+    std::string error;
+    if (!host::load(linker, directory, {package}, error)) {
+        std::cerr << error << '\n';
+        return nullptr;
+    }
+    auto result = compile_level(linker, *linker.packages().back());
+    if (!result.image) {
+        std::cerr << result.error << '\n';
+        return nullptr;
+    }
+    return images.emplace(package, std::move(result.image)).first->second.get();
+}
+
+Config exported_config(const Image& image, const std::string& package, uint32_t export_no) {
+    for (const Record& record : image.data().records) {
+        if (record.asset >= image.data().assets.size()) continue;
+        const auto& asset = image.data().assets[record.asset];
+        if (asset.export_number == export_no && image.text(asset.package) == package)
+            return {image, record.fields};
+    }
+    return {image, {}};
+}
+
+bool runtime_fixture(Images& images, const char* directory, const std::string& command) {
+    std::string package;
+    uint32_t export_no = 0;
+    if (!(std::cin >> package >> export_no)) return false;
+    const auto* image = fixture_image(images, directory, package);
+    if (!image) return false;
+    if (command == "health") {
+        int32_t health = 0;
+        if (!(std::cin >> health)) return false;
+        const Id pawn = image->find_pawn(package, export_no);
+        if (pawn == invalid_id) return false;
+        const auto& t = image->data();
+        const auto& def = t.pawns[pawn];
+        const Id selected = health_package(*image, pawn, health);
+        std::cout << '\t' << (selected == invalid_id ? 0 : t.assets[t.records[t.packages[selected].record].asset].export_number);
+        if (def.health_packages.count) {
+            const Id first = t.package_lists[def.health_packages.first];
+            std::cout << '\t' << health_threshold({*image, t.records[t.packages[first].record].fields},
+                Config{*image, t.records[def.record].fields}.integer("HealthMax"));
+        }
+        return true;
+    }
+    const Config config = exported_config(*image, package, export_no);
+    if (!config.fields.count) return false;
+    unsigned variant = 0, draw = 0;
+    if (!(std::cin >> variant >> draw)) return false;
+    if (command == "attack") {
+        unsigned group = 0;
+        bool eligible = false, blocked = false, in_range = false;
+        if (!(std::cin >> group >> eligible >> blocked >> in_range) || group > 1) return false;
+        const Id pawn = image->find_pawn(package, 80);
+        if (pawn == invalid_id) return false;
+        const auto fight = read_fight_config(config, image->data().pawns[pawn].packages);
+        if (variant >= fight.variants.size()) return false;
+        const int32_t slot = eligible ? admit_attack(weighted_slot(fight.variants[variant].weights[group], draw),
+                                                      blocked, group || in_range) : -1;
+        std::cout << '\t' << slot << '\t' << eligible << '\t';
+        if (slot >= 0 && size_t(slot) < fight.attacks[group].size()) {
+            const Id id = fight.attacks[group][slot];
+            if (id == invalid_id) return false;
+            std::cout << image->text(image->data().packages[id].name);
+        }
+        return true;
+    }
+    auto fight = read_fight_config(config, {});
+    if (variant >= fight.subconditions.size()) return false;
+    auto& rows = fight.subconditions[variant];
+    int32_t lower = 0, upper = 0, remaining = 0;
+    if (!(std::cin >> lower >> upper >> remaining) || rows.size() != 1) return false;
+    rows[0].remaining = remaining;
+    const auto result = check_subconditions(rows, {{9, {}, lower, upper}}, true, draw);
+    std::cout << '\t' << (result ? result->slot : -1) << '\t' << rows[0].remaining;
+    return true;
+}
+
+bool continuation() {
+    std::string kind;
+    uint32_t cursor = 0, slots = 0;
+    if (!(std::cin >> kind >> cursor >> slots) || cursor >= slots || slots > 32) return false;
+    Image::Tables t;
+    t.waits = {0.f};
+    for (uint32_t i = 0; i < slots; ++i) {
+        t.slots.push_back(i);
+        t.actions.push_back(op(Opcode::WaitTime));
+    }
+    if (kind != "subcondition-interrupt")
+        t.actions[cursor] = op(Opcode::RunAnotherPackage, 0, 1, UseCookedIndex |
+                              (kind == "nested-call" ? SaveContext : 0));
+    t.slots.push_back(slots);
+    t.actions.push_back(op(Opcode::Exit));
+    t.packages = {{invalid_id, 0, {0, slots}}, {invalid_id, 0, {slots, 1}}};
+    t.package_lists = {0, 1};
+    t.pawns.push_back({invalid_id, 0, {0, 2}, {}});
+    auto image = std::make_shared<const Image>(std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    brain->start(0);
+    Trace trace;
+    Ports ports{trace};
+    if (kind == "subcondition-interrupt") {
+        for (uint32_t i = 0; i < cursor; ++i) brain->step(0.f, {}, ports);
+        if (!brain->interrupt(1, true)) return false;
+    } else {
+        for (uint32_t i = 0; i <= cursor; ++i) brain->step(0.f, {}, ports);
+        if (!brain->enter_transfer()) return false;
+    }
+    const auto saved = brain->saved_cursor();
+    brain->step(0.f, {}, ports);
+    brain->step(0.f, {}, ports);
+    const bool resumed = brain->resume_saved();
+    const auto next = brain->location().cursor;
+    std::cout << '\t' << saved.value_or(-1) << '\t' << (resumed && next < slots ? next : -1);
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -220,6 +346,7 @@ int main(int argc, char** argv) {
         image = std::move(result.image);
     }  // Run every fixture after the linked export objects have been freed.
 
+    Images images{{host::first_fight, image}};
     std::cout << std::setprecision(9);
     std::string id, command;
     while (std::cin >> id >> command) {
@@ -231,7 +358,10 @@ int main(int argc, char** argv) {
             command == "wait" ? wait() :
             command == "random" ? random_jump() :
             command == "exit" ? exit_boundary() :
-            command == "scale" && distance_scale();
+            command == "continuation" ? continuation() :
+            command == "attack" || command == "health" || command == "misc" ?
+                runtime_fixture(images, argv[1], command) :
+            command == "scale" ? distance_scale() : sphinx_boundary_fixture(command, *image);
         std::cout << '\n';
         if (!ok || !std::cin) {
             std::fprintf(stderr, "fixture failed to reach its expected boundary: %s\n", id.c_str());

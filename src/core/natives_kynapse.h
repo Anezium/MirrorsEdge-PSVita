@@ -1,10 +1,4 @@
-// Kynapse controller natives (exchange/specs/SPEC-kynapse.md, REQ-0001).
-// The brain-state accessors follow the retail association checks. This
-// runtime has no Kynapse middleware, so no game path attaches a brain: the
-// accessors take the specified missing-association path (GetBrainState
-// returns -1, SetBrainState and ActivateKynapseBrain change nothing). The
-// entity table below exists so tests can cache an entity and exercise the
-// attached path; nothing in a game run writes to it.
+// Kynapse controller natives and the entity association used by the host world service.
 #pragma once
 
 #include <cstdint>
@@ -25,11 +19,11 @@ struct KynapseBrain {
 
 // The middleware entity a KynapseAIController caches (+0x3F0 on Xbox 360).
 // In retail the KynapseHandle creation callback copies it into the pawn's
-// controller; its brain is entity +0x18 (SPEC-W1-spawn-lifecycle.md). This
-// runtime has no Kynapse world, so no game path caches an entity.
+// controller; its brain is entity +0x18 (SPEC-W1-spawn-lifecycle.md).
 struct KynapseEntity {
     bool has_brain = false;
     KynapseBrain brain;
+    Object* pawn = nullptr;
 };
 
 // Caches or clears the entity of a controller. The pointer returned by

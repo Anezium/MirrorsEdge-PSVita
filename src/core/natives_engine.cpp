@@ -2653,6 +2653,11 @@ void n_DoesAliceGameSupportSecondController(Vm& vm, Frame& f, Object*, uint8_t* 
 
 }  // namespace
 
+void activate_particle_component(Object* component, Object* particle) {
+    particle_set_template(component, particle);
+    particle_activate(component, false);
+}
+
 void register_engine_actor_natives(Vm& vm, World& world) {
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
     struct Entry {

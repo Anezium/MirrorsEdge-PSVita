@@ -1,5 +1,8 @@
 #include "activation_timing.h"
 #include "world.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "core/sphinx/world_service.h"
+#endif
 #include "animtree.h"
 #include "kismet.h"
 #include "perf.h"
@@ -448,6 +451,38 @@ bool World::lifecycle_probe(Object* a, unsigned bit) const {
     return (mask & (uint64_t(1) << bit)) != 0;
 }
 
+World::~World() {
+#ifdef AMR_HOST_NAVIGATION
+    sphinx_.reset();
+#endif
+}
+
+#ifdef AMR_HOST_NAVIGATION
+Object* World::new_subobject(Class* cls, Object* owner, Object* model) {
+    if (!cls) return nullptr;
+    Object* object = vm_.new_object(cls, owner, {});
+    if (model) {
+        for (Property* p : cls->all_props)
+            prop_copy(p, object->props + p->offset, model->props + p->offset);
+        object->archetype = model;
+    }
+    set_object(object, "Outer", owner);
+    set_object(object, "Owner", owner);
+    return object;
+}
+
+void World::sphinx_begin(Object* actor) {
+    if (!is_live(actor)) return;
+    if (!kynapse_world_class_) kynapse_world_class_ = lk_.find_class("Kynapse.KynapseWorld");
+    if (!sphinx_ && kynapse_world_class_ && actor->is_a(kynapse_world_class_)) {
+        sphinx_ = std::make_unique<sphinx::WorldService>(*this, actor);
+        for (Object* earlier : actors_)
+            if (get_bool(earlier, "bScriptInitialized")) sphinx_->begin_actor(earlier);
+    }
+    if (sphinx_) sphinx_->begin_actor(actor);
+}
+#endif
+
 void World::pre_begin(Object* a) {
     if (!is_live(a)) return;
     if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_NATIVE\tPre\t%s\n",a->path().c_str());
@@ -457,6 +492,9 @@ void World::pre_begin(Object* a) {
 void World::native_begin(Object* a) {
     if (!is_live(a)) return;
     if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_NATIVE\tBegin\t%s\n",a->path().c_str());
+#ifdef AMR_HOST_NAVIGATION
+    sphinx_begin(a);
+#endif
     if (lifecycle_probe(a, 57)) event(a, "PostBeginPlay");
     if (is_live(a)) event(a, "SetInitialState");
 }
@@ -481,8 +519,14 @@ void World::route_level(Object* level) {
         if (!is_live(a) || get_bool(a, "bScriptInitialized")) continue;
         if (get_bool(a, "bStatic") && !get_bool(a, "bRouteBeginPlayEvenIfStatic")) {
             set_bool(a, "bScriptInitialized", true);
+#ifdef AMR_HOST_NAVIGATION
+            if (a->is_a(lk_.find_class("Kynapse.KynapseWorld"))) sphinx_begin(a);
+#endif
         } else native_begin(a);
     }
+#ifdef AMR_HOST_NAVIGATION
+    if (sphinx_) sphinx_->activate_level(level);
+#endif
     if (std::getenv("DW_HOST_TRACE")) std::fprintf(stderr,"DW_ROUTE\tExit\t%s\n",level ? level->path().c_str() : "synthetic");
 }
 
@@ -505,6 +549,9 @@ void World::begin_play() {
         for (Object* a : list) if (is_live(a)) event(a, "PreBeginPlay");
         for (Object* a : list) {
             if (!is_live(a)) continue;
+#ifdef AMR_HOST_NAVIGATION
+            sphinx_begin(a);
+#endif
             event(a, "PostBeginPlay");
             if (is_live(a)) event(a, "SetInitialState");
         }
@@ -652,6 +699,9 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
     } else if (begun_play_) {
         event(a, "PreBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
+#ifdef AMR_HOST_NAVIGATION
+        sphinx_begin(a);
+#endif
         event(a, "PostBeginPlay");
         if (!is_live(a)) return refuse("destroyed in PostBeginPlay");
         event(a, "SetInitialState");
@@ -666,6 +716,9 @@ bool World::destroy(Object* a) {
         return p && bool_get(p, a->props + p->offset);
     };
     if (flag(static_prop_) || flag(no_delete_prop_)) return false;
+#ifdef AMR_HOST_NAVIGATION
+    if (sphinx_) sphinx_->destroy_actor(a);
+#endif
     event(a, "Destroyed");
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     set_bool(a, "bDeleteMe", true);
@@ -704,6 +757,12 @@ void World::tick(float dt) {
         streaming_tick(frame_);
     }
     set_world_time(dt);
+#ifdef AMR_HOST_NAVIGATION
+    if (sphinx_) {
+        perf::Zone z(perf::kKismet);
+        kismet_tick(dt);
+    }
+#endif
     // One snapshot per frame, as before; the buffer is reused so a tick does
     // not allocate it again.
     {
@@ -733,7 +792,10 @@ void World::tick(float dt) {
             }
             if (pawn) {
                 perf::Zone z(perf::kPawn);
-                tick_pawn(*this, a, dt);
+#ifdef AMR_HOST_NAVIGATION
+                if (!sphinx_ || !sphinx_->profile_pawn_tick(a, dt))
+#endif
+                    tick_pawn(*this, a, dt);
             }
         }
         if (!is_live(a)) continue;
@@ -771,6 +833,10 @@ void World::tick(float dt) {
         perf::Zone z(perf::kAnimTree);
         animtree_world_tick(*this, dt);
     }
+#ifdef AMR_HOST_NAVIGATION
+    if (sphinx_) sphinx_->tick(dt);
+    else
+#endif
     {
         perf::Zone z(perf::kKismet);
         kismet_tick(dt);
@@ -1081,6 +1147,9 @@ void World::register_natives() {
 
 
 void World::remove_level(const std::unordered_set<Object*>& removed) {
+#ifdef AMR_HOST_NAVIGATION
+    if (sphinx_) sphinx_->remove_level(removed);
+#endif
     // The owner can be freed/reused: a reload must validate fresh package refs.
     for (Object* o : removed) cooked_actor_refs_.erase(o);
     const auto list = actors_;

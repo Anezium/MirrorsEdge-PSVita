@@ -33,6 +33,12 @@ std::optional<int32_t> angle_player(const Inputs& inputs) {
     return 2 * static_cast<int32_t>(float(diff) * 360.f / 65535.f);
 }
 
+int32_t TriggerCounter::evaluate(int32_t input) {
+    if (value_) return --*value_;
+    if (input > 0) value_ = input;
+    return value_.value_or(0);
+}
+
 Brain::Brain(const std::shared_ptr<const Image>& image, Id pawn, Handle owner, BrainInit init)
     : image_(image), pawn_(pawn), owner_(owner), variant_(init.variant),
       previous_variant_(init.previous_variant), hit_player_(init.hit_player), rng_(init.seed) {}
@@ -57,6 +63,7 @@ bool Brain::owns(const Image& image, Id package) const {
 
 void Brain::enter(Location location) {
     location_ = location;
+    trigger_count_.reset();
     transfer_ = {};
     failure_ = Failure::None;
     status_ = Status::Running;
@@ -72,6 +79,21 @@ bool Brain::start(Id package) {
     return true;
 }
 
+bool Brain::interrupt(Id package, bool resume) {
+    const auto image = image_.lock();
+    if (status_ == Status::Retired || !image || !owns(*image, package) ||
+        (resume && saved_.size() == context_limit)) return false;
+    if (resume) saved_.push_back({location_.package, location_.cursor - 1});
+    else saved_.clear();
+    release();
+    enter({package, 0});
+    return true;
+}
+
+std::optional<int64_t> Brain::saved_cursor() const {
+    return saved_.empty() ? std::nullopt : std::optional<int64_t>{saved_.back().cursor};
+}
+
 bool Brain::enter_transfer() {
     if (status_ != Status::Transfer || image_.expired()) return false;
     enter({transfer_.package, 0});
@@ -82,7 +104,7 @@ bool Brain::resume_saved() {
     if (status_ != Status::Complete || saved_.empty() || image_.expired()) return false;
     auto context = saved_.back();
     saved_.pop_back();
-    enter({context.package, context.cursor});
+    enter({context.package, context.cursor + 1});
     return true;
 }
 
@@ -102,6 +124,7 @@ void Brain::release(MovementStatus movement_reason) {
 
 void Brain::retire() {
     status_ = Status::Retired;
+    trigger_count_.reset();
     release();
     saved_.clear();
     transfer_ = {};
@@ -109,6 +132,7 @@ void Brain::retire() {
 
 Status Brain::fail(Failure failure) {
     failure_ = failure;
+    trigger_count_.reset();
     status_ = Status::Failed;
     release();
     saved_.clear();
@@ -150,7 +174,7 @@ bool Brain::deliver_damage(const DamageMessage& damage, Ports& ports) {
     return false;
 }
 
-uint32_t Brain::draw() {
+uint32_t Brain::random() {
     ++rng_draws_;
     rng_ = rng_ * 1664525u + 1013904223u;
     return rng_;
@@ -163,6 +187,7 @@ bool Brain::test(const Image& image, const Action& action, const Inputs& inputs,
         std::optional<int32_t> actual;
         Failure missing = Failure::MissingInput;
         switch (row.selector) {
+            case Selector::TriggerCountZero: actual = trigger_count_.evaluate(row.extra); break;
             case Selector::DistPlayer: actual = distance_player(inputs); break;
             case Selector::AnglePlayer: actual = angle_player(inputs); break;
             case Selector::SelfHpAbsolute: actual = inputs.health; break;
@@ -173,6 +198,7 @@ bool Brain::test(const Image& image, const Action& action, const Inputs& inputs,
                 missing = Failure::UnsupportedCondition;
                 break;
         }
+        ports.queries.condition_result(owner_, row, actual);
         if (!actual) {
             fail(missing);
             return false;
@@ -215,11 +241,12 @@ void Brain::request(const Image& image, const Action& action, uint32_t count) {
         }
         if (saved_.size() == saved_.capacity())
             saved_.reserve(std::min(context_limit, std::max<size_t>(4, saved_.size() * 2)));
-        saved_.push_back({location_.package, uint32_t(location_.cursor + 1)});
+        saved_.push_back({location_.package, location_.cursor});
     } else {
         saved_.clear();
     }
     location_.cursor = count;
+    trigger_count_.reset();
     status_ = Status::Transfer;
 }
 
@@ -283,7 +310,10 @@ Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
     for (uint32_t visits = 0; ; ++visits) {
         auto& cursor = location_.cursor;
         if (cursor < 0) return fail(Failure::InvalidSlot);
-        if (cursor > slots.count) return status_ = Status::Complete;
+        if (cursor > slots.count) {
+            trigger_count_.reset();
+            return status_ = Status::Complete;
+        }
         if (cursor == slots.count) {
             ++cursor;
             return status_ = Status::Boundary;
@@ -305,8 +335,13 @@ Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
                 break;
             }
             case Opcode::RandomJump:
-                cursor = action.operand.count ? t.targets[action.operand.first + draw() % action.operand.count]
-                                              : cursor + 1;
+                if (action.operand.count) {
+                    const uint32_t raw = random();
+                    ports.queries.random_jump(owner_, raw, action.operand.count);
+                    cursor = t.targets[action.operand.first + raw % action.operand.count];
+                } else {
+                    ++cursor;
+                }
                 break;
             case Opcode::RunAnotherPackage:
                 request(*image, action, slots.count);
@@ -320,6 +355,7 @@ Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
                 ports.queries.variant_changed(owner_, variant_, previous_variant_, action.flags & CleanOld);
                 if (action.flags & BreakPackage) {
                     cursor = slots.count;
+                    trigger_count_.reset();
                     return status_ = Status::Complete;
                 }
                 ++cursor;

@@ -189,7 +189,7 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f.gxp shaders/tex_char_f.gxp)
 else()
   target_sources(amr_core PRIVATE src/core/sphinx/image.cpp src/core/sphinx/compiler.cpp
-    src/core/sphinx/runner.cpp)
+    src/core/sphinx/runner.cpp src/core/sphinx/fight.cpp src/core/sphinx/motion.cpp src/core/sphinx/world_service.cpp)
   add_executable(amr_sphinx_compile src/host/amr_sphinx_compile.cpp)
   target_link_libraries(amr_sphinx_compile amr_core)
   add_executable(amr_inspect src/host/amr_inspect.cpp)
@@ -291,13 +291,20 @@ else()
     target_compile_definitions(amr_unit_tests PRIVATE AMR_DETMATH_STDLIB)
   endif()
   target_sources(amr_unit_tests PRIVATE tests/unit/test_sphinx.cpp)
-  add_executable(amr_sphinx_fixture tests/unit/sphinx_fixture_driver.cpp)
+  add_executable(amr_sphinx_fixture tests/unit/sphinx_fixture_driver.cpp tests/unit/sphinx_boundary_fixtures.cpp)
   target_link_libraries(amr_sphinx_fixture amr_core)
   find_package(Python3 COMPONENTS Interpreter QUIET)
   if(Python3_Interpreter_FOUND)
     add_test(NAME sphinx_tv0009 COMMAND "${Python3_EXECUTABLE}"
       "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0009.py" $<TARGET_FILE:amr_sphinx_fixture>)
-    set_tests_properties(sphinx_tv0009 PROPERTIES LABELS "private-data")
+    add_test(NAME sphinx_tv0009_fight_runtime COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_tv0009_fight_runtime.py" $<TARGET_FILE:amr_sphinx_fixture>)
+    foreach(spec IN ITEMS 0013 0014)
+      add_test(NAME sphinx_tv${spec} COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_sphinx_boundaries.py" $<TARGET_FILE:amr_sphinx_fixture> TV-${spec})
+    endforeach()
+    set_tests_properties(sphinx_tv0009 sphinx_tv0009_fight_runtime sphinx_tv0013 sphinx_tv0014
+      PROPERTIES LABELS "private-data")
   endif()
   add_test(NAME unit COMMAND amr_unit_tests)
   # Keep full-world fixtures in separate processes: subsystem native owners

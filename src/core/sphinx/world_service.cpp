@@ -1,0 +1,1116 @@
+#include "world_service.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+
+#include "core/actor_collision.h"
+#include "core/animtree.h"
+#include "core/audio_runtime.h"
+#include "core/linker.h"
+#include "core/level_collision.h"
+#include "core/detmath.h"
+#include "core/movement.h"
+#include "core/natives_engine.h"
+#include "core/natives_kynapse.h"
+#include "core/nav/movement_port.h"
+#include "core/player.h"
+#include "core/props.h"
+#include "core/streaming.h"
+#include "core/ue_math.h"
+#include "core/world.h"
+#include "compiler.h"
+#include "fight.h"
+#include "motion.h"
+#include "runner.h"
+
+namespace amr::sphinx {
+namespace {
+
+template<class T>
+T load(const uint8_t* address) {
+    T value;
+    std::memcpy(&value, address, sizeof value);
+    return value;
+}
+
+struct Reflected {
+    const Struct* type = nullptr;
+    uint8_t* data = nullptr;
+
+    explicit operator bool() const { return type && data; }
+    Property* field(const char* key) const { return *this ? type->find_prop(names().make(key)) : nullptr; }
+
+    template<class T>
+    T get(const char* key, PropKind kind) const {
+        const auto* p = field(key);
+        return p && p->pk == kind && p->size() == sizeof(T) ? load<T>(data + p->offset) : T{};
+    }
+
+    template<class T>
+    void set(const char* key, PropKind kind, T value) const {
+        const auto* p = field(key);
+        if (p && p->pk == kind && p->size() == sizeof(T)) std::memcpy(data + p->offset, &value, sizeof value);
+    }
+
+    void flag(const char* key, bool value) const {
+        const auto* p = field(key);
+        if (p && p->pk == PropKind::Bool) bool_set(p, data + p->offset, value);
+    }
+
+    Reflected child(const char* key) const {
+        const auto* p = field(key);
+        return p && p->pk == PropKind::Struct ? Reflected{prop_struct_type(p), data + p->offset} : Reflected{};
+    }
+
+    std::pair<ScriptArray, const Property*> array(const char* key) const {
+        const auto* p = field(key);
+        if (!p || p->pk != PropKind::Array) return {};
+        return {load<ScriptArray>(data + p->offset), prop_inner(p)};
+    }
+
+    Reflected row(const char* key, int32_t index) const {
+        const auto [items, inner] = array(key);
+        if (!inner || inner->pk != PropKind::Struct || !items.data || index < 0 || index >= items.num)
+            return {};
+        return {prop_struct_type(inner), static_cast<uint8_t*>(items.data) + size_t(index) * prop_element_stride(inner)};
+    }
+};
+
+Reflected view(Object* object) { return object ? Reflected{object->cls, object->props} : Reflected{}; }
+Vec3 convert(amr::Vec3 p) { return {p.x, p.y, p.z}; }
+
+const char* condition_name(Selector selector) {
+    switch (selector) {
+        case Selector::LastSequenceHitPlayer: return "LastSequenceHitPlayer";
+        case Selector::NoBlockToPlayer: return "NoBlockToPlayer";
+        case Selector::DistPlayer: return "DistPlayer";
+        case Selector::AnglePlayer: return "AnglePlayer";
+        case Selector::SelfHpAbsolute: return "SelfHpAbsolute";
+        case Selector::SelfInPlayerCamaraView: return "SelfInPlayerCamaraView";
+        case Selector::CheckCurrentConditionIndex: return "CheckCurrentConditionIndex";
+        case Selector::CheckComponentAttach: return "CheckComponentAttach";
+        case Selector::NumberOfTeammatesAttacking: return "NumberOfTeammatesAttacking";
+        case Selector::TriggerCountZero: return "TriggerCountZero";
+        case Selector::CheckAliceAtNPCLeftOrRight: return "CheckAliceAtNPCLeftOrRight";
+        case Selector::CheckGDGlobeValue: return "CheckGD_GlobeValue";
+    }
+    return "UnknownCondition";
+}
+
+enum class Phase { Admission, Warning, Idle, Attack, Subcondition, Health };
+}  // namespace
+
+struct WorldService::Impl {
+    struct Entity;
+    struct Team {
+        Object* owner;
+        Object* target = nullptr;
+        bool active = false;
+        bool shuffle_enabled = false;
+        float shuffle_remaining = 0, shuffle_delay = 0;
+        uint32_t shuffle_rng;
+        std::vector<Entity*> rosters[2];
+        std::vector<Team*> linked;
+    };
+
+    struct Entity final : QueryPort, AnimationPort, MovementPort {
+        Impl& service;
+        Object* pawn;
+        Object* archetype;
+        Object* source_handle;
+        Object* live_handle;
+        Object* controller = nullptr;
+        Object* team = nullptr;
+        Team* roster = nullptr;
+        size_t team_slot = 0;
+        Object* target = nullptr;
+        uint64_t target_generation = 0;
+        std::shared_ptr<const Image> image;
+        Id pawn_id;
+        Handle handle;
+        std::unique_ptr<Brain> brain;
+        FightConfig fight;
+        std::weak_ptr<const nav::Level> nav_level;
+        nav::MovementPort walking;
+        ApproachRequest approach{};
+        amr::Vec3 approach_goal{};
+        ApproachTiming approach_timing;
+        bool moving = false;
+        int group = -1;
+        Phase phase = Phase::Admission;
+        Phase return_phase = Phase::Idle;
+        float fight_time = 0, last_attack = 0, last_taunt = 0, last_bik = 0;
+        bool announced = false;
+        bool configured = false;
+        bool added = false;
+        int32_t warning_index = -1;
+        std::vector<SubconditionEvent> events;
+        MessageLane messages;
+        std::string_view last_node = "-";
+        double pawn_physics_ms = 0;
+        const char* missing_condition = nullptr;
+        uint8_t missing_selector = 0;
+        std::optional<ActionToken> animation_token;
+        Object* animation_node = nullptr;
+        Object* animation_slot = nullptr;
+        float animation_blend_out = 0;
+        Name animation_name;
+        float timed_animation = 0;
+        Rot3 saved_rotation_rate{};
+        int32_t globe[16]{};
+        struct ParticleBinding {
+            Object* component = nullptr;
+            Object* mesh = nullptr;
+            Name socket, bone;
+        };
+        std::map<Id, ParticleBinding> particles;
+
+        Entity(Impl& service, Object* pawn, Object* archetype, Object* source_handle, Object* live_handle,
+               std::shared_ptr<const Image> image, Id pawn_id, Handle handle)
+            : service(service), pawn(pawn), archetype(archetype), source_handle(source_handle), live_handle(live_handle),
+              image(std::move(image)), pawn_id(pawn_id), handle(handle),
+              brain(Brain::create(this->image, pawn_id, handle,
+                  {uint32_t(handle.slot * 747796405u + handle.generation)})),
+              fight(read_fight_config(find_fight_config(*this->image, pawn_id), pawn_def().packages)) {}
+
+        World& world() const { return service.world; }
+        AnimTreeRuntime* animtree() const {
+            return animtree_runtime(world(), view(pawn).get<Object*>("Mesh", PropKind::Component));
+        }
+        const PawnDef& pawn_def() const { return image->data().pawns[pawn_id]; }
+        Config config() const { return {*image, image->data().records[pawn_def().record].fields}; }
+
+        template<class... Args>
+        void trace(const char* fmt, Args... args) const {
+            if (!service.trace) return;
+            std::fprintf(stderr, "SPHINX f%d npc=%u ", world().frame(), handle.slot);
+            if constexpr (sizeof...(args) > 0) std::fprintf(stderr, fmt, args...);
+            else std::fputs(fmt, stderr);
+            std::fputc('\n', stderr);
+        }
+
+        void fail(std::string error) {
+            if (service.failure.empty()) service.failure = std::move(error);
+            trace("FAIL %s", service.failure.c_str());
+        }
+
+        void cache_controller() {
+            if (!added) return;
+            Object* next = world().get_object(pawn, "Controller");
+            if (!world().is_live(next) || !next->is_a(service.controller_class) ||
+                world().get_object(next, "Pawn") != pawn) next = nullptr;
+            if (next == controller) return;
+            if (controller) kynapse_clear_entity(controller);
+            controller = next;
+            if (controller) {
+                KynapseEntity created;
+                created.has_brain = bool(brain);
+                created.pawn = pawn;
+                created.brain.active = configured;
+                kynapse_cache_entity(controller, created);
+                trace("entity callback controller=%s", controller->path().c_str());
+            }
+        }
+
+        void retire() {
+            if (controller) kynapse_clear_entity(controller);
+            if (brain) brain->retire();
+            leave_roster();
+            world().set_bool(live_handle, "creationDone", false);
+            world().set_bool(live_handle, "entityAddedToWorld", false);
+        }
+
+        void sample_position() const {
+            const auto location = world().get_vec(pawn, "Location");
+            const auto current = brain->location();
+            const auto package = package_name(current.package);
+            trace("tick pkg=%.*s cursor=%lld node=%.*s phase=%d status=%d variant=%d draws=%llu hidden=%d phys=%u xyz=%.6f,%.6f,%.6f",
+                int(package.size()), package.data(), static_cast<long long>(current.cursor), int(last_node.size()), last_node.data(),
+                int(phase), int(brain->status()), brain->variant(), static_cast<unsigned long long>(brain->rng_draws()),
+                world().get_bool(pawn, "bHidden"), unsigned(world().get_byte(pawn, "Physics")), location.x, location.y, location.z);
+        }
+
+        std::string_view package_name(Id id) const {
+            return id < image->data().packages.size() ? image->text(image->data().packages[id].name) : "-";
+        }
+
+        bool enter(Id id) {
+            if (!brain->start(id)) {
+                fail("unresolved fight event package");
+                return false;
+            }
+            return true;
+        }
+
+        void leave_roster() {
+            if (!roster || group < 0) return;
+            auto& members = roster->rosters[group];
+            members.erase(std::remove(members.begin(), members.end(), this), members.end());
+            for (size_t i = 0; i < members.size(); ++i) members[i]->team_slot = i;
+            roster->active = !roster->rosters[0].empty() || !roster->rosters[1].empty();
+            roster = nullptr;
+            group = -1;
+        }
+
+        bool admit() {
+            roster = &service.team_for(team, fight.shuffle_delay);
+            roster->active = true;
+            roster->target = target;
+            const int32_t occupied[2]{int32_t(roster->rosters[0].size()), int32_t(roster->rosters[1].size())};
+            group = initial_group(fight.near_first, occupied, fight.capacity);
+            auto& members = roster->rosters[group];
+            team_slot = members.size();
+            members.push_back(this);
+            variant_changed(handle, 0, 0, true);
+            const auto delay = fight.variants.empty() ? std::nullopt : std::optional<float>(fight.variants[0].delay[group]);
+            const auto modulus = seed_modulus(world().get_byte(team, "TeamType"), delay);
+            if (modulus) {
+                const auto raw = brain->random();
+                fight_time = seeded_elapsed(raw, *modulus, bool(delay));
+                trace("rng admission raw=%u modulus=%u elapsed=%.6f", raw, *modulus, fight_time);
+            }
+            auto tag = config().text("WarningPackagePrimary");
+            const auto alternatives = config().array("WarningPackageAlternateArray");
+            if (warning_index >= 0 && uint32_t(warning_index) < alternatives.count)
+                tag = image->text(image->data().values[alternatives.first + warning_index].data);
+            const Id warning = named_package(*image, pawn_def().packages, tag);
+            trace("admission group=%s counts=%d,%d warning=%.*s", group ? "far" : "near",
+                  occupied[0], occupied[1], int(tag.size()), tag.data());
+            if (warning == invalid_id) phase = Phase::Idle;
+            else if (enter(warning)) phase = Phase::Warning;
+            return true;
+        }
+
+        uint32_t draw(const char* site, uint32_t bound) {
+            const auto raw = brain->random();
+            trace("rng %s raw=%u draw=%u", site, raw, raw % bound);
+            return raw % bound;
+        }
+
+        void inputs(const Inputs& in, float dt) {
+            if (phase == Phase::Admission || phase == Phase::Warning) return;
+            if (brain->variant() < 0 || size_t(brain->variant()) >= fight.variants.size()) {
+                fail("fight variant index out of range");
+                return;
+            }
+            const auto& variant = fight.variants[brain->variant()];
+            const auto sub = check_subconditions(fight.subconditions[brain->variant()], events,
+                                                variant.check_subconditions[group], draw("subcondition", 100));
+            events.clear();
+            if (sub) {
+                const bool health_break = phase == Phase::Health && Config{*image,
+                    image->data().records[image->data().packages[brain->location().package].record].fields}.
+                    integer("CanBreakBySubCondition");
+                const bool accepted = phase == Phase::Idle || health_break || (phase == Phase::Attack && sub->can_break);
+                if (accepted && sub->slot >= 0 && size_t(sub->slot) < fight.misc.size()) {
+                    return_phase = sub->resume ? phase : Phase::Idle;
+                    if (brain->interrupt(fight.misc[sub->slot], sub->resume && phase != Phase::Idle))
+                        phase = Phase::Subcondition;
+                    else fail("unresolved subcondition package");
+                }
+                return;
+            }
+
+            if (phase != Phase::Idle) return;
+            const bool default_melee = group && variant.far_default_melee;
+            const int dispatch_group = default_melee ? 0 : group;
+            int32_t pick;
+            if (default_melee) {
+                if (!advance_attack_timer(fight_time, dt, last_attack, variant.delay[group])) return;
+                pick = variant.far_default_slot;
+                last_attack = fight_time;
+            } else {
+                const auto attempt = ordinary_attempt(fight_time, dt, last_attack, variant.delay[group],
+                    variant.weights[group], [&] { return draw("attack", 100); });
+                if (!attempt) return;
+                pick = *attempt;
+            }
+            const bool blocked = brain->status() == Status::Blocked;
+            const float dx = in.player_position->x - in.pawn_position.x;
+            const float dy = in.player_position->y - in.pawn_position.y;
+            const bool in_range = group || dx * dx + dy * dy <= fight.near_limit_squared;
+            const int slot = admit_attack(pick, blocked, in_range);
+            const auto& table = fight.attacks[dispatch_group];
+            if (slot < 0) {
+                trace("attack rejected pick=%d in_range=%d blocked=%d phase=%d", pick, in_range, blocked, int(phase));
+                return;
+            }
+            if (size_t(slot) >= table.size()) {
+                fail("attack dispatch index out of range");
+                return;
+            }
+            const auto name = package_name(table[slot]);
+            trace("attack group=%s slot=%d package=%.*s", group ? "far" : "near", slot, int(name.size()), name.data());
+            if (enter(table[slot])) phase = Phase::Attack;
+        }
+
+        bool damage(const DamageMessage& message) override {
+            const int32_t hp = view(pawn).get<int32_t>("Health", PropKind::Int);
+            const Id reaction = health_package(*image, pawn_id, hp);
+            trace("damage amount=%d class=%.*s health=%d reaction=%d", message.amount,
+                  int(message.damage_class.size()), message.damage_class.data(), hp, reaction != invalid_id);
+            if (reaction != invalid_id && phase != Phase::Health && !brain->interrupt(reaction, false))
+                return false;
+            if (reaction != invalid_id) phase = Phase::Health;
+            return true;
+        }
+
+        void trace_failure() {
+            if (brain->status() != Status::Failed) return;
+            std::string error = std::string(package_name(brain->location().package)) + "/" + std::string(last_node);
+            if (missing_condition) error += std::string("/") + missing_condition + " (" + std::to_string(missing_selector) + ")";
+            fail(error + " runner failure " + std::to_string(int(brain->failure())));
+        }
+
+        void step(float dt) {
+            const auto* state = kynapse_controller_brain(world(), controller);
+            if (!added || !configured || !state || !state->active || state->state == 1 || state->state == 6 ||
+                !world().get_bool(pawn, "bIsFighting") || world().get_bool(pawn, "bIsSleeping") || !world().is_live(team))
+                return;
+            auto* player = world().local_player();
+            auto* next_target = player ? world().get_object(player->controller(), "Pawn") : nullptr;
+            if (target != next_target) {
+                target = next_target;
+                ++target_generation;
+            }
+            if (!world().is_live(target)) return;
+            if (phase == Phase::Admission && !admit()) return;
+            if (roster) roster->target = target;
+            if (animation_token && !animation_node) {
+                timed_animation -= dt;
+                if (timed_animation <= 0) brain->deliver_anim_end(*animation_token, AnimationEnd::Completed);
+            }
+            const Inputs in{{target->id, target_generation}, convert(world().get_vec(pawn, "Location")),
+                            convert(world().get_vec(target, "Location")), world().get_rot(pawn, "Rotation").yaw,
+                            view(pawn).get<int32_t>("Health", PropKind::Int), service.scale};
+            if (brain->status() == Status::Transfer) brain->enter_transfer();
+            if (brain->status() == Status::Complete) {
+                if (brain->resume_saved()) {
+                    if (phase == Phase::Subcondition) phase = return_phase;
+                } else {
+                    phase = Phase::Idle;
+                }
+            }
+
+            Ports ports{*this, this, this};
+            // The local order is executor, normal agent, blackboard drain,
+            // then animation controller. Transfer publication belongs to the
+            // continuing executor and takes precedence over idle selection.
+            const bool continuing = phase != Phase::Idle;
+            run_brain_phases(messages, [&] {
+                if (continuing) brain->step(dt, in, ports);
+                trace_failure();
+            }, [&] {
+                if (!service.failure.empty() || brain->status() == Status::Transfer) return;
+                inputs(in, dt);
+                if (!continuing && service.failure.empty()) brain->step(dt, in, ports);
+                trace_failure();
+            }, [&](const PendingMessage& event) {
+                if (!service.failure.empty()) return;
+                if (event.kind != MessageKind::Damage) {
+                    trace("movement message=%d", event.kind == MessageKind::Arrival ? 2 : 3);
+                    return;
+                }
+                const auto& damage = event.damage;
+                brain->deliver_damage({damage.recipient, damage.instigator, damage.amount, damage.hit_location,
+                                       damage.momentum, damage.damage_class}, ports);
+                trace_failure();
+            }, [&] {
+                // Animation controllers apply their authored slot selection
+                // through the port. AnimTree advances that slot next frame.
+                if (animation_node && !world().get_bool(animation_node, "bPlaying"))
+                    brain->deliver_anim_end(*animation_token, AnimationEnd::Interrupted);
+            });
+        }
+
+        void visit(Handle, Id package, uint32_t slot) override {
+            const auto& t = image->data();
+            const auto& action = t.actions[t.slots[t.packages[package].slots.first + slot]];
+            last_node = image->text(t.records[action.record].type);
+            const auto tag = package_name(package);
+            trace("visit package=%.*s cursor=%u node=%.*s", int(tag.size()), tag.data(), slot, int(last_node.size()), last_node.data());
+        }
+
+        void condition_result(Handle, const Condition& row, std::optional<int32_t> result) override {
+            auto name = condition_name(row.selector);
+            if (!result) {
+                missing_condition = name;
+                missing_selector = uint8_t(row.selector);
+            }
+            trace("condition %s extra=%d comparison=%u expected=%d result=%d valid=%d",
+                name, row.extra, unsigned(row.comparison), row.value, result.value_or(0), bool(result));
+        }
+
+        void random_jump(Handle, uint32_t raw, uint32_t count) override {
+            trace("rng random_jump raw=%u draw=%u", raw, raw % count);
+        }
+
+        std::optional<int32_t> condition(Handle, const Inputs& in, const Condition& row) override {
+            switch (row.selector) {
+                case Selector::NoBlockToPlayer: {
+                    if (!in.player_position) return std::nullopt;
+                    if (row.extra != 0 && row.extra != 1) return 1;
+                    const float radius = 0.9f * actor_shape(world(), target).half_extent.x;
+                    const auto from = world().get_vec(pawn, "Location");
+                    const auto to = world().get_vec(target, "Location");
+                    const amr::Vec3 start{from.x, from.y, from.z + world().get_float(pawn, "EyeHeight")};
+                    const amr::Vec3 extent{radius, radius, 0};
+                    CollisionHit actors;
+                    if (actor_trace(world(), pawn, start, to, extent, true, &actors) && actors.actor != target) return 0;
+                    SweepHit geometry;
+                    auto* collision = collision_world();
+                    return !collision || !collision->line_trace(start, to, extent, &geometry, nullptr, -2.f, true) ||
+                           geometry.actor == target || (actors.hit && actors.actor == target && actors.time <= geometry.time);
+                }
+                case Selector::SelfInPlayerCamaraView: {
+                    PlayerCameraPOV pov;
+                    const bool camera_valid = world().local_player()->camera_pov(&pov);
+                    trace("camera valid=%d yaw=%d pitch=%d fov=%.3f xyz=%.3f,%.3f,%.3f", camera_valid,
+                          pov.rotation.yaw, pov.rotation.pitch, pov.fov, pov.location.x, pov.location.y, pov.location.z);
+                    if (!camera_valid) return 0;
+                    float forward[3];
+                    rot_to_vector(pov.rotation.pitch, pov.rotation.yaw, forward);
+                    const float dx = in.pawn_position.x - pov.location.x;
+                    const float dy = in.pawn_position.y - pov.location.y;
+                    const float dz = in.pawn_position.z - pov.location.z;
+                    const float depth = forward[0] * dx + forward[1] * dy + forward[2] * dz;
+                    const float half_angle = pov.fov * 0.00872664626f;
+                    const float cosine = std::cos(half_angle);
+                    return depth > 0 && depth * depth >= (dx * dx + dy * dy + dz * dz) * cosine * cosine;
+                }
+                case Selector::NumberOfTeammatesAttacking: {
+                    if (!roster) return 0;
+                    int32_t count = service.attacking(*roster);
+                    for (const Team* other : roster->linked) count += service.attacking(*other);
+                    return count;
+                }
+                case Selector::CheckAliceAtNPCLeftOrRight: {
+                    if (!in.player_position) return std::nullopt;
+                    float direction[3];
+                    rot_to_vector(0, in.pawn_yaw, direction);
+                    const auto player = *in.player_position;
+                    return direction[0] * (player.y - in.pawn_position.y) -
+                           direction[1] * (player.x - in.pawn_position.x) >= 0;
+                }
+                case Selector::CheckGDGlobeValue: return row.extra >= 0 && row.extra < 16 ? globe[row.extra] : -1;
+                default: return std::nullopt;
+            }
+        }
+
+        Object* attached_actor(int32_t index, bool create) {
+            const auto row = view(pawn).row("NPCAttachedActors", index);
+            Object* actor = row.get<Object*>("AttachedActor", PropKind::Object);
+            if (world().is_live(actor)) return actor;
+            if (!create) return nullptr;
+            Object* tmpl = row.get<Object*>("AttachedActorArcheType", PropKind::Object);
+            if (!tmpl) return nullptr;
+            std::string error;
+            actor = world().spawn(tmpl->cls, pawn, {}, world().get_vec(pawn, "Location"), world().get_rot(pawn, "Rotation"), tmpl, &error);
+            if (actor) {
+                row.set("AttachedActor", PropKind::Object, actor);
+                world().set_object(actor, "Base", pawn);
+                world().set_object(actor, "HostActor", pawn);
+                view(actor).set("ActorID", PropKind::Int, index);
+                world().note_once("Sphinx: attached actor receiver uses the pawn base without a skeletal socket transform");
+            }
+            return actor;
+        }
+
+        Object* resolve_asset(Value value) const {
+            if (value.kind != ValueKind::Object || value.data >= image->data().assets.size())
+                return nullptr;
+            const auto& key = image->data().assets[value.data];
+            if (!key.export_number) return world().linker().find(std::string(image->text(key.fallback_path)));
+            for (const auto& package : world().linker().packages())
+                if (package->name() == image->text(key.package))
+                    return world().linker().resolve(package.get(), int32_t(key.export_number));
+            return nullptr;
+        }
+
+        bool play_particle(Id source, const Config& fields) {
+            // The host runs the lowest PhysX presentation level.
+            if (!fields.integer("bLoadIfPhysXLevel0")) return true;
+            Object* particle = resolve_asset(fields.get("Particle"));
+            auto* component_class = world().linker().find_class("Engine.ParticleSystemComponent");
+            if (!particle || !component_class) return false;
+            const auto part = view(pawn).row("NPCAttachmentComponentsArray", fields.integer("ComponentIndex"));
+            auto& binding = particles[source];
+            if (!binding.component) binding.component = world().new_subobject(component_class, pawn);
+            binding.mesh = part.get<Object*>("CurrentAttachmentMeshComponent", PropKind::Component);
+            if (!binding.mesh) binding.mesh = view(pawn).get<Object*>("Mesh", PropKind::Component);
+            binding.socket = names().make(std::string(fields.text("Socket")));
+            binding.bone = names().make(std::string(fields.text("Bone")));
+            world().set_bool(binding.component, "bAttached", fields.integer("bAttach"));
+            world().set_bool(binding.component, "bIgnoreOwnerHidden", fields.integer("bIgnoreOwnerHiddenIfAttached"));
+            world().set_float(binding.component, "Scale", fields.real("DrawScale"));
+            activate_particle_component(binding.component, particle);
+            world().note_once("Sphinx: particles dispatch to component state with socket metadata; host has no particle simulation");
+            trace("particle socket=%s component=%d", names().str(binding.socket).c_str(), fields.integer("ComponentIndex"));
+            return true;
+        }
+
+        bool action(Handle, const Image& data, const Action& action) override {
+            const Config fields{data, data.data().records[action.record].fields};
+            switch (uint8_t(action.opcode)) {
+                case 1: {
+                    Object* cue = resolve_asset(fields.get("Sound"));
+                    if (!cue) return false;
+                    if (auto* audio = audio_instance()) audio->actor_play_sound(pawn, cue, nullptr, false, nullptr);
+                    return true;
+                }
+                case 3: return play_particle(action.record, fields);
+                case 10: {
+                    const auto socket = view(pawn).child("LockOnInfo").row("TargetSockets",
+                        view(pawn).child("LockOnInfo").get<int32_t>("currentIndexOfTargetingSocket", PropKind::Int));
+                    if (!socket) return false;
+                    socket.flag("bEnable", fields.integer("bEnabled"));
+                    return true;
+                }
+                case 28: {
+                    auto* tree = animtree();
+                    if (!tree) return false;
+                    auto* control = tree->find_skel_control(names().make(std::string(fields.text("ControlName"))));
+                    return control && tree->set_control_active(control, fields.integer("Active"));
+                }
+                case 29:
+                    announced = fields.integer("Actived");
+                    return true;
+                case 33:
+                    world().set_byte(pawn, "CollisionType", uint8_t(fields.integer("CollisionType")));
+                    world().set_bool(pawn, "bSkipCheckVorpalBlade", !fields.integer("bBlockVB"));
+                    world().set_bool(pawn, "bSkipCheckHobbyHorse", !fields.integer("bBlockHH"));
+                    world().set_bool(pawn, "bSkipCheckEyeStaff", !fields.integer("bBlockES"));
+                    world().set_bool(pawn, "bSkipCheckTeapotCannon", !fields.integer("bBlockTC"));
+                    return true;
+                case 39: {
+                    const bool enabled = fields.integer("bActive");
+                    Object* actor = attached_actor(fields.integer("ActorID"), enabled);
+                    if (!actor) return !enabled && bool(view(pawn).row("NPCAttachedActors", fields.integer("ActorID")));
+                    const int32_t health = fields.integer("HP");
+                    if (enabled && health >= 0) {
+                        view(actor).set("HP", PropKind::Int, health);
+                        view(actor).set("FullHP", PropKind::Int, health);
+                    }
+                    world().set_bool(actor, "bCollideActors", enabled);
+                    world().set_bool(actor, "bBlockActors", enabled);
+                    return true;
+                }
+                case 40: {
+                    Object* actor = attached_actor(fields.integer("ActorID"), false);
+                    if (!actor) return false;
+                    world().set_bool(actor, "bHidden", fields.integer("bHidden"));
+                    return true;
+                }
+                case 42:
+                    world().set_bool(pawn, "bHidden", fields.integer("bHide"));
+                    return true;
+                case 54: {
+                    const int32_t index = fields.integer("Index");
+                    if (index >= 0 && index < 16) globe[index] = fields.integer("Value");
+                    return true;
+                }
+                default: return false;
+            }
+        }
+
+        void variant_changed(Handle, int32_t current, int32_t previous, bool clean) override {
+            trace("variant current=%d previous=%d clean=%d", current, previous, clean);
+            if (current < 0 || size_t(current) >= fight.variants.size()) return;
+            const auto& variant = fight.variants[current];
+            if (clean) last_attack = last_taunt = last_bik = fight_time;
+            if (variant.restore_limits)
+                for (auto& row : fight.subconditions[current]) row.remaining = row.backup;
+            world().set_float(pawn, "GroundSpeed", variant.speed * service.scale);
+            world().set_rot(pawn, "RotationRate", {0, variant.turn_rate, 0});
+        }
+
+        bool start(ActionToken token, const Animation& animation, std::string_view metadata) override {
+            const auto range = config().array("NPCAnimationParaConfigs");
+            if (animation.index < 0 || uint32_t(animation.index) >= range.count || animation.switch_lock_target) return false;
+            const auto& table = image->data().values;
+            const auto row = table[range.first + animation.index];
+            const Config clip{*image, {row.data, row.count}};
+            const Range choices = clip.array("AnimationNames");
+            if (!choices.count || clip.integer("bLoop") || !clip.integer("bCauseActorAnimEnd")) return false;
+            Name name = names().make(std::string(image->text(table[choices.first +
+                (choices.count > 1 ? draw("anim_variant", choices.count) : 0)].data)));
+            auto* tree = animtree();
+            auto* sequence = tree ? tree->find_sequence(name) : nullptr;
+            if (!sequence) return false;
+            const float rate = clip.real("PlayRate");
+            const float sequence_length = world().get_float(sequence, "SequenceLength");
+            const float sequence_rate = world().get_float(sequence, "RateScale");
+            if (!(rate > 0 && sequence_length > 0 && sequence_rate > 0)) return false;
+            int32_t slot_index = clip.integer("BlendNodeIndex");
+            if (slot_index < 0) return false;
+            animation_node = nullptr;
+            animation_slot = nullptr;
+            animation_blend_out = clip.real("BlendOutTime");
+            for (Object* node : tree->nodes()) {
+                if (node->is_a(service.npc_slot_class)) {
+                    const auto receiver = view(node);
+                    const int32_t child = receiver.get<int32_t>("DynamicStartIndex", PropKind::Int) + slot_index;
+                    if (child > receiver.get<int32_t>("DynamicEndIndex", PropKind::Int)) break;
+                    auto* sequence_node = receiver.row("Children", child).get<Object*>("Anim", PropKind::Object);
+                    if (sequence_node && tree->set_anim(sequence_node, name) &&
+                        tree->playback_length(sequence_node) > 0 &&
+                        tree->play_anim(sequence_node, false, rate, true, 0, false) &&
+                        tree->set_active_child(node, child, clip.real("BlendInTime"))) {
+                        animation_node = sequence_node;
+                        animation_slot = node;
+                        receiver.set("CurrentDynamicAnimIndex", PropKind::Int, child);
+                        receiver.flag("bIsPlayingCustomAnim", true);
+                    }
+                    break;
+                }
+                if (!node->is_a(service.slot_class)) continue;
+                if (slot_index-- != 0) continue;
+                if (tree->play_custom_anim(node, name, rate, clip.real("BlendInTime"), animation_blend_out, false, true, 0) > 0)
+                    animation_node = tree->custom_sequence(node);
+                break;
+            }
+            if (animation_node) {
+                world().set_bool(animation_node, "bCauseActorAnimEnd", true);
+            } else {
+                timed_animation = sequence_length / (rate * sequence_rate);
+                world().note_once("Sphinx: unsupported NPC animation blend receiver, using AnimSequence length for AnimEnd");
+            }
+            saved_rotation_rate = world().get_rot(pawn, "RotationRate");
+            world().set_rot(pawn, "RotationRate", {animation.pitch, animation.yaw, animation.roll});
+            animation_token = token;
+            animation_name = name;
+            trace("animation index=%d name=%s metadata=%.*s sequence=%.6f timed=%d",
+                  animation.index, names().str(name).c_str(), int(metadata.size()), metadata.data(), sequence_length, !animation_node);
+            return true;
+        }
+
+        void release(ActionToken token, AnimationEnd reason) override {
+            if (!animation_token || !(*animation_token == token)) return;
+            if (auto* tree = animation_node ? animtree() : nullptr) {
+                if (reason != AnimationEnd::Completed) tree->stop_anim(animation_node);
+                if (animation_slot) {
+                    tree->set_active_child(animation_slot, 0, std::max(0.f, animation_blend_out));
+                    view(animation_slot).flag("bIsPlayingCustomAnim", false);
+                }
+            }
+            trace("animation end name=%s reason=%d", names().str(animation_name).c_str(), int(reason));
+            world().set_rot(pawn, "RotationRate", saved_rotation_rate);
+            animation_token.reset();
+            animation_node = nullptr;
+            animation_slot = nullptr;
+        }
+
+        bool start(ActionToken, const ApproachRequest& request) override {
+            trace("movement request standoff=%.3f speed=%.3f refresh=%.3f tolerance=%.3f camera=%d",
+                  request.standoff_uu, request.speed_uu_per_s, request.refresh_seconds,
+                  request.tolerance_uu, request.camera_direction);
+            const auto* streaming = streaming_instance();
+            if (!streaming || !target || !(request.speed_uu_per_s > 0)) return false;
+            nav_level = streaming->navigation(archetype->package->name());
+            approach = request;
+            approach_timing = {};
+            moving = false;
+            return true;
+        }
+
+        amr::Vec3 choose_goal(const nav::Level& level, uint32_t graph, amr::Vec3 from, amr::Vec3 to) {
+            amr::Vec3 direction{to.x - from.x, to.y - from.y, 0};
+            PlayerCameraPOV pov;
+            if (approach.camera_direction && world().local_player()->camera_pov(&pov)) {
+                float facing[3];
+                rot_to_vector(0, pov.rotation.yaw, facing);
+                direction = {-facing[0], -facing[1], 0};
+            }
+            const auto shape = actor_shape(world(), pawn);
+            const amr::Vec3 extent{shape.half_extent.x * 0.9f, shape.half_extent.y * 0.9f,
+                                   shape.half_extent.z * 0.9f};
+            auto* geometry = collision_world();
+            const auto candidate = probe_approach(to, direction, approach.standoff_uu, [&](amr::Vec3 point) {
+                SweepHit floor;
+                if (geometry && geometry->line_trace(point, {point.x, point.y, point.z - 800},
+                                                     {}, &floor, nullptr, 0.f, true))
+                    point.z = floor.location.z + shape.half_extent.z;
+                return point;
+            }, [&](amr::Vec3 point, size_t index, int32_t offset) {
+                bool blocked = false;
+                if (auto* forest = level_collision_world()) blocked = forest->point_check(point, extent);
+                else if (auto* local = dynamic_cast<GeometryCollisionWorld*>(geometry))
+                    blocked = local->geometry.point_check(point, extent);
+                const auto mesh = level.graphs[graph].mesh;
+                const bool accepted = !blocked || (mesh < level.meshes.size() && nav::can_go(level.meshes[mesh], from, point));
+                trace("movement probe index=%zu yaw_offset=%d blocked=%d accepted=%d", index, offset, blocked, accepted);
+                return accepted;
+            });
+            trace("movement candidate index=%zu fallback=%d xyz=%.6f,%.6f,%.6f", candidate.index,
+                  candidate.fallback, candidate.goal.x, candidate.goal.y, candidate.goal.z);
+            return candidate.goal;
+        }
+
+        bool proximity_stop(amr::Vec3 from) {
+            if (!approach.stop_on_npc) return false;
+            const auto self = actor_shape(world(), pawn);
+            size_t cursor = 0;
+            while (auto* other = world().next_actor_of_class(world().pawn_class(), &cursor)) {
+                if (other == pawn || !world().is_live(other) || world().get_bool(other, "bHidden")) continue;
+                const auto shape = actor_shape(world(), other);
+                if (!shape.valid()) continue;
+                const auto position = world().get_vec(other, "Location");
+                const float reach = self.half_extent.x + shape.half_extent.x;
+                if (planar_squared(position, from) > reach * reach) continue;
+                const float x = position.x - from.x, y = position.y - from.y;
+                if (x * (approach_goal.x - from.x) + y * (approach_goal.y - from.y) > 0) return true;
+            }
+            return false;
+        }
+
+        void actuate(amr::Vec3 direction, amr::Vec3 facing, bool active) {
+            const uint8_t mode = world().get_byte(pawn, "Physics");
+            const float divisor = world().get_float(pawn, speed_property(mode));
+            const float planned_speed = detmath::sqrt(direction.x * direction.x + direction.y * direction.y);
+            world().set_float(pawn, "DesiredSpeed", desired_speed(active, planned_speed, service.scale, divisor));
+            world().set_vec(pawn, "Acceleration", acceleration(direction, world().get_float(pawn, "AccelRate")));
+            if (facing.x != 0 || facing.y != 0) {
+                world().set_rot(pawn, "DesiredRotation", desired_heading(world().get_rot(pawn, "Rotation"), facing));
+                world().set_bool(pawn, "bDesiredRotationSet", true);
+            }
+            set_pawn_use_desired_speed(pawn, active);
+        }
+
+        MovementStatus poll(ActionToken, float dt, const Inputs& in) override {
+            if (!target || !(in.target == approach.target)) return MovementStatus::Cancelled;
+            const auto level = nav_level.lock();
+            if (!level || level->layers.empty()) return MovementStatus::RouteFailed;
+            const uint32_t graph = level->layers[0].graph;
+            if (graph >= level->graphs.size()) return MovementStatus::RouteFailed;
+            const amr::Vec3 from = world().get_vec(pawn, "Location"), to = world().get_vec(target, "Location");
+            if (moving) {
+                approach_timing.elapsed += dt;
+                approach_timing.refresh_elapsed += dt;
+            }
+            if (!moving || approach_timing.refresh(approach.refresh_seconds)) {
+                const auto next = choose_goal(*level, graph, from, to);
+                if (!moving || approach_timing.goal_changed(planar_squared(next, approach_goal), approach.tolerance_uu)) {
+                    approach_goal = next;
+                    approach_timing.submit(detmath::sqrt(planar_squared(from, next)), approach.speed_uu_per_s);
+                    nav::MoveOptions options;
+                    options.speed = approach.speed_uu_per_s;
+                    options.timeout_ticks = UINT32_MAX;
+                    options.stop_on_collision = false;
+                    walking.request_destination(nav_level, graph, from, approach_goal, options);
+                    moving = true;
+                    trace("movement submit timeout=%.6f", approach_timing.timeout);
+                }
+            }
+            const nav::MoveStep move = walking.tick(from, dt, false, 8);
+            const auto status = approach_timing.status(move.status == nav::MoveStatus::arrived,
+                                                       proximity_stop(from), move.status == nav::MoveStatus::route_failure);
+            if (status == MovementStatus::Arrived || status == MovementStatus::RouteFailed)
+                messages.enqueue({status == MovementStatus::Arrived ? MessageKind::Arrival : MessageKind::RouteFailure, {}});
+            if (status != MovementStatus::Pending) return status;
+            // Keep the host walking transition at the action boundary until
+            // the retail intro/physics schedule is measured (REQ-0016).
+            const auto physics = world().get_byte(pawn, "Physics");
+            if (physics != PHYS_Walking && physics != PHYS_Falling) world().set_byte(pawn, "Physics", PHYS_Walking);
+            const amr::Vec3 facing = approach.face_player ?
+                amr::Vec3{to.x - from.x, to.y - from.y, 0} : move.velocity;
+            actuate(move.velocity, facing, move.status == nav::MoveStatus::moving);
+            return MovementStatus::Pending;
+        }
+
+        void release(ActionToken, MovementStatus reason) override {
+            trace("movement end reason=%d waypoints=%zu elapsed=%.6f", int(reason), walking.route().size(), approach_timing.elapsed);
+            walking.cancel();
+            actuate({}, {}, false);
+            moving = false;
+        }
+
+    };
+
+    World& world;
+    Object* actor;
+    Class* controller_class;
+    Class* slot_class;
+    Class* npc_slot_class;
+    float scale;
+    bool trace = std::getenv("AMR_SPHINX_TRACE") != nullptr;
+    bool profile = std::getenv("AMR_SPHINX_PROFILE") != nullptr;
+    uint64_t generation = 0;
+    std::map<const Package*, std::shared_ptr<const Image>> images;
+    std::vector<std::unique_ptr<Entity>> entities;
+    std::vector<std::unique_ptr<Team>> teams;
+    std::vector<double> milliseconds;
+    std::string failure;
+
+    Impl(World& world, Object* actor)
+        : world(world), actor(actor),
+          controller_class(world.linker().find_class("Kynapse.KynapseAIController")),
+          slot_class(world.linker().find_class("Engine.AnimNodeSlot")),
+          npc_slot_class(world.linker().find_class("AliceGame.AliceGameAnimNode_BlendBySlot_NPC")),
+          scale(world.get_float(actor, "World_OneMeter")) {}
+    ~Impl() { for (auto& entity : entities) entity->retire(); }
+
+    std::shared_ptr<const Image> compile(const Package& package) {
+        if (auto it = images.find(&package); it != images.end()) return it->second;
+        auto compiled = compile_level(world.linker(), package);
+        if (!compiled.image) world.note_once("Sphinx image: " + compiled.error);
+        images.emplace(&package, compiled.image);
+        return compiled.image;
+    }
+
+    Team& team_for(Object* owner, float delay) {
+        for (auto& team : teams) if (team->owner == owner) return *team;
+        auto& team = teams.emplace_back(std::make_unique<Team>());
+        team->owner = owner;
+        team->shuffle_remaining = team->shuffle_delay = delay;
+        team->shuffle_rng = uint32_t(teams.size()) * 747796405u;
+        return *team;
+    }
+
+    int32_t attacking(const Team& team) {
+        if (!team.active || !world.is_live(team.target)) return 0;
+        std::vector<bool> attack_process;
+        for (const auto& group : team.rosters) {
+            for (const Entity* member : group) {
+                const auto* guard = kynapse_controller_brain(world, member->controller);
+                const auto& tables = member->image->data();
+                const Id current = member->brain->location().package;
+                if (!guard || current >= tables.packages.size() || member->phase == Phase::Idle) continue;
+                attack_process.push_back(Config{*member->image, tables.records[tables.packages[current].record].fields}.
+                                         integer("bIsInAttackProcess"));
+            }
+        }
+        return attacking_count(team.active, true, attack_process);
+    }
+
+    void shuffle(float dt) {
+        for (auto& team : teams) {
+            if (!team->active || !advance_shuffle_timer(team->shuffle_enabled, team->shuffle_remaining, dt, team->shuffle_delay))
+                continue;
+            shuffle_team(team->rosters, [&] {
+                team->shuffle_rng = team->shuffle_rng * 1664525u + 1013904223u;
+                return team->shuffle_rng;
+            }, [&](int group, size_t slot, Entity* member) {
+                // Store the new roster socket. Candidate geometry is owned
+                // by navigation when the agent issues an approach request.
+                member->team_slot = slot;
+                member->trace("team socket refresh group=%d slot=%zu", group, slot);
+            });
+        }
+    }
+
+    Entity* entity_for(Object* pawn) {
+        for (auto& entity : entities) if (entity->pawn == pawn) return entity.get();
+        return nullptr;
+    }
+};
+
+WorldService::WorldService(World& world, Object* actor) : impl_(std::make_unique<Impl>(world, actor)) {}
+WorldService::~WorldService() = default;
+
+void WorldService::activate_level(Object* level) {
+    if (level && level->package) impl_->compile(*level->package);
+}
+
+void WorldService::begin_actor(Object* pawn) {
+    auto& p = *impl_;
+    if (!p.actor || !p.world.is_live(pawn) || !pawn->is_a(p.world.pawn_class()) || p.entity_for(pawn)) return;
+    auto* handle = view(pawn).get<Object*>("KynapseHandle", PropKind::Component);
+    if (!handle || !view(handle).get<Object*>("KEntityDefinition", PropKind::Object)) return;
+    if (p.world.get_object(handle, "Owner") != pawn) {
+        auto* instance = p.world.new_subobject(handle->cls, pawn, handle);
+        view(pawn).set("KynapseHandle", PropKind::Component, instance);
+        handle = instance;
+    }
+    if (!p.world.get_bool(handle, "creationDone")) init_handle(handle);
+    if (!p.world.get_bool(handle, "entityAddedToWorld")) add_handle(handle);
+}
+
+void WorldService::init_handle(Object* handle) {
+    auto& p = *impl_;
+    auto* pawn = p.world.get_object(handle, "Owner");
+    if (!p.actor || !p.world.is_live(pawn) || !pawn->is_a(p.world.pawn_class()) || p.entity_for(pawn)) return;
+    auto* definition = view(handle).get<Object*>("KEntityDefinition", PropKind::Object);
+    auto* brain_def = view(definition).get<Object*>("KynapseBrainDefinition", PropKind::Object);
+    if (!brain_def || str_get(view(brain_def).get<ScriptArray>("ClassName", PropKind::Str)) != "AliceGameSphinxNPCBrain") return;
+    auto* source = pawn->archetype ? pawn->archetype : pawn;
+    if (!source->package || source->export_index < 0) return;
+    auto image = p.compile(*source->package);
+    if (!image) return;
+    const Id id = image->find_pawn(source->package->name(), source->export_index + 1);
+    if (id == invalid_id) {
+        p.world.note_once("Sphinx: no image pawn for " + source->path());
+        return;
+    }
+    const auto generation = ++p.generation;
+    auto entity = std::make_unique<Impl::Entity>(p, pawn, source, handle->archetype, handle,
+        std::move(image), id, Handle{uint32_t(generation), generation});
+    entity->trace("handle initialized definition=%s", definition->path().c_str());
+    p.entities.push_back(std::move(entity));
+}
+
+void WorldService::add_handle(Object* handle) {
+    auto& p = *impl_;
+    auto* entity = p.entity_for(p.world.get_object(handle, "Owner"));
+    if (!p.actor || !entity || entity->live_handle != handle || entity->added) return;
+    // The host completes the creation callback synchronously on Add.
+    entity->added = true;
+    p.world.set_bool(handle, "entityAddedToWorld", true);
+    p.world.set_bool(handle, "creationDone", true);
+    entity->trace("handle added");
+    entity->cache_controller();
+}
+
+void WorldService::possession(Object* pawn) {
+    if (auto* entity = impl_->entity_for(pawn)) entity->cache_controller();
+}
+
+void WorldService::configure(Object* pawn, Object* action) {
+    auto* entity = impl_->entity_for(pawn);
+    if (!entity) return;
+    entity->cache_controller();
+    auto& w = impl_->world;
+    auto* guard = kynapse_controller_brain(w, entity->controller);
+    if (!guard) return;
+    for (const char* flag : {"bIsSleeping", "bIsIdle", "bIsWandering", "bIsFollowingPath",
+                             "bIsFighting", "bNotifyTeammateToFight"})
+        w.set_bool(pawn, flag, w.get_bool(action, flag));
+    w.set_bool(pawn, "bIsUsingSphinxConfigInit", true);
+    entity->warning_index = view(action).get<int32_t>("AlternateWarningPackageIndex", PropKind::Int);
+    view(pawn).set("ConfigWarningAlternateIndex", PropKind::Int, entity->warning_index);
+    if (w.get_bool(action, "bOverWritteSightDistance") && entity->controller)
+        w.set_float(entity->controller, "SightRadius", w.get_float(action, "OverWritteSightDistanceValue"));
+    bool has_wander_volume = false;
+    const auto [configs, inner] = view(action).array("ConfigObjects");
+    const auto* entries = static_cast<Object* const*>(configs.data);
+    for (int32_t i = 0; entries && inner && inner->pk == PropKind::Object && i < configs.num; ++i) {
+        Object* config = entries[i];
+        if (!config || !config->cls) continue;
+        if (config->is_a(w.linker().find_class("Kynapse.SphinxTeamContainer"))) {
+            w.set_object(pawn, "MyTeam", config);
+            entity->team = config;
+        } else if (config->is_a(w.linker().find_class("Engine.Route"))) {
+            w.set_object(pawn, "FollowRoute", config);
+        } else if (config->is_a(w.linker().find_class("Engine.Volume"))) {
+            w.set_object(pawn, "WanderVolume", config);
+            has_wander_volume = true;
+        }
+    }
+    if (w.get_bool(pawn, "bIsWandering") && !has_wander_volume) w.set_object(pawn, "WanderVolume", nullptr);
+    guard->active = true;
+    entity->configured = true;
+    entity->trace("configured fighting=%d warning=%d team=%s", w.get_bool(pawn, "bIsFighting"),
+                  entity->warning_index, entity->team ? entity->team->path().c_str() : "-");
+}
+
+void WorldService::queue_subcondition(Object* pawn, SubconditionEvent event) {
+    if (auto* entity = impl_->entity_for(pawn); entity && entity->configured)
+        entity->events.push_back(std::move(event));
+}
+
+bool WorldService::queue_damage(Object* pawn, Object* instigator, int32_t amount,
+    const amr::Vec3& hit, const amr::Vec3& momentum, Object* damage_class) {
+    auto* entity = impl_->entity_for(pawn);
+    if (!entity || !entity->configured || amount <= 0) return false;
+    const auto* guard = kynapse_controller_brain(impl_->world, entity->controller);
+    if (!guard || !guard->active || guard->state == 1 || guard->state == 6) return false;
+    const bool accepted = entity->messages.enqueue({MessageKind::Damage, {entity->handle,
+        instigator ? Handle{instigator->id, 1} : Handle{}, amount, convert(hit), convert(momentum),
+        damage_class ? damage_class->path() : std::string()}});
+    entity->trace("damage enqueue amount=%d accepted=%d", amount, accepted);
+    return accepted;
+}
+
+void WorldService::set_team_shuffle(Object* team, bool enabled) {
+    for (auto& roster : impl_->teams)
+        if (roster->owner == team) roster->shuffle_enabled = enabled;
+}
+
+void WorldService::animation_ended(Object* pawn, Object* node) {
+    auto* entity = impl_->entity_for(pawn);
+    if (entity && entity->animation_token && entity->animation_node == node)
+        entity->brain->deliver_anim_end(*entity->animation_token, AnimationEnd::Completed);
+}
+
+void WorldService::destroy_actor(Object* actor) {
+    remove_level({actor});
+}
+
+void WorldService::remove_level(const std::unordered_set<Object*>& removed) {
+    auto& p = *impl_;
+    if (removed.count(p.actor)) p.actor = nullptr;
+    auto drop = [&](const std::unique_ptr<Impl::Entity>& entity) {
+        if (p.actor && !removed.count(entity->pawn) && !removed.count(entity->archetype) && !removed.count(entity->source_handle) && !removed.count(entity->live_handle)) {
+            if (removed.count(entity->controller)) {
+                kynapse_clear_entity(entity->controller);
+                entity->controller = nullptr;
+            }
+            if (removed.count(entity->team)) {
+                entity->leave_roster();
+                entity->team = nullptr;
+                entity->phase = Phase::Admission;
+            }
+            return false;
+        }
+        entity->retire();
+        return true;
+    };
+    p.entities.erase(std::remove_if(p.entities.begin(), p.entities.end(), drop), p.entities.end());
+    for (auto& team : p.teams) {
+        if (removed.count(team->target)) team->target = nullptr;
+        team->linked.erase(std::remove_if(team->linked.begin(), team->linked.end(),
+            [&](const Impl::Team* other) { return removed.count(other->owner); }), team->linked.end());
+    }
+    p.teams.erase(std::remove_if(p.teams.begin(), p.teams.end(),
+        [&](const auto& team) { return removed.count(team->owner); }), p.teams.end());
+    for (auto* object : removed)
+        if (object && object->package && object->cls && names().str(object->cls->name) == "Level") p.images.erase(object->package);
+}
+
+bool WorldService::profile_pawn_tick(Object* pawn, float dt) {
+    auto& p = *impl_;
+    if (!p.profile) return false;
+    auto* entity = p.entity_for(pawn);
+    if (!entity || !entity->configured) return false;
+    const auto before = std::chrono::steady_clock::now();
+    tick_pawn(p.world, pawn, dt);
+    entity->pawn_physics_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - before).count();
+    return true;
+}
+
+void WorldService::tick(float dt) {
+    auto& p = *impl_;
+    if (!p.actor) return;
+    using Clock = std::chrono::steady_clock;
+    for (auto& entity : p.entities) {
+        const auto before = p.profile ? Clock::now() : Clock::time_point{};
+        entity->cache_controller();
+        entity->step(dt);
+        if (p.profile && entity->configured)
+            p.milliseconds.push_back(entity->pawn_physics_ms +
+                std::chrono::duration<double, std::milli>(Clock::now() - before).count());
+        entity->pawn_physics_ms = 0;
+        if (p.trace) entity->sample_position();
+    }
+    p.shuffle(dt);
+}
+
+std::string WorldService::report() const {
+    if (impl_->milliseconds.empty()) return {};
+    auto sorted = impl_->milliseconds;
+    std::sort(sorted.begin(), sorted.end());
+    double sum = 0;
+    for (double ms : sorted) sum += ms;
+    char line[180];
+    std::snprintf(line, sizeof line, "Sphinx host profile %zu grunt-ticks mean %.6f ms p50 %.6f ms p95 %.6f ms max %.6f ms",
+                  sorted.size(), sum / sorted.size(), sorted[sorted.size()/2],
+                  sorted[((sorted.size()-1)*95)/100], sorted.back());
+    return line;
+}
+
+const std::string& WorldService::failure() const { return impl_->failure; }
+}  // namespace amr::sphinx

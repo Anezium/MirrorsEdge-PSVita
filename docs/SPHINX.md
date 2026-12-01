@@ -110,7 +110,7 @@ cmake -S . -B build/host
 cmake --build build/host --target amr_sphinx_compile amr_sphinx_fixture amr_unit_tests
 build/host/amr_sphinx_compile /path/to/packages-all
 build/host/amr_sphinx_compile /path/to/packages-all --inventory Chapter1_W1_VoT_05_NPC
-ctest --test-dir build/host -R '^(unit|sphinx_tv0009)$' --output-on-failure
+ctest --test-dir build/host -R '^(unit|sphinx_tv.*)$' --output-on-failure
 ```
 
 With a package directory alone, the compiler reports the first-fight package
@@ -123,3 +123,48 @@ slot counts and class histograms by export.
 The Python TV-0009 test reads the lab's JSON and uses the cooked intro graph
 after destroying its linker. Set `AMR_SPHINX_PACKAGES` and `AMR_SPHINX_TV0009`
 for package and fixture paths outside the standard workspace layout.
+
+## Host fight integration
+
+The loaded KynapseWorld creates a World-owned service in BeginPlay. The
+service publishes one Sphinx image per activated level. A pawn's KynapseHandle
+submits an entity in Init and registers it in Add. The host creation callback
+completes synchronously on Add and updates a compatible controller once
+possession is visible. The Kismet configuration path repopulates ConfigObjects
+and dispatches the cooked OnConfigSphinxAgent handler. The handler activates
+the existing brain, and Kismet handles Out independently.
+
+For host worlds with this service, Kismet runs after the world clock update
+and before actor ticks. The UE3 reference places sequence UpdateOp before the
+pre-physics actor group. Sphinx steps after AnimTree. The active executor
+services the animation wait before normal fight input. Subconditions precede
+ordinary selection, and a pending transfer precedes idle selection. The
+20-record message lane drains in insertion order in the blackboard phase,
+after the continuing executor and normal agent input, then the animation
+controller updates. Live producer order and the actual hit reaction need a
+same-update retail capture.
+
+REQ-0013 supplies roster placement, initial elapsed seeding, weighted
+selection, shuffle ordering, and the per-package trigger counter lifetime.
+The world has separate NPC and shuffle streams. The host team slot refresh
+records roster indices when shuffle is enabled. Full team socket geometry
+and additional DoomGeneral event producers remain outside the first-fight
+path. The attacking count uses the live package's attack-process bit.
+
+REQ-0014 supplies the movement field writes, candidate offsets, timeout and
+refresh. The host uses its baked A* and AiMesh graph and its existing
+collision world. The grounded adapter integrates motion through walking
+physics. It uses its cylinder height and a 25 UU path arrival radius.
+Headless visibility uses the live POV with the pawn's authored FOV as a
+fallback and a forward cone inside the capture. Receiver differences include
+procedural look-at pose, attachment placement, particles and weapon contact.
+The NPC dynamic animation branch uses the cooked clip index and the pawn's
+OnAnimEnd callback. A missing blend receiver falls back to the authored
+sequence length.
+
+Set `AMR_SPHINX_TRACE=1` for per-NPC package, slot, condition, RNG, movement,
+animation and position rows on stderr. A reached unsupported node or
+condition exits the host scenario with its name. For timing, run separately
+with `AMR_SPHINX_PROFILE=1` to sample brain, route work, movement input writes
+and associated pawn physics. The data-backed CTest witnesses are TV-0009,
+TV-0009-fight-runtime, TV-0013 and TV-0014.

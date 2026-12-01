@@ -39,7 +39,12 @@ enum class Selector : uint8_t {
     AnglePlayer = 4,
     SelfHpAbsolute = 6,
     SelfInPlayerCamaraView = 7,
-    CheckCurrentConditionIndex = 10
+    CheckComponentAttach = 9,
+    CheckCurrentConditionIndex = 10,
+    NumberOfTeammatesAttacking = 11,
+    TriggerCountZero = 12,
+    CheckAliceAtNPCLeftOrRight = 26,
+    CheckGDGlobeValue = 28
 };
 
 enum class Comparison : uint8_t { Equal = 0, Greater = 1, Less = 2 };

@@ -146,6 +146,7 @@ bool place_pawn_on_floor(World& world, Object* pawn);
 // unit tests.
 struct PawnMovementInfo {
     bool native_braking = false;
+    bool use_desired_speed = false;
     Vec3 floor_normal{0.f, 0.f, 1.f};
     bool on_floor = false;
     int wall_hits = 0;       // this tick
@@ -161,6 +162,7 @@ struct PawnMovementInfo {
     int landings = 0;
     int falling_ticks = 0;
 };
+void set_pawn_use_desired_speed(Object* pawn, bool enabled);
 const PawnMovementInfo& pawn_movement_info(const Object* pawn);
 
 // " floor (x, y, z) onfloor 1 wall (x, y, z) wallhits 3 lands 1" appended to

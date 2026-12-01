@@ -1,0 +1,230 @@
+#include "fight.h"
+
+#include <cmath>
+#include <cstring>
+
+namespace amr::sphinx {
+
+Value Config::get(std::string_view key) const {
+    if (const Field* field = image.find_field(fields, key)) return field->value;
+    return {};
+}
+
+Config Config::child(std::string_view key) const {
+    const Value value = get(key);
+    return {image, {value.data, value.count}};
+}
+
+Config Config::reference(std::string_view key) const {
+    const Value value = get(key);
+    if (value.kind == ValueKind::Object || value.kind == ValueKind::Component) {
+        const Id id = image.find_record(value.data);
+        if (id != invalid_id) return {image, image.data().records[id].fields};
+    }
+    return {image, {}};
+}
+
+Range Config::array(std::string_view key) const {
+    const Value value = get(key);
+    return value.kind == ValueKind::Array ? Range{value.data, value.count} : Range{};
+}
+
+int32_t Config::integer(std::string_view key, int32_t fallback) const {
+    if (const Field* field = image.find_field(fields, key)) return int32_t(field->value.data);
+    return fallback;
+}
+
+static float real_value(Value value) {
+    float number;
+    std::memcpy(&number, &value.data, sizeof number);
+    return number;
+}
+
+float Config::real(std::string_view key) const { return real_value(get(key)); }
+
+std::string_view Config::text(std::string_view key) const {
+    return image.text(get(key).data);
+}
+
+Id named_package(const Image& image, Range list, std::string_view tag) {
+    if (tag.empty() || tag == "None") return invalid_id;
+    const auto& t = image.data();
+    for (Id i = list.first; i < list.first + list.count; ++i) {
+        const Id id = t.package_lists[i];
+        if (id < t.packages.size() && image.text(t.packages[id].name) == tag) return id;
+    }
+    return invalid_id;
+}
+
+FightConfig read_fight_config(Config config, Range packages) {
+    const auto& t = config.image.data();
+    FightConfig fight;
+    const float limit = config.real("m_NearGroupDistance") * config.real("m_NearGroupSkipCheckMultiFactor");
+    fight.near_limit_squared = limit * limit;
+    fight.near_first = config.integer("m_ChooseNearGroupFirst");
+    fight.shuffle_delay = config.real("m_ShuffleDelay");
+    fight.capacity[0] = config.integer("m_NearGroupMaxPawn");
+    fight.capacity[1] = config.integer("m_FarGroupMaxPawn");
+    auto read_dispatch = [&](const char* table, const char* index, const char* tag, std::vector<Id>& out) {
+        const Range rows = config.array(table);
+        for (Id i = rows.first; i < rows.first + rows.count; ++i) {
+            Config row{config.image, {t.values[i].data, t.values[i].count}};
+            const int32_t slot = row.integer(index, -1);
+            out.push_back(slot >= 0 && uint32_t(slot) < packages.count
+                ? t.package_lists[packages.first + slot]
+                : named_package(config.image, packages, row.text(tag)));
+        }
+    };
+    read_dispatch("m_MeleeAttackInfo", "MAttackEventIndex", "MAttackEventNameTag", fight.attacks[0]);
+    read_dispatch("m_RangeAttackInfo", "RAttackEventIndex", "RAttackEventNameTag", fight.attacks[1]);
+    read_dispatch("m_MiscActionInfo", "MiscEventIndex", "MiscEventNameTag", fight.misc);
+    const Range variants = config.array("m_ConditionArray");
+    for (Id i = variants.first; i < variants.first + variants.count; ++i) {
+        const Config row{config.image, {t.values[i].data, t.values[i].count}};
+        FightVariant variant;
+        for (int group = 0; group < 2; ++group) {
+            const Range weights = row.array(group ? "FarGroup_RConditionAttackChance" : "NearGroup_MConditionAttackChance");
+            for (Id j = weights.first; j < weights.first + weights.count; ++j)
+                variant.weights[group].push_back(real_value(t.values[j]));
+            variant.delay[group] = row.real(group ? "RConditionStateAttackDelay" : "MConditionStateAttackDelay");
+            variant.check_subconditions[group] = row.integer(group ? "FarGroup_UseSubConditionAction" : "NearGroup_UseSubConditionAction");
+        }
+        variant.restore_limits = row.integer("bRestoreMaxTriggerForSubConditions");
+        variant.far_default_melee = row.integer("FarGroup_UseDefaultMeleeAttack");
+        variant.far_default_slot = row.integer("FarGroup_DefaultMeleeAttackIndex");
+        variant.speed = row.real("m_Speed");
+        variant.turn_rate = row.child("m_RotationRate").integer("Yaw");
+        variant.scripted_facing_only = row.integer("m_bFaceAliceOnlyInScriptedSphinxSequenceEvent");
+        fight.variants.push_back(std::move(variant));
+
+        auto& subconditions = fight.subconditions.emplace_back();
+        const Range subs = row.array("SubConditionChance");
+        for (Id j = subs.first; j < subs.first + subs.count; ++j) {
+            const Config sub{config.image, {t.values[j].data, t.values[j].count}};
+            auto name = sub.text("ParamStr1Fname");
+            if (name.empty()) name = sub.text("ParamStr1");
+            subconditions.push_back({uint8_t(sub.integer("ConditionType")), std::string(name),
+                sub.real("ParamValue1"), sub.real("MiscActionChance"), sub.integer("MaxTriggerTimes"),
+                sub.integer("MaxTriggerTimesBackUp"), sub.integer("MiscEventIndex"),
+                sub.integer("bActived") != 0, sub.integer("bAlwaysCheck") != 0,
+                sub.integer("DoBreakCurrentSubConditionEvent") != 0, sub.integer("DoReturnOriginalPackage") != 0});
+        }
+    }
+    return fight;
+}
+
+Config find_fight_config(const Image& image, Id pawn) {
+    const auto& t = image.data();
+    Config config{image, t.records[t.pawns[pawn].record].fields};
+    // Match the native fight config against the owning brain definition.
+    const Config definition = config.reference("KynapseHandle").reference("KEntityDefinition");
+    const auto brain = definition.get("KynapseBrainDefinition");
+    if (brain.kind != ValueKind::Object || brain.data == invalid_id) return {image, {}};
+    const Id owner = brain.data;
+    for (const Record& record : t.records)
+        if (record.owner == owner && image.text(record.type) == "SphinxAgentFight")
+            return {image, record.fields};
+    return {image, {}};
+}
+
+int initial_group(bool near_first, const int32_t (&occupied)[2], const int32_t (&capacity)[2]) {
+    const int preferred = near_first ? 0 : 1;
+    return occupied[preferred] == capacity[preferred] ? 1 - preferred : preferred;
+}
+
+std::optional<uint32_t> seed_modulus(uint8_t team_type, std::optional<float> delay) {
+    if (team_type == 1) return std::nullopt;
+    if (!delay) return 6;
+    if (!(*delay > 0) || *delay >= 21474836.f) return std::nullopt;
+    return uint32_t(1 - int32_t(-100.f * *delay));
+}
+
+float seeded_elapsed(uint32_t raw, uint32_t modulus, bool has_config) {
+    return float(raw % modulus) * (has_config ? 0.01f : 1.f);
+}
+
+bool advance_attack_timer(float& elapsed, float dt, float last_attack, float delay) {
+    elapsed += dt;
+    return elapsed - last_attack >= delay;
+}
+
+bool advance_shuffle_timer(bool enabled, float& remaining, float dt, float delay) {
+    if (!enabled) return false;
+    remaining -= dt;
+    if (remaining >= 0) return false;
+    remaining = delay;
+    return true;
+}
+
+int32_t attacking_count(bool active, bool has_target, const std::vector<bool>& attack_process) {
+    return active && has_target ? int32_t(std::count(attack_process.begin(), attack_process.end(), true)) : 0;
+}
+
+bool MessageLane::enqueue(PendingMessage event) {
+    if (events_.size() == capacity) return false;
+    events_.push_back(std::move(event));
+    return true;
+}
+
+int32_t weighted_slot(const std::vector<float>& weights, uint32_t draw) {
+    int32_t total = 0;
+    for (size_t i = 0; i < weights.size(); ++i) {
+        total += int32_t(weights[i]);
+        if (int32_t(draw) < total) return int32_t(i);
+    }
+    return -1;
+}
+
+int32_t admit_attack(int32_t slot, bool blocked, bool in_range) {
+    return blocked || !in_range ? -1 : slot;
+}
+
+std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>& rows,
+    const std::vector<SubconditionEvent>& events, bool group_enabled, uint32_t draw) {
+    std::optional<SubconditionResult> result;
+    for (auto& row : rows) {
+        if (!row.active || (!group_enabled && !row.always)) continue;
+        for (const auto& event : events) {
+            if (event.type != row.type || float(draw) > row.chance || !row.remaining) continue;
+            switch (event.type) {
+                case 2: if (row.name != event.name) continue; break;
+                case 3: case 4: case 8: break;
+                case 9: {
+                    const float squared = row.parameter * row.parameter;
+                    if (!(squared >= 0 && squared < 2147483648.f)) continue;
+                    const int32_t threshold = int32_t(squared);
+                    if (threshold < event.lower_squared || threshold > event.upper_squared) continue;
+                    break;
+                }
+                default: continue;
+            }
+            --row.remaining;
+            result = SubconditionResult{row.slot, row.can_break, row.resume};
+        }
+    }
+    return result;
+}
+
+int32_t health_threshold(Config package, int32_t max_health) {
+    const int32_t absolute = package.integer("AbsoulteHealthValue");
+    return absolute > 0 ? absolute : int32_t(float(package.integer("HealthPercent")) * 0.01f * float(max_health));
+}
+
+Id health_package(const Image& image, Id pawn, int32_t health) {
+    if (health <= 0) return invalid_id;
+    const auto& t = image.data();
+    const auto& def = t.pawns[pawn];
+    const Config archetype{image, t.records[def.record].fields};
+    auto threshold = [&](Id id) {
+        if (id >= t.packages.size()) return 0;
+        return health_threshold({image, t.records[t.packages[id].record].fields}, archetype.integer("HealthMax"));
+    };
+    const Range list = def.health_packages;
+    for (Id i = list.first; i < list.first + list.count; ++i) {
+        const Id id = t.package_lists[i];
+        const int32_t lower = i + 1 < list.first + list.count ? threshold(t.package_lists[i + 1]) : 0;
+        if (health < threshold(id) && health >= lower) return id;
+    }
+    return invalid_id;
+}
+}  // namespace amr::sphinx

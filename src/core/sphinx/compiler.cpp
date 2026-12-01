@@ -99,7 +99,7 @@ bool level_config(std::string_view type) {
 }
 
 bool include_pawn_field(std::string_view name) {
-    return name == "KynapseHandle" || name == "NPCAnimationParaConfigs" ||
+    return name == "HealthMax" || name == "KynapseHandle" || name == "NPCAnimationParaConfigs" ||
            name == "TakeDamageAnimArray" || name == "WarningPackageAlternateArray" ||
            name == "WarningPackagePrimary" || name == "WarningPackageAlternate" ||
            name == "ConfigWarningAlternateIndex" || name == "MyTeam" ||

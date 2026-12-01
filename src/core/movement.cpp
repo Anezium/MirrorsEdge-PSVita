@@ -399,7 +399,9 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
     Vec3 loc = w.get_vec(pawn, "Location");
     Vec3 vel = w.get_vec(pawn, "Velocity");
     Vec3 acc = w.get_vec(pawn, "Acceleration");
-    const float ground_speed = std::fabs(w.get_float(pawn, "GroundSpeed"));
+    float ground_speed = std::fabs(w.get_float(pawn, "GroundSpeed"));
+    if (info->use_desired_speed)
+        ground_speed *= std::max(0.f, w.get_float(pawn, "DesiredSpeed"));
     // A walking pawn has no vertical velocity; the floor holds it up.
     vel.z = 0.f;
     acc.z = 0.f;
@@ -792,6 +794,10 @@ bool place_pawn_on_floor(World& w, Object* pawn) {
     info.on_floor = true;
     info.floor_normal = hit.normal;
     return true;
+}
+
+void set_pawn_use_desired_speed(Object* pawn, bool enabled) {
+    if (pawn) g_pawn_info[pawn].use_desired_speed = enabled;
 }
 
 const PawnMovementInfo& pawn_movement_info(const Object* pawn) {

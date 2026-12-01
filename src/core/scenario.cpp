@@ -38,6 +38,9 @@
 #include "async_level_loader.h"
 #include "checkpoint.h"
 #include "natives_kynapse.h"
+#ifdef AMR_HOST_NAVIGATION
+#include "core/sphinx/world_service.h"
+#endif
 #include "detmath.h"
 
 namespace amr {
@@ -1175,6 +1178,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             }
         }
         world.tick(dt);
+#ifdef AMR_HOST_NAVIGATION
+        if (auto* service = world.sphinx_service(); service && !service->failure().empty())
+            return stop(host, st, 1, "Sphinx: " + service->failure());
+#endif
         if (opt.defaults_observer) opt.defaults_observer(lk, i);
         { perf::ExclusiveZone audio(perf::kAudioMix); audio_tick(dt); }
         perf::exclusive_on = false;
@@ -1198,6 +1205,12 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     perf::exclusive_on = false;
     st->tick_total_ms = host.now_ms() - t_ticks;
+#ifdef AMR_HOST_NAVIGATION
+    if (auto* service = world.sphinx_service()) {
+        const auto report = service->report();
+        if (!report.empty()) host.log(report);
+    }
+#endif
     if (exclusive_requested) host.log("exclusive window remaining ticks (after tick 30)");
     if (exclusive_requested)
         perf::report_exclusive([&](const char* fmt, auto... args) { host.log(format(fmt, args...)); }, st->ticks_done > 30 ? st->ticks_done - 30 : 0);
