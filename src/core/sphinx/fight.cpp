@@ -175,6 +175,14 @@ bool MessageLane::enqueue(PendingMessage event) {
     return true;
 }
 
+bool MessageLane::post_damage(int32_t amount, std::string damage_class, uint8_t strength) {
+    return enqueue({MessageKind::Damage, {amount, std::move(damage_class), strength}, recipient_, auxiliary_source_});
+}
+
+bool MessageLane::post_death() {
+    return enqueue({MessageKind::Death, {}, recipient_, auxiliary_source_});
+}
+
 int32_t weighted_slot(const std::vector<float>& weights, uint32_t draw) {
     int32_t total = 0;
     for (size_t i = 0; i < weights.size(); ++i) {

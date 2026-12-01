@@ -118,22 +118,26 @@ void shuffle_team(std::vector<T> (&rosters)[2], Draw draw, Refresh refresh) {
 }
 
 struct PendingDamage {
-    Handle recipient, instigator;
     int32_t amount = 0;
-    Vec3 hit_location, momentum;
     std::string damage_class;
     uint8_t strength = 0;
 };
 
-enum class MessageKind { Damage, Arrival, RouteFailure, Death };
+enum class MessageKind { Arrival = 2, RouteFailure = 3, Damage = 4, Death = 14 };
 
 struct PendingMessage {
     MessageKind kind = MessageKind::Damage;
     PendingDamage damage;
+    Handle recipient{};
+    Handle auxiliary_source{};
 };
 
 class MessageLane {
 public:
+    explicit MessageLane(Handle recipient = {}, Handle auxiliary_source = {})
+        : recipient_(recipient), auxiliary_source_(auxiliary_source) {}
+    bool post_damage(int32_t amount, std::string damage_class, uint8_t strength);
+    bool post_death();
     bool enqueue(PendingMessage event);
     size_t size() const { return events_.size(); }
 
@@ -149,6 +153,7 @@ public:
     }
 private:
     static constexpr size_t capacity = 20;
+    Handle recipient_, auxiliary_source_;
     std::vector<PendingMessage> events_;
 };
 

@@ -78,7 +78,7 @@ size_t Image::bytes() const {
     return sizeof(*this) + sphinx::bytes(t.text) + sphinx::bytes(t.assets) + sphinx::bytes(t.fields)
         + sphinx::bytes(t.values) + sphinx::bytes(t.records) + sphinx::bytes(t.actions)
         + sphinx::bytes(t.conditions) + sphinx::bytes(t.targets) + sphinx::bytes(t.animations)
-        + sphinx::bytes(t.approaches) + sphinx::bytes(t.waits) + sphinx::bytes(t.slots)
+        + sphinx::bytes(t.attachments) + sphinx::bytes(t.approaches) + sphinx::bytes(t.waits) + sphinx::bytes(t.slots)
         + sphinx::bytes(t.packages) + sphinx::bytes(t.package_lists) + sphinx::bytes(t.pawns);
 }
 

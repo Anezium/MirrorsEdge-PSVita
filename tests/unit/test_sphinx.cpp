@@ -16,6 +16,8 @@ struct Probe : QueryPort, AnimationPort, MovementPort {
     bool handle_damage = false;
     int32_t damage_amount = 0;
     bool accept_animation = true;
+    bool accept_attach = false;
+    unsigned attach_timeouts = 0;
     bool accept_movement = true;
     ActionToken anim;
     ActionToken move;
@@ -41,6 +43,10 @@ struct Probe : QueryPort, AnimationPort, MovementPort {
         damage_amount = message.amount;
         return handle_damage;
     }
+    bool action(Handle, const Image&, const Action& action) override {
+        return accept_attach && action.opcode == Opcode::AttachAlice;
+    }
+    bool attach_timed_out(Handle) override { ++attach_timeouts; return true; }
     bool start(ActionToken token, const Animation& setup, std::string_view name) override {
         anim = token;
         config = setup;
@@ -439,34 +445,95 @@ TEST(sphinx_damage_delivery_checks_generation_and_uses_explicit_policy) {
 TEST(sphinx_combat_notifications_keep_both_caps_and_distinct_death_rules) {
     MiscEventLane misc;
     CHECK(misc.enqueue({0, {}, 0, 0}));
-    CHECK(misc.enqueue({14, {}, -20, 9}));
-    CHECK(misc.enqueue({14, {}, 100, 8}));
+    CHECK_EQ(misc.events().size(), 1u);
+    CHECK_EQ(misc.events()[0].type, 0);
+    CHECK_EQ(misc.events()[0].lower_squared, 0);
+    CHECK_EQ(misc.events()[0].upper_squared, 0);
+    CHECK(misc.events()[0].name.empty());
+    misc.clear();
+    CHECK(misc.enqueue({4, {}, 0, 0}));
+    CHECK(misc.enqueue({14, {}, 10, 9}));
+    CHECK(misc.enqueue({14, {}, -1, 2}));
     CHECK_EQ(misc.events().size(), 2u);
-    CHECK_EQ(misc.events()[1].lower_squared, -20);
+    CHECK_EQ(misc.events()[0].type, 4);
+    CHECK_EQ(misc.events()[1].type, 14);
+    CHECK_EQ(misc.events()[1].lower_squared, 10);
+    CHECK_EQ(misc.events()[1].upper_squared, 9);
     for (int i = 0; i < 28; ++i) CHECK(misc.enqueue({9, {}, i, i+1}));
     CHECK(!misc.enqueue({14, {}, 0, 0}));
     CHECK_EQ(misc.events()[29].upper_squared, 28);
     misc.clear();
     CHECK(misc.events().empty());
 
-    MessageLane messages;
-    PendingDamage damage;
-    damage.amount = 7;
-    damage.strength = 3;
-    CHECK(messages.enqueue({MessageKind::Damage, damage}));
-    for (int i = 0; i < 19; ++i) CHECK(messages.enqueue({MessageKind::Death, {}}));
-    CHECK(!messages.enqueue({MessageKind::Death, {}}));
+    const Handle auxiliary{77, 1};
+    MessageLane messages(owner, auxiliary);
+    for (int i = 0; i < 19; ++i) CHECK(messages.post_death());
+    CHECK_EQ(messages.size(), 19u);
+    CHECK(messages.post_damage(12, "Vorpal", 3));
+    CHECK_EQ(messages.size(), 20u);
+    CHECK(!messages.post_death());
     int deaths = 0;
     messages.drain([&](const PendingMessage& event) {
+        CHECK(event.recipient == owner);
+        CHECK(event.auxiliary_source == auxiliary);
         if (event.kind == MessageKind::Damage) {
-            CHECK_EQ(deaths, 0);
-            CHECK_EQ(event.damage.amount, 7);
+            CHECK_EQ(deaths, 19);
+            CHECK_EQ(int(event.kind), 4);
+            CHECK_EQ(event.damage.amount, 12);
             CHECK_EQ(event.damage.strength, 3);
+            CHECK(event.damage.damage_class == "Vorpal");
         } else {
-            CHECK(event.kind == MessageKind::Death);
+            CHECK_EQ(int(event.kind), 14);
             ++deaths;
         }
     });
     CHECK_EQ(deaths, 19);
     CHECK_EQ(messages.size(), 0u);
+}
+
+TEST(sphinx_force_detach_zeroes_the_active_timer_and_defers_detach) {
+    Image::Tables t;
+    const char names[] = "\0attach\0detach";
+    t.text.assign(names, names + sizeof names);
+    t.attachments = {{{1, 0}, {8, 1}, 2.f}};
+    const auto image = tape({op(Opcode::AttachAlice), op(Opcode::Exit)}, std::move(t));
+    auto brain = Brain::create(image, 0, owner);
+    Probe probe;
+    probe.accept_attach = true;
+    Ports ports{probe, &probe};
+    CHECK(!brain->force_detach_from_alice());
+    CHECK(brain->start(0));
+    CHECK(brain->step(0.f, {}, ports) == Status::Blocked);
+    CHECK(brain->force_detach_from_alice());
+    CHECK(brain->step(0.f, {}, ports) == Status::Blocked);
+    CHECK_EQ(brain->wait_remaining(), 2.f);
+    CHECK(probe.clip == "attach");
+    const auto attaching = probe.anim;
+    CHECK(brain->force_detach_from_alice());
+    CHECK_EQ(brain->wait_remaining(), 0.f);
+    CHECK_EQ(probe.attach_timeouts, 0u);
+    CHECK(probe.clip == "attach");
+    CHECK(probe.animation_ends.empty());
+
+    CHECK(brain->step(.0625f, {}, ports) == Status::Blocked);
+    CHECK(probe.clip == "detach");
+    CHECK_EQ(probe.attach_timeouts, 1u);
+    CHECK(!brain->deliver_anim_end(attaching, AnimationEnd::Completed));
+    CHECK(brain->force_detach_from_alice());
+    CHECK_EQ(probe.attach_timeouts, 1u);
+    CHECK(brain->deliver_anim_end(probe.anim, AnimationEnd::Completed));
+    CHECK(brain->step(0.f, {}, ports) == Status::Boundary);
+    CHECK(!brain->force_detach_from_alice());
+
+    CHECK(brain->start(0));
+    CHECK(brain->step(0.f, {}, ports) == Status::Blocked);
+    CHECK(brain->step(0.f, {}, ports) == Status::Blocked);
+    CHECK(brain->step(2.125f, {}, ports) == Status::Blocked);
+    CHECK_EQ(brain->wait_remaining(), -.125f);
+    CHECK(probe.clip == "attach");
+    CHECK_EQ(probe.attach_timeouts, 1u);
+    CHECK(brain->step(.0625f, {}, ports) == Status::Blocked);
+    CHECK(probe.clip == "detach");
+    CHECK_EQ(probe.attach_timeouts, 2u);
+    brain->retire();
 }

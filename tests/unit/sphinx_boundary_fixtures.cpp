@@ -174,7 +174,7 @@ bool fight_fixture(const std::string& command, const Image& image) {
         MessageLane lane;
         for (const auto& event : list<std::string>()) {
             const auto kind = event == "arrival-second" ? MessageKind::Arrival : MessageKind::Damage;
-            lane.enqueue({kind, {test::owner, {}, 1, {}, {}, event}});
+            lane.enqueue({kind, {1, event}, test::owner});
         }
         std::vector<std::string> order;
         run_brain_phases(lane, [&] { order.emplace_back("executor_poll"); },

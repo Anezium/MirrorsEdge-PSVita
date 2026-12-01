@@ -376,6 +376,18 @@ private:
                     v.flag("DoBreakWhenSwitchPackage")});
                 break;
             }
+            case Opcode::AttachAlice: {
+                kind = RecordKind::Config;
+                const auto rot = v.structure("PlayRotator");
+                const auto animation = [&](const char* clip, const char* index) {
+                    return Animation{name(v.get<Name>(clip, PropKind::Name)), v.integer(index),
+                                     rot.integer("Pitch"), rot.integer("Yaw"), rot.integer("Roll")};
+                };
+                a.operand.first = Id(t_.attachments.size());
+                t_.attachments.push_back({animation("AttachAnimName", "AttachAnimIndex"),
+                                          animation("DetachAnimName", "DetachAnimIndex"), v.real("AttachTime")});
+                break;
+            }
             case Opcode::PreAttackDist:
                 a.operand.first = Id(t_.approaches.size());
                 t_.approaches.push_back({v.real("Dist"), v.real("Speed"), v.real("DefaultUpdateTime"),

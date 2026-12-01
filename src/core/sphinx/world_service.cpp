@@ -184,7 +184,8 @@ struct WorldService::Impl {
               image(std::move(image)), pawn_id(pawn_id), handle(handle),
               brain(Brain::create(this->image, pawn_id, handle,
                   {uint32_t(handle.slot * 747796405u + handle.generation)})),
-              fight(read_fight_config(find_fight_config(*this->image, pawn_id), pawn_def().packages)) {}
+              fight(read_fight_config(find_fight_config(*this->image, pawn_id), pawn_def().packages)),
+              messages(handle) {}
 
         World& world() const { return service.world; }
         AnimTreeRuntime* animtree() const {
@@ -498,7 +499,8 @@ struct WorldService::Impl {
             }, [&](const PendingMessage& event) {
                 if (!service.failure.empty()) return;
                 if (event.kind == MessageKind::Death) {
-                    trace("death notify");
+                    if (!(event.recipient == handle)) return;
+                    trace("death notify source=%u", event.auxiliary_source.slot);
                     const Id death = named_package(*image, pawn_def().packages, "Death");
                     if (death != invalid_id) brain->interrupt(death, false);
                     return;
@@ -508,8 +510,8 @@ struct WorldService::Impl {
                     return;
                 }
                 const auto& damage = event.damage;
-                brain->deliver_damage({damage.recipient, damage.instigator, damage.amount, damage.hit_location,
-                                       damage.momentum, damage.damage_class, damage.strength}, ports);
+                brain->deliver_damage({event.recipient, {}, damage.amount, {}, {}, damage.damage_class,
+                                       damage.strength}, ports);
                 trace_failure();
             }, [&] {
                 // Animation controllers apply their authored slot selection
@@ -662,6 +664,9 @@ struct WorldService::Impl {
                     socket.flag("bEnable", fields.integer("bEnabled"));
                     return true;
                 }
+                case 25:
+                    fail("AttachAlice: host pawn attachment is not implemented");
+                    return false;
                 case 28: {
                     auto* tree = animtree();
                     if (!tree) return false;
@@ -1108,8 +1113,7 @@ bool WorldService::queue_damage(Object* pawn, int32_t amount, Object* damage_cla
         entity->trace("damage gated amount=%d state=%d", amount, guard->state);
         return false;
     }
-    const bool accepted = entity->messages.enqueue({MessageKind::Damage,
-        {entity->handle, {}, amount, {}, {}, damage_class ? damage_class->path() : std::string(), strength}});
+    const bool accepted = entity->messages.post_damage(amount, damage_class ? damage_class->path() : std::string(), strength);
     entity->trace("damage enqueue amount=%d accepted=%d state=%d", amount, accepted, guard->state);
     return accepted;
 }
@@ -1117,19 +1121,14 @@ bool WorldService::queue_damage(Object* pawn, int32_t amount, Object* damage_cla
 bool WorldService::queue_death(Object* pawn) {
     auto* entity = impl_->entity_for(pawn);
     if (!entity || !entity->brain) return false;
-    const bool accepted = entity->messages.enqueue({MessageKind::Death, {}});
+    const bool accepted = entity->messages.post_death();
     entity->trace("death enqueue accepted=%d", accepted);
     return accepted;
 }
 
 bool WorldService::force_detach_from_alice(Object* pawn) {
     auto* entity = impl_->entity_for(pawn);
-    if (!entity || !entity->brain) return false;
-    const Id action = entity->brain->active_action();
-    const auto& actions = entity->image->data().actions;
-    if (action >= actions.size() || actions[action].opcode != Opcode::AttachAlice) return false;
-    entity->fail("ForceDetechFromAlice: active AttachAlice phase timer is unavailable");
-    return true;
+    return entity && entity->brain && entity->brain->force_detach_from_alice();
 }
 
 void WorldService::set_team_shuffle(Object* team, bool enabled) {
