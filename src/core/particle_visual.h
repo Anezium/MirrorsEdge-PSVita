@@ -11,6 +11,12 @@ struct VisualPose {
     Vec3 scale{1,1,1};
 };
 
+// Compose a socket attachment with an orthonormal rotation and independent scale.
+VisualPose visual_socket_attachment(const VisualPose& mesh, const VisualPose& socket,
+                                    const VisualPose& relative, VisualPose ordinary,
+                                    bool absolute_translation, bool absolute_rotation,
+                                    bool absolute_scale);
+
 using TrailEdges = std::array<Vec3, 2>;
 struct TrailSample {
     float time; // animation seconds relative to the notify start

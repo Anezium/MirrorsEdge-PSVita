@@ -684,6 +684,17 @@ VisualMaterial visual_material(const apt::Image& image, uint32_t id, bool anim_t
     return result;
 }
 
+GeometryUv geometry_uv(float u, float v) {
+    // Each vertex picks its own cell. Corner bits preserve the inclusive
+    // top and right texture boundaries in the existing atlas shader.
+    auto edge = [](float uv) {
+        return unsigned(std::round(std::clamp(uv,0.f,1.f)*geometry_uv_grid));
+    };
+    const unsigned x = edge(u), y = edge(v);
+    return {uint8_t(std::min(x,geometry_uv_grid-1)+geometry_uv_grid*std::min(y,geometry_uv_grid-1)),
+            uint8_t(unsigned(x == geometry_uv_grid)+2*unsigned(y == geometry_uv_grid))};
+}
+
 Program decode(const apt::Image& image, uint32_t template_id, bool visual) {
     Program p;
     Reader r = image.record(apt::Templates, template_id);
@@ -729,7 +740,13 @@ Program decode(const apt::Image& image, uint32_t template_id, bool visual) {
             l.u32(); // mesh asset reference
             if (visual) {
                 lod.visual->material = visual_material(image,material,lod.anim_trail);
-                if (lod.mesh) lod.visual->mesh_triangles = image.mesh_triangles(id);
+                if (lod.mesh) {
+                    const auto triangles = image.mesh_triangles(id);
+                    lod.visual->mesh_triangles.reserve(triangles.size());
+                    for (const auto& v : triangles)
+                        lod.visual->mesh_triangles.push_back({{v.position[0],v.position[1],v.position[2]},
+                                                              geometry_uv(v.u,v.v)});
+                }
             }
             image.trail2(id, &lod.trail);
             const uint32_t count = l.u32();

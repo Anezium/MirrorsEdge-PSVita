@@ -129,6 +129,7 @@ struct Emitter {
     SpawnPlan spawn;
     std::unique_ptr<Trail2State> trail;
     bool mesh_fov_marker = false, inherit_mesh_rotation = false;
+    bool mesh_cue = false, mesh_fallback = false;
     Vec3 old_origin{}, mesh_min{}, mesh_max{};
     float delay = 0, duration = 0, seconds = 0, loop_time = 0, time = 0, fraction = 0;
     int lod = -1, loops = 0;
@@ -142,7 +143,8 @@ struct Emitter {
         size_t capacity = live.age.capacity();
         if (n > capacity) {
             const size_t grown = std::max(n,capacity*2);
-            capacity = std::min(VisualSimulator::budget,(grown+31)&~size_t(31));
+            const size_t limit = level && level->mesh ? VisualSimulator::mesh_budget : VisualSimulator::budget;
+            capacity = std::min(limit,(grown+31)&~size_t(31));
         }
         live.reserve(capacity,has_dynamic,level && level->mesh);
         for (size_t j = 0; level && j < level->modules.size(); ++j) {
@@ -324,12 +326,11 @@ void setup_lod(Emitter& e, int lod, const Component& c) {
     e.paused = !c.active && next->kill_on_deactivate;
     if (!next->enabled || !spawnable(*next)) return;
     if (next->mesh) {
-        const auto& first = next->visual->mesh_triangles.front().position;
-        e.mesh_min = e.mesh_max = {first[0],first[1],first[2]};
+        e.mesh_min = e.mesh_max = next->visual->mesh_triangles.front().position;
         for (const auto& vertex : next->visual->mesh_triangles) {
             const auto& p = vertex.position;
-            e.mesh_min = {std::min(e.mesh_min.x,p[0]),std::min(e.mesh_min.y,p[1]),std::min(e.mesh_min.z,p[2])};
-            e.mesh_max = {std::max(e.mesh_max.x,p[0]),std::max(e.mesh_max.y,p[1]),std::max(e.mesh_max.z,p[2])};
+            e.mesh_min = {std::min(e.mesh_min.x,p.x),std::min(e.mesh_min.y,p.y),std::min(e.mesh_min.z,p.z)};
+            e.mesh_max = {std::max(e.mesh_max.x,p.x),std::max(e.mesh_max.y,p.y),std::max(e.mesh_max.z,p.z)};
         }
     }
     timing(e, *c.program);
@@ -816,6 +817,19 @@ void simulate(Component& c, Emitter& e, size_t births) {
 }
 } // namespace
 
+VisualPose visual_socket_attachment(const VisualPose& mesh, const VisualPose& socket,
+                                    const VisualPose& relative, VisualPose ordinary,
+                                    bool absolute_translation, bool absolute_rotation,
+                                    bool absolute_scale) {
+    if (!absolute_translation)
+        ordinary.origin = point(mesh,add(socket.origin,rotated(socket,relative.origin)));
+    if (!absolute_rotation)
+        for (size_t i = 0; i < 3; ++i)
+            ordinary.axes[i] = rotated(mesh,rotated(socket,relative.axes[i]));
+    if (!absolute_scale) ordinary.scale = mul(ordinary.scale,mesh.scale);
+    return ordinary;
+}
+
 VisualPose mesh_fov_pose(const VisualPose& pose, const VisualView& view, float component_fov) {
     if (component_fov == 0.f) return pose;
     constexpr float half_radians = 0.008726646192371845f;
@@ -931,11 +945,8 @@ struct VisualSimulator::Impl {
         const Component* component;
         const Emitter* emitter;
         float depth;
-        size_t mesh_grant = 0;
-        bool mesh_cue = false;
     };
     mutable std::vector<DrawOrder> draw_order;
-    mutable std::vector<const Component*> mesh_cues;
     std::vector<Work> work;
     std::vector<Candidate> candidates;
     std::vector<size_t> lanes[2];
@@ -956,6 +967,7 @@ struct VisualSimulator::Impl {
             }
             for (size_t i = 0; i < c.emitters.size(); ++i) {
                 auto& e = c.emitters[i];
+                e.mesh_cue = e.mesh_fallback = false;
                 if (job) plan(e,c);
                 const size_t requested = job && !e.trail ? e.spawn.births : 0;
                 if (e.live.count() || requested) candidates.push_back({&c,&e,job,i,0});
@@ -965,25 +977,47 @@ struct VisualSimulator::Impl {
         std::stable_sort(candidates.begin(),candidates.end(),[](const auto& a, const auto& b) {
             return a.emitter->priority > b.emitter->priority;
         });
-        size_t free = budget;
-        // Reserve each critical activation's cue before supporting layers.
-        // Prefer a drawable sprite as the reservation when APT1 is bound.
-        for (bool drawable : {true,false}) {
-            for (auto& item : candidates) {
-                if (!free || item.emitter->priority < VisualPriority::Death) break;
-                if (item.component->reserved_cue) continue;
-                const auto& m = item.emitter->level->visual->material;
-                if ((!m.texture.empty() && !m.distortion) != drawable) continue;
-                item.component->reserved_cue = true;
-                item.kept = 1;
-                --free;
-            }
+        size_t sprite_free = budget, mesh_free = mesh_budget;
+        const auto drawable = [](const Emitter& emitter) {
+            const auto& material = emitter.level->visual->material;
+            return !material.texture.empty() && !material.distortion;
+        };
+        // Keep one cue per critical activation before its supporting layers.
+        // Prefer a textured sprite, then a mesh or its sprite fallback, then
+        // a diagnostic sprite from an uncooked program.
+        for (auto& item : candidates) {
+            if (item.emitter->priority < VisualPriority::Death) break;
+            if (!sprite_free || item.component->reserved_cue || item.emitter->level->mesh ||
+                !drawable(*item.emitter)) continue;
+            item.component->reserved_cue = true;
+            item.kept = 1;
+            --sprite_free;
+        }
+        for (auto& item : candidates) {
+            auto& emitter = *item.emitter;
+            if (emitter.priority < VisualPriority::Death) break;
+            if (item.component->reserved_cue || !emitter.level->mesh || !drawable(emitter)) continue;
+            if (!mesh_free && !sprite_free) continue;
+            emitter.mesh_cue = true;
+            emitter.mesh_fallback = mesh_free == 0;
+            --(emitter.mesh_fallback ? sprite_free : mesh_free);
+            item.component->reserved_cue = true;
+            item.kept = 1;
+        }
+        for (auto& item : candidates) {
+            if (!sprite_free || item.emitter->priority < VisualPriority::Death) break;
+            if (item.component->reserved_cue || item.emitter->level->mesh) continue;
+            item.component->reserved_cue = true;
+            item.kept = 1;
+            --sprite_free;
         }
         for (auto& item : candidates) {
             Emitter& e = *item.emitter;
             const size_t old = e.live.count();
             const size_t births = item.work ? e.spawn.births : 0;
-            const size_t grant = std::min(free,old+births-item.kept);
+            size_t& free = e.level->mesh ? mesh_free : sprite_free;
+            const bool eligible = !e.level->mesh || (!e.mesh_fallback && drawable(e));
+            const size_t grant = eligible ? std::min(free,old+births-item.kept) : 0;
             free -= grant;
             const size_t keep = grant+item.kept;
             const size_t surviving = std::min(old,keep);
@@ -1170,20 +1204,21 @@ void append_quad(const Quad& q, VisualFrame& frame) {
                                   q.first,q.second,uint8_t(k | (q.exponent << 2)),q.blend});
     }
 }
-constexpr unsigned geometry_uv_grid = 16;
+struct GeometryTint {
+    std::array<uint8_t,4> rgba;
+    uint8_t exponent;
+};
 
-ParticleVertex geometry_vertex(Vec3 position, float u, float v, Vec3 color, float alpha) {
-    // Use the existing atlas shader with one cell coordinate per vertex.
-    // The corner bits represent the inclusive top/right texture boundary.
-    const auto x = unsigned(std::round(bounded(u,1)*geometry_uv_grid));
-    const auto y = unsigned(std::round(bounded(v,1)*geometry_uv_grid));
-    const uint8_t cell = uint8_t(std::min(x,geometry_uv_grid-1)+
-                                 geometry_uv_grid*std::min(y,geometry_uv_grid-1));
-    const unsigned corner = unsigned(x == geometry_uv_grid) + 2*unsigned(y == geometry_uv_grid);
+GeometryTint geometry_tint(Vec3 color, float alpha) {
     const uint8_t exponent = color_exponent(color);
     const float inv = 1.f/float(1u << exponent);
-    return {position,{byte(color.x*inv),byte(color.y*inv),byte(color.z*inv),byte(alpha)},
-            cell,cell,uint8_t(corner|(exponent<<2)),0};
+    return {{byte(color.x*inv),byte(color.y*inv),byte(color.z*inv),byte(alpha)},
+            uint8_t(exponent<<2)};
+}
+
+ParticleVertex geometry_vertex(Vec3 position, GeometryUv uv, const GeometryTint& tint) {
+    return {position,{tint.rgba[0],tint.rgba[1],tint.rgba[2],tint.rgba[3]},
+            uv.cell,uv.cell,uint8_t(uv.corner|tint.exponent),0};
 }
 
 template<class Position>
@@ -1216,11 +1251,21 @@ bool append_geometry(const ParticleVertex (&quad)[4], const VisualView& view, Vi
     return true;
 }
 
-void geometry_batch(const VisualMaterial& material, size_t first,
-                    VisualPriority priority, VisualFrame& frame) {
+void append_batch(const VisualMaterial& material, size_t first, uint16_t columns,
+                  uint16_t rows, bool two_tap, VisualPriority priority, VisualFrame& frame) {
     const size_t count = frame.vertices.size()/4-first;
-    if (count) frame.batches.push_back({&material,uint32_t(first),uint32_t(count),
-        geometry_uv_grid,geometry_uv_grid,false,priority});
+    if (!count) return;
+    if (!frame.batches.empty()) {
+        auto& prev = frame.batches.back();
+        if (prev.material->key == material.key && prev.material->texture == material.texture &&
+            prev.material->blend == material.blend && prev.two_tap == two_tap &&
+            prev.columns == columns && prev.rows == rows) {
+            prev.count += count;
+            prev.priority = std::max(prev.priority,priority);
+            return;
+        }
+    }
+    frame.batches.push_back({&material,uint32_t(first),uint32_t(count),columns,rows,two_tap,priority});
 }
 
 void draw_ribbon(const std::deque<TrailPoint>& points, const SwingLayer* layer, const Lod& lod,
@@ -1233,38 +1278,47 @@ void draw_ribbon(const std::deque<TrailPoint>& points, const SwingLayer* layer, 
     if (layer)
         while (oldest < points.size() && clock-points[oldest].birth > layer->appearance.lifetime)
             ++oldest;
-    for (size_t i = oldest+1; i < points.size() && remaining; ++i) {
-        const auto vertex = [&](size_t index, size_t edge) {
-            const auto& sample = points[index];
-            const auto& style = layer ? layer->appearance : sample;
-            const float age = clock-sample.birth;
-            Vec3 color = style.color;
-            float alpha = style.alpha;
-            const float life = bounded(age/style.lifetime,1);
-            bool alpha_curve = false;
-            Random rng{uint32_t(index+1)};
-            for (const auto& module : lod.modules) {
-                if (module.kind != Kind::ColorScale && module.kind != Kind::ColorLife) continue;
-                const bool scale = module.kind == Kind::ColorScale;
-                const float t = scale && module.flag2 ? age : life;
-                if (module.value.valid()) {
-                    const Vec3 v = module.value.value(t,rng,{});
-                    color = scale ? mul(color,v) : v;
-                }
-                if (module.extra.valid()) {
-                    const float value = module.extra.scalar(t,rng,{});
-                    alpha = scale ? alpha*value : value;
-                    alpha_curve = true;
-                }
+    if (oldest+1 >= points.size() || !remaining) return;
+    const auto section = [&](size_t index) {
+        const auto& sample = points[index];
+        const auto& style = layer ? layer->appearance : sample;
+        const float age = clock-sample.birth;
+        Vec3 color = style.color;
+        float alpha = style.alpha;
+        const float life = bounded(age/style.lifetime,1);
+        bool alpha_curve = false;
+        Random rng{uint32_t(index+1)};
+        for (const auto& module : lod.modules) {
+            if (module.kind != Kind::ColorScale && module.kind != Kind::ColorLife) continue;
+            const bool scale = module.kind == Kind::ColorScale;
+            const float t = scale && module.flag2 ? age : life;
+            if (module.value.valid()) {
+                const Vec3 v = module.value.value(t,rng,{});
+                color = scale ? mul(color,v) : v;
             }
-            if (!alpha_curve) alpha *= bounded((1.f-life)*4.f,1.f);
-            const float along = float(index-oldest)/float(points.size()-1-oldest);
-            return geometry_vertex(sample.edges[edge],along,float(edge),color,alpha);
-        };
-        const ParticleVertex quad[] = {vertex(i-1,0),vertex(i,0),vertex(i-1,1),vertex(i,1)};
+            if (module.extra.valid()) {
+                const float value = module.extra.scalar(t,rng,{});
+                alpha = scale ? alpha*value : value;
+                alpha_curve = true;
+            }
+        }
+        if (!alpha_curve) alpha *= bounded((1.f-life)*4.f,1.f);
+        const float along = float(index-oldest)/float(points.size()-1-oldest);
+        const auto tint = geometry_tint(color,alpha);
+        const auto top = geometry_uv(along,0);
+        const GeometryUv bottom{uint8_t(top.cell+geometry_uv_grid*(geometry_uv_grid-1)),
+                                uint8_t(top.corner|2)};
+        return std::array{geometry_vertex(sample.edges[0],top,tint),
+                          geometry_vertex(sample.edges[1],bottom,tint)};
+    };
+    auto previous = section(oldest);
+    for (size_t i = oldest+1; i < points.size() && remaining; ++i) {
+        const auto next = section(i);
+        const ParticleVertex quad[] = {previous[0],next[0],previous[1],next[1]};
         if (append_geometry(quad,view,frame)) --remaining;
+        previous = next;
     }
-    geometry_batch(material,first_quad,priority,frame);
+    append_batch(material,first_quad,geometry_uv_grid,geometry_uv_grid,false,priority,frame);
 }
 
 VisualPose mesh_instance(const Component& c, const Emitter& e, size_t i, const VisualView& view) {
@@ -1286,31 +1340,32 @@ VisualPose mesh_instance(const Component& c, const Emitter& e, size_t i, const V
 }
 
 bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView& view, VisualFrame& frame) {
-    const auto instance = mesh_instance(c,e,i,view);
+    auto instance = mesh_instance(c,e,i,view);
+    instance.axes[0] = mul(instance.axes[0],instance.scale.x);
+    instance.axes[1] = mul(instance.axes[1],instance.scale.y);
+    instance.axes[2] = mul(instance.axes[2],instance.scale.z);
+    const auto transform = [&](Vec3 local) {
+        return add(instance.origin,rotated(instance,local));
+    };
     const float pixels = geometry_pixels(8,[&](size_t corner) {
-        return point(instance,{corner&1 ? e.mesh_max.x : e.mesh_min.x,
-                               corner&2 ? e.mesh_max.y : e.mesh_min.y,
-                               corner&4 ? e.mesh_max.z : e.mesh_min.z});
+        return transform({corner&1 ? e.mesh_max.x : e.mesh_min.x,
+                          corner&2 ? e.mesh_max.y : e.mesh_min.y,
+                          corner&4 ? e.mesh_max.z : e.mesh_min.z});
     },view);
     if (!(pixels > 0)) return false;
     // This is a conservative screen bound for the whole instance. It avoids
     // projecting every triangle twice between CPU culling and the GPU draw.
     frame.pixels += pixels;
-    const auto& l = *e.level;
-    const Vec3 color = e.live.color.get(i);
-    const float alpha = e.live.alpha[i];
-    // Expand compact cooked triangles into the existing mapped particle
-    // stream. Repeating vertex two degenerates the unused second triangle.
-    const auto& triangles = l.visual->mesh_triangles;
+    const auto tint = geometry_tint(e.live.color.get(i),e.live.alpha[i]);
+    const auto& triangles = e.level->visual->mesh_triangles;
+    // The second triangle of each stream quad is degenerate.
     for (size_t t = 0; t < triangles.size(); t += 3) {
-        ParticleVertex quad[4];
         for (size_t k = 0; k < 3; ++k) {
             const auto& v = triangles[t+k];
-            quad[k] = geometry_vertex(point(instance,{v.position[0],v.position[1],v.position[2]}),
-                                      v.u,v.v,color,alpha);
+            frame.vertices.push_back(geometry_vertex(transform(v.position),v.uv,tint));
         }
-        quad[3] = quad[2];
-        frame.vertices.insert(frame.vertices.end(),std::begin(quad),std::end(quad));
+        const auto last = frame.vertices.back();
+        frame.vertices.push_back(last);
     }
     return true;
 }
@@ -1337,7 +1392,7 @@ void draw_mesh_contact(const Component& c, const Emitter& e, const VisualView& v
         const auto first = uint32_t(frame.vertices.size()/4);
         append_quad(cue,frame);
         frame.pixels += pixels;
-        frame.batches.push_back({&e.level->visual->material,first,1,1,1,false,e.priority});
+        append_batch(e.level->visual->material,first,1,1,false,e.priority,frame);
         return;
     }
 }
@@ -1349,6 +1404,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
     frame.pixels = 0;
     if (!(v.aspect > 0 && v.tan_half_vertical > 0)) return;
 
+    size_t mesh_quads = 0;
     auto& order = impl_->draw_order;
     order.clear();
     const Vec3 forward = v.camera.axes[0], right = v.camera.axes[1], up = v.camera.axes[2];
@@ -1370,36 +1426,15 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             if (e.level->local) center = point(c.pose,center);
             center = add(center,orbit);
             const float depth = dot(sub(center,v.camera.origin),forward);
-            if (std::isfinite(depth)) order.push_back({&c,&e,depth});
+            if (std::isfinite(depth)) {
+                order.push_back({&c,&e,depth});
+                if (e.level->mesh && !e.mesh_fallback)
+                    mesh_quads += e.live.count()*(e.level->visual->mesh_triangles.size()/3);
+            }
         }
     }
     std::stable_sort(order.begin(),order.end(),[](const auto& a, const auto& b) { return a.depth > b.depth; });
-    frame.vertices.reserve(4*impl_->counters.live);
-    // Reserve one mesh or sprite cue per critical activation before its
-    // secondary geometry can occupy the mesh budget.
-    size_t mesh_remaining = mesh_budget;
-    auto& cues = impl_->mesh_cues;
-    cues.clear();
-    for (auto& entry : order) {
-        if (!entry.emitter->level->mesh || entry.emitter->priority < VisualPriority::Contact ||
-            std::find(cues.begin(),cues.end(),entry.component) != cues.end()) continue;
-        cues.push_back(entry.component);
-        entry.mesh_cue = true;
-        if (mesh_remaining) {
-            entry.mesh_grant = 1;
-            --mesh_remaining;
-        }
-    }
-    for (int priority = int(VisualPriority::Blade); priority >= int(VisualPriority::Ambient) && mesh_remaining;
-         --priority) {
-        for (auto& entry : order) {
-            if (!entry.emitter->level->mesh || int(entry.emitter->priority) != priority) continue;
-            const size_t grant = std::min(mesh_remaining,entry.emitter->live.count()-entry.mesh_grant);
-            entry.mesh_grant += grant;
-            mesh_remaining -= grant;
-            if (!mesh_remaining) break;
-        }
-    }
+    frame.vertices.reserve(4*std::min(quad_capacity,impl_->counters.live+mesh_quads));
     for (const auto& entry : order) {
         const Component& c = *entry.component;
         const Emitter& e = *entry.emitter;
@@ -1408,13 +1443,13 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         const auto& p = e.live;
         if (l.mesh) {
             const size_t first = frame.vertices.size()/4;
-            size_t allowance = entry.mesh_grant;
-            for (size_t i = 0; i < p.count() && allowance; ++i)
-                if (p.alpha[i] > 0 && draw_mesh(c,e,i,v,frame)) --allowance;
-            if (entry.mesh_cue && first == frame.vertices.size()/4)
+            if (!e.mesh_fallback)
+                for (size_t i = 0; i < p.count(); ++i)
+                    if (p.alpha[i] > 0) draw_mesh(c,e,i,v,frame);
+            if (e.mesh_cue && first == frame.vertices.size()/4)
                 draw_mesh_contact(c,e,v,frame);
             else
-                geometry_batch(info.material,first,e.priority,frame);
+                append_batch(info.material,first,geometry_uv_grid,geometry_uv_grid,false,e.priority,frame);
             continue;
         }
         const float tangent = c.player_owned && c.fov > 0 && c.fov < 179 ?
@@ -1454,22 +1489,8 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
             q.rgba = {byte(color.x*inv_scale),byte(color.y*inv_scale),byte(color.z*inv_scale),byte(p.alpha[i])};
             append_quad(q,frame);
         }
-        const uint32_t count = uint32_t(frame.vertices.size()/4)-first;
-        if (!count) continue;
-        const bool two_tap = info.subuv == 2 || info.subuv == 4;
-        const uint16_t columns = info.subuv ? info.columns : 1;
-        const uint16_t rows = info.subuv ? info.rows : 1;
-        if (!frame.batches.empty()) {
-            auto& prev = frame.batches.back();
-            if (prev.material->key == info.material.key && prev.material->texture == info.material.texture &&
-                prev.material->blend == info.material.blend &&
-                prev.two_tap == two_tap && prev.columns == columns && prev.rows == rows) {
-                prev.count += count;
-                prev.priority = std::max(prev.priority,e.priority);
-                continue;
-            }
-        }
-        frame.batches.push_back({&info.material,first,count,columns,rows,two_tap,e.priority});
+        append_batch(info.material,first,info.subuv ? info.columns : 1,info.subuv ? info.rows : 1,
+                     info.subuv == 2 || info.subuv == 4,e.priority,frame);
     }
     size_t segments = trail_budget;
     // Every layer sees the same ring and keeps the cooked slot order.

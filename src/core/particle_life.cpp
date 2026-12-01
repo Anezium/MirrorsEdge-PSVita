@@ -1100,12 +1100,15 @@ void ParticleLife::tick_component(Record& r, float dt) {
                 mesh.scale = mul(apt::property(r.visual_mesh,"Scale3D").as<Vec3>(PropKind::Struct,{1,1,1}),
                                  get_real(r.visual_mesh,"Scale",1.f));
                 rotation_axes(socket,rotation);
-                for (Vec3& axis : socket.axes) axis = mesh.normal(axis);
+                socket.origin = origin;
                 rotation_axes(relative,world_.get_rot(c,"Rotation"));
-                if (!get_flag(c,"AbsoluteTranslation"))
-                    cmd.pose.origin = add(mesh.point(origin),socket.normal(world_.get_vec(c,"Translation")));
-                if (!get_flag(c,"AbsoluteRotation"))
-                    for (size_t i = 0; i < 3; ++i) cmd.pose.axes[i] = socket.normal(relative.axes[i]);
+                relative.origin = world_.get_vec(c,"Translation");
+                const auto visual_pose = [](const Pose& p) {
+                    return VisualPose{p.origin,{p.axes[0],p.axes[1],p.axes[2]},p.scale};
+                };
+                cmd.pose = visual_socket_attachment(visual_pose(mesh),visual_pose(socket),
+                    visual_pose(relative),cmd.pose,get_flag(c,"AbsoluteTranslation"),
+                    get_flag(c,"AbsoluteRotation"),get_flag(c,"AbsoluteScale"));
             }
         }
         cmd.dt = dt;

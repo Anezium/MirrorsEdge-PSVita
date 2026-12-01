@@ -272,8 +272,8 @@ struct ChunkRaw {
 
 }  // namespace
 
-bool read_skeletal_mesh(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
-                        SkelMesh* out, std::string* error) {
+static bool read_skeletal_mesh_data(const uint8_t* d, size_t n, size_t pos, Package* pkg, Linker* lk,
+                                    SkelMesh* out, std::string* error, bool bones_only) {
     out->ok = false;
     auto fail = [&](const char* why) {
         out->error = std::string(why) + " at " + std::to_string(pos);
@@ -333,6 +333,12 @@ bool read_skeletal_mesh(const uint8_t* d, size_t n, size_t pos, Package* pkg, Li
     if (!in_range(pos, 4, n)) return fail("truncated skeleton depth");
     out->skeletal_depth = bei32(d + pos);
     pos += 4;
+
+    if (bones_only) {
+        out->ok = true;
+        if (error) error->clear();
+        return true;
+    }
 
     if (!in_range(pos, 4, n)) return fail("truncated LOD count");
     const int32_t lod_count = bei32(d + pos);
@@ -597,7 +603,13 @@ bool read_skeletal_mesh(const uint8_t* d, size_t n, size_t pos, Package* pkg, Li
     return true;
 }
 
-bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
+bool read_skeletal_mesh(const uint8_t* data, size_t size, size_t pos, Package* pkg, Linker* lk,
+                        SkelMesh* out, std::string* error) {
+    return read_skeletal_mesh_data(data,size,pos,pkg,lk,out,error,false);
+}
+
+static bool load_mesh_data(Linker& lk, Object* mesh, SkelMesh* out, std::string* error,
+                           bool bones_only) {
     out->ok = false;
     if (!mesh || !mesh->package || mesh->export_index < 0) {
         out->error = "not a package export";
@@ -611,7 +623,15 @@ bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* er
         return false;
     }
     out->name = names().str(mesh->name);
-    return read_skeletal_mesh(body.data, body.size, body.tail, mesh->package, &lk, out, error);
+    return read_skeletal_mesh_data(body.data,body.size,body.tail,mesh->package,&lk,out,error,bones_only);
+}
+
+bool load_skeletal_mesh(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
+    return load_mesh_data(lk,mesh,out,error,false);
+}
+
+bool load_skeletal_bind_pose(Linker& lk, Object* mesh, SkelMesh* out, std::string* error) {
+    return load_mesh_data(lk,mesh,out,error,true);
 }
 
 }  // namespace amr

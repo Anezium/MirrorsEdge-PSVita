@@ -528,7 +528,8 @@ TEST(particle_visual_mesh_fov_vectors_and_submission_cap) {
     auto& l = p->slots[0].lods[0];
     l.mesh = true;
     l.visual->sprite = false;
-    l.visual->mesh_triangles = {{{0,0,0},0,0},{{0,1,0},1,0},{{0,0,1},0,1}};
+    l.visual->mesh_triangles = {{{0,0,0},geometry_uv(0,0)},{{0,1,0},geometry_uv(1,0)},
+                                {{0,0,1},geometry_uv(0,1)}};
     VisualSimulator s;
     auto at = step();
     at.pose.scale = {2,3,4};
@@ -539,6 +540,7 @@ TEST(particle_visual_mesh_fov_vectors_and_submission_cap) {
     s.build({},frame);
     CHECK_EQ(frame.batches.size(),1u);
     CHECK_EQ(frame.batches[0].count,VisualSimulator::mesh_budget);
+    CHECK_EQ(s.stats().live,VisualSimulator::mesh_budget);
     CHECK_NEAR(frame.vertices[1].position.y,16,5e-5);
     at.fov = -0.f; // the existing mesh keeps its marker
     s.advance({at});
@@ -563,5 +565,43 @@ TEST(particle_visual_mesh_fov_vectors_and_submission_cap) {
         (batch.columns == 16 ? meshes : contact_sprites) += batch.count;
     CHECK_EQ(meshes,VisualSimulator::mesh_budget);
     CHECK_EQ(contact_sprites,2u);
+    CHECK_EQ(frame.batches.size(),2u); // adjacent mesh and fallback draws coalesce
 
+    VisualSimulator mixed;
+    auto ambient = effect(1200);
+    mixed.advance({start(ambient),start(p,2),step(),step(.25f,2)});
+    CHECK_EQ(mixed.stats().live,VisualSimulator::budget+1);
+
+}
+
+TEST(particle_visual_scaled_socket_attachment) {
+    const VisualPose mesh{{100,200,300},{{0,1,0},{-1,0,0},{0,0,1}},{2,3,4}};
+    const VisualPose socket{{1,2,3},{{0,0,1},{0,1,0},{-1,0,0}},{1,1,1}};
+    VisualPose relative;
+    relative.origin = {1,0,0};
+    VisualPose ordinary;
+    ordinary.scale = {2,2,2};
+    const auto attached = visual_socket_attachment(mesh,socket,relative,ordinary,false,false,false);
+    CHECK_NEAR(attached.origin.x,94,1e-5);
+    CHECK_NEAR(attached.origin.y,202,1e-5);
+    CHECK_NEAR(attached.origin.z,316,1e-5);
+    CHECK_NEAR(attached.axes[0].z,1,1e-5);
+    CHECK_NEAR(attached.axes[1].x,-1,1e-5);
+    CHECK_NEAR(attached.axes[2].y,-1,1e-5);
+    auto p = effect();
+    auto& lod = p->slots[0].lods[0];
+    lod.visual->sprite = false;
+    lod.trail = {true,false,false,{{{0,0,1},{0,0,-1}}},0,0,1,50};
+    auto at = step();
+    at.pose = attached;
+    VisualSimulator sim;
+    sim.advance({start(p),at});
+    TrailEdges edges{};
+    CHECK(sim.trail_sample(1,0,0,&edges));
+    CHECK_NEAR(edges[0].y,194,1e-5);
+    CHECK_NEAR(edges[1].y,210,1e-5);
+    const auto absolute = visual_socket_attachment(mesh,socket,relative,ordinary,true,true,true);
+    CHECK_NEAR(absolute.origin.x,ordinary.origin.x,1e-5);
+    CHECK_NEAR(absolute.axes[0].x,1,1e-5);
+    CHECK_NEAR(absolute.scale.z,2,1e-5);
 }

@@ -117,13 +117,21 @@ struct VisualMaterial {
     bool distortion = false;
 };
 
+constexpr unsigned geometry_uv_grid = 16;
+struct GeometryUv { uint8_t cell, corner; };
+GeometryUv geometry_uv(float u, float v);
+struct VisualMeshVertex {
+    Vec3 position;
+    GeometryUv uv;
+};
+
 struct VisualLod {
     bool sprite = true;
     uint8_t subuv = 0, alignment = 0;
     uint16_t columns = 1, rows = 1;
     int32_t random_changes = 0;
     VisualMaterial material;
-    apt::MeshTriangles mesh_triangles;
+    std::vector<VisualMeshVertex> mesh_triangles;
 };
 
 struct Lod {

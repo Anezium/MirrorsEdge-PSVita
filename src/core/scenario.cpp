@@ -633,6 +633,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // Decode Alice's mesh and the sequences her tree names while the package
     // bodies are still resident (the Vita run releases them below).
     animtree_preload(lk,opt.particle_blade_probe);
+    if (opt.particle_life && opt.particle_vis && opt.release_packages)
+        animtree_preload_particle_sockets(lk,lk.objects());
 
     // Package read accounting, sampled before any release. The streamed bodies
     // are only read for linking and instantiation; free them before the world

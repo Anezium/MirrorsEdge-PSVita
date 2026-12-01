@@ -143,6 +143,7 @@ inline constexpr const char* blade_probe_clips[] = {
     "AliceW_WP1_Mele_Attack_1_A","AliceW_WP1_Mele_Attack_2_A","AliceW_WP1_Mele_Attack_3_A"
 };
 void animtree_preload(Linker& lk, bool blade_probe = false);
+void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
 void animtree_bind_blade_probe(Linker& lk, Object* component);
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.

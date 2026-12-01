@@ -187,9 +187,17 @@ struct MeshEntry {
     std::string error;
 };
 
+struct SocketSkeleton {
+    std::vector<BoneXform> bind_pose;
+    std::map<std::string,size_t> bones;
+    struct Socket { size_t bone; BoneXform relative; };
+    std::map<std::pair<uint32_t,int32_t>,Socket> sockets;
+};
+
 struct AnimCache {
     Linker* lk = nullptr;
     std::map<Object*, MeshEntry> meshes;
+    std::map<Object*, SocketSkeleton> socket_skeletons;
     std::map<Object*, SeqEntry> sequences;
     std::map<Object*, std::vector<std::string>> set_bones;
     std::map<Object*, Object*> seq_set;
@@ -699,6 +707,8 @@ struct AnimTreeRuntime::Impl {
     std::vector<AnimLeaf> leaves;
     std::vector<SkelVertex> skinned;
     std::vector<BoneXform> local_pose;
+    std::vector<BoneXform> particle_bones;
+    bool particle_bones_current = false;
     bool skinned_valid = false;
     bool init_done = false;
     bool init_ok = false;
@@ -1351,6 +1361,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
 }
 
 void build_pose(AnimTreeRuntime::Impl* im) {
+    im->particle_bones_current = false;
     const SkelMesh& mesh = im->mesh_entry->mesh;
     PoseAcc acc;
     acc.reset(mesh.bones.size());
@@ -1856,33 +1867,77 @@ AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object) {
     return nullptr;
 }
 
-bool animtree_visual_socket(const Object* component, Name socket, Vec3* location, Rot3* rotation) {
-    auto* mesh = apt::property(component,"SkeletalMesh").object();
-    MeshEntry* cached = nullptr;
-    if (!mesh || !ensure_mesh(mesh,&cached)) return false;
+namespace {
+const SocketSkeleton* particle_socket_skeleton(Object* mesh) {
+    auto& anim = cache();
+    auto [it, added] = anim.socket_skeletons.try_emplace(mesh);
+    auto& result = it->second;
+    if (!added) return &result;
 
-    Name bone = socket;
-    BoneXform relative;
+    SkelMesh skeleton;
+    const auto full = anim.meshes.find(mesh);
+    const SkelMesh* source = nullptr;
+    if (full != anim.meshes.end() && full->second.ok) source = &full->second.mesh;
+    else if (anim.lk && load_skeletal_bind_pose(*anim.lk,mesh,&skeleton,nullptr)) source = &skeleton;
+    if (!source) return &result;
+
+    skel_bind_world(*source,&result.bind_pose);
+    for (size_t i = 0; i < source->bones.size(); ++i)
+        result.bones.emplace(source->bones[i].name,i);
+
     const auto sockets = apt::property(mesh,"Sockets");
     for (int i = 0; i < sockets.array().num; ++i) {
         const auto item = sockets.element(i);
         const auto* object = item.object();
         auto field = [&](const char* key) { return object ? apt::property(object,key) : item.field(key); };
-        if (field("SocketName").as<Name>(PropKind::Name) != socket) continue;
-        bone = field("BoneName").as<Name>(PropKind::Name);
-        relative.pos = field("RelativeLocation").as<Vec3>(PropKind::Struct);
-        relative.rot = quat_from_rot(field("RelativeRotation").as<Rot3>(PropKind::Struct));
-        break;
+        const Name name = field("SocketName").as<Name>(PropKind::Name);
+        if (name.none()) continue;
+        const auto bone = result.bones.find(names().str(field("BoneName").as<Name>(PropKind::Name)));
+        if (bone == result.bones.end()) continue;
+        const BoneXform relative{quat_from_rot(field("RelativeRotation").as<Rot3>(PropKind::Struct)),
+                                 field("RelativeLocation").as<Vec3>(PropKind::Struct)};
+        result.sockets.emplace(std::pair{name.index,name.number},SocketSkeleton::Socket{bone->second,relative});
     }
-    int index = -1;
-    if (!find_bone(cached->mesh,bone,&index)) return false;
-    std::vector<BoneXform> pose;
+    return &result;
+}
+} // namespace
+
+void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects) {
+    if (cache().lk != &lk) return;
+    for (auto* object : objects) {
+        // Script can later attach to any named socket or directly to a bone.
+        if (apt::is_a(object,"SkeletalMesh")) particle_socket_skeleton(object);
+    }
+}
+
+bool animtree_visual_socket(const Object* component, Name socket, Vec3* location, Rot3* rotation) {
+    auto* mesh = apt::property(component,"SkeletalMesh").object();
+    if (!mesh) return false;
+    const auto& skeleton = *particle_socket_skeleton(mesh);
+    auto found = skeleton.sockets.find({socket.index,socket.number});
+    size_t index = 0;
+    BoneXform relative;
+    if (found != skeleton.sockets.end()) {
+        index = found->second.bone;
+        relative = found->second.relative;
+    } else {
+        const auto bone = skeleton.bones.find(names().str(socket));
+        if (bone == skeleton.bones.end()) return false;
+        index = bone->second;
+    }
+
+    const auto* pose = &skeleton.bind_pose;
     const auto it = registry().find(const_cast<Object*>(component));
-    if (it == registry().end() || !it->second->impl()->init_ok ||
-        !compose_component_bones(it->second->impl(),&pose))
-        skel_bind_world(cached->mesh,&pose);
-    if (size_t(index) >= pose.size()) return false;
-    const auto result = xform_mul(pose[size_t(index)],relative);
+    if (it != registry().end()) {
+        auto* runtime = it->second->impl();
+        if (runtime->init_ok && runtime->mesh_object == mesh) {
+            if (!runtime->particle_bones_current)
+                runtime->particle_bones_current = compose_component_bones(runtime,&runtime->particle_bones);
+            if (runtime->particle_bones_current) pose = &runtime->particle_bones;
+        }
+    }
+    if (index >= pose->size()) return false;
+    const auto result = xform_mul((*pose)[index],relative);
     *location = result.pos;
     *rotation = rot_from_quat(result.rot);
     return true;
@@ -2039,7 +2094,8 @@ void animtree_remove_level(const std::unordered_set<Object*>& removed) {
     registry().clear();
     auto& c = cache();
     for (Object* o : removed) {
-        c.meshes.erase(o); c.sequences.erase(o); c.set_bones.erase(o); c.seq_set.erase(o);
+        c.meshes.erase(o); c.socket_skeletons.erase(o);
+        c.sequences.erase(o); c.set_bones.erase(o); c.seq_set.erase(o);
     }
     for (auto it = c.seq_set.begin(); it != c.seq_set.end(); )
         if (removed.count(it->second)) it = c.seq_set.erase(it); else ++it;
