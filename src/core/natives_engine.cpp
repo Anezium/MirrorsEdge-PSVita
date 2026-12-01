@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -1537,6 +1538,23 @@ void n_ParticleSetActive(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     log_once(vm, "Engine.ParticleSystemComponent.SetActive",
              "particles are not simulated; ActivateSystem/DeactivateSystem only change the "
              "component's flags");
+}
+
+// UParticleSystemComponent::KillParticlesForced (SUB_824FF798): walks the
+// EmitterInstances slots in ascending order, skips null slots and calls each
+// instance's force-kill method with argument 0. AMR creates no emitter
+// instance before the ARCH7 particle runtime, so every slot it can meet is
+// empty and the walk kills nothing. No completion event follows from here.
+void n_ParticleKillParticlesForced(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    int32_t live = 0;
+    for_each_emitter_instance_slot(self, [&](int32_t, uint32_t, int32_t) { ++live; });
+    if (live)
+        log_once(vm, "Engine.ParticleSystemComponent.KillParticlesForced.instances",
+                 "a non-null emitter instance slot has no host instance to force-kill");
+    log_once(vm, "Engine.ParticleSystemComponent.KillParticlesForced",
+             "particle instances are absent until the ARCH7 particle runtime; the "
+             "EmitterInstances walk finds no instance to force-kill");
 }
 
 // UParticleSystemComponent::SetTemplate (native, also reached through
@@ -3622,6 +3640,17 @@ void n_IsEditor(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, false);
 }
 
+// APawn::GetPawnViewLocation (retail 0x82575308, a native event): Location
+// raised by BaseEyeHeight along world Z. The cooked AliceGame script declares
+// no override, so AlicePawn and the grunts use this body.
+void n_GetPawnViewLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
+    vm.finish(f);
+    World& w = W(vm, f);
+    Vec3 view = w.get_vec(self, "Location");
+    view.z += w.get_float(self, "BaseEyeHeight");
+    if (r) std::memcpy(r, &view, sizeof view);
+}
+
 // APawn::IsPlayerPawn (SUB_82575258): Controller && Controller->bIsPlayer.
 void n_IsPlayerPawn(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
@@ -4006,6 +4035,22 @@ void tick_camera_anims(World& world, Object* camera, float dt) {
     recycle_finished_camera_anims(world, camera, dt);
 }
 
+void for_each_emitter_instance_slot(
+    Object* component, const std::function<void(int32_t, uint32_t, int32_t)>& kill) {
+    Property* p = component && component->props ? class_prop(component, "EmitterInstances") : nullptr;
+    if (!p || p->pk != PropKind::Array) return;
+    Property* inner = prop_inner(p);
+    const int32_t size = inner ? inner->elem_size : 0;
+    if (size != int32_t(sizeof(uint32_t))) return;
+    const auto* slots = reinterpret_cast<const ScriptArray*>(component->props + p->offset);
+    for (int32_t i = 0; i < slots->num; ++i) {
+        uint32_t instance = 0;
+        std::memcpy(&instance, static_cast<const uint8_t*>(slots->data) + size_t(i) * size,
+                    sizeof instance);
+        if (instance) kill(i, instance, 0);
+    }
+}
+
 void activate_particle_component(Object* component, Object* particle) {
     particle_set_template(component, particle);
     particle_activate(component, false);
@@ -4193,6 +4238,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
                     n_SetNotifyRigidBodyCollision),
         NATIVE_CASE("Engine.ParticleSystemComponent.ActivateSystem", n_ParticleActivateSystem),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetActive", n_ParticleSetActive),
+        NATIVE_CASE("Engine.ParticleSystemComponent.KillParticlesForced", n_ParticleKillParticlesForced),
         NATIVE_CASE("Engine.ParticleSystemComponent.SetTemplate", n_ParticleSetTemplate),
         NATIVE_CASE("Engine.Emitter.SetTemplate", n_EmitterSetTemplate),
         NATIVE_CASE("Engine.DecalManager.AreDynamicDecalsEnabled", n_AreDynamicDecalsEnabled),
@@ -4245,6 +4291,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ClothComponent.DeleteSimulator", n_ClothDeleteSimulator),
         NATIVE_CASE("Engine.EmitterCameraLensEffectBase.UpdateLocation", n_LensUpdateLocation),
         NATIVE_CASE("Engine.Engine.IsEditor", n_IsEditor),
+        NATIVE_CASE("Engine.Pawn.GetPawnViewLocation", n_GetPawnViewLocation),
         NATIVE_CASE("Engine.Pawn.IsPlayerPawn", n_IsPlayerPawn),
         NATIVE_CASE("Engine.Pawn.SetRootMotionInterpCurrentTime", n_SetRootMotionInterpCurrentTime),
         NATIVE_CASE("Engine.PhysicsAssetInstance.GetTotalMassBelowBone", n_GetTotalMassBelowBone),

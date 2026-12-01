@@ -3,9 +3,18 @@
 // the native indices and parameter lists come from the game's own packages.
 #pragma once
 
+#include <cstdint>
+#include <functional>
+
 namespace amr {
 struct Object;
 void activate_particle_component(Object* component, Object* particle);
+
+// The KillParticlesForced walk: visits the component's non-null
+// EmitterInstances slots in ascending order with (slot, instance, argument),
+// where argument is the force-kill call's 0.
+void for_each_emitter_instance_slot(
+    Object* component, const std::function<void(int32_t, uint32_t, int32_t)>& kill);
 
 class Vm;
 class World;

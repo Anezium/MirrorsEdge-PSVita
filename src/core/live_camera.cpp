@@ -354,12 +354,6 @@ void pawn_view_rotation(Vm& vm, Frame& f, Object* self, uint8_t* out) {
     Rot3 rot = vm.world->get_rot(pc ? pc : self, "Rotation");
     if (out) std::memcpy(out, &rot, sizeof rot);
 }
-void pawn_view_location(Vm& vm, Frame& f, Object* self, uint8_t* out) {
-    vm.finish(f);
-    Vec3 loc = vm.world->get_vec(self, "Location");
-    loc.z += vm.world->get_float(self, "EyeHeight");
-    if (out) std::memcpy(out, &loc, sizeof loc);
-}
 void check_view_target(Vm& vm, Frame& f, Object*, uint8_t*) {
     uint8_t temp[512]{};
     Property* prop = nullptr;
@@ -414,7 +408,6 @@ void register_live_camera_natives(Vm& vm) {
     vm.register_native("GameFramework.GamePlayerCamera.CacheLastTargetBaseInfo", cache_target_base);
     vm.register_native("GameFramework.GameThirdPersonCamera.PlayerUpdateCamera", player_update_camera);
     register_ability_camera_natives(vm);
-    vm.register_native("Engine.Pawn.GetPawnViewLocation", pawn_view_location);
     vm.register_native("Engine.Pawn.GetViewRotation", pawn_view_rotation);
 }
 }

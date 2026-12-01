@@ -153,6 +153,8 @@ One unit case per native lives in `tests/unit/test_w1_natives.cpp`.
 | Engine.ClothComponent.DeleteSimulator | SUB_82537518 | logs once | partial: no cloth simulator exists to tear down |
 | Engine.EmitterCameraLensEffectBase.UpdateLocation | SUB_824FF038 | flips the camera rotation's X/Y axes for the new `Rotation` (matrix->rotator), `Location = CamLoc + X * DistFromCamera * detmath::tan(BaseFOV/2)/detmath::tan(FOV/2)` | partial: particle system and component update not simulated |
 | Engine.Engine.IsEditor | SUB_825853E0 | returns false (this is the game) | complete |
+| Engine.Pawn.GetPawnViewLocation | 0x82575308 | `Location + (0,0,BaseEyeHeight)`; native event with no override in the cooked AliceGame script | complete |
+| Engine.ParticleSystemComponent.KillParticlesForced | SUB_824FF798 | walks `EmitterInstances` in ascending order, skips null slots, force-kills each instance with argument 0 | partial: no emitter instance exists before the ARCH7 particle runtime, so the walk kills nothing |
 | Engine.Pawn.IsPlayerPawn | SUB_82575258 | `Controller && Controller->bIsPlayer` | complete |
 | Engine.Pawn.SetRootMotionInterpCurrentTime | SUB_82575708 | `RootMotionInterpCurrentTime = inTime` | partial: skel-pose root-motion extraction not simulated |
 | Engine.PhysicsAsset.DetectAABBHitGround | SUB_824F2AE8 | builds the receiver asset's bounds from the current host bone pose, tests the ground box and writes contact and material on overlap | host pose only, with optional debug bounds recorded in the VM log |

@@ -541,8 +541,9 @@ TEST(w1_particle_activate_and_set_active_flags) {
     Function* activate = linker_function(r.lk, "Engine.ParticleSystemComponent.ActivateSystem");
     Function* set_active = linker_function(r.lk, "Engine.ParticleSystemComponent.SetActive");
     Function* deactivate = linker_function(r.lk, "Engine.ParticleSystemComponent.DeactivateSystem");
-    CHECK(activate && set_active && deactivate);
-    if (!activate || !set_active || !deactivate) return;
+    Function* kill_particles = linker_function(r.lk, "Engine.ParticleSystemComponent.KillParticlesForced");
+    CHECK(activate && set_active && deactivate && kill_particles);
+    if (!activate || !set_active || !deactivate || !kill_particles) return;
     Object* psc = instance(vm, r.lk, "Engine.ParticleSystemComponent");
     CHECK(psc != nullptr);
     if (!psc) return;
@@ -575,12 +576,78 @@ TEST(w1_particle_activate_and_set_active_flags) {
     CHECK(!bool_prop(psc, "bWasDeactivated"));
     CHECK(!bool_prop(psc, "bSuppressSpawning"));
 
+    Caller kill(r.lk);
+    kill.end_parms();
+    CHECK(call_native(vm, kill_particles, psc, kill, nullptr));
+    CHECK(bool_prop(psc, "bIsActive"));
+    CHECK(!bool_prop(psc, "bWasDeactivated"));
+    CHECK(!bool_prop(psc, "bSuppressSpawning"));
+
     // DeactivateSystem writes the same two flags.
     Caller d(r.lk);
     d.end_parms();
     CHECK(call_native(vm, deactivate, psc, d, nullptr));
     CHECK(bool_prop(psc, "bSuppressSpawning"));
     CHECK(bool_prop(psc, "bWasDeactivated"));
+}
+
+// TV-0002 kill-sparse and kill-empty: the walk visits non-null slots in
+// ascending order with argument 0. The native leaves the activation flags.
+TEST(w1_particle_kill_forced_walks_emitter_instance_slots) {
+    if (skip_if_no_data()) return;
+    W1World& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    Object* psc = instance(*r.vm, r.lk, "Engine.ParticleSystemComponent");
+    Property* slots_prop = prop_of(psc, "EmitterInstances");
+    CHECK(psc && slots_prop && slots_prop->pk == PropKind::Array);
+    if (!psc || !slots_prop || slots_prop->pk != PropKind::Array) return;
+    auto& slots = *reinterpret_cast<ScriptArray*>(psc->props + slots_prop->offset);
+    struct Visit { int32_t slot; uint32_t instance; int32_t argument; };
+    std::vector<Visit> visits;
+    auto record = [&](int32_t slot, uint32_t instance, int32_t argument) {
+        visits.push_back({slot, instance, argument});
+    };
+
+    for_each_emitter_instance_slot(psc, record);
+    CHECK(visits.empty());
+
+    const uint32_t sparse[] = {0x1111u, 0u, 0x3333u};
+    array_resize(slots, 3, sizeof(uint32_t));
+    std::memcpy(slots.data, sparse, sizeof sparse);
+    for_each_emitter_instance_slot(psc, record);
+    CHECK_EQ(visits.size(), size_t(2));
+    if (visits.size() == 2) {
+        CHECK_EQ(visits[0].slot, 0);
+        CHECK_EQ(visits[0].instance, 0x1111u);
+        CHECK_EQ(visits[0].argument, 0);
+        CHECK_EQ(visits[1].slot, 2);
+        CHECK_EQ(visits[1].instance, 0x3333u);
+        CHECK_EQ(visits[1].argument, 0);
+    }
+    array_resize(slots, 0, sizeof(uint32_t));
+}
+
+TEST(w1_pawn_view_location_uses_base_eye_height) {
+    if (skip_if_no_data()) return;
+    W1World& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    Vm& vm = *r.vm;
+    Function* get_view = linker_function(r.lk, "Engine.Pawn.GetPawnViewLocation");
+    Object* pawn = instance(vm, r.lk, "AliceGame.AlicePawn");
+    CHECK(get_view && pawn);
+    if (!get_view || !pawn) return;
+    set_vec_prop(pawn, "Location", {21.f, -5.f, 60.f});
+    r.world->set_float(pawn, "BaseEyeHeight", 39.f);
+    r.world->set_float(pawn, "EyeHeight", 55.f);
+    Caller caller(r.lk);
+    caller.end_parms();
+    Vec3 result{};
+    CHECK(call_native(vm, get_view, pawn, caller, reinterpret_cast<uint8_t*>(&result)));
+    CHECK_EQ(result.x, 21.f);
+    CHECK_EQ(result.y, -5.f);
+    CHECK_EQ(result.z, 99.f);
 }
 
 // --- Emitter.SetTemplate and ParticleSystemComponent.SetTemplate ------------
