@@ -2314,6 +2314,31 @@ TEST(w1_tv0025_strikeback_effect_flags_pack_and_clear) {
     CHECK_EQ(no_damage_effect_word(0xDC000005u, 0u), 0x80000005u);
 }
 
+// Action 19 through the pawn adapter: the node's Block flags occupy retail
+// bits 29..25 (VorpalBlade first), so VorpalBlade, HobbyHorse and EyeStaff map
+// to their own skip flags, TeapotCannon's skip repeats EyeStaff (the retail
+// second read of bit 27) and NPCProject maps to its own. A clear master
+// clears all five.
+TEST(w1_tv0025_no_damage_effect_adapter_maps_block_flags) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    CHECK(rig.pawn);
+    if (!rig.pawn) return;
+    const char* skip[] = {"bSkipEffectWhenVBDamaged", "bSkipEffectWhenHHDamaged", "bSkipEffectWhenESDamaged",
+                          "bSkipEffectWhenTCDamaged", "bSkipEffectWhenNPCProjectDamaged"};
+    npc_set_no_damage_effect(world, rig.pawn, true, true, false, true, false, true);
+    const bool enabled[] = {true, false, true, true, true};
+    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), enabled[i]);
+    npc_set_no_damage_effect(world, rig.pawn, true, false, true, false, true, false);
+    const bool swapped[] = {false, true, false, false, false};
+    for (int i = 0; i < 5; ++i) CHECK_EQ(get_bool(rig.pawn, skip[i]), swapped[i]);
+    npc_set_no_damage_effect(world, rig.pawn, false, true, true, true, true, true);
+    for (const char* flag : skip) CHECK(!get_bool(rig.pawn, flag));
+    destroy_rig(world, rig);
+}
+
 TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {
     Fixture* f = ready();
     if (!f) return;

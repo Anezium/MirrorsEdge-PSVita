@@ -235,8 +235,9 @@ uint32_t no_damage_effect_word(uint32_t pawn_word, uint32_t node_word) {
 void npc_set_no_damage_effect(World& world, Object* pawn, bool master, bool vorpal, bool hobby_horse,
                               bool eye_staff, bool teapot, bool npc_project) {
     if (!pawn || !world.is_live(pawn)) return;
-    // Retail stores the declared bools MSB first: the node word holds the
-    // master at bit 31 and the five Block flags at 30..26; the pawn's
+    // Retail node word: the master is read at bit 31 and the five Block
+    // flags sit at bits 29..25 in declaration order (VorpalBlade first), which
+    // is where SPEC-W1-wave2-sphinx-closure's repack reads them. The pawn's
     // bSkipEffectWhen*Damaged flags sit at 30..26 of their word.
     static const char* const skip[] = {"bSkipEffectWhenVBDamaged", "bSkipEffectWhenHHDamaged",
                                        "bSkipEffectWhenESDamaged", "bSkipEffectWhenTCDamaged",
@@ -245,7 +246,7 @@ void npc_set_no_damage_effect(World& world, Object* pawn, bool master, bool vorp
     uint32_t node_word = uint32_t(master) << 31;
     uint32_t pawn_word = 0;
     for (int i = 0; i < 5; ++i) {
-        node_word |= uint32_t(block[i]) << (30 - i);
+        node_word |= uint32_t(block[i]) << (29 - i);
         pawn_word |= uint32_t(world.get_bool(pawn, skip[i])) << (30 - i);
     }
     pawn_word = no_damage_effect_word(pawn_word, node_word);
