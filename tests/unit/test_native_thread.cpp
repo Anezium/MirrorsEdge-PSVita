@@ -10,6 +10,16 @@ using namespace amr;
 namespace {
 int released = 0, locals_destroyed = 0;
 void teardown() { CHECK_EQ(locals_destroyed, 1); ++released; }
+int metadata = 0;
+void* pte_slot = nullptr;
+int pte_init_calls = 0;
+bool pte_init_fails = false;
+int initialize_pte() {
+    ++pte_init_calls;
+    if (pte_init_fails) return 1;
+    pte_slot = &metadata;
+    return 0;
+}
 struct Local { ~Local() { ++locals_destroyed; } };
 struct Probe {
     int* destroyed;
@@ -27,6 +37,38 @@ struct Ops {
     void result(const char* op, int rc) { calls.push_back(op); if (rc < 0) failures.push_back(op); }
     bool isolated(const Probe&) { return fail != "isolation"; }
 };
+}
+TEST(native_thread_installs_vita_pte_record_before_selecting_pthread) {
+    bool have_self = true;
+    int self_calls = 0;
+    auto self = [&]() -> void* {
+        ++self_calls;
+        CHECK(pte_slot != nullptr);
+        return have_self ? &metadata : nullptr;
+    };
+
+    pte_slot = nullptr;
+    pte_init_calls = 0;
+    pte_init_fails = false;
+    CHECK(detail::attach_native_pte(&pte_slot, initialize_pte, self));
+    CHECK_EQ(pte_init_calls, 1);
+    CHECK_EQ(self_calls, 1);
+
+    // Reuse a record that the OS layer has already set up.
+    CHECK(detail::attach_native_pte(&pte_slot, initialize_pte, self));
+    CHECK_EQ(pte_init_calls, 1);
+    CHECK_EQ(self_calls, 2);
+
+    have_self = false;
+    CHECK(!detail::attach_native_pte(&pte_slot, initialize_pte, self));
+    CHECK_EQ(pte_init_calls, 1);
+    CHECK_EQ(self_calls, 3);
+
+    pte_slot = nullptr;
+    pte_init_fails = true;
+    CHECK(!detail::attach_native_pte(&pte_slot, initialize_pte, self));
+    CHECK_EQ(pte_init_calls, 2);
+    CHECK_EQ(self_calls, 3);
 }
 TEST(native_thread_teardown_after_locals_on_return_and_exception) {
     for (bool throws : {false, true}) {
