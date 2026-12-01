@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <map>
+#include <set>
 
 #include "core/actor_collision.h"
 #include "core/animtree.h"
@@ -153,7 +154,7 @@ struct WorldService::Impl {
         Phase return_phase = Phase::Idle;
         Id health_reaction = invalid_id;
         float fight_time = 0, last_attack = 0, last_taunt = 0, last_bik = 0;
-        bool attack_process = false;
+        std::set<Id> announced;  // event packages with the attack-process bit
         GoToAgent go_to;
         uint8_t movement_override = 0;  // executor +0xEC
         std::vector<SavedMovement> saved_movement;
@@ -253,6 +254,7 @@ struct WorldService::Impl {
         }
 
         bool enter(Id id) {
+            close_package();
             if (!brain->start(id)) {
                 fail("unresolved fight event package");
                 return false;
@@ -323,6 +325,7 @@ struct WorldService::Impl {
                 const bool accepted = phase == Phase::Idle || health_break || (phase == Phase::Attack && sub->can_break);
                 if (accepted && sub->slot >= 0 && size_t(sub->slot) < fight.misc.size()) {
                     return_phase = sub->resume ? phase : Phase::Idle;
+                    close_package();
                     if (brain->interrupt(fight.misc[sub->slot], sub->resume && phase != Phase::Idle)) {
                         sync_saved_movement();
                         cleanup(CleanupPath::EnteredSubcondition);
@@ -376,6 +379,7 @@ struct WorldService::Impl {
                   reaction != invalid_id);
             if (reaction != invalid_id) {
                 if (phase != Phase::Health || health_reaction != reaction) {
+                    close_package();
                     if (!brain->interrupt(reaction, false)) return false;
                     sync_saved_movement();
                     cleanup(CleanupPath::EnteredHealth);
@@ -419,6 +423,7 @@ struct WorldService::Impl {
 
         void settle_complete() {
             if (brain->status() != Status::Complete) return;
+            close_package();
             cleanup(CleanupPath::NormalFinish);
             sync_saved_movement();
             const std::optional<SavedMovement> saved = saved_movement.empty() ? std::nullopt
@@ -435,16 +440,27 @@ struct WorldService::Impl {
                 sync_saved_movement();
                 if (phase == Phase::Subcondition) phase = return_phase;
             } else {
-                attack_process = false;
                 phase = Phase::Idle;
             }
+        }
+
+        // The general sequence cleanup clears the leaving package's
+        // attack-process bit.
+        void close_package() { announced.erase(brain->location().package); }
+
+        // A member counts while its brain runs an active package whose
+        // attack-process bit is set.
+        bool announced_now() const {
+            const Status status = brain->status();
+            const bool running = status == Status::Running || status == Status::Blocked || status == Status::Boundary;
+            return running && announced.count(brain->location().package);
         }
 
         void cancel_fight() {
             brain->cancel(true);
             saved_movement.clear();
             leave_roster();
-            attack_process = false;
+            announced.clear();
             phase = Phase::Admission;
             return_phase = Phase::Idle;
             health_reaction = invalid_id;
@@ -523,6 +539,7 @@ struct WorldService::Impl {
                 // The sender kept the override (cleanup false); the receiving
                 // jump-state Enter runs the forced cleanup first.
                 sync_saved_movement();
+                close_package();
                 cleanup(CleanupPath::TransferReceiver);
                 brain->enter_transfer();
             }
@@ -532,9 +549,9 @@ struct WorldService::Impl {
                 if (reaction != health_reaction) {
                     health_reaction = reaction;
                     if (reaction == invalid_id) {
+                        close_package();
                         brain->cancel();
                         phase = Phase::Idle;
-                        attack_process = false;
                     } else if (!enter(reaction)) {
                         return;
                     } else {
@@ -564,6 +581,7 @@ struct WorldService::Impl {
                     if (!(event.recipient == handle)) return;
                     trace("death notify source=%u", event.auxiliary_source.slot);
                     const Id death = named_package(*image, pawn_def().packages, "Death");
+                    if (death != invalid_id) close_package();
                     if (death != invalid_id && brain->interrupt(death, false)) {
                         // FightDead Enter restores before the Death package.
                         sync_saved_movement();
@@ -661,25 +679,6 @@ struct WorldService::Impl {
             }
         }
 
-        Object* attached_actor(int32_t index, bool create) {
-            const auto row = view(pawn, &world()).row("NPCAttachedActors", index);
-            Object* actor = row.get<Object*>("AttachedActor", PropKind::Object);
-            if (world().is_live(actor)) return actor;
-            if (!create) return nullptr;
-            Object* tmpl = row.get<Object*>("AttachedActorArcheType", PropKind::Object);
-            if (!tmpl) return nullptr;
-            std::string error;
-            actor = world().spawn(tmpl->cls, pawn, {}, world().get_vec(pawn, "Location"), world().get_rot(pawn, "Rotation"), tmpl, &error);
-            if (actor) {
-                row.set("AttachedActor", PropKind::Object, actor);
-                world().set_object(actor, "Base", pawn);
-                world().set_object(actor, "HostActor", pawn);
-                view(actor).set("ActorID", PropKind::Int, index);
-                world().note_once("Sphinx: attached actor receiver uses the pawn base without a skeletal socket transform");
-            }
-            return actor;
-        }
-
         Object* resolve_asset(Value value) const {
             if (value.kind != ValueKind::Object || value.data >= image->data().assets.size())
                 return nullptr;
@@ -723,13 +722,17 @@ struct WorldService::Impl {
                     return true;
                 }
                 case 3: return play_particle(action.record, fields);
-                case 10: {
-                    const auto socket = view(pawn, &world()).child("LockOnInfo").row("TargetSockets",
-                        view(pawn, &world()).child("LockOnInfo").get<int32_t>("currentIndexOfTargetingSocket", PropKind::Int));
-                    if (!socket) return false;
-                    socket.flag("bEnable", fields.integer("bEnabled"));
+                case 10:
+                    // Reflected LockTargetsSet(LockIndex, bEnabled); the script
+                    // bounds-checks the signed index.
+                    npc_lock_targets_set(world(), pawn, fields.integer("LockIndex"), fields.integer("bEnabled"));
                     return true;
-                }
+                case 19:
+                    npc_set_no_damage_effect(world(), pawn, fields.integer("NoDamageEffect"),
+                                             fields.integer("BlockVorpalBlade"), fields.integer("BlockHobbyHorse"),
+                                             fields.integer("BlockEyeStaff"), fields.integer("BlockTeapotCannon"),
+                                             fields.integer("BlockNPCProject"));
+                    return true;
                 case 25:
                     fail("AttachAlice: host pawn attachment is not implemented");
                     return false;
@@ -740,14 +743,16 @@ struct WorldService::Impl {
                     trace("modify rotate rate=%d,%d,%d goto_speed=%.3f", rate.pitch, rate.yaw, rate.roll, go_to.speed);
                     return true;
                 }
-                case 28: {
-                    auto* tree = animtree();
-                    if (!tree) return false;
-                    auto* control = tree->find_skel_control(names().make_split(std::string(fields.text("ControlName"))));
-                    return control && tree->set_control_active(control, fields.integer("Active"));
-                }
+                case 28:
+                    // Reflected pawn ToggleSkeletalControl: StartLookatAlice or
+                    // DisableHeadTrack in the cooked script.
+                    npc_toggle_skeletal_control(world(), pawn, std::string(fields.text("ControlName")).c_str(),
+                                                fields.integer("Active"));
+                    return true;
                 case 29:
-                    attack_process = fields.integer("Actived");
+                    // The attack-process bit of the current event package.
+                    if (fields.integer("Actived")) announced.insert(brain->location().package);
+                    else announced.erase(brain->location().package);
                     return true;
                 case 33:
                     world().set_byte(pawn, "CollisionType", uint8_t(fields.integer("CollisionType")));
@@ -756,19 +761,10 @@ struct WorldService::Impl {
                     world().set_bool(pawn, "bSkipCheckEyeStaff", !fields.integer("bBlockES"));
                     world().set_bool(pawn, "bSkipCheckTeapotCannon", !fields.integer("bBlockTC"));
                     return true;
-                case 39: {
-                    const bool enabled = fields.integer("bActive");
-                    Object* actor = attached_actor(fields.integer("ActorID"), enabled);
-                    if (!actor) return !enabled && bool(view(pawn, &world()).row("NPCAttachedActors", fields.integer("ActorID")));
-                    const int32_t health = fields.integer("HP");
-                    if (enabled && health >= 0) {
-                        view(actor).set("HP", PropKind::Int, health);
-                        view(actor).set("FullHP", PropKind::Int, health);
-                    }
-                    world().set_bool(actor, "bCollideActors", enabled);
-                    world().set_bool(actor, "bBlockActors", enabled);
+                case 39:
+                    npc_toggle_attached_actor(world(), pawn, fields.integer("ActorID"), fields.integer("bActive"),
+                                              fields.integer("HP"));
                     return true;
-                }
                 case 40:
                     // The pawn's attached-actor visibility virtual, shared with
                     // AliceAnimNotify_SetHideNPCAttachActor. A missing actor
@@ -1073,7 +1069,7 @@ struct WorldService::Impl {
         int32_t count = 0;
         for (const auto& group : team.rosters)
             for (const Entity* member : group)
-                if (member->attack_process && kynapse_controller_brain(world, member->controller))
+                if (member->announced_now() && kynapse_controller_brain(world, member->controller))
                     ++count;
         return count;
     }

@@ -2306,3 +2306,91 @@ TEST(w1_tv0025_attached_anim_skips_without_spawning) {
     destroy_rig(world, rig);
 }
 #endif
+
+// --- TV-0025-wave2 receivers ------------------------------------------------
+TEST(w1_tv0025_strikeback_effect_flags_pack_and_clear) {
+    const uint32_t node = 0x80000000u | 1u << 29 | 1u << 27 | 1u << 25;
+    CHECK_EQ(no_damage_effect_word(0x80000005u, node), 0xDC000005u);
+    CHECK_EQ(no_damage_effect_word(0xDC000005u, 0u), 0x80000005u);
+}
+
+TEST(w1_tv0025_toggle_actor_deactivate_retains_instance_and_hp) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {true}, {false}, {false});
+    CHECK(rig.pawn && rig.attached.size() == 1);
+    if (!rig.pawn || rig.attached.size() != 1) return;
+    Object* oil = rig.attached[0];
+    put(oil, "HP", int32_t(800));
+    put(oil, "FullHP", int32_t(1000));
+    put(oil, "LockOnSocketIndex", int32_t(-1));
+    put_bool(oil, "bIsAwake", true);
+    const size_t actors = world.actors().size();
+    CHECK(npc_toggle_attached_actor(world, rig.pawn, 0, false, -1) == oil);
+    CHECK(row_object(rig.pawn, "NPCAttachedActors", 0, "AttachedActor") == oil);
+    CHECK_EQ(get<int32_t>(oil, "HP"), 800);
+    CHECK_EQ(get<int32_t>(oil, "FullHP"), 1000);
+    CHECK(!get_bool(oil, "bIsAwake"));
+    CHECK(!get_bool(oil, "bHidden"));
+    CHECK_EQ(world.actors().size(), actors);
+    destroy_rig(world, rig);
+}
+
+TEST(w1_tv0025_toggle_actor_activates_and_sets_both_hp_fields) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    Object* archetype = f->make("AliceGame.AliceGameNPCAttachedActor", nullptr, "TvOilArchetype");
+    CHECK(rig.pawn && archetype);
+    if (!rig.pawn || !archetype) return;
+    const Struct* type = nullptr;
+    struct_rows(rig.pawn, "NPCAttachedActors", 1, &type);
+    put_row_object(rig.pawn, "NPCAttachedActors", 0, "AttachedActorArcheType", archetype);
+    const size_t actors = world.actors().size();
+    Object* oil = npc_toggle_attached_actor(world, rig.pawn, 0, true, 1000);
+    CHECK(oil != nullptr);
+    if (!oil) return;
+    CHECK_EQ(world.actors().size(), actors + 1);
+    CHECK(row_object(rig.pawn, "NPCAttachedActors", 0, "AttachedActor") == oil);
+    CHECK(get_bool(oil, "bIsAwake"));
+    CHECK_EQ(get<int32_t>(oil, "HP"), 1000);
+    CHECK_EQ(get<int32_t>(oil, "FullHP"), 1000);
+    CHECK(world.get_object(oil, "HostActor") == rig.pawn);
+    // HP -1 on a later activation preserves both fields.
+    CHECK(npc_toggle_attached_actor(world, rig.pawn, 0, true, -1) == oil);
+    CHECK_EQ(world.actors().size(), actors + 1);
+    CHECK_EQ(get<int32_t>(oil, "HP"), 1000);
+    rig.attached.push_back(oil);
+    destroy_rig(world, rig);
+}
+
+TEST(w1_tv0025_target_enable_has_signed_array_bounds) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    CHECK(rig.pawn);
+    if (!rig.pawn) return;
+    Property* info = prop(rig.pawn, "LockOnInfo");
+    Struct* info_type = info ? prop_struct_type(info) : nullptr;
+    Property* sockets = info_type ? info_type->find_prop(names().make("TargetSockets")) : nullptr;
+    CHECK(sockets && sockets->pk == PropKind::Array);
+    if (!sockets) return;
+    Property* inner = prop_inner(sockets);
+    Struct* socket_type = prop_struct_type(inner);
+    Property* enable = socket_type->find_prop(names().make("bEnable"));
+    auto& items = *reinterpret_cast<ScriptArray*>(rig.pawn->props + info->offset + sockets->offset);
+    const int32_t stride = prop_element_stride(inner);
+    auto state = [&](int i) { return bool_get(enable, static_cast<uint8_t*>(items.data) + size_t(i) * stride + enable->offset); };
+    for (int32_t index : {-1, 0, 2}) {
+        array_resize(items, 2, stride);
+        std::memset(items.data, 0, size_t(2 * stride));
+        CHECK(npc_lock_targets_set(world, rig.pawn, index, true));
+        CHECK_EQ(state(0), index == 0);
+        CHECK(!state(1));
+    }
+    array_resize(items, 0, stride);
+    destroy_rig(world, rig);
+}

@@ -781,3 +781,15 @@ TEST(sphinx_tv0025_interrupt_restores_on_replacement_not_on_enqueue) {
     CHECK(cleanup_restores(CleanupPath::EnteredShieldReaction));
     CHECK(cleanup_restores(CleanupPath::NormalFinish));
 }
+
+// TV-0025-wave2 announce-team-scan-gates-second-grunt: the scan counts every
+// announced member, so B sees 1 while A is announced and 0 after A clears.
+TEST(sphinx_tv0025_announce_team_scan_gates_second_grunt) {
+    std::vector<bool> announced{true, false};  // grunt_a set, grunt_b checks
+    CHECK_EQ(attacking_count(true, true, announced), 1);
+    CHECK(!(attacking_count(true, true, announced) < 1));  // B's "< 1" gate fails
+    announced[0] = false;
+    CHECK_EQ(attacking_count(true, true, announced), 0);
+    CHECK(attacking_count(true, true, announced) < 1);
+    CHECK_EQ(attacking_count(true, true, {true}), 1);  // A counts itself while announced
+}

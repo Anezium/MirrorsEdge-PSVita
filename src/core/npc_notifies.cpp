@@ -8,6 +8,7 @@
 #include "linker.h"
 #include "names.h"
 #include "objects.h"
+#include "vm.h"
 #include "props.h"
 #include "world.h"
 
@@ -165,6 +166,91 @@ AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id
     return AttachedAnim::Played;
 }
 #endif
+
+bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set) {
+    if (!pawn || !world.is_live(pawn)) return false;
+    return world.event_parms(pawn, "LockTargetsSet", [&](Function* fn, uint8_t* parms) {
+        for (Property* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm)) continue;
+            const std::string name = names().str(p->name);
+            if (name == "Index" && p->pk == PropKind::Int) std::memcpy(parms + p->offset, &index, sizeof index);
+            if (name == "Set" && p->pk == PropKind::Bool) bool_set(p, parms + p->offset, set);
+        }
+    });
+}
+
+bool npc_toggle_skeletal_control(World& world, Object* pawn, const char* control, bool active) {
+    if (!pawn || !world.is_live(pawn)) return false;
+    const Name name = names().make_split(control);
+    return world.event_parms(pawn, "ToggleSkeletalControl", [&](Function* fn, uint8_t* parms) {
+        for (Property* p : fn->own_props) {
+            if (!(p->prop_flags & CPF_Parm)) continue;
+            if (p->pk == PropKind::Name) std::memcpy(parms + p->offset, &name, sizeof name);
+            if (p->pk == PropKind::Bool) bool_set(p, parms + p->offset, active);
+        }
+    });
+}
+
+Object* npc_toggle_attached_actor(World& world, Object* pawn, int32_t actor_id, bool active, int32_t hp) {
+    if (!pawn || !world.is_live(pawn)) return nullptr;
+    const Row slot = row(world, pawn, "NPCAttachedActors", actor_id);
+    if (!slot) return nullptr;
+    Object* actor = slot.object("AttachedActor");
+    if (actor && !world.is_live(actor)) actor = nullptr;
+    if (!actor && active) {
+        Object* archetype = slot.object("AttachedActorArcheType");
+        std::string why;
+        actor = archetype ? world.spawn(archetype->cls, pawn, Name{}, world.get_vec(pawn, "Location"),
+                                        world.get_rot(pawn, "Rotation"), archetype, &why) : nullptr;
+        if (!actor) return nullptr;
+        slot.set_object("AttachedActor", actor);
+        world.set_object(actor, "Base", pawn);
+        world.set_object(actor, "HostActor", pawn);
+        if (Property* p = world.prop_of(actor, "ActorID"); p && p->pk == PropKind::Int)
+            std::memcpy(actor->props + p->offset, &actor_id, sizeof actor_id);
+        const Property* socket = slot.field("LockOnSocketIndex");
+        if (Property* p = world.prop_of(actor, "LockOnSocketIndex"); socket && p && p->pk == PropKind::Int)
+            std::memcpy(actor->props + p->offset, slot.data + socket->offset, sizeof(int32_t));
+        world.note_once("Sphinx: attached actor receiver uses the pawn base without a skeletal socket transform");
+    }
+    if (!actor) return nullptr;
+    world.set_bool(actor, "bIsAwake", active);
+    if (active && hp > 0) {
+        for (const char* field : {"HP", "FullHP"})
+            if (Property* p = world.prop_of(actor, field); p && p->pk == PropKind::Int)
+                std::memcpy(actor->props + p->offset, &hp, sizeof hp);
+    }
+    npc_lock_targets_set(world, pawn, int_field(world, actor, "LockOnSocketIndex", -1), active);
+    return actor;
+}
+
+uint32_t no_damage_effect_word(uint32_t pawn_word, uint32_t node_word) {
+    constexpr uint32_t mask = 0x7C000000u;
+    pawn_word &= ~mask;
+    if (!(node_word >> 31 & 1u)) return pawn_word;
+    auto bit = [&](int source) { return node_word >> source & 1u; };
+    return pawn_word | bit(29) << 30 | bit(28) << 29 | bit(27) << 28 | bit(27) << 27 | bit(25) << 26;
+}
+
+void npc_set_no_damage_effect(World& world, Object* pawn, bool master, bool vorpal, bool hobby_horse,
+                              bool eye_staff, bool teapot, bool npc_project) {
+    if (!pawn || !world.is_live(pawn)) return;
+    // Retail stores the declared bools MSB first: the node word holds the
+    // master at bit 31 and the five Block flags at 30..26; the pawn's
+    // bSkipEffectWhen*Damaged flags sit at 30..26 of their word.
+    static const char* const skip[] = {"bSkipEffectWhenVBDamaged", "bSkipEffectWhenHHDamaged",
+                                       "bSkipEffectWhenESDamaged", "bSkipEffectWhenTCDamaged",
+                                       "bSkipEffectWhenNPCProjectDamaged"};
+    const bool block[] = {vorpal, hobby_horse, eye_staff, teapot, npc_project};
+    uint32_t node_word = uint32_t(master) << 31;
+    uint32_t pawn_word = 0;
+    for (int i = 0; i < 5; ++i) {
+        node_word |= uint32_t(block[i]) << (30 - i);
+        pawn_word |= uint32_t(world.get_bool(pawn, skip[i])) << (30 - i);
+    }
+    pawn_word = no_damage_effect_word(pawn_word, node_word);
+    for (int i = 0; i < 5; ++i) world.set_bool(pawn, skip[i], pawn_word >> (30 - i) & 1u);
+}
 
 bool npc_native_notify(World& world, Object* owner, Object* notify) {
     if (!notify || !notify->cls) return false;

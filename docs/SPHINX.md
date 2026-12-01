@@ -198,6 +198,17 @@ pawn still in PHYS_None gets PHYS_Walking through the actor physics setter
 (SPEC-W1-sphinx-movement step 3). The wave-2 grunts spawn in PHYS_None with
 no authored SetPhysics, so their first approach makes them walk.
 
+The wave-2 receivers follow SPEC-W1-wave2-sphinx-closure. Action 10 calls
+the pawn's `LockTargetsSet(LockIndex, bEnabled)` script. Action 19 repacks
+the node's flags into the pawn's five `bSkipEffectWhen*Damaged` bits on
+retail-numbered words, keeping retail's second use of source bit 27. Action
+28 calls the pawn's `ToggleSkeletalControl` script. Action 29 sets or clears
+the attack-process bit of the current event package, and the general
+cleanup clears the leaving package's bit. The teammate count reads those
+bits. Action 39 marks the attached actor awake, writes both HP fields only
+for HP > 0 and calls `LockTargetsSet` on its lock socket. Deactivation keeps
+the instance and its HP.
+
 Actions 40 (ToggleAttachedActorHidden) and 42 (SetHideSelf) go through the
 pawn's attached-actor visibility setter and visibility helper in
 `npc_notifies.cpp`, shared with the HidePawn and SetHideNPCAttachActor

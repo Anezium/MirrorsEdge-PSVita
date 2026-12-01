@@ -30,6 +30,33 @@ bool npc_set_attached_hidden(World& world, Object* pawn, int32_t index, bool hid
 // mesh slot. `drop` overrides the spawned actor (tests inject it).
 bool npc_unattach_component(World& world, Object* pawn, int32_t index, Object* drop = nullptr);
 
+// Pawn LockTargetsSet(Index, Set) (AliceGame export 18699), the reflected
+// receiver of Sphinx actions 10 and 39. Returns false when the script call
+// is missing or fails.
+bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set);
+
+// Pawn ToggleSkeletalControl(ControlName, bSetActived) (export 18734), the
+// reflected receiver of Sphinx action 28.
+bool npc_toggle_skeletal_control(World& world, Object* pawn, const char* control, bool active);
+
+// Sphinx action 39 receiver (retail 0x82ADC778). Bounds-checks ActorID; on
+// activation uses the live actor or spawns the row's archetype at the pawn
+// (host has no socket transform) and records host, slot and lock socket,
+// marks it awake and writes HP and FullHP only for hp > 0. Deactivation
+// clears awake on an existing actor and creates nothing. Either successful
+// lane calls LockTargetsSet(LockOnSocketIndex, active). Returns the actor.
+Object* npc_toggle_attached_actor(World& world, Object* pawn, int32_t actor_id, bool active, int32_t hp);
+
+// Sphinx action 19 word repack (retail 0x82B22360) on retail-numbered 32-bit
+// words: a clear master (node bit 31) clears pawn bits 30..26; otherwise node
+// bits 29, 28, 27, 27, 25 go to pawn bits 30, 29, 28, 27, 26.
+uint32_t no_damage_effect_word(uint32_t pawn_word, uint32_t node_word);
+
+// Applies action 19 to the pawn's five bSkipEffectWhen*Damaged bools from the
+// node's NoDamageEffect and Block* flags, in retail MSB-first bit order.
+void npc_set_no_damage_effect(World& world, Object* pawn, bool master, bool vorpal, bool hobby_horse,
+                              bool eye_staff, bool teapot, bool npc_project);
+
 enum class AttachedAnim { Played, NoActor, BadIndex, NoNode, Rejected };
 
 #ifdef AMR_HOST_NAVIGATION
