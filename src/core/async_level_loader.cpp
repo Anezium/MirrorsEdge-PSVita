@@ -1,3 +1,4 @@
+#include "core/native_thread.h"
 #include "async_level_loader.h"
 #include "cache_hash.h"
 #include "activation_bundle.h"
@@ -69,7 +70,7 @@ struct AsyncLevelLoader::Impl {
 #endif
 #ifdef __vita__
     SceUID thread=-1;
-    static int entry(SceSize,void* arg){(**static_cast<Impl**>(arg)).loop();return 0;}
+    static int entry(SceSize,void* arg){NativeThreadScope cleanup;(**static_cast<Impl**>(arg)).loop();return 0;}
 #else
     std::thread thread;
 #endif
@@ -85,7 +86,7 @@ struct AsyncLevelLoader::Impl {
         if(sceKernelStartThread(thread,sizeof self,&self)<0){sceKernelDeleteThread(thread);throw std::runtime_error("loader thread start");}
 #else
         if(const char* delay=std::getenv("AMR_ASYNC_DELAY_US"))
-            delay_us=unsigned(std::min(5000,std::max(0,std::atoi(delay))));
+            delay_us=unsigned(std::min(500000,std::max(0,std::atoi(delay))));
         thread=std::thread([this]{loop();});
 #endif
     }
@@ -181,6 +182,10 @@ AsyncLevelLoader::AsyncLevelLoader(const std::string& directory,const std::strin
 }
 AsyncLevelLoader::~AsyncLevelLoader()=default;
 bool AsyncLevelLoader::prefetch(const std::string& level, bool demand) {
+#ifndef __vita__
+    if (!demand) if (const char* enabled = std::getenv("AMR_ASYNC_PREFETCH"))
+        if (std::string(enabled) == "0") return false;
+#endif
     if(!impl_)return false;
     if(impl_->pending && impl_->cancelled && impl_->completed.load(std::memory_order_acquire)) {
         impl_->wait();impl_->result={};
@@ -198,7 +203,7 @@ bool AsyncLevelLoader::prefetch(const std::string& level, bool demand) {
 AsyncLevelLoader::Result AsyncLevelLoader::take(const std::string& level) {
     if(!impl_){Result r;r.error=error_;return r;}
     if(impl_->pending && (impl_->level!=level || impl_->cancelled)){impl_->wait();impl_->result={};}
-    if(!impl_->pending && !prefetch(level)){Result r;r.error="async catalog level absent: "+level;return r;}
+    if(!impl_->pending && !prefetch(level, true)){Result r;r.error="async catalog level absent: "+level;return r;}
     const uint64_t begin=clock_us();impl_->wait();Result result=std::move(impl_->result); result.take_us=begin; result.overlap_us=begin > result.start_us ? std::min(begin,result.finish_us)-result.start_us : 0; result.busy_declines=impl_->busy_declines; impl_->busy_declines=0;result.wait_us=clock_us()-begin;return result;
 }
 void AsyncLevelLoader::cancel(const std::string& level) {

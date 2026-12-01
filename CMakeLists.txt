@@ -77,6 +77,13 @@ foreach(input IN LISTS AMR_CACHE_INPUTS)
   string(APPEND AMR_CACHE_REVISION_INPUT "${digest}")
 endforeach()
 string(SHA256 AMR_COLLISION_REVISION "${AMR_CACHE_REVISION_INPUT}")
+# EE's optional att22 A/B consumes the owner's exact immutable baseline pack.
+# Enable only after the retained host recook proves identical cache payloads.
+option(AMR_ATT22_CACHE_AB "Accept the audited att22 cache revision for the EE A/B" OFF)
+set(AMR_ATT22_CACHE_REVISION "")
+if(AMR_ATT22_CACHE_AB)
+  set(AMR_ATT22_CACHE_REVISION "c6d31bf8836166a9bf850845424756f7beaa8be6523ee7b65ffe8a759c636e29")
+endif()
 configure_file(src/core/collision_revision.h.in generated/collision_revision.h @ONLY)
 
 list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp)
@@ -142,6 +149,24 @@ if(AMR_VITA)
     SceAudio_stub ScePower_stub m)
   target_link_libraries(amr_vita amr_skin)
   target_link_libraries(amr_vita ScePerf_stub)
+  # Native sceKernel threads still need GCC's emulated TLS. Weak pthread
+  # references alone resolve to zero and silently share every thread_local.
+  # Keep every formerly weak gthread reference strong; audit the final ELF.
+  target_link_options(amr_vita PRIVATE
+    -Wl,-u,pthread_cancel
+    -Wl,-u,pthread_once
+    -Wl,-u,pthread_getspecific
+    -Wl,-u,pthread_setspecific
+    -Wl,-u,pthread_key_create
+    -Wl,-u,pthread_key_delete
+    -Wl,-u,pthread_mutex_lock
+    -Wl,-u,pthread_mutex_unlock
+    -Wl,-u,pthread_mutex_init
+    -Wl,-u,pthread_mutex_destroy
+    -Wl,-u,pthread_cond_wait
+    -Wl,-u,pthread_cond_broadcast
+  )
+  target_link_libraries(amr_vita pthread)
   # vita-elf-create appends its SCE data (module info, exports, relocations)
   # to the end of segment 0 and fails if it runs into segment 1. The default
   # script leaves only the gap to the next 64 KiB boundary, which can shrink
@@ -386,6 +411,7 @@ endif()
 
 if(NOT AMR_VITA)
   target_sources(amr_unit_tests PRIVATE tests/unit/test_async_package_loader.cpp)
+  target_sources(amr_unit_tests PRIVATE tests/unit/test_native_thread.cpp)
 endif()
 
 # DY activation bundles: portable LZ4 package blocks and zstd-3 ALC1 blocks.

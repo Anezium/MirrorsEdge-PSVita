@@ -149,8 +149,9 @@ const MOpFields& matinee_class(Class* cls) {
             "PlayRate", "Position", "bIsPlaying", "bPaused", "bReversePlayback"
         };
         MOpFields fields;
+        auto& name_table = names();
         for (int i = 0; i < MoFieldCount; ++i)
-            fields.fields[i] = cls->find_prop(names().make(field_names[i]));
+            fields.fields[i] = cls->find_prop(name_table.make(field_names[i]));
         it = g_matinee_classes.emplace(cls, fields).first;
     }
     g_matinee_last_class = cls;

@@ -11,11 +11,14 @@
 #include <cstdio>
 #include <cstring>
 #include <sstream>
+#include <mutex>
 #include <sys/stat.h>
 
 namespace amr {
 namespace {
 thread_local BundleConfig config;
+std::mutex notes_mutex;
+std::vector<std::string> notes;
 constexpr size_t block_size=65536, window_size=256*1024, budget=32*1024*1024;
 uint64_t clock_us() { return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
     std::chrono::steady_clock::now().time_since_epoch()).count()); }
@@ -112,9 +115,20 @@ bool bundle_load(char kind,const std::string& name,uint64_t source_size,BundleIm
     const std::string key="activation-bundle-1\n"+std::string(1,kind)+"\n"+name+"\n"+std::to_string(source_size)+"\n"+found_key;
     bool ok=bundle_read(config.directory+"/"+found,key,image,error);
     image->bytes+=n;image->reads+=1;
-    if(ok)std::fprintf(stdout,"load bundle %c %s raw=%llu card=%llu reads=%llu decode_us=%llu\n",kind,name.c_str(),
-        (unsigned long long)image->size,(unsigned long long)image->bytes,(unsigned long long)image->reads,(unsigned long long)image->decode_us);
+    if(ok)bundle_note("load bundle " + std::string(1,kind) + " " + name +
+        " raw="+std::to_string(image->size)+" card="+std::to_string(image->bytes)+
+        " reads="+std::to_string(image->reads)+" decode_us="+std::to_string(image->decode_us));
     return ok;
+}
+void bundle_note(std::string line) {
+    std::lock_guard<std::mutex> lock(notes_mutex);
+    notes.push_back(std::move(line));
+}
+std::vector<std::string> bundle_diagnostics() {
+    std::lock_guard<std::mutex> lock(notes_mutex);
+    std::vector<std::string> result;
+    result.swap(notes);
+    return result;
 }
 bool bundle_write(const std::string& source,char kind,const std::string& name,const std::vector<uint8_t>& raw,
                   uint32_t reserve,const std::string& directory,std::string* row,std::string* error) {

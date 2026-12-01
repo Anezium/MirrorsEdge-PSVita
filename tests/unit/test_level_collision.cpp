@@ -1,6 +1,7 @@
 #include "core/collision_instanced.h"
 
 #include "core/collision_cook.h"
+#include "core/activation_bundle.h"
 #include "test.h"
 #include "pkg_builder.h"
 #include "core/level_collision.h"
@@ -286,4 +287,13 @@ TEST(alc3_roundtrip_rejects_shrunk_instance_box) {
     CHECK(packed.instanced_corner_hash(stored, computed, contained, &error));
     CHECK_EQ(stored, computed);
     CHECK(!contained);
+}
+
+TEST(level_collision_sync_bundle_missing_identity_fails_closed) {
+ Linker lk; LevelCollisionWorld world; std::string error;
+ bundle_config({true,"/absent-ec-bundles",std::string(64,'a')});
+ CHECK(!world.add(lk,"MissingLevel",&error));
+ bundle_config({});
+ CHECK(error.find("collision bundle REQUIRED:")==0);
+ CHECK_EQ(world.fallbacks(),0);
 }

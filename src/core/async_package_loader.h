@@ -17,7 +17,7 @@ public:
     };
     AsyncPackageLoader(std::string directory, std::string pack_id);
     ~AsyncPackageLoader();
-    bool prefetch(const std::string& level);
+    bool prefetch(const std::string& level, bool demand = false);
     Result take(const std::string& level);
     void cancel(const std::string& level);
 private:
