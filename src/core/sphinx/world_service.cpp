@@ -854,6 +854,16 @@ struct WorldService::Impl {
                 case 42:
                     npc_set_pawn_hidden(world(), pawn, fields.integer("bHide"));
                     return true;
+                case uint8_t(Opcode::ToggleSubcondition):
+                    if (!find_fight_config(*image, pawn_id).fields.count ||
+                        !toggle_subconditions(fight, fields)) {
+                        fail("ToggleSubcondition: missing fight configuration or invalid condition rows");
+                        return false;
+                    }
+                    trace("subcondition toggle variant=%d near=%d far=%d details=%u",
+                          fields.integer("ConditionIndex"), fields.integer("NearGroupSubConditionCheckActive", 1),
+                          fields.integer("FarGroupSubConditionCheckActive", 1), fields.array("DetailToggle").count);
+                    return true;
                 case 54: {
                     const int32_t index = fields.integer("Index");
                     if (index >= 0 && index < 16) globe[index] = fields.integer("Value");

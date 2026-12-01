@@ -148,6 +148,23 @@ Config find_fight_config(const Image& image, Id pawn) {
     return {image, {}};
 }
 
+bool toggle_subconditions(FightConfig& fight, Config action) {
+    const int32_t index = action.integer("ConditionIndex");
+    if (index < 0) return false;
+    if (size_t(index) >= fight.variants.size()) return true;
+
+    auto& rows = fight.subconditions[index];
+    const auto detail = action.array("DetailToggle");
+    // The retail loop assumes authored bytes never outnumber the live rows.
+    if (detail.count > rows.size()) return false;
+    auto& variant = fight.variants[index];
+    variant.check_subconditions[0] = action.integer("NearGroupSubConditionCheckActive", 1) != 0;
+    variant.check_subconditions[1] = action.integer("FarGroupSubConditionCheckActive", 1) != 0;
+    for (uint32_t i = 0; i < detail.count; ++i)
+        rows[i].active = (action.image.data().values[detail.first + i].data & 1u) != 0;
+    return true;
+}
+
 int initial_group(bool near_first, const int32_t (&occupied)[2], const int32_t (&capacity)[2]) {
     const int preferred = near_first ? 0 : 1;
     return occupied[preferred] == capacity[preferred] ? 1 - preferred : preferred;

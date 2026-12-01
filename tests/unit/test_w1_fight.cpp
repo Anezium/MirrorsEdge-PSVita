@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/actor_collision.h"
+#include "core/audio_runtime.h"
 #include "core/collision.h"
 #include "core/instance.h"
 #include "core/kismet.h"
@@ -2900,6 +2901,113 @@ TEST(w1_tv0030_breakable_damage_types_are_exact_classes) {
     add_object(hive, "DamageTypes", nullptr);
     accepts(nullptr, true);
 }
+
+TEST(w1_tv0035_breakable_target_location_uses_live_render_origin) {
+    Fixture* f = ready();
+    if (!f) return;
+    auto& world = *f->world;
+    auto* hive = f->make("AliceGame.GameBreakableActor", nullptr, "HiveAimTarget");
+    auto* sphere = f->make("Engine.DrawSphereComponent", hive, "HiveAimSphere");
+    auto* weapon = f->make("AliceGame.EyeStaff", nullptr, "HiveAimWeapon");
+    CHECK(hive && sphere && weapon && prop(hive, "RenderComponent"));
+    if (!hive || !sphere || !weapon || !prop(hive, "RenderComponent")) return;
+
+    const auto query = [&](Object* requested_by, bool alternate, Vec3 expected) {
+        Vec3 point{};
+        CHECK(world.event_parms(hive, "GetTargetLocation", [&](Function* fn, uint8_t* parms) {
+            for (auto* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
+                if (p->pk == PropKind::Object) arg_object(requested_by)(p, parms + p->offset);
+                if (p->pk == PropKind::Bool) arg_bool(alternate)(p, parms + p->offset);
+            }
+        }, [&](Function* fn, const uint8_t* parms) {
+            std::memcpy(&point, parms + fn->return_prop->offset, sizeof point);
+        }));
+        CHECK_EQ(point.x, expected.x);
+        CHECK_EQ(point.y, expected.y);
+        CHECK_EQ(point.z, expected.z);
+    };
+    const Vec3 actor_location{-152627.59375f, -101765.2265625f, -131295.546875f};
+    const Vec3 render_origin{-152625.f, -101760.f, -131280.f};
+    world.set_vec(hive, "Location", actor_location);
+    world.set_vec(hive, "DrawScale3D", {1, 1, 1});
+    world.set_float(hive, "DrawScale", 1.f);
+    world.set_vec(sphere, "Translation", {render_origin.x - actor_location.x, render_origin.y - actor_location.y,
+                                         render_origin.z - actor_location.z});
+    put(hive, "RenderComponent", sphere);
+    query(weapon, false, render_origin);
+    world.set_vec(sphere, "Translation", {1, 2, 3});
+    world.set_vec(hive, "Location", {1, 2, 3});
+    query(nullptr, true, {2, 4, 6});
+    put<Object*>(hive, "RenderComponent", nullptr);
+    query(nullptr, true, {1, 2, 3});
+}
+
+#ifdef AMR_HOST_NAVIGATION
+TEST(w1_tv0035_intro_hive_keeps_zero_threshold_and_carries_overflow) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) {
+        std::puts("    SKIP: VoT_06 level package directory is not configured");
+        return;
+    }
+    std::string error;
+    auto level = Package::load_file(std::string(dir) + "/Chapter1_W1_VoT_06_NPC.upk", &error);
+    CHECK(level);
+    if (!level) return;
+    Package* cooked = level.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(level)));
+    if (!fixture.ok) return;
+    auto& world = *fixture.world;
+    register_audio_natives(*fixture.vm, world);
+    auto* hive = fixture.lk.resolve(cooked, 611);
+    auto* pepper = fixture.lk.find_class("AliceGame.DmgType_EyeStaff_RangeProjectile");
+    auto* other = fixture.lk.find_class("AliceGame.DmgType_General_Melee_Blunt1");
+    CHECK(hive && pepper && other);
+    if (!hive || !pepper || !other) return;
+    world.set_object(hive, "WorldInfo", world.world_info());
+    world.set_bool(hive, "bHidden", false);
+    world.set_bool(hive, "bCollideActors", true);
+    const auto damage = [&](int32_t amount, Class* damage_type) {
+        return world.event_parms(hive, "TakeDamage", [&](Function* fn, uint8_t* parms) {
+            if (const auto* p = fn->find_prop(names().make("Damage")))
+                std::memcpy(parms + p->offset, &amount, sizeof amount);
+            if (const auto* p = fn->find_prop(names().make("DamageType")))
+                std::memcpy(parms + p->offset, &damage_type, sizeof damage_type);
+        });
+    };
+    const auto* steps = prop(hive, "BreakableSteps");
+    const auto* inner = prop_inner(steps);
+    const auto* layout = prop_struct_type(inner);
+    const auto* threshold = layout ? layout->find_prop(names().make("DamageThreshold")) : nullptr;
+    CHECK(threshold && get<ScriptArray>(hive, "BreakableSteps").num == 2);
+    if (!threshold || get<ScriptArray>(hive, "BreakableSteps").num != 2) return;
+    const auto remaining = [&](int32_t index) {
+        const auto rows = get<ScriptArray>(hive, "BreakableSteps");
+        const auto* row = static_cast<const uint8_t*>(rows.data) + size_t(index) * prop_element_stride(inner);
+        float result;
+        std::memcpy(&result, row + threshold->offset, sizeof result);
+        return result;
+    };
+    CHECK(damage(200, other));
+    CHECK_EQ(remaining(0), 10.f);
+    CHECK_EQ(remaining(1), 10.f);
+    for (int32_t shot = 1; shot <= 10; ++shot) {
+        const bool delivered = damage(2, pepper);
+        if (!delivered) {
+            for (const auto& error : world.event_errors())
+                std::printf("    shot %d: %s\n", shot, error.first.c_str());
+        }
+        CHECK(delivered);
+        CHECK_EQ(get<int32_t>(hive, "CurrentBreakableStep"), shot <= 5 ? 0 : 1);
+        CHECK_EQ(remaining(0), 10.f - float(std::min(shot, 6)) * 2.f);
+        CHECK_EQ(remaining(1), shot <= 5 ? 10.f : 20.f - float(shot) * 2.f);
+        CHECK(world.get_bool(hive, "bCollideActors"));
+    }
+}
+#endif
 
 TEST(w1_tv0022_breakable_copies_initialized_lighting_to_emitter) {
     Fixture* f = ready();

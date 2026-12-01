@@ -239,10 +239,10 @@ void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native
     if (r) put_bool(r, true);
 }
 
-struct PortalAxes {
+struct RotationAxes {
     float x[3], y[3], z[3];
 
-    explicit PortalAxes(Rot3 rotation) {
+    explicit RotationAxes(Rot3 rotation) {
         rot_axes(rotation.pitch, rotation.yaw, rotation.roll, x, y, z);
     }
 
@@ -259,7 +259,7 @@ struct PortalAxes {
     }
 };
 
-Vec3 portal_scale(World& world, Object* actor) {
+Vec3 actor_draw_scale(World& world, Object* actor) {
     const float scalar = world.get_float(actor, "DrawScale");
     const auto axes = world.get_vec(actor, "DrawScale3D");
     return {axes.x * scalar, axes.y * scalar, axes.z * scalar};
@@ -280,8 +280,8 @@ void n_TransformPortalDirection(Vm& vm, Frame& f, Object* self, uint8_t* result)
     vm.finish(f);
     World& world = W(vm, f);
     if (auto* sister = sister_portal(world, self)) {
-        const PortalAxes source(world.get_rot(self, "Rotation"));
-        const PortalAxes destination(world.get_rot(sister, "Rotation"));
+        const RotationAxes source(world.get_rot(self, "Rotation"));
+        const RotationAxes destination(world.get_rot(sister, "Rotation"));
         value = destination.expand(source.project(value));
     }
     if (result) put_vec(result, value);
@@ -293,17 +293,17 @@ void n_TransformPortalHit(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     vm.finish(f);
     World& world = W(vm, f);
     if (auto* sister = sister_portal(world, self)) {
-        const PortalAxes source(world.get_rot(self, "Rotation"));
+        const RotationAxes source(world.get_rot(self, "Rotation"));
         const auto origin = world.get_vec(self, "Location");
         const auto pivot = world.get_vec(self, "PrePivot");
-        const auto scale = portal_scale(world, self);
+        const auto scale = actor_draw_scale(world, self);
         const auto relative = source.project({value.x - origin.x, value.y - origin.y, value.z - origin.z});
         Vec3 local{-(relative.x / scale.x + pivot.x),
                    relative.y / scale.y + pivot.y, relative.z / scale.z + pivot.z};
-        const PortalAxes destination(world.get_rot(sister, "Rotation"));
+        const RotationAxes destination(world.get_rot(sister, "Rotation"));
         const auto destination_origin = world.get_vec(sister, "Location");
         const auto destination_pivot = world.get_vec(sister, "PrePivot");
-        const auto destination_scale = portal_scale(world, sister);
+        const auto destination_scale = actor_draw_scale(world, sister);
         const auto offset = destination.expand({(local.x - destination_pivot.x) * destination_scale.x,
                                                 (local.y - destination_pivot.y) * destination_scale.y,
                                                 (local.z - destination_pivot.z) * destination_scale.z});
@@ -4208,6 +4208,56 @@ void n_GetActorTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
     if (result) put_vec(result, W(vm, f).get_vec(self, "Location"));
 }
 
+constexpr char kBreakableTargetLocation[] = "AliceGame.GameBreakableActor.GetTargetLocation";
+
+void n_GetBreakableTargetLocation(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    (void)vm.get_object(f);
+    (void)vm.get_bool(f);
+    vm.finish(f);
+    if (!result) return;
+    World& world = W(vm, f);
+    Object* render = obj_ref(world, self, "RenderComponent");
+    if (!render) {
+        put_vec(result, world.get_vec(self, "Location"));
+        return;
+    }
+
+    if (!render->is_a(world.linker().find_class("Engine.DrawSphereComponent"))) {
+        const auto* bounds = world.prop_of(render, "Bounds");
+        if (const auto* layout = prop_struct_type(bounds)) {
+            if (const auto* origin = layout->find_prop(names().make("Origin"));
+                origin && origin->elem_size == sizeof(Vec3) && render->props) {
+                std::memcpy(result, render->props + bounds->offset + origin->offset, sizeof(Vec3));
+                return;
+            }
+        }
+        vm.fail(&f, "breakable render component has no host bounds provider");
+    }
+
+    // The reflected DrawSphere bounds are not updated by the host. Its local
+    // bounds origin is zero, so compute the live world origin from the same
+    // transform that the engine uses to update those bounds.
+    Object* parent = obj_ref(world, render, "Owner");
+    if (!parent) parent = self;
+    const auto rotation = world.get_rot(parent, "Rotation");
+    auto scale = actor_draw_scale(world, parent);
+    auto location = world.get_vec(parent, "Location");
+    const auto pivot = world.get_vec(parent, "PrePivot");
+    const auto offset = RotationAxes(rotation).expand({pivot.x * scale.x, pivot.y * scale.y, pivot.z * scale.z});
+    location = world.get_bool(render, "AbsoluteTranslation")
+        ? Vec3{} : Vec3{location.x - offset.x, location.y - offset.y, location.z - offset.z};
+    if (world.get_bool(render, "AbsoluteScale")) {
+        const auto normalized_scale = [](float value) { return value == 0.f ? value : std::copysign(1.f, value); };
+        scale = {normalized_scale(scale.x), normalized_scale(scale.y), normalized_scale(scale.z)};
+    }
+    const bool absolute_rotation = world.get_bool(render, "AbsoluteRotation");
+    if (absolute_rotation) scale = {std::abs(scale.x), std::abs(scale.y), std::abs(scale.z)};
+    const auto origin = world.get_vec(render, "Translation");
+    const auto delta = RotationAxes(absolute_rotation ? Rot3{} : rotation).expand(
+        {origin.x * scale.x, origin.y * scale.y, origin.z * scale.z});
+    put_vec(result, {location.x + delta.x, location.y + delta.y, location.z + delta.z});
+}
+
 void reset_projectile_knockback(World& world, Object* weapon, Object* projectile) {
     auto* config = world.get_object(weapon, "DefaultCombatGlobalConfig");
     auto* rows = world.prop_of(config, "KnockBackParas");
@@ -5903,6 +5953,12 @@ void register_engine_actor_natives(Vm& vm, World& world) {
     for (const Entry& e : table)
         if (!vm.register_native(e.path, e.fn))
             vm.log().push_back(std::string("engine native not found: ") + e.path);
+    if (vm.register_native(kBreakableTargetLocation, n_GetBreakableTargetLocation)) {
+        // The cooked wrapper has native-parameter tokens and no end-of-args
+        // token. ProcessEvent uses the same reflected layout as script calls.
+        auto* fn = static_cast<Function*>(vm.linker().find(kBreakableTargetLocation, "Function"));
+        fn->script.clear();
+    }
 }
 
 }  // namespace amr

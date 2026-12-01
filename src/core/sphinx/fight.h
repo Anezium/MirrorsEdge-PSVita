@@ -93,6 +93,7 @@ struct FightConfig {
 Id named_package(const Image& image, Range package_list, std::string_view tag);
 FightConfig read_fight_config(Config config, Range packages);
 Config find_fight_config(const Image& image, Id pawn);
+bool toggle_subconditions(FightConfig& fight, Config action);
 int initial_group(bool near_first, const int32_t (&occupied)[2], const int32_t (&capacity)[2]);
 std::optional<uint32_t> seed_modulus(uint8_t team_type, std::optional<float> delay);
 float seeded_elapsed(uint32_t raw, uint32_t modulus, bool has_config);

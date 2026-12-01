@@ -97,6 +97,91 @@ std::shared_ptr<const Image> transfer_tape(uint8_t second_flags, int32_t cooked_
 
 }  // namespace
 
+TEST(sphinx_tv0036_immediate_subcondition_toggle_and_scan) {
+    FightConfig fight;
+    fight.variants.resize(2);
+    for (auto& variant : fight.variants)
+        variant.check_subconditions[0] = variant.check_subconditions[1] = true;
+    fight.subconditions = {{
+        {4, {}, 0, 100, 2, 5, 0, true, true, false, false},
+        {4, {}, 0, 100, 2, 5, 1, true, false, false, false},
+        {4, {}, 0, 100, 2, 5, 2, false, true, false, false},
+    }, {
+        {4, {}, 0, 100, 2, 5, 0, true, true, false, false},
+        {4, {}, 0, 100, 2, 5, 1, false, false, false, false},
+        {4, {}, 0, 100, 2, 5, 2, true, true, false, false},
+    }};
+
+    struct ToggleProbe : Probe {
+        FightConfig& fight;
+        explicit ToggleProbe(FightConfig& config) : fight(config) {}
+        bool action(Handle, const Image& image, const Action& action) override {
+            return action.opcode == Opcode::ToggleSubcondition &&
+                toggle_subconditions(fight, {image, {0, uint32_t(image.data().fields.size())}});
+        }
+    };
+    auto apply = [&](uint32_t slot, uint32_t index, bool near, bool far,
+                     std::vector<uint8_t> detail = {}) {
+        Image::Tables table;
+        const auto text = [&](std::string_view name) {
+            const auto offset = Id(table.text.size());
+            table.text.insert(table.text.end(), name.begin(), name.end());
+            table.text.push_back(0);
+            return offset;
+        };
+        table.fields = {
+            {text("ConditionIndex"), {index, 0, ValueKind::Int}},
+            {text("NearGroupSubConditionCheckActive"), {near, 0, ValueKind::Bool}},
+            {text("FarGroupSubConditionCheckActive"), {far, 0, ValueKind::Bool}},
+            {text("DetailToggle"), {0, uint16_t(detail.size()), ValueKind::Array}},
+        };
+        for (auto value : detail) table.values.push_back({value, 0, ValueKind::Byte});
+        std::vector<Action> actions(slot, op(Opcode::RandomJump));
+        actions.push_back(op(Opcode::ToggleSubcondition));
+        auto image = tape(std::move(actions), std::move(table));
+        auto brain = Brain::create(image, 0, owner);
+        CHECK(brain && brain->start(0));
+        if (!brain) return;
+        ToggleProbe probe(fight);
+        Ports ports{probe};
+        CHECK(brain->step(0.f, {}, ports) == Status::Boundary);
+        CHECK_EQ(probe.visits.size(), slot + 1);
+        CHECK_EQ(brain->location().cursor, slot + 2); // past the package-end marker
+        CHECK_EQ(brain->variant(), 0);
+        CHECK_EQ(brain->rng_draws(), 0u);
+    };
+
+    apply(3, 0, false, false);
+    CHECK(!fight.variants[0].check_subconditions[0] && !fight.variants[0].check_subconditions[1]);
+    CHECK(fight.subconditions[0][0].active && fight.subconditions[0][1].active);
+    for (int group : {0, 1}) {
+        auto result = check_subconditions(fight.subconditions[0], {{4, {}}},
+                                          fight.variants[0].check_subconditions[group], 0);
+        CHECK(result && result->slot == 0);
+    }
+    CHECK_EQ(fight.subconditions[0][0].remaining, 0);
+    CHECK_EQ(fight.subconditions[0][1].remaining, 2);
+    CHECK_EQ(fight.subconditions[0][2].remaining, 2);
+    apply(12, 0, true, true);
+    CHECK(fight.variants[0].check_subconditions[0] && fight.variants[0].check_subconditions[1]);
+    apply(14, 0, false, false);
+    CHECK(!fight.variants[0].check_subconditions[0] && !fight.variants[0].check_subconditions[1]);
+
+    apply(0, 1, false, true, {2, 3});
+    CHECK(!fight.variants[0].check_subconditions[0] && !fight.variants[0].check_subconditions[1]);
+    CHECK(!fight.variants[1].check_subconditions[0] && fight.variants[1].check_subconditions[1]);
+    auto& rows = fight.subconditions[1];
+    CHECK(!rows[0].active && rows[1].active && rows[2].active);
+    CHECK(rows[0].always && !rows[1].always && rows[2].always);
+    for (const auto& row : rows) {
+        CHECK_EQ(row.remaining, 2);
+        CHECK_EQ(row.backup, 5);
+    }
+    apply(7, 2, true, false, {1});
+    CHECK(!fight.variants[1].check_subconditions[0] && fight.variants[1].check_subconditions[1]);
+    CHECK(!rows[0].active && rows[1].active && rows[2].active);
+}
+
 TEST(sphinx_condition_jump_signed_short_circuit_and_absolute_target) {
     Image::Tables t;
     t.conditions = {
