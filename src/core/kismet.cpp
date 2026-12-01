@@ -842,7 +842,12 @@ void Kismet::process_impulses(Object* seq) {
     if (!seq || !seq->props) return;
     if (Object* parent = kobject(seq, KParentSequence))
         if (!kbool(seq, KbActive) && !kbool(parent, KbActive)) return;
-    for (Object* op : objects_of_[seq]) {
+    // Activating AttachToEvent can append to the sequence and reallocate
+    // this vector. Scan the original entries without retaining an iterator.
+    const auto& objects = objects_of_[seq];
+    const size_t count = objects.size();
+    for (size_t index = 0; index < count; ++index) {
+        Object* op = objects[index];
         if (!op || !op->props) continue;
         if (perf::on) perf::bump(perf::kKismetScan);
         Property* p = kprop(op, KOutputLinks);
