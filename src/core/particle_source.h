@@ -1,14 +1,37 @@
 #pragma once
 
 #include <cstring>
+#include <string>
+#include <unordered_map>
 
 #include "linker.h"
 #include "props.h"
 
 namespace amr::apt {
 
+// A name lookup that never interns: a property or class name that is not in
+// the table cannot exist, and interning it would shift the indices of names
+// created later (the state hash reads raw name indices). Memoized per
+// literal; every class and property name is interned at link time.
+inline bool existing_name(const char* text, Name* out) {
+    struct Memo { std::string text; uint32_t index; };
+    static std::unordered_map<const char*, Memo> memo;
+    auto it = memo.find(text);
+    if (it == memo.end() || it->second.text != text)
+        it = memo.insert_or_assign(text, Memo{text, names().find(text)}).first;
+    if (it->second.index == UINT32_MAX) return false;
+    *out = Name{it->second.index, 0};
+    return true;
+}
+
+inline const Property* find_property(const Struct* s, const char* name) {
+    Name n;
+    return s && existing_name(name, &n) ? s->find_prop(n) : nullptr;
+}
+
 inline bool is_a(const Object* object, const char* type) {
-    const Name name = names().make(type);
+    Name name;
+    if (!existing_name(type, &name)) return false;
     for (auto* cls = object ? object->cls : nullptr; cls; cls = cls->super_class())
         if (cls->name == name) return true;
     return false;
@@ -43,7 +66,7 @@ struct Value {
 
     Value field(const char* name) const {
         const auto* structure = property ? prop_struct_type(property) : nullptr;
-        const auto* p = structure ? structure->find_prop(names().make(name)) : nullptr;
+        const auto* p = find_property(structure, name);
         return {p, p && data ? data + p->offset : nullptr};
     }
 
@@ -58,7 +81,7 @@ struct Value {
 };
 
 inline Value property(const Object* object, const char* name) {
-    const auto* p = object && object->cls ? object->cls->find_prop(names().make(name)) : nullptr;
+    const auto* p = object && object->cls ? find_property(object->cls, name) : nullptr;
     return {p, p && object->props ? object->props + p->offset : nullptr};
 }
 

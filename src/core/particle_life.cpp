@@ -26,7 +26,7 @@ constexpr uint64_t kPendingKill = 0x0000000002000000ull;  // this build's RF_Pen
 constexpr float kWarmupStep = 0.032f;
 
 Property* prop(const Object* o, const char* name) {
-    return o && o->cls && o->props ? o->cls->find_prop(names().make(name)) : nullptr;
+    return o && o->cls && o->props ? const_cast<Property*>(apt::find_property(o->cls, name)) : nullptr;
 }
 bool get_flag(const Object* o, const char* name) {
     const Property* p = prop(o, name);
@@ -552,12 +552,12 @@ void ParticleLife::set_parameter(Object* component, Name name, uint8_t type, con
     const Property* inner = prop_inner(ap);
     const Struct* s = inner ? prop_struct_type(inner) : nullptr;
     if (!s) return;
-    const Property* np = s->find_prop(names().make("Name"));
-    const Property* tp = s->find_prop(names().make("ParamType"));
-    const Property* fp = s->find_prop(names().make("Scalar"));
-    const Property* vp = s->find_prop(names().make("Vector"));
-    const Property* cp = s->find_prop(names().make("Color"));
-    const Property* op = s->find_prop(names().make("Actor"));
+    const Property* np = apt::find_property(s, "Name");
+    const Property* tp = apt::find_property(s, "ParamType");
+    const Property* fp = apt::find_property(s, "Scalar");
+    const Property* vp = apt::find_property(s, "Vector");
+    const Property* cp = apt::find_property(s, "Color");
+    const Property* op = apt::find_property(s, "Actor");
     if (!np || !tp) return;
     const int32_t es = prop_element_stride(inner);
     uint8_t* entry = nullptr;
@@ -609,7 +609,7 @@ void ParticleLife::set_particles_lighting(Object* breakable, Object* emitter) {
     const Property* ec = prop(psc, "LightingChannels");
     if (!bc || bc->pk != PropKind::Struct) return;
     if (const Struct* s = prop_struct_type(bc))
-        if (const Property* init = s->find_prop(names().make("bInitialized")))
+        if (const Property* init = apt::find_property(s, "bInitialized"))
             if (init->pk == PropKind::Bool) bool_set(init, breakable->props + bc->offset + init->offset, true);
     if (ec && ec->pk == PropKind::Struct && ec->elem_size == bc->elem_size)
         std::memcpy(psc->props + ec->offset, breakable->props + bc->offset, size_t(bc->elem_size));
@@ -671,8 +671,9 @@ Object* ParticleLife::checkout(Object* pool, Object* system) {
         } else {
             Object* model = get_ref(pool, "PSCTemplate");
             if (!model || !model->cls) return nullptr;
-            result = vm_.new_object(model->cls, pool,
-                                    names().make("ParticleSystemComponent_Pool" + std::to_string(pool_created_++)));
+            // ParticleSystemComponent_N with the class name's existing index:
+            // no new name enters the table.
+            result = vm_.new_object(model->cls, pool, Name{model->cls->name.index, int32_t(++pool_created_)});
             for (Property* p : model->cls->all_props)
                 prop_copy(p, result->props + p->offset, model->props + p->offset);
             result->archetype = model;
