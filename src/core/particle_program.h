@@ -73,7 +73,7 @@ enum class Kind : uint8_t {
     Lifetime, Location, Sphere, Cylinder, Velocity, Acceleration,
     AccelerationOverLife, VelocityOverLife, AttractorPoint, KillHeight, Sibling,
     Color, ColorLife, ColorScale, Size, SizeLife, SizeScale, SizeTime,
-    Rotation, RotationRate, SubUV, Orbit, Dynamic
+    Rotation, RotationRate, SubUV, Orbit, Dynamic, MeshRotation, MeshRotationRate
 };
 
 struct DynamicParameter {
@@ -123,6 +123,7 @@ struct VisualLod {
     uint16_t columns = 1, rows = 1;
     int32_t random_changes = 0;
     VisualMaterial material;
+    apt::MeshTriangles mesh_triangles;
 };
 
 struct Lod {

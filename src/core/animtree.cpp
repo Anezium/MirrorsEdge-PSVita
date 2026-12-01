@@ -1,3 +1,5 @@
+#include "particle_life.h"
+#include "particle_source.h"
 // Animation tree runtime (animtree.h): component tree instances, node ticking,
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
@@ -1053,6 +1055,25 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
     Property* time_prop = ev->find_prop(names().make("Time"));
     Property* notify_prop = ev->find_prop(names().make("Notify"));
     if (!time_prop || !notify_prop || stride <= 0) return;
+    if (auto* life = im->world->particle_life(); life && life->visuals_enabled() &&
+        !apt::property(im->component, "HiddenGame").flag()) {
+        // Trail notifies also receive the windows after the start crossing.
+        // Leave the ordinary one-shot script dispatch and its order intact.
+        for (int32_t i = 0; i < arr->num; ++i) {
+            const auto* entry = static_cast<const uint8_t*>(arr->data) + size_t(i)*stride;
+            Object* notify = nullptr;
+            std::memcpy(&notify,entry+notify_prop->offset,sizeof notify);
+            if (!apt::is_a(notify,"AnimNotify_Trails")) continue;
+            float start = 0;
+            std::memcpy(&start,entry+time_prop->offset,sizeof start);
+            if (looping && to < from) {
+                life->anim_trail(notify,node,im->owner,im->component,start,from,length);
+                life->anim_trail(notify,node,im->owner,im->component,start,0,to);
+            } else {
+                life->anim_trail(notify,node,im->owner,im->component,start,from,to);
+            }
+        }
+    }
     auto fire = [&](float t) {
         for (int32_t i = 0; i < arr->num; ++i) {
             const uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(stride);
@@ -1835,6 +1856,38 @@ AnimTreeRuntime* animtree_runtime_for_object(World& world, Object* object) {
     return nullptr;
 }
 
+bool animtree_visual_socket(const Object* component, Name socket, Vec3* location, Rot3* rotation) {
+    auto* mesh = apt::property(component,"SkeletalMesh").object();
+    MeshEntry* cached = nullptr;
+    if (!mesh || !ensure_mesh(mesh,&cached)) return false;
+
+    Name bone = socket;
+    BoneXform relative;
+    const auto sockets = apt::property(mesh,"Sockets");
+    for (int i = 0; i < sockets.array().num; ++i) {
+        const auto item = sockets.element(i);
+        const auto* object = item.object();
+        auto field = [&](const char* key) { return object ? apt::property(object,key) : item.field(key); };
+        if (field("SocketName").as<Name>(PropKind::Name) != socket) continue;
+        bone = field("BoneName").as<Name>(PropKind::Name);
+        relative.pos = field("RelativeLocation").as<Vec3>(PropKind::Struct);
+        relative.rot = quat_from_rot(field("RelativeRotation").as<Rot3>(PropKind::Struct));
+        break;
+    }
+    int index = -1;
+    if (!find_bone(cached->mesh,bone,&index)) return false;
+    std::vector<BoneXform> pose;
+    const auto it = registry().find(const_cast<Object*>(component));
+    if (it == registry().end() || !it->second->impl()->init_ok ||
+        !compose_component_bones(it->second->impl(),&pose))
+        skel_bind_world(cached->mesh,&pose);
+    if (size_t(index) >= pose.size()) return false;
+    const auto result = xform_mul(pose[size_t(index)],relative);
+    *location = result.pos;
+    *rotation = rot_from_quat(result.rot);
+    return true;
+}
+
 void animtree_reset_component(World&, Object* component) {
     auto it = registry().find(component);
     if (it != registry().end()) registry().erase(it);
@@ -1883,7 +1936,18 @@ void animtree_set_trace_in_place(bool in_place) { trace_in_place() = in_place; }
 void animtree_set_speed_rate(bool enabled) { speed_rate_enabled() = enabled; }
 bool animtree_speed_rate() { return speed_rate_enabled(); }
 
-void animtree_preload(Linker& lk) {
+void animtree_bind_blade_probe(Linker& lk, Object* component) {
+    auto* sets = get_array(component,"AnimSets");
+    auto* combat = lk.find("CH_Alice.AS_AliceW_Combat_MB");
+    if (!sets || !combat) return;
+    for (int i = 0; i < sets->num; ++i)
+        if (array_object(sets,i) == combat) return;
+    array_resize(*sets,sets->num+1,sizeof(Object*));
+    static_cast<Object**>(sets->data)[sets->num-1] = combat;
+    build_seq_associations(component);
+}
+
+void animtree_preload(Linker& lk, bool blade_probe) {
     AnimCache& c = cache();
     if (c.preloaded && c.lk == &lk) return;
     if (c.lk != &lk) {
@@ -1902,8 +1966,9 @@ void animtree_preload(Linker& lk) {
     // CDO's. Decode both before the scenario releases the package bodies: the
     // Vita game mode runs with release_packages=true and would otherwise fail
     // to build the London tree.
-    auto preload_component = [&](Object* component) {
+    auto preload_component = [&](Object* component, bool wonderland) {
         if (!component) return;
+        if (blade_probe && wonderland) animtree_bind_blade_probe(lk,component);
         build_seq_associations(component);
         Object* mesh_object = get_object(component, "SkeletalMesh");
         MeshEntry* mesh = nullptr;
@@ -1924,6 +1989,8 @@ void animtree_preload(Linker& lk) {
                               "AliceW_Idle_Random_4", "AliceW_Idle_Random_5",
                               "AliceW_Idle_Random_6"})
             add_name(names().make(n));
+        if (blade_probe && wonderland)
+            for (const char* name : blade_probe_clips) add_name(names().make(name));
         if (!mesh) return;
         for (const auto& kv : c.seq_set) {
             std::vector<std::string>* bones = nullptr;
@@ -1937,8 +2004,8 @@ void animtree_preload(Linker& lk) {
     // London first: the AliceL sequences are then mapped by bone name against
     // SK_AliceL before the CDO pass maps anything against SK_AliceW.
     preload_component(
-        lk.find("CHAR_ArcheTypes.Archetype_AliceLondon.AlicePawnSkeletalMeshComponent"));
-    preload_component(lk.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent"));
+        lk.find("CHAR_ArcheTypes.Archetype_AliceLondon.AlicePawnSkeletalMeshComponent"),false);
+    preload_component(lk.find("AliceGame.Default__AlicePawn.AlicePawnSkeletalMeshComponent"),true);
     c.lk = &lk;
 }
 

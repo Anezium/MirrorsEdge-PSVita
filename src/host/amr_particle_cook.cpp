@@ -95,8 +95,10 @@ int run(int argc, char** argv) {
     std::map<Object*, ParticleMaterial> materials;
     std::set<Object*> target_materials, textures;
     size_t template_count = 0, target_count = 0, image_bytes = 0;
+    std::map<std::string,std::pair<size_t,size_t>> mesh_triangles;
     for (const auto& package : linker.packages()) {
         auto cooked = cook_package(linker, *package, materials);
+        mesh_triangles.insert(cooked.mesh_triangles.begin(),cooked.mesh_triangles.end());
         if (!cooked.bytes.empty()) {
             publish(output / (package->name() + ".apt"), cooked.bytes, *package);
             template_count += cooked.templates.size();
@@ -148,6 +150,9 @@ int run(int argc, char** argv) {
         }
         std::cout << '\n';
     }
+    for (const auto& entry : mesh_triangles)
+        std::cout << "MESH\t" << entry.first << '\t' << entry.second.first << '\t'
+                  << entry.second.second << '\n';
     std::cout << "TOTAL\t" << template_count << " templates\t" << image_bytes
               << " image bytes\t" << target_count << " fight templates\t"
               << resolved << '/' << target_materials.size() << " fight materials with textures\n";

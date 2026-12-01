@@ -722,11 +722,11 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                 particles::build_particle_probe(view,options.scenario.particle_probe,particle_frame);
             else particle_sim.build(view,particle_frame);
         }
-        if (frame % 300 == 0) {
-            const auto stats = particle_sim.stats();
-            log_line(log,"particles f%d live %u shed %u draws %u prep_us %u",
+        const auto stats = particle_sim.stats();
+        if (frame % 300 == 0 || (options.scenario.particle_blade_probe && stats.swing_samples)) {
+            log_line(log,"particles f%d live %u shed %u draws %u prep_us %u blade_samples %u",
                      frame,unsigned(stats.live),unsigned(stats.shed),unsigned(particle_frame.batches.size()),
-                     unsigned(now_us()-start));
+                     unsigned(now_us()-start),unsigned(stats.swing_samples));
         }
     };
     struct RenderSnapshot {

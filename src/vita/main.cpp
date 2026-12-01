@@ -915,6 +915,7 @@ int main() {
         game_opt.scenario.particle_cook = run.particle_cook;
         game_opt.scenario.particle_life = run.particle_life;
         game_opt.scenario.particle_vis = run.particle_vis;
+        game_opt.scenario.particle_blade_probe = run.particle_blade_probe;
         game_opt.scenario.particle_probe = run.particle_probe;
         game_opt.scenario.particle_vis_probe = run.particle_vis_probe;
         game_opt.scenario.collision_cooked_flags = run.collision_cooked_flags;

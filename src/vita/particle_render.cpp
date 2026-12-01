@@ -8,7 +8,7 @@
 namespace amr::vita {
 namespace {
 using particles::ParticleVertex;
-constexpr size_t quads = particles::VisualSimulator::budget;
+constexpr size_t quads = particles::VisualSimulator::quad_capacity;
 constexpr size_t page_bytes = quads * 4 * sizeof(ParticleVertex);
 constexpr size_t texture_bytes = 2 * 1024 * 1024;
 }

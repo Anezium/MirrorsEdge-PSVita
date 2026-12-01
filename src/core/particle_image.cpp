@@ -100,6 +100,19 @@ bool read_trail2(Reader& r, Trail2* out) {
     return true;
 }
 
+bool read_mesh_triangles(Reader& r, MeshTriangles* out) {
+    const auto count = r.u32();
+    if (!r.ok() || count == 0 || count > mesh_triangle_limit) return false;
+    if (out) out->reserve(count*3);
+    for (uint32_t i = 0; i < count*3; ++i) {
+        MeshVertex vertex{{r.f32(),r.f32(),r.f32()},r.f32(),r.f32()};
+        for (float value : {vertex.position[0],vertex.position[1],vertex.position[2],vertex.u,vertex.v})
+            if (!std::isfinite(value)) return false;
+        if (out) out->push_back(vertex);
+    }
+    return r.ok();
+}
+
 } // namespace
 
 const char* completion_name(Completion completion) {
@@ -297,7 +310,8 @@ bool Image::decode(Bytes bytes, uint64_t expected_source, std::string* error) {
                 !ref(r, Materials) || !ref(r, Assets) || !refs(r, Operations) ||
                 (r.u32() & ~kCompletionDrawMask)) return false;
             const auto trail = r.u32();
-            return trail == 0 || (trail == 1 && read_trail2(r, nullptr));
+            if (trail != 0 && (trail != 1 || !read_trail2(r, nullptr))) return false;
+            return !r.remaining() || read_mesh_triangles(r, nullptr);
         }) ||
         !validate(Slots, [&](Reader& r) {
             if (!ref(r, Assets) || r.u32() > 1) return false;
@@ -359,6 +373,19 @@ bool Image::trail2(uint32_t lod, Trail2* out) const {
     r.skip(size_t(operations) * 4);
     r.u32(); // Completion draws.
     return r.u32() == 1 && read_trail2(r, out);
+}
+
+MeshTriangles Image::mesh_triangles(uint32_t lod) const {
+    Reader r = record(Lods, lod);
+    r.skip(6 * 4);
+    const auto operations = r.u32();
+    if (!r.ok() || operations > r.remaining() / 4) return {};
+    r.skip(size_t(operations) * 4);
+    r.u32(); // Completion draws.
+    if (r.u32() == 1 && !read_trail2(r, nullptr)) return {};
+    MeshTriangles result;
+    if (r.remaining() && !read_mesh_triangles(r, &result)) return {};
+    return result;
 }
 
 bool Image::omits(uint32_t export_id) const {

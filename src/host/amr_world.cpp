@@ -300,9 +300,10 @@ int main(int argc, char** argv) {
             if (v != "0" && v != "1" && v != "2") return 2;
             opt.particle_vis = std::stoi(v);
         }
+        else if (!std::strcmp(argv[i], "--particle-blade-probe")) opt.particle_blade_probe = true;
         else if (!std::strcmp(argv[i], "--particle-vis-workers") && i + 1 < argc) {
             const std::string v = argv[++i];
-            if (v != "1" && v != "2") return 2;
+            if (v != "0" && v != "1" && v != "2") return 2;
             particle_workers = unsigned(std::stoi(v));
         }
         else if (!std::strcmp(argv[i], "--particle-trace") && i + 1 < argc) opt.particle_trace = argv[++i];
@@ -711,7 +712,7 @@ int main(int argc, char** argv) {
     std::vector<particles::VisualCommand> particle_commands;
     particles::VisualFrame particle_frame;
     uint64_t commands_seen = 0, quads_built = 0;
-    size_t peak_live = 0;
+    size_t peak_live = 0, peak_swings = 0;
     if (opt.particle_vis) {
         if (particle_workers == 2) {
             particle_lanes = std::make_unique<amr::vita::SkinWorkers>(2);
@@ -722,7 +723,9 @@ int main(int argc, char** argv) {
                 life->take_visual_commands(particle_commands);
                 commands_seen += particle_commands.size();
                 particle_sim.advance(particle_commands,dispatch);
-                peak_live = std::max(peak_live,particle_sim.stats().live);
+                const auto stats = particle_sim.stats();
+                peak_live = std::max(peak_live,stats.live);
+                peak_swings = std::max(peak_swings,stats.swing_samples);
                 if (opt.particle_vis == 1) {
                     particles::VisualView view;
                     if (frame.game && frame.game->pawn) {
@@ -740,6 +743,7 @@ int main(int argc, char** argv) {
     if (opt.particle_vis) std::printf("particle visual: workers %u commands %llu peak_live %u quads %llu\n",
         particle_workers, static_cast<unsigned long long>(commands_seen), unsigned(peak_live),
         static_cast<unsigned long long>(quads_built));
+    if (opt.particle_vis) std::printf("particle blade peak_samples=%zu\n",peak_swings);
     audio_shutdown_output();
     if (!script_session.finish()) {
         std::perror(script_profile_file.c_str());

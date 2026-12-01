@@ -1,6 +1,8 @@
-// Host witness for the cooked W1 sprite path. The preview uses the same
+// Host witness for the cooked W1 particle path. The preview uses the same
 // vertices, batch order, atlas frames and blend states as the Vita pass.
-#include "core/package.h"
+#include "core/instance.h"
+#include "core/linker.h"
+#include "core/particle_life.h"
 #include "core/particle_visual.h"
 #include "core/texture.h"
 #include "vita/skin_workers.h"
@@ -31,9 +33,13 @@ Point project(Vec3 p, const VisualView& v) {
 float cross(Point a, Point b, Point c) {
     return (b.x-a.x)*(c.y-a.y)-(b.y-a.y)*(c.x-a.x);
 }
-RGBA tap(const Image& image, unsigned tile, float u, float v, const VisualBatch& batch) {
-    const size_t x = std::min(image.w-1,size_t((float(tile%batch.columns)+u)*image.w/batch.columns));
-    const size_t y = std::min(image.h-1,size_t((float(tile/batch.columns)+v)*image.h/batch.rows));
+Point uv(const ParticleVertex& vertex, unsigned tile, const VisualBatch& batch) {
+    return {float(tile%batch.columns+(vertex.corner_index()&1u))/batch.columns,
+            float(tile/batch.columns+(vertex.corner_index()>>1u))/batch.rows};
+}
+RGBA tap(const Image& image, Point uv) {
+    const size_t x = std::min(image.w-1,size_t(std::clamp(uv.x,0.f,1.f)*image.w));
+    const size_t y = std::min(image.h-1,size_t(std::clamp(uv.y,0.f,1.f)*image.h));
     const auto* px = &image.pixels[(y*image.w+x)*4];
     return {px[0]/255.f,px[1]/255.f,px[2]/255.f,px[3]/255.f};
 }
@@ -59,15 +65,13 @@ void preview(const VisualFrame& frame, const VisualView& view,
             const ParticleVertex* q = &frame.vertices[4*i];
             Point p[4];
             for (size_t k = 0; k < 4; ++k) {
-                if (q[k].corner_index() != k || q[k].first >= batch.columns*batch.rows ||
-                    q[k].second >= batch.columns*batch.rows)
-                    throw std::runtime_error("invalid sprite vertex");
+                if (q[k].first >= batch.columns*batch.rows || q[k].second >= batch.columns*batch.rows)
+                    throw std::runtime_error("invalid particle vertex");
                 p[k] = project(q[k].position,view);
                 if (!std::isfinite(p[k].x) || !std::isfinite(p[k].y))
                     throw std::runtime_error("nonfinite projected sprite");
             }
-            const float area = cross(p[0],p[1],p[2]);
-            if (std::fabs(area) < 1e-6f) continue;
+
             const auto low = [](float a, float b, float c, float d, unsigned edge) {
                 return int(std::clamp(std::floor(std::min({a,b,c,d})),0.f,float(edge)));
             };
@@ -79,20 +83,41 @@ void preview(const VisualFrame& frame, const VisualView& view,
                 for (int x = low(p[0].x,p[1].x,p[2].x,p[3].x,view.width);
                      x < high(p[0].x,p[1].x,p[2].x,p[3].x,view.width); ++x) {
                     const Point at{float(x)+.5f,float(y)+.5f};
-                    const float u = cross(p[0],at,p[2])/area;
-                    const float v = cross(p[0],p[1],at)/area;
-                    if (!(u>=0 && u<1 && v>=0 && v<1)) continue;
-                    auto src = tap(image,q[0].first,u,v,batch);
+                    constexpr size_t triangles[][3] = {{0,1,2},{2,1,3}};
+                    const size_t* triangle = nullptr;
+                    float weights[3];
+                    for (const auto& t : triangles) {
+                        const float area = cross(p[t[0]],p[t[1]],p[t[2]]);
+                        if (std::fabs(area) < 1e-6f) continue;
+                        weights[1] = cross(p[t[0]],at,p[t[2]])/area;
+                        weights[2] = cross(p[t[0]],p[t[1]],at)/area;
+                        weights[0] = 1-weights[1]-weights[2];
+                        if (*std::min_element(weights,weights+3) >= 0) { triangle = t; break; }
+                    }
+                    if (!triangle) continue;
+                    Point first{}, second{};
+                    RGBA tint{};
+                    float weight = 0;
+                    for (size_t j = 0; j < 3; ++j) {
+                        const auto& vertex = q[triangle[j]];
+                        const float w = weights[j];
+                        const auto a = uv(vertex,vertex.first,batch), b = uv(vertex,vertex.second,batch);
+                        first.x += a.x*w; first.y += a.y*w;
+                        second.x += b.x*w; second.y += b.y*w;
+                        for (size_t k = 0; k < 4; ++k)
+                            tint[k] += vertex.rgba[k]*w*(k<3 ? vertex.rgb_scale() : 1.f)/255.f;
+                        weight += vertex.blend*w/255.f;
+                    }
+                    auto src = tap(image,first);
                     if (batch.two_tap) {
-                        auto b = tap(image,q[0].second,u,v,batch);
-                        for (size_t k = 0; k < 4; ++k) src[k] += (b[k]-src[k])*q[0].blend/255.f;
+                        auto b = tap(image,second);
+                        for (size_t k = 0; k < 4; ++k) src[k] += (b[k]-src[k])*weight;
                     }
                     if (image.rgb_mask && batch.material->blend != VisualBlend::Additive)
                         src[3] *= std::max({src[0],src[1],src[2]});
                     const float opacity = batch.material->blend == VisualBlend::Additive && !legacy_additive
-                        ? q[0].rgba[3]/255.f : src[3]*q[0].rgba[3]/255.f;
-                    const float scale = q[0].rgb_scale()/255.f;
-                    for (size_t k = 0; k < 3; ++k) src[k] *= q[0].rgba[k]*scale;
+                        ? tint[3] : src[3]*tint[3];
+                    for (size_t k = 0; k < 3; ++k) src[k] *= tint[k];
                     auto& dst = pixels[size_t(y)*view.width+size_t(x)];
                     for (size_t k = 0; k < 3; ++k) {
                         switch (batch.material->blend) {
@@ -114,8 +139,7 @@ void preview(const VisualFrame& frame, const VisualView& view,
 }
 
 void slash_swatches(const std::string& textures, const std::string& output) {
-    // The W1 blade trail is a step 3b stub. Isolate its authored Lv01
-    // additive binding on the same quad in both blend models.
+    // Isolate the authored Lv01 additive binding in both blend models.
     const VisualMaterial slash{"VorpalBlade.SlashCore.Lv01","AliceGame/44219.vtex",
                                VisualBlend::Additive,false};
     VisualView view;
@@ -150,6 +174,89 @@ VisualCommand at(VisualAction action, unsigned id, unsigned generation) {
     command.generation = generation;
     return command;
 }
+
+std::shared_ptr<const apt::Image> open_image(const std::string& packages, const std::string& images,
+                                             const std::string& owner) {
+    std::string error;
+    auto package = Package::load_file(packages+"/"+owner+".upk",&error);
+    if (!package) throw std::runtime_error(error);
+    auto image = std::make_shared<apt::Image>();
+    if (!image->open(images+"/"+owner+".apt",*package,&error)) throw std::runtime_error(error);
+    return image;
+}
+
+void trail_preview(const std::string& packages, const std::string& images,
+                   const std::string& output, const VisualView& view,
+                   const std::shared_ptr<const apt::Image>& alice,
+                   const std::shared_ptr<const apt::Image>& grunt) {
+    Linker linker;
+    for (const char* name : {"Core","Engine","AliceGame"}) {
+        std::string error;
+        auto package = Package::load_file(packages+"/"+name+".upk",&error);
+        if (!package) throw std::runtime_error(error);
+        linker.add_package(std::move(package));
+    }
+    if (!linker.link() || !instantiate_all(linker,nullptr))
+        throw std::runtime_error("could not load blade notify");
+    auto* notify = linker.find("CH_Alice.AS_AliceW_Combat_MB.AnimSequence_126.AnimNotify_Trails_0");
+    auto samples = std::make_shared<const TrailSamples>(load_anim_trail_samples(notify,.51f-.39f));
+    if (samples->size() != 9) throw std::runtime_error("expected nine cooked blade samples");
+    const auto blade_id = find_template(*alice,"FX_Wpn_VorpalBlade.Lv01.P_VB_BladeTrail_Lv01");
+    const auto ink_id = find_template(*grunt,"FX_NPC_DoomGrunt.P_NPC_Grunt_InkTrail_dot2");
+    VisualSimulator sim;
+    VisualFrame frame;
+    auto blade = at(VisualAction::TrailWindow,1,0);
+    blade.image = alice;
+    blade.template_id = blade_id;
+    // Look down slightly onto the blade's swept surface. These are the
+    // authored edge pairs from the first combo clip, staged in the view.
+    blade.pose.origin = {360,0,-88};
+    blade.pose.axes[0] = {.8f,0,.6f};
+    blade.pose.axes[2] = {-.6f,0,.8f};
+    float previous = -.01f;
+    for (int tick = 0; tick < 4; ++tick) {
+        const float to = std::min(float(tick+1)/30.f,.51f-.39f);
+        blade.window = {samples,previous,to,tick==0};
+        auto clock = at(VisualAction::TrailTick,0,0);
+        clock.dt = 1.f/30;
+        sim.advance({clock,blade});
+        previous = to;
+    }
+    sim.build(view,frame);
+    if (sim.stats().swing_samples != 9 || frame.batches.size() != 3)
+        throw std::runtime_error("blade preview expected nine samples and three layers, got "+
+            std::to_string(sim.stats().swing_samples)+" samples and "+std::to_string(frame.batches.size())+" layers");
+    preview(frame,view,images+"/textures",output+"-blade.ppm");
+    for (const auto& batch : frame.batches)
+        std::cout << "blade layer " << batch.material->key << " segments " << batch.count << '\n';
+
+    VisualSimulator ink;
+    auto activate = at(VisualAction::Activate,1,1);
+    activate.image = grunt;
+    activate.template_id = ink_id;
+    ink.advance({activate});
+    for (int tick = 0; tick <= 15; ++tick) {
+        auto step = at(VisualAction::Step,1,1);
+        step.dt = 1.f/60;
+        const float angle = float(tick)*.19f;
+        step.pose.origin = {355+95*std::cos(angle),-188+float(tick)*25,14*std::sin(angle)-35};
+        step.pose.axes[0] = {0,1,0};
+        step.pose.axes[1] = {-1,0,0};
+        ink.advance({step});
+    }
+    ink.build(view,frame);
+    const auto ink_program = decode(*grunt,ink_id,true);
+    const auto& ink_material = ink_program.slots.front().lods.front().visual->material;
+    size_t trail_quads = 0;
+    for (const auto& batch : frame.batches)
+        if (batch.material->key == ink_material.key) trail_quads += batch.count;
+    if (!trail_quads) throw std::runtime_error("ink trail produced no segments");
+    frame.batches.erase(std::remove_if(frame.batches.begin(),frame.batches.end(),[&](const auto& batch) {
+        return batch.material->key != ink_material.key;
+    }),frame.batches.end());
+    preview(frame,view,images+"/textures",output+"-ink.ppm");
+    std::cout << "Grunt ink segments " << trail_quads << '\n';
+}
 } // namespace
 
 int main(int argc, char** argv) try {
@@ -168,14 +275,7 @@ int main(int argc, char** argv) try {
     uint32_t ids[3];
     for (size_t i = 0; i < 3; ++i) {
         auto& image = loaded[owners[i]];
-        if (!image) {
-            std::string error;
-            auto p = Package::load_file(std::string(argv[1])+"/"+owners[i]+".upk",&error);
-            if (!p) throw std::runtime_error(error);
-            auto cooked = std::make_shared<apt::Image>();
-            if (!cooked->open(images+"/"+owners[i]+".apt",*p,&error)) throw std::runtime_error(error);
-            image = std::move(cooked);
-        }
+        if (!image) image = open_image(argv[1],images,owners[i]);
         images_for_effect[i] = image;
         ids[i] = find_template(*image,effects[i]);
     }
@@ -185,6 +285,8 @@ int main(int argc, char** argv) try {
     view.height = 384;
     view.aspect = float(view.width)/view.height;
     view.tan_half_vertical = .5f;
+    trail_preview(argv[1],images,output,view,loaded.at("AliceGame"),
+                  loaded.at("Chapter1_W1_VoT_05_NPC"));
     for (unsigned lanes : {1u,2u}) {
         amr::vita::SkinWorkers workers(lanes);
         VisualSimulator sim;

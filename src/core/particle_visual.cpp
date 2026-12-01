@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <deque>
 #include <map>
 #include <tuple>
 #ifdef __ARM_NEON
@@ -65,26 +66,30 @@ struct Live {
     std::vector<float> subuv_time, blend;
     std::vector<uint8_t> first, second;
     std::vector<std::array<float,4>> dynamic;
+    std::vector<Vec3> mesh_rotation, mesh_rotation_rate;
     size_t count() const { return age.size(); }
     auto vectors() { return std::tie(position,velocity,base_velocity,size,base_size,color,base_color,orbit); }
     auto scalars() {
         return std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
-                        subuv_time,blend,first,second,dynamic);
+                        subuv_time,blend,first,second,dynamic,mesh_rotation,mesh_rotation_rate);
     }
-    void reserve(size_t n, bool has_dynamic) {
+    void reserve(size_t n, bool has_dynamic, bool mesh) {
         std::apply([&](auto&... c) { (c.reserve(n), ...); }, vectors());
         std::apply([&](auto&... c) { (c.reserve(n), ...); },
                    std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
                             subuv_time,blend,first,second));
         if (has_dynamic) dynamic.reserve(n);
+        if (mesh) { mesh_rotation.reserve(n); mesh_rotation_rate.reserve(n); }
     }
-    void resize(size_t n, bool has_dynamic) {
+    void resize(size_t n, bool has_dynamic, bool mesh) {
         std::apply([&](auto&... c) { (c.resize(n), ...); }, vectors());
         const size_t nd = has_dynamic ? n : 0;
         std::apply([&](auto&... c) { (c.resize(n), ...); },
                    std::tie(rotation,rotation_rate,age,lifetime,relative,alpha,base_alpha,
                             subuv_time,blend,first,second));
         dynamic.resize(nd);
+        mesh_rotation.resize(mesh ? n : 0);
+        mesh_rotation_rate.resize(mesh ? n : 0);
     }
     void copy(size_t dst, size_t src) {
         std::apply([&](auto&... c) { (c.copy(dst,src), ...); }, vectors());
@@ -95,6 +100,19 @@ struct Live {
 struct SpawnPlan {
     size_t births = 0, rate_births = 0;
     float start = 0, increment = 0;
+};
+
+struct TrailPoint {
+    TrailEdges edges;
+    float birth = 0, lifetime = 0;
+    Vec3 color{1,1,1};
+    float alpha = 1;
+};
+
+struct Trail2State {
+    std::deque<TrailPoint> points;
+    TrailEdges last{};
+    Vec3 tangent{};
 };
 
 struct Emitter {
@@ -109,7 +127,9 @@ struct Emitter {
     std::vector<uint8_t> fired;
     Live live;
     SpawnPlan spawn;
-    Vec3 old_origin{};
+    std::unique_ptr<Trail2State> trail;
+    bool mesh_fov_marker = false, inherit_mesh_rotation = false;
+    Vec3 old_origin{}, mesh_min{}, mesh_max{};
     float delay = 0, duration = 0, seconds = 0, loop_time = 0, time = 0, fraction = 0;
     int lod = -1, loops = 0;
     bool paused = false, has_dynamic = false;
@@ -124,14 +144,14 @@ struct Emitter {
             const size_t grown = std::max(n,capacity*2);
             capacity = std::min(VisualSimulator::budget,(grown+31)&~size_t(31));
         }
-        live.reserve(capacity,has_dynamic);
+        live.reserve(capacity,has_dynamic,level && level->mesh);
         for (size_t j = 0; level && j < level->modules.size(); ++j) {
             if (level->modules[j].kind == Kind::Acceleration) acceleration[j].reserve(capacity);
             if (level->modules[j].kind == Kind::Orbit) orbits[j].reserve(capacity);
         }
     }
     void resize(size_t n) {
-        live.resize(n, has_dynamic);
+        live.resize(n,has_dynamic,level && level->mesh);
         for (size_t j = 0; level && j < level->modules.size(); ++j) {
             if (level->modules[j].kind == Kind::Acceleration) acceleration[j].resize(n);
             if (level->modules[j].kind == Kind::Orbit) orbits[j].resize(n);
@@ -160,12 +180,104 @@ struct Component {
     std::vector<Emitter> emitters;
     std::vector<size_t> births;
     VisualPose pose;
+    Vec3 owner_scale{1,1,1};
     float dt = 0, fov = 0, world_dilation = 1;
     size_t work_index = 0;
 
     bool active = true, pending = false, pose_known = false, player_owned = false;
     bool suppress = false, reserved_cue = false;
 };
+
+struct SwingLayer {
+    const Lod* lod;
+    TrailPoint appearance;
+};
+struct Swing {
+    std::shared_ptr<const Program> program;
+    std::vector<SwingLayer> layers;
+    std::deque<TrailPoint> points;
+    float max_lifetime = 0, last_window = 0;
+};
+
+bool spawnable(const Lod& lod) {
+    if (!lod.visual) return false;
+    if (lod.mesh) return !lod.visual->mesh_triangles.empty();
+    return lod.visual->sprite || lod.trail.render_as_blade;
+}
+
+void trail_birth(TrailPoint& point, const Lod& lod, float time, Random& rng, const Parameters& params) {
+    for (const auto& m : lod.modules) {
+        if (m.kind == Kind::Lifetime) point.lifetime += m.value.scalar(time,rng,params);
+        if (m.kind == Kind::Color || m.kind == Kind::ColorLife) {
+            const float clock = m.kind == Kind::Color ? time : 0;
+            if (m.value.valid()) point.color = m.value.value(clock,rng,params);
+            if (m.extra.valid()) point.alpha = m.extra.scalar(clock,rng,params);
+        }
+    }
+    if (!(point.lifetime > 0)) point.lifetime = .25f;
+}
+
+Vec3 hermite(Vec3 from, Vec3 to, Vec3 from_tangent, Vec3 to_tangent, float t) {
+    const float t2 = t*t, t3 = t2*t;
+    const float chord = length(sub(to,from));
+    return add(add(mul(from,2*t3-3*t2+1),mul(to,3*t2-2*t3)),
+               add(mul(from_tangent,chord*(t3-2*t2+t)),mul(to_tangent,chord*(t3-t2))));
+}
+
+void update_blade_trail(Emitter& e, const Component& c) {
+    auto& trail = *e.trail;
+    auto& points = trail.points;
+    points.erase(std::remove_if(points.begin(),points.end(),[&](const auto& sample) {
+        return e.seconds-sample.birth > sample.lifetime;
+    }),points.end());
+    if (!e.spawn.births) return;
+    const auto& lod = *e.level;
+    const auto& settings = lod.trail;
+    TrailEdges pair;
+    for (size_t edge = 0; edge < 2; ++edge) {
+        const auto& p = settings.local_base_points[edge];
+        pair[edge] = point(c.pose,{p[0],p[1],p[2]});
+    }
+    const auto previous = trail.last;
+    Vec3 current_tangent = c.pose.axes[0];
+    Vec3 old_tangent = trail.tangent;
+    size_t request = 1;
+    if (!points.empty()) {
+        const Vec3 delta[] = {sub(pair[0],previous[0]),sub(pair[1],previous[1])};
+        const float d0 = length(delta[0]), d1 = length(delta[1]);
+        const float distance = std::max(d0,d1);
+        if (!(distance > settings.min_particle_distance) || !std::isfinite(distance)) return;
+        const Vec3 direction = delta[d1 > d0];
+        if (dot(current_tangent,direction) < 0) current_tangent = mul(current_tangent,-1);
+        if (dot(old_tangent,direction) < 0) old_tangent = mul(old_tangent,-1);
+        const float interval = settings.use_min_particle_distance ?
+            settings.min_particle_distance : settings.min_tessellation_distance;
+        if (interval > 1e-8f && distance > interval)
+            request += size_t(std::min(std::floor(double(distance)/interval),double(UINT32_MAX)));
+    }
+    trail.last = pair;
+    trail.tangent = current_tangent;
+    const size_t cap = size_t(std::min<uint64_t>(uint64_t(settings.max_trails) *
+        settings.max_particles_per_trail,VisualSimulator::trail_budget));
+    if (cap < 2) return;
+    if (settings.loop_spawn && points.size()+request > cap) {
+        const size_t remove = points.size()+request-cap+1;
+        if (remove < points.size())
+            points.erase(points.begin(),points.begin()+remove);
+    }
+    const size_t admitted = points.size() < cap ? std::min(request,cap-1-points.size()) : 0;
+    const Parameters params{nullptr,&c.parameters};
+    for (size_t i = 1; i <= admitted; ++i) {
+        TrailPoint sample{pair,e.seconds};
+        if (i < request) {
+            const float t = float(i)/float(request);
+            for (size_t edge = 0; edge < 2; ++edge)
+                sample.edges[edge] = hermite(previous[edge],pair[edge],old_tangent,current_tangent,t);
+        }
+        trail_birth(sample,lod,e.time,e.rng,params);
+        points.push_back(sample);
+    }
+}
 
 void timing(Emitter& e, const Program& p) {
     const auto& l = *e.level;
@@ -200,12 +312,26 @@ void setup_lod(Emitter& e, int lod, const Component& c) {
     const int selected = lod >= 0 && size_t(lod) < e.slot->lods.size() ? lod : 0;
     if (selected == e.lod) return;
     const Lod* next = &e.slot->lods[size_t(selected)];
-    if (!next->enabled || !next->visual || !next->visual->sprite ||
+    if (!next->enabled || !spawnable(*next) ||
         (e.level && next->local != e.level->local)) e.resize(0);
+    if (next->enabled && next->trail.render_as_blade) {
+        if (!e.trail) e.trail = std::make_unique<Trail2State>();
+    } else {
+        e.trail.reset();
+    }
     e.level = next;
     e.lod = selected;
     e.paused = !c.active && next->kill_on_deactivate;
-    if (!next->enabled || !next->visual || !next->visual->sprite) return;
+    if (!next->enabled || !spawnable(*next)) return;
+    if (next->mesh) {
+        const auto& first = next->visual->mesh_triangles.front().position;
+        e.mesh_min = e.mesh_max = {first[0],first[1],first[2]};
+        for (const auto& vertex : next->visual->mesh_triangles) {
+            const auto& p = vertex.position;
+            e.mesh_min = {std::min(e.mesh_min.x,p[0]),std::min(e.mesh_min.y,p[1]),std::min(e.mesh_min.z,p[2])};
+            e.mesh_max = {std::max(e.mesh_max.x,p[0]),std::max(e.mesh_max.y,p[1]),std::max(e.mesh_max.z,p[2])};
+        }
+    }
     timing(e, *c.program);
     e.fired.assign(next->bursts.size(), 0);
     for (size_t i = 0; i < e.fired.size(); ++i)
@@ -217,11 +343,13 @@ void setup_lod(Emitter& e, int lod, const Component& c) {
     e.sibling_slot.assign(n, c.emitters.size());
     e.sibling_cursor.assign(n, 0);
     e.has_dynamic = false;
+    e.inherit_mesh_rotation = false;
     const Parameters params{nullptr, &c.parameters};
     for (size_t j = 0; j < n; ++j) {
         const Module& m = next->modules[j];
         if (m.seeded) reset_seed(e,j,params);
         if (m.kind == Kind::Dynamic) e.has_dynamic = true;
+        if (m.kind == Kind::MeshRotation) e.inherit_mesh_rotation |= m.flag1;
         if (m.kind != Kind::Sibling || !m.visual || m.visual->source_key.empty()) continue;
         for (size_t k = 0; k < c.emitters.size(); ++k)
             if (c.program->slots[k].visual_name == m.visual->source_key) {
@@ -234,7 +362,7 @@ void setup_lod(Emitter& e, int lod, const Component& c) {
 
 void plan(Emitter& e, const Component& c) {
     e.spawn = {};
-    if (!e.level || !e.level->visual || !e.level->enabled || !e.level->visual->sprite || e.paused) return;
+    if (!e.level || !e.level->enabled || !spawnable(*e.level) || e.paused) return;
     const Lod& l = *e.level;
     const float dt = c.dt;
     const bool first = e.seconds == 0;
@@ -260,7 +388,10 @@ void plan(Emitter& e, const Component& c) {
 
     const Parameters p{nullptr, &c.parameters};
     const float scale = l.rate_scale.valid() ? l.rate_scale.scalar(e.time,e.rng,p) : 1;
-    const float rate = bounded(l.rate.scalar(e.time,e.rng,p) * scale, 1e6f);
+    // The Grunt ink Trail2 serializes an empty local lookup and inherits
+    // Default__ParticleModuleSpawn.Rate (20/s) from the Engine package.
+    const float authored_rate = e.trail && !l.rate.valid() ? 20.f : l.rate.scalar(e.time,e.rng,p);
+    const float rate = bounded(authored_rate * scale, 1e6f);
     size_t bursts = 0;
     for (size_t i = 0; i < l.bursts.size(); ++i) {
         const auto& b = l.bursts[i];
@@ -499,6 +630,12 @@ void apply_module(Emitter& e, const Component& c, size_t j, size_t i, bool birth
     case Kind::RotationRate:
         if (birth) p.rotation_rate[i] += scalar(m.value,t)*tau;
         break;
+    case Kind::MeshRotation:
+        if (birth && l.mesh) p.mesh_rotation[i] = value(m.value,t);
+        break;
+    case Kind::MeshRotationRate:
+        if (birth && l.mesh) p.mesh_rotation_rate[i] = value(m.value,t);
+        break;
     case Kind::SubUV:
         select_subuv(l,m,p,i,m.flag1?life/c.world_dilation:life,rng,params,birth);
         break;
@@ -600,13 +737,17 @@ bool updates(Kind kind) {
     switch (kind) {
     case Kind::Lifetime: case Kind::Location: case Kind::Sphere: case Kind::Cylinder:
     case Kind::Sibling: case Kind::Velocity: case Kind::Size: case Kind::Color:
-    case Kind::Rotation: case Kind::RotationRate: return false;
+    case Kind::Rotation: case Kind::RotationRate: case Kind::MeshRotation: case Kind::MeshRotationRate: return false;
     default: return true;
     }
 }
 
 void simulate(Component& c, Emitter& e, size_t births) {
-    if (!e.level || !e.level->enabled || !e.level->visual || !e.level->visual->sprite || e.paused) return;
+    if (!e.level || !e.level->enabled || !spawnable(*e.level) || e.paused) return;
+    if (e.trail) {
+        update_blade_trail(e,c);
+        return;
+    }
     const auto& l = *e.level;
     auto& p = e.live;
     const size_t burst_births = std::min(births,e.spawn.births-e.spawn.rate_births);
@@ -633,6 +774,7 @@ void simulate(Component& c, Emitter& e, size_t births) {
     e.old_origin = c.pose.origin;
     for (size_t i = 0; i < p.count(); ++i) {
         p.age[i] += c.dt;
+        if (l.mesh) p.mesh_rotation[i] = add(p.mesh_rotation[i],mul(p.mesh_rotation_rate[i],c.dt));
         if (p.lifetime[i] > 0) p.relative[i] += c.dt/p.lifetime[i];
         p.velocity.set(i,p.base_velocity.get(i));
         p.size.set(i,p.base_size.get(i));
@@ -674,11 +816,46 @@ void simulate(Component& c, Emitter& e, size_t births) {
 }
 } // namespace
 
+VisualPose mesh_fov_pose(const VisualPose& pose, const VisualView& view, float component_fov) {
+    if (component_fov == 0.f) return pose;
+    constexpr float half_radians = 0.008726646192371845f;
+    const float numerator = view.player_horizontal_fov != 0.f ?
+        std::tan(view.player_horizontal_fov*half_radians) : view.tan_half_vertical*view.aspect;
+    const float factor = numerator/std::tan(component_fov*half_radians);
+    if (!std::isfinite(factor)) return pose;
+    const Vec3 forward = view.camera.axes[0];
+    auto lateral_scale = [&](Vec3 value) {
+        return add(value,mul(sub(value,mul(forward,dot(value,forward))),factor-1));
+    };
+    VisualPose result = pose;
+    result.origin = add(view.camera.origin,lateral_scale(sub(pose.origin,view.camera.origin)));
+    const float scales[] = {pose.scale.x,pose.scale.y,pose.scale.z};
+    float warped_scales[3];
+    for (size_t i = 0; i < 3; ++i) {
+        const Vec3 basis = lateral_scale(mul(pose.axes[i],scales[i]));
+        warped_scales[i] = length(basis);
+        result.axes[i] = unit(basis);
+    }
+    result.scale = {warped_scales[0],warped_scales[1],warped_scales[2]};
+    return result;
+}
+
+std::pair<size_t,size_t> anim_trail_window(const TrailSamples& samples, float from, float to,
+                                          bool starts) {
+    // Half-open windows share a boundary without emitting its sample twice.
+    const auto upper = [&](float t) {
+        return std::upper_bound(samples.begin(),samples.end(),t,
+            [](float time,const TrailSample& sample) { return time < sample.time; });
+    };
+    if (to < from) return {};
+    return {starts ? 0 : size_t(upper(from)-samples.begin()),size_t(upper(to)-samples.begin())};
+}
+
 VisualPriority visual_priority(const std::string& path, const std::string& emitter) {
     const auto name = NameTable::lower(path);
     const auto slot = NameTable::lower(emitter);
     auto contains = [&](const char* text) { return name.find(text) != std::string::npos; };
-    if (contains("bladetrail") || contains("vorpalblade.vb_m_trail")) return VisualPriority::Blade;
+    if (contains("bladetrail") || contains("vorpalblade.vb_m_trail") || contains("vb_idlefx")) return VisualPriority::Blade;
     if (slot.find("smoke") != std::string::npos || contains("smokemain")) return VisualPriority::Smoke;
     if (contains("bubble_death") || contains("bodyspraydeath")) return VisualPriority::Death;
     if (contains("impact") || contains("imapct") || contains("dmg_") ||
@@ -696,8 +873,69 @@ struct VisualSimulator::Impl {
     std::map<ImageKey, std::map<uint32_t,std::shared_ptr<const Program>>,
              std::owner_less<ImageKey>> cooked;
     std::map<uint32_t,Component> components;
-    struct DrawOrder { const Component* component; const Emitter* emitter; float depth; };
+    std::map<uint32_t,Swing> swings;
+    float trail_clock = 0;
+
+    std::shared_ptr<const Program> visual_program(const VisualCommand& cmd) {
+        if (!cmd.image) return cmd.program;
+        auto& compiled = cooked[cmd.image][cmd.template_id];
+        if (!compiled) compiled = std::make_shared<const Program>(decode(*cmd.image,cmd.template_id,true));
+        return compiled;
+    }
+
+    void trail_window(const VisualCommand& cmd) {
+        const auto& window = cmd.window;
+        if (!window.samples) return;
+        auto it = swings.find(cmd.component);
+        if (window.starts) {
+            Swing swing;
+            swing.program = visual_program(cmd);
+            if (!swing.program) return;
+            Random rng{cmd.component};
+            for (const auto& slot : swing.program->slots) {
+                if (slot.lods.empty()) continue;
+                const auto& lod = slot.lods.front();
+                if (!lod.anim_trail || !lod.enabled || !lod.visual) continue;
+                auto& layer = swing.layers.emplace_back(SwingLayer{&lod,{}});
+                trail_birth(layer.appearance,lod,0,rng,{});
+                swing.max_lifetime = std::max(swing.max_lifetime,layer.appearance.lifetime);
+            }
+            if (swing.layers.empty()) return;
+            it = swings.insert_or_assign(cmd.component,std::move(swing)).first;
+        }
+        if (it == swings.end()) return;
+        it->second.last_window = trail_clock;
+        auto& points = it->second.points;
+        const auto& samples = *window.samples;
+        const auto [first,last] = anim_trail_window(samples,window.from,window.to,window.starts);
+        for (size_t i = first; i < last; ++i) {
+            if (points.size() == 64) points.pop_front();
+            const auto& sample = samples[i];
+            points.push_back({{point(cmd.pose,sample.edges[0]),point(cmd.pose,sample.edges[1])},trail_clock});
+        }
+    }
+
+    void age_swings(float dt) {
+        trail_clock += bounded(dt,1);
+        for (auto it = swings.begin(); it != swings.end();) {
+            auto& swing = it->second;
+            while (!swing.points.empty() &&
+                   trail_clock-swing.points.front().birth > swing.max_lifetime)
+                swing.points.pop_front();
+            if (swing.points.empty() && trail_clock-swing.last_window > swing.max_lifetime)
+                it = swings.erase(it);
+            else ++it;
+        }
+    }
+    struct DrawOrder {
+        const Component* component;
+        const Emitter* emitter;
+        float depth;
+        size_t mesh_grant = 0;
+        bool mesh_cue = false;
+    };
     mutable std::vector<DrawOrder> draw_order;
+    mutable std::vector<const Component*> mesh_cues;
     std::vector<Work> work;
     std::vector<Candidate> candidates;
     std::vector<size_t> lanes[2];
@@ -719,7 +957,7 @@ struct VisualSimulator::Impl {
             for (size_t i = 0; i < c.emitters.size(); ++i) {
                 auto& e = c.emitters[i];
                 if (job) plan(e,c);
-                const size_t requested = job ? e.spawn.births : 0;
+                const size_t requested = job && !e.trail ? e.spawn.births : 0;
                 if (e.live.count() || requested) candidates.push_back({&c,&e,job,i,0});
                 counters.requested += requested;
             }
@@ -792,6 +1030,8 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
         else ++it;
     }
     for (const auto& cmd : commands) {
+        if (cmd.action == VisualAction::TrailWindow) { s.trail_window(cmd); continue; }
+        if (cmd.action == VisualAction::TrailTick) { s.age_swings(cmd.dt); continue; }
         auto it = s.components.find(cmd.component);
         if (cmd.action != VisualAction::Step ||
             (it != s.components.end() && it->second.pending)) {
@@ -800,12 +1040,7 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
         }
         if (cmd.action == VisualAction::Activate) {
             if (it != s.components.end() && it->second.generation > cmd.generation) continue;
-            auto program = cmd.program;
-            if (cmd.image) {
-                auto& compiled = s.cooked[cmd.image][cmd.template_id];
-                if (!compiled) compiled = std::make_shared<const Program>(decode(*cmd.image,cmd.template_id,true));
-                program = compiled;
-            }
+            auto program = s.visual_program(cmd);
             if (!program) continue;
             auto& c = s.components[cmd.component];
             c = Component{};
@@ -824,16 +1059,22 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
         if (it == s.components.end() || it->second.generation != cmd.generation) continue;
         auto& c = it->second;
         switch (cmd.action) {
-        case VisualAction::Activate: break;
+        case VisualAction::Activate:
+        case VisualAction::TrailWindow:
+        case VisualAction::TrailTick: break;
         case VisualAction::Remove: s.components.erase(it); break;
         case VisualAction::Kill:
-            for (auto& e : c.emitters) e.resize(0);
+            for (auto& e : c.emitters) {
+                e.resize(0);
+                if (e.trail) *e.trail = {};
+            }
             break;
         case VisualAction::Deactivate:
             c.active = false;
             for (auto& e : c.emitters) if (e.level && e.level->kill_on_deactivate) {
                 e.resize(0);
                 e.paused = true;
+                if (e.trail) *e.trail = {};
             }
             break;
         case VisualAction::Parameters:
@@ -841,6 +1082,7 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
             break;
         case VisualAction::Step:
             c.pose = cmd.pose;
+            c.owner_scale = cmd.owner_scale;
             c.dt = bounded(cmd.dt,1);
             c.fov = cmd.fov;
             c.world_dilation = cmd.world_dilation > 0 ? cmd.world_dilation : 1;
@@ -848,6 +1090,7 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
             c.suppress = cmd.suppress;
             for (auto& e : c.emitters) {
                 setup_lod(e,cmd.lod,c);
+                if (e.level && e.level->mesh && (cmd.fov != 0.f || cmd.mesh_marked)) e.mesh_fov_marker = true;
                 if (!c.pose_known || cmd.just_attached) e.old_origin = c.pose.origin;
             }
             c.pose_known = true;
@@ -859,7 +1102,10 @@ void VisualSimulator::advance(const std::vector<VisualCommand>& commands, const 
     }
     s.flush(dispatch);
     for (const auto& kv : s.components)
-        for (const auto& e : kv.second.emitters) s.counters.live += e.live.count();
+        for (const auto& e : kv.second.emitters)
+            s.counters.live += e.live.count() + (e.trail ? e.trail->points.size() : 0);
+    for (const auto& swing : s.swings) s.counters.swing_samples += swing.second.points.size();
+    s.counters.live += s.counters.swing_samples;
 }
 
 VisualStats VisualSimulator::stats() const { return impl_->counters; }
@@ -872,6 +1118,15 @@ bool VisualSimulator::sample(uint32_t id, size_t slot, size_t i, Sample* out) co
     *out = {p.position.get(i),p.velocity.get(i),p.size.get(i),p.color.get(i),p.orbit.get(i),
             p.alpha[i],p.age[i],p.lifetime[i],p.rotation[i],p.rotation_rate[i],p.blend[i],
             p.first[i],p.second[i],p.dynamic.empty()?std::array<float,4>{}:p.dynamic[i]};
+    return true;
+}
+
+bool VisualSimulator::trail_sample(uint32_t id, size_t slot, size_t index, TrailEdges* out) const {
+    const auto it = impl_->components.find(id);
+    if (it == impl_->components.end() || slot >= it->second.emitters.size()) return false;
+    const auto& trail = it->second.emitters[slot].trail;
+    if (!trail || index >= trail->points.size()) return false;
+    *out = trail->points[index].edges;
     return true;
 }
 
@@ -915,6 +1170,177 @@ void append_quad(const Quad& q, VisualFrame& frame) {
                                   q.first,q.second,uint8_t(k | (q.exponent << 2)),q.blend});
     }
 }
+constexpr unsigned geometry_uv_grid = 16;
+
+ParticleVertex geometry_vertex(Vec3 position, float u, float v, Vec3 color, float alpha) {
+    // Use the existing atlas shader with one cell coordinate per vertex.
+    // The corner bits represent the inclusive top/right texture boundary.
+    const auto x = unsigned(std::round(bounded(u,1)*geometry_uv_grid));
+    const auto y = unsigned(std::round(bounded(v,1)*geometry_uv_grid));
+    const uint8_t cell = uint8_t(std::min(x,geometry_uv_grid-1)+
+                                 geometry_uv_grid*std::min(y,geometry_uv_grid-1));
+    const unsigned corner = unsigned(x == geometry_uv_grid) + 2*unsigned(y == geometry_uv_grid);
+    const uint8_t exponent = color_exponent(color);
+    const float inv = 1.f/float(1u << exponent);
+    return {position,{byte(color.x*inv),byte(color.y*inv),byte(color.z*inv),byte(alpha)},
+            cell,cell,uint8_t(corner|(exponent<<2)),0};
+}
+
+template<class Position>
+float geometry_pixels(size_t count, const Position& position, const VisualView& view) {
+    const Vec3 f = view.camera.axes[0], r = view.camera.axes[1], u = view.camera.axes[2];
+    float left = 1, right = -1, bottom = 1, top = -1;
+    float min_depth = view.far, max_depth = view.near;
+    for (size_t i = 0; i < count; ++i) {
+        const Vec3 relative = sub(position(i),view.camera.origin);
+        const float depth = dot(relative,f);
+        if (!std::isfinite(depth)) return 0;
+        min_depth = std::min(min_depth,depth); max_depth = std::max(max_depth,depth);
+        const float inv = 1.f/(std::max(depth,view.near)*view.tan_half_vertical);
+        const float x = dot(relative,r)*inv/view.aspect, y = dot(relative,u)*inv;
+        left = std::min(left,x); right = std::max(right,x);
+        bottom = std::min(bottom,y); top = std::max(top,y);
+    }
+    if (min_depth >= view.far || max_depth <= view.near) return 0;
+    if (min_depth < view.near) return float(view.width)*view.height;
+    const float width = std::min(right,1.f)-std::max(left,-1.f);
+    const float height = std::min(top,1.f)-std::max(bottom,-1.f);
+    return width > 0 && height > 0 ? width*height*(.25f*view.width*view.height) : 0;
+}
+
+bool append_geometry(const ParticleVertex (&quad)[4], const VisualView& view, VisualFrame& frame) {
+    const float pixels = geometry_pixels(4,[&](size_t i) { return quad[i].position; },view);
+    if (!(pixels > 0)) return false;
+    frame.pixels += pixels;
+    frame.vertices.insert(frame.vertices.end(),std::begin(quad),std::end(quad));
+    return true;
+}
+
+void geometry_batch(const VisualMaterial& material, size_t first,
+                    VisualPriority priority, VisualFrame& frame) {
+    const size_t count = frame.vertices.size()/4-first;
+    if (count) frame.batches.push_back({&material,uint32_t(first),uint32_t(count),
+        geometry_uv_grid,geometry_uv_grid,false,priority});
+}
+
+void draw_ribbon(const std::deque<TrailPoint>& points, const SwingLayer* layer, const Lod& lod,
+                 float clock, size_t& remaining, VisualPriority priority,
+                 const VisualView& view, VisualFrame& frame) {
+    const auto& material = lod.visual->material;
+    if (points.size() < 2 || material.distortion || material.texture.empty()) return;
+    const size_t first_quad = frame.vertices.size()/4;
+    size_t oldest = 0;
+    if (layer)
+        while (oldest < points.size() && clock-points[oldest].birth > layer->appearance.lifetime)
+            ++oldest;
+    for (size_t i = oldest+1; i < points.size() && remaining; ++i) {
+        const auto vertex = [&](size_t index, size_t edge) {
+            const auto& sample = points[index];
+            const auto& style = layer ? layer->appearance : sample;
+            const float age = clock-sample.birth;
+            Vec3 color = style.color;
+            float alpha = style.alpha;
+            const float life = bounded(age/style.lifetime,1);
+            bool alpha_curve = false;
+            Random rng{uint32_t(index+1)};
+            for (const auto& module : lod.modules) {
+                if (module.kind != Kind::ColorScale && module.kind != Kind::ColorLife) continue;
+                const bool scale = module.kind == Kind::ColorScale;
+                const float t = scale && module.flag2 ? age : life;
+                if (module.value.valid()) {
+                    const Vec3 v = module.value.value(t,rng,{});
+                    color = scale ? mul(color,v) : v;
+                }
+                if (module.extra.valid()) {
+                    const float value = module.extra.scalar(t,rng,{});
+                    alpha = scale ? alpha*value : value;
+                    alpha_curve = true;
+                }
+            }
+            if (!alpha_curve) alpha *= bounded((1.f-life)*4.f,1.f);
+            const float along = float(index-oldest)/float(points.size()-1-oldest);
+            return geometry_vertex(sample.edges[edge],along,float(edge),color,alpha);
+        };
+        const ParticleVertex quad[] = {vertex(i-1,0),vertex(i,0),vertex(i-1,1),vertex(i,1)};
+        if (append_geometry(quad,view,frame)) --remaining;
+    }
+    geometry_batch(material,first_quad,priority,frame);
+}
+
+VisualPose mesh_instance(const Component& c, const Emitter& e, size_t i, const VisualView& view) {
+    const auto& l = *e.level;
+    const auto& p = e.live;
+    const Vec3 local_position = p.position.get(i);
+    const bool warp = c.player_owned && c.fov != 0.f;
+    VisualPose instance;
+    instance.origin = add(l.local ? point(c.pose,local_position) : local_position,normal(c.pose,p.orbit.get(i)));
+    Vec3 turns = p.mesh_rotation[i];
+    turns.z += p.rotation[i]/tau;
+    const auto rotation = orbit_basis(turns);
+    for (size_t axis = 0; axis < 3; ++axis)
+        instance.axes[axis] = l.local || e.inherit_mesh_rotation ?
+            rotated(c.pose,rotation.axes[axis]) : rotation.axes[axis];
+    instance.scale = mul(p.size.get(i),e.mesh_fov_marker ? c.owner_scale : c.pose.scale);
+    if (warp) instance = mesh_fov_pose(instance,view,c.fov);
+    return instance;
+}
+
+bool draw_mesh(const Component& c, const Emitter& e, size_t i, const VisualView& view, VisualFrame& frame) {
+    const auto instance = mesh_instance(c,e,i,view);
+    const float pixels = geometry_pixels(8,[&](size_t corner) {
+        return point(instance,{corner&1 ? e.mesh_max.x : e.mesh_min.x,
+                               corner&2 ? e.mesh_max.y : e.mesh_min.y,
+                               corner&4 ? e.mesh_max.z : e.mesh_min.z});
+    },view);
+    if (!(pixels > 0)) return false;
+    // This is a conservative screen bound for the whole instance. It avoids
+    // projecting every triangle twice between CPU culling and the GPU draw.
+    frame.pixels += pixels;
+    const auto& l = *e.level;
+    const Vec3 color = e.live.color.get(i);
+    const float alpha = e.live.alpha[i];
+    // Expand compact cooked triangles into the existing mapped particle
+    // stream. Repeating vertex two degenerates the unused second triangle.
+    const auto& triangles = l.visual->mesh_triangles;
+    for (size_t t = 0; t < triangles.size(); t += 3) {
+        ParticleVertex quad[4];
+        for (size_t k = 0; k < 3; ++k) {
+            const auto& v = triangles[t+k];
+            quad[k] = geometry_vertex(point(instance,{v.position[0],v.position[1],v.position[2]}),
+                                      v.u,v.v,color,alpha);
+        }
+        quad[3] = quad[2];
+        frame.vertices.insert(frame.vertices.end(),std::begin(quad),std::end(quad));
+    }
+    return true;
+}
+
+void draw_mesh_contact(const Component& c, const Emitter& e, const VisualView& view,
+                       VisualFrame& frame) {
+    // When 32 higher-priority instances already occupy the mesh batch, keep
+    // one contact cue through the existing sprite stream.
+    for (size_t i = 0; i < e.live.count(); ++i) {
+        const float alpha = e.live.alpha[i];
+        if (!(alpha > 0)) continue;
+        const auto instance = mesh_instance(c,e,i,view);
+        const float depth = dot(sub(instance.origin,view.camera.origin),view.camera.axes[0]);
+        if (!(depth >= view.near && depth <= view.far)) continue;
+        const float size = std::clamp(length(normal(instance,sub(e.mesh_max,e.mesh_min)))*.5f,1.f,64.f);
+        const auto color = e.live.color.get(i);
+        const uint8_t exponent = color_exponent(color);
+        const float inverse = 1.f/float(1u << exponent);
+        Quad cue{instance.origin,mul(view.camera.axes[1],size),mul(view.camera.axes[2],size),
+                 {byte(color.x*inverse),byte(color.y*inverse),byte(color.z*inverse),byte(alpha)},
+                 0,0,0,exponent};
+        const float pixels = covered_pixels(cue,view,depth);
+        if (!(pixels > 0)) continue;
+        const auto first = uint32_t(frame.vertices.size()/4);
+        append_quad(cue,frame);
+        frame.pixels += pixels;
+        frame.batches.push_back({&e.level->visual->material,first,1,1,1,false,e.priority});
+        return;
+    }
+}
 } // namespace
 
 void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
@@ -922,6 +1348,7 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
     frame.batches.clear();
     frame.pixels = 0;
     if (!(v.aspect > 0 && v.tan_half_vertical > 0)) return;
+
     auto& order = impl_->draw_order;
     order.clear();
     const Vec3 forward = v.camera.axes[0], right = v.camera.axes[1], up = v.camera.axes[2];
@@ -948,12 +1375,48 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
     }
     std::stable_sort(order.begin(),order.end(),[](const auto& a, const auto& b) { return a.depth > b.depth; });
     frame.vertices.reserve(4*impl_->counters.live);
+    // Reserve one mesh or sprite cue per critical activation before its
+    // secondary geometry can occupy the mesh budget.
+    size_t mesh_remaining = mesh_budget;
+    auto& cues = impl_->mesh_cues;
+    cues.clear();
+    for (auto& entry : order) {
+        if (!entry.emitter->level->mesh || entry.emitter->priority < VisualPriority::Contact ||
+            std::find(cues.begin(),cues.end(),entry.component) != cues.end()) continue;
+        cues.push_back(entry.component);
+        entry.mesh_cue = true;
+        if (mesh_remaining) {
+            entry.mesh_grant = 1;
+            --mesh_remaining;
+        }
+    }
+    for (int priority = int(VisualPriority::Blade); priority >= int(VisualPriority::Ambient) && mesh_remaining;
+         --priority) {
+        for (auto& entry : order) {
+            if (!entry.emitter->level->mesh || int(entry.emitter->priority) != priority) continue;
+            const size_t grant = std::min(mesh_remaining,entry.emitter->live.count()-entry.mesh_grant);
+            entry.mesh_grant += grant;
+            mesh_remaining -= grant;
+            if (!mesh_remaining) break;
+        }
+    }
     for (const auto& entry : order) {
         const Component& c = *entry.component;
         const Emitter& e = *entry.emitter;
         const auto& l = *e.level;
         const auto& info = *l.visual;
         const auto& p = e.live;
+        if (l.mesh) {
+            const size_t first = frame.vertices.size()/4;
+            size_t allowance = entry.mesh_grant;
+            for (size_t i = 0; i < p.count() && allowance; ++i)
+                if (p.alpha[i] > 0 && draw_mesh(c,e,i,v,frame)) --allowance;
+            if (entry.mesh_cue && first == frame.vertices.size()/4)
+                draw_mesh_contact(c,e,v,frame);
+            else
+                geometry_batch(info.material,first,e.priority,frame);
+            continue;
+        }
         const float tangent = c.player_owned && c.fov > 0 && c.fov < 179 ?
             std::tan(c.fov*(tau/720.f)) : 0;
         const float warp = tangent > 0 ? (v.tan_half_vertical*v.aspect)/tangent : 1;
@@ -1008,6 +1471,18 @@ void VisualSimulator::build(const VisualView& v, VisualFrame& frame) const {
         }
         frame.batches.push_back({&info.material,first,count,columns,rows,two_tap,e.priority});
     }
+    size_t segments = trail_budget;
+    // Every layer sees the same ring and keeps the cooked slot order.
+    // Blade segments get their own reserve before ambient/ink trails.
+    for (const auto& entry : impl_->swings)
+        for (const auto& layer : entry.second.layers)
+            draw_ribbon(entry.second.points,&layer,*layer.lod,impl_->trail_clock,segments,
+                        VisualPriority::Blade,v,frame);
+    for (bool critical : {true,false})
+        for (const auto& entry : impl_->components)
+            for (const auto& e : entry.second.emitters)
+                if (e.trail && (e.priority >= VisualPriority::Contact) == critical)
+                    draw_ribbon(e.trail->points,nullptr,*e.level,e.seconds,segments,e.priority,v,frame);
 }
 
 void build_particle_probe(const VisualView& v, unsigned quads, VisualFrame& frame) {

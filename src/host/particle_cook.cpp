@@ -1,3 +1,5 @@
+#include "core/mesh.h"
+#include "meshoptimizer.h"
 #include "particle_cook.h"
 
 #include <algorithm>
@@ -440,6 +442,41 @@ uint32_t Cook::operation(const Object* object) {
     return operations_[object] = pool(Operations, std::move(w));
 }
 
+// Keep compact LOD0 geometry in the optional visual tail. APT1 images
+// without the tail still load and keep their original completion program.
+size_t write_particle_mesh(Writer& out, const RenderMesh& mesh) {
+    constexpr size_t limit = mesh_triangle_limit * 3;
+    const auto& original = mesh.indices;
+    if (original.empty() || mesh.vertices.empty()) return 0;
+    std::vector<uint32_t> reduced;
+    const std::vector<uint32_t>* indices = &original;
+    if (original.size() > limit) {
+        reduced.resize(original.size());
+        const float* positions = &mesh.vertices[0].pos.x;
+        size_t count = meshopt_simplify(reduced.data(), original.data(), original.size(),
+                                       positions, mesh.vertices.size(), sizeof(RenderVertex), limit, 1.f);
+        if (count > limit) {
+            count = meshopt_simplifySloppy(reduced.data(), original.data(), original.size(),
+                                           positions, mesh.vertices.size(), sizeof(RenderVertex), limit, 1.f);
+        }
+        if (!count || count > limit) {
+            // The very small target can collapse a thin shell entirely.
+            // Sample across the original triangle order in that case.
+            count = limit;
+            for (size_t t = 0; t < limit/3; ++t)
+                std::copy_n(original.begin()+3*(t*(original.size()/3)/(limit/3)),3,reduced.begin()+3*t);
+        }
+        reduced.resize(count);
+        indices = &reduced;
+    }
+    out.u32(uint32_t(indices->size()/3));
+    for (uint32_t index : *indices) {
+        const auto& v = mesh.vertices[index];
+        for (float axis : {v.pos.x,v.pos.y,v.pos.z,v.u,v.v}) out.f32(axis);
+    }
+    return indices->size()/3;
+}
+
 uint32_t Cook::lod(const Object* object) {
     if (!object) return 0;
     const auto cached = lods_.find(object);
@@ -453,14 +490,33 @@ uint32_t Cook::lod(const Object* object) {
     w.u32(operation(required));
     w.u32(operation(property(object, "SpawnModule").object()));
     w.u32(operation(type));
-    w.u32(material(property(required, "Material").object()));
-    w.u32(asset(property(type, "Mesh").object()));
+    Object* mesh_asset = property(type, "Mesh").object();
+    Object* authored = property(required, "Material").object();
+    Object* surface = authored;
+    RenderMesh mesh;
+    if (mesh_asset && load_static_mesh(linker_, mesh_asset, &mesh, nullptr) &&
+        !property(type, "bOverrideMaterial").flag()) {
+        for (const auto& section : mesh.sections) {
+            if (section.material && section.index_count) {
+                surface = section.material;
+                break;
+            }
+        }
+    }
+    if (surface != authored) material(authored); // preserve the authored binding in the audit
+    w.u32(material(surface));
+    w.u32(asset(mesh_asset));
     const Value modules = property(object, "Modules");
     w.u32(uint32_t(modules.array().num));
     for (int32_t i = 0; i < modules.array().num; ++i)
         w.u32(operation(modules.element(i).object()));
     w.u32(lod_deadline(object).draws);
     write_trail2(w, type);
+    if (mesh_asset) {
+        const size_t triangles = mesh.ok ? write_particle_mesh(w,mesh) : 0;
+        result_.mesh_triangles.emplace(mesh_asset->path(),
+            std::pair{mesh.indices.size()/3,triangles});
+    }
     return lods_[object] = add(Lods, std::move(w));
 }
 
@@ -545,8 +601,9 @@ CookedPackage Cook::run() {
             type_name(object) != "ParticleSystem") continue;
         system(object);
     }
-    if (result_.templates.empty()) return {};
-    collect_omissions();
+    // An empty image is still required by the streaming loader for packages
+    // with no ParticleSystem exports (for example the combat arena geometry).
+    if (!result_.templates.empty()) collect_omissions();
     result_.tables = records_[Tables].size();
     result_.omitted = records_[Omitted].size();
     result_.bytes = encode(source_key(package_), records_);

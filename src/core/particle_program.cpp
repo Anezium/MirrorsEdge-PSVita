@@ -298,6 +298,13 @@ template<class V> bool appearance(Module& m, const std::string& type, const V& f
     } else if (is(type, "ParticleModuleRotationRate")) {
         m.kind = Kind::RotationRate;
         m.value = raw("StartRotationRate");
+    } else if (is(type, "ParticleModuleMeshRotation")) {
+        m.kind = Kind::MeshRotation;
+        m.value = raw("StartRotation");
+        m.flag1 = flag(f, "bInheritParent");
+    } else if (is(type, "ParticleModuleMeshRotationRate")) {
+        m.kind = Kind::MeshRotationRate;
+        m.value = raw("StartRotationRate");
     } else if (type == "ParticleModuleSubUV") {
         m.kind = Kind::SubUV;
         m.value = raw("SubImageIndex");
@@ -635,7 +642,7 @@ size_t Program::lod_count() const {
     return count;
 }
 
-VisualMaterial visual_material(const apt::Image& image, uint32_t id) {
+VisualMaterial visual_material(const apt::Image& image, uint32_t id, bool anim_trail) {
     VisualMaterial result;
     Reader m = image.record(apt::Materials, id);
     Reader asset = image.record(apt::Assets, m.u32());
@@ -660,8 +667,19 @@ VisualMaterial visual_material(const apt::Image& image, uint32_t id) {
         const auto package = image.string(source.u32());
         const auto texture = source.u32();
         if (package.empty() || !texture) continue;
-        result.texture = package + "/" + std::to_string(texture) + ".vtex";
-        break;
+        const std::string texture_path = package + "/" + std::to_string(texture) + ".vtex";
+        if (result.texture.empty()) result.texture = texture_path;
+        if (!anim_trail || !result.distortion) break;
+        // The blade BG layer has authored distortion plus a dedicated light
+        // mask. Use the light mask as a faint additive pass on Vita.
+        if (image.string(source.u32()).find("Trail_BGLight") != std::string::npos) {
+            result.texture = texture_path;
+            break;
+        }
+    }
+    if (anim_trail && result.distortion) {
+        result.distortion = false;
+        result.blend = VisualBlend::Additive;
     }
     return result;
 }
@@ -708,14 +726,18 @@ Program decode(const apt::Image& image, uint32_t template_id, bool visual) {
             if (!spn.first.empty()) spawn(lod, spn.second);
             type_data(lod, op(l.u32()).first);
             const uint32_t material = l.u32();
-            l.u32(); // mesh asset
-            if (visual) lod.visual->material = visual_material(image, material);
+            l.u32(); // mesh asset reference
+            if (visual) {
+                lod.visual->material = visual_material(image,material,lod.anim_trail);
+                if (lod.mesh) lod.visual->mesh_triangles = image.mesh_triangles(id);
+            }
+            image.trail2(id, &lod.trail);
             const uint32_t count = l.u32();
             for (uint32_t i = 0; i < count && l.ok(); ++i) {
                 const auto [type, fields] = op(l.u32());
-                if (!visual || lod.visual->sprite) module(lod, type, fields, visual);
+                if (!visual || lod.visual->sprite || lod.mesh || lod.anim_trail ||
+                    lod.trail.render_as_blade) module(lod, type, fields, visual);
             }
-            image.trail2(id, &lod.trail);
         }
     }
     r.u32();
@@ -755,7 +777,18 @@ Program decode(const Object* system, bool visual) {
                 ObjectFields t{type};
                 lod.trail.render_as_blade = flag(t, "RenderAsTrailOfBlade");
                 lod.trail.use_min_particle_distance = flag(t, "bUseMinParticleDistanceForTessellation");
-                lod.trail.loop_spawn = flag(t, "bLoopSpawn");
+                lod.trail.loop_spawn = flag(t, visual ? "bUseLoopSpawn" : "bLoopSpawn");
+                if (visual) {
+                    auto point = apt::property(type, "LocalBasePoints");
+                    if (point.data && point.property->array_dim == 2) {
+                        for (auto& edge : lod.trail.local_base_points) {
+                            edge = {point.field("X").as<float>(PropKind::Float),
+                                    point.field("Y").as<float>(PropKind::Float),
+                                    point.field("Z").as<float>(PropKind::Float)};
+                            point.data += prop_element_stride(point.property);
+                        }
+                    }
+                }
                 lod.trail.min_particle_distance = number(t, "MinParticleDistance");
                 lod.trail.min_tessellation_distance = number(t, "MinTessellationDistance");
                 lod.trail.max_trails = uint32_t(integer(t, "MaxTrailCount", 1));
@@ -764,7 +797,7 @@ Program decode(const Object* system, bool visual) {
             }
             Reflected{apt::property(level, "Modules")}.each([&](const Reflected& m) {
                 const auto* object = m.object();
-                if (!visual || lod.visual->sprite)
+                if (!visual || lod.visual->sprite || lod.mesh || lod.anim_trail || lod.trail.render_as_blade)
                     module(lod, apt::type_name(object), ObjectFields{object}, visual);
             });
             if (lod.spatial()) full = true;

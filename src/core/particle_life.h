@@ -63,7 +63,11 @@ public:
     void set_particles_lighting(Object* breakable, Object* emitter);
 
     // Engine hooks.
-    void attached(Object* component, Object* owner);
+    void attached(Object* component, Object* owner, Object* mesh = nullptr,
+                  Name socket = {});
+    bool visuals_enabled() const { return config_.visual; }
+    void anim_trail(Object* notify, Object* node, Object* owner, Object* mesh,
+                    float start, float from, float to);
     void detached(Object* component);
     void begin_actor(Object* actor);
     void actor_destroyed(Object* actor);
@@ -143,6 +147,8 @@ private:
     Vm& vm_;
     ParticleLifeConfig config_;
     std::vector<std::unique_ptr<Record>> records_;  // index = registration serial
+    struct TrailNotifies;
+    std::unique_ptr<TrailNotifies> trail_notifies_;
     struct Programs;
     std::unique_ptr<Programs> programs_;
     std::vector<Object*> pools_;
@@ -157,6 +163,9 @@ private:
     std::unique_ptr<OwnerIndex> owner_index_;
     mutable Class* component_class_ = nullptr;
 };
+
+// Read the immutable component-space geometry already baked into the notify.
+particles::TrailSamples load_anim_trail_samples(const Object* notify, float duration);
 
 // Binds the fifteen particle natives to this world's ParticleLife. Call after
 // register_engine_actor_natives and before the VM fast paths are configured.

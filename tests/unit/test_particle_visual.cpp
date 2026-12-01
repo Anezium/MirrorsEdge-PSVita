@@ -377,3 +377,191 @@ TEST(particle_visual_hdr_alpha_and_world_orbit) {
     CHECK_NEAR(first.rgba[3]/255.f,.75f,.003f);
     CHECK_NEAR((first.position.y+frame.vertices.back().position.y)*.5f,6.f,1e-5);
 }
+
+// TV-0022-trail2 exercises the visual path through scheduling, pose sampling,
+// Hermite insertion and ring admission, including exact threshold equality.
+TEST(particle_visual_trail2_vectors) {
+    auto blade = [](float interval, bool use_gate, bool loop, uint32_t cap) {
+        auto p = effect();
+        auto& l = p->slots[0].lods[0];
+        l.visual->sprite = false;
+        l.rate = scalar(100);
+        l.bursts.clear();
+        l.trail = {true,use_gate,loop,{{{0,0,15},{0,0,-15}}},10,interval,1,cap};
+        return p;
+    };
+    auto pose = step(.02f);
+    pose.pose = {{100,200,300},{{1,0,0},{0,0,1},{0,-1,0}},{1,1,1}};
+    VisualSimulator seed;
+    seed.advance({start(blade(100,true,false,50)),pose});
+    TrailEdges edges;
+    CHECK(seed.trail_sample(1,0,0,&edges));
+    CHECK_NEAR(edges[0].y,185,1e-5);
+    CHECK_NEAR(edges[1].y,215,1e-5);
+    pose.pose.origin.x += 10;
+    seed.advance({pose});
+    CHECK_EQ(seed.stats().live,1u);
+    pose.pose.origin.x += .5f;
+    seed.advance({pose});
+    CHECK_EQ(seed.stats().live,3u);
+
+    // One edge moves past the threshold while the other remains fixed.
+    for (float direction : {-1.f,1.f}) {
+        VisualSimulator one_edge;
+        auto at = step(.02f);
+        at.pose = {};
+        one_edge.advance({start(blade(0,false,false,50)),at});
+        at.pose.scale.z = 1.35f;
+        at.pose.origin.z = direction*5.25f;
+        one_edge.advance({at});
+        CHECK_EQ(one_edge.stats().live,2u);
+    }
+
+    auto x = [&](const VisualSimulator& s, size_t index) {
+        TrailEdges pair;
+        CHECK(s.trail_sample(1,0,index,&pair));
+        CHECK_NEAR(pair[0].x,pair[1].x,1e-5);
+        return pair[0].x;
+    };
+    for (const auto& fixture : std::vector<std::pair<float,std::vector<float>>>{
+             {-1,{0,7.5f,15,22.5f,30}}, {30,{0,30}}, {12,{0,10,20,30}}, {0,{0,30}}}) {
+        VisualSimulator s;
+        auto origin = step(.02f);
+        origin.pose = {};
+        s.advance({start(blade(fixture.first < 0 ? 100 : fixture.first,fixture.first < 0,false,50)),origin});
+        origin.pose.origin.x = 30;
+        s.advance({origin});
+        CHECK_EQ(s.stats().live,fixture.second.size());
+        for (size_t i = 0; i < fixture.second.size(); ++i) CHECK_NEAR(x(s,i),fixture.second[i],1e-5);
+    }
+    for (bool loop : {false,true}) {
+        for (size_t live : {4u,5u}) {
+            VisualSimulator s;
+            auto at = step(.02f);
+            at.pose = {};
+            s.advance({start(blade(12,false,loop,6)),at});
+            for (size_t i = 1; i < live; ++i) {
+                at.pose.origin.x = float(i*11);
+                s.advance({at});
+            }
+            at.pose.origin.x += live == 5 ? 30 : 15;
+            s.advance({at});
+            CHECK_EQ(s.stats().live,5u);
+            CHECK_NEAR(x(s,0),loop && live == 5 ? 33 : 0,1e-5);
+            CHECK_NEAR(x(s,4),live == 4 ? 40.5f : loop ? 74.f : 44.f,1e-5);
+        }
+    }
+}
+
+TEST(particle_visual_animtrail_windows_and_layers) {
+    auto p = effect();
+    auto& l = p->slots[0].lods[0];
+    l.anim_trail = true;
+    l.visual->sprite = false;
+    l.modules = {op(Kind::Lifetime,scalar(.2f))};
+    const char* layers[] = {"back","pattern","edge"};
+    l.visual->material.key = layers[0];
+    for (size_t i = 1; i < 3; ++i) {
+        auto slot = p->slots[0];
+        auto& level = slot.lods[0];
+        level.visual = std::make_shared<VisualLod>(*level.visual);
+        level.visual->material.key = layers[i];
+        level.modules = {op(Kind::Lifetime,scalar(.3f))};
+        p->slots.push_back(std::move(slot));
+    }
+    auto samples = std::make_shared<TrailSamples>();
+    for (unsigned i = 0; i < 9; ++i) {
+        const float y = float(i)*3;
+        samples->push_back({std::min(float(i)/60.f,.12f),{{{0,y,-4},{0,y,4}}}});
+    }
+    VisualSimulator s;
+    auto window = command(VisualAction::TrailWindow);
+    window.program = p;
+    window.pose.origin = {100,5,0};
+    window.window = {samples,-.01f,.05f,true};
+    s.advance({window});
+    window.window = {samples,.05f,.12f,false};
+    s.advance({window});
+    CHECK_EQ(s.stats().swing_samples,9u);
+    VisualFrame frame;
+    s.build({},frame);
+    CHECK_EQ(frame.batches.size(),3u);
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK(frame.batches[i].material->key == layers[i]);
+        CHECK_EQ(frame.batches[i].count,8u);
+        CHECK_NEAR(frame.vertices[frame.batches[i].first*4].position.x,100,1e-5);
+        CHECK_NEAR(frame.vertices[(frame.batches[i].first+8)*4-1].position.y,29,1e-5);
+    }
+    auto tick = command(VisualAction::TrailTick);
+    tick.dt = .25f;
+    s.advance({tick});
+    s.build({},frame);
+    CHECK_EQ(frame.batches.size(),2u);
+    s.advance({tick});
+    CHECK_EQ(s.stats().swing_samples,0u);
+}
+
+TEST(particle_visual_mesh_fov_vectors_and_submission_cap) {
+    VisualView view;
+    view.camera.origin = {10,20,30};
+    view.player_horizontal_fov = 90;
+    const VisualPose ordinary{{50,30,35},{{1,0,0},{0,1,0},{0,0,1}},{2,3,4}};
+    const auto warped = mesh_fov_pose(ordinary,view,60);
+    CHECK_NEAR(warped.origin.x,50,5e-5);
+    CHECK_NEAR(warped.origin.y,37.320508,5e-5);
+    CHECK_NEAR(warped.origin.z,38.660254,5e-5);
+    CHECK_NEAR(warped.scale.x*warped.scale.y*warped.scale.z,72,5e-5);
+    CHECK_NEAR(mesh_fov_pose(ordinary,view,-0.f).scale.y,3,5e-5);
+
+    view.camera.origin = {3,1,-5};
+    view.camera.axes[0] = {.6f,-.8f,0};
+    const VisualPose yaw{{42,-18,12},{{1.5f,.1f,-.5f},{.2f,.7f,.1f},{.4f,.7f,1.8f}},{1,1,1}};
+    const auto skew = mesh_fov_pose(yaw,view,60);
+    CHECK_NEAR(skew.axes[0].x*skew.scale.x,2.237907,5e-5);
+    CHECK_NEAR(skew.axes[1].y*skew.scale.y,.954754,5e-5);
+    CHECK_NEAR(skew.axes[2].z*skew.scale.z,3.117691,5e-5);
+    CHECK_NEAR(skew.origin.x,53.595685,5e-5);
+    CHECK_NEAR(skew.origin.y,-9.303236,5e-5);
+    CHECK_NEAR(skew.origin.z,24.444864,5e-5);
+
+    auto p = effect(55);
+    auto& l = p->slots[0].lods[0];
+    l.mesh = true;
+    l.visual->sprite = false;
+    l.visual->mesh_triangles = {{{0,0,0},0,0},{{0,1,0},1,0},{{0,0,1},0,1}};
+    VisualSimulator s;
+    auto at = step();
+    at.pose.scale = {2,3,4};
+    at.owner_scale = {2,2,2};
+    at.fov = 60; // mark without a player owner, keep the ordinary transform
+    s.advance({start(p),at});
+    VisualFrame frame;
+    s.build({},frame);
+    CHECK_EQ(frame.batches.size(),1u);
+    CHECK_EQ(frame.batches[0].count,VisualSimulator::mesh_budget);
+    CHECK_NEAR(frame.vertices[1].position.y,16,5e-5);
+    at.fov = -0.f; // the existing mesh keeps its marker
+    s.advance({at});
+    s.build({},frame);
+    CHECK_NEAR(frame.vertices[1].position.y,16,5e-5);
+    s.advance({start(p,1,2),step(.25f,1,2)});
+    s.build({},frame);
+    CHECK_NEAR(frame.vertices[1].position.y,8,5e-5);
+
+    p->path = "Fixture.Impact";
+    l.bursts.front().count = 1;
+    VisualSimulator crowded;
+    std::vector<VisualCommand> commands;
+    for (uint32_t id = 1; id <= 34; ++id) {
+        commands.push_back(start(p,id));
+        commands.push_back(step(.25f,id));
+    }
+    crowded.advance(commands);
+    crowded.build({},frame);
+    size_t meshes = 0, contact_sprites = 0;
+    for (const auto& batch : frame.batches)
+        (batch.columns == 16 ? meshes : contact_sprites) += batch.count;
+    CHECK_EQ(meshes,VisualSimulator::mesh_budget);
+    CHECK_EQ(contact_sprites,2u);
+
+}
