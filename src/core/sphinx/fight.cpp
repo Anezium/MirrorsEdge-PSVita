@@ -206,6 +206,10 @@ bool MiscEventLane::enqueue(SubconditionEvent event) {
     return true;
 }
 
+void MiscEventLane::retire_prefix(size_t count) {
+    events_.erase(events_.begin(), events_.begin() + std::min(count, events_.size()));
+}
+
 bool MessageLane::enqueue(PendingMessage event) {
     if (events_.size() == capacity) return false;
     events_.push_back(std::move(event));
@@ -214,6 +218,10 @@ bool MessageLane::enqueue(PendingMessage event) {
 
 bool MessageLane::post_damage(int32_t amount, std::string damage_class, uint8_t strength) {
     return enqueue({MessageKind::Damage, {amount, std::move(damage_class), strength}, recipient_, auxiliary_source_});
+}
+
+bool MessageLane::post_player_collision() {
+    return enqueue({MessageKind::PlayerCollision, {}, recipient_, auxiliary_source_});
 }
 
 bool MessageLane::post_death() {
@@ -277,6 +285,30 @@ int32_t admit_attack(int32_t slot, bool blocked, bool in_range) {
     return blocked || !in_range ? -1 : slot;
 }
 
+bool subcondition_can_interrupt(FightPhase phase, bool row_break, bool health_break) {
+    switch (phase) {
+        case FightPhase::Admission:
+        case FightPhase::Warning:
+        case FightPhase::Dead: return false;
+        case FightPhase::Health: return health_break;
+        case FightPhase::Subcondition: return row_break;
+        default: return true;
+    }
+}
+
+float common_horizontal_distance_squared(Vec3 pawn, Vec3 target) {
+    const float dx = target.x - pawn.x;
+    const float dy = target.y - pawn.y;
+    return std::fma(dy, dy, dx * dx);
+}
+
+std::optional<SubconditionEvent> common_horizontal_event(float previous, float current) {
+    constexpr float int_limit = 2147483648.f;
+    if (previous == current || !(previous >= 0.f && previous < int_limit) ||
+        !(current >= 0.f && current < int_limit)) return std::nullopt;
+    return SubconditionEvent{uint8_t(previous > current ? 9 : 10), {}, int32_t(previous), int32_t(current)};
+}
+
 std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>& rows,
     const std::vector<SubconditionEvent>& events, bool group_enabled, uint32_t draw) {
     std::optional<SubconditionResult> result;
@@ -291,13 +323,13 @@ std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>&
                     const float squared = row.parameter * row.parameter;
                     if (!(squared >= 0 && squared < 2147483648.f)) continue;
                     const int32_t threshold = int32_t(squared);
-                    if (threshold < event.lower_squared || threshold > event.upper_squared) continue;
+                    if (event.info1 < threshold || event.info2 > threshold) continue;
                     break;
                 }
                 default: continue;
             }
             --row.remaining;
-            result = SubconditionResult{row.slot, row.can_break, row.resume};
+            result = SubconditionResult{row.slot, row.can_break, row.resume, event.type};
         }
     }
     return result;

@@ -110,7 +110,7 @@ const char* condition_name(Selector selector) {
     return "UnknownCondition";
 }
 
-enum class Phase { Admission, Warning, Idle, Attack, Subcondition, Health, Strikeback };
+using Phase = FightPhase;
 }  // namespace
 
 struct WorldService::Impl {
@@ -151,13 +151,17 @@ struct WorldService::Impl {
         bool moving = false;
         int group = -1;
         Phase phase = Phase::Admission;
-        Phase return_phase = Phase::Idle;
         Id health_reaction = invalid_id;
         float fight_time = 0, last_attack = 0, last_taunt = 0, last_bik = 0;
         std::set<Id> announced;  // event packages with the attack-process bit
         GoToAgent go_to;
         uint8_t movement_override = 0;  // executor +0xEC
-        std::vector<SavedMovement> saved_movement;
+        struct SavedFightContext {
+            SavedMovement movement;
+            Phase phase;
+        };
+        std::vector<SavedFightContext> saved_contexts;
+        std::optional<float> previous_horizontal_distance;
         bool configured = false;
         bool added = false;
         int32_t warning_index = -1;
@@ -270,7 +274,7 @@ struct WorldService::Impl {
                 fail("unresolved fight event package");
                 return false;
             }
-            saved_movement.clear();
+            saved_contexts.clear();
             return true;
         }
 
@@ -319,33 +323,42 @@ struct WorldService::Impl {
             return raw % bound;
         }
 
-        void inputs(const Inputs& in, float dt) {
-            if (phase == Phase::Admission || phase == Phase::Warning) return;
-            if (brain->variant() < 0 || size_t(brain->variant()) >= fight.variants.size()) {
-                fail("fight variant index out of range");
-                return;
-            }
+        bool subcondition_inputs() {
+            if (phase == Phase::Admission || phase == Phase::Warning) return false;
             const auto& variant = fight.variants[brain->variant()];
-            const auto sub = check_subconditions(fight.subconditions[brain->variant()], events.events(),
+            auto& rows = fight.subconditions[brain->variant()];
+            const auto sub = check_subconditions(rows, events.events(),
                                                 variant.check_subconditions[group], draw("subcondition", 100));
-            events.clear();
-            if (sub) {
-                const bool health_break = phase == Phase::Health && Config{*image,
-                    image->data().records[image->data().packages[brain->location().package].record].fields}.
-                    integer("CanBreakBySubCondition");
-                const bool accepted = phase == Phase::Idle || health_break || (phase == Phase::Attack && sub->can_break);
-                if (accepted && sub->slot >= 0 && size_t(sub->slot) < fight.misc.size()) {
-                    return_phase = sub->resume ? phase : Phase::Idle;
-                    close_package();
-                    if (brain->interrupt(fight.misc[sub->slot], sub->resume && phase != Phase::Idle)) {
-                        sync_saved_movement();
-                        cleanup(CleanupPath::EnteredSubcondition);
-                        phase = Phase::Subcondition;
-                    } else fail("unresolved subcondition package");
-                }
-                return;
-            }
+            if (!sub) return false;
 
+            const auto package = brain->location().package;
+            const bool health_break = phase == Phase::Health && package < image->data().packages.size() &&
+                Config{*image, image->data().records[image->data().packages[package].record].fields}.
+                    integer("CanBreakBySubCondition");
+            const bool accepted = subcondition_can_interrupt(phase, sub->can_break, health_break);
+            trace("subcondition type=%u result=256 slot=%d phase=%d accepted=%d cursor=%lld", unsigned(sub->accepted_type),
+                  sub->slot, int(phase), accepted, static_cast<long long>(brain->location().cursor));
+            if (service.trace)
+                for (const auto& row : rows)
+                    trace("subcondition row type=%u live_limit=%lld", unsigned(row.type), static_cast<long long>(row.remaining));
+
+            if (accepted && sub->slot >= 0 && size_t(sub->slot) < fight.misc.size()) {
+                close_package();
+                const bool resume = sub->resume && phase != Phase::Idle &&
+                    brain->status() != Status::Idle && brain->status() != Status::Complete;
+                if (brain->interrupt(fight.misc[sub->slot], resume)) {
+                    sync_saved_contexts();
+                    leave_strikeback();
+                    cleanup(CleanupPath::EnteredSubcondition);
+                    phase = Phase::Subcondition;
+                } else fail("unresolved subcondition package");
+            }
+            return true;
+        }
+
+        void attack_input(const Inputs& in, float dt) {
+            if (phase == Phase::Admission || phase == Phase::Warning || phase == Phase::Dead) return;
+            const auto& variant = fight.variants[brain->variant()];
             const bool blocked = brain->status() == Status::Blocked;
             if (blocked || phase != Phase::Idle) {
                 fight_time += dt;
@@ -412,7 +425,7 @@ struct WorldService::Impl {
                 fail("unresolved strikeback package");
                 return;
             }
-            sync_saved_movement();
+            sync_saved_contexts();
             cleanup(CleanupPath::EnteredStrikeback);
             phase = Phase::Strikeback;
             const auto name = package_name(row->package);
@@ -435,10 +448,9 @@ struct WorldService::Impl {
             if (change.change) {
                 close_package();
                 if (!brain->interrupt(change.after, change.save)) return false;
-                sync_saved_movement();
+                sync_saved_contexts();
                 cleanup(CleanupPath::EnteredHealth);
                 leave_strikeback();
-                return_phase = change.save ? phase : Phase::Idle;
                 phase = Phase::Health;
                 health_reaction = change.after;
             }
@@ -476,33 +488,29 @@ struct WorldService::Impl {
             trace("strikeback exit");
         }
 
-        // Keeps one SavedMovement per saved brain context: a new context saves
-        // the current pawn rate and GoTo speed, a cleared stack drops them.
-        void sync_saved_movement() {
-            while (saved_movement.size() > brain->saved_contexts()) saved_movement.pop_back();
-            while (saved_movement.size() < brain->saved_contexts())
-                saved_movement.push_back(save_movement(world().get_rot(pawn, "RotationRate"), go_to));
+        void sync_saved_contexts() {
+            while (saved_contexts.size() > brain->saved_contexts()) saved_contexts.pop_back();
+            while (saved_contexts.size() < brain->saved_contexts())
+                saved_contexts.push_back({save_movement(world().get_rot(pawn, "RotationRate"), go_to), phase});
         }
 
         void settle_complete() {
             if (brain->status() != Status::Complete) return;
             close_package();
             cleanup(CleanupPath::NormalFinish);
-            sync_saved_movement();
-            const std::optional<SavedMovement> saved = saved_movement.empty() ? std::nullopt
-                : std::optional<SavedMovement>(saved_movement.back());
+            sync_saved_contexts();
+            const auto saved = saved_contexts.empty()
+                ? std::optional<SavedFightContext>{} : std::optional<SavedFightContext>{saved_contexts.back()};
             if (brain->resume_saved()) {
-                // The resume Enter runs the forced cleanup, then pops the
-                // saved frame's pawn rate and GoTo speed.
                 cleanup(CleanupPath::Resume);
                 if (saved) {
                     Rot3 rate = world().get_rot(pawn, "RotationRate");
-                    resume_movement(*saved, rate, go_to);
+                    resume_movement(saved->movement, rate, go_to);
                     world().set_rot(pawn, "RotationRate", rate);
+                    phase = saved->phase;
                 }
-                sync_saved_movement();
-                if (phase == Phase::Subcondition || phase == Phase::Health) phase = return_phase;
-            } else {
+                sync_saved_contexts();
+            } else if (phase != Phase::Dead) {
                 leave_strikeback();
                 phase = Phase::Idle;
             }
@@ -522,12 +530,12 @@ struct WorldService::Impl {
 
         void cancel_fight() {
             brain->cancel(true);
-            saved_movement.clear();
+            saved_contexts.clear();
             leave_roster();
             announced.clear();
             leave_strikeback();
             phase = Phase::Admission;
-            return_phase = Phase::Idle;
+            previous_horizontal_distance.reset();
             health_reaction = invalid_id;
             events.clear();
             messages.drain([](const PendingMessage&) {});
@@ -574,6 +582,49 @@ struct WorldService::Impl {
             }
         }
 
+        void enqueue_misc(SubconditionEvent event) {
+            const bool accepted = events.enqueue(event);
+            trace("event enqueue type=%u info=%d,%d accepted=%d", unsigned(event.type),
+                  event.info1, event.info2, accepted);
+        }
+
+        Object* collision_player() {
+            size_t next = 0;
+            const auto* cls = world().linker().find_class("Engine.PlayerController");
+            if (!cls) return nullptr;
+            while (auto* pc = world().next_actor_of_class(cls, &next)) {
+                if (!world().is_live(pc)) continue;
+                auto* player_pawn = world().get_object(pc, "Pawn");
+                if (world().is_live(player_pawn) && world().get_object(player_pawn, "Controller") == pc)
+                    return player_pawn;
+            }
+            return nullptr;
+        }
+
+        void common_info(const Inputs& in) {
+            const auto& rows = fight.subconditions[brain->variant()];
+            const bool samples_contact = std::any_of(rows.begin(), rows.end(), [](const Subcondition& row) {
+                return row.type == 8 || row.type == 9;
+            });
+            if (!samples_contact || phase == Phase::Dead) return;
+            const float distance = common_horizontal_distance_squared(in.pawn_position, *in.player_position);
+            const auto previous = previous_horizontal_distance;
+            previous_horizontal_distance = distance;
+
+            // Common info uses actor boxes. It is independent of the two actors'
+            // collision participation and the presence of a Kismet listener.
+            auto* player_pawn = collision_player();
+            if (player_pawn && shapes_overlap(actor_shape(world(), pawn), actor_shape(world(), player_pawn))) {
+                world().event_parms(controller, "ActiveAIEventTrigger", [](Function* fn, uint8_t* parms) {
+                    if (const auto* type = fn->find_prop(names().make("Type")); type && type->pk == PropKind::Byte)
+                        parms[type->offset] = 2;
+                });
+                trace("ordinary collision message 7 accepted=%d", messages.post_player_collision());
+            }
+            if (previous)
+                if (auto event = common_horizontal_event(*previous, distance)) enqueue_misc(std::move(*event));
+        }
+
         void step(float dt) {
             const auto* state = kynapse_controller_brain(world(), controller);
             if (!added || !configured || !state || !state->active || state->state == 1 || state->state == 6 ||
@@ -601,10 +652,10 @@ struct WorldService::Impl {
             if (brain->status() == Status::Transfer) {
                 // The sender kept the override (cleanup false); the receiving
                 // jump-state Enter runs the forced cleanup first.
-                sync_saved_movement();
+                sync_saved_contexts();
                 close_package();
                 cleanup(CleanupPath::TransferReceiver);
-                brain->enter_transfer();
+                if (brain->enter_transfer()) phase = Phase::Transferred;
             }
             settle_complete();
             if (phase == Phase::Health) {
@@ -618,27 +669,41 @@ struct WorldService::Impl {
                     } else if (!enter(reaction)) {
                         return;
                     } else {
-                        sync_saved_movement();
+                        sync_saved_contexts();
                         cleanup(CleanupPath::EnteredHealth);
                     }
                 }
             }
 
+            if (brain->variant() < 0 || size_t(brain->variant()) >= fight.variants.size()) {
+                fail("fight variant index out of range");
+                return;
+            }
             Ports ports{*this, this, this};
-            // The local order is executor, normal agent, blackboard drain,
-            // then animation controller. Transfer publication belongs to the
-            // continuing executor and takes precedence over idle selection.
-            const bool continuing = phase != Phase::Idle;
-            run_brain_phases(messages, [&] {
+
+            if (!fight.subconditions[brain->variant()].empty()) {
+                // Poll the old action before the fight input. Its next cursor
+                // belongs to Think and can be superseded by a new package.
+                brain->poll_action(dt, in, ports);
+                common_info(in);
+                if (!subcondition_inputs()) attack_input(in, dt);
+                if (service.failure.empty()) brain->execute_actions(in, ports);
+                trace_failure();
+            } else {
+                // Existing ordinary attack timing for variants without any
+                // authored subcondition rows.
+                const bool continuing = phase != Phase::Idle;
                 if (continuing) brain->step(dt, in, ports);
                 trace_failure();
-            }, [&] {
-                if (!service.failure.empty()) return;
-                settle_complete();
-                inputs(in, dt);
-                if (!continuing && service.failure.empty()) brain->step(dt, in, ports);
-                trace_failure();
-            }, [&](const PendingMessage& event) {
+                if (service.failure.empty()) {
+                    settle_complete();
+                    if (!subcondition_inputs()) attack_input(in, dt);
+                    if (!continuing) brain->step(dt, in, ports);
+                    trace_failure();
+                }
+            }
+
+            dispatch_blackboard(events, messages, [&](const PendingMessage& event) {
                 if (!service.failure.empty()) return;
                 if (event.kind == MessageKind::Death) {
                     if (!(event.recipient == handle)) return;
@@ -648,9 +713,16 @@ struct WorldService::Impl {
                     if (death != invalid_id && brain->interrupt(death, false)) {
                         // FightDead Enter restores before the Death package.
                         leave_strikeback();
-                        sync_saved_movement();
+                        sync_saved_contexts();
                         cleanup(CleanupPath::EnteredDeath);
+                        phase = Phase::Dead;
                     }
+                    return;
+                }
+                if (event.kind == MessageKind::PlayerCollision) {
+                    // This runtime's common-info pass is already in outer Fight.
+                    // Ordinary message 7 does not replace the inner package there.
+                    trace("ordinary collision received in outer Fight");
                     return;
                 }
                 if (event.kind == MessageKind::Strikeback) {
@@ -665,12 +737,9 @@ struct WorldService::Impl {
                 brain->deliver_damage({event.recipient, {}, damage.amount, {}, {}, damage.damage_class,
                                        damage.strength}, ports);
                 trace_failure();
-            }, [&] {
-                // Animation controllers apply their authored slot selection
-                // through the port. AnimTree advances that slot next frame.
-                if (animation_node && !world().get_bool(animation_node, "bPlaying"))
-                    brain->deliver_anim_end(*animation_token, AnimationEnd::Interrupted);
             });
+            if (animation_node && !world().get_bool(animation_node, "bPlaying"))
+                brain->deliver_anim_end(*animation_token, AnimationEnd::Interrupted);
         }
 
         void visit(Handle, Id package, uint32_t slot) override {
@@ -1339,11 +1408,8 @@ void WorldService::configure(Object* pawn, Object* action) {
 }
 
 void WorldService::queue_subcondition(Object* pawn, SubconditionEvent event) {
-    if (auto* entity = impl_->entity_for(pawn); entity && entity->brain) {
-        const bool accepted = entity->events.enqueue(event);
-        entity->trace("event enqueue type=%u info=%d,%d accepted=%d", unsigned(event.type),
-                      event.lower_squared, event.upper_squared, accepted);
-    }
+    if (auto* entity = impl_->entity_for(pawn); entity && entity->brain)
+        entity->enqueue_misc(std::move(event));
 }
 
 bool WorldService::queue_damage(Object* pawn, int32_t amount, Object* damage_class, uint8_t strength) {

@@ -544,8 +544,8 @@ TEST(sphinx_combat_notifications_keep_both_caps_and_distinct_death_rules) {
     CHECK(misc.enqueue({0, {}, 0, 0}));
     CHECK_EQ(misc.events().size(), 1u);
     CHECK_EQ(misc.events()[0].type, 0);
-    CHECK_EQ(misc.events()[0].lower_squared, 0);
-    CHECK_EQ(misc.events()[0].upper_squared, 0);
+    CHECK_EQ(misc.events()[0].info1, 0);
+    CHECK_EQ(misc.events()[0].info2, 0);
     CHECK(misc.events()[0].name.empty());
     misc.clear();
     CHECK(misc.enqueue({4, {}, 0, 0}));
@@ -554,11 +554,11 @@ TEST(sphinx_combat_notifications_keep_both_caps_and_distinct_death_rules) {
     CHECK_EQ(misc.events().size(), 2u);
     CHECK_EQ(misc.events()[0].type, 4);
     CHECK_EQ(misc.events()[1].type, 14);
-    CHECK_EQ(misc.events()[1].lower_squared, 10);
-    CHECK_EQ(misc.events()[1].upper_squared, 9);
+    CHECK_EQ(misc.events()[1].info1, 10);
+    CHECK_EQ(misc.events()[1].info2, 9);
     for (int i = 0; i < 28; ++i) CHECK(misc.enqueue({9, {}, i, i+1}));
     CHECK(!misc.enqueue({14, {}, 0, 0}));
-    CHECK_EQ(misc.events()[29].upper_squared, 28);
+    CHECK_EQ(misc.events()[29].info2, 28);
     misc.clear();
     CHECK(misc.events().empty());
 
@@ -984,4 +984,163 @@ TEST(sphinx_tv0031_opcode46_advances_without_a_latent_action) {
         if (probe.visits.size() == slot + 2)
             CHECK_EQ(probe.visits.back(), slot + 1);
     }
+}
+
+TEST(sphinx_tv0040_common_horizontal_records_are_published_with_retail_payloads) {
+    CHECK_EQ(common_horizontal_distance_squared({3, 5, 800}, {33, 45, -600}), 2500.f);
+    struct Crossing {
+        float before, after;
+        uint8_t type;
+        int32_t info1, info2;
+        bool accepts;
+    };
+    const Crossing crossings[] = {
+        {3600, 2500, 9, 3600, 2500, true},
+        {2500, 1600, 9, 2500, 1600, true},
+        {2500.75f, 2500.25f, 9, 2500, 2500, true},
+        {2401, 1600, 9, 2401, 1600, false},
+        {3600, 2601, 9, 3600, 2601, false},
+        {2500, 2500, 0, 0, 0, false},
+        {1600, 3600, 10, 1600, 3600, false},
+    };
+    for (const auto& vector : crossings) {
+        const auto record = common_horizontal_event(vector.before, vector.after);
+        CHECK_EQ(bool(record), vector.type != 0);
+        std::vector<SubconditionEvent> events;
+        if (record) {
+            CHECK_EQ(record->type, vector.type);
+            CHECK_EQ(record->info1, vector.info1);
+            CHECK_EQ(record->info2, vector.info2);
+            events.push_back(*record);
+        }
+        std::vector<Subcondition> rows{{9, {}, 50, 100, 1, 1, 0, true, false, false, false}};
+        CHECK_EQ(bool(check_subconditions(rows, events, true, 37)), vector.accepts);
+        CHECK_EQ(rows[0].remaining, vector.accepts ? 0 : 1);
+    }
+}
+
+TEST(sphinx_tv0040_polls_obsolete_action_before_contact_then_executes_attach_cursor) {
+    Image::Tables tables;
+    tables.animations = {{}};
+    tables.attachments = {{}};
+    tables.attachments[0].time = 4.8f;
+    tables.actions = {op(Opcode::PlayAnim), op(Opcode::ToggleSubcondition),
+                      op(Opcode::ToggleNpcGodMode), op(Opcode::AttachAlice), op(Opcode::Exit),
+                      op(Opcode::RunAnotherPackage, 0, 1, UseCookedIndex)};
+    tables.slots = {5};
+    tables.slots.insert(tables.slots.end(), 13, 1);
+    tables.slots.insert(tables.slots.end(), {0, 1, 4});
+    tables.slots.insert(tables.slots.end(), 7, 1);
+    tables.slots.insert(tables.slots.end(), {2, 3, 4});
+    tables.packages = {{invalid_id, 0, {0, 1}}, {invalid_id, 0, {1, 16}}, {invalid_id, 0, {17, 10}}};
+    tables.package_lists = {0, 1, 2};
+    tables.pawns = {{invalid_id, 0, {0, 3}, {}}};
+    const auto image = std::make_shared<const Image>(std::move(tables));
+
+    struct AttachProbe : Probe {
+        bool enabled = true;
+        bool god = false;
+        bool action(Handle handle, const Image& image, const Action& action) override {
+            if (action.opcode == Opcode::ToggleSubcondition) {
+                if (visits.size() == 1) enabled = false;
+                return true;
+            }
+            if (action.opcode == Opcode::ToggleNpcGodMode) {
+                god = true;
+                return true;
+            }
+            return Probe::action(handle, image, action);
+        }
+    };
+    struct Vector { bool touch, crossing, completed; uint8_t last_type; int64_t limit8, limit9; };
+    for (const Vector vector : {Vector{true, true, false, 9, 0, 0}, Vector{true, false, false, 8, 0, 1},
+                                Vector{false, true, false, 9, 1, 0}, Vector{false, true, true, 9, 1, 0}}) {
+        AttachProbe probe;
+        probe.accept_attach = true;
+        auto brain = Brain::create(image, 0, owner);
+        Ports ports{probe, &probe, nullptr};
+        CHECK(brain && brain->start(0));
+        CHECK(brain->step(0, {}, ports) == Status::Transfer);
+        CHECK(brain->enter_transfer());
+        CHECK(brain->step(0, {}, ports) == Status::Blocked);
+        const auto old_token = probe.anim;
+        CHECK_EQ(brain->location().cursor, 14);
+        if (vector.completed) CHECK(brain->deliver_anim_end(old_token, AnimationEnd::Completed));
+        probe.visits.clear();
+        probe.enabled = true;
+        const auto polled = brain->poll_action(1.f / 30.f, {}, ports);
+        CHECK(polled == (vector.completed ? Status::Running : Status::Blocked));
+        CHECK(probe.visits.empty());
+        CHECK_EQ(brain->location().cursor, 14);
+        CHECK_EQ(brain->active_action() == invalid_id, vector.completed);
+
+        std::vector<SubconditionEvent> records;
+        if (vector.touch) records.push_back({8, {}, 0, 0});
+        if (vector.crossing) records.push_back({9, {}, 3600, 1600});
+        std::vector<Subcondition> rows{{8, {}, 0, 100, 1, 1, 0, true, false, false, false},
+                                       {9, {}, 50, 100, 1, 1, 0, true, false, false, false}};
+        const auto result = check_subconditions(rows, records, true, 37);
+        CHECK(result);
+        if (!result) continue;
+        CHECK_EQ(result->slot, 0);
+        CHECK_EQ(result->accepted_type, vector.last_type);
+        CHECK_EQ(rows[0].remaining, vector.limit8);
+        CHECK_EQ(rows[1].remaining, vector.limit9);
+        CHECK(!result->can_break && !result->resume);
+        CHECK(subcondition_can_interrupt(FightPhase::Transferred, result->can_break, false));
+        CHECK(brain->interrupt(2, result->resume));
+        CHECK_EQ(brain->location().cursor, 0);
+        CHECK_EQ(brain->active_action(), invalid_id);
+        CHECK_EQ(brain->saved_contexts(), 0u);
+        CHECK(brain->execute_actions({}, ports) == Status::Blocked);
+        CHECK_EQ(brain->location().package, 2u);
+        CHECK_EQ(brain->location().cursor, 9);
+        CHECK_EQ(brain->active_action(), 3u);
+        CHECK(probe.god && !probe.enabled);
+        CHECK(!brain->deliver_anim_end(old_token, AnimationEnd::Completed));
+        for (int tick = 345; tick <= 351; ++tick) {
+            CHECK(brain->step(1.f / 30.f, {}, ports) == Status::Blocked);
+            CHECK_EQ(brain->location().package, 2u);
+        }
+        brain->retire();
+    }
+}
+
+TEST(sphinx_tv0040_row_charges_and_retirement_are_independent_of_fight_admission) {
+    const std::vector<SubconditionEvent> both{{8, {}, 0, 0}, {9, {}, 3600, 1600}};
+    std::vector<Subcondition> rows{{8, {}, 0, 100, 1, 1, 0, true, false, false, false},
+                                   {9, {}, 50, 100, 1, 1, 0, true, false, false, false}};
+    CHECK(!check_subconditions(rows, both, false, 37));
+    CHECK_EQ(rows[0].remaining, 1);
+    CHECK_EQ(rows[1].remaining, 1);
+    rows[0].remaining = rows[1].remaining = 0;
+    CHECK(!check_subconditions(rows, both, true, 37));
+    rows[0].remaining = -1;
+    rows[1].remaining = -3;
+    CHECK(check_subconditions(rows, both, true, 99));
+    CHECK_EQ(rows[0].remaining, -2);
+    CHECK_EQ(rows[1].remaining, -4);
+
+    for (const auto phase : {FightPhase::Subcondition, FightPhase::Health, FightPhase::Dead}) {
+        rows[0].remaining = rows[1].remaining = 1;
+        CHECK(check_subconditions(rows, {{8, {}, 0, 0}}, true, 37));
+        CHECK(!subcondition_can_interrupt(phase, false, false));
+        CHECK_EQ(rows[0].remaining, 0);
+        CHECK_EQ(rows[1].remaining, 1);
+    }
+    CHECK(subcondition_can_interrupt(FightPhase::Subcondition, true, false));
+    CHECK(subcondition_can_interrupt(FightPhase::Health, false, true));
+    CHECK(subcondition_can_interrupt(FightPhase::Attack, false, false));
+
+    MiscEventLane misc;
+    MessageLane messages(owner);
+    CHECK(messages.post_player_collision());
+    CHECK(!check_subconditions(rows, misc.events(), true, 37));
+    for (const auto& event : both) CHECK(misc.enqueue(event));
+    dispatch_blackboard(misc, messages, [&](const PendingMessage& message) {
+        CHECK(message.kind == MessageKind::PlayerCollision);
+        CHECK(misc.enqueue({3, {}, 0, 0}));
+    });
+    CHECK_EQ(misc.events().size(), 1u);
+    CHECK_EQ(misc.events().back().type, 3);
 }

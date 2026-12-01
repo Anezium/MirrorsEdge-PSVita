@@ -61,7 +61,7 @@ struct Subcondition {
 struct SubconditionEvent {
     uint8_t type;
     std::string name;
-    int32_t lower_squared = 0, upper_squared = 0;
+    int32_t info1 = 0, info2 = 0;
 };
 
 class MiscEventLane {
@@ -69,6 +69,7 @@ public:
     bool enqueue(SubconditionEvent event);
     const std::vector<SubconditionEvent>& events() const { return events_; }
     void clear() { events_.clear(); }
+    void retire_prefix(size_t count);
 private:
     std::vector<SubconditionEvent> events_;
 };
@@ -76,7 +77,14 @@ private:
 struct SubconditionResult {
     int32_t slot;
     bool can_break, resume;
+    uint8_t accepted_type;
 };
+
+enum class FightPhase { Admission, Warning, Idle, Attack, Subcondition, Health, Strikeback, Transferred, Dead };
+
+bool subcondition_can_interrupt(FightPhase phase, bool row_break, bool health_break);
+float common_horizontal_distance_squared(Vec3 pawn, Vec3 target);
+std::optional<SubconditionEvent> common_horizontal_event(float previous, float current);
 
 struct FightConfig {
     // Arrays are indexed by group (0 near, 1 far). Package references use
@@ -138,7 +146,7 @@ struct PendingDamage {
     uint8_t strength = 0;
 };
 
-enum class MessageKind { Arrival = 2, RouteFailure = 3, Damage = 4, Death = 14, Strikeback = 16 };
+enum class MessageKind { Arrival = 2, RouteFailure = 3, Damage = 4, PlayerCollision = 7, Death = 14, Strikeback = 16 };
 
 struct PendingMessage {
     MessageKind kind = MessageKind::Damage;
@@ -154,6 +162,7 @@ public:
     explicit MessageLane(Handle recipient = {}, Handle auxiliary_source = {})
         : recipient_(recipient), auxiliary_source_(auxiliary_source) {}
     bool post_damage(int32_t amount, std::string damage_class, uint8_t strength);
+    bool post_player_collision();
     bool post_death();
     bool post_strikeback(int32_t weapon, bool shield);
     bool enqueue(PendingMessage event);
@@ -181,6 +190,13 @@ void run_brain_phases(MessageLane& lane, Executor executor, Agent agent, Receive
     agent();
     lane.drain(receive);
     animation();
+}
+
+template<class Receive>
+void dispatch_blackboard(MiscEventLane& misc, MessageLane& messages, Receive receive) {
+    const auto marked = misc.events().size();
+    messages.drain(receive);
+    misc.retire_prefix(marked);
 }
 
 int32_t weighted_slot(const std::vector<float>& weights, uint32_t draw);

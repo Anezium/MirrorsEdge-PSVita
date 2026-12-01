@@ -367,14 +367,25 @@ bool Brain::poll(const Image& image, float dt, const Inputs& inputs, Ports& port
     return true;
 }
 
-Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
+Status Brain::poll_action(float dt, const Inputs& inputs, Ports& ports) {
     if (status_ != Status::Running && status_ != Status::Blocked && status_ != Status::Boundary)
         return status_;
     const auto image = image_.lock();
     if (!image) return fail(Failure::ExpiredImage);
     if (!std::isfinite(dt) || dt < 0) return fail(Failure::InvalidDelta);
-    if (status_ == Status::Blocked && !poll(*image, dt, inputs, ports)) return status_;
+    if (status_ == Status::Blocked) poll(*image, dt, inputs, ports);
+    return status_;
+}
 
+Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
+    poll_action(dt, inputs, ports);
+    return execute_actions(inputs, ports);
+}
+
+Status Brain::execute_actions(const Inputs& inputs, Ports& ports) {
+    if (status_ != Status::Running && status_ != Status::Boundary) return status_;
+    const auto image = image_.lock();
+    if (!image) return fail(Failure::ExpiredImage);
     const auto& t = image->data();
     const auto slots = t.packages[location_.package].slots;
     for (uint32_t visits = 0; ; ++visits) {

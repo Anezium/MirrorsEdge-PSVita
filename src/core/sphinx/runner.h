@@ -174,6 +174,8 @@ public:
     bool resume_saved();
     void cancel(bool reset_variant = false);
     void retire();
+    Status poll_action(float dt, const Inputs& inputs, Ports& ports);
+    Status execute_actions(const Inputs& inputs, Ports& ports);
     Status step(float dt, const Inputs& inputs, Ports& ports);
     bool deliver_anim_end(ActionToken token, AnimationEnd reason);
     bool deliver_player_hit(const PlayerHitMessage& hit);
