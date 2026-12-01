@@ -41,10 +41,10 @@ struct Ops {
 TEST(native_thread_installs_vita_pte_record_before_selecting_pthread) {
     bool have_self = true;
     int self_calls = 0;
-    auto self = [&]() -> void* {
+    auto self = [&]() -> unsigned {
         ++self_calls;
         CHECK(pte_slot != nullptr);
-        return have_self ? &metadata : nullptr;
+        return have_self ? 1u : 0u;
     };
 
     pte_slot = nullptr;
