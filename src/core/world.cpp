@@ -457,12 +457,20 @@ World::~World() {
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
 #endif
+    if (particle_unload_listener_) vm_.remove_unload_listener(particle_unload_listener_);
     particle_life_.reset();
     kismet_.reset();
 }
 
 void World::enable_particle_life(const ParticleLifeConfig& config) {
     particle_life_ = std::make_unique<ParticleLife>(*this, vm_, config);
+    // Every unloaded object is freed through Vm::unload_objects, after the
+    // level callbacks (Detach, Destroyed) have run and possibly created more
+    // particle components. The lifecycle drops its keys on that final set.
+    if (!particle_unload_listener_)
+        particle_unload_listener_ = vm_.add_unload_listener([this](const std::unordered_set<Object*>& removed) {
+            if (particle_life_) particle_life_->remove(removed);
+        });
 }
 
 bool World::call_with_object(Object* target, Name function, Object* arg, const char* label) {

@@ -1025,3 +1025,45 @@ TEST(particle_life_seed_ignores_attach_order) {
     CHECK(forward > 0);
     CHECK_EQ(forward, reverse);
 }
+
+// Unload: a Destroyed or Detach callback can create a particle component
+// after the first removal pass (Streaming::unload_level widens the set before
+// freeing). The lifecycle must drop it on the final set, before the free;
+// otherwise a later object at the recycled address inherits the dead record.
+TEST(particle_life_unload_drops_components_made_during_unload) {
+    Fixture* f = fixture();
+    if (!f) return;
+    Object* actor = f->actor();
+    Object* system = f->system("UnloadSystem");
+    f->life().set_program(system, program({{lod(0, 1.f, 2, 0.5f)}}));
+    // First pass, as Streaming::unload_level calls World::remove_level.
+    std::unordered_set<Object*> first{actor};
+    f->world->remove_level(first);
+    // The callback creates a level-owned component and starts it.
+    Class* psc_class = f->lk.find_class("Engine.ParticleSystemComponent");
+    Object* late = f->vm->new_object(psc_class, actor, names().make("LatePSC"));
+    set_flag(late, "bAutoActivate", true);
+    f->life().attached(late, actor);
+    f->life().set_template(late, system);
+    CHECK_EQ(f->life().generation(late), 1u);
+    // The free: unload_objects widens to runtime subobjects of the actor.
+    const auto freed = f->vm->unload_objects(first);
+    CHECK(freed.count(late) == 1);
+    // Allocate until an object lands on the freed address.
+    Object* reused = nullptr;
+    std::vector<Object*> fresh;
+    for (int i = 0; i < 256 && !reused; ++i) {
+        Object* o = f->vm->new_object(psc_class, nullptr, names().make("FreshPSC"));
+        fresh.push_back(o);
+        if (o == late) reused = o;
+    }
+    if (!reused) std::printf("    note: the allocator did not reuse the address; stale-key check only\n");
+    Object* probe = reused ? reused : late;
+    CHECK_EQ(f->life().generation(probe), 0u);
+    CHECK_EQ(f->life().instance_slots(probe), size_t(0));
+    if (reused) {
+        set_flag(reused, "bAutoActivate", true);
+        f->life().set_template(reused, system);
+        CHECK_EQ(f->life().generation(reused), 1u);  // a fresh record, not the dead one
+    }
+}
