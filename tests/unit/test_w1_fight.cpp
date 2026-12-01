@@ -1537,8 +1537,27 @@ TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     put(blade, "WeaponMeleeRange", 300.f);
     put_bool(blade, "bMeleeWeaponAbility", true);
     put_bool(blade, "bMeleeAttackCollisionTestActive", true);
+    // TV-0027 body-contact-prehit: PreAttackHit(victim, 1, false, -1) comes
+    // before the contact is registered and before the damage.
+    struct PreHit { Object* pawn; int32_t count; bool shield; int32_t index; int32_t rows; int32_t health; };
+    std::vector<PreHit> prehits;
+    set_pre_attack_hit_observer([&](Object* weapon, Object* pawn, int32_t count, bool shield, int32_t index) {
+        if (weapon != blade) return;
+        Object* tracker = get<Object*>(blade, "MeleeAttackActorList");
+        const int32_t rows = tracker ? get<ScriptArray>(tracker, "AttackPawnList").num : 0;
+        prehits.push_back({pawn, count, shield, index, rows, get<int32_t>(pawn, "Health")});
+    });
     weapon_melee_tick(world, blade);
     world.set_object(world.world_info(), "Game", original_game);
+    CHECK_EQ(prehits.size(), size_t(1));
+    if (!prehits.empty()) {
+        CHECK(prehits[0].pawn == valid);
+        CHECK_EQ(prehits[0].count, 1);
+        CHECK(!prehits[0].shield);
+        CHECK_EQ(prehits[0].index, -1);
+        CHECK_EQ(prehits[0].rows, 0);
+        CHECK_EQ(prehits[0].health, 25);
+    }
     CHECK(world.notes().count("MeleeAttackPawnCollisionCheck: selected victim asset has no supported live bone bounds"));
     CHECK(world.notes().count("MeleeAttackPawnCollisionCheck: per-bone shapes are not implemented"));
     const auto hits = get<ScriptArray>(get<Object*>(blade, "MeleeAttackActorList"), "AttackPawnList");
@@ -1546,6 +1565,14 @@ TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     CHECK_NEAR(get<float>(valid_mesh, "FakeRootMotionScale"), -75.f, 1e-5);
     CHECK_NEAR(get<float>(valid_mesh, "FakeRootMotionTotalTime"), .25f, 1e-5);
     CHECK_EQ(get<uint8_t>(valid_mesh, "FakeRootMotionMode"), 3);
+    // TV-0027 rejected-candidate-no-prehit: the repeat gate rejects the same
+    // victim before either lane, so there is no PreAttackHit.
+    world.set_object(world.world_info(), "Game", game);
+    weapon_melee_tick(world, blade);
+    world.set_object(world.world_info(), "Game", original_game);
+    CHECK_EQ(prehits.size(), size_t(1));
+    CHECK_EQ(get<ScriptArray>(get<Object*>(blade, "MeleeAttackActorList"), "AttackPawnList").num, 1);
+    set_pre_attack_hit_observer({});
     if (hits.num == 1) {
         put(valid, "AbsKnockBackScale", 14.f);
         put(valid, "AbsKnockBackTotalTime", .75f);
