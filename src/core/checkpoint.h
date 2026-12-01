@@ -86,7 +86,27 @@ bool checkpoint_begin(World& world, Streaming& streaming, CheckpointStart* out, 
 bool checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* pawn,
                            std::string* why);
 
-// The accepted --start / run.cfg values.
+// The accepted --start / run.cfg values: "checkpoint" (default), "playerstart"
+// and the named W1 test start "w1_combat_checkpoint".
 bool checkpoint_start_mode(const std::string& start);
+
+// --start w1_combat_checkpoint, a named test start that is never the default.
+// Chapter1_W1_P's Checkpoints sequence has SeqAct_Checkpoint_3 (export 484),
+// whose "Teleport Target" variable (SeqVar_Object_5, export 688) holds
+// PathNode_13 (export 373). This start reads that link from the cooked data
+// and places Alice on that node, a real game checkpoint location, before
+// frame 0. Nothing else is restored: streaming comes from the level's
+// LevelStreamingVolumes tested at the node, and Kismet starts as on a normal
+// map start. docs/GROUND_TRUTH.md records the values.
+extern const char* const kW1CombatCheckpointAction;
+// Finds the action and its teleport target, sets the streamer's start view to
+// the node (plus the pawn eye height). False when the map is not
+// Chapter1_W1_P or the link does not resolve; *why says which.
+bool w1_combat_checkpoint_begin(World& world, Streaming& streaming, CheckpointStart* out,
+                                std::string* why);
+// Places the pawn on the node with the node's yaw, zero velocity. The caller
+// runs the common floor snap.
+bool w1_combat_checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* pawn,
+                                     std::string* why);
 
 }  // namespace amr

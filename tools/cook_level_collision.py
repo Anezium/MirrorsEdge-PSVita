@@ -18,7 +18,7 @@ def main():
     p.add_argument('--coalesced', required=True, type=Path)
     p.add_argument('--out', required=True, type=Path)
     p.add_argument('--level', action='append', default=[])
-    p.add_argument('--start', choices=['checkpoint', 'playerstart'], default='playerstart')
+    p.add_argument('--start', choices=['checkpoint', 'playerstart', 'w1_combat_checkpoint'], default='playerstart')
     p.add_argument('--ticks', type=int, default=240)
     p.add_argument('--stream-request')
     p.add_argument('--collision-source', choices=['legacy', 'cooked_flags'], default='legacy')

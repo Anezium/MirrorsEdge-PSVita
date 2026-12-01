@@ -37,6 +37,7 @@
 #include "level_collision.h"
 #include "async_level_loader.h"
 #include "checkpoint.h"
+#include "natives_kynapse.h"
 #include "detmath.h"
 
 namespace amr {
@@ -418,7 +419,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // runs; no flush-to-zero, no default-NaN mode, round to nearest.
     detmath::configure_fp();
     if (!checkpoint_start_mode(opt.start))
-        return stop(host, st, 2, "unknown start '" + opt.start + "' (checkpoint|playerstart)");
+        return stop(host, st, 2, "unknown start '" + opt.start + "' (checkpoint|playerstart|w1_combat_checkpoint)");
     // The per-frame float bit dump: --bitdump on the host is the AMR_BITDUMP
     // environment variable, the Vita app sets it from run.cfg's bitdump key.
     const char* bit_env = std::getenv("AMR_BITDUMP");
@@ -667,6 +668,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
 
     world.register_natives();
     register_engine_actor_natives(vm, world);
+    register_kynapse_natives(vm, world);
     register_kismet_natives(vm, world, opt.kismet_trace);
     if (!opt.route.empty()) {
         if (Kismet* k = kismet_instance()) k->set_trace(true);
@@ -723,6 +725,18 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                                 static_cast<unsigned long long>(chapter1_checkpoint().levels.size())));
             } else {
                 host.log("checkpoint start unavailable (" + cp_why + "); using PlayerStart");
+            }
+        } else if (opt.start == "w1_combat_checkpoint") {
+            std::string cp_why;
+            if (w1_combat_checkpoint_begin(world, *streaming, &checkpoint, &cp_why)) {
+                host.log(format("start w1_combat_checkpoint (named test start): %s Teleport "
+                                "Target %s -> %s at (%.2f, %.2f, %.2f) yaw %d; streaming from "
+                                "the volumes at that point",
+                                kW1CombatCheckpointAction, cp_why.c_str(),
+                                checkpoint.node->path().c_str(), checkpoint.location.x,
+                                checkpoint.location.y, checkpoint.location.z, checkpoint.yaw));
+            } else {
+                host.log("start w1_combat_checkpoint unavailable (" + cp_why + "); using PlayerStart");
             }
         } else {
             host.log("start PlayerStart (the map's literal start; pre-checkpoint state)");
@@ -923,6 +937,23 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             host.log("checkpoint restore failed: " + cp_why);
         }
     }
+    if (opt.start == "w1_combat_checkpoint" && checkpoint.prepared && game.pawn) {
+        std::string cp_why;
+        if (w1_combat_checkpoint_place_pawn(world, checkpoint, game.pawn, &cp_why)) {
+            const Rot3 placed = world.get_rot(game.pawn, "Rotation");
+            world.set_rot(game.pawn, "DesiredRotation", placed);
+            if (game.player_controller) world.set_rot(game.player_controller, "Rotation", placed);
+            const bool snapped = place_pawn_on_floor(world, game.pawn);
+            const Vec3 loc = world.get_vec(game.pawn, "Location");
+            host.log(format("w1_combat_checkpoint pawn on %s (%.2f, %.2f, %.2f) yaw %d; floor "
+                            "snap %d (%.2f, %.2f, %.2f)",
+                            checkpoint.node_name.c_str(), checkpoint.location.x,
+                            checkpoint.location.y, checkpoint.location.z, checkpoint.yaw,
+                            snapped ? 1 : 0, loc.x, loc.y, loc.z));
+        } else {
+            host.log("w1_combat_checkpoint placement failed: " + cp_why);
+        }
+    }
     if (opt.route == "chapter1_first_event") {
         opt.inputs.clear();
         InputRange walk;
@@ -1086,7 +1117,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     const double t_ticks = host.now_ms();
     if (opt.defaults_observer) opt.defaults_observer(lk, -1);
-    if (checkpoint.prepared) {
+    if (opt.start == "checkpoint" && checkpoint.prepared) {
         if (Kismet* k = kismet_instance())
             for (const auto& saved : chapter1_checkpoint().delayed_audio)
                 k->restore_delayed_activation(saved.op, saved.input, saved.remaining);
@@ -1161,6 +1192,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         if (opt.frames.end && !opt.frames.end(frame, tick_ms)) break;
         if (opt.every > 0 && game.pawn && (i + 1) % opt.every == 0)
             host.log(pose_line(world, game.pawn, "pose", i + 1, float(world.time())));
+        if (opt.every > 0 && (i + 1) % opt.every == 0)
+            if (Kismet* k = kismet_instance())
+                for (const std::string& line : k->spawned_report(i + 1)) host.log(line);
     }
     perf::exclusive_on = false;
     st->tick_total_ms = host.now_ms() - t_ticks;
@@ -1307,7 +1341,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     st->vm_log_lines = vm.log().size();
     host.log(format("vm log lines %llu", static_cast<unsigned long long>(vm.log().size())));
-    for (size_t i = 0; i < vm.log().size() && i < 60; ++i) host.log("  | " + vm.log()[i]);
+    // AMR_VM_LOG_ALL=1 prints every VM log line instead of the first 60.
+    const bool vm_log_all = std::getenv("AMR_VM_LOG_ALL") != nullptr;
+    for (size_t i = 0; i < vm.log().size() && (i < 60 || vm_log_all); ++i)
+        host.log("  | " + vm.log()[i]);
 
     st->steps_total = vm.stats().steps;
     st->vm_calls = vm.stats().calls;

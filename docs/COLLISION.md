@@ -39,7 +39,7 @@ startup-furniture exclusions below are historical and superseded by this policy.
 | `StaticMesh` | 0 | 82 | kDOP collision + BodySetup primitives |
 | `RB_BodySetup` | 0 | 47 | 73 convex hulls, no boxes/spheres/sphyls |
 | `ModelComponent` | 0 | 5 | render only; the BSP is parsed from `Model` |
-| `Terrain`/`TerrainComponent` | 0 | 0 | no terrain in these packages |
+| `Terrain`/`TerrainComponent` | 0 | 0 | ALC3 supports terrain in streamed sublevels |
 | `PlayerStart` / `PathNode` / `NavigationPoint` | 1 / 5 / 5 | 0 | validation points only |
 | `CylinderComponent` | 9 | 1 | actor collision cylinders, not world geometry |
 

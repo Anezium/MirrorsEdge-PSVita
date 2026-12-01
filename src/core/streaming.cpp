@@ -802,6 +802,7 @@ void Streaming::read_volumes() {
                     for (int32_t e = 0; ei && ees > 0 && e < elems->num; ++e) {
                         uint8_t* base = static_cast<uint8_t*>(elems->data) + size_t(e) * size_t(ees);
                         auto* planes = reinterpret_cast<ScriptArray*>(base + fp->offset);
+                        std::vector<Volume::Plane> elem;
                         for (int32_t i = 0; fpi && fes >= 16 && i < planes->num; ++i) {
                             float* q = reinterpret_cast<float*>(static_cast<uint8_t*>(planes->data) +
                                                                size_t(i) * size_t(fes));
@@ -810,13 +811,14 @@ void Streaming::read_volumes() {
                             pl.n[0] = q[1];
                             pl.n[1] = q[2];
                             pl.n[2] = q[3];
-                            v.planes.push_back(pl);
+                            elem.push_back(pl);
                         }
+                        if (!elem.empty()) v.elems.push_back(std::move(elem));
                     }
                 }
             }
         }
-        v.has_geometry = !v.planes.empty();
+        v.has_geometry = !v.elems.empty();
         volumes_.push_back(v);
     }
 }
@@ -832,12 +834,19 @@ bool Streaming::point_in_volume(const Volume& v, const Vec3& p) const {
     const double lx = (double(dx) * ax[0] + double(dy) * ax[1] + double(dz) * ax[2]) / s;
     const double ly = (double(dx) * ay[0] + double(dy) * ay[1] + double(dz) * ay[2]) / s;
     const double lz = (double(dx) * az[0] + double(dy) * az[1] + double(dz) * az[2]) / s;
-    for (const Volume::Plane& pl : v.planes) {
-        const double d = double(pl.w) + double(pl.n[0]) * lx + double(pl.n[1]) * ly +
-                         double(pl.n[2]) * lz;
-        if (d > 0.01) return false;
+    for (const std::vector<Volume::Plane>& elem : v.elems) {
+        bool inside = true;
+        for (const Volume::Plane& pl : elem) {
+            const double d = double(pl.w) + double(pl.n[0]) * lx + double(pl.n[1]) * ly +
+                             double(pl.n[2]) * lz;
+            if (d > 0.01) {
+                inside = false;
+                break;
+            }
+        }
+        if (inside) return true;
     }
-    return true;
+    return false;
 }
 
 Vec3 Streaming::view_location() const {

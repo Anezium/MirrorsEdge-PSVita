@@ -37,6 +37,7 @@ enum class CollisionSource : uint8_t {
     Box,         // StaticMesh BodySetup box
     Sphere,      // StaticMesh BodySetup sphere
     Synthetic,   // add_triangle()/add_box()
+    Terrain,     // cooked TerrainComponent grid
 };
 
 const char* collision_source_name(CollisionSource s);
@@ -76,7 +77,7 @@ struct CollisionStats {
     size_t sphyls = 0;
     size_t missing_meshes = 0;   // placed components whose mesh was not resident
     size_t bad_exports = 0;      // bodies the parsers could not walk
-    size_t triangles = 0;        // total stored triangles
+    size_t triangles = 0;        // total queryable triangles, including implicit terrain
     size_t vertices = 0;         // unique world-space positions
     size_t groups = 0;           // actor/component/source/flags runs
     size_t bvh_nodes = 0;
@@ -88,6 +89,8 @@ struct CollisionStats {
     size_t order_bytes = 0;
     size_t bvh_bytes = 0;
     size_t group_bytes = 0;
+    size_t terrain_bytes = 0;
+    size_t terrain_triangles = 0;
 };
 
 // Where the cooked container's load time goes. A console run prints one line per
@@ -148,6 +151,7 @@ public:
                               const std::vector<std::string>& sources, std::string* error,
                               const alc3::Cook* cook = nullptr) const;
     bool is_instanced() const { return bool(instanced_); }
+    bool has_terrain_section() const;
     bool instanced_corner_hash(uint64_t& stored, uint64_t& computed,
                                bool& contains_corners, std::string* error) const;
 
@@ -265,6 +269,8 @@ private:
     bool write_level_image(std::vector<uint8_t>& image, const std::string& path, Linker& lk,
                            const std::vector<std::string>& sources, std::string* error) const;
     bool prepare_instanced_arrays(std::string* error);
+    bool cook_terrain(Linker&, const std::string&, alc3::Cook&, std::string*);
+    bool prepare_terrain(size_t offset, std::string* error);
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                  const Object* only, float min_z, bool cull, bool point,
                                  bool any) const;

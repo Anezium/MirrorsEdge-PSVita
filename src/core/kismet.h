@@ -108,6 +108,15 @@ public:
     // Events and ops that fired, by class path, for the route report.
     const std::map<std::string, int>& event_class_counts() const { return event_class_counts_; }
     const std::map<std::string, int>& op_class_counts() const { return op_class_counts_; }
+    // Actors a SeqAct_ActorFactory created, with their controller (null when
+    // none), in spawn order; and one state line per pair (location, physics,
+    // Health, hidden flags, the controller and both script states).
+    struct Spawned {
+        Object* pawn = nullptr;
+        Object* controller = nullptr;
+    };
+    const std::vector<Spawned>& spawned() const { return spawned_; }
+    std::vector<std::string> spawned_report(int frame);
 
 private:
     struct SavedActivation {
@@ -116,6 +125,13 @@ private:
         float remaining;
     };
     std::vector<SavedActivation> saved_activations_;
+    struct DelayedInput {
+        Object* source;
+        Object* target;
+        int index;
+        float remaining;
+    };
+    std::vector<DelayedInput> delayed_inputs_;
     struct StructRefs {
         Struct* s = nullptr;
         Property* n = nullptr;
@@ -123,7 +139,7 @@ private:
     struct OpNames {
         Struct* out_link = nullptr;
         Property *ol_links = nullptr, *ol_desc = nullptr, *ol_impulse = nullptr, *ol_disabled = nullptr,
-                 *ol_delay = nullptr;
+                 *ol_delay = nullptr, *ol_linked_op = nullptr;
         Property* out_links_list = nullptr;  // the "Links" array inside an output link
         Struct* out_input = nullptr;
         Property *oi_op = nullptr, *oi_input = nullptr;
@@ -161,11 +177,15 @@ private:
     bool call_update(Object* op, float dt, bool* returned_true);
 
     bool fire_output(Object* op, int index);
+    uint8_t* input_link(Object* op, int index) const;
     void process_impulses(Object* seq);
-    bool activate_sequence(Object* seq);
+    bool activate_sequence(Object* seq, Object* entry);
     void run_native_activated(Object* op, int input_index);
     void run_native_update(Object* op, float dt, bool* finished, bool* produced_output);
     void deactivate(Object* op);
+    void actor_factory_activated(Object* op, int input_index);
+    bool actor_factory_update(Object* op, float dt, bool* produced_output);
+    Object* factory_create_actor(Object* factory, const Vec3& loc, const Rot3& rot, Object* op);
 
     void write_link_property(Object* op, Property* prop, const std::vector<Object*>& objs,
                              const std::vector<int>& ints, const std::vector<float>& floats,
@@ -198,6 +218,8 @@ private:
     Class* seq_op_class_ = nullptr;
     Class* seq_obj_class_ = nullptr;
     Class* seq_event_class_ = nullptr;
+    Class* remote_event_class_ = nullptr;
+    Class* sequence_activated_class_ = nullptr;
     Class* seq_var_class_ = nullptr;
     Class* seq_var_object_class_ = nullptr;
     Class* seq_action_class_ = nullptr;
@@ -233,6 +255,7 @@ private:
     std::map<std::string, int> event_class_counts_;
     std::map<std::string, int> op_class_counts_;
     std::vector<std::pair<int, std::string>> trace_lines_;
+    std::vector<Spawned> spawned_;
     std::vector<std::string> log_;
 };
 

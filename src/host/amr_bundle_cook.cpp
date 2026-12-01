@@ -1,3 +1,4 @@
+#include "core/collision_instanced.h"
 #include "core/activation_bundle.h"
 #include "core/package.h"
 #include "core/body_blob.h"
@@ -20,7 +21,7 @@ int main(int argc,char** argv) {
         raw.assign(std::istreambuf_iterator<char>(f), {});
         if (raw.size() < 160 ||
             (std::memcmp(raw.data(), "ALC1", 4) != 0 && std::memcmp(raw.data(), "ALC3", 4) != 0) ||
-            amr::bundle_word(raw.data()+4) != unsigned(raw[3]-'0') ||
+            !amr::alc3::valid_version(unsigned(raw[3]-'0'), amr::bundle_word(raw.data()+4)) ||
             amr::bundle_word(raw.data()+8) != raw.size() ||
             amr::bundle_word(raw.data()+24) > (UINT32_MAX - 8u) / 64u) {
             std::cerr << "invalid ALC1 or ALC3 collision image: " << argv[2] << '\n';

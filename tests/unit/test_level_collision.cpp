@@ -287,3 +287,293 @@ TEST(alc3_roundtrip_rejects_shrunk_instance_box) {
     CHECK_EQ(stored, computed);
     CHECK(!contained);
 }
+
+namespace {
+std::vector<uint8_t> terrain_package(int collision_tessellation, bool cooked_world_override = false) {
+    amrtest::PkgBuilder pkg;
+    const int engine = pkg.import("Core", "Package", 0, "Engine");
+    const int terrain = pkg.import("Core", "Class", engine, "Terrain");
+    const int terrain_component = pkg.import("Core", "Class", engine, "TerrainComponent");
+    const int actor = pkg.add_export(terrain, 0, 0, "Ground");
+    const int component = pkg.add_export(terrain_component, 0, actor, "Section");
+    auto integer = [&](amrtest::Bytes& body, const char* name, int value) {
+        pkg.put_name(body, name);
+        pkg.put_name(body, "IntProperty");
+        body.i32(4).i32(0).i32(value);
+    };
+
+    auto& heightmap = pkg.body(actor);
+    heightmap.i32(0);
+    integer(heightmap, "NumVerticesX", 5);
+    integer(heightmap, "NumVerticesY", 3);
+    integer(heightmap, "MaxTesselationLevel", 2);
+    integer(heightmap, "CollisionTesselationLevel", collision_tessellation);
+    pkg.put_name(heightmap, "TerrainComponents");
+    pkg.put_name(heightmap, "ArrayProperty");
+    heightmap.i32(8).i32(0).i32(1).i32(component);
+    pkg.put_name(heightmap, "None");
+    heightmap.i32(15);
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 5; ++x)
+            heightmap.u16(32768 + 128*x*y);
+    heightmap.i32(15);
+    for (int i = 0; i < 15; ++i)
+        heightmap.u8(i == 2 ? alc3::kHole : i == 1 ? alc3::kFlip : 0);
+
+    auto& section = pkg.body(component);
+    section.i32(0);
+    integer(section, "SectionSizeX", 2);
+    integer(section, "SectionSizeY", 1);
+    integer(section, "TrueSectionSizeX", 4);
+    integer(section, "TrueSectionSizeY", 2);
+    pkg.put_name(section, "None");
+    section.i32(15);
+    for (int y = 0; y < 3; ++y)
+        for (int x = 0; x < 5; ++x)
+            section.f32(float(x)).f32(float(y)).f32(float(x*y) + (cooked_world_override ? 4.f : 0.f));
+    return pkg.build();
+}
+}
+
+TEST(alc3_terrain_native_grid_sampling_holes_sweeps_and_tessellation) {
+    for (int setting : {1, 2}) {
+        Linker lk;
+        std::string error;
+        lk.add_package(Package::load("TerrainLevel", terrain_package(setting), &error));
+        CHECK(lk.link());
+        auto* pkg = lk.packages()[0].get();
+        CHECK(package_has_terrain(*pkg));
+        File file;
+        CollisionGeometry flat, packed;
+        CHECK(flat.cook_level_instanced(file.path, lk, pkg->name(), key, {pkg->name()}, &error));
+        CHECK(packed.load_level_cooked(file.path, lk, key, {pkg->name()}, &error, 3));
+        CHECK(flat.same_triangles(packed, &error));
+        CHECK(packed.has_terrain_section());
+        CHECK_EQ(packed.stats().terrain_triangles, 8u);
+        CHECK_EQ(packed.triangle_count(), 8u);
+        // Two cell diagonals on a nonplanar surface, with exact dyadic heights.
+        const auto first = packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f});
+        CHECK(first.hit && first.source == CollisionSource::Terrain);
+        CHECK(first.actor == lk.resolve(pkg, 1) && first.component == lk.resolve(pkg, 2));
+        CHECK_EQ(first.location.z, .5f);
+        const auto flipped = packed.line_trace({1.5f,.5f,8.f}, {1.5f,.5f,-8.f});
+        CHECK(flipped.hit);
+        CHECK_EQ(flipped.location.z, .5f);
+        // Visibility at the coarse patch origin removes all four fine cells.
+        for (const Vec3 p : {Vec3{2.5f,.5f,8.f}, Vec3{3.5f,1.5f,8.f}}) {
+            CHECK(!packed.line_trace(p, {p.x,p.y,-8.f}).hit);
+            CHECK(!packed.line_trace(p, {p.x,p.y,-8.f}, {.1f,.1f,.25f}).hit);
+        }
+        const Vec3 point{.5f,.5f,.5f};
+        CHECK(packed.point_check(point, {.1f,.1f,.1f}));
+        CHECK(!packed.point_check({2.5f,.5f,1.25f}, {.1f,.1f,.1f}));
+        auto sweep = packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f}, {.1f,.1f,.25f}, nullptr, .5f, true);
+        CHECK(sweep.hit && sweep.normal.z >= .5f && sweep.location.z > first.location.z);
+        CHECK(!packed.line_trace({.5f,.5f,-8.f}, {.5f,.5f,8.f}, {}, nullptr, -2.f, true).hit);
+        CHECK(!packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f}, {}, lk.resolve(pkg, 1)).hit);
+        CHECK(packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f}, {}, lk.resolve(pkg, 2)).hit);
+        Vec3 corners[3];
+        CHECK(packed.triangle_vertices(first.triangle, corners));
+        CHECK_EQ(corners[0].z, 0.f);
+        CHECK_EQ(corners[2].z, 1.f);
+        CHECK(!packed.triangle_vertices(packed.triangle_count(), corners));
+    }
+}
+
+TEST(alc3_terrain_preserves_cooked_override_and_rejects_bad_tile_bounds) {
+    Linker lk;
+    std::string error;
+    lk.add_package(Package::load("TerrainLevel", terrain_package(2, true), &error));
+    CHECK(lk.link());
+    File file;
+    CollisionGeometry flat, packed;
+    CHECK(flat.cook_level_instanced(file.path, lk, "TerrainLevel", key, {"TerrainLevel"}, &error));
+    CHECK(packed.load_level_cooked(file.path, lk, key, {"TerrainLevel"}, &error, 3));
+    const auto hit = packed.line_trace({.5f,.5f,8.f}, {.5f,.5f,-8.f});
+    CHECK(hit.hit);
+    CHECK_EQ(hit.location.z, 4.5f);
+    auto bytes = file.read();
+    const float wrong_top = 5.f;
+    const size_t tile_offset = alc3::kHeader + key.size() + sizeof(uint32_t);
+    std::memcpy(bytes.data() + tile_offset + offsetof(alc3::Box, hi) + offsetof(Vec3, z),
+                &wrong_top, sizeof wrong_top);
+    rehash(bytes);
+    file.write(bytes);
+    CHECK(!packed.load_level_cooked(file.path, lk, key, {"TerrainLevel"}, &error, 3));
+    CHECK(error == "ALC3 terrain: sample outside tile");
+}
+
+namespace {
+// Terrain actor plus components on a shared height grid. Heights are dyadic
+// (32768 + 128*(x+y)) and the cooked vertices follow the same equation, so the
+// tile keeps uint16 samples and the cell flags alone decide visibility.
+struct TerrainLayout {
+    struct Section {
+        int base_x, base_y, cells_x, cells_y;
+    };
+    int width = 9, height = 5, max_tess = 4, collision_tess = 4;
+    std::vector<Section> sections;
+    std::vector<uint8_t> info;  // width * height, one byte per grid vertex
+};
+
+std::vector<uint8_t> terrain_layout_package(const TerrainLayout& layout) {
+    amrtest::PkgBuilder pkg;
+    const int engine = pkg.import("Core", "Package", 0, "Engine");
+    const int terrain = pkg.import("Core", "Class", engine, "Terrain");
+    const int terrain_component = pkg.import("Core", "Class", engine, "TerrainComponent");
+    const int actor = pkg.add_export(terrain, 0, 0, "Ground");
+    std::vector<int> components;
+    for (const auto& section : layout.sections)
+        components.push_back(pkg.add_export(terrain_component, 0, actor, "Section"));
+    auto integer = [&](amrtest::Bytes& body, const char* name, int value) {
+        pkg.put_name(body, name);
+        pkg.put_name(body, "IntProperty");
+        body.i32(4).i32(0).i32(value);
+    };
+
+    auto& heightmap = pkg.body(actor);
+    heightmap.i32(0);
+    integer(heightmap, "NumVerticesX", layout.width);
+    integer(heightmap, "NumVerticesY", layout.height);
+    integer(heightmap, "MaxTesselationLevel", layout.max_tess);
+    integer(heightmap, "CollisionTesselationLevel", layout.collision_tess);
+    pkg.put_name(heightmap, "TerrainComponents");
+    pkg.put_name(heightmap, "ArrayProperty");
+    heightmap.i32(int32_t(4 + 4 * components.size())).i32(0).i32(int32_t(components.size()));
+    for (int component : components) heightmap.i32(component);
+    pkg.put_name(heightmap, "None");
+    heightmap.i32(int32_t(layout.width * layout.height));
+    for (int y = 0; y < layout.height; ++y)
+        for (int x = 0; x < layout.width; ++x)
+            heightmap.u16(uint16_t(32768 + 128 * (x + y)));
+    heightmap.i32(int32_t(layout.width * layout.height));
+    for (int y = 0; y < layout.height; ++y)
+        for (int x = 0; x < layout.width; ++x)
+            heightmap.u8(layout.info[size_t(y) * layout.width + x]);
+
+    for (size_t i = 0; i < layout.sections.size(); ++i) {
+        const auto& section = layout.sections[i];
+        auto& body = pkg.body(components[i]);
+        body.i32(0);
+        integer(body, "SectionBaseX", section.base_x);
+        integer(body, "SectionBaseY", section.base_y);
+        integer(body, "SectionSizeX", section.cells_x / layout.max_tess);
+        integer(body, "SectionSizeY", section.cells_y / layout.max_tess);
+        integer(body, "TrueSectionSizeX", section.cells_x);
+        integer(body, "TrueSectionSizeY", section.cells_y);
+        pkg.put_name(body, "None");
+        body.i32(int32_t((section.cells_x + 1) * (section.cells_y + 1)));
+        for (int row = 0; row <= section.cells_y; ++row) {
+            for (int col = 0; col <= section.cells_x; ++col) {
+                const float x = float(section.base_x + col), y = float(section.base_y + row);
+                body.f32(x).f32(y).f32(x + y);
+            }
+        }
+    }
+    return pkg.build();
+}
+
+// The two corners both triangles of a cell share: the quad diagonal.
+void shared_edge(const CollisionGeometry& geometry, size_t first, Vec3 out[2]) {
+    Vec3 a[3], b[3];
+    CHECK(geometry.triangle_vertices(first, a));
+    CHECK(geometry.triangle_vertices(first + 1, b));
+    int found = 0;
+    for (const Vec3& p : a)
+        for (const Vec3& q : b)
+            if (!std::memcmp(&p, &q, sizeof p) && found < 2) out[found++] = p;
+    CHECK_EQ(found, 2);
+}
+}  // namespace
+
+TEST(alc3_terrain_hole_lookup_uses_max_tessellation_patch_origin) {
+    TerrainLayout layout;
+    layout.sections.push_back({0, 0, 8, 4});
+    layout.info.assign(size_t(layout.width) * layout.height, 0);
+    // A hole bit on a fine cell that is no patch origin must not hide anything.
+    layout.info[1 * layout.width + 1] = alc3::kHole;
+    // Bit 0 at a patch origin hides its whole 4x4 max-tessellation patch.
+    layout.info[0 * layout.width + 4] = alc3::kHole;
+    // Bit 1 picks the other diagonal and is read at the fine cell.
+    layout.info[1 * layout.width + 2] = alc3::kFlip;
+
+    Linker lk;
+    std::string error;
+    lk.add_package(Package::load("TerrainLevel", terrain_layout_package(layout), &error));
+    CHECK(lk.link());
+    auto* pkg = lk.packages()[0].get();
+    File file;
+    CollisionGeometry flat, packed;
+    CHECK(flat.cook_level_instanced(file.path, lk, "TerrainLevel", key, {"TerrainLevel"}, &error));
+    CHECK(packed.load_level_cooked(file.path, lk, key, {"TerrainLevel"}, &error, 3));
+    CHECK(flat.same_triangles(packed, &error));
+    // 32 cells, one patch origin hole removes 16 of them.
+    CHECK_EQ(packed.stats().terrain_triangles, 32u);
+    CHECK_EQ(packed.triangle_count(), 32u);
+
+    // The fine-cell hole bit left the quad under it visible.
+    const auto fine = packed.line_trace({1.5f, 1.5f, 8.f}, {1.5f, 1.5f, -8.f});
+    CHECK(fine.hit && fine.source == CollisionSource::Terrain);
+    CHECK_EQ(fine.location.z, 3.f);
+    CHECK(packed.point_check({1.5f, 1.5f, 3.f}, {.1f, .1f, .1f}));
+
+    // Every cell of the patch whose origin byte is set is gone, on all paths.
+    for (const Vec3 p : {Vec3{4.5f, .5f, 8.f}, Vec3{5.5f, 1.5f, 8.f}, Vec3{7.5f, 3.5f, 8.f}}) {
+        CHECK(!packed.line_trace(p, {p.x, p.y, -8.f}).hit);
+        CHECK(!packed.line_trace(p, {p.x, p.y, -8.f}, {.1f, .1f, .25f}).hit);
+        CHECK(!packed.point_check({p.x, p.y, p.x + p.y}, {.1f, .1f, .1f}));
+    }
+
+    // Cell (2,1) is the flipped one: its two triangles share B-C, not A-D.
+    // Ids stay dense over visible cells, so row 0 contributes 0..7 and the
+    // flipped cell (index 10) is the third visible cell of row 1.
+    Vec3 flipped[2], clear[2];
+    shared_edge(packed, 12, flipped);
+    shared_edge(packed, 8, clear);
+    const Vec3 bc[2] = {{3.f, 1.f, 4.f}, {2.f, 2.f, 4.f}}, ad[2] = {{0.f, 1.f, 1.f}, {1.f, 2.f, 3.f}};
+    auto same_pair = [](const Vec3 got[2], const Vec3 want[2]) {
+        return (!std::memcmp(&got[0], &want[0], sizeof(Vec3)) &&
+                !std::memcmp(&got[1], &want[1], sizeof(Vec3))) ||
+               (!std::memcmp(&got[0], &want[1], sizeof(Vec3)) &&
+                !std::memcmp(&got[1], &want[0], sizeof(Vec3)));
+    };
+    CHECK(same_pair(flipped, bc));
+    CHECK(same_pair(clear, ad));
+}
+
+TEST(alc3_terrain_fully_hidden_component_adds_no_floor) {
+    TerrainLayout layout;
+    layout.sections.push_back({0, 0, 4, 4});
+    layout.sections.push_back({4, 0, 4, 4});
+    layout.info.assign(size_t(layout.width) * layout.height, 0);
+    // The second component covers a hole: its patch origin byte is set.
+    layout.info[0 * layout.width + 4] = alc3::kHole;
+
+    Linker lk;
+    std::string error;
+    lk.add_package(Package::load("TerrainLevel", terrain_layout_package(layout), &error));
+    CHECK(lk.link());
+    auto* pkg = lk.packages()[0].get();
+    File file;
+    CollisionGeometry flat, packed;
+    CHECK(flat.cook_level_instanced(file.path, lk, "TerrainLevel", key, {"TerrainLevel"}, &error));
+    CHECK(packed.load_level_cooked(file.path, lk, key, {"TerrainLevel"}, &error, 3));
+    CHECK(flat.same_triangles(packed, &error));
+    // Only the solid component contributes, though both carry 25 vertices.
+    CHECK_EQ(packed.stats().terrain_triangles, 32u);
+    CHECK_EQ(packed.triangle_count(), 32u);
+
+    const auto solid = packed.line_trace({1.5f, 1.5f, 8.f}, {1.5f, 1.5f, -8.f});
+    CHECK(solid.hit && solid.source == CollisionSource::Terrain);
+    CHECK(solid.actor == lk.resolve(pkg, 1) && solid.component == lk.resolve(pkg, 2));
+    CHECK_EQ(solid.location.z, 3.f);
+
+    // A quad grid built from the hidden component's vertices would put floor at
+    // z = x+y here; the decoded mesh has none of it.
+    for (const Vec3 p : {Vec3{4.5f, .5f, 14.f}, Vec3{5.5f, 1.5f, 14.f}, Vec3{7.5f, 3.5f, 14.f}}) {
+        CHECK(!packed.line_trace(p, {p.x, p.y, -32.f}).hit);
+        CHECK(!packed.line_trace(p, {p.x, p.y, -32.f}, {.1f, .1f, .25f}).hit);
+        CHECK(!packed.point_check({p.x, p.y, p.x + p.y}, {.25f, .25f, .25f}));
+    }
+    CHECK(!packed.line_trace({6.f, 2.f, 20.f}, {6.f, 2.f, -20.f}, {}, lk.resolve(pkg, 3)).hit);
+}
