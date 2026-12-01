@@ -793,3 +793,38 @@ TEST(sphinx_tv0025_announce_team_scan_gates_second_grunt) {
     CHECK(attacking_count(true, true, announced) < 1);
     CHECK_EQ(attacking_count(true, true, {true}), 1);  // A counts itself while announced
 }
+
+// TV-0027 fight-strikback-message-filter: FightStrikBack.Enter enables
+// TakeDamage, ShieldReact and Dead only.
+TEST(sphinx_tv0027_fight_strikeback_message_filter) {
+    const int32_t ids[] = {2, 4, 5, 16, 17, 18, 14};
+    const bool enabled[] = {false, true, false, false, true, false, true};
+    for (int i = 0; i < 7; ++i) CHECK_EQ(fight_strikeback_accepts(ids[i]), enabled[i]);
+}
+
+// TV-0027 different-health-package-can-interrupt and
+// grunt-without-health-event-table: lookups at pre-hit health then current
+// health; a different, non-null package switches and saves a running
+// executor when it requests resumption; an empty table never switches.
+TEST(sphinx_tv0027_health_event_switch) {
+    std::vector<int32_t> looked_up;
+    const Id react = 7;
+    auto lookup = [&](int32_t health) {
+        looked_up.push_back(health);
+        return health <= 24 ? react : invalid_id;
+    };
+    const auto change = health_event_switch(24, 6, true, lookup, [&](Id id) { return id == react; });
+    CHECK_EQ(looked_up.size(), size_t(2));
+    if (looked_up.size() == 2) {
+        CHECK_EQ(looked_up[0], 30);
+        CHECK_EQ(looked_up[1], 24);
+    }
+    CHECK(change.change);
+    CHECK(change.after == react);
+    CHECK(change.save);
+    CHECK(!health_event_switch(24, 6, false, lookup, [](Id) { return true; }).save);
+    CHECK(!health_event_switch(20, 2, true, lookup, [](Id) { return true; }).change);  // same package
+    const auto empty = health_event_switch(24, 6, true, [](int32_t) { return invalid_id; }, [](Id) { return true; });
+    CHECK(!empty.change);
+    CHECK(!empty.save);
+}

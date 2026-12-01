@@ -274,6 +274,31 @@ bool strikeback_hit(const std::vector<StrikebackRow>& rows, ComboState& state, i
 // FightStrikBack Exit (0x822A4798 with false): drops the count and the latch.
 void strikeback_exit(ComboState& state);
 
+// FightStrikBack.Enter's FightAgent message table (0x832F5A30): enabled for
+// TakeDamage (4, whose FightAgent handler is a no-op), ShieldReact (17) and
+// Dead (14); disabled for ArriveDestination (2), PreAttack (5), StrikBack
+// (16) and SpecialHit (18).
+bool fight_strikeback_accepts(int32_t message_id);
+
+// The DoomGeneral TakeDamage handler (0x82B36FA8) while its FSM is in Fight:
+// look up the health-event package at pre-hit health (health + damage), then
+// at current health; switch the nested FightAgent to HealthEvent only for a
+// different, non-null package. A running executor is saved when that package
+// requests resumption (ShouldReturnOriginalPackage, mask 0x40000000).
+struct HealthSwitch {
+    Id before = invalid_id, after = invalid_id;
+    bool change = false, save = false;
+};
+template<class Lookup, class Resume>
+HealthSwitch health_event_switch(int32_t health, int32_t damage, bool running, Lookup lookup, Resume resume) {
+    HealthSwitch result;
+    result.before = lookup(health + damage);
+    result.after = lookup(health);
+    result.change = result.after != invalid_id && result.after != result.before;
+    result.save = result.change && running && resume(result.after);
+    return result;
+}
+
 int32_t admit_attack(int32_t slot, bool blocked, bool in_range);
 std::optional<SubconditionResult> check_subconditions(std::vector<Subcondition>& rows,
     const std::vector<SubconditionEvent>& events, bool group_enabled, uint32_t draw);
