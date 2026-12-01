@@ -88,25 +88,11 @@ bool UiRuntime::open(UiMovie id, UiAsset asset, bool focused, bool capture, std:
     Movie m;
     m.asset = asset;
     m.page = info(asset).pages ? 1 : 0;
-    m.final_callout = info(asset).pages == 1;
     movies_.emplace(id, m);
     layers_.push_back(id);
     record(id, "OpenMovie", {int32_t(asset), std::string(identity)});
     if (focused || capture) focus(id, focused, capture);
-    if (asset == UiAsset::WeaponFound) {
-        send(id, "PS3UseCircleToAccept");
-        send(id, "GetPlatform");
-    } else if (info(asset).pages) {
-        send(id, "PS3UseCircleToAccept");
-        send(id, "PS3UseCircleToAccept");
-        send(id, "PlayWeaponPickupSound");
-        send(id, "GetPlatform");
-        send(id, "getLanguage");
-        if (m.final_callout) send(id, "PS3UseCircleToAccept");
-    } else if (asset == UiAsset::Journal) {
-        send(id, "GetPlatform");
-        send(id, "PS3UseCircleToAccept");
-    }
+    if (info(asset).pages) send(id, "PlayWeaponPickupSound");
     return true;
 }
 
@@ -154,7 +140,6 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
         m.page = (*variant)[0] - '0';
         m.entered = m.age;
         record(id, "found", {arg});
-        send(id, "PS3UseCircleToAccept");
         send(id, "PlayWeaponPickupSound");
         return true;
     }
@@ -162,7 +147,6 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
         m.page = 1;
         m.entered = m.age;
         record(id, "openMenu");
-        send(id, "GetMapName");
         return true;
     }
     if (m.asset != UiAsset::Hud) return false;
@@ -177,10 +161,12 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
     }
     if (method == "UpdateTeeth") {
         int teeth = integer(arg, -1);
-        if (teeth < 0) teeth = integer(send(id, "getTeethNumber"));
+        if (teeth < 0) teeth = query_int(id, "getTeethNumber");
         auto current = movies_.find(id);
         if (current == movies_.end()) return false;
         current->second.hud.teeth = teeth;
+        record(id, "UpdateTeeth", {int32_t(teeth)});
+        return true;
     } else if (method == "changeWeapon") {
         m.hud.weapon = integer(arg, -1);
     } else if (method == "hideHUD" || method == "Hide" || method == "showHUD") {
@@ -197,24 +183,18 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
     return true;
 }
 
+int UiRuntime::query_int(UiMovie id, const char* name) {
+    return receiver_ ? integer(receiver_(id, UiChannel::External, name, {})) : 0;
+}
+
 void UiRuntime::refresh_health(UiMovie id) {
-    const int health = integer(send(id, "getAliceHealth"));
-    const int maximum = integer(send(id, "getAliceHealthMax"));
+    const int health = query_int(id, "getAliceHealth");
+    const int maximum = query_int(id, "getAliceHealthMax");
     auto it = movies_.find(id);
     if (it == movies_.end()) return;
     it->second.hud.health = health;
     it->second.hud.health_max = maximum;
     record(id, "UpdateAliceHealth", {int32_t(health), int32_t(maximum)});
-}
-
-void UiRuntime::init_hud(UiMovie id) {
-    send(id, "GetPlatform");
-    send(id, "PS3UseCircleToAccept");
-    for (int i = 0; i < 2; ++i) {
-        send(id, "IsPepperGrinderAvailable");
-        send(id, "IsTeapotCannonAvailable");
-    }
-    refresh_health(id);
 }
 
 UiMovie UiRuntime::focused() const {
@@ -264,15 +244,8 @@ bool UiRuntime::key(UiEdge edge, int code) {
     if (code == 13 && m.page < spec.pages) {
         m.previous = m.page++;
         m.page_changed = m.age;
-        const bool final_page = m.page == spec.pages;
-        if (final_page) {
-            m.callout_epoch = m.age;
-            m.final_callout = true;
-        }
         record(id, "Page", {int32_t(m.page)});
         send(id, "PlaySound", {std::string("SelectSound")});
-        send(id, "getLanguage");
-        if (final_page) send(id, "PS3UseCircleToAccept");
     } else {
         m.closing = true;
         m.exited = m.age;
@@ -313,22 +286,7 @@ void UiRuntime::advance(UiMovie id) {
         m.tutorial = Movie::Weapons;
         record(id, "FirstUpgrade");
     }
-    if (m.asset == UiAsset::Hud) {
-        if (m.age == 1) init_hud(id);
-        return;
-    }
-    if (m.asset == UiAsset::WeaponFound) {
-        if (m.page && (m.age - m.entered) % 29 == 0) send(id, "PS3UseCircleToAccept");
-        return;
-    }
-    if (info(m.asset).pages) {
-        // The observed console callout loop has two initialization calls on
-        // reload, followed by the button label query nine ticks later.
-        const uint64_t phase = m.age - m.callout_epoch + (m.final_callout ? 10 : 0);
-        const bool reload = phase % 41 == 0;
-        if (reload) send(id, "PS3UseCircleToAccept");
-        if (reload || phase % 41 == 9) send(id, "PS3UseCircleToAccept");
-    }
+    if (m.asset == UiAsset::Hud && m.age == 1) refresh_health(id);
 }
 
 void UiRuntime::tick() {

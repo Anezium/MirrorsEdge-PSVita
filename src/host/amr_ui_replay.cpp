@@ -23,10 +23,8 @@ void json(const UiValue& value) {
 }
 
 UiValue answer(const std::string_view name) {
-    if (name == "GetPlatform") return int32_t(3);
-    if (name == "getLanguage") return std::string("INT");
     if (name == "getAliceHealth" || name == "getAliceHealthMax") return int32_t(64);
-    if (name == "GetMapName") return std::string("Chapter1_W1_P");
+    if (name == "getTeethNumber") return int32_t(120);
     return false;
 }
 
@@ -114,6 +112,12 @@ int main(int argc, char** argv) try {
             movies[id] = identity;
             bool opened = runtime.open(id, ui_asset(name), focus != 0, capture != 0, identity);
             std::cout << "{\"opened\":" << opened << ",\"id\":" << id << "}\n";
+        } else if (operation == "invoke-int") {
+            UiMovie id = 0;
+            int32_t arg = 0;
+            std::string name;
+            if (!(input >> id >> name >> arg) || !runtime.invoke(id, name, arg))
+                throw std::runtime_error(line);
         } else if (operation == "invoke") {
             UiMovie id = 0;
             std::string name, arg;
@@ -145,7 +149,8 @@ int main(int argc, char** argv) try {
             bool visible = std::any_of(views.begin(), views.end(), [](const UiView& v) {
                 return v.asset == UiAsset::Hud;
             });
-            std::cout << visible << "}\n";
+            std::cout << visible << ",\"digest\":\"" << std::hex << runtime.event_digest()
+                      << std::dec << "\"}\n";
         } else if (operation == "frame") {
             std::string language = "INT";
             input >> language;

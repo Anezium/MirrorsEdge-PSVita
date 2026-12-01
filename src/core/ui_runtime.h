@@ -67,9 +67,9 @@ public:
 private:
     struct Movie {
         UiAsset asset = UiAsset::Unknown;
-        uint64_t age = 0, entered = 0, exited = 0, page_changed = 0, callout_epoch = 0;
+        uint64_t age = 0, entered = 0, exited = 0, page_changed = 0;
         int page = 0, previous = 0;
-        bool closing = false, paused = false, final_callout = false;
+        bool closing = false, paused = false;
         bool focused = false, capture = false;
         enum { NoPrompt, Waiting, Fading, Weapons } tutorial = NoPrompt;
         uint64_t accepted = 0;
@@ -79,7 +79,7 @@ private:
     UiValue send(UiMovie id, const char* name, std::initializer_list<UiValue> args = {},
                  UiChannel channel = UiChannel::External);
     void record(UiMovie id, const char* event, std::initializer_list<UiValue> args = {});
-    void init_hud(UiMovie id);
+    int query_int(UiMovie id, const char* name);
     void refresh_health(UiMovie id);
     void advance(UiMovie id);
 

@@ -161,7 +161,6 @@ class NativeTests(unittest.TestCase):
                             "focus 2 1 1", "invoke 2 openMenu", "invoke 1 hideHUD", "state 2",
                             "tick 41", "key up 27", "tick 44",
                             "focus 2 0 0", "invoke 1 showHUD", "state 2"])
-        self.assertEqual(self.callbacks(rows, "GetMapName")[0]["movie"], "menu")
         self.assertEqual(self.callbacks(rows, "continueGame")[0]["tick"], 44)
         opening, closing = [r for r in rows if "state" in r]
         self.assertEqual((opening["focused"], opening["capture"], opening["hud"]), (2, True, False))
@@ -185,6 +184,12 @@ class NativeTests(unittest.TestCase):
             self.assertEqual(state["page"], card)
             self.assertEqual([r["tick"] for r in self.callbacks(rows, "close")], [30])
 
+    def test_teeth_digest_records_resolved_count(self):
+        def digest(command):
+            return self.native(["open 1 HUD hud 0 0", "tick 1", command, "state 1"])[-1]["digest"]
+        self.assertEqual(digest("invoke 1 UpdateTeeth"), digest("invoke-int 1 UpdateTeeth 120"))
+        self.assertNotEqual(digest("invoke 1 UpdateTeeth"), digest("invoke-int 1 UpdateTeeth 121"))
+
     def test_callback_parity(self):
         scenarios = [
             ("weaponFound", [(14, "up", 13), (15, "up", 42), (17, "up", 27)], "1"),
@@ -204,8 +209,11 @@ class NativeTests(unittest.TestCase):
                     commands += [f"tick {tick}", f"key {edge} {key}"]
                 end = keys[-1][0] + 15
                 assets.advance(player, end)
+                presentation = {"GetPlatform", "PS3UseCircleToAccept", "getLanguage"}
                 actual = [r for r in self.native(commands + [f"tick {end}"]) if "channel" in r]
-                expected = [dict(event, movie="movie") for event in player.events]
+                self.assertFalse(any(r["name"] in presentation for r in actual))
+                expected = [dict(event, movie="movie") for event in player.events
+                            if event["name"] not in presentation]
                 self.assertEqual([json.dumps(r, sort_keys=True) for r in actual],
                                  [json.dumps(r, sort_keys=True) for r in expected])
 

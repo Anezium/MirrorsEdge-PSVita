@@ -1258,31 +1258,29 @@ TEST(kismet_gfx_actions_and_commands_use_the_exact_movie_instance) {
     k.tick(1.f / 30.f);
     CHECK(world.ui().runtime().page(1) == 1);
 
-    // Direct calls to Alice's handler are acknowledged without notifying
-    // Kismet. The subsequent native modal FSCommand reaches only FirstMovie.
     auto* alice = b.make("AliceGame.AliceGFxFSCmdHandler", nullptr, "AliceHandler");
     CHECK(alice);
-    bool acknowledged = false;
-    CHECK(world.event_parms(alice, "FSCommand", [&](Function* fn, uint8_t* buf) {
-        for (auto* p : fn->own_props) {
-            if (!(p->prop_flags & CPF_Parm) || (p->prop_flags & CPF_ReturnParm)) continue;
-            if (p->pk == PropKind::Object) std::memcpy(buf + p->offset, &first, sizeof first);
-            if (p->pk == PropKind::Str)
-                str_set(*reinterpret_cast<ScriptArray*>(buf + p->offset),
-                        names().str(p->name) == "Cmd" ? "onClose" : "arg");
-        }
-    }, [&](Function* fn, const uint8_t* buf) {
-        acknowledged = bool_get(fn->return_prop, buf + fn->return_prop->offset);
-    }, true));
-    CHECK(acknowledged);
+    if (!alice) return;
+    Builder::set_object(first, "FSCmdHandler", alice);
+    auto dismiss = [&] {
+        for (int i = 0; i < 15; ++i) world.ui().tick();
+        world.ui().set_buttons(ui_button(UiButton::Accept));
+        world.ui().tick();
+        CHECK(Builder::get_int(event, "TriggerCount") == 0);
+        world.ui().set_buttons(0);
+        world.ui().tick();
+    };
+    dismiss();
     CHECK(Builder::get_int(event, "TriggerCount") == 0);
-
+    CHECK(str_get(*reinterpret_cast<ScriptArray*>(text->props + Builder::prop(text, "StrValue")->offset)) ==
+          "stale");
     for (int i = 0; i < 15; ++i) world.ui().tick();
-    world.ui().set_buttons(ui_button(UiButton::Accept));
-    world.ui().tick();
-    CHECK(Builder::get_int(event, "TriggerCount") == 0);
-    world.ui().set_buttons(0);
-    world.ui().tick();
+    CHECK(world.ui().focused() == nullptr);
+    Builder::set_object(first, "FSCmdHandler", nullptr);
+    CHECK(world.ui().open(first, false));
+    world.ui().focus(first, true, true);
+    CHECK(world.ui().invoke(first, "found", std::string("1")));
+    dismiss();
     CHECK(Builder::get_int(event, "TriggerCount") == 1);
     CHECK(Builder::get_int(wrong, "TriggerCount") == 0);
     CHECK(str_get(*reinterpret_cast<ScriptArray*>(text->props + Builder::prop(text, "StrValue")->offset)).empty());

@@ -181,9 +181,10 @@ UiValue UiBridge::dispatch(UiMovie id, UiChannel channel, const char* name,
     Object* source = movie(id);
     if (!source) return {};
     if (channel == UiChannel::Command) {
-        const auto& arg = std::get<std::string>(*args.begin());
+        if (args.size() != 1) return false;
+        const auto* arg = std::get_if<std::string>(args.begin());
+        if (!arg) return false;
         Object* handler = world_.get_object(source, "FSCmdHandler");
-        bool matched = world_.kismet() && world_.kismet()->ui_command(source, name, arg);
         if (handler && (!handler->cls || handler->cls->path() != "GFxUI.GFxFSCmdHandler_Kismet")) {
             bool accepted = false;
             world_.event_parms(handler, "FSCommand", [&](Function* fn, uint8_t* data) {
@@ -193,15 +194,15 @@ UiValue UiBridge::dispatch(UiMovie id, UiChannel channel, const char* name,
                     if (i == 0 && p->pk == PropKind::Object)
                         std::memcpy(data + p->offset, &source, sizeof source);
                     if (i == 1) write_value(p, data, std::string(name));
-                    if (i == 2) write_value(p, data, arg);
+                    if (i == 2) write_value(p, data, *arg);
                     ++i;
                 }
             }, [&](Function* fn, const uint8_t* data) {
                 if (fn->return_prop) accepted = bool_get(fn->return_prop, data + fn->return_prop->offset);
             }, true);
-            matched |= accepted;
+            if (accepted) return true;
         }
-        return matched;
+        return world_.kismet() && world_.kismet()->ui_command(source, name, *arg);
     }
     Object* target = world_.get_object(source, "ExternalInterface");
     if (!target || std::string_view(name) == "close") target = source;
