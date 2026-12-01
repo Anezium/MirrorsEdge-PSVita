@@ -18,6 +18,7 @@
 #include "core/kismet.h"
 #include "core/natives_engine.h"
 #include "core/natives_kynapse.h"
+#include "core/npc_notifies.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/vm.h"
@@ -2033,3 +2034,248 @@ TEST(w1_dress_native_rejects_an_active_request_before_changing_pending_type) {
     CHECK_EQ(world.get_byte(pawn, "AliceDressLoadStep"), 1);
 }
 #endif
+
+// --- TV-0025 · W1 grunt visibility and detach notifies -----------------------
+namespace {
+
+// Resizes a struct array property and zeroes its rows. Returns the row stride.
+uint8_t* struct_rows(Object* o, const char* name, int32_t count, const Struct** type) {
+    Property* p = prop(o, name);
+    Property* inner = p ? prop_inner(p) : nullptr;
+    if (!inner || inner->pk != PropKind::Struct) return nullptr;
+    auto& items = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    const int32_t stride = prop_element_stride(inner);
+    array_resize(items, count, stride);
+    if (count > 0) std::memset(items.data, 0, size_t(count) * size_t(stride));
+    *type = prop_struct_type(inner);
+    return static_cast<uint8_t*>(items.data);
+}
+
+void put_row_object(Object* o, const char* name, int32_t index, const char* field, Object* value) {
+    Property* p = prop(o, name);
+    Property* inner = prop_inner(p);
+    const Property* f = prop_struct_type(inner)->find_prop(names().make(field));
+    auto& items = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    std::memcpy(static_cast<uint8_t*>(items.data) + size_t(index) * prop_element_stride(inner) + f->offset,
+                &value, sizeof value);
+}
+
+Object* row_object(Object* o, const char* name, int32_t index, const char* field) {
+    Property* p = prop(o, name);
+    Property* inner = prop_inner(p);
+    const Struct* type = prop_struct_type(inner);
+    auto& items = *reinterpret_cast<ScriptArray*>(o->props + p->offset);
+    Object* value = nullptr;
+    std::memcpy(&value, static_cast<uint8_t*>(items.data) + size_t(index) * prop_element_stride(inner) +
+                type->find_prop(names().make(field))->offset, sizeof value);
+    return value;
+}
+
+struct GruntRig {
+    Object* pawn = nullptr;
+    std::vector<Object*> attached;
+};
+
+// A live grunt with live attached actors. `independent[i]` and
+// `requested[i]` seed each actor's bHideIndependent and bHiddenBackup, and
+// each actor's bHidden starts at the dependent effective value.
+GruntRig grunt_rig(Fixture& f, bool pawn_hidden, std::vector<bool> independent, std::vector<bool> requested,
+                   std::vector<bool> effective) {
+    World& world = *f.world;
+    GruntRig rig;
+    rig.pawn = world.spawn(f.lk.find_class("AliceGame.AliceGameDoomGeneralPawn"), nullptr, {}, {}, {}, nullptr, nullptr);
+    if (!rig.pawn) return rig;
+    put_bool(rig.pawn, "bHidden", pawn_hidden);
+    const Struct* type = nullptr;
+    struct_rows(rig.pawn, "NPCAttachedActors", int32_t(independent.size()), &type);
+    for (size_t i = 0; i < independent.size(); ++i) {
+        Object* actor = world.spawn(f.lk.find_class("AliceGame.AliceGameNPCAttachedActor"), nullptr, {}, {}, {},
+                                    nullptr, nullptr);
+        put_bool(actor, "bHideIndependent", independent[i]);
+        put_bool(actor, "bHiddenBackup", requested[i]);
+        put_bool(actor, "bHidden", effective[i]);
+        put_row_object(rig.pawn, "NPCAttachedActors", int32_t(i), "AttachedActor", actor);
+        rig.attached.push_back(actor);
+    }
+    for (Object* o : rig.attached) put_bool(o, "bNetDirty", false);
+    put_bool(rig.pawn, "bNetDirty", false);
+    return rig;
+}
+
+void destroy_rig(World& world, GruntRig& rig) {
+    for (Object* o : rig.attached) world.destroy(o);
+    if (rig.pawn) world.destroy(rig.pawn);
+}
+
+}  // namespace
+
+TEST(w1_tv0025_spawn_clip_unhides_pawn_and_keeps_independent_oil) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, true, {true, false}, {false, true}, {false, true});
+    Object* notify = f->make("AliceGame.AliceAnimNotify_HidePawn", nullptr, "TvSpawnUnhide");
+    CHECK(rig.pawn && notify);
+    if (!rig.pawn || !notify) return;
+    put_bool(notify, "bHidePawn", false);
+    world.set_byte(rig.pawn, "Physics", 0);
+    world.set_byte(rig.pawn, "CollisionType", 1);
+    CHECK(npc_native_notify(world, rig.pawn, notify));
+    CHECK(!get_bool(rig.pawn, "bHidden"));
+    CHECK_EQ(world.get_byte(rig.pawn, "Physics"), 0);
+    CHECK_EQ(world.get_byte(rig.pawn, "CollisionType"), 1);
+    CHECK(!get_bool(rig.attached[0], "bHidden"));
+    CHECK(get_bool(rig.attached[1], "bHidden"));
+    CHECK(get_bool(rig.pawn, "bNetDirty"));
+    CHECK(!get_bool(rig.attached[0], "bNetDirty") && !get_bool(rig.attached[1], "bNetDirty"));
+    destroy_rig(world, rig);
+}
+
+TEST(w1_tv0025_death_default_hides_only_dependent_attachments) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {true, false}, {false, false}, {false, false});
+    Object* notify = f->make("AliceGame.AliceAnimNotify_HidePawn", nullptr, "TvDeathHide");
+    CHECK(rig.pawn && notify);
+    if (!rig.pawn || !notify) return;
+    CHECK(get_bool(notify, "bHidePawn"));  // AliceGame export 243 default.
+    world.set_byte(rig.pawn, "Physics", 1);
+    CHECK(npc_native_notify(world, rig.pawn, notify));
+    CHECK(get_bool(rig.pawn, "bHidden"));
+    CHECK_EQ(world.get_byte(rig.pawn, "Physics"), 1);
+    CHECK(!get_bool(rig.attached[0], "bHidden"));
+    CHECK(get_bool(rig.attached[1], "bHidden"));
+    CHECK(get_bool(rig.pawn, "bNetDirty") && get_bool(rig.attached[1], "bNetDirty"));
+    CHECK(!get_bool(rig.attached[0], "bNetDirty"));
+    destroy_rig(world, rig);
+}
+
+TEST(w1_tv0025_hide_notify_missing_owner) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* notify = f->make("AliceGame.AliceAnimNotify_HidePawn", nullptr, "TvNoOwner");
+    CHECK(notify);
+    if (!notify) return;
+    put_bool(notify, "bHidePawn", false);
+    CHECK(npc_native_notify(*f->world, nullptr, notify));
+}
+
+TEST(w1_tv0025_spawn_oil_hide_is_independent_of_pawn) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {true}, {false}, {false});
+    Object* notify = f->make("AliceGame.AliceAnimNotify_SetHideNPCAttachActor", nullptr, "TvOilHide");
+    CHECK(rig.pawn && notify);
+    if (!rig.pawn || !notify) return;
+    put(notify, "ActorIndex", int32_t(0));
+    CHECK(get_bool(notify, "bHide"));  // AliceGame CDO 287 default.
+    put_bool(rig.attached[0], "bIsAwake", true);
+    CHECK(npc_native_notify(world, rig.pawn, notify));
+    CHECK(get_bool(rig.attached[0], "bHiddenBackup"));
+    CHECK(get_bool(rig.attached[0], "bHidden"));
+    CHECK(get_bool(rig.attached[0], "bIsAwake"));
+    CHECK(!get_bool(rig.pawn, "bHidden"));
+    CHECK(get_bool(rig.attached[0], "bNetDirty"));
+    destroy_rig(world, rig);
+}
+
+TEST(w1_tv0025_dependent_attachment_remembers_unhide_while_pawn_hidden) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, true, {false}, {true}, {true});
+    Object* notify = f->make("AliceGame.AliceAnimNotify_SetHideNPCAttachActor", nullptr, "TvRemember");
+    CHECK(rig.pawn && notify);
+    if (!rig.pawn || !notify) return;
+    put(notify, "ActorIndex", int32_t(0));
+    put_bool(notify, "bHide", false);
+    CHECK(npc_native_notify(world, rig.pawn, notify));
+    CHECK(!get_bool(rig.attached[0], "bHiddenBackup"));
+    CHECK(get_bool(rig.attached[0], "bHidden"));
+    CHECK(!get_bool(rig.attached[0], "bNetDirty"));
+    npc_set_pawn_hidden(world, rig.pawn, false);
+    CHECK(!get_bool(rig.attached[0], "bHidden"));
+    destroy_rig(world, rig);
+}
+
+TEST(w1_tv0025_attached_hide_without_live_actor) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    Object* notify = f->make("AliceGame.AliceAnimNotify_SetHideNPCAttachActor", nullptr, "TvNoActor");
+    CHECK(rig.pawn && notify);
+    if (!rig.pawn || !notify) return;
+    const Struct* type = nullptr;
+    CHECK(struct_rows(rig.pawn, "NPCAttachedActors", 1, &type) != nullptr);  // one null entry
+    const size_t actors = world.actors().size();
+    for (int32_t index : {-1, 0, 1}) {
+        put(notify, "ActorIndex", index);
+        CHECK(npc_native_notify(world, rig.pawn, notify));
+        CHECK(!npc_set_attached_hidden(world, rig.pawn, index, true));
+    }
+    CHECK_EQ(world.actors().size(), actors);
+    CHECK(!get_bool(rig.pawn, "bNetDirty"));
+    destroy_rig(world, rig);
+}
+
+TEST(w1_tv0025_death_detach_transfers_live_mesh) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    Class* mesh_class = f->lk.find_class("Engine.SkeletalMeshComponent");
+    Object* drop = world.spawn(f->lk.find_class("AliceGame.AliceGameDropActor"), nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(rig.pawn && mesh_class && drop);
+    if (!rig.pawn || !mesh_class || !drop) return;
+    Object* meshes[3];
+    const Struct* type = nullptr;
+    struct_rows(rig.pawn, "NPCAttachmentComponentsArray", 3, &type);
+    for (int i = 0; i < 3; ++i) {
+        meshes[i] = f->vm->new_object(mesh_class, rig.pawn, Name{});
+        put_row_object(rig.pawn, "NPCAttachmentComponentsArray", i, "CurrentAttachmentMeshComponent", meshes[i]);
+        add_object(rig.pawn, "Components", meshes[i]);
+        world.set_object(meshes[i], "Owner", rig.pawn);
+    }
+    world.set_byte(rig.pawn, "Physics", 1);
+    CHECK(npc_unattach_component(world, rig.pawn, 1, drop));
+    CHECK(row_object(rig.pawn, "NPCAttachmentComponentsArray", 1, "CurrentAttachmentMeshComponent") == nullptr);
+    CHECK(row_object(rig.pawn, "NPCAttachmentComponentsArray", 1, "CurrentDropActor") == drop);
+    CHECK(get<Object*>(drop, "SkelComp") == meshes[1]);
+    CHECK(world.get_object(meshes[1], "Owner") == drop);
+    CHECK(row_object(rig.pawn, "NPCAttachmentComponentsArray", 2, "CurrentAttachmentMeshComponent") == meshes[2]);
+    CHECK_EQ(world.get_byte(rig.pawn, "Physics"), 1);
+    struct_rows(rig.pawn, "NPCAttachmentComponentsArray", 0, &type);
+    world.destroy(drop);
+    destroy_rig(world, rig);
+}
+
+TEST(w1_tv0025_detach_invalid_or_empty_slots) {
+    Fixture* f = ready();
+    if (!f) return;
+    World& world = *f->world;
+    GruntRig rig = grunt_rig(*f, false, {}, {}, {});
+    Class* mesh_class = f->lk.find_class("Engine.SkeletalMeshComponent");
+    Object* notify = f->make("AliceGame.AliceAnimNotify_UnattachNPCComponent", nullptr, "TvDetachInvalid");
+    CHECK(rig.pawn && mesh_class && notify);
+    if (!rig.pawn || !mesh_class || !notify) return;
+    const Struct* type = nullptr;
+    struct_rows(rig.pawn, "NPCAttachmentComponentsArray", 3, &type);
+    Object* body = f->vm->new_object(mesh_class, rig.pawn, Name{});
+    Object* part2 = f->vm->new_object(mesh_class, rig.pawn, Name{});
+    put_row_object(rig.pawn, "NPCAttachmentComponentsArray", 0, "CurrentAttachmentMeshComponent", body);
+    put_row_object(rig.pawn, "NPCAttachmentComponentsArray", 2, "CurrentAttachmentMeshComponent", part2);
+    const size_t actors = world.actors().size();
+    for (int32_t index : {-1, 3, 1}) {
+        put(notify, "ComponentIndex", index);
+        CHECK(npc_native_notify(world, rig.pawn, notify));
+    }
+    CHECK_EQ(world.actors().size(), actors);
+    CHECK(row_object(rig.pawn, "NPCAttachmentComponentsArray", 0, "CurrentAttachmentMeshComponent") == body);
+    CHECK(row_object(rig.pawn, "NPCAttachmentComponentsArray", 1, "CurrentDropActor") == nullptr);
+    CHECK(row_object(rig.pawn, "NPCAttachmentComponentsArray", 2, "CurrentAttachmentMeshComponent") == part2);
+    struct_rows(rig.pawn, "NPCAttachmentComponentsArray", 0, &type);
+    destroy_rig(world, rig);
+}

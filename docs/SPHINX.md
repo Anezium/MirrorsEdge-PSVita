@@ -193,6 +193,11 @@ pawn still in PHYS_None gets PHYS_Walking through the actor physics setter
 (SPEC-W1-sphinx-movement step 3). The wave-2 grunts spawn in PHYS_None with
 no authored SetPhysics, so their first approach makes them walk.
 
+Actions 40 (ToggleAttachedActorHidden) and 42 (SetHideSelf) go through the
+pawn's attached-actor visibility setter and visibility helper in
+`npc_notifies.cpp`, shared with the HidePawn and SetHideNPCAttachActor
+notifies (SPEC-W1-grunt-spawn-notifies).
+
 Set `AMR_SPHINX_TRACE=1` for per-NPC package, slot, condition, RNG, movement,
 animation and position rows on stderr. A reached unsupported node or
 condition exits the host scenario with its name. For timing, run separately

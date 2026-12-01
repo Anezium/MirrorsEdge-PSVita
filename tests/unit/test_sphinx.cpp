@@ -5,6 +5,7 @@
 #include "sphinx_test_support.h"
 #include "core/names.h"
 #include "core/sphinx/fight.h"
+#include "core/sphinx/motion.h"
 #include "test.h"
 
 using namespace amr::sphinx;
@@ -714,4 +715,20 @@ TEST(sphinx_image_names_split_the_ue3_number_suffix) {
     CHECK(table.make_split("Bone12") == table.make("Bone12"));
     CHECK(table.make_split("Big_2147483648") == table.make("Big_2147483648"));
     CHECK(table.make_split("").none());
+}
+
+// TV-0025 movement-bridge-walking-independent-of-visibility: the
+// ApplyEntityAction tail asks for Walking (secondary 0, up) only from None;
+// speed, animation and visibility do not gate it.
+TEST(sphinx_tv0025_bridge_tail_walks_only_from_none) {
+    const auto none = initial_walking(true, 0);
+    CHECK(none.has_value());
+    if (none) {
+        CHECK_EQ(int(none->mode), 1);
+        CHECK_EQ(int(none->secondary), 0);
+        CHECK(none->normal.x == 0.f && none->normal.y == 0.f && none->normal.z == 1.f);
+    }
+    CHECK(!initial_walking(true, 1).has_value());  // Walking
+    CHECK(!initial_walking(true, 2).has_value());  // Falling
+    CHECK(!initial_walking(false, 0).has_value());  // no valid action at the tail
 }

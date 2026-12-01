@@ -16,6 +16,7 @@
 #include "core/movement.h"
 #include "core/natives_engine.h"
 #include "core/natives_kynapse.h"
+#include "core/npc_notifies.h"
 #include "core/nav/movement_port.h"
 #include "core/player.h"
 #include "core/props.h"
@@ -718,12 +719,12 @@ struct WorldService::Impl {
                     world().set_bool(actor, "bBlockActors", enabled);
                     return true;
                 }
-                case 40: {
-                    Object* actor = attached_actor(fields.integer("ActorID"), false);
-                    if (!actor) return false;
-                    world().set_bool(actor, "bHidden", fields.integer("bHidden"));
+                case 40:
+                    // The pawn's attached-actor visibility virtual, shared with
+                    // AliceAnimNotify_SetHideNPCAttachActor. A missing actor
+                    // leaves state unchanged.
+                    npc_set_attached_hidden(world(), pawn, fields.integer("ActorID"), fields.integer("bHidden"));
                     return true;
-                }
                 case 41: {
                     // PlayAnimOnAttachedActor does not block (SPEC-W1-sphinx-action-graphs
                     // row 41). The attached actor's own script plays an indexed clip as
@@ -739,7 +740,7 @@ struct WorldService::Impl {
                     return true;
                 }
                 case 42:
-                    world().set_bool(pawn, "bHidden", fields.integer("bHide"));
+                    npc_set_pawn_hidden(world(), pawn, fields.integer("bHide"));
                     return true;
                 case 54: {
                     const int32_t index = fields.integer("Index");

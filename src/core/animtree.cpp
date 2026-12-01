@@ -1,6 +1,7 @@
 // Animation tree runtime (animtree.h): component tree instances, node ticking,
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
+#include "npc_notifies.h"
 #ifdef AMR_HOST_NAVIGATION
 #include "kismet.h"
 #include "weapon_contact.h"
@@ -1116,6 +1117,7 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
 #ifdef AMR_HOST_NAVIGATION
             if (weapon_melee_notify(*im->world, owner, notify)) continue;
 #endif
+            if (npc_native_notify(*im->world, owner, notify)) continue;
             im->world->event_parms(notify, "Notify",
                 [owner, node](Function* fn, uint8_t* parms) {
                     for (Property* q : fn->own_props) {

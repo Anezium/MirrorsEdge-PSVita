@@ -36,6 +36,7 @@ set(AMR_CORE_SOURCES
   src/core/natives_core.cpp
   src/core/natives_engine.cpp
   src/core/natives_kynapse.cpp
+  src/core/npc_notifies.cpp
   src/core/player.cpp
   src/core/live_camera.cpp
   src/core/detmath.cpp
