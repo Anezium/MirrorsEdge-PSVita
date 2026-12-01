@@ -7,6 +7,7 @@
 #include "core/package.h"
 #include "core/animtree.h"
 #include "core/props.h"
+#include "core/linker.h"
 #include "core/movement.h"
 #include "test.h"
 #include <cstdlib>
@@ -393,3 +394,177 @@ TEST(live_pad_half_turn_residual_wrapped_yaw_and_front_camera_required_data) {
             if(WIFEXITED(result))CHECK_EQ(WEXITSTATUS(result),0);
         }
 }
+
+#ifdef AMR_HOST_NAVIGATION
+TEST(configured_pawn_animation_native_uses_cooked_slot_and_ends_required_data) {
+    std::fflush(stdout);
+    const pid_t child = fork();
+    CHECK(child >= 0);
+    if (child < 0) return;
+    if (!child) {
+        PadHost host;
+        ScenarioOptions opt;
+        const char* data = std::getenv("AMR_PACKAGE_DIR");
+        opt.package_dir = data ? data : "../amr-data/packages";
+        opt.live_pad = true;
+        opt.ticks = 36;
+        Object* slot = nullptr;
+        Object* outgoing = nullptr;
+        AnimTreeRuntime* tree = nullptr;
+        std::unique_ptr<Vm> native_vm;
+        int32_t first = -1;
+        int32_t last = -1;
+        int32_t active = -1;
+        auto integer = [](World& world, Object* object, const char* name) {
+            int32_t value = 0;
+            if (Property* p = world.prop_of(object, name))
+                std::memcpy(&value, object->props + p->offset, sizeof value);
+            return value;
+        };
+        opt.frames.end = [&](const ScenarioFrame& frame, double) {
+            World& world = *frame.world;
+            Object* pawn = frame.game->pawn;
+            auto play = [&](uint8_t index, uint8_t mode, std::initializer_list<Name> clips, float rate,
+                            bool loop, bool end_notify) {
+                Function* fn = native_vm->find_function(pawn, names().make("PlayConfigAnim"));
+                NativeFn native = fn ? native_vm->native_of(fn) : nullptr;
+                if (!native) return false;
+                std::vector<uint8_t> storage(size_t(fn->props_size), 0);
+                uint8_t* parms = storage.data();
+                auto pack = [&] {
+                    auto member = [&](const char* name) { return fn->find_prop(names().make(name)); };
+                    Property* config = member("AnimConfig");
+                    Struct* type = prop_struct_type(config);
+                    uint8_t* bytes = parms + config->offset;
+                    auto field = [&](const char* name) { return type->find_prop(names().make(name)); };
+                    auto value = [&](const char* name, auto v) {
+                        std::memcpy(bytes + field(name)->offset, &v, sizeof v);
+                    };
+                    auto flag = [&](const char* name, bool enabled) {
+                        Property* p = field(name);
+                        bool_set(p, bytes + p->offset, enabled);
+                    };
+                    auto* names_array = reinterpret_cast<ScriptArray*>(bytes + field("AnimationNames")->offset);
+                    array_resize(*names_array, int32_t(clips.size()), sizeof(Name));
+                    if (clips.size()) std::memcpy(names_array->data, clips.begin(), clips.size() * sizeof(Name));
+                    value("BlendNodeIndex", index);
+                    value("AnimPlayType", mode);
+                    value("PlayRate", rate);
+                    value("BlendInTime", 0.1f);
+                    value("BlendOutTime", 0.2f);
+                    const uint8_t translation[] = {1, 2, 0};
+                    const uint8_t rotation[] = {2, 0, 1};
+                    CHECK_EQ(field("RootBoneTransitionOption")->size(), 3);
+                    CHECK_EQ(field("RootBoneRotationOption")->size(), 3);
+                    std::memcpy(bytes + field("RootBoneTransitionOption")->offset, translation, sizeof translation);
+                    std::memcpy(bytes + field("RootBoneRotationOption")->offset, rotation, sizeof rotation);
+                    flag("bLoop", loop);
+                    flag("bCauseActorAnimEnd", end_notify);
+                    const int32_t ignored_index = 255;
+                    const int32_t config_type = 77;
+                    std::memcpy(parms + member("BlendNodeIndex")->offset, &ignored_index, sizeof ignored_index);
+                    std::memcpy(parms + member("configtype")->offset, &config_type, sizeof config_type);
+                };
+                pack();
+                Frame call;
+                call.node = fn;
+                call.object = pawn;
+                call.locals = parms;
+                call.parm_buffer = true;
+                bool ok = true;
+                try {
+                    native(*native_vm, call, pawn, nullptr);
+                } catch (const VmError& error) {
+                    std::printf("    %s\n", error.message.c_str());
+                    ok = false;
+                }
+                struct_destroy(fn, parms);
+                return ok;
+            };
+            const Name idle = names().make("AliceL_Idle");
+            const Name walk = names().make("AliceL_Walk");
+            if (frame.frame == 2) {
+                native_vm = std::make_unique<Vm>(*frame.linker);
+                native_vm->world = &world;
+                register_anim_natives(*native_vm, world);
+                Object* mesh = nullptr;
+                if (Property* p = world.prop_of(pawn, "Mesh"))
+                    std::memcpy(&mesh, pawn->props + p->offset, sizeof mesh);
+                tree = animtree_runtime(world, mesh);
+                CHECK(tree && tree->valid());
+                Property* slots = world.prop_of(pawn, "AnimBlendNodes");
+                CHECK(slots);
+                if (!tree || !slots) return false;
+                ScriptArray array;
+                std::memcpy(&array, pawn->props + slots->offset, sizeof array);
+                CHECK(array.num > 0);
+                if (array.num <= 0) return false;
+                std::memcpy(&slot, array.data, sizeof slot);
+                CHECK(slot && tree->find_sequence(idle) && tree->find_sequence(walk));
+                if (!slot) return false;
+                CHECK(play(255, 0, {idle}, 1.0f, false, true));
+                CHECK(tree->custom_sequence(slot) == nullptr);
+                first = integer(world, slot, "DynamicStartIndex");
+                last = integer(world, slot, "DynamicEndIndex");
+                CHECK(last > first);
+                active = integer(world, slot, "CurrentDynamicAnimIndex");
+                active = active >= first && active < last ? active + 1 : first;
+                core_natives_seed(23);
+                const uint32_t first_draw = core_natives_random_draw();
+                core_natives_seed(23);
+                CHECK(play(0, 0, {idle}, 100.0f, false, true));
+                CHECK_EQ(core_natives_random_draw(), first_draw);
+                outgoing = tree->custom_sequence(slot);
+                CHECK(outgoing && tree->played_animation(slot) == idle);
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), active);
+                CHECK(world.get_bool(outgoing, "bCauseActorAnimEnd"));
+                CHECK_NEAR(world.get_float(outgoing, "CurrentTime"), 0.0, 1e-6);
+                const uint8_t translation[] = {1, 2, 0};
+                const uint8_t rotation[] = {2, 0, 1};
+                for (const auto& option : {std::pair{"RootBoneOption", translation},
+                                           std::pair{"RootRotationOption", rotation}}) {
+                    Property* p = world.prop_of(outgoing, option.first);
+                    CHECK(p && p->size() == 3 && !std::memcmp(outgoing->props + p->offset, option.second, 3));
+                }
+            } else if (frame.frame == 3 && slot) {
+                CHECK(play(0, 1, {walk, idle}, 0.0001f, true, true));
+                Object* current = tree->custom_sequence(slot);
+                CHECK(current && current != outgoing && tree->played_animation(slot) == walk);
+                active = active < last ? active + 1 : first;
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), active);
+                CHECK(!world.get_bool(outgoing, "bCauseActorAnimEnd"));
+                CHECK(world.get_bool(current, "bCauseActorAnimEnd"));
+                CHECK(world.get_bool(current, "bLooping"));
+                CHECK_NEAR(world.get_float(current, "Rate"), 1.0, 1e-6);
+            } else if (frame.frame == 10 && slot) {
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), active);
+                CHECK(world.get_bool(slot, "bIsPlayingCustomAnim"));
+                const Name choices[] = {walk, idle};
+                core_natives_seed(23);
+                const uint32_t choice = core_natives_random_draw() % 2;
+                const uint32_t following_draw = core_natives_random_draw();
+                core_natives_seed(23);
+                CHECK(play(0, 0, {choices[0], choices[1]}, 100.0f, false, true));
+                CHECK(tree->played_animation(slot) == choices[choice]);
+                CHECK_EQ(core_natives_random_draw(), following_draw);
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), active < last ? active + 1 : first);
+                CHECK_NEAR(world.get_float(slot, "CurrentPendingBlendOutTime"), 0.2, 1e-6);
+            } else if (frame.frame == 30 && slot) {
+                CHECK_EQ(integer(world, slot, "ActiveChildIndex"), 0);
+                CHECK(!world.get_bool(slot, "bIsPlayingCustomAnim"));
+            }
+            return true;
+        };
+        ScenarioStats stats;
+        CHECK_EQ(run_scenario(host, opt, &stats), 0);
+        CHECK_EQ(stats.ticks_done, opt.ticks);
+        CHECK_EQ(stats.script_error_groups, size_t(0));
+        std::fflush(stdout);
+        _exit(amrtest::g_failures ? 1 : 0);
+    }
+    int result = 0;
+    CHECK_EQ(waitpid(child, &result, 0), child);
+    CHECK(WIFEXITED(result));
+    if (WIFEXITED(result)) CHECK_EQ(WEXITSTATUS(result), 0);
+}
+#endif

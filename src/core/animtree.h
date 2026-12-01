@@ -179,6 +179,9 @@ public:
     float play_custom_anim(Object* node, Name anim_name, float rate, float blend_in,
                            float blend_out, bool looping, bool override_anim, float start);
     bool stop_custom_anim(Object* node, float blend_out);
+#ifdef AMR_HOST_NAVIGATION
+    bool play_config_anim(Object* pawn, const Struct& type, const uint8_t* config, int config_type);
+#endif
     Object* custom_sequence(Object* node) const;
     Name played_animation(Object* node) const;
     bool set_control_active(Object* control, bool active);

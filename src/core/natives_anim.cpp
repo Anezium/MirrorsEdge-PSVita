@@ -161,6 +161,24 @@ void n_GetCustomAnimNodeSeq(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     AnimTreeRuntime* rt = runtime(vm, self);
     if (r) put_object(r, rt ? rt->custom_sequence(self) : nullptr);
 }
+#ifdef AMR_HOST_NAVIGATION
+void n_PlayConfigAnim(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    const auto* type = static_cast<Struct*>(vm.linker().find("AliceGame.AliceGamePawn.AnimationParaConfig"));
+    struct ConfigScratch {
+        const Struct* type;
+        std::vector<uint8_t> bytes;
+        ~ConfigScratch() { struct_destroy(type, bytes.data()); }
+    } scratch{type, std::vector<uint8_t>(size_t(type->props_size))};
+    uint8_t* config = vm.get_ref(f, scratch.bytes.data());
+    vm.get_int(f); // The wrapper consumes the optional index. The struct selects the node.
+    int config_type = vm.get_int(f);
+    if (!vm.last_parm_given()) config_type = -1;
+    vm.finish(f);
+    if (AnimTreeRuntime* rt = runtime(vm, get_object(self, "Mesh")))
+        if (!rt->play_config_anim(self, *type, config, config_type))
+            vm.fail(&f, "PlayConfigAnim: unsupported configured animation receiver");
+}
+#endif
 void n_GetPlayedAnimation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     vm.finish(f);
     AnimTreeRuntime* rt = runtime(vm, self);
@@ -460,6 +478,10 @@ void register_anim_natives(Vm& vm, World& world) {
         {"Engine.AnimNodeSlot.StopCustomAnim", n_StopCustomAnim},
         {"Engine.AnimNodeSlot.SetCustomAnim", n_SetCustomAnim},
         {"Engine.AnimNodeSlot.GetCustomAnimNodeSeq", n_GetCustomAnimNodeSeq},
+#ifdef AMR_HOST_NAVIGATION
+        {"AliceGame.AliceGameAnimNode_BlendBase.GetCustomAnimNodeSequence", n_GetCustomAnimNodeSeq},
+        {"AliceGame.AliceGamePawn.PlayConfigAnim", n_PlayConfigAnim},
+#endif
         {"Engine.AnimNodeSlot.GetPlayedAnimation", n_GetPlayedAnimation},
         {"Engine.AnimNodeSlot.SetActorAnimEndNotification", n_SetActorAnimEndNotification},
         {"Engine.AnimNodeSlot.AddToSynchGroup", n_AddToSynchGroup},
