@@ -93,6 +93,7 @@ bool has_class(Object* o, Class* c) {
 #define AMR_KISMET_FIELDS(X)          \
     X(bActive)                        \
     X(bAutoActivateOutputLinks)       \
+    X(bCallHandler)                   \
     X(bAimToInteract)                 \
     X(bAllowDeadPawns)                \
     X(bContextActionStarted)          \
@@ -153,7 +154,6 @@ bool has_class(Object* o, Class* c) {
     X(Levels)                         \
     X(LinkCount)                      \
     X(MaxTriggerCount)                \
-    X(newPhysics)                     \
     X(ObjComment)                     \
     X(ObjValue)                       \
     X(Originator)                     \
@@ -161,7 +161,6 @@ bool has_class(Object* o, Class* c) {
     X(PackageName)                    \
     X(ParentSequence)                 \
     X(Pawn)                           \
-    X(Physics)                        \
     X(PlaySound)                      \
     X(Player)                         \
     X(Players)                        \
@@ -1201,11 +1200,17 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             if (ok) set_var_bool(v, !cur);
         }
     } else if (cls == "Engine.SeqAct_SetPhysics") {
-        Property* np = kprop(op, KnewPhysics);
-        uint8_t value = np ? op->props[np->offset] : 0;
-        for (Object* t : targets()) {
-            if (Property* p = kprop(t, KPhysics))
-                t->props[p->offset] = value;
+        if (!kbool(op, KbCallHandler)) return;
+        for (Object* target : target_objs()) {
+            if (!target->is_a(world_.actor_class()) || !world_.is_live(target)) continue;
+            const bool handled = world_.event_parms(target, "OnSetPhysics", [&](Function* fn, uint8_t* parms) {
+                if (Property* action = fn->find_prop(names().make("Action")))
+                    std::memcpy(parms + action->offset, &op, sizeof op);
+            });
+            if (!handled) stop(op, "OnSetPhysics failed on " + target->path());
+            else if (trace_on_)
+                trace("f" + std::to_string(frame_) + " OnSetPhysics " + target->path() +
+                      " requested " + std::to_string(world_.get_byte(op, "newPhysics")));
         }
     } else if (cls == "Engine.SeqAct_Teleport") {
         Object* dest = nullptr;
@@ -3491,10 +3496,6 @@ void kismet_level_start() {
     std::string err;
     g_kismet->initialize({}, &err);
     g_kismet->level_start();
-}
-
-void kismet_tick(float dt) {
-    if (g_kismet) g_kismet->tick(dt);
 }
 
 std::vector<std::string> Kismet::touch_trace() const {

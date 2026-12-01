@@ -903,12 +903,12 @@ void World::tick(float dt) {
         streaming_tick(frame_);
     }
     set_world_time(dt);
-#ifdef AMR_HOST_NAVIGATION
-    if (sphinx_) {
+    // Sequence actions can spawn actors and change their physics before any
+    // actor work, including frames where the Kynapse service appears or unloads.
+    if (auto* kismet = kismet_instance(*this)) {
         perf::Zone z(perf::kKismet);
-        kismet_tick(dt);
+        kismet->tick(dt);
     }
-#endif
     // One snapshot per frame, as before; the buffer is reused so a tick does
     // not allocate it again.
     {
@@ -987,12 +987,7 @@ void World::tick(float dt) {
     }
 #ifdef AMR_HOST_NAVIGATION
     if (sphinx_) sphinx_->tick(dt);
-    else
 #endif
-    {
-        perf::Zone z(perf::kKismet);
-        kismet_tick(dt);
-    }
 }
 
 // AActor::UpdateTimers.

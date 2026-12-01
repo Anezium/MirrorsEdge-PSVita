@@ -905,10 +905,6 @@ struct WorldService::Impl {
             if (status == MovementStatus::Arrived || status == MovementStatus::RouteFailed)
                 messages.enqueue({status == MovementStatus::Arrived ? MessageKind::Arrival : MessageKind::RouteFailure, {}});
             if (status != MovementStatus::Pending) return status;
-            // Keep the host walking transition at the action boundary until
-            // the retail intro/physics schedule is measured (REQ-0016).
-            if (const auto walking_request = initial_walking(true, world().get_byte(pawn, "Physics")))
-                world().set_byte(pawn, "Physics", walking_request->mode);
             const amr::Vec3 facing = approach.face_player ?
                 amr::Vec3{to.x - from.x, to.y - from.y, 0} : move.velocity;
             actuate(move.velocity, facing, move.status == nav::MoveStatus::moving);

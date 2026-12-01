@@ -14,6 +14,8 @@
 #include "core/kismet.h"
 #include "core/linker.h"
 #include "core/matinee.h"
+#include "core/movement.h"
+#include "core/natives_engine.h"
 #include "core/package.h"
 #include "core/props.h"
 #include "core/vm.h"
@@ -441,6 +443,71 @@ TEST(matinee_move_track_moves_actor_and_completes) {
     CHECK(near(f.world->get_vec(actor, "Location").x, 110.f, 0.05f));
     CHECK(get_byte(actor, "Physics") == 2);  // saved physics restored
     CHECK(get_float(r.interp, "Position") >= 0.99f);
+}
+
+TEST(matinee_completed_dispatches_set_physics_before_pawn_tick) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load({"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse", "AliceGame"}));
+    if (!f.ok) return;
+    World& world = *f.world;
+    Builder b = f.builder();
+    Rig rig = make_rig(f, "Actor");
+    Object* action = b.make("Engine.SeqAct_SetPhysics", rig.seq, "StartWalking");
+    Object* target = b.make("Engine.SeqVar_Object", rig.seq, "SpawnedPawn");
+    Object* controller = b.make("Engine.Controller", nullptr, "PhysicsActionController");
+    Object* pawn = world.spawn(f.lk.find_class("AliceGame.AliceGameDoomGeneralPawn"),
+                               nullptr, {}, {}, {}, nullptr, nullptr);
+    CHECK(rig.interp && action && target && controller && pawn);
+    if (!rig.interp || !action || !target || !controller || !pawn) return;
+
+    Builder::add_object(rig.seq, "SequenceObjects", action);
+    Builder::add_object(rig.seq, "SequenceObjects", target);
+    Builder::set_float(rig.data, "InterpLength", 0.015625f);
+    Builder::output(rig.interp, 0, "Completed", action);
+    Builder::input(action, 0, "In");
+    Builder::variable(action, 0, "Target", target);
+    world.set_object(target, "ObjValue", pawn);
+    world.set_byte(action, "newPhysics", PHYS_Walking);
+    world.set_byte(pawn, "Physics", PHYS_None);
+    world.set_byte(pawn, "RemoteRole", 2);
+    world.set_bool(pawn, "bUpdateSimulatedPosition", false);
+    CHECK(get_bool(action, "bCallHandler"));
+    bind_actor(f, rig, pawn);
+
+    register_engine_actor_natives(*f.vm, world);
+    register_kismet_natives(*f.vm, world);
+    Kismet* kismet = kismet_instance(world);
+    CHECK(kismet && kismet->adopt_sequence(rig.seq, nullptr));
+    if (!kismet) return;
+    CHECK(kismet->activate_input(rig.interp, 0));
+    world.tick(0.03125f);
+    CHECK_EQ(kismet->frame(), 1);
+    CHECK_EQ(kismet->matinee()->completions(), 1u);
+    CHECK_EQ(get_byte(pawn, "Physics"), PHYS_None);
+    CHECK_EQ(get_int(action, "ActivateCount"), 0);
+
+    world.set_vec(pawn, "Velocity", {0.f, 0.f, 42.f});
+    world.tick(0.03125f);
+    CHECK_EQ(kismet->frame(), 2);
+    CHECK_EQ(get_int(action, "ActivateCount"), 1);
+    CHECK(get_bool(pawn, "bUpdateSimulatedPosition"));  // Cooked Actor.OnSetPhysics side effect.
+    CHECK_EQ(get_byte(pawn, "Physics"), PHYS_Walking);
+    CHECK_EQ(world.get_vec(pawn, "Velocity").z, 0.f);  // Same frame's walking physics ran.
+
+    world.set_bool(action, "bCallHandler", false);
+    world.set_byte(action, "newPhysics", PHYS_None);
+    CHECK(kismet->activate_input(action, 0));
+    CHECK_EQ(get_byte(pawn, "Physics"), PHYS_Walking);
+
+    world.set_bool(action, "bCallHandler", true);
+    world.set_object(target, "ObjValue", controller);
+    world.set_object(controller, "Pawn", pawn);
+    world.set_byte(controller, "Physics", PHYS_Walking);
+    CHECK(kismet->activate_input(action, 0));
+    CHECK_EQ(get_byte(controller, "Physics"), PHYS_Walking);
+    CHECK_EQ(get_byte(pawn, "Physics"), PHYS_None);  // Controller forwards to its pawn.
+    CHECK(world.event_errors().empty());
 }
 
 TEST(matinee_relative_move_uses_the_initial_frame) {

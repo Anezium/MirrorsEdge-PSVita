@@ -304,8 +304,6 @@ void release_world_kismet(const World& world);
 // Called by World::begin_play (one call line): initializes and fires the
 // level's events on the first call.
 void kismet_level_start();
-// Called at the end of World::tick (one call line).
-void kismet_tick(float dt);
 void kismet_print_summary();
 // One-line Matinee counts for the shared scenario log (host and Vita).
 std::string kismet_matinee_report();
