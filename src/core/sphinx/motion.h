@@ -6,6 +6,8 @@
 
 namespace amr::sphinx {
 
+struct WalkingRequest { uint8_t mode, secondary; amr::Vec3 normal; };
+std::optional<WalkingRequest> initial_walking(bool valid, uint8_t physics);
 const char* speed_property(uint8_t physics);
 float desired_speed(bool active, float speed, float scale, float mode_speed);
 amr::Vec3 kaim_direction(amr::Vec3 vector);

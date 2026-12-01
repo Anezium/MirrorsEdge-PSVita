@@ -1,4 +1,5 @@
 #include "core/nav/navigation.h"
+#include "core/detmath.h"
 
 #include <algorithm>
 #include <cmath>
@@ -149,7 +150,7 @@ uint32_t nearest_reachable(const Graph& graph, const Mesh& mesh, Vec3 from, Endp
     return node;
 }
 
-double distance(Vec3 a, Vec3 b) { return std::sqrt(squared_distance(a, b)); }
+double distance(Vec3 a, Vec3 b) { return detmath::sqrt(squared_distance(a, b)); }
 
 std::vector<Vec3> shortcuts(const Mesh& mesh, const std::vector<Vec3>& route) {
     std::vector<Vec3> result;

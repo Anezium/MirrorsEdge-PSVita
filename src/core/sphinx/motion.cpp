@@ -2,9 +2,15 @@
 
 #include <algorithm>
 #include "core/detmath.h"
+#include "core/movement.h"
 #include "core/ue_math.h"
 
 namespace amr::sphinx {
+
+std::optional<WalkingRequest> initial_walking(bool valid, uint8_t physics) {
+    if (!valid || physics != PHYS_None) return std::nullopt;
+    return WalkingRequest{PHYS_Walking, 0, {0, 0, 1}};
+}
 
 const char* speed_property(uint8_t physics) {
     if (physics == 4) return "AirSpeed";

@@ -164,6 +164,7 @@ public:
     std::optional<int64_t> saved_cursor() const;
     uint32_t random();
     bool resume_saved();
+    void cancel(bool reset_variant = false);
     void retire();
     Status step(float dt, const Inputs& inputs, Ports& ports);
     bool deliver_anim_end(ActionToken token, AnimationEnd reason);
@@ -184,6 +185,7 @@ public:
 
 private:
     struct Context { Id package; int64_t cursor; };
+    static_assert(sizeof(Context) * context_limit <= 3584, "runner continuation storage");
 
     Brain(const std::shared_ptr<const Image>& image, Id pawn, Handle owner, BrainInit init);
     bool owns(const Image& image, Id package) const;

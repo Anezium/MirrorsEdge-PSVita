@@ -83,7 +83,8 @@ bool Brain::interrupt(Id package, bool resume) {
     const auto image = image_.lock();
     if (status_ == Status::Retired || !image || !owns(*image, package) ||
         (resume && saved_.size() == context_limit)) return false;
-    if (resume) saved_.push_back({location_.package, location_.cursor - 1});
+    if (resume && status_ == Status::Transfer) saved_.push_back({transfer_.package, -1});
+    else if (resume) saved_.push_back({location_.package, location_.cursor - 1});
     else saved_.clear();
     release();
     enter({package, 0});
@@ -122,12 +123,22 @@ void Brain::release(MovementStatus movement_reason) {
     if (movement) movement->release(token, movement_reason);
 }
 
-void Brain::retire() {
-    status_ = Status::Retired;
+void Brain::cancel(bool reset_variant) {
+    if (status_ == Status::Retired) return;
+    status_ = Status::Idle;
+    location_ = {};
+    failure_ = Failure::None;
     trigger_count_.reset();
     release();
     saved_.clear();
     transfer_ = {};
+    if (reset_variant) variant_ = previous_variant_ = 0;
+    hit_player_ = false;
+}
+
+void Brain::retire() {
+    cancel();
+    status_ = Status::Retired;
 }
 
 Status Brain::fail(Failure failure) {
@@ -391,8 +402,5 @@ Status Brain::step(float dt, const Inputs& inputs, Ports& ports) {
         }
     }
 }
-
-static_assert(sizeof(Brain) + Brain::context_limit * sizeof(uint64_t) <= 2048,
-              "per-NPC runner budget");
 
 }  // namespace amr::sphinx

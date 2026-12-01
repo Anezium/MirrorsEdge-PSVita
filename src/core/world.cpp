@@ -594,6 +594,9 @@ size_t World::adopt_streamed_level(Object* level, const std::vector<Object*>& ac
             ActivationCounter timer(activation_timing ? &activation_timing->callbacks : nullptr);
             event(a, "PreBeginPlay");
             if (!is_live(a)) continue;
+#ifdef AMR_HOST_NAVIGATION
+            sphinx_begin(a);
+#endif
             event(a, "PostBeginPlay");
             if (is_live(a)) event(a, "SetInitialState");
         }
@@ -717,8 +720,12 @@ bool World::destroy(Object* a) {
     };
     if (flag(static_prop_) || flag(no_delete_prop_)) return false;
 #ifdef AMR_HOST_NAVIGATION
-    if (sphinx_) sphinx_->destroy_actor(a);
+    if (sphinx_) {
+        sphinx_->destroy_actor(a);
+        if (!sphinx_->active()) sphinx_.reset();
+    }
 #endif
+    if (local_player_ && local_player_->controller() == a) local_player_ = nullptr;
     event(a, "Destroyed");
     if (Kismet* k = kismet_instance()) {
         // APawn::Died fires SeqEvent_Death before destruction; this runtime has
@@ -748,6 +755,7 @@ bool World::destroy(Object* a) {
         // AActor::Destroyed fires the actor's SeqEvent_Destroyed events.
         k->notify_destroyed(a);
     }
+    if (a->is_a(pawn_class_)) forget_pawn_movement(a);
     if (Object* owner = get_object(a, "Owner")) event(owner, "LostChild", fill_first_object, &a);
     set_bool(a, "bDeleteMe", true);
     for (auto& route : level_routes_)
@@ -1176,10 +1184,17 @@ void World::register_natives() {
 
 void World::remove_level(const std::unordered_set<Object*>& removed) {
 #ifdef AMR_HOST_NAVIGATION
-    if (sphinx_) sphinx_->remove_level(removed);
+    if (sphinx_) {
+        sphinx_->remove_level(removed);
+        if (!sphinx_->active()) sphinx_.reset();
+    }
 #endif
+    if (local_player_ && removed.count(local_player_->controller())) local_player_ = nullptr;
     // The owner can be freed/reused: a reload must validate fresh package refs.
-    for (Object* o : removed) cooked_actor_refs_.erase(o);
+    for (Object* o : removed) {
+        cooked_actor_refs_.erase(o);
+        if (o && o->is_a(pawn_class_)) forget_pawn_movement(o);
+    }
     const auto list = actors_;
     for (Object* a : list) {
         Object* base = get_object(a, "Base");

@@ -415,7 +415,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         vel.x += acc.x / acc_size * a * dt;
         vel.y += acc.y / acc_size * a * dt;
         const float speed = vlen_xy(vel);
-        if (ground_speed > 0.f && speed > ground_speed) {
+        if ((info->use_desired_speed || ground_speed > 0.f) && speed > ground_speed) {
             const float k = ground_speed / speed;
             vel.x *= k;
             vel.y *= k;
@@ -726,20 +726,45 @@ void set_pawn_native_braking(Object* pawn, bool enabled) {
     if (pawn) g_pawn_info[pawn].native_braking = enabled;
 }
 
+Rot3 kynapse_rotation_steps(Rot3 rate, float dt, bool allowed, bool forced) {
+    if (!allowed && !forced) return {};
+    auto step = [&](int32_t axis) {
+        const float amount = std::clamp(float(axis) * dt, 0.f, 65536.f);
+        return int32_t(forced ? amount : amount + 0.5f);
+    };
+    return {step(rate.pitch), step(rate.yaw), step(rate.roll)};
+}
+
+int32_t kynapse_rotation_axis(int32_t current, int32_t desired, int32_t step) {
+    return uint16_t(uint16_t(current) + std::clamp(rot_delta(uint16_t(current), uint16_t(desired)), -step, step));
+}
+
 void tick_desired_rotation(World& w, Object* pawn, float dt) {
     if (!pawn || !w.get_bool(pawn, "bDesiredRotationSet")) return;
     const Rot3 cur = w.get_rot(pawn, "Rotation");
     const Rot3 want = w.get_rot(pawn, "DesiredRotation");
     const Rot3 rate = w.get_rot(pawn, "RotationRate");
     Rot3 next = cur;
-    next.pitch = rot_move(cur.pitch, rot_delta(cur.pitch, want.pitch),
-                          std::fabs(float(rate.pitch)) * dt);
-    next.yaw = rot_move(cur.yaw, rot_delta(cur.yaw, want.yaw), std::fabs(float(rate.yaw)) * dt);
-    next.roll = rot_move(cur.roll, rot_delta(cur.roll, want.roll),
-                         std::fabs(float(rate.roll)) * dt);
+    const bool kynapse = pawn_movement_info(pawn).kynapse_rotation;
+    if (kynapse) {
+        const bool forced = w.get_bool(pawn, "bForceDesiredRotation");
+        const auto steps = kynapse_rotation_steps(rate, dt, w.get_object(pawn, "Controller") != nullptr, forced);
+        next = {kynapse_rotation_axis(cur.pitch, want.pitch, steps.pitch),
+                kynapse_rotation_axis(cur.yaw, want.yaw, steps.yaw),
+                kynapse_rotation_axis(cur.roll, want.roll, steps.roll)};
+    } else {
+        next.pitch = rot_move(cur.pitch, rot_delta(cur.pitch, want.pitch),
+                              std::fabs(float(rate.pitch)) * dt);
+        next.yaw = rot_move(cur.yaw, rot_delta(cur.yaw, want.yaw), std::fabs(float(rate.yaw)) * dt);
+        next.roll = rot_move(cur.roll, rot_delta(cur.roll, want.roll),
+                             std::fabs(float(rate.roll)) * dt);
+    }
     if (next.pitch != cur.pitch || next.yaw != cur.yaw || next.roll != cur.roll)
         w.set_rot(pawn, "Rotation", next);
-    if (next.pitch == want.pitch && next.yaw == want.yaw && next.roll == want.roll) {
+    const bool reached = kynapse ?
+        !rot_delta(next.pitch, want.pitch) && !rot_delta(next.yaw, want.yaw) && !rot_delta(next.roll, want.roll) :
+        next.pitch == want.pitch && next.yaw == want.yaw && next.roll == want.roll;
+    if (reached) {
         w.set_bool(pawn, "bDesiredRotationSet", false);
         if (w.get_bool(pawn, "bUnlockWhenReached")) w.set_bool(pawn, "bLockDesiredRotation", false);
     }
@@ -795,6 +820,12 @@ bool place_pawn_on_floor(World& w, Object* pawn) {
     info.floor_normal = hit.normal;
     return true;
 }
+
+void set_pawn_kynapse_rotation(Object* pawn, bool enabled) {
+    if (pawn) g_pawn_info[pawn].kynapse_rotation = enabled;
+}
+
+void forget_pawn_movement(const Object* pawn) { g_pawn_info.erase(pawn); }
 
 void set_pawn_use_desired_speed(Object* pawn, bool enabled) {
     if (pawn) g_pawn_info[pawn].use_desired_speed = enabled;

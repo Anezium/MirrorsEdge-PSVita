@@ -135,6 +135,8 @@ Vec3 brake_walking_velocity(Vec3 velocity, float dt, float friction);
 void set_pawn_native_braking(Object* pawn, bool enabled);
 
 // Rotation interpolation alone, also used by the SetDesiredRotation tests.
+Rot3 kynapse_rotation_steps(Rot3 rate, float dt, bool allowed, bool forced);
+int32_t kynapse_rotation_axis(int32_t current, int32_t desired, int32_t step);
 void tick_desired_rotation(World& world, Object* pawn, float dt);
 
 // Initial placement: drops the pawn onto the walkable floor below it (a trace
@@ -147,6 +149,7 @@ bool place_pawn_on_floor(World& world, Object* pawn);
 struct PawnMovementInfo {
     bool native_braking = false;
     bool use_desired_speed = false;
+    bool kynapse_rotation = false;
     Vec3 floor_normal{0.f, 0.f, 1.f};
     bool on_floor = false;
     int wall_hits = 0;       // this tick
@@ -162,6 +165,8 @@ struct PawnMovementInfo {
     int landings = 0;
     int falling_ticks = 0;
 };
+void set_pawn_kynapse_rotation(Object* pawn, bool enabled);
+void forget_pawn_movement(const Object* pawn);
 void set_pawn_use_desired_speed(Object* pawn, bool enabled);
 const PawnMovementInfo& pawn_movement_info(const Object* pawn);
 

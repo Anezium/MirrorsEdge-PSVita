@@ -28,6 +28,7 @@ public:
                       const Vec3& hit, const Vec3& momentum, Object* damage_class);
     void set_team_shuffle(Object* team, bool enabled);
     void animation_ended(Object* pawn, Object* node);
+    bool active() const;
     void destroy_actor(Object* actor);
     void remove_level(const std::unordered_set<Object*>& removed);
     bool profile_pawn_tick(Object* pawn, float dt);
