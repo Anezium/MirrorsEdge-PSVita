@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <time.h>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -19,6 +20,13 @@ using namespace amr;
 using namespace amr::particles;
 
 namespace {
+double thread_cpu_ms() {
+    timespec time{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID,&time) != 0)
+        throw std::runtime_error("thread CPU clock unavailable");
+    return double(time.tv_sec)*1000 + double(time.tv_nsec)*1e-6;
+}
+
 using RGBA = std::array<float,4>;
 struct Image {
     size_t w = 0, h = 0;
@@ -261,11 +269,12 @@ void trail_preview(const std::string& packages, const std::string& images,
 
 int main(int argc, char** argv) try {
     if (argc != 4) {
-        std::cerr << "usage: amr_particle_visual_probe PACKAGE_DIR APT_DIR OUTPUT_PREFIX\n";
+        std::cerr << "usage: amr_particle_visual_probe PACKAGE_DIR APT_DIR OUTPUT_PREFIX|--benchmark\n";
         return 2;
     }
     const std::string images = argv[2], output = argv[3];
-    slash_swatches(images+"/textures",output);
+    const bool benchmark_only = output == "--benchmark";
+    if (!benchmark_only) slash_swatches(images+"/textures",output);
     const char* owners[] = {"Chapter1_W1_VoT_05_NPC", "Chapter1_W1_VoT_05_NPC", "AliceGame"};
     const char* effects[] = {"FX_NPC_DoomGrunt.P_NPC_Grunt_SmokeMain_Inter",
                              "FX_NPC_DoomGrunt.P_miniG_BodySprayDeath",
@@ -285,7 +294,7 @@ int main(int argc, char** argv) try {
     view.height = 384;
     view.aspect = float(view.width)/view.height;
     view.tan_half_vertical = .5f;
-    trail_preview(argv[1],images,output,view,loaded.at("AliceGame"),
+    if (!benchmark_only) trail_preview(argv[1],images,output,view,loaded.at("AliceGame"),
                   loaded.at("Chapter1_W1_VoT_05_NPC"));
     for (unsigned lanes : {1u,2u}) {
         amr::vita::SkinWorkers workers(lanes);
@@ -293,7 +302,8 @@ int main(int argc, char** argv) try {
         VisualFrame frame;
         std::vector<VisualCommand> commands;
         size_t peak = 0, captured = 0;
-        double total = 0, fight_total = 0;
+        double total = 0, advance_cpu = 0, build_cpu = 0, fight_cpu = 0;
+        size_t quads = 0, batches = 0;
         size_t fight_ticks = 0;
         constexpr unsigned ticks = 510;
         for (unsigned t = 0; t < ticks; ++t) {
@@ -313,17 +323,24 @@ int main(int argc, char** argv) try {
                 c.pose.origin = {450.f+float((i/3)%3)*40.f,float(int(i%3)-1)*220.f,-35.f};
             }
             const auto start = std::chrono::steady_clock::now();
+            const double cpu_start = thread_cpu_ms();
             sim.advance(commands,[&](const auto& a, const auto& b) { workers.run_auxiliary(a,b); });
+            const double cpu_advanced = thread_cpu_ms();
             sim.build(view,frame);
+            const double cpu_built = thread_cpu_ms();
             const double ms = std::chrono::duration<double,std::milli>(
                 std::chrono::steady_clock::now()-start).count();
             const size_t live = sim.stats().live;
             peak = std::max(peak,live);
             if (t >= 60) {
                 total += ms;
-                if (live >= 350 && live <= 600) { fight_total += ms; ++fight_ticks; }
+                advance_cpu += cpu_advanced-cpu_start;
+                build_cpu += cpu_built-cpu_advanced;
+                quads += frame.vertices.size()/4;
+                batches += frame.batches.size();
+                if (live >= 350 && live <= 600) { fight_cpu += cpu_built-cpu_start; ++fight_ticks; }
             }
-            if (t == 12 && lanes == 1) {
+            if (!benchmark_only && t == 12 && lanes == 1) {
                 captured = frame.vertices.size()/4;
                 if (!captured || !frame.pixels) throw std::runtime_error("empty W1 preview");
                 preview(frame,view,images+"/textures",output+"-frame12.ppm");
@@ -337,7 +354,12 @@ int main(int argc, char** argv) try {
         std::cout << "W1 visual workers=" << lanes << " peak_live=" << peak
                   << " mean_ms=" << total/(ticks-60)
                   << " fight_ticks=" << fight_ticks
-                  << " fight_ms=" << (fight_ticks ? fight_total/fight_ticks : 0)
+                  << " advance_cpu_ms=" << advance_cpu/(ticks-60)
+                  << " build_cpu_ms=" << build_cpu/(ticks-60)
+                  << " thread_cpu_ms=" << (advance_cpu+build_cpu)/(ticks-60)
+                  << " fight_cpu_ms=" << (fight_ticks ? fight_cpu/fight_ticks : 0)
+                  << " quads=" << double(quads)/(ticks-60)
+                  << " batches=" << double(batches)/(ticks-60)
                   << " captured_quads=" << captured << '\n';
     }
     return 0;
