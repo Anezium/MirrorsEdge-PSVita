@@ -280,6 +280,10 @@ float kfloat(Object* o, KFieldId field) {
     if (a) std::memcpy(&v, a, 4);
     return v;
 }
+uint8_t kbyte(Object* o, KFieldId field) {
+    uint8_t* a = kaddr(o, field);
+    return a ? *a : 0;
+}
 Object* kobject(Object* o, KFieldId field) {
     uint8_t* a = kaddr(o, field);
     Object* v = nullptr;
@@ -1217,10 +1221,13 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         const bool in_impulse = input_impulse(0);
         const int activate_count = kint(op, KActivateCount);
         const int auto_close = kint(op, KAutoCloseCount);
+        // Retail also decrements CurrentCloseCount when the In input fires
+        // together with Open/Toggle; this runtime sets only the activated
+        // input's impulse, so that path is dead here (deferred: making
+        // multi-input impulses live is a scheduler change).
         if (input_impulse(1)) {
             kset_bool(op, KbOpen, true);
             int ccc = activate_count + auto_close;
-            if (in_impulse) --ccc;
             if (uint8_t* a = kaddr(op, KCurrentCloseCount)) std::memcpy(a, &ccc, 4);
         } else if (input_impulse(2)) {
             kset_bool(op, KbOpen, false);
@@ -1229,7 +1236,6 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             kset_bool(op, KbOpen, open);
             if (open) {
                 int ccc = activate_count + auto_close;
-                if (in_impulse) --ccc;
                 if (uint8_t* a = kaddr(op, KCurrentCloseCount)) std::memcpy(a, &ccc, 4);
             }
         }
@@ -1258,27 +1264,31 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         fire_output(op, result ? 0 : 1);
     } else if (cls == "Engine.SeqCond_CompareInt" || cls == "Engine.SeqCond_Increment") {
         // USeqCond_CompareInt / USeqCond_Increment::Activated: ValueA and
-        // ValueB come from the "A"/"B" links (SeqVar_Int.IntValue); Increment
-        // adds IncrementAmount to ValueA first and writes it back to the link.
-        // The five outputs are A<=B, A>B, A==B, A<B, A>=B.
+        // ValueB are the published values of the "A"/"B" links. UE3's
+        // USeqVar_Int::PublishValue sums every Int var linked under the
+        // description, so sum all linked vars here too. Increment adds
+        // IncrementAmount to ValueA first and writes it back to the first
+        // "A" var. The five outputs are A<=B, A>B, A==B, A<B, A>=B.
         std::vector<Object*> va = named_variables(op, "A");
         std::vector<Object*> vb = named_variables(op, "B");
         int32_t a = kint(op, KValueA);
         int32_t b = kint(op, KValueB);
         bool ok = false;
-        if (!va.empty()) {
-            const int32_t v = var_int(va.front(), &ok);
-            if (ok) a = v;
+        int32_t sum = 0;
+        for (Object* v : va) {
+            const int32_t x = var_int(v, &ok);
+            if (ok) { sum += x; a = sum; }
         }
         ok = false;
-        if (!vb.empty()) {
-            const int32_t v = var_int(vb.front(), &ok);
-            if (ok) b = v;
+        sum = 0;
+        for (Object* v : vb) {
+            const int32_t x = var_int(v, &ok);
+            if (ok) { sum += x; b = sum; }
         }
         if (cls == "Engine.SeqCond_Increment") {
             a += kint(op, KIncrementAmount);
             if (uint8_t* p = kaddr(op, KValueA)) std::memcpy(p, &a, 4);
-            for (Object* v : va) set_var_int(v, a);
+            if (!va.empty()) set_var_int(va.front(), a);
         }
         if (uint8_t* p = kaddr(op, KValueB)) std::memcpy(p, &b, 4);
         trace("f" + std::to_string(frame_) + " compare int " + op_label(op) +
@@ -1310,22 +1320,37 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                      "unchanged");
         }
     } else if (cls == "Engine.SeqAct_ChangeCollision") {
-        // USeqAct_ChangeCollision: UpdateObject derives CollisionType from
-        // bBlockActors / bCollideActors; Activated applies SetCollision to
-        // every Target. This runtime has no physics components, so the
-        // actor's collision flags are written and no untouch/reattach runs.
-        uint8_t collision = 1;  // COLLIDE_NoCollision
-        if (kbool(op, KbBlockActors)) collision = 2;        // COLLIDE_BlockAll
-        else if (kbool(op, KbCollideActors)) collision = 4;  // COLLIDE_TouchAll
-        if (uint8_t* a = kaddr(op, KCollisionType)) *a = collision;
-        const bool ignore_encroachers = kbool(op, KbIgnoreEncroachers);
+        // USeqAct_ChangeCollision -> AActor::OnChangeCollision: with a current
+        // ObjInstanceVersion the authored CollisionType drives the result
+        // (SetCollisionType); the cooked ops carry flags false/false with
+        // CollisionType BlockAll/NoCollision, so the flags are only the legacy
+        // (ObjInstanceVersion < class version) path. The op's own serialized
+        // CollisionType is never overwritten. This runtime has no physics
+        // components, so the actor's CollisionType and the flags derived by
+        // SetCollisionFromCollisionType are written; no untouch/reattach runs.
+        uint8_t collision = kbyte(op, KCollisionType);
+        const bool use_type = collision != 0;  // COLLIDE_CustomDefault -> legacy flags
+        if (!use_type) {
+            collision = 1;  // COLLIDE_NoCollision
+            if (kbool(op, KbBlockActors)) collision = 2;        // COLLIDE_BlockAll
+            else if (kbool(op, KbCollideActors)) collision = 4;  // COLLIDE_TouchAll
+        }
         bool any = false;
         for (Object* t : target_objs()) {
             if (!t || !t->props || !t->cls) continue;
-            kset_bool(t, KbCollideActors, collision == 4);
-            kset_bool(t, KbBlockActors, collision == 2);
-            kset_bool(t, KbIgnoreEncroachers, ignore_encroachers);
             if (uint8_t* a = kaddr(t, KCollisionType)) *a = collision;
+            if (use_type) {
+                // SetCollisionFromCollisionType: NoCollision clears both flags,
+                // the Block* family sets both, the Touch* family only collides.
+                const bool block = collision == 2 || collision == 3 || collision == 6 ||
+                                   collision == 8;
+                kset_bool(t, KbCollideActors, collision != 1);
+                kset_bool(t, KbBlockActors, block);
+            } else {
+                kset_bool(t, KbCollideActors, kbool(op, KbCollideActors));
+                kset_bool(t, KbBlockActors, kbool(op, KbBlockActors));
+                kset_bool(t, KbIgnoreEncroachers, kbool(op, KbIgnoreEncroachers));
+            }
             any = true;
         }
         if (!any) stop(op, "ChangeCollision has no Target");
@@ -1337,11 +1362,22 @@ void Kismet::run_native_activated(Object* op, int input_index) {
     } else if (cls == "Engine.SeqAct_AttachToEvent") {
         // USeqAct_AttachToEvent::Activated: for every Attachee (a controller
         // resolves to its pawn unless bPreferController, a pawn to its
-        // controller when set) each linked event is duplicated into the parent
-        // sequence with Originator set to the target and registered, so the
-        // actor's TriggerEventClass -> FindEventsOfClass path fires it.
+        // controller when set) each event of EventLinks(0) is duplicated into
+        // the parent sequence with Originator set to the target and registered,
+        // so the actor's TriggerEventClass -> FindEventsOfClass path fires it.
         std::vector<Object*> attachees = var_objects(op, "Attachee");
-        std::vector<Object*> events = event_link_events(op);
+        std::vector<Object*> events = event_link_events(op);  // EventLinks(0) only
+        // AddUniqueItem: duplicate attachees/events are processed once.
+        std::vector<Object*> uniq_attachees, uniq_events;
+        for (Object* a : attachees)
+            if (a && std::find(uniq_attachees.begin(), uniq_attachees.end(), a) ==
+                          uniq_attachees.end())
+                uniq_attachees.push_back(a);
+        for (Object* ev : events)
+            if (ev && std::find(uniq_events.begin(), uniq_events.end(), ev) == uniq_events.end())
+                uniq_events.push_back(ev);
+        attachees = std::move(uniq_attachees);
+        events = std::move(uniq_events);
         Object* seq = sequence_of(op);
         if (attachees.empty()) {
             stop(op, "AttachToEvent has no Attachee");
@@ -1366,17 +1402,47 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             }
             for (Object* ev : events) {
                 if (!ev || !ev->cls) continue;
-                const std::string base =
-                    ev->name.none() ? std::string("Event") : names().str(ev->name);
+                // MakeUniqueObjectName(Seq, Class, "<ClassName>_AttachDup").
+                const std::string cls_name = ev->cls->name.none() ? std::string("SequenceEvent")
+                                                                   : names().str(ev->cls->name);
                 Object* dup = vm_.new_object(
-                    ev->cls, seq, names().make(base + "_AttachDup" + std::to_string(++dup_counter)));
+                    ev->cls, seq,
+                    names().make(cls_name + "_AttachDup" + std::to_string(++dup_counter)));
                 if (!dup || !dup->props) continue;
-                // StaticConstructObject with the source event as the template.
-                std::memcpy(dup->props, ev->props, size_t(ev->cls->props_size));
+                // StaticConstructObject with the source event as the template:
+                // deep-copy the props (arrays included) so the duplicate never
+                // aliases the source's ScriptArray buffers.
+                struct_destroy(ev->cls, dup->props);
+                struct_copy(ev->cls, dup->props, ev->props);
                 kset_object(dup, KParentSequence, seq);
                 kset_object(dup, KOriginator, actor);
                 objects_of_[seq].push_back(dup);
+                // USequence::AddSequenceObject also appends the SequenceObjects
+                // property, so serialized level state lists the duplicate.
+                if (Property* sop = kprop(seq, KSequenceObjects);
+                    sop && sop->pk == PropKind::Array && seq->props) {
+                    Property* inner = prop_inner(sop);
+                    const int32_t ses = inner ? prop_element_stride(inner) : 0;
+                    auto* sarr = reinterpret_cast<ScriptArray*>(seq->props + sop->offset);
+                    if (inner && ses > 0) {
+                        const int32_t at = sarr->num;
+                        array_resize(*sarr, at + 1, ses);
+                        std::memcpy(static_cast<uint8_t*>(sarr->data) + size_t(at) * size_t(ses),
+                                    &dup, sizeof dup);
+                    }
+                }
                 register_event(dup);
+                // evt->Originator->eventReceivedNewEvent(evt) (script hook).
+                world_.event_parms(actor, "ReceivedNewEvent",
+                                   [&](Function* f, uint8_t* p) {
+                                       for (Property* pr : f->own_props)
+                                           if ((pr->prop_flags & CPF_Parm) &&
+                                               !(pr->prop_flags & CPF_ReturnParm) &&
+                                               pr->pk == PropKind::Object) {
+                                               std::memcpy(p + pr->offset, &dup, sizeof dup);
+                                               break;
+                                           }
+                                   });
                 // The source event keeps its duplicates (editor bookkeeping).
                 if (Property* dp = ev->cls->find_prop(names().make("DuplicateEvts"));
                     dp && dp->pk == PropKind::Array && ev->props) {
@@ -2219,7 +2285,12 @@ int Kismet::notify_death(Object* pawn, Object* instigator) {
         if (!ev || !ev->props || !ev->is_a(death_event_class_)) continue;
         Object* originator = kobject(ev, KOriginator);
         if (!originator || (originator != pawn && originator != controller)) continue;
-        if (activate_event(ev, originator, instigator ? instigator : pawn, nullptr, false)) ++fired;
+        // A controller-originator death event takes the controller as its
+        // instigator (the originator itself); a pawn-originator one takes
+        // the killer.
+        Object* evt_instigator = originator == controller ? controller
+                                                          : (instigator ? instigator : pawn);
+        if (activate_event(ev, originator, evt_instigator, nullptr, false)) ++fired;
     }
     return fired;
 }
@@ -2332,7 +2403,10 @@ std::vector<Object*> Kismet::resolve_external(Object* var) {
         Object* ext = work.back();
         work.pop_back();
         const std::string want = ext->name.none() ? std::string() : names().str(ext->name);
-        for (Object* seq = sequence_of(ext); seq; seq = kobject(seq, KParentSequence)) {
+        // UE3 AddExternalVariablesToLink looks only at extVar->ParentSequence
+        // (no ancestor walk), matched by LinkVar == extVar name; chained
+        // external vars recurse (handled by the work list below).
+        for (Object* seq = kobject(ext, KParentSequence); seq; seq = nullptr) {
             if (!seq->props) continue;
             Property* p = kprop(seq, KVariableLinks);
             if (!p || p->pk != PropKind::Array) continue;
@@ -2409,7 +2483,8 @@ bool Kismet::set_var_int(Object* var, int32_t value) {
     return false;
 }
 
-// The events linked to an op's EventLinks (SeqAct_AttachToEvent's "Event").
+// The events linked to an op's EventLinks(0) (SeqAct_AttachToEvent's "Event";
+// UE3 reads only EventLinks(0).LinkedEvents).
 std::vector<Object*> Kismet::event_link_events(Object* op) {
     std::vector<Object*> out;
     if (!op || !op->props || !n_.el_events) return out;
@@ -2417,7 +2492,7 @@ std::vector<Object*> Kismet::event_link_events(Object* op) {
     if (!p || p->pk != PropKind::Array) return out;
     auto* arr = reinterpret_cast<ScriptArray*>(op->props + p->offset);
     const int32_t es = stride_of(p);
-    for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+    for (int32_t i = 0; arr->data && es > 0 && i < arr->num && i == 0; ++i) {
         uint8_t* e = static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es);
         auto* events = reinterpret_cast<ScriptArray*>(e + n_.el_events->offset);
         const int32_t ves = stride_of(n_.el_events);

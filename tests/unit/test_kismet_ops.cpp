@@ -380,6 +380,31 @@ TEST(kismet_ops_compare_int) {
     CHECK(output_impulse(cond, 1));
     CHECK(!output_impulse(cond, 3));
     CHECK(output_impulse(cond, 4));  // 5 >= 2
+    k.tick(1.f / 30.f);
+    // UE3 USeqVar_Int::PublishValue sums every Int var linked under "A":
+    // a second "A" var with 10 makes A = 5 + 10 = 15.
+    {
+        Struct* s = nullptr;
+        uint8_t* e = link(cond, "VariableLinks", 0, &s);
+        CHECK(e != nullptr);
+        if (e) {
+            Object* a2 = f->make("Engine.SeqVar_Int", seq, "A2");
+            put<int32_t>(a2, "IntValue", 10);
+            add_object(seq, "SequenceObjects", a2);
+            put(a2, "ParentSequence", seq);
+            if (Property* lp = member(s, "LinkedVariables")) {
+                auto* vars = reinterpret_cast<ScriptArray*>(e + lp->offset);
+                const int32_t ves = prop_element_stride(prop_inner(lp));
+                array_resize(*vars, 2, ves);
+                std::memcpy(static_cast<uint8_t*>(vars->data) + size_t(ves), &a2, sizeof a2);
+            }
+            CHECK(k.activate_input(cond, 0));
+            CHECK(output_impulse(cond, 1));   // 15 > 2
+            CHECK(!output_impulse(cond, 0));  // 15 <= 2 is false
+            CHECK(!output_impulse(cond, 2));
+            k.tick(1.f / 30.f);
+        }
+    }
 }
 
 // SeqCond_Increment: ValueA grows by IncrementAmount per activation, is
@@ -458,9 +483,13 @@ TEST(kismet_ops_toggle_god_mode) {
     CHECK(!get_bool(controller, "bGodMode"));
 }
 
-// SeqAct_ChangeCollision: bBlockActors/bCollideActors select the actor's
-// CollisionType (BlockAll=2, TouchAll=4, neither=NoCollision=1) and the
-// bCollideActors/bBlockActors/bIgnoreEncroachers flags.
+// SeqAct_ChangeCollision: with a current ObjInstanceVersion the authored
+// CollisionType drives the actor (AActor::OnChangeCollision ->
+// SetCollisionType + SetCollisionFromCollisionType). The cooked ops carry
+// flags false/false with CollisionType BlockAll=2, so flags are only the
+// legacy path (CollisionType CustomDefault=0). The op's own CollisionType is
+// never overwritten. NoCollision=1 clears both flags, the Block* family
+// {2,3,6,8} sets both, the Touch* family {4,5,7} only collides.
 TEST(kismet_ops_change_collision) {
     Fixture* f = ready();
     if (!f) return;
@@ -477,24 +506,39 @@ TEST(kismet_ops_change_collision) {
     input(op, 0, "In");
     output(op, 0, "Out");
     variable(op, 0, "Target", target, false, "Targets");
-    put_bool(op, "bBlockActors", true);
+    put_bool(op, "bBlockActors", false);
+    put_bool(op, "bCollideActors", false);
+    put<uint8_t>(op, "CollisionType", 2);  // COLLIDE_BlockAll, as cooked
 
     Kismet k(f->lk, *f->vm, *f->world);
     CHECK(k.adopt_sequence(seq, nullptr));
     CHECK(k.activate_input(op, 0));
-    CHECK_EQ(int(get<uint8_t>(op, "CollisionType")), 2);
+    CHECK_EQ(int(get<uint8_t>(op, "CollisionType")), 2);  // op's own value untouched
+    CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), 2);
+    CHECK(get_bool(actor, "bCollideActors"));
+    CHECK(get_bool(actor, "bBlockActors"));
+    put<uint8_t>(op, "CollisionType", 1);  // COLLIDE_NoCollision
+    CHECK(k.activate_input(op, 0));
+    CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), 1);
+    CHECK(!get_bool(actor, "bCollideActors"));
+    CHECK(!get_bool(actor, "bBlockActors"));
+    put<uint8_t>(op, "CollisionType", 4);  // COLLIDE_TouchAll
+    CHECK(k.activate_input(op, 0));
+    CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), 4);
+    CHECK(get_bool(actor, "bCollideActors"));
+    CHECK(!get_bool(actor, "bBlockActors"));
+    // Legacy path: CollisionType CustomDefault=0 falls back to the flags.
+    put<uint8_t>(op, "CollisionType", 0);
+    put_bool(op, "bBlockActors", true);
+    CHECK(k.activate_input(op, 0));
     CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), 2);
     CHECK(get_bool(actor, "bBlockActors"));
-    CHECK(!get_bool(actor, "bCollideActors"));
     put_bool(op, "bBlockActors", false);
     put_bool(op, "bCollideActors", true);
     CHECK(k.activate_input(op, 0));
     CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), 4);
     CHECK(get_bool(actor, "bCollideActors"));
     CHECK(!get_bool(actor, "bBlockActors"));
-    put_bool(op, "bCollideActors", false);
-    CHECK(k.activate_input(op, 0));
-    CHECK_EQ(int(get<uint8_t>(actor, "CollisionType")), 1);
 }
 
 // SeqAct_AttachToEvent + SeqEvent_Death: attaching duplicates the event onto
@@ -549,6 +593,85 @@ TEST(kismet_ops_attach_to_event_and_death) {
     // The duplicate carries the CDO's MaxTriggerCount=1: a second death does
     // not fire it again.
     CHECK_EQ(k.notify_death(pawn, nullptr), 0);
+}
+
+// SeqAct_AttachToEvent unload: duplicates must own their property buffers
+// (deep copy, not memcpy aliases), so growing the source event's
+// DuplicateEvts (realloc) and unloading the level cannot double-free or
+// dangle. Two distinct attachees plus a duplicate attachee entry: the dup
+// attachee is processed once (AddUniqueItem), DuplicateEvts grows to 2.
+TEST(kismet_ops_attach_to_event_unload) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* seq = f->make("Engine.Sequence", nullptr, "AttachUnloadSeq");
+    Object* attach = f->make("Engine.SeqAct_AttachToEvent", seq, "Attach");
+    Object* death = f->make("Engine.SeqEvent_Death", seq, "Death");
+    Object* after = f->make("Engine.SeqAct_SetBool", seq, "After");
+    Object* pawn_a = f->make("Engine.Pawn", nullptr, "PawnA");
+    Object* pawn_b = f->make("Engine.Pawn", nullptr, "PawnB");
+    Object* att_a = f->make("Engine.SeqVar_Object", seq, "AttA");
+    Object* att_a2 = f->make("Engine.SeqVar_Object", seq, "AttA2");
+    Object* att_b = f->make("Engine.SeqVar_Object", seq, "AttB");
+    CHECK(seq && attach && death && after && pawn_a && pawn_b && att_a && att_a2 && att_b);
+    if (!seq || !attach || !death || !after || !pawn_a || !pawn_b || !att_a || !att_a2 || !att_b)
+        return;
+    for (Object* o : {attach, death, after, att_a, att_a2, att_b})
+        add_object(seq, "SequenceObjects", o);
+    for (Object* o : {attach, death, after, att_a, att_a2, att_b}) put(o, "ParentSequence", seq);
+    put(att_a, "ObjValue", pawn_a);
+    put(att_a2, "ObjValue", pawn_a);  // duplicate attachee: processed once
+    put(att_b, "ObjValue", pawn_b);
+    input(attach, 0, "In");
+    output(attach, 0, "Out");
+    variable(attach, 0, "Attachee", att_a, false);
+    variable(attach, 1, "Attachee", att_a2, false);
+    variable(attach, 2, "Attachee", att_b, false);
+    event_link(attach, 0, "Event", death);
+    input(after, 0, "In");
+    output(death, 0, "Out", after, 0);
+
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    const size_t events_before = k.events().size();
+    CHECK(k.activate_input(attach, 0));
+    CHECK_EQ(k.events().size(), events_before + 2);  // two duplicates, not three
+    // The source event's DuplicateEvts grew to 2 (a realloc of that array).
+    int32_t dup_count = 0;
+    if (Property* de = prop(death, "DuplicateEvts"); de && de->pk == PropKind::Array) {
+        auto* arr = reinterpret_cast<ScriptArray*>(death->props + de->offset);
+        dup_count = arr->num;
+    }
+    CHECK_EQ(dup_count, 2);
+    // Each duplicate owns its OutputLinks buffer: it must not alias the
+    // source event's array (the memcpy bug double-freed it on unload).
+    void* src_links = nullptr;
+    if (Property* ol = prop(death, "OutputLinks"); ol && ol->pk == PropKind::Array) {
+        auto* arr = reinterpret_cast<ScriptArray*>(death->props + ol->offset);
+        src_links = arr->data;
+    }
+    CHECK(src_links != nullptr);
+    if (Property* de = prop(death, "DuplicateEvts"); de && de->pk == PropKind::Array) {
+        auto* arr = reinterpret_cast<ScriptArray*>(death->props + de->offset);
+        Property* inner = prop_inner(de);
+        const int32_t es = inner ? prop_element_stride(inner) : 0;
+        for (int32_t i = 0; arr->data && es > 0 && i < arr->num; ++i) {
+            Object* dup = nullptr;
+            std::memcpy(&dup, static_cast<uint8_t*>(arr->data) + size_t(i) * size_t(es), sizeof dup);
+            CHECK(dup && dup->cls);
+            if (!dup || !dup->cls) continue;
+            void* dup_links = nullptr;
+            if (Property* ol = prop(dup, "OutputLinks"); ol && ol->pk == PropKind::Array) {
+                auto* darr = reinterpret_cast<ScriptArray*>(dup->props + ol->offset);
+                dup_links = darr->data;
+            }
+            CHECK(dup_links != nullptr);
+            CHECK(dup_links != src_links);
+        }
+    }
+    // Unload the level: with aliased buffers this double-freed; with deep
+    // copies it runs clean. The fixture/world teardown then frees both the
+    // source event and the duplicates exactly once each.
+    k.remove_level({seq});
 }
 
 // SeqEvent_Destroyed: World::destroy fires the actor's registered
