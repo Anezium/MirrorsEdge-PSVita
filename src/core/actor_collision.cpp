@@ -43,9 +43,16 @@ Vec3 vmul(const Vec3& a, float s) { return Vec3{a.x * s, a.y * s, a.z * s}; }
 enum FieldId {
     Location, BlockActors, CollideActors, Hidden, WorldGeometry,
     CollisionComponent, CollisionCylinder, CylinderComponent,
-    CollisionRadius, CollisionHeight, BoxExtent, Brush, Touching, FieldCount
+    CollisionRadius, CollisionHeight, BoxExtent, Brush, Touching,
+    Owner, CollideWorld, ProjTarget, IgnoreEncroachers, BlockedByInstigator, CollideAsEncroacher,
+    IgnoreRigidBodyPawns, PawnsOnly, Physics, Instigator, ComponentBlocksActors, ComponentCollides,
+    BlockZeroExtent, BlockNonZeroExtent, ControllerPawn, FieldCount
 };
-enum ClassId { StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, ClassCount };
+enum ClassId {
+    StaticMesh, BrushComp, CylinderComp, BoxComp, StreamingVolume, Pawn, Controller,
+    InterpActor, BrushActor, DynamicBlockingVolume, BlockingVolume, TriggerPawnsOnly,
+    KActorFromStatic, PlayerController, Projectile, Vehicle, ClassCount
+};
 struct CollisionClass {
     Property* fields[FieldCount]{};
     bool types[ClassCount]{};
@@ -89,16 +96,27 @@ const CollisionClass& collision_class(Class* cls) {
         static const char* const fields[] = {
             "Location", "bBlockActors", "bCollideActors", "bHidden", "bWorldGeometry",
             "CollisionComponent", "CollisionCylinder", "CylinderComponent",
-            "CollisionRadius", "CollisionHeight", "BoxExtent", "Brush", "Touching"
+            "CollisionRadius", "CollisionHeight", "BoxExtent", "Brush", "Touching",
+            "Owner", "bCollideWorld", "bProjTarget", "bIgnoreEncroachers", "bBlockedByInstigator",
+            "bCollideAsEncroacher", "bIgnoreRigidBodyPawns", "bPawnsOnly", "Physics", "Instigator",
+            "BlockActors", "CollideActors", "BlockZeroExtent", "BlockNonZeroExtent", "Pawn"
         };
         static const char* const classes[] = {
             "StaticMeshComponent", "BrushComponent", "CylinderComponent", "BoxComponent",
-            "LevelStreamingVolume"
+            "LevelStreamingVolume", "Pawn", "Controller", "InterpActor", "Brush",
+            "DynamicBlockingVolume", "BlockingVolume", "Trigger_PawnsOnly", "KActorFromStatic",
+            "PlayerController", "Projectile", "Vehicle"
         };
-        for (int i = 0; i < FieldCount; ++i)
+        for (int i = 0; i < Owner; ++i)
             access.fields[i] = cls->find_prop(names().make(fields[i]));
+        // A lookup for an optional trace flag or class must not add a name
+        // before a streamed package introduces it.
+        for (int i = Owner; i < FieldCount; ++i) {
+            const uint32_t index = names().find(fields[i]);
+            if (index != UINT32_MAX) access.fields[i] = cls->find_prop(Name{index});
+        }
         for (int i = 0; i < ClassCount; ++i) {
-            const Name n = names().make(classes[i]);
+            const Name n{i < Pawn ? names().intern(classes[i]) : names().find(classes[i])};
             for (const Class* k = cls; k; k = k->super_class())
                 if (k->name == n) { access.types[i] = true; break; }
         }
@@ -466,7 +484,119 @@ bool shape_sweep(const ActorShape& shape, const Vec3& start, const Vec3& end,
     return true;
 }
 
+bool is_owned_by(Object* actor, const Object* owner) {
+    for (unsigned depth = 0; actor && depth < 1024; ++depth) {
+        if (actor == owner) return true;
+        actor = object_prop(actor, Owner);
+    }
+    return false;
+}
+
+bool trace_flag(Object* object, FieldId field) {
+    // Synthetic or unmapped primitives can lack the engine flag entirely.
+    return !own_prop(object, field) || bool_prop(object, field);
+}
+
+uint8_t actor_physics(Object* actor) {
+    Property* p = own_prop(actor, Physics);
+    return p && p->pk == PropKind::Byte && actor->props ? actor->props[p->offset] : 0;
+}
+
+constexpr uint8_t kPhysInterpolating = 7;
+constexpr uint8_t kPhysRigidBody = 10;
+
+bool is_encroacher(Object* actor) {
+    const uint8_t physics = actor_physics(actor);
+    return bool_prop(actor, CollideActors) &&
+           (physics == kPhysRigidBody || physics == kPhysInterpolating ||
+            bool_prop(actor, CollideAsEncroacher));
+}
+
+bool ignores_blocking(Object* actor, Object* other) {
+    return (bool_prop(actor, IgnoreEncroachers) && is_encroacher(other)) ||
+           (class_contains(actor, BlockingVolume) && class_contains(other, Projectile)) ||
+           (class_contains(actor, Pawn) && actor_physics(actor) == kPhysRigidBody &&
+            bool_prop(other, IgnoreRigidBodyPawns)) ||
+           (class_contains(actor, PlayerController) &&
+            actor_physics(other) == kPhysRigidBody && !class_contains(other, Vehicle)) ||
+           (class_contains(actor, Projectile) && !bool_prop(actor, BlockedByInstigator) &&
+            object_prop(actor, Instigator) == other) ||
+           (class_contains(actor, KActorFromStatic) && class_contains(other, Pawn));
+}
+
+bool blocks_source(Object* source, Object* actor, Object* component) {
+    if (!source || !trace_flag(component, ComponentBlocksActors)) return false;
+    if (bool_prop(actor, WorldGeometry))
+        return bool_prop(source, CollideWorld) && bool_prop(actor, BlockActors);
+    if (ignores_blocking(actor, source) || ignores_blocking(source, actor)) return false;
+    if (class_contains(actor, BrushActor) || is_encroacher(actor))
+        return bool_prop(source, CollideWorld) && bool_prop(actor, BlockActors);
+    if (class_contains(source, BrushActor) || is_encroacher(source))
+        return bool_prop(actor, CollideWorld) && bool_prop(source, BlockActors);
+    return bool_prop(actor, BlockActors) && bool_prop(source, BlockActors);
+}
+
+bool trace_actor_candidate(World& w, Object* other, Object* source, bool only_blocking,
+                           const ActorLineTrace* script) {
+    if (!other || other == source || !other->props || !other->cls || !w.is_live(other)) return false;
+    if (!bool_prop(other, CollideActors)) return false;
+    if (only_blocking && !bool_prop(other, BlockActors)) return false;
+    if (!script) return !in_world_geometry(other);
+    if (script->targets == ActorTraceTargets::World && !script->physics_volumes &&
+        !bool_prop(other, WorldGeometry) && !class_contains(other, InterpActor) &&
+        !class_contains(other, DynamicBlockingVolume)) return false;
+    Object* component = object_prop(other, CollisionComponent);
+    if (class_contains(component, StaticMesh) || class_contains(other, BlockingVolume)) return false;
+    if (!class_contains(component, BrushComp)) return true;
+    // The level cook includes blocking brushes and static meshes. Other
+    // volumes can still participate through their brush bounds.
+    return is_volume(other) && !is_level_streaming_volume(other);
+}
+
+bool script_shape_enabled(Object* actor, Object* component, const Vec3& extent,
+                          const ActorLineTrace* script) {
+    if (!script) return true;
+    const bool ray = extent.x == 0.f && extent.y == 0.f && extent.z == 0.f;
+    return trace_flag(component, ComponentCollides) &&
+           trace_flag(component, ray ? BlockZeroExtent : BlockNonZeroExtent) &&
+           script->accepts(actor, component, CollisionSource::None);
+}
+
 }  // namespace
+
+Object* script_trace_source(Object* caller, bool force_controller) {
+    if (!force_controller && class_contains(caller, Controller)) {
+        if (Object* pawn = object_prop(caller, ControllerPawn)) return pawn;
+    }
+    return caller;
+}
+
+bool ActorLineTrace::accepts(Object* actor, Object* component, CollisionSource geometry) const {
+    // BSP is queried outside the octree and has no actor ownership filter.
+    if (geometry == CollisionSource::Bsp || !actor) return true;
+    if (source && (is_owned_by(actor, source) || is_owned_by(source, actor))) return false;
+    if (geometry == CollisionSource::Terrain || geometry == CollisionSource::Synthetic) return true;
+    if ((class_contains(actor, TriggerPawnsOnly) ||
+         (is_volume(actor) && bool_prop(actor, PawnsOnly))) &&
+        !class_contains(source, Pawn)) return false;
+    if (physics_volumes && has_class(actor, g_physics_volume_class)) return true;
+    const bool mover = class_contains(actor, InterpActor);
+    if (mover && skip_movers) return false;
+    if (!mover && (bool_prop(actor, WorldGeometry) || class_contains(actor, DynamicBlockingVolume)))
+        return true;
+    if (!mover && targets == ActorTraceTargets::World) return false;
+    if (targets == ActorTraceTargets::Blocking) return blocks_source(source, actor, component);
+    if (targets != ActorTraceTargets::Projectile || class_contains(actor, Pawn)) return true;
+    return bool_prop(actor, ProjTarget) ||
+           (bool_prop(actor, BlockActors) && trace_flag(component, ComponentBlocksActors));
+}
+
+LineTraceQuery ActorLineTrace::geometry_query(std::vector<CollisionHit>* hits) const {
+    return {[](const void* context, Object* actor, Object* component, CollisionSource source) {
+                return static_cast<const ActorLineTrace*>(context)->accepts(actor, component, source);
+            },
+            this, hits, complex};
+}
 
 const char* actor_shape_kind_name(ActorShape::Kind kind) {
     switch (kind) {
@@ -701,15 +831,12 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
 
 std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& start,
                                            const Vec3& end, const Vec3& extent,
-                                           bool only_blocking) {
+                                           bool only_blocking, const ActorLineTrace* script) {
     std::vector<CollisionHit> out;
     for (Object* other : w.actors()) {
-        if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
-        if (!bool_prop(other, CollideActors)) continue;
-        if (only_blocking && !bool_prop(other, BlockActors)) continue;
-        if (in_world_geometry(other)) continue;
+        if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         const ActorShape os = actor_shape(w, other);
-        if (!os.valid()) continue;
+        if (!os.valid() || !script_shape_enabled(other, os.component, extent, script)) continue;
         CollisionHit h;
         if (!shape_sweep(os, start, end, extent, &h)) continue;
         h.actor = other;
@@ -721,7 +848,8 @@ std::vector<CollisionHit> actor_trace_hits(World& w, Object* self, const Vec3& s
 }
 
 bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
-                 const Vec3& extent, bool only_blocking, CollisionHit* hit) {
+                 const Vec3& extent, bool only_blocking, CollisionHit* hit,
+                 const ActorLineTrace* script) {
     perf::Zone zone(perf::kActorTrace);
     // One pass for the earliest hit: the sorted vector this replaced allocated
     // per call and did not change which hit a trace reports.
@@ -729,12 +857,9 @@ bool actor_trace(World& w, Object* self, const Vec3& start, const Vec3& end,
     CollisionHit best;
     for (Object* other : w.actors()) {
         if (perf::on) perf::bump(perf::kTraceCandidate);
-        if (!other || other == self || !other->props || !other->cls || !w.is_live(other)) continue;
-        if (!bool_prop(other, CollideActors)) continue;
-        if (only_blocking && !bool_prop(other, BlockActors)) continue;
-        if (in_world_geometry(other)) continue;
+        if (!trace_actor_candidate(w, other, self, only_blocking, script)) continue;
         const ActorShape os = actor_shape(w, other);
-        if (!os.valid()) continue;
+        if (!os.valid() || !script_shape_enabled(other, os.component, extent, script)) continue;
         CollisionHit h;
         if (!shape_sweep(os, start, end, extent, &h)) continue;
         if (found && !(h.time < best.time)) continue;

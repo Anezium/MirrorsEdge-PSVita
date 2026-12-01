@@ -77,6 +77,16 @@ struct CollisionHit {
     float depth = 0.0f;
 };
 
+// Optional eligibility and multi-hit output for script line checks. The
+// collector keeps the nearest contact per primitive, or one for world BSP.
+struct LineTraceQuery {
+    bool (*accept)(const void* context, Object* actor, Object* component, CollisionSource source) = nullptr;
+    const void* context = nullptr;
+    std::vector<CollisionHit>* hits = nullptr;
+    bool complex = false;
+    void collect(const CollisionHit& hit) const;
+};
+
 struct CollisionStats {
     size_t levels = 0;
     size_t bsp_models = 0;
@@ -216,7 +226,8 @@ public:
                             float min_normal_z = -2.0f,
                             bool cull_backfaces = false,
                             SweepContact contact = SweepContact::Any,
-                            const Vec3* requested_delta = nullptr) const;
+                            const Vec3* requested_delta = nullptr,
+                            const LineTraceQuery* query = nullptr) const;
 
     // True when an axis-aligned box centred at `location` with half-size
     // `extent` overlaps a triangle that blocks that query. When `out` is
@@ -296,7 +307,8 @@ private:
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                  const Object* only, float min_z, bool cull, bool point,
                                  bool any, SweepContact contact = SweepContact::Any,
-                                 const Vec3* requested_delta = nullptr) const;
+                                 const Vec3* requested_delta = nullptr,
+                                 const LineTraceQuery* query = nullptr) const;
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;
@@ -304,6 +316,8 @@ private:
     uint32_t group_index(Object* actor, Object* component, CollisionSource source,
                          uint8_t blocks);
     bool group_enabled(const Group& g) const;
+    bool trace_group_enabled(const Group& g, uint8_t extent_mask, const Object* only,
+                             const LineTraceQuery* query) const;
     Vec3 triangle_normal(const Triangle& t) const;
     Vec3 triangle_min(const Triangle& t) const;
     Vec3 triangle_max(const Triangle& t) const;
@@ -316,7 +330,7 @@ private:
                     float max_time, float* best, CollisionHit* hit,
                     const Object* only_component, float min_normal_z,
                     bool cull_backfaces, SweepContact contact,
-                    const Vec3* requested_delta) const;
+                    const Vec3* requested_delta, const LineTraceQuery* query) const;
     bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out) const;
 
     const Vec3* vertex_data() const { return level_block_ ? level_vertices_ : vertices_.data(); }
