@@ -40,6 +40,19 @@ enum class CollisionSource : uint8_t {
     Terrain,     // cooked TerrainComponent grid
 };
 
+// Any is an ordinary trace. Blocking is a pawn move. Clearance asks only
+// whether the box would end deeper than the contact skin in something, for a
+// move that is allowed to graze what it already touches.
+enum class SweepContact { Any, Blocking, Clearance };
+
+// Tolerances of a blocking sweep, in uu (docs/MOVEMENT.md). They are fixed
+// lengths, so a contact behaves the same anywhere inside the UE3 world box
+// (+-262144 uu, where one float step is 1/64 uu).
+// The deepest a box may sit inside a surface and still be in contact with it.
+constexpr float kContactSkin = 1.0f / 16.0f;
+// How much deeper one sweep may leave the box in a surface before it blocks.
+constexpr float kRideSlack = 1.0f / 256.0f;
+
 const char* collision_source_name(CollisionSource s);
 
 struct CollisionHit {
@@ -58,6 +71,10 @@ struct CollisionHit {
     Object* component = nullptr;
     CollisionSource source = CollisionSource::None;
     int32_t triangle = -1;  // index in the built triangle list, for debugging
+    // Blocking sweeps only: how far inside the contact plane the box starts,
+    // when recovery is needed. The slide caps the correction per sweep.
+    // Zero for an entry or a contact too shallow to require recovery.
+    float depth = 0.0f;
 };
 
 struct CollisionStats {
@@ -190,11 +207,16 @@ public:
     // `cull_backfaces` skips triangles whose normal points along the segment
     // (a surface the sweep moves away from); the pawn sweeps use it so a
     // t=0 touch of a surface behind the move cannot pin the box.
+    // Blocking sweeps apply the pawn contact policy of docs/MOVEMENT.md. Pawn
+    // movement supplies the unrounded requested delta for traversal, contact
+    // classification, time of impact and hit position.
     CollisionHit line_trace(const Vec3& start, const Vec3& end,
                             const Vec3& extent = Vec3{0, 0, 0},
                             const Object* only_component = nullptr,
                             float min_normal_z = -2.0f,
-                            bool cull_backfaces = false) const;
+                            bool cull_backfaces = false,
+                            SweepContact contact = SweepContact::Any,
+                            const Vec3* requested_delta = nullptr) const;
 
     // True when an axis-aligned box centred at `location` with half-size
     // `extent` overlaps a triangle that blocks that query. When `out` is
@@ -273,7 +295,8 @@ private:
     bool prepare_terrain(size_t offset, std::string* error);
     CollisionHit query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                  const Object* only, float min_z, bool cull, bool point,
-                                 bool any) const;
+                                 bool any, SweepContact contact = SweepContact::Any,
+                                 const Vec3* requested_delta = nullptr) const;
     bool instanced_triangle(size_t index, Vec3 out[3], uint32_t* group = nullptr) const;
     size_t level_relocations_ = 0;
     std::unique_ptr<alc3::View> instanced_;
@@ -292,7 +315,8 @@ private:
     bool trace_node(uint32_t node, const Vec3& start, const Vec3& dir, const Vec3& extent,
                     float max_time, float* best, CollisionHit* hit,
                     const Object* only_component, float min_normal_z,
-                    bool cull_backfaces) const;
+                    bool cull_backfaces, SweepContact contact,
+                    const Vec3* requested_delta) const;
     bool point_node(uint32_t node, const Vec3& center, const Vec3& extent, CollisionHit* out) const;
 
     const Vec3* vertex_data() const { return level_block_ ? level_vertices_ : vertices_.data(); }
