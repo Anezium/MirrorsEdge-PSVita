@@ -114,6 +114,48 @@ void read_element(CheckpointReader& r, const Property* p, uint8_t* a,
     default: throw std::runtime_error("unsupported checkpoint property kind");
     }
 }
+void key_element(CheckpointWriter& w, const Property* p, const uint8_t* a, unsigned depth) {
+    if (!p || depth > 24) throw std::runtime_error("invalid checkpoint key descriptor");
+    auto append = [&](const uint8_t* v, size_t n) {
+        if (n > kCheckpointMaxBytes - w.bytes.size()) throw std::runtime_error("checkpoint key too large");
+        if (n) w.bytes.insert(w.bytes.end(), v, v + n);
+    };
+    switch (p->pk) {
+    case PropKind::Bool: w.byte(bool_get(p, a)); break;
+    case PropKind::Byte: w.byte(*a); break;
+    case PropKind::Int: case PropKind::Float: append(a, 4); break;
+    case PropKind::Name: append(a, sizeof(Name)); break;
+    case PropKind::Object: case PropKind::Class: case PropKind::Component:
+        append(a, sizeof(Object*)); break;
+    case PropKind::Str: {
+        const auto v = get<ScriptArray>(a);
+        const auto n = v.num > 0 && v.data ? size_t(v.num) : 0;
+        w.word(uint32_t(n));
+        append(static_cast<const uint8_t*>(v.data), n);
+        break;
+    }
+    case PropKind::Array: {
+        const auto v = get<ScriptArray>(a);
+        const auto* inner = prop_inner(p);
+        const auto stride = inner ? prop_element_stride(inner) : 0;
+        if (v.num < 0 || v.num > 8192 || (v.num && (stride <= 0 || !v.data)))
+            throw std::runtime_error("invalid checkpoint key array");
+        w.word(uint32_t(v.num));
+        for (int i = 0; i < v.num; ++i)
+            key_element(w, inner, static_cast<const uint8_t*>(v.data) + size_t(i) * stride, depth + 1);
+        break;
+    }
+    case PropKind::Struct: {
+        const auto* type = prop_struct_type(p);
+        if (!type) throw std::runtime_error("invalid checkpoint key struct");
+        for (const auto* field : type->all_props)
+            elements(field, a + field->offset,
+                [&](const uint8_t* el) { key_element(w, field, el, depth + 1); });
+        break;
+    }
+    default: throw std::runtime_error("unsupported checkpoint key property");
+    }
+}
 void validate_element(CheckpointReader& r, const Property* p, unsigned depth) {
     if (!p || depth > 24) throw std::runtime_error("invalid checkpoint property descriptor");
     switch (p->pk) {
@@ -145,6 +187,10 @@ void validate_element(CheckpointReader& r, const Property* p, unsigned depth) {
     }
 }
 } // namespace
+
+void checkpoint_property_key(CheckpointWriter& w, const Property* p, const uint8_t* addr) {
+    elements(p, addr, [&](const uint8_t* el) { key_element(w, p, el, 0); });
+}
 
 void checkpoint_validate_property(CheckpointReader& r, const Property* p) {
     if (!p) throw std::runtime_error("missing checkpoint property");

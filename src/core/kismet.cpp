@@ -3594,7 +3594,7 @@ const std::initializer_list<const char*> graph_fields = {
 };
 } // namespace
 
-void Kismet::checkpoint_encode_op(Object* o, CheckpointWriter& w) const {
+void Kismet::checkpoint_encode_op(Object* o, CheckpointWriter& w, bool key) const {
     auto [it, inserted] = checkpoint_descriptors_.try_emplace(o->cls);
     auto& desc = it->second;
     if (inserted) {
@@ -3606,6 +3606,10 @@ void Kismet::checkpoint_encode_op(Object* o, CheckpointWriter& w) const {
     }
     w.word(uint32_t(desc.fields.size()));
     for (const auto& [name, prop] : desc.fields) {
+        if (key) {
+            checkpoint_property_key(w, prop, o->props + prop->offset);
+            continue;
+        }
         w.text(name);
         const auto start = w.bytes.size();
         w.word(0);
@@ -3632,8 +3636,8 @@ void Kismet::checkpoint_baseline(Object* sequence) {
         if (!o || !o->props || !o->cls || checkpoint_baselines_.count(o)) return;
         try {
             CheckpointWriter row;
-            checkpoint_encode_op(o, row);
-            checkpoint_baselines_.emplace(o, std::move(row.bytes));
+            checkpoint_encode_op(o, row, true);
+            checkpoint_baselines_.emplace(o, CheckpointBaseline{std::move(row.bytes)});
         } catch (const std::runtime_error&) {
             // An unsupported descriptor must not abort startup. Capture will
             // report if that property cannot be serialized later.
@@ -3649,14 +3653,19 @@ CheckpointBytes Kismet::checkpoint_capture() const {
     row.bytes.reserve(512);
     w.word(2);
     w.word(uint32_t(frame_));
-    std::unordered_set<Object*> seen;
-    seen.reserve(checkpoint_baselines_.size());
+    const auto epoch = ++checkpoint_epoch_;
     auto save_op = [&](Object* o) {
-        if (!o || !o->props || !o->cls || !seen.insert(o).second) return;
+        if (!o || !o->props || !o->cls) return;
+        auto& baseline = checkpoint_baselines_[o];
+        if (baseline.visited == epoch) return;
+        baseline.visited = epoch;
+        if (!baseline.key.empty()) {
+            row.bytes.clear();
+            checkpoint_encode_op(o, row, true);
+            if (baseline.key == row.bytes) return;
+        }
         row.bytes.clear();
         checkpoint_encode_op(o, row);
-        const auto original = checkpoint_baselines_.find(o);
-        if (original != checkpoint_baselines_.end() && original->second == row.bytes) return;
         w.text(o->path());
         w.text(o->cls->path());
         if (row.bytes.size() > kCheckpointMaxBytes - w.bytes.size())

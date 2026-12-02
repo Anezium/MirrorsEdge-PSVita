@@ -197,9 +197,14 @@ private:
         Property* outputs = nullptr;
     };
     void checkpoint_baseline(Object* sequence);
-    void checkpoint_encode_op(Object* op, CheckpointWriter& into) const;
+    void checkpoint_encode_op(Object* op, CheckpointWriter& into, bool key = false) const;
     mutable std::unordered_map<const Class*, CheckpointDescriptor> checkpoint_descriptors_;
-    std::unordered_map<Object*, CheckpointBytes> checkpoint_baselines_;
+    struct CheckpointBaseline {
+        CheckpointBytes key;
+        uint64_t visited = 0;
+    };
+    mutable std::unordered_map<Object*, CheckpointBaseline> checkpoint_baselines_;
+    mutable uint64_t checkpoint_epoch_ = 0;
     void collect_objects(Object* seq);
     void init_sequence(Object* seq);
     void register_event(Object* ev);
