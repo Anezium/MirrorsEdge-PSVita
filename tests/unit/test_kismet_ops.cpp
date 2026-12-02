@@ -736,3 +736,37 @@ TEST(kismet_ops_external_variable_resolution) {
     CHECK_EQ(get<int32_t>(real, "bValue"), 1);  // the real var got the write
     CHECK_EQ(get<int32_t>(ext, "bValue"), 0);   // the external itself untouched
 }
+
+// Retail ability Activated continues along Out when there is no compatible
+// local controller. The live-grant matrix and history separation run against
+// the actual spawned Alice in the W2 package fixture.
+TEST(kismet_w2_ability_out_without_local_controller) {
+    Fixture* f = ready();
+    if (!f) return;
+    CHECK(f->world->local_player() == nullptr);
+    auto* seq = f->make("Engine.Sequence", nullptr, "AbilitySeq");
+    auto* action = f->make("AliceGame.SeqAct_AliceAbilityControl", seq, "Ability");
+    auto* next = f->make("Engine.SeqAct_SetBool", seq, "AbilityOut");
+    auto* value = f->make("Engine.SeqVar_Bool", seq, "AbilityOutValue");
+    CHECK(seq && action && next && value);
+    if (!seq || !action || !next || !value) return;
+    for (auto* o : {action, next, value}) {
+        add_object(seq, "SequenceObjects", o);
+        put(o, "ParentSequence", seq);
+    }
+    input(action, 0, "Add");
+    input(action, 1, "Remove");
+    output(action, 0, "Out", next);
+    input(next, 0, "In");
+    variable(next, 0, "Target", value, true);
+    put_bool(next, "DefaultValue", true);
+    Kismet k(f->lk, *f->vm, *f->world);
+    CHECK(k.adopt_sequence(seq, nullptr));
+    for (uint8_t ability : {4, 5, 6, 7, 8}) {
+        put<uint8_t>(action, "AbilityToControl", ability);
+        put_bool(value, "bValue", false);
+        CHECK(k.activate_input(action, 0));
+        k.tick(1.f / 30.f);
+        CHECK(get_bool(value, "bValue"));
+    }
+}
