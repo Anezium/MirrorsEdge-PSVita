@@ -143,6 +143,22 @@ constexpr float kDefaultWalkableFloorZ = 0.7f;
 constexpr float kDefaultGravityZ = -750.0f;
 constexpr float kDefaultTerminalVelocity = 3500.0f;
 constexpr float kDefaultAirControl = 0.05f;
+// Host opt-in. This changes pawn movement queries, not script or asset traces.
+bool retail_extent_enabled();
+void set_retail_extent(bool enabled);
+constexpr float kRetailMoveExtentScale = 1.001f;
+inline Vec3 retail_movement_extent(float radius, float height) {
+    const float r = radius * kRetailMoveExtentScale;
+    return {r, r, height};
+}
+enum class RetailStepOpening { Refused, UpForward, Skip, SlopedForward };
+RetailStepOpening retail_step_opening(float normal_z, float approach, float accumulated,
+                                      float limit, float walkable, bool walking);
+bool retail_step_recurse(float approach, float time, float length_squared);
+Vec3 retail_step_project(Vec3 delta, Vec3 normal, float time);
+float retail_step_pullback(float distance, bool accurate);
+constexpr float retail_step_height(float max_step) { return max_step + 2.f; }
+
 constexpr float kDefaultCollisionRadius = 34.0f;
 constexpr float kDefaultCollisionHalfHeight = 78.0f;
 

@@ -9186,3 +9186,97 @@ TEST(w1_tv0053_collection_transform_and_collision) {
         CHECK_NEAR(moved.location.z - original.location.z, 12.f, .08f);
 
 }
+
+TEST(w1_tv0054_component_960_step_sequence) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir || !*dir) {
+        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        return;
+    }
+    const auto file = std::string(dir) + "/Chapter1_W1_VoT_04_AL.upk";
+    auto level = Package::load_file(file, nullptr);
+    CHECK(level);
+    if (!level) return;
+    const auto* package = level.get();
+    Fixture f;
+    CHECK(f.load(std::move(level)));
+    if (!f.ok) return;
+    auto* tunnel = f.lk.resolve(package, 960);
+    CHECK(tunnel);
+    if (!tunnel) return;
+    struct RestoreMode { bool old; ~RestoreMode() { set_cooked_collision_flags(old); } };
+    RestoreMode restore{cooked_collision_flags()};
+    set_cooked_collision_flags(true);
+
+    char path[] = "/tmp/amr-tv0054-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    const std::string name = package->name();
+    const std::vector<std::string> sources{name};
+    const std::vector<uint8_t> key(32, 54);
+    std::string error;
+    CollisionGeometry packer, geometry;
+    const bool ready = packer.cook_level_instanced(path, f.lk, name, key, sources, &error) &&
+                       geometry.load_level_cooked(path, f.lk, key, sources, &error, 3);
+    unlink(path);
+    if (!ready) std::puts(error.c_str());
+    CHECK(ready);
+    if (!ready) return;
+
+    constexpr float old_width = 17.f * .70710678f;
+    const Vec3 old_extent{old_width,old_width,39.5f};
+    const Vec3 wide = retail_movement_extent(17.f,39.5f);
+    struct Sequence {
+        Vec3 start, horizontal;
+        float rise;
+        bool retail, adjusted;
+        Vec3 expected[3];
+        bool hits[3];
+    };
+    constexpr Sequence sequences[] = {
+        {{-148953.140625f, -80383.546875f, -132282.359375f}, {16.0f, 0.0f, 0.0f}, 37.0f, false, true,
+         {{-148953.141f, -80383.547f, -132245.359f}, {-148953.141f, -80383.547f, -132245.359f}, {-148953.141f, -80383.547f, -132282.359f}}, {false, true, false}},
+        {{-148953.140625f, -80383.546875f, -132282.359375f}, {16.0f, 0.0f, 0.0f}, 16.0f, false, true,
+         {{-148953.141f, -80383.547f, -132266.359f}, {-148937.141f, -80383.547f, -132266.359f}, {-148937.141f, -80383.547f, -132272.856f}}, {false, false, true}},
+        {{-148953.140625f, -80383.546875f, -132282.359375f}, {16.0f, 0.0f, 0.0f}, 37.0f, true, false,
+         {{-148953.141f, -80383.547f, -132255.984f}, {-148937.141f, -80383.547f, -132255.984f}, {-148937.141f, -80383.547f, -132273.856f}}, {true, false, true}},
+        {{-148953.140625f, -80383.546875f, -132282.359375f}, {16.0f, 0.0f, 0.0f}, 37.0f, true, true,
+         {{-148953.141f, -80383.547f, -132256.984f}, {-148937.141f, -80383.547f, -132256.984f}, {-148937.141f, -80383.547f, -132272.856f}}, {true, false, true}},
+        {{-148953.140625f, -80383.546875f, -132282.359375f}, {10.0f, 4.0f, 0.0f}, 37.0f, true, true,
+         {{-148953.141f, -80383.547f, -132256.984f}, {-148943.141f, -80379.547f, -132256.984f}, {-148943.141f, -80379.547f, -132272.856f}}, {true, false, true}},
+        {{-148961.140625f, -80383.546875f, -132282.359375f}, {16.0f, 0.0f, 0.0f}, 37.0f, true, true,
+         {{-148961.141f, -80383.547f, -132245.359f}, {-148961.141f, -80383.547f, -132245.359f}, {-148961.141f, -80383.547f, -132282.359f}}, {false, true, false}},
+        {{-148953.140625f, -80383.546875f, -132282.359375f}, {20.0f, -8.0f, 0.0f}, 37.0f, true, true,
+         {{-148953.141f, -80383.547f, -132256.984f}, {-148933.141f, -80391.547f, -132256.984f}, {-148933.141f, -80391.547f, -132272.856f}}, {true, false, true}},
+    };
+    for (const auto& test : sequences) {
+        Vec3 position = test.start;
+        const Vec3 extent = test.retail ? wide : old_extent;
+        const Vec3 moves[] = {{0,0,test.rise}, test.horizontal, {0,0,-test.rise}};
+        for (int i = 0; i != 3; ++i) {
+            const Vec3 d = moves[i];
+            const Vec3 end{position.x+d.x, position.y+d.y, position.z+d.z};
+            const auto hit = geometry.line_trace(position, end, extent, tunnel, -2.f,
+                                                 true, SweepContact::Blocking, &d);
+            CHECK_EQ(hit.hit, test.hits[i]);
+            const float length = std::sqrt(d.x*d.x+d.y*d.y+d.z*d.z);
+            const float t = hit.hit ? std::max(0.f, hit.time -
+                retail_step_pullback(length, !test.adjusted) / length) : 1.f;
+            position = {position.x+d.x*t, position.y+d.y*t, position.z+d.z*t};
+            // AMR sweeps triangle surfaces, the lab models convex SAT.
+            CHECK_NEAR(position.x, test.expected[i].x, .1f);
+            CHECK_NEAR(position.y, test.expected[i].y, .1f);
+            CHECK_NEAR(position.z, test.expected[i].z, .1f);
+        }
+    }
+    constexpr Vec3 upper{-148953.140625f,-80383.546875f,-132245.359375f};
+    const auto lip = geometry.line_trace(upper, {upper.x+16,upper.y,upper.z}, old_extent,
+                                         tunnel, -2.f, true, SweepContact::Blocking);
+    CHECK(lip.hit);
+    CHECK_NEAR(lip.normal.x, -.904826f, .001f);
+    CHECK_NEAR(lip.normal.y, -.425782f, .001f);
+    CHECK_NEAR(lip.normal.z, 0.f, .001f);
+}

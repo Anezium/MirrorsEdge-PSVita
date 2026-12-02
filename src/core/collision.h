@@ -87,6 +87,7 @@ struct LineTraceQuery {
     std::vector<CollisionHit>* hits = nullptr;
     bool complex = false;
     const CollisionActorFilter* filter = nullptr;
+    bool retail_move_extent = false;
     bool accepts(Object* actor, Object* component, CollisionSource source) const {
         return (!filter || (*filter)(actor)) && (!accept || accept(context, actor, component, source));
     }

@@ -96,7 +96,7 @@ void actor_refresh_destination_zone(World& world, Object* actor);
 // move; `hit` carries the actor and a synthetic contact normal. Static mesh
 // actors are excluded because the level collision world already holds them.
 bool actor_blocking_sweep(World& world, Object* self, const Vec3& start, const Vec3& end,
-                          float radius, float half_height, CollisionHit* hit);
+                          float radius, float half_height, CollisionHit* hit, bool retail_extent = false);
 
 enum class ActorTraceTargets { World, Projectile, Blocking, All };
 constexpr uint32_t kTraceIncludeKynapseExclusion = 0x01000000u;

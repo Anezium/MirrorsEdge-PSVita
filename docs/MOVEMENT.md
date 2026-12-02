@@ -78,3 +78,16 @@ at one of eight neighbors within 1/64 uu per horizontal axis. One replay
 must reproduce the entire displacement history within the ordinary distance
 budget at corresponding ticks, after subtracting its initial offset. Every translated copy counts. ALC1 and ALC3 must agree bit-for-bit on
 position and velocity and exactly on physics and floor state at the actual start.
+
+### Host retail extent profile
+
+`amr_world --retail-extent` opts into live cylinder width multiplied by
+1.001 for pawn MoveActor sweeps. Walking floor probes use the uninflated cylinder
+dimensions and script trace extents are unchanged. The profile also enables
+Alice's remaining-delta step retry, which uses MaxStepHeight + 2, the reflected
+accumulation limit, and wall adjustment. Use it with
+`--collision-source cooked_flags --stock-streaming-kismet` for the
+REQ-0054 PlayerStart investigations. The default profile and collision cache
+format are unchanged. The 960 geometry fixture tests a frozen approach, not a
+guarantee that a live player reaches that contact or can reproduce the full
+route.

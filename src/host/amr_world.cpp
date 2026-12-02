@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr,
                      "usage: %s <dir> [--ticks N] [--dt S] [--level Pkg]... [--errors N] "
                      "[--input A:F-L[:V],...] [--pad-script FILE] [--pad-trace] [--every N] [--coalesced FILE] "
-                     "[--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] "
+                     "[--start checkpoint|playerstart|w1_combat_checkpoint|w1_blade_approach] [--retail-extent] "
                      "[--stream-view X,Y,Z] [--audio-thread 0|1] [--audio-activation-audit FILE] "
                      "[--anim-trace DIR] [--anim-every N] [--anim-poses F,F,...] "
                      "[--anim-slide FILE] [--anim-inplace] [--anim-legacy-rate] "
@@ -329,6 +329,7 @@ int main(int argc, char** argv) {
             }
         }
         else if (!std::strcmp(argv[i], "--load-bundle")) opt.load_bundle=true;
+        else if (!std::strcmp(argv[i], "--retail-extent")) opt.retail_extent = true;
         else if (!std::strcmp(argv[i], "--stock-streaming-kismet")) opt.stock_streaming_kismet = true;
         else if (!std::strcmp(argv[i], "--async-load")) opt.async_load=1;
         else if (!std::strcmp(argv[i], "--async-load2")) opt.async_load=2;

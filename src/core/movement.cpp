@@ -23,6 +23,26 @@
 #include "detmath.h"
 
 namespace amr {
+
+namespace { bool use_retail_extent = false; }
+bool retail_extent_enabled() { return use_retail_extent; }
+void set_retail_extent(bool enabled) { use_retail_extent = enabled; }
+
+RetailStepOpening retail_step_opening(float normal_z, float approach, float accumulated,
+                                      float limit, float walkable, bool walking) {
+    if (normal_z <= .1f && accumulated > limit) return RetailStepOpening::Refused;
+    if (approach < .08f || normal_z >= walkable) return RetailStepOpening::UpForward;
+    return walking ? RetailStepOpening::Skip : RetailStepOpening::SlopedForward;
+}
+
+bool retail_step_recurse(float approach, float time, float length_squared) {
+    return time < 1.f && approach < .08f && length_squared * time > 144.f;
+}
+
+float retail_step_pullback(float distance, bool accurate) {
+    return accurate || distance <= 0.f ? 0.f : std::clamp(.1f * distance, .1f, 1.f);
+}
+
 namespace {
 
 CollisionWorld* g_collision = nullptr;
@@ -268,12 +288,22 @@ LineTraceQuery pawn_collision_query(World& w, Object* pawn, const CollisionActor
 bool trace_move(World& w, CollisionWorld* cw, Object* pawn, const Vec3& start,
                 const Vec3& delta, const PawnShape& s, SweepHit* hit) {
     const auto filter = blocking_volume_trace_filter(pawn);
-    const auto query = pawn_collision_query(w, pawn, filter);
+    auto query = pawn_collision_query(w, pawn, filter);
+    query.retail_move_extent = use_retail_extent;
     const bool world_blocked = cw &&
         cw->sweep_cylinder(start, vadd(start, delta), s.radius, s.half_height, hit, &delta, &query);
+    if (use_retail_extent && world_blocked &&
+        (hit->source == CollisionSource::Convex || hit->source == CollisionSource::Box ||
+         hit->source == CollisionSource::Sphere)) {
+        const float distance = vlen(delta);
+        if (distance > 0.f) {
+            hit->time = std::max(0.f, hit->time - retail_step_pullback(distance, false) / distance);
+            hit->location = vadd(start, vmul(delta, hit->time));
+        }
+    }
     SweepHit actor_hit;
     perf::Zone zone(perf::kMoveActors);
-    if (actor_blocking_sweep(w, pawn, start, vadd(start, delta), s.radius, s.half_height, &actor_hit) &&
+    if (actor_blocking_sweep(w, pawn, start, vadd(start, delta), s.radius, s.half_height, &actor_hit, use_retail_extent) &&
         (!world_blocked || actor_hit.time <= hit->time)) {
         *hit = actor_hit;
         return true;
@@ -291,11 +321,14 @@ bool drop_to_floor(World& w, Object* pawn, CollisionWorld& cw, const PawnShape& 
     const auto query = pawn_collision_query(w, pawn, filter);
     // Only walkable-normal triangles can be the floor: a wall that shares the
     // start contact must not take the hit from the surface the pawn stands on.
-    if (!cw.line_trace(from, end, pawn_extent(s), out, nullptr, walkable, true,
+    // Walking's direct floor line checks use the cylinder dimensions without
+    // MoveActor's horizontal inflation.
+    const Vec3 extent = use_retail_extent ? Vec3{s.radius, s.radius, s.half_height} : pawn_extent(s);
+    if (!cw.line_trace(from, end, extent, out, nullptr, walkable, true,
                        SweepContact::Blocking, &query)) return false;
     if (out->time * distance <= kRestingDrop) return true;
     SweepHit other;
-    return !cw.line_trace(from, end, pawn_extent(s), &other, nullptr, -2.f, true,
+    return !cw.line_trace(from, end, extent, &other, nullptr, -2.f, true,
                           SweepContact::Blocking, &query) ||
            other.time >= out->time || other.normal.z >= walkable;
 }
@@ -331,6 +364,7 @@ struct SlideResult {
     float leftover = 0.f;  // |remaining delta| when the slide gave up
     Vec3 moved{0.f, 0.f, 0.f};  // the displacement applied, before position rounding
     bool cornered = false;  // stopped with no direction left between its surfaces
+    bool retail_stepped = false;
 };
 
 // A surface that limits the rest of a slide: its unit normal and how far the
@@ -358,6 +392,111 @@ Vec3 slide_between(const Vec3& r, const Vec3& a, const Vec3& b) {
 // True when `r` heads into the plane by more than float rounding leaves.
 bool enters(const Vec3& r, const Vec3& n) { return vdot(r, n) < -kPlaneTolerance * vlen(r); }
 
+Vec3 unit_vector(Vec3 v) {
+    const float len = vlen(v);
+    return len > 1e-8f ? vmul(v, 1.f / len) : Vec3{};
+}
+
+bool retail_step_eligible(World& w, Object* pawn, const SweepHit& hit) {
+    return !hit.actor || hit.actor == w.get_object(pawn, "Base") ||
+           !prop_on(hit.actor, "bCanStepUpOn") || w.get_bool(hit.actor, "bCanStepUpOn");
+}
+
+void retail_step_move(World& w, CollisionWorld* cw, Object* pawn, const PawnShape& shape,
+                      Vec3& location, Vec3 delta, SweepHit& hit, const char* phase) {
+    if (w.get_byte(pawn, "ArcheTypeID") == 3) delta.x = 0.f;
+    hit = {};
+    if (vlen(delta) <= 1e-6f || !trace_move(w, cw, pawn, location, delta, shape, &hit)) {
+        location = vadd(location, delta);
+        hit.time = 1.f;
+    } else {
+        location = hit.location;
+    }
+    w.set_vec(pawn, "Location", location);
+    if (move_trace()) {
+        auto row = hit;
+        row.location = location;
+        trace_contact(phase, 0, row, delta, {});
+    }
+}
+
+// The walking caller has already committed the incoming hit. Every move
+// below consumes its own fraction and shares the same out Hit with stepUp.
+void retail_alice_step(World& w, CollisionWorld* cw, Object* pawn, const PawnShape& shape,
+                       const Vec3& desired, Vec3 delta, Vec3& location, SweepHit hit) {
+    const Vec3 down{0.f, 0.f, -retail_step_height(max_step_height(w, pawn))};
+    const auto accum = [&] { return w.get_float(pawn, "fStepUpAccumZ"); };
+    const auto record = [&](float dz) { w.set_float(pawn, "fStepUpAccumZ", accum() + dz); };
+    const auto move = [&](Vec3 d, const char* phase) {
+        retail_step_move(w, cw, pawn, shape, location, d, hit, phase);
+    };
+    const auto step_down = [&] {
+        const float before = location.z;
+        move(down, "retail-step-down");
+        record(location.z - before);
+    };
+    const auto notify_wall = [&] {
+        if (hit.actor && hit.source == CollisionSource::Synthetic)
+            report_bump(w, pawn, hit.actor, hit.component, hit.normal);
+        else report_wall(w, pawn, hit);
+        location = w.get_vec(pawn, "Location");
+        return w.is_live(pawn) && w.get_byte(pawn, "Physics") != PHYS_Falling;
+    };
+
+    for (;;) {
+        bool owes_down = true;
+        const auto opening = retail_step_opening(hit.normal.z, hit.normal.z, accum(),
+                                                  w.get_float(pawn, "fStepUpBugZ"),
+                                                  walkable_floor_z(w, pawn),
+                                                  w.get_byte(pawn, "Physics") == PHYS_Walking);
+        if (opening == RetailStepOpening::Refused) return;
+        if (opening == RetailStepOpening::UpForward) {
+            const float before = location.z;
+            move(vmul(down, -1.f), "retail-step-up");
+            move(delta, "retail-step-forward");
+            const float rise = location.z - before;
+            record(rise);
+            w.set_bool(pawn, "bStepUp", rise > 0.f);
+        } else if (opening == RetailStepOpening::SlopedForward) {
+            auto slope = delta;
+            slope.z += vlen(delta) * hit.normal.z;
+            move(slope, "retail-step-slope");
+            owes_down = false;
+        }
+        if (hit.time < 1.f) {
+            if (retail_step_recurse(hit.normal.z, hit.time, vdot(delta, delta)) &&
+                retail_step_eligible(w, pawn, hit)) {
+                if (owes_down) step_down();
+                // Down can replace Time, but must have left a blocked Hit
+                // for another step to use.
+                delta = vmul(delta, std::clamp(1.f - hit.time, 0.f, 1.f));
+                if (vlen(delta) <= 1e-6f) return;
+                continue;
+            }
+            if (!notify_wall()) return;
+            const Vec3 first_normal = unit_vector({hit.normal.x, hit.normal.y, 0.f});
+            Vec3 adjusted = retail_step_project(delta, first_normal, hit.time);
+            if (vdot(adjusted, delta) >= 0.f && vdot(adjusted, adjusted) > 0.f) {
+                move(adjusted, "retail-step-wall");
+                if (hit.time < 1.f) {
+                    if (!notify_wall()) return;
+                    const float left = 1.f - hit.time;
+                    if (vdot(first_normal, hit.normal) <= 0.f) {
+                        adjusted = vmul(slide_between(adjusted, hit.normal, first_normal), left);
+                        if (vdot(adjusted, desired) < 0.f) adjusted = vmul(adjusted, -1.f);
+                    } else {
+                        adjusted = vmul(vsub(adjusted, vmul(hit.normal, vdot(adjusted, hit.normal))), left);
+                        if (vdot(adjusted, desired) <= 0.f) adjusted = {};
+                    }
+                    move(adjusted, "retail-step-two-walls");
+                }
+            }
+        }
+        if (owes_down) step_down();
+        return;
+    }
+}
+
 // One move with sliding (docs/MOVEMENT.md): sweep, advance to the contact,
 // keep the part of the remaining delta that every surface hit so far allows,
 // and repeat. A walking move stays in its support plane, which is the last
@@ -365,7 +504,7 @@ bool enters(const Vec3& r, const Vec3& n) { return vdot(r, n) < -kPlaneTolerance
 // in 3D. `wall` records the last blocking surface that is not walkable.
 SlideResult slide_move(World& w, CollisionWorld* cw, Object* pawn, const PawnShape& s,
                        Vec3* loc, Vec3* vel, Vec3 delta, bool walking,
-                       const SweepHit* first = nullptr) {
+                       const SweepHit* first = nullptr, bool retail_step = false) {
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kMoveSlide);
     SlideResult out;
@@ -406,6 +545,13 @@ SlideResult slide_move(World& w, CollisionWorld* cw, Object* pawn, const PawnSha
 
         const SlidePlane contact{hit.normal, hit.depth};
         const bool floor = hit.normal.z >= walkable_z;
+        if (retail_step && !floor && retail_step_eligible(w, pawn, hit)) {
+            const Vec3 contact_start = *loc;
+            retail_alice_step(w, cw, pawn, s, requested, rem, *loc, hit);
+            out.moved = vadd(out.moved, vsub(*loc, contact_start));
+            out.retail_stepped = true;
+            return out;
+        }
         if (floor) {
             // Stop falling into the floor.
             out.floor = true;
@@ -728,7 +874,12 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         SweepHit first;
         first.hit = trace_move(w, cw, pawn, start, delta, s, &first);
         Vec3 stepped;
-        if (cw && first.hit && !(first.actor && first.source == CollisionSource::Synthetic) &&
+        if (use_retail_extent) {
+            slide = slide_move(w, cw, pawn, s, &loc, &vel, delta, true, &first, true);
+            if (!slide.retail_stepped) w.set_float(pawn, "fStepUpAccumZ", 0.f);
+            else if (!w.is_live(pawn) || w.get_byte(pawn, "Physics") != PHYS_Walking)
+                return vlen(vsub(loc, start));
+        } else if (cw && first.hit && !(first.actor && first.source == CollisionSource::Synthetic) &&
             first.normal.z < walkable_floor_z(w, pawn) &&
             try_step_up(w, *cw, pawn, s, start, delta, &stepped)) {
             loc = stepped;
@@ -1172,6 +1323,13 @@ bool predict_jump_landing(World& world, Object* pawn, Object* move, float dt) {
 
 void alice_lockon_walking_tail(World& w, Object* pawn) { lockon_walking_tail(w, pawn); }
 
+Vec3 retail_step_project(Vec3 delta, Vec3 normal, float time) {
+    normal.z = 0.f;
+    const float length = vlen_xy(normal);
+    if (length > 1e-8f) normal = vmul(normal, 1.f / length);
+    return vmul(vsub(delta, vmul(normal, vdot(normal, delta))), 1.f - time);
+}
+
 void set_collision_world(CollisionWorld* world) { g_collision = world; }
 
 CollisionWorld* collision_world() { return g_collision; }
@@ -1182,7 +1340,7 @@ CollisionWorld* movement_collision_for(const Vec3&) { return movement_collision(
 bool GeometryCollisionWorld::sweep_cylinder(const Vec3& start, const Vec3& end, float radius,
                                             float half_height, SweepHit* hit,
                                             const Vec3* requested_delta, const LineTraceQuery* query) {
-    const float r = radius * 0.70710678f;
+    const float r = radius * (query && query->retail_move_extent ? kRetailMoveExtentScale : 0.70710678f);
     CollisionHit h = geometry.line_trace(start, end, Vec3{r, r, half_height}, nullptr, -2.f,
                                          true, SweepContact::Blocking, requested_delta, query);
     if (!h.hit) return false;

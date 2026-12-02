@@ -2028,6 +2028,11 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
 }
 
 int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioStats* stats) {
+    struct RestoreExtent {
+        bool previous;
+        ~RestoreExtent() { set_retail_extent(previous); }
+    } restore{retail_extent_enabled()};
+    set_retail_extent(options.retail_extent);
     (void)take_native_export_errors();
     ScenarioStats local;
     ScenarioStats* st = stats ? stats : &local;

@@ -1288,3 +1288,39 @@ TEST(script_trace_component_reads_a_parameter_buffer_start) {
     native(f.vm, frame, caller, reinterpret_cast<uint8_t*>(&hit));
     CHECK(hit != 0);  // the 0 -> 100 segment crosses the component's box
 }
+
+// TV-0054 E/H/A/R/W/P vectors: test the same helpers called by the retail profile.
+TEST(movement_tv0054_retail_arithmetic) {
+    using Opening = RetailStepOpening;
+    const auto vector = [](Vec3 got, Vec3 expected) {
+        CHECK_NEAR(got.x, expected.x, 1e-5f);
+        CHECK_NEAR(got.y, expected.y, 1e-5f);
+        CHECK_NEAR(got.z, expected.z, 1e-5f);
+    };
+    vector(retail_movement_extent(17.0f, 39.5f), {17.0170001984f, 17.0170001984f, 39.5f});
+    vector(retail_movement_extent(34.0f, 79.0f), {34.0340003967f, 34.0340003967f, 79.0f});
+    vector(retail_movement_extent(0.0f, 0.0f), {0.0f, 0.0f, 0.0f});
+    CHECK_EQ(retail_step_height(35.0f), 37.0f);
+    CHECK_EQ(retail_step_height(35.0f), 37.0f);
+    CHECK_EQ(retail_step_height(15.0f), 17.0f);
+    CHECK(retail_step_opening(0.0f, 0.0f, 0.0f, 0.0f, .7f, true) == Opening::UpForward);
+    CHECK(retail_step_opening(0.0f, 0.0f, 1.0f, 0.0f, .7f, true) == Opening::Refused);
+    CHECK(retail_step_opening(0.1f, 0.1f, 3.0f, 2.0f, .7f, true) == Opening::Refused);
+    CHECK(retail_step_opening(0.09f, 0.09f, 2.0f, 2.0f, .7f, true) == Opening::Skip);
+    CHECK(retail_step_opening(0.08f, 0.08f, 0.0f, 0.0f, .7f, true) == Opening::Skip);
+    CHECK(retail_step_opening(0.0799f, 0.0799f, 0.0f, 0.0f, .7f, true) == Opening::UpForward);
+    CHECK(retail_step_opening(0.7f, 0.7f, 3.0f, 2.0f, .7f, true) == Opening::UpForward);
+    CHECK(retail_step_opening(0.3f, 0.3f, 0.0f, 0.0f, .7f, false) == Opening::SlopedForward);
+    CHECK_EQ(retail_step_recurse(0.0f, 0.0f, 256.0f), false);
+    CHECK_EQ(retail_step_recurse(0.0f, 0.5625f, 256.0f), false);
+    CHECK_EQ(retail_step_recurse(0.0f, 0.56251f, 256.0f), true);
+    CHECK_EQ(retail_step_recurse(0.08f, 0.99f, 256.0f), false);
+    CHECK_EQ(retail_step_recurse(0.0f, 1.0f, 256.0f), false);
+    vector(retail_step_project({16.0f, 8.0f, 2.0f}, {-1.0f, 0.0f, 0.2f}, 0.25f), {0.0f, 6.0f, 1.5f});
+    vector(retail_step_project({16.0f, 0.0f, 0.0f}, {-2.0f, -2.0f, 0.2f}, 0.25f), {6.0f, -6.0f, 0.0f});
+    vector(retail_step_project({16.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f}, 0.5f), {8.0f, 0.0f, 0.5f});
+    CHECK_NEAR(retail_step_pullback(37.0f, false), 1.0f, 1e-6f);
+    CHECK_NEAR(retail_step_pullback(37.0f, true), 0.0f, 1e-6f);
+    CHECK_NEAR(retail_step_pullback(4.0f, false), 0.4f, 1e-6f);
+    CHECK_NEAR(retail_step_pullback(0.5f, false), 0.1f, 1e-6f);
+}

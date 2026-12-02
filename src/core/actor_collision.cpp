@@ -5,6 +5,7 @@
 // ActorEnteredVolume/ActorLeavingVolume, PhysicsVolumeChange,
 // SeqEvent_Touch.CheckTouchActivate/CheckUnTouchActivate.
 #include "actor_collision.h"
+#include "movement.h"
 
 #include "perf.h"
 
@@ -1967,8 +1968,8 @@ CollisionActorFilter blocking_volume_trace_filter(const Object* source, uint32_t
 }
 
 bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3& end,
-                          float radius, float half_height, CollisionHit* hit) {
-    const float r = radius * 0.70710678f;
+                          float radius, float half_height, CollisionHit* hit, bool retail_extent) {
+    const float r = radius * (retail_extent ? kRetailMoveExtentScale : 0.70710678f);
     const Vec3 extent{r, r, half_height};
     const bool moving_pawn = class_contains(self, Pawn);
     bool found = false;
@@ -1988,7 +1989,8 @@ bool actor_blocking_sweep(World& w, Object* self, const Vec3& start, const Vec3&
                 !trace_flag(os.component, BlockNonZeroExtent) ||
                 is_owned_by(other, self) || is_owned_by(self, other)) continue;
             const bool blocked = os.kind == ActorShape::Kind::Cylinder
-                ? sweep_pawn_cylinder(os, start, end, radius, half_height, &h)
+                ? sweep_pawn_cylinder(os, start, end,
+                                      retail_extent ? r : radius, half_height, &h)
                 : shape_sweep(os, start, end, extent, &h);
             if (!blocked) continue;
         } else if (!shape_sweep(os, start, end, extent, &h)) {
