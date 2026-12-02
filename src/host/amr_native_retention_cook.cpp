@@ -106,6 +106,7 @@ public:
         type_static_ = lk_.find_class("Engine.StaticMesh");
         item_pickup_factory_ = lk_.find_class("AliceGame.AliceItemPickupFactory");
         static_component_ = lk_.find_class("Engine.StaticMeshComponent");
+        interp_actor_ = lk_.find_class("Engine.InterpActor");
         anim_control_ = lk_.find_class("Engine.InterpTrackAnimControl");
         game_class_ = lk_.find_class("Engine.GameInfo");
         if (game_class_ && game_class_->cdo) {
@@ -200,6 +201,11 @@ private:
         visit_breakable_collision_meshes(o, [&](Object* mesh) {
             add(assets_, mesh, RetainedKind::BreakableMesh, Breakable);
         });
+        if (interp_actor_ && o->is_a(interp_actor_)) {
+            auto* component = apt::property(o, "StaticMeshComponent").object();
+            if (!component) component = apt::property(o, "CollisionComponent").object();
+            add(assets_, apt::property(component, "StaticMesh").object(), RetainedKind::BreakableMesh, Reflected);
+        }
         // Dropped pickups can contribute a static component only after a pawn
         // dies, when the shared mesh package is already closed.
         if (item_pickup_factory_ && static_component_ && o->is_a(static_component_) &&
@@ -479,7 +485,7 @@ private:
     Linker& lk_;
     Assets assets_;
     std::vector<Class*> roots_, leaves_;
-    Class *type_seq_, *type_mesh_, *type_set_, *type_terrain_, *type_static_;
+    Class *type_seq_, *type_mesh_, *type_set_, *type_terrain_, *type_static_, *interp_actor_;
     Class *anim_control_ = nullptr, *game_class_ = nullptr, *player_class_ = nullptr;
     Class *item_pickup_factory_ = nullptr, *static_component_ = nullptr;
     Object *player_component_ = nullptr, *wonderland_component_ = nullptr;

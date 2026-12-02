@@ -65,6 +65,10 @@ bool alice_allow_facing_notify(World& world, Object* owner, Object* notify);
 void npc_projectile_prepare_knockback(World& world, Object* projectile, Object* target, Vec3 position);
 // Exact authored AliceDummyWeapon branch for Alice's radius/slomo notifies.
 Object* alice_dummy_notify_weapon(World& world, Object* pawn, Object* notify);
+bool clone_radius_body_admitted(bool npc, bool clone, bool allow_clone, bool common_admission,
+                                bool body_hit, bool shield_hit);
+int32_t clone_radius_damage(float damage, float bonus, bool alice, bool decrease_hp_when_hit_alice);
+void weapon_trigger_clone_radius(World& world, Object* weapon);
 void weapon_begin_radius(World& world, Object* weapon);
 void weapon_melee_tick(World& world, Object* weapon, float dt = 0.f);
 void register_weapon_melee_natives(Vm& vm);

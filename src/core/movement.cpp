@@ -15,6 +15,7 @@
 
 #include "linker.h"
 #include "names.h"
+#include "natives_engine.h"
 #include "props.h"
 #include "world.h"
 #include "actor_collision.h"
@@ -509,7 +510,7 @@ bool try_step_up(World& w, CollisionWorld& cw, Object* pawn, const PawnShape& s,
 // --- property writes -------------------------------------------------------
 void set_floor(World& w, Object* pawn, const PawnShape& s, const SweepHit& floor) {
     w.set_vec(pawn, "Floor", box_contact(floor, s.half_height));
-    if (floor.actor) w.set_object(pawn, "Base", floor.actor);
+    update_actor_base(w, pawn, floor.actor);
 }
 
 // --- the two physics states ------------------------------------------------
@@ -724,6 +725,7 @@ float phys_walking(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         // No walkable floor within a step: APawn::physWalking switches to
         // falling, and the next tick integrates gravity.
         info->on_floor = false;
+        update_actor_base(w, pawn, nullptr);
         w.set_byte(pawn, "Physics", PHYS_Falling);
     }
 
@@ -827,6 +829,7 @@ float phys_falling(World& w, Object* pawn, float dt, const PawnShape& s, PawnMov
         return vlen(vsub(loc, start));
     }
     info->on_floor = false;
+    update_actor_base(w, pawn, nullptr);
     // Falling integrates gravity but a blocked move must not keep reporting
     // the speed it could not apply.
     const float wanted = vlen(delta);

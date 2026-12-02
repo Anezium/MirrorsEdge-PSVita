@@ -154,6 +154,7 @@ Linker::~Linker() {
             struct_destroy(o->cls, o->props);
             std::free(o->props);
             o->props = nullptr;
+            o->props_size = 0;
         }
         if (o->kind == ObjKind::ScriptStruct) {
             auto* ss = static_cast<ScriptStruct*>(o.get());
@@ -1155,7 +1156,7 @@ MemoryReport Linker::memory_report() const {
         ++r.object_count;
         ++pr.object_count;
         if (o->props && o->cls) {
-            const uint64_t n = uint64_t(o->cls->props_size > 0 ? o->cls->props_size : 1);
+            const uint64_t n = uint64_t(std::max({1, o->props_size, o->cls->props_size}));
             r.property_values += n;
             r.property_buffers++;
             pr.props += n;

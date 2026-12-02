@@ -227,6 +227,7 @@ struct Synth {
             {"ForceTranslucencyAlpha", eng.floatp},
             {"Tag", eng.namep},
             {"CreationTime", eng.floatp},
+            {"PlacedComponent", eng.compp},
         };
         actor = eng.add_class(
             "Actor", eng_core, actor_props,
@@ -941,9 +942,23 @@ TEST(game_natives_iterators) {
     Property* comps = actor->cls->find_prop(names().make("Components"));
     auto* arr = reinterpret_cast<ScriptArray*>(actor->props + comps->offset);
     Property* inner = prop_inner(comps);
-    array_resize(*arr, 2, inner->elem_size);
+    Object* foreign = f.make("Engine.ActorComponent");
+    Object* template_actor = f.make("Engine.Actor");
+    template_actor->flags |= RF_ClassDefaultObject;
+    Object* inherited = f.make("Engine.ActorComponent");
+    inherited->outer = template_actor;
+    auto* owner = comp1->cls->find_prop(names().make("Owner"));
+    set_obj(comp1->props + owner->offset, actor);  // runtime attachment
+    set_obj(inherited->props + owner->offset, actor);  // stale inherited component
+    comp2->outer = actor;
+    auto* placed = actor->cls->find_prop(names().make("PlacedComponent"));
+    set_obj(actor->props + placed->offset, comp2);
+    const auto stride = prop_element_stride(inner);
+    array_resize(*arr, 4, stride);
     set_obj(static_cast<uint8_t*>(arr->data), comp1);
-    set_obj(static_cast<uint8_t*>(arr->data) + inner->elem_size, comp2);
+    set_obj(static_cast<uint8_t*>(arr->data) + stride, comp1);  // duplicate
+    set_obj(static_cast<uint8_t*>(arr->data) + 2 * stride, foreign);
+    set_obj(static_cast<uint8_t*>(arr->data) + 3 * stride, inherited);
 
     Object* base = f.lk.find_class("Engine.ActorComponent");
     Function* all = f.lk.find("Engine.Actor.AllOwnedComponents") &&

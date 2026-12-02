@@ -1076,7 +1076,8 @@ bool Kismet::activate_input(Object* op, int input_index) {
     if (input) bool_put(n_.il_impulse, input, true);
     if (op->cls->path() == "Engine.SeqAct_ToggleCinematicMode" &&
         ((action_in_package(op, "Chapter1_W1_Cin_121b") && op->export_index == 389) ||
-         action_in_package(op, "Chapter1_W2_RR_02_S"))) {
+         action_in_package(op, "Chapter1_W2_RR_02_S") ||
+         (action_in_package(op, "Chapter1_W2_RR_03_S") && op->export_index == 581))) {
         auto* player = world_.local_player();
         Object* controller = player ? player->controller() : nullptr;
         const bool enabled = input_index == 0;

@@ -277,6 +277,7 @@ private:
     std::unique_ptr<TouchBroadphase, DeleteTouchBroadphase> touch_broadphase_;
     uint64_t actor_list_revision_ = 0;
     uint64_t fight_binding_revision_ = uint64_t(-1);
+    Class* clock_bomb_class_ = nullptr;
     Class* npc_projectile_class_ = nullptr;
     Class* melee_weapon_class_ = nullptr;
     Class* kynapse_pawn_class_ = nullptr;

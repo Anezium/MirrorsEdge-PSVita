@@ -39,6 +39,7 @@ set(AMR_CORE_SOURCES
   src/core/natives_kynapse.cpp
   src/core/combat_radius.cpp
   src/core/npc_projectile.cpp
+  src/core/clock_bomb.cpp
   src/core/npc_notifies.cpp
   src/core/player.cpp
   src/core/live_camera.cpp
@@ -391,7 +392,23 @@ else()
   set(AMR_UI_ORACLE_EXCHANGE "" CACHE PATH "Lab exchange directory for TV-0028")
   set(AMR_W2_HYSTERIA_VECTORS "" CACHE FILEPATH "Owner's TV-0030-hysteria.json")
   set(AMR_W2_BOOTSTRAP_VECTORS "" CACHE FILEPATH "Owner's TV-0055.json")
+  set(AMR_W2_MECHANICS_VECTORS "" CACHE FILEPATH "Owner's TV-0057.json")
   if(Python3_Interpreter_FOUND AND Python3_VERSION VERSION_GREATER_EQUAL 3.9)
+    if(AMR_W2_MECHANICS_VECTORS)
+      add_executable(amr_w2_native_vectors tests/unit/w2_native_vectors.cpp)
+      target_link_libraries(amr_w2_native_vectors amr_core)
+      add_test(NAME w2_tv0057_native_contract COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w2_native_vectors.py"
+        $<TARGET_FILE:amr_w2_native_vectors> "${AMR_W2_MECHANICS_VECTORS}")
+      foreach(mode IN ITEMS retained nrm1)
+        add_test(NAME w2_tv0057_cooked_contract_${mode} COMMAND "${Python3_EXECUTABLE}" -B
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w2_mechanics_script_vectors.py"
+          $<TARGET_FILE:amr_w2_fixture> "${AMR_W2_MECHANICS_VECTORS}" ${mode})
+        set_tests_properties(w2_tv0057_cooked_contract_${mode} PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+        add_test(NAME w2_mechanics_${mode} COMMAND amr_w2_fixture mechanics ${mode})
+        set_tests_properties(w2_mechanics_${mode} PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+      endforeach()
+    endif()
     if(AMR_W2_BOOTSTRAP_VECTORS)
       foreach(mode IN ITEMS retained nrm1)
         add_test(NAME w2_tv0055_bootstrap_${mode} COMMAND "${Python3_EXECUTABLE}" -B

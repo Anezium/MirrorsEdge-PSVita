@@ -13,6 +13,7 @@
 
 #include "linker.h"
 #include "kismet.h"
+#include "matinee.h"
 #include "props.h"
 #include "world.h"
 #include "detmath.h"
@@ -21,12 +22,14 @@
 namespace amr {
 
 bool LocalPlayer::forget_unloaded_objects(const std::unordered_set<Object*>& removed) {
-    pressed_keys_.clear();
-    left_click_ = false;
-    context_down_ = false;
     bool lost = false;
     for (Object** held : {&object_, &controller_, &input_}) {
         if (*held && removed.count(*held)) { *held = nullptr; lost = true; }
+    }
+    if (lost) {
+        pressed_keys_.clear();
+        left_click_ = false;
+        context_down_ = false;
     }
     if (camera_ && removed.count(camera_)) camera_ = nullptr;
     return lost;
@@ -101,12 +104,7 @@ bool script_console_exec(World& world, Object* receiver, std::string_view comman
     if (!(input >> token)) return false;
     const auto* function = world.vm().find_function(receiver, names().make(token));
     if (!function || !(function->func_flags & FUNC_Exec)) return false;
-    if (function->name == names().make("TryToCancelMatinee") &&
-        function->path() == "AliceGame.AlicePlayerController.TryToCancelMatinee") {
-        world.note_once("Input exec stopped at TryToCancelMatinee: ShouldShowSkipUI is not qualified");
-        return false;
-    }
-    using Arg = std::pair<const Property*, std::variant<int32_t, float>>;
+    using Arg = std::pair<const Property*, std::variant<int32_t, float, bool>>;
     std::vector<Arg> args;
     for (auto* property : function->own_props) {
         if (!(property->prop_flags & CPF_Parm) || (property->prop_flags & CPF_ReturnParm)) continue;
@@ -125,6 +123,11 @@ bool script_console_exec(World& world, Object* receiver, std::string_view comman
             const float n = std::strtof(token.c_str(), &end);
             if (errno || end != token.c_str() + token.size() || !std::isfinite(n)) return false;
             args.emplace_back(property, n);
+        } else if (property->pk == PropKind::Bool) {
+            const auto v = names().make(token);
+            if (v == names().make("true") || token == "1") args.emplace_back(property, true);
+            else if (v == names().make("false") || token == "0") args.emplace_back(property, false);
+            else return false;
         } else {
             // Additional reflected console types can be qualified separately.
             return false;
@@ -134,7 +137,8 @@ bool script_console_exec(World& world, Object* receiver, std::string_view comman
         [&](Function*, uint8_t* parms) {
             for (const auto& [p, value] : args) {
                 if (auto* n = std::get_if<int32_t>(&value)) put_int(parms + p->offset, *n);
-                else put_float(parms + p->offset, std::get<float>(value));
+                else if (auto* f = std::get_if<float>(&value)) put_float(parms + p->offset, *f);
+                else bool_set(p, parms + p->offset, std::get<bool>(value));
             }
         });
     if (dispatched && world.kismet() && world.kismet()->trace_enabled())
@@ -150,9 +154,44 @@ std::string_view trim_binding(std::string_view s) {
     return s.substr(first, s.find_last_not_of(" \t") - first + 1);
 }
 
+// Keep linker object order. Do not select by active-action order, export
+// number, or the cheat manager's separate CurrentMatinee reference.
+std::vector<Object*> playing_matinees(World& world, Object* controller, bool require_ui) {
+    std::vector<Object*> selected;
+    if (!world.get_bool(controller, "bCinematicMode")) return selected;
+    const auto* cls = world.linker().find_class("Engine.SeqAct_Interp");
+    if (!cls) return selected;
+    for (auto* object : world.linker().objects()) {
+        if (!object || object->kind != ObjKind::Object || !object->props || !object->is_a(cls) ||
+            (object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject))) continue;
+        if (!world.get_bool(object, "bIsPlaying") || !world.get_bool(object, "bIsSkippable") ||
+            (require_ui && !world.get_bool(object, "bShowSkipUI"))) continue;
+        selected.push_back(object);
+        if (require_ui) break;
+    }
+    return selected;
+}
+
+bool local_player_exec(World& world, Object* controller, std::string_view command) {
+    if (!world.local_player() || world.local_player()->controller() != controller) return false;
+    command = trim_binding(command);
+    const auto split = command.find_first_of(" \t");
+    if (names().make(std::string(command.substr(0, split))) != names().make("CANCELALICEGAMEMATINEE"))
+        return false;
+    const std::string threshold_arg(split == command.npos ? std::string_view{} : command.substr(split + 1));
+    const float threshold = std::strtof(threshold_arg.c_str(), nullptr);
+    auto* kismet = world.kismet();
+    if (kismet && kismet->matinee())
+        for (auto* op : playing_matinees(world, controller, false)) {
+            kismet->matinee()->advance_for_skip(op, threshold);
+        }
+    return true;
+}
+
 bool player_script_exec_except(World& world, Object* controller, std::string_view command,
                                const Object* already_tried) {
     if (!world.get_object(controller, "Player")) return false;
+    if (local_player_exec(world, controller, command)) return true;
     auto* pawn = world.get_object(controller, "Pawn");
     for (auto* receiver : {world.get_object(controller, "PlayerInput"), controller, pawn,
                            world.get_object(pawn, "InvManager"), world.get_object(pawn, "Weapon"),
@@ -165,6 +204,15 @@ bool player_script_exec_except(World& world, Object* controller, std::string_vie
 
 bool player_script_exec(World& world, Object* controller, std::string_view command) {
     return player_script_exec_except(world, controller, command, nullptr);
+}
+
+void native_should_show_skip_ui(Vm& vm, Frame& frame, Object* controller, uint8_t* result) {
+    Object* scratch = nullptr;
+    auto* out = vm.get_ref(frame, reinterpret_cast<uint8_t*>(&scratch));
+    vm.finish(frame);
+    const auto selected = vm.world ? playing_matinees(*vm.world, controller, true) : std::vector<Object*>{};
+    if (!selected.empty()) put_object(out, selected.front());
+    if (result) put_bool(result, !selected.empty());
 }
 
 bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
@@ -201,6 +249,24 @@ bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
             break;
         }
     }
+    // A skip hint responds to a fresh press. The cooked cheat-manager query
+    // can use CurrentMatinee even when the native cinematic query is gated.
+    if (phase == InputKeyPhase::Pressed &&
+        (world_.get_bool(controller_, "bCinematicMode") ||
+         get_object_on(get_object_on(controller_, "CheatManager"), "CurrentMatinee")))
+        world_.event_parms(controller_, "notifyInputKey", [&](Function* fn, uint8_t* parms) {
+            for (auto* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm)) continue;
+                auto* out = parms + p->offset;
+                if (p->name == names().make("Key")) put_name(out, key);
+                else if (p->name == names().make("Event"))
+                    put_byte(out, 0);
+                else if (p->name == names().make("AmountDepressed"))
+                    put_float(out, 1.f);
+                else if (p->name == names().make("bGamepad"))
+                    bool_set(p, out, names().str(key).rfind("XboxTypeS_", 0) == 0);
+            }
+        });
     bool handled = false;
     std::string_view rest(commands);
     while (!rest.empty()) {
@@ -214,8 +280,6 @@ bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
         handled |= script_console_exec(world_, input_, clause) ||
                    player_script_exec_except(world_, controller_, clause, input_);
     }
-    // The following retail ExecInputKey notification isn't the producer of
-    // TriggerHysteria. Its separate cinematic-skip native is not qualified.
     return handled;
 }
 

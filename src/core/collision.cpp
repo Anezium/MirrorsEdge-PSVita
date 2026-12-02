@@ -63,12 +63,14 @@ struct MeshData {
     std::vector<PrimTri> tris;   // kDOP, indices into verts
     std::vector<PrimTri> prims;  // convex/box/sphere, indices into prim_verts
     Object* body_setup = nullptr;
+    int32_t first_material = 0;
     size_t boxes = 0, spheres = 0, sphyls = 0, convex_hulls = 0;
 };
 
 struct CollisionAssetCache {
     std::unordered_map<size_t, TerrainAlphaMaps> terrain;
     std::unordered_map<size_t, MeshData> meshes;
+    std::unordered_map<size_t, int32_t> first_materials;
 
     static CollisionAssetCache* get(const Package& package) {
         return package.collision_assets_.get();
@@ -444,7 +446,7 @@ bool read_bulk(const uint8_t* d, size_t n, size_t pos, Bulk* b) {
 
 // Reads a UStaticMesh body and keeps the kDOP triangles, LOD0 positions and
 // the simple-collision primitives.
-bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bounds = false) {
+bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bounds = false, bool material_only = false) {
     if (!mesh || !mesh->package || mesh->export_index < 0) return false;
     Package& pkg = *mesh->package;
     BodyTags tags;
@@ -492,6 +494,8 @@ bool parse_static_mesh(Linker& lk, Object* mesh, MeshData* out, bool cache_bound
     const int32_t section_count = bei32(d + p);
     p += 4;
     if (section_count < 0 || section_count > 4096) return false;
+    if (section_count && in_range(p, 4, n)) out->first_material = bei32(d + p);
+    if (material_only) return true;
     for (int32_t s = 0; s < section_count; ++s) {
         if (!in_range(p, 9 * 4, n)) return false;
         p += 9 * 4;
@@ -2266,6 +2270,24 @@ static const MeshData* prepare_collision_mesh(Linker& linker, Object* mesh) {
     if (!decoded.ok && package.released())
         package.report_native_export_error(index, "static mesh collision decode failed after package release");
     return &decoded;
+}
+
+Object* static_mesh_first_material(Linker& linker, Object* mesh) {
+    if (!mesh || !mesh->package || mesh->export_index < 0 || !class_named(mesh, "StaticMesh")) return nullptr;
+    auto& package = *mesh->package;
+    if (const auto* cached = prepared_collision_mesh(mesh))
+        return linker.resolve(&package, cached->first_material);
+    const auto index = size_t(mesh->export_index);
+    auto& materials = CollisionAssetCache::prepare(package).first_materials;
+    auto it = materials.find(index);
+    if (it == materials.end()) {
+        // Legacy releases pre-read this field while the package is open.
+        // NRM stages can also read a retained body without a package reopen.
+        MeshData metadata;
+        parse_static_mesh(linker, mesh, &metadata, false, true);
+        it = materials.emplace(index, metadata.first_material).first;
+    }
+    return linker.resolve(&package, it->second);
 }
 
 void prepare_retained_collision_mesh(Linker& linker, Object* mesh) {

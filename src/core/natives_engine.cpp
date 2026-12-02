@@ -33,6 +33,7 @@
 #include "streaming.h"
 #include "weapon_contact.h"
 #include "npc_projectile.h"
+#include "clock_bomb.h"
 
 #include "audio_runtime.h"
 #include "collision.h"
@@ -565,7 +566,7 @@ void n_ComponentSetActorCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     set_bool_on(self, "CollideActors", collide);
     set_bool_on(self, "BlockActors", block);
-    set_bool_on(self, "bAlwaysCheckCollision", always);
+    set_bool_on(self, "AlwaysCheckCollision", always);
 }
 
 void n_ComponentSetTraceBlocking(Vm& vm, Frame& f, Object* self, uint8_t*) {
@@ -786,38 +787,78 @@ void n_SetDesiredRotation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, changed);
 }
 
-// AActor::AllOwnedComponents (SUB_826A9360): a foreach over the components the
-// actor owns. Only the components instantiated from the level's Components
-// array exist here; subobject components are not simulated.
+// UE3's actor component arrays can be inherited or absent on placed actors.
+// Read their host layout rather than assuming the cooked element size.
+struct ComponentArray {
+    const ScriptArray* array;
+    int32_t stride;
+
+    int32_t size() const { return array && array->data && stride >= int32_t(sizeof(Object*)) ? array->num : 0; }
+    Object* at(int32_t i) const {
+        Object* component = nullptr;
+        std::memcpy(&component, static_cast<const uint8_t*>(array->data) + size_t(i) * stride,
+                    sizeof component);
+        return component;
+    }
+};
+
+ComponentArray component_array(Object* actor, const char* field) {
+    const Property* p = class_prop(actor, field);
+    if (!p || p->pk != PropKind::Array || !actor->props) return {};
+    const Property* inner = prop_inner(p);
+    if (!inner || (inner->pk != PropKind::Component && inner->pk != PropKind::Object)) return {};
+    return {reinterpret_cast<const ScriptArray*>(actor->props + p->offset), prop_element_stride(inner)};
+}
+
+bool is_template_object(const Object* o);
+
+// AActor::AllOwnedComponents (SUB_826A9360). Include placed subobjects even
+// when the serialized actor never overrides the CDO's Components array.
 void n_AllOwnedComponents(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* base_obj = vm.get_object(f);
     uint8_t temp[sizeof(Object*)] = {0};
-    Property* out_prop = nullptr;
-    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    uint8_t* out = vm.get_ref(f, temp);
     vm.finish(f);
-    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
-    Property* ap = self && self->cls ? self->cls->find_prop(names().make("Components")) : nullptr;
-    ScriptArray* arr = ap && ap->pk == PropKind::Array && self->props
-                           ? reinterpret_cast<ScriptArray*>(self->props + ap->offset)
-                           : nullptr;
-    Property* inner = arr ? prop_inner(ap) : nullptr;
-    int32_t next = 0;
-    vm.iterate(f, [&]() -> bool {
-        if (!arr || !inner || inner->elem_size <= 0) return false;
-        while (next < arr->num) {
-            Object* c = nullptr;
-            std::memcpy(&c, static_cast<uint8_t*>(arr->data) + size_t(next++) * size_t(inner->elem_size),
-                        sizeof c);
-            if (!c) continue;
-            if (base && !c->is_a(base)) continue;
-            if (out) std::memcpy(out, &c, sizeof c);
-            return true;
+    const Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
+    const Class* component_class = vm.linker().find_class("Engine.ActorComponent");
+    std::vector<Object*> owned;
+    if (self && self->cls && self->props && component_class) {
+        World& w = W(vm, f);
+        const bool self_is_template = is_template_object(self);
+        const auto add = [&](Object* c) {
+            if (!c || !c->is_a(component_class) || (base && !c->is_a(base))) return;
+            if (c->outer != self &&
+                ((!self_is_template && is_template_object(c)) || obj_ref(w, c, "Owner") != self))
+                return;
+            if (std::find(owned.begin(), owned.end(), c) == owned.end()) owned.push_back(c);
+        };
+        // Preserve the attached-component order before adding unlisted subobjects.
+        for (const char* field : {"Components", "AllComponents"}) {
+            const auto list = component_array(self, field);
+            for (int32_t i = 0; i < list.size(); ++i) add(list.at(i));
         }
-        return false;
+        for (const Property* p : self->cls->all_props) {
+            if (p->pk != PropKind::Component) continue;
+            const auto stride = prop_element_stride(p);
+            if (stride < int32_t(sizeof(Object*))) continue;
+            for (int32_t i = 0; i < p->array_dim; ++i) {
+                Object* c = nullptr;
+                std::memcpy(&c, self->props + p->offset + size_t(i) * stride, sizeof c);
+                add(c);
+            }
+        }
+        if (self->package) {
+            for (Object* c : vm.linker().objects())
+                if (c && c->outer == self) add(c);
+        }
+    }
+    size_t next = 0;
+    vm.iterate(f, [&]() {
+        if (next == owned.size()) return false;
+        Object* c = owned[next++];
+        if (out) std::memcpy(out, &c, sizeof c);
+        return true;
     });
-    log_once(vm, "Engine.Actor.AllOwnedComponents",
-             "only components instantiated from the actor's Components array are visited; subobject "
-             "components do not exist");
 }
 
 // AActor::BasedActors (SUB_826A8EF0): a foreach over the actor's Attached
@@ -836,15 +877,16 @@ void n_BasedActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
                            ? reinterpret_cast<ScriptArray*>(self->props + ap->offset)
                            : nullptr;
     Property* inner = arr ? prop_inner(ap) : nullptr;
+    const auto stride = inner ? prop_element_stride(inner) : 0;
     int32_t next = 0;
     vm.iterate(f, [&]() -> bool {
-        if (!arr || !inner || inner->elem_size <= 0) return false;
+        if (!arr || !arr->data || stride < int32_t(sizeof(Object*))) return false;
         while (next < arr->num) {
             Object* a = nullptr;
-            std::memcpy(&a, static_cast<uint8_t*>(arr->data) + size_t(next++) * size_t(inner->elem_size),
+            std::memcpy(&a, static_cast<uint8_t*>(arr->data) + size_t(next++) * size_t(stride),
                         sizeof a);
             if (!a) continue;
-            if (!w.is_live(a)) continue;  // bDeleteMe
+            if (!w.is_live(a) || w.get_object(a, "Base") != self) continue;
             if (base && !a->is_a(base)) continue;
             if (out) std::memcpy(out, &a, sizeof a);
             return true;
@@ -1195,6 +1237,35 @@ ActorLineTrace script_line_trace(Object* source, ActorTraceTargets targets, int3
         targets = ActorTraceTargets::Blocking;
     return {source, targets, bool(extra & TracePhysicsVolumes), bool(extra & TraceSkipMovers),
             bool(extra & TraceBullet)};
+}
+
+// AActor::FindSpot checks a candidate position, not a movement sweep.
+void n_FindSpot(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 extent{}, scratch{};
+    vm.get_struct(f, &extent, sizeof extent);
+    auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&scratch));
+    vm.finish(f);
+    Vec3 spot{};
+    std::memcpy(&spot, out, sizeof spot);
+    auto* geometry = collision_world();
+    ActorLineTrace policy{self, ActorTraceTargets::World};
+    policy.complex = W(vm, f).get_bool(self, "bCollideComplex");
+    const auto query = policy.geometry_query();
+    bool accepted = false;
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        CollisionHit hit;
+        if (!geometry || !geometry->line_trace(spot, spot, extent, &hit, nullptr, -2.f, false,
+                                               SweepContact::Any, &query)) {
+            accepted = true;
+            break;
+        }
+        // A non-penetrating contact does not supply a correction.
+        if (hit.depth <= 0.f) break;
+        const float distance = hit.depth + .125f;
+        spot = {spot.x + hit.normal.x*distance, spot.y + hit.normal.y*distance, spot.z + hit.normal.z*distance};
+    }
+    if (accepted) put_vec(out, spot);
+    if (result) put_bool(result, accepted);
 }
 
 void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -2138,6 +2209,28 @@ void n_SetDecalMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // AKActor::GetKActorPhysMaterial (SUB_824F0430): the physical material the
 // rigid body's contact would use; there is no body or physics material here.
+void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    auto* mesh = vm.get_object(f);
+    vm.finish(f);
+    auto& w = W(vm, f);
+    auto* material = static_mesh_first_material(vm.linker(), mesh);
+    const auto* interface = vm.linker().find_class("Engine.MaterialInterface");
+    const auto* instance = vm.linker().find_class("Engine.MaterialInstance");
+    std::vector<Object*> seen;
+    Object* physical = nullptr;
+    while (material && material->is_a(interface)) {
+        if (std::find(seen.begin(), seen.end(), material) != seen.end()) {
+            physical = w.get_object(w.get_object(w.game_engine(), "DefaultMaterial"), "PhysMaterial");
+            break;
+        }
+        seen.push_back(material);
+        physical = w.get_object(material, "PhysMaterial");
+        if (physical || !material->is_a(instance)) break;
+        material = w.get_object(material, "Parent");
+    }
+    if (result) put_object(result, physical);
+}
+
 void n_GetKActorPhysMaterial(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     log_once(vm, "Engine.KActor.GetKActorPhysMaterial",
@@ -3637,38 +3730,25 @@ void n_AutonomousPhysics(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "Acceleration against the level collision");
 }
 
-// AActor::ComponentList (SUB_826A9138): a foreach over the actor's components
-// of BaseClass. Like AllOwnedComponents, only the components instantiated from
-// the level's Components array exist here.
+// AActor::ComponentList (SUB_826A9138): a foreach over the actor's
+// Components array, filtered by BaseClass.
 void n_ComponentList(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* base_obj = vm.get_object(f);
     uint8_t temp[sizeof(Object*)] = {0};
-    Property* out_prop = nullptr;
-    uint8_t* out = vm.get_ref(f, temp, &out_prop);
+    uint8_t* out = vm.get_ref(f, temp);
     vm.finish(f);
-    Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
-    Property* ap = self && self->cls ? self->cls->find_prop(names().make("Components")) : nullptr;
-    ScriptArray* arr = ap && ap->pk == PropKind::Array && self->props
-                           ? reinterpret_cast<ScriptArray*>(self->props + ap->offset)
-                           : nullptr;
-    Property* inner = arr ? prop_inner(ap) : nullptr;
+    const Class* base = base_obj && base_obj->kind == ObjKind::Class ? static_cast<Class*>(base_obj) : nullptr;
     int32_t next = 0;
-    vm.iterate(f, [&]() -> bool {
-        if (!arr || !inner || inner->elem_size <= 0) return false;
-        while (next < arr->num) {
-            Object* c = nullptr;
-            std::memcpy(&c, static_cast<uint8_t*>(arr->data) + size_t(next++) * size_t(inner->elem_size),
-                        sizeof c);
-            if (!c) continue;
-            if (base && !c->is_a(base)) continue;
+    vm.iterate(f, [&]() {
+        const auto list = component_array(self, "Components");
+        while (next < list.size()) {
+            Object* c = list.at(next++);
+            if (!c || (base && !c->is_a(base))) continue;
             if (out) std::memcpy(out, &c, sizeof c);
             return true;
         }
         return false;
     });
-    log_once(vm, "Engine.Actor.ComponentList",
-             "only components instantiated from the actor's Components array are visited; subobject "
-             "components do not exist");
 }
 
 // AActor::DrawDebugBox / DrawDebugCone / DrawDebugCylinder / DrawDebugLine: the
@@ -5587,6 +5667,8 @@ void register_checkpoint_natives(Vm& vm) {
 void register_engine_actor_natives(Vm& vm, World& world) {
     register_weapon_melee_natives(vm);
     register_npc_projectile_natives(vm);
+    register_clock_bomb_natives(vm);
+    vm.register_native("AliceGame.AlicePlayerController.ShouldShowSkipUI", native_should_show_skip_ui);
 
 
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
@@ -5675,6 +5757,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
         NATIVE_CASE("Engine.SkeletalMeshComponent.DetachComponent", n_DetachSkeletalComponent),
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
+        NATIVE_CASE("Engine.Actor.FindSpot", n_FindSpot),
         NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),
         NATIVE_CASE("Engine.Actor.TraceComponent", n_TraceComponent),
         NATIVE_CASE("Engine.Actor.TraceActors", n_TraceActors),
@@ -5798,6 +5881,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.DecalComponent.SetDecalMaterial", n_SetDecalMaterial),
         NATIVE_CASE("Engine.DecalComponent.ResetToDefaults", n_DecalResetToDefaults),
         NATIVE_CASE("Engine.KActor.GetKActorPhysMaterial", n_GetKActorPhysMaterial),
+        NATIVE_CASE("AliceGame.AlicePhysicalMaterialProperty.GetPhysMatFromStaticMesh",
+                    n_GetPhysMatFromStaticMesh),
         NATIVE_CASE("Engine.MaterialInterface.GetScalarParameterValue", n_GetScalarParameterValue),
         NATIVE_CASE("Engine.MaterialInterface.GetTextureParameterValue",
                     n_GetTextureParameterValue),

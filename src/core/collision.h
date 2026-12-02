@@ -446,6 +446,7 @@ struct TerrainAlphaMaps {
 };
 const TerrainAlphaMaps* terrain_alpha_maps(const Object* terrain);
 // Cooked retention selects individual breakable stage meshes.
+Object* static_mesh_first_material(Linker& linker, Object* mesh);
 void prepare_retained_collision_mesh(Linker& linker, Object* mesh);
 // Shared enumerator for the offline cook and the manifest-absent fallback.
 void visit_breakable_collision_meshes(Object* actor, const std::function<void(Object*)>& visit);

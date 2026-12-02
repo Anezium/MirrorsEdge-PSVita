@@ -46,6 +46,7 @@ public:
     void checkpoint_capture(Object* op, CheckpointWriter& w) const;
     void checkpoint_clear() { plays_.clear(); }
     void checkpoint_restore(Object* op, CheckpointReader& r);
+    void advance_for_skip(Object* op, float threshold);
     void set_position(Object* op, float position, bool jump);
     void stop_input(Object* op);
     void add_player_to_director_tracks(Object* op, Object* pc);

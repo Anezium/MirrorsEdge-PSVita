@@ -12,6 +12,7 @@
 #include "natives_engine.h"
 #include "npc_notifies.h"
 #include "npc_projectile.h"
+#include "clock_bomb.h"
 #include "weapon_contact.h"
 #include "perf.h"
 #include "streaming.h"
@@ -400,10 +401,22 @@ bool World::adopt_levels(const std::vector<std::string>& packages, std::string* 
 
 void World::capture_level_actor_arrays(const std::vector<Object*>& objects, bool prepare_native) {
     Class* level_class = original_begin_route ? lk_.find_class("Engine.Level") : nullptr;
+    const auto* interp_actor = prepare_native ? lk_.find_class("Engine.InterpActor") : nullptr;
     for (Object* o : objects) {
         if (!o || o->kind != ObjKind::Object) continue;
         if (prepare_native) {
             prepare_breakable_collision_assets(lk_, o);
+            if (interp_actor && o->is_a(interp_actor)) {
+                const auto read_component = [&](const char* name) {
+                    Object* component = nullptr;
+                    if (auto* data = field(o, name, PropKind::Component))
+                        std::memcpy(&component, data, sizeof component);
+                    return component;
+                };
+                auto* component = read_component("StaticMeshComponent");
+                if (!component) component = read_component("CollisionComponent");
+                (void)static_mesh_first_material(lk_, get_object(component, "StaticMesh"));
+            }
             (void)terrain_alpha_maps(o);
         } else if (actor_class_ && o->is_a(actor_class_)) {
             capture_actor_brush_bounds(o);
@@ -856,6 +869,11 @@ Object* World::spawn(Class* cls, Object* owner, Name tag, const Vec3& loc, const
         set_object(a, "Owner", owner);
         event(owner, "GainedChild", fill_first_object, &a);
     }
+    if (owner && a->is_a(lk_.find_class("AliceGame.AliceClonePawn"))) {
+        auto* source = get_object(owner, "MyAlicePawn");
+        if (source && source->is_a(lk_.find_class("AliceGame.AlicePawn")))
+            set_object(a, "MyAlicePawn", source);
+    }
     if (begun_play_ && original_begin_route) {
         pre_begin(a);
         if (!is_live(a)) return refuse("destroyed in PreBeginPlay");
@@ -1048,6 +1066,7 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
     perf::ExclusiveZone iteration(perf::kActorIteration);
     tick_list_ = actors_;
     if (fight_binding_revision_ != lk_.binding_revision()) {
+        clock_bomb_class_ = lk_.find_class("AliceGame.AliceClonePawn");
         npc_projectile_class_ = lk_.find_class("AliceGame.NpcProjectile");
         melee_weapon_class_ = lk_.find_class("AliceGame.AliceGameWeaponBase");
         kynapse_pawn_class_ = lk_.find_class("AliceGame.AliceGameKynapsePawn");
@@ -1070,6 +1089,8 @@ bool World::tick(float dt, const std::function<bool(bool, float&)>& prepare) {
         // (+0x9CC mask 0x400), skipping the parent tick and both scans.
         const bool kynapse = kynapse_pawn && a->is_a(kynapse_pawn);
         if (kynapse && get_bool(a, "bPauseTick")) continue;
+        if (clock_bomb_class_ && a->is_a(clock_bomb_class_)) tick_clock_bomb(*this, a, dt);
+        if (!is_live(a)) continue;
         {
             if (melee_weapon && a->is_a(melee_weapon)) {
                 perf::RootZone<perf::RootFight> root;
