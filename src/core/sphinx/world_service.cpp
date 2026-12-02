@@ -353,9 +353,11 @@ struct WorldService::Impl {
             const bool accepted = subcondition_can_interrupt(phase, sub->can_break, health_break);
             SPHINX_TRACE(*this, "subcondition type=%u result=256 slot=%d phase=%d accepted=%d cursor=%lld", unsigned(sub->accepted_type),
                   sub->slot, int(phase), accepted, static_cast<long long>(brain->location().cursor));
+#ifdef AMR_FIGHT_DIAGNOSTICS
             if (service.trace)
                 for (const auto& row : rows)
                     SPHINX_TRACE(*this, "subcondition row type=%u live_limit=%lld", unsigned(row.type), static_cast<long long>(row.remaining));
+#endif
 
             if (accepted && sub->slot >= 0 && size_t(sub->slot) < fight.misc.size()) {
                 close_package();

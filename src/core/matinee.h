@@ -92,6 +92,7 @@ private:
         Property* disable = nullptr;       // bDisableTrack
         // InterpTrackMove
         Property* move_frame = nullptr;
+        Property* raw_actor_frame = nullptr;
         Property* rot_mode = nullptr;
         Property* lin_tension = nullptr;
         Property* ang_tension = nullptr;
@@ -131,6 +132,8 @@ private:
         bool saved = false;
         Vec3 saved_loc{};
         Rot3 saved_rot{};
+        Vec3 move_reference_pos{};
+        Rot3 move_reference_rot{};
         uint8_t saved_physics = 0;
         bool saved_hidden = false;
         // Per-track property backup.
@@ -175,6 +178,7 @@ private:
     void init_play(Object* op, Play* play);
     float compute_length(Object* data) const;
     void save_actor(GroupInst* gi, TrackInst* ti);
+    void save_move_reference(TrackInst* ti, float time) const;
     void save_track_property(TrackInst* ti);
 
     // Playback.

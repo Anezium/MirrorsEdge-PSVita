@@ -573,7 +573,7 @@ TEST(matinee_relative_move_uses_the_initial_frame) {
     Builder::set_byte(r.track, "MoveFrame", 1);  // IMF_RelativeToInitial
     std::vector<Builder::Point> pos(2);
     pos[0].t = 0.f; pos[0].v[0] = 10.f; pos[0].mode = 0;
-    pos[1].t = 1.f; pos[1].v[0] = 10.f; pos[1].mode = 0;
+    pos[1].t = 1.f; pos[1].v[0] = 30.f; pos[1].mode = 0;
     Builder::vector_curve(r.track, "PosTrack", pos);
     std::string err;
     CHECK(f.kismet->adopt_sequence(r.seq, &err));
@@ -581,8 +581,53 @@ TEST(matinee_relative_move_uses_the_initial_frame) {
     f.kismet->tick(0.f);
     const Vec3 loc = f.world->get_vec(actor, "Location");
     CHECK(near(loc.x, 100.f, 0.5f));
-    CHECK(near(loc.y, 210.f, 0.5f));
+    CHECK(near(loc.y, 200.f, 0.5f));
     CHECK(near(loc.z, 300.f, 0.5f));
+    f.kismet->tick(0.5f);
+    const Vec3 moved = f.world->get_vec(actor, "Location");
+    CHECK(near(moved.x, 100.f, 0.5f));
+    CHECK(near(moved.y, 210.f, 0.5f));
+    CHECK(near(moved.z, 300.f, 0.5f));
+}
+
+TEST(matinee_relative_move_rebases_nonzero_position_and_rotation) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Builder b = f.builder();
+    Rig r = make_rig(f, "Actor");
+    Object* actor = b.make("Engine.InterpActor", nullptr, "RebasedActor");
+    CHECK(r.interp && r.track && actor);
+    if (!r.interp || !r.track || !actor) return;
+    f.world->set_vec(actor, "Location", Vec3{100.f, 200.f, 300.f});
+    f.world->set_rot(actor, "Rotation", Rot3{0, 16384, 0});
+    bind_actor(f, r, actor);
+    Builder::set_byte(r.track, "MoveFrame", 1);
+    std::vector<Builder::Point> pos(2), euler(2);
+    pos[0].v[0] = 1000.f;
+    pos[0].v[1] = -2000.f;
+    pos[0].v[2] = -3000.f;
+    pos[1] = pos[0];
+    pos[1].t = 1.f;
+    pos[1].v[0] = 1040.f;
+    euler[0].v[2] = -90.f;
+    euler[1].t = 1.f;  // 90-degree yaw change from the first key
+    Builder::vector_curve(r.track, "PosTrack", pos);
+    Builder::vector_curve(r.track, "EulerTrack", euler);
+    CHECK(f.kismet->adopt_sequence(r.seq, nullptr));
+    CHECK(f.kismet->activate_input(r.interp, 0));
+    f.kismet->tick(0.f);
+    const Vec3 origin = f.world->get_vec(actor, "Location");
+    CHECK(near(origin.x, 100.f, 0.01f));
+    CHECK(near(origin.y, 200.f, 0.01f));
+    CHECK(near(origin.z, 300.f, 0.01f));
+    CHECK_EQ(f.world->get_rot(actor, "Rotation").yaw, 16384);
+    f.kismet->tick(0.5f);
+    const Vec3 middle = f.world->get_vec(actor, "Location");
+    CHECK(near(middle.x, 80.f, 0.1f));
+    CHECK(near(middle.y, 200.f, 0.1f));
+    CHECK(near(middle.z, 300.f, 0.1f));
+    CHECK(near(float(f.world->get_rot(actor, "Rotation").yaw), 24576.f, 2.f));
 }
 
 TEST(matinee_float_property_track) {
