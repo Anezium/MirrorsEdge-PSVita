@@ -32,6 +32,13 @@
 #include "detmath.h"
 
 namespace amr {
+const std::array<float, 7>* retained_actor_brush_bounds(const Object* model) {
+    if (!model || !model->package || model->export_index < 0) return nullptr;
+    const auto& bounds = model->package->actor_brush_bounds_;
+    const auto it = bounds.find(size_t(model->export_index));
+    return it == bounds.end() ? nullptr : &it->second;
+}
+
 namespace {
 
 constexpr float kTiny = 1e-4f;
@@ -187,6 +194,8 @@ struct ModelBounds {
 };
 
 ModelBounds model_bounds(Object* model) {
+    if (const auto* b = retained_actor_brush_bounds(model))
+        return {true, {(*b)[0], (*b)[1], (*b)[2]}, {(*b)[3], (*b)[4], (*b)[5]}, (*b)[6]};
     ModelBounds out;
     if (!model || !model->package || model->export_index < 0) return out;
     Package& pkg = *model->package;
@@ -1296,6 +1305,22 @@ void World::configure_touch_broadphase(TouchBroadphaseMode mode) {
 
 uint64_t World::touch_broadphase_checks() const {
     return touch_broadphase_ ? touch_broadphase_->checks : 0;
+}
+
+void capture_actor_brush_bounds(Object* actor) {
+    if (!actor || !actor->props || bool_prop(actor, WorldGeometry)) return;
+    auto capture = [](Object* model) {
+        if (!model || !model->package || model->export_index < 0 ||
+            model->package->released() || retained_actor_brush_bounds(model)) return;
+        const auto bounds = model_bounds(model);
+        if (!bounds.ok) return;
+        model->package->actor_brush_bounds_.emplace(size_t(model->export_index),
+            std::array<float, 7>{bounds.origin.x, bounds.origin.y, bounds.origin.z,
+                                 bounds.extent.x, bounds.extent.y, bounds.extent.z, bounds.radius});
+    };
+    Object* component = collision_component(actor);
+    if (class_contains(component, BrushComp)) capture(object_prop(component, Brush));
+    capture(object_prop(actor, Brush));
 }
 
 const char* actor_shape_kind_name(ActorShape::Kind kind) {

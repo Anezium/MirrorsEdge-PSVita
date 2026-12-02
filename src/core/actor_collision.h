@@ -57,6 +57,9 @@ struct ActorShape {
     bool valid() const { return kind != Kind::None; }
 };
 
+// Captures Model bounds before manifest-managed package storage is released.
+void capture_actor_brush_bounds(Object* actor);
+
 // Reads the shape of `actor`; `None` when it has no supported primitive.
 ActorShape actor_shape(World& world, Object* actor);
 // Axis-aligned overlap of two shapes (the narrow phase of the touch pass).

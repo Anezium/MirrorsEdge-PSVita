@@ -90,3 +90,10 @@ the existing one-shot retention, with zstd applied losslessly when it saves
 resident bytes. Core Alice clips still use the existing
 startup decode/bind. The streaming state does not keep object pointers into the
 manifest. Per-package staging re-resolves ordinals on each load.
+
+Manifest-managed startup and streamed actor adoption capture model-local
+brush bounds before closing the package. Dynamic actor transforms still
+apply at query time. This keeps brush-backed trigger touches available
+after release. The cook also selects the static collision meshes owned by
+cooked item pickup components, including tooth drops first spawned after
+an encounter death.

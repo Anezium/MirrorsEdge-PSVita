@@ -396,6 +396,8 @@ void World::capture_level_actor_arrays(const std::vector<Object*>& objects, bool
         if (prepare_native) {
             prepare_breakable_collision_assets(lk_, o);
             (void)terrain_alpha_maps(o);
+        } else if (actor_class_ && o->is_a(actor_class_)) {
+            capture_actor_brush_bounds(o);
         }
         if (level_class && o->is_a(level_class) &&
             !(o->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)))
