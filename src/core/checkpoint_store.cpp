@@ -23,7 +23,7 @@ namespace amr {
 namespace {
 
 constexpr uint32_t persistent_version = 0x31, companion = 0xF20F, snapshot_version = 3;
-constexpr uint32_t amr_magic = 0x43524d41, amr_version = 2; // AMRC
+constexpr uint32_t amr_magic = 0x43524d41, amr_version = 3; // AMRC. v2 stored two bitmasks, not the REQ-0047 byte tail.
 constexpr size_t checksum_pos = 20;
 constexpr size_t text_limit = 4096;
 

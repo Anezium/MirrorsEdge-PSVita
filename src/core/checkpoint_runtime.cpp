@@ -63,11 +63,45 @@ const std::initializer_list<const char*> controller_motion = {
     "OriginalInputVector", "bProjectInputToControllerSpace", "bProjectInputToPreCameraSpace",
     "bEnableARM", "bCheatFlying", "bCinematicMode", "bIgnoreMoveInput", "bIgnoreLookInput"
 };
-constexpr const char* abilities[] = {
-    "bCanDoubleJump", "bCanFloat", "bCanSprint", "bCanCombat", "bCanShrink", "bCanLockon",
-    "bCanAiming", "bCanShowPath", "bCanShowCat", "bCanEnableSonar", "bCanClockBomb",
-    "bCanHysteria", "bCanBlock", "bCanDeflect", "bCanDodge"
+// REQ-0047: the persistent controller tail is fifteen byte booleans in
+// retail order. It is not an acquisition bitset or part of the actor record.
+struct AbilityFields { const char* live; const char* backup; };
+#define ABILITY(field) {#field, #field "BackupWonderLand"}
+constexpr AbilityFields abilities[] = {
+    ABILITY(bCanDoubleJump), ABILITY(bCanFloat), ABILITY(bCanSprint), ABILITY(bCanCombat),
+    ABILITY(bCanShrink), ABILITY(bCanLockon), ABILITY(bCanAiming), ABILITY(bCanShowPath),
+    ABILITY(bCanShowCat), ABILITY(bCanEnableSonar), ABILITY(bCanClockBomb), ABILITY(bCanHysteria),
+    ABILITY(bCanBlock), ABILITY(bCanDeflect), ABILITY(bCanDodge)
 };
+#undef ABILITY
+using WonderlandPermissions = std::array<bool, std::size(abilities)>;
+
+void write_wonderland_permissions(CheckpointWriter& writer, World& w, Object* pawn) {
+    const bool sample = w.get_bool(pawn, "bArchetypeWonderLand");
+    for (const auto& ability : abilities) {
+        if (sample) w.set_bool(pawn, ability.backup, w.get_bool(pawn, ability.live));
+        writer.byte(w.get_bool(pawn, ability.backup));
+    }
+}
+
+WonderlandPermissions read_wonderland_permissions(CheckpointReader& reader) {
+    WonderlandPermissions values{};
+    for (auto& value : values) {
+        const auto v = reader.byte();
+        if (v > 1) throw std::runtime_error("invalid Wonderland permission byte");
+        value = v != 0;
+    }
+    reader.end();
+    return values;
+}
+
+void apply_wonderland_permissions(World& w, Object* pawn, const WonderlandPermissions& values) {
+    for (size_t i = 0; i < values.size(); ++i)
+        w.set_bool(pawn, abilities[i].backup, values[i]);
+    if (w.get_bool(pawn, "bArchetypeWonderLand"))
+        for (size_t i = 0; i < values.size(); ++i)
+            w.set_bool(pawn, abilities[i].live, values[i]);
+}
 
 Object* checkpoint_default(World& w) {
     auto* c = w.linker().find_class("AliceGame.AliceCheckpoint");
@@ -170,13 +204,7 @@ CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location) {
     checkpoint_write_fields(pc, controller, controller_fields, "WeaponLevel",
                             reinterpret_cast<const uint8_t*>(levels.data()));
     checkpoint_write_fields(pc, pawn, pawn_progress);
-    uint32_t active = 0, backup = 0;
-    for (unsigned i = 0; i < std::size(abilities); ++i) {
-        active |= uint32_t(w.get_bool(pawn, abilities[i])) << i;
-        const auto key = std::string(abilities[i]) + "BackupWonderLand";
-        backup |= uint32_t(w.get_bool(pawn, key.c_str())) << i;
-    }
-    pc.word(active); pc.word(backup);
+    write_wonderland_permissions(pc, w, pawn);
     s.manager = std::move(pm.bytes); s.game = std::move(pg.bytes); s.controller = std::move(pc.bytes);
 
     w.event(checkpoint_default(w), "PreSaveCheckpoint");
@@ -358,9 +386,7 @@ void checkpoint_validate_runtime(Vm& vm, const CheckpointSnapshot& s) {
     (void)cp.text();
     checkpoint_validate_fields(cp, pc, controller_fields);
     checkpoint_validate_fields(cp, pawn, pawn_progress);
-    (void)cp.count((1u << std::size(abilities)) - 1);
-    (void)cp.count((1u << std::size(abilities)) - 1);
-    cp.end();
+    (void)read_wonderland_permissions(cp);
     std::unordered_set<std::string> actors;
     for (const auto& row : s.actors) {
         auto* type = lk.find_class(row.type);
@@ -432,14 +458,9 @@ int checkpoint_apply(World& w, Streaming* stream, const GameStartup& game, const
 
     checkpoint_read_fields(pc, controller, controller_fields, resolve);
     checkpoint_read_fields(pc, pawn, pawn_progress, resolve);
-    const auto active = pc.word(), backup = pc.word();
-    pc.end();
-    for (unsigned i = 0; i < std::size(abilities); ++i) {
-        const auto key = std::string(abilities[i]) + "BackupWonderLand";
-        w.set_bool(pawn, key.c_str(), (backup & (1u << i)) != 0);
-        if (!w.get_bool(pawn, "bInLondon"))
-            w.set_bool(pawn, abilities[i], ((active | backup) & (1u << i)) != 0);
-    }
+    const auto permissions = read_wonderland_permissions(pc);
+    // A pawnless capture writes an empty identity and placeholder false bytes.
+    if (!pawn_path.empty()) apply_wonderland_permissions(w, pawn, permissions);
     w.event(controller, "PostApplyPersistentData");
     if (log) log("checkpoint persistent progression applied");
 

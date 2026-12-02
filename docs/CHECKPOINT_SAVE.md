@@ -44,6 +44,26 @@ development packs use a local directory and script-package fingerprint;
 changing cooked maps requires regenerating the pack stamp for a sealed
 release.
 
+### Wonderland permission backups
+
+AMRC schema 3 ends the variable-length persistent controller blob with
+15 boolean bytes (0 or 1), in REQ-0047 order: DoubleJump, Float, Sprint,
+Combat, Shrink, Lockon, Aiming, ShowPath, Cat, Sonar, ClockBomb, Hysteria,
+Block, Deflect, Dodge. These replace schema 2's two masks. Older AMRC
+files are rejected rather than interpreting either old mask as permission
+bytes. The retail header words, snapshot version and 0x19000 snapshot offset
+are unchanged.
+
+Capture samples live permissions only if the pawn's reflected
+`bArchetypeWonderLand` is set. Other forms keep their existing Wonderland
+backups. The London start projection takes that flag from the London
+archetype template, not the spawn CDO. Restore first reinstates the backup
+properties, then copies all
+15 values to the live permissions only under the same flag, including
+false values. A pawnless capture has no permissions to apply. Neither
+`AbilityGot` nor the checkpoint's location grants a permission. This
+change does not implement the retail native pawn/archetype swap.
+
 ## Restore
 
 Travel selects the saved persistent map. Saved effective level flags are
