@@ -57,7 +57,7 @@ void write_element(CheckpointWriter& w, const Property* p, const uint8_t* a, uns
     case PropKind::Array: {
         const auto list = get<ScriptArray>(a);
         const auto* inner = prop_inner(p);
-        const int stride = prop_element_stride(inner);
+        const int stride = inner ? prop_element_stride(inner) : 0;
         if (list.num < 0 || list.num > 8192 || (list.num && (!list.data || stride <= 0)))
             throw std::runtime_error("invalid checkpoint property array");
         w.word(uint32_t(list.num));
@@ -100,7 +100,7 @@ void read_element(CheckpointReader& r, const Property* p, uint8_t* a,
     case PropKind::Array: {
         const auto n = r.count(8192);
         const auto* inner = prop_inner(p);
-        const int stride = prop_element_stride(inner);
+        const int stride = inner ? prop_element_stride(inner) : 0;
         if (stride <= 0 || n * uint64_t(stride) > kCheckpointMaxBytes)
             throw std::runtime_error("invalid checkpoint property array");
         prop_destroy_elem(p, a);

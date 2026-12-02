@@ -161,7 +161,7 @@ CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location) {
     // The local controller/pawn paths may have different generated suffixes
     // after travel. Store identities for rebinding Kismet refs, not pointers.
     pc.text(controller->path());
-    pc.text(pawn->path());
+    pc.text(pawn ? pawn->path() : "");
     const auto levels = persisted_weapon_levels(w, controller, pawn);
     checkpoint_write_fields(pc, controller, controller_fields, "WeaponLevel",
                             reinterpret_cast<const uint8_t*>(levels.data()));
@@ -328,11 +328,13 @@ int checkpoint_apply(World& w, Streaming* stream, const GameStartup& game, const
     std::unordered_map<std::string, Object*> actors;
     for (auto* a : w.actors()) if (w.is_live(a)) actors.emplace(a->path(), a);
     actors[controller_path] = controller;
-    actors[pawn_path] = pawn;
+    if (!pawn_path.empty()) actors[pawn_path] = pawn;
     const auto resolve = [&](const std::string& path) -> Object* {
         const auto it = actors.find(path);
         if (it != actors.end()) return w.is_live(it->second) ? it->second : nullptr;
-        return w.linker().find(path);
+        auto* obj = w.linker().find(path);
+        if (obj && obj->is_a(w.actor_class()) && !w.is_live(obj)) return nullptr;
+        return obj;
     };
 
     checkpoint_read_fields(pc, controller, controller_fields, resolve);

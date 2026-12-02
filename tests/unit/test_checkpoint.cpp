@@ -363,3 +363,21 @@ TEST(checkpoint_rotation_handles_no_overwrite_rename_and_interrupted_commit) {
     CHECK_EQ(files.at("slot"), 4);
     CHECK_EQ(files.at("slot.bak"), 2);
 }
+
+TEST(checkpoint_reflection_rejects_missing_array_element_descriptor) {
+    Property array;
+    array.pk = PropKind::Array;
+    uint8_t bytes[sizeof(ScriptArray)]{};
+    const ScriptArray value{};
+    std::memcpy(bytes, &value, sizeof value);
+    CheckpointWriter w;
+    checkpoint_write_property(w, &array, bytes);
+    CheckpointReader r{w.bytes};
+    bool rejected = false;
+    try {
+        checkpoint_read_property(r, &array, bytes, [](const std::string&) { return nullptr; });
+    } catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    CHECK(rejected);
+}
