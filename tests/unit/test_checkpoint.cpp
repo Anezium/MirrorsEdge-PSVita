@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <map>
 #include <fstream>
@@ -452,4 +453,20 @@ TEST(checkpoint_travel_distinguishes_reused_world_addresses) {
     CHECK(static_cast<void*>(b) == static_cast<void*>(memory));
     CHECK(b->generation() != generation);
     b->~World();
+}
+
+TEST(checkpoint_utc_date_matches_gmtime) {
+    for (int64_t seconds : {int64_t(0), int64_t(951782399), int64_t(951782400), int64_t(1709164800),
+                            int64_t(1709251199), int64_t(1798761599), int64_t(4107542400), int64_t(4102444799)}) {
+        uint32_t date[4]{};
+        checkpoint_utc_date(seconds, date);
+        const auto now = std::time_t(seconds);
+        const auto* t = std::gmtime(&now);
+        CHECK(t != nullptr);
+        if (!t) continue;
+        CHECK_EQ(date[0], uint32_t(t->tm_year + 1900));
+        CHECK_EQ(date[1], uint32_t(t->tm_mon + 1));
+        CHECK_EQ(date[2], uint32_t(t->tm_mday));
+        CHECK_EQ(date[3], uint32_t(t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec));
+    }
 }

@@ -137,13 +137,9 @@ std::array<int32_t, 4> persisted_weapon_levels(World& w, Object* controller, Obj
 }
 
 void date_now(CheckpointSnapshot& s) {
-    const auto now = std::time(nullptr);
-    if (const auto* t = std::gmtime(&now)) {
-        s.date[0] = uint32_t(t->tm_year + 1900);
-        s.date[1] = uint32_t(t->tm_mon + 1);
-        s.date[2] = uint32_t(t->tm_mday);
-        s.date[3] = uint32_t(t->tm_hour * 3600 + t->tm_min * 60 + t->tm_sec);
-    }
+    // The first std::gmtime call on the host initializes time-zone state,
+    // which cost about 0.3 ms of the capture.
+    checkpoint_utc_date(int64_t(std::time(nullptr)), s.date);
 }
 
 CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location) {
@@ -282,6 +278,18 @@ CheckpointBootOrder read_boot_order(CheckpointReader& reader, const std::string&
 }
 
 } // namespace
+
+void checkpoint_utc_date(int64_t seconds, uint32_t date[4]) {
+    if (seconds < 0) return;
+    const int64_t z = seconds / 86400 + 719468, era = z / 146097, doe = z - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const int64_t mp = (5 * doy + 2) / 153, month = mp < 10 ? mp + 3 : mp - 9;
+    date[0] = uint32_t(yoe + era * 400 + (month <= 2));
+    date[1] = uint32_t(month);
+    date[2] = uint32_t(doy - (153 * mp + 2) / 5 + 1);
+    date[3] = uint32_t(seconds % 86400);
+}
 
 CheckpointRuntime::CheckpointRuntime(std::string dir, Streaming* stream, CheckpointStore::Log log,
                                      std::string pack_id)

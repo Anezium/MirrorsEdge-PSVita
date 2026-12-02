@@ -9,6 +9,8 @@ class Streaming;
 class World;
 struct GameStartup;
 void register_checkpoint_natives(Vm& vm);
+// UTC year, month, day and second of day, as std::gmtime gives them.
+void checkpoint_utc_date(int64_t seconds, uint32_t date[4]);
 
 // One local-profile checkpoint lane. All UObjects stay on the world owner.
 // The worker receives only immutable snapshot values.
