@@ -135,21 +135,12 @@ private:
     bool parse_body(Object* o, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
     void reset_value(Struct* cls, uint8_t* buf, const Struct* src_cls, const uint8_t* src);
     void copy_from(const Struct* src_cls, const Struct* dst_cls, uint8_t* dst, const uint8_t* src);
-    int parse_tagged(Package& pkg, Reader& r, Struct* cls, uint8_t* value);
 
     Linker& lk_;
     StreamingStats* stats_;
     std::unordered_map<Object*, int> state_;
     int objects_ = 0;
 };
-
-int StreamInstancer::parse_tagged(Package& pkg, Reader& r, Struct* cls, uint8_t* value) {
-    InstanceStats st;
-    const int tags = parse_tagged_properties(lk_, pkg, r, cls, value, &st);
-    stats_->tags_parsed += st.tags_parsed;
-    stats_->tags_failed += st.tags_failed;
-    return tags;
-}
 
 bool StreamInstancer::ensure(Object* o, int depth) {
     if (!o || o->kind != ObjKind::Object) return false;
@@ -243,16 +234,25 @@ bool StreamInstancer::build(Object* o, int depth) {
 
 bool StreamInstancer::parse_list(Object* o, size_t after, const Reader& body, uint8_t* buf,
                                  const Struct* src_cls, const uint8_t* src, size_t* ended) {
-    auto parse_at = [&](size_t off, size_t* end) -> int {
+    auto parse_at = [&](size_t off, size_t* end, InstanceStats& stats) -> int {
         Reader t = body;
         if (after + off > t.size()) return -1;
         t.seek(after + off);
         reset_value(o->cls, buf, src_cls, src);
-        const int tags = parse_tagged(*o->package, t, o->cls, buf);
+        const int tags = parse_tagged_properties(lk_, *o->package, t, o->cls, buf, &stats);
         *end = t.pos();
         return tags;
     };
-    auto clean = [](int tags) { return tags >= 0; };
+    // A component template record can look like a structurally valid but
+    // unknown property tag. Use the same candidate rules as startup instancing.
+    auto clean = [](int tags, const InstanceStats& st) {
+        return tags >= 0 && st.unknown_props == 0 && st.size_mismatch == 0 &&
+               st.bad_array_index == 0 && st.unsupported_props == 0 && st.tags_failed == 0;
+    };
+    auto account = [&](const InstanceStats& st) {
+        stats_->tags_parsed += st.tags_parsed;
+        stats_->tags_failed += st.tags_failed;
+    };
     auto opens_on_property = [&](size_t off) {
         Reader t = body;
         if (after + off + 8 > t.size()) return false;
@@ -260,20 +260,33 @@ bool StreamInstancer::parse_list(Object* o, size_t after, const Reader& body, ui
         const Name n = o->package->read_name(t);
         return t.ok() && !n.none() && o->cls->find_prop(n) != nullptr;
     };
-    int tags = parse_at(0, ended);
-    if (clean(tags)) return true;
+    InstanceStats plain;
+    const int tags = parse_at(0, ended, plain);
+    if (clean(tags, plain)) {
+        account(plain);
+        return true;
+    }
+    bool tried_prelude = false;
     if (o->outer && o->outer->export_index >= 0) {
         for (size_t off : {size_t(4), size_t(8), size_t(12), size_t(16)}) {
             if (!opens_on_property(off)) continue;
+            tried_prelude = true;
             size_t end = 0;
-            const int n = parse_at(off, &end);
-            if (!clean(n)) continue;
+            InstanceStats prelude;
+            const int n = parse_at(off, &end, prelude);
+            if (!clean(n, prelude)) continue;
             *ended = end;
+            account(prelude);
             return true;
         }
     }
-    parse_at(0, ended);
-    return false;
+    // Preserve the plain list's known fields when none of the layouts is clean.
+    if (tried_prelude) {
+        InstanceStats discard;
+        parse_at(0, ended, discard);
+    }
+    account(plain);
+    return tags >= 0;
 }
 
 bool StreamInstancer::parse_body(Object* o, uint8_t* buf, const Struct* src_cls,

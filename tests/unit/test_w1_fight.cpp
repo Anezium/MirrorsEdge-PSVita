@@ -9470,3 +9470,28 @@ TEST(w1_tv0056_tunnel_and_keyhole_bevel) {
     support("P08", -148880.0f, -80420.0f, 960, -132273.85595523f);
     support("P08", -148880.0f, -80420.0f, 1017, -132282.12770762f);
 }
+
+TEST(w1_streamed_keyhole_bevel_keeps_cooked_mesh) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir || !*dir) {
+        std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+        return;
+    }
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    const std::string name = "Chapter1_W1_VoT_04_AL";
+    Streaming stream(f.lk, *f.vm, *f.world);
+    stream.set_loader([&](const std::string& pkg, std::string* error) {
+        return Package::load_file(std::string(dir) + "/" + pkg + ".upk", error);
+    });
+    CHECK(stream.load_asset_package(name));
+    auto* comp = f.lk.find(name +
+        ".TheWorld.PersistentLevel.StaticMeshCollectionActor_93.StaticMeshActor_41_SMC");
+    CHECK(comp && comp->package && comp->export_index == 1048);
+    if (!comp || !comp->package) return;
+    auto* mesh = f.lk.resolve(comp->package, 894);
+    CHECK(mesh);
+    CHECK(get<Object*>(comp, "StaticMesh") == mesh);
+}

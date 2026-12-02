@@ -3,6 +3,7 @@
 // Actor/Pawn/Controller/LocalPlayer/PlayerInput/Camera classes, the two events
 // LocalPlayer calls on the controller, and a tiny level that holds the pawn.
 #include "player_fixture.h"
+#include "core/streaming.h"
 
 TEST(player_creates_local_player_and_input) {
     Fixture f;
@@ -1414,4 +1415,55 @@ TEST(adopted_level_has_full_actor_storage_and_world_geometry_flag) {
         CHECK_EQ(got_vel.y, 0.f);
         CHECK_EQ(got_vel.z, 0.f);
     }
+}
+
+TEST(streaming_rejects_false_property_list_before_component_tags) {
+    Pkg engine;
+    const auto object = engine.imp("Core", "Class", "Object");
+    engine.add_class("StaticMeshComponent", object,
+                     {{"StaticMesh", engine.objp}, {"CollideActors", engine.boolp}}, {});
+    Linker lk;
+    lk.add_package(Package::load("Engine", engine.b.build(), nullptr));
+    CHECK(lk.link());
+    InstanceStats instances;
+    CHECK(instantiate_all(lk, &instances));
+    Vm vm(lk);
+    World world(lk, vm);
+    Streaming stream(lk, vm, world);
+    stream.set_loader([](const std::string& name, std::string* err) {
+        PkgBuilder room;
+        // The indices and zero bool deliberately make the misaligned list
+        // terminate successfully after two unknown tags.
+        room.name("None");
+        room.name("BoolProperty");
+        const auto core = room.import("Core", "Package", 0, "Core");
+        const auto object = room.import("Core", "Class", core, "Object");
+        const auto engine = room.import("Engine", "Package", 0, "Engine");
+        const auto cls = room.import("Core", "Class", engine, "StaticMeshComponent");
+        const auto owner = room.add_export(object, 0, 0, "Owner");
+        const auto mesh = room.add_export(object, 0, 0, "Mesh");
+        const auto comp = room.add_export(cls, 0, owner, "Component");
+        for (auto id : {owner, mesh}) {
+            room.body(id).i32(0);
+            room.put_name(room.body(id), "None");
+        }
+        auto& body = room.body(comp);
+        body.i32(0).i32(room.name("TemplateRecord"));
+        room.put_name(body, "StaticMesh");
+        room.put_name(body, "ObjectProperty");
+        body.i32(4).i32(0).i32(mesh);
+        room.put_name(body, "CollideActors");
+        room.put_name(body, "BoolProperty");
+        body.i32(0).i32(0).u8(0);
+        room.put_name(body, "None");
+        return Package::load(name, room.build(), err);
+    });
+    CHECK(stream.load_asset_package("Room"));
+    auto* component = lk.find("Room.Owner.Component");
+    auto* mesh = lk.find("Room.Mesh");
+    CHECK(component && mesh);
+    if (!component || !mesh) return;
+    CHECK(world.get_object(component, "StaticMesh") == mesh);
+    CHECK_EQ(stream.stats().tags_parsed, 2u);
+    CHECK_EQ(stream.stats().tags_failed, 0u);
 }
