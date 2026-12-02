@@ -132,7 +132,7 @@ private:
     void init_instance(Record& r, Instance& e, size_t slot);
     void set_instance_lod(Record& r, Instance& e, size_t slot, int lod);
     void tick_component(Record& r, float dt);
-    void tick_instance(Record& r, size_t slot, float dt, bool suppress);
+    void tick_instance(Record& r, size_t slot, float dt, bool suppress, bool just_attached);
     float spawn(Record& r, size_t slot, float dt);
     void birth(Record& r, size_t slot, float spawn_time, float interpolation);
     void spatial_update(Record& r, size_t slot, float dt);
@@ -141,7 +141,9 @@ private:
     void finish(Record& r);
     void dispatch_finished(Object* component);
     void detach_record(Record& r);
-    void ensure_owner_index();
+    void ensure_tick_order();
+    struct TickProperties;
+    const TickProperties& tick_properties(const Object* object);
     void event(const Record* r, const char* what, const std::string& detail = {});
 
     World& world_;
@@ -159,9 +161,8 @@ private:
     uint32_t pool_created_ = 0;
     uint64_t events_ = 0;
     std::FILE* trace_ = nullptr;
-    bool owner_index_dirty_ = true;
-    struct OwnerIndex;
-    std::unique_ptr<OwnerIndex> owner_index_;
+    struct TickCache;
+    std::unique_ptr<TickCache> tick_cache_;
     mutable Class* component_class_ = nullptr;
     // Per world, not a function static: a second run builds a new Linker.
     Class* actor_component_class_ = nullptr;

@@ -258,6 +258,10 @@ private:
     friend void tick_actor_collision(World&, Object*);
     std::unique_ptr<TouchBroadphase, DeleteTouchBroadphase> touch_broadphase_;
     uint64_t actor_list_revision_ = 0;
+    uint64_t fight_binding_revision_ = uint64_t(-1);
+    Class* melee_weapon_class_ = nullptr;
+    Class* pepper_projectile_class_ = nullptr;
+    Class* kynapse_pawn_class_ = nullptr;
     std::vector<Object*> actors_;
     mutable std::unordered_map<const Class*, std::vector<size_t>> actor_class_slots_;
     mutable std::vector<Class*> actor_classes_;  // parallel to actors_, kept in step

@@ -161,10 +161,18 @@ public:
     bool can_unload_package(const std::string& name) const;
     bool unload_package(const std::string& name, const std::unordered_set<Object*>& removed);
 
+    // Changes when a link/unlink can affect reflected lookups, including misses.
+    uint64_t binding_revision() const { return binding_revision_; }
     const LinkStats& stats() const { return stats_; }
     const std::vector<std::string>& errors() const { return errors_; }
     const std::vector<std::unique_ptr<Package>>& packages() const { return packages_; }
     const std::vector<Object*>& objects() const { return objects_; }
+    const std::vector<Object*>& package_exports(size_t package_index) const {
+        return links_[package_index].exports;
+    }
+    // Lowest live linker slot among exports of this class (or a subclass)
+    // with the given outer, including exports whose outer is an import.
+    Object* find_export_child(const Object* outer, Name base_class) const;
     // The dense ID table doubles as the VM operand cache. Streaming updates it
     // when an object is removed or its slot is reused.
     Object* object(uint32_t id) const { return id < objects_.size() ? objects_[id] : nullptr; }
@@ -229,6 +237,7 @@ private:
     std::unordered_map<std::string, Object*> package_objects_;
     std::unordered_map<int, Function*> natives_;
     LinkStats stats_;
+    uint64_t binding_revision_ = 0;
     std::vector<std::string> errors_;
     std::unique_ptr<LinkerExtension> animation_cache_;
 };

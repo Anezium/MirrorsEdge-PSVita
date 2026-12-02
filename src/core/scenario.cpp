@@ -1482,12 +1482,16 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                         static_cast<unsigned long long>(pawn_bits.digest())));
     if (opt.root_profile && !roots.empty()) {
         static constexpr const char* labels[perf::RootCount] = {
-            "world tick", "script VM", "audio mix", "anim tree", "collision", "Kismet"
+            "world tick", "script VM", "audio mix", "anim tree", "collision", "Kismet",
+            "particle life/visual", "UI runtime", "Sphinx/fight", "streaming/collision activation"
         };
         const size_t from = std::min<size_t>(30, roots.size() - 1);
         const size_t count = roots.size() - from;
-        unsigned long long reads = 0;
+        // Preserve the original C2 receipt for sealed validators and give
+        // the additional scopes a separate clock-read accounting.
+        unsigned long long reads = 0, extended_reads = 0;
         for (int phase = 0; phase < perf::RootCount; ++phase) {
+            const bool extended = phase >= perf::RootParticle;
             unsigned long long calls = 0;
             uint64_t total = 0;
             std::vector<uint64_t> values;
@@ -1497,14 +1501,17 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                 total += roots[i].ns[phase];
                 values.push_back(roots[i].ns[phase]);
             }
-            reads += 2 * calls;
+            (extended ? extended_reads : reads) += 2 * calls;
             std::sort(values.begin(), values.end());
-            host.log(format("root profile steady %s ms p50 %.6f p95 %.6f mean %.6f calls/tick %.3f",
-                labels[phase], values[(count - 1) / 2] / 1e6, values[(95 * count - 1) / 100] / 1e6,
+            host.log(format("root profile %ssteady %s ms p50 %.6f p95 %.6f mean %.6f calls/tick %.3f",
+                extended ? "extended " : "", labels[phase],
+                values[(count - 1) / 2] / 1e6, values[(95 * count - 1) / 100] / 1e6,
                 total / (1e6 * count), double(calls) / count));
         }
         host.log(format("root profile steady ticks %u clock reads %llu reads/tick %.3f (simulation only)",
                         static_cast<unsigned>(count), reads, double(reads) / count));
+        host.log(format("root profile extended steady ticks %u clock reads %llu reads/tick %.3f (simulation only)",
+                        static_cast<unsigned>(count), extended_reads, double(extended_reads) / count));
     }
 #ifdef AMR_FIGHT_DIAGNOSTICS
     if (auto* service = world.sphinx_service()) {

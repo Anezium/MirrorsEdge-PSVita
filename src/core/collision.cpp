@@ -2639,37 +2639,43 @@ bool CollisionGeometry::build_geometry(Linker& lk, const std::vector<std::string
     return true;
 }
 
-// Canonical snapshot of placed inputs consumed by build(). It catches live
-// transform/reference/extent changes even with identical package/config bytes.
 void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string& level) {
-    bind_moving_brushes(lk, std::vector<std::string>{level});
+    bind_moving_brushes(lk, &level, 1);
 }
 
 void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::vector<std::string>& level_names) {
+    bind_moving_brushes(lk, level_names.data(), level_names.size());
+}
+
+void CollisionGeometry::bind_moving_brushes(Linker& lk, const std::string* levels, size_t level_count) {
     moving_brushes_.clear();
-    std::unordered_map<Object*, Object*> polys_of_model;
-    for (Object* object : lk.objects()) {
-        if (object && object->outer && class_named(object, "Polys"))
-            polys_of_model.emplace(object->outer, object);
-    }
-    const std::unordered_set<std::string> levels(level_names.begin(), level_names.end());
     std::vector<Object*> actors;
-    for (Object* actor : lk.objects())
-        if (is_in_levels(actor, levels) && class_named(actor, "BlockingVolume") &&
-            !prop_bool(actor, "bStatic", true)) actors.push_back(actor);
+    const auto& packages = lk.packages();
+    const Name blocking_volume = names().make("BlockingVolume");
+    for (size_t pi = 0; level_count && pi < packages.size(); ++pi) {
+        if (std::find(levels, levels + level_count, packages[pi]->name()) == levels + level_count) continue;
+        for (Object* actor : lk.package_exports(pi)) {
+            for (const Class* cls = actor ? actor->cls : nullptr; cls; cls = cls->super_class()) {
+                if (cls->name != blocking_volume) continue;
+                if (!prop_bool(actor, "bStatic", true)) actors.push_back(actor);
+                break;
+            }
+        }
+    }
     std::sort(actors.begin(), actors.end(), package_export_less);
     for (Object* actor : actors) {
         Object* component = prop_object(actor, "BrushComponent");
         if (!component) continue;
         Object* model = prop_object(component, "Brush");
         if (!model) model = prop_object(actor, "Brush");
-        auto found = polys_of_model.find(model);
-        if (found == polys_of_model.end()) continue;
+        // Resolve only the candidate's Polys, preserving the old first-slot rule.
+        Object* polys = lk.find_export_child(model, names().make("Polys"));
+        if (!polys) continue;
         auto brush = std::make_unique<MovingBrush>();
         brush->actor = actor;
         brush->component = component;
         CollisionStats count;
-        parse_polys(lk, found->second, actor, &brush->placed, &count, &count.bad_exports,
+        parse_polys(lk, polys, actor, &brush->placed, &count, &count.bad_exports,
                     InstanceTransform{}, component);
         if (!brush->placed.triangle_count()) continue;
         brush->flags = brush->placed.groups_.front();

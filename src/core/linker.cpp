@@ -560,6 +560,26 @@ void Linker::resolve_imports() {
     }
 }
 
+Object* Linker::find_export_child(const Object* outer, Name base_class) const {
+    if (!outer) return nullptr;
+    Object* first = nullptr;
+    for (size_t pi = 0; pi < packages_.size(); ++pi) {
+        const auto& links = links_[pi];
+        if (packages_[pi].get() != outer->package &&
+            std::find(links.imports.begin(), links.imports.end(), outer) == links.imports.end())
+            continue;
+        for (Object* child : links.exports) {
+            if (!child || child->outer != outer || (first && child->id >= first->id)) continue;
+            for (const Class* cls = child->cls; cls; cls = cls->super_class()) {
+                if (cls->name != base_class) continue;
+                first = child;
+                break;
+            }
+        }
+    }
+    return first;
+}
+
 Object* Linker::resolve(const Package* p, int32_t index) const {
     if (index == 0) return nullptr;
     for (size_t pi = 0; pi < packages_.size(); ++pi) {
@@ -1001,6 +1021,7 @@ bool Linker::link() {
     link_inner_props();
     build_function_tables();
     by_path_.compact();
+    ++binding_revision_;
     return true;
 }
 
@@ -1267,6 +1288,7 @@ bool Linker::unload_package(const std::string& name, const std::unordered_set<Ob
         break;
     }
     ++g_linker_generation;
+    ++binding_revision_;
     return true;
 }
 
