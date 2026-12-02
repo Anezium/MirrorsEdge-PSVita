@@ -5403,8 +5403,8 @@ bool update_actor_base(World& w, Object* actor, Object* new_base) {
 }
 
 void register_checkpoint_natives(Vm& vm) {
-    // Keep storage-specific apply helpers out of the default simulation and
-    // script-audit native tables.
+    // Every scenario registers these, with or without storage. They stay out
+    // of the script-audit native table.
     static const std::pair<const char*, NativeFn> table[] = {
         NATIVE_CASE("AliceGame.AlicePlayerController.GetGStoryMode", n_GetGStoryMode),
         NATIVE_CASE("AliceGame.AliceCheckpoint.GetAlicePlayerController", n_GetCheckpointPlayerController),
