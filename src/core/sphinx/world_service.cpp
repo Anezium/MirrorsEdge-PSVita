@@ -121,7 +121,7 @@ const char* condition_name(Selector selector) {
     return "UnknownCondition";
 }
 
-enum class Phase { Admission, Warning, Idle, Attack, Subcondition, Health, Strikeback, ShieldReaction };
+enum class Phase { Admission, Warning, Idle, Attack, Subcondition, Health, Strikeback, ShieldReaction, Death };
 }  // namespace
 
 struct WorldService::Impl {
@@ -494,7 +494,7 @@ struct WorldService::Impl {
             const bool outer = has_outer_health_receiver();
             // Warning/admission precede the outer Fight receiver. The nested
             // FightStrikBack and HealthEvent receivers still sit inside Fight.
-            if (outer && (phase == Phase::Admission || phase == Phase::Warning)) return true;
+            if (outer && (phase == Phase::Admission || phase == Phase::Warning || phase == Phase::Death)) return true;
             const auto hp = view(pawn, &world()).get<int32_t>("Health", PropKind::Int);
             const auto status = brain->status();
             const bool running = outer ? status == Status::Running || status == Status::Blocked || status == Status::Transfer
@@ -695,10 +695,13 @@ struct WorldService::Impl {
                 brain->enter_transfer();
             }
             settle_complete();
+            bool skip_health_exec = false;
             if (phase == Phase::Health) {
                 const Id reaction = health_reaction_at(in.health);
-                if (reaction == invalid_id && has_outer_health_receiver()) return;
-                if (reaction != health_reaction) {
+                // No eligible HealthEvent package suppresses only its
+                // executor. Inputs and the pending death message still run.
+                skip_health_exec = reaction == invalid_id && has_outer_health_receiver();
+                if (!skip_health_exec && reaction != health_reaction) {
                     health_reaction = reaction;
                     if (reaction == invalid_id) {
                         close_package();
@@ -721,7 +724,7 @@ struct WorldService::Impl {
             // continuing executor and takes precedence over idle selection.
             const bool continuing = phase != Phase::Idle;
             run_brain_phases(messages, [&] {
-                if (continuing) brain->step(dt, in, ports);
+                if (continuing && !skip_health_exec) brain->step(dt, in, ports);
                 trace_failure();
             }, [&] {
                 if (!service.failure.empty()) return;
@@ -741,6 +744,9 @@ struct WorldService::Impl {
                         leave_strikeback();
                         sync_saved_movement();
                         cleanup(CleanupPath::EnteredDeath);
+                        // Outer HealthEvent selection must not continue
+                        // polling HP after FightDead takes the executor.
+                        if (has_outer_health_receiver()) phase = Phase::Death;
                     }
                     return;
                 }
@@ -1508,6 +1514,13 @@ bool WorldService::queue_death(Object* pawn) {
     const bool accepted = entity->messages.post_death();
     SPHINX_TRACE(*entity, "death enqueue accepted=%d", accepted);
     return accepted;
+}
+
+WorldService::PackagePosition WorldService::active_package(Object* pawn) const {
+    const auto* entity = impl_->entity_for(pawn);
+    if (!entity || !entity->brain) return {{}, -1};
+    const auto location = entity->brain->location();
+    return {entity->package_name(location.package), location.cursor};
 }
 
 int32_t WorldService::shield_reaction_index(Object* pawn, Name package) {

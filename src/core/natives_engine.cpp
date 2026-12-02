@@ -1749,7 +1749,7 @@ void n_EmitterSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "bDestroyOnSystemFinish is written, no emitter instance is created");
 }
 
-// UParticleSystemComponent::SetTemplate (native): the component entry point.
+// UParticleSystemComponent::SetLODLevel (native).
 void n_ParticleSetLod(Vm& vm, Frame& f, Object* self, uint8_t*) {
     const int32_t requested = vm.get_int(f);
     vm.finish(f);
@@ -1757,7 +1757,8 @@ void n_ParticleSetLod(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* particle = world.get_object(self, "Template");
     const auto* distances = world.prop_of(particle, "LODDistances");
     const auto* level = world.prop_of(self, "LODLevel");
-    if (!distances || !level || level->pk != PropKind::Int) return;
+    if (!particle || !particle->props || !self || !self->props ||
+        !distances || distances->pk != PropKind::Array || !level || level->pk != PropKind::Int) return;
     const auto& lods = *reinterpret_cast<const ScriptArray*>(particle->props + distances->offset);
     if (lods.num <= 0) return;
     const int32_t selected = std::clamp(requested, 0, lods.num - 1);

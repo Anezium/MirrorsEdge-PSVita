@@ -176,8 +176,7 @@ void register_pawn_hit(World& world, Object* projectile, const Tracker& tracker,
 }
 
 void check_pawns(World& world, Object* projectile, Object* shooter, Vec3 last, Vec3 current, bool area) {
-    const auto tracker = pawn_tracker(world,projectile);
-    if (!tracker.array || !shooter) return;
+    if (!world.is_live(projectile) || !world.is_live(shooter)) return;
     const auto query = projectile_query_sphere(area,last,current, world.get_float(projectile,"CheckRadius"),
                                                        world.get_float(projectile,"DamageRadius"));
     auto* npc_class = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
@@ -192,7 +191,10 @@ void check_pawns(World& world, Object* projectile, Object* shooter, Vec3 last, V
             candidates.push_back(target);
     }
     for (auto* target : candidates) {
+        if (!world.is_live(projectile) || !world.is_live(shooter)) return;
         if (!world.is_live(target)) continue;
+        const auto tracker = pawn_tracker(world,projectile);
+        if (!tracker.array) return;
         const bool valid = world.get_bool(target,"bCollideActors") && !world.get_bool(target,"bHidden") &&
                            read<int32_t>(target,"Health") > 0;
         const bool npc = target->is_a(npc_class);
@@ -224,19 +226,27 @@ void check_pawns(World& world, Object* projectile, Object* shooter, Vec3 last, V
                 set(fn,parms,"HitLocation",current);
                 set(fn,parms,"HitNormal",momentum);
             })) return;
+            if (!world.is_live(projectile) || !world.is_live(shooter) || !world.is_live(target)) return;
             if (world.get_object(projectile,"RigidBall")) {
                 trace(world,"unresolved NPC projectile RigidBall veto at 0x82AE686C");
                 return;
             }
         }
         // Touch can put the projectile into cooked shutdown before this point.
-        register_pawn_hit(world,projectile,pawn_tracker(world,projectile),target);
+        const auto hit_tracker = pawn_tracker(world,projectile);
+        if (!hit_tracker.array) return;
+        register_pawn_hit(world,projectile,hit_tracker,target);
         world.set_byte(target,"CurrentDmgStrength",world.get_byte(projectile,"DamageStrength"));
         const int32_t damage = radius_damage_packet(world.get_float(projectile,area ? "RadiusDamageValue" : "Damage"),
             read<int32_t>(projectile,"DamageForNPCs",-1),npc);
         auto* controller = world.get_object(shooter,"Controller");
         auto* damage_type = read<Object*>(projectile,"MyDamageType");
         npc_projectile_prepare_knockback(world,projectile,target,current);
+        if (!world.is_live(projectile) || !world.is_live(shooter)) return;
+        if (!world.is_live(target)) {
+            if (!area) return;
+            continue;
+        }
         if (!world.event_parms(target,"TakeDamage",[&](Function* fn,uint8_t* parms) {
             set(fn,parms,"Damage",damage);
             set(fn,parms,"DamageAmount",damage);
@@ -298,8 +308,9 @@ void register_npc_projectile_natives(Vm& vm) {
 
 void tick_npc_projectile(World& world, Object* projectile, float dt) {
     constexpr uint8_t phys_projectile = 6;
-    const bool already_exploding = world.get_bool(projectile,"bInExplodeDamage");
-    if (!already_exploding && dt > 0.f && world.get_byte(projectile,"Physics") == phys_projectile) {
+    if (!world.is_live(projectile)) return;
+    if (!world.get_bool(projectile,"bInExplodeDamage") &&
+        dt > 0.f && world.get_byte(projectile,"Physics") == phys_projectile) {
         auto velocity = world.get_vec(projectile, "Velocity");
         velocity = add(velocity, scale(world.get_vec(projectile, "Acceleration"), dt));
         const float limit = world.get_float(projectile, "MaxSpeed");
@@ -332,22 +343,21 @@ void tick_npc_projectile(World& world, Object* projectile, float dt) {
     auto* shooter = world.get_object(projectile,"Instigator");
     const auto current = world.get_vec(projectile,"Location");
     const bool exploding = world.get_bool(projectile,"bInExplodeDamage");
-    // A wall-triggered Explode arms the clock but does not execute the area
-    // consumer inside the same movement step.
-    if (already_exploding || !exploding) {
-        const float old_left = world.get_float(projectile,"RadiusDamageLeftTime");
-        const auto plan = projectile_radius_tick_plan(shooter != nullptr,exploding,
-            world.get_bool(projectile,"bNeedRangeAttackWhenExplode"),old_left,dt);
-        if (plan.pass != ProjectilePass::None) {
-            const bool area = plan.pass == ProjectilePass::Radius;
-            if (area && old_left == world.get_float(projectile,"RadiusDamageTime"))
-                trace(world,"radius begin "+projectile->path()+" value="+std::to_string(world.get_float(projectile,"RadiusDamageValue")));
-            check_pawns(world,projectile,shooter,world.get_vec(projectile,"LastLocation"),current,area);
-        }
-        if (plan.pass == ProjectilePass::RangeOnce)
-            world.set_bool(projectile,"bNeedRangeAttackWhenExplode",plan.continuation);
-        if (plan.left != old_left) world.set_float(projectile,"RadiusDamageLeftTime",plan.left);
+    // Physics can dispatch HitWall -> Explode before TickSpecial in this
+    // same tick. The range continuation still needs the pre-impact segment.
+    const float old_left = world.get_float(projectile,"RadiusDamageLeftTime");
+    const auto plan = projectile_radius_tick_plan(world.is_live(shooter),exploding,
+        world.get_bool(projectile,"bNeedRangeAttackWhenExplode"),old_left,dt);
+    if (plan.pass != ProjectilePass::None) {
+        const bool area = plan.pass == ProjectilePass::Radius;
+        if (area && old_left == world.get_float(projectile,"RadiusDamageTime"))
+            trace(world,"radius begin "+projectile->path()+" value="+std::to_string(world.get_float(projectile,"RadiusDamageValue")));
+        check_pawns(world,projectile,shooter,world.get_vec(projectile,"LastLocation"),current,area);
     }
+    if (!world.is_live(projectile)) return;
+    if (plan.pass == ProjectilePass::RangeOnce)
+        world.set_bool(projectile,"bNeedRangeAttackWhenExplode",plan.continuation);
+    if (plan.left != old_left) world.set_float(projectile,"RadiusDamageLeftTime",plan.left);
     world.set_vec(projectile,"LastLocation",current);
 }
 }  // namespace amr

@@ -14,6 +14,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "animtree.h"
 #include "linker.h"
 #include "names.h"
 #include "objects.h"
@@ -308,6 +309,7 @@ void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     World& world = *world_of(vm, f);
     Object* mesh = ref_of(world, pawn, "Mesh");
     if (!mesh) return;
+    Object* previous_head = ref_of(world, pawn, "HeadComponent");
     set_component(world, pawn, "HeadComponent", nullptr);
 
     const AttachmentRows attachments = rows({pawn->cls, pawn->props}, "NPCAttachmentComponentsArray");
@@ -402,6 +404,8 @@ void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
         }
         ++selected_count;
     }
+    if (ref_of(world, pawn, "HeadComponent") != previous_head)
+        animtree_reset_component(world, mesh);
     world.set_bool(mesh, "bHasPhysicsAssetInstance", true);
     vm.log().push_back("CustomNPC: " + pawn->path() + " selected " +
                        std::to_string(selected_count) + " skeletal mesh attachments");

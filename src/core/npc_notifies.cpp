@@ -133,6 +133,7 @@ bool is_kynapse_pawn(World& world, Object* actor) {
 }
 
 Object* exact_notify_weapon(World& world, Object* pawn, Object* notify) {
+    if (!notify || !notify->props) return nullptr;
     Object* inventory = world.get_object(pawn, "InvManager");
     const auto* field = world.prop_of(notify, "WeaponClass");
     if (!inventory || !field || field->pk != PropKind::Class) return nullptr;
@@ -455,11 +456,11 @@ bool npc_change_health_material(World& world, Object* pawn, Object* action) {
     const int32_t index = int_field(world,action,"ComponentID",0);
     const auto attachment = row(world,pawn,"NPCAttachmentComponentsArray",index < attachments->num ? index : 0);
     Object* mesh = attachment.object("CurrentAttachmentMeshComponent");
-    if (auto* drop = attachment.object("CurrentDropActor")) {
+    if (auto* drop = attachment.object("CurrentDropActor"); world.is_live(drop)) {
         world.set_float(drop,"DrawScale",world.get_float(pawn,"DrawScale"));
         mesh = get_component(world,drop,"SkelComp");
     }
-    if (!mesh || !slots || !regular || regular->num < slots->num) return true;
+    if (!mesh || !slots || !slots->data || !regular || regular->num < slots->num) return true;
     auto* snapshot = array_of(world,mesh,"OriginalMaterials");
     const auto entry = [](const ScriptArray* a,int32_t i) -> Object* {
         return a && a->data && i >= 0 && i < a->num ? static_cast<Object* const*>(a->data)[i] : nullptr;

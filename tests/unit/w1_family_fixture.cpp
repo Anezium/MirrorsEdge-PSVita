@@ -381,6 +381,7 @@ int main(int argc, char** argv) {
     int first_launch = -1;
     int direct_hits = 0;
     int area_windows = 0;
+    int first_area_begin = -1;
     int area_hits = 0;
     int surface_rays = 0;
     int weapon_radius_hits = 0;
@@ -556,7 +557,9 @@ int main(int argc, char** argv) {
                 }
                 if (line.find(" NPC projectile TakeDamage ") != std::string::npos) ++direct_hits;
                 if (line.find(" NPC projectile radius TakeDamage ") != std::string::npos) ++area_hits;
-                if (line.find(" NPC projectile radius begin ") != std::string::npos) ++area_windows;
+                if (line.find(" NPC projectile radius begin ") != std::string::npos) {
+                    if (area_windows++ == 0) first_area_begin = world.frame();
+                }
                 if (line.find("NPC weapon initial radius ray") != std::string::npos) ++surface_rays;
                 if (line.find("NPC weapon radius TakeDamage") != std::string::npos) ++weapon_radius_hits;
                 if (line.find("unresolved NPC initial radius query") != std::string::npos ||
@@ -609,6 +612,7 @@ int main(int argc, char** argv) {
     if (madcap) return !(saw_shield && one_expected_shield_hit && shield_dead && surface_rays > 0 &&
                         weapon_radius_hits > 0 && deaths == 5 && complete && second_wave_clear);
     if (eye_direct) return !(launches == 1 && direct_hits == 1 && area_windows == 1 && area_hits == 0);
-    if (eye_area) return !(launches == 1 && direct_hits == 0 && area_windows == 1 && area_hits == 1);
+    if (eye_area) return !(launches == 1 && direct_hits == 0 && area_windows == 1 && first_area_begin == 182 &&
+                          area_hits == 1);
     return !(saw_shield && launches > 0 && first_launch == 166 && area_windows > 0 && deaths == 1 && complete);
 }

@@ -966,6 +966,47 @@ TEST(particle_life_review_init_particles_clamps_lod) {
     CHECK_EQ(f->life().instance_lod(r.psc, 1), 0);
 }
 
+TEST(particle_legacy_set_lod_rejects_stubs_and_non_array_distance_field) {
+    auto* f = fixture();
+    if (!f) return;
+    // Test the fallback binding used when ParticleLife is not registered.
+    // Temporarily restore the legacy bindings on this fixture's VM.
+    register_engine_actor_natives(*f->vm, *f->world);
+    auto* fn = static_cast<Function*>(f->lk.find("Engine.ParticleSystemComponent.SetLODLevel", "Function"));
+    auto* psc = f->psc("LegacyLodPSC");
+    auto* particle = f->system("LegacyLodTemplate");
+    CHECK(fn && psc && particle);
+    if (fn && psc && particle) {
+        std::vector<uint8_t> parms(fn->parms_size);
+        for (const auto* p : fn->own_props)
+            if ((p->prop_flags & CPF_Parm) && p->pk == PropKind::Int)
+                put_int(parms.data() + p->offset, 1);
+        const auto call = [&](Object* self) { f->vm->call(self, fn, parms.data(), true); };
+        Object stub_psc, stub_particle;
+        stub_psc.cls = psc->cls;
+        stub_particle.cls = particle->cls;
+        put<int32_t>(psc, "LODLevel", 2);
+        put<Object*>(psc, "Template", &stub_particle);
+        call(&stub_psc);
+        call(psc);
+        CHECK_EQ(value<int32_t>(psc, "LODLevel"), 2);
+        put<Object*>(psc, "Template", particle);
+        auto* field = f->world->prop_of(particle, "LODDistances");
+        CHECK(field && field->pk == PropKind::Array);
+        if (field && field->pk == PropKind::Array) {
+            auto& distances = *reinterpret_cast<ScriptArray*>(particle->props + field->offset);
+            array_resize(distances, 2, sizeof(float));
+            field->pk = PropKind::Float;
+            call(psc);
+            field->pk = PropKind::Array;
+            CHECK_EQ(value<int32_t>(psc, "LODLevel"), 2);
+            call(psc);
+            CHECK_EQ(value<int32_t>(psc, "LODLevel"), 1);
+        }
+    }
+    register_particle_natives(*f->vm, *f->world);
+}
+
 // Item 4: the spawn window uses CurrentDelay, which SetupEmitterDuration leaves
 // at the last LOD's EmitterDelay. LOD 0 has a 0.5 s delay and LOD 1 none, so
 // the t=0 burst fires on the first tick at LOD 0.
