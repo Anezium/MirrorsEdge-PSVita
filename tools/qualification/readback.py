@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 import shutil
 
-from device import Session, signal_safe, preflight, brief, host
+from device import preflight, brief, host
+from vita_ftp import Session, signal_safe
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("label", choices=("backup", "restore"))
