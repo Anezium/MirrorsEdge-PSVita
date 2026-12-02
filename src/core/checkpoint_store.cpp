@@ -120,6 +120,10 @@ void CheckpointWriter::word(uint32_t v) {
     check_size(*this, 4);
     for (unsigned i = 0; i < 4; ++i) bytes.push_back(uint8_t(v >> (8 * i)));
 }
+void CheckpointWriter::patch(size_t offset, uint32_t value) {
+    if (offset > bytes.size() || bytes.size() - offset < 4) malformed("invalid archive patch");
+    patch_word(bytes, offset, value);
+}
 void CheckpointWriter::real(float v) {
     uint32_t bits;
     std::memcpy(&bits, &v, 4);

@@ -675,6 +675,7 @@ void Kismet::init_sequence(Object* seq) {
         }
     }
     kset_bool(seq, KbActive, !kobject(seq, KParentSequence));
+    if (world_.checkpoint_runtime) checkpoint_baseline(seq);
 }
 
 void Kismet::collect_objects(Object* s) {
@@ -3593,31 +3594,74 @@ const std::initializer_list<const char*> graph_fields = {
 };
 } // namespace
 
+void Kismet::checkpoint_encode_op(Object* o, CheckpointWriter& w) const {
+    auto [it, inserted] = checkpoint_descriptors_.try_emplace(o->cls);
+    auto& desc = it->second;
+    if (inserted) {
+        for (auto name : graph_fields)
+            if (const auto* p = o->cls->find_prop(names().make(name)))
+                desc.fields.emplace_back(name, p);
+        desc.inputs = kprop(o, KInputLinks);
+        desc.outputs = kprop(o, KOutputLinks);
+    }
+    w.word(uint32_t(desc.fields.size()));
+    for (const auto& [name, prop] : desc.fields) {
+        w.text(name);
+        const auto start = w.bytes.size();
+        w.word(0);
+        checkpoint_write_property(w, prop, o->props + prop->offset);
+        w.patch(start, uint32_t(w.bytes.size() - start - 4));
+    }
+    auto save_links = [&](Property* p, Property* impulse, Property* disabled, Property* queued) {
+        const auto* arr = p ? reinterpret_cast<const ScriptArray*>(o->props + p->offset) : nullptr;
+        const int count = arr && arr->data ? arr->num : 0;
+        w.word(uint32_t(count));
+        const int stride = p ? stride_of(p) : 0;
+        for (int i = 0; i < count; ++i) {
+            auto* e = static_cast<uint8_t*>(arr->data) + size_t(i) * stride;
+            w.byte(bool_at(impulse, e) | (bool_at(disabled, e) << 1));
+            if (queued) w.word(uint32_t(int_at(queued, e)));
+        }
+    };
+    save_links(desc.inputs, n_.il_impulse, n_.il_disabled, n_.il_queued);
+    save_links(desc.outputs, n_.ol_impulse, n_.ol_disabled, nullptr);
+}
+
+void Kismet::checkpoint_baseline(Object* sequence) {
+    auto remember = [&](Object* o) {
+        if (!o || !o->props || !o->cls || checkpoint_baselines_.count(o)) return;
+        try {
+            CheckpointWriter row;
+            checkpoint_encode_op(o, row);
+            checkpoint_baselines_.emplace(o, std::move(row.bytes));
+        } catch (const std::runtime_error&) {
+            // An unsupported descriptor must not abort startup. Capture will
+            // report if that property cannot be serialized later.
+        }
+    };
+    remember(sequence);
+    for (auto* o : sequence_objects(sequence)) remember(o);
+}
+
 CheckpointBytes Kismet::checkpoint_capture() const {
-    CheckpointWriter w;
+    CheckpointWriter w, row;
+    w.bytes.reserve(128 * 1024);
+    row.bytes.reserve(512);
     w.word(2);
     w.word(uint32_t(frame_));
     std::unordered_set<Object*> seen;
+    seen.reserve(checkpoint_baselines_.size());
     auto save_op = [&](Object* o) {
         if (!o || !o->props || !o->cls || !seen.insert(o).second) return;
+        row.bytes.clear();
+        checkpoint_encode_op(o, row);
+        const auto original = checkpoint_baselines_.find(o);
+        if (original != checkpoint_baselines_.end() && original->second == row.bytes) return;
         w.text(o->path());
         w.text(o->cls->path());
-        checkpoint_write_fields(w, o, graph_fields);
-        // Keep links authored by the level. Save the mutable pin bits, not
-        // the immutable graph or engine pointers.
-        auto save_links = [&](KFieldId field, Property* impulse, Property* disabled, Property* queued) {
-            Property* p = kprop(o, field);
-            const auto* arr = p ? reinterpret_cast<const ScriptArray*>(o->props + p->offset) : nullptr;
-            const int count = arr && arr->data ? arr->num : 0;
-            w.word(uint32_t(count));
-            for (int i = 0; i < count; ++i) {
-                auto* e = static_cast<uint8_t*>(arr->data) + size_t(i) * stride_of(p);
-                w.byte(bool_at(impulse, e) | (bool_at(disabled, e) << 1));
-                if (queued) w.word(uint32_t(int_at(queued, e)));
-            }
-        };
-        save_links(KInputLinks, n_.il_impulse, n_.il_disabled, n_.il_queued);
-        save_links(KOutputLinks, n_.ol_impulse, n_.ol_disabled, nullptr);
+        if (row.bytes.size() > kCheckpointMaxBytes - w.bytes.size())
+            throw std::runtime_error("Kismet checkpoint too large");
+        w.bytes.insert(w.bytes.end(), row.bytes.begin(), row.bytes.end());
     };
     for (auto* seq : sequences_) {
         save_op(seq);
@@ -3792,6 +3836,13 @@ void Kismet::print_summary() const {
 
 
 void Kismet::remove_level(const std::unordered_set<Object*>& removed) {
+    if (!checkpoint_baselines_.empty())
+        for (auto* o : removed) checkpoint_baselines_.erase(o);
+    // A modded streamed package can define classes and property layouts.
+    if (!checkpoint_descriptors_.empty())
+        for (auto* o : removed)
+            if (o && o->kind == ObjKind::Class)
+                checkpoint_descriptors_.erase(static_cast<Class*>(o));
     auto prune = [&](auto& list) {
         list.erase(std::remove_if(list.begin(), list.end(),
             [&](Object* o) { return removed.count(o); }), list.end());

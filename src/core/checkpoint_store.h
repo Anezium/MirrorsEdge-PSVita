@@ -18,6 +18,7 @@ struct CheckpointWriter {
     CheckpointBytes bytes;
     void byte(uint8_t v);
     void word(uint32_t v);
+    void patch(size_t offset, uint32_t v);
     void real(float v);
     void text(const std::string& v);
     void blob(const CheckpointBytes& v);

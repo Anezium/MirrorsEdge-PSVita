@@ -191,6 +191,15 @@ private:
 
     void bind();
     void discover(const std::vector<std::string>& packages);
+    struct CheckpointDescriptor {
+        std::vector<std::pair<const char*, const Property*>> fields;
+        Property* inputs = nullptr;
+        Property* outputs = nullptr;
+    };
+    void checkpoint_baseline(Object* sequence);
+    void checkpoint_encode_op(Object* op, CheckpointWriter& into) const;
+    mutable std::unordered_map<const Class*, CheckpointDescriptor> checkpoint_descriptors_;
+    std::unordered_map<Object*, CheckpointBytes> checkpoint_baselines_;
     void collect_objects(Object* seq);
     void init_sequence(Object* seq);
     void register_event(Object* ev);

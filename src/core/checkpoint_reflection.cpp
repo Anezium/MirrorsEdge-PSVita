@@ -178,22 +178,23 @@ void checkpoint_read_property(CheckpointReader& r, const Property* p, uint8_t* a
 void checkpoint_write_fields(CheckpointWriter& out, const Object* o,
                              std::initializer_list<const char*> selected,
                              const char* override_field, const uint8_t* override_value) {
-    std::vector<std::pair<std::string, CheckpointBytes>> rows;
+    const auto count_at = out.bytes.size();
+    out.word(0);
+    uint32_t count = 0;
     if (o && o->props && o->cls)
         for (const char* name : selected) {
             const auto* p = o->cls->find_prop(names().make(name));
             if (!p) continue;
-            CheckpointWriter w;
             const bool override = override_field && override_value &&
                                   std::strcmp(name, override_field) == 0;
-            checkpoint_write_property(w, p, override ? override_value : o->props + p->offset);
-            rows.emplace_back(name, std::move(w.bytes));
+            out.text(name);
+            const auto length_at = out.bytes.size();
+            out.word(0);
+            checkpoint_write_property(out, p, override ? override_value : o->props + p->offset);
+            out.patch(length_at, uint32_t(out.bytes.size() - length_at - 4));
+            ++count;
         }
-    out.word(uint32_t(rows.size()));
-    for (auto& row : rows) {
-        out.text(row.first);
-        out.blob(row.second);
-    }
+    out.patch(count_at, count);
 }
 void checkpoint_read_fields(CheckpointReader& r, Object* o,
                             std::initializer_list<const char*> selected,

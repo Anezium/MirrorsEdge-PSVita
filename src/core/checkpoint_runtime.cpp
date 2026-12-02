@@ -74,16 +74,23 @@ Object* checkpoint_default(World& w) {
     return c ? c->cdo : nullptr;
 }
 
-bool in_class_list(World& w, const Object* actor, const char* list) {
+const ScriptArray* actor_class_list(World& w, const char* list) {
     auto* def = checkpoint_default(w);
     const auto* p = w.prop_of(def, list);
-    if (!def || !def->props || !p || p->pk != PropKind::Array) return false;
-    const auto& arr = *reinterpret_cast<const ScriptArray*>(def->props + p->offset);
-    const auto* classes = static_cast<Object* const*>(arr.data);
-    for (int i = 0; classes && i < arr.num; ++i)
+    if (!def || !def->props || !p || p->pk != PropKind::Array) return nullptr;
+    return reinterpret_cast<const ScriptArray*>(def->props + p->offset);
+}
+
+bool in_class_list(const Object* actor, const ScriptArray* arr) {
+    if (!arr) return false;
+    const auto* classes = static_cast<Object* const*>(arr->data);
+    for (int i = 0; classes && i < arr->num; ++i)
         if (classes[i] && classes[i]->kind == ObjKind::Class &&
             actor->is_a(static_cast<const Class*>(classes[i]))) return true;
     return false;
+}
+bool in_class_list(World& w, const Object* actor, const char* list) {
+    return in_class_list(actor, actor_class_list(w, list));
 }
 
 Property* record_parm(Function* fn) {
@@ -94,7 +101,6 @@ Property* record_parm(Function* fn) {
 }
 
 bool can_record(World& world, Object* actor) {
-    if (!world.is_live(actor) || !in_class_list(world, actor, "ActorClassesToRecord")) return false;
     bool accepted = true;
     world.event_parms(actor, "ShouldSaveForCheckpoint", {}, [&](Function* fn, const uint8_t* v) {
         if (auto* p = fn->return_prop; p && p->pk == PropKind::Bool)
@@ -189,8 +195,14 @@ CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location) {
     }
 
     auto actors = w.actors(); // script callbacks may change membership
+    const auto* record_classes = actor_class_list(w, "ActorClassesToRecord");
+    std::unordered_map<Class*, bool> eligible;
+    s.actors.reserve(256);
     for (auto* actor : actors) {
-        if (!can_record(w, actor)) continue;
+        if (!w.is_live(actor)) continue;
+        auto [it, inserted] = eligible.try_emplace(actor->cls, false);
+        if (inserted) it->second = in_class_list(actor, record_classes);
+        if (!it->second || !can_record(w, actor)) continue;
         CheckpointWriter bytes;
         const bool ok = w.event_parms(actor, "CreateCheckpointRecord", {},
             [&](Function* fn, const uint8_t* parms) {
