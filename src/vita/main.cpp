@@ -141,14 +141,23 @@ bool pipeline_log_lock_ready = false;
 
 void log_line(const char* fmt, ...) {
     if (!g_log) return;
-    char buf[2048];
-    va_list ap;
+    char stack[2048];
+    char* buf = stack;
+    std::string wide;
+    va_list ap, again;
     va_start(ap, fmt);
-    int n = std::vsnprintf(buf, sizeof buf, fmt, ap);
+    va_copy(again, ap);
+    int n = std::vsnprintf(stack, sizeof stack, fmt, ap);
     va_end(ap);
+    // Long lines (the run config's input echo) are formatted again at full size.
+    if (n >= 0 && size_t(n) >= sizeof stack) {
+        wide.resize(size_t(n) + 1);
+        std::vsnprintf(&wide[0], wide.size(), fmt, again);
+        buf = &wide[0];
+    }
+    va_end(again);
     if (n < 0) return;
-    size_t len = size_t(n);
-    if (len >= sizeof buf) len = sizeof buf - 1;  // truncated by vsnprintf
+    const size_t len = size_t(n);
     if (pipeline_log_lock_ready) sceKernelLockLwMutex(&pipeline_log_mutex, 1, nullptr);
     std::fwrite(buf, 1, len, g_log);
     std::fputc('\n', g_log);
@@ -360,6 +369,17 @@ std::string take_run_mode(std::string* text, std::string* autopilot, bool* profi
             const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
             if (v == "0" || v == "1") bisect->hsr_opaque = v == "1";
             else log_line("run config invalid hsr_opaque %s; retaining current value", v.c_str());
+            continue;
+        }
+        if (key == "timing_window") {
+            const std::string v = sep == std::string::npos ? "" : trim(t.substr(sep + 1));
+            int first = 0, last = 0;
+            if (std::sscanf(v.c_str(), "%d-%d", &first, &last) == 2 && first >= 1 && last >= first) {
+                bisect->timing_window_first = first;
+                bisect->timing_window_last = last;
+            } else {
+                log_line("run config invalid timing_window %s; retaining default", v.c_str());
+            }
             continue;
         }
         if (key == "pipeline") {

@@ -1418,6 +1418,17 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
                  steady_frame.median, steady_frame.p95, steady_frame.p99,
                  steady_submit.median, steady_submit.p95, steady_submit.p99);
     }
+    if (options.timing_window_first > 0 && size_t(options.timing_window_first) <= tick_ms.size()) {
+        const size_t from = size_t(options.timing_window_first - 1);
+        const size_t to = std::min(tick_ms.size(), size_t(options.timing_window_last));
+        const auto wt = percentiles(tick_ms, from, to);
+        const auto wf = percentiles(frame_ms, from, to);
+        const auto ws = percentiles(submit_ms, from, to);
+        log_line(log, "game window ticks %u..%u tick %.3f/%.3f/%.3f frame %.3f/%.3f/%.3f "
+                 "submit %.3f/%.3f/%.3f ms (p50/p95/p99); frame max %.3f ms",
+                 unsigned(from + 1), unsigned(to), wt.median, wt.p95, wt.p99,
+                 wf.median, wf.p95, wf.p99, ws.median, ws.p95, ws.p99, wf.max);
+    }
     const Percentiles t = percentiles(tick_ms, 0, tick_ms.size());
     const Percentiles s = percentiles(skin_ms, 0, skin_ms.size());
     const Percentiles sub = percentiles(submit_ms, 0, submit_ms.size());
