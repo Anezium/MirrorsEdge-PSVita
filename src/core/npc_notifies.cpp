@@ -257,7 +257,6 @@ float force_translucency_alpha(float alpha, float rate, float target, float delt
     return rate < 0.f ? std::max(next, target) : std::min(next, target);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id, int32_t anim_index) {
     if (!pawn || !world.is_live(pawn)) return AttachedAnim::NoActor;
     Object* actor = row(world, pawn, "NPCAttachedActors", actor_id).object("AttachedActor");
@@ -274,7 +273,6 @@ AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id
     if (!runtime || !runtime->play_config_anim(actor, *config.type, config.data, -1)) return AttachedAnim::Rejected;
     return AttachedAnim::Played;
 }
-#endif
 
 bool npc_lock_targets_set(World& world, Object* pawn, int32_t index, bool set) {
     if (!pawn || !world.is_live(pawn)) return false;

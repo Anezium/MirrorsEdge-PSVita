@@ -165,7 +165,7 @@ value is logged and the built-in defaults are used:
 | `dt` | seconds per tick; a fraction such as `1/30` is evaluated in float and is the exact host default (a decimal `0.0333333` is 9 ulp smaller and breaks bit identity) | 1/30 |
 | `bitdump` | 1 prints the pawn/controller float bits every frame (the host/Vita diff dump) | 0 |
 | `route` | `chapter1_first_event` or `chapter1_progress` | none |
-| `start` | `checkpoint` or `playerstart` | `checkpoint` |
+| `start` | `checkpoint`, `playerstart`, `w1_combat_checkpoint` or `w1_blade_approach` | `checkpoint` |
 
 The axis names follow the cooked `Engine.PlayerInput` bindings: `forward` and
 `back` are `aBaseY`, `strafe` `aStrafe`, `turn` the gamepad look axis `aTurn`,
@@ -173,6 +173,30 @@ The axis names follow the cooked `Engine.PlayerInput` bindings: `forward` and
 `aMouseX`/`aMouseY`. A temporary 120-tick file (`ticks 120`, `input
 forward:10-40,turn:20-60`) changed the run to the host's 120-tick result on the
 next Vita3K start, with no rebuild.
+
+### W1 natural fight replay
+
+Use the W1 packages, matching cooked per-level ALC3 collision, and
+`Coalesced_INT.bin`. The start resolves the authored `Trigger_9` in
+`Chapter1_W1_VoT_04_S` and includes that streaming level automatically.
+Set the following in `run.cfg`, then append `input ` followed by the complete,
+single-line contents of `tests/replays/w1-shell-wave2-natural.input`:
+
+    mode headless
+    level Chapter1_W1_P
+    start w1_blade_approach
+    ticks 3950
+    dt 1/30
+    level_collision 2
+    collision_source cooked_flags
+    bitdump 1
+    kismet_trace 1
+
+The host witness is wave-two counter 2 at f3840 and
+`SeqAct_FinishSequence_14` at f3902, with no script errors. The Vita releases
+package bytes during startup, so compare against the host `--release-packages`
+run. Use `tools/diff_host_vita.py --bits-only --expect-bit-frames 3950` for pawn
+bits and check both Kismet milestones separately.
 
 ## Determinism: host and Vita produce the same float bits
 
@@ -213,8 +237,8 @@ run file now uses `dt 1/30` (a fraction is evaluated in float) and the parser
 also accepts a plain decimal; the staged default is `dt 1/30`.
 
 **What is enforced now.**
-* `CMakeLists.txt`: every `amr_core` source builds with `-ffp-contract=off` on
-  both compilers. Host clang contracts by default (`-ffp-contract=on`) and GCC
+* `CMakeLists.txt`: `amr_core` publishes `-ffp-contract=off` on both compilers,
+  so consumers also compile inline core math with contraction disabled. Host clang contracts by default (`-ffp-contract=on`) and GCC
   for ARM defaults to `fast`, which can make the same expression round
   differently in the movement, collision and Kismet math.
 * `src/core/detmath.{h,cpp}`: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`,

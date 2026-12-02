@@ -78,10 +78,8 @@ const ChapterCheckpoint& chapter1_checkpoint() {
 }
 
 bool checkpoint_start_mode(const std::string& start) {
-#ifdef AMR_HOST_NAVIGATION
-    if (start == "w1_blade_approach") return true;
-#endif
-    return start == "checkpoint" || start == "playerstart" || start == "w1_combat_checkpoint";
+    return start == "checkpoint" || start == "playerstart" ||
+           start == "w1_combat_checkpoint" || start == "w1_blade_approach";
 }
 
 const char* const kW1CombatCheckpointAction =
@@ -149,7 +147,6 @@ bool w1_combat_checkpoint_begin(World& world, Streaming& streaming, CheckpointSt
     return true;
 }
 
-#ifdef AMR_HOST_NAVIGATION
 bool w1_blade_approach_begin(World& world, Streaming& streaming, CheckpointStart* out) {
     if (!same_map(world, "Chapter1_W1_P")) return false;
     auto* marker = world.linker().find("Chapter1_W1_VoT_04_S.TheWorld.PersistentLevel.Trigger_9");
@@ -166,7 +163,6 @@ bool w1_blade_approach_begin(World& world, Streaming& streaming, CheckpointStart
     out->prepared = true;
     return true;
 }
-#endif
 
 bool w1_combat_checkpoint_place_pawn(World& world, const CheckpointStart& start, Object* pawn,
                                      std::string* why) {

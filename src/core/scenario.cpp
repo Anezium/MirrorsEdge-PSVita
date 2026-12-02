@@ -42,9 +42,7 @@
 #include "async_level_loader.h"
 #include "checkpoint.h"
 #include "natives_kynapse.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "core/sphinx/world_service.h"
-#endif
 #include "detmath.h"
 
 namespace amr {
@@ -471,7 +469,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     const bool bit_dump = opt.bit_dump || (bit_env && *bit_env && std::strcmp(bit_env, "0"));
     if (opt.levels.empty())
         opt.levels.assign(std::begin(kDefaultLevels), std::end(kDefaultLevels));
-#ifdef AMR_HOST_NAVIGATION
     if (opt.start == "w1_blade_approach" &&
         std::find(opt.levels.begin(), opt.levels.end(), kW1BladeStartLevel) == opt.levels.end()) {
         opt.levels.push_back(kW1BladeStartLevel);
@@ -479,7 +476,6 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             std::find(opt.packages.begin(), opt.packages.end(), kW1BladeStartLevel) == opt.packages.end())
             opt.packages.push_back(kW1BladeStartLevel);
     }
-#endif
     if (opt.packages.empty()) {
         for (const char* n : kDefaultScriptPackages) opt.packages.push_back(n);
         opt.packages.insert(opt.packages.end(), opt.levels.begin(), opt.levels.end());
@@ -714,9 +710,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     vm.register_core_natives();
     World world(lk, vm);
     if (have_config) world.ui().configure(config);
-#ifdef AMR_HOST_NAVIGATION
     world.set_game_config(config);
-#endif
     world.original_begin_route = opt.begin_route == "original";
     world.capture_level_actor_arrays(lk.objects());
     if (opt.release_packages) {
@@ -774,11 +768,9 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     register_gfx_natives(vm);
     register_audio_natives(vm, world);
     if (opt.live_pad) register_live_camera_natives(vm);
-#ifdef AMR_HOST_NAVIGATION
     else if (std::any_of(opt.inputs.begin(), opt.inputs.end(), [](const InputRange& range) {
         return range.button == InputButton::LockOn || range.button == InputButton::Vorpal;
     })) register_ability_camera_natives(vm);
-#endif
     vm.configure_fast_paths(opt.vm_fastpath);
     world.configure_touch_broadphase(opt.touch_broadphase);
     Streaming* streaming = stream_owner.get();
@@ -809,12 +801,10 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             } else {
                 host.log("checkpoint start unavailable (" + cp_why + "); using PlayerStart");
             }
-#ifdef AMR_HOST_NAVIGATION
         } else if (opt.start == "w1_blade_approach") {
             if (!w1_blade_approach_begin(world, *streaming, &checkpoint))
                 return stop(host, st, 1, "w1_blade_approach: authored Trigger_9 start is unavailable");
             host.log("start w1_blade_approach at " + checkpoint.node->path());
-#endif
         } else if (opt.start == "w1_combat_checkpoint") {
             std::string cp_why;
             if (w1_combat_checkpoint_begin(world, *streaming, &checkpoint, &cp_why)) {
@@ -1232,9 +1222,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     }
     if (opt.particle_blade_probe && game.pawn)
         animtree_bind_blade_probe(lk,apt::property(game.pawn,"Mesh").object());
-#ifdef AMR_HOST_NAVIGATION
     bool probe_reported_sphinx_failure = false;
-#endif
     auto probe_blade_combo = [&](int tick) {
         if (!opt.particle_blade_probe || !game.pawn || tick < 300) return;
         const int phase = (tick-300)%240;
@@ -1402,15 +1390,13 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             }
             if (request_failed) return stop(host, st, 1, "scripted stream request failed: " + request_level);
             if (opt.load_bundle) for (const auto& line : bundle_diagnostics()) host.log(line);
-#ifdef AMR_HOST_NAVIGATION
             if (auto* service = world.sphinx_service(); service && !service->failure().empty()) {
                 if (!opt.particle_blade_probe) return stop(host, st, 1, "Sphinx: " + service->failure());
                 if (!probe_reported_sphinx_failure) {
-                    host.log("particle blade probe continued after host Sphinx stopped: " + service->failure());
+                    host.log("particle blade probe continued after Sphinx stopped: " + service->failure());
                     probe_reported_sphinx_failure = true;
                 }
             }
-#endif
             if (opt.defaults_observer) opt.defaults_observer(lk, i);
             {
                 perf::RootZone<perf::RootAudio> root_audio;
@@ -1487,7 +1473,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
         host.log(format("root profile steady ticks %u clock reads %llu reads/tick %.3f (simulation only)",
                         static_cast<unsigned>(count), reads, double(reads) / count));
     }
-#ifdef AMR_HOST_NAVIGATION
+#ifdef AMR_FIGHT_DIAGNOSTICS
     if (auto* service = world.sphinx_service()) {
         const auto report = service->report();
         if (!report.empty()) host.log(report);
@@ -1931,7 +1917,7 @@ bool parse_run_config(const std::string& text, RunConfig* out, std::string* why)
             } else if (key == "start") {
                 if (!checkpoint_start_mode(value)) {
                     *why = "line " + std::to_string(line_no) +
-                           ": start must be checkpoint or playerstart";
+                           ": start must be checkpoint, playerstart, w1_combat_checkpoint or w1_blade_approach";
                     return false;
                 }
                 cfg.start = value;

@@ -55,7 +55,6 @@ void struct_clear_references(const Struct* s, uint8_t* value,
     for (Property* p : s->all_props) clear_reference(p, value + p->offset, removed);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 namespace {
 void remap_object(const Property* p, uint8_t* value,
                   const std::function<Object*(Object*)>& remap) {
@@ -86,7 +85,6 @@ void struct_remap_objects(const Struct* s, uint8_t* value,
     if (!s || !value) return;
     for (Property* p : s->all_props) remap_object(p, value + p->offset, remap);
 }
-#endif
 
 namespace {
 

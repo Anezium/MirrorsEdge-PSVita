@@ -4,10 +4,8 @@
 // blending and pose evaluation for the game's own AnimTree classes.
 #include "animtree.h"
 #include "npc_notifies.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "kismet.h"
 #include "weapon_contact.h"
-#endif
 
 #include <algorithm>
 #include <chrono>
@@ -36,9 +34,7 @@ namespace {
 
 constexpr float kEpsilon = 1e-4f;
 constexpr float kPi = 3.1415926535897932f;
-#ifdef AMR_HOST_NAVIGATION
 constexpr double kConfiguredBlendOutThreshold = -0.0001;
-#endif
 
 // --- property access --------------------------------------------------------
 Property* prop(Object* o, const char* name) {
@@ -72,7 +68,6 @@ void set_float(Object* o, const char* name, float v) {
     if (Property* p = prop(o, name))
         if (p->pk == PropKind::Float && o->props) std::memcpy(o->props + p->offset, &v, 4);
 }
-#ifdef AMR_HOST_NAVIGATION
 int32_t get_int(Object* o, const char* name) {
     int32_t value = 0;
     if (Property* p = prop(o, name); p && p->pk == PropKind::Int && o->props)
@@ -83,7 +78,6 @@ void set_int(Object* o, const char* name, int32_t value) {
     if (Property* p = prop(o, name); p && p->pk == PropKind::Int && o->props)
         std::memcpy(o->props + p->offset, &value, sizeof value);
 }
-#endif
 uint8_t get_byte(Object* o, const char* name, uint8_t fallback = 0) {
     Property* p = prop(o, name);
     if (!p || p->pk != PropKind::Byte || !o->props) return fallback;
@@ -804,7 +798,6 @@ struct AnimTreeRuntime::Impl {
     // Root motion extracted by the last pose, in mesh space.
     Vec3 root_motion{0, 0, 0};
     bool has_root_motion = false;
-#ifdef AMR_HOST_NAVIGATION
     struct ConfiguredSequence {
         Object* slot = nullptr;
         int32_t anim_type = 0;
@@ -812,7 +805,6 @@ struct AnimTreeRuntime::Impl {
     };
     std::map<Object*, ConfiguredSequence> configured_sequences;
     std::set<Object*> configured_slots;
-#endif
     std::map<Object*, bool> control_active;
     std::map<Object*, float> control_strength;
     std::map<Object*, float> scale_rate_base;    // sequence -> BaseSpeed
@@ -900,7 +892,6 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         im->world->note_once("animtree: component has no AnimTreeTemplate");
         return false;
     }
-#ifdef AMR_HOST_NAVIGATION
     // Spawned components need their own mutable tree and sequence nodes as
     // well as separate skeletal component storage.
     if (Object* owner = im->component->outer; im->tree_root->cls && owner && owner->is_a(im->world->actor_class()) &&
@@ -912,7 +903,6 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
         }
         if (instance) im->tree_root = instance;
     }
-#endif
     build_seq_associations(im->component);
     collect_nodes(im->tree_root, &im->nodes);
     for (Object* n : im->nodes) {
@@ -1137,9 +1127,7 @@ void update_selectors(AnimTreeRuntime::Impl* im) {
         if (bit == im->blends.end()) continue;
         AnimBlendState& b = bit->second;
         if (k == Kind::Random) continue;  // fixed first child
-#ifdef AMR_HOST_NAVIGATION
         if (im->configured_slots.count(n)) continue; // completion owns its fallback
-#endif
         if (k == Kind::Slot) {
             // A dynamic slot returns to its static child when its sequence
             // ends or stops.
@@ -1270,7 +1258,6 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
             std::memcpy(&notify, e + notify_prop->offset, sizeof notify);
             if (!notify) continue;
             Object* owner = im->owner;
-#ifdef AMR_HOST_NAVIGATION
             if (weapon_melee_notify(*im->world, owner, notify)) continue;
             if (alice_combo_notify(*im->world, owner, notify)) continue;
             if (alice_melee_prediction_notify(*im->world, owner, notify)) continue;
@@ -1279,7 +1266,6 @@ void dispatch_notifies(AnimTreeRuntime::Impl* im, Object* node, Object* seq_obje
                 continue;
             }
             if (alice_allow_facing_notify(*im->world, owner, notify)) continue;
-#endif
             if (npc_native_notify(*im->world, owner, notify)) continue;
             im->world->event_parms(notify, "Notify",
                 [owner, node](Function* fn, uint8_t* parms) {
@@ -1308,7 +1294,6 @@ Object* sequence_for_node(AnimTreeRuntime::Impl* im, Object* node) {
     return seq;
 }
 
-#ifdef AMR_HOST_NAVIGATION
 void request_configured_child(AnimTreeRuntime::Impl* im, Object* slot, int child, float blend) {
     im->configured_slots.insert(slot);
     im->blends.at(slot).set_target(child, blend);
@@ -1326,7 +1311,6 @@ void configured_child_ended(AnimTreeRuntime::Impl* im, Object* slot, Object* seq
         request_configured_child(im, slot, 0, blend_out);
     }
 }
-#endif
 
 void fire_actor_anim_end(AnimTreeRuntime::Impl* im, Object* sequence, float played, float excess) {
     if (!get_bool(sequence, "bCauseActorAnimEnd")) return;
@@ -1384,7 +1368,6 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
         const bool ended = st.tick(dt, im->global_rate);
         float played = st.length;
         float excess = 0.0f;
-#ifdef AMR_HOST_NAVIGATION
         auto configured = im->configured_sequences.find(node);
         const bool config_ended = ended && configured != im->configured_sequences.end();
         const uint64_t playback = config_ended ? configured->second.playback : 0;
@@ -1395,21 +1378,16 @@ void advance_sequences(AnimTreeRuntime::Impl* im, float dt) {
                 excess = dt - played;
             }
         }
-#endif
         set_float(node, "CurrentTime", st.time);
         if (st.playing || ended) {
             // Notifies crossed this tick (including the wrapped range).
             dispatch_notifies(im, node, seq_object, old, st.time, st.length, st.looping);
         }
         if (ended) {
-#ifdef AMR_HOST_NAVIGATION
             if (config_ended && configured->second.playback != playback) continue;
-#endif
             set_bool(node, "bPlaying", false);
-#ifdef AMR_HOST_NAVIGATION
             // The chosen slot processes the child end before the actor can start another clip.
             if (config_ended) configured_child_ended(im, configured->second.slot, node);
-#endif
             fire_actor_anim_end(im, node, played, excess);
         }
     }
@@ -1978,7 +1956,6 @@ float AnimTreeRuntime::play_custom_anim(Object* node, Name anim_name, float rate
     return st->length / (st->rate != 0.0f ? std::fabs(st->rate) : 1.0f);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 namespace {
 int next_dynamic_child(Object* slot, const std::vector<Object*>& children) {
     const int first = get_int(slot, "DynamicStartIndex");
@@ -2145,7 +2122,6 @@ bool AnimTreeRuntime::play_weapon_slot(Object* slot, Name name, float rate, bool
     configured_end_flags(impl_, slot, false);
     return true;
 }
-#endif
 
 bool AnimTreeRuntime::stop_custom_anim(Object* node, float blend_out) {
     if (!init_runtime(impl_)) return false;

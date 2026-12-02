@@ -27,12 +27,10 @@
 
 #include "props.h"
 #include "actor_collision.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "animtree.h"
 #include "package.h"
 #include "streaming.h"
 #include "weapon_contact.h"
-#endif
 #include "audio_runtime.h"
 #include "collision.h"
 #include "collision_instanced.h"
@@ -612,7 +610,6 @@ void n_ConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_str(r, "");
 }
 
-#ifdef AMR_HOST_NAVIGATION
 void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object*, uint8_t* r) {
     const std::string command = vm.get_str(f);
     (void)vm.get_bool(f);
@@ -620,10 +617,9 @@ void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (command != "trophy unlock=13" && command != "trophy unlock=14" &&
         command != "trophy unlock=15" && command != "trophy unlock=16")
         vm.fail(&f, "PlayerController.ConsoleCommand: unsupported command " + command);
-    vm.log().push_back("Host trophy request: " + command);
+    vm.log().push_back("Trophy request (not awarded): " + command);
     if (r) put_str(r, "");
 }
-#endif
 
 // AActor::GetALocalPlayerController (SUB_8258BDB8) is implemented with the
 // local player, after the iterator section: it returns the first controller
@@ -1881,7 +1877,6 @@ void n_GetMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_object(r, material);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 void n_PrimitiveForceTranslucency(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     const bool enabled = vm.get_bool(f);
     const float alpha = vm.get_float(f);
@@ -1927,7 +1922,6 @@ void n_SetPhysicsAsset(Vm& vm, Frame& f, Object* self, uint8_t*) {
         vm.fail(&f, "SetPhysicsAsset: replacing live articulated bodies is not implemented");
     w.set_object(self, "PhysicsAsset", asset);
 }
-#endif
 
 // UStaticMeshComponent::SetStaticMesh (SUB_82742F88): refuses a no-op without
 // bForce and a static owner, otherwise stores the mesh. A placed breakable
@@ -2312,7 +2306,6 @@ void n_GetAliceKeyIndex(Vm& vm, Frame& f, Object*, uint8_t* r) {
     if (r) put_bool(r, index < 66);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 const Package* dress_package(Linker& linker, const std::string& name) {
     for (const auto& pkg : linker.packages()) if (pkg->name() == name) return pkg.get();
     return nullptr;
@@ -2413,7 +2406,6 @@ void n_LoadWonderlandDressPackage(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     }
     if (apply_wonderland_dress(w, self, dress, outfit, pkg, controller, movie) && r) put_int(r, 1);
 }
-#endif
 
 // Camera preset getters: zero the out struct and report false; there is no
 // camera preset state without cameras.
@@ -3135,7 +3127,6 @@ void n_IsDoingASpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, move != 0);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 void n_DetectAABBHitGround(Vm& vm, Frame& f, Object* asset, uint8_t* result) {
     Object* material_scratch = nullptr;
     Vec3 position_scratch{};
@@ -3331,7 +3322,6 @@ void n_IsDoingSpecialMove(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_bool(r, w.get_byte(self, "SpecialMove") == move &&
                          !w.get_bool(self, "bEndingSpecialMove"));
 }
-#endif
 
 // APawn::IsAliveAndWell (SUB_825746A8): the recompiled body reads the pawn's
 // Health float and returns whether it is above zero (the compat matrix marks it
@@ -5326,9 +5316,7 @@ void particle_legacy_set_template(Object* component, Object* system) {
 }
 
 void register_engine_actor_natives(Vm& vm, World& world) {
-#ifdef AMR_HOST_NAVIGATION
     register_weapon_melee_natives(vm);
-#endif
 
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
     struct Entry {
@@ -5370,7 +5358,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Pawn.ClearPathStep", n_ClearPathStep),
         NATIVE_CASE("Engine.Pawn.SetDesiredRotation", n_SetDesiredRotation),
         NATIVE_CASE("Engine.Pawn.SetRemoteViewPitch", n_SetRemoteViewPitch),
-#ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("Engine.PhysicsAsset.DetectAABBHitGround", n_DetectAABBHitGround),
         NATIVE_CASE("AliceGame.AlicePawn.GetCurrentAttackTargetActor", n_GetCurrentAttackTargetActor),
         NATIVE_CASE("AliceGame.AlicePawn.IsShieldBlocking", n_IsShieldBlocking),
@@ -5382,7 +5369,6 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePawn.EnableAirControl", n_EnableAirControl),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingComboBlendSpecialMove", n_IsDoingComboBlendSpecialMove),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingSpecialMove", n_IsDoingSpecialMove),
-#endif
         NATIVE_CASE("Engine.Pawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
         NATIVE_CASE("AliceGame.AliceGamePawn.IsDoingASpecialMove", n_IsDoingASpecialMove),
         NATIVE_CASE("Engine.Actor.AllOwnedComponents", n_AllOwnedComponents),
@@ -5454,9 +5440,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.AlicePlayerController.StopBinkFile", n_StopBinkFile),
         NATIVE_CASE("AliceGame.AlicePlayerController.IsPlayingBinkFile", n_IsPlayingBinkFile),
         NATIVE_CASE("AliceGame.AlicePawn.GetUserWonderlandDress", n_GetUserWonderlandDress),
-#ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("AliceGame.AlicePawn.LoadWonderlandDressPackage", n_LoadWonderlandDressPackage),
-#endif
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeys", n_GetAliceKeys),
         NATIVE_CASE("AliceGame.AliceGameEngine.GetAliceKeyIndex", n_GetAliceKeyIndex),
         NATIVE_CASE("Engine.FaceFXAsset.MountFaceFXAnimSet", n_MountFaceFXAnimSet),
@@ -5490,11 +5474,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.LocalPlayerControllers", n_LocalPlayerControllers),
         NATIVE_CASE("Engine.Actor.GetALocalPlayerController", n_GetALocalPlayerController),
         NATIVE_CASE("Engine.Actor.ConsoleCommand", n_ConsoleCommand),
-#ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("Engine.PlayerController.ConsoleCommand", n_PlayerConsoleCommand),
-#else
-        NATIVE_CASE("Engine.PlayerController.ConsoleCommand", n_ConsoleCommand),
-#endif
         NATIVE_CASE("Engine.Actor.GetLanguage", n_GetLanguage),
         NATIVE_CASE("Engine.Actor.SetForcedInitialReplicatedProperty",
                     n_SetForcedInitialReplicatedProperty),
@@ -5526,12 +5506,10 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.ParticleSystemComponent.DeactivateSystem", n_ParticleDeactivateSystem),
         NATIVE_CASE("Engine.MeshComponent.GetMaterial", n_GetMaterial),
         NATIVE_CASE("Engine.StaticMeshComponent.SetStaticMesh", n_SetStaticMesh),
-#ifdef AMR_HOST_NAVIGATION
         NATIVE_CASE("Engine.SkeletalMeshComponent.SetPhysicsAsset", n_SetPhysicsAsset),
         NATIVE_CASE("Engine.PrimitiveComponent.InitRBPhys", n_InitRBPhys),
         NATIVE_CASE("Engine.PrimitiveComponent.EnableForceTranslucency", n_PrimitiveForceTranslucency),
         NATIVE_CASE("AliceGame.AliceGamePawn.StopAllConfigAnim", n_StopAllConfigAnim),
-#endif
         NATIVE_CASE("Engine.MaterialInstanceConstant.SetScalarParameterValue",
                     n_MICSetScalarParameterValue),
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarParameterValue",

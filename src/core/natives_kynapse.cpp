@@ -19,10 +19,8 @@
 #include "objects.h"
 #include "vm.h"
 #include "world.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "core/sphinx/world_service.h"
 #include "core/sphinx/fight.h"
-#endif
 
 namespace amr {
 namespace {
@@ -90,7 +88,6 @@ void n_ActivateKynapseBrain(Vm& vm, Frame& f, Object* self, uint8_t*) {
              "retail missing-association path");
 }
 
-#ifdef AMR_HOST_NAVIGATION
 void n_ConfigSphinxAgent(Vm& vm, Frame& f, Object* self, uint8_t*) {
     Object* action = vm.get_object(f);
     vm.finish(f);
@@ -208,7 +205,6 @@ void n_AddKynapseEntity(Vm& vm, Frame& f, Object* self, uint8_t*) {
     vm.finish(f);
     if (auto* service = world_of(vm, f)->sphinx_service()) service->add_handle(self);
 }
-#endif
 
 // Latent commands: SPEC-kynapse.md describes the start of each action (state
 // frame LatentAction 2000..2006 and the controller's saved target), but the
@@ -257,7 +253,6 @@ void n_KynapseFollow(Vm& vm, Frame& f, Object*, uint8_t* r) {
     target_command(vm, f, r, "Kynapse.KynapseAIController.KynapseFollow");
 }
 
-#ifdef AMR_HOST_NAVIGATION
 struct AttachmentFields {
     const Struct* type;
     uint8_t* data;
@@ -392,13 +387,6 @@ void n_CustomNPC(Vm& vm, Frame& f, Object* pawn, uint8_t*) {
     vm.log().push_back("CustomNPC: " + pawn->path() + " selected " +
                        std::to_string(selected_count) + " skeletal mesh attachments");
 }
-#else
-void n_CustomNPC(Vm& vm, Frame& f, Object*, uint8_t*) {
-    vm.finish(f);
-    log_once(vm, "AliceGame.AliceGameKynapsePawn.CustomNPC",
-             "NPC customization is implemented on the host only");
-}
-#endif
 
 }  // namespace
 
@@ -432,7 +420,6 @@ KynapseBrain* kynapse_controller_brain(World& world, Object* controller) {
     return &entity->brain;
 }
 
-#ifdef AMR_HOST_NAVIGATION
 bool kynapse_damage_notification_allowed(World& world, Object* pawn, int32_t brain_state) {
     if (brain_state == 3) {
         // SeqEvent_AITakeDamage derives from SequenceEvent. The host keeps
@@ -453,9 +440,7 @@ bool kynapse_damage_notification_allowed(World& world, Object* pawn, int32_t bra
     }
     return !world.get_bool(world.world_info(), "bNPCBlindOn");
 }
-#endif
 
-#ifdef AMR_HOST_NAVIGATION
 void set_pre_attack_hit_observer(PreAttackHitObserver observer) { pre_attack_hit_observer() = std::move(observer); }
 
 void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t count, bool shield, int32_t shield_index) {
@@ -475,7 +460,6 @@ void weapon_pre_attack_hit(World& world, Object* weapon, Object* pawn, int32_t c
         if (service && kynapse_controller_brain(world, controller))
             service->pre_attack_hit(pawn, type, shield, shield_index);
 }
-#endif
 
 void register_kynapse_natives(Vm& vm, World& world) {
     if (vm.world != &world) vm.log().push_back("Kynapse natives bound to a different World than the Vm");
@@ -484,7 +468,6 @@ void register_kynapse_natives(Vm& vm, World& world) {
         NativeFn fn;
     };
     static const Entry table[] = {
-#ifdef AMR_HOST_NAVIGATION
         {"AliceGame.AliceGameKynapseAIController.ConfigSphinxAgent", n_ConfigSphinxAgent},
         {"AliceGame.AliceGameKynapseAIController.NotifyKismetControll", n_NotifyKismetControll},
         {"AliceGame.AliceGameKynapseAIController.KynapseTakeDamager", n_KynapseTakeDamager},
@@ -498,7 +481,6 @@ void register_kynapse_natives(Vm& vm, World& world) {
         {"AliceGame.AliceGameKynapsePawn.SphinxAnimEnd", n_SphinxAnimEnd},
         {"Kynapse.KynapseHandle.InitKynapseEntity", n_InitKynapseEntity},
         {"Kynapse.KynapseHandle.AddKynapseEntity", n_AddKynapseEntity},
-#endif
         {"Kynapse.KynapseAIController.GetBrainState", n_GetBrainState},
         {"Kynapse.KynapseAIController.SetBrainState", n_SetBrainState},
         {"Kynapse.KynapseAIController.ActivateKynapseBrain", n_ActivateKynapseBrain},

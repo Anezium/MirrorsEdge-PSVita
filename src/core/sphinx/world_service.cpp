@@ -1,10 +1,12 @@
 #include "world_service.h"
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
+#ifdef AMR_FIGHT_DIAGNOSTICS
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#endif
 #include <map>
 #include <set>
 
@@ -28,6 +30,15 @@
 #include "fight.h"
 #include "motion.h"
 #include "runner.h"
+
+// Only log arguments belong here. In particular, enqueue messages before
+// tracing their admission so diagnostics cannot change the simulation.
+#ifdef AMR_FIGHT_DIAGNOSTICS
+#define SPHINX_TRACE(entity, ...) (entity).trace_line(__VA_ARGS__)
+#else
+// Keep arguments type-checked without evaluating them.
+#define SPHINX_TRACE(entity, ...) do { if constexpr (false) (entity).trace_line(__VA_ARGS__); } while (false)
+#endif
 
 namespace amr::sphinx {
 namespace {
@@ -165,7 +176,9 @@ struct WorldService::Impl {
         MessageLane messages;
         ComboState combo;  // strikeback combat info
         std::string_view last_node = "-";
+#ifdef AMR_FIGHT_DIAGNOSTICS
         double pawn_physics_ms = 0;
+#endif
         const char* missing_condition = nullptr;
         uint8_t missing_selector = 0;
         std::optional<ActionToken> animation_token;
@@ -200,17 +213,19 @@ struct WorldService::Impl {
         Config config() const { return {*image, image->data().records[pawn_def().record].fields}; }
 
         template<class... Args>
-        void trace(const char* fmt, Args... args) const {
+        void trace_line(const char* fmt, Args... args) const {
+#ifdef AMR_FIGHT_DIAGNOSTICS
             if (!service.trace) return;
             std::fprintf(stderr, "SPHINX f%d npc=%u ", world().frame(), handle.slot);
             if constexpr (sizeof...(args) > 0) std::fprintf(stderr, fmt, args...);
             else std::fputs(fmt, stderr);
             std::fputc('\n', stderr);
+#endif
         }
 
         void fail(std::string error) {
             if (service.failure.empty()) service.failure = std::move(error);
-            trace("FAIL %s", service.failure.c_str());
+            SPHINX_TRACE(*this, "FAIL %s", service.failure.c_str());
         }
 
         void cache_controller() {
@@ -228,7 +243,7 @@ struct WorldService::Impl {
                 created.brain.active = configured;
                 created.brain.enemy = target;
                 kynapse_cache_entity(controller, created);
-                trace("entity callback controller=%s", controller->path().c_str());
+                SPHINX_TRACE(*this, "entity callback controller=%s", controller->path().c_str());
             }
         }
 
@@ -252,7 +267,7 @@ struct WorldService::Impl {
             const auto location = world().get_vec(pawn, "Location");
             const auto current = brain->location();
             const auto package = package_name(current.package);
-            trace("tick pkg=%.*s cursor=%lld node=%.*s phase=%d status=%d variant=%d draws=%llu hidden=%d phys=%u xyz=%.6f,%.6f,%.6f",
+            SPHINX_TRACE(*this, "tick pkg=%.*s cursor=%lld node=%.*s phase=%d status=%d variant=%d draws=%llu hidden=%d phys=%u xyz=%.6f,%.6f,%.6f",
                 int(package.size()), package.data(), static_cast<long long>(current.cursor), int(last_node.size()), last_node.data(),
                 int(phase), int(brain->status()), brain->variant(), static_cast<unsigned long long>(brain->rng_draws()),
                 world().get_bool(pawn, "bHidden"), unsigned(world().get_byte(pawn, "Physics")), location.x, location.y, location.z);
@@ -297,14 +312,14 @@ struct WorldService::Impl {
             if (modulus) {
                 const auto raw = brain->random();
                 fight_time = seeded_elapsed(raw, *modulus, bool(delay));
-                trace("rng admission raw=%u modulus=%u elapsed=%.6f", raw, *modulus, fight_time);
+                SPHINX_TRACE(*this, "rng admission raw=%u modulus=%u elapsed=%.6f", raw, *modulus, fight_time);
             }
             auto tag = config().text("WarningPackagePrimary");
             const auto alternatives = config().array("WarningPackageAlternateArray");
             if (warning_index >= 0 && uint32_t(warning_index) < alternatives.count)
                 tag = image->text(image->data().values[alternatives.first + warning_index].data);
             const Id warning = named_package(*image, pawn_def().packages, tag);
-            trace("admission group=%s counts=%d,%d warning=%.*s", group ? "far" : "near",
+            SPHINX_TRACE(*this, "admission group=%s counts=%d,%d warning=%.*s", group ? "far" : "near",
                   occupied[0], occupied[1], int(tag.size()), tag.data());
             if (warning == invalid_id) phase = Phase::Idle;
             else if (enter(warning)) phase = Phase::Warning;
@@ -313,7 +328,7 @@ struct WorldService::Impl {
 
         uint32_t draw(const char* site, uint32_t bound) {
             const auto raw = brain->random();
-            trace("rng %s raw=%u draw=%u", site, raw, raw % bound);
+            SPHINX_TRACE(*this, "rng %s raw=%u draw=%u", site, raw, raw % bound);
             return raw % bound;
         }
 
@@ -368,7 +383,7 @@ struct WorldService::Impl {
             const int slot = admit_attack(pick, false, in_range);
             const auto& table = fight.attacks[dispatch_group];
             if (slot < 0) {
-                trace("attack rejected pick=%d in_range=%d phase=%d", pick, in_range, int(phase));
+                SPHINX_TRACE(*this, "attack rejected pick=%d in_range=%d phase=%d", pick, in_range, int(phase));
                 return;
             }
             if (size_t(slot) >= table.size()) {
@@ -376,7 +391,7 @@ struct WorldService::Impl {
                 return;
             }
             const auto name = package_name(table[slot]);
-            trace("attack group=%s slot=%d package=%.*s", group ? "far" : "near", slot, int(name.size()), name.data());
+            SPHINX_TRACE(*this, "attack group=%s slot=%d package=%.*s", group ? "far" : "near", slot, int(name.size()), name.data());
             if (enter(table[slot])) phase = Phase::Attack;
         }
 
@@ -387,8 +402,11 @@ struct WorldService::Impl {
             const auto& rows = fight.variants[brain->variant()].strikebacks;
             const bool queued = strikeback_hit(rows, combo, weapon, shield, shield_index,
                 uint64_t(reinterpret_cast<uintptr_t>(attacker_target)), now, [&] { return draw("strikeback", 100); });
-            trace("pre-hit weapon=%d shield=%d count=%d latch=%d", weapon, shield, combo.count, combo.latch);
-            if (queued) trace("strikeback enqueue accepted=%d", messages.post_strikeback(weapon, shield));
+            SPHINX_TRACE(*this, "pre-hit weapon=%d shield=%d count=%d latch=%d", weapon, shield, combo.count, combo.latch);
+            if (queued) {
+                const bool accepted = messages.post_strikeback(weapon, shield);
+                SPHINX_TRACE(*this, "strikeback enqueue accepted=%d", accepted);
+            }
         }
 
         // Brain message 16 (retail 0x8229BFB8): the same weapon and shield
@@ -396,13 +414,13 @@ struct WorldService::Impl {
         // Enter runs the action-27 restore and Execute starts the package.
         void strikeback(int32_t weapon, bool shield) {
             if (phase == Phase::Strikeback && !fight_strikeback_accepts(int32_t(MessageKind::Strikeback))) {
-                trace("strikeback message disabled in FightStrikBack");
+                SPHINX_TRACE(*this, "strikeback message disabled in FightStrikBack");
                 return;
             }
             const StrikebackRow* row = brain->variant() >= 0 && size_t(brain->variant()) < fight.variants.size()
                 ? find_strikeback(fight.variants[brain->variant()].strikebacks, weapon, shield) : nullptr;
             if (!row || row->package == invalid_id) {
-                trace("strikeback message without a package weapon=%d shield=%d", weapon, shield);
+                SPHINX_TRACE(*this, "strikeback message without a package weapon=%d shield=%d", weapon, shield);
                 return;
             }
             close_package();
@@ -414,7 +432,7 @@ struct WorldService::Impl {
             cleanup(CleanupPath::EnteredStrikeback);
             phase = Phase::Strikeback;
             const auto name = package_name(row->package);
-            trace("strikeback package=%.*s", int(name.size()), name.data());
+            SPHINX_TRACE(*this, "strikeback package=%.*s", int(name.size()), name.data());
         }
 
         // The DoomGeneral agent's own TakeDamage subscription. The FightAgent
@@ -427,7 +445,7 @@ struct WorldService::Impl {
                     return Config{*image, image->data().records[image->data().packages[package].record].fields}.
                         integer("ShouldReturnOriginalPackage") != 0;
                 });
-            trace("damage amount=%d strength=%u class=%.*s health=%d reaction=%d", message.amount,
+            SPHINX_TRACE(*this, "damage amount=%d strength=%u class=%.*s health=%d reaction=%d", message.amount,
                   unsigned(message.strength), int(message.damage_class.size()), message.damage_class.data(), hp,
                   change.change);
             if (change.change) {
@@ -462,7 +480,7 @@ struct WorldService::Impl {
             Rot3 rate = world().get_rot(pawn, "RotationRate");
             finish_package_movement(true, true, variant ? &*variant : nullptr, movement_override, rate, &go_to);
             world().set_rot(pawn, "RotationRate", rate);
-            trace("package cleanup path=%d restore rate=%d,%d,%d goto_speed=%.3f", int(path), rate.pitch, rate.yaw,
+            SPHINX_TRACE(*this, "package cleanup path=%d restore rate=%d,%d,%d goto_speed=%.3f", int(path), rate.pitch, rate.yaw,
                   rate.roll, go_to.speed);
         }
 
@@ -471,7 +489,7 @@ struct WorldService::Impl {
         void leave_strikeback() {
             if (phase != Phase::Strikeback) return;
             strikeback_exit(combo);
-            trace("strikeback exit");
+            SPHINX_TRACE(*this, "strikeback exit");
         }
 
         // Keeps one SavedMovement per saved brain context: a new context saves
@@ -640,7 +658,7 @@ struct WorldService::Impl {
                 if (!service.failure.empty()) return;
                 if (event.kind == MessageKind::Death) {
                     if (!(event.recipient == handle)) return;
-                    trace("death notify source=%u", event.auxiliary_source.slot);
+                    SPHINX_TRACE(*this, "death notify source=%u", event.auxiliary_source.slot);
                     const Id death = named_package(*image, pawn_def().packages, "Death");
                     if (death != invalid_id) close_package();
                     if (death != invalid_id && brain->interrupt(death, false)) {
@@ -656,7 +674,7 @@ struct WorldService::Impl {
                     return;
                 }
                 if (event.kind != MessageKind::Damage) {
-                    trace("movement message=%d", event.kind == MessageKind::Arrival ? 2 : 3);
+                    SPHINX_TRACE(*this, "movement message=%d", event.kind == MessageKind::Arrival ? 2 : 3);
                     return;
                 }
                 const auto& damage = event.damage;
@@ -676,7 +694,7 @@ struct WorldService::Impl {
             const auto& action = t.actions[t.slots[t.packages[package].slots.first + slot]];
             last_node = image->text(t.records[action.record].type);
             const auto tag = package_name(package);
-            trace("visit package=%.*s cursor=%u node=%.*s", int(tag.size()), tag.data(), slot, int(last_node.size()), last_node.data());
+            SPHINX_TRACE(*this, "visit package=%.*s cursor=%u node=%.*s", int(tag.size()), tag.data(), slot, int(last_node.size()), last_node.data());
         }
 
         void condition_result(Handle, const Condition& row, std::optional<int32_t> result) override {
@@ -685,12 +703,12 @@ struct WorldService::Impl {
                 missing_condition = name;
                 missing_selector = uint8_t(row.selector);
             }
-            trace("condition %s extra=%d comparison=%u expected=%d result=%d valid=%d",
+            SPHINX_TRACE(*this, "condition %s extra=%d comparison=%u expected=%d result=%d valid=%d",
                 name, row.extra, unsigned(row.comparison), row.value, result.value_or(0), bool(result));
         }
 
         void random_jump(Handle, uint32_t raw, uint32_t count) override {
-            trace("rng random_jump raw=%u draw=%u", raw, raw % count);
+            SPHINX_TRACE(*this, "rng random_jump raw=%u draw=%u", raw, raw % count);
         }
 
         std::optional<int32_t> condition(Handle, const Inputs& in, const Condition& row) override {
@@ -713,7 +731,7 @@ struct WorldService::Impl {
                 case Selector::SelfInPlayerCamaraView: {
                     PlayerCameraPOV pov;
                     const bool camera_valid = world().local_player()->camera_pov(&pov);
-                    trace("camera valid=%d yaw=%d pitch=%d fov=%.3f xyz=%.3f,%.3f,%.3f", camera_valid,
+                    SPHINX_TRACE(*this, "camera valid=%d yaw=%d pitch=%d fov=%.3f xyz=%.3f,%.3f,%.3f", camera_valid,
                           pov.rotation.yaw, pov.rotation.pitch, pov.fov, pov.location.x, pov.location.y, pov.location.z);
                     if (!camera_valid) return 0;
                     float forward[3];
@@ -774,7 +792,7 @@ struct WorldService::Impl {
             world().set_float(binding.component, "Scale", fields.real("DrawScale"));
             activate_particle_component(world(), binding.component, particle);
             world().note_once("Sphinx: particles dispatch to component state with socket metadata; host has no particle simulation");
-            trace("particle socket=%s component=%d", names().str(binding.socket).c_str(), fields.integer("ComponentIndex"));
+            SPHINX_TRACE(*this, "particle socket=%s component=%d", names().str(binding.socket).c_str(), fields.integer("ComponentIndex"));
             return true;
         }
 
@@ -806,7 +824,7 @@ struct WorldService::Impl {
                     Rot3 rate = world().get_rot(pawn, "RotationRate");
                     modify_rotate_and_speed(fields, service.scale, movement_override, rate, &go_to);
                     world().set_rot(pawn, "RotationRate", rate);
-                    trace("modify rotate rate=%d,%d,%d goto_speed=%.3f", rate.pitch, rate.yaw, rate.roll, go_to.speed);
+                    SPHINX_TRACE(*this, "modify rotate rate=%d,%d,%d goto_speed=%.3f", rate.pitch, rate.yaw, rate.roll, go_to.speed);
                     return true;
                 }
                 case 28:
@@ -844,7 +862,7 @@ struct WorldService::Impl {
                     const int32_t id = fields.integer("ActorID");
                     const int32_t index = fields.integer("AnimIndex");
                     const AttachedAnim result = npc_play_attached_anim(world(), pawn, id, index);
-                    trace("attached anim actor=%d index=%d result=%d", id, index, int(result));
+                    SPHINX_TRACE(*this, "attached anim actor=%d index=%d result=%d", id, index, int(result));
                     return true;
                 }
                 case 42:
@@ -860,7 +878,7 @@ struct WorldService::Impl {
         }
 
         void variant_changed(Handle, int32_t current, int32_t previous, bool clean) override {
-            trace("variant current=%d previous=%d clean=%d", current, previous, clean);
+            SPHINX_TRACE(*this, "variant current=%d previous=%d clean=%d", current, previous, clean);
             if (current < 0 || size_t(current) >= fight.variants.size()) return;
             const auto& variant = fight.variants[current];
             if (clean) last_attack = last_taunt = last_bik = fight_time;
@@ -876,7 +894,7 @@ struct WorldService::Impl {
         bool start(ActionToken token, const Animation& animation, std::string_view metadata) override {
             const auto range = config().array("NPCAnimationParaConfigs");
             auto reject = [&](const char* reason) {
-                trace("animation rejected index=%d reason=%s", animation.index, reason);
+                SPHINX_TRACE(*this, "animation rejected index=%d reason=%s", animation.index, reason);
                 return false;
             };
             if (animation.index < 0 || uint32_t(animation.index) >= range.count) return reject("index");
@@ -893,7 +911,7 @@ struct WorldService::Impl {
             auto* tree = animtree();
             auto* sequence = tree ? tree->find_sequence(name) : nullptr;
             if (!sequence) {
-                trace("animation missing name=%s", names().str(name).c_str());
+                SPHINX_TRACE(*this, "animation missing name=%s", names().str(name).c_str());
                 return reject("sequence not found");
             }
             const float rate = clip.real("PlayRate");
@@ -938,7 +956,7 @@ struct WorldService::Impl {
             world().set_rot(pawn, "RotationRate", {animation.pitch, animation.yaw, animation.roll});
             animation_token = token;
             animation_name = name;
-            trace("animation index=%d name=%s metadata=%.*s sequence=%.6f timed=%d",
+            SPHINX_TRACE(*this, "animation index=%d name=%s metadata=%.*s sequence=%.6f timed=%d",
                   animation.index, names().str(name).c_str(), int(metadata.size()), metadata.data(), sequence_length, !animation_node);
             return true;
         }
@@ -952,7 +970,7 @@ struct WorldService::Impl {
                     view(animation_slot).flag("bIsPlayingCustomAnim", false);
                 }
             }
-            trace("animation end name=%s reason=%d", names().str(animation_name).c_str(), int(reason));
+            SPHINX_TRACE(*this, "animation end name=%s reason=%d", names().str(animation_name).c_str(), int(reason));
             world().set_rot(pawn, "RotationRate", saved_rotation_rate);
             animation_token.reset();
             animation_node = nullptr;
@@ -960,7 +978,7 @@ struct WorldService::Impl {
         }
 
         bool start(ActionToken, const ApproachRequest& request) override {
-            trace("movement request standoff=%.3f speed=%.3f refresh=%.3f tolerance=%.3f camera=%d",
+            SPHINX_TRACE(*this, "movement request standoff=%.3f speed=%.3f refresh=%.3f tolerance=%.3f camera=%d",
                   request.standoff_uu, request.speed_uu_per_s, request.refresh_seconds,
                   request.tolerance_uu, request.camera_direction);
             const auto* streaming = streaming_instance();
@@ -999,10 +1017,10 @@ struct WorldService::Impl {
                     blocked = local->geometry.point_check(point, extent);
                 const auto mesh = level.graphs[graph].mesh;
                 const bool accepted = !blocked || (mesh < level.meshes.size() && nav::can_go(level.meshes[mesh], from, point));
-                trace("movement probe index=%zu yaw_offset=%d blocked=%d accepted=%d", index, offset, blocked, accepted);
+                SPHINX_TRACE(*this, "movement probe index=%zu yaw_offset=%d blocked=%d accepted=%d", index, offset, blocked, accepted);
                 return accepted;
             });
-            trace("movement candidate index=%zu fallback=%d xyz=%.6f,%.6f,%.6f", candidate.index,
+            SPHINX_TRACE(*this, "movement candidate index=%zu fallback=%d xyz=%.6f,%.6f,%.6f", candidate.index,
                   candidate.fallback, candidate.goal.x, candidate.goal.y, candidate.goal.z);
             return candidate.goal;
         }
@@ -1040,7 +1058,7 @@ struct WorldService::Impl {
             // normal physics setter, so the setter's side effects run.
             if (const auto walking = initial_walking(true, world().get_byte(pawn, "Physics"))) {
                 actor_set_physics(world(), pawn, walking->mode);
-                trace("bridge physics none -> %u", unsigned(world().get_byte(pawn, "Physics")));
+                SPHINX_TRACE(*this, "bridge physics none -> %u", unsigned(world().get_byte(pawn, "Physics")));
             }
         }
 
@@ -1066,7 +1084,7 @@ struct WorldService::Impl {
                     options.stop_on_collision = false;
                     walking.request_destination(nav_level, graph, from, approach_goal, options);
                     moving = true;
-                    trace("movement submit timeout=%.6f", approach_timing.timeout);
+                    SPHINX_TRACE(*this, "movement submit timeout=%.6f", approach_timing.timeout);
                 }
             }
             const nav::MoveStep move = walking.tick(from, dt, false, 8);
@@ -1082,7 +1100,7 @@ struct WorldService::Impl {
         }
 
         void release(ActionToken, MovementStatus reason) override {
-            trace("movement end reason=%d waypoints=%zu elapsed=%.6f", int(reason), walking.route().size(), approach_timing.elapsed);
+            SPHINX_TRACE(*this, "movement end reason=%d waypoints=%zu elapsed=%.6f", int(reason), walking.route().size(), approach_timing.elapsed);
             walking.cancel();
             actuate({}, {}, false);
             moving = false;
@@ -1096,13 +1114,15 @@ struct WorldService::Impl {
     Class* slot_class;
     Class* npc_slot_class;
     float scale;
+#ifdef AMR_FIGHT_DIAGNOSTICS
     bool trace = std::getenv("AMR_SPHINX_TRACE") != nullptr;
     bool profile = std::getenv("AMR_SPHINX_PROFILE") != nullptr;
+    std::vector<double> milliseconds;
+#endif
     uint64_t generation = 0;
     std::map<const Package*, std::shared_ptr<const Image>> images;
     std::vector<std::unique_ptr<Entity>> entities;
     std::vector<std::unique_ptr<Team>> teams;
-    std::vector<double> milliseconds;
     std::string failure;
 
     Impl(World& world, Object* actor)
@@ -1151,7 +1171,7 @@ struct WorldService::Impl {
                 // Store the new roster socket. Candidate geometry is owned
                 // by navigation when the agent issues an approach request.
                 member->team_slot = slot;
-                member->trace("team socket refresh group=%d slot=%zu", group, slot);
+                SPHINX_TRACE(*member, "team socket refresh group=%d slot=%zu", group, slot);
             });
         }
     }
@@ -1202,7 +1222,7 @@ void WorldService::init_handle(Object* handle) {
     const auto generation = ++p.generation;
     auto entity = std::make_unique<Impl::Entity>(p, pawn, source, handle->archetype, handle,
         std::move(image), id, Handle{uint32_t(generation), generation});
-    entity->trace("handle initialized definition=%s", definition->path().c_str());
+    SPHINX_TRACE(*entity, "handle initialized definition=%s", definition->path().c_str());
     p.entities.push_back(std::move(entity));
 }
 
@@ -1215,7 +1235,7 @@ void WorldService::add_handle(Object* handle) {
     set_pawn_kynapse_rotation(entity->pawn, true);
     p.world.set_bool(handle, "entityAddedToWorld", true);
     p.world.set_bool(handle, "creationDone", true);
-    entity->trace("handle added");
+    SPHINX_TRACE(*entity, "handle added");
     entity->cache_controller();
 }
 
@@ -1257,14 +1277,14 @@ void WorldService::configure(Object* pawn, Object* action) {
     if (w.get_bool(pawn, "bIsWandering") && !has_wander_volume) w.set_object(pawn, "WanderVolume", nullptr);
     guard->active = true;
     entity->configured = true;
-    entity->trace("configured fighting=%d warning=%d team=%s", w.get_bool(pawn, "bIsFighting"),
+    SPHINX_TRACE(*entity, "configured fighting=%d warning=%d team=%s", w.get_bool(pawn, "bIsFighting"),
                   entity->warning_index, entity->team ? entity->team->path().c_str() : "-");
 }
 
 void WorldService::queue_subcondition(Object* pawn, SubconditionEvent event) {
     if (auto* entity = impl_->entity_for(pawn); entity && entity->brain) {
         const bool accepted = entity->events.enqueue(event);
-        entity->trace("event enqueue type=%u info=%d,%d accepted=%d", unsigned(event.type),
+        SPHINX_TRACE(*entity, "event enqueue type=%u info=%d,%d accepted=%d", unsigned(event.type),
                       event.lower_squared, event.upper_squared, accepted);
     }
 }
@@ -1275,11 +1295,11 @@ bool WorldService::queue_damage(Object* pawn, int32_t amount, Object* damage_cla
     const auto* guard = kynapse_controller_brain(impl_->world, entity->controller);
     if (!guard) return false;
     if (!kynapse_damage_notification_allowed(impl_->world, pawn, guard->state)) {
-        entity->trace("damage gated amount=%d state=%d", amount, guard->state);
+        SPHINX_TRACE(*entity, "damage gated amount=%d state=%d", amount, guard->state);
         return false;
     }
     const bool accepted = entity->messages.post_damage(amount, damage_class ? damage_class->path() : std::string(), strength);
-    entity->trace("damage enqueue amount=%d accepted=%d state=%d", amount, accepted, guard->state);
+    SPHINX_TRACE(*entity, "damage enqueue amount=%d accepted=%d state=%d", amount, accepted, guard->state);
     return accepted;
 }
 
@@ -1294,7 +1314,7 @@ bool WorldService::queue_death(Object* pawn) {
     auto* entity = impl_->entity_for(pawn);
     if (!entity || !entity->brain) return false;
     const bool accepted = entity->messages.post_death();
-    entity->trace("death enqueue accepted=%d", accepted);
+    SPHINX_TRACE(*entity, "death enqueue accepted=%d", accepted);
     return accepted;
 }
 
@@ -1320,7 +1340,7 @@ void WorldService::animation_ended(Object* pawn, Object* node) {
         return;
     }
     if (entity)
-        entity->trace("anim end ignored node=%s active=%s token=%d", node ? node->path().c_str() : "None",
+        SPHINX_TRACE(*entity, "anim end ignored node=%s active=%s token=%d", node ? node->path().c_str() : "None",
                       entity->animation_node ? entity->animation_node->path().c_str() : "None",
                       bool(entity->animation_token));
 }
@@ -1357,6 +1377,7 @@ void WorldService::forget_packages(const std::unordered_set<Object*>& removed) {
         if (object && object->package) impl_->images.erase(object->package);
 }
 
+#ifdef AMR_FIGHT_DIAGNOSTICS
 bool WorldService::profile_pawn_tick(Object* pawn, float dt) {
     auto& p = *impl_;
     if (!p.profile) return false;
@@ -1369,24 +1390,30 @@ bool WorldService::profile_pawn_tick(Object* pawn, float dt) {
             std::chrono::steady_clock::now() - before).count();
     return true;
 }
+#endif
 
 void WorldService::tick(float dt) {
     auto& p = *impl_;
     if (!p.actor) return;
-    using Clock = std::chrono::steady_clock;
     for (auto& entity : p.entities) {
+#ifdef AMR_FIGHT_DIAGNOSTICS
+        using Clock = std::chrono::steady_clock;
         const auto before = p.profile ? Clock::now() : Clock::time_point{};
+#endif
         entity->cache_controller();
         entity->step(dt);
+#ifdef AMR_FIGHT_DIAGNOSTICS
         if (p.profile && entity->configured)
             p.milliseconds.push_back(entity->pawn_physics_ms +
                 std::chrono::duration<double, std::milli>(Clock::now() - before).count());
         entity->pawn_physics_ms = 0;
         if (p.trace) entity->sample_position();
+#endif
     }
     p.shuffle(dt);
 }
 
+#ifdef AMR_FIGHT_DIAGNOSTICS
 std::string WorldService::report() const {
     if (impl_->milliseconds.empty()) return {};
     auto sorted = impl_->milliseconds;
@@ -1399,6 +1426,7 @@ std::string WorldService::report() const {
                   sorted[((sorted.size()-1)*95)/100], sorted.back());
     return line;
 }
+#endif
 
 const std::string& WorldService::failure() const { return impl_->failure; }
 }  // namespace amr::sphinx

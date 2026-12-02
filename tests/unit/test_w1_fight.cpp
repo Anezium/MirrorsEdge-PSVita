@@ -26,7 +26,6 @@
 #include "core/props.h"
 #include "core/vm.h"
 #include "core/world.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "core/animtree.h"
 #include "core/config.h"
 #include "core/movement.h"
@@ -35,7 +34,6 @@
 #include "core/script.h"
 #include "core/skelmesh.h"
 #include "core/weapon_contact.h"
-#endif
 #include "test.h"
 
 using namespace amr;
@@ -605,7 +603,6 @@ TEST(w1_kynapse_brain_state_follows_tv0001) {
     CHECK_EQ(get_state(), -1);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 TEST(w1_tv0021_damage_notifications_preserve_health_on_missing_brain_and_alice_receiver) {
     Fixture* f = ready();
     if (!f) return;
@@ -782,7 +779,6 @@ TEST(w1_doing_special_move_compares_the_byte_and_checks_ending) {
         }
     }
 }
-#endif
 
 // The latent Kynapse commands are not implemented: they consume their
 // arguments, return false, write no latent state and log once.
@@ -950,7 +946,6 @@ TEST(w1_kynapse_service_is_created_again_after_stream_out) {
     CHECK(world.sphinx_service() == nullptr);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     Fixture* f = ready();
     if (!f) return;
@@ -1045,9 +1040,7 @@ TEST(w1_ability_camera_matches_record_identity_and_signed_id) {
     CHECK(call(world, pawn, "SetCurAbilityCameraNull", {}));
     CHECK(!with_record("IsCurAbilityCamera", first));
 }
-#endif
 
-#ifdef AMR_HOST_NAVIGATION
 namespace {
 Object* alice_export(Fixture& fixture, int index) {
     for (const auto& pkg : fixture.lk.packages())
@@ -2181,7 +2174,6 @@ TEST(w1_dress_native_rejects_an_active_request_before_changing_pending_type) {
     CHECK_EQ(world.get_byte(pawn, "PendingWonderlandDress"), 4);
     CHECK_EQ(world.get_byte(pawn, "AliceDressLoadStep"), 1);
 }
-#endif
 
 // --- TV-0025 · W1 grunt visibility and detach notifies -----------------------
 namespace {
@@ -2428,7 +2420,6 @@ TEST(w1_tv0025_detach_invalid_or_empty_slots) {
     destroy_rig(world, rig);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 // TV-0025 bad-actor-bad-config-and-missing-node-advance: every skip path
 // leaves the attached actor's animation alone and spawns nothing.
 TEST(w1_tv0025_attached_anim_skips_without_spawning) {
@@ -2453,7 +2444,6 @@ TEST(w1_tv0025_attached_anim_skips_without_spawning) {
     rig.attached.clear();
     destroy_rig(world, rig);
 }
-#endif
 
 // --- TV-0025-wave2 receivers ------------------------------------------------
 TEST(w1_tv0025_strikeback_effect_flags_pack_and_clear) {
@@ -3066,7 +3056,6 @@ TEST(w1_tv0025_target_enable_has_signed_array_bounds) {
     destroy_rig(world, rig);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 // --- TV-0026 · Alice lock-on facing ------------------------------------------
 namespace {
 
@@ -4230,4 +4219,3 @@ TEST(w1_tv0026_target_slot_or_stale_delta) {
     world.destroy(rig.controller);
     world.destroy(rig.alice);
 }
-#endif

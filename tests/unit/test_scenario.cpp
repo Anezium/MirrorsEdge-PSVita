@@ -181,6 +181,17 @@ TEST(scenario_collision_source_is_explicit_and_legacy_by_default) {
     CHECK(!parse_run_config("collision_source guessed", &cfg, &why));
 }
 
+TEST(scenario_accepts_the_w1_fight_start_in_run_cfg) {
+    RunConfig cfg;
+    std::string why;
+    CHECK(parse_run_config("level Chapter1_W1_P\nstart w1_blade_approach\n"
+                           "level_collision 2\ncollision_source cooked_flags\n", &cfg, &why));
+    CHECK(cfg.start == "w1_blade_approach");
+    CHECK(cfg.levels == std::vector<std::string>{"Chapter1_W1_P"});
+    CHECK(cfg.level_collision == 2);
+    CHECK(cfg.collision_cooked_flags);
+}
+
 // Every committed replay tape and qualification input parses with the shared
 // grammar, and frame_input gives each frame the state its ranges describe. The
 // Vita build compiles the same parse_input_schedule and frame_input, with no

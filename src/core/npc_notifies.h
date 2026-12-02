@@ -96,14 +96,12 @@ void npc_set_no_damage_effect(World& world, Object* pawn, bool master, bool vorp
 
 enum class AttachedAnim { Played, NoActor, BadIndex, NoNode, Rejected };
 
-#ifdef AMR_HOST_NAVIGATION
 // Sphinx action 41 receiver (retail 0x82B235F8): the live
 // NPCAttachedActors[actor_id] actor plays AnimationParaConfigs[anim_index] on
 // its cached AnimBlendNodes[BlendNodeIndex] through the configured-slot
 // player with configtype -1. Never spawns and makes no visibility, HP or
 // awake check. The caller advances the cursor whatever the result.
 AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id, int32_t anim_index);
-#endif
 
 // Runs the native Notify of AliceAnimNotify_HidePawn, _SetHideNPCAttachActor
 // and _UnattachNPCComponent for the notify's mesh owner. Returns false for any

@@ -153,7 +153,6 @@ void clear_preset(Vm& vm, Frame& f, Object* self, uint8_t* out) {
         array_free(*reinterpret_cast<ScriptArray*>(self->props + active->offset));
 }
 
-#ifdef AMR_HOST_NAVIGATION
 struct CameraMatrix { float m[4][4]; };
 
 template<class T>
@@ -320,7 +319,6 @@ void crosshair_line_check(Vm& vm, Frame& f, Object* self, uint8_t*) {
     world.set_vec(self, "AimingReticuleLocation", selected.location);
     world.set_vec(self, "CrossHairLocation", end);
 }
-#endif
 
 void adjust_fov(Vm& vm, Frame& f, Object*, uint8_t* out) {
     const float fov = vm.get_float(f); vm.get_object(f); vm.finish(f);
@@ -396,14 +394,12 @@ void register_ability_camera_natives(Vm& vm) {
     vm.register_native("AliceGame.AlicePawn.SetCurCameraPreset", set_preset);
     vm.register_native("AliceGame.AlicePawn.GetCurCameraPreset", get_preset);
     vm.register_native("AliceGame.AlicePawn.SetCurCameraPresetNull", clear_preset);
-#ifdef AMR_HOST_NAVIGATION
     vm.register_native("AliceGame.AlicePlayerCamera.CalcViewMatrix", calc_view_matrix);
     vm.register_native("AliceGame.AlicePlayerCamera.GetPerspectiveMatrix", get_perspective_matrix);
     vm.register_native("AliceGame.AlicePlayerCamera.ProjectWithMatrix", project_with_matrix);
     vm.register_native("AliceGame.AlicePlayerCamera.GetCameraTrackElapsedTime", camera_track_elapsed);
     vm.register_native("AliceGame.AlicePlayerCamera.GetPositionOnCameraTrack", camera_track_position);
     vm.register_native("AliceGame.AlicePlayerController.DoCrossHairLineCheck", crosshair_line_check);
-#endif
 }
 void register_live_camera_natives(Vm& vm) {
     vm.register_native("Engine.Camera.CheckViewTarget", check_view_target);

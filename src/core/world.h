@@ -25,9 +25,7 @@ struct ParticleLifeConfig;
 class AnimTreeRuntime;
 class Linker;
 struct ConfigDb;
-#ifdef AMR_HOST_NAVIGATION
 namespace sphinx { class WorldService; }
-#endif
 
 // True when `cls` is `base` or derives from it, with the walk bound per
 // (class, base) pair. Classes are immutable after linking, so the answer is a
@@ -39,7 +37,6 @@ class World {
 public:
     World(Linker& lk, Vm& vm);
     ~World();
-#ifdef AMR_HOST_NAVIGATION
     sphinx::WorldService* sphinx_service() { return sphinx_.get(); }
     Object* new_subobject(Class* cls, Object* owner, Object* model = nullptr);
     void instance_template_children(Object* instance, Object* model, const Class* child_class = nullptr);
@@ -51,7 +48,6 @@ public:
     struct MeleeActivation { float override_damage = 0.f; bool allow_npc_targets = false; int32_t npc_damage = -1; };
     MeleeActivation melee_activation(Object* weapon) const;
     void set_melee_activation(Object* weapon, MeleeActivation activation) { melee_activations_[weapon] = activation; }
-#endif
     // The skeletal mesh a component is attached to (AttachedToSkelComponent)
     // and its socket, kept on both builds.
     struct SkeletalAttachment { Object* parent = nullptr; Name socket; };
@@ -224,14 +220,12 @@ private:
     void detach_actor_components(Object* actor);
     std::vector<Object*> cooked_actors(Object* level, const std::vector<Object*>& fallback);
     void pre_begin(Object* actor);
-#ifdef AMR_HOST_NAVIGATION
     void sphinx_begin(Object* actor);
     std::unordered_map<Object*, Object*> spawned_controllers_;
     const ConfigDb* game_config_ = nullptr;
     std::unordered_map<Object*, MeleeActivation> melee_activations_;
     Class* kynapse_world_class_ = nullptr;
     std::unique_ptr<sphinx::WorldService> sphinx_;
-#endif
     void native_begin(Object* actor);
     bool lifecycle_probe(Object* actor, unsigned bit) const;
     void update_timers(Object* actor, float dt);
