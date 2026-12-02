@@ -63,6 +63,14 @@ constexpr const char* kCheckpointFilename = "Alice2Checkpoint.sav";
 CheckpointBytes encode_checkpoint(const CheckpointSnapshot& record);
 bool decode_checkpoint(const CheckpointBytes& bytes, CheckpointSnapshot& record, std::string& error);
 bool read_checkpoint(const std::string& dir, CheckpointSnapshot& record, std::string& error);
+// Commit a synced temporary using a filesystem without overwrite-rename.
+struct CheckpointRenameOps {
+    std::function<bool(const std::string&)> exists, valid, remove;
+    std::function<bool(const std::string&, const std::string&)> rename;
+    std::function<bool()> sync;
+};
+bool checkpoint_rotate(const std::string& path, const std::string& temp,
+                       const CheckpointRenameOps& ops);
 bool checkpoint_can_finish(unsigned pending, float activation, float now, size_t latent);
 
 // Owns one worker, which only receives value data. During a write the newest

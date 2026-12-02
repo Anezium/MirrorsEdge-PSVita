@@ -55,6 +55,8 @@ void patch_word(CheckpointBytes& bytes, size_t at, uint32_t v) {
 bool valid_map(const std::string& map) {
     return map == "Chapter1_L1_P" || map == "Chapter1_W1_P" || map == "Chapter1_W2_P";
 }
+bool read_checkpoint_file(const std::string&, CheckpointSnapshot&, std::string&);
+
 bool replace_file(const std::string& dir, const CheckpointBytes& bytes) {
     const std::string path = dir + "/" + kCheckpointFilename;
 #ifdef __vita__
@@ -72,7 +74,14 @@ bool replace_file(const std::string& dir, const CheckpointBytes& bytes) {
     }
     const bool synced = pos == bytes.size() && sceIoSyncByFd(fd, 0) >= 0;
     const bool closed = sceIoClose(fd) >= 0;
-    if (synced && closed && sceIoRename(temp.c_str(), path.c_str()) >= 0) return true;
+    const CheckpointRenameOps ops{
+        [](const std::string& p) { SceIoStat st{}; return sceIoGetstat(p.c_str(), &st) >= 0; },
+        [](const std::string& p) { CheckpointSnapshot s; std::string err; return read_checkpoint_file(p, s, err); },
+        [](const std::string& p) { return sceIoRemove(p.c_str()) >= 0; },
+        [](const std::string& a, const std::string& b) { return sceIoRename(a.c_str(), b.c_str()) >= 0; },
+        [] { return sceIoSync("ux0:", 0) >= 0; }
+    };
+    if (synced && closed && checkpoint_rotate(path, temp, ops)) return true;
     sceIoRemove(temp.c_str());
 #else
     if (mkdir(dir.c_str(), 0700) && errno != EEXIST) return false;
@@ -248,8 +257,8 @@ bool decode_checkpoint(const CheckpointBytes& bytes, CheckpointSnapshot& record,
     }
 }
 
-bool read_checkpoint(const std::string& dir, CheckpointSnapshot& record, std::string& error) {
-    const auto path = dir + "/" + kCheckpointFilename;
+namespace {
+bool read_checkpoint_file(const std::string& path, CheckpointSnapshot& record, std::string& error) {
     std::unique_ptr<FILE, decltype(&fclose)> f(std::fopen(path.c_str(), "rb"), &fclose);
     if (!f) { error = "checkpoint not readable"; return false; }
     if (std::fseek(f.get(), 0, SEEK_END)) { error = "checkpoint seek failed"; return false; }
@@ -264,6 +273,27 @@ bool read_checkpoint(const std::string& dir, CheckpointSnapshot& record, std::st
         return false;
     }
     return decode_checkpoint(bytes, record, error);
+}
+
+} // namespace
+
+bool read_checkpoint(const std::string& dir, CheckpointSnapshot& record, std::string& error) {
+    const auto path = dir + "/" + kCheckpointFilename;
+    if (read_checkpoint_file(path, record, error)) return true;
+    std::string backup_error;
+    return read_checkpoint_file(path + ".bak", record, backup_error) && (error.clear(), true);
+}
+
+bool checkpoint_rotate(const std::string& path, const std::string& temp,
+                       const CheckpointRenameOps& ops) {
+    const auto backup = path + ".bak";
+    if (ops.exists(path)) {
+        if (ops.valid(path)) {
+            if (ops.exists(backup) && !ops.remove(backup)) return false;
+            if (!ops.rename(path, backup) || !ops.sync()) return false;
+        } else if (!ops.remove(path)) return false;
+    }
+    return ops.rename(temp, path) && ops.sync();
 }
 
 bool checkpoint_can_finish(unsigned pending, float activation, float now, size_t latent) {

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <unistd.h>
 
@@ -327,4 +328,38 @@ TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
         CHECK(!contains("ActorClassesToRecord", cls));
         CHECK(contains("ActorClassesToDestroy", cls));
     }
+}
+
+TEST(checkpoint_rotation_handles_no_overwrite_rename_and_interrupted_commit) {
+    std::map<std::string, int> files{{"slot",1},{"tmp",2}};
+    bool fail_commit = false;
+    int syncs = 0;
+    CheckpointRenameOps ops{
+        [&](const std::string& p) { return files.count(p) != 0; },
+        [&](const std::string& p) { return files.at(p) > 0; },
+        [&](const std::string& p) { return files.erase(p) != 0; },
+        [&](const std::string& a, const std::string& b) {
+            if (files.count(b) || !files.count(a) || (fail_commit && a == "tmp")) return false;
+            files[b] = files.at(a); files.erase(a); return true;
+        },
+        [&] { ++syncs; return true; }
+    };
+    CHECK(!ops.rename("tmp", "slot")); // old strategy loses the second save
+    CHECK(checkpoint_rotate("slot", "tmp", ops));
+    CHECK_EQ(files.at("slot"), 2);
+    CHECK_EQ(files.at("slot.bak"), 1);
+    CHECK_EQ(syncs, 2);
+    files["tmp"] = 3;
+    fail_commit = true;
+    CHECK(!checkpoint_rotate("slot", "tmp", ops));
+    CHECK(!files.count("slot"));
+    CHECK_EQ(files.at("slot.bak"), 2);
+    fail_commit = false;
+    CHECK(checkpoint_rotate("slot", "tmp", ops));
+    CHECK_EQ(files.at("slot"), 3);
+    files["slot"] = 0;
+    files["tmp"] = 4;
+    CHECK(checkpoint_rotate("slot", "tmp", ops));
+    CHECK_EQ(files.at("slot"), 4);
+    CHECK_EQ(files.at("slot.bak"), 2);
 }
