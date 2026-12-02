@@ -585,6 +585,7 @@ bool Instancer::build(Object* o, int depth) {
     // property twice per object.
     if (perf::on) perf::add_us(perf::kInstanceFloor, perf::now_us() - t_floor);
     o->props = buf;
+    o->props_size = size;
     if (!parse_body(o, buf, src_cls, src)) return false;
     if (is_cdo || cls->cdo == o) ++st_->cdos;
     if (o->flags & kArchetypeObjectFlag) ++st_->archetypes;

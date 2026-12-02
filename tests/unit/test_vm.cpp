@@ -957,3 +957,48 @@ TEST(vm_native_iterator_skips_body_on_none_receiver) {
     CHECK_EQ(frame.ip, 0x35);
     CHECK_EQ(iterations, 1);
 }
+
+TEST(vm_instance_variable_bounds_checked_against_props_size) {
+    TestWorld w(build_world());
+    Property* x_prop = w.thing->find_prop(names().make("Counter"));
+    CHECK(x_prop != nullptr);
+    if (!x_prop) return;
+
+    // A mismatched object with smaller storage (e.g. a native-only class with
+    // props_size == 0) must not read or write past its buffer.
+    Class empty_cls;
+    empty_cls.kind = ObjKind::Class;
+    empty_cls.props_size = 0;
+    Object tiny;
+    tiny.cls = &empty_cls;
+    uint8_t single_byte = 0x5Au;
+    tiny.props = &single_byte;
+    tiny.props_size = 0;
+
+    std::vector<uint8_t> read_code(1 + Linker::kScriptPtrSize, 0);
+    read_code[0] = EX_InstanceVariable;
+    const uint32_t id = x_prop->id;
+    std::memcpy(read_code.data() + 1, &id, sizeof id);
+
+    Frame frame;
+    frame.object = &tiny;
+    frame.code = read_code.data();
+    frame.code_size = int32_t(read_code.size());
+    int32_t out = 0x12345678;
+    w.vm.step(frame, &tiny, reinterpret_cast<uint8_t*>(&out));
+    CHECK_EQ(out, 0);
+    CHECK(w.vm.prop_addr == nullptr);
+
+    // An out-of-bounds assignment must discard the RHS without corrupting storage.
+    std::vector<uint8_t> let_code;
+    let_code.push_back(EX_Let);
+    let_code.push_back(EX_InstanceVariable);
+    let_code.resize(let_code.size() + Linker::kScriptPtrSize, 0);
+    std::memcpy(let_code.data() + 2, &id, sizeof id);
+    let_code.push_back(EX_IntOne);
+    frame.ip = 0;
+    frame.code = let_code.data();
+    frame.code_size = int32_t(let_code.size());
+    w.vm.step(frame, &tiny, nullptr);
+    CHECK_EQ(single_byte, uint8_t(0x5Au));
+}

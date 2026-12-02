@@ -66,6 +66,7 @@ struct Object {
     Object* archetype = nullptr;
     uint8_t* props = nullptr;      // property storage for instances, CDOs and archetypes
     StateFrame* state = nullptr;   // script state, created on demand
+    int32_t props_size = 0;        // allocated byte size of props (may exceed cls->props_size)
     bool skip_desired_npc_blocking = false;  // Native Alice pawn flag, unavailable to script.
     bool parsed = false;
     bool synthesized = false;  // native-only object the packages import but never export

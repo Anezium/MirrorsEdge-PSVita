@@ -234,6 +234,7 @@ bool StreamInstancer::build(Object* o, int depth) {
     }
     reset_value(cls, buf, src_cls, src);
     o->props = buf;
+    o->props_size = size;
     if (!parse_body(o, buf, src_cls, src)) return false;
     ++objects_;
     ++stats_->objects;

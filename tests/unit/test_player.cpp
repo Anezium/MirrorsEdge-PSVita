@@ -1324,3 +1324,94 @@ TEST(movement_tv0054_retail_arithmetic) {
     CHECK_NEAR(retail_step_pullback(4.0f, false), 0.4f, 1e-6f);
     CHECK_NEAR(retail_step_pullback(0.5f, false), 0.1f, 1e-6f);
 }
+
+TEST(adopted_level_has_full_actor_storage_and_world_geometry_flag) {
+    // Regression: BSP hits surface the native-only Engine.Level (props_size 0)
+    // in Pawn.Base; Actor properties past WorldInfo (e.g. Base.Velocity.Z in
+    // AlicePawn.DoJump) must stay within Level's allocated buffer, and
+    // Base.bWorldGeometry must read true.
+    Pkg eng;
+    const int32_t core_obj = eng.imp("Core", "Class", "Object");
+    const int32_t vec = eng.add_struct("Vector", {eng.floatp, eng.floatp, eng.floatp});
+    const int32_t level_cls = eng.add_class("Level", core_obj, {}, {});
+    const int32_t actor_cls = eng.add_class(
+        "Actor", core_obj,
+        {
+            {"bWorldGeometry", eng.boolp},
+            {"WorldInfo", eng.objp},
+            // Placed after WorldInfo (like cooked Engine.Actor.Velocity at +472).
+            {"Velocity", eng.structp, 0, vec},
+        },
+        {});
+    const int32_t wi_cls = eng.add_class("WorldInfo", actor_cls, {}, {});
+
+    Pkg map;
+    const int32_t level_exp = map.new_export(map.imp("Engine", "Class", "Level"), 0, "PersistentLevel");
+    const int32_t wi_exp = map.new_export(map.imp("Engine", "Class", "WorldInfo"), level_exp, "WorldInfo_0");
+    map.b.body(level_exp).i32(0); map.b.put_name(map.b.body(level_exp), "None");
+    map.b.body(wi_exp).i32(0); map.b.put_name(map.b.body(wi_exp), "None");
+
+    Pkg stream;
+    const int32_t s_level = stream.new_export(stream.imp("Engine", "Class", "Level"), 0, "PersistentLevel");
+    const int32_t s_actor = stream.new_export(stream.imp("Engine", "Class", "Actor"), s_level, "Actor_0");
+    stream.b.body(s_level).i32(0); stream.b.put_name(stream.b.body(s_level), "None");
+    stream.b.body(s_actor).i32(0); stream.b.put_name(stream.b.body(s_actor), "None");
+    (void)level_cls; (void)wi_cls;
+
+    Linker lk;
+    lk.add_package(Package::load("Engine", eng.b.build(), nullptr));
+    lk.add_package(Package::load("Map", map.b.build(), nullptr));
+    CHECK(lk.link());
+    std::vector<Object*> streamed;
+    std::string err;
+    CHECK(lk.link_package(Package::load("Sub", stream.b.build(), &err), &streamed, &err));
+    InstanceStats stats;
+    CHECK(instantiate_all(lk, &stats));
+
+    Vm vm(lk);
+    World world(lk, vm);
+    world.original_begin_route = false;
+    CHECK(world.adopt_levels({"Map"}, &err));
+
+    Object* sub_level = lk.resolve(streamed[0]->package, s_level);
+    Object* sub_actor = lk.resolve(streamed[0]->package, s_actor);
+    CHECK_EQ(world.adopt_streamed_level(sub_level, {sub_actor}), size_t(1));
+
+    Class* actor = lk.find_class("Engine.Actor");
+    Property* p_bwg = actor->find_prop(names().make("bWorldGeometry"));
+    Property* p_wi = actor->find_prop(names().make("WorldInfo"));
+    Property* p_vel = actor->find_prop(names().make("Velocity"));
+    CHECK(p_bwg && p_wi && p_vel);
+    CHECK(p_vel->offset > p_wi->offset);
+
+    auto read_inst = [&](Object* target, Property* prop, void* out) {
+        std::vector<uint8_t> code;
+        if (prop->pk == PropKind::Bool) code.push_back(EX_BoolVariable);
+        code.push_back(EX_InstanceVariable);
+        const uint32_t id = prop->id;
+        code.resize(code.size() + Linker::kScriptPtrSize, 0);
+        std::memcpy(code.data() + code.size() - Linker::kScriptPtrSize, &id, sizeof id);
+        Frame frame;
+        frame.object = target;
+        frame.code = code.data();
+        frame.code_size = int32_t(code.size());
+        vm.step(frame, target, static_cast<uint8_t*>(out));
+    };
+
+    for (Object* lv : {lk.find("Map.PersistentLevel"), sub_level}) {
+        CHECK(lv && lv->props);
+        if (!lv || !lv->props) continue;
+        CHECK(lv->props_size >= actor->props_size);
+        Object* got_wi = nullptr;
+        uint32_t got_bwg = 0;
+        Vec3 got_vel{1.f, 2.f, 3.f};
+        read_inst(lv, p_wi, &got_wi);
+        read_inst(lv, p_bwg, &got_bwg);
+        read_inst(lv, p_vel, &got_vel);
+        CHECK(got_wi == world.world_info());
+        CHECK(got_bwg != 0);
+        CHECK_EQ(got_vel.x, 0.f);
+        CHECK_EQ(got_vel.y, 0.f);
+        CHECK_EQ(got_vel.z, 0.f);
+    }
+}

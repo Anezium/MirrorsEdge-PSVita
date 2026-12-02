@@ -139,7 +139,7 @@ Vm::~Vm() {
 Object::Object(const Object& other)
     : kind(other.kind), name(other.name), outer(other.outer), cls(other.cls), package(other.package),
       export_index(other.export_index), id(other.id), flags(other.flags), archetype(other.archetype),
-      props(other.props), parsed(other.parsed), synthesized(other.synthesized) {}
+      props(other.props), props_size(other.props_size), parsed(other.parsed), synthesized(other.synthesized) {}
 
 Object::~Object() {
     while (state) state->owner->forget_state(this);
@@ -461,7 +461,9 @@ Object* Vm::new_object(Class* cls, Object* outer, Name name) {
     o->outer = outer;
     o->name = name;
     o->archetype = cls->cdo;
-    o->props = static_cast<uint8_t*>(std::calloc(1, size_t(std::max(cls->props_size, 1))));
+    const int32_t size = std::max(cls->props_size, 0);
+    o->props = static_cast<uint8_t*>(std::calloc(1, size_t(size > 0 ? size : 1)));
+    o->props_size = size;
     if (cls->cdo && cls->cdo->props) {
         for (Property* p : cls->all_props) prop_copy(p, o->props + p->offset, cls->cdo->props + p->offset);
     }
@@ -1084,6 +1086,11 @@ inline void copy_var(const Property* p, uint8_t* dst, const uint8_t* src) {
     }
     prop_copy(p, dst, src);
 }
+inline uint8_t* checked_prop_addr(Object* obj, const Property* p) {
+    const int32_t limit = obj->props_size ? obj->props_size : (obj->cls ? obj->cls->props_size : 0);
+    const int32_t bytes = p->size();
+    return (p->offset >= 0 && bytes >= 0 && p->offset <= limit - bytes) ? obj->props + p->offset : nullptr;
+}
 }  // namespace
 
 void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
@@ -1143,11 +1150,14 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         case HeaderProperty::Unlinked: prop_addr = unlinked_instance_operand(f, ctx, p); break;
         case HeaderProperty::None:
             if (!ctx->props) fail(&f, "instance variable on an object without storage");
-            prop_addr = ctx->props + p->offset;
+            prop_addr = checked_prop_addr(ctx, p);
             break;
         }
-        prop_object = ctx;
-        if (result) copy_var(p, result, prop_addr);
+        prop_object = prop_addr ? ctx : nullptr;
+        if (result) {
+            if (prop_addr) copy_var(p, result, prop_addr);
+            else zero_result(p, 0, result);
+        }
         return;
     }
     case EX_DefaultVariable: {
@@ -1158,9 +1168,12 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
         else if (ctx && ctx->cls) d = ctx->cls->cdo;
         if (!d || !d->props) fail(&f, "default variable without defaults");
         prop = p;
-        prop_addr = d->props + p->offset;
+        prop_addr = checked_prop_addr(d, p);
         prop_object = nullptr;
-        if (result) copy_var(p, result, prop_addr);
+        if (result) {
+            if (prop_addr) copy_var(p, result, prop_addr);
+            else zero_result(p, 0, result);
+        }
         return;
     }
     case EX_LocalOutVariable: {
@@ -1626,7 +1639,7 @@ uint8_t* Vm::unlinked_instance_operand(Frame& f, Object* ctx, const Property* p)
         p->outer && p->outer->path() == "Core.Object")
         return reinterpret_cast<uint8_t*>(&ctx->name);
     if (!ctx->props) fail(&f, "instance variable on an object without storage");
-    return ctx->props + p->offset;
+    return checked_prop_addr(ctx, p);
 }
 
 void Vm::missing_assignment(Frame& f, Object* ctx) {
@@ -2119,7 +2132,7 @@ std::unordered_set<Object*> Vm::unload_objects(const std::unordered_set<Object*>
     prop_addr = nullptr; prop = nullptr; prop_object = nullptr;
     for (auto& o : created_) {
         if (removed.count(o.get())) {
-            if (o->props) { struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; }
+            if (o->props) { struct_destroy(o->cls, o->props); std::free(o->props); o->props = nullptr; o->props_size = 0; }
         } else {
             struct_clear_references(o->cls, o->props, removed);
             if (removed.count(o->archetype)) o->archetype = nullptr;

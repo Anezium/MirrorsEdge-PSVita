@@ -29,11 +29,12 @@ namespace amr {
 namespace {
 
 // Native-only Engine.Level has no linked properties in this runtime, but the
-// cooked script reads the world through `Outer.WorldInfo`, which the compiler
-// emitted as Engine.Actor.WorldInfo (the only WorldInfo property in the
-// packages). Give each level object a buffer large enough for that property and
-// write the adopted WorldInfo there, so `Outer.WorldInfo.TimeDilation` and
-// friends resolve as they do in the engine.
+// cooked script reads the world through `Outer.WorldInfo` (emitted as
+// Engine.Actor.WorldInfo) and BSP floor/wall/trace hits surface the level
+// object in Actor slots such as Pawn.Base. Give each level object a full
+// Engine.Actor-sized zeroed buffer, store WorldInfo there, and mark
+// bWorldGeometry true (matching UE3's WorldInfo actor on BSP hits) so Actor
+// property reads such as Base.bWorldGeometry and Base.Velocity stay in bounds.
 void set_level_world_info(Class* actor_class, Object* level, Object* world_info) {
     if (!level || !level->cls || !actor_class || !world_info) return;
     // Only the native-only Level class needs this: a class with a linked
@@ -41,14 +42,22 @@ void set_level_world_info(Class* actor_class, Object* level, Object* world_info)
     if (level->cls->find_prop(names().make("WorldInfo"))) return;
     Property* p = actor_class->find_prop(names().make("WorldInfo"));
     if (!p || p->pk != PropKind::Object) return;
-    const int32_t have = std::max(level->cls->props_size, 0);
-    const int32_t need = p->offset + int32_t(sizeof(Object*));
-    uint8_t* buf = static_cast<uint8_t*>(std::calloc(1, size_t(std::max(have, need))));
+    const int32_t have = std::max(level->props_size, std::max(level->cls->props_size, 0));
+    const int32_t need = std::max(p->offset + int32_t(sizeof(Object*)),
+                                  std::max(actor_class->props_size, 0));
+    const int32_t alloc = std::max(have, need);
+    uint8_t* buf = static_cast<uint8_t*>(std::calloc(1, size_t(alloc)));
     if (!buf) return;
     if (level->props && have > 0) std::memcpy(buf, level->props, size_t(have));
     std::free(level->props);
     level->props = buf;
+    level->props_size = alloc;
     std::memcpy(buf + p->offset, &world_info, sizeof world_info);
+    if (Property* world_geom = actor_class->find_prop(names().make("bWorldGeometry"));
+        world_geom && world_geom->pk == PropKind::Bool &&
+        world_geom->offset >= 0 && world_geom->offset + world_geom->size() <= alloc) {
+        bool_set(world_geom, buf + world_geom->offset, true);
+    }
 }
 
 }  // namespace
