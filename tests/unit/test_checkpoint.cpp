@@ -5,6 +5,7 @@
 #include "core/names.h"
 #include "core/natives_engine.h"
 #include "core/package.h"
+#include "core/player.h"
 #include "core/props.h"
 #include "core/world.h"
 #include "core/streaming.h"
@@ -328,6 +329,59 @@ TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
         CHECK(!contains("ActorClassesToRecord", cls));
         CHECK(contains("ActorClassesToDestroy", cls));
     }
+
+    auto* trigger = make("Engine.Trigger", "RestoredTouch");
+    CHECK(trigger != nullptr);
+    if (trigger) {
+        PawnContacts saved;
+        saved.touching.push_back(trigger);
+        restore_actor_contacts(world, player_pawn, saved);
+        const auto contacts = actor_contacts(world, player_pawn);
+        CHECK_EQ(contacts.touching.size(), size_t(1));
+        auto contains_object = [&](Object* owner, const char* field, Object* wanted) {
+            const auto* p = world.prop_of(owner, field);
+            if (!p) return false;
+            const auto* arr = reinterpret_cast<const ScriptArray*>(owner->props + p->offset);
+            const auto* objects = static_cast<Object* const*>(arr->data);
+            for (int i = 0; objects && i < arr->num; ++i) if (objects[i] == wanted) return true;
+            return false;
+        };
+        CHECK(contains_object(player_pawn, "Touching", trigger));
+        CHECK(contains_object(trigger, "Touching", player_pawn));
+        CHECK(update_actor_base(world, player_pawn, trigger));
+        CHECK(contains_object(trigger, "Attached", player_pawn));
+        CHECK(update_actor_base(world, player_pawn, nullptr));
+        CHECK(!contains_object(trigger, "Attached", player_pawn));
+        restore_actor_contacts(world, player_pawn, {});
+        CHECK(!contains_object(trigger, "Touching", player_pawn));
+    }
+
+    LocalPlayer local(world, vm);
+    const bool created = local.create(player, &error);
+    CHECK(created);
+    if (created) {
+        std::string dir = (std::filesystem::temp_directory_path() / "amr-no-pawn-XXXXXX").string();
+        if (mkdtemp(dir.data())) {
+            world.set_object(player, "Pawn", nullptr);
+            world.set_vec(player, "Location", {1.f, 2.f, 3.f});
+            CheckpointRuntime runtime(dir, nullptr, {}, "unit");
+            CHECK(runtime.request(world, player));
+            runtime.end_tick(world);
+            runtime.drain();
+            CheckpointSnapshot result;
+            CHECK(read_checkpoint(dir, result, error));
+            CHECK_EQ(result.location.x, 1.f);
+            CHECK_EQ(result.location.y, 2.f);
+            CHECK_EQ(result.location.z, 3.f);
+            if (!result.controller.empty()) {
+                CheckpointReader controller{result.controller};
+                CHECK(controller.text() == player->path());
+                CHECK(controller.text().empty());
+            }
+            std::filesystem::remove_all(dir);
+        } else CHECK(false);
+    }
+
 }
 
 TEST(checkpoint_rotation_handles_no_overwrite_rename_and_interrupted_commit) {
