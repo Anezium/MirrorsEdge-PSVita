@@ -3,6 +3,7 @@
 #include "core/kismet.h"
 #include "core/movement.h"
 #include "core/natives_engine.h"
+#include "core/natives_gfx.h"
 
 #include "core/scenario.h"
 #include "core/ue_math.h"
@@ -20,6 +21,10 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <sstream>
+
+#include "core/props.h"
+#include "core/vm.h"
 
 using namespace amr;
 
@@ -332,7 +337,8 @@ int main(int argc, char** argv) {
     const std::string family = argv[1];
     const bool grub = family == "doomgrub";
     const bool madcap_intro = family == "madcap-intro";
-    const bool madcap = family == "madcap" || madcap_intro;
+    const bool madcap_loss = family == "madcap-loss";
+    const bool madcap = family == "madcap" || madcap_intro || madcap_loss;
     const bool eye_direct = family == "eyepot-direct";
     const bool eye_area = family == "eyepot-area";
     const bool eye_probe = eye_direct || eye_area;
@@ -357,6 +363,16 @@ int main(int argc, char** argv) {
         std::string input_error;
         if (!parse_input_schedule("accept:181-181,accept:220-220,accept:260-260", &opt.inputs, &input_error))
             return 2;
+    }
+    if (madcap_loss) {
+        // Press and release once after the generic emitter finishes. There is
+        // no saved checkpoint provider in this isolated scenario.
+        std::string input_error;
+        if (!parse_input_schedule("ui_accept:2357-2357", &opt.inputs, &input_error))
+            return 2;
+        // Record actual emitter completion, not a guessed death timeout.
+        if (const char* trace = std::getenv("AMR_DEATH_PARTICLE_TRACE"))
+            opt.particle_trace = trace;
     }
     opt.every = 30;
     opt.kismet_trace = true;
@@ -401,6 +417,12 @@ int main(int argc, char** argv) {
     float swing_distance = 100.f;
     int32_t swing_yaw = 0;
     std::map<Object*, int32_t> previous;
+    int dead_frame = 0, pawn_timer_frame = 0, emitter_frame = 0, hidden_frame = 0;
+    int completion_frame = 0;
+    uint64_t death_dialog_calls = 0;
+    std::string last_death_state;
+    const auto death_timer = names().make("PlayDeathRagdoll");
+    const auto effect_timer = names().make("PlayDeadEffect");
     opt.frames.begin = [&](const ScenarioFrame& frame, float*) {
         host.frame = frame.frame;
         auto& world = *frame.world;
@@ -417,6 +439,9 @@ int main(int argc, char** argv) {
             // Later encounters assume the completed weapon tutorial.
             world.set_bool(frame.game->pawn, "bCanCombat", true);
         }
+        // Stop staging positions and sending Vorpal inputs once natural
+        // damage enters Dead. Continue ticking the unmodified authored flow.
+        if (madcap_loss && dead_frame) return true;
         if (eye_probe && launches == 1 && !staged_direct) {
             for (auto* object : world.actors()) {
                 if (!world.is_live(object) || object->cls != frame.linker->find_class("AliceGame.EyepotProjectile")) continue;
@@ -444,7 +469,7 @@ int main(int argc, char** argv) {
         if (grub && frame.frame == 250 && !start(frame, npc, 4114, true))
             return input_ok = false;
         if (madcap && !madcap_intro && frame.frame >= 260) {
-            if (frame.frame == 260) {
+            if (frame.frame == 260 && !madcap_loss) {
                 // Keep the scripted Alice inputs available for the long
                 // secondary wave after witnessing the f255 damage packet.
                 world.set_float(frame.game->pawn,"ClothDefence_Percent",.90f);
@@ -532,6 +557,53 @@ int main(int argc, char** argv) {
                 spawned = true;
             }
         }
+        if (madcap_loss) {
+            auto* alice = frame.game->pawn;
+            auto* pc = frame.game->player_controller;
+            const auto* sf = world.script_state(pc);
+            const auto state = sf && sf->state ? names().str(sf->state->name) : std::string{};
+            if (state == "Dead" && !dead_frame) dead_frame = world.frame();
+            if (dead_frame) {
+                const bool pawn_pending = world.is_timer_active(alice, death_timer, nullptr);
+                const bool effect_pending = world.is_timer_active(pc, effect_timer, nullptr);
+                auto* emitter = world.get_object(alice, "DeathParticleEmitter");
+                const bool hidden = world.get_bool(alice, "bHidden");
+                const int hp = health(world, alice);
+                if (!pawn_pending && !pawn_timer_frame) pawn_timer_frame = world.frame();
+                if (emitter && !emitter_frame) emitter_frame = world.frame();
+                if (hidden && !hidden_frame) hidden_frame = world.frame();
+                death_dialog_calls = 0;
+                for (const auto& [call, count] : gfx_stats().action_script)
+                    if (call.find("|_root.showDeath") != std::string::npos) death_dialog_calls += count;
+                if (death_dialog_calls && !completion_frame) completion_frame = world.frame();
+                uint8_t level = 255;
+                if (const auto* info = world.prop_of(pc, "respawn_info")) {
+                    if (auto* type = prop_struct_type(info))
+                        if (const auto* member = type->find_prop(names().make("Level")))
+                            level = pc->props[info->offset + member->offset];
+                }
+                std::ostringstream line;
+                line << "health=" << hp << " state=" << state
+                     << " start=" << names().str(world.get_name(world.game_engine(), "StartStateName"))
+                     << " physics=" << int(world.get_byte(alice, "Physics"))
+                     << " collision=" << world.get_bool(alice, "bCollideActors")
+                     << " ragdoll=" << world.get_bool(alice, "bInDeathRagdoll")
+                     << " death_material=" << world.get_bool(alice, "bUseDeathMaterial")
+                     << " move=" << int(world.get_byte(alice, "SpecialMove"))
+                     << " pawn_timer=" << pawn_pending << " controller_timer=" << effect_pending
+                     << " template=" << bool(world.get_object(alice, "DeathParticle"))
+                     << " emitter=" << bool(emitter) << " hidden=" << hidden
+                     << " hud=" << bool(world.get_object(world.get_object(world.world_info(), "Game"), "GFxHUDMenu"))
+                     << " dialog=" << death_dialog_calls << " focus=" << world.ui().runtime().captures()
+                     << " respawn_level=" << int(level)
+                     << " confirm=" << world.get_bool(pc, "bConfirmToRespawn")
+                     << " travel=" << world.ui().title_continue();
+                if (line.str() != last_death_state) {
+                    last_death_state = line.str();
+                    std::cout << "Alice death f" << world.frame() << ' ' << last_death_state << '\n';
+                }
+            }
+        }
         for (const auto& [message, count] : world.event_errors())
             std::cerr << "boundary f" << frame.frame << ' ' << message << " (" << count << ")\n";
         clean = world.event_errors().empty();
@@ -588,6 +660,8 @@ int main(int argc, char** argv) {
                                   frame.frame >= last_death + 100;
         const bool family_settled = !grub && complete && deaths > 0 &&
             frame.frame >= last_death + (madcap ? 180 : 240);
+        if (madcap_loss && dead_frame)
+            return clean && world.frame() < dead_frame + 180;
         return clean && boundary.empty() && !grub_settled && !family_settled &&
                !(eye_direct && direct_hits && area_windows && frame.frame >= 174) &&
                !(eye_area && area_hits && frame.frame >= 191);
@@ -601,6 +675,13 @@ int main(int argc, char** argv) {
               << " weapon_radius_hits=" << weapon_radius_hits << " completion=" << complete
               << " second_wave_clear=" << second_wave_clear << '\n';
     if (result || !admitted || !spawned || !input_ok || !clean) return 1;
+    if (madcap_loss) {
+        std::cout << "Alice loss receipt dead=" << dead_frame << " pawn_timer=" << pawn_timer_frame
+                  << " emitter=" << emitter_frame << " hidden=" << hidden_frame
+                  << " show_death=" << completion_frame << " dialog=" << death_dialog_calls << '\n';
+        return !(dead_frame && pawn_timer_frame > dead_frame && emitter_frame > pawn_timer_frame &&
+                 hidden_frame > emitter_frame && completion_frame > emitter_frame);
+    }
     if (!prefix_test) return !(deaths > 0 && complete && boundary.empty());
     // Prefix regressions assert positive witnesses. A missing actor, a lost
     // output or a different boundary must not pass as a completed encounter.
