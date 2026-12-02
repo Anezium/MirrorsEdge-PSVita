@@ -200,16 +200,20 @@ void pawn_line_check_material(Vm& vm, Frame& frame, Object*, uint8_t* result) {
 void shield_radius_effect(Vm& vm, Frame& frame, Object*, uint8_t*) {
     auto* target = vm.get_object(frame);
     uint8_t shield_scratch[8]{}, collision_scratch[32]{};
-    auto* shield = vm.get_ref(frame, shield_scratch);
+    Property* shield_prop = nullptr;
+    auto* shield = vm.get_ref(frame, shield_scratch, &shield_prop);
     Property* result_prop = nullptr;
     auto* collision = vm.get_ref(frame, collision_scratch, &result_prop);
     vm.get_bool(frame);
     vm.finish(frame);
     const auto* result = prop_struct_type(result_prop);
-    int32_t index = -1;
-    std::memcpy(&index, shield, sizeof index);
+    const auto* shield_type = prop_struct_type(shield_prop);
+    if (!shield_type || (shield == shield_scratch && size_t(shield_type->props_size) > sizeof shield_scratch))
+        return;
+    const auto index = get<int32_t>(shield_type, shield, "ShieldIndex", -1);
     auto& w = *vm.world;
-    if (!result || index != 0 || !target ||
+    if (!result || (collision == collision_scratch && size_t(result->props_size) > sizeof collision_scratch) ||
+        index != 0 || !target || !target->props ||
         !target->is_a(w.linker().find_class("AliceGame.AlicePawn"))) return;
     const auto* p = w.prop_of(target, "AliceShield");
     const auto* info = prop_struct_type(p);
@@ -278,7 +282,8 @@ template<class Overlap>
 ShieldTest alice_shield_contact(World& world, Object* alice, Vec3 incoming, bool spin, Overlap overlaps) {
     const auto* prop = world.prop_of(alice, "AliceShield");
     const auto* info = prop_struct_type(prop);
-    if (!info || !pawn_query(world, alice, "IsShieldBlocking")) return ShieldTest::Unavailable;
+    if (!info || !pawn_query(world, alice, "IsShieldBlocking") || !world.is_live(alice) || !alice->props)
+        return ShieldTest::Unavailable;
     const auto* data = alice->props + prop->offset;
     if (spin) {
         // The spinning lane uses the receiving pawn's bounds and front angles.

@@ -249,16 +249,20 @@ bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
             break;
         }
     }
-    if (world_.get_bool(controller_, "bCinematicMode"))
+    // A skip hint responds to a fresh press. The cooked cheat-manager query
+    // can use CurrentMatinee even when the native cinematic query is gated.
+    if (phase == InputKeyPhase::Pressed &&
+        (world_.get_bool(controller_, "bCinematicMode") ||
+         get_object_on(get_object_on(controller_, "CheatManager"), "CurrentMatinee")))
         world_.event_parms(controller_, "notifyInputKey", [&](Function* fn, uint8_t* parms) {
             for (auto* p : fn->own_props) {
                 if (!(p->prop_flags & CPF_Parm)) continue;
                 auto* out = parms + p->offset;
                 if (p->name == names().make("Key")) put_name(out, key);
                 else if (p->name == names().make("Event"))
-                    put_byte(out, phase == InputKeyPhase::Pressed ? 0 : 1);
+                    put_byte(out, 0);
                 else if (p->name == names().make("AmountDepressed"))
-                    put_float(out, phase == InputKeyPhase::Pressed ? 1.f : 0.f);
+                    put_float(out, 1.f);
                 else if (p->name == names().make("bGamepad"))
                     bool_set(p, out, names().str(key).rfind("XboxTypeS_", 0) == 0);
             }

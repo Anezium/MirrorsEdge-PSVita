@@ -15,11 +15,16 @@ def wire(case):
         return ["skip", i["cinematic_mode"], len(i["iteration_order"]), i["initial_out"] or "-", e[0], e[1] or "-",
                 *(v for mat in i["iteration_order"]
                   for v in (mat["id"], mat["playing"], mat["skippable"], mat["show_ui"]))]
-    if case["id"] in {"P01", "P02", "P03", "P05", "P07"}:
+    if case["group"] == "pad_basing":
         return ["pad", i["active"], i["touch_latch"], i["placement_context_still_running"],
                 "AlicePawn" in i["based"], "AliceClonePawn.Live" in i["based"],
                 "AliceClonePawn.Dying" in i["based"], bool(i["overlap_only"]), e[0], e[1],
                 bool(e[2])]
+    if case["group"] == "pad_translation":
+        assert i["mirror_mesh_found"]
+        return ["pad-tick", i["active"], i["old_scalar"], i["event_latched"], i["delta"], i["distance"],
+                i["move_time"], e[0], e[1], "StopMoveSound" in e[2], "SeqEvent_PadActivated" in e[2],
+                "SeqEvent_PadDeactivated" in e[2]]
     return None
 
 
@@ -33,7 +38,7 @@ if __name__ == "__main__":
         fields = wire(case)
         if fields is not None:
             rows.append([fields[0], case["id"], *fields[1:]])
-    assert len(rows) == 16
+    assert len(rows) == 24
     tape = "\n".join(" ".join(str(int(v)) if isinstance(v, bool) else str(v) for v in row) for row in rows) + "\n"
     result = subprocess.run([sys.argv[1], "mechanics-vectors", sys.argv[3]], input=tape, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

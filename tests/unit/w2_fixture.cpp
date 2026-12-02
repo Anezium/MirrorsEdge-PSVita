@@ -192,6 +192,40 @@ void ability_cases(const ScenarioFrame& f) {
 }
 }
 
+// Observe which authored cue CheckActors/Tick requests, without requiring
+// audible playback in a headless fixture.
+struct PadSoundProbe {
+    PadSoundProbe(Vm& vm, Object* pad);
+    ~PadSoundProbe();
+
+    Vm& vm;
+    Object* pad;
+    NativeFn play_sound;
+    std::vector<Object*> cues;
+};
+static PadSoundProbe* pad_sound_probe = nullptr;
+
+static void observe_pad_sound(Vm& vm, Frame& frame, Object* self, uint8_t* result) {
+    auto& probe = *pad_sound_probe;
+    if (self == probe.pad) {
+        Frame args = frame;
+        probe.cues.push_back(vm.get_object(args));
+    }
+    probe.play_sound(vm, frame, self, result);
+}
+
+PadSoundProbe::PadSoundProbe(Vm& vm, Object* pad)
+    : vm(vm), pad(pad), play_sound(vm.native_of(vm.find_function(pad, names().make("PlaySound")))) {
+    require(play_sound && vm.register_native("Engine.Actor.PlaySound", observe_pad_sound),
+            "cannot observe pad sounds");
+    pad_sound_probe = this;
+}
+
+PadSoundProbe::~PadSoundProbe() {
+    vm.register_native("Engine.Actor.PlaySound", play_sound);
+    pad_sound_probe = nullptr;
+}
+
 static void mechanics_script_vectors(const ScenarioFrame& f) {
     auto& w = *f.world;
     auto* alice = f.game->pawn;
@@ -210,6 +244,8 @@ static void mechanics_script_vectors(const ScenarioFrame& f) {
     };
     auto* pad = object(f, rr3, 528);
     auto* frame = object(f, rr3, 713);
+    auto* mirror = object(f, rr3, 714);
+    PadSoundProbe sounds(const_cast<Vm&>(w.vm()), pad);
     auto* context = w.get_object(pad, "ClockBombTrigger");
     if (!context) {
         std::string why;
@@ -296,6 +332,8 @@ static void mechanics_script_vectors(const ScenarioFrame& f) {
             w.set_bool(pad, "IsTouched", touched);
             w.set_bool(frame, "CollideActors", !active);
             w.set_bool(frame, "BlockActors", !active);
+            w.set_bool(frame, "AlwaysCheckCollision", true);
+            sounds.cues.clear();
             if (based_alice) update_actor_base(w, alice, pad);
             if (based_clone) update_actor_base(w, clone, pad);
             if (based_dying) update_actor_base(w, dying, pad);
@@ -312,6 +350,13 @@ static void mechanics_script_vectors(const ScenarioFrame& f) {
                    w.get_bool(pad, "IsTouched") == after_touch &&
                    w.get_bool(frame, "CollideActors") == !expected && w.get_bool(frame, "BlockActors") == !expected &&
                    (expected != active) == changes;
+            if (changes) {
+                auto* cue = w.get_object(pad, expected ? "MoveDownSound" : "MoveUpSound");
+                pass = pass && !w.get_bool(frame, "AlwaysCheckCollision") &&
+                       cue && sounds.cues == std::vector<Object*>{cue};
+            } else {
+                pass = pass && sounds.cues.empty();
+            }
             if (!pass) {
                 std::cerr << id << " CheckActors=" << checked << " active=" << w.get_bool(pad,"IsActived")
                           << " touched=" << w.get_bool(pad,"IsTouched") << " frame=" << w.get_bool(frame,"CollideActors")
@@ -326,6 +371,45 @@ static void mechanics_script_vectors(const ScenarioFrame& f) {
                 }
                 for (const auto& error : w.event_errors()) std::cerr << error.first << '\n';
             }
+        } else if (group == "pad-tick") {
+            bool active, latched, expected_latch, stop, activate, deactivate;
+            float old_z, delta, distance, move_time, expected_z;
+            std::cin >> active >> old_z >> latched >> delta >> distance >> move_time >>
+                expected_z >> expected_latch >> stop >> activate >> deactivate;
+            clear_basing();
+            w.set_bool(pad, "IsTouched", false);
+            w.set_bool(pad, "IsActived", active);
+            w.set_bool(pad, "IsActiveEventTrigged", latched);
+            w.set_float(pad, "curTranslationZ", old_z);
+            require(w.get_float(pad, "MoveDistance") == distance &&
+                    w.get_float(pad, "MoveTime") == move_time, "unexpected authored pad movement");
+            w.set_vec(mirror, "Translation", {0.f, 0.f, -old_z});
+            if (active) update_actor_base(w, alice, pad);
+            sounds.cues.clear();
+            const auto before = w.kismet()->trace_lines().size();
+            const auto ticked = w.event_parms(pad, "Tick", [&](Function* fn, uint8_t* parms) {
+                const auto* p = fn->find_prop(names().make("DeltaTime"));
+                require(p && p->pk == PropKind::Float, "missing pad Tick delta");
+                put_float(parms + p->offset, delta);
+            });
+            const auto& trace = w.kismet()->trace_lines();
+            const auto events = [&](std::string_view type) {
+                return std::count_if(trace.begin() + before, trace.end(), [&](const auto& entry) {
+                    return entry.second.find(type) != std::string::npos;
+                });
+            };
+            const auto translation = w.get_vec(mirror, "Translation");
+            auto* cue = w.get_object(pad, "StopMoveSound");
+            pass = ticked && w.get_float(pad, "curTranslationZ") == expected_z &&
+                   translation.x == 0.f && translation.y == 0.f && translation.z == -expected_z &&
+                   w.get_bool(pad, "IsActiveEventTrigged") == expected_latch &&
+                   (stop ? cue && sounds.cues == std::vector<Object*>{cue} : sounds.cues.empty()) &&
+                   events("event AliceGame.SeqEvent_PadActivated ") == int(activate) &&
+                   events("event AliceGame.SeqEvent_PadDeactivated ") == int(deactivate);
+            if (!pass) {
+                std::cerr << id << " Tick=" << ticked << " scalar=" << w.get_float(pad, "curTranslationZ")
+                          << " mirror Z=" << translation.z << " sounds=" << sounds.cues.size() << '\n';
+            }
         }
         if (!std::cin || !pass) throw std::runtime_error("TV-0057 " + id + " FAIL");
         std::cout << "TV-0057 " << id << " PASS\n";
@@ -333,6 +417,30 @@ static void mechanics_script_vectors(const ScenarioFrame& f) {
     clear_basing();
     for (auto* op : matinees) w.set_bool(op, "bIsPlaying", false);
     w.set_bool(pc, "bCinematicMode", false);
+
+    // In contrast to the native query, the cooked cheat-manager path works
+    // outside cinematic mode. A release must not show a new hint.
+    auto* cheat = w.get_object(pc, "CheatManager");
+    require(cheat, "missing Alice CheatManager for skip hint");
+    auto* selected = object(f, rr3, 573);
+    w.set_object(cheat, "CurrentMatinee", selected);
+    w.set_bool(selected, "bIsPlaying", true);
+    w.set_bool(selected, "bIsSkippable", true);
+    w.set_bool(selected, "bShowSkipUI", true);
+    w.set_float(selected, "SkipUIDuration", 3.f);
+    const auto hide = names().make("HideSkipUI");
+    const auto key = names().make("X");
+    require(!w.get_bool(pc, "bCancelMatineeHintExisting"), "skip hint already visible");
+    f.player->input_key(key, InputKeyPhase::Released);
+    require(!w.get_bool(pc, "bCancelMatineeHintExisting") && !w.is_timer_active(pc, hide, nullptr),
+            "key release showed the Matinee hint");
+    f.player->input_key(key, InputKeyPhase::Pressed);
+    require(w.get_bool(pc, "bCancelMatineeHintExisting"),
+            "CurrentMatinee did not show the hint outside cinematic mode");
+    require(w.timer_rate(pc, hide, nullptr) == 3.f, "CurrentMatinee did not arm HideSkipUI");
+    require(w.event(pc, "HideSkipUI"), "could not restore skip hint state");
+    w.clear_timer(pc, hide, nullptr);
+    w.set_bool(selected, "bIsPlaying", false);
     w.set_bool(alice, "bInShield", false);
     w.set_byte(alice, "SpecialMove", 0);
     w.set_byte(alice, "PreviousSpecialMove", 0);
@@ -512,7 +620,10 @@ int main(int argc, char** argv) try {
                 require(w.get_bool(pad, "IsActiveEventTrigged") &&
                         w.get_bool(object(f, rr3, 574), "bIsPlaying"),
                         "pad did not signal the authored elevator");
-                std::cout << "W2 mechanics RR_03 mirror pad activated\n";
+                const auto translation = w.get_vec(object(f, rr3, 714), "Translation");
+                require(translation.z == -12.f, "MirrorPad 714 did not reach Translation.Z == -12");
+                std::cout << "W2 mechanics RR_03 mirror pad activated (export 714 Translation.Z="
+                          << translation.z << ")\n";
                 // The staged arrival does not replay the earlier tutorial
                 // gates. Exercise the exact authored cinematic actions.
                 if (!skipped_pad_cutscene && !w.get_bool(pc, "bCinematicMode")) {

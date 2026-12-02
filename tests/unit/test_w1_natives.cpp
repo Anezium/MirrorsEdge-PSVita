@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "core/audio_runtime.h"
+#include "core/checkpoint_runtime.h"
 #include "core/detmath.h"
 #include "core/instance.h"
 #include "core/linker.h"
@@ -1066,6 +1067,33 @@ TEST(w1_autonomous_physics_rounds_acceleration) {
     c2.float_const(0.016f).end_parms();
     CHECK(call_native(vm, fn, actor, c2, nullptr));
     CHECK_NEAR(vec_prop(actor, "Acceleration").x, 1.234, 1e-6);
+}
+
+TEST(w1_primitive_set_actor_collision_writes_all_flags) {
+    if (skip_if_no_data()) return;
+    W1World& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    Vm& vm = *r.vm;
+    register_checkpoint_natives(vm);
+    auto* fn = linker_function(r.lk, "Engine.PrimitiveComponent.SetActorCollision");
+    auto* component = instance(vm, r.lk, "Engine.StaticMeshComponent");
+    CHECK(fn && component);
+    if (!fn || !component) return;
+
+    Caller enabled(r.lk);
+    enabled.boolean(true).boolean(false).boolean(true).end_parms();
+    CHECK(call_native(vm, fn, component, enabled, nullptr));
+    CHECK(bool_prop(component, "CollideActors"));
+    CHECK(!bool_prop(component, "BlockActors"));
+    CHECK(bool_prop(component, "AlwaysCheckCollision"));
+
+    Caller omitted(r.lk);
+    omitted.boolean(false).boolean(true).u8(EX_EmptyParmValue).end_parms();
+    CHECK(call_native(vm, fn, component, omitted, nullptr));
+    CHECK(!bool_prop(component, "CollideActors"));
+    CHECK(bool_prop(component, "BlockActors"));
+    CHECK(!bool_prop(component, "AlwaysCheckCollision"));
 }
 
 // Engine.Actor.ComponentList: iterator over the Components array.

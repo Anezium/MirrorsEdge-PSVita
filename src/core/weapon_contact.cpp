@@ -1043,8 +1043,9 @@ void inspect_radius_pawns(World& world, Object* weapon, bool clock_bomb = false)
         auto* alice_owner = world.get_object(owner, "MyAlicePawn");
         const auto base_damage = world.get_float(weapon,"RadiusDamageValue");
         const int32_t damage = clock_bomb ?
-            clone_radius_damage(base_damage, world.get_float(alice_owner, "AttackInc_Percent"), alice,
-                                world.get_bool(weapon, "bDecreaseHPWhenHitAlice")) :
+            clone_radius_damage(base_damage,
+                                world.is_live(alice_owner) ? world.get_float(alice_owner, "AttackInc_Percent") : 0.f,
+                                alice, world.get_bool(weapon, "bDecreaseHPWhenHitAlice")) :
             radius_damage_packet(base_damage, field<int32_t>(weapon->cls,weapon->props,"RadiusDamageForNPCs",0,-1),npc);
         auto* controller = world.get_object(owner,"Controller");
         auto* type = object_at(weapon,"InstantHitDamageTypes",world.get_byte(weapon,"CurrentFireMode"));
