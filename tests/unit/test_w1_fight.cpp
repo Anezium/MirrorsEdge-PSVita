@@ -9568,3 +9568,529 @@ TEST(w1_super_pad_teleport_dispatches_singular_target_to_cooked_handler) {
     CHECK(k.activate_input(teleport, 0));
     CHECK_EQ(w.get_vec(pawn, "Location").x, from.x);
 }
+
+namespace {
+
+// TV-0058 exercises the retail profile with authored objects and cooked
+// functions. Only the unit fixtures seed state or replace external callbacks.
+struct Tv58RetailProfile {
+    bool previous = retail_extent_enabled();
+    Tv58RetailProfile() { set_retail_extent(true); }
+    ~Tv58RetailProfile() { set_retail_extent(previous); }
+};
+
+struct Tv58Level : Fixture {
+    const Package* package = nullptr;
+
+    bool load_level(const char* name) {
+        const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+        if (!dir || !*dir) {
+            std::puts("    SKIP: AMR_W1_FIGHT_PACKAGES is not set");
+            return false;
+        }
+        auto p = Package::load_file(std::string(dir) + "/" + name + ".upk", nullptr);
+        CHECK(p);
+        if (!p) return false;
+        package = p.get();
+        CHECK(load(std::move(p)));
+        if (ok) register_kismet_natives(*vm, *world, false);
+        return ok;
+    }
+
+    Object* at(int id) { return lk.resolve(package, id); }
+};
+
+struct Tv58Player {
+    Object* pc;
+    Object* pawn;
+    Object* input;
+
+    explicit Tv58Player(Fixture& f)
+        : pc(f.make("AliceGame.AlicePlayerController", nullptr, "TV58Controller")),
+          pawn(f.make("AliceGame.AlicePawn", nullptr, "TV58Pawn")),
+          input(f.make("AliceGame.AlicePlayerInput", pc, "TV58Input")) {
+        CHECK(pc && pawn && input);
+        CHECK_EQ(f.world->adopt_streamed_level(nullptr, {pc, pawn}), 2u);
+        put(pc, "PlayerInput", input);
+        put(pc, "Pawn", pawn);
+        put(pc, "MyAlicePawn", pawn);
+        put(pawn, "Controller", pc);
+        put(pc, "Role", uint8_t(3));
+        put_bool(pawn, "bMovable", true);
+    }
+
+    void state(Fixture& f, const char* name) const {
+        auto* s = f.lk.find(std::string("AliceGame.AlicePlayerController.") + name);
+        CHECK(s && s->kind == ObjKind::State);
+        f.vm->state_of(pc).state = s ? static_cast<State*>(s) : nullptr;
+    }
+};
+
+constexpr Vec3 tv58_pad_node{-165404.0625f, -77081.8671875f, -121375.2109375f};
+constexpr Vec3 tv58_npc_node{-150291.8125f, -88074.765625f, -131043.25f};
+constexpr float tv58_shadow_x = -148139.21875f;
+
+void tv58_graph(const char* package, int op, int serial, float delay, int target,
+                int dest_var, int dest, Vec3 point, int yaw) {
+    if (skip_if_no_data()) return;
+    Tv58Level f;
+    if (!f.load_level(package)) return;
+    Tv58RetailProfile profile;
+    Tv58Player p(f);
+    auto* action = f.at(op);
+    CHECK(action && action->cls->path() == "Engine.SeqAct_Teleport");
+    CHECK_EQ(f.package->exports()[op - 1].serial_offset, serial);
+    Struct* layout = nullptr;
+    const auto* row = link(action, "InputLinks", 0, &layout);
+    float observed;
+    std::memcpy(&observed, row + member(layout, "ActivateDelay")->offset, sizeof observed);
+    CHECK_EQ(observed, delay);
+    auto& k = *f.world->kismet();
+    CHECK(k.adopt_sequence(action->outer, nullptr));
+    auto linked = [&](const char* caption) -> Object* {
+        const auto count = get<ScriptArray>(action, "VariableLinks").num;
+        for (int i = 0; i < count; ++i) {
+            Struct* type = nullptr;
+            const auto* entry = link(action, "VariableLinks", i, &type);
+            const auto& desc = *reinterpret_cast<const ScriptArray*>(entry + member(type, "LinkDesc")->offset);
+            if (str_get(desc) != caption) continue;
+            const auto& vars = *reinterpret_cast<const ScriptArray*>(entry + member(type, "LinkedVariables")->offset);
+            CHECK_EQ(vars.num, 1);
+            return vars.num == 1 ? *static_cast<Object**>(vars.data) : nullptr;
+        }
+        return nullptr;
+    };
+    CHECK(linked("Target") == f.at(target));
+    CHECK(linked("Destination") == f.at(dest_var));
+    CHECK(get<Object*>(f.at(dest_var), "ObjValue") == f.at(dest));
+    CHECK(get_bool(f.at(target), "bAllPlayers"));
+    CHECK(get_bool(action, "bCallHandler") && get_bool(action, "bUpdateRotation"));
+    CHECK(get_bool(action, "bAutoActivateOutputLinks"));
+    check_far_move_location(*f.world, f.at(dest), point);
+    const auto rot = f.world->get_rot(f.at(dest), "Rotation");
+    CHECK_EQ(rot.pitch, 0);
+    CHECK_EQ(rot.roll, 0);
+    CHECK_EQ(rot.yaw, yaw);
+    CHECK(k.activate_input(action, 0));
+    check_far_move_location(*f.world, p.pawn, point);
+    CHECK_EQ(f.world->get_rot(p.pc, "Rotation").yaw, yaw);
+    CHECK(get_bool(p.pc, "bSetViewTargetImmediately"));
+    CHECK(f.world->event_errors().empty());
+}
+
+void tv58_physics(uint8_t old_mode, uint8_t new_mode, bool cleared) {
+    auto* f = ready();
+    if (!f) return;
+    Tv58RetailProfile profile;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "TV58PhysicsPawn");
+    const Vec3 v{7, -4, 2870}, a{3, 1, 0};
+    put(pawn, "Physics", old_mode);
+    put(pawn, "Velocity", v);
+    put(pawn, "Acceleration", a);
+    CHECK_EQ(actor_set_physics(*f->world, pawn, new_mode), old_mode != new_mode);
+    CHECK_EQ(get<uint8_t>(pawn, "Physics"), new_mode);
+    const auto vel = get<Vec3>(pawn, "Velocity"), accel = get<Vec3>(pawn, "Acceleration");
+    CHECK_EQ(vel.x, cleared ? 0.f : v.x);
+    CHECK_EQ(vel.y, cleared ? 0.f : v.y);
+    CHECK_EQ(vel.z, cleared ? 0.f : v.z);
+    CHECK_EQ(accel.x, cleared ? 0.f : a.x);
+    CHECK_EQ(accel.y, cleared ? 0.f : a.y);
+    CHECK_EQ(accel.z, cleared ? 0.f : a.z);
+}
+
+}  // namespace
+
+TEST(w1_tv0058_G01) { tv58_graph("Chapter1_W1_VoT_04_S", 1526, 1248735, 0.1f, 1587, 1576, 1394, tv58_pad_node, -7628); }
+TEST(w1_tv0058_G02) { tv58_graph("Chapter1_W1_VoT_05_NPC", 1753, 1809542, 0.5f, 1818, 1801, 1513, tv58_npc_node, -288); }
+TEST(w1_tv0058_F01) { tv58_physics(17, 1, false); }
+TEST(w1_tv0058_F02) { tv58_physics(2, 1, false); }
+TEST(w1_tv0058_F03) { tv58_physics(1, 1, false); }
+TEST(w1_tv0058_F04) { tv58_physics(17, 0, true); }
+TEST(w1_tv0058_F05) { tv58_physics(2, 5, true); }
+TEST(w1_tv0058_F06) { tv58_physics(0, 0, false); }
+
+namespace {
+
+void tv58_probe_function(Fixture& f, Function* fn, NativeFn probe) {
+    CHECK(fn);
+    if (!fn) return;
+    CHECK(f.vm->register_native(fn->path(), probe));
+    fn->func_flags |= FUNC_Native;
+    fn->script.clear();
+}
+
+struct Tv58Landing {
+    std::vector<std::string> events;
+    uint8_t mode = 255;
+};
+
+Tv58Landing tv58_landing;
+
+void tv58_landed(Vm& vm, Frame& frame, Object* pawn, uint8_t*) {
+    Vec3 normal;
+    vm.get_struct(frame, &normal, sizeof normal);
+    CHECK(vm.get_object(frame) == nullptr);
+    vm.finish(frame);
+    CHECK_EQ(normal.x, 0.f);
+    CHECK_EQ(normal.y, 0.f);
+    CHECK_EQ(normal.z, 1.f);
+    tv58_landing.mode = vm.world->get_byte(pawn, "Physics");
+    tv58_landing.events.emplace_back("Landed");
+}
+
+void tv58_sm_landed(Vm& vm, Frame& frame, Object*, uint8_t*) {
+    vm.finish(frame);
+    tv58_landing.events.emplace_back("OnSMLaned");
+}
+
+void tv58_seed_pad(Fixture& f, const Tv58Player& p, bool on_pad, bool jumping, uint8_t mode) {
+    put(p.pc, "AliceShadowModePos_X", tv58_shadow_x);
+    put_bool(p.pawn, "bIsJumping", jumping);
+    put(p.pawn, "OldAirControl", 0.125f);
+    put(p.pawn, "AirControl", 0.75f);
+    put_bool(p.pawn, "bInJumpPad", on_pad);
+    put(p.pawn, "Physics", mode);
+}
+
+void tv58_cinematic(const char* initial, uint8_t mode, bool enable, bool jumping, bool reset,
+                    const char* expected, uint8_t expected_mode, bool ended) {
+    if (skip_if_no_data()) return;
+    Tv58Level f;
+    if (!f.load_level("Chapter1_W1_VoT_04_S")) return;
+    Tv58RetailProfile profile;
+    Tv58Player p(f);
+    p.state(f, initial);
+    const bool on_pad = std::strcmp(initial, "PlayerJumpPad") == 0;
+    tv58_seed_pad(f, p, on_pad, jumping, mode);
+    auto* cinema = f.at(1530);
+    CHECK(cinema);
+    auto& w = *f.world;
+    auto& k = *w.kismet();
+    CHECK(k.adopt_sequence(cinema->outer, nullptr));
+    put_bool(p.pc, "bCinematicMode", !enable);
+    tv58_landing = {};
+    tv58_probe_function(f, f.vm->find_function(p.pawn, names().make("Landed")), tv58_landed);
+    tv58_probe_function(f, f.vm->find_function(p.pc, names().make("OnSMLaned")), tv58_sm_landed);
+
+    // C05 is explicitly counterfactual. Change only the first actual at the
+    // cooked 290 call (host 426), retaining both cooked default expressions.
+    if (!reset) {
+        auto* fn = f.vm->find_function(p.pc, names().make("SetCinematicMode"), true);
+        CHECK(fn && fn->script.size() > 438);
+        CHECK_EQ(fn->script[435], EX_True);
+        CHECK_EQ(fn->script[436], EX_EmptyParmValue);
+        CHECK_EQ(fn->script[437], EX_EmptyParmValue);
+        fn->script[435] = EX_False;
+    }
+    CHECK(k.activate_input(cinema, enable ? 0 : 1));
+    CHECK(names().str(f.vm->state_of(p.pc).state->name) == expected);
+    CHECK_EQ(get_bool(p.pc, "bCinematicMode"), enable);
+    CHECK_EQ(get<uint8_t>(p.pawn, "Physics"), expected_mode);
+    CHECK_EQ(get_bool(p.pawn, "bInJumpPad"), on_pad && !ended);
+    if (on_pad) CHECK_EQ(get<float>(p.pawn, "AirControl"), ended ? 0.125f : 0.75f);
+    if (enable && jumping) CHECK(!get_bool(p.pawn, "bIsJumping"));
+    CHECK_EQ(get<float>(p.pc, "AliceShadowModePos_X"), tv58_shadow_x);
+    const std::vector<std::string> landing = enable ? std::vector<std::string>{"Landed", "OnSMLaned"}
+                                                    : std::vector<std::string>{};
+    CHECK(tv58_landing.events == landing);
+    if (enable) CHECK_EQ(tv58_landing.mode, expected_mode);
+    CHECK(w.event_errors().empty());
+}
+
+void tv58_handoff(int passes, bool check_order) {
+    if (skip_if_no_data()) return;
+    Tv58Level f;
+    if (!f.load_level("Chapter1_W1_VoT_04_S")) return;
+    Tv58RetailProfile profile;
+    Tv58Player p(f);
+    p.state(f, "PlayerJumpPad");
+    tv58_seed_pad(f, p, true, true, 2);
+    auto* fade = f.at(1506);
+    auto* back = f.at(1505);
+    auto* teleport = f.at(1526);
+    auto* cinema = f.at(1530);
+    auto& w = *f.world;
+    auto& k = *w.kismet();
+    CHECK(k.adopt_sequence(fade->outer, nullptr));
+    k.set_trace(true);
+    put(fade, "FadeTime", 1.f);
+    CHECK(k.activate_input(fade, 0));
+    k.tick(1.f);  // Fade update publishes Finished.
+    CHECK_EQ(get<int32_t>(cinema, "ActivateCount"), 0);
+    k.tick(1.f / 30.f);  // Finished is consumed, queues the delay at full duration.
+    CHECK_EQ(get<int32_t>(cinema, "ActivateCount"), 1);
+    CHECK_EQ(get<int32_t>(teleport, "ActivateCount"), 0);
+    CHECK(get_bool(p.pc, "bCinematicMode"));
+    CHECK(names().str(f.vm->state_of(p.pc).state->name) == "PlayerWalking");
+    CHECK(!get_bool(p.pawn, "bInJumpPad"));
+    CHECK_EQ(get<float>(p.pawn, "AirControl"), 0.125f);
+    CHECK_EQ(get<uint8_t>(p.pawn, "Physics"), 2);
+    for (int i = 0; i < passes; ++i) k.tick(1.f / 30.f);
+    CHECK_EQ(get<int32_t>(teleport, "ActivateCount"), passes == 3 ? 1 : 0);
+    if (passes == 3) {
+        CHECK_EQ(get<int32_t>(back, "ActivateCount"), 1);
+        CHECK_EQ(get<int32_t>(cinema, "ActivateCount"), 2);
+        CHECK(!get_bool(p.pc, "bCinematicMode"));
+        CHECK_EQ(get<uint8_t>(p.pawn, "Physics"), 1);
+        check_far_move_location(w, p.pawn, tv58_pad_node);
+        CHECK_EQ(get<float>(p.pc, "AliceShadowModePos_X"), tv58_shadow_x);
+    }
+
+    if (check_order) {
+        size_t index = 0;
+        const char* ordered[] = {
+            "\"Finished\" -> Engine.SeqAct_Teleport", "\"Finished\" -> Engine.SeqAct_ToggleCinematicMode",
+            "handler OnToggleCinematicMode ", "handler OnTeleport ",
+            "\"Out\" -> Engine.SeqAct_CameraFade", "\"Out\" -> Engine.SeqAct_ToggleCinematicMode",
+            "handler OnToggleCinematicMode ",
+        };
+        for (const auto& entry : k.trace_lines())
+            if (index < std::size(ordered) && entry.second.find(ordered[index]) != std::string::npos) ++index;
+        CHECK_EQ(index, std::size(ordered));
+        auto* move = f.vm->find_function(p.pc, names().make("PlayerMove"));
+        CHECK_EQ(move->export_index + 1, 5552);
+        CHECK(w.event_parms(p.pc, "PlayerMove", {}));
+        CHECK_EQ(w.get_vec(p.pawn, "Location").x, tv58_pad_node.x);
+    }
+    CHECK(w.event_errors().empty());
+}
+
+}  // namespace
+
+TEST(w1_tv0058_C01) { tv58_cinematic("PlayerJumpPad", 17, true, true, true, "PlayerWalking", 17, true); }
+TEST(w1_tv0058_C02) { tv58_cinematic("PlayerJumpPad", 2, true, false, true, "PlayerWalking", 2, true); }
+TEST(w1_tv0058_C03) { tv58_cinematic("PlayerJumpPad", 2, false, false, true, "PlayerWalking", 1, true); }
+TEST(w1_tv0058_C04) { tv58_cinematic("PlayerWalking", 2, false, false, true, "PlayerWalking", 1, false); }
+TEST(w1_tv0058_C05) { tv58_cinematic("PlayerJumpPad", 17, true, true, false, "PlayerJumpPad", 17, false); }
+TEST(w1_tv0058_C06) { tv58_cinematic("Dead", 2, true, false, true, "Dead", 2, false); }
+TEST(w1_tv0058_C07) { tv58_cinematic("PlayerRoll", 14, false, false, true, "PlayerRoll", 14, false); }
+TEST(w1_tv0058_D01) { tv58_handoff(0, false); }
+TEST(w1_tv0058_D02) { tv58_handoff(1, false); }
+TEST(w1_tv0058_D03) { tv58_handoff(2, false); }
+TEST(w1_tv0058_D04) { tv58_handoff(3, false); }
+TEST(w1_tv0058_T01) { tv58_handoff(3, true); }
+
+namespace {
+
+struct Tv58TeleportProbe {
+    NativeFn location = nullptr;
+    NativeFn rotation = nullptr;
+    Object* pawn = nullptr;
+    Vec3 requested{};
+    std::optional<Vec3> adjusted;
+    std::vector<std::string> events;
+};
+Tv58TeleportProbe tv58_teleport_probe;
+
+void tv58_location(Vm& vm, Frame& frame, Object* self, uint8_t* result) {
+    auto replay = frame;  // Observe the cooked value without consuming the production frame.
+    Vec3 requested;
+    vm.get_struct(replay, &requested, sizeof requested);
+    check_far_move_location(*vm.world, self, {-148139.21875f, -83200.f, -128950.f});
+    CHECK_EQ(requested.x, tv58_teleport_probe.requested.x);
+    CHECK_EQ(requested.y, tv58_teleport_probe.requested.y);
+    CHECK_EQ(requested.z, tv58_teleport_probe.requested.z);
+    tv58_teleport_probe.events.emplace_back("SetLocation");
+    if (tv58_teleport_probe.adjusted) {
+        // P02 supplies the world's accepted candidate as an input.
+        vm.get_struct(frame, &requested, sizeof requested);
+        vm.finish(frame);
+        vm.world->set_vec(self, "Location", *tv58_teleport_probe.adjusted);
+        if (result) *result = 1;
+    } else {
+        tv58_teleport_probe.location(vm, frame, self, result);
+    }
+}
+
+void tv58_rotation(Vm& vm, Frame& frame, Object* self, uint8_t* result) {
+    tv58_teleport_probe.events.emplace_back(self == tv58_teleport_probe.pawn
+        ? "SetPawnRotation" : "SetControllerRotation");
+    tv58_teleport_probe.rotation(vm, frame, self, result);
+}
+
+void tv58_effect(Vm& vm, Frame& frame, Object*, uint8_t*) {
+    CHECK(!vm.get_bool(frame));
+    CHECK(vm.get_bool(frame));
+    vm.finish(frame);
+    tv58_teleport_probe.events.emplace_back("PlayTeleportEffect");
+}
+
+void tv58_client_rotation(Vm& vm, Frame& frame, Object*, uint8_t*) {
+    Rot3 rot;
+    vm.get_struct(frame, &rot, sizeof rot);
+    vm.get_bool(frame);
+    vm.finish(frame);
+    CHECK_EQ(rot.yaw, -7628);
+    tv58_teleport_probe.events.emplace_back("ClientSetRotation");
+}
+
+void tv58_null_notification(Vm& vm, Frame& frame, Object*, uint8_t*) {
+    CHECK(vm.get_object(frame) == nullptr);
+    vm.finish(frame);
+    tv58_teleport_probe.events.emplace_back("OnTeleport_None");
+}
+
+void tv58_placement(unsigned vector) {
+    if (skip_if_no_data()) return;
+    Tv58Level f;
+    if (!f.load_level("Chapter1_W1_VoT_04_S")) return;
+    Tv58RetailProfile profile;
+    Tv58Player p(f);
+    const bool adjusted = vector == 2, rejected = vector == 3, missing = vector == 4;
+    const bool turn = vector != 5, possessed = vector != 6;
+    const Vec3 from{-148139.21875f, -83200.f, -128950.f}, velocity{7, -4, 2870};
+    const Vec3 raw = adjusted || rejected ? tv58_npc_node : tv58_pad_node;
+    const Vec3 accepted = adjusted ? Vec3{raw.x, raw.y, raw.z + 24.f} : raw;
+    auto* action = f.at(1526);
+    auto* node = f.at(1394);
+    auto& w = *f.world;
+    auto& k = *w.kismet();
+    CHECK(k.adopt_sequence(action->outer, nullptr));
+    put<Object*>(f.at(1576), "ObjValue", missing ? nullptr : node);
+    put_bool(action, "bUpdateRotation", turn);
+    put<Object*>(p.pawn, "Controller", possessed ? p.pc : nullptr);
+    put(p.pc, "AliceShadowModePos_X", tv58_shadow_x);
+    w.set_vec(node, "Location", raw);
+    w.set_vec(p.pawn, "Location", from);
+    w.set_vec(p.pawn, "Velocity", velocity);
+    w.set_rot(p.pawn, "Rotation", {0, 2048, 0});
+    w.set_rot(p.pc, "Rotation", {0, 4096, 0});
+    put_bool(p.pawn, "bCollideWorld", true);
+
+    // Check an actual rejected checked move, not an unswept Location write.
+    FarMoveTestCollision collision;
+    collision.blocked_at_and_above = rejected ? raw.z - 200.f : 30000.f;
+    struct CollisionScope {
+        CollisionWorld* previous = movement_collision();
+        ~CollisionScope() { set_collision_world(previous); }
+    } scope;
+    set_collision_world(&collision);
+
+    tv58_teleport_probe = {};
+    auto& probe = tv58_teleport_probe;
+    probe.pawn = p.pawn;
+    probe.requested = raw;
+    if (adjusted) probe.adjusted = accepted;
+    auto bind = [&](const char* name, NativeFn wrapper, NativeFn& original) {
+        auto* fn = f.vm->find_function(p.pawn, names().make(name));
+        CHECK(fn);
+        original = f.vm->native_of(fn);
+        CHECK(original);
+        CHECK(f.vm->register_native(fn->path(), wrapper));
+    };
+    bind("SetLocation", tv58_location, probe.location);
+    bind("SetRotation", tv58_rotation, probe.rotation);
+    tv58_probe_function(f, f.vm->find_function(p.pawn, names().make("PlayTeleportEffect")), tv58_effect);
+    tv58_probe_function(f, f.vm->find_function(p.pc, names().make("ClientSetRotation")), tv58_client_rotation);
+    tv58_probe_function(f, f.vm->find_function(p.pc, names().make("OnTeleport")), tv58_null_notification);
+    CHECK(w.event_parms(p.pawn, "OnTeleport", [&](Function* fn, uint8_t* parms) {
+        std::memcpy(parms + fn->find_prop(names().make("Action"))->offset, &action, sizeof action);
+    }));
+    const bool success = !missing && !rejected;
+    check_far_move_location(w, p.pawn, success ? accepted : from);
+    CHECK_EQ(w.get_rot(p.pawn, "Rotation").yaw, success && turn ? -7628 : 2048);
+    CHECK_EQ(w.get_rot(p.pc, "Rotation").yaw, success && turn && possessed ? -7628 : 4096);
+    const auto v = w.get_vec(p.pawn, "Velocity");
+    CHECK_EQ(v.x, velocity.x);
+    CHECK_EQ(v.y, velocity.y);
+    CHECK_EQ(v.z, velocity.z);
+    CHECK_EQ(get<float>(p.pc, "AliceShadowModePos_X"), tv58_shadow_x);
+    std::vector<std::string> expected;
+    if (!missing) expected.emplace_back("SetLocation");
+    if (success) {
+        expected.emplace_back("PlayTeleportEffect");
+        if (turn) {
+            expected.emplace_back("SetPawnRotation");
+            if (possessed) {
+                expected.emplace_back("SetControllerRotation");
+                expected.emplace_back("ClientSetRotation");
+            }
+        }
+    }
+    if (possessed) expected.emplace_back("OnTeleport_None");
+    CHECK(probe.events == expected);
+    if (!missing && !adjusted) CHECK(collision.fits > 0);
+    CHECK(w.event_errors().empty());
+}
+
+void tv58_lateral(unsigned vector) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    Tv58RetailProfile profile;
+    Tv58Player p(f);
+    p.state(f, vector == 1 || vector == 3 ? "PlayerWalking" : "PlayerJumpPad");
+    tv58_seed_pad(f, p, vector == 2 || vector == 4, false, 2);
+    const Vec3 center{vector == 4 ? tv58_shadow_x : tv58_pad_node.x, tv58_pad_node.y, -121279.546875f};
+    auto& w = *f.world;
+    w.set_vec(p.pawn, "Location", center);
+    put_bool(p.pawn, "bJustTeleported", false);
+    auto* fn = f.vm->find_function(p.pc, names().make("PlayerMove"));
+    const bool live_walking = vector == 1 || vector == 3;
+    CHECK_EQ(fn->export_index + 1, live_walking ? 5552 : 6430);
+    if (vector == 3) {
+        // A deliberate stale-call control, never used by the live dispatcher.
+        fn = static_cast<Function*>(f.lk.find("AliceGame.AlicePlayerController.PlayerJumpPad.PlayerMove", "Function"));
+        CHECK(fn && fn->export_index + 1 == 6430);
+    }
+    std::vector<uint8_t> parms(fn->props_size);
+    const float dt = 1.f / 30.f;
+    std::memcpy(parms.data() + fn->find_prop(names().make("DeltaTime"))->offset, &dt, sizeof dt);
+    f.vm->call(p.pc, fn, parms.data());
+    const bool corrected = vector == 2 || vector == 3;
+    check_far_move_location(w, p.pawn, {corrected ? tv58_shadow_x : center.x, center.y, center.z});
+    CHECK_EQ(get_bool(p.pawn, "bJustTeleported"), corrected);
+}
+
+// The lab vector is a local geometric observation, not a FindSpot verdict.
+// Test terrain and the local non-terrain subset through distinct queries.
+void tv58_tutorial_geometry(Vec3 extent, float gap) {
+    if (skip_if_no_data()) return;
+    Tv58Level f;
+    if (!f.load_level("Chapter1_W1_VoT_05")) return;
+    CollisionGeometry geometry;
+    std::string error;
+    char path[] = "/tmp/amr-tv0058-XXXXXX";
+    const int fd = mkstemp(path);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    CollisionGeometry packer;
+    const auto& name = f.package->name();
+    const std::vector<std::string> sources{name};
+    const std::vector<uint8_t> key(32, 58);
+    const bool ready = packer.cook_level_instanced(path, f.lk, name, key, sources, &error) &&
+                       geometry.load_level_cooked(path, f.lk, key, sources, &error, 3);
+    unlink(path);
+    if (!ready) std::puts(error.c_str());
+    CHECK(ready);
+    if (!ready) return;
+    CollisionHit terrain;
+    LineTraceQuery filter;
+    filter.accept = [](const void*, Object*, Object*, CollisionSource s) { return s == CollisionSource::Terrain; };
+    const Vec3 top{tv58_npc_node.x, tv58_npc_node.y, tv58_npc_node.z + 500.f};
+    const Vec3 bottom{tv58_npc_node.x, tv58_npc_node.y, tv58_npc_node.z - 500.f};
+    terrain = geometry.line_trace(top, bottom, {}, nullptr, -2.f, false, SweepContact::Any, nullptr, &filter);
+    CHECK(terrain.hit);
+    CHECK_NEAR(terrain.location.z, -131100.28723145f, 0.02f);
+    CHECK_NEAR(tv58_npc_node.z - extent.z - terrain.location.z, gap, 0.02f);
+    filter.accept = [](const void*, Object*, Object*, CollisionSource s) { return s != CollisionSource::Terrain; };
+    CHECK(!geometry.line_trace(tv58_npc_node, tv58_npc_node, extent, nullptr, -2.f,
+                               false, SweepContact::Any, nullptr, &filter).hit);
+}
+
+}  // namespace
+
+TEST(w1_tv0058_P01) { tv58_placement(1); }
+TEST(w1_tv0058_P02) { tv58_placement(2); }
+TEST(w1_tv0058_P03) { tv58_placement(3); }
+TEST(w1_tv0058_P04) { tv58_placement(4); }
+TEST(w1_tv0058_P05) { tv58_placement(5); }
+TEST(w1_tv0058_P06) { tv58_placement(6); }
+TEST(w1_tv0058_J01) { tv58_lateral(1); }
+TEST(w1_tv0058_J02) { tv58_lateral(2); }
+TEST(w1_tv0058_J03) { tv58_lateral(3); }
+TEST(w1_tv0058_J04) { tv58_lateral(4); }
+TEST(w1_tv0058_N01) { tv58_tutorial_geometry({34, 34, 79}, -21.96276855f); }
+TEST(w1_tv0058_N02) { tv58_tutorial_geometry({17, 17, 39.5f}, 17.53723145f); }
