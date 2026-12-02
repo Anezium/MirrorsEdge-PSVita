@@ -331,9 +331,15 @@ bool verify_health_program_vectors(const ScenarioFrame& frame, const std::string
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 2 || argc > 3) return 2;
-    const bool prefix_test = argc == 3 && std::string(argv[2]) == "--verify-prefix";
-    if (argc == 3 && !prefix_test) return 2;
+    if (argc < 2) return 2;
+    bool prefix_test = false;
+    bool release_packages = false;
+    for (int i = 2; i < argc; ++i) {
+        const std::string flag = argv[i];
+        if (flag == "--verify-prefix" && !prefix_test) prefix_test = true;
+        else if (flag == "--release-packages" && !release_packages) release_packages = true;
+        else return 2;
+    }
     const std::string family = argv[1];
     const bool grub = family == "doomgrub";
     const bool madcap_intro = family == "madcap-intro";
@@ -358,6 +364,7 @@ int main(int argc, char** argv) {
     ScenarioOptions opt;
     opt.package_dir = packages;
     opt.coalesced = coalesced;
+    opt.release_packages = release_packages;
     opt.ticks = grub ? 1700 : madcap ? 4700 : eye_probe ? 240 : 2000;
     if (madcap_intro) {
         std::string input_error;

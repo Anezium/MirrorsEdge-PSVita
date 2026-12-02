@@ -38,7 +38,6 @@ set(AMR_CORE_SOURCES
   src/core/natives_engine.cpp
   src/core/natives_kynapse.cpp
   src/core/combat_radius.cpp
-
   src/core/npc_projectile.cpp
   src/core/npc_notifies.cpp
   src/core/player.cpp
@@ -82,7 +81,10 @@ set(AMR_CORE_SOURCES
 
 # Cache ABI/converter revision is identical in host and cross builds, and is
 # invalidated by changes to any core input (including geometry/instance math).
-file(GLOB AMR_CACHE_INPUTS CONFIGURE_DEPENDS "src/core/*.cpp" "src/core/*.h")
+file(GLOB AMR_CACHE_INPUTS CONFIGURE_DEPENDS
+  "src/core/*.cpp" "src/core/*.h"
+  "src/core/sphinx/*.cpp" "src/core/sphinx/*.h"
+  "src/core/nav/*.cpp" "src/core/nav/*.h")
 set(AMR_CACHE_REVISION_INPUT "")
 foreach(input IN LISTS AMR_CACHE_INPUTS)
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${input}")

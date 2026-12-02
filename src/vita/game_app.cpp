@@ -1,6 +1,7 @@
 #include "core/particle_life.h"
 #include "vita/game_app.h"
 
+#include <optional>
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
@@ -665,6 +666,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         frame.world->ui().set_buttons(ui_held);
         return true;
     };
+    std::optional<particles::VisualSimulator> particle_sim(std::in_place);
     auto begin = [&](const ScenarioFrame& frame, float* dt) -> bool {
         {
             const unsigned long long t = now_us();
@@ -686,6 +688,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         if ((new_world && alice_world_generation) || upload_alice)
             render_owner.call([&] { renderer.reset_character(); });
         if (new_world) {
+            particle_sim.emplace();
             alice_world_generation = frame.world->generation();
             alice_load_attempted = alice_is_london = false;
             alice.have_mesh = alice.have_idle = alice.have_run = false;
@@ -763,14 +766,13 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
         return true;
     };
 
-    particles::VisualSimulator particle_sim;
     particles::VisualFrame particle_frame;
     auto update_particles = [&](const std::vector<particles::VisualCommand>& commands,
                                 const Camera& camera, bool camera_ready, int frame) {
         if (!options.scenario.particle_vis && !options.scenario.particle_vis_probe) return;
         const uint64_t start = now_us();
         if (options.scenario.particle_vis) {
-            particle_sim.advance(commands,[&](const auto& a, const auto& b) {
+            particle_sim->advance(commands,[&](const auto& a, const auto& b) {
                 alice.skin_workers.run_auxiliary(a,b);
             });
         }
@@ -781,9 +783,9 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             const auto view = renderer.particle_view(camera);
             if (options.scenario.particle_vis_probe)
                 particles::build_particle_probe(view,options.scenario.particle_probe,particle_frame);
-            else particle_sim.build(view,particle_frame);
+            else particle_sim->build(view,particle_frame);
         }
-        const auto stats = particle_sim.stats();
+        const auto stats = particle_sim->stats();
         if (frame % 300 == 0 || (options.scenario.particle_blade_probe && stats.swing_samples)) {
             log_line(log,"particles f%d live %u shed %u draws %u prep_us %u blade_samples %u",
                      frame,unsigned(stats.live),unsigned(stats.shed),unsigned(particle_frame.batches.size()),

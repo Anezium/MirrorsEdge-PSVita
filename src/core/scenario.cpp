@@ -2086,6 +2086,7 @@ int run_scenario(ScenarioHost& host, const ScenarioOptions& options, ScenarioSta
         ScenarioOptions chapter = options;
         chapter.ticks -= st->ticks_done;
         chapter.levels.clear();
+        chapter.native_retention_file.clear();
         chapter.packages.clear();
         chapter.start = "playerstart";
         chapter.inputs.erase(std::remove_if(chapter.inputs.begin(), chapter.inputs.end(),
