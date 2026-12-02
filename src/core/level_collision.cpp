@@ -326,6 +326,7 @@ bool CollisionGeometry::bind_level_cooked(Linker& lk,
         bind_group_properties(g);
         level_groups_[i]=g;
     }
+    bind_instanced_movers();
     if(error)error->clear();return true;
 }
 

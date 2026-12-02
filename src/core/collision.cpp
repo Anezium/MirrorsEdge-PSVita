@@ -899,6 +899,7 @@ CollisionGeometry::~CollisionGeometry() = default;
 void CollisionGeometry::clear() {
     moving_brushes_.clear();
     replacement_meshes_.clear();
+    instanced_movers_.clear();
     instanced_.reset();
     level_relocations_ = 0;
     level_block_.reset();
@@ -1627,6 +1628,41 @@ bool visit_alc3(const alc3::Node* nodes, Bounds bounds, Test intersects, Leaf le
 }
 }
 
+void CollisionGeometry::bind_instanced_movers() {
+    instanced_movers_.clear();
+    if (!instanced_) return;
+    for (uint32_t index = 0; index < instanced_->instance_count; ++index) {
+        const auto& instance = instanced_->instances[index];
+        // Identity placements can be baked world-space runs with no local
+        // mesh. Local placements retain coordinates suitable for a new pose.
+        if (instance.identity()) continue;
+        for (const uint32_t id : instance.groups) {
+            if (id == alc3::kNoGroup) continue;
+            const auto& group = level_groups_[id];
+            if (group.component && class_named(group.actor, "InterpActor"))
+                instanced_movers_.push_back({index, group.component});
+            break;
+        }
+    }
+}
+
+const CollisionGeometry::InstancedMover* CollisionGeometry::instanced_mover(uint32_t index) const {
+    const auto it = std::lower_bound(instanced_movers_.begin(), instanced_movers_.end(), index,
+        [](const InstancedMover& mover, uint32_t key) { return mover.index < key; });
+    return it != instanced_movers_.end() && it->index == index ? &*it : nullptr;
+}
+
+alc3::Instance CollisionGeometry::live_instance(const InstancedMover& mover) const {
+    auto instance = instanced_->instances[mover.index];
+    const auto transform = actor_transform(mover.component->outer);
+    const auto scale = prop_vec(mover.component, "Scale3D", v3(1, 1, 1));
+    for (int axis = 0; axis < 4; ++axis)
+        std::copy_n(transform.m + axis * 4, 3, instance.matrix + axis * 3);
+    instance.scale = v3(transform.scale.x * scale.x, transform.scale.y * scale.y, transform.scale.z * scale.z);
+    instance.box = instance.project(instanced_->nodes[instanced_->meshes[instance.mesh()].node].box);
+    return instance;
+}
+
 CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& dir, const Vec3& extent,
                                                 const Object* only, float min_z, bool cull, bool point,
                                                 bool any, SweepContact contact,
@@ -1715,10 +1751,18 @@ CollisionHit CollisionGeometry::query_instanced(const Vec3& start, const Vec3& d
     };
     if (view.instance_count && visit_alc3(view.tlas, [](const alc3::Box& box) { return box; }, intersects,
             [&](uint32_t first, uint32_t count) {
-                for (uint32_t i = first; i < first + count; ++i)
-                    if (instance(view.instances[view.order[i]])) return true;
+                for (uint32_t i = first; i < first + count; ++i) {
+                    const uint32_t index = view.order[i];
+                    if (!instanced_mover(index) && instance(view.instances[index])) return true;
+                }
                 return false;
             })) return hit;
+    // A moving door can leave its cooked top-level bounds entirely. Query
+    // its local mesh under a fresh broad-phase box and keep its cooked ranks.
+    for (const auto& mover : instanced_movers_) {
+        if (only && only != mover.component) continue;
+        if (instance(live_instance(mover))) return hit;
+    }
 
     for (uint32_t i = 0; i < view.tile_count; ++i) {
         const auto& tile = view.tiles[i];
@@ -1768,8 +1812,11 @@ bool CollisionGeometry::instanced_triangle(size_t index, Vec3 out[3], uint32_t* 
         }
         return false;
     }
-    const auto* in = std::upper_bound(view.instances, view.instances + view.instance_count, index,
+    const auto* cooked = std::upper_bound(view.instances, view.instances + view.instance_count, index,
         [](size_t id, const alc3::Instance& inst) { return id < inst.first_id; }) - 1;
+    const auto* mover = instanced_mover(uint32_t(cooked - view.instances));
+    const auto instance = mover ? live_instance(*mover) : *cooked;
+    const auto* in = &instance;
     const auto& mesh = view.meshes[in->mesh()];
     // The diagnostic lookup is cold. Retain the original ID without a second
     // per-triangle reverse lookup table in the resident image.

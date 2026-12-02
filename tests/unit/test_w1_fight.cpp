@@ -35,6 +35,7 @@
 
 #include "core/animtree.h"
 #include "core/config.h"
+#include "core/collision_instanced.h"
 #include "core/level_collision.h"
 #include "core/movement.h"
 #include "core/level_collision.h"
@@ -7146,5 +7147,72 @@ TEST(w1_tv0043_npc_landed_calls_the_native_before_fallback_walking) {
     CHECK_EQ(world.get_byte(pawn, "Physics"), PHYS_Falling);
     set_collision_world(previous);
     forget_pawn_movement(pawn);
+}
+
+TEST(w1_alc3_interp_actor_uses_the_live_door_pose_outside_its_cooked_bounds) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) return;
+    constexpr char level[] = "Chapter1_W1_VoT_06_S";
+    std::string error;
+    auto package = Package::load_file(std::string(dir) + "/" + level + ".upk", &error);
+    CHECK(package);
+    if (!package) return;
+    const auto* cooked = package.get();
+    Fixture fixture;
+    CHECK(fixture.load(std::move(package)));
+    if (!fixture.ok) return;
+    auto* actor = fixture.lk.resolve(cooked, 96);
+    auto* component = get<Object*>(actor, "CollisionComponent");
+    CHECK(actor && component);
+    if (!actor || !component) return;
+    auto& world = *fixture.world;
+    world.set_vec(actor, "Location", {10, 0, 500});
+    world.set_rot(actor, "Rotation", {});
+    world.set_vec(actor, "DrawScale3D", {1, 1, 1});
+    world.set_float(actor, "DrawScale", 1.f);
+    world.set_vec(component, "Scale3D", {1, 1, 1});
+    world.set_bool(actor, "bCollideActors", true);
+    world.set_bool(actor, "bBlockActors", true);
+    world.set_bool(component, "CollideActors", true);
+    world.set_bool(component, "BlockActors", true);
+    world.set_bool(component, "BlockZeroExtent", true);
+    world.set_bool(component, "BlockNonZeroExtent", true);
+
+    CollisionGeometry closed;
+    closed.add_triangle({10, 0, 500}, {110, 0, 500}, {10, 25, 500},
+                        actor, component, CollisionSource::Convex);
+    closed.finalize();
+    alc3::Cook local;
+    local.meshes.push_back({{{{0, 0, 0}, {100, 0, 0}, {0, 25, 0}}, CollisionSource::Convex}});
+    local.placements.push_back({0, 1, 0, {1, 0, 0, 0, 1, 0, 0, 0, 1, 10, 0, 500}, {1, 1, 1}});
+    const std::vector<uint8_t> key(32, 43);
+    const std::vector<std::string> sources{level};
+    char file[] = "/tmp/amr-door-collision-XXXXXX";
+    const int fd = mkstemp(file);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    close(fd);
+    CollisionGeometry packed;
+    const bool ready = closed.save_level_instanced(file, fixture.lk, key, sources, &error, &local) &&
+                       packed.load_level_cooked(file, fixture.lk, key, sources, &error, 3);
+    unlink(file);
+    if (!ready) std::puts(error.c_str());
+    CHECK(ready);
+    if (!ready) return;
+    const auto hit = [&](float x, float y) {
+        return packed.line_trace({x, y, 600}, {x, y, 400});
+    };
+    CHECK(hit(20, 4).component == component);
+    CHECK(!hit(995, 10).hit);
+    world.set_vec(actor, "Location", {1000, 0, 500});
+    world.set_rot(actor, "Rotation", {0, 16384, 0});
+    CHECK(!hit(20, 4).hit);
+    CHECK(hit(995, 10).component == component);
+    CHECK(!hit(1010, 4).hit);
+    CHECK(packed.point_check({995, 10, 500}, {1, 1, 1}));
+    world.set_bool(actor, "bCollideActors", false);
+    CHECK(!hit(995, 10).hit);
 }
 #endif
