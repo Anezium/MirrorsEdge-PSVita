@@ -8154,3 +8154,31 @@ TEST(w1_domino_interpolator_keeps_first_material_after_release) {
     CHECK(static_mesh_first_material(f.lk, mesh) == material);
     CHECK_EQ(io_counters().reads, reads);
 }
+
+TEST(w1_streamed_fast_walk_keeps_the_shared_animation_tail) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    // VoT_04_S's placed AnimTree refers to this cooked clip by SequenceName.
+    // At startup the shared package is resident, but the placed tree is not.
+    auto* clip = f.lk.find("CH_Alice.AS_AliceL_Movement_MB.AnimSequence_3");
+    CHECK(clip && clip->package);
+    if (!clip || !clip->package) return;
+    CHECK(get<Name>(clip, "SequenceName") == names().make("AliceL_Walk_Fast"));
+    auto* package = clip->package;
+    const auto index = clip->export_index;
+    CHECK_EQ(package->retained_native_export_bytes(index), 0u);
+    animtree_preload(f.lk, true);
+    const auto retained = package->retained_native_export_bytes(index);
+    CHECK(retained > 0);
+    package->release_bytes();
+    const auto reads = io_counters().reads;
+    std::vector<uint8_t> bytes;
+    std::string error;
+    size_t omitted = 0;
+    CHECK(package->read_native_export(index, bytes, &error, &omitted));
+    CHECK_EQ(bytes.size(), retained);
+    CHECK(omitted > 0);
+    CHECK_EQ(io_counters().reads, reads);
+}

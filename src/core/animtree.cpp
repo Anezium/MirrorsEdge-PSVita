@@ -2498,6 +2498,14 @@ void animtree_preload(Linker& lk, bool defer_optional_clips, bool blade_probe) {
             if (!name.none())
                 if (auto* clip = find_sequence_object(component, name)) seq_objects.insert(clip);
         }
+        // A streamed cinematic can bind the shared London fast walk even
+        // when the startup London tree does not name it. Keep its tail in
+        // the defer set so the later AnimTree can resolve the authored clip
+        // without rereading AliceGame after package release.
+        if (defer_optional_clips && !wonderland) {
+            if (auto* clip = find_sequence_object(component, names().make("AliceL_Walk_Fast")))
+                seq_objects.insert(clip);
+        }
         // The blade probe plays three combat clips; keep them with the core set.
         if (blade_probe && wonderland)
             for (const char* name : blade_probe_clips)
