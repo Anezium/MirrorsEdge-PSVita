@@ -98,10 +98,12 @@ list(APPEND AMR_CORE_SOURCES src/core/level_collision.cpp src/core/particle_imag
 list(APPEND AMR_CORE_SOURCES src/core/async_level_loader.cpp)
 list(APPEND AMR_CORE_SOURCES src/core/async_package_loader.cpp)
 
-if(NOT AMR_VITA)
-  list(APPEND AMR_CORE_SOURCES src/core/weapon_contact.cpp src/core/nav/decode.cpp src/core/nav/geometry.cpp
-    src/core/nav/search.cpp src/core/nav/movement_port.cpp)
-endif()
+list(APPEND AMR_CORE_SOURCES
+  src/core/weapon_contact.cpp
+  src/core/nav/decode.cpp src/core/nav/geometry.cpp
+  src/core/nav/search.cpp src/core/nav/movement_port.cpp
+  src/core/sphinx/image.cpp src/core/sphinx/compiler.cpp src/core/sphinx/runner.cpp
+  src/core/sphinx/fight.cpp src/core/sphinx/motion.cpp src/core/sphinx/world_service.cpp)
 
 add_library(amr_core STATIC ${AMR_CORE_SOURCES} third_party/stb_vorbis_amr.c)
 if(NOT AMR_VITA)
@@ -109,7 +111,10 @@ if(NOT AMR_VITA)
 endif()
 target_include_directories(amr_core PUBLIC src)
 if(NOT AMR_VITA)
-  target_compile_definitions(amr_core PUBLIC AMR_HOST_NAVIGATION)
+  option(AMR_FIGHT_DIAGNOSTICS "Build host Sphinx tracing and timing" ON)
+  if(AMR_FIGHT_DIAGNOSTICS)
+    target_compile_definitions(amr_core PRIVATE AMR_FIGHT_DIAGNOSTICS)
+  endif()
 endif()
 target_include_directories(amr_core PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 if(NOT MSVC)
@@ -233,8 +238,6 @@ if(AMR_VITA)
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/grade_post_f.gxp shaders/grade_post_f.gxp
     FILE ${CMAKE_CURRENT_SOURCE_DIR}/shaders/tex_char_f.gxp shaders/tex_char_f.gxp)
 else()
-  target_sources(amr_core PRIVATE src/core/sphinx/image.cpp src/core/sphinx/compiler.cpp
-    src/core/sphinx/runner.cpp src/core/sphinx/fight.cpp src/core/sphinx/motion.cpp src/core/sphinx/world_service.cpp)
   add_executable(amr_sphinx_compile src/host/amr_sphinx_compile.cpp)
   target_link_libraries(amr_sphinx_compile amr_core)
   add_executable(amr_inspect src/host/amr_inspect.cpp)
@@ -401,6 +404,14 @@ else()
       add_test(NAME w1_fight_package_release COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w1_package_release.py" $<TARGET_FILE:amr_world>)
       set_tests_properties(w1_fight_package_release PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+      set(AMR_W1_FIGHT_REFERENCE_WORLD "" CACHE FILEPATH
+        "Diagnostics-enabled amr_world for the optional portable W1 parity gate")
+      if(NOT AMR_FIGHT_DIAGNOSTICS AND AMR_W1_FIGHT_REFERENCE_WORLD)
+        add_test(NAME w1_fight_portable_parity COMMAND "${Python3_EXECUTABLE}"
+          "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/test_w1_package_release.py"
+          $<TARGET_FILE:amr_world> "${AMR_W1_FIGHT_REFERENCE_WORLD}")
+        set_tests_properties(w1_fight_portable_parity PROPERTIES LABELS "private-data" SKIP_RETURN_CODE 77)
+      endif()
     endif()
   endif()
   add_test(NAME unit COMMAND amr_unit_tests)
@@ -459,7 +470,8 @@ else()
   add_executable(amr_skin_bench tools/skin_bench.cpp)
   target_link_libraries(amr_skin_bench amr_skin)
   add_executable(amr_skin_capture_compare tools/skin_capture_compare.cpp)
-  target_include_directories(amr_skin_capture_compare PRIVATE src)
+  # alice_file.h includes core/skelmesh.h; inherit the core FP policy too.
+  target_link_libraries(amr_skin_capture_compare PRIVATE amr_core)
   target_link_libraries(amr_pose_replay amr_core)
   add_executable(amr_npc_cull_replay tools/npc_cull_replay.cpp src/vita/camera.cpp
     src/vita/npc_file.cpp src/vita/npc_cull.cpp)

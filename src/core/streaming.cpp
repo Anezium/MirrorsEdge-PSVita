@@ -27,9 +27,7 @@
 #include "props.h"
 #include "ue_math.h"
 #include "world.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "nav/navigation.h"
-#endif
 
 namespace amr {
 namespace {
@@ -674,7 +672,6 @@ std::unique_ptr<Package> Streaming::load_package(const std::string& name, std::s
         (unsigned long long)result.bytes, (unsigned long long)result.reads, (unsigned long long)result.resident));
     return std::move(result.package);
 }
-#ifdef AMR_HOST_NAVIGATION
 bool Streaming::load_asset_package(const std::string& name) {
     for (const auto& pkg : lk_.packages()) if (pkg->name() == name) return true;
     if (!loader_) return false;
@@ -698,7 +695,6 @@ bool Streaming::queue_asset_package(const std::string& name, std::function<void(
     pending_assets_.emplace_back(name, std::move(completion));
     return true;
 }
-#endif
 
 Streaming::~Streaming() {
     if (g_streaming == this) g_streaming = nullptr;
@@ -706,7 +702,6 @@ Streaming::~Streaming() {
 
 Object* Streaming::find_object(const std::string& path) const { return lk_.find(path); }
 
-#ifdef AMR_HOST_NAVIGATION
 std::weak_ptr<const nav::Level> Streaming::navigation(const std::string& package) const {
     const auto it = navigation_.find(package);
     return it == navigation_.end() ? std::weak_ptr<const nav::Level>{} : it->second;
@@ -722,7 +717,6 @@ std::shared_ptr<const nav::Level> Streaming::compile_navigation(const Package& p
     if (!level.resident_bytes()) return {};
     return std::make_shared<const nav::Level>(std::move(level));
 }
-#endif
 
 bool Streaming::initialize(const std::vector<std::string>& startup_levels, std::string* err) {
     if (initialized_) return true;
@@ -731,14 +725,12 @@ bool Streaming::initialize(const std::vector<std::string>& startup_levels, std::
         if (p) startup_packages_.insert(p->name());
     std::set<std::string> startup(startup_levels.begin(), startup_levels.end());
     if (!read_levels(startup, err)) return false;
-#ifdef AMR_HOST_NAVIGATION
     for (const auto& package : lk_.packages()) {
         if (package && startup.count(package->name())) {
             if (auto nav = compile_navigation(*package))
                 navigation_.emplace(package->name(), std::move(nav));
         }
     }
-#endif
     read_volumes();
     initialized_ = true;
     return true;
@@ -1060,12 +1052,10 @@ void Streaming::set_start_view(const Vec3& loc) {
 void Streaming::tick(int frame) {
     if (!initialized_) return;
     frame_ = frame;
-#ifdef AMR_HOST_NAVIGATION
     // Keep requests queued by a completion for the next streaming tick.
     auto assets = std::move(pending_assets_);
     pending_assets_.clear();
     for (auto& pending : assets) pending.second(load_asset_package(pending.first));
-#endif
     const auto activation_begin = std::chrono::steady_clock::now();
     const auto work_begin = activation_work_;
     apply_volume_coverage();
@@ -1210,10 +1200,8 @@ bool Streaming::preload_level(size_t index) {
     if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
     Preload pre;
     pre.package = pkg_ptr;
-#ifdef AMR_HOST_NAVIGATION
     // Deferred startup can close the package before the actor adoption frame.
     pre.navigation = compile_navigation(*pkg_ptr);
-#endif
     if (release_packages_ && pkg_ptr) {
         pkg_ptr->release_bodies();
     }
@@ -1241,9 +1229,7 @@ bool Streaming::adopt_preloaded(size_t index) {
     Preload& pre = it->second;
     ++activation_work_;
     const auto adoption_begin = wall_us();
-#ifdef AMR_HOST_NAVIGATION
     if (pre.navigation) navigation_.emplace(l.package, std::move(pre.navigation));
-#endif
     const size_t added = world_.adopt_streamed_level(pre.level, pre.actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
@@ -1349,9 +1335,7 @@ void Streaming::load_level(size_t index) {
         if (auto* life = world_.particle_life(); life && life->visuals_enabled())
             animtree_preload_particle_sockets(lk_,objects);
     if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
-#ifdef AMR_HOST_NAVIGATION
     auto navigation = compile_navigation(*pkg_ptr);
-#endif
     if (release_packages_ && pkg_ptr) {
         pkg_ptr->release_bodies();
     }
@@ -1370,9 +1354,7 @@ void Streaming::load_level(size_t index) {
         }
     }
     const auto adoption_begin = wall_us();
-#ifdef AMR_HOST_NAVIGATION
     if (navigation) navigation_.emplace(l.package, std::move(navigation));
-#endif
     const size_t added = world_.adopt_streamed_level(level, actors);
     const auto actors_end = wall_us();
     stats_.actors_added += int(added);
@@ -1634,11 +1616,7 @@ void Streaming::unload_level(size_t index) {
     std::unordered_set<Object*> exports;
     for (Object* o : lk_.objects())
         if (o && o->package && o->package->name() == l.package) exports.insert(o);
-#ifdef AMR_HOST_NAVIGATION
     auto removed = world_.level_unload_candidates(exports);
-#else
-    auto removed = vm_.unload_candidates(exports);
-#endif
     // No actor tick or script stack is active here. All notifications run
     // while the object graph is still valid; collection follows callbacks.
     if (Kismet* k = world_.kismet()) k->remove_level(removed);
@@ -1650,9 +1628,7 @@ void Streaming::unload_level(size_t index) {
     volumes_.erase(std::remove_if(volumes_.begin(), volumes_.end(),
         [&](const Volume& v) { return removed.count(v.actor); }), volumes_.end());
     preloaded_.erase(l.name);
-#ifdef AMR_HOST_NAVIGATION
     navigation_.erase(l.package);
-#endif
     entry.level = nullptr;
     if (entry.streaming) set_object(entry.streaming, "LoadedLevel", nullptr);
     removed = vm_.unload_objects(removed);

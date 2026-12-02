@@ -4,9 +4,7 @@
 //   each frame: USequence::Update moves output-link impulses to the linked
 //   ops' inputs, then updates the active latent ops.
 #include "kismet.h"
-#ifdef AMR_HOST_NAVIGATION
 #include "core/sphinx/world_service.h"
-#endif
 
 #include <algorithm>
 #include <limits>
@@ -1047,7 +1045,6 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // on InputLinks[i].bHasImpulse); the sequence clears the inputs after the
     // op's step.
     if (input) bool_put(n_.il_impulse, input, true);
-#ifdef AMR_HOST_NAVIGATION
     if (op->package && op->package->name() == "Chapter1_W1_Cin_121b" &&
         op->export_index == 389 && op->cls->path() == "Engine.SeqAct_ToggleCinematicMode") {
         auto* player = world_.local_player();
@@ -1061,7 +1058,6 @@ bool Kismet::activate_input(Object* op, int input_index) {
         if (ok) trace("f" + std::to_string(frame_) + (enabled ? " cinematic on" : " cinematic off"));
         else stop(op, "AlicePlayerController.SetCinematicMode failed");
     }
-#endif
     if (script_override(op, "Activated")) call_event(op, "Activated");
     else run_native_activated(op, input_index);
     if (uint8_t* in = input_link(op, input_index)) bool_put(n_.il_impulse, in, false);
@@ -1675,7 +1671,6 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         // The reference does not deactivate the sequence: ops inside it keep
         // running, so an action that finishes after the output still fires.
         if (!fired) stop(op, "FinishSequence has no enabled parent output linked to it");
-#ifdef AMR_HOST_NAVIGATION
     } else if (op->package && op->package->name() == "Chapter1_W1_VoT_05_S" &&
                cls == "AliceGame.SeqAct_AliceAbilityControl") {
         kset_bool(op, KbAutoActivateOutputLinks, false);
@@ -1727,7 +1722,6 @@ void Kismet::run_native_activated(Object* op, int input_index) {
         }
         trace("f" + std::to_string(frame_) + " ability Add " + std::to_string(ability));
         fire_output(op, 0);
-#endif
     } else if (cls == "AliceGame.SeqAct_ToggleSpawnXPAndHP") {
         for (Object* target : target_objs()) {
             if (!world_.event_parms(target, "OnToggleSpawnXPAndHP", [&](Function* fn, uint8_t* parms) {
@@ -1748,7 +1742,6 @@ void Kismet::run_native_activated(Object* op, int input_index) {
             for (size_t i = 0; i < configs.size(); ++i)
                 items[i] = configs[i] && configs[i]->is_a(world_.actor_class()) ? configs[i] : nullptr;
         }
-#ifdef AMR_HOST_NAVIGATION
         for (Object* target : var_objects(op, "Target")) {
             Object* receiver = target->is_a(world_.pawn_class()) ? world_.get_object(target, "Controller") : target;
             world_.event_parms(receiver, "OnConfigSphinxAgent", [&](Function* fn, uint8_t* parms) {
@@ -1760,7 +1753,6 @@ void Kismet::run_native_activated(Object* op, int input_index) {
                 }
             });
         }
-#endif
     } else if (cls.rfind("Engine.SeqAct_", 0) == 0 || cls.rfind("AliceGame.SeqAct_", 0) == 0 ||
                cls.rfind("Kynapse.SeqAct_", 0) == 0) {
         stop(op, "action " + cls + " is not simulated");
@@ -2275,7 +2267,6 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 }
             }))
             stop(op, "factory controller Possess failed");
-#ifdef AMR_HOST_NAVIGATION
         world_.associate_spawned_controller(pawn, ctrl);
         if (auto* service = world_.sphinx_service()) service->possession(pawn);
         if (Object* pri = world_.get_object(ctrl, "PlayerReplicationInfo")) {
@@ -2294,15 +2285,12 @@ Object* Kismet::factory_create_actor(Object* factory, const Vec3& loc, const Rot
                 }))
                 stop(op, "factory PlayerReplicationInfo.SetPlayerName failed");
         }
-#endif
     }
-#ifdef AMR_HOST_NAVIGATION
     if (Class* npc = lk_.find_class("AliceGame.AliceGameKynapsePawn"); npc && pawn->is_a(npc))
         world_.set_bool(pawn, "bIsUsingSphinxConfigInit", true);
     const auto points = object_array(world_, op, "SpawnPoints");
     if (!points.empty() && points.front())
         world_.set_object(pawn, "SteamingLevel", points.front()->outer);
-#endif
     for (const std::string& line : spawned_report(frame_)) trace(line);
     return pawn;
 }
@@ -3440,7 +3428,6 @@ void n_FindSeqObjectsByClass(Vm& vm, Frame& f, Object* self, uint8_t*) {
     fill_object_array(arr, op, K(vm, f).find_seq_objects_by_class(self, want, recursive), true);
 }
 
-#ifdef AMR_HOST_NAVIGATION
 void n_GetContextEvents(Vm& vm, Frame& f, Object*, uint8_t*) {
     Object* cls_obj = vm.get_object(f);
     uint8_t temp[sizeof(ScriptArray)] = {};
@@ -3457,7 +3444,6 @@ void n_GetContextEvents(Vm& vm, Frame& f, Object*, uint8_t*) {
     }
     prop_destroy(prop, temp);
 }
-#endif
 
 void n_FindSeqObjectsByName(Vm& vm, Frame& f, Object* self, uint8_t*) {
     std::string name = vm.get_str(f);
@@ -3500,9 +3486,7 @@ void Kismet::register_natives() {
     static const E table[] = {
         {"Engine.SequenceObject.ScriptLog", n_ScriptLog},
         {"Engine.Sequence.SetEnabled", n_SetEnabled},
-#ifdef AMR_HOST_NAVIGATION
         {"AliceGame.AlicePawn.GetContextEvents", n_GetContextEvents},
-#endif
         {"Engine.Sequence.FindSeqObjectsByClass", n_FindSeqObjectsByClass},
         {"Engine.Sequence.FindSeqObjectsByName", n_FindSeqObjectsByName},
         {"Engine.SequenceOp.ActivateOutputLink", n_ActivateOutputLink},

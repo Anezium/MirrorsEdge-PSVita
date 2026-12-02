@@ -225,7 +225,6 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
             script && (script->struct_flags & (kStructImmutable | kStructImmutableWhenCooked)) != 0;
         if (binary || !is_spawn_rate(pr, ss)) struct_reset(ss, dst);
         if (binary) {
-#ifdef AMR_HOST_NAVIGATION
             // PhysX primitive matrices serialize W first in each Plane row.
             // Decode these named rows here before the generic immutable
             // reader projects the Plane layout into host fields.
@@ -245,7 +244,6 @@ bool parse_value(Ctx& c, Property* pr, Reader& r, uint8_t* dst, int depth, int32
                 }
                 return r.ok();
             }
-#endif
             for (Property* sp : ss->all_props) {
                 if (!sp) continue;
                 if (sp->prop_flags & kBinarySkip) continue;

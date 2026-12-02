@@ -898,8 +898,10 @@ bool melee_prediction_cone(Vec3 wielder, Rot3 wielder_rotation, Vec3 target, flo
     if (distance < 0.0001f) return true;
     if (distance > max_distance) return false;
     constexpr double kUnits = 32768.0 / 3.14159265358979323846;
-    const int32_t yaw = int32_t(std::lround(std::atan2(double(d.y), double(d.x)) * kUnits));
-    const int32_t pitch = int32_t(std::lround(std::atan2(double(d.z), std::sqrt(double(d.x) * d.x + double(d.y) * d.y)) * kUnits));
+    // Convert to UE rotation units before rounding, retaining double precision.
+    const double horizontal = detmath::sqrt(double(d.x) * d.x + double(d.y) * d.y);
+    const int32_t yaw = int32_t(std::lround(detmath::atan2(double(d.y), double(d.x)) * kUnits));
+    const int32_t pitch = int32_t(std::lround(detmath::atan2(double(d.z), horizontal) * kUnits));
     auto normalize = [](int32_t a) { a &= 65535; return a > 32767 ? a - 65536 : a; };
     const int32_t dyaw = normalize(yaw - wielder_rotation.yaw), dpitch = normalize(pitch - wielder_rotation.pitch);
     return std::abs(dyaw) < angle.yaw && std::abs(dpitch) < angle.pitch;
@@ -942,8 +944,8 @@ bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify) 
             world.get_bool(weapon, "bPreCalcDeathCheckSucess"), world.get_object(weapon, "PreCalcDeathDamageTarget") != nullptr,
             world.get_bool(weapon, "bPreCalcDeathDamageTargetShield"));
         if (admitted) {
-            trace(world, weapon, "slomo admitted (no host game-speed controller; not applied)");
-            world.note_once("TriggerMeleeAttackSlomo: admitted requests are not applied; the host has no "
+            trace(world, weapon, "slomo admitted (no game-speed controller; not applied)");
+            world.note_once("TriggerMeleeAttackSlomo: admitted requests are not applied; the runtime has no "
                             "GameEffectSpeedSlomoController runtime");
             if (world.get_bool(notify, "EnableSlomoSound")) world.event(notify, "SetSlomoSoundMode");
         }

@@ -1,8 +1,41 @@
-"""Replay the natural W1 fight with and without releasing package storage."""
+"""Replay the natural W1 fight with and without releasing package storage.
+
+With a second amr_world path, also check parity with that reference binary.
+"""
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
+
+
+def pawn_bits(trace):
+    return [line for line in trace if line.startswith("bits f")]
+
+
+def compare_rows(expected, actual, label):
+    if len(expected) != len(actual):
+        sys.exit(f"{label}: different row counts {len(expected)} and {len(actual)}")
+    for a, b in zip(expected, actual):
+        if a != b:
+            sys.exit(f"{label}: first differing rows\n{a}\n{b}")
+
+
+def events(trace):
+    prefix = re.compile(r"^(  f|stream f|ui-bits f)[0-9]")
+    return [line for line in trace if prefix.match(line)]
+
+
+def replay(binary, args):
+    traces = []
+    env = dict(os.environ, AMR_BITDUMP="1")
+    for mode in ([], ["--release-packages"]):
+        run = subprocess.run([binary, *args, *mode], env=env, encoding="utf-8",
+                             errors="replace", capture_output=True)
+        if run.returncode:
+            sys.exit(run.stderr or run.stdout[-4000:])
+        traces.append(run.stdout.splitlines())
+    return traces
 
 
 def main():
@@ -14,25 +47,24 @@ def main():
         return 77
     tape = Path(__file__).resolve().parents[1] / "replays" / "w1-shell-wave2-natural.input"
     args = [
-        sys.argv[1], packages, "--coalesced", coalesced, "--level", "Chapter1_W1_P",
+        packages, "--coalesced", coalesced, "--level", "Chapter1_W1_P",
         "--start", "w1_blade_approach", "--level-collision-cache", collision,
         "--level-collision", "2", "--collision-source", "cooked_flags", "--ticks",
         "3950", "--every", "1", "--kismet-trace", "--memory",
         "--input", tape.read_text(encoding="utf-8").strip(),
     ]
-    env = dict(os.environ, AMR_BITDUMP="1")
-    tapes = []
-    for mode in ([], ["--release-packages"]):
-        run = subprocess.run(args + mode, env=env, encoding="utf-8", errors="replace", capture_output=True)
-        if run.returncode:
-            sys.exit(run.stderr or run.stdout[-4000:])
-        tapes.append(run.stdout.splitlines())
-    bits = [[line for line in trace if line.startswith("bits f")] for trace in tapes]
+    compare_reference = len(sys.argv) > 2
+    tapes = replay(sys.argv[1], args)
+    bits = [pawn_bits(trace) for trace in tapes]
     if any(len(rows) != 3950 for rows in bits):
         sys.exit(f"expected 3950 bit rows per run, got {[len(rows) for rows in bits]}")
-    for normal, released in zip(*bits):
-        if normal != released:
-            sys.exit(f"first differing rows\n{normal}\n{released}")
+    compare_rows(*bits, "retained vs released packages")
+    if compare_reference:
+        reference = replay(sys.argv[2], args)
+        for i, mode in enumerate(("retained", "released")):
+            compare_rows(pawn_bits(reference[i]), bits[i], f"{mode} packages, pawn bits")
+            compare_rows(events(reference[i]), events(tapes[i]), f"{mode} packages, Kismet, streaming and UI")
+        print("Portable and reference builds match pawn bits, Kismet and streaming events, and UI bits")
     for trace in tapes:
         for event in (
             "f3840 compare int Engine.SeqCond_Increment SeqCond_Increment_2 [Prefabs] A=2 B=2",

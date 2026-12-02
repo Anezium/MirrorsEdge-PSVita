@@ -126,15 +126,18 @@ for package and fixture paths outside the standard workspace layout.
 
 ## Host fight integration
 
+The same fight runtime is built for host and Vita. The host fixtures below
+exercise that shared implementation.
+
 The loaded KynapseWorld creates a World-owned service in BeginPlay. The
 service publishes one Sphinx image per activated level. A pawn's KynapseHandle
-submits an entity in Init and registers it in Add. The host creation callback
+submits an entity in Init and registers it in Add. The runtime creation callback
 completes synchronously on Add and updates a compatible controller once
 possession is visible. The Kismet configuration path repopulates ConfigObjects
 and dispatches the cooked OnConfigSphinxAgent handler. The handler activates
 the existing brain, and Kismet handles Out independently.
 
-For host worlds with this service, Kismet runs after the world clock update
+For worlds with this service, Kismet runs after the world clock update
 and before actor ticks. The UE3 reference places sequence UpdateOp before the
 pre-physics actor group. Sphinx steps after AnimTree. The active executor
 services the animation wait before normal fight input. Subconditions precede
@@ -219,9 +222,18 @@ pawn's attached-actor visibility setter and visibility helper in
 `npc_notifies.cpp`, shared with the HidePawn and SetHideNPCAttachActor
 notifies (SPEC-W1-grunt-spawn-notifies).
 
-Set `AMR_SPHINX_TRACE=1` for per-NPC package, slot, condition, RNG, movement,
-animation and position rows on stderr. A reached unsupported node or
-condition exits the host scenario with its name. For timing, run separately
-with `AMR_SPHINX_PROFILE=1` to sample brain, route work, movement input writes
-and associated pawn physics. The data-backed CTest witnesses are TV-0009,
+On host builds with `AMR_FIGHT_DIAGNOSTICS=ON` (the default), set
+`AMR_SPHINX_TRACE=1` for per-NPC package, slot, condition, RNG, movement,
+animation and position rows on stderr. Run separately with
+`AMR_SPHINX_PROFILE=1` to time brain, route work, movement input writes and
+associated pawn physics. Neither diagnostic is built for Vita. Both targets
+report the name of a reached unsupported node or condition. The data-backed CTest witnesses are TV-0009,
 TV-0009-fight-runtime, TV-0013 and TV-0014.
+
+To check replay parity without the diagnostics, build a second host
+`amr_world` with `-DAMR_FIGHT_DIAGNOSTICS=OFF` and configure that build with
+`-DAMR_W1_FIGHT_REFERENCE_WORLD=/path/to/diagnostics-build/amr_world`.
+`ctest -R w1_fight_portable_parity` then compares the two against the same
+W1 fight fixtures used by `w1_fight_package_release`. It checks pawn bits,
+Kismet and streaming events, and UI bits in both package modes. This tests
+the shared code with the Vita fight defines, not ARM execution.
