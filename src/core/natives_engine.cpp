@@ -538,10 +538,9 @@ void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
              "Base, Attached and skeletal base references are maintained; floor and skeletal offsets are not simulated");
 }
 
-bool find_destination_spot(World& world, Object* actor, Vec3& destination) {
+bool find_destination_spot(World& world, Object* actor, Vec3 extent, Vec3& destination) {
     auto* collision = movement_collision_for(destination);
     if (!collision) return true;
-    const auto extent = actor_shape(world, actor).half_extent;
     const bool complex = world.get_bool(actor, "bCollideComplex");
     const auto blocked = [&](const Vec3& at, const Vec3& size) {
         return collision->point_check(at, size, nullptr, complex);
@@ -607,6 +606,17 @@ bool find_destination_spot(World& world, Object* actor, Vec3& destination) {
     return true;
 }
 
+void n_FindSpot(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 extent{}, temporary{}, location{};
+    vm.get_struct(f, &extent, sizeof extent);
+    auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&temporary));
+    vm.finish(f);
+    if (out) std::memcpy(&location, out, sizeof location);
+    const bool found = find_destination_spot(W(vm, f), self, extent, location);
+    if (out) std::memcpy(out, &location, sizeof location);
+    if (result) put_bool(result, found);
+}
+
 bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check, bool attached_move) {
     if (!world.is_live(actor)) return false;
     if ((world.begun_play() || world.get_bool(world.world_info(), "bBegunPlay")) &&
@@ -617,7 +627,8 @@ bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check
     if (!no_check) {
         const bool fit_world = world.get_bool(actor, "bCollideWorld") ||
             (world.get_bool(actor, "bCollideWhenPlacing") && world.get_byte(world.world_info(), "NetMode") != 3);
-        if (fit_world) placed = find_destination_spot(world, actor, destination);
+        if (fit_world) placed = find_destination_spot(world, actor,
+                                                      actor_shape(world, actor).half_extent, destination);
         if (placed && !world.get_bool(actor, "bNoEncroachCheck"))
             placed = !actor_destination_encroached(world, actor, destination);
         const auto now = world.get_vec(actor, "Location");
@@ -4549,6 +4560,50 @@ void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
     put_object(result, render_physical_material(world, static_mesh_first_material(world.linker(), mesh)));
 }
 
+void n_IsWalkingOnOrientalRock(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    uint8_t temporary[sizeof(Object*)]{};
+    Property* out_prop = nullptr;
+    auto* out = vm.get_ref(f, temporary, &out_prop);
+    vm.finish(f);
+    if (out) put_object(out, nullptr);
+    auto& w = W(vm, f);
+    auto* pawn = obj_ref(w, self, "MyAlicePawn");
+    if (!w.is_live(pawn))
+        vm.fail(&f, "IsWalkingOnOrientalRock has no live MyAlicePawn");
+
+    constexpr uint32_t flags = 0x20DFu; // AllBlocking plus terrain (SingleLineCheck).
+    const Vec3 from = w.get_vec(pawn, "Location");
+    const Vec3 to{from.x, from.y, from.z - 200.f};
+    ActorLineTrace policy{pawn, ActorTraceTargets::Blocking, false, false, false, flags};
+    auto query = policy.geometry_query();
+    const auto filter = blocking_volume_trace_filter(pawn, flags);
+    query.filter = filter ? &filter : nullptr;
+    CollisionHit hit, actor_hit;
+    const bool terrain_hit = trace_geometry(&hit, from, to, {}, nullptr, &query);
+    if (actor_trace(w, pawn, from, to, {}, true, &actor_hit, &policy) &&
+        (!terrain_hit || actor_hit.time <= hit.time))
+        hit = actor_hit;
+    if (out) put_object(out, hit.actor);
+
+    Object* component = nullptr;
+    if (hit.actor && hit.actor->is_a(w.linker().find_class("Engine.StaticMeshActor")))
+        component = obj_ref(w, hit.actor, "StaticMeshComponent");
+    else if (hit.actor && hit.actor->is_a(w.linker().find_class("Engine.StaticMeshCollectionActor")))
+        component = hit.component;
+    Object* mesh = component && component->is_a(w.linker().find_class("Engine.StaticMeshComponent"))
+                       ? obj_ref(w, component, "StaticMesh") : nullptr;
+    bool rock = false;
+    if (mesh && mesh->is_a(w.linker().find_class("Engine.StaticMesh"))) {
+        std::string name = names().str(mesh->name);
+        for (char& ch : name)
+            if (ch >= 'A' && ch <= 'Z') ch = char(ch - 'A' + 'a');
+        for (const char* fragment : {"orientalrock_plat", "orientalrock_rockd",
+                                     "orientalrock_wall", "giantorientalrock_pillar"})
+            rock |= name.find(fragment) != std::string::npos;
+    }
+    if (result) put_bool(result, rock);
+}
+
 void reset_projectile_knockback(World& world, Object* weapon, Object* projectile) {
     auto* config = world.get_object(weapon, "DefaultCombatGlobalConfig");
     auto* rows = world.prop_of(config, "KnockBackParas");
@@ -6067,6 +6122,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.Actor.SetOwner", n_SetOwner),
         NATIVE_CASE("Engine.Actor.SetCollision", n_SetCollision),
         NATIVE_CASE("Engine.Actor.SetCollisionSize", n_SetCollisionSize),
+        NATIVE_CASE("Engine.Actor.FindSpot", n_FindSpot),
         NATIVE_CASE("Engine.Actor.SetCollisionType", n_SetCollisionType),
         NATIVE_CASE("Engine.Actor.SetTickIsDisabled", n_SetTickIsDisabled),
         NATIVE_CASE("Engine.Actor.SetBase", n_SetBase),
@@ -6360,6 +6416,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("AliceGame.GameBreakableActor.RemoveDecals", n_BreakableRemoveDecals),
         NATIVE_CASE("AliceGame.AliceGameKynapsePawn.GetTargetLocation", n_GetKynapsePawnTargetLocation),
         NATIVE_CASE("AliceGame.AlicePhysicalMaterialProperty.GetPhysMatFromStaticMesh", n_GetPhysMatFromStaticMesh),
+        NATIVE_CASE("AliceGame.AlicePlayerController.IsWalkingOnOrientalRock", n_IsWalkingOnOrientalRock),
         NATIVE_CASE("Engine.MaterialInstanceTimeVarying.SetScalarStartTime", n_ScalarStartTime),
         NATIVE_CASE("AliceGame.AliceGameKynapsePawn.ChangeLockOnHighlightMaterial", n_ChangeLockOnHighlightMaterial),
         NATIVE_CASE("Engine.Actor.SetHardAttach", n_SetHardAttach),

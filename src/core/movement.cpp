@@ -1333,25 +1333,34 @@ void tick_desired_rotation(World& w, Object* pawn, float dt) {
     }
 }
 
-// ASM_ToggleShrink::TickSpecialMove applies DrawScale and replaces the
-// cylinder dimensions from the pawn archetype, never from last frame's size.
+// The scale transition and the configured animation have distinct clocks.
+// The cooked animation-end callback consumes this move's completion bit.
 static void tick_shrink_move(World& world, Object* pawn, Object* move, float dt) {
+    if (world.get_object(move, "PawnOwner") != pawn ||
+        !pawn->is_a(world.linker().find_class("AliceGame.AlicePawn")) ||
+        world.get_bool(move, "ShrinkFinished")) return;
     auto* cylinder = pawn_component(world, pawn);
     auto* defaults = pawn->archetype;
     if (!defaults || !defaults->is_a(world.pawn_class())) defaults = pawn->cls->cdo;
     auto* base_cylinder = defaults ? pawn_component(world, defaults) : nullptr;
-    if (!(dt > 0.f) || !cylinder || !base_cylinder) return;
+    if (!cylinder || !base_cylinder) return;
     const float minimum = world.get_float(pawn, "ShrinkingCollisionScale");
     const float current = world.get_float(pawn, "DrawScale");
     const float velocity = world.get_float(move, "ScaleSpeed");
-    if (!(minimum > 0.f && minimum <= 1.f) || velocity == 0.f) return;
-    const float scale = std::clamp(current - velocity * dt, minimum, 1.f);
-    if (scale == current) return;
+    if (!(minimum > 0.f && minimum <= 1.f)) return;
+    float scale = std::clamp(std::fma(-velocity, dt, current), minimum, 1.f);
+    if (velocity != 0.f) {
+        const float target = velocity > 0.f ? minimum : 1.f;
+        if (std::fabs(scale - target) < 0.0001f) {
+            scale = target;
+            world.set_bool(move, "ShrinkFinished", true);
+        }
+    }
 
+    const float base_height = world.get_float(base_cylinder, "CollisionHeight");
     const PawnShape shape{world.get_float(base_cylinder, "CollisionRadius") * scale,
-                         world.get_float(base_cylinder, "CollisionHeight") * scale};
+                         base_height * scale};
     if (!(shape.radius > 0.f && shape.half_height > 0.f)) return;
-    const float previous_half_height = world.get_float(cylinder, "CollisionHeight");
     world.set_float(pawn, "DrawScale", scale);
     const auto* components = world.prop_of(pawn, "AllComponents");
     if (components && components->pk == PropKind::Array) {
@@ -1365,14 +1374,39 @@ static void tick_shrink_move(World& world, Object* pawn, Object* move, float dt)
 
     world.set_float(cylinder, "CollisionRadius", shape.radius);
     world.set_float(cylinder, "CollisionHeight", shape.half_height);
-    // Keep the feet near their previous height, subject to the same swept
-    // contact authority used by movement. No brush is excluded for shrink.
+    float dz = 0.f;
+    if (velocity > 0.f) {
+        actor_set_physics(world, pawn, PHYS_Falling);
+        dz = (scale - current) * base_height * scale;
+    } else if (velocity < 0.f) {
+        const float duration = world.get_float(pawn, "UnShrinkSpeed");
+        if (duration > 0.f)
+            dz = world.get_float(move, "AnimLength") / duration *
+                 world.get_float(move, "UnShrinkUpSpeed") * dt;
+        auto* base = world.get_object(move, "BaseActor");
+        if (base && base->is_a(world.linker().find_class("Engine.InterpActor"))) {
+            auto* component = world.get_object(base, "CollisionComponent");
+            auto* bounds = world.prop_of(component, "Bounds");
+            auto* layout = prop_struct_type(bounds);
+            auto* origin = layout ? layout->find_prop(names().make("Origin")) : nullptr;
+            if (component && component->props && origin && origin->size() == sizeof(Vec3)) {
+                Vec3 position;
+                std::memcpy(&position, component->props + bounds->offset + origin->offset, sizeof position);
+                dz += std::max(0.f, position.z - world.get_float(move, "BaseHight"));
+                world.set_float(move, "BaseHight", position.z);
+            }
+        }
+    }
+    // Send the native height adjustment through the usual swept contact
+    // authority with the new cylinder. No brush becomes nonblocking.
     const Vec3 origin = world.get_vec(pawn, "Location");
-    const Vec3 delta{0.f, 0.f, shape.half_height - previous_half_height};
+    const Vec3 delta{0.f, 0.f, dz};
     SweepHit hit;
-    const float fraction = trace_move(world, collision_world(), pawn, origin, delta, shape, &hit)
-                               ? hit.time : 1.f;
-    world.set_vec(pawn, "Location", vadd(origin, vmul(delta, fraction)));
+    if (dz != 0.f) {
+        const float fraction = trace_move(world, movement_collision_for(origin), pawn, origin, delta, shape, &hit)
+                                   ? hit.time : 1.f;
+        world.set_vec(pawn, "Location", vadd(origin, vmul(delta, fraction)));
+    }
     world.set_bool(pawn, "bForceFloorCheck", true);
 }
 

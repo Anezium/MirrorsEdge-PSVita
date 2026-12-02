@@ -1425,8 +1425,11 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
             }
             aim_down = sample.aim;
             if (sample.shrink != shrink_down) {
-                // Cooked LeftControl binding. Use its press and release
-                // commands without the separate shoulder sprint commands.
+                // Feed the cooked shrink commands without the shoulder's
+                // separate sprint commands. PostSaveCheckpoint checks this
+                // key level before it can request UnShrinking.
+                update_input_key_level(local_player.player_input(), names().make("XboxTypeS_LeftShoulder"),
+                                       sample.shrink ? InputKeyEvent::Pressed : InputKeyEvent::Released);
                 const char* exec = sample.shrink ? "ChangeShrinkingMode" : "UnShrinking";
                 const bool ok = world.event(game.player_controller, exec);
                 host.log(format("input f%d %s %s", i, exec, ok ? "dispatched" : "failed"));

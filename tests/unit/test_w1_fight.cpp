@@ -8030,6 +8030,7 @@ TEST(w1_tv0047_shrink_ticks_use_default_cylinder_dimensions) {
     put<uint8_t>(pawn, "SpecialMove", 52);
     w.set_float(pawn, "DrawScale", 1.f);
     w.set_float(pawn, "ShrinkingCollisionScale", 0.5f);
+    put(move, "PawnOwner", pawn);
     w.set_float(move, "ScaleSpeed", 2.5f);
     tick_alice_special_move(w, pawn, 0.1f);
     CHECK_EQ(w.get_float(pawn, "DrawScale"), 0.75f);
@@ -8489,5 +8490,311 @@ TEST(w1_tv0049_force_reset_camera_cooked_modifier) {
         CHECK_EQ(get<float>(pawn, "CamDistDelay"), v.lane == StyleFour ? 0.3f : v.lane == Blend ? 0.f : 0.125f);
         CHECK_EQ(get<float>(pawn, "CamRevolutionDelay"), v.lane == StyleFour ? 0.4f : 0.f);
     }
+    CHECK(w.event_errors().empty());
+}
+
+TEST(w1_tv0051_shrink_geometry_completion) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "ShrinkCompletionPawn");
+    auto* move = f->make("AliceGame.ASM_ToggleShrink", pawn, "ShrinkCompletionMove");
+    auto* cylinder = f->make("Engine.CylinderComponent", pawn, "ShrinkLiveCylinder");
+    auto* defaults = f->lk.find("CHAR_ArcheTypes.Archetype_AliceWonderland");
+    CHECK(pawn && move && cylinder && defaults);
+    if (!(pawn && move && cylinder && defaults)) return;
+    pawn->archetype = defaults;
+    put(pawn, "CollisionComponent", cylinder);
+    add_object(pawn, "SpecialMoves", static_cast<Object*>(nullptr));
+    const auto* moves = prop(pawn, "SpecialMoves");
+    auto& items = *reinterpret_cast<ScriptArray*>(pawn->props + moves->offset);
+    array_resize(items, 53, sizeof(Object*));
+    static_cast<Object**>(items.data)[52] = move;
+    put<uint8_t>(pawn, "SpecialMove", 52);
+    put(pawn, "ShrinkingCollisionScale", 0.5f);
+    put(pawn, "UnShrinkSpeed", 0.2f);
+    put(move, "UnShrinkUpSpeed", 190.f);
+    put(move, "AnimLength", 0.2f);
+    CHECK_EQ(w.adopt_streamed_level(nullptr, {pawn}), 1u);
+    struct Vector { float scale, speed, dt, end; bool prior, owner, finish, write; };
+    constexpr Vector vectors[] = {
+        {1.f,     2.5f, 0.1f,  0.75f,   false, true,  false, true }, // T01
+        {0.55f,   2.5f, 0.025f,0.5f,    false, true,  true,  true },
+        {0.50005f,2.5f, 0.f,   0.5f,    false, true,  true,  true },
+        {0.5002f, 2.5f, 0.f,   0.5002f, false, true,  false, true },
+        {0.95f,  -2.5f, 0.025f,1.f,     false, true,  true,  true },
+        {0.5f,    2.5f, 0.025f,0.5f,    true,  true,  true,  false},
+        {0.5f,    0.f,  0.025f,0.5f,    false, true,  false, true },
+        {0.75f,   2.5f, 0.1f,  0.75f,   false, false, false, false},
+    };
+    auto* previous = collision_world();
+    set_collision_world(nullptr);
+    for (const auto& v : vectors) {
+        put<Object*>(move, "PawnOwner", v.owner ? pawn : nullptr);
+        put_bool(move, "ShrinkFinished", v.prior);
+        put(move, "ScaleSpeed", v.speed);
+        put(pawn, "DrawScale", v.scale);
+        put(cylinder, "CollisionRadius", 100.f);
+        put(cylinder, "CollisionHeight", 100.f);
+        w.set_vec(pawn, "Location", {0.f, 0.f, 500.f});
+        w.set_byte(pawn, "Physics", PHYS_Walking);
+        tick_alice_special_move(w, pawn, v.dt);
+        CHECK_EQ(get<float>(pawn, "DrawScale"), v.end);
+        CHECK_EQ(get_bool(move, "ShrinkFinished"), v.finish);
+        CHECK_NEAR(get<float>(cylinder, "CollisionRadius"), v.write ? 34.f*v.end : 100.f, 1e-4);
+        CHECK_NEAR(get<float>(cylinder, "CollisionHeight"), v.write ? 79.f*v.end : 100.f, 1e-4);
+        CHECK_EQ(w.get_byte(pawn, "Physics"), v.write && v.speed > 0 ? PHYS_Falling : PHYS_Walking);
+        const float dz = !v.write ? 0.f : v.speed > 0.f ? (v.end - v.scale)*79.f*v.end :
+                         v.speed < 0.f ? 190.f*v.dt : 0.f;
+        CHECK_NEAR(w.get_vec(pawn, "Location").z, 500.f + dz, 1e-4);
+    }
+    set_collision_world(previous);
+    forget_pawn_movement(pawn);
+}
+
+TEST(w1_tv0051_oriental_rock_query_delivers_the_first_actor) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AlicePawn", nullptr, "RockQueryPawn");
+    auto* pc = f->make("AliceGame.AlicePlayerController", nullptr, "RockQueryController");
+    Object collection_storage;
+    collection_storage.cls = f->lk.find_class("Engine.StaticMeshCollectionActor");
+    collection_storage.name = names().make("RockCollection");
+    auto* collection = collection_storage.cls ? &collection_storage : nullptr;
+    auto* actor = f->make("Engine.StaticMeshActor", nullptr, "RockStatic");
+    auto* interp = f->make("Engine.InterpActor", nullptr, "RockInterp");
+    auto* owned = f->make("Engine.StaticMeshComponent", actor, "OwnedProbeMesh");
+    auto* component = f->make("Engine.StaticMeshComponent", collection, "CollectionProbeMesh");
+    auto* non_mesh = f->make("Engine.CylinderComponent", collection, "NotAMesh");
+    CHECK(pawn && pc && collection && actor && interp && owned && component && non_mesh);
+    if (!(pawn && pc && collection && actor && interp && owned && component && non_mesh)) return;
+    put(pc, "MyAlicePawn", pawn);
+    put(actor, "StaticMeshComponent", owned);
+    for (auto* a : {actor, interp}) put_bool(a, "bCollideActors", true);
+    for (auto* c : {owned, component, non_mesh}) put_bool(c, "CollideActors", true);
+    w.set_vec(pawn, "Location", {12.f, 34.f, 567.f});
+    const auto query = [&](Object* expect, bool rock) {
+        Object* traced = pawn;
+        bool result = false;
+        CHECK(w.event_parms(pc, "IsWalkingOnOrientalRock", [&](Function* fn, uint8_t* parms) {
+            std::memcpy(parms + member(fn, "TracedBaseActor")->offset, &traced, sizeof traced);
+        }, [&](Function* fn, const uint8_t* parms) {
+            std::memcpy(&traced, parms + member(fn, "TracedBaseActor")->offset, sizeof traced);
+            result = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+        }, true));
+        if (traced != expect || result != rock)
+            std::printf("    rock query expected %s/%d, got %s/%d\n",
+                        expect ? expect->path().c_str() : "None", int(rock),
+                        traced ? traced->path().c_str() : "None", int(result));
+        CHECK(traced == expect);
+        CHECK_EQ(result, rock);
+    };
+    struct Vector { Object* actor; Object* component; const char* mesh; bool hit_uses_mesh, rock; };
+    const Vector vectors[] = {
+        {nullptr,    nullptr,   nullptr,                     false, false}, // R01
+        {collection, component, "GiantOrientalRock_Wall",     true,  true },
+        {collection, non_mesh,  "GiantOrientalRock_Wall",     true,  false},
+        {actor,      non_mesh,  "alt_ORIENTALROCK_PLAT_B",    false, true },
+        {actor,      owned,     "OrientalRock_Boulder",      false, false},
+        {interp,     component, "GiantOrientalRock_Pillar",   true,  false},
+        {collection, component, "earth_orientalRock_RockD_V01", true, true},
+        {actor,      nullptr,   "giantorientalrock_pillar",   false, true },
+        {actor,      component, "OrientalRock_Wall",          true,  false},
+    };
+    auto* previous = collision_world();
+    auto* mesh_class = f->lk.find_class("Engine.StaticMesh");
+    CHECK(mesh_class);
+    if (!mesh_class) return;
+    Object deeper;
+    deeper.cls = mesh_class;
+    deeper.name = names().make("OrientalRock_Plat_Deeper");
+    for (const auto& v : vectors) {
+        Object asset;
+        asset.cls = mesh_class;
+        if (v.mesh) asset.name = names().make(v.mesh);
+        Object* mesh = v.mesh ? &asset : nullptr;
+        put<Object*>(owned, "StaticMesh", v.hit_uses_mesh ? nullptr : mesh);
+        put<Object*>(component, "StaticMesh", v.hit_uses_mesh ? mesh : &deeper);
+        GeometryCollisionWorld collision;
+        if (v.actor)
+            collision.geometry.add_box({12.f,34.f,500.f}, {10.f,10.f,1.f}, v.actor, v.component);
+        collision.geometry.add_box({12.f,34.f,365.f}, {10.f,10.f,1.f}, collection, component);
+        collision.geometry.finalize();
+        set_collision_world(&collision);
+        query(v.actor, v.rock);
+    }
+    put<Object*>(owned, "StaticMesh", nullptr);
+    put<Object*>(component, "StaticMesh", nullptr);
+    set_collision_world(previous);
+}
+
+TEST(w1_tv0051_cooked_shrink_start_and_end_lanes) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    CHECK(f.load());
+    if (!f.ok) return;
+    auto& w = *f.world;
+    register_kismet_natives(*f.vm, w, false);
+    register_audio_natives(*f.vm, w);
+    register_anim_natives(*f.vm, w);
+    register_ability_camera_natives(*f.vm);
+    auto* pawn = f.make("AliceGame.AlicePawn", nullptr, "ShrinkTransitionPawn");
+    auto* pc = f.make("AliceGame.AlicePlayerController", nullptr, "ShrinkTransitionController");
+    auto* player_input = f.make("AliceGame.AlicePlayerInput", pc, "ShrinkTransitionInput");
+    auto* move = f.make("AliceGame.ASM_ToggleShrink", pawn, "ShrinkTransitionMove");
+    auto* cylinder = f.make("Engine.CylinderComponent", pawn, "ShrinkTransitionCylinder");
+    auto* archetype = f.lk.find("CHAR_ArcheTypes.Archetype_AliceWonderland");
+    CHECK(pawn && pc && player_input && move && cylinder && archetype);
+    if (!(pawn && pc && player_input && move && cylinder && archetype)) return;
+    pawn->archetype = archetype;
+    put(pawn, "CollisionComponent", cylinder);
+    put(pawn, "CylinderComponent", cylinder);
+    put(pawn, "Controller", pc);
+    put(pc, "Pawn", pawn);
+    put(pc, "MyAlicePawn", pawn);
+    put(pc, "PlayerInput", player_input);
+    put(move, "PCOwner", pc);
+    put(move, "PawnOwner", pawn);
+    put(pawn, "ShrinkingCollisionScale", 0.5f);
+    put(pawn, "ShrinkSpeed", 0.2f);
+    put(pawn, "UnShrinkSpeed", 0.2f);
+    put(pawn, "ShrinkJumpZ", 96.f);
+    CHECK_EQ(w.adopt_streamed_level(nullptr, {pc, pawn}), 2u);
+    auto* cfg = prop(move, "AnimCfg_ToggleShrink");
+    auto* fmt = prop_struct_type(cfg);
+    auto* rate = member(fmt, "PlayRate");
+    auto* clips = member(fmt, "AnimationNames");
+    CHECK(cfg && rate && clips);
+    if (!(cfg && rate && clips)) return;
+    uint8_t shadow = 0xff;
+    for (uint8_t type = 0; type < 16 && shadow == 0xff; ++type) {
+        put(pawn, "ArcheTypeID", type);
+        CHECK(w.event_parms(pawn, "IsInShadowMode", {}, [&](Function* fn, const uint8_t* parms) {
+            if (bool_get(fn->return_prop, parms + fn->return_prop->offset)) shadow = type;
+        }));
+    }
+    CHECK(shadow != 0xff);
+    for (const auto& v : std::array<std::array<float, 3>, 4>{{
+            {1.f, 2.5f, 1.f}, {0.5f, -2.5f, 1.5f}, {1.f, 2.5f, 2.f}, {0.75f, 1.25f, 1.f}}}) {
+        put<uint8_t>(pawn, "ArcheTypeID", v[2] == 2.f ? shadow : get<uint8_t>(archetype, "ArcheTypeID"));
+        put(pawn, "DrawScale", v[0]);
+        put_bool(move, "ShrinkFinished", true);
+        CHECK(w.event(move, "SpecialMoveStarted"));
+        CHECK_NEAR(get<float>(move, "ScaleSpeed"), v[1], 1e-5);
+        CHECK(!get_bool(move, "ShrinkFinished"));
+        float authored_rate = 0.f;
+        std::memcpy(&authored_rate, move->props + cfg->offset + rate->offset, sizeof authored_rate);
+        CHECK_EQ(authored_rate, v[2]);
+        const auto& names_array = *reinterpret_cast<const ScriptArray*>(
+            move->props + cfg->offset + clips->offset);
+        CHECK(names_array.num > 0);
+        if (names_array.num > 0)
+            CHECK(*static_cast<const Name*>(names_array.data) == names().make("AliceW_Shrink"));
+    }
+
+    // The animation boundary evaluates both operands, never key state.
+    auto* previous = collision_world();
+    auto* floor = f.make("Engine.StaticMeshActor", nullptr, "ShrinkRockFloor");
+    auto* floor_component = f.make("Engine.StaticMeshComponent", floor, "ShrinkRockFloorComponent");
+    Object floor_asset;
+    floor_asset.cls = f.lk.find_class("Engine.StaticMesh");
+    floor_asset.name = names().make("GiantOrientalRock_Wall");
+    CHECK(floor && floor_component && floor_asset.cls);
+    if (!(floor && floor_component && floor_asset.cls)) return;
+    put_bool(floor, "bCollideActors", true);
+    put_bool(floor_component, "CollideActors", true);
+    put(floor_component, "StaticMesh", &floor_asset);
+    put(floor, "StaticMeshComponent", floor_component);
+    GeometryCollisionWorld rock_floor;
+    rock_floor.geometry.add_box({0,0,350}, {100,100,10}, floor, floor_component);
+    rock_floor.geometry.finalize();
+    struct End { float scale, speed; bool finished, stable, held, rock; };
+    for (const auto& end : std::array<End, 5>{{
+            {0.5f, 0.f, true, true, true, false}, {0.5f, 0.f, false, false, true, false},
+            {0.5001f, 100.f, true, false, true, true}, {1.f, 0.f, true, false, false, true},
+            {0.5f, 30.f, true, true, false, true}}}) {
+        set_collision_world(end.rock ? &rock_floor : nullptr);
+        update_input_key_level(player_input, names().make("XboxTypeS_LeftShoulder"),
+                               end.held ? InputKeyEvent::Pressed : InputKeyEvent::Released);
+        w.set_vec(pawn, "Location", {0.f, 0.f, 500.f});
+        w.set_vec(pawn, "Velocity", {end.speed, 0.f, 0.f});
+        put(pawn, "DrawScale", end.scale);
+        put(cylinder, "CollisionHeight", 79.f*end.scale);
+        put(cylinder, "CollisionRadius", 34.f*end.scale);
+        put_bool(pawn, "bShrinkingModeActive", true);
+        put_bool(pc, "bShrinkingModeActive", true);
+        put_bool(pc, "IsShrinking", true);
+        put_bool(move, "ShrinkFinished", end.finished);
+        CHECK(w.event(move, "SpecialMoveEnded"));
+        CHECK_EQ(get<float>(pawn, "DrawScale"), end.stable ? 0.5f : 1.f);
+        CHECK_EQ(get_bool(pc, "bShrinkingModeActive"), end.stable);
+        CHECK_EQ(get_bool(pawn, "bShrinkingModeActive"), end.stable);
+        CHECK(!get_bool(pc, "IsShrinking"));
+        CHECK(get_bool(move, "ShrinkFinished"));
+        CHECK_EQ(w.get_vec(pawn, "Location").z, !end.stable && end.rock && end.speed > 0 ? 520.f : 500.f);
+    }
+    set_collision_world(nullptr);
+    // Verify cooked return-to-size admission independently of the animation
+    // end. The vectors supply the clearance result and inspect the submitted
+    // move requests. The live replay separately runs the real grow transition.
+    auto* clearance = f.vm->find_function(pawn, names().make("CanUnShrinking"));
+    auto* submit = f.vm->find_function(pawn, names().make("DoSpecialMove"));
+    CHECK(clearance && submit);
+    if (!(clearance && submit)) { set_collision_world(previous); return; }
+    static bool can_grow;
+    static std::vector<uint8_t> requests;
+    CHECK(f.vm->register_native(clearance->path(), [](Vm& vm, Frame& frame, Object*, uint8_t* result) {
+        vm.finish(frame);
+        if (result) put_bool(result, can_grow);
+    }));
+    submit->func_flags |= FUNC_Native;
+    submit->script.clear();
+    CHECK(f.vm->register_native(submit->path(), [](Vm& vm, Frame& frame, Object*, uint8_t* result) {
+        requests.push_back(vm.get_byte(frame));
+        vm.get_bool(frame);
+        vm.get_object(frame);
+        vm.get_int(frame);
+        vm.finish(frame);
+        if (result) put_bool(result, true);
+    }));
+    struct Request { bool call, held, entering, blocked, forbid, cooldown, falling, retry, admitted; };
+    constexpr Request requests_to_test[] = {
+        {false,true, false,false,false,false,false,false,false},
+        {true, false,true, false,false,false,true, true, false},
+        {true, false,false,true, false,false,false,true, false},
+        {true, false,false,false,true, false,false,false,false},
+        {true, false,false,false,false,true, false,false,false},
+        {true, false,false,false,false,false,false,false,true },
+        {true, true, false,false,false,false,true, false,true },
+    };
+    for (auto v : requests_to_test) {
+        requests.clear();
+        can_grow = !v.blocked;
+        update_input_key_level(player_input, names().make("XboxTypeS_LeftShoulder"),
+                               v.held ? InputKeyEvent::Pressed : InputKeyEvent::Released);
+        w.set_byte(pawn, "Physics", v.falling ? PHYS_Falling : PHYS_Walking);
+        put_bool(pawn, "bCanShrink", true);
+        put_bool(pc, "bPendingShrinkRequest", false);
+        put_bool(pc, "bShrinkingModeActive", true);
+        put_bool(pawn, "bShrinkingModeActive", true);
+        put_bool(pc, "IsShrinking", v.entering);
+        put_bool(pc, "IsUnShrinking", false);
+        put_bool(pc, "bTryUnShrinkNow", false);
+        put_bool(pc, "bCanNotGrowBig", v.forbid);
+        put_bool(pc, "ShrinkingCoolDown", v.cooldown);
+        if (v.call) CHECK(w.event(pc, "UnShrinking"));
+        CHECK_EQ(get_bool(pc, "bTryUnShrinkNow"), v.retry);
+        CHECK_EQ(get_bool(pc, "bShrinkingModeActive"), !v.admitted);
+        CHECK_EQ(get_bool(pawn, "bShrinkingModeActive"), !v.admitted);
+        CHECK_EQ(get_bool(pc, "IsUnShrinking"), v.admitted);
+        const auto expected = !v.admitted ? std::vector<uint8_t>{} :
+                              v.falling ? std::vector<uint8_t>{52, 3} : std::vector<uint8_t>{52};
+        CHECK(requests == expected);
+    }
+    set_collision_world(previous);
+    put<Object*>(floor_component, "StaticMesh", nullptr);
+    if (!w.event_errors().empty())
+        for (const auto& row : w.event_errors()) std::printf("    shrink fixture %s\n", row.first.c_str());
     CHECK(w.event_errors().empty());
 }
