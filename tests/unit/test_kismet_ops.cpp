@@ -764,9 +764,10 @@ TEST(kismet_w2_ability_out_without_local_controller) {
     CHECK(k.adopt_sequence(seq, nullptr));
     for (uint8_t ability : {4, 5, 6, 7, 8}) {
         put<uint8_t>(action, "AbilityToControl", ability);
-        put_bool(value, "bValue", false);
+        put<int32_t>(value, "bValue", 0);
         CHECK(k.activate_input(action, 0));
+        CHECK(output_impulse(action, 0));
         k.tick(1.f / 30.f);
-        CHECK(get_bool(value, "bValue"));
+        CHECK_EQ(get<int32_t>(value, "bValue"), 1);
     }
 }
