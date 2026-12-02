@@ -161,8 +161,16 @@ bool animtree_speed_rate();
 // starting mesh on first use.
 // The blade probe also binds the combat AnimSet and prepares its three clips.
 void animtree_preload(Linker& lk, bool defer_optional_clips = false, bool blade_probe = false);
+// Stages the native exports the level objects reference before their packages
+// release. A reference into a package that was already released and holds
+// neither a retained nor a decoded copy is reported at once as a counted
+// native-asset diagnostic naming the package, export and referencing level.
 void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
-                                 const std::vector<std::string>& level_packages = {});
+                                 const std::vector<std::string>& level_packages = {},
+                                 const std::string& referencing_level = {});
+// The same staging for an explicit export list, such as a cooked manifest.
+void animtree_retain_native_assets(Linker& lk, const std::vector<Object*>& assets,
+                                  const std::string& referencing_level);
 struct AnimAssetClassMemory {
     size_t retained = 0;
     size_t cooked_bytes = 0;
@@ -180,25 +188,25 @@ struct AnimAssetMemory {
     AnimAssetClassMemory mesh;
 };
 AnimAssetMemory animtree_asset_memory(const Linker& lk);
-void animtree_measure_deferred_decodes(bool enable);
-const AnimAssetDecodeSample& animtree_largest_deferred_sequence();
-const AnimAssetDecodeSample& animtree_largest_deferred_mesh();
+void animtree_measure_deferred_decodes(Linker& lk, bool enable);
+const AnimAssetDecodeSample& animtree_largest_deferred_sequence(const Linker& lk);
+const AnimAssetDecodeSample& animtree_largest_deferred_mesh(const Linker& lk);
 inline constexpr const char* blade_probe_clips[] = {
     "AliceW_WP1_Mele_Attack_1_A","AliceW_WP1_Mele_Attack_2_A","AliceW_WP1_Mele_Attack_3_A"
 };
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
 void animtree_bind_blade_probe(Linker& lk, Object* component);
 // Diagnostics for the unit tests: the tree runtimes `world` owns, and the
-// Linker the decoded cache belongs to (null when empty).
+// linker itself when it holds a decoded cache (null when it holds none).
 size_t animtree_runtime_count(const World& world);
-const Linker* animtree_cache_linker();
+const Linker* animtree_cache_linker(const Linker& lk);
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);
-// Drops every cached runtime, decoded asset and class binding.
+// Releases every live world's runtimes and drops their linkers' decoded assets.
 void animtree_teardown();
-// World lifetime hooks. Runtimes point into the process-wide decoded-asset
-// cache, so the cache is only dropped when no live world uses its linker.
+// World lifetime hooks. Each linker keeps its own decoded-asset cache, which
+// the last live world on that linker drops when it detaches.
 void animtree_attach_world(World& world);
 void animtree_detach_world(World& world);
 void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed);

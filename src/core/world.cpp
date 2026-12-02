@@ -489,6 +489,12 @@ World::~World() {
     kismet_.reset();
 #ifdef AMR_HOST_NAVIGATION
     sphinx_.reset();
+    // A cooked component outlives this world; its parent may be a spawned
+    // component of this world. Spawned components go away with the VM.
+    for (auto it = skeletal_attachments_.begin(); it != skeletal_attachments_.end();) {
+        const auto current = it++;
+        if (current->first->package) set_skeletal_attachment(current->first, nullptr);
+    }
 #endif
     // Process-wide tables keyed by this world's objects. A later world (amr_run
     // runs the scenario twice, the Linker can land at the same address) must

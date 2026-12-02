@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "core/instance.h"
+#include "core/animtree.h"
 #include "core/collision.h"
 #include "core/linker.h"
 #include "core/script.h"
@@ -321,6 +322,57 @@ TEST(package_terrain_alpha_survives_release_and_uncached_reads_fail_closed) {
     CHECK(terrain_alpha_maps(&terrain) == nullptr);
     CHECK(terrain_alpha_maps(&terrain) == nullptr);
     CHECK_EQ(take_native_export_errors().size(), size_t(1));
+    CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
+}
+
+TEST(package_released_shared_exports_report_streamed_level_misses_at_retention) {
+    PkgBuilder builder;
+    const int32_t engine = builder.import("Core", "Package", 0, "Engine");
+    const int32_t sequence_type = builder.import("Core", "Class", engine, "AnimSequence");
+    const int32_t mesh_type = builder.import("Core", "Class", engine, "SkeletalMesh");
+    const int32_t static_type = builder.import("Core", "Class", engine, "StaticMesh");
+    const auto clip = builder.add_export(sequence_type, 0, 0, "Clip");
+    const auto mesh = builder.add_export(mesh_type, 0, 0, "Mesh");
+    const auto shell = builder.add_export(static_type, 0, 0, "Shell");
+    for (auto e : {clip, mesh, shell}) {
+        auto& body = builder.body(e);
+        body.i32(0);
+        builder.put_name(body, "None");
+        body.u32(0).u32(0).u32(0).u32(0);
+    }
+    std::string error;
+    auto package = Package::load("SharedAssets", builder.build(), &error);
+    CHECK(package);
+    if (!package) return;
+    package->release_bytes();
+    (void)take_native_export_errors();
+    Class sequence_class, mesh_class, static_class;
+    sequence_class.name = names().make("AnimSequence");
+    mesh_class.name = names().make("SkeletalMesh");
+    static_class.name = names().make("StaticMesh");
+    Object objects[3];
+    const std::pair<Class*, int32_t> rows[] = {{&sequence_class, clip}, {&mesh_class, mesh}, {&static_class, shell}};
+    for (int i = 0; i < 3; ++i) {
+        objects[i].cls = rows[i].first;
+        objects[i].package = package.get();
+        objects[i].export_index = rows[i].second - 1;
+    }
+    Linker lk;
+    const auto before = io_counters();
+    animtree_retain_native_assets(lk, {&objects[0], &objects[1]}, "Chapter1_Test_NPC");
+    auto errors = take_native_export_errors();
+    CHECK_EQ(errors.size(), size_t(2));
+    for (const auto& line : errors) {
+        CHECK(line.find("SharedAssets export") != std::string::npos);
+        CHECK(line.find("Chapter1_Test_NPC") != std::string::npos);
+    }
+    // Static mesh bounds and collision report the same miss instead of
+    // returning nothing.
+    Vec3 center{}, extent{};
+    CHECK(!collision_static_mesh_bounds(&objects[2], center, extent));
+    errors = take_native_export_errors();
+    CHECK_EQ(errors.size(), size_t(1));
+    CHECK(!errors.empty() && errors[0].find("SharedAssets export 3 Shell") != std::string::npos);
     CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
 }
 

@@ -1479,6 +1479,64 @@ TEST(w1_second_world_teardown_keeps_live_runtime_assets) {
     animtree_reset_component(*f->world, mesh);
 }
 
+TEST(w1_other_linker_world_keeps_fixture_animation_cache) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* model = alice_export(*f, 41764);
+    CHECK(model);
+    if (!model) return;
+    Object* mesh = f->world->new_subobject(model->cls, nullptr, model);
+    animtree_preload(f->lk);
+    auto* runtime = animtree_runtime(*f->world, mesh);
+    CHECK(runtime->valid());
+    const SkelMesh* decoded = runtime->mesh();
+    {
+        // A second linker preloads and dies while the fixture world lives.
+        Linker other_lk;
+        other_lk.link();
+        Vm vm(other_lk);
+        World other(other_lk, vm);
+        animtree_preload(other_lk);
+    }
+    CHECK(animtree_runtime(*f->world, mesh) == runtime);
+    CHECK(runtime->mesh() == decoded);
+    animtree_reset_component(*f->world, mesh);
+    auto* rebuilt = animtree_runtime(*f->world, mesh);
+    CHECK(rebuilt->valid());
+    const size_t bones = decoded ? decoded->bones.size() : 0;
+    // A full teardown releases live runtimes instead of leaving them on freed entries.
+    animtree_teardown();
+    auto* after_teardown = animtree_runtime(*f->world, mesh);
+    CHECK(after_teardown->valid());
+    CHECK(after_teardown->mesh() && after_teardown->mesh()->bones.size() == bones);
+    animtree_preload(f->lk);
+    animtree_reset_component(*f->world, mesh);
+}
+
+TEST(w1_world_teardown_detaches_cooked_skeletal_attachments) {
+    Fixture* f = ready();
+    if (!f) return;
+    Object* cooked = alice_export(*f, 41764);
+    CHECK(cooked && cooked->package && prop(cooked, "AttachedToSkelComponent"));
+    if (!cooked || !prop(cooked, "AttachedToSkelComponent")) return;
+    const Object* original = get<Object*>(cooked, "AttachedToSkelComponent");
+    Vm vm(f->lk);
+    Object* spawned_child = nullptr;
+    {
+        World world(f->lk, vm);
+        Object* parent = world.new_subobject(cooked->cls, nullptr, cooked);
+        spawned_child = world.new_subobject(cooked->cls, nullptr, cooked);
+        world.set_skeletal_attachment(cooked, parent, names().make("WeaponPoint"));
+        world.set_skeletal_attachment(spawned_child, parent, names().make("WeaponPoint"));
+        CHECK(get<Object*>(cooked, "AttachedToSkelComponent") == parent);
+    }
+    // The cooked component outlives the world and its spawned parent.
+    CHECK(get<Object*>(cooked, "AttachedToSkelComponent") == nullptr);
+    CHECK(original == nullptr);
+    // A spawned component goes away with its own VM objects.
+    CHECK(get<Object*>(spawned_child, "AttachedToSkelComponent") != nullptr);
+}
+
 TEST(w1_blade_contact_strips_socket_scale_and_skips_unsupported_victims) {
     Fixture* f = ready();
     if (!f) return;

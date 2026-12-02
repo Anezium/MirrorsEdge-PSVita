@@ -125,13 +125,13 @@ TEST(animtree_forgets_runtimes_on_unload_and_its_linker_on_world_teardown) {
         {
             Vm vm(*lk);
             World world(*lk, vm);
-            cached = animtree_cache_linker();
+            cached = animtree_cache_linker(*lk);
             if (preload) {
                 animtree_preload(*lk);
                 Object* component = vm.new_object(lk->find_class("Engine.TestObject"), nullptr,
                                                   names().make("RunMesh"));
                 CHECK(animtree_runtime(world, component) != nullptr);
-                CHECK(animtree_cache_linker() == lk);
+                CHECK(animtree_cache_linker(*lk) == lk);
             }
         }
         lk->~Linker();

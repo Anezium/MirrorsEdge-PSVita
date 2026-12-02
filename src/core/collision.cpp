@@ -2256,10 +2256,15 @@ static const MeshData* prepare_collision_mesh(Linker& linker, Object* mesh) {
     if (const auto* cached = prepared_collision_mesh(mesh)) return cached;
     auto& package = *mesh->package;
     const auto index = size_t(mesh->export_index);
-    if (package.released() && !package.retained_native_export_bytes(index)) return nullptr;
+    if (package.released() && !package.retained_native_export_bytes(index)) {
+        package.report_native_export_error(index, "static mesh collision was neither retained nor decoded before package release");
+        return nullptr;
+    }
     auto& decoded = CollisionAssetCache::prepare(package).meshes[index];
     decoded.ok = parse_static_mesh(linker, mesh, &decoded, true);
     decoded.body_setup = nullptr;
+    if (!decoded.ok && package.released())
+        package.report_native_export_error(index, "static mesh collision decode failed after package release");
     return &decoded;
 }
 
@@ -2697,7 +2702,11 @@ bool collision_static_mesh_bounds(Object* mesh, Vec3& center, Vec3& extent) {
     auto& pkg = *mesh->package;
     const size_t index = size_t(mesh->export_index);
     if (index >= pkg.exports().size()) return false;
-    if (pkg.released()) return cached_static_mesh_bounds(mesh, center, extent);
+    if (pkg.released()) {
+        if (cached_static_mesh_bounds(mesh, center, extent)) return true;
+        pkg.report_native_export_error(index, "static mesh bounds were not cached before package release");
+        return false;
+    }
     auto [entry, first_read] = pkg.static_mesh_bounds_.try_emplace(index);
     if (!first_read) return cached_static_mesh_bounds(mesh, center, extent);
 

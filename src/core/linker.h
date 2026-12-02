@@ -130,6 +130,12 @@ struct MemoryReport {
 // hit a binding made for a different class layout.
 uint64_t linker_generation();
 
+// State a subsystem keeps per linker. It is destroyed with the linker, before
+// the packages and objects its keys point at.
+struct LinkerExtension {
+    virtual ~LinkerExtension() = default;
+};
+
 class Linker {
 public:
     Linker();
@@ -184,6 +190,10 @@ public:
     // Own a native class shim for the lifetime of the linked objects that use it.
     Class* own_class_shim(std::unique_ptr<Class> shim);
 
+    // Decoded animation assets keyed by this linker's objects (animtree.cpp).
+    std::unique_ptr<LinkerExtension>& animation_cache() { return animation_cache_; }
+    const LinkerExtension* animation_cache() const { return animation_cache_.get(); }
+
 private:
     struct PackageLinks {
         std::vector<Object*> exports;
@@ -220,6 +230,7 @@ private:
     std::unordered_map<int, Function*> natives_;
     LinkStats stats_;
     std::vector<std::string> errors_;
+    std::unique_ptr<LinkerExtension> animation_cache_;
 };
 
 PropKind prop_kind_from_class(const std::string& class_name);

@@ -1207,7 +1207,7 @@ bool Streaming::preload_level(size_t index) {
     if (release_packages_ && pkg_ptr)
         if (auto* life = world_.particle_life(); life && life->visuals_enabled())
             animtree_preload_particle_sockets(lk_,objects);
-    if (release_after_load_) animtree_retain_level_assets(lk_, objects);
+    if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
     Preload pre;
     pre.package = pkg_ptr;
 #ifdef AMR_HOST_NAVIGATION
@@ -1348,7 +1348,7 @@ void Streaming::load_level(size_t index) {
     if (release_packages_ && pkg_ptr)
         if (auto* life = world_.particle_life(); life && life->visuals_enabled())
             animtree_preload_particle_sockets(lk_,objects);
-    if (release_after_load_) animtree_retain_level_assets(lk_, objects);
+    if (release_after_load_) animtree_retain_level_assets(lk_, objects, {}, l.package);
 #ifdef AMR_HOST_NAVIGATION
     auto navigation = compile_navigation(*pkg_ptr);
 #endif

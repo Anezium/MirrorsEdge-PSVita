@@ -680,7 +680,7 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
     // bodies are resident. With released packages the clips stay cooked until
     // first playback.
     animtree_preload(lk, opt.release_packages, opt.particle_blade_probe);
-    animtree_measure_deferred_decodes(opt.memory_report);
+    animtree_measure_deferred_decodes(lk, opt.memory_report);
     if (opt.particle_life && opt.particle_vis && opt.release_packages)
         animtree_preload_particle_sockets(lk,lk.objects());
 
@@ -1507,8 +1507,8 @@ int run(ScenarioHost& host, ScenarioOptions opt, ScenarioStats* st) {
                                 static_cast<unsigned long long>(sample.cooked_bytes),
                                 sample.milliseconds, sample.path.c_str()));
         };
-        log_decode("AnimSequence", animtree_largest_deferred_sequence());
-        log_decode("SkeletalMesh", animtree_largest_deferred_mesh());
+        log_decode("AnimSequence", animtree_largest_deferred_sequence(lk));
+        log_decode("SkeletalMesh", animtree_largest_deferred_mesh(lk));
     }
 
     // The collision worlds the run used: traces see every level the streaming
