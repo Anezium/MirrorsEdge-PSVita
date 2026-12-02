@@ -1,0 +1,426 @@
+#include "vita/scene_lod_stream.h"
+
+#include <cassert>
+#include <cstring>
+#include <limits>
+
+namespace amr { namespace vita {
+namespace {
+
+void grow(SceneBounds& b, const SceneBounds& other) {
+    for (int k = 0; k < 3; ++k) {
+        b.lo[k] = std::min(b.lo[k], other.lo[k]);
+        b.hi[k] = std::max(b.hi[k], other.hi[k]);
+    }
+}
+
+bool same_camera(const Camera& a, const Camera& b) {
+    return a.x == b.x && a.y == b.y && a.z == b.z &&
+           a.yaw == b.yaw && a.pitch == b.pitch && a.fov_y == b.fov_y &&
+           a.znear == b.znear && a.zfar == b.zfar;
+}
+
+} // namespace
+
+struct SceneLodStream::View {
+    float planes[6][4], position[3], focal2, limit2, near2;
+    bool outside(const SceneBounds& b) const {
+        for (const auto& p : planes) {
+            float d = p[3];
+            for (int k = 0; k < 3; ++k) d += p[k] * (p[k] >= 0 ? b.hi[k] : b.lo[k]);
+            if (d < 0) return true;
+        }
+        return false;
+    }
+    bool inside(const SceneBounds& b) const {
+        for (const auto& p : planes) {
+            float d = p[3];
+            for (int k = 0; k < 3; ++k) d += p[k] * (p[k] >= 0 ? b.lo[k] : b.hi[k]);
+            if (d < 0) return false;
+        }
+        return true;
+    }
+    int8_t choose(const SceneLodCluster& c, int8_t previous) const {
+        float distance2 = 0;
+        for (int k = 0; k < 3; ++k) {
+            float d = std::max({c.bounds.lo[k] - position[k], position[k] - c.bounds.hi[k], 0.f});
+            distance2 += d*d;
+        }
+        if (distance2 < near2) return 0;
+        int8_t choice = 0;
+        for (int8_t l = 1; l < 3; ++l) {
+            float threshold2 = limit2;
+            if (previous >= 0) threshold2 *= l > previous ? .64f : 1.44f;
+            if (c.error[l]*c.error[l]*focal2 <= distance2*threshold2) choice = l;
+        }
+        return choice;
+    }
+};
+
+bool SceneLodStream::reset(const SceneLods& lods, const std::vector<SceneDraw>& source,
+                           const std::vector<float>* centers, const SceneLodOptions& options,
+                           void* index_buffer, size_t index_bytes) {
+    *this = SceneLodStream{};
+    lods_ = &lods;
+    buffer_ = index_buffer;
+    options_ = options;
+    has_centers_ = centers != nullptr;
+    const size_t stride = options.index16 ? 2 : 4;
+    groups_.resize(lods.groups.size());
+    ranges_.resize(lods.clusters.size());
+    desired_.assign(lods.clusters.size(), 0);
+    applied_.assign(lods.clusters.size(), 0);
+    for (size_t g = 0; g < groups_.size(); ++g) {
+        auto& group = groups_[g];
+        group.draw = source[lods.groups[g]];
+        group.exact = g < lods.exact_groups.size() && lods.exact_groups[g];
+        if (centers) std::copy_n(centers->data() + size_t(lods.groups[g])*3, 3, group.center.data());
+    }
+    size_t total = 0;
+    uint32_t biggest = 0;
+    for (uint32_t i = 0; i < lods.clusters.size(); ++i) {
+        const auto& c = lods.clusters[i];
+        total += c.count[0];
+        if (total > index_bytes / stride || total > UINT32_MAX) return false;
+        auto& group = groups_[c.group];
+        group.members.push_back(i);
+        group.capacity += c.count[0];
+        if (source[c.draw].binding_index < 0) spatial_.push_back(i);
+        for (int l = 0; l < 3; ++l) {
+            auto& r = ranges_[i][l];
+            for (uint32_t j = 0; j < c.count[l]; j += 3) {
+                const auto* t = lods.indices.data() + c.first[l] + j;
+                const uint32_t lo = std::min({t[0], t[1], t[2]});
+                const uint32_t hi = std::max({t[0], t[1], t[2]});
+                if (options.index16 && hi - lo > 65535) return false;
+                r.lo = std::min(lo, r.lo);
+                r.hi = std::max(hi, r.hi);
+                r.min_high = std::min(hi, r.min_high);
+            }
+        }
+    }
+    uint32_t start = 0;
+    for (auto& g : groups_) {
+        g.start = start;
+        start += g.capacity;
+        biggest = std::max(biggest, g.capacity);
+    }
+    capacity_bytes_ = total*stride;
+    max_group_bytes_ = biggest*stride;
+    if (options.index16) stage16_.resize(biggest);
+    else stage32_.resize(biggest);
+    if (!spatial_.empty()) build_node(0, uint32_t(spatial_.size()));
+
+    // Publish a complete, unculled LOD0 seed before the first frame; the
+    // first camera pass is subject to exactly the same budget as later passes.
+    for (auto& g : groups_) {
+        g.wanted = g.capacity;
+        rebuild(g);
+    }
+    // The LOD0 seed does not participate in camera hysteresis. Bound members
+    // stay at LOD0 throughout and are not present in the spatial hierarchy.
+    for (auto i : spatial_) desired_[i] = -2;
+    flatten();
+    return true;
+}
+
+uint32_t SceneLodStream::build_node(uint32_t begin, uint32_t end) {
+    const uint32_t index = uint32_t(nodes_.size());
+    const auto& clusters = lods_->clusters;
+    SceneBounds bounds = clusters[spatial_[begin]].bounds;
+    for (uint32_t i = begin + 1; i < end; ++i) grow(bounds, clusters[spatial_[i]].bounds);
+    nodes_.push_back({bounds, begin, end});
+    if (end - begin > 8) {
+        int axis = 0;
+        for (int k = 1; k < 3; ++k)
+            if (bounds.hi[k] - bounds.lo[k] > bounds.hi[axis] - bounds.lo[axis]) axis = k;
+        uint32_t mid = begin + (end - begin)/2;
+        std::nth_element(spatial_.begin()+begin, spatial_.begin()+mid, spatial_.begin()+end,
+                         [&](uint32_t a, uint32_t b) {
+            const auto& x = clusters[a].bounds;
+            const auto& y = clusters[b].bounds;
+            return x.lo[axis]+x.hi[axis] < y.lo[axis]+y.hi[axis];
+        });
+        const auto left = build_node(begin, mid);
+        const auto right = build_node(mid, end);
+        nodes_[index].left = left;
+        nodes_[index].right = right;
+    }
+    return index;
+}
+
+void SceneLodStream::set_choice(uint32_t i, int8_t level) {
+    const int old = desired_[i];
+    if (old == level) return;
+    const auto& c = lods_->clusters[i];
+    auto& g = groups_[c.group];
+    // Before the first selection, desired has no hysteresis but the pending
+    // count and index totals are relative to the already resident LOD0.
+    const int from = old == -2 ? 0 : old;
+    const bool dirty = g.force || g.differences;
+    if (from != applied_[i]) --g.differences;
+    if (level != applied_[i]) ++g.differences;
+    if (from >= 0) g.wanted -= c.count[from];
+    if (level >= 0) g.wanted += c.count[level];
+    if (!dirty && g.differences) ++pending_;
+    if (dirty && !g.force && !g.differences) --pending_;
+    desired_[i] = level;
+}
+
+void SceneLodStream::visit(uint32_t index, const View& view, bool inside) {
+    auto& node = nodes_[index];
+    if (!inside && view.outside(node.bounds)) {
+        if (!node.was_outside) {
+            for (uint32_t j = node.begin; j < node.end; ++j) set_choice(spatial_[j], -1);
+            // Descendants may retain stale "outside" flags. Already culled
+            // selections are still -1; a later visit re-tests their bounds.
+            node.was_outside = true;
+        }
+        return;
+    }
+    node.was_outside = false;
+    inside = inside || view.inside(node.bounds);
+    if (node.left) {
+        visit(node.left, view, inside);
+        visit(node.right, view, inside);
+    } else {
+        for (uint32_t j = node.begin; j < node.end; ++j) {
+            const auto i = spatial_[j];
+            const auto& c = lods_->clusters[i];
+            set_choice(i, !inside && view.outside(c.bounds) ? -1 : view.choose(c, desired_[i]));
+        }
+    }
+}
+
+void SceneLodStream::select(const Camera& cam, float width, float aspect, float bias,
+                            bool force_rebuild) {
+    if (!has_view_ || !same_camera(cam, camera_) || width != width_ || aspect != aspect_ || bias != bias_) {
+        View view{};
+        float m[16];
+        camera_view_projection(cam, aspect, m);
+        for (int k = 0; k < 3; ++k) for (int side = 0; side < 2; ++side)
+            for (int j = 0; j < 4; ++j)
+                view.planes[k*2+side][j] = m[j*4+3]+(side ? -1.f : 1.f)*m[j*4+k];
+        const float focal = width/(2*std::tan(cam.fov_y*.5f)*aspect), limit = std::exp2(bias);
+        view.focal2 = focal*focal;
+        view.limit2 = limit*limit;
+        view.near2 = cam.znear*cam.znear;
+        view.position[0] = cam.x;
+        view.position[1] = cam.y;
+        view.position[2] = cam.z;
+        if (!nodes_.empty()) visit(0, view);
+        camera_ = cam;
+        width_ = width;
+        aspect_ = aspect;
+        bias_ = bias;
+        has_view_ = true;
+    }
+    if (force_rebuild) for (auto& g : groups_) {
+        if (!g.force && !g.differences) ++pending_;
+        g.force = true;
+    }
+}
+
+void SceneLodStream::pack(const uint32_t* src, uint32_t count, uint32_t at, uint32_t base) {
+    if (options_.index16) {
+        auto* dst = stage16_.data() + at;
+        for (uint32_t j = 0; j < count; ++j) dst[j] = uint16_t(src[j] - base);
+    } else {
+        std::memcpy(stage32_.data() + at, src, count*sizeof(uint32_t));
+    }
+}
+
+void SceneLodStream::emit(Group& g, SceneDraw d, Range vertices, const float* sum, size_t n) {
+    d.first_vertex = options_.index16 ? vertices.lo : 0;
+    d.first_index += g.start;
+    g.draws.push_back(d);
+    for (int k = 0; k < 3; ++k) g.centers.push_back(has_centers_ ? g.center[k] : sum[k]/float(n));
+}
+
+// Legacy greedy windows preserve triangle order inside each window. After a
+// window ends, the next start is the minimum low of triangles whose high
+// exceeded the previous end. Ends strictly increase, so each triangle goes
+// to the first window ending at or above its high. Cached cluster ranges make
+// the common whole-cluster case a single range check and contiguous pack.
+void SceneLodStream::windowed(Group& g) {
+    windows_.clear();
+    uint64_t previous_end = 0;
+    for (;;) {
+        uint32_t low = UINT32_MAX;
+        for (auto i : g.members) {
+            const int l = desired_[i];
+            if (l < 0) continue;
+            const auto& c = lods_->clusters[i];
+            const auto r = ranges_[i][l];
+            if (!c.count[l] || (!windows_.empty() && r.hi <= previous_end)) continue;
+            if (windows_.empty() || r.min_high > previous_end) low = std::min(low, r.lo);
+            else for (uint32_t j = 0; j < c.count[l]; j += 3) {
+                const auto* t = lods_->indices.data() + c.first[l] + j;
+                if (std::max({t[0],t[1],t[2]}) > previous_end)
+                    low = std::min(low, std::min({t[0],t[1],t[2]}));
+            }
+        }
+        if (low == UINT32_MAX) break;
+        previous_end = std::min(uint64_t(low)+65535, uint64_t(UINT32_MAX));
+        windows_.push_back({low, uint32_t(previous_end)});
+    }
+    auto window = [&](uint32_t hi) {
+        return std::lower_bound(windows_.begin(), windows_.end(), hi,
+                               [](const Window& w, uint32_t v) { return w.end < v; });
+    };
+    auto distribute = [&](bool write) {
+        for (auto i : g.members) {
+            const int l = desired_[i];
+            if (l < 0) continue;
+            const auto& c = lods_->clusters[i];
+            if (!c.count[l]) continue;
+            auto run = [&](Window& w, uint32_t first, uint32_t n) {
+                if (write) {
+                    pack(lods_->indices.data()+first, n, w.next, w.base);
+                    w.next += n;
+                    if (!has_centers_) for (uint32_t j = 0; j < n; j += 3)
+                        for (int k = 0; k < 3; ++k) w.center[k] += (c.bounds.lo[k]+c.bounds.hi[k])*.5f;
+                } else w.count += n;
+            };
+            const auto r = ranges_[i][l];
+            const auto w = window(r.hi);
+            if (w == windows_.begin() || (w-1)->end < r.min_high) run(*w, c.first[l], c.count[l]);
+            else for (uint32_t j = 0; j < c.count[l]; j += 3) {
+                const auto* t = lods_->indices.data() + c.first[l] + j;
+                run(*window(std::max({t[0],t[1],t[2]})), c.first[l]+j, 3);
+            }
+        }
+    };
+    distribute(false);
+    uint32_t start = 0;
+    for (auto& w : windows_) {
+        w.start = w.next = start;
+        start += w.count;
+    }
+    assert(start == g.wanted);
+    distribute(true);
+    for (auto& w : windows_) {
+        auto d = g.draw;
+        d.first_index = w.start;
+        d.index_count = w.count;
+        emit(g, d, {w.base, w.end}, w.center, w.count/3);
+    }
+}
+
+void SceneLodStream::sequential(Group& g) {
+    // The minimum base can decrease until a draw closes. Retain the source
+    // spans first, then pack that draw once against its final base.
+    auto d = g.draw;
+    d.index_count = 0;
+    SceneBounds bounds{};
+    Range vertices{};
+    float sum[3]{};
+    uint32_t cursor = 0;
+    // Stage absolute U32 only for the sequential U16 fallback. The greedy
+    // renderer path writes directly into the native U16 staging buffer.
+    if (options_.index16 && stage32_.size() < g.wanted) stage32_.resize(g.wanted);
+    auto flush = [&] {
+        if (!d.index_count) return;
+        if (options_.index16)
+            pack(stage32_.data()+d.first_index, d.index_count, d.first_index, vertices.lo);
+        emit(g, d, vertices, sum, d.index_count/3);
+        d.index_count = 0;
+        std::fill_n(sum, 3, 0.f);
+    };
+    for (auto i : g.members) {
+        const int l = desired_[i];
+        if (l < 0) continue;
+        const auto& c = lods_->clusters[i];
+        if (!options_.merge && !g.exact) flush();
+        if (d.index_count && !g.exact && options_.merge_extent > 0) {
+            auto merged = bounds;
+            grow(merged, c.bounds);
+            for (int k = 0; k < 3; ++k)
+                if (merged.hi[k]-merged.lo[k] > options_.merge_extent) { flush(); break; }
+        }
+        auto append = [&](uint32_t j, uint32_t n, Range r) {
+            if (!d.index_count) {
+                vertices = r;
+                bounds = c.bounds;
+                d.first_index = cursor;
+            } else {
+                vertices.lo = std::min(vertices.lo, r.lo);
+                vertices.hi = std::max(vertices.hi, r.hi);
+            }
+            std::memcpy(stage32_.data()+cursor, lods_->indices.data()+c.first[l]+j, n*sizeof(uint32_t));
+            d.index_count += n;
+            cursor += n;
+            if (!has_centers_) for (uint32_t t = 0; t < n; t += 3)
+                for (int k = 0; k < 3; ++k) sum[k] += (c.bounds.lo[k]+c.bounds.hi[k])*.5f;
+        };
+        const auto r = ranges_[i][l];
+        auto fits = [&](Range candidate) {
+            return !options_.index16 || (d.index_count ?
+                std::max(candidate.hi, vertices.hi)-std::min(candidate.lo, vertices.lo) :
+                candidate.hi-candidate.lo) <= 65535;
+        };
+        if (c.count[l] && fits(r)) append(0, c.count[l], r);
+        else for (uint32_t j = 0; j < c.count[l]; j += 3) {
+            const auto* t = lods_->indices.data() + c.first[l] + j;
+            Range tri{std::min({t[0],t[1],t[2]}), std::max({t[0],t[1],t[2]})};
+            if (!fits(tri)) flush();
+            append(j, 3, tri);
+        }
+        if (d.index_count) grow(bounds, c.bounds);
+    }
+    flush();
+    assert(cursor == g.wanted);
+}
+
+void SceneLodStream::rebuild(Group& g) {
+    g.draws.clear();
+    g.centers.clear();
+    if (!g.wanted) return;
+    if (options_.index16 && options_.merge && !g.exact && options_.merge_extent == 0) windowed(g);
+    else sequential(g);
+    const size_t stride = options_.index16 ? 2 : 4;
+    const void* staging = options_.index16 ? static_cast<const void*>(stage16_.data()) : stage32_.data();
+    std::memcpy(static_cast<uint8_t*>(buffer_)+size_t(g.start)*stride, staging, size_t(g.wanted)*stride);
+}
+
+void SceneLodStream::flatten() {
+    draws_.clear();
+    centers_.clear();
+    for (const auto& g : groups_) {
+        draws_.insert(draws_.end(), g.draws.begin(), g.draws.end());
+        centers_.insert(centers_.end(), g.centers.begin(), g.centers.end());
+    }
+}
+
+SceneLodStream::Update SceneLodStream::upload(size_t byte_budget) {
+    Update update;
+    if (!has_view_ || !pending_) return update;
+    const size_t stride = options_.index16 ? 2 : 4;
+    size_t deferred = groups_.size();
+    for (size_t n = 0; n < groups_.size() && pending_; ++n) {
+        const size_t i = cursor_;
+        if (++cursor_ == groups_.size()) cursor_ = 0;
+        auto& g = groups_[i];
+        if (!g.force && !g.differences) continue;
+        const size_t bytes = size_t(g.wanted)*stride;
+        if (update.bytes && bytes &&
+            (update.bytes >= byte_budget || bytes > byte_budget - update.bytes)) {
+            // Reserve first place next frame. Fit smaller groups (and
+            // zero-byte removals) behind this one without starving it.
+            if (deferred == groups_.size()) deferred = i;
+            continue;
+        }
+        rebuild(g);
+        for (auto cluster : g.members) applied_[cluster] = desired_[cluster];
+        g.differences = 0;
+        g.force = false;
+        --pending_;
+        update.bytes += bytes;
+        ++update.groups;
+    }
+    if (deferred != groups_.size()) cursor_ = deferred;
+    if (update.groups) flatten();
+    return update;
+}
+
+}} // namespace amr::vita

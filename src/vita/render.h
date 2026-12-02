@@ -29,7 +29,7 @@
 #include "vita/presentation_options.h"
 #include "vita/npc_light.h"
 #include "vita/scene_file.h"
-#include "vita/scene_lod.h"
+#include "vita/scene_lod_stream.h"
 #include "vita/scene_qualification.h"
 
 namespace amr {
@@ -156,10 +156,7 @@ public:
 private:
     SceneLodOptions lod_options_;
     SceneLods lods_;
-    std::vector<SceneDraw> lod_source_;
-    std::vector<float> lod_source_centers_;
-    std::vector<int> lod_selection_;
-    std::vector<uint32_t> lod_frame_indices_;
+    SceneLodStream lod_stream_;
     bool qualification_=false, spatial_cull_=true, global_batch_=false;
     int draw_percent_=100;
     std::vector<SceneBounds> scene_bounds_;

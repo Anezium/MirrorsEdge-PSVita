@@ -1387,7 +1387,6 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     scene_bindings_ = scene.bindings;
     scene_binding_states_.assign(scene.bindings.size(), SceneBindingState{});
     scene_draws_ = scene.draws;
-    if(lod_options_.enabled) lod_source_=scene.draws;
     scene_bounds_.clear();
     if(qualification_) for(const auto& d:scene.draws) scene_bounds_.push_back(scene_draw_bounds(scene,d));
     scene_materials_ = scene.materials;
@@ -1406,7 +1405,13 @@ bool Renderer::upload_scene(const SceneData& input, const std::string& texture_d
     std::memcpy(vertex_base_, scene.vertices.data(), stats_.vertex_bytes);
     if(!lod_options_.enabled) std::memcpy(index_base_, scene.indices.data(), stats_.index_bytes);
     if (!build_textures(scene, texture_dir, log)) return false;
-    if(lod_options_.enabled) lod_source_centers_=draw_centroid_;
+    if (lod_options_.enabled &&
+        !lod_stream_.reset(lods_, scene.draws, &draw_centroid_, lod_options_,
+                           index_mem_.base, stats_.index_bytes)) {
+        error_ = "LOD slices exceed the index arena or a triangle exceeds the native index range";
+        if (log) log(error_.c_str());
+        return false;
+    }
     if(log){char line[160];std::snprintf(line,sizeof line,"render: lod_merge %d lod_index16 %d lod_merge_extent %.3f",lod_options_.merge,lod_options_.index16,double(lod_options_.merge_extent));log(line);}
     if(log) { char line[192];std::snprintf(line,sizeof line,"render: lod %d bias %.3f clusters %u groups %u sidecar %u B",lod_options_.enabled,double(lod_options_.bias),unsigned(lods_.clusters.size()),unsigned(lods_.groups.size()),unsigned(lods_.file_bytes));log(line); }
     if (!build_ui(log)) return false;
@@ -2365,6 +2370,13 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     ++audit_frame_;
     if (!waited_previous_frame_) wait_previous_frame();
     waited_previous_frame_ = false;
+    if (lod_options_.enabled) {
+        // The previous scene has retired. Publish dirty slices before BeginScene.
+        lod_stream_.select(camera, float(width_), float(width_)/height_, lod_options_.bias);
+        lod_stream_.upload();
+    }
+    const auto& scene_draws = lod_options_.enabled ? lod_stream_.draws() : scene_draws_;
+    const auto& draw_centers = lod_options_.enabled ? lod_stream_.centers() : draw_centroid_;
     prepare_ui(ui, language);
 
     if (particle_frame) prepare_particle_textures(*particle_frame);
@@ -2412,22 +2424,12 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     sceGxmSetFrontDepthFunc(context_, SCE_GXM_DEPTH_FUNC_LESS_EQUAL);
     sceGxmSetFrontDepthWriteEnable(context_, SCE_GXM_DEPTH_WRITE_ENABLED);
 
-    if(lod_options_.enabled && scene_lod_plan(lods_,lod_source_,camera,float(width_),float(width_)/height_,lod_options_.bias,
-        &lod_selection_,&scene_draws_,&lod_frame_indices_,&draw_centroid_,&lod_source_centers_,false,&lod_options_)) {
-        // wait_previous_frame retired this single buffer before any rewrite.
-        if(lod_options_.index16) {
-            // Tightly packed native U16 allocation; offsets are in U16 elements.
-            for(const auto& d:scene_draws_) {
-                auto* dst=index_base_+d.first_index;
-                for(uint32_t j=0;j<d.index_count;++j)dst[j]=uint16_t(lod_frame_indices_[d.first_index+j]);
-            }
-        } else if(!lod_frame_indices_.empty()) std::memcpy(index_base_,lod_frame_indices_.data(),lod_frame_indices_.size()*4);
-    }
     stats_.scene_draws = stats_.scene_triangles = 0;
-    std::vector<unsigned char> keep(scene_draws_.size(),1);
+    std::vector<unsigned char> keep;
     if(qualification_ && !lod_options_.enabled) {
+        keep.assign(scene_draws.size(), 1);
         std::vector<std::pair<float,size_t>> ranked;
-        for(size_t i=0;i<scene_draws_.size();++i) {
+        for(size_t i=0;i<scene_draws.size();++i) {
             if(spatial_cull_ && !scene_bounds_visible(scene_bounds_[i],wvp)){keep[i]=0;continue;}
             const auto& b=scene_bounds_[i]; float q[3]={camera.x,camera.y,camera.z},dist=0;
             for(int k=0;k<3;++k){float d=(b.lo[k]+b.hi[k])*0.5f-q[k];dist+=d*d;}
@@ -2438,7 +2440,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         for(size_t i=n;i<ranked.size();++i)keep[ranked[i].second]=0;
     }
     auto visible = [&](const SceneDraw& d) {
-        if(!keep[size_t(&d-scene_draws_.data())]) return false;
+        if(!keep.empty() && !keep[size_t(&d-scene_draws.data())]) return false;
         if(qualification_) return true;
         return d.binding_index < 0 || (size_t(d.binding_index) < scene_binding_states_.size() &&
             scene_binding_states_[size_t(d.binding_index)].visible);
@@ -2456,7 +2458,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // Opaque and masked, one draw per material. The lit fragment program
     // samples the cooked lightmap (or the white texel for unlit BSP/light
     // beams) in the same pass.
-    for (const SceneDraw& draw : scene_draws_) {
+    for (const SceneDraw& draw : scene_draws) {
         if (!visible(draw)) continue;
         const SceneMaterial* material = nullptr;
         if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
@@ -2511,8 +2513,8 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
     // but translucent/modulate do; sorting all three by centroid distance keeps
     // the cheap path uniform.
     std::vector<std::pair<float, size_t>> blended_order;
-    for (size_t i = 0; i < scene_draws_.size(); ++i) {
-        const SceneDraw& draw = scene_draws_[i];
+    for (size_t i = 0; i < scene_draws.size(); ++i) {
+        const SceneDraw& draw = scene_draws[i];
         if (!visible(draw)) continue;
         const SceneMaterial* material = nullptr;
         if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
@@ -2520,7 +2522,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
         const uint32_t flags = material ? material->flags : 0;
         if (!(flags & (kMaterialTranslucent | kMaterialAdditive | kMaterialModulate))) continue;
         if (hsr_opaque_ && material_pass != 2) continue;
-        const float* c = &draw_centroid_[i * 3];
+        const float* c = &draw_centers[i * 3];
         float moved[3];
         if (!qualification_ && draw.binding_index >= 0) {
             const float* m=scene_binding_states_[size_t(draw.binding_index)].delta;
@@ -2535,7 +2537,7 @@ void Renderer::draw_frame(const Camera& camera, const char* overlay_text,
                   return a.first > b.first;
               });
     for (const auto& entry : blended_order) {
-        const SceneDraw& draw = scene_draws_[entry.second];
+        const SceneDraw& draw = scene_draws[entry.second];
         const SceneMaterial* material = nullptr;
         if (draw.material_index >= 0 && size_t(draw.material_index) < scene_materials_.size())
             material = &scene_materials_[size_t(draw.material_index)];
