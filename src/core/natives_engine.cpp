@@ -453,13 +453,7 @@ void n_SetBase(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     (void)attach;
     World& w = W(vm, f);
     if (!self || !w.is_live(self)) return;
-    Object* old_base = w.get_object(self, "Base");
-    if (old_base == new_base) return;
-    // AActor::SetBase moves the actor between the two bases' Attached arrays;
-    // BasedActors iterates that list.
-    if (old_base) array_remove(old_base, "Attached", self);
-    w.set_object(self, "Base", new_base);
-    if (new_base) array_add(new_base, "Attached", self);
+    if (!update_actor_base(w, self, new_base)) return;
     w.event(self, "BaseChange");
     log_once(vm, "Engine.Actor.SetBase",
              "attached movement, floor offset and skeletal attachment are not simulated; Base is "
@@ -5397,6 +5391,15 @@ void particle_legacy_activate(Object* component, bool just_attached) {
 void particle_legacy_deactivate(Object* component) { particle_deactivate(component); }
 void particle_legacy_set_template(Object* component, Object* system) {
     particle_set_template(component, system);
+}
+
+bool update_actor_base(World& w, Object* actor, Object* new_base) {
+    auto* old_base = w.get_object(actor, "Base");
+    if (old_base == new_base) return false;
+    if (old_base) array_remove(old_base, "Attached", actor);
+    w.set_object(actor, "Base", new_base);
+    if (new_base) array_add(new_base, "Attached", actor);
+    return true;
 }
 
 void register_checkpoint_natives(Vm& vm) {

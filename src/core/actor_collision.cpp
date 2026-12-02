@@ -1557,6 +1557,48 @@ void volume_pass(World& w, Object* pawn, const std::set<Object*>& inside,
 
 }  // namespace
 
+PawnContacts actor_contacts(World& w, Object* pawn) {
+    PawnContacts out;
+    if (!pawn) return out;
+    auto collect = [&](const auto& table, auto& list) {
+        const auto it = table.find(pawn);
+        if (it != table.end()) for (auto* object : it->second)
+            if (w.is_live(object)) list.push_back(object);
+    };
+    collect(g_touching, out.touching);
+    collect(g_volumes, out.volumes);
+    out.physics_volume = w.get_object(pawn, "PhysicsVolume");
+    return out;
+}
+
+void restore_actor_contacts(World& w, Object* pawn, const PawnContacts& saved) {
+    const auto old = actor_contacts(w, pawn);
+    auto detach = [&](Object* other) {
+        touching_remove(pawn, other);
+        touching_remove(other, pawn);
+    };
+    for (auto* other : old.touching) detach(other);
+    for (auto* vol : old.volumes)
+        if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) detach(vol);
+    auto& touching = g_touching[pawn];
+    auto& volumes = g_volumes[pawn];
+    touching.clear();
+    volumes.clear();
+    for (auto* other : saved.touching) if (other != pawn && w.is_live(other)) {
+        touching.insert(other);
+        touching_add(pawn, other);
+        touching_add(other, pawn);
+    }
+    for (auto* vol : saved.volumes) if (vol != pawn && w.is_live(vol) && is_volume(vol)) {
+        volumes.insert(vol);
+        if (g_trigger_volume_class && vol->is_a(g_trigger_volume_class)) {
+            touching_add(pawn, vol);
+            touching_add(vol, pawn);
+        }
+    }
+    w.set_object(pawn, "PhysicsVolume", saved.physics_volume);
+}
+
 void tick_actor_collision(World& w, Object* pawn) {
     perf::RootZone<perf::RootCollision> root;
     perf::Zone zone(perf::kActorTouch);

@@ -24,6 +24,7 @@ void particle_legacy_set_template(Object* component, Object* system);
 class World;
 // The C++ AActor::setPhysics body behind Engine.Actor.SetPhysics: writes the
 // mode and notifies the physics volume. Returns false when nothing changed.
+bool update_actor_base(World& world, Object* actor, Object* base);
 bool actor_set_physics(World& world, Object* actor, uint8_t physics);
 
 // Force-translucency proxy state after a request (retail 0x823F90E8): the

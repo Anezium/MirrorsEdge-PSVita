@@ -75,6 +75,12 @@ void actor_collision_bind(Linker& linker);
 // One touch/volume pass for a pawn that moved this tick. Writes Touching,
 // sends Touch/UnTouch, ActorEnteredVolume/ActorLeavingVolume,
 // PhysicsVolumeChange and checks the actors' SeqEvent_Touch events.
+struct PawnContacts {
+    std::vector<Object*> touching, volumes;
+    Object* physics_volume = nullptr;
+};
+PawnContacts actor_contacts(World& world, Object* pawn);
+void restore_actor_contacts(World& world, Object* pawn, const PawnContacts& contacts);
 void tick_actor_collision(World& world, Object* pawn);
 
 // The blocking-actor sweep of the pawn movement: cylinders/boxes with

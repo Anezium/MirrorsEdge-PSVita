@@ -7,12 +7,14 @@
 #include <stdexcept>
 #include <unordered_map>
 
+#include "actor_collision.h"
 #include "audio_runtime.h"
 #include "checkpoint_reflection.h"
 #include "game.h"
 #include "kismet.h"
 #include "linker.h"
 #include "names.h"
+#include "natives_engine.h"
 #include "package.h"
 #include "player.h"
 #include "props.h"
@@ -49,12 +51,11 @@ const std::initializer_list<const char*> pawn_progress = {
     "HealthMax", "XPValue", "CurWonderlandDress"
 };
 const std::initializer_list<const char*> pawn_motion = {
-    "Velocity", "Acceleration", "DesiredRotation", "Physics", "Base",
+    "Velocity", "Acceleration", "DesiredRotation", "Physics",
     "bDesiredRotationSet", "bForceDesiredRotation", "bUnlockWhenReached", "bLockDesiredRotation",
     "Floor", "bJustTeleported", "bForceFloorCheck", "bIsJumping", "bIsDoubleJumping",
     "bWasOnGround", "bSimulateGravity", "GroundSpeed", "AirSpeed", "AccelRate",
-    "RotationRate", "MaxStepHeight", "bIgnoreBaseRotation", "bUpdateSimulatedPosition",
-    "Touching"
+    "RotationRate", "MaxStepHeight", "bIgnoreBaseRotation", "bUpdateSimulatedPosition"
 };
 const std::initializer_list<const char*> controller_motion = {
     "Rotation", "DesiredRotation", "PreCameraRot", "OldCameraRot", "bLastTickOnGround",
@@ -203,7 +204,7 @@ CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location) {
     // AMR continuation metadata belongs in KismetData, independent of
     // the retail controller record (which contains no velocity or clock).
     CheckpointWriter k;
-    k.word(2);
+    k.word(3);
     const auto write_names = [&](const std::vector<std::string>& values) {
         k.word(uint32_t(values.size()));
         for (const auto& value : values) k.text(value);
@@ -218,6 +219,22 @@ CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location) {
     const double current = w.time();
     std::memcpy(&time, &current, sizeof time);
     k.word(uint32_t(time)); k.word(uint32_t(time >> 32));
+    const auto pawn_loc = w.get_vec(pawn ? pawn : controller, "Location");
+    k.real(pawn_loc.x); k.real(pawn_loc.y); k.real(pawn_loc.z);
+    const auto pawn_rot = w.get_rot(pawn ? pawn : controller, "Rotation");
+    k.word(pawn_rot.pitch); k.word(pawn_rot.yaw); k.word(pawn_rot.roll);
+    auto write_ref = [&](Object* o) { k.text(o ? o->path() : ""); };
+    write_ref(w.get_object(pawn, "Base"));
+    const auto contacts = actor_contacts(w, pawn);
+    auto write_contacts = [&](const auto& list) {
+        std::vector<std::string> paths;
+        for (auto* o : list) paths.push_back(o->path());
+        std::sort(paths.begin(), paths.end());
+        write_names(paths);
+    };
+    write_contacts(contacts.touching);
+    write_contacts(contacts.volumes);
+    write_ref(contacts.physics_volume);
     checkpoint_write_fields(k, pawn, pawn_motion);
     checkpoint_write_fields(k, controller, controller_motion);
     if (stream) {
@@ -233,7 +250,7 @@ CheckpointSnapshot capture(World& w, Streaming* stream, const Vec3& location) {
 }
 
 CheckpointBootOrder read_boot_order(CheckpointReader& reader, const std::string& map) {
-    if (reader.word() != 2) throw std::runtime_error("unsupported checkpoint runtime data");
+    if (reader.word() != 3) throw std::runtime_error("unsupported checkpoint runtime data");
     CheckpointBootOrder order;
     auto read_names = [&](auto& names) {
         for (auto count = reader.count(1024); count; --count) {
@@ -410,11 +427,34 @@ int checkpoint_apply(World& w, Streaming* stream, const GameStartup& game, const
     std::memcpy(&seconds, &time, sizeof seconds);
     if (!std::isfinite(seconds) || seconds < 0) throw std::runtime_error("invalid checkpoint clock");
     w.restore_checkpoint_clock(frame, seconds);
-    // Discard the temporary PlayerStart turn before applying the saved
-    // request (older AMR files may lack the four tagged rotation flags).
+    const Vec3 captured_pos{k.real(), k.real(), k.real()};
+    const Rot3 captured_rot{int32_t(k.word()), int32_t(k.word()), int32_t(k.word())};
+    const bool same_pose = !pawn_path.empty() &&
+        captured_pos.x == safe_location.x && captured_pos.y == safe_location.y &&
+        captured_pos.z == safe_location.z && captured_rot.pitch == safe_rotation.pitch &&
+        captured_rot.yaw == safe_rotation.yaw && captured_rot.roll == safe_rotation.roll;
+    const auto base = k.text();
+    PawnContacts contacts;
+    auto read_contacts = [&](auto& out) {
+        for (auto n = k.count(8192); n; --n)
+            if (auto* object = resolve(k.text())) out.push_back(object);
+    };
+    read_contacts(contacts.touching);
+    read_contacts(contacts.volumes);
+    contacts.physics_volume = resolve(k.text());
     w.set_bool(pawn, "bDesiredRotationSet", false);
-    checkpoint_read_fields(k, pawn, pawn_motion, resolve);
-    checkpoint_read_fields(k, controller, controller_motion, resolve);
+    checkpoint_read_fields(k, same_pose ? pawn : nullptr, pawn_motion, resolve);
+    checkpoint_read_fields(k, same_pose ? controller : nullptr, controller_motion, resolve);
+    if (!same_pose) {
+        w.set_vec(pawn, "Velocity", {});
+        w.set_vec(pawn, "Acceleration", {});
+        w.set_vec(pawn, "Floor", {});
+        w.set_byte(pawn, "Physics", 2); // PHYS_Falling settles at the new location
+        w.set_rot(pawn, "DesiredRotation", safe_rotation);
+        w.set_rot(controller, "Rotation", safe_rotation);
+        contacts = {};
+    }
+
     std::vector<CheckpointLevelState> requests;
     for (auto n = k.count(1024); n; --n)
         requests.push_back({k.text(), k.byte() != 0, k.byte() != 0});
@@ -435,6 +475,8 @@ int checkpoint_apply(World& w, Streaming* stream, const GameStartup& game, const
     // move. Do not snap to the startup PlayerStart floor after it.
     w.set_vec(pawn, "Location", safe_location);
     w.set_rot(pawn, "Rotation", safe_rotation);
+    update_actor_base(w, pawn, same_pose ? resolve(base) : nullptr);
+    restore_actor_contacts(w, pawn, contacts);
     if (log) log("checkpoint restored " + s.map + " f" + std::to_string(frame) + " actors " +
                  std::to_string(applied) + " skipped " + std::to_string(skipped) + " destroyed " +
                  std::to_string(destroyed));
