@@ -67,7 +67,13 @@ def main(binary):
             require(loaded, counter)
             compare_rows(pawn_bits(uninterrupted)[resume_at:], pawn_bits(loaded),
                          f"fresh process resume {mode or 'retained'}")
-            print(f"W1 checkpoint pawn bits match all frames {resume_at + 1}–3841")
+            loaded_again = run(binary, [*args, *mode, "--save-dir", directory,
+                                        "--resume-checkpoint-tape"])
+            require(loaded_again, "checkpoint restored Chapter1_W1_P")
+            require(loaded_again, counter)
+            compare_rows(pawn_bits(loaded), pawn_bits(loaded_again),
+                         f"independent process resumes {mode or 'retained'}")
+            print(f"W1 uninterrupted and two cold loads match all frames {resume_at + 1}–3841")
 
         title = [packages, "--coalesced", coalesced, "--level", "AliceEntry", "--start",
                  "playerstart", "--ticks", "54", "--input", "ui_accept:40-41",
