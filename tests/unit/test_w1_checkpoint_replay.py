@@ -40,9 +40,14 @@ def main(binary):
             "3841", "--kismet-trace", "--input", tape.read_text(encoding="utf-8").strip()]
     with tempfile.TemporaryDirectory(prefix="amr-checkpoint-") as directory:
         for mode in ([], ["--release-packages"]):
-            uninterrupted = run(binary, [*args, *mode, "--save-dir", directory,
-                                        "--level", "Chapter1_W1_P", "--start", "w1_blade_approach"])
+            start = ["--level", "Chapter1_W1_P", "--start", "w1_blade_approach"]
+            uninterrupted = run(binary, [*args, *mode, "--save-dir", directory, *start])
             require(uninterrupted, counter)
+            # Storage only adds the save; play must not depend on --save-dir.
+            without_storage = run(binary, [*args, *mode, *start])
+            require(without_storage, counter)
+            compare_rows(pawn_bits(without_storage), pawn_bits(uninterrupted),
+                         f"with and without --save-dir {mode or 'retained'}")
             require(uninterrupted, 'SeqEvent_Touch_2 [Checkpoints] [0] "Touched" -> '
                                    'AliceGame.SeqAct_Checkpoint SeqAct_Checkpoint_3')
             require(uninterrupted, 'SeqAct_Checkpoint_3 [Checkpoints] [1] "Finished"')

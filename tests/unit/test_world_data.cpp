@@ -14,10 +14,12 @@
 //    site gives them; AllActors additionally carries a real iterator body.
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "core/checkpoint_runtime.h"
 #include "core/instance.h"
 #include "core/linker.h"
 #include "core/natives_engine.h"
@@ -243,6 +245,52 @@ TEST(world_timers_real_packages) {
     CHECK_EQ(w.timer_count(a, func, nullptr), -1.f);
 
     vm.register_native("Engine.Actor.SetLocationNoCheck", saved);
+}
+
+// AlicePawn.RevertDeathRagdoll is a native timer body with a cooked script.
+// Its dispatch must not change when checkpoint storage is attached.
+TEST(world_native_timer_dispatch_does_not_depend_on_storage) {
+    if (skip_if_no_data()) return;
+    RealWorld& r = shared();
+    CHECK(r.ok);
+    if (!r.ok) return;
+    World& w = *r.world;
+    Vm& vm = *r.vm;
+
+    Object* a = first_live_actor(w, true);
+    Class* pawn_class = r.lk.find_class("AliceGame.AlicePawn");
+    Function* fn = engine_function(r.lk, "AliceGame.AlicePawn.RevertDeathRagdoll");
+    CHECK(a && pawn_class && fn);
+    if (!a || !pawn_class || !fn) return;
+    CHECK((fn->func_flags & FUNC_Native) && !fn->script.empty());
+    Object* target = vm.new_object(pawn_class, w.world_info()->outer, names().make("TimerStoragePawn"));
+    CHECK(target != nullptr);
+    if (!target) return;
+
+    static int fires = 0;
+    const NativeFn saved = vm.native_of(fn);
+    vm.register_native("AliceGame.AlicePawn.RevertDeathRagdoll",
+                       [](Vm& v, Frame& f, Object*, uint8_t*) { v.finish(f); ++fires; });
+    const auto errors = [&] {
+        int n = 0;
+        for (const auto& [key, count] : w.event_errors())
+            if (key.rfind("timer RevertDeathRagdoll", 0) == 0) n += count;
+        return n;
+    };
+    CheckpointRuntime storage((std::filesystem::temp_directory_path() / "amr-timer-storage").string(),
+                              nullptr, {}, "unit");
+    const Name func = names().make("RevertDeathRagdoll");
+    for (bool with_storage : {false, true}) {
+        fires = 0;
+        const int before = errors();
+        w.checkpoint_runtime = with_storage ? &storage : nullptr;
+        w.set_timer(a, 0.1f, false, func, target);
+        w.tick(0.25f);
+        CHECK_EQ(fires, 1);
+        CHECK_EQ(errors(), before);
+    }
+    w.checkpoint_runtime = nullptr;
+    if (saved) vm.register_native("AliceGame.AlicePawn.RevertDeathRagdoll", saved);
 }
 
 // --- Spawn / Destroy --------------------------------------------------------
