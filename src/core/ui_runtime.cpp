@@ -190,6 +190,26 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
         return false;
     }
     if (m.asset != UiAsset::Hud) return false;
+    if (method == "HysteriaReady" || method == "CancelHysteriaReady") {
+        m.hud.hysteria_ready = method == "HysteriaReady";
+        record(id, std::string(method).c_str());
+        return true;
+    }
+    if (method == "HysteriaInto" || method == "HysteriaOut") {
+        m.hud.hysteria_ready = false;
+        m.hud.hysteria_active = method == "HysteriaInto";
+        m.hud.hysteria_count = m.hud.hysteria_active ? 360 : 0;
+        const auto* duration = std::get_if<float>(&arg);
+        m.hud.hysteria_duration = m.hud.hysteria_active && duration ? *duration : 0.f;
+        if (m.hud.hysteria_active) record(id, "HysteriaInto", {arg});
+        else record(id, "HysteriaOut");
+        return true;
+    }
+    if (method == "CancelHysteriaCount") {
+        m.hud.hysteria_count = integer(arg, m.hud.hysteria_count);
+        record(id, "CancelHysteriaCount", {arg});
+        return true;
+    }
     if (method == "showDeath") {
         // The cooked HUD has already called SetFocus(true, true). Keep the
         // choice explicit and forward it to its real ExternalInterface.

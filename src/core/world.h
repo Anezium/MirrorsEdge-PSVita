@@ -48,6 +48,15 @@ public:
 
     void set_game_config(const ConfigDb& config) { game_config_ = &config; }
     const ConfigDb* game_config() const { return game_config_; }
+    // Observes the submission to the speed controller, not an accepted
+    // effect. The shared controller's arbitration is not simulated.
+    struct SlomoSubmission {
+        float min_scale = 1.f, decrease = 0.f, freeze = 0.f, increase = 0.f;
+        int32_t priority = 0;
+    };
+    bool submit_slomo(SlomoSubmission request);
+    SlomoSubmission last_slomo_submission() const { return last_slomo_submission_; }
+    uint64_t slomo_submissions() const { return slomo_submissions_; }
     struct MeleeActivation { float override_damage = 0.f; bool allow_npc_targets = false; int32_t npc_damage = -1; };
     MeleeActivation melee_activation(Object* weapon) const;
     void set_melee_activation(Object* weapon, MeleeActivation activation) { melee_activations_[weapon] = activation; }
@@ -305,6 +314,8 @@ private:
     Property* timers_prop_ = nullptr;
     Property* static_prop_ = nullptr;
     Property* no_delete_prop_ = nullptr;
+    SlomoSubmission last_slomo_submission_;
+    uint64_t slomo_submissions_ = 0;
     std::map<std::string, int> event_errors_;
     std::set<std::string> notes_;
     double time_ = 0.0;

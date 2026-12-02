@@ -69,7 +69,10 @@ public:
                     value = value * 10 + uint64_t(s[i] - '0');
                     fits = value <= 0x7FFFFFFFu;
                 }
-                if (fits) return ch ? make(s.substr(0, ch), int32_t(value) + 1) : Name{};
+                if (fits) {
+                    const int32_t number = value == INT32_MAX ? INT32_MIN : int32_t(value) + 1;
+                    return ch ? make(s.substr(0, ch), number) : Name{};
+                }
             }
         }
         return make(s);
@@ -83,7 +86,10 @@ public:
     std::string str(const Name& n) const {
         if (n.index >= text_.size()) return "<bad-name>";
         if (n.number == 0) return text_[n.index];
-        return text_[n.index] + "_" + std::to_string(n.number - 1);
+        // The largest accepted decimal suffix uses the high bit of the
+        // raw instance number in the cook. Decode it without signed overflow.
+        const int32_t suffix = n.number == INT32_MIN ? INT32_MAX : n.number - 1;
+        return text_[n.index] + "_" + std::to_string(suffix);
     }
     size_t size() const { return text_.size(); }
 

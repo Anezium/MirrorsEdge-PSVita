@@ -39,6 +39,9 @@ public:
     void set_buttons(uint32_t held) { buttons_ = held; }
     void tick();
     bool has_journal() const;
+    // Cooked Kismet HUD tutorial state, independent of focused GFx lessons.
+    void set_kismet_tutorial(const char* key) { kismet_tutorial_ = key; }
+    const std::string& kismet_tutorial() const { return kismet_tutorial_; }
     void request_title_new_game() { title_new_game_ = true; }
     void request_title_continue() { title_continue_ = true; }
     bool title_continue() const { return title_continue_; }
@@ -60,6 +63,7 @@ private:
     }};
     uint32_t buttons_ = 0, previous_buttons_ = 0;
     std::string language_ = "INT";
+    std::string kismet_tutorial_;
     bool title_new_game_ = false;
     bool title_continue_ = false;
 };

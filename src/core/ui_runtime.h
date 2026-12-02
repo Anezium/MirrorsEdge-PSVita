@@ -28,6 +28,9 @@ const char* ui_asset_name(UiAsset asset);
 struct UiHud {
     int health = 0, health_max = 0, teeth = 0, weapon = -1;
     bool visible = true, london = false;
+    bool hysteria_ready = false, hysteria_active = false;
+    int hysteria_count = 0;
+    float hysteria_duration = 0.f;
 };
 
 struct UiView {

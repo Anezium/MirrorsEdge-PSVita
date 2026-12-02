@@ -1,13 +1,18 @@
 // Local player creation and PlayerTick (player.h).
 #include "player.h"
 
-#include <cstring>
 #include <algorithm>
+#include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <sstream>
+#include <variant>
 
 #include "linker.h"
+#include "kismet.h"
 #include "props.h"
 #include "world.h"
 #include "detmath.h"
@@ -84,6 +89,118 @@ void fill_dt(Function* fn, uint8_t* parms, const void* arg) {
 
 }  // namespace
 
+namespace {
+bool script_console_exec(World& world, Object* receiver, std::string_view command) {
+    if (!receiver) return false;
+    std::istringstream input{std::string(command)};
+    std::string token;
+    if (!(input >> token)) return false;
+    const auto* function = world.vm().find_function(receiver, names().make(token));
+    if (!function || !(function->func_flags & FUNC_Exec)) return false;
+    if (function->name == names().make("TryToCancelMatinee") &&
+        function->path() == "AliceGame.AlicePlayerController.TryToCancelMatinee") {
+        world.note_once("Input exec stopped at TryToCancelMatinee: ShouldShowSkipUI is not qualified");
+        return false;
+    }
+    using Arg = std::pair<const Property*, std::variant<int32_t, float>>;
+    std::vector<Arg> args;
+    for (auto* property : function->own_props) {
+        if (!(property->prop_flags & CPF_Parm) || (property->prop_flags & CPF_ReturnParm)) continue;
+        if (!(input >> token)) {
+            if (property->prop_flags & CPF_OptionalParm) break;
+            return false;
+        }
+        if (property->pk == PropKind::Int) {
+            int32_t n = 0;
+            const auto v = std::from_chars(token.data(), token.data() + token.size(), n);
+            if (v.ec != std::errc{} || v.ptr != token.data() + token.size()) return false;
+            args.emplace_back(property, n);
+        } else if (property->pk == PropKind::Float) {
+            char* end = nullptr;
+            errno = 0;
+            const float n = std::strtof(token.c_str(), &end);
+            if (errno || end != token.c_str() + token.size() || !std::isfinite(n)) return false;
+            args.emplace_back(property, n);
+        } else {
+            // Additional reflected console types can be qualified separately.
+            return false;
+        }
+    }
+    const bool dispatched = world.event_parms(receiver, names().str(function->name).c_str(),
+        [&](Function*, uint8_t* parms) {
+            for (const auto& [p, value] : args) {
+                if (auto* n = std::get_if<int32_t>(&value)) put_int(parms + p->offset, *n);
+                else put_float(parms + p->offset, std::get<float>(value));
+            }
+        });
+    if (dispatched && world.kismet() && world.kismet()->trace_enabled())
+        world.kismet()->trace_line("f" + std::to_string(world.frame()) + " exec " +
+                                   std::string(command) + " -> " + function->path());
+    // A selected exec handler does not fall through to a second object.
+    return true;
+}
+
+std::string_view trim_binding(std::string_view s) {
+    const auto first = s.find_first_not_of(" \t");
+    if (first == std::string_view::npos) return {};
+    return s.substr(first, s.find_last_not_of(" \t") - first + 1);
+}
+}
+
+bool player_script_exec(World& world, Object* controller, std::string_view command) {
+    if (!world.get_object(controller, "Player")) return false;
+    auto* pawn = world.get_object(controller, "Pawn");
+    for (auto* receiver : {world.get_object(controller, "PlayerInput"), controller, pawn,
+                           world.get_object(pawn, "InvManager"), world.get_object(pawn, "Weapon"),
+                           world.get_object(controller, "myHUD"), world.get_object(world.world_info(), "Game"),
+                           world.get_object(controller, "CheatManager")})
+        if (script_console_exec(world, receiver, command)) return true;
+    return false;
+}
+
+bool LocalPlayer::input_key(Name key, InputKeyPhase phase) {
+    if (!input_ || !input_->props) return false;
+    auto* prop = prop_on(input_, "Bindings");
+    auto* inner = prop_inner(prop);
+    auto* type = prop_struct_type(inner);
+    std::string commands;
+    if (prop && prop->pk == PropKind::Array && type) {
+        auto* name = type->find_prop(names().make("Name"));
+        auto* command = type->find_prop(names().make("Command"));
+        auto* control = type->find_prop(names().make("Control"));
+        auto* shift = type->find_prop(names().make("Shift"));
+        auto* alt = type->find_prop(names().make("Alt"));
+        const auto& bindings = *reinterpret_cast<const ScriptArray*>(input_->props + prop->offset);
+        for (int i = bindings.num; name && command && i-- > 0;) {
+            const auto* data = static_cast<const uint8_t*>(bindings.data) + size_t(i) * prop_element_stride(inner);
+            Name bound;
+            std::memcpy(&bound, data + name->offset, sizeof bound);
+            // These are unmodified key samples. Modified bindings don't match.
+            if (bound != key || (control && bool_get(control, data + control->offset)) ||
+                (shift && bool_get(shift, data + shift->offset)) ||
+                (alt && bool_get(alt, data + alt->offset))) continue;
+            commands = str_get(*reinterpret_cast<const ScriptArray*>(data + command->offset));
+            break;
+        }
+    }
+    bool handled = false;
+    std::string_view rest(commands);
+    while (!rest.empty()) {
+        auto bar = rest.find('|');
+        auto clause = trim_binding(rest.substr(0, bar));
+        rest = bar == rest.npos ? std::string_view{} : rest.substr(bar + 1);
+        const auto split = clause.find_first_of(" \t");
+        const bool on_release = names().make(std::string(clause.substr(0, split))) == names().make("OnRelease");
+        if (on_release) clause = split == clause.npos ? std::string_view{} : trim_binding(clause.substr(split));
+        if (clause.empty() || phase == InputKeyPhase::Repeat ||
+            on_release != (phase == InputKeyPhase::Released)) continue;
+        handled |= script_console_exec(world_, input_, clause) || player_script_exec(world_, controller_, clause);
+    }
+    // The following retail ExecInputKey notification isn't the producer of
+    // TriggerHysteria. Its separate cinematic-skip native is not qualified.
+    return handled;
+}
+
 LocalPlayer::LocalPlayer(World& world, Vm& vm) : world_(world), vm_(vm) {}
 
 LocalPlayer::~LocalPlayer() {
@@ -132,9 +249,7 @@ bool LocalPlayer::create(Object* controller, std::string* why) {
     input_ = get_object_on(controller_, "PlayerInput");
     if (!input_) return fail("InitInputSystem did not create a PlayerInput");
     if (input_->name.none()) input_->name = names().make("PlayerInput");
-    // The script's `new(self) PlayerInputClass` sets the C++ outer; the
-    // script-visible Outer property is set here so PlayerInput.Outer (the
-    // controller PlayerInput calls for MoveInputIgnored/HandleWalking) resolves.
+    // The local input methods read the controller through reflected Outer.
     set_object_on(input_, "Outer", controller_);
     if (!world_.event(controller_, "SpawnPlayerCamera"))
         return fail("PlayerController.SpawnPlayerCamera is missing");
@@ -359,6 +474,11 @@ ContextActionResult LocalPlayer::apply_pad(const PadSample& sample) {
     set_axis("aTurn", pad_binding_axis(sample.rx, false, .2f));
     // Device Y is down-positive; cooked LookUpScale=-250 supplies the inversion.
     set_axis("aLookUp", pad_binding_axis(sample.ry, false, .2f, .8f));
+    if (left_click_ != sample.left_click) {
+        left_click_ = sample.left_click;
+        input_key(names().make("XboxTypeS_LeftThumbstick"),
+                  left_click_ ? InputKeyPhase::Pressed : InputKeyPhase::Released);
+    }
     return set_context_button(sample.context_down);
 }
 

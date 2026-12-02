@@ -625,14 +625,23 @@ void n_ConsoleCommand(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     if (r) put_str(r, "");
 }
 
-void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object*, uint8_t* r) {
+void n_PlayerConsoleCommand(Vm& vm, Frame& f, Object* controller, uint8_t* r) {
     const std::string command = vm.get_str(f);
     (void)vm.get_bool(f);
     vm.finish(f);
-    if (command != "trophy unlock=13" && command != "trophy unlock=14" &&
-        command != "trophy unlock=15" && command != "trophy unlock=16")
+    const bool trophy = command == "trophy unlock=13" || command == "trophy unlock=14" ||
+                        command == "trophy unlock=15" || command == "trophy unlock=16";
+    // The local-player FExec route is qualified on standalone. Keep the
+    // original diagnostics for listen-server emulation and bare VM probes.
+    if (vm.world && vm.world->local_player() && vm.world->get_byte(vm.world->world_info(), "NetMode") == 0) {
+        if (vm.world->get_object(controller, "Player"))
+            if (!player_script_exec(*vm.world, controller, command) && trophy)
+                vm.log().push_back("Trophy request (not awarded): " + command);
+    } else if (trophy) {
+        vm.log().push_back("Trophy request (not awarded): " + command);
+    } else {
         vm.fail(&f, "PlayerController.ConsoleCommand: unsupported command " + command);
-    vm.log().push_back("Trophy request (not awarded): " + command);
+    }
     if (r) put_str(r, "");
 }
 

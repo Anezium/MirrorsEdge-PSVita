@@ -308,6 +308,7 @@ UiValue script_arg(const Frame& f, unsigned index) {
         const uint8_t* data = f.locals + p->offset;
         if (p->pk == PropKind::Bool) return bool_get(p, data);
         if (p->pk == PropKind::Int) { int32_t n; std::memcpy(&n, data, sizeof n); return n; }
+        if (p->pk == PropKind::Float) { float n; std::memcpy(&n, data, sizeof n); return n; }
         if (p->pk == PropKind::Str) return str_get(*reinterpret_cast<const ScriptArray*>(data));
         return {};
     }
@@ -323,7 +324,8 @@ void n_ActionScriptVoid(Vm& vm, Frame& f, Object* self, uint8_t* r) {
         UiValue arg, second;
         if (path == "_root.UpdateAliceHealth" || path == "_root.UpdateTeeth" ||
             path == "_root.changeWeapon" || path == "_root.ChangeAliceEnvironment" ||
-            path == "_root.Hide") {
+            path == "_root.Hide" || path == "_root.HysteriaInto" ||
+            path == "_root.CancelHysteriaCount") {
             arg = script_arg(f, 0);
             second = script_arg(f, 1);
         }

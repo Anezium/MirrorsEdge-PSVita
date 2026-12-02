@@ -29,6 +29,7 @@ struct PadSample {
     float dt = 1.f / 30.f;
     int lx = 128, ly = 128, rx = 128, ry = 128;
     bool context_down = false;
+    bool left_click = false;
 };
 bool parse_pad_script(const std::string& text, std::vector<PadSample>* out, std::string* why);
 float pad_binding_axis(int value, bool invert, float deadzone, float speed = 1.f);
@@ -58,6 +59,11 @@ struct LocalInputSample {
     std::array<float, 7> axes{};
     bool context_down = false;
 };
+
+// Player FExec fallback, restricted to supported reflected parameter kinds.
+bool player_script_exec(World& world, Object* controller, std::string_view command);
+
+enum class InputKeyPhase { Pressed, Released, Repeat };
 
 class LocalPlayer {
 public:
@@ -92,6 +98,7 @@ public:
     // Zeroes every axis, the state of the input device at the start of a frame.
     void begin_frame();
     ContextActionResult apply_pad(const PadSample& sample);
+    bool input_key(Name key, InputKeyPhase phase);
     // Same CameraCache.POV read by the cooked GetCameraViewPoint.
     bool camera_pov(PlayerCameraPOV* out) const;
     std::string pad_diagnostic(int frame, const PadSample& sample) const;
@@ -120,6 +127,7 @@ private:
     Object* camera_ = nullptr;
     int ticks_ = 0;
     bool context_down_ = false;
+    bool left_click_ = false;
     bool live_pad_ = false;
 };
 

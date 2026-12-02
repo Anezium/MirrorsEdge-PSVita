@@ -1272,6 +1272,17 @@ bool melee_slomo_admitted(uint8_t condition, bool death_gate, bool area_success,
     }
 }
 
+Object* alice_dummy_notify_weapon(World& world, Object* pawn, Object* notify) {
+    auto* dummy_class = world.linker().find_class("AliceGame.AliceDummyWeapon");
+    auto* weapon_class = field<Object*>(notify->cls, notify->props, "WeaponClass");
+    if (!dummy_class || weapon_class != dummy_class ||
+        !pawn->is_a(world.linker().find_class("AliceGame.AlicePawn")) ||
+        !field<Object*>(pawn->cls, pawn->props, "Mesh") ||
+        !world.get_object(pawn, "InvManager")) return nullptr;
+    auto* weapon = world.get_object(pawn, "DummyWeapon");
+    return world.is_live(weapon) && weapon->cls == dummy_class ? weapon : nullptr;
+}
+
 bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify) {
     if (!notify || !notify->cls) return false;
     const std::string cls = notify->cls->path();
@@ -1282,11 +1293,34 @@ bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify) 
     Class* pawn_class = world.pawn_class();
     if (!owner || !world.is_live(owner) || !pawn_class || !owner->is_a(pawn_class)) return true;
     if (!world.get_object(owner, "InvManager")) return true;
-    // W1 Alice authorings omit WeaponClass: the live weapon. The authored-
-    // class branch (inventory lookup, SetNewWeapon) is not implemented.
-    if (world.get_object(notify, "WeaponClass")) {
-        world.note_once("TriggerMeleeAttack*: the authored WeaponClass branch is not implemented");
+    const auto* authored_class = field<Object*>(notify->cls, notify->props, "WeaponClass");
+    if (slomo && authored_class && authored_class == world.linker().find_class("AliceGame.AliceDummyWeapon")) {
+        if (auto* dummy = alice_dummy_notify_weapon(world, owner, notify)) {
+            const bool admitted = melee_slomo_admitted(world.get_byte(notify, "SlomoTriggerCondition"),
+                world.get_bool(world.world_info(), "bDeathSlomoEnable"),
+                world.get_bool(dummy, "bPreCalcAreaCheckSucess"), world.get_bool(dummy, "bPreCalcDeathCheckSucess"),
+                world.get_object(dummy, "PreCalcDeathDamageTarget") != nullptr,
+                world.get_bool(dummy, "bPreCalcDeathDamageTargetShield"));
+            if (admitted) {
+                if (world.submit_slomo({world.get_float(notify, "MinScale"), world.get_float(notify, "DecTime"),
+                        world.get_float(notify, "FrzTime"), world.get_float(notify, "IncTime"),
+                        world.get_byte(notify, "Priority")}))
+                    trace(world, dummy, "Hysteria clip submitted slomo");
+                if (world.get_bool(notify, "EnableSlomoSound")) world.event(notify, "SetSlomoSoundMode");
+            }
+        }
+        // A missing authored dummy cannot fall back to an unrelated weapon.
         return true;
+    }
+    if (authored_class) {
+        // The authored-class inventory lookup and SetNewWeapon are only for
+        // Kynapse pawns. A non-Kynapse Alice keeps her current weapon after
+        // the exact DummyWeapon substitution above (W1 combo-notifies spec).
+        const auto* kynapse_pawn = world.linker().find_class("AliceGame.AliceGameKynapsePawn");
+        if (owner->is_a(kynapse_pawn)) {
+            world.note_once("TriggerMeleeAttack*: the Kynapse authored WeaponClass branch is not implemented");
+            return true;
+        }
     }
     Object* weapon = world.get_object(owner, "Weapon");
     Class* game_weapon = world.linker().find_class("AliceGame.AliceGameWeapon");
@@ -1400,7 +1434,7 @@ void npc_projectile_prepare_knockback(World& world, Object* projectile, Object* 
                                world.get_byte(projectile,"DamageStrength"));
 }
 
-void npc_weapon_begin_radius(World& world, Object* weapon) {
+void weapon_begin_radius(World& world, Object* weapon) {
     if (!world.is_live(weapon)) return;
     auto* owner = world.get_object(weapon, "Instigator");
     Object* info = world.get_object(weapon,"RadiusAttackActorList");
@@ -1414,7 +1448,9 @@ void npc_weapon_begin_radius(World& world, Object* weapon) {
     if (!world.is_live(weapon) || (owner && !world.is_live(owner))) return;
     const auto ray = radius_surface_ray(world.get_vec(weapon,"RadiusAttackLocation"));
     const auto hits = radius_world_ray(world,weapon,ray);
-    trace(world,weapon,("NPC weapon initial radius ray flags=0x2886 start="+trace_point(ray.start)+
+    const char* lane = weapon->is_a(world.linker().find_class("AliceGame.AliceDummyWeapon"))
+        ? "Alice dummy weapon" : "NPC weapon";
+    trace(world,weapon,(std::string(lane)+" initial radius ray flags=0x2886 start="+trace_point(ray.start)+
                          " end="+trace_point(ray.end)+" hits="+std::to_string(hits.size())).c_str());
     for (const auto& hit : hits) {
         if (!world.is_live(hit.actor)) continue;
@@ -1498,9 +1534,17 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
             inspect_breakable_contacts(world, weapon, instigator, range);
     }
     const float radius_left = world.get_float(weapon,"RadiusDamageLeftTime");
-    if (radius_left > .0001f && weapon->is_a(world.linker().find_class("AliceGame.WeaponForNPC"))) {
+    const bool npc_radius = radius_left > .0001f &&
+        weapon->is_a(world.linker().find_class("AliceGame.WeaponForNPC"));
+    const bool dummy_radius = radius_left > .0001f &&
+        weapon->is_a(world.linker().find_class("AliceGame.AliceDummyWeapon"));
+    if (npc_radius || dummy_radius) {
         const auto tick = weapon_radius_tick_plan(radius_left,dt);
-        if (tick.query) inspect_radius_pawns(world,weapon);
+        if (tick.query && npc_radius) inspect_radius_pawns(world,weapon);
+        // Keep the shared timer/tracker lifecycle. The established NPC
+        // receiver lane is not evidence for AliceDummyWeapon's hit packet.
+        if (tick.query && dummy_radius)
+            world.note_once("AliceDummyWeapon: player radius hit admission and damage are not qualified");
         if (world.is_live(weapon)) {
             world.set_float(weapon,"RadiusDamageLeftTime",tick.left);
             if (tick.reset) world.event_parms(world.get_object(weapon,"RadiusAttackActorList"),"Reset",{},{},true);
@@ -1508,7 +1552,33 @@ void weapon_melee_tick(World& world, Object* weapon, float dt) {
     }
 }
 
+// Retail body 0x82AE2BF0. The entry script timer and the clip notifies
+// independently reach the shared weapon arm continuation.
+void trigger_enter_hysteria_radius(Vm& vm, Frame& frame, Object* pawn, uint8_t*) {
+    vm.finish(frame);
+    if (!vm.world || !pawn) return;
+    auto& world = *vm.world;
+    auto* weapon = world.get_object(pawn, "DummyWeapon");
+    if (!world.is_live(weapon)) return;
+    world.set_bool(pawn, "ActivateRumbleOnWeaponHit", false);
+    world.set_bool(weapon, "bRadiusAttackCollisionTestActive", true);
+    world.set_name(weapon, "RadiusAttackSocket", names().make("RadiusDamage"));
+    world.set_float(weapon, "RadiusDamageLeftTime", 0.5f);
+    world.set_float(weapon, "RadiusDamageLength", 700.f);
+    world.set_float(weapon, "RadiusDamageValue", 0.f);
+    write_field(weapon->cls, weapon->props, "CurrentKnockBackParamID", int32_t(6));
+    world.set_byte(weapon, "CurrentDamageStrength", 3);
+    world.set_float(weapon, "RadiusDamageRetriggerTime", 0.1f);
+    write_field(weapon->cls, weapon->props, "RadiusDamageMaxTriggerCount", int32_t(5));
+    world.event(weapon, "TriggerRadiusDamageLight");
+    trace(world, weapon, "Hysteria native dispatched radius light");
+    weapon_begin_radius(world, weapon);
+    if (world.submit_slomo({0.2f, 0.2f, 1.5f, 0.2f, 0}))
+        trace(world, weapon, "Hysteria native submitted slomo");
+}
+
 void register_weapon_melee_natives(Vm& vm) {
+    (void)vm.register_native("AliceGame.AlicePawn.TriggerEnterHysteriaRadiusDamage", trigger_enter_hysteria_radius);
     (void)vm.register_native("AliceGame.AliceGameWeaponBase.SendActiveMeleeAttackMessage", active_message);
     (void)vm.register_native("AliceGame.AliceGameWeaponBase.SendDeactiveMeleeAttackMessage", deactivate_message);
     (void)vm.register_native("AliceGame.AliceGameWeaponBase.SendKeyPoseMeleeAttackCollisionMessage", key_pose_message);

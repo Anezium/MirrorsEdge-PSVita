@@ -747,7 +747,7 @@ int run_game_app(ScenarioHost& host, const GameAppOptions& options, LogFn log,
             *dt = real;
             if (frame.player) {
                 live_sample = PadSample{*dt, pad.lx, pad.ly, pad.rx, pad.ry,
-                    (pad.buttons & SCE_CTRL_SQUARE) != 0};
+                    (pad.buttons & SCE_CTRL_SQUARE) != 0, (pad.buttons & SCE_CTRL_L3) != 0};
                 if (pad_record) std::fprintf(pad_record.get(), "%.9g %d %d %d %d %d\n",
                     double(*dt), live_sample.lx,live_sample.ly,live_sample.rx,live_sample.ry,
                     int(live_sample.context_down));
