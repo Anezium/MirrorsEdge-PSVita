@@ -85,6 +85,7 @@ private:
         uint64_t new_game_due = 0;
         bool continue_enabled = false;
         bool select_continue = false;
+        bool death_dialog = false;
         UiHud hud;
     };
 

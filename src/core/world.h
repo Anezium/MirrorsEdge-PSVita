@@ -158,6 +158,8 @@ public:
     uint32_t add_unload_listener(Vm::UnloadListener listener) {
         return vm_.add_unload_listener(std::move(listener));
     }
+    // Published by the checkpoint owner after validating the written slot.
+    bool checkpoint_available = false;
     double time() const { return time_; }
     int frame() const { return frame_; }
     const StateFrame* script_state(const Object* o) const { return vm_.current_state_frame(o); }

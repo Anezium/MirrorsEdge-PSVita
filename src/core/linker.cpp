@@ -712,6 +712,22 @@ bool Linker::parse_field(Package* p, size_t e, Object* o) {
                 error(o->path() + buf);
             } else {
                 ++stats_.scripts_ok;
+                // TV-0050 specifies a neutral bone-fallback rotation. The
+                // two audited AliceGame exports serialize (0,0,1) here.
+                // Normalize only that literal; socket and carried transforms
+                // must pass through unchanged.
+                if ((e == 4361 - 1 || e == 4366 - 1) && p->name() == "AliceGame" &&
+                    o->kind == ObjKind::Function && o->outer &&
+                    o->outer->name == names().make("AlicePawn") &&
+                    o->name == names().make(e == 4361 - 1 ? "PlayDeathParticleAndSound" : "RevertDeathMaterial")) {
+                    static constexpr uint8_t literal[] = {
+                        EX_RotationConst, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0
+                    };
+                    constexpr size_t at = 441;
+                    if (s->script.size() >= at + sizeof literal &&
+                        std::equal(std::begin(literal), std::end(literal), s->script.begin() + at))
+                        s->script[at + 9] = 0;
+                }
             }
             stats_.script_bytes_disk += s->script_size_disk;
             stats_.script_bytes_mem += s->script_size_mem;
