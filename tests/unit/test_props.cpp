@@ -608,6 +608,39 @@ TEST(instance_fills_struct_defaults_without_archetype) {
     struct_destroy(o->cls, o->props);
 }
 
+TEST(instance_inherited_struct_owns_its_default_string) {
+    TaggedPackage t;
+    auto& b = t.b;
+    const int base = b.add_export(t.struct_cls, 0, 0, "BaseRecord");
+    const int child = b.add_export(t.struct_cls, 0, 0, "ChildRecord");
+    const int label = b.add_export(t.strp, 0, base, "Label");
+    t.prop_field(label, 0, 0);
+    Bytes value, none;
+    t.tag_with(value, "Label", "StrProperty", 0, [&] { value.str("inherited"); });
+    b.put_name(value, "None");
+    b.put_name(none, "None");
+    t.struct_body(base, 0, label, 0, &value);
+    t.struct_body(child, base, 0, 0, &none);
+
+    Linker lk;
+    lk.add_package(Package::load("T", b.build(), nullptr));
+    CHECK(lk.link());
+    for (int pass = 0; pass < 2; ++pass) {
+        CHECK(instantiate_all(lk, nullptr));
+        auto* p = static_cast<ScriptStruct*>(lk.find("T.BaseRecord"));
+        auto* c = static_cast<ScriptStruct*>(lk.find("T.ChildRecord"));
+        CHECK(p && c && !p->defaults.empty() && !c->defaults.empty());
+        if (!p || !c || p->defaults.empty() || c->defaults.empty()) return;
+        auto& parent = *reinterpret_cast<ScriptArray*>(p->defaults.data());
+        auto& derived = *reinterpret_cast<ScriptArray*>(c->defaults.data());
+        CHECK(str_get(parent) == "inherited");
+        CHECK(str_get(derived) == "inherited");
+        CHECK(parent.data != derived.data);
+        str_set(derived, "child override");
+        CHECK(str_get(parent) == "inherited");
+    }
+}
+
 TEST(props_gc_clears_nested_arrays_delegates_interfaces_and_static_refs) {
     Object dead, live;
     struct Values { Object* refs[2]; ScriptDelegate delegate; ScriptInterface iface; };
