@@ -1142,6 +1142,8 @@ const ParticleLife::TickProperties& ParticleLife::tick_properties(const Object* 
 }
 
 void ParticleLife::tick(float dt) {
+    // Includes preparation of visual commands, but not render-owner simulation.
+    perf::RootZone<perf::RootParticle> root;
     if (config_.visual) {
         Object* info = world_.world_info();
         visual_world_dilation_ = TickFields{info}.real(tick_properties(info).TimeDilation, 1.f);

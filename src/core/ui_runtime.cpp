@@ -1,5 +1,7 @@
 #include "ui_runtime.h"
 
+#include "perf.h"
+
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -488,6 +490,7 @@ void UiRuntime::advance(UiMovie id) {
 }
 
 void UiRuntime::tick() {
+    perf::RootZone<perf::RootUi> root;
     ++tick_;
     tick_ids_.assign(layers_.begin(), layers_.end());
     for (UiMovie id : tick_ids_) advance(id);
