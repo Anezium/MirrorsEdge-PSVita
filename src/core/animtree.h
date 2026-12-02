@@ -160,8 +160,16 @@ bool animtree_speed_rate();
 // decoded. The other tree clips keep their cooked export and bind to the
 // starting mesh on first use.
 void animtree_preload(Linker& lk, bool defer_optional_clips = false);
+// Stages the native exports the level objects reference before their packages
+// release. A reference into a package that was already released and holds
+// neither a retained nor a decoded copy is reported at once as a counted
+// native-asset diagnostic naming the package, export and referencing level.
 void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
-                                 const std::vector<std::string>& level_packages = {});
+                                 const std::vector<std::string>& level_packages = {},
+                                 const std::string& referencing_level = {});
+// The same staging for an explicit export list, such as a cooked manifest.
+void animtree_retain_native_assets(Linker& lk, const std::vector<Object*>& assets,
+                                  const std::string& referencing_level);
 struct AnimAssetClassMemory {
     size_t retained = 0;
     size_t cooked_bytes = 0;

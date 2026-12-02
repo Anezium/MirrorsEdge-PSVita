@@ -2320,7 +2320,8 @@ void animtree_set_speed_rate(bool enabled) { speed_rate_enabled() = enabled; }
 bool animtree_speed_rate() { return speed_rate_enabled(); }
 
 namespace {
-void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& assets);
+void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& assets,
+                                   const std::string& referencing_level = {});
 }
 
 void animtree_preload(Linker& lk, bool defer_optional_clips) {
@@ -2536,28 +2537,43 @@ private:
 
 // A cooked per-level manifest can resolve its package/export rows to this
 // same selection. Staging does not depend on how the references were found.
-void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& assets) {
+void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& assets,
+                                   const std::string& referencing_level) {
     NativeExportEncoder encoder;
     std::string error;
     for (auto* object : assets) {
-        if (!object->package || object->export_index < 0 || object->package->released()) continue;
+        if (!object || !object->package || object->export_index < 0) continue;
         auto& package = *object->package;
         const auto i = size_t(object->export_index);
+        if (i >= package.exports().size()) continue;
         const auto& info = package.exports()[i];
         if (info.serial_size <= 0 || (info.object_flags & RF_ClassDefaultObject) ||
             package.retained_native_export_bytes(i)) continue;
         const bool sequence = package.index_name(info.class_index) == names().make("AnimSequence");
-        bool retained = false;
+        bool decoded = false;
         if (sequence) {
             const auto found = c.sequences.find(object);
-            if (found != c.sequences.end() && found->second.ok) continue;
+            decoded = found != c.sequences.end() && found->second.ok;
+        } else {
+            const auto found = c.meshes.find(object);
+            decoded = found != c.meshes.end() && found->second.ok;
+        }
+        if (decoded) continue;
+        // A shared package released at startup cannot serve a streamed level's
+        // reference later. Report the miss now instead of at first use.
+        if (package.released()) {
+            const std::string by = referencing_level.empty() ? "a later level" : referencing_level;
+            package.report_native_export_error(
+                i, ("released before " + by + " referenced it; neither retained nor decoded").c_str());
+            continue;
+        }
+        bool retained = false;
+        if (sequence) {
             CookedBody body;
             const bool found_tail = read_cooked_body(package, i, &body) && body.tail < body.size;
             retained = package.retain_native_tail(i, std::move(body.owned), found_tail ? body.tail : 0);
             error = std::move(body.error);
         } else {
-            const auto found = c.meshes.find(object);
-            if (found != c.meshes.end() && found->second.ok) continue;
             retained = package.retain_native_export(i, &error, &encoder);
         }
         if (!retained) package.report_native_export_error(i, error.c_str());
@@ -2566,8 +2582,14 @@ void retain_native_asset_selection(AnimCache& c, const std::vector<Object*>& ass
 
 }  // namespace
 
+void animtree_retain_native_assets(Linker& lk, const std::vector<Object*>& assets,
+                                  const std::string& referencing_level) {
+    retain_native_asset_selection(cache(lk), assets, referencing_level);
+}
+
 void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
-                                 const std::vector<std::string>& level_packages) {
+                                 const std::vector<std::string>& level_packages,
+                                 const std::string& referencing_level) {
     AnimDependencies dependencies(lk);
     for (auto* object : objects) {
         if (!object) continue;
@@ -2583,7 +2605,7 @@ void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& object
                              "CHAR_ArcheTypes.Archetype_AliceLondon",
                              "CHAR_ArcheTypes.Archetype_AliceWonderland"})
         dependencies.collect(lk.find(path));
-    retain_native_asset_selection(cache(lk), dependencies.selection());
+    retain_native_asset_selection(cache(lk), dependencies.selection(), referencing_level);
 }
 
 AnimAssetMemory animtree_asset_memory(const Linker& lk) {
