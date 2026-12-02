@@ -216,15 +216,20 @@ bool same_rot(const Rot3& a, const Rot3& b) {
 }
 
 // --- transforms ------------------------------------------------------------
-// AActor::SetLocation / SetLocationNoCheck (SUB_82588838 / SUB_825888D0): read
-// the vector, then call the C++ mover, which returns false for a dead actor
-// and true when the location is unchanged. There is no collision to block the
-// move here, so a live actor always ends up at NewLocation.
-void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native) {
+bool far_move_actor(World& world, Object* actor, Vec3 destination, bool no_check, bool attached_move);
+
+// The retail execs 0x82588838 / 0x825888D0 share FarMoveActor with the
+// Alice pawn wrapper. Keep the old direct write for legacy replay tapes.
+void set_location(Vm& vm, Frame& f, Object* self, uint8_t* r, const char* native, bool no_check) {
     Vec3 loc{};
     vm.get_struct(f, &loc, sizeof loc);
     vm.finish(f);
     World& w = W(vm, f);
+    if (retail_extent_enabled()) {
+        const bool moved = far_move_actor(w, self, loc, no_check, false);
+        if (r) put_bool(r, moved);
+        return;
+    }
     if (!self || !w.is_live(self)) {
         if (r) put_bool(r, false);
         return;
@@ -338,10 +343,10 @@ void n_Move(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 }
 
 void n_SetLocation(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    set_location(vm, f, self, r, "Engine.Actor.SetLocation");
+    set_location(vm, f, self, r, "Engine.Actor.SetLocation", false);
 }
 void n_SetLocationNoCheck(Vm& vm, Frame& f, Object* self, uint8_t* r) {
-    set_location(vm, f, self, r, "Engine.Actor.SetLocationNoCheck");
+    set_location(vm, f, self, r, "Engine.Actor.SetLocationNoCheck", true);
 }
 
 // AActor::SetRotation (SUB_82588968 -> SUB_826A6A38): forwards to the C++
@@ -6066,6 +6071,11 @@ bool actor_set_physics(World& w, Object* actor, uint8_t physics) {
     if (!actor || !w.is_live(actor)) return false;
     if (get_byte(w, actor, "Physics", 0) == physics) return false;
     set_byte(w, actor, "Physics", physics);
+    // Shared setter's vector clear only runs on a transition to None or Rotating.
+    if (retail_extent_enabled() && (physics == 0 || physics == 5)) {
+        w.set_vec(actor, "Velocity", {});
+        w.set_vec(actor, "Acceleration", {});
+    }
     if (Object* volume = get_obj_ref(w, actor, "PhysicsVolume"))
         w.event(volume, "PhysicsChangedFor", fill_first_object_parm, &actor);
     return true;

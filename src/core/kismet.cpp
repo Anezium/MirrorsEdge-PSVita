@@ -17,6 +17,7 @@
 #include <tuple>
 
 #include "matinee.h"
+#include "movement.h"
 #include "perf.h"
 #include "player.h"
 #include "props.h"
@@ -83,16 +84,21 @@ bool has_class(Object* o, Class* c) {
     return false;
 }
 
+bool uses_retail_cinematic_handler(const Object* op) {
+    if (!retail_extent_enabled() || !op || !op->cls) return false;
+    const auto& cls = op->cls->path();
+    return cls == "Engine.SeqAct_Teleport" || cls == "Engine.SeqAct_ToggleCinematicMode";
+}
+
 bool uses_stock_action_handler(const Object* op) {
     if (!op || !op->cls) return false;
     const auto& cls = op->cls->path();
     if (cls == "AliceGame.SeqAct_ForceResetCamera") return true;
-    // The VoT_04 teleports use the cooked handler. The fight tutorial's
-    // teleport remains on its existing playback policy pending qualification.
+    if (uses_retail_cinematic_handler(op)) return true;
+
+    // Preserve the established handlers used by the legacy replay profile.
     if (cls == "Engine.SeqAct_Teleport")
         return op->package && op->package->name() == "Chapter1_W1_VoT_04_S";
-    // REQ-0049 closes this paired authored input gate. Other cinematic
-    // scenes still use their existing host coverage and playback policy.
     return cls == "Engine.SeqAct_ToggleCinematicMode" && op->package &&
            op->package->name() == "Chapter1_W1_Cin_Shrink";
 }
@@ -1067,7 +1073,7 @@ bool Kismet::activate_input(Object* op, int input_index) {
     // on InputLinks[i].bHasImpulse); the sequence clears the inputs after the
     // op's step.
     if (input) bool_put(n_.il_impulse, input, true);
-    if (op->package && op->package->name() == "Chapter1_W1_Cin_121b" &&
+    if (!retail_extent_enabled() && op->package && op->package->name() == "Chapter1_W1_Cin_121b" &&
         op->export_index == 389 && op->cls->path() == "Engine.SeqAct_ToggleCinematicMode") {
         auto* player = world_.local_player();
         Object* controller = player ? player->controller() : nullptr;
@@ -1151,9 +1157,10 @@ void Kismet::dispatch_action_handlers(Object* op) {
             targets.assign(first, first + array.num);
         }
     }
-    // A linked player is already represented by its controller in Targets.
-    // Only consult the connectors when the reflected array is not populated.
-    if (targets.empty() && op->cls->path() == "Engine.SeqAct_Teleport")
+    // Retail SequenceAction invokes compatible methods on Targets as
+    // populated by the variable links. The legacy lane retains its fallback.
+    const bool retail = uses_retail_cinematic_handler(op);
+    if (!retail && targets.empty() && op->cls->path() == "Engine.SeqAct_Teleport")
         targets = target_objs(op);
     if (targets.empty()) return;
     auto* controller_class = lk_.find_class("Engine.Controller");
@@ -1165,7 +1172,7 @@ void Kismet::dispatch_action_handlers(Object* op) {
     for (Object* receiver : targets) {
         if (!valid(receiver)) continue;
         Function* fn = vm_.find_function(receiver, handler);
-        if (!fn) {
+        if (!fn && !retail) {
             if (receiver->is_a(world_.pawn_class()))
                 receiver = world_.get_object(receiver, "Controller");
             else if (receiver->is_a(controller_class))

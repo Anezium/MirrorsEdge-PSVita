@@ -225,6 +225,8 @@ struct ScenarioOptions {
     int async_load = 0;
     std::string begin_route = "original"; // per-level cooked order, captured before package release
     bool stock_streaming_kismet = false;
+    // Opt-in retail traversal semantics, including checked placement and
+    // cooked cinematic/teleport dispatch. Legacy replay tapes leave this off.
     bool retail_extent = false;
     std::string level_collision_cache_dir;
     std::string level_collision_cook_dir;
