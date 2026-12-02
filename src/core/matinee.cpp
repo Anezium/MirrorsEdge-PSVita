@@ -1378,6 +1378,18 @@ void Matinee::checkpoint_restore(Object* op, CheckpointReader& r) {
     // delivering historical event/audio keys.
 }
 
+void Matinee::advance_for_skip(Object* op, float threshold) {
+    const auto it = plays_.find(op);
+    if (it == plays_.end()) return;
+    const auto& play = it->second;
+    if (!play.playing || !play.data || play.groups.empty()) return;
+    const float end = play.length - .1f;
+    if (play.position >= threshold && play.position < end) {
+        set_position(op, end, true);
+        trace("matinee skip " + label(op));
+    }
+}
+
 void Matinee::set_position(Object* op, float position, bool jump) {
     auto it = plays_.find(op);
     if (it == plays_.end()) {

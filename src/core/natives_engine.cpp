@@ -33,6 +33,7 @@
 #include "streaming.h"
 #include "weapon_contact.h"
 #include "npc_projectile.h"
+#include "clock_bomb.h"
 
 #include "audio_runtime.h"
 #include "collision.h"
@@ -836,15 +837,16 @@ void n_BasedActors(Vm& vm, Frame& f, Object* self, uint8_t*) {
                            ? reinterpret_cast<ScriptArray*>(self->props + ap->offset)
                            : nullptr;
     Property* inner = arr ? prop_inner(ap) : nullptr;
+    const auto stride = inner ? prop_element_stride(inner) : 0;
     int32_t next = 0;
     vm.iterate(f, [&]() -> bool {
-        if (!arr || !inner || inner->elem_size <= 0) return false;
+        if (!arr || !arr->data || stride < int32_t(sizeof(Object*))) return false;
         while (next < arr->num) {
             Object* a = nullptr;
-            std::memcpy(&a, static_cast<uint8_t*>(arr->data) + size_t(next++) * size_t(inner->elem_size),
+            std::memcpy(&a, static_cast<uint8_t*>(arr->data) + size_t(next++) * size_t(stride),
                         sizeof a);
             if (!a) continue;
-            if (!w.is_live(a)) continue;  // bDeleteMe
+            if (!w.is_live(a) || w.get_object(a, "Base") != self) continue;
             if (base && !a->is_a(base)) continue;
             if (out) std::memcpy(out, &a, sizeof a);
             return true;
@@ -1195,6 +1197,35 @@ ActorLineTrace script_line_trace(Object* source, ActorTraceTargets targets, int3
         targets = ActorTraceTargets::Blocking;
     return {source, targets, bool(extra & TracePhysicsVolumes), bool(extra & TraceSkipMovers),
             bool(extra & TraceBullet)};
+}
+
+// AActor::FindSpot checks a candidate position, not a movement sweep.
+void n_FindSpot(Vm& vm, Frame& f, Object* self, uint8_t* result) {
+    Vec3 extent{}, scratch{};
+    vm.get_struct(f, &extent, sizeof extent);
+    auto* out = vm.get_ref(f, reinterpret_cast<uint8_t*>(&scratch));
+    vm.finish(f);
+    Vec3 spot{};
+    std::memcpy(&spot, out, sizeof spot);
+    auto* geometry = collision_world();
+    ActorLineTrace policy{self, ActorTraceTargets::World};
+    policy.complex = W(vm, f).get_bool(self, "bCollideComplex");
+    const auto query = policy.geometry_query();
+    bool accepted = false;
+    for (unsigned attempt = 0; attempt < 4; ++attempt) {
+        CollisionHit hit;
+        if (!geometry || !geometry->line_trace(spot, spot, extent, &hit, nullptr, -2.f, false,
+                                               SweepContact::Any, &query)) {
+            accepted = true;
+            break;
+        }
+        // A non-penetrating contact does not supply a correction.
+        if (hit.depth <= 0.f) break;
+        const float distance = hit.depth + .125f;
+        spot = {spot.x + hit.normal.x*distance, spot.y + hit.normal.y*distance, spot.z + hit.normal.z*distance};
+    }
+    if (accepted) put_vec(out, spot);
+    if (result) put_bool(result, accepted);
 }
 
 void n_Trace(Vm& vm, Frame& f, Object* self, uint8_t* r) {
@@ -2138,6 +2169,28 @@ void n_SetDecalMaterial(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // AKActor::GetKActorPhysMaterial (SUB_824F0430): the physical material the
 // rigid body's contact would use; there is no body or physics material here.
+void n_GetPhysMatFromStaticMesh(Vm& vm, Frame& f, Object*, uint8_t* result) {
+    auto* mesh = vm.get_object(f);
+    vm.finish(f);
+    auto& w = W(vm, f);
+    auto* material = static_mesh_first_material(vm.linker(), mesh);
+    const auto* interface = vm.linker().find_class("Engine.MaterialInterface");
+    const auto* instance = vm.linker().find_class("Engine.MaterialInstance");
+    std::vector<Object*> seen;
+    Object* physical = nullptr;
+    while (material && material->is_a(interface)) {
+        if (std::find(seen.begin(), seen.end(), material) != seen.end()) {
+            physical = w.get_object(w.get_object(w.game_engine(), "DefaultMaterial"), "PhysMaterial");
+            break;
+        }
+        seen.push_back(material);
+        physical = w.get_object(material, "PhysMaterial");
+        if (physical || !material->is_a(instance)) break;
+        material = w.get_object(material, "Parent");
+    }
+    if (result) put_object(result, physical);
+}
+
 void n_GetKActorPhysMaterial(Vm& vm, Frame& f, Object*, uint8_t* r) {
     vm.finish(f);
     log_once(vm, "Engine.KActor.GetKActorPhysMaterial",
@@ -5587,6 +5640,8 @@ void register_checkpoint_natives(Vm& vm) {
 void register_engine_actor_natives(Vm& vm, World& world) {
     register_weapon_melee_natives(vm);
     register_npc_projectile_natives(vm);
+    register_clock_bomb_natives(vm);
+    vm.register_native("AliceGame.AlicePlayerController.ShouldShowSkipUI", native_should_show_skip_ui);
 
 
     if (vm.world != &world) vm.log().push_back("engine natives bound to a different World than the Vm");
@@ -5675,6 +5730,7 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.SkeletalMeshComponent.AttachComponentToSocket", n_AttachComponentToSocket),
         NATIVE_CASE("Engine.SkeletalMeshComponent.DetachComponent", n_DetachSkeletalComponent),
         NATIVE_CASE("Engine.Actor.Trace", n_Trace),
+        NATIVE_CASE("Engine.Actor.FindSpot", n_FindSpot),
         NATIVE_CASE("Engine.Actor.FastTrace", n_FastTrace),
         NATIVE_CASE("Engine.Actor.TraceComponent", n_TraceComponent),
         NATIVE_CASE("Engine.Actor.TraceActors", n_TraceActors),
@@ -5798,6 +5854,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
         NATIVE_CASE("Engine.DecalComponent.SetDecalMaterial", n_SetDecalMaterial),
         NATIVE_CASE("Engine.DecalComponent.ResetToDefaults", n_DecalResetToDefaults),
         NATIVE_CASE("Engine.KActor.GetKActorPhysMaterial", n_GetKActorPhysMaterial),
+        NATIVE_CASE("AliceGame.AlicePhysicalMaterialProperty.GetPhysMatFromStaticMesh",
+                    n_GetPhysMatFromStaticMesh),
         NATIVE_CASE("Engine.MaterialInterface.GetScalarParameterValue", n_GetScalarParameterValue),
         NATIVE_CASE("Engine.MaterialInterface.GetTextureParameterValue",
                     n_GetTextureParameterValue),

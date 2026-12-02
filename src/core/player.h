@@ -61,6 +61,7 @@ struct LocalInputSample {
 };
 
 // Player FExec fallback, restricted to supported reflected parameter kinds.
+void native_should_show_skip_ui(Vm&, Frame&, Object*, uint8_t*);
 bool player_script_exec(World& world, Object* controller, std::string_view command);
 
 enum class InputKeyPhase { Pressed, Released, Repeat };

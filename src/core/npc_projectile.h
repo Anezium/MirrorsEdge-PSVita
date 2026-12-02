@@ -18,6 +18,11 @@ struct NpcProjectileTraceInit {
 // CurveToDestNoXY base finalization from the accepted world position.
 NpcProjectileTraceInit npc_projectile_trace_init(Vec3 position, Vec3 velocity, Vec3 destination,
                                                  float speed, float max_distance, bool accelerate);
+NpcProjectileTraceInit npc_projectile_rebound(Vec3 position, Vec3 destination, float speed,
+                                             float max_range, bool always_max);
+enum class ProjectileShieldLane { None, Body, Shield, Return, AbandonReturn };
+ProjectileShieldLane npc_projectile_shield_lane(uint8_t shield, bool body_hit, bool return_eligible, bool source_live);
+bool npc_rebound_target_admitted(bool hit_npc, bool npc, bool original, bool common_admission);
 float npc_projectile_flight_time(float previous, float dt);
 bool npc_projectile_direct_overlap(Vec3 last, Vec3 current, const MeleeBounds& target);
 bool npc_projectile_class_admitted(bool instigator, bool hit_npc, bool npc, bool player);

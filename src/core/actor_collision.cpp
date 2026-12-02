@@ -24,6 +24,7 @@
 
 #include "kismet.h"
 #include "linker.h"
+#include "movement.h"
 #include "names.h"
 #include "package.h"
 #include "props.h"
@@ -1665,6 +1666,22 @@ void tick_actor_collision(World& w, Object* pawn) {
     auto in_list = [](const std::vector<Object*>& v, const Object* o) {
         return std::find(v.begin(), v.end(), o) != v.end();
     };
+    // Level meshes are not in the synthetic shape scan. A swept floor
+    // contact against a colliding, non-static mesh is still a real touch
+    // (e.g. a movable platform). Keep it until the supporting contact ends.
+    if (auto* base = object_prop(pawn, Base); w.is_live(base) && pawn_movement_info(pawn).on_floor) {
+        auto* component = object_prop(base, CollisionComponent);
+        if (component && class_contains(component, StaticMesh) && !w.get_bool(base, "bStatic") &&
+            !bool_prop(base, WorldGeometry) && bool_prop(base, CollideActors)) {
+            seen.push_back(base);
+            if (!touching.count(base)) {
+                ActorShape support;
+                support.location = {ps.location.x, ps.location.y, ps.location.z - ps.half_extent.z};
+                support.component = component;
+                touch_begin(w, pawn, base, ps, support);
+            }
+        }
+    }
     if (index) touch_pairs(w, pawn, ps, touching, seen, IndexCursor(w, pawn, ps, false, touching, index));
     else touch_pairs(w, pawn, ps, touching, seen, ScanCursor(w));
     // Pairs that left the actor list or stopped colliding.

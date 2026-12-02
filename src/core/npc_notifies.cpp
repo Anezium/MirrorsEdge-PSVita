@@ -534,6 +534,19 @@ int32_t npc_random_range_socket(int32_t first, int32_t last, uint32_t (*draw)())
 bool npc_native_notify(World& world, Object* owner, Object* notify) {
     if (!notify || !notify->cls) return false;
     const std::string cls = notify->cls->path();
+    if (cls == "AliceGame.AliceAnimNotify_AliceClone") {
+        if (!world.is_live(owner) || !owner->is_a(world.linker().find_class("AliceGame.AlicePawn"))) return true;
+        auto* controller = world.get_object(owner, "Controller");
+        if (!world.is_live(controller)) return true;
+        world.event_parms(controller, "CloneAlice", [&](Function* fn, uint8_t* parms) {
+            for (auto* p : fn->own_props) {
+                if (!(p->prop_flags & CPF_Parm)) continue;
+                if (p->pk == PropKind::Name) put_name(parms + p->offset, world.get_name(notify, "SocketName"));
+                if (p->pk == PropKind::Float) put_float(parms + p->offset, world.get_float(notify, "InitSpeed"));
+            }
+        });
+        return true;
+    }
     if (cls == "AliceGame.AliceAnimNotify_SetRootMotionMode") {
         if (!owner || !world.is_live(owner)) return true;
         // These families have matched notify clips. Other pawns keep their

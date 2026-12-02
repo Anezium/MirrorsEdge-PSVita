@@ -956,7 +956,7 @@ void radius_material_fx(World& world, Object* weapon, const CollisionHit& hit, O
     });
 }
 
-void inspect_radius_pawns(World& world, Object* weapon) {
+void inspect_radius_pawns(World& world, Object* weapon, bool clock_bomb = false) {
     if (!world.get_bool(weapon,"bRadiusAttackCollisionTestActive")) return;
     auto* owner = world.get_object(weapon,"Instigator");
     if (!world.is_live(owner)) return;
@@ -1010,16 +1010,23 @@ void inspect_radius_pawns(World& world, Object* weapon) {
         const bool alice = target->is_a(alice_class);
         const bool valid = world.get_bool(target,"bCollideActors") && !world.get_bool(target,"bHidden") &&
                            field<int32_t>(target->cls,target->props,"Health") > 0;
-        if (!weapon_radius_target_admitted(valid,false,npc,alice || target->is_a(clone_class),
-            world.get_bool(weapon,"CanRadiusHitOtherNPC"),remaining(melee,melee_seen),remaining(list,seen),
+        const bool clone_target = target->is_a(clone_class);
+        // The shipped dummy weapon's clone-target permission is clear.
+        const bool common = weapon_radius_target_admitted(valid,false,npc,alice || clone_target,
+            clock_bomb || world.get_bool(weapon,"CanRadiusHitOtherNPC"),remaining(melee,melee_seen),remaining(list,seen),
             field<float>(list.type,seen,"LeftRetriggerTime"),
             component && box.valid && world.get_bool(weapon,"bUseRadiusZDiffCheck"),delta_z,extent_z,
-            world.get_float(weapon,"RadiusZDiffCheckHeight"))) continue;
+            world.get_float(weapon,"RadiusZDiffCheckHeight"));
+        if (!common || (clock_bomb && !npc)) continue;
         std::vector<MeleeBounds> bodies;
         const auto mode = std::min(world.get_byte(weapon,"AttackCollisionMode"),world.get_byte(target,"PawnDamageCollisionModeFilter"));
-        if (!combat_pawn_geometry(world,target,mode,bodies) ||
-            std::none_of(bodies.begin(),bodies.end(),[&](const auto& b){ return combat_sphere_overlaps(sphere,b); })) continue;
-        if (world.get_bool(target,"bInShield") || npc_can_shield(world,target)) {
+        const bool body_hit = combat_pawn_geometry(world,target,mode,bodies) &&
+            std::any_of(bodies.begin(),bodies.end(),[&](const auto& b){ return combat_sphere_overlaps(sphere,b); });
+        if (!body_hit) continue;
+        const bool shield_hit = world.get_bool(target,"bInShield") || npc_can_shield(world,target);
+        if (clock_bomb) {
+            if (!clone_radius_body_admitted(npc, clone_target, false, common, body_hit, shield_hit)) continue;
+        } else if (shield_hit) {
             trace(world,weapon,("unresolved NPC weapon-radius shield +0x438 at 0x82AF6B80 target="+target->path()).c_str());
             return;
         }
@@ -1033,8 +1040,12 @@ void inspect_radius_pawns(World& world, Object* weapon) {
         }
         write_field(list.type,seen,"LeftTriggerCount",std::max(0,count-1));
         write_field(list.type,seen,"LeftRetriggerTime",world.get_float(weapon,"RadiusDamageRetriggerTime"));
-        const int32_t damage = radius_damage_packet(world.get_float(weapon,"RadiusDamageValue"),
-            field<int32_t>(weapon->cls,weapon->props,"RadiusDamageForNPCs",0,-1),npc);
+        auto* alice_owner = world.get_object(owner, "MyAlicePawn");
+        const auto base_damage = world.get_float(weapon,"RadiusDamageValue");
+        const int32_t damage = clock_bomb ?
+            clone_radius_damage(base_damage, world.get_float(alice_owner, "AttackInc_Percent"), alice,
+                                world.get_bool(weapon, "bDecreaseHPWhenHitAlice")) :
+            radius_damage_packet(base_damage, field<int32_t>(weapon->cls,weapon->props,"RadiusDamageForNPCs",0,-1),npc);
         auto* controller = world.get_object(owner,"Controller");
         auto* type = object_at(weapon,"InstantHitDamageTypes",world.get_byte(weapon,"CurrentFireMode"));
         const Vec3 momentum = combat_safe_normal(multiply(world.get_vec(owner,"Location"),-1.f));
@@ -1054,7 +1065,7 @@ void inspect_radius_pawns(World& world, Object* weapon) {
         if (!world.is_live(owner) || !world.is_live(weapon)) return;
         if (alice)
             if (auto* sphinx = world.sphinx_service()) sphinx->notify_player_hit(owner);
-        trace(world,weapon,("NPC weapon radius TakeDamage "+target->path()+" raw="+std::to_string(damage)).c_str());
+        trace(world,weapon,(std::string(clock_bomb ? "Clock Bomb radius TakeDamage " : "NPC weapon radius TakeDamage ")+target->path()+" raw="+std::to_string(damage)).c_str());
         if (!world.is_live(weapon)) return;
     }
 }
@@ -1432,6 +1443,45 @@ void npc_projectile_prepare_knockback(World& world, Object* projectile, Object* 
     if (index >= 0)
         project_body_knockback(world,weapon,target,position,world.get_vec(target,"Location"),index,
                                world.get_byte(projectile,"DamageStrength"));
+}
+
+bool clone_radius_body_admitted(bool npc, bool clone, bool allow_clone, bool common_admission,
+                                bool body_hit, bool shield_hit) {
+    return (npc || (clone && allow_clone)) && common_admission && body_hit && !shield_hit;
+}
+
+int32_t clone_radius_damage(float damage, float bonus, bool alice, bool decrease_hp_when_hit_alice) {
+    return alice && !decrease_hp_when_hit_alice ? 0 : ue_trunc(damage * (1.f + bonus));
+}
+
+void weapon_trigger_clone_radius(World& world, Object* weapon) {
+    auto* clone = world.get_object(weapon, "Instigator");
+    if (!world.is_live(weapon) || !world.is_live(clone) ||
+        !clone->is_a(world.linker().find_class("AliceGame.AliceClonePawn"))) return;
+    auto* info = world.get_object(weapon, "RadiusAttackActorList");
+    if (!info || info->outer != weapon) {
+        auto* cls = world.linker().find_class("AliceGame.AttackActorInfo");
+        if (!cls) return;
+        info = world.new_subobject(cls, weapon, info);
+        world.set_object(weapon, "RadiusAttackActorList", info);
+    }
+    const auto set_int = [&](const char* name, int32_t value) {
+        const auto* p = world.prop_of(weapon, name);
+        if (p && p->pk == PropKind::Int) put_int(weapon->props + p->offset, value);
+    };
+    world.set_float(weapon, "RadiusDamageLeftTime", .1f);
+    world.set_float(weapon, "RadiusDamageValue", world.get_float(clone, "ExplosionDamage"));
+    world.set_float(weapon, "RadiusDamageLength", world.get_float(clone, "ExplosionRadiusDamage"));
+    world.set_name(weapon, "RadiusAttackSocket", world.get_name(clone, "ExplosionSocket"));
+    world.set_byte(weapon, "CurrentDamageStrength", uint8_t(field<int32_t>(clone->cls, clone->props, "ExplosionDmgStrength")));
+    set_int("CurrentKnockBackParamID", field<int32_t>(clone->cls, clone->props, "ExplosionKnockBackID"));
+    set_int("RadiusDamageMaxTriggerCount", 1);
+    world.set_bool(weapon, "bRadiusAttackCollisionTestActive", true);
+    world.event_parms(info, "Reset", {}, {}, true);
+    inspect_radius_pawns(world, weapon, true);
+    if (!world.is_live(weapon)) return;
+    world.event_parms(info, "Reset", {}, {}, true);
+    world.set_bool(weapon, "bRadiusAttackCollisionTestActive", false);
 }
 
 void weapon_begin_radius(World& world, Object* weapon) {

@@ -4,10 +4,12 @@
 #include "core/kismet.h"
 #include "core/level_collision.h"
 #include "core/natives_kynapse.h"
+#include "core/natives_engine.h"
 #include "core/props.h"
 #include "core/scenario.h"
 #include "core/streaming.h"
 #include "core/ui_bridge.h"
+#include "core/ue_math.h"
 #include "core/world.h"
 
 #include <algorithm>
@@ -28,6 +30,7 @@ constexpr const char* map = "Chapter1_W2_P";
 constexpr const char* hub = "Chapter1_W2_HUB_01_S";
 constexpr const char* rr1 = "Chapter1_W2_RR_01_S";
 constexpr const char* rr2 = "Chapter1_W2_RR_02_S";
+constexpr const char* rr3 = "Chapter1_W2_RR_03_S";
 constexpr const char* npc = "Chapter1_W2_RR_02_NPC";
 
 class Host final : public ScenarioHost {
@@ -189,24 +192,172 @@ void ability_cases(const ScenarioFrame& f) {
 }
 }
 
+static void mechanics_script_vectors(const ScenarioFrame& f) {
+    auto& w = *f.world;
+    auto* alice = f.game->pawn;
+    auto* pc = f.game->player_controller;
+    const auto* cls = f.linker->find_class("Engine.SeqAct_Interp");
+    std::vector<Object*> matinees;
+    for (auto* object : f.linker->objects()) {
+        if (object && object->kind == ObjKind::Object && object->props && object->is_a(cls) &&
+            object->package && object->package->name() == rr3 &&
+            !(object->flags & (RF_ClassDefaultObject | RF_ArchetypeObject)))
+            matinees.push_back(object);
+    }
+    require(matinees.size() >= 3, "missing RR_03 Matinee candidates");
+    const auto by_id = [&](char id) -> Object* {
+        return id >= 'A' && id <= 'C' ? matinees[id - 'A'] : nullptr;
+    };
+    auto* pad = object(f, rr3, 528);
+    auto* frame = object(f, rr3, 713);
+    auto* context = w.get_object(pad, "ClockBombTrigger");
+    if (!context) {
+        std::string why;
+        context = w.spawn(f.linker->find_class("AliceGame.ClockBombContextActor"), pad, {},
+                          w.get_vec(pad, "Location"), {}, nullptr, &why);
+        if (!context) throw std::runtime_error("cannot stage Clock Bomb context actor: " + why);
+        w.set_object(pad, "ClockBombTrigger", context);
+    }
+    require(frame && context, "missing MirrorPad components or context actor");
+    auto* original_base = w.get_object(alice, "Base");
+    const auto* touching = w.prop_of(pad, "Touching");
+    require(touching && touching->pk == PropKind::Array, "missing pad Touching array");
+    auto& contacts = *reinterpret_cast<ScriptArray*>(pad->props + touching->offset);
+    require(!contacts.num, "vector pad already has contacts");
+    auto* clone_type = f.linker->find_class("AliceGame.AliceClonePawn");
+    auto* clone_template = w.get_object(alice, "CloneArcheType");
+    std::string why;
+    const auto far = w.get_vec(alice, "Location");
+    auto* clone = w.spawn(clone_type, pc, {}, far, {}, clone_template, &why);
+    auto* dying = w.spawn(clone_type, pc, {}, far, {}, clone_template, &why);
+    require(clone && dying, "cannot stage cooked clone actors");
+    require(w.event_parms(dying, "Detonate", {}, {}, true), "cannot stage clone Dying state");
+    const auto* state = w.vm().current_state_frame(dying);
+    require(state && state->state && state->state->name == names().make("Dying"),
+            "clone did not enter the cooked Dying state");
+    const auto clear_basing = [&] {
+        update_actor_base(w, alice, original_base);
+        update_actor_base(w, clone, nullptr);
+        update_actor_base(w, dying, nullptr);
+        array_resize(contacts, 0, sizeof(Object*));
+        w.set_object(context, "Alice", nullptr);
+        w.set_bool(alice, "bIsDoingContextAction", false);
+    };
+    std::string group, id;
+    while (std::cin >> group >> id) {
+        bool pass = false;
+        if (group == "spin") {
+            unsigned active, previous;
+            bool blocking, permitted, expected;
+            std::cin >> active >> previous >> blocking >> permitted >> expected;
+            w.set_byte(alice, "SpecialMove", uint8_t(active));
+            w.set_byte(alice, "PreviousSpecialMove", uint8_t(previous));
+            w.set_bool(alice, "bInShield", blocking);
+            w.set_bool(alice, "bCanDeflect", permitted);
+            bool actual = false;
+            const auto ok = w.event_parms(alice, "IsDoingDeflectSpinning", {}, [&](Function* fn, const uint8_t* parms) {
+                actual = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+            });
+            pass = ok && actual == expected;
+        } else if (group == "skip") {
+            bool cinematic, expected;
+            char initial, selected;
+            unsigned count;
+            std::cin >> cinematic >> count >> initial >> expected >> selected;
+            for (auto* op : matinees) w.set_bool(op, "bIsPlaying", false);
+            for (unsigned j = 0; j < count; ++j) {
+                char tag;
+                bool playing, skippable, show_ui;
+                std::cin >> tag >> playing >> skippable >> show_ui;
+                auto* op = by_id(tag);
+                require(op, "invalid Matinee vector tag");
+                w.set_bool(op, "bIsPlaying", playing);
+                w.set_bool(op, "bIsSkippable", skippable);
+                w.set_bool(op, "bShowSkipUI", show_ui);
+            }
+            w.set_bool(pc, "bCinematicMode", cinematic);
+            bool actual = false;
+            Object* out = nullptr;
+            const auto ok = w.event_parms(pc, "ShouldShowSkipUI", [&](Function* fn, uint8_t* parms) {
+                const auto* p = fn->find_prop(names().make("outMatinee"));
+                put_object(parms + p->offset, by_id(initial));
+            }, [&](Function* fn, const uint8_t* parms) {
+                const auto* p = fn->find_prop(names().make("outMatinee"));
+                std::memcpy(&out, parms + p->offset, sizeof out);
+                actual = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+            }, true);
+            pass = ok && actual == expected && out == by_id(selected);
+        } else if (group == "pad") {
+            bool active, touched, hold, based_alice, based_clone, based_dying, overlap, expected, after_touch, changes;
+            std::cin >> active >> touched >> hold >> based_alice >> based_clone >> based_dying >> overlap >>
+                expected >> after_touch >> changes;
+            clear_basing();
+            w.set_bool(pad, "IsActived", active);
+            w.set_bool(pad, "IsTouched", touched);
+            w.set_bool(frame, "CollideActors", !active);
+            w.set_bool(frame, "BlockActors", !active);
+            if (based_alice) update_actor_base(w, alice, pad);
+            if (based_clone) update_actor_base(w, clone, pad);
+            if (based_dying) update_actor_base(w, dying, pad);
+            if (overlap) {
+                array_resize(contacts, 1, sizeof(Object*));
+                put_object(static_cast<uint8_t*>(contacts.data), alice);
+            }
+            if (hold) {
+                w.set_object(context, "Alice", alice);
+                w.set_bool(alice, "bIsDoingContextAction", true);
+            }
+            const auto checked = w.event(pad, "CheckActors");
+            pass = checked && w.get_bool(pad, "IsActived") == expected &&
+                   w.get_bool(pad, "IsTouched") == after_touch &&
+                   w.get_bool(frame, "CollideActors") == !expected && w.get_bool(frame, "BlockActors") == !expected &&
+                   (expected != active) == changes;
+            if (!pass) {
+                std::cerr << id << " CheckActors=" << checked << " active=" << w.get_bool(pad,"IsActived")
+                          << " touched=" << w.get_bool(pad,"IsTouched") << " frame=" << w.get_bool(frame,"CollideActors")
+                          << '/' << w.get_bool(frame,"BlockActors") << " clone based="
+                          << (w.get_object(clone,"Base")==pad) << " clone live=" << w.is_live(clone) << '\n';
+                const auto* components = w.prop_of(pad, "Components");
+                const auto& list = *reinterpret_cast<ScriptArray*>(pad->props + components->offset);
+                for (int i = 0; i < list.num; ++i) {
+                    auto* component = static_cast<Object**>(list.data)[i];
+                    if (auto* mesh = w.get_object(component, "StaticMesh"))
+                        std::cerr << component->path() << " asset=" << mesh->path() << '\n';
+                }
+                for (const auto& error : w.event_errors()) std::cerr << error.first << '\n';
+            }
+        }
+        if (!std::cin || !pass) throw std::runtime_error("TV-0057 " + id + " FAIL");
+        std::cout << "TV-0057 " << id << " PASS\n";
+    }
+    clear_basing();
+    for (auto* op : matinees) w.set_bool(op, "bIsPlaying", false);
+    w.set_bool(pc, "bCinematicMode", false);
+    w.set_bool(alice, "bInShield", false);
+    w.set_byte(alice, "SpecialMove", 0);
+    w.set_byte(alice, "PreviousSpecialMove", 0);
+}
+
 int main(int argc, char** argv) try {
     if (argc != 3) return 2;
     const std::string lane = argv[1], mode = argv[2];
-    const bool vectors = lane == "hysteria-vectors" || lane == "bootstrap-vectors";
-    require(lane == "boot" || lane == "hub" || lane == "rr1" || lane == "rr2" || vectors, "unknown fixture");
+    const bool mechanics_vectors = lane == "mechanics-vectors";
+    const bool vectors = lane == "hysteria-vectors" || lane == "bootstrap-vectors" || mechanics_vectors;
+    require(lane == "boot" || lane == "hub" || lane == "rr1" || lane == "rr2" || lane == "mechanics" || vectors, "unknown fixture");
     require(mode == "retained" || mode == "nrm1", "unknown package mode");
     const char* packages = std::getenv("AMR_W2_PACKAGES");
     const char* cache = std::getenv("AMR_W2_COLLISION");
     const char* coalesced = std::getenv("AMR_W2_COALESCED");
     const char* manifest = std::getenv("AMR_W2_NATIVE_RETENTION");
-    if (!packages || !cache || !coalesced || (mode == "nrm1" && !manifest)) return 77;
+    if (!packages || !cache || !coalesced || (mode == "nrm1" && !manifest) ||
+        ((lane == "mechanics" || mechanics_vectors) && !std::getenv("AMR_W2_MECHANICS_COLLISION"))) return 77;
 
     ScenarioOptions opt;
     opt.package_dir = packages;
     opt.coalesced = coalesced;
     opt.levels = {map};
     opt.start = "playerstart";
-    opt.ticks = lane == "rr2" ? 850 : lane == "hub" ? 110 : vectors ? 11 : 360;
+    opt.ticks = lane == "rr2" ? 850 : lane == "hub" ? 110 : lane == "mechanics" ? 430 : mechanics_vectors ? 21 : vectors ? 11 : 360;
     opt.kismet_trace = true;
     opt.level_collision = 2;
     opt.level_collision_cache_dir = cache;
@@ -214,6 +365,13 @@ int main(int argc, char** argv) try {
     if (opt.release_packages) opt.native_retention_file = manifest;
     if (lane == "boot")
         opt.inputs.push_back({InputButton::None, "aBaseY", 121, 260, 1.f});
+    if (lane == "mechanics") {
+        opt.inputs.push_back({InputButton::LockOn, "", 18, 78, 1.f});
+    }
+    if (lane == "mechanics" || mechanics_vectors) {
+        if (const char* cook = std::getenv("AMR_W2_MECHANICS_COOK_COLLISION")) opt.level_collision_cook_dir = cook;
+        if (const char* level_cache = std::getenv("AMR_W2_MECHANICS_COLLISION")) opt.level_collision_cache_dir = level_cache;
+    }
     opt.frames.ui_input = [&](const ScenarioFrame& f) {
         const int close = lane == "rr2" ? 295 : 100;
         if (lane != "boot" && f.frame == close)
@@ -224,6 +382,9 @@ int main(int argc, char** argv) try {
     std::array<bool, 5> initial{};
     int32_t initial_health_max = 0;
     Object* bomb = nullptr;
+    Object* shot = nullptr;
+    Object* shooter = nullptr;
+    bool skipped_pad_cutscene = false;
     opt.frames.begin = [&](const ScenarioFrame& f, float*) {
         if (f.frame == 0) {
             require(f.game->pawn && f.world->is_live(f.game->pawn), "Alice pawn did not spawn");
@@ -237,6 +398,151 @@ int main(int argc, char** argv) try {
         }
         if (lane == "hysteria-vectors" && f.frame == 10) run_hysteria_vectors(f);
         if (lane == "bootstrap-vectors" && f.frame == 10) run_bootstrap_vectors(f);
+        if (mechanics_vectors && f.frame == 10) {
+            require(streaming_instance()->request("Chapter1_W2_RR_03", true), "RR_03 request failed");
+            require(streaming_instance()->request(rr3, true), "RR_03_S request failed");
+        }
+        if (mechanics_vectors && f.frame == 20) mechanics_script_vectors(f);
+        if (lane == "mechanics") {
+            auto& w = *f.world;
+            auto* pc = f.game->player_controller;
+            auto* alice = f.game->pawn;
+            if (f.frame == 10) {
+                require(streaming_instance()->request("Chapter1_W2_RR_03", true), "RR_03 request failed");
+                require(streaming_instance()->request(rr3, true), "RR_03_S request failed");
+                input(f, hub, 1987);
+                input(f, hub, 1986);
+                input(f, rr1, 1026);
+            }
+            if (f.frame == 19)
+                require(w.event_parms(pc, "GotoState", [&](Function* fn, uint8_t* parms) {
+                    if (auto* p = fn->find_prop(names().make("NewState")))
+                        put_name(parms + p->offset, names().make("PlayerLockOnTarget"));
+                }, {}, true), "cannot stage the lock-on controller state");
+            if (f.frame == 20)
+                require(player_script_exec(w, pc, "TriggerBlock true"), "missing Block binding");
+            if (f.frame == 21) {
+                bool shield = false;
+                w.event_parms(pc, "IsDeflecting", {}, [&](Function* fn, const uint8_t* parms) {
+                    if (fn->return_prop) shield = bool_get(fn->return_prop, parms + fn->return_prop->offset);
+                });
+                require(shield, "cooked block did not raise the Umbrella");
+                std::cout << "W2 mechanics umbrella up\n";
+                // Put a real cooked DoomGrunt projectile on a deterministic
+                // incoming segment rather than relying on AI aim/timing.
+                const auto at = w.get_vec(alice, "Location");
+                const auto rot = w.get_rot(alice, "Rotation");
+                float forward[3];
+                rot_to_vector(rot.pitch, rot.yaw, forward);
+                const auto point = [&](float distance) {
+                    return Vec3{at.x + forward[0]*distance, at.y + forward[1]*distance, at.z};
+                };
+                std::string why;
+                shooter = w.spawn(f.linker->find_class("AliceGame.AliceGameDoomGrubPawn"), nullptr, {}, point(300.f), {}, nullptr, &why);
+                if (!shooter) throw std::runtime_error("cannot stage projectile source: " + why);
+                shot = w.spawn(f.linker->find_class("AliceGame.DoomGruntProjectile1"), shooter, {}, point(100.f), {},
+                               nullptr, &why, shooter);
+                if (!shot) throw std::runtime_error("cannot spawn cooked DoomGrunt projectile: " + why);
+                w.set_vec(shot, "Velocity", Vec3{-forward[0]*600.f,-forward[1]*600.f,0});
+                w.set_vec(shot, "Acceleration", Vec3{});
+                w.set_vec(shot, "LastLocation", point(100.f));
+                if (auto* trace = w.get_object(shot, "ProjTrace"))
+                    w.set_float(trace, "RefSpeed", w.get_float(shot, "Speed"));
+            }
+            if (f.frame == 37) {
+                auto* trace = w.get_object(shot, "ProjTrace");
+                require(w.is_live(shot) && w.get_bool(trace, "bInRebounding"), "incoming projectile did not return");
+                require(w.get_object(shot, "Instigator") == shooter && w.get_object(shot, "Owner") == shooter,
+                        "rebound changed projectile attribution");
+                std::cout << "W2 mechanics live DoomGrunt projectile returned\n";
+            }
+            if (f.frame == 75) player_script_exec(w, pc, "TriggerBlock false");
+            if (f.frame == 112) {
+                // Represent combat unlocked by the W1 route, which this W2-only
+                // scenario does not replay.
+                w.set_bool(alice, "bCanCombat", true);
+                std::cout << "W2 mechanics Clock Bomb eligibility=" << w.get_bool(alice, "bCanClockBomb")
+                          << " physics=" << int(w.get_byte(alice, "Physics"))
+                          << " move=" << int(w.get_byte(alice, "SpecialMove")) << '\n';
+                require(f.player->input_key(names().make("XboxTypeS_B"), InputKeyPhase::Pressed), "missing Clock Bomb binding");
+                std::cout << "W2 mechanics placement timer="
+                          << w.timer_rate(pc, names().make("SetupClockBomb"), pc) << '\n';
+            }
+            if (f.frame == 124)
+                std::cout << "W2 mechanics setup move=" << int(w.get_byte(alice, "SpecialMove")) << '\n';
+            if (f.frame == 165) {
+                bomb = w.get_object(alice, "MyClonePawn");
+                if (!w.is_live(bomb)) {
+                    for (const auto& error : w.event_errors()) std::cerr << error.first << '\n';
+                    for (const auto& line : w.kismet()->trace_lines())
+                        if (line.first >= 111 && line.second.find("exec ") != std::string::npos)
+                            std::cerr << line.second << '\n';
+                }
+                require(w.is_live(bomb), "Clock Bomb placement did not spawn a live clone");
+                std::cout << "W2 mechanics clone spawned state=" << int(w.get_byte(bomb, "CloneState")) << '\n';
+            }
+            if (f.frame == 210) {
+                require(w.is_live(bomb) && w.get_byte(bomb, "CloneState") == 2, "clone did not arm after landing");
+                f.player->input_key(names().make("XboxTypeS_B"), InputKeyPhase::Released);
+                require(f.player->input_key(names().make("XboxTypeS_B"), InputKeyPhase::Pressed), "missing detonate binding");
+                std::cout << "W2 mechanics detonation request move=" << int(w.get_byte(alice,"SpecialMove"))
+                          << " watch=" << w.get_bool(alice, "bHoldingWatch")
+                          << " countdown=" << w.get_bool(alice, "bClockBombCountingDown") << '\n';
+            }
+            if (f.frame == 330) {
+                if (w.get_object(alice, "MyClonePawn")) {
+                    for (const auto& error : w.event_errors()) std::cerr << error.first << '\n';
+                    std::cerr << "clone state=" << int(w.get_byte(bomb,"CloneState"))
+                              << " move=" << int(w.get_byte(alice,"SpecialMove"))
+                              << " health=" << w.get_float(bomb,"CountdownTime") << '\n';
+                }
+                require(!w.get_object(alice, "MyClonePawn"), "detonation did not clear the live clone");
+                std::cout << "W2 mechanics detonation cleared clone\n";
+                auto* pad = object(f, rr3, 528);
+                auto at = w.get_vec(pad, "Location");
+                at.z += 110.f;
+                w.set_vec(alice, "Location", at);
+                w.set_vec(alice, "Velocity", Vec3{});
+                w.set_byte(alice, "Physics", 2);
+            }
+            if (f.frame == 365) {
+                auto* pad = object(f, rr3, 528);
+                require(w.get_object(alice, "Base") == pad, "Alice did not base on MirrorPad");
+                require(w.get_bool(pad, "IsActived"), "based Alice did not depress MirrorPad");
+                require(w.get_bool(pad, "IsActiveEventTrigged") &&
+                        w.get_bool(object(f, rr3, 574), "bIsPlaying"),
+                        "pad did not signal the authored elevator");
+                std::cout << "W2 mechanics RR_03 mirror pad activated\n";
+                // The staged arrival does not replay the earlier tutorial
+                // gates. Exercise the exact authored cinematic actions.
+                if (!skipped_pad_cutscene && !w.get_bool(pc, "bCinematicMode")) {
+                    input(f, rr3, 582, 0);
+                    input(f, rr3, 573, 0);
+                }
+            }
+            if (f.frame > 330 && !skipped_pad_cutscene && w.get_bool(pc, "bCinematicMode") &&
+                w.get_bool(object(f, rr3, 573), "bIsPlaying")) {
+                f.player->input_key(names().make("X"), InputKeyPhase::Pressed);
+                require(w.get_bool(pc, "bCancelMatineeHintExisting"), "Matinee key did not show the skip hint");
+                f.player->input_key(names().make("XboxTypeS_Back"), InputKeyPhase::Pressed);
+                require(!w.get_bool(pc, "bCancelMatineeHintExisting"), "Matinee cancel did not clear the hint");
+                skipped_pad_cutscene = true;
+            }
+            if (f.frame == 395) {
+                if (!skipped_pad_cutscene)
+                    for (const auto& line : w.kismet()->trace_lines())
+                        if (line.first >= 335 && (line.second.find("cinematic") != std::string::npos ||
+                                                line.second.find("matinee") != std::string::npos))
+                            std::cerr << line.second << '\n';
+                require(skipped_pad_cutscene, "RR_03 pad cinematic never entered its skip window");
+                require(!w.get_bool(pc, "bCinematicMode"), "Matinee completion did not clear cinematic mode");
+                const auto& lines = w.kismet()->trace_lines();
+                require(std::any_of(lines.begin(), lines.end(), [](const auto& line) {
+                    return line.second.find("matinee skip Chapter1_W2_RR_03_S.") != std::string::npos;
+                }), "cancel command did not advance an RR_03 Matinee");
+                std::cout << "W2 mechanics RR_03 Matinee skip completed\n";
+            }
+        }
         if (lane == "boot") {
             if (f.frame == 10) {
                 const auto* forest = level_collision_world();
