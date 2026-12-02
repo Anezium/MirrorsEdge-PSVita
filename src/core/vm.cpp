@@ -1774,15 +1774,18 @@ void Vm::step_cold(Frame& f, Object* ctx, uint8_t t, uint8_t* result) {
     }
     case EX_New: {
         Object* outer = nullptr;
-        Name nm;
+        // The cooked name operand is a string expression, not a Name.
+        // Evaluate it into owned FString storage before interning the name.
+        StrTemp instance_name;
         uint32_t flags = 0;
         Object* cls = nullptr;
         step(f, ctx, reinterpret_cast<uint8_t*>(&outer));
-        step(f, ctx, reinterpret_cast<uint8_t*>(&nm));
+        step(f, ctx, instance_name.data());
         step(f, ctx, reinterpret_cast<uint8_t*>(&flags));
         step(f, ctx, reinterpret_cast<uint8_t*>(&cls));
         if (!cls || cls->kind != ObjKind::Class) fail(&f, "new with a non-class");
-        Object* o = new_object(static_cast<Class*>(cls), outer, nm);
+        Object* o = new_object(static_cast<Class*>(cls), outer,
+                               names().make_split(str_get(instance_name.a)));
         if (result) put_object(result, o);
         return;
     }
