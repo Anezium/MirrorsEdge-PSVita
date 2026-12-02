@@ -274,6 +274,8 @@ public:
     bool contains(const Vec3& p, float margin) const;
 
 private:
+    void bind_moving_brushes(Linker& lk, const std::string* levels, size_t level_count);
+
     // Triangles store indices into the shared world-space vertex pool. The
     // unit normal, the triangle bounds and the world bounds are recomputed from
     // those positions with the same expressions the old per-triangle copy used,

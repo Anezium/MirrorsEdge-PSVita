@@ -165,6 +165,12 @@ public:
     const std::vector<std::string>& errors() const { return errors_; }
     const std::vector<std::unique_ptr<Package>>& packages() const { return packages_; }
     const std::vector<Object*>& objects() const { return objects_; }
+    const std::vector<Object*>& package_exports(size_t package_index) const {
+        return links_[package_index].exports;
+    }
+    // Lowest live linker slot among exports of this class (or a subclass)
+    // with the given outer, including exports whose outer is an import.
+    Object* find_export_child(const Object* outer, Name base_class) const;
     // The dense ID table doubles as the VM operand cache. Streaming updates it
     // when an object is removed or its slot is reused.
     Object* object(uint32_t id) const { return id < objects_.size() ? objects_[id] : nullptr; }
