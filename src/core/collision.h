@@ -449,5 +449,6 @@ struct CollisionNativeAssetMemory {
     size_t breakable_mesh_bytes = 0;
 };
 CollisionNativeAssetMemory collision_native_asset_memory(const Linker& linker);
+CollisionNativeAssetMemory collision_native_asset_memory(const Package& package);
 
 }  // namespace amr

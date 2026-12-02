@@ -148,6 +148,7 @@ World::World(Linker& lk, Vm& vm) : ui_(*this), lk_(lk), vm_(vm) {
         forget_unloaded_objects(removed);
     });
     ++g_live_worlds;
+    animtree_attach_world(*this);
 }
 
 // ---------------------------------------------------------------------------
@@ -494,7 +495,9 @@ World::~World() {
     // not find them. Records that name this world are dropped precisely.
     release_world_audio(*this);
     release_world_camera_presets(*this);
-    animtree_release(*this, lk_);
+    // The decoded-asset cache is keyed by this world's linker objects. It is
+    // dropped when no other live world uses that linker.
+    animtree_detach_world(*this);
     // The rest cannot tell which world an entry came from. Clear them when the
     // last world goes, after the Sphinx retire above has written its last
     // pawn flags.

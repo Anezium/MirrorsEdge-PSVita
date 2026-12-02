@@ -108,7 +108,18 @@ struct AnimSet {
 };
 
 bool load_anim_set(Linker& lk, Object* set, AnimSet* out, std::string* error);
-bool read_anim_sequence(Linker& lk, Object* sequence, AnimSequence* out, std::string* error);
+struct AnimSequenceSource {
+    AnimSequence metadata;
+    std::vector<int32_t> track_offsets;
+    std::vector<uint8_t> cooked;
+    size_t tail = 0;
+    int32_t package_version = 0;
+};
+// Gather and consume package data on the owner thread. The key decoder only
+// uses the owned snapshot and never dereferences metadata.object.
+bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error);
+bool read_anim_sequence(AnimSequenceSource source, AnimSequence* out, std::string* error);
+bool load_anim_sequence(Object* sequence, AnimSequence* out, std::string* error);
 
 // Samples one track at `time` seconds. `loop` wraps the end back to the first
 // key; otherwise the last key holds. The track returns its single key when it

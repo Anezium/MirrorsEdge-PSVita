@@ -163,6 +163,7 @@ bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t lim
         out->error = "empty export body";
         return false;
     }
+    size_t omitted_prefix = 0;
     if (limit < size_t(ex.serial_size)) {
         // A prefix read never consumes the retained cooked bytes; after the
         // package releases its storage, callers fall back to the full read.
@@ -175,13 +176,17 @@ bool read_cooked_body_prefix(const Package& pkg, size_t export_index, size_t lim
             out->error = "short package read";
             return false;
         }
-    } else if (!pkg.read_native_export(export_index, out->owned, &out->error)) {
+    } else if (!pkg.read_native_export(export_index, out->owned, &out->error, &omitted_prefix)) {
         return false;
     }
     const uint8_t* d = out->owned.data();
     const size_t n = out->owned.size();
     out->data = d;
     out->size = n;
+    if (omitted_prefix) {
+        out->ok = true;
+        return true;
+    }
 
     size_t base = 0;
     if (ex.object_flags & RF_HasStack) {
@@ -332,8 +337,8 @@ Quat decode_quat_float32no(uint32_t bits) {
 }
 
 // --- sequence decoder -------------------------------------------------------
-bool read_anim_sequence(Linker& lk, Object* sequence, AnimSequence* out, std::string* error) {
-    (void)lk;
+bool prepare_anim_sequence(Object* sequence, AnimSequenceSource* source, std::string* error) {
+    auto* out = &source->metadata;
     out->ok = false;
     auto fail = [&](const std::string& why) {
         out->error = why;
@@ -369,7 +374,8 @@ bool read_anim_sequence(Linker& lk, Object* sequence, AnimSequence* out, std::st
     if (!offsets || offsets->num <= 0) return fail("no compressed track offsets");
     if (offsets->num % 4 != 0) return fail("track offset count is not 4 per bone");
     out->track_count = offsets->num / 4;
-    std::vector<int32_t> track_offsets;
+    auto& track_offsets = source->track_offsets;
+    track_offsets.clear();
     track_offsets.reserve(size_t(offsets->num));
     for (int32_t i = 0; i < offsets->num; ++i) {
         int32_t v = 0;
@@ -380,9 +386,25 @@ bool read_anim_sequence(Linker& lk, Object* sequence, AnimSequence* out, std::st
     CookedBody body;
     if (!read_cooked_body(*sequence->package, size_t(sequence->export_index), &body))
         return fail(body.error);
-    size_t pos = body.tail;
-    const uint8_t* d = body.data;
-    const size_t n = body.size;
+    source->cooked = std::move(body.owned);
+    source->tail = body.tail;
+    source->package_version = sequence->package->summary().version;
+    return true;
+}
+
+bool read_anim_sequence(AnimSequenceSource source, AnimSequence* out, std::string* error) {
+    *out = std::move(source.metadata);
+    auto fail = [&](const std::string& why) {
+        out->error = why;
+        if (error) *error = why;
+        return false;
+    };
+    size_t pos = source.tail;
+    const uint8_t* d = source.cooked.data();
+    const size_t n = source.cooked.size();
+    const auto& track_offsets = source.track_offsets;
+    if (out->track_count <= 0 || track_offsets.size() != size_t(out->track_count) * 4)
+        return fail("track offset count is not 4 per bone");
     if (!in_range(pos, 4, n)) return fail("truncated raw animation count");
     const int32_t raw_count = bei32(d + pos);
     pos += 4;
@@ -437,7 +459,7 @@ bool read_anim_sequence(Linker& lk, Object* sequence, AnimSequence* out, std::st
             // than one key carries a 24-byte mins/ranges pair before the keys,
             // whatever its compression format. Reading the keys at the offset
             // directly shifts them by two 12-byte keys.
-            const int32_t package_version = sequence->package->summary().version;
+            const int32_t package_version = source.package_version;
             if (format == kAcfIntervalFixed32NoW || (package_version < 761 && rot_keys > 1)) {
                 if (!in_range(p, 24, stream_len)) return fail("truncated rotation range");
                 mins = bevec(stream + p);
@@ -464,7 +486,16 @@ bool read_anim_sequence(Linker& lk, Object* sequence, AnimSequence* out, std::st
     return true;
 }
 
-bool load_anim_set(Linker& lk, Object* set, AnimSet* out, std::string* error) {
+bool load_anim_sequence(Object* sequence, AnimSequence* out, std::string* error) {
+    AnimSequenceSource source;
+    if (!prepare_anim_sequence(sequence, &source, error)) {
+        *out = std::move(source.metadata);
+        return false;
+    }
+    return read_anim_sequence(std::move(source), out, error);
+}
+
+bool load_anim_set(Linker&, Object* set, AnimSet* out, std::string* error) {
     out->name = set ? names().str(set->name) : std::string();
     if (!set || !set->cls || !set->props) {
         if (error) *error = "not an AnimSet instance";
@@ -492,7 +523,7 @@ bool load_anim_set(Linker& lk, Object* set, AnimSet* out, std::string* error) {
         std::memcpy(&seq, static_cast<uint8_t*>(seqs->data) + size_t(i) * 8, sizeof seq);
         AnimSequence& dst = out->sequences[size_t(i)];
         std::string err;
-        if (!read_anim_sequence(lk, seq, &dst, &err)) {
+        if (!load_anim_sequence(seq, &dst, &err)) {
             ++failures;
             if (first_error.empty()) first_error = err;
         }

@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "core/instance.h"
+#include "core/collision.h"
 #include "core/linker.h"
 #include "core/script.h"
 #include "pkg_builder.h"
@@ -247,6 +248,7 @@ TEST(package_release_drops_streamed_bodies) {
 }
 
 TEST(package_retained_native_export_survives_release_and_is_consumed) {
+    (void)take_native_export_errors();
     TempPackage file("amr_retained_native", build_instance_package(4096));
     std::string error;
     auto package = Package::load_file(file.path(), Package::Mode::kStream, &error);
@@ -255,7 +257,8 @@ TEST(package_retained_native_export_survives_release_and_is_consumed) {
     constexpr size_t instance = 2;
     std::vector<uint8_t> expected;
     CHECK(package->read_native_export(instance, expected, &error));
-    CHECK(package->retain_native_export(instance, &error));
+    NativeExportEncoder encoder;
+    CHECK(package->retain_native_export(instance, &error, &encoder));
     const size_t resident = package->retained_native_export_bytes(instance);
     CHECK(resident > 0);
     CHECK(resident < expected.size());
@@ -269,6 +272,55 @@ TEST(package_retained_native_export_survives_release_and_is_consumed) {
     CHECK(package->read_native_export(instance, actual, &error));
     CHECK(actual == expected);
     CHECK_EQ(package->retained_native_export_bytes(instance), size_t(0));
+    CHECK(!package->read_native_export(instance, actual, &error));
+    CHECK(!package->read_native_export(instance, actual, &error));
+    CHECK(!package->read_native_export(1, actual, &error));
+    CHECK(actual.empty());
+    CHECK(error.find("unavailable after package release") != std::string::npos);
+    CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
+    CHECK_EQ(take_native_export_errors().size(), size_t(2));
+}
+
+TEST(package_terrain_alpha_survives_release_and_uncached_reads_fail_closed) {
+    PkgBuilder builder;
+    const int32_t engine = builder.import("Core", "Package", 0, "Engine");
+    const int32_t terrain_type = builder.import("Core", "Class", engine, "Terrain");
+    const auto first = builder.add_export(terrain_type, 0, 0, "Terrain_0");
+    const auto second = builder.add_export(terrain_type, 0, 0, "Terrain_1");
+    auto& body = builder.body(first);
+    body.i32(0);
+    for (const char* name : {"NumVerticesX", "NumVerticesY"}) {
+        builder.put_name(body, name);
+        builder.put_name(body, "IntProperty");
+        body.i32(4).i32(0).i32(2);
+    }
+    builder.put_name(body, "None");
+    body.u32(4).u64(0);             // heights
+    body.u32(4).u32(0);             // flags
+    body.u32(1).u32(4).u32(0x00005700); // one alpha map
+    builder.body(second) = body;
+
+    std::string error;
+    auto package = Package::load("TerrainRetention", builder.build(), &error);
+    CHECK(package);
+    if (!package) return;
+    Class cls;
+    cls.name = names().make("Terrain");
+    Object terrain;
+    terrain.cls = &cls;
+    terrain.package = package.get();
+    terrain.export_index = first - 1;
+    const auto* cached = terrain_alpha_maps(&terrain);
+    CHECK(cached && cached->maps.size() == 1 && cached->maps[0][2] == 87);
+    package->release_bytes();
+    (void)take_native_export_errors();
+    const auto before = io_counters();
+    CHECK(terrain_alpha_maps(&terrain) == cached);
+    CHECK(take_native_export_errors().empty());
+    terrain.export_index = second - 1;
+    CHECK(terrain_alpha_maps(&terrain) == nullptr);
+    CHECK(terrain_alpha_maps(&terrain) == nullptr);
+    CHECK_EQ(take_native_export_errors().size(), size_t(1));
     CHECK_EQ(io_delta(before).native_reopens, uint64_t(0));
 }
 

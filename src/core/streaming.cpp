@@ -1209,6 +1209,7 @@ bool Streaming::preload_level(size_t index) {
             animtree_preload_particle_sockets(lk_,objects);
     if (release_after_load_) animtree_retain_level_assets(lk_, objects);
     Preload pre;
+    pre.package = pkg_ptr;
 #ifdef AMR_HOST_NAVIGATION
     // Deferred startup can close the package before the actor adoption frame.
     pre.navigation = compile_navigation(*pkg_ptr);
@@ -1267,10 +1268,8 @@ void Streaming::finish_load(size_t index) {
     emit(frame_, index, true, state_.is_visible(l.name));
     if (release_after_load_) {
         auto it = preloaded_.find(l.name);
-        if (it != preloaded_.end() && !it->second.objects.empty()) {
-            if (Object* o = it->second.objects.front(); o && o->package)
-                o->package->release_bytes();
-        }
+        if (it != preloaded_.end() && it->second.package)
+            it->second.package->release_bytes();
     }
 }
 

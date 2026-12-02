@@ -156,9 +156,11 @@ void animtree_set_speed_rate(bool enabled);
 bool animtree_speed_rate();
 
 // Prepares the starting Alice trees, including their original mesh bindings.
-// In release mode, keep the clips cooked until the first playback.
+// With defer_optional_clips, only the core locomotion and combat clips are
+// decoded. The other tree clips keep their cooked export and bind to the
+// starting mesh on first use.
 // The blade probe also binds the combat AnimSet and prepares its three clips.
-void animtree_preload(Linker& lk, bool retain_sequences = false, bool blade_probe = false);
+void animtree_preload(Linker& lk, bool defer_optional_clips = false, bool blade_probe = false);
 void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& objects,
                                  const std::vector<std::string>& level_packages = {});
 struct AnimAssetClassMemory {
@@ -177,7 +179,7 @@ struct AnimAssetMemory {
     AnimAssetClassMemory sequence;
     AnimAssetClassMemory mesh;
 };
-AnimAssetMemory animtree_asset_memory();
+AnimAssetMemory animtree_asset_memory(const Linker& lk);
 void animtree_measure_deferred_decodes(bool enable);
 const AnimAssetDecodeSample& animtree_largest_deferred_sequence();
 const AnimAssetDecodeSample& animtree_largest_deferred_mesh();
@@ -186,9 +188,6 @@ inline constexpr const char* blade_probe_clips[] = {
 };
 void animtree_preload_particle_sockets(Linker& lk, const std::vector<Object*>& objects);
 void animtree_bind_blade_probe(Linker& lk, Object* component);
-// Drops the runtimes of `world`, and the decoded cache when it belongs to
-// `lk`. World's destructor calls it.
-void animtree_release(World& world, Linker& lk);
 // Diagnostics for the unit tests: the tree runtimes `world` owns, and the
 // Linker the decoded cache belongs to (null when empty).
 size_t animtree_runtime_count(const World& world);
@@ -196,6 +195,12 @@ const Linker* animtree_cache_linker();
 // One world frame: initialises the tree of every live Pawn's Mesh component and
 // ticks it. Called from World::tick.
 void animtree_world_tick(World& world, float dt);
+// Drops every cached runtime, decoded asset and class binding.
+void animtree_teardown();
+// World lifetime hooks. Runtimes point into the process-wide decoded-asset
+// cache, so the cache is only dropped when no live world uses its linker.
+void animtree_attach_world(World& world);
+void animtree_detach_world(World& world);
 void animtree_remove_level(World& world, const std::unordered_set<Object*>& removed);
 // Drops the runtimes `world` owns. animtree_release calls it.
 void animtree_release_world(World& world);

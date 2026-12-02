@@ -1039,7 +1039,7 @@ Package::Memory Package::memory() const {
     m.body_slots = bodies_.capacity() * sizeof(BodyRef) + body_blocks_.capacity() * sizeof(void*);
     m.scratch = scratch_.capacity();
     if (blob_) m.blob = blob_->resident();
-    for (const auto& entry : retained_native_exports_) m.retained_native += entry.second.capacity();
+    for (const auto& entry : retained_native_exports_) m.retained_native += entry.second.bytes.capacity();
     return m;
 }
 
@@ -1089,7 +1089,9 @@ bool Package::read_range(uint64_t offset, void* dst, size_t n) const {
     return file_->read(offset, dst, n);
 }
 
-bool Package::retain_native_export(size_t index, std::string* error) {
+NativeExportEncoder::~NativeExportEncoder() { ZSTD_freeCCtx(context_); }
+
+bool Package::retain_native_export(size_t index, std::string* error, NativeExportEncoder* encoder) {
     if (error) error->clear();
     if (retained_native_exports_.count(index)) return true;
     if (released_) {
@@ -1101,24 +1103,41 @@ bool Package::retain_native_export(size_t index, std::string* error) {
 
     // The animation/mesh decoder still receives the original cooked export.
     // Keep a smaller lossless copy when the native payload compresses.
-    std::vector<uint8_t> packed(ZSTD_compressBound(cooked.size()));
-    const size_t size = ZSTD_compress(packed.data(), packed.size(), cooked.data(), cooked.size(), 3);
-    if (!ZSTD_isError(size) && size < cooked.size())
-        cooked = std::vector<uint8_t>(packed.begin(), packed.begin() + size);
-    retained_native_exports_.emplace(index, std::move(cooked));
+    if (encoder) {
+        if (!encoder->context_) encoder->context_ = ZSTD_createCCtx();
+        if (encoder->context_) {
+            auto& packed = encoder->scratch_;
+            packed.resize(ZSTD_compressBound(cooked.size()));
+            const size_t size = ZSTD_compressCCtx(encoder->context_, packed.data(), packed.size(),
+                                                 cooked.data(), cooked.size(), 3);
+            if (!ZSTD_isError(size) && size < cooked.size())
+                cooked = std::vector<uint8_t>(packed.begin(), packed.begin() + size);
+        }
+    }
+    retained_native_exports_.emplace(index, RetainedNativeExport{std::move(cooked), 0});
+    return true;
+}
+
+bool Package::retain_native_tail(size_t index, std::vector<uint8_t> cooked, size_t tail) {
+    if (released_ || index >= exports_.size() || cooked.empty() ||
+        cooked.size() != size_t(exports_[index].serial_size) || tail >= cooked.size()) return false;
+    if (tail) cooked = std::vector<uint8_t>(cooked.begin() + tail, cooked.end());
+    retained_native_exports_.try_emplace(index, RetainedNativeExport{std::move(cooked), tail});
     return true;
 }
 
 size_t Package::retained_native_export_bytes(size_t index) const {
     const auto it = retained_native_exports_.find(index);
-    return it == retained_native_exports_.end() ? 0 : it->second.capacity();
+    return it == retained_native_exports_.end() ? 0 : it->second.bytes.capacity();
 }
 
 bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
-                                 std::string* error) const {
+                                 std::string* error, size_t* omitted_prefix) const {
     bytes.clear();
+    if (omitted_prefix) *omitted_prefix = 0;
     auto fail = [&](const char* reason) {
         if (error) *error = reason;
+        if (released_) report_native_export_error(index, reason);
         return false;
     };
     if (error) error->clear();
@@ -1133,35 +1152,53 @@ bool Package::read_native_export(size_t index, std::vector<uint8_t>& bytes,
 
     const auto retained = retained_native_exports_.find(index);
     if (retained != retained_native_exports_.end()) {
-        auto stored = std::move(retained->second);
+        const auto prefix = retained->second.omitted_prefix;
+        if (prefix && !omitted_prefix) return fail("only the native tail was retained");
+        if (omitted_prefix) *omitted_prefix = prefix;
+        auto stored = std::move(retained->second.bytes);
         retained_native_exports_.erase(retained);
-        if (stored.size() == size) {
+        if (stored.size() == size - prefix) {
             bytes = std::move(stored);
             return true;
         }
         bytes.resize(size);
-        const auto decoded = ZSTD_decompress(bytes.data(), bytes.size(), stored.data(), stored.size());
+        auto& decoder = context_->native_export_decoder;
+        if (!decoder) decoder = std::shared_ptr<ZSTD_DCtx>(ZSTD_createDCtx(), ZSTD_freeDCtx);
+        if (!decoder) {
+            bytes.clear();
+            return fail("cannot allocate retained native export decoder");
+        }
+        const auto decoded = ZSTD_decompressDCtx(decoder.get(), bytes.data(), bytes.size(),
+                                                stored.data(), stored.size());
         if (!ZSTD_isError(decoded) && decoded == size) return true;
         bytes.clear();
         return fail("invalid retained native export");
     }
 
-    std::unique_ptr<PackageFile> reopened;
-    if (released_) {
-        if (source_path_.empty()) return fail("released package has no source path");
-        ++context_->io.native_reopens;
-        reopened = PackageFile::open(source_path_, error, *context_);
-        if (!reopened) return false;
-        if (reopened->size() != file_size_) return fail("reopened package size changed");
-    }
+    if (released_) return fail("native export is unavailable after package release");
     bytes.resize(size);
-    const bool ok = reopened ? reopened->read(offset, bytes.data(), size)
-                             : read_range(offset, bytes.data(), size);
-    if (!ok) {
+    if (!read_range(offset, bytes.data(), size)) {
         bytes.clear();
         return fail("short package read");
     }
     return true;
+}
+
+void Package::report_native_export_error(size_t index, const char* reason) const {
+    const auto key = name_ + " export " + std::to_string(index + 1);
+    auto& errors = context_->native_export_errors;
+    if (errors.count(key)) return;
+    const auto path = index < exports_.size() ? " " + path_of(int32_t(index) + 1) : "";
+    errors.emplace(key, "native asset " + key + path + ": " + reason);
+}
+
+std::vector<std::string> take_native_export_errors() {
+    auto& errors = owner_package_context().native_export_errors;
+    std::vector<std::string> result;
+    result.reserve(errors.size());
+    for (auto& entry : errors) result.push_back(std::move(entry.second));
+    errors.clear();
+    return result;
 }
 
 }  // namespace amr

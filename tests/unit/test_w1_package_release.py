@@ -17,7 +17,8 @@ def main():
         sys.argv[1], packages, "--coalesced", coalesced, "--level", "Chapter1_W1_P",
         "--start", "w1_blade_approach", "--level-collision-cache", collision,
         "--level-collision", "2", "--collision-source", "cooked_flags", "--ticks",
-        "3950", "--every", "1", "--kismet-trace", "--input", tape.read_text(encoding="utf-8").strip(),
+        "3950", "--every", "1", "--kismet-trace", "--memory",
+        "--input", tape.read_text(encoding="utf-8").strip(),
     ]
     env = dict(os.environ, AMR_BITDUMP="1")
     tapes = []
@@ -36,13 +37,22 @@ def main():
         for event in (
             "f3840 compare int Engine.SeqCond_Increment SeqCond_Increment_2 [Prefabs] A=2 B=2",
             "f3902 activate Engine.SeqAct_FinishSequence SeqAct_FinishSequence_14 [Prefabs]",
+            "stream f2 Chapter1_W1_VoT_06_NPC loaded 1",
             "script error groups 0",
         ):
             if not any(event in line for line in trace):
                 sys.exit(f"missing replay result: {event}")
+        for frame, shell in ((1608, 4), (1748, 5)):
+            if not any(f"f{frame} melee " in line and "breakable TakeDamage" in line
+                       and f".GameBreakableActor_{shell} " in line
+                       and "dispatched=1 collides=0 hidden=1" in line for line in trace):
+                sys.exit(f"breakable {shell} did not lose collision at frame {frame}")
     reopens = [line for line in tapes[1] if line.startswith("gameplay package reopens ")]
     if reopens != ["gameplay package reopens 0"]:
         sys.exit(f"expected zero gameplay package reopens with release enabled, got {reopens}")
+    if not any(line.startswith("native package at end Chapter1_W1_VoT_06_NPC AnimSequence retained ")
+               and line.endswith(", released 1") for line in tapes[1]):
+        sys.exit("streamed NPC package did not retain animation exports")
     print("Both package modes match all 3950 bit rows and finish the W1 fight with zero reopens")
     return 0
 
