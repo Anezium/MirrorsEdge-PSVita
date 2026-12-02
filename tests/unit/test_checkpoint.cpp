@@ -1,3 +1,4 @@
+#include "core/checkpoint.h"
 #include "core/checkpoint_reflection.h"
 #include "core/checkpoint_runtime.h"
 #include "core/game.h"
@@ -69,6 +70,8 @@ TEST(checkpoint_tv0029_prefix_snapshot_version_and_crc) {
     CheckpointReader header{bytes};
     CHECK_EQ(header.word(), 49u);
     CHECK_EQ(header.word(), 61967u);
+    CHECK_EQ(header.word(), 0x43524d41u); // AMRC
+    CHECK_EQ(header.word(), 3u);
     CheckpointReader tail{bytes, kCheckpointOffset};
     CHECK_EQ(tail.word(), 3u);
     CHECK_EQ(tail.word(), 61967u);
@@ -105,6 +108,12 @@ TEST(checkpoint_tv0029_prefix_snapshot_version_and_crc) {
         for (unsigned i = 0; i < 4; ++i) wrong[20 + i] = uint8_t(crc >> (8 * i));
         CHECK_EQ(decode_checkpoint(wrong, dst, err), version == 3);
     }
+    auto legacy = bytes;
+    legacy[12] = 2;
+    const auto legacy_crc = crc32(legacy);
+    for (unsigned i = 0; i < 4; ++i) legacy[20 + i] = uint8_t(legacy_crc >> (8 * i));
+    CHECK(!decode_checkpoint(legacy, dst, err));
+    CHECK(err == "unsupported checkpoint header");
     auto wrong = bytes;
     wrong.back() ^= 1;
     CHECK(!decode_checkpoint(wrong, dst, err));
@@ -455,6 +464,244 @@ TEST(checkpoint_tv0029_cooked_controller_and_encounter_filters) {
         } else CHECK(false);
     }
 
+}
+
+TEST(checkpoint_tv0047_persistent_wonderland_permissions) {
+    const char* configured = std::getenv("AMR_PACKAGE_DIR");
+    const std::string packages = configured ? configured :
+        std::string(AMR_SOURCE_DIR) + "/../../packages";
+    if (!std::filesystem::exists(packages + "/AliceGame.upk")) {
+        std::puts("    SKIP: Wonderland permission checks need the AliceGame packages");
+        return;
+    }
+    Linker linker;
+    std::string error;
+    for (const char* name : {"Core", "Engine", "GameFramework", "IpDrv", "GFxUI", "Kynapse",
+                             "AliceGame", "Chapter1_L1_P", "Chapter1_L1_Doctor_Ins"}) {
+        auto pkg = Package::load_file(packages + "/" + name + ".upk", &error);
+        CHECK(pkg != nullptr);
+        if (!pkg) return;
+        linker.add_package(std::move(pkg));
+    }
+    linker.link();
+    instantiate_all(linker, nullptr);
+    Vm vm(linker);
+    vm.register_core_natives();
+    World world(linker, vm);
+    world.register_natives();
+    register_engine_actor_natives(vm, world);
+    register_checkpoint_natives(vm);
+    if (!world.adopt_levels({"Chapter1_L1_P"}, &error)) { CHECK(false); return; }
+
+    auto make = [&](const char* type, const char* name) {
+        return vm.new_object(linker.find_class(type), world.world_info()->outer, names().make(name));
+    };
+    GameStartup startup;
+    auto* player = startup.player_controller = world.spawn(
+        linker.find_class("AliceGame.AlicePlayerController"), nullptr, {}, {}, {}, nullptr, &error);
+    auto* pawn = startup.pawn = make("AliceGame.AlicePawn", "WonderlandPermissionPawn");
+    auto* game = startup.game = make("AliceGame.AliceGameInfo", "WonderlandPermissionGame");
+    auto* manager = make("AliceGame.AliceCheckPointManager", "WonderlandPermissionManager");
+    CHECK(player && pawn && game && manager);
+    if (!player || !pawn || !game || !manager) return;
+    world.set_object(player, "WorldInfo", world.world_info());
+    world.set_object(pawn, "WorldInfo", world.world_info());
+    world.set_object(player, "Pawn", pawn);
+    world.set_object(player, "MyAlicePawn", pawn);
+    world.set_object(world.world_info(), "Game", game);
+    world.set_object(game, "MyCheckPointManager", manager);
+    world.set_byte(game, "AliceArcheTypeID", 1);
+
+    LocalPlayer local(world, vm);
+    if (!local.create(player, &error)) { CHECK(false); return; }
+    std::string dir = (std::filesystem::temp_directory_path() / "amr-tv0047-XXXXXX").string();
+    if (!mkdtemp(dir.data())) { CHECK(false); return; }
+    struct Cleanup {
+        std::string dir;
+        ~Cleanup() { std::error_code ec; std::filesystem::remove_all(dir, ec); }
+    } cleanup{dir};
+
+    // Independent wire-order oracle. Bits in a mask describe expected bytes,
+    // not the archive representation. 0x213 has indices 1, 2, 5 and 10 set.
+    const std::array<const char*, 15> order{
+        "bCanDoubleJump", "bCanFloat", "bCanSprint", "bCanCombat", "bCanShrink", "bCanLockon",
+        "bCanAiming", "bCanShowPath", "bCanShowCat", "bCanEnableSonar", "bCanClockBomb",
+        "bCanHysteria", "bCanBlock", "bCanDeflect", "bCanDodge"
+    };
+    const auto key = [&](size_t i, bool backup) {
+        return std::string(order[i]) + (backup ? "BackupWonderLand" : "");
+    };
+    for (size_t i = 0; i < order.size(); ++i)
+        for (bool backup : {false, true}) {
+            const auto* field = world.prop_of(pawn, key(i, backup).c_str());
+            CHECK(field && field->pk == PropKind::Bool);
+        }
+    const auto set_mask = [&](Object* target, bool backup, unsigned mask) {
+        for (size_t i = 0; i < order.size(); ++i)
+            world.set_bool(target, key(i, backup).c_str(), (mask >> i) & 1);
+    };
+    const auto check_mask = [&](Object* target, bool backup, unsigned mask) {
+        for (size_t i = 0; i < order.size(); ++i)
+            CHECK_EQ(world.get_bool(target, key(i, backup).c_str()), (mask >> i) & 1);
+    };
+    const auto form = [&](Object* target, bool wonderland, bool london) {
+        world.set_bool(target, "bArchetypeWonderLand", wonderland);
+        world.set_bool(target, "bInLondon", london);
+    };
+    const auto save = [&] {
+        CheckpointRuntime runtime(dir, nullptr, {}, "unit");
+        CHECK(runtime.request(world, player));
+        runtime.end_tick(world);
+        runtime.drain();
+        CheckpointSnapshot s;
+        CHECK(read_checkpoint(dir, s, error));
+        return s;
+    };
+    const auto check_bytes = [&](const CheckpointSnapshot& s, unsigned mask) {
+        // Find the controller blob by walking the whole archive prefix.
+        const auto archive = encode_checkpoint(s);
+        CheckpointReader prefix{archive, 24};
+        (void)prefix.text(); (void)prefix.text();
+        (void)prefix.blob(); (void)prefix.blob();
+        const auto controller = prefix.blob();
+        CHECK(controller.size() >= order.size());
+        if (controller.size() < order.size()) return;
+        CheckpointReader r{controller, controller.size() - order.size()};
+        for (size_t i = 0; i < order.size(); ++i) CHECK_EQ(r.byte(), (mask >> i) & 1);
+        r.end();
+        CHECK_EQ(prefix.word(), s.chapter_locks[0]);
+        CHECK(prefix.pos < kCheckpointOffset);
+    };
+    const auto apply = [&](const CheckpointSnapshot& s, unsigned live, unsigned backup) {
+        // The archetype gate shares a reflected bool word with permissions.
+        const bool wonderland = world.get_bool(startup.pawn, "bArchetypeWonderLand");
+        checkpoint_apply(world, nullptr, startup, s, {});
+        CHECK_EQ(world.get_bool(startup.pawn, "bArchetypeWonderLand"), wonderland);
+        check_mask(startup.pawn, false, live);
+        check_mask(startup.pawn, true, backup);
+    };
+
+    constexpr unsigned earned = 0x213;
+    // save-samples-live-abilities, with no acquired-name history.
+    form(pawn, true, false);
+    set_mask(pawn, false, earned);
+    set_mask(pawn, true, 0);
+    const auto w1 = save();
+    check_bytes(w1, earned);
+    check_mask(pawn, false, earned);
+    check_mask(pawn, true, earned);
+
+    // The London placement substitutes the cooked London template on a
+    // Wonderland-spawned pawn. Its actual permission gate must follow suit.
+    CheckpointStart london_start;
+    london_start.prepared = true;
+    CHECK(checkpoint_place_pawn(world, london_start, pawn, &error));
+    CHECK(world.get_bool(pawn, "bInLondon"));
+    CHECK(!world.get_bool(pawn, "bArchetypeWonderLand"));
+    check_mask(pawn, true, earned);
+
+    // save-other-form-keeps-backup / load-non-wonderland-keeps-live-form.
+    // Exercise both London and non-London forms with the archetype flag clear.
+    for (bool london : {true, false}) {
+        form(pawn, false, london);
+        set_mask(pawn, false, 0);
+        const auto other = save();
+        check_bytes(other, earned);
+        check_mask(pawn, true, earned);
+        check_mask(pawn, false, 0);
+        set_mask(pawn, true, 0);
+        apply(other, 0, earned);
+    }
+
+    // late-load-restores-earned-abilities, without any reliance on map/pose.
+    // A London flag deliberately left set must not veto an actual W1 archetype.
+    form(pawn, true, true);
+    set_mask(pawn, false, 0);
+    apply(w1, earned, earned);
+
+    // load-cleared-values-overwrites-live (including a clear on SAVE).
+    form(pawn, true, false);
+    set_mask(pawn, false, 3);
+    const auto cleared = save();
+    check_bytes(cleared, 3);
+    check_mask(pawn, true, 3);
+    set_mask(pawn, false, earned);
+    apply(cleared, 3, 3);
+
+    // real-swap-uses-carried-backup: exercise the permission handoff through
+    // storage into a new Wonderland pawn. The port has no actor-swap native.
+    form(pawn, false, true);
+    set_mask(pawn, false, 0);
+    set_mask(pawn, true, earned);
+    const auto carried = save();
+    auto* next = make("AliceGame.AlicePawn", "WonderlandPermissionReplacement");
+    CHECK(next != nullptr);
+    if (!next) return;
+    form(next, true, false);
+    set_mask(next, false, 0);
+    set_mask(next, true, 0);
+    startup.pawn = next;
+    world.set_object(player, "Pawn", next);
+    world.set_object(player, "MyAlicePawn", next);
+    world.set_object(next, "WorldInfo", world.world_info());
+    apply(carried, earned, earned);
+    check_mask(pawn, false, 0);
+
+    // position-alone-does-not-infer-grant. Use the same placement helper as
+    // w1_blade_approach and an acquired Shrink name, but no loaded archive.
+    auto* history = world.prop_of(player, "AbilityGot");
+    CHECK(history && history->pk == PropKind::Array && prop_inner(history) &&
+          prop_inner(history)->pk == PropKind::Str);
+    if (!history || history->pk != PropKind::Array || !prop_inner(history) ||
+        prop_inner(history)->pk != PropKind::Str) return;
+    auto& names_array = *reinterpret_cast<ScriptArray*>(player->props + history->offset);
+    const std::string shrink = "Shrink";
+    array_resize(names_array, 1, prop_element_stride(prop_inner(history)));
+    str_set(*static_cast<ScriptArray*>(names_array.data), shrink);
+    set_mask(next, false, 0);
+    set_mask(next, true, 0);
+    CheckpointStart marker;
+    marker.prepared = true;
+    marker.location = {-150246.875f, -88005.9375f, -131047.578125f};
+    CHECK(w1_combat_checkpoint_place_pawn(world, marker, next, &error));
+    CHECK_EQ(world.get_vec(next, "Location").x, marker.location.x);
+    check_mask(next, false, 0);
+    check_mask(next, true, 0);
+
+    // Four bit planes give every byte a unique signature and exercise true
+    // and false for each slot on both write and read, with history present.
+    for (unsigned plane = 0; plane < 4; ++plane) {
+        unsigned mask = 0;
+        for (size_t i = 0; i < order.size(); ++i) mask |= (((i + 1) >> plane) & 1) << i;
+        set_mask(next, false, mask);
+        set_mask(next, true, mask ^ 0x7fff);
+        const auto ordered = save();
+        check_bytes(ordered, mask);
+        CHECK_EQ(names_array.num, 1);
+        set_mask(next, false, mask ^ 0x7fff);
+        array_free(*static_cast<ScriptArray*>(names_array.data));
+        array_resize(names_array, 0, prop_element_stride(prop_inner(history)));
+        apply(ordered, mask, mask);
+        CHECK_EQ(names_array.num, 1);
+        CHECK(names_array.num == 1 && str_get(*static_cast<const ScriptArray*>(names_array.data)) == shrink);
+    }
+
+    checkpoint_validate_runtime(vm, cleared);
+    for (int corruption : {0, 1, 2}) {
+        auto broken = cleared;
+        if (corruption == 0) broken.controller.pop_back();
+        if (corruption == 1) broken.controller.back() = 2;
+        if (corruption == 2) broken.controller.push_back(1);
+        CheckpointSnapshot resealed;
+        CHECK(decode_checkpoint(encode_checkpoint(broken), resealed, error));
+        bool rejected = false;
+        try {
+            checkpoint_validate_runtime(vm, resealed);
+        } catch (const std::runtime_error&) {
+            rejected = true;
+        }
+        CHECK(rejected);
+    }
 }
 
 TEST(checkpoint_rotation_handles_no_overwrite_rename_and_interrupted_commit) {
