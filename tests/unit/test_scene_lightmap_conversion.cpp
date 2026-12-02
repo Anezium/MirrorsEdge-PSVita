@@ -7,6 +7,8 @@
 #include "test.h"
 #include <array>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <set>
 #include <unistd.h>
 
@@ -94,155 +96,50 @@ TEST(scene_lightmap_unlit_and_bound_paths_roundtrip) {
 TEST(scene_lightmap_cooked_components_end_to_end) {
     const char* package_env=std::getenv("AMR_PACKAGE_DIR");
     const char* texture_env=std::getenv("AMR_TEXTURE_DIR");
-    const char* baseline_env=std::getenv("AMR_BOUND_SCENE");
-    CHECK(package_env && texture_env && baseline_env); if(!package_env||!texture_env||!baseline_env)return;
+    const char* baseline_env=std::getenv("AMR_LIGHTMAP_BASELINE");
+    CHECK(package_env && texture_env && baseline_env);
+    if(!package_env||!texture_env||!baseline_env)return;
     std::string dir=package_env,error;
     char output[]="/tmp/amr-cooked-lightmap-XXXXXX";
-    char* made=mkdtemp(output); CHECK(made); if(!made)return;
     const char* candidate=std::getenv("AMR_CONVERTED_SCENE");
-    std::string scene_path=candidate?candidate:std::string(output)+"/Chapter1_L1.vsc";
+    if(!candidate) {
+        char* made=mkdtemp(output); CHECK(made); if(!made)return;
+    }
+    const std::string scene_path=candidate?candidate:std::string(output)+"/Chapter1_L1.vsc";
     if(!candidate) {
         std::vector<std::string> args={"amr_meshes","--packages",dir,"--textures",texture_env,
             "--scene",output,"--no-obj","--no-render"};
         std::vector<char*> argv;for(auto& a:args)argv.push_back(a.data());
         CHECK_EQ(amr_meshes_cli_for_test(int(argv.size()),argv.data()),0);
     }
-    vita::SceneData converted,baseline;
-    CHECK(vita::load_scene_file(scene_path,&converted,&error));
-    CHECK(vita::load_scene_file(baseline_env,&baseline,&error));
-    CHECK_EQ(converted.vertices.size(),baseline.vertices.size());
-    CHECK_EQ(converted.indices.size(),baseline.indices.size());
-    // The baseline was cooked while the converter still contracted float math
-    // into fused multiply-adds. The converter now rounds each operation like
-    // amr_core, which moves 275 positions by one ULP in one component or
-    // more. Map exactly those onto their baseline position; every other
-    // position, normal and triangle must still match byte for byte.
+    // Both files are cooked without FP contraction. Compare the entire VSC,
+    // including the positions, without remapping vertices or rounding away ULPs.
     {
-        std::set<std::array<float,3>> positions;
-        for(const auto& v:baseline.vertices) positions.insert({v.x,v.y,v.z});
-        size_t remapped=0,unmatched=0;
-        for(auto& v:converted.vertices) {
-            if(positions.count({v.x,v.y,v.z})) continue;
-            bool found=false;
-            for(int dx=-1;dx<=1 && !found;++dx) for(int dy=-1;dy<=1 && !found;++dy) for(int dz=-1;dz<=1 && !found;++dz) {
-                auto step=[](float f,int d){return d==0?f:std::nextafter(f,d>0?INFINITY:-INFINITY);};
-                const std::array<float,3> near{step(v.x,dx),step(v.y,dy),step(v.z,dz)};
-                if(!positions.count(near)) continue;
-                v.x=near[0];v.y=near[1];v.z=near[2];found=true;
-            }
-            if(found) ++remapped; else ++unmatched;
+        std::ifstream actual(scene_path, std::ios::binary);
+        std::ifstream expected(baseline_env, std::ios::binary);
+        CHECK(actual && expected);
+        if(actual && expected) {
+            CHECK(std::equal(std::istreambuf_iterator<char>(actual), {},
+                             std::istreambuf_iterator<char>(expected), {}));
         }
-        CHECK_EQ(unmatched,size_t(0));
-        CHECK(remapped<=size_t(275));
     }
-    // Every BSP node draw now carries a cooked lightmap binding; none falls
-    // back to the neutral white irradiance.
-    {
-        size_t bsp = 0, bsp_lit = 0;
-        for (const auto& d : converted.draws) {
-            if (!(d.flags & 1)) continue;
-            ++bsp;
-            if (d.lightmap_index >= 0) ++bsp_lit;
-        }
-        CHECK(bsp > 0u);
-        CHECK_EQ(bsp_lit, bsp);
+    vita::SceneData converted;
+    const bool loaded=vita::load_scene_file(scene_path,&converted,&error);
+    if(!candidate) {unlink(scene_path.c_str());rmdir(output);}
+    CHECK(loaded);if(!loaded)return;
+    // Every BSP node draw must carry a cooked lightmap binding.
+    size_t bsp=0;
+    for(const auto& d:converted.draws) if(d.flags & 1) {
+        ++bsp;
+        CHECK(d.lightmap_index >= 0);
     }
-    // Directional scales split the former colour-only batches. Compare the
-    // geometry canonically below, rather than requiring obsolete draw order.
-    // Every baseline texture is still present. The BSP surfaces add their own
-    // cooked lightmap pages to the table (they had none before), so the sets
-    // differ only by those entries.
-    {
-        std::set<std::string> have(converted.textures.begin(), converted.textures.end());
-        size_t missing = 0, added = 0;
-        for (const auto& t : baseline.textures) if (!have.count(t)) ++missing;
-        std::set<std::string> base(baseline.textures.begin(), baseline.textures.end());
-        for (const auto& t : converted.textures) {
-            if (base.count(t)) continue;
-            ++added;
-            CHECK(t.find("NormalizedAverageColor0_") != std::string::npos ||
-                  t.find("DirectionalMaxComponent0_") != std::string::npos);
-        }
-        CHECK_EQ(missing, size_t(0));
-        CHECK(added <= 2);
-    }
+    CHECK(bsp > 0u);
     Linker lk;
     for(const char* n:kBasePackages) {auto p=Package::load_file(dir+"/"+n+".upk",&error);CHECK(p);if(!p)return;lk.add_package(std::move(p));}
     for(const char* n:{"Chapter1_L1_P","Chapter1_L1_Doctor_Ins"}) {
         auto p=Package::load_file(dir+"/"+n+".upk",&error);CHECK(p);if(!p)return;lk.add_package(std::move(p));
     }
     lk.link();CHECK(instantiate_all(lk,nullptr));
-    // The converter now applies the cooked material tiling to UV0, so a vertex
-    // is compared as baseline * material scale. Position and normals must stay
-    // bit-identical, and the scale comes from the same resolver the converter
-    // uses, not from a second copy of the material table.
-    std::unordered_map<std::string,std::array<float,2>> uv_scale;
-    for(Object* o:lk.objects()) {
-        if(!o||!o->cls)continue;
-        const std::string n=names().str(o->name);
-        if(uv_scale.count(n))continue;
-        if(class_named(o,"MaterialInstanceConstant")||class_named(o,"MaterialInstance")||
-           class_named(o,"Material")) {
-            MaterialInfo mi=resolve_material(lk,o);
-            uv_scale[n]={mi.uv_scale[0],mi.uv_scale[1]};
-        }
-    }
-    auto vertices_by_material = [&](const vita::SceneData& scene, bool scale_uv) {
-        std::map<std::string,std::vector<vita::SceneVertex>> result;
-        for (const auto& d:scene.draws) {
-            const auto& m=scene.materials.at(size_t(d.material_index));
-            const auto scale=uv_scale.at(m.name);
-            const std::string key=m.name+"|"+std::to_string(m.flags)+"|"+
-                std::to_string(d.flags)+"|"+std::to_string(d.binding_index);
-            auto& v=result[key];
-            for (uint32_t k=0;k<d.vertex_count;++k) {
-                auto x=scene.vertices.at(size_t(d.first_vertex)+k);
-                if (scale_uv) {x.u=float_to_half(half_to_float(x.u)*scale[0]);
-                               x.v=float_to_half(half_to_float(x.v)*scale[1]);}
-                v.push_back(x);
-            }
-        }
-        for(auto& group:result) std::sort(group.second.begin(),group.second.end(),[](const auto& a,const auto& b) {
-            int c=std::memcmp(&a,&b,12); if(c)return c<0;
-            c=std::memcmp(&a.nx,&b.nx,4);if(c)return c<0;
-            if(a.u!=b.u)return half_to_float(a.u)<half_to_float(b.u);
-            return half_to_float(a.v)<half_to_float(b.v);
-        });
-        return result;
-    };
-    auto actual=vertices_by_material(converted,false),expected=vertices_by_material(baseline,true);
-    CHECK_EQ(actual.size(),expected.size());
-    for(const auto& group:expected) {
-        CHECK(actual.count(group.first));if(!actual.count(group.first))continue;
-        const auto& a=actual.at(group.first);const auto& b=group.second;
-        CHECK_EQ(a.size(),b.size());
-        for(size_t k=0;k<std::min(a.size(),b.size());++k) {
-            CHECK(std::memcmp(&a[k],&b[k],12)==0);
-            CHECK(std::memcmp(&a[k].nx,&b[k].nx,4)==0);
-            const double eu=half_to_float(b[k].u),ev=half_to_float(b[k].v);
-            CHECK_NEAR(double(half_to_float(a[k].u)),eu,1e-3+3e-3*std::fabs(eu));
-            CHECK_NEAR(double(half_to_float(a[k].v)),ev,1e-3+3e-3*std::fabs(ev));
-        }
-    }
-    auto triangles = [](const vita::SceneData& scene) {
-        std::vector<std::string> out;
-        for(const auto& d:scene.draws) for(uint32_t j=0;j<d.index_count;j+=3) {
-            std::string sig=scene.materials.at(size_t(d.material_index)).name+"|";
-            // Geometry identity is independent of winding; dedicated parity
-            // tests below cover the intentional mirrored/BSP index reversal.
-            std::array<std::string,3> corners;
-            for(uint32_t k=0;k<3;++k) {
-                const auto& v=scene.vertices.at(size_t(d.first_vertex)+scene.indices.at(size_t(d.first_index)+j+k));
-                corners[k].append(reinterpret_cast<const char*>(&v),12);
-                corners[k].append(reinterpret_cast<const char*>(&v.nx),4);
-            }
-            std::sort(corners.begin(),corners.end());
-            for(const auto& corner:corners)sig+=corner;
-            out.push_back(sig);
-        }
-        std::sort(out.begin(),out.end());return out;
-    };
-    CHECK(triangles(converted)==triangles(baseline));
     // Every cooked directional scale must survive batching, including values
     // shared by the same two atlas names. This fails the old colour-only key.
     size_t checked_scales=0;
@@ -295,7 +192,6 @@ TEST(scene_lightmap_cooked_components_end_to_end) {
     CHECK(bindings[0].uv_scale[0]!=bindings[1].uv_scale[0]);
     CHECK(bindings[0].uv_bias[0]!=bindings[1].uv_bias[0]);
     CHECK(total_checked>0);
-    if(!candidate)unlink(scene_path.c_str());rmdir(output);
 }
 
 TEST(lightmap_directional_coefficients_are_unsigned_and_scaled) {

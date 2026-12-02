@@ -21,12 +21,37 @@ synthetic chart rectangles in one batch, unlit/static/bound serialization, and
 an end-to-end conversion using real cooked collection components
 `StaticMeshActor_0_SMC` and `StaticMeshActor_110_SMC`. Their 16 and 400 source
 vertices share an atlas and colour scale but require different chart transforms.
-The test checks every matching emitted vertex and the unchanged geometry,
-indices, diffuse UV, normals, draw count and binding assignments against the old
-scene. It requires `AMR_PACKAGE_DIR`, `AMR_TEXTURE_DIR` and `AMR_BOUND_SCENE`.
-`AMR_CONVERTED_SCENE` optionally checks an existing candidate instead of invoking
-the converter; checking the old scene is a negative control and must fail.
-Existing scene-binding tests separately cover V2/V3 readers and live door TRS.
+The test verifies those charts against the package data, checks BSP lightmap
+coverage and the cooked directional scales, and compares the complete VSC
+byte for byte against `AMR_LIGHTMAP_BASELINE`. It also needs `AMR_PACKAGE_DIR`
+and `AMR_TEXTURE_DIR`. `AMR_CONVERTED_SCENE` can select an existing candidate
+instead of invoking the converter.
+
+Regenerate the private baseline with a Release build of the current
+`amr_meshes` (which inherits `-ffp-contract=off` from `amr_core`). For example,
+from the repository root with the usual private data available:
+
+```sh
+export AMR_PACKAGE_DIR="$PWD/../amr-data/packages-all"
+export AMR_TEXTURE_DIR="$PWD/../amr-data/vita-textures"
+baseline_dir="$PWD/../amr-data/lightmap-baseline"
+mkdir -p "$baseline_dir"
+cmake --build build --target amr_meshes amr_scene_lightmap_tests
+build/amr_meshes --packages "$AMR_PACKAGE_DIR" --textures "$AMR_TEXTURE_DIR" \
+  --scene "$baseline_dir" --no-obj --no-render
+export AMR_LIGHTMAP_BASELINE="$baseline_dir/Chapter1_L1.vsc"
+ctest --test-dir build -R '^scene_lightmap_conversion$' --output-on-failure
+```
+
+The non-contracted baseline has SHA-256
+`b8fb5ef85165db3b09f8cfebb5448e3add5799b2768c5a7fa79554cd0d31647c`.
+Compared with the previous cooked converter output, 275 vertex positions
+change by at most 1 ULP per component. No bytes outside the positions change.
+
+This is a separate baseline. Leave `AMR_BOUND_SCENE` and `AMR_OLD_SCENE`
+unchanged for the V3/V2 reader and live door TRS checks, as well as packs
+that pin their existing scenes by hash. Keep the historical `AMR_COST_SCENE`
+paired with its irradiance fixture for that test's own byte comparison.
 
 `amr_scene_pixel_probe` attributes static geometric ray intersections to exact
 scene draws/triangles, diffuse UV/RGBA, atlas UV/RGB and the current shader's
