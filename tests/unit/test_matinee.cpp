@@ -3,6 +3,7 @@
 // real-level case over the cooked Cin_114 camera Matinee.
 //
 // Without the user's unpacked packages every case prints SKIP and passes.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -1008,4 +1009,25 @@ TEST(matinee_real_nonlooping_completion_starts_the_next_interp) {
     CHECK(moved > 100.f);
     CHECK(get_int(idle, "ActivateCount") == 1);
     CHECK(get_bool(idle, "bIsPlaying"));
+}
+
+TEST(matinee_unplayed_animcontrol_agrees_with_native_retention_policy) {
+    if (skip_if_no_data()) return;
+    Fixture f;
+    if (!f.load(kEnginePackages)) return;
+    Rig rig = make_rig(f, "Actor");
+    auto* track = f.builder().make("Engine.InterpTrackAnimControl", rig.group, "AnimControl");
+    auto* actor = f.builder().make("Engine.SkeletalMeshActor", nullptr, "AnimControlActor");
+    CHECK(rig.interp && track && actor);
+    if (!rig.interp || !track || !actor) return;
+    bind_actor(f, rig, actor);
+    Builder::add_object(rig.group, "InterpTracks", track);
+    f.matinee()->activate(rig.interp, 0);
+    const auto& classes = f.matinee()->track_classes();
+    CHECK(classes.count("Engine.InterpTrackAnimControl") == 1);
+    const auto& log = f.matinee()->log();
+    const bool dropped = std::any_of(log.begin(), log.end(), [](const auto& text) {
+        return text.find("its slots and sequences are counted and dropped") != std::string::npos;
+    });
+    CHECK_EQ(dropped, !kMatineeConsumesAnimControl);
 }
