@@ -187,11 +187,17 @@ private:
     std::vector<uint8_t> scratch_;
 };
 
+class Linker;
+
 class Package {
     friend struct CollisionAssetCache;
     std::shared_ptr<struct CollisionAssetCache> collision_assets_;
     // The small native bounds survive release_bytes and die with the package.
     std::unordered_map<size_t, std::optional<std::array<float, 6>>> static_mesh_bounds_;
+    // First-material references are package indices, not pointers into an
+    // independently unloadable package. They survive release_bytes.
+    std::unordered_map<size_t, int32_t> static_mesh_first_materials_;
+    friend Object* static_mesh_first_material(Linker&, Object*);
     friend bool cached_static_mesh_bounds(const Object*, Vec3&, Vec3&);
     friend bool collision_static_mesh_bounds(Object*, Vec3&, Vec3&);
 public:

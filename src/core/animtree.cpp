@@ -23,6 +23,7 @@
 #include "anim.h"
 #include "detmath.h"
 #include "linker.h"
+#include "mesh.h"
 #include "package.h"
 #include "props.h"
 #include "world.h"
@@ -2767,12 +2768,29 @@ void animtree_retain_level_assets(Linker& lk, const std::vector<Object*>& object
                                  const std::vector<std::string>& level_packages,
                                  const std::string& referencing_level) {
     AnimDependencies dependencies(lk);
+    const auto* mover_class = lk.find_class("Engine.InterpActor");
     for (auto* object : objects) {
         if (!object) continue;
-        if (level_packages.empty() ||
-            (object->package && std::find(level_packages.begin(), level_packages.end(),
-                                          object->package->name()) != level_packages.end()))
-            dependencies.collect_level_object(object);
+        if (!level_packages.empty() && (!object->package ||
+            std::find(level_packages.begin(), level_packages.end(), object->package->name()) ==
+                level_packages.end())) continue;
+        dependencies.collect_level_object(object);
+        // GetPhysMatFromInterpActor resolves LOD0 element zero unless the
+        // live component supplies an override. The collision cache holds
+        // the mover geometry, not that material reference.
+        if (object->is_a(mover_class)) {
+            const auto* field = object->cls->find_prop(names().make("StaticMeshComponent"));
+            Object* component = nullptr;
+            if (object->props && field && (field->pk == PropKind::Component || field->pk == PropKind::Object))
+                std::memcpy(&component, object->props + field->offset, sizeof component);
+            if (component && component->props) {
+                const auto* mesh = component->cls->find_prop(names().make("StaticMesh"));
+                Object* asset = nullptr;
+                if (mesh && mesh->pk == PropKind::Object)
+                    std::memcpy(&asset, component->props + mesh->offset, sizeof asset);
+                if (asset) static_mesh_first_material(lk, asset);
+            }
+        }
     }
     // Alice can switch weapons and outfits from the checkpoint and inventory
     // without a reference from the current level's actor array.

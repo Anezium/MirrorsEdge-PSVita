@@ -8124,3 +8124,33 @@ TEST(w1_tv0047_cooked_keyhole_brush_blocks_only_overlapping_extents) {
     CHECK(!hit(-1120.f, {}).hit);
     CHECK(hit(-1080.f, {17, 17, 39.5f}).component == component);
 }
+
+TEST(w1_domino_interpolator_keeps_first_material_after_release) {
+    if (skip_if_no_data()) return;
+    const char* dir = std::getenv("AMR_W1_FIGHT_PACKAGES");
+    if (!dir) dir = std::getenv("AMR_PACKAGE_DIR");
+    if (!dir) return;
+    constexpr char level[] = "Chapter1_W1_VoT_02_S";
+    std::string error;
+    auto package = Package::load_file(std::string(dir) + "/" + level + ".upk", &error);
+    CHECK(package);
+    if (!package) return;
+    auto* cooked = package.get();
+    Fixture f;
+    CHECK(f.load(std::move(package)));
+    if (!f.ok) return;
+    auto* domino = f.lk.resolve(cooked, 67);
+    auto* component = get<Object*>(domino, "StaticMeshComponent");
+    auto* mesh = get<Object*>(component, "StaticMesh");
+    CHECK(domino && mesh);
+    if (!domino || !mesh) return;
+    CHECK(mesh->package == cooked);
+    animtree_retain_level_assets(f.lk, {domino}, {level});
+    const auto reads = io_counters().reads;
+    auto* material = static_mesh_first_material(f.lk, mesh);
+    CHECK(material);
+    CHECK_EQ(io_counters().reads, reads);
+    cooked->release_bytes();
+    CHECK(static_mesh_first_material(f.lk, mesh) == material);
+    CHECK_EQ(io_counters().reads, reads);
+}

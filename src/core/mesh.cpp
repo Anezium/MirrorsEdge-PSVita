@@ -431,12 +431,20 @@ bool load_static_mesh(Linker& lk, Object* mesh, RenderMesh* out, std::string* er
 }
 
 Object* static_mesh_first_material(Linker& lk, Object* mesh) {
+    if (!mesh || !mesh->package || mesh->export_index < 0) return nullptr;
+    auto& package = *mesh->package;
+    const auto index = size_t(mesh->export_index);
+    auto& refs = package.static_mesh_first_materials_;
+    if (const auto found = refs.find(index); found != refs.end())
+        return lk.resolve(&package, found->second);
     std::vector<uint8_t> owned;
     const uint8_t* data = nullptr;
     size_t size = 0, pos = 0;
     if (!static_mesh_models(mesh, owned, data, size, pos) || !in_range(pos, 4, size))
         return nullptr;
-    return lk.resolve(mesh->package, read_static_mesh_first_material_ref(data, size, pos));
+    const int32_t first = read_static_mesh_first_material_ref(data, size, pos);
+    refs.emplace(index, first);
+    return lk.resolve(&package, first);
 }
 
 int32_t read_static_mesh_first_material_ref(const uint8_t* data, size_t size, size_t pos) {
