@@ -1,5 +1,6 @@
 #include "weapon_contact.h"
 #include "natives_kynapse.h"
+#include "npc_notifies.h"
 
 #include <algorithm>
 #include <cstring>
@@ -527,7 +528,7 @@ bool dispatch_body_hit(World& world, Object* weapon, Object* owner, Object* targ
     int32_t damage = 0;
     if (!weapon_melee_damage(world, weapon, owner, target, npc_attack, &damage)) return false;
     if (world.get_bool(target, "bInShield") ||
-        field<ScriptArray>(target->cls, target->props, "ShieldComponentsArray").num > 0) {
+        npc_can_shield(world, target)) {
         world.note_once("MeleeAttackPawnCollisionCheck: shield shape selection is not implemented");
         return false;
     }

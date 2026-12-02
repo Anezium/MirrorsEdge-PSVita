@@ -787,6 +787,10 @@ struct AnimTreeRuntime::Impl {
     Object* mesh_object = nullptr;
     Object* tree_root = nullptr;
     MeshEntry* mesh_entry = nullptr;
+    MeshEntry* alternate_reference = nullptr;
+    const BoneXform& reference(size_t index) const {
+        return (alternate_reference ? alternate_reference : mesh_entry)->mesh.bones[index].ref;
+    }
     std::vector<Object*> nodes;
     std::vector<Object*> cooked_bound_nodes;
     bool cooked_component_owner = false;
@@ -894,6 +898,17 @@ bool init_runtime(AnimTreeRuntime::Impl* im) {
             im->world->note_once("animtree: skeletal mesh decode failed for " + im->mesh_object->path() +
                              ": " + im->mesh_entry->error);
         return false;
+    }
+    // CustomNPC selects the body component's alternate ref skeleton from
+    // the selected Head row only when the bone counts agree.
+    if (!im->owner) im->owner = find_owner(*im->world, im->component);
+    if (get_object(im->owner, "Mesh") == im->component) {
+        Object* head = get_object(im->owner, "HeadComponent");
+        Object* alternate = get_object(head, "SkeletalMesh");
+        MeshEntry* entry = nullptr;
+        if (alternate && ensure_mesh(*im->anim_cache, alternate, &entry) &&
+            entry->mesh.bones.size() == im->mesh_entry->mesh.bones.size())
+            im->alternate_reference = entry;
     }
     im->tree_root = get_object(im->component, "AnimTreeTemplate");
     if (!im->tree_root) {
@@ -1430,7 +1445,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
         const bool extract = options[0] == 2 || options[1] == 2 || options[2] == 2;
         const size_t root_bone = size_t(mesh.root_motion_bone);
         auto root_at = [&](float t) {
-            BoneXform r = root_bone < mesh.bones.size() ? mesh.bones[root_bone].ref : BoneXform{};
+            BoneXform r = root_bone < mesh.bones.size() ? im->reference(root_bone) : BoneXform{};
             if (root_bone < entry->tracks_of_bone.size())
                 for (int track : entry->tracks_of_bone[root_bone])
                     if (size_t(track) < entry->seq.tracks.size())
@@ -1441,7 +1456,7 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
         const Quat comp_to_mesh{-mesh_to_comp.x, -mesh_to_comp.y, -mesh_to_comp.z, mesh_to_comp.w};
         BoneXform x;
         for (size_t b = 0; b < mesh.bones.size(); ++b) {
-            x = mesh.bones[b].ref;
+            x = im->reference(b);
             for (int t : entry->tracks_of_bone[b]) {
                 if (size_t(t) >= entry->seq.tracks.size()) continue;
                 sample_track(entry->seq.tracks[size_t(t)], st.time, st.length, st.looping, &x.pos,
@@ -1509,8 +1524,8 @@ void eval_pose(AnimTreeRuntime::Impl* im, Object* node, float weight, PoseAcc* a
             float per = child2;
             if (pit != im->per_bone.end() && bone < pit->second.size())
                 per = child2 * pit->second[bone];
-            BoneXform xa = a.bone(bone, mesh.bones[bone].ref);
-            BoneXform xb = b.bone(bone, mesh.bones[bone].ref);
+            BoneXform xa = a.bone(bone, im->reference(bone));
+            BoneXform xb = b.bone(bone, im->reference(bone));
             BoneXform x;
             x.pos = Vec3{xa.pos.x + (xb.pos.x - xa.pos.x) * per,
                          xa.pos.y + (xb.pos.y - xa.pos.y) * per,
@@ -1554,7 +1569,7 @@ void build_pose(AnimTreeRuntime::Impl* im) {
     acc.reset(mesh.bones.size());
     if (im->tree_root) eval_pose(im, im->tree_root, 1.0f, &acc, 0);
     im->local_pose.resize(mesh.bones.size());
-    for (size_t b = 0; b < mesh.bones.size(); ++b) im->local_pose[b] = acc.bone(b, mesh.bones[b].ref);
+    for (size_t b = 0; b < mesh.bones.size(); ++b) im->local_pose[b] = acc.bone(b, im->reference(b));
     im->has_root_motion = acc.root_weight > 0.0f;
     im->root_motion = im->has_root_motion
         ? Vec3{acc.root_delta.x / acc.root_weight, acc.root_delta.y / acc.root_weight, acc.root_delta.z / acc.root_weight}

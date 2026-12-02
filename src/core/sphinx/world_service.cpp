@@ -121,7 +121,7 @@ const char* condition_name(Selector selector) {
     return "UnknownCondition";
 }
 
-enum class Phase { Admission, Warning, Idle, Attack, Subcondition, Health, Strikeback };
+enum class Phase { Admission, Warning, Idle, Attack, Subcondition, Health, Strikeback, ShieldReaction };
 }  // namespace
 
 struct WorldService::Impl {
@@ -162,6 +162,8 @@ struct WorldService::Impl {
         bool moving = false;
         int group = -1;
         Phase phase = Phase::Admission;
+        bool accept_strikeback = true;
+        bool accept_shield_react = true;
         Phase return_phase = Phase::Idle;
         Id health_reaction = invalid_id;
         float fight_time = 0, last_attack = 0, last_taunt = 0, last_bik = 0;
@@ -176,6 +178,8 @@ struct WorldService::Impl {
         MessageLane messages;
         ComboState combo;  // strikeback combat info
         std::string_view last_node = "-";
+        Id last_node_asset = invalid_id;
+        uint32_t last_node_slot = 0;
 #ifdef AMR_FIGHT_DIAGNOSTICS
         double pawn_physics_ms = 0;
 #endif
@@ -275,6 +279,28 @@ struct WorldService::Impl {
 
         std::string_view package_name(Id id) const {
             return id < image->data().packages.size() ? image->text(image->data().packages[id].name) : "-";
+        }
+
+        Id death_package() {
+            auto& w = world();
+            const auto generic = named_package(*image, pawn_def().packages, "Death");
+            if (generic != invalid_id ||
+                !pawn->is_a(world().linker().find_class("AliceGame.AliceGameDoomGrubPawn"))) return generic;
+            // NotifyDied has already published the DamageType CDO's weapon
+            // identity. Both strengths choose the same tag for each Grub lane.
+            const auto weapon = view(pawn, &w).get<uint8_t>("DiedByWeaponIndectify", PropKind::Byte);
+            const auto* field = pawn->cls->find_prop(names().make("DiedByWeaponIndectify"));
+            const auto* values = field && field->ref && field->ref->kind == ObjKind::Enum
+                ? static_cast<const Enum*>(field->ref) : nullptr;
+            if (!values || weapon >= values->values.size()) return invalid_id;
+            const auto name = names().str(values->values[weapon]);
+            const char* property = nullptr;
+            if (name == "DTWI_AliceWeaponVB" || name == "DTWI_AliceWeaponHH")
+                property = "DeathByLightMeleePackage";
+            if (name == "DTWI_AliceWeaponES" || name == "DTWI_AliceWeaponTC")
+                property = "DeathByLightRangePackage";
+            if (!property) return invalid_id;
+            return named_package(*image, pawn_def().packages, config().text(property));
         }
 
         bool enter(Id id) {
@@ -413,7 +439,8 @@ struct WorldService::Impl {
         // pair in the current condition gives the package; FightStrikBack
         // Enter runs the action-27 restore and Execute starts the package.
         void strikeback(int32_t weapon, bool shield) {
-            if (phase == Phase::Strikeback && !fight_strikeback_accepts(int32_t(MessageKind::Strikeback))) {
+            if (!accept_strikeback ||
+                (phase == Phase::Strikeback && !fight_strikeback_accepts(int32_t(MessageKind::Strikeback)))) {
                 SPHINX_TRACE(*this, "strikeback message disabled in FightStrikBack");
                 return;
             }
@@ -433,6 +460,21 @@ struct WorldService::Impl {
             phase = Phase::Strikeback;
             const auto name = package_name(row->package);
             SPHINX_TRACE(*this, "strikeback package=%.*s", int(name.size()), name.data());
+        }
+
+        void shield_react(int32_t index, bool may_break_strikeback) {
+            // The documented message 17 lane is the StrikeBack receiver.
+            if (!accept_shield_react || phase != Phase::Strikeback ||
+                !may_break_strikeback || index < 0 || uint32_t(index) >= pawn_def().packages.count) return;
+            close_package();
+            if (!brain->interrupt(image->data().package_lists[pawn_def().packages.first + uint32_t(index)], false)) {
+                fail("unresolved shield reaction package");
+                return;
+            }
+            leave_strikeback();
+            sync_saved_movement();
+            cleanup(CleanupPath::EnteredShieldReaction);
+            phase = Phase::ShieldReaction;
         }
 
         // The DoomGeneral agent's own TakeDamage subscription. The FightAgent
@@ -465,7 +507,13 @@ struct WorldService::Impl {
             if (brain->status() != Status::Failed) return;
             std::string error = std::string(package_name(brain->location().package)) + "/" + std::string(last_node);
             if (missing_condition) error += std::string("/") + missing_condition + " (" + std::to_string(missing_selector) + ")";
-            fail(error + " runner failure " + std::to_string(int(brain->failure())));
+            error += " runner failure " + std::to_string(int(brain->failure()));
+            if (last_node_asset < image->data().assets.size()) {
+                const auto& asset = image->data().assets[last_node_asset];
+                error += " at " + std::string(image->text(asset.package)) + ":" +
+                    std::to_string(asset.export_number) + " slot " + std::to_string(last_node_slot);
+            }
+            fail(std::move(error));
         }
 
         // SequencePackageFinshed on a normal finish, restore true.
@@ -543,6 +591,7 @@ struct WorldService::Impl {
             announced.clear();
             leave_strikeback();
             phase = Phase::Admission;
+            accept_strikeback = accept_shield_react = true;
             return_phase = Phase::Idle;
             health_reaction = invalid_id;
             events.clear();
@@ -659,7 +708,7 @@ struct WorldService::Impl {
                 if (event.kind == MessageKind::Death) {
                     if (!(event.recipient == handle)) return;
                     SPHINX_TRACE(*this, "death notify source=%u", event.auxiliary_source.slot);
-                    const Id death = named_package(*image, pawn_def().packages, "Death");
+                    const Id death = death_package();
                     if (death != invalid_id) close_package();
                     if (death != invalid_id && brain->interrupt(death, false)) {
                         // FightDead Enter restores before the Death package.
@@ -671,6 +720,11 @@ struct WorldService::Impl {
                 }
                 if (event.kind == MessageKind::Strikeback) {
                     strikeback(event.weapon, event.shield);
+                    return;
+                }
+                if (event.kind == MessageKind::ShieldReact) {
+                    if (event.recipient == handle)
+                        shield_react(event.package_index, event.may_break_strikeback);
                     return;
                 }
                 if (event.kind != MessageKind::Damage) {
@@ -693,6 +747,8 @@ struct WorldService::Impl {
             const auto& t = image->data();
             const auto& action = t.actions[t.slots[t.packages[package].slots.first + slot]];
             last_node = image->text(t.records[action.record].type);
+            last_node_asset = t.records[action.record].asset;
+            last_node_slot = slot;
             const auto tag = package_name(package);
             SPHINX_TRACE(*this, "visit package=%.*s cursor=%u node=%.*s", int(tag.size()), tag.data(), slot, int(last_node.size()), last_node.data());
         }
@@ -811,11 +867,26 @@ struct WorldService::Impl {
                     // bounds-checks the signed index.
                     npc_lock_targets_set(world(), pawn, fields.integer("LockIndex"), fields.integer("bEnabled"));
                     return true;
+                case 12:
+                    npc_set_shield_active(world(), pawn, fields.integer("ShieldIndex"),
+                                          fields.integer("Actived") != 0);
+                    return true;
+                case 13:
+                    view(pawn, &world()).set("SphinxEventAnimTreeBranchIndex", PropKind::Int,
+                                             fields.integer("BranchIndex"));
+                    return true;
                 case 19:
                     npc_set_no_damage_effect(world(), pawn, fields.integer("NoDamageEffect"),
                                              fields.integer("BlockVorpalBlade"), fields.integer("BlockHobbyHorse"),
                                              fields.integer("BlockEyeStaff"), fields.integer("BlockTeapotCannon"),
                                              fields.integer("BlockNPCProject"));
+                    return true;
+                case 20:
+                    world().set_float(pawn, "AbsKnockBackScale", fields.real("AbsKnockBackScale"));
+                    world().set_float(pawn, "AbsKnockBackTotalTime", fields.real("AbsKnockBackTotalTime"));
+                    return true;
+                case 21:
+                    actor_set_physics(world(), pawn, uint8_t(fields.integer("SetPhysics")));
                     return true;
                 case 25:
                     fail("AttachAlice: host pawn attachment is not implemented");
@@ -838,13 +909,44 @@ struct WorldService::Impl {
                     if (fields.integer("Actived")) announced.insert(brain->location().package);
                     else announced.erase(brain->location().package);
                     return true;
-                case 33:
-                    world().set_byte(pawn, "CollisionType", uint8_t(fields.integer("CollisionType")));
+                case 30: {
+                    const int32_t socket = fields.integer("TargetSocketIndex");
+                    const bool active = fields.integer("Actived") != 0;
+                    return world().event_parms(pawn, "ToggleTargetSocketCritical", [&](Function* fn, uint8_t* parms) {
+                        if (auto* p = fn->find_prop(names().make("SocketIndex")))
+                            put_int(parms + p->offset, socket);
+                        if (auto* p = fn->find_prop(names().make("bActive")))
+                            bool_set(p, parms + p->offset, active);
+                    });
+                }
+                case 33: {
+                    const uint8_t mode = uint8_t(fields.integer("CollisionType"));
+                    world().set_byte(pawn, "CollisionType", mode);
+                    // The authored BlockAll and NoCollision lanes also change
+                    // the live actor and primary collision component's flags.
+                    // Keep the remaining profiles on their existing adapter.
+                    if (mode == 1 || mode == 2) {
+                        auto* component = view(pawn, &world()).get<Object*>("CollisionComponent", PropKind::Component);
+                        if (component) {
+                            const bool block = mode == 2;
+                            world().set_bool(pawn, "bCollideActors", block);
+                            world().set_bool(pawn, "bBlockActors", block);
+                            world().set_bool(pawn, "BlockRigidBody", block);
+                            world().set_bool(component, "CollideActors", block);
+                            world().set_bool(component, "BlockRigidBody", block);
+                            if (block) {
+                                world().set_bool(component, "BlockActors", true);
+                                world().set_bool(component, "BlockZeroExtent", true);
+                                world().set_bool(component, "BlockNonZeroExtent", true);
+                            }
+                        }
+                    }
                     world().set_bool(pawn, "bSkipCheckVorpalBlade", !fields.integer("bBlockVB"));
                     world().set_bool(pawn, "bSkipCheckHobbyHorse", !fields.integer("bBlockHH"));
                     world().set_bool(pawn, "bSkipCheckEyeStaff", !fields.integer("bBlockES"));
                     world().set_bool(pawn, "bSkipCheckTeapotCannon", !fields.integer("bBlockTC"));
                     return true;
+                }
                 case 39:
                     npc_toggle_attached_actor(world(), pawn, fields.integer("ActorID"), fields.integer("bActive"),
                                               fields.integer("HP"));
@@ -868,11 +970,24 @@ struct WorldService::Impl {
                 case 42:
                     npc_set_pawn_hidden(world(), pawn, fields.integer("bHide"));
                     return true;
+                case 43:
+                    return find_fight_config(*image, pawn_id).fields.count && toggle_subconditions(fight, fields);
+                case 47: {
+                    if (pawn->is_a(world().linker().find_class("AliceGame.AliceGameKynapsePawn"))) {
+                        world().set_bool(pawn, "bSkipBlockingCheckWithAlice", fields.integer("bSkipBlockCheck") != 0);
+                        world().set_bool(pawn, "bSkipBlockingCheckWithOtherNPC", fields.integer("bSkipBlockCheckWithNPC") != 0);
+                    }
+                    return true;
+                }
                 case 54: {
                     const int32_t index = fields.integer("Index");
                     if (index >= 0 && index < 16) globe[index] = fields.integer("Value");
                     return true;
                 }
+                case 60:
+                    accept_strikeback = fields.integer("bAcceptStrikeBack", 1) != 0;
+                    accept_shield_react = fields.integer("bAcceptShieldReact", 1) != 0;
+                    return true;
                 default: return false;
             }
         }
@@ -1316,6 +1431,11 @@ bool WorldService::queue_death(Object* pawn) {
     const bool accepted = entity->messages.post_death();
     SPHINX_TRACE(*entity, "death enqueue accepted=%d", accepted);
     return accepted;
+}
+
+bool WorldService::queue_shield_react(Object* pawn, int32_t package_index, bool may_break_strikeback) {
+    auto* entity = impl_->entity_for(pawn);
+    return entity && entity->brain && entity->messages.post_shield_react(package_index, may_break_strikeback);
 }
 
 bool WorldService::force_detach_from_alice(Object* pawn) {

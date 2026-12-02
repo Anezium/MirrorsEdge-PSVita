@@ -103,9 +103,13 @@ enum class AttachedAnim { Played, NoActor, BadIndex, NoNode, Rejected };
 // awake check. The caller advances the cursor whatever the result.
 AttachedAnim npc_play_attached_anim(World& world, Object* pawn, int32_t actor_id, int32_t anim_index);
 
-// Runs the native Notify of AliceAnimNotify_HidePawn, _SetHideNPCAttachActor
-// and _UnattachNPCComponent for the notify's mesh owner. Returns false for any
-// other notify class.
+// Retail shield setters and queries operate on independent availability and
+// active bits of the authored row, not on the pawn's aggregate state bit.
+void npc_set_shield_active(World& world, Object* pawn, int32_t index, bool active);
+bool npc_is_shield_active(World& world, Object* pawn, int32_t index);
+bool npc_can_shield(World& world, Object* pawn);
+
+// Dispatch the supported native animation notifies for the live mesh owner.
 bool npc_native_notify(World& world, Object* owner, Object* notify);
 
 }  // namespace amr

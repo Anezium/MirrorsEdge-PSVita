@@ -93,6 +93,7 @@ struct FightConfig {
 Id named_package(const Image& image, Range package_list, std::string_view tag);
 FightConfig read_fight_config(Config config, Range packages);
 Config find_fight_config(const Image& image, Id pawn);
+bool toggle_subconditions(FightConfig& fight, Config action);
 int initial_group(bool near_first, const int32_t (&occupied)[2], const int32_t (&capacity)[2]);
 std::optional<uint32_t> seed_modulus(uint8_t team_type, std::optional<float> delay);
 float seeded_elapsed(uint32_t raw, uint32_t modulus, bool has_config);
@@ -137,7 +138,7 @@ struct PendingDamage {
     uint8_t strength = 0;
 };
 
-enum class MessageKind { Arrival = 2, RouteFailure = 3, Damage = 4, Death = 14, Strikeback = 16 };
+enum class MessageKind { Arrival = 2, RouteFailure = 3, Damage = 4, Death = 14, Strikeback = 16, ShieldReact = 17 };
 
 struct PendingMessage {
     MessageKind kind = MessageKind::Damage;
@@ -146,6 +147,8 @@ struct PendingMessage {
     Handle auxiliary_source{};
     int32_t weapon = 0;   // Strikeback only
     bool shield = false;  // Strikeback only
+    int32_t package_index = -1;
+    bool may_break_strikeback = false;
 };
 
 class MessageLane {
@@ -155,6 +158,7 @@ public:
     bool post_damage(int32_t amount, std::string damage_class, uint8_t strength);
     bool post_death();
     bool post_strikeback(int32_t weapon, bool shield);
+    bool post_shield_react(int32_t package_index, bool may_break_strikeback);
     bool enqueue(PendingMessage event);
     size_t size() const { return events_.size(); }
 

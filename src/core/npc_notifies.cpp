@@ -46,6 +46,10 @@ struct Row {
         Property* p = field(name);
         if (p && p->pk == PropKind::Float) std::memcpy(data + p->offset, &value, sizeof value);
     }
+    void set_flag(const char* name, bool value) const {
+        if (Property* p = field(name); p && p->pk == PropKind::Bool)
+            bool_set(p, data + p->offset, value);
+    }
     int32_t integer(const char* name, int32_t fallback) const {
         Property* p = field(name);
         int32_t value = fallback;
@@ -362,9 +366,39 @@ void npc_set_no_damage_effect(World& world, Object* pawn, bool master, bool vorp
     for (int i = 0; i < 5; ++i) world.set_bool(pawn, skip[i], pawn_word >> (30 - i) & 1u);
 }
 
+void npc_set_shield_active(World& world, Object* pawn, int32_t index, bool active) {
+    if (!is_kynapse_pawn(world, pawn)) return;
+    const Row shield = row(world, pawn, "ShieldComponentsArray", index);
+    if (shield) shield.set_flag("bInShield", active && shield.flag("bAvaliable"));
+}
+
+bool npc_is_shield_active(World& world, Object* pawn, int32_t index) {
+    const Row shield = row(world, pawn, "ShieldComponentsArray", index);
+    return shield && shield.flag("bAvaliable") && shield.flag("bInShield");
+}
+
+bool npc_can_shield(World& world, Object* pawn) {
+    if (!is_kynapse_pawn(world, pawn)) return false;
+    const auto* shields = array_of(world, pawn, "ShieldComponentsArray");
+    for (int32_t i = 0; shields && i < shields->num; ++i)
+        if (npc_is_shield_active(world, pawn, i)) return true;
+    return false;
+}
+
 bool npc_native_notify(World& world, Object* owner, Object* notify) {
     if (!notify || !notify->cls) return false;
     const std::string cls = notify->cls->path();
+    if (cls == "AliceGame.AliceAnimNotify_SetRootMotionMode") {
+        if (world.is_live(owner) && owner->is_a(world.linker().find_class("AliceGame.AliceGamePawn")))
+            world.set_byte(get_component(world, owner, "Mesh"), "RootMotionMode",
+                           world.get_byte(notify, "NewRMM"));
+        return true;
+    }
+    if (cls == "AliceGame.AliceAnimNotify_ToggleShield") {
+        npc_set_shield_active(world, owner, int_field(world, notify, "ShieldIndex", -1),
+                              world.get_bool(notify, "Active"));
+        return true;
+    }
     if (cls == "AliceGame.AliceAnimNotify_HidePawn") {
         if (!owner || !world.is_live(owner)) return true;
         const bool hide = world.get_bool(notify, "bHidePawn");

@@ -148,6 +148,23 @@ Config find_fight_config(const Image& image, Id pawn) {
     return {image, {}};
 }
 
+bool toggle_subconditions(FightConfig& fight, Config action) {
+    const int32_t index = action.integer("ConditionIndex");
+    if (index < 0) return false;
+    if (size_t(index) >= fight.variants.size()) return true;
+
+    auto& rows = fight.subconditions[index];
+    const auto detail = action.array("DetailToggle");
+    // The retail loop assumes authored bytes never outnumber the live rows.
+    if (detail.count > rows.size()) return false;
+    auto& variant = fight.variants[index];
+    variant.check_subconditions[0] = action.integer("NearGroupSubConditionCheckActive", 1) != 0;
+    variant.check_subconditions[1] = action.integer("FarGroupSubConditionCheckActive", 1) != 0;
+    for (uint32_t i = 0; i < detail.count; ++i)
+        rows[i].active = (action.image.data().values[detail.first + i].data & 1u) != 0;
+    return true;
+}
+
 int initial_group(bool near_first, const int32_t (&occupied)[2], const int32_t (&capacity)[2]) {
     const int preferred = near_first ? 0 : 1;
     return occupied[preferred] == capacity[preferred] ? 1 - preferred : preferred;
@@ -207,6 +224,13 @@ bool MessageLane::post_strikeback(int32_t weapon, bool shield) {
     PendingMessage event{MessageKind::Strikeback, {}, recipient_, auxiliary_source_};
     event.weapon = weapon;
     event.shield = shield;
+    return enqueue(std::move(event));
+}
+
+bool MessageLane::post_shield_react(int32_t package_index, bool may_break_strikeback) {
+    PendingMessage event{MessageKind::ShieldReact, {}, recipient_, auxiliary_source_};
+    event.package_index = package_index;
+    event.may_break_strikeback = may_break_strikeback;
     return enqueue(std::move(event));
 }
 

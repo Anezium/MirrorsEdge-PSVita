@@ -1747,6 +1747,14 @@ void n_ParticleSetTemplate(Vm& vm, Frame& f, Object* self, uint8_t* r) {
 
 // The cooked TakeDamage event owns the step and visibility checks. Its
 // native admission predicate accepts an empty list or an exact class match.
+// Retail 0x82ADB448: independent edits; no physics mode or component swap.
+void n_EnableKynapsePawnPhysicalAssetCollision(Vm& vm, Frame& f, Object* self, uint8_t*) {
+    vm.finish(f);
+    World& world = W(vm, f);
+    world.set_bool(get_obj_ref(world, self, "CylinderComponent"), "BlockActors", false);
+    world.set_bool(get_obj_ref(world, self, "Mesh"), "BlockNonZeroExtent", true);
+}
+
 void n_BreakableIsValidDamageType(Vm& vm, Frame& f, Object* self, uint8_t* r) {
     Object* damage_type = vm.get_object(f);
     vm.finish(f);
@@ -5612,6 +5620,8 @@ void register_engine_actor_natives(Vm& vm, World& world) {
     // Direct host calls use reflected parameters. These cooked wrappers have
     // native-argument tokens without the end token that script callers supply.
     static const Entry direct_breakable[] = {
+        NATIVE_CASE("AliceGame.AliceGameKynapsePawn.EnableKynapsePawnPhysicalAssetCollision",
+                    n_EnableKynapsePawnPhysicalAssetCollision),
         NATIVE_CASE("AliceGame.GameBreakableActor.IsValidDamageType", n_BreakableIsValidDamageType),
         NATIVE_CASE("AliceGame.GameBreakableActor.GetTargetLocation", n_BreakableGetTargetLocation),
         NATIVE_CASE("AliceGame.GameBreakableActor.RemoveDecals", n_BreakableRemoveDecals),

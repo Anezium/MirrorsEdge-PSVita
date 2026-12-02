@@ -828,3 +828,19 @@ TEST(sphinx_tv0027_health_event_switch) {
     CHECK(!empty.change);
     CHECK(!empty.save);
 }
+
+TEST(sphinx_tv0030_shield_message_carries_permission_without_filtering_submission) {
+    MessageLane lane({5, 6}, {7, 8});
+    CHECK(lane.post_shield_react(7, false));
+    CHECK(lane.post_shield_react(7, true));
+    int count = 0;
+    lane.drain([&](const PendingMessage& event) {
+        CHECK(event.kind == MessageKind::ShieldReact);
+        CHECK_EQ(event.recipient.slot, 5u);
+        CHECK_EQ(event.auxiliary_source.slot, 7u);
+        CHECK_EQ(event.package_index, 7);
+        CHECK_EQ(event.may_break_strikeback, count != 0);
+        ++count;
+    });
+    CHECK_EQ(count, 2);
+}

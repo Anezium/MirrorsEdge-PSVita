@@ -4277,3 +4277,83 @@ TEST(w1_tv0026_target_slot_or_stale_delta) {
     world.destroy(rig.controller);
     world.destroy(rig.alice);
 }
+
+TEST(w1_tv0030_phat_collision_edits_components_independently) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameDoomGrubPawn", nullptr, "TV0030PhatPawn");
+    auto* cylinder = f->make("Engine.CylinderComponent", pawn, "TV0030PhatCylinder");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TV0030PhatMesh");
+    CHECK(pawn && cylinder && mesh);
+    if (!(pawn && cylinder && mesh)) return;
+    put(pawn, "CylinderComponent", cylinder);
+    put(pawn, "Mesh", mesh);
+    w.set_byte(pawn, "Physics", 2);
+    w.set_bool(cylinder, "BlockActors", true);
+    w.set_bool(cylinder, "CollideActors", true);
+    w.set_bool(mesh, "BlockZeroExtent", false);
+    w.set_bool(mesh, "BlockNonZeroExtent", false);
+    CHECK(call(w, pawn, "EnableKynapsePawnPhysicalAssetCollision", {}));
+    CHECK(!w.get_bool(cylinder, "BlockActors"));
+    CHECK(w.get_bool(cylinder, "CollideActors"));
+    CHECK(!w.get_bool(mesh, "BlockZeroExtent"));
+    CHECK(w.get_bool(mesh, "BlockNonZeroExtent"));
+    CHECK_EQ(w.get_byte(pawn, "Physics"), 2);
+    put<Object*>(pawn, "CylinderComponent", nullptr);
+    w.set_bool(mesh, "BlockNonZeroExtent", false);
+    CHECK(call(w, pawn, "EnableKynapsePawnPhysicalAssetCollision", {}));
+    CHECK(w.get_bool(mesh, "BlockNonZeroExtent"));
+}
+
+TEST(w1_tv0030_shield_rows_require_availability_and_active_state) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameMadcapPawn", nullptr, "TV0030ShieldPawn");
+    CHECK(pawn);
+    if (!(pawn)) return;
+    Struct* rows = nullptr;
+    auto* second = link(pawn, "ShieldComponentsArray", 1, &rows);
+    CHECK(second && rows);
+    if (!(second && rows)) return;
+    auto* first = link(pawn, "ShieldComponentsArray", 0, &rows);
+    auto* available = member(rows, "bAvaliable");
+    auto* active = member(rows, "bInShield");
+    CHECK(first && available && active);
+    if (!(first && available && active)) return;
+    bool_set(available, first + available->offset, true);
+    bool_set(available, second + available->offset, false);
+    bool_set(active, first + active->offset, false);
+    bool_set(active, second + active->offset, true);
+    CHECK(!npc_can_shield(w, pawn));
+    npc_set_shield_active(w, pawn, -1, true);
+    npc_set_shield_active(w, pawn, 2, true);
+    CHECK(!npc_can_shield(w, pawn));
+    npc_set_shield_active(w, pawn, 1, true);
+    CHECK(!bool_get(active, second + active->offset));
+    npc_set_shield_active(w, pawn, 0, true);
+    CHECK(npc_is_shield_active(w, pawn, 0));
+    CHECK(npc_can_shield(w, pawn));
+    npc_set_shield_active(w, pawn, 0, false);
+    CHECK(!npc_can_shield(w, pawn));
+    CHECK(bool_get(available, first + available->offset));
+}
+
+TEST(w1_tv0030_grub_root_motion_notify_changes_the_live_mesh_not_actor_physics) {
+    auto* f = ready();
+    if (!f) return;
+    auto& w = *f->world;
+    auto* pawn = f->make("AliceGame.AliceGameDoomGrubPawn", nullptr, "TV0030RootPawn");
+    auto* mesh = f->make("Engine.SkeletalMeshComponent", pawn, "TV0030RootMesh");
+    auto* notify = f->make("AliceGame.AliceAnimNotify_SetRootMotionMode", nullptr, "TV0030RootNotify");
+    CHECK(pawn && mesh && notify);
+    if (!pawn || !mesh || !notify) return;
+    put(pawn, "Mesh", mesh);
+    w.set_byte(pawn, "Physics", 1);
+    w.set_byte(notify, "NewRMM", 3);
+    CHECK(npc_native_notify(w, nullptr, notify));
+    CHECK(npc_native_notify(w, pawn, notify));
+    CHECK_EQ(w.get_byte(mesh, "RootMotionMode"), 3);
+    CHECK_EQ(w.get_byte(pawn, "Physics"), 1);
+}
