@@ -185,6 +185,7 @@ int main(int argc, char** argv) {
     bool complete = false;
     bool clean = true;
     int deaths = 0;
+    int last_death = -1;
     int grub_death_outputs = 0;
     size_t next_trace = 0;
     std::string boundary;
@@ -204,18 +205,7 @@ int main(int argc, char** argv) {
             streaming_instance()->set_view_location({1.e8f, 1.e8f, 1.e8f});
         }
         if (frame.frame == 2) {
-            if (madcap_intro) {
-                // Prior-wave outputs are the inputs to this isolated intro
-                // witness. Kismet, not the fixture, computes the counter.
-                admitted = true;
-                for (int id : {2158, 2159, 2160, 2161}) {
-                    auto* prefab = resolve(frame, npc, id);
-                    if (!prefab || !world.kismet()->activate_named_output_link(prefab, "NPC Dead"))
-                        admitted = false;
-                }
-            } else {
-                admitted = start(frame, npc, encounter.entry, encounter.touch);
-            }
+            admitted = start(frame, npc, encounter.entry, encounter.touch);
             if (!admitted || !grant_vorpal(frame)) return input_ok = false;
             // Later encounters assume the completed weapon tutorial.
             world.set_bool(frame.game->pawn, "bCanCombat", true);
@@ -275,8 +265,10 @@ int main(int argc, char** argv) {
             auto it = previous.find(object);
             if (it != previous.end() && it->second == hp) continue;
             if (it != previous.end() && it->second > 0 && hp <= 0 &&
-                object->cls == frame.linker->find_class(std::string("AliceGame.") + encounter.pawn_class))
+                object->cls == frame.linker->find_class(std::string("AliceGame.") + encounter.pawn_class)) {
                 ++deaths;
+                last_death = frame.frame;
+            }
             previous[object] = hp;
             std::cout << "pawn f" << frame.frame << " " << object->cls->path() << " arch="
                       << (object->archetype->export_index + 1) << " hp=" << hp << '\n';
@@ -310,7 +302,9 @@ int main(int argc, char** argv) {
         }
         // Stop on the first unsupported combat operation rather than
         // continuing after a dropped hit or notify.
-        return clean && boundary.empty() && !(grub && complete && deaths == 4);
+        const bool grub_settled = grub && complete && deaths == 4 && grub_death_outputs == 4 &&
+                                  frame.frame >= last_death + 100;
+        return clean && boundary.empty() && !grub_settled;
     };
     ScenarioStats stats;
     const int result = run_scenario(host, opt, &stats);
@@ -321,7 +315,7 @@ int main(int argc, char** argv) {
     if (!prefix_test) return !(deaths > 0 && complete && boundary.empty());
     // Prefix regressions assert positive witnesses. A missing actor, a lost
     // output or a different boundary must not pass as a completed encounter.
-    if (grub) return !(deaths == 4 && grub_death_outputs == 4 && saw_grub_attack);
+    if (grub) return !(deaths == 4 && grub_death_outputs == 4 && saw_grub_attack && complete);
     if (madcap_intro) return 0;
     if (madcap) return !(saw_shield && boundary.find("unresolved shield shape") != std::string::npos);
     return !(saw_shield && boundary.find("AliceAnimNotify_NPCRangeFireLauch.Notify") != std::string::npos);
