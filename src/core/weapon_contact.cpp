@@ -1314,7 +1314,7 @@ bool alice_melee_prediction_notify(World& world, Object* owner, Object* notify) 
     }
     // W1 Alice authorings omit WeaponClass: the live weapon. The authored-
     // class branch (inventory lookup, SetNewWeapon) is not implemented.
-    if (world.get_object(notify, "WeaponClass")) {
+    if (authored_class) {
         world.note_once("TriggerMeleeAttack*: the authored WeaponClass branch is not implemented");
         return true;
     }
@@ -1555,7 +1555,7 @@ void trigger_enter_hysteria_radius(Vm& vm, Frame& frame, Object* pawn, uint8_t*)
     if (!vm.world || !pawn) return;
     auto& world = *vm.world;
     auto* weapon = world.get_object(pawn, "DummyWeapon");
-    if (!weapon) return;
+    if (!world.is_live(weapon)) return;
     world.set_bool(pawn, "ActivateRumbleOnWeaponHit", false);
     world.set_bool(weapon, "bRadiusAttackCollisionTestActive", true);
     world.set_name(weapon, "RadiusAttackSocket", names().make("RadiusDamage"));

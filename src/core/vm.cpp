@@ -95,24 +95,6 @@ std::string fmt_float(float f, int digits = 4) {
 Vm::Vm(Linker& lk)
     : lk_(lk), by_index_(4096, nullptr), inline_core_by_index_(by_index_.size(), CoreOp::None) {
     stack_.resize(kStackBytes);
-    // TV-0030 specifies a direct StopHysteriaMode when the computed count
-    // drops to zero. This PC cook instead loops through CancelHysteriaCount(0).
-    // For the observed function layout, bypass only that loop and resume
-    // at its own zero-count test. All script callbacks and guards stay cooked.
-    if (auto* object = lk_.find("AliceGame.AlicePawn.CheckHysteriaMode", "Function");
-        object && object->kind == ObjKind::Function) {
-        auto* check = static_cast<Function*>(object);
-        const auto& code = check->script;
-        auto* local = check->find_prop(names().make("CurrentHysteriaCounter"));
-        if (local && local->pk == PropKind::Int && code.size() > 1151 &&
-            code[972] == EX_JumpIfNot && mem_u16(&code[973]) == 1151 &&
-            code[995] == EX_JumpIfNot && mem_u16(&code[996]) == 1126 &&
-            code[1126] == EX_JumpIfNot && mem_u16(&code[1127]) == 1151 &&
-            code[1141] == EX_VirtualFunction) {
-            hysteria_clock_check_ = check;
-            hysteria_clock_local_ = local->offset;
-        }
-    }
 
 }
 
@@ -1213,13 +1195,10 @@ void Vm::step(Frame& f, Object* ctx, uint8_t* result) {
     }
     case EX_Jump: f.ip = read_u16(f); return;
     case EX_JumpIfNot: {
-        const auto branch = f.ip - 1;
         uint16_t off = read_u16(f);
         uint32_t v = 0;
         step(f, ctx, reinterpret_cast<uint8_t*>(&v));
         if (!v) f.ip = off;
-        else if (branch == 972 && f.node == hysteria_clock_check_ && f.locals &&
-                 mem_u32(f.locals + hysteria_clock_local_) == 0) f.ip = 1126;
         return;
     }
     case EX_Assert: {

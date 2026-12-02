@@ -201,7 +201,8 @@ bool UiRuntime::invoke(UiMovie id, std::string_view method, const UiValue& arg,
         m.hud.hysteria_count = m.hud.hysteria_active ? 360 : 0;
         const auto* duration = std::get_if<float>(&arg);
         m.hud.hysteria_duration = m.hud.hysteria_active && duration ? *duration : 0.f;
-        record(id, std::string(method).c_str(), {arg});
+        if (m.hud.hysteria_active) record(id, "HysteriaInto", {arg});
+        else record(id, "HysteriaOut");
         return true;
     }
     if (method == "CancelHysteriaCount") {
